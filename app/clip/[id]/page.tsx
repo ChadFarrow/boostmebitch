@@ -6,7 +6,7 @@ import { ClipView, ClipGone, ClipsOff } from '@/components/clips/clip-view';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { BRAND } from '@/lib/brand';
 import { clipPublicUrl } from '@/lib/clip-links';
-import { CLIP_ID_RE, clipDisplayTitle, clipTimeLabel, publicClip, type StoredClip } from '@/lib/community/clip-rules';
+import { CLIP_ID_RE, clipAudioUrl, clipDisplayTitle, clipTimeLabel, publicClip, type StoredClip } from '@/lib/community/clip-rules';
 import { communityStoreConfigured } from '@/lib/community/store';
 import { getClip } from '@/lib/community/clip-store';
 
@@ -31,11 +31,6 @@ const load = cache(async (id: string): Promise<StoredClip | 'gone' | 'off' | nul
   const c = await getClip(id, { hideBanned: true });
   return c && c !== 'gone' ? publicClip(c) : c;
 });
-
-/** The episode file at the clip's range, as a W3C media fragment. */
-function audioAt(c: StoredClip): string {
-  return `${c.enclosureUrl.split('#')[0]}#t=${c.startSec},${c.endSec}`;
-}
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
@@ -63,7 +58,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       // URL resolves against `metadataBase` (BRAND.origin), the site that served the page.
       url: clipPublicUrl(clip.id),
       ...(image ? { images: [{ url: image }] } : {}),
-      audio: [{ url: audioAt(clip) }],
+      audio: [{ url: clipAudioUrl(clip) }],
     },
     twitter: { card: image ? 'summary_large_image' : 'summary', title, description, ...(image ? { images: [image] } : {}) },
   };
