@@ -12,6 +12,8 @@
 // this server's own may open, so no relay is asked or told anything.
 //
 // What it pins:
+//  - the NEW and DEMU tabs (Chad, 2026-12-20): one list request each, at the first visit;
+//    a single goes in with one press; the filter, the place and the opened album are kept
 //  - the songs land in ALBUM order, at the end, also with the page's order reversed
 //  - ONE write of the draft per add (localStorage writes are counted), never one per song
 //  - a song already there is skipped and counted; a song that cannot go in is named
@@ -91,6 +93,17 @@ let probeDelay = 0;
 let probes = 0;
 // While true, `/api/episode-by-guid` never answers.
 let lookupHangs = false;
+// The NEW and DEMU lists: albums of this file among 40 fillers, the newest first. The
+// routes send no particular order, so the list goes out the wrong way round.
+const listed = { new: 0, demu: 0, demuFails: true };
+const NOW_S = Math.floor(Date.now() / 1000);
+const rosterRow = (feed, daysAgo, over = {}) => ({ ...ALBUMS[feed].podcast, episodeCount: ALBUMS[feed].episodes.length, newestItemPubdate: NOW_S - daysAgo * 86400, ...over });
+for (let i = 0; i < 40; i++) ALBUMS[200 + i] = { podcast: pod(200 + i, `Filler ${i}`, { author: 'Filler Band' }), episodes: many(200 + i, 2) };
+const NEW_LIST = [
+  ...Array.from({ length: 40 }, (_, i) => rosterRow(200 + i, 10 + i)),
+  rosterRow(102, 3), rosterRow(101, 2), rosterRow(104, 1),
+];
+const DEMU_LIST = [rosterRow(107, 400), rosterRow(101, 2)];
 function answer(url) {
   const u = new URL(url);
   const p = u.pathname;
@@ -105,6 +118,9 @@ function answer(url) {
     const feeds = Object.values(ALBUMS).map((a) => a.podcast).filter((x) => term === 'all' || x.title.toLowerCase().includes(term));
     return [200, { feeds, total: feeds.length, type: 'music' }];
   }
+  if (p === '/api/new-music') { listed.new += 1; return [200, { answered: true, albums: NEW_LIST }]; }
+  // The first answer is "not loaded": the tab must say so, never show an empty list.
+  if (p === '/api/demu') { listed.demu += 1; return [200, listed.demuFails ? { answered: false, albums: [] } : { answered: true, albums: DEMU_LIST }]; }
   if (p === '/api/audio-probe') { probes += 1; return [200, { status: q.get('url').includes('gone') ? 404 : 206 }]; }
   if (p === '/api/episode-by-guid') return q.get('itemGuid') === 'a108-s2' ? [404, { error: 'not found' }] : [200, { episode: song(108, 1) }];
   if (p === '/api/community-playlists' && q.get('owner')) {
@@ -701,6 +717,104 @@ try {
   t.equal('and no draft was made', await draftsNow(), before);
   probeDelay = 0;
   await D.close();
+
+  // ---- 12. the NEW and DEMU tabs -----------------------------------------------------
+  console.log('\n12. the NEW and DEMU tabs');
+  await metrics(A, PHONE);
+  const tabBtn = (name) => `[...${SHEET}.querySelectorAll('[role=tab]')].find((x) => x.textContent.trim() === '${name}')`;
+  const goTab = async (name) => { await A.js(`(${tabBtn(name)}.click(), 1)`); await wait(150); };
+  const titles = (src) => A.js(`[...document.querySelectorAll('[data-browse="${src}"] [data-album-row] .text-sm')].map((e) => e.textContent)`);
+  const IN = (src, title) => `[...document.querySelectorAll('[data-browse="${src}"] [data-album-item]')].find((l) => l.querySelector('[data-album-row]')?.textContent.includes(${JSON.stringify(title)}))`;
+  const top = () => A.js(`${SHEET}.scrollTop`);
+  listed.new = 0; listed.demu = 0;
+  await openMaker('new-browse', 'Browse', []);
+  t.equal('the tabs, in order', await A.js(`[...${SHEET}.querySelectorAll('[role=tab]')].map((x) => x.textContent.trim())`), ['SEARCH', 'NEW', 'DEMU', 'FAVORITES']);
+  await wait(300);
+  t.equal('no list is asked for before its tab is opened', [listed.new, listed.demu], [0, 0]);
+  await goTab('NEW');
+  t.ok('NEW lists albums', await A.until(`document.querySelectorAll('[data-browse=new] [data-album-item]').length > 0`, 10000));
+  t.equal('phone: no date is cut off', await A.js(`[...document.querySelectorAll('[data-browse=new] [data-album-detail]')].filter((e) => e.scrollWidth > e.clientWidth).length`), 0);
+  // React's dev StrictMode runs the first load twice, so the count is held, not "1".
+  const asked = listed.new;
+  t.equal('newest first', (await titles('new')).slice(0, 4), ['One Song', 'Nine Lives', 'A very long album title that has to be cut off on a phone screen', 'Filler 0']);
+  t.equal('12 rows first, not the whole list', (await titles('new')).length, 12);
+  const btnOf = (src, title) => A.js(`(() => { const b = ${IN(src, title)}.querySelector('[data-add-album]'); return [b.textContent, b.getAttribute('aria-label')]; })()`);
+  t.equal('a single says + ADD', await btnOf('new', 'One Song'), ['+ ADD', '+ ADD One Song']);
+  t.equal('an album says + ADD ALL', await btnOf('new', 'Nine Lives'), ['+ ADD ALL', '+ ADD ALL songs of Nine Lives']);
+  const det = await A.js(`${IN('new', 'One Song')}.querySelector('[data-album-detail]').textContent`);
+  t.ok('a row shows what it is and its date', /^\w{3} \d{1,2}(, \d{4})? · single$/.test(det), det);
+  t.equal('phone: no sideways scroll', await overflow(A), 0);
+  t.equal('phone: every control is at least 24 x 24', await small(A), []);
+  t.equal('phone: the tabs fit with no scroll', await A.js(`(() => { const l = ${SHEET}.querySelector('[role=tablist]'); return l.scrollWidth - l.clientWidth; })()`), 0);
+  t.ok('phone: the add button is 44 px high', (await A.js(`${IN('new', 'One Song')}.querySelector('[data-add-album]').getBoundingClientRect().height`)) >= 44);
+  await shot(A, 'browse-new-phone');
+  await A.js(`(window.__draftWrites = [], ${IN('new', 'One Song')}.querySelector('[data-add-album]').click(), 1)`);
+  t.ok('one press adds the single', await A.until(`${IN('new', 'One Song')}.querySelector('[data-album-result]')?.textContent === '✓ Added 1 song'`, 20000));
+  await wait(500);
+  t.equal('...its song is in the draft, in one write', [guids(await read(A, 'new-browse')), await A.js(`window.__draftWrites.length`)], [['a104-s1'], 1]);
+  await wait(400);
+  await A.js(`(${IN('new', 'One Song')}.querySelector('[data-add-album]').click(), 1)`); await wait(500);
+  t.equal('UNDO takes it out, and the button says + ADD again', [guids(await read(A, 'new-browse')), (await btnOf('new', 'One Song'))[0]], [[], '+ ADD']);
+  // The place: scroll until more rows came, open one, and come back.
+  for (let i = 0; i < 20 && (await titles('new')).length < 30; i++) { await A.js(`(${SHEET}.scrollTop = ${SHEET}.scrollHeight, 1)`); await wait(200); }
+  const shownRows = (await titles('new')).length;
+  t.ok('more rows come while it scrolls', shownRows >= 30, String(shownRows));
+  await A.js(`(${IN('new', 'Filler 20')}.scrollIntoView({ block: 'center' }), 1)`); await wait(200);
+  const placeWas = await top();
+  await A.js(`(() => { const x = ${IN('new', 'Filler 20')}.querySelector('[data-album-row]'); x.focus(); x.click(); return 1; })()`);
+  t.ok('an album opens from NEW', await A.until(`document.querySelectorAll('[data-add-row]').length === 2 && ${SHEET}.querySelector('[data-album-back]')?.textContent === '← NEW'`, 10000));
+  t.equal('the opened album starts at its top, with the focus on the back button', [await top(), await A.js(`document.activeElement?.hasAttribute('data-album-back')`)], [0, true]);
+  await shot(A, 'browse-opened-phone');
+  await goTab('SEARCH');
+  t.ok('the opened album belongs to NEW: SEARCH shows its box', await A.js(`!!${SHEET}.querySelector('[data-add-songs-search]') && !${SHEET}.querySelector('[data-album-back]')`));
+  await goTab('NEW');
+  t.ok('...and NEW still shows the album', await A.js(`!!${SHEET}.querySelector('[data-album-back]')`));
+  await A.js(`(() => { const x = ${SHEET}.querySelector('[data-album-back]'); x.focus(); x.click(); return 1; })()`); await wait(300);
+  t.ok('back: the same place', placeWas > 500 && Math.abs((await top()) - placeWas) <= 2, `${placeWas} -> ${await top()}`);
+  t.equal('...the same rows, and the focus on the album that was opened', [(await titles('new')).length >= shownRows, await A.js(`document.activeElement?.getAttribute('data-album-row')`)], [true, '220']);
+  t.equal('the list is not asked for again, whatever was opened', listed.new, asked);
+  // The filter.
+  await A.js(`(${SHEET}.scrollTop = 0, document.querySelector('[data-browse=new] [data-browse-filter]').focus(), 1)`);
+  await A.send('Input.insertText', { text: 'nine' }); await wait(300);
+  t.equal('the filter reads the title', await titles('new'), ['Nine Lives']);
+  await A.js(`(document.querySelector('[data-browse=new] [data-search-clear]').click(), 1)`); await wait(200);
+  t.equal('its × brings the list back', (await titles('new')).length, 12);
+  await A.send('Input.insertText', { text: 'filler band' }); await wait(300);
+  t.ok('the filter reads the artist', (await titles('new')).length === 12 && (await titles('new')).every((x) => x.startsWith('Filler')));
+  await A.js(`(document.querySelector('[data-browse=new] [data-search-clear]').click(), 1)`);
+  await A.send('Input.insertText', { text: 'zzz' }); await wait(300);
+  t.ok('no match says so', (await text(A)).includes('match “zzz”'));
+  await A.js(`(document.querySelector('[data-browse=new] [data-search-clear]').click(), 1)`); await wait(200);
+  // A song that cannot play: the same answer as in SEARCH.
+  await A.js(`(${IN('new', 'A very long album')}.querySelector('[data-add-album]').click(), 1)`);
+  t.ok('songs that cannot play are named, as in SEARCH', await A.until(`${IN('new', 'A very long album')}.innerText.includes('4 songs cannot go in a playlist')`, 20000));
+  // DEMU: not loaded, then loaded.
+  await goTab('DEMU');
+  t.ok('DEMU that did not load says so', await A.until(`document.querySelector('[data-browse=demu] [data-browse-failed]')?.textContent.includes('Could not load DeMu albums')`, 10000));
+  await shot(A, 'browse-failed-phone');
+  listed.demuFails = false;
+  await A.js(`(document.querySelector('[data-browse=demu] [data-browse-failed] button').click(), 1)`);
+  t.ok('TRY AGAIN keeps the focus in the sheet', await A.js(`document.activeElement === ${SHEET}`));
+  t.ok('TRY AGAIN loads it', await A.until(`document.querySelectorAll('[data-browse=demu] [data-album-item]').length === 2`, 10000));
+  t.equal('newest first', await titles('demu'), ['Nine Lives', 'Cut Off']);
+  await A.js(`(${IN('demu', 'Nine Lives')}.querySelector('[data-add-album]').click(), 1)`);
+  await A.until(`!!${IN('demu', 'Nine Lives')}.querySelector('[data-album-result]')`, 20000);
+  // An album that does not open says so on its own row.
+  const gone = ALBUMS[107]; delete ALBUMS[107];
+  await A.js(`(${IN('demu', 'Cut Off')}.querySelector('[data-album-row]').click(), 1)`);
+  t.ok('an album that does not open says so on its row', await A.until(`${IN('demu', 'Cut Off')}.querySelector('[data-open-error]')?.textContent === 'Could not open that album. Try again.'`, 15000));
+  t.equal('...and on no other', await A.js(`document.querySelectorAll('[data-open-error]').length`), 1);
+  ALBUMS[107] = gone;
+  await goTab('NEW');
+  t.equal('an album on both lists has one state', await btnOf('new', 'Nine Lives'), ['UNDO', 'UNDO: take 9 songs of Nine Lives out again']);
+  await metrics(A, { ...PHONE, width: 320, height: 568 }); await wait(300);
+  t.equal('320 px: no sideways scroll', await overflow(A), 0);
+  await shot(A, 'browse-new-320');
+  await metrics(A, DESKTOP); await wait(300);
+  t.equal('desktop: no sideways scroll', await overflow(A), 0);
+  await shot(A, 'browse-new-desktop');
+  await goTab('DEMU'); await wait(200); await shot(A, 'browse-demu-desktop');
+  await metrics(A, PHONE);
 
   console.log('\nan add sends nothing');
   t.equal('no POST, PUT or DELETE left any tab but the one PUBLISH held here', writes.filter((w) => w !== `POST ${APP}/api/community-playlists`), []);
