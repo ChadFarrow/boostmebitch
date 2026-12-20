@@ -218,7 +218,7 @@ check('png with alpha ok', A({ format: 'png', width: 3000, height: 3000, hasAlph
 check('{} not-image', A({}).reason === 'not-image');
 
 // The UPLOAD button's two pure rules. Can fail: the obvious version keeps a
-// 24 MP phone photo whole (over the art check's pixel limit), or shrinks a
+// phone photo whole (a 48 MP one is over the art check's pixel limit), or shrinks a
 // panorama under ART_MIN_PX and uploads a cover PUBLISH will then refuse.
 {
   const S = (w, h) => JSON.stringify(artUploadSize(w, h));

@@ -8,8 +8,8 @@ import { repairCover, useRepairedCover } from '@/lib/cover-repair';
 // the Avatar component's pattern so any podcast artwork slot in the app
 // degrades to a visible placeholder instead of a phantom border.
 //
-// `image` is tried first; if it errors, `artwork` is tried; finally the
-// initial-tile renders. This handles podcasts (e.g. Homegrown Hits) whose
+// `image` is tried first, as a small copy and then as published; if both
+// error, `artwork` is tried the same way; finally the initial-tile renders. This handles podcasts (e.g. Homegrown Hits) whose
 // RSS channel <image> is dead but whose <itunes:image> still resolves.
 //
 // Pass the same sizing/border classes you'd put on a bare <img>; this
@@ -31,6 +31,7 @@ function PodcastCoverImpl({
   localSrc,
   fallbackSrc,
   preferOriginal,
+  smallFirst,
   hold,
   repairGuid,
 }: {
@@ -132,6 +133,19 @@ function PodcastCoverImpl({
    */
   preferOriginal?: boolean;
   /**
+   * Try the small copy of `artwork` before the original of `image`.
+   *
+   * For a surface that paints BESIDE the playing audio: the now-playing tile,
+   * the big cover while the art gate is shut, the live show's played tracks.
+   * When `/api/art` cannot shrink the track's own picture, its original is
+   * over 12 MB or 25 MP, and that download on the enclosure's connection can
+   * stop the sound. There the show's small cover is the better failure.
+   *
+   * On no other `<PodcastCover>`: on a list row it is the wrong record's cover
+   * (`artCandidates` in lib/util.ts, 2026-12-20).
+   */
+  smallFirst?: boolean;
+  /**
    * Keep the last picture PAINTED until the next one has loaded.
    *
    * Without it a new URL is a new `<img>` (the `key` below), empty until its
@@ -172,9 +186,10 @@ function PodcastCoverImpl({
    */
   repairGuid?: string;
 }) {
-  // Proxied copies first, then the ORIGINAL third-party URLs behind them.
+  // The proxied copy of each picture first, then its ORIGINAL third-party URL,
+  // and `image` with both before `artwork`, which can be another thing's cover.
   //
-  // The raw tail is what keeps this an accelerator rather than a dependency:
+  // The raw URL is what keeps this an accelerator rather than a dependency:
   // if /api/art is undeployed, rate-limited, out of memory, or handed a format
   // sharp cannot decode, the `onError` ladder below falls straight through to
   // the URL the app used before the proxy existed. Dropping it would blank
@@ -182,10 +197,10 @@ function PodcastCoverImpl({
   // the other way round would leave the feature installed and inert. Both
   // shapes are pinned by `npm run check:art`.
   //
-  // `preferOriginal` swaps the two halves for the one surface that wants the
-  // published file rather than a still tile of it. The other half stays behind
-  // it either way, which is what makes both orders safe.
-  const net = useMemo(() => artCandidates(image, artwork, w, { preferOriginal }), [image, artwork, w, preferOriginal]);
+  // `preferOriginal` swaps the two for the one surface that wants the published
+  // file rather than a still tile of it. The other one stays behind it either
+  // way, which is what makes both orders safe.
+  const net = useMemo(() => artCandidates(image, artwork, w, { preferOriginal, smallFirst }), [image, artwork, w, preferOriginal, smallFirst]);
   // The feed's CURRENT cover, once a `repairGuid` row's addresses all failed.
   // After every stored address (they win while they load), before the grid
   // and the device's copy; an address already tried is not added twice.
@@ -338,7 +353,7 @@ function PodcastCoverImpl({
  * inputs had not changed.
  *
  * `image`, `artwork`, `localSrc`, `title`, `seed`, `className`, `w`, `fit`,
- * `lowPriority`, `preferOriginal`, `hold` and `repairGuid` are all strings, numbers or booleans, so the default shallow
+ * `lowPriority`, `preferOriginal`, `smallFirst`, `hold` and `repairGuid` are all strings, numbers or booleans, so the default shallow
  * comparison is exactly right here — there is no object or callback prop for a
  * caller to hand over a fresh reference of by accident, which is the usual way a
  * `memo` becomes decoration. A new prop has to keep that true.
