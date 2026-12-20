@@ -794,10 +794,17 @@ try {
   await shot(A, 'browse-failed-phone');
   listed.demuFails = false;
   await A.js(`(document.querySelector('[data-browse=demu] [data-browse-failed] button').click(), 1)`);
+  t.ok('TRY AGAIN keeps the focus in the sheet', await A.js(`document.activeElement === ${SHEET}`));
   t.ok('TRY AGAIN loads it', await A.until(`document.querySelectorAll('[data-browse=demu] [data-album-item]').length === 2`, 10000));
   t.equal('newest first', await titles('demu'), ['Nine Lives', 'Cut Off']);
   await A.js(`(${IN('demu', 'Nine Lives')}.querySelector('[data-add-album]').click(), 1)`);
   await A.until(`!!${IN('demu', 'Nine Lives')}.querySelector('[data-album-result]')`, 20000);
+  // An album that does not open says so on its own row.
+  const gone = ALBUMS[107]; delete ALBUMS[107];
+  await A.js(`(${IN('demu', 'Cut Off')}.querySelector('[data-album-row]').click(), 1)`);
+  t.ok('an album that does not open says so on its row', await A.until(`${IN('demu', 'Cut Off')}.querySelector('[data-open-error]')?.textContent === 'Could not open that album. Try again.'`, 15000));
+  t.equal('...and on no other', await A.js(`document.querySelectorAll('[data-open-error]').length`), 1);
+  ALBUMS[107] = gone;
   await goTab('NEW');
   t.equal('an album on both lists has one state', await btnOf('new', 'Nine Lives'), ['UNDO', 'UNDO: take 9 songs of Nine Lives out again']);
   await metrics(A, { ...PHONE, width: 320, height: 568 }); await wait(300);
