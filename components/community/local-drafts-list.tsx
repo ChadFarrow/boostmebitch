@@ -13,7 +13,7 @@ import { useApp } from '@/lib/store';
 import { storage, type PlaylistDraftSlot } from '@/lib/storage';
 import { MIN_SONGS } from '@/lib/community/rules';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isNewDraftSlot, moveGuestDefaultDraft, moveGuestNewDrafts, nostrDraftD } from '@/lib/community/local-drafts';
+import { dropLocalDraft, isNewDraftSlot, moveGuestDefaultDraft, moveGuestNewDrafts, nostrDraftD } from '@/lib/community/local-drafts';
 
 interface DraftRow {
   /** Whose slot: an npub, or null for the signed-out `:guest` one. */
@@ -97,7 +97,7 @@ export function LocalDraftsList({ onRows }: { onRows?: (n: number) => void } = {
                     type="button"
                     className="btn-mini"
                     onClick={() => {
-                      storage.playlistDraft.clear(r.npub, r.slot === 'default' ? undefined : r.slot);
+                      dropLocalDraft(r.npub, r.slot === 'default' ? undefined : r.slot);
                       setConfirm(null);
                       setReload((n) => n + 1);
                     }}

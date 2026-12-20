@@ -12,7 +12,7 @@
 // list (an unplaceable track must stay).
 
 import {
-  closedService, itemOnClosedHost, normTitle, pickLiveTwin, movedCandidates, matchTracks, planSwap, mergeResolvedRow,
+  closedService, itemOnClosedHost, songCannotPlay, normTitle, pickLiveTwin, movedCandidates, matchTracks, planSwap, mergeResolvedRow,
   movedFooterKind, permanentMoveTarget, pickMovedEntry,
 } from '../lib/moved-feeds.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -51,6 +51,12 @@ check('only the cover on a closed host', itemOnClosedHost({ image: 'https://medi
 check('only the feed cover on a closed host', itemOnClosedHost({ feedImage: 'https://media.rssblue.com/podcasts/w/cover.jpg' }), true);
 check('a live item', itemOnClosedHost({ enclosureUrl: 'https://feeds.fountain.fm/x/a.mp3', image: 'https://feeds.fountain.fm/x/c.jpg' }), false);
 check('nothing known', itemOnClosedHost({}), false);
+
+console.log('songCannotPlay (Add songs leaves these out)');
+check('the file on a closed host', songCannotPlay({ enclosureUrl: 'https://op3.dev/e/media.rssblue.com/a.mp3' }), true);
+check('only its cover known, on a closed host', songCannotPlay({ image: 'https://media.rssblue.com/c.jpg' }), true);
+check('it moved: the file is live, the old cover is not', songCannotPlay({ enclosureUrl: 'https://feeds.fountain.fm/a.mp3', image: 'https://media.rssblue.com/c.jpg' }), false);
+check('nothing known', songCannotPlay({}), false);
 
 console.log('normTitle');
 check('punctuation does not split a title', normTitle('Mr. Videoman') === normTitle('Mr Videoman'), true);
