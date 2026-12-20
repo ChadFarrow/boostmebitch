@@ -94,10 +94,13 @@ export function AddSongsBrowse({ source, hidden, row }: {
       </div>
       <p className="mt-2 text-xs text-muted">{about} Open an album to pick songs.</p>
       {load.status === 'loading' && <p className="mt-3 text-sm text-muted" role="status">Loading {what}…</p>}
+      {/* The press takes this button away, so it hands focus to the sheet first: with focus
+          on the page, the sheet hears neither Tab nor Escape. Not to the filter box, which
+          would open a phone's keyboard. */}
       {load.status === 'failed' && (
         <p className="mt-3 flex flex-wrap items-center gap-3 text-sm text-muted" role="alert" data-browse-failed>
           Could not load {what}.
-          <button type="button" className="btn-mini min-h-[44px] sm:min-h-8" onClick={() => void fetchList()}>TRY AGAIN</button>
+          <button type="button" className="btn-mini min-h-[44px] sm:min-h-8" onClick={(e) => { e.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true }); void fetchList(); }}>TRY AGAIN</button>
         </p>
       )}
       {load.status === 'loaded' && sorted.length === 0 && (
