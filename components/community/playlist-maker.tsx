@@ -301,7 +301,7 @@ export function PlaylistMaker() {
   const owner = npub ?? GUEST;
   const ready = formOwner === owner;
   // "Also send to Nostr": one value with the switch on "Posting to Nostr" (lib/use-nostr-send.ts).
-  const [sendOn, setSendOn] = useNostrSend('playlists', npub);
+  const [sendOn, setSendOn, sendVisitOnly] = useNostrSend('playlists', npub);
   // Where the box shows: an account's RSS playlist, new or its own edit. Not signed out, not
   // under the browser's own key, not a Nostr-only playlist (that is its own choice above).
   const boxShown = NOSTR_SEND.offered && !!identity && !storeOff && !nostrEdit
@@ -844,7 +844,7 @@ export function PlaylistMaker() {
       if (!m.nostrDraftFits(v.draft)) {
         setNote(nostrEdit
           ? 'This playlist is too large for one Nostr event (about 300 songs). Remove some songs, then SAVE.'
-          : 'This playlist is too large for one Nostr event (about 300 songs). Remove some songs, or publish it as an RSS feed and Nostr.');
+          : 'This playlist is too large for one Nostr event (about 300 songs). Remove some songs, or publish it as an RSS feed.');
         return;
       }
       const sentFrom = draftId;
@@ -1093,12 +1093,14 @@ export function PlaylistMaker() {
   const removeBtn = (id: string) => (
     <button type="button" className="btn-inline" onClick={() => setConfirmRemove(id)}>REMOVE IT FROM NOSTR</button>
   );
-  const mirrorLine = mirror && mirror.state !== 'none' ? (
+  // A REMOVE IT FROM NOSTR that found nothing still answers the press.
+  const mirrorLine = mirror && (mirror.state !== 'none' || mirror.removeOnly) ? (
     <p role="status" className="mb-4 max-w-xl text-xs leading-relaxed text-bone/80" data-testid="nostr-copy" data-state={`${mirror.op}-${mirror.state}`}>
       {mirror.op === 'delete' ? (
         mirror.removeOnly ? (
           mirror.state === 'sending' ? 'Removing it from Nostr…'
             : mirror.state === 'sent' ? 'It was removed from Nostr. The playlist and its feed stay here.'
+            : mirror.state === 'none' ? 'It was not on Nostr, so nothing was sent.'
             : mirror.state === 'unknown' ? <>Not every relay answered, so nothing was removed. <button type="button" className="btn-inline" onClick={() => void dropNostrCopy(mirror.id, { removeOnly: true, unread: 'delete' })}>REMOVE IT ANYWAY</button></>
             : <>It was not removed from Nostr. {mirror.why} <button type="button" className="btn-inline" onClick={() => void dropNostrCopy(mirror.id, { removeOnly: true, unread: 'delete' })}>RETRY</button></>
         ) : mirror.state === 'sending' ? (NOSTR_PLAYLIST_POINTERS_ON ? 'Telling Nostr apps that this playlist is deleted…' : 'Deleting the Nostr copy…')
@@ -1385,7 +1387,10 @@ export function PlaylistMaker() {
           <label className="mb-3 flex min-h-[24px] cursor-pointer items-start gap-2 text-sm" data-testid="nostr-send">
             <input type="checkbox" checked={sendOn} onChange={(e) => setSendOn(e.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-nostr" />
             <span>Also send to Nostr
-              <span className="block text-xs text-muted">{sendOn ? NOSTR_SEND.sends : 'Off: it is saved on this site only.'}</span>
+              <span className="block text-xs text-muted">
+                {sendOn ? NOSTR_SEND.sends : 'Off: it is saved on this site only.'}
+                {sendVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
+              </span>
             </span>
           </label>
         )}
@@ -1513,7 +1518,7 @@ export function PlaylistMaker() {
                 ? 'A delete goes to the relays. Most apps then stop showing it; an app that already has it can keep a copy.'
                 : 'Its feed address stops working. This cannot be undone.'}
               {/* Said BEFORE the press: the delete of the entry is signed with the user's key. */}
-              {!nostrEdit && NOSTR_SEND.offered && identity && signAs === 'account' && entryHere !== 'not-on-nostr'
+              {!nostrEdit && NOSTR_SEND.offered && identity && signAs === 'account'
                 && ' If it is on Nostr, a delete signed with your key goes there too.'}
             </p>
             <div className="mt-4 flex gap-2">

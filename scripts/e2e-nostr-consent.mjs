@@ -1,5 +1,5 @@
 // What this app signs and posts to Nostr, and that the person asked for it
-// (docs/nostr-consent.md holds the table this run proves).
+// (docs/nostr.md, "What this app signs, and who asked", holds the table this run proves).
 //
 // A fake signer LOGS each call (method, kind, `d`) and can REFUSE one kind. The run then
 // asks, for each flow: was the signer asked, how many times, for what, and what reached the
@@ -296,6 +296,14 @@ const PARTS = {
     await closeMenu();
     await openNew('Consent three');
     t.equal('...and stays off after a reload', await js(`${BOX}?.checked`), false);
+
+    // A browser that does not keep the choice (a full or blocked store) says so beside the box.
+    await js(`(() => { const real = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('bmb:nostr_send')) throw new DOMException('full', 'QuotaExceededError'); return real.call(this, k, v); };
+      return 1; })()`);
+    await click(BOX);
+    t.ok('a choice this browser did not keep says "this visit only"', await waitFor(`/this visit only/.test(document.querySelector('[data-testid=nostr-send]')?.innerText ?? '')`, 5000));
+    t.equal('...and holds for this visit', await js(`${BOX}?.checked`), true);
   },
 
   // ---- an edit of a playlist that is on Nostr already ---------------------------------------------
@@ -343,6 +351,17 @@ const PARTS = {
     r = await press();
     t.equal('SAVE with the box on puts it back', [r.kinds, await js(MIRROR)], [[27235, PLAYLIST], 'point-sent']);
     t.ok('...later than the delete', pointers()[0].created_at > onRelay(5, user.pk)[0].created_at);
+
+    // The entry went away after the form read it (another app removed it): REMOVE still answers.
+    await openEdit(two);
+    await waitFor(`${ENTRY} === 'on-nostr'`, 15000);
+    for (const [id, e] of relay.events) if (e.kind === PLAYLIST && e.pubkey === user.pk) relay.events.delete(id);
+    calls.length = 0;
+    await click(buttonWith('/^REMOVE IT FROM NOSTR$/'));
+    await waitFor(`/Remove it from Nostr\\?/.test(${DIALOG}?.textContent ?? '')`, 5000);
+    await click(buttonWith('/^REMOVE$/', DIALOG));
+    t.ok('REMOVE of an entry that is gone says it was not on Nostr', await waitFor(`${MIRROR} === 'delete-none'`, 20000));
+    t.equal('...and signs nothing', signs(), []);
   },
 
   // ---- DELETE --------------------------------------------------------------------------------------
@@ -645,6 +664,10 @@ const PARTS = {
       await openPosting();
       await js(`(() => { ${SWITCH}?.scrollIntoView({ block: 'center' }); return 1; })()`);
       await shoot(`posting${sfx}`, '"Posting to Nostr": the new block "Also send to Nostr" with the Playlists switch (same value as the box), and the two last lines on what goes out by itself and what only at a press', '[data-menu-screen=posting]');
+      await click(SWITCH);
+      t.equal(`${theme}: the switch on`, await js(`${SWITCH}?.getAttribute('aria-checked')`), 'true');
+      await js(`(() => { ${SWITCH}?.scrollIntoView({ block: 'center' }); return 1; })()`);
+      await shoot(`posting-on${sfx}`, 'The Playlists switch ON: its value line is the longest text of the row', '[data-menu-screen=posting]');
       await closeMenu();
     }
   },

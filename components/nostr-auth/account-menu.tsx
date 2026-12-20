@@ -301,7 +301,7 @@ function postingSummary(identity: NostrIdentity): string {
  * that type's SAVE (`useNostrSend`), so a change here shows in an open form at once.
  */
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
-  const [on, setOn] = useNostrSend(type.id, npub);
+  const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
   return (
     <MenuRowFrame
       id={`send-${type.id}`}
@@ -311,7 +311,8 @@ function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTyp
       data={{ 'data-nostr-send': type.id }}
       glyph={type.glyph}
       label={type.label}
-      value={on ? type.sends : 'Off: saved on this site only.'}
+      value={`${on ? type.sends : 'Off: saved on this site only.'}${visitOnly ? ' This visit only: this browser did not keep it.' : ''}`}
+      valueWarn={visitOnly}
       trailing={<OnOffBox on={on} />}
     />
   );
