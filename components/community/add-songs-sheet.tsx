@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useApp } from '@/lib/store';
 import { ModalShell } from '@/components/modal-shell';
@@ -18,16 +18,25 @@ import { albumAddText, type AddSongsOutcome, type PlaylistSong } from '@/lib/com
 import type { DraftSong } from '@/lib/community/local-drafts';
 import { ALBUM_CUT_LINE, albumRefusal, albumTarget, checkAlbumTarget, type AlbumTarget } from './save-to-playlist';
 import { CannotAddList, allRefused } from './cannot-add';
+import { AddSongsBrowse, type BrowseExtra, type BrowseSource } from './add-songs-browse';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /** What the maker keeps for a song so its row has words and a picture. */
 export type SongLabel = { title: string; artist?: string; image?: string };
 
-type Tab = 'search' | 'favorites';
+type Tab = 'search' | BrowseSource | 'favorites';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'search', label: 'SEARCH' },
+  { id: 'new', label: 'NEW' },
+  { id: 'demu', label: 'DEMU' },
   { id: 'favorites', label: 'FAVORITES' },
 ];
+
+/** Where the opened album's back button goes, by the tab it was opened from. */
+const BACK: Record<Tab, string> = { search: '← RESULTS', new: '← NEW', demu: '← DEMU', favorites: '← BACK' };
+
+/** An opened album. `id`: the row it was opened from, so the two show one state. */
+type Opened = { id: number; podcast: Podcast; episodes: Episode[]; truncated: boolean };
 
 const ROW_BTN = 'btn-mini min-w-[5.5rem] min-h-[44px] sm:min-h-0 shrink-0';
 const NO_ROWS: FavoriteEpisode[] = [];
@@ -128,8 +137,10 @@ function AlbumAddStatus({ add, className = '' }: { add?: AlbumAdd; className?: s
   );
 }
 
-function AddAlbumButton({ title, count, add, undo, onPress, onUndo }: {
+function AddAlbumButton({ title, count, single, add, undo, onPress, onUndo }: {
   title: string; count?: number; add?: AlbumAdd;
+  /** One track, as Podcast Index counts it: the button says + ADD. The press is the same. */
+  single?: boolean;
   /** How many songs of this press are still in the playlist. */
   undo: number; onPress: () => void; onUndo: () => void;
 }) {
@@ -145,10 +156,10 @@ function AddAlbumButton({ title, count, add, undo, onPress, onUndo }: {
       aria-disabled={busy}
       onClick={() => { if (busy) return; if (!added) onPress(); else if (settled()) onUndo(); }}
       // The visible words come first in the name (WCAG 2.5.3).
-      aria-label={added ? `UNDO: take ${undo === 1 ? '1 song' : `${undo} songs`} of ${title} out again` : `+ ADD ALL ${count ? `${count} ` : ''}songs of ${title}`}
+      aria-label={added ? `UNDO: take ${undo === 1 ? '1 song' : `${undo} songs`} of ${title} out again` : single ? `+ ADD ${title}` : `+ ADD ALL ${count ? `${count} ` : ''}songs of ${title}`}
       data-add-album
     >
-      {added ? 'UNDO' : busy ? '…' : count ? `+ ADD ALL ${count}` : '+ ADD ALL'}
+      {added ? 'UNDO' : busy ? '…' : single ? '+ ADD' : count ? `+ ADD ALL ${count}` : '+ ADD ALL'}
     </button>
   );
 }
@@ -199,9 +210,12 @@ export function AddSongsSheet({ songs, onAdd, onRemove, onAddAlbum, onLate, onCl
   const [albums, setAlbums] = useState<Podcast[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState(false);
-  const [album, setAlbum] = useState<{ podcast: Podcast; episodes: Episode[]; truncated: boolean } | null>(null);
+  // One opened album for each tab, so a look at another tab does not close it.
+  const [opened, setOpened] = useState<Partial<Record<Tab, Opened>>>({});
+  const album = opened[tab] ?? null;
   const [opening, setOpening] = useState<number | null>(null);
-  const [openError, setOpenError] = useState<string | null>(null);
+  // On the row that was pressed: a list can be long, and its top is then off the screen.
+  const [openError, setOpenError] = useState<{ id: number; text: string } | null>(null);
   const secret = useMemo(() => looksLikeSecretKey(q), [q]);
 
   // A generation counter: clearTimeout cannot reach a request already in flight, so a slow answer for
@@ -233,17 +247,55 @@ export function AddSongsSheet({ songs, onAdd, onRemove, onAddAlbum, onLate, onCl
     return () => clearTimeout(timer);
   }, [q, secret]);
 
+  // ---- NEW AND DEMU: mounted at the first visit, then kept (`AddSongsBrowse`) --------
+  const [visited, setVisited] = useState<BrowseSource[]>([]);
+
+  // ---- THE PLACE IN EACH VIEW ---------------------------------------------------
+  // The sheet is ONE scroll box for every tab and every opened album. Each view keeps its
+  // place: back from an album opened at row 200 is row 200. Read before the change, never
+  // in an effect's cleanup: the shorter view has cut `scrollTop` down by then.
+  const headRef = useRef<HTMLDivElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const box = () => headRef.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
+  const places = useRef<Record<string, number>>({});
+  const view = `${tab}:${album ? album.id : 'list'}`;
+  const shownView = useRef(view);
+  const keepPlace = () => { places.current[shownView.current] = box()?.scrollTop ?? 0; };
+  useLayoutEffect(() => {
+    const from = shownView.current;
+    if (from === view) return;
+    shownView.current = view;
+    const b = box();
+    if (!b) return;
+    b.scrollTop = places.current[view] ?? 0;
+    // The pressed control is gone, and focus with it: to the back button, or to the row
+    // the album was opened from. Only a LOST focus is moved: after a tap on an iPhone
+    // focus is still on the sheet, and a script focus there draws a ring.
+    if (b.contains(document.activeElement)) return;
+    const row = from.startsWith(`${tab}:`) ? b.querySelector<HTMLElement>(`[data-browse="${tab}"] [data-album-row="${from.split(':')[1]}"], [data-results] [data-album-row="${from.split(':')[1]}"]`) : null;
+    (backRef.current ?? row ?? b).focus({ preventScroll: true });
+  }, [view, tab]);
+  function changeTab(next: Tab) {
+    keepPlace();
+    setOpenError(null);
+    if (next === 'new' || next === 'demu') setVisited((v) => (v.includes(next) ? v : [...v, next]));
+    setTab(next);
+  }
+
   async function openAlbum(p: Podcast) {
+    const from = tab;
+    const fail = (text: string) => setOpenError({ id: p.id, text });
     setOpening(p.id); setOpenError(null);
     try {
       const res = await loadFeed(p.id > 0 ? { feedId: p.id } : { feedUrl: p.url ?? '' });
-      if (!res.podcast || !res.episodes) { setOpenError('Could not open that album. Try again.'); return; }
-      if (!isMusicMedium(res.podcast)) { setOpenError('That feed is not a music album.'); return; }
-      setAlbum({ podcast: res.podcast, episodes: res.episodes, truncated: !!res.truncated });
-      setOpenId(p.id);
-      setOpenError(null);
+      if (!res.podcast || !res.episodes) { fail('Could not open that album. Try again.'); return; }
+      if (!isMusicMedium(res.podcast)) { fail('That feed is not a music album.'); return; }
+      // The person may have gone to another tab while it loaded: that tab stays as it is.
+      if (shownView.current === `${from}:list`) keepPlace();
+      places.current[`${from}:${p.id}`] = 0;
+      setOpened((o) => ({ ...o, [from]: { id: p.id, podcast: res.podcast!, episodes: res.episodes!, truncated: !!res.truncated } }));
     } catch {
-      setOpenError('Could not open that album. Try again.');
+      fail('Could not open that album. Try again.');
     } finally {
       setOpening(null);
     }
@@ -254,7 +306,6 @@ export function AddSongsSheet({ songs, onAdd, onRemove, onAddAlbum, onLate, onCl
   // sheet does not stop an add under way: it ends in the maker's list, all or nothing.
   const [albumAdds, setAlbumAdds] = useState<Record<number, AlbumAdd>>({});
   const adding = useRef<Set<number>>(new Set());
-  const [openId, setOpenId] = useState<number | null>(null);
   async function addWholeAlbum(id: number, title: string, load: () => Promise<AlbumTarget | string>) {
     // Read synchronously: a second press before the re-render must not check twice.
     if (adding.current.has(id)) return;
@@ -339,9 +390,37 @@ export function AddSongsSheet({ songs, onAdd, onRemove, onAddAlbum, onLate, onCl
   const signedIn = useApp((s) => !!s.identity);
   const albumGuid = album?.podcast.podcastGuid;
   const wholeAlbum = useMemo(() => (album ? albumTarget(album.podcast, album.episodes, album.truncated) : null), [album]);
+  /** One album of SEARCH, NEW or DEMU: the row opens it, the button beside it adds all of it. */
+  const albumRow = (p: Podcast, extra?: BrowseExtra) => (
+    <li key={p.id} data-album-item>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left min-h-11"
+          onClick={() => openAlbum(p)}
+          disabled={opening !== null}
+          data-album-row={p.id}
+        >
+          <Thumb image={p.image} fallback={p.artwork} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm">{p.title}</span>
+            {p.author && <span className="block truncate text-xs text-muted">{p.author}</span>}
+            {extra?.detail && <span className="block truncate text-xs text-muted" data-album-detail>{extra.detail}</span>}
+          </span>
+          <span className="text-[11px] text-muted shrink-0">
+            {opening === p.id ? '…' : <><span className="hidden sm:inline">OPEN </span>›</>}
+          </span>
+        </button>
+        {/* A sibling of the row's own button, never inside it. */}
+        <AddAlbumButton title={p.title} single={extra?.single} add={albumAdd(p.id)} undo={stillIn(p.id).length} onUndo={() => undoAlbum(p.id)} onPress={() => void addWholeAlbum(p.id, p.title, () => loadAlbum(p))} />
+      </div>
+      {openError?.id === p.id && <p role="alert" className="pb-2 text-xs text-bone/80" data-open-error>{openError.text}</p>}
+      <AlbumAddStatus add={albumAdd(p.id)} className="pb-2" />
+    </li>
+  );
   return (
     <ModalShell onClose={onClose} label="Add songs" className="w-full max-w-2xl h-full" clearsPlayer={false}>
-      <div className="sticky top-0 z-10 bg-ink border-b border-bone/15 px-4 pt-3">
+      <div ref={headRef} className="sticky top-0 z-10 bg-ink border-b border-bone/15 px-4 pt-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="font-display text-xl">Add songs</h2>
@@ -350,7 +429,11 @@ export function AddSongsSheet({ songs, onAdd, onRemove, onAddAlbum, onLate, onCl
           </div>
           <button type="button" className="btn-bolt btn-compact shrink-0" onClick={onClose}>DONE</button>
         </div>
-        <UnderlineTabs tabs={TABS} active={tab} onChange={setTab} idBase="add-songs" className="mt-2 -mx-4 px-2 border-b-0" />
+        {/* The margin is on a box round the strip: its own `max-w-full` held it 32px short of
+            the sheet, and four tabs need that room at 390px. */}
+        <div className="mt-2 -mx-4">
+          <UnderlineTabs tabs={TABS} active={tab} onChange={changeTab} idBase="add-songs" className="px-2 border-b-0" />
+        </div>
       </div>
 
       <div className="px-4 pb-6 pt-3" {...tabPanelProps('add-songs', tab)}>
@@ -380,60 +463,39 @@ export function AddSongsSheet({ songs, onAdd, onRemove, onAddAlbum, onLate, onCl
                 That looks like a secret key. It was not sent. Never paste it into a search box.
               </p>
             )}
-            {openError && <p role="alert" className="mt-3 text-sm text-muted">{openError}</p>}
             {searching && <p className="mt-3 text-sm text-muted">Searching…</p>}
             {searchError && <p className="mt-3 text-sm text-muted">Search failed. Try again.</p>}
             {!searching && !searchError && albums && albums.length === 0 && (
               <p className="mt-3 text-sm text-muted">No albums found. Try another word.</p>
             )}
             {albums && albums.length > 0 && (
-              <ul className="mt-2 divide-y divide-bone/15" aria-label="Albums">
-                {albums.map((p) => (
-                  <li key={p.id} data-album-item>
-                    <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      className="flex min-w-0 flex-1 items-center gap-3 py-2 text-left min-h-11"
-                      onClick={() => openAlbum(p)}
-                      disabled={opening !== null}
-                      data-album-row
-                    >
-                      <Thumb image={p.image} fallback={p.artwork} />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm">{p.title}</span>
-                        {p.author && <span className="block truncate text-xs text-muted">{p.author}</span>}
-                      </span>
-                      <span className="text-[11px] text-muted shrink-0">
-                        {opening === p.id ? '…' : <><span className="hidden sm:inline">OPEN </span>›</>}
-                      </span>
-                    </button>
-                    {/* A sibling of the row's own button, never inside it. */}
-                    <AddAlbumButton title={p.title} add={albumAdd(p.id)} undo={stillIn(p.id).length} onUndo={() => undoAlbum(p.id)} onPress={() => void addWholeAlbum(p.id, p.title, () => loadAlbum(p))} />
-                    </div>
-                    <AlbumAddStatus add={albumAdd(p.id)} className="pb-2" />
-                  </li>
-                ))}
+              <ul className="mt-2 divide-y divide-bone/15" aria-label="Albums" data-results>
+                {albums.map((p) => albumRow(p))}
               </ul>
             )}
           </>
         )}
 
-        {tab === 'search' && album && (
+        {visited.map((source) => (
+          <AddSongsBrowse key={source} source={source} hidden={tab !== source || !!album} row={albumRow} />
+        ))}
+
+        {album && (
           <>
-            <button type="button" className="btn-mini" onClick={() => { setAlbum(null); setOpenError(null); }}>← RESULTS</button>
+            <button ref={backRef} type="button" className="btn-mini" onClick={() => { keepPlace(); setOpened((o) => ({ ...o, [tab]: undefined })); }} data-album-back>{BACK[tab]}</button>
             <h3 className="mt-3 truncate font-display text-lg">{album.podcast.title}</h3>
             {/* One song needs no "all": its own + ADD is below. */}
-            {openId !== null && (wholeAlbum?.songs.length ?? 0) + (wholeAlbum?.cannot.length ?? 0) > 1 && (
+            {(wholeAlbum?.songs.length ?? 0) + (wholeAlbum?.cannot.length ?? 0) > 1 && (
               <div className="mt-2">
                 <AddAlbumButton
                   title={album.podcast.title}
                   count={wholeAlbum?.songs.length}
-                  add={albumAdd(openId)}
-                  undo={stillIn(openId).length}
-                  onUndo={() => undoAlbum(openId)}
-                  onPress={() => void addWholeAlbum(openId, album.podcast.title, async () => albumTarget(album.podcast, album.episodes, album.truncated) ?? 'That feed is not a music album.')}
+                  add={albumAdd(album.id)}
+                  undo={stillIn(album.id).length}
+                  onUndo={() => undoAlbum(album.id)}
+                  onPress={() => void addWholeAlbum(album.id, album.podcast.title, async () => albumTarget(album.podcast, album.episodes, album.truncated) ?? 'That feed is not a music album.')}
                 />
-                <AlbumAddStatus add={albumAdd(openId)} className="mt-2" />
+                <AlbumAddStatus add={albumAdd(album.id)} className="mt-2" />
               </div>
             )}
             {album.episodes.length === 0 && <p className="mt-3 text-sm text-muted">This album has no songs.</p>}
