@@ -14,6 +14,7 @@ import { COMMUNITY_FEED_ORIGIN } from '@/lib/curated-playlists';
 import { useGuestKey } from '@/lib/community/use-guest-key';
 import { storage } from '@/lib/storage';
 import { BoltIcon } from '../icons';
+import { OwnZapInfo } from './own-zap-info';
 import { ZapTilePending } from './zap-tile-pending';
 // The maker's kind:0 read, shared with the clip page's ZAP (one copy).
 import { hintOf, readMaker, type MakerHint, type MakerRead } from './maker-read';
@@ -33,7 +34,9 @@ export function MakerZap({ podcast, maker }: { podcast: Podcast; maker: FeedNpub
     const h = hintOf(storage.profile.get(maker.pubkey));
     return h ? { pubkey: maker.pubkey, h } : null;
   });
-  const [open, setOpen] = useState(false);
+  // WHO pressed, not "open": with another account signed in since, neither dialog stays up,
+  // so the maker's info box can never turn into a payable one without a press.
+  const [openFor, setOpenFor] = useState<string | null>(null);
   const [rereading, setRereading] = useState(false);
 
   useEffect(() => {
@@ -63,23 +66,27 @@ export function MakerZap({ podcast, maker }: { podcast: Podcast; maker: FeedNpub
 
   const cur: MakerRead = read?.pubkey === maker.pubkey ? read.r : { state: 'reading' };
 
-  // The maker is the viewer: their account, or the guest key THIS browser holds
-  // (a guest-made playlist). Nothing to zap. `undefined` is the guest key still
-  // being read, so the tile waits rather than flashing on the maker's own page.
-  const self = identity?.pubkey === maker.pubkey || (guest != null && guest.pubkey === maker.pubkey);
+  // The maker is the viewer. By their ACCOUNT (`own`): the tile shows by the rule
+  // below, and a press opens `<OwnZapInfo>` (Chad, 2026-12-20), which names the address
+  // that was read and cannot pay. By the guest key THIS browser holds: no tile, as a guest key has no
+  // profile and so no address. `undefined` is the guest key still being read, so the
+  // tile waits rather than flashing on the guest's own page.
+  const own = identity?.pubkey === maker.pubkey;
+  const self = own || (guest != null && guest.pubkey === maker.pubkey);
   const curHint = hint?.pubkey === maker.pubkey ? hint.h : null;
   // Lit by the settled read, or EARLY by a hint while that read is still out.
   // A hint never outlives the read: once it lands, its answer alone decides.
   const lit = cur.state === 'found' || cur.state === 'unread' || (cur.state === 'reading' && !!curHint?.zappable);
-  const showTile = !self && guest !== undefined && lit;
+  // Only the maker is told "nobody can zap this": for a reader the tile goes away.
+  const off = own && cur.state === 'none';
+  const showTile = own ? lit || off : !self && guest !== undefined && lit;
   // The payee is named ONLY by the settled read. A hint can be stale (a cache
   // up to seven days old, a first answer that is not the newest), so until the
   // read lands the dialog says so and offers no Send.
   const payeePending = cur.state === 'reading';
   // Until the reads answer, the tile's place is held (`<ZapTilePending>`), so
   // the row does not reflow from three tiles to four under the reader's thumb.
-  // A signed-in maker is known at once and holds nothing.
-  const pending = !self && !showTile && (guest === undefined || cur.state === 'reading');
+  const pending = (own || !self) && !showTile && ((!own && guest === undefined) || cur.state === 'reading');
 
   async function onPress() {
     // A zap request is signed by the viewer's key. Signed out there is none, so
@@ -93,7 +100,7 @@ export function MakerZap({ podcast, maker }: { podcast: Podcast; maker: FeedNpub
       setRead({ pubkey: maker.pubkey, r });
       setRereading(false);
     }
-    setOpen(true);
+    setOpenFor(identity.pubkey);
   }
 
   const makerName = (cur.state === 'found' || cur.state === 'none' ? cur.name : undefined)
@@ -116,19 +123,24 @@ export function MakerZap({ podcast, maker }: { podcast: Podcast; maker: FeedNpub
           onClick={() => { void onPress(); }}
           disabled={rereading}
           className="tile disabled:opacity-50"
-          title={identity ? 'Zap the maker of this playlist (NIP-57)' : 'Sign in to zap the maker of this playlist'}
-          aria-label="Zap the maker of this playlist"
-          data-playlist-zap
+          title={off ? 'Nobody can zap this playlist: see why' : own ? 'Where zaps for your playlist go' : identity ? 'Zap the maker of this playlist (NIP-57)' : 'Sign in to zap the maker of this playlist'}
+          // The visible word comes first in the name (WCAG 2.5.3).
+          aria-label={off ? 'ZAP OFF: see why' : own ? 'ZAP: see where zaps for your playlist go' : 'Zap the maker of this playlist'}
+          data-playlist-zap={off ? 'off' : own ? 'own' : ''}
         >
-          <BoltIcon className="text-bolt" />
-          {rereading ? '…' : 'ZAP'}
+          <BoltIcon className={off ? 'text-muted' : 'text-bolt'} />
+          {rereading ? '…' : off ? 'ZAP OFF' : 'ZAP'}
         </button>
       )}
-      {open && identity && (
+      {own && openFor === maker.pubkey && (
+        <OwnZapInfo read={cur} playlistTitle={podcast.title} onClose={() => setOpenFor(null)} />
+      )}
+      {/* `!self` here too, beside the tile's own gate: nobody pays themselves. */}
+      {!self && identity && openFor === identity.pubkey && (
         <ZapDialog
           recipient={{ pubkey: maker.pubkey, npub: maker.npub, name: makerName, lud16, lud06 }}
           identity={identity}
-          onClose={() => setOpen(false)}
+          onClose={() => setOpenFor(null)}
           // The receipt names the playlist: the recipient's server mirrors the
           // NIP-73 pairs onto it, and that is the only place it says what for.
           // The hint is the one a boost's summary receipt signs for a song from

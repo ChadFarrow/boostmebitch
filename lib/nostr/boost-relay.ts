@@ -6,7 +6,7 @@
  * instead of when its collector finds it on another relay (Chad, 2026-12-19).
  *
  * NEVER put it in `DEFAULT_RELAYS`. Its write policy (github.com/ReedBTC/onlyboosts,
- * relay/policy/policy.py) refuses ordinary notes, reposts, clips, playlists (30333)
+ * relay/policy/policy.py) refuses ordinary notes, reposts, clips, playlists (32333)
  * and every zap receipt but the OnlyBoosts bot's, so each of those would carry a
  * relay that always says no. A REPLY to a podcast note it would take, and keep as a
  * boost: the inherited `i` tag and the `e` tag are all that it asks for (measured with
