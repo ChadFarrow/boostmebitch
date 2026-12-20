@@ -26,13 +26,21 @@
 //      still opens the half, of the favorites AND of the mute list: the cap
 //      was 10 s, and the notice said the signer "couldn't open" a list the user
 //      had just approved. One decrypt per list, no second prompt.
+//   5. Amber with `list_unlock` set: the unattended decrypt is refused before
+//      it leaves the page, for the favorites half (NIP-44) AND the mute list's
+//      NIP-04 half, and both notices say "wasn't opened on load", never
+//      "couldn't open". No Amber intent is opened. The refusal needs no phone.
+//   6. A list another app rewrote as `visibility: public` with the private
+//      half gone: the question offers no "restore them" (a restore would
+//      publish the private entries as plaintext tags) and says why; nothing is
+//      published.
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
-import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
 const APP = localAppUrl('http://localhost:3000');
 const ONLY = (process.argv.find((a) => a.startsWith('--only=')) ?? '').slice(7).split(',').filter(Boolean);
@@ -315,6 +323,92 @@ if (runs(4)) {
   check('...with no mute decrypt failure in the console', pageLog.some((l) => /\[mutes\] nip44 decrypt failed/.test(l)), false);
   check('two decrypts in all, one per list', seen.filter((m) => m === 'nip44_decrypt').length, 2);
   relayWs.close();
+}
+
+// The mute notice lives in the account menu, so it is read there.
+async function muteNotice() {
+  const MENU = `[...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || ''))`;
+  if (!await js(`!!${MENU}`)) {
+    const n = await js(`document.querySelectorAll('button[aria-haspopup="menu"]').length`);
+    for (let i = 0; i < n && !await js(`!!${MENU}`); i += 1) {
+      await js(`(() => { const b = document.querySelectorAll('button[aria-haspopup="menu"]')[${i}]; if (b) b.click(); return 1; })()`);
+      await wait(400);
+    }
+  }
+  return js(`(() => { const m = ${MENU}; if (!m) return 'THE ACCOUNT MENU WOULD NOT OPEN';
+    const el = [...m.querySelectorAll('[role="status"]')].find((e) => /mute/i.test(e.textContent || ''));
+    return el ? el.textContent.replace(/\s+/g, ' ').trim() : null; })()`);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(5)) {
+  console.log('\n--- 5. Amber with list_unlock set: refused before it is sent, said as withheld ---');
+  const T5 = now() - 300;
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS.slice(0, 2)), createdAt: T5 });
+  for (const [id, e] of events) if (e.kind === 10000) events.delete(id);
+  const mutes = finalizeEvent({
+    kind: 10000, created_at: T5, tags: [['p', '1'.repeat(64)]],
+    content: await nip04.encrypt(sk, pk, JSON.stringify([['p', '3'.repeat(64)]])),
+  }, sk);
+  events.set(mutes.id, mutes);
+  // Any navigation away from the app is an Amber intent (`intent:` or
+  // `nostrsigner:`): the decrypt left the page.
+  const away = [];
+  page.on((m) => {
+    if (m.method !== 'Page.frameRequestedNavigation' && m.method !== 'Page.frameScheduledNavigation') return;
+    const u = m.params.url || '';
+    if (!u.startsWith(APP)) away.push(u.slice(0, 40));
+  });
+  await send('Page.navigate', { url: APP }); await wait(1500);
+  await js(`(() => { localStorage.clear();
+    localStorage.setItem('e2e:no-ext', '1');
+    localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
+    localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
+    localStorage.setItem('bmb:signer', 'amber');
+    localStorage.setItem('bmb:list_unlock:' + ${JSON.stringify(npub)}, '1');
+    return 1; })()`);
+  pageLog.length = 0;
+  calls.length = 0;
+  await send('Page.navigate', { url: APP });
+  const favShown = await untilAsync(async () => /favorites/i.test((await notice()) ?? ''), 25000);
+  const fav = await notice();
+  console.log(`        favorites: ${fav}`);
+  check('the favorites notice is up', favShown, true);
+  check('...and says "weren\'t opened on load"', /weren.t opened on load/.test(fav ?? ''), true);
+  check('...not "couldn\'t open"', /couldn.t open/.test(fav ?? ''), false);
+  await wait(4000);
+  const mute = await muteNotice();
+  console.log(`        mutes: ${mute}`);
+  check('the mute notice says "wasn\'t opened on load"', /wasn.t opened on load/.test(mute ?? ''), true);
+  check('...not "couldn\'t open"', /couldn.t open/.test(mute ?? ''), false);
+  check('no Amber intent was opened', away, []);
+  check('no decrypt failure in the console', pageLog.some((l) => /decrypt failed/.test(l)), false);
+  check('the extension stand-in was asked nothing', calls, []);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(6)) {
+  console.log('\n--- 6. Rewritten as public: no "restore them", nothing published ---');
+  const T6 = now() - 3000;
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS), createdAt: T6 });
+  await send('Page.navigate', { url: APP }); await wait(1500);
+  await js(bootstrap());
+  await send('Page.navigate', { url: APP });
+  check('the device claims the five, privately',
+    await untilAsync(async () => (await privateClaims()) === 5, 20000), true);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], createdAt: T6 + 60 });
+  const before = published.length;
+  await send('Page.navigate', { url: APP });
+  const asked = await untilAsync(async () => /no longer in your list on Nostr/.test((await notice()) ?? ''), 20000);
+  const said = await notice();
+  console.log(`        notice: ${said}`);
+  check('the question is on screen', asked, true);
+  check('...saying the list is public now', /public now/.test(said ?? ''), true);
+  check('...with no "restore them"', await js(`(() => { const el = [...document.querySelectorAll('main [role="status"]')].find((e) => /no longer in your list/.test(e.textContent || '')); return !!el && [...el.querySelectorAll('button')].some((b) => /restore/.test(b.textContent || '')); })()`), false);
+  check('...and "remove them here"', await js(`(() => { const el = [...document.querySelectorAll('main [role="status"]')].find((e) => /no longer in your list/.test(e.textContent || '')); return !!el && [...el.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === 'remove them here'); })()`), true);
+  check('this device still holds all five', await cachedFeeds(), 5);
+  await wait(4000);
+  check('nothing was published', published.length, before);
 }
 
 relay.close?.();

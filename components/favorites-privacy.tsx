@@ -95,7 +95,7 @@ function refusalReason(reason: Extract<FavoritesCycleOutcome, { kind: 'refused' 
           + 'in the notice on the favorites page'
         : reason === 'private-missing'
           ? 'your list on Nostr is missing private favorites this device still has, so it waits '
-            + 'for your answer in the notice on the favorites page'
+            + 'for your answer to the question about them'
           : 'your relays did not confirm the list, so the app wrote nothing over it';
 }
 

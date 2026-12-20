@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import {
-  hydrateFavorites, keepFavoritesOnRelays, removePrivateFavoritesHere, restorePrivateFavorites, syncFavoritesNow,
+  favoritesMode, hydrateFavorites, keepFavoritesOnRelays, removePrivateFavoritesHere, restorePrivateFavorites, syncFavoritesNow,
 } from '@/lib/nostr';
 import { resetPiBreaker } from '@/lib/podcast-meta';
 
@@ -119,15 +119,27 @@ export function FavoritesSyncNotice() {
   // back (RESTORE, the safe answer, first) or let them go here too. Another
   // app that rewrote the list without carrying its encrypted half writes
   // these bytes, and so does a delete-all made elsewhere, so nothing guesses.
+  //
+  // RESTORE ONLY INTO A PRIVATE LIST. The restore is an ordinary cycle, which
+  // publishes into the half the mode names, and a list another app rewrote as
+  // `visibility: public` has already moved the mode to public by the time this
+  // renders (`seedFavoritesMode`). Restoring there would publish these PRIVATE
+  // entries as plaintext tags. So the notice says where things stand and offers
+  // the removal only; the entries stay on this device until the user answers,
+  // and switching to Private in "Your favorites" restores them encrypted.
   if (reason === 'private-missing' && count?.removed !== undefined) {
     const removed = count.removed;
     const plural = removed === 1 ? 'favorite' : 'favorites';
+    const missing = `⚠ ${removed} private ${plural} on this device ${removed === 1 ? 'is' : 'are'} no longer in your list on Nostr.`;
+    const privateList = favoritesMode(identity.npub) === 'private';
     return (
       <QuestionNotice
-        message={`⚠ ${removed} private ${plural} on this device ${removed === 1 ? 'is' : 'are'} no longer in your list on Nostr. Another app may have removed them.`}
+        message={privateList
+          ? `${missing} Another app may have removed them.`
+          : `${missing} Your list is public now, so they are not put back there. Switch to Private in "Your favorites" first to put them back encrypted.`}
         busy={retrying}
         actions={[
-          { label: 'restore them', run: () => restorePrivateFavorites(identity) },
+          ...(privateList ? [{ label: 'restore them', run: () => restorePrivateFavorites(identity) }] : []),
           { label: 'remove them here', run: () => removePrivateFavoritesHere(identity, removed) },
         ]}
         setBusy={setRetrying}

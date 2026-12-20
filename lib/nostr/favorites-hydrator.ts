@@ -1001,6 +1001,11 @@ export async function keepFavoritesOnRelays(identity: NostrIdentity): Promise<vo
  * so a public removal another app made is still honoured.
  */
 export async function restorePrivateFavorites(identity: NostrIdentity): Promise<void> {
+  // Only into a PRIVATE list: the cycle publishes into the half the mode names,
+  // and in a public list these entries would go out as plaintext tags. The
+  // notice offers this only in private mode; this is the backstop for a stale
+  // render, and the question stays on screen.
+  if (favoritesMode(identity.npub) !== 'private') return;
   const b = storage.favBaseline.get(identity.npub);
   storage.favBaseline.set(identity.npub, { ...b, privateFeeds: [], privateItems: [] });
   await hydrateFavorites(identity, 'user-initiated');
