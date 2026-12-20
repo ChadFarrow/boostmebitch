@@ -323,6 +323,10 @@ checkCandidates(
   const passes = (f) => /^\s*smallFirst$/m.test(readFileSync(new URL(`../components/${f}`, import.meta.url), 'utf8'));
   compare('the surfaces beside the audio pass smallFirst',
     ['player.tsx', 'fullscreen-player.tsx', 'live-played-tracks.tsx'].filter((f) => !passes(f)), []);
+  // A show whose `artwork` equals its `image` carries no `artwork`, so without
+  // this the big cover had no second small copy and fetched the original.
+  compare('the big cover always has the show\'s cover behind the track\'s',
+    readFileSync(new URL('../components/fullscreen-player.tsx', import.meta.url), 'utf8').includes('artwork={podcast.artwork || podcast.image}'), true);
 }
 
 // ---------------------------------------------------------------------------

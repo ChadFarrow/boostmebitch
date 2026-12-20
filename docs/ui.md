@@ -2136,7 +2136,10 @@ and a wrong cover names the wrong record.
 **`smallFirst` keeps the old order on the surfaces beside the playing audio**:
 the now-playing tile, the big cover while the art gate is shut, and the live
 show's played tracks. A full-size original on the enclosure's connection can
-stop the sound. Do not pass it on a list row. Pinned by `check:art` (the orders,
+stop the sound. Do not pass it on a list row whose `artwork` is another thing's
+cover. `add-songs-sheet.tsx` passes it for its album rows: both pictures there
+are the same album's, and `<RowThumb>` has two slots, so the default order would
+drop the second picture. Pinned by `check:art` (the orders,
 the three surfaces, 5000 x 5000 against 5000 x 5001), `e2e:artgif` section 4 (the
 two real files) and `e2e:coverladder` section 2 (the rung a browser lands on).
 

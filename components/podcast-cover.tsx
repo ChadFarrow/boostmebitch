@@ -141,7 +141,7 @@ function PodcastCoverImpl({
    * over 12 MB or 25 MP, and that download on the enclosure's connection can
    * stop the sound. There the show's small cover is the better failure.
    *
-   * Nowhere else: on a list row it is the wrong record's cover
+   * On no other `<PodcastCover>`: on a list row it is the wrong record's cover
    * (`artCandidates` in lib/util.ts, 2026-12-20).
    */
   smallFirst?: boolean;
