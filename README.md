@@ -404,7 +404,7 @@ We emit the boostagram in TLV `7629169` only — never a separate `696969` sende
 wss://relay.damus.io · wss://relay.primal.net · wss://nos.lol · wss://relay.fountain.fm
 ```
 
-Every boost note also goes to `wss://relay.onlyboosts.social`, a relay for boosts only, beside that set: it is not counted and nothing waits for it. A `bmb:relays` override leaves it out for a note signed with your own key.
+Every boost note also goes to `wss://relay.onlyboosts.social`, a relay for boosts only, and to `wss://chadf.nostr1.com`, the owner's relay, which takes whitelisted keys only. Both are beside that set: they are not counted and nothing waits for them. A `bmb:relays` override leaves them out for a note signed with your own key.
 
 ### The note's picture (`/api/og/boost.png`)
 
