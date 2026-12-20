@@ -22,7 +22,7 @@ import {
 } from '@/lib/community/client';
 import { ensureGuestKey, guestSigner, loadGuestKey, type GuestKeyInfo } from '@/lib/community/guest-key';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type DraftSong } from '@/lib/community/local-drafts';
+import { dropLocalDraft, guestDefaultHasOwnSlot, isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type DraftSong } from '@/lib/community/local-drafts';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { decodeBase, encodeBase } from '@/lib/nostr/playlist-event';
 import { ArtUploadError, fetchBlossomServers, uploadPlaylistArt, type ArtUploadFailure } from '@/lib/community/blossom';
@@ -368,7 +368,7 @@ export function PlaylistMaker() {
         // LANDED, so a refused write never loses it from both places. An Amber
         // sign-in reloads the page, so this cannot tell a sign-in from a restore;
         // it moves at the first signed-in load either way.
-        const work = guestWork.current ?? storage.playlistDraft.get(null);
+        const work = guestWork.current ?? (guestDefaultHasOwnSlot(npub) ? null : storage.playlistDraft.get(null));
         guestWork.current = null;
         const own = storage.playlistDraft.get(npub);
         if (work && hasWork(work.draft)) {
@@ -604,6 +604,16 @@ export function PlaylistMaker() {
     setLabels((l) => withLabels(l, out.songs.slice(before), items));
     return out;
   };
+  // Songs taken out in Add songs, by the press that put them in. Not while a PUBLISH, SAVE
+  // or DELETE is out, as `addAlbum`.
+  const removeSongs = (out: PlaylistSong[]): boolean => {
+    if (gen !== formGen.current || closedNow.current) return false;
+    const stays = (s: PlaylistSong) => !out.some((x) => x.feedGuid === s.feedGuid && x.itemGuid === s.itemGuid);
+    songsNow.current = songsNow.current.filter(stays);
+    setDirty(true);
+    setSongs((cur) => cur.filter(stays));
+    return true;
+  };
   const remove = (i: number) => { setDirty(true); setSongs((s) => s.filter((_, k) => k !== i)); };
 
   // Every guest key this page makes goes through here, so <StartChoice> knows one exists.
@@ -748,7 +758,7 @@ export function PlaylistMaker() {
       // after the clear, the disk: they become this playlist's unsaved changes.
       const held = storage.playlistDraft.get(slot, sentFrom);
       const late = held ? songsAddedElsewhere(v.draft.songs, held.draft.songs, v.draft.songs) : [];
-      storage.playlistDraft.clear(slot, sentFrom);
+      dropLocalDraft(slot, sentFrom);
       setLocalDraft(null); setDirty(false); setUnsaved(false);
       setNostrEdit({ naddr, d });
       setExpectedUpdatedAt(baseText);
@@ -826,7 +836,7 @@ export function PlaylistMaker() {
         // playlist's unsaved changes instead, and the next screen says so.
         const held = storage.playlistDraft.get(slot, sentFrom);
         const late = held ? songsAddedElsewhere(v.draft.songs, held.draft.songs, v.draft.songs) : [];
-        storage.playlistDraft.clear(slot, sentFrom);
+        dropLocalDraft(slot, sentFrom);
         setLocalDraft(null);
         setDirty(false); setUnsaved(false);
         if (kept) { setSignAs('guest'); setGuestSlot(kept.npub); setGuestKept(kept.persisted); }
@@ -1304,6 +1314,7 @@ export function PlaylistMaker() {
           unsaved={unsaved}
           onClose={() => setAddOpen(false)}
           onAddAlbum={addAlbum}
+          onRemove={removeSongs}
           onLate={setLateAdd}
           onAdd={(song, label) => {
             setDirty(true);
