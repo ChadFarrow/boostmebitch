@@ -17,6 +17,7 @@ import { NewBadgeMenuRow } from '../new-badge-toggle';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
 import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
 import { useNostrSend } from '@/lib/use-nostr-send';
+import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { BugIcon, ScissorsIcon, SignOutIcon } from '../icons';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
@@ -398,7 +399,7 @@ function PostingScreen({
       </p>
       <p className="text-[11px] text-muted mt-2">
         Everything else goes out only when you press it, and is public: likes, replies,
-        reposts, follows, zaps, chat messages and profile edits.
+        reposts, follows, zaps, chat messages{CLIP_EVENTS_ON ? ', a clip you send to Nostr' : ''} and profile edits.
       </p>
     </div>
   );

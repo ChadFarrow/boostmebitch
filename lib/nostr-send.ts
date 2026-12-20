@@ -16,8 +16,11 @@
 //     this build writes its Nostr event. Signed out, and under the browser's own key for
 //     playlists, there is no account to send as, so there is no box and no switch.
 //
-// A NEW TYPE IS ONE LINE in `NOSTR_SEND_TYPES` (the clips agent adds `clips`), then one
-// `maySendToNostr(type, npub)` before its publish. Nothing else reads the storage key.
+// A NEW TYPE IS ONE LINE in `NOSTR_SEND_TYPES`, then one `maySendToNostr(type, npub)` (or
+// `useNostrSend`) before its publish. Nothing else reads the storage key. Clips (#987) still
+// keep their own box value in `storage.clipNostr` (`bmb:clip_nostr:<npub>`): when they move
+// here, carry an account's saved yes over to `bmb:nostr_send:clips:<npub>`, or a person who
+// ticked it finds it off.
 // docs/nostr.md, "What this app signs, and who asked".
 
 import { storage } from './storage';
