@@ -14,6 +14,9 @@ import { MessageInput } from './message-input';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 
 const MAX_MESSAGES = 200;
+/** How long a new author waits for the rest of its burst before the one
+ *  profile query (see the profile effect in `<LiveChat>`). */
+const PROFILE_BATCH_MS = 250;
 
 /**
  * Longest message the composer accepts.
@@ -119,6 +122,12 @@ export function LiveChat({ streamId }: { streamId: string }) {
    */
   const draftRef = useRef('');
   const attempted = useRef<Set<string>>(new Set());
+  // Authors waiting for the one profile query of their burst (see the effect).
+  const pendingProfiles = useRef<string[]>([]);
+  const profileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (profileTimer.current) clearTimeout(profileTimer.current);
+  }, []);
 
   // Subscribe to live chat for this stream. New streamId → fresh subscription
   // and a cleared message list.
@@ -155,23 +164,39 @@ export function LiveChat({ streamId }: { streamId: string }) {
     if (Object.keys(seed).length) setProfiles((p) => ({ ...p, ...seed }));
     if (!toFetch.length) return;
     for (const pk of toFetch) attempted.current.add(pk);
-    // ONE query for everyone this pass learned about, not one per author.
-    // `fetchProfile` opens a subscription per relay, and a busy chat introduces
-    // people in bursts — a room of thirty participants was thirty lookups
-    // across six relays, which relays cap and silently drop, so the names that
-    // lost the race never arrived at all. The broad live-stream relay set is
-    // still what it asks: chat participants' profiles (and their lud16) often
-    // live on zap.stream/nostr.wine rather than a viewer's default relays.
-    fetchProfilesFor(toFetch, LIVE_STREAM_RELAYS).then((found) => {
-      setProfiles((prev) => {
-        const next = { ...prev };
-        // `null`, not absent, for the ones nobody held — `consider` above skips
-        // a pubkey already in `profiles`, and leaving it out would make every
-        // later message re-offer an author this pass already answered for.
-        for (const pk of toFetch) next[pk] = found.get(pk) ?? null;
-        return next;
+    // ONE query for everyone a BURST introduced, not one per author or per
+    // render. `fetchProfile` opens a subscription per relay, and a busy chat
+    // introduces people in bursts — a room of thirty participants was thirty
+    // lookups across six relays, which relays cap and silently drop, so the
+    // names that lost the race never arrived at all. Batching per render was
+    // not enough either: the backfill and the subscription deliver one message
+    // per socket frame, and React renders between frames as often as the main
+    // thread is free: a stream page opened on a room of 40 authors sent 11
+    // batches, 77 REQs over the seven live relays, for 40 profiles (measured
+    // 2026-12-20, `e2e:nostrperf`). Authors wait PROFILE_BATCH_MS
+    // for the rest of their burst; the timer is a ref, not this effect's
+    // cleanup, so a room that never stops talking cannot keep pushing it back.
+    // The broad live-stream relay set is still what it asks: chat participants'
+    // profiles (and their lud16) often live on zap.stream/nostr.wine rather
+    // than a viewer's default relays.
+    pendingProfiles.current.push(...toFetch);
+    if (profileTimer.current) return;
+    profileTimer.current = setTimeout(() => {
+      profileTimer.current = null;
+      const batch = pendingProfiles.current;
+      pendingProfiles.current = [];
+      if (!batch.length) return;
+      fetchProfilesFor(batch, LIVE_STREAM_RELAYS).then((found) => {
+        setProfiles((prev) => {
+          const next = { ...prev };
+          // `null`, not absent, for the ones nobody held — `consider` above skips
+          // a pubkey already in `profiles`, and leaving it out would make every
+          // later message re-offer an author this pass already answered for.
+          for (const pk of batch) next[pk] = found.get(pk) ?? null;
+          return next;
+        });
       });
-    });
+    }, PROFILE_BATCH_MS);
   }, [messages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-scroll to the newest message, but only if the user was already at the
