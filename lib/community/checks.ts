@@ -4,7 +4,11 @@ import { BRAND } from '../brand';
 import { readCappedBytes } from '../capped-body';
 import { batchEpisodes, batchPodcasts, episodeKey, MAX_BATCH } from '../pi-batch';
 import { closedService } from '../moved-feeds';
+import { MAX_ART_PIXELS } from '../util';
 import { artVerdict, type ArtRefusal, type PlaylistSong } from './rules';
+
+// Process-wide, and for every sharp call of cover.ts too: see app/api/art/route.ts.
+sharp.cache(false);
 
 // SERVER-ONLY. The two checks a draft passes before it is stored: the cover
 // art is fetched and measured, and every song is looked up in Podcast Index.
@@ -26,14 +30,11 @@ export async function fetchImageBytes(url: string): Promise<Buffer> {
   return Buffer.from(await readCappedBytes(res, 12 * 1024 * 1024));
 }
 
-/** Decode limit shared by the art check and the cover builder. */
-export const IMAGE_PIXEL_LIMIT = 24_000_000;
-
 /** Fetch the cover and judge it. A cover that cannot be read is `not-image`. */
 export async function checkArt(url: string): Promise<{ ok: true } | { ok: false; reason: ArtRefusal }> {
   try {
     const buf = await fetchImageBytes(url);
-    const m = await sharp(buf, { limitInputPixels: IMAGE_PIXEL_LIMIT }).metadata();
+    const m = await sharp(buf, { limitInputPixels: MAX_ART_PIXELS }).metadata();
     return artVerdict({ format: m.format, width: m.width, height: m.height });
   } catch {
     // Unsafe address, timeout, too large, undecodable: none of them is a usable cover.

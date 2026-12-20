@@ -7241,6 +7241,30 @@ export function artWidth(raw: string | null | undefined): ArtWidth | null {
   return (ART_WIDTHS as readonly number[]).includes(n) ? (n as ArtWidth) : null;
 }
 
+/**
+ * The most pixels the server decodes from one feed picture: 5000 x 5000, a size
+ * artists do publish. `limitInputPixels` refuses one pixel more, from the
+ * header, before anything is allocated.
+ *
+ * It was 24,000,000 until 2026-12-20, "well above any real podcast cover". Two
+ * songs of one playlist carry 5000 x 5000 covers (885 KB and 10.3 MB), so both
+ * answered 502 and their rows showed the playlist's cover.
+ *
+ * Read it against what a decode COSTS, not against what sharp allows (its own
+ * default is 268 MP). Peak memory above idle at w=1024, one CPU, sharp 0.35.5,
+ * at 4899 x 4899 (what the old number let in) and at 5000 x 5000:
+ *   JPEG               17 MB ->  17 MB, 0.3 s
+ *   JPEG, progressive 155 MB -> 160 MB, 0.8 s
+ *   PNG, interlaced   245 MB -> 254 MB, 1.9 s (16-bit RGBA, the worst PNG)
+ *   AVIF              438 MB -> 459 MB, 1.5 s (the worst of all)
+ * So this step costs 5% of the worst case, while 36 MP would take the PNG to
+ * 2.7 s of the route's 3 s budget and 351 MB. A picture over it still has its
+ * own original behind it in `artCandidates`.
+ *
+ * Shared by /api/art and the playlist covers (`lib/community/{checks,cover}.ts`).
+ */
+export const MAX_ART_PIXELS = 25_000_000;
+
 /** Only an absolute http(s) URL can be fetched server-side; safeFetch refuses
  *  the rest, and a `data:` URL is already inline so proxying it would upload
  *  the bytes to ourselves to be handed straight back. */
@@ -7259,24 +7283,42 @@ function artProxyUrl(url: string, width: ArtWidth): string {
 /**
  * The ordered list `<PodcastCover>` walks with its `onError` ladder.
  *
- * **The raw URLs at the tail are what make this feature unable to make things
- * worse.** Proxied first, so covers actually shrink; originals still behind
- * them, so a proxy that is down, undeployed, out of memory, or handed a format
+ * `image` is the item's own picture and `artwork` the one behind it, which is
+ * often a cover of SOMETHING ELSE: the album, the show, the playlist.
+ *
+ * **So the walk is picture by picture: the small copy of `image`, its original,
+ * and only then `artwork`, the same way.** Until 2026-12-20 both small copies
+ * came before both originals, so a song whose own cover the proxy could not
+ * shrink showed the playlist's cover and never asked for its own (Chad: "Why do
+ * two of those tracks have the playlist art for the track art?"). The cost is
+ * one full-size download for such a row, up to 10 MB or more on a phone. It is
+ * taken because it is rare (a picture over 12 MB or MAX_ART_PIXELS, or a host
+ * that refuses our server), the rows load lazily, and a wrong cover names the
+ * wrong record. A dead address costs one more failed request.
+ *
+ * **`smallFirst` keeps both small copies ahead of both originals**, for the
+ * surfaces that paint beside the playing audio: there a full-size original on
+ * the enclosure's connection can stop the sound, and that outranks the cover.
+ * `preferOriginal` wins over it.
+ *
+ * **The raw URLs are what make this feature unable to make things
+ * worse.** Proxied first, so covers actually shrink; the original still behind
+ * it, so a proxy that is down, undeployed, out of memory, or handed a format
  * sharp cannot decode falls back to exactly the behaviour the app had before
- * this existed. Drop the tail and one broken route blanks every cover on all
+ * this existed. Drop them and one broken route blanks every cover on all
  * twelve surfaces that render this component, several seconds after they
  * appeared, looking like a CDN fault. Put the raw URLs first and the feature is
  * installed but inert.
  *
- * **`preferOriginal` swaps the two halves and is not an optimisation switch.**
+ * **`preferOriginal` puts each original before its small copy and is not an optimisation switch.**
  * `/api/art` takes frame one — it is a still tile — so a chapter whose art is
  * an animated GIF does not move under the proxy. One surface wants the file as
  * the artist published it: the fullscreen player's big cover, and only while it
  * is open and the art gate allows it. Everywhere else the proxy stays first,
  * because that cover measured 4,472,805 bytes against 5,502 at w=160.
  *
- * **The other half is still BEHIND it, not dropped**, for the same reason the
- * raw tail exists in the normal order: a host that refuses the request the
+ * **The small copy is still BEHIND it, not dropped**, for the same reason the
+ * original is there in the normal order: a host that refuses the request the
  * browser makes (hotlink rules, a mixed-content block) leaves the proxied copy
  * as a real second chance, and a still cover beats no cover.
  */
@@ -7284,13 +7326,15 @@ export function artCandidates(
   image: string | null | undefined,
   artwork: string | null | undefined,
   width: ArtWidth,
-  { preferOriginal = false }: { preferOriginal?: boolean } = {},
+  { preferOriginal = false, smallFirst = false }: { preferOriginal?: boolean; smallFirst?: boolean } = {},
 ): string[] {
   const raw: string[] = [];
   if (image) raw.push(image);
   if (artwork && artwork !== image) raw.push(artwork);
-  const proxied = raw.filter(isProxyable).map((u) => artProxyUrl(u, width));
-  return preferOriginal ? [...raw, ...proxied] : [...proxied, ...raw];
+  const small = (u: string) => (isProxyable(u) ? [artProxyUrl(u, width)] : []);
+  if (preferOriginal) return raw.flatMap((u) => [u, ...small(u)]);
+  if (smallFirst) return [...raw.flatMap(small), ...raw];
+  return raw.flatMap((u) => [...small(u), u]);
 }
 
 /**

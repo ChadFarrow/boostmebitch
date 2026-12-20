@@ -5,7 +5,7 @@ import { safeFetch } from '@/lib/safe-fetch';
 import { BRAND } from '@/lib/brand';
 import { readCappedBytes } from '@/lib/capped-body';
 import { firstFrameEnd, firstGifFrame } from '@/lib/gif-first-frame';
-import { artTypeVerdict, artWidth } from '@/lib/util';
+import { artTypeVerdict, artWidth, MAX_ART_PIXELS } from '@/lib/util';
 
 /**
  * Shrink a feed-supplied cover to the size the app actually draws it at.
@@ -40,6 +40,17 @@ import { artTypeVerdict, artWidth } from '@/lib/util';
 // if this line is removed is a build-time module resolution error rather than
 // anything subtle — but it is removed by "tidying" often enough to say so.
 export const runtime = 'nodejs';
+
+/**
+ * No libvips operation cache. It keeps finished decodes for a repeat of the
+ * same bytes, which the CDN already answers, and its default 50 MB limit does
+ * not count what a decoder holds: measured 2026-12-20, each request for a
+ * 5000 x 5000 progressive JPEG left about 145 MB behind, up to 1.1 GB after
+ * seven (and 1.2 GB at the old 24 MP ceiling). Off, the process stays at 94 MB
+ * after sixteen. The setting is process-wide; `lib/community/checks.ts` says
+ * it too, because a function can load that module without this route.
+ */
+sharp.cache(false);
 
 /**
  * 12 MB, deliberately larger than `/api/og/boost.png`'s 2 MB cap.
@@ -184,21 +195,13 @@ export async function GET(req: Request) {
       // A decompression bomb is a small file that decodes to an enormous
       // raster. sharp refuses those above this ceiling rather than allocating.
       //
-      // 24 MP, not 100 MP. The ceiling has to be read against what the decode
-      // COSTS, not against what sharp's default allows: libvips materializes
-      // the raster, so at four bytes a pixel the old number licensed a ~400 MB
-      // working set for one request — on a route that accepts 12 MB of input,
-      // allows 300 requests a minute per IP, and paints at most 1024 px. A
-      // 12 MB PNG can legally carry 100 MP, so the input cap did not bound it.
-      //
-      // 24 MP is 4900x4900, well above any real podcast cover (3000x3000 is
-      // the iTunes maximum) and still generous for the 16:9 episode art the
-      // fullscreen player draws. Over it this route answers 502, and
-      // `artCandidates`' onError ladder falls through to the raw pre-proxy URL
-      // — which is exactly the tail that makes the proxy an accelerator rather
-      // than a dependency. So an absurd image costs the proxy's speed, never
-      // the artwork itself.
-      limitInputPixels: 24_000_000,
+      // The number, what it costs per format and why it is not higher:
+      // `MAX_ART_PIXELS` in lib/util.ts. The 12 MB input cap does not bound
+      // this: a flat 100 MP PNG is about 1.3 MB. Over the ceiling
+      // this route answers 502 and `artCandidates` goes on to the raw URL of
+      // the SAME picture, so it costs the proxy's speed and not the artwork.
+      // The exception is a `smallFirst` surface, beside the playing audio.
+      limitInputPixels: MAX_ART_PIXELS,
     })
       // A wall-clock budget on the decode+resize itself. The pixel ceiling
       // bounds the working set; it does not bound the TIME a pathological but

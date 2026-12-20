@@ -21,6 +21,9 @@
 //   2. A small GIF still answers 200 image/webp (the path under the ceiling).
 //   3. A non-GIF cover still answers 200 image/webp (the path this did not
 //      change).
+//   4. The two 5000x5000 covers of "I hate christmas music" (2026-12-20), 885 KB
+//      and 10.3 MB, answer 200 at every width. At 24 MP both were a 502, and the
+//      two songs showed the playlist's cover.
 //
 // THE FIXTURES ARE REAL, PUBLIC FILES, because `safeFetch` refuses a private
 // address, so the route cannot be pointed at a local server. If one moves, the
@@ -84,6 +87,19 @@ t.ok('one still frame', s.meta && (s.meta.pages ?? 1) === 1, JSON.stringify(s.me
 console.log('\n3. A PNG cover, the path this did not change');
 const j = await art(PNG, 160);
 t.ok('200 image/webp', j.status === 200 && j.type === 'image/webp', JSON.stringify(j));
+
+// ---------------------------------------------------------------------------
+console.log('\n4. 5000x5000 covers (MAX_ART_PIXELS)');
+for (const url of [
+  'https://feed.homegrownhits.xyz/assets/images/LavishLive.jpg',
+  'https://www.doerfelverse.com/art/first-christmas-art.jpg',
+]) {
+  for (const w of [160, 320, 640, 1024]) {
+    const r = await art(url, w);
+    t.ok(`${url.split('/').pop()} w=${w}: 200, ${w} wide`, r.status === 200 && r.meta?.width === w,
+      JSON.stringify({ status: r.status, ms: r.ms, bytes: r.bytes, width: r.meta?.width, error: r.error }));
+  }
+}
 
 // ---------------------------------------------------------------------------
 console.log(`\n${t.count - t.fails} of ${t.count} passed`);

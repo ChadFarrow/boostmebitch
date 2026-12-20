@@ -32,7 +32,8 @@ const NO_ROWS: FavoriteEpisode[] = [];
 const same = (a: PlaylistSong, feedGuid: string, itemGuid: string) => a.feedGuid === feedGuid && a.itemGuid === itemGuid;
 
 function Thumb({ image, fallback }: { image?: string; fallback?: string }) {
-  const [src, alt] = artCandidates(image, fallback, 160);
+  // Two slots here and both pictures are the same show's, so the small copy of each.
+  const [src, alt] = artCandidates(image, fallback, 160, { smallFirst: true });
   return <RowThumb src={src} fallback={alt} className="w-10 h-10 rounded object-cover flex-shrink-0 border border-bone/15" />;
 }
 

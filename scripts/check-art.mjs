@@ -24,10 +24,11 @@
 // was built to remove.
 //
 // `artCandidates` is the FALLBACK LADDER, and its whole job is that this
-// feature can never make things worse than not having it. The proxied URLs
-// must come first (or nothing is ever optimised) and the ORIGINAL URLs must
-// still be there behind them (or a broken proxy blanks every cover in the
-// app). Drop the raw tail and the failure is total, delayed, and looks like a
+// feature can never make things worse than not having it. Each picture's proxied
+// URL must come first (or nothing is ever optimised), its ORIGINAL URL must be
+// right behind it (or a broken proxy blanks every cover in the app), and the
+// second picture comes after both (or a song wears the cover of its playlist,
+// as two did until 2026-12-20). Drop the raw URLs and the failure is total, delayed, and looks like a
 // CDN problem. Reorder it and the feature does nothing at all while appearing
 // to be installed. `<PodcastCover>` renders on twelve surfaces through one
 // component, so both mistakes ship everywhere at once.
@@ -51,8 +52,10 @@
 
 import {
   artWidth, artCandidates, artTypeVerdict, ART_WIDTHS, DEFAULT_ART_WIDTH,
-  playableAhead, artGateOpen,
+  playableAhead, artGateOpen, MAX_ART_PIXELS,
 } from '../lib/util.ts';
+import { readFileSync } from 'node:fs';
+import sharp from 'sharp';
 import { replayVectors } from './replay-vectors.mjs';
 
 let failures = 0;
@@ -167,13 +170,32 @@ checkWidth('NaN is refused', 'NaN', null);
 checkWidth('an array-ish repeated param is refused', '320,320', null);
 
 // ---------------------------------------------------------------------------
-section('artCandidates — proxied first, raw ALWAYS behind it');
+section('artCandidates — picture by picture, proxied then raw');
 // ---------------------------------------------------------------------------
 
+// The order two songs of "I hate christmas music" needed: `image` is the song's
+// own cover, `artwork` the playlist's. With both small copies first, a song the
+// proxy could not shrink showed the playlist's cover and never tried its own.
 checkCandidates(
-  'both URLs: proxied pair first, then the raw pair',
+  'both URLs: the original of `image` comes before any copy of `artwork`',
   COVER, ALT, 320,
-  [enc(COVER, 320), enc(ALT, 320), COVER, ALT],
+  [enc(COVER, 320), COVER, enc(ALT, 320), ALT],
+);
+
+// The surfaces beside the playing audio: a 10 MB original on the enclosure's
+// connection can stop the sound, so there both small copies go first.
+checkCandidates(
+  'smallFirst: both small copies, then both originals',
+  COVER, ALT, 160,
+  [enc(COVER, 160), enc(ALT, 160), COVER, ALT],
+  { opts: { smallFirst: true } },
+);
+
+checkCandidates(
+  'smallFirst with a local `image`: nothing is proxied twice or dropped',
+  'data:image/png;base64,iVBORw0KGgo=', ALT, 160,
+  [enc(ALT, 160), 'data:image/png;base64,iVBORw0KGgo=', ALT],
+  { opts: { smallFirst: true } },
 );
 
 checkCandidates(
@@ -236,7 +258,7 @@ checkCandidates(
 );
 
 // ---------------------------------------------------------------------------
-section('artCandidates — preferOriginal swaps the halves, drops neither');
+section('artCandidates — preferOriginal swaps the two copies, drops neither');
 // ---------------------------------------------------------------------------
 // `/api/art` takes frame one, so an animated cover stands still under the
 // proxy. The fullscreen player's big cover asks for the published file instead
@@ -245,10 +267,18 @@ section('artCandidates — preferOriginal swaps the halves, drops neither');
 // now-playing tile used to pay on the audio's own connection.
 
 checkCandidates(
-  'both URLs: the originals first, the proxied pair still behind them',
+  'both URLs: each original first, its own small copy right behind it',
   COVER, ALT, 640,
-  [COVER, ALT, enc(COVER, 640), enc(ALT, 640)],
+  [COVER, enc(COVER, 640), ALT, enc(ALT, 640)],
   { opts: { preferOriginal: true } },
+);
+
+// <FullscreenPlayer> passes both: `smallFirst` is for while the gate is shut.
+checkCandidates(
+  'preferOriginal wins over smallFirst',
+  COVER, ALT, 640,
+  [COVER, enc(COVER, 640), ALT, enc(ALT, 640)],
+  { opts: { preferOriginal: true, smallFirst: true } },
 );
 
 checkCandidates(
@@ -283,9 +313,39 @@ checkCandidates(
 checkCandidates(
   'an explicit false is the ordinary order, proxied first',
   COVER, ALT, 320,
-  [enc(COVER, 320), enc(ALT, 320), COVER, ALT],
+  [enc(COVER, 320), COVER, enc(ALT, 320), ALT],
   { opts: { preferOriginal: false } },
 );
+
+// A source scan, because nothing else sees the prop go missing: the surface
+// still draws a cover, and only a huge one, beside a slow stream, stops the sound.
+{
+  const passes = (f) => /^\s*smallFirst$/m.test(readFileSync(new URL(`../components/${f}`, import.meta.url), 'utf8'));
+  compare('the surfaces beside the audio pass smallFirst',
+    ['player.tsx', 'fullscreen-player.tsx', 'live-played-tracks.tsx'].filter((f) => !passes(f)), []);
+}
+
+// ---------------------------------------------------------------------------
+section('MAX_ART_PIXELS — 5000 x 5000 decodes, one row more does not');
+// ---------------------------------------------------------------------------
+// Through sharp, with the route's options: the limit is inclusive there, and a
+// `>=` in a later version would refuse exactly the covers this number is for.
+// The flat PNG is the bomb shape, 337 KB that decodes to 25 MP.
+for (const [height, want] of [[5000, '160x160'], [5001, 'refused']]) {
+  const png = await sharp({ create: { width: 5000, height, channels: 3, background: '#a00' } }).png().toBuffer();
+  const got = await sharp(png, { animated: false, limitInputPixels: MAX_ART_PIXELS })
+    .resize(160, 160, { fit: 'inside', withoutEnlargement: true }).webp().toBuffer({ resolveWithObject: true })
+    .then((r) => `${r.info.width}x${r.info.height}`, () => 'refused');
+  compare(`5000x${height} (${Math.round(png.length / 1024)} KB): ${want}`, got, want);
+}
+
+// libvips keeps finished decodes, and its limit does not count what a decoder
+// holds: 1.1 GB after seven progressive 5000 x 5000 covers. A source scan, as a
+// memory number from a small test process would flake.
+for (const f of ['app/api/art/route.ts', 'lib/community/checks.ts']) {
+  compare(`${f} turns the operation cache off`,
+    /^sharp\.cache\(false\);$/m.test(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')), true);
+}
 
 // ---------------------------------------------------------------------------
 section('artTypeVerdict — refuse documents, let the decoder judge the rest');

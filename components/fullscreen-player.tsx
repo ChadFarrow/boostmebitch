@@ -1536,6 +1536,9 @@ export function FullscreenPlayer({
             title={podcast.title}
             seed={podcast.id?.toString()}
             lowPriority
+            // While the art gate is shut (`preferOriginal` below is off): no
+            // full-size original on a starved connection.
+            smallFirst
             // The one surface that paints a cover large. Every other
             // caller takes the 320 default, which is a list tile at 2x.
             w={640}
