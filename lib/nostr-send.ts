@@ -54,7 +54,7 @@ export const NOSTR_SEND_TYPES = [
   {
     id: 'clips',
     label: 'Clips',
-    glyph: '✂',
+    glyph: '✂', // the menu draws ScissorsIcon instead (SEND_ICONS in account-menu.tsx)
     sends: 'SAVE also sends the clip to your relays with your Nostr name. A clip with a hidden name is never sent.',
     offered: CLIP_EVENTS_ON,
   },

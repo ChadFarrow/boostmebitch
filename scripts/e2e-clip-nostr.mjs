@@ -442,6 +442,7 @@ t.ok('checked in the sheet', await waitFor(`${box}.checked === true`));
 await openPosting();
 t.equal('...the menu switch shows it on', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'true');
 t.ok('...and says what it sends', await page.js(`/sends the clip to your relays/.test(${SWITCH}.innerText)`));
+t.ok('...with the scissors icon, never the ✂ text glyph', await page.js(`!!${SWITCH}.querySelector('svg') && !${SWITCH}.innerText.includes('✂')`));
 await shotBoth('posting-clips-on');
 await page.js(`${SWITCH}.click(), 1`);
 await waitFor(`${SWITCH}.getAttribute('aria-checked') === 'false'`);

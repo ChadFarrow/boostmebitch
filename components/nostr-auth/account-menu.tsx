@@ -300,6 +300,10 @@ function postingSummary(identity: NostrIdentity): string {
  * One "Also send to Nostr" switch (lib/nostr-send.ts): the same value as the box beside
  * that type's SAVE (`useNostrSend`), so a change here shows in an open form at once.
  */
+// A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
+// most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
+const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clips: <ScissorsIcon /> };
+
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
   return (
@@ -309,7 +313,7 @@ function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTyp
       checked={on}
       onClick={() => setOn(!on)}
       data={{ 'data-nostr-send': type.id }}
-      glyph={type.glyph}
+      glyph={SEND_ICONS[type.id] ?? type.glyph}
       label={type.label}
       value={`${on ? type.sends : 'Off: saved on this site only.'}${visitOnly ? ' This visit only: this browser did not keep it.' : ''}`}
       valueWarn={visitOnly}
