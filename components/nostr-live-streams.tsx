@@ -45,6 +45,10 @@ interface ResolvedStream {
   v4v: StreamV4V | null;
 }
 
+/** One V4V read belongs to one broadcast AND the payees it names: a later version of
+ *  the same event can name a host or a split that the first one did not. */
+const v4vKey = (s: NostrLiveStream) => JSON.stringify([streamAddrOf(s.rawEvent), s.payees]);
+
 type StreamFilter = 'live' | 'radio' | 'upcoming';
 
 // Perpetual "24/7" radio-style streams (24/7 Vapor Funk Radio, 24/7 Chiptune…)
@@ -80,8 +84,8 @@ export function NostrLiveStreams() {
   // thing that can take it off the screen — and only if it is in this map when
   // the newest version is chosen (`keepNewestVersions`).
   const seenRef = useRef<Map<string, Event>>(new Map());
-  // V4V blocks already resolved, by NIP-33 address. `resolveStreamV4V` costs a
-  // relay round trip per zap-split recipient, so re-running it on every commit
+  // V4V blocks already resolved, by `v4vKey`. `resolveStreamV4V` costs a
+  // relay round trip per payee, so re-running it on every commit
   // would pay the whole bill again — and the early paint below would blank a
   // boost button that was working a moment ago.
   const valueRef = useRef<Map<string, StreamV4V | null>>(new Map());
@@ -136,7 +140,7 @@ export function NostrLiveStreams() {
     const paint = () => merged.map((stream) => ({
       stream,
       profile: storage.profile.get(stream.pubkey) ?? null,
-      v4v: valueRef.current.get(streamAddrOf(stream.rawEvent)) ?? null,
+      v4v: valueRef.current.get(v4vKey(stream)) ?? null,
     }));
     setResolved(paint());
     // `loading` means "nothing to show yet", not "a fetch is running" — the
@@ -171,10 +175,10 @@ export function NostrLiveStreams() {
     // Then V4V, which is the expensive half. Only for streams whose block we
     // have not resolved yet — a second commit from the slower source must not
     // re-pay for the ones the first already answered.
-    const pending = merged.filter((s) => !valueRef.current.has(streamAddrOf(s.rawEvent)));
+    const pending = merged.filter((s) => !valueRef.current.has(v4vKey(s)));
 
-    // Their zap-split recipients first, in ONE query for the whole row.
-    // `resolveStreamV4V` resolves a NIP-53 `zap` tag's pubkey to an lnaddress
+    // Their payees first, in ONE query for the whole row.
+    // `resolveStreamV4V` resolves each of `stream.payees` to an lnaddress
     // through its kind:0, one pubkey at a time — and this loop runs it across
     // every stream at once, so a row where several broadcasts carry splits was
     // dozens of single-author lookups, each fanning out per relay. They are all
@@ -182,10 +186,8 @@ export function NostrLiveStreams() {
     // path afterwards is the case it genuinely exists for: a recipient carrying
     // its own relay hint, and a cached MISS, which that function deliberately
     // retries because an lud16 is what gates the BOOST button.
-    const zapRecipients = [...new Set(
-      pending.flatMap((s) => s.zapWeights.filter((z) => z.weight > 0).map((z) => z.pubkey)),
-    )];
-    if (zapRecipients.length) await fetchProfilesFor(zapRecipients, LIVE_STREAM_RELAYS);
+    const payees = [...new Set(pending.flatMap((s) => s.payees.map((p) => p.pubkey)))];
+    if (payees.length) await fetchProfilesFor(payees, LIVE_STREAM_RELAYS);
 
     // BOUNDED, because `pending` is however many broadcasts the relays are
     // carrying and this runs on a 60-second interval. The `fetchProfilesFor`
@@ -200,7 +202,7 @@ export function NostrLiveStreams() {
     // two constants answer different questions and the one in play is the bound
     // on our own connections.
     await mapLimit(pending, FEED_FANOUT, async (stream) => {
-      valueRef.current.set(streamAddrOf(stream.rawEvent), await resolveStreamV4V(stream));
+      valueRef.current.set(v4vKey(stream), await resolveStreamV4V(stream));
     });
 
     if (!mountedRef.current) return;
