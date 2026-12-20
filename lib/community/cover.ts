@@ -1,7 +1,8 @@
 import sharp from 'sharp';
 import { batchEpisodes, episodeKey } from '../pi-batch';
 import { closedService } from '../moved-feeds';
-import { fetchImageBytes, IMAGE_PIXEL_LIMIT } from './checks';
+import { MAX_ART_PIXELS } from '../util';
+import { fetchImageBytes } from './checks';
 import { COVER_BG, COVER_JPEG, COVER_SIZE, composeCover, tilePrint } from './cover-compose';
 import { COVER_TILES, coverSpots, pickCoverTiles, type LoadedTile } from './cover-pick';
 import type { PlaylistSong } from './rules';
@@ -20,7 +21,7 @@ export interface CoverResult {
 async function coverFromArtUrl(url: string): Promise<Buffer | null> {
   try {
     const buf = await fetchImageBytes(url);
-    return await sharp(buf, { limitInputPixels: IMAGE_PIXEL_LIMIT })
+    return await sharp(buf, { limitInputPixels: MAX_ART_PIXELS })
       .resize(COVER_SIZE, COVER_SIZE, { fit: 'cover' })
       .flatten({ background: COVER_BG })
       .jpeg(COVER_JPEG)
@@ -38,7 +39,7 @@ async function coverFromArtUrl(url: string): Promise<Buffer | null> {
  * keeps it 5 minutes instead of a day: a permanent one would otherwise rebuild
  * the same cover all day long. Measured 2026-11-15 on "ChadF's favorite V4V
  * albums": its third song's cover is 8640 x 8283 (71.6 MP, over
- * IMAGE_PIXEL_LIMIT), and "Christmas" has an RSS Blue song (410), so both
+ * MAX_ART_PIXELS), and "Christmas" has an RSS Blue song (410), so both
  * covers were held 5 minutes forever.
  */
 async function fitImage(url: string, size: number, as: 'png' | 'jpeg'): Promise<Buffer | 'unusable' | 'transient'> {
@@ -50,7 +51,7 @@ async function fitImage(url: string, size: number, as: 'png' | 'jpeg'): Promise<
     return status === '404' || status === '410' ? 'unusable' : 'transient';
   }
   try {
-    const img = sharp(buf, { limitInputPixels: IMAGE_PIXEL_LIMIT })
+    const img = sharp(buf, { limitInputPixels: MAX_ART_PIXELS })
       .resize(size, size, { fit: 'cover' })
       .flatten({ background: COVER_BG });
     return await (as === 'png' ? img.png() : img.jpeg(COVER_JPEG)).toBuffer();
