@@ -108,10 +108,10 @@ export const LIVE_STREAM_RELAYS = sanitizeRelays([
  * relay that takes the socket and never answers held the union to its deadline:
  * measured in a browser against local relays, +2.5 s on the /live list (the
  * quiet timer) and +8 s on every `/live/<npub>`, also for hosts who have
- * nothing to do with Wavlake. Read by the three kind:30311 reads only:
- * `fetchNostrLiveEvents` (its own pass, `announcementOnly`),
- * `fetchLiveStreamByAddr` and `fetchLatestStreamByPubkey` (beside the main read,
- * with `ANNOUNCEMENT_ONLY_WAIT_MS`).
+ * nothing to do with Wavlake. Read by the three kind:30311 reads only, each
+ * beside its main read: `fetchNostrLiveEvents` takes what it holds when the
+ * main read is done and never waits; `fetchLiveStreamByAddr` and
+ * `fetchLatestStreamByPubkey` wait at most `ANNOUNCEMENT_ONLY_WAIT_MS`.
  */
 const LIVE_ANNOUNCEMENT_ONLY_RELAYS = ['wss://relay.wavlake.com'];
 
@@ -291,14 +291,10 @@ function parseNostrLiveStream(event: Event): NostrLiveStream {
  */
 export async function fetchNostrLiveEvents(opts?: {
   limit?: number;
-  /** Ask only `LIVE_ANNOUNCEMENT_ONLY_RELAYS`. `<NostrLiveStreams>` runs this
-   *  as its own pass, so a silent one never holds the main relay pass. */
-  announcementOnly?: boolean;
 }): Promise<Event[]> {
-  const { limit = 200, announcementOnly = false } = opts ?? {};
-  const relays = announcementOnly ? LIVE_ANNOUNCEMENT_ONLY_RELAYS : LIVE_STREAM_RELAYS;
+  const { limit = 200 } = opts ?? {};
 
-  return withPool(relays, async (pool) => {
+  const collect = (relays: string[]) => withPool(relays, async (pool) => {
     try {
       // Quiet-timer backstop, NOT `pool.querySync`. This runs on the homepage
       // beside the global feed, on the same shared pool, and it repolls every
@@ -334,6 +330,16 @@ export async function fetchNostrLiveEvents(opts?: {
       return [];
     }
   });
+
+  // The announcement-only relays are their own read, and THIS ONE NEVER WAITS
+  // FOR IT (see LIVE_ANNOUNCEMENT_ONLY_RELAYS): what it holds when the main
+  // read is done goes in; a late answer is left for the next poll, 60 s on, on
+  // a socket that is warm by then. relay.wavlake.com answered in 0.4 s against
+  // the main read's ~1.7 s, so in practice it is always in.
+  let extra: Event[] = [];
+  void collect(LIVE_ANNOUNCEMENT_ONLY_RELAYS).then((events) => { extra = events; });
+  const main = await collect(LIVE_STREAM_RELAYS);
+  return [...main, ...extra];
 }
 
 // `streamAddrOf` lives in the import-free leaf beside the merge that keys on it.

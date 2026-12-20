@@ -7,7 +7,8 @@
 //     room's chat is PUBLISHED (`publishLiveChat`, the live-stream boost's
 //     kind:1311), so every chat line goes to a relay Wavlake did not ask us to
 //     write to — and the list still looks the same;
-//   - a read asks it in ONE union with the other relays again: a relay that
+//   - a read asks it in ONE union with the other relays, or the list waits
+//     for it: a relay that
 //     connects and never answers then holds the /live list 2.5 s and every
 //     `/live/<npub>` 8 s, also for hosts with no link to Wavlake (measured);
 //   - one of the three kind:30311 reads stops asking it: a Wavlake stream is
@@ -27,7 +28,7 @@ const src = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const ONLY = 'LIVE_ANNOUNCEMENT_ONLY_RELAYS';
 
 /** Every problem with these sources, or [] when the split holds. */
-function scan({ live, chat, list, llms, yieldE2e }) {
+function scan({ live, chat, llms, yieldE2e }) {
   const out = [];
   const block = (name) => new RegExp(`const ${name}[^=]*= sanitizeRelays\\(\\[([\\s\\S]*?)\\]\\)`).exec(live)?.[1]
     ?? new RegExp(`const ${name}[^=]*= \\[([\\s\\S]*?)\\]`).exec(live)?.[1];
@@ -45,9 +46,9 @@ function scan({ live, chat, list, llms, yieldE2e }) {
   }
 
   const events = fnBody('fetchNostrLiveEvents');
-  if (!new RegExp(`announcementOnly \\? ${ONLY} : LIVE_STREAM_RELAYS`).test(events)) out.push('fetchNostrLiveEvents has no announcement-only pass');
-  if (!/fetchNostrLiveEvents\(\{ announcementOnly: true \}\)/.test(list)) out.push('<NostrLiveStreams> does not run the announcement-only pass');
-  if (/await fetchNostrLiveEvents\(\{ announcementOnly/.test(list)) out.push('<NostrLiveStreams> awaits the announcement-only pass');
+  if (!new RegExp(`void collect\\(${ONLY}\\)`).test(events)) out.push('fetchNostrLiveEvents does not read the announcement-only relays beside the main read');
+  if (!/const main = await collect\(LIVE_STREAM_RELAYS\)/.test(events)) out.push('fetchNostrLiveEvents has no main read of LIVE_STREAM_RELAYS');
+  if (/Promise\.(all|allSettled|race)|await collect\(LIVE_ANNOUNCEMENT/.test(events)) out.push('fetchNostrLiveEvents waits for the announcement-only read');
   for (const fn of ['fetchLiveStreamByAddr', 'fetchLatestStreamByPubkey']) {
     const body = fnBody(fn);
     if (!/announcementOnlyBeside\(relays\)/.test(body)) out.push(`${fn} does not ask the read-only relays`);
@@ -63,7 +64,6 @@ function scan({ live, chat, list, llms, yieldE2e }) {
 const real = {
   live: src('lib/nostr/live-streams.ts'),
   chat: src('lib/nostr/live-chat.ts'),
-  list: src('components/nostr-live-streams.tsx'),
   llms: src('app/llms.txt/route.ts'),
   yieldE2e: src('scripts/e2e-yield.mjs'),
 };
@@ -94,8 +94,14 @@ const unioned = {
 };
 ok('mutant: one union again is caught', unioned.live !== real.live && scan(unioned).some((p) => p.includes('union')));
 
-const awaited = { ...real, list: real.list.replace('void fetchNostrLiveEvents({ announcementOnly', 'await fetchNostrLiveEvents({ announcementOnly') };
-ok('mutant: the list awaiting the read-only pass is caught', awaited.list !== real.list && scan(awaited).some((p) => p.includes('awaits')));
+const awaited = {
+  ...real,
+  live: real.live.replace(
+    'const main = await collect(LIVE_STREAM_RELAYS);',
+    `const [main] = await Promise.all([collect(LIVE_STREAM_RELAYS), collect(${ONLY})]);`,
+  ),
+};
+ok('mutant: the list waiting for the read-only relays is caught', awaited.live !== real.live && scan(awaited).some((p) => p.includes('waits for')));
 
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');
 process.exit(failures ? 1 : 0);
