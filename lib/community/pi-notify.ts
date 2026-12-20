@@ -6,10 +6,14 @@ import { readCappedJson } from '../capped-body';
 import { safeFetch } from '../safe-fetch';
 import { mapLimit } from '../util';
 import {
-  piNotifyBase, piNoticeAllowed, piSecondNotifyMs, piFeedIdFrom, PI_API_BASE, PI_NOTICE_DAY_MS,
+  latePodpingWaitMs, piNotifyBase, piNoticeAllowed, podpingAllowed, piSecondNotifyMs, piFeedIdFrom, MIN_SONGS, PI_API_BASE,
+  PI_NOTICE_DAY_MS, PI_NOTICE_THROTTLE_MS,
 } from './rules';
 import { podpingTarget, sendPodpings } from './podping-notify';
-import { claimPiNotice, isMissingColumn, listPiStates, readPiNoticeRow, setPiFeedId, type PiState } from './store';
+import {
+  claimPiNotice, claimPodping, ensurePodpingColumns, isMissingColumn, listOwedPodpings, listPiStates, podpingSentBefore, readPiNoticeRow, readPodpingRow,
+  setPiFeedId, type PiState,
+} from './store';
 
 // SERVER-ONLY. Tells Podcast Index about a community playlist feed, so people can
 // find it there (Chad, 2026-11-19: "they get submitted to the podcast index so
@@ -18,9 +22,9 @@ import { claimPiNotice, isMissingColumn, listPiStates, readPiNoticeRow, setPiFee
 // to know"), and with NO write key (Chad: "msp does not have write access and
 // never has").
 //
-// A NOTICE IS PUBLIC AND MAY BE PERMANENT: Podcast Index has no delete, and the
-// podping is written to Hive. So it is OFF unless `piNotifyBase` (lib/community/
-// rules.ts, pinned by check:community) says yes: `COMMUNITY_PI_NOTIFY=on`, the real
+// A NOTICE IS PUBLIC AND MAY BE PERMANENT: Podcast Index has no delete. So it is OFF
+// unless `piNotifyBase` (lib/community/rules.ts, pinned by check:community) says yes:
+// `COMMUNITY_PI_NOTIFY=on` (the notice only: the podping has its own switch), the real
 // feed origin, and Vercel production or the `beta` branch. A test's `PI_NOTIFY_API`
 // may name only a loopback stub.
 //
@@ -28,11 +32,20 @@ import { claimPiNotice, isMissingColumn, listPiStates, readPiNoticeRow, setPiFee
 //   (`api/_utils/feedUtils.ts`): first the rules (`piNoticeAllowed`: not banned, at
 //   least MIN_SONGS songs, one notice per feed per 10 minutes, and a first notice
 //   counts against 5 per owner and 30 over all makers a day), then the feed must
-//   answer 200, then `hub/pubnotify` with NO key headers (a User-Agent only) and the
-//   podping, `PI_SECOND_NOTIFY_MS` later a second `hub/pubnotify`, then a read-key
-//   lookup (`podcasts/byguid`, then `podcasts/byfeedurl`) that stores the PI feed id.
-// - `gone` (a delete): `hub/pubnotify` and the podping, so PI reads the 410. It
-//   cannot remove the feed. No rules: a delete happens once.
+//   answer 200, then `hub/pubnotify` with NO key headers (a User-Agent only),
+//   `PI_SECOND_NOTIFY_MS` later a second `hub/pubnotify`, then a read-key lookup
+//   (`podcasts/byguid`, then `podcasts/byfeedurl`) that stores the PI feed id.
+// - `gone` (a delete): `hub/pubnotify`, so PI reads the 410. It cannot remove the
+//   feed. No rules: a delete happens once.
+//
+// THE PODPING IS A SEPARATE PATH ON ITS OWN SWITCH (Chad, 2026-12-16: `COMMUNITY_PODPING`,
+// beta first, then production, while the Podcast Index notice stays off). Same moments,
+// same feeds, its own gate (`podpingTarget`), its own rules on its own columns
+// (`podpingAllowed`, `podping_at`, `podping_first_at`): a podping never stamps a notice
+// column, and a notice never stamps a podping one. With only the podping on, no Podcast
+// Index call is made at all. A delete's podping does not ask the rules, but goes only
+// for a feed that had a podping before (`podping_first_at`): a feed no app was told
+// about needs no 410 news, and a create-then-delete loop must not send podpings.
 //
 // `add/byfeedurl` is NOT sent: it needs a key with PI's write permission, every
 // key Chad has is read-only, and it answered 401 on every call (docs/feeds.md).
@@ -66,6 +79,9 @@ function piBase(): string | null {
     feedOrigin: COMMUNITY_FEED_ORIGIN,
   });
 }
+
+/** Whether this deploy tells Podcast Index at all (the dashboard's switch list). */
+export const piNotifyOn = (): boolean => piBase() !== null;
 
 /** PI's `{ status, description, feed }`, or null when the body is not that. */
 async function piAnswer(r: Response, cap = 16 * 1024): Promise<Record<string, unknown> | null> {
@@ -148,7 +164,7 @@ export async function lookupPiFeedId(
   return null;
 }
 
-async function announcePublish(id: string, base: string | null, ping: string | null): Promise<void> {
+async function announcePublish(id: string, base: string): Promise<void> {
   const feedUrl = communityFeedUrl(id);
   const now = new Date();
   let row;
@@ -179,7 +195,7 @@ async function announcePublish(id: string, base: string | null, ping: string | n
     console.log(LOG, `no notice (${verdict.reason}):`, feedUrl);
     return;
   }
-  const toStub = !!base && base !== PI_API_BASE;
+  const toStub = base !== PI_API_BASE;
   const status = await feedStatus(feedUrl, toStub);
   if (status !== 200) {
     console.warn(LOG, `no notice: the feed answered ${status ?? 'nothing'}:`, feedUrl);
@@ -196,11 +212,7 @@ async function announcePublish(id: string, base: string | null, ping: string | n
   if (claimed === null) return;
   console.log(LOG, verdict.first ? 'first notice:' : 'notice:', feedUrl);
 
-  await Promise.all([
-    base ? pubnotify(base, feedUrl, '1/2') : null,
-    ping ? sendPodpings(ping, [feedUrl]) : null,
-  ]);
-  if (!base) return;
+  await pubnotify(base, feedUrl, '1/2');
   await sleep(piSecondNotifyMs(process.env.PI_NOTIFY_SETTLE_MS, toStub));
   await pubnotify(base, feedUrl, '2/2');
   if (row.piFeedId !== null) return;
@@ -215,12 +227,142 @@ async function announcePublish(id: string, base: string | null, ping: string | n
   );
 }
 
-async function announceGone(id: string, base: string | null, ping: string | null): Promise<void> {
+async function announceGone(id: string, base: string): Promise<void> {
+  await pubnotify(base, communityFeedUrl(id), '(gone)');
+}
+
+const PP_LOG = '[community-podping]';
+
+/** Is the pusher a test's loopback stub? Then a loopback feed may be read with a plain fetch. */
+function isLoopbackEndpoint(endpoint: string): boolean {
+  try {
+    return LOOPBACK.has(new URL(endpoint).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Playlists whose late podping this instance waits to send: more SAVEs add no second wait. */
+const waiting = new Set<string>();
+
+/**
+ * The podping of a publish or SAVE, on its own rules and state: `podpingAllowed`, then
+ * the feed must answer 200, then the claim of `podping_at` (one podping when two SAVEs
+ * race), then the podping. The first one on a database makes the podping columns
+ * (`ensurePodpingColumns`); when it cannot, no podping goes (fail closed).
+ *
+ * A SAVE inside the 10 minutes waits here for their end and asks once more (`late`), so
+ * the last SAVE of a burst is announced too (Chad, 2026-12-19: a podping for every
+ * playlist update). One podping covers them all: it names the feed, and its reader gets
+ * the newest one. The claim still lets only one go per window. When the server stops
+ * during the wait, `sendOwedPodpings` sends it.
+ */
+async function podpingPublish(id: string, ping: string, late = false): Promise<void> {
   const feedUrl = communityFeedUrl(id);
-  await Promise.all([
-    base ? pubnotify(base, feedUrl, '(gone)') : null,
-    ping ? sendPodpings(ping, [feedUrl]) : null,
-  ]);
+  const now = new Date();
+  let row;
+  try {
+    row = await readPodpingRow(id, now, PI_NOTICE_DAY_MS).catch(async (e) => {
+      if (!isMissingColumn(e)) throw e;
+      await ensurePodpingColumns();
+      console.log(PP_LOG, 'made the podping_* columns');
+      return readPodpingRow(id, now, PI_NOTICE_DAY_MS);
+    });
+  } catch (e) {
+    console.warn(PP_LOG, isMissingColumn(e)
+      ? 'no podping: the podping_* columns are missing, run `npm run community:schema`:'
+      : `no podping: could not read its state (${why(e)}):`, feedUrl);
+    return;
+  }
+  if (!row) {
+    console.log(PP_LOG, 'no podping (the playlist is gone):', feedUrl);
+    return;
+  }
+  const verdict = podpingAllowed({
+    banned: row.banned,
+    songCount: row.songCount,
+    notifiedBefore: row.podpingFirstAt !== null,
+    lastNotifiedAt: row.podpingAt ? row.podpingAt.getTime() : null,
+    ownerFirstToday: row.ownerFirstToday,
+    allFirstToday: row.allFirstToday,
+    now: row.now.getTime(),
+  });
+  if (!verdict.send) {
+    if (verdict.reason !== 'throttled' || !row.podpingAt || late) {
+      console.log(PP_LOG, `no podping (${verdict.reason}):`, feedUrl);
+      return;
+    }
+    if (waiting.has(id)) {
+      console.log(PP_LOG, 'no podping now, a late one waits already:', feedUrl);
+      return;
+    }
+    const ms = latePodpingWaitMs(row.podpingAt.getTime(), row.now.getTime());
+    console.log(PP_LOG, `no podping now, a late one in ${Math.round(ms / 1000)} s:`, feedUrl);
+    waiting.add(id);
+    // Off the list BEFORE the state is read again: a SAVE from here on waits for itself.
+    await sleep(ms).finally(() => waiting.delete(id));
+    return podpingPublish(id, ping, true);
+  }
+  const status = await feedStatus(feedUrl, isLoopbackEndpoint(ping));
+  if (status !== 200) {
+    console.warn(PP_LOG, `no podping: the feed answered ${status ?? 'nothing'}:`, feedUrl);
+    return;
+  }
+  const claimed = await claimPodping(id, row.podpingAt, row.now).catch((e) => {
+    console.warn(PP_LOG, `no podping: could not record it (${why(e)}):`, feedUrl);
+    return null;
+  });
+  if (claimed === false) {
+    console.log(PP_LOG, 'no podping: another request sent it:', feedUrl);
+    return;
+  }
+  if (claimed === null) return;
+  await sendPodpings(ping, [feedUrl]);
+}
+
+/** One run sends at most this many, and the next run the rest: three rounds of slow calls fit the cron's 120 s. */
+const OWED_PER_RUN = 12;
+
+/**
+ * The late podpings that no request sent, because the server stopped during its wait. The
+ * 2-hourly cron runs it (app/api/cron/live-feeds), when the database is awake anyway.
+ * Each goes by `podpingPublish`, so the rules and the claim hold. Never throws.
+ */
+export async function sendOwedPodpings(): Promise<void> {
+  const ping = podpingTarget();
+  if (!ping) return;
+  try {
+    const ids = await listOwedPodpings(PI_NOTICE_THROTTLE_MS, MIN_SONGS, OWED_PER_RUN);
+    if (ids.length) console.log(PP_LOG, 'owed podpings:', ids.length);
+    await mapLimit(ids, PI_NOTIFY_FANOUT, (id) => podpingPublish(id, ping, true).catch((e) => {
+      console.warn(PP_LOG, 'failed:', why(e), communityFeedUrl(id));
+    }));
+  } catch (e) {
+    console.warn(PP_LOG, `no owed podping: could not read the list (${why(e)})`);
+  }
+}
+
+/**
+ * A delete's podping: no throttle and no caps (a delete happens once, and the apps
+ * must read the 410), but only for a feed that had a podping before. Without the
+ * podping columns, or when they cannot be read, nothing goes (fail closed).
+ */
+async function podpingGone(id: string, ping: string): Promise<void> {
+  const feedUrl = communityFeedUrl(id);
+  let sent: boolean;
+  try {
+    sent = await podpingSentBefore(id);
+  } catch (e) {
+    console.warn(PP_LOG, isMissingColumn(e)
+      ? 'no podping: the podping_* columns are missing, run `npm run community:schema`:'
+      : `no podping: could not read its state (${why(e)}):`, feedUrl);
+    return;
+  }
+  if (!sent) {
+    console.log(PP_LOG, 'no podping (it never had one):', feedUrl);
+    return;
+  }
+  await sendPodpings(ping, [feedUrl]);
 }
 
 /**
@@ -231,16 +373,20 @@ async function announceGone(id: string, base: string | null, ping: string | null
  */
 export function notifyPodcastIndexAfter(ids: string | string[], kind: PiNotifyKind): void {
   const base = piBase();
-  // The podping goes out at the same moments, for the same feeds, on its own gate
-  // (`podpingTarget`): see ./podping-notify.
+  // The podping goes out at the same moments, for the same feeds, on its OWN switch and
+  // rules (`podpingTarget`, `podpingAllowed`): the two never wait on or stamp each other.
   const ping = podpingTarget();
   if (!base && !ping) return;
-  const list = Array.isArray(ids) ? ids : [ids];
+  // Lower case, as the store and the published address write it: an id comes from a request,
+  // and one in capitals finds the same row but would announce a second address for good.
+  const list = (Array.isArray(ids) ? ids : [ids]).map((id) => id.toLowerCase());
   if (list.length === 0) return;
-  const one = kind === 'publish' ? announcePublish : announceGone;
-  const run = () => mapLimit(list, PI_NOTIFY_FANOUT, (id) => one(id, base, ping).catch((e) => {
-    console.warn(LOG, 'failed:', why(e), communityFeedUrl(id));
-  })).then(() => {}, () => {});
+  const piOne = kind === 'publish' ? announcePublish : announceGone;
+  const ppOne = kind === 'publish' ? podpingPublish : podpingGone;
+  const run = () => mapLimit(list, PI_NOTIFY_FANOUT, (id) => Promise.all([
+    base ? piOne(id, base).catch((e) => { console.warn(LOG, 'failed:', why(e), communityFeedUrl(id)); }) : null,
+    ping ? ppOne(id, ping).catch((e) => { console.warn(PP_LOG, 'failed:', why(e), communityFeedUrl(id)); }) : null,
+  ])).then(() => {}, () => {});
   try {
     after(run);
   } catch {

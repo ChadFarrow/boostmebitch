@@ -22,15 +22,21 @@
 //   server that had it filed public issue #527 under the owner's name. Every
 //   tab here now marks each `/api/bug-report` request a dry run (see
 //   `BUG_REPORT_DRY_RUN`): the route runs every check and files nothing.
+// - TEST NOTES ON PUBLIC RELAYS. They were counted as real ones (2026-12-19). Every
+//   tab carries `pageFence`, every navigation asks `requireFence` about its server,
+//   and `exit` prints what was refused (scripts/no-public-relays.mjs).
 //
 // Deliberately dependency-free — Node 22's global `fetch` and `WebSocket` —
 // for the reason scripts/playwright-global.mjs gives: a browser-automation
 // package would put a browser download in every `npm install`.
 
+// First, before anything that could load nostr-tools.
+import { FENCE_BINDING, fencedOrigins, pageFence, relayGuard, requireFence, serverRefusals, socketRefused } from './no-public-relays.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createRelay } from './local-relay.mjs';
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -40,15 +46,33 @@ export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
  *  five went red at once with nothing pointing at the cause. */
 export const MINI_BAR = '[data-mini-player]';
 
-/** A page script (for `Page.addScriptToEvaluateOnNewDocument`) that makes a
- *  WebLN extension PRESENT and refuses every call. For a script whose subject is
- *  NOT the wallet but which opens a boost modal: with no wallet at all, the
- *  wallet modal opens over the boost modal (`useWalletFirst`, docs/wallets.md),
- *  and focus, history and dialog counts change under the script. A present
+/** Init-script code that stores the person's WebLN pick (`bmb:webln_picked`)
+ *  before the page's own code runs, so it survives a test's `localStorage.clear()`
+ *  and each reload. Since 2026-12-17 a present extension is NO wallet until a
+ *  press picks it (Chad: "they should just pick what wallet they want. And then
+ *  we honor that."), so a script whose WebLN stand-in is meant to be the wallet
+ *  puts this beside it. A script that tests the pick itself does not. */
+export const PICK_WEBLN = `try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}`;
+
+/** Init-script code that marks the newest "What's new" card (`lib/whats-new.ts`)
+ *  as seen. Unmarked, the card opens 1.5 s after a load, over the page, and IS
+ *  the first `[role="dialog"]`: two boost scripts looked for the boost sheet,
+ *  found the card, and were red with nothing pointing at the cause (2026-12-18). */
+const WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
+export const SEEN_WHATS_NEW = `try { localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); } catch {}`;
+
+/** An init script (`Page.addScriptToEvaluateOnNewDocument`) that makes a
+ *  WebLN extension PRESENT and PICKED, and refuses every call. For a script whose
+ *  subject is NOT the wallet but which opens a boost modal: with no wallet at all,
+ *  the wallet modal opens over the boost modal (`useWalletFirst`, docs/wallets.md),
+ *  and focus, history and dialog counts change under the script. A picked
  *  extension is a wallet `pickRail()` pays with, so the boost modal opens alone,
- *  and nothing can be paid: `enable` rejects before any payment, and nothing in
- *  the app calls it without a press (its balance is read only once enabled). */
+ *  and nothing can be paid: `enable` rejects before any payment, and
+ *  nothing in the app calls it without a press or a payment (no call on page
+ *  load; its balance is read only once a payment or press enabled it in this
+ *  page load: `npm run e2e:weblnprompt`). */
 export const WEBLN_PRESENT = `(() => {
+  ${PICK_WEBLN}
   const no = () => Promise.reject(new Error('e2e: this WebLN stub pays nothing'));
   window.webln = { enable: no, getInfo: no, getBalance: no, sendPayment: no, keysend: no, makeInvoice: no };
 })();`;
@@ -101,12 +125,19 @@ export async function requireApp(url, message) {
   const up = await fetch(url).then((r) => r.ok).catch(() => false);
   if (!up) {
     console.error(message);
+    console.error('(A test needs the fenced server: `npm run e2e:server -- dev|start -p <port>`, docs/testing.md.)');
     process.exit(1);
   }
+  await requireFence(url);
 }
+
+/** What the pages' fence refused in this run, as `socket <url>` or `POST <url>`. */
+export const pageRefusals = [];
 
 /** Every browser this process launched and has not closed. */
 const live = new Set();
+/** The empty relay on this machine that takes the place of every public one. */
+let fenceRelay = null;
 let hooksInstalled = false;
 
 /**
@@ -115,6 +146,8 @@ let hooksInstalled = false;
  * `args` carries the script's own flags (window size, `--disable-gpu`, host
  * resolver rules …) and is appended as given. `autoplay` adds
  * `--autoplay-policy=no-user-gesture-required`; the tab is muted either way.
+ * `outsideRelay` is a relay on this machine that takes the page's outside sockets in
+ * place of the empty one.
  * `--headed` and `--keep` are read from argv by default, as every script
  * already did. `--no-sandbox` only when actually running as root: an
  * unconditional one is the kind of flag that gets copied.
@@ -125,10 +158,13 @@ export async function launchChrome({
   name,
   args = [],
   autoplay = false,
+  outsideRelay = undefined,
   headed = process.argv.includes('--headed'),
   keep = process.argv.includes('--keep'),
 } = {}) {
   installHooks();
+  if (outsideRelay && socketRefused(outsideRelay)) throw new Error(`launchChrome: outsideRelay must be on this machine, got ${outsideRelay}`);
+  if (!fenceRelay) { fenceRelay = createRelay({ port: 0, log: null }); fenceRelay.url = `ws://127.0.0.1:${await fenceRelay.ready}/`; }
   const profile = mkdtempSync(join(tmpdir(), `bmb-e2e-${name}-`));
   const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
   const bin = chromePath();
@@ -151,7 +187,7 @@ export async function launchChrome({
     'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-  const b = { name, child, profile, keep, port: 0, tabs: new Set(), closed: false };
+  const b = { name, child, profile, keep, outsideRelay, port: 0, tabs: new Set(), closed: false };
   live.add(b);
 
   // Chrome writes to stderr for its whole life, so the pipe has to be drained
@@ -214,7 +250,7 @@ export async function launchChrome({
  * hanging it. `js` returns `undefined` when the page throws — right for a
  * poll whose expression throws until the element exists; `jsOrThrow` throws
  * the page's own error. `on(fn)` sees every CDP event and returns its remover.
- * Every tab carries `BUG_REPORT_DRY_RUN`; no script may remove it.
+ * Every tab carries `pageFence` and `BUG_REPORT_DRY_RUN`; no script may remove them.
  */
 async function attach(b, target) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
@@ -230,6 +266,8 @@ async function attach(b, target) {
     if (m.id && pending.has(m.id)) {
       pending.get(m.id).resolve(m);
       pending.delete(m.id);
+    } else if (m.method === 'Runtime.bindingCalled' && m.params.name === FENCE_BINDING) {
+      pageRefusals.push(m.params.payload); // no script's own binding handler may see it
     } else if (m.method) {
       for (const h of handlers) h(m);
     }
@@ -239,7 +277,7 @@ async function attach(b, target) {
     pending.clear();
   });
 
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
+  const rawSend = (method, params = {}) => new Promise((resolve, reject) => {
     if (ws.readyState !== WebSocket.OPEN) {
       reject(new Error(`the CDP socket is closed (${method})`));
       return;
@@ -248,6 +286,10 @@ async function attach(b, target) {
     pending.set(n, { resolve, reject });
     ws.send(JSON.stringify({ id: n, method, params }));
   });
+  const send = async (method, params = {}) => {
+    if (method === 'Page.navigate') await requireFence(params.url);
+    return rawSend(method, params);
+  };
   const evaluate = (expression) =>
     send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
   const js = async (expression) => (await evaluate(expression)).result?.result?.value;
@@ -281,8 +323,14 @@ async function attach(b, target) {
   };
   // Before the tab is handed out, so no page this tab loads runs without it.
   // A failure throws: a run without the guard can file a public issue.
-  const guard = await send('Page.addScriptToEvaluateOnNewDocument', { source: BUG_REPORT_DRY_RUN });
-  if (guard.error) throw new Error(`could not install the bug-report dry-run guard: ${guard.error.message}`);
+  for (const [what, method, params] of [
+    ['test fence\'s binding', 'Runtime.addBinding', { name: FENCE_BINDING }],
+    ['test fence', 'Page.addScriptToEvaluateOnNewDocument', { source: pageFence(b.outsideRelay ?? fenceRelay.url) }],
+    ['bug-report dry-run guard', 'Page.addScriptToEvaluateOnNewDocument', { source: BUG_REPORT_DRY_RUN }],
+  ]) {
+    const set = await send(method, params);
+    if (set.error) throw new Error(`could not install the ${what}: ${set.error.message}`);
+  }
 
   const tab = {
     targetId: target.id,
@@ -337,6 +385,7 @@ async function closeBrowser(b, { force = false } = {}) {
   if (b.closed) return;
   b.closed = true;
   live.delete(b);
+  if (!live.size) { fenceRelay?.kill(); fenceRelay = null; }
   if (b.keep && !force) {
     console.log(`--keep: Chrome left running on port ${b.port}, profile ${b.profile}`);
     return;
@@ -378,8 +427,21 @@ function installHooks() {
   process.on('SIGTERM', () => process.exit(143));
 }
 
+/** One line that says what the fence refused: the pages, the test servers and this process. */
+async function printRefusals() {
+  const server = (await Promise.all(fencedOrigins().map(serverRefusals))).filter(Boolean);
+  const all = [
+    ...pageRefusals,
+    ...server.flatMap((r) => [...r.sockets.map((u) => `server socket ${u}`), ...r.sends.map((u) => `server ${u}`)]),
+    ...relayGuard.refused.map((u) => `script socket ${u}`), ...relayGuard.sends.map((u) => `script ${u}`),
+  ];
+  const sockets = all.filter((l) => /^(server |script )?socket /.test(l)).length;
+  console.log(`  fence: ${sockets} outside socket(s) and ${all.length - sockets} outside send(s) refused${all.length ? ` (${[...new Set(all)].slice(0, 12).join(', ')})` : ''}`);
+}
+
 /** Close every browser this process started, then exit with `code`. */
 export async function exit(code) {
+  await printRefusals();
   for (const b of [...live]) await closeBrowser(b);
   process.exit(code);
 }

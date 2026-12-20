@@ -2,10 +2,12 @@
 // (lib/clips-flag.ts): validateClipDraft and validateClipPatch with the REAL secret-key test,
 // the time rules, the labels and the id maker. Imports the real modules.
 import {
-  validateClipDraft, validateClipPatch, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
+  validateClipDraft, validateClipPatch, publicClip, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
-  transcriptOfRange, cueEnd, makerCredit, clipZapShown,
+  cuesOfRange, cueEnd, makerCredit, clipZapShown, clipAudioUrl, clipFeedEntry,
 } from '../lib/community/clip-rules.ts';
+import { buildClipsFeedXml, CLIPS_FEED_MAX_BYTES } from '../lib/community/feed-doc.ts';
+import { decodeXmlText, findBlocks, readAttr } from '../lib/feed-xml.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
 import { nsecEncode } from 'nostr-tools/nip19';
@@ -95,6 +97,26 @@ check('patch with an empty title is refused', P({ startSec: 1, endSec: 20, title
 check('patch with a spaces-only title is refused', P({ startSec: 1, endSec: 20, title: '  ', visibility: 'public' }).problems?.includes('title-empty'));
 check('patch nsec title', P({ startSec: 1, endSec: 2, title: nsec, visibility: 'public' }).problems?.includes('title-secret'));
 
+// "Hide my name" (Chad, 2026-12-17): only a literal true hides on a new draft; a patch that
+// says nothing KEEPS the stored value (undefined -> SQL coalesce), never a default false.
+check('draft hideName true is kept', V(base({ hideName: true })).draft?.hideName === true);
+check('draft with no hideName has none', V(base()).draft?.hideName === undefined);
+check('draft hideName "true" (a string) does not hide', V(base({ hideName: 'true' })).draft?.hideName === undefined);
+check('draft hideName 1 does not hide', V(base({ hideName: 1 })).draft?.hideName === undefined);
+const pp = { startSec: 1, endSec: 20, title: 'x', visibility: 'public', ownerName: 'Chad' };
+check('patch with no hideName leaves it out (keeps the stored value)', P(pp).patch && !('hideName' in P(pp).patch));
+check('patch hideName true and false come through', P({ ...pp, hideName: true }).patch?.hideName === true && P({ ...pp, hideName: false }).patch?.hideName === false);
+check('patch hideName "false" (a string) is ignored', P({ ...pp, hideName: 'false' }).patch && !('hideName' in P({ ...pp, hideName: 'false' }).patch));
+// publicClip: a hidden clip loses the key AND the name AND the flag; a shown clip only the flag.
+const KEY = 'a'.repeat(64);
+const stored = { ...V(base()).draft, id: 'abcdefghij', ownerPubkey: KEY, ownerName: 'Chad', createdAt: 'x', updatedAt: 'x' };
+const hidden = publicClip({ ...stored, hideName: true });
+check('publicClip: hidden -> no key, no name, no flag', hidden.ownerPubkey === '' && hidden.ownerName === '' && !('hideName' in hidden));
+check('publicClip: hidden JSON names neither the key nor the name', !JSON.stringify(hidden).includes(KEY) && !JSON.stringify(hidden).includes('Chad'));
+const shown = publicClip({ ...stored, hideName: false });
+check('publicClip: shown -> key and name kept, flag dropped', shown.ownerPubkey === KEY && shown.ownerName === 'Chad' && !('hideName' in shown));
+check('publicClip: the rest of the clip is unchanged', hidden.title === stored.title && hidden.startSec === stored.startSec && hidden.id === stored.id);
+
 check('clipTimeProblems: valid', clipTimeProblems(0, 30, null).length === 0);
 // A hostile 1e9 overflows numeric(10,2) and answered 500; the cap answers 400 (PR #892 review).
 check('a start past CLIP_TIME_MAX_SEC is refused', clipTimeProblems(1e9, 1e9 + 30, null).includes('start'));
@@ -117,7 +139,8 @@ check('id skips bytes >= 252', clipIdFrom(new Uint8Array([252, 253, 254, 255, 0,
 check('too few usable bytes gives null', clipIdFrom(new Uint8Array([255, 255, 1])) === null);
 check('id rule refuses upper case and length', !CLIP_ID_RE.test('ABCDEFGHIJ') && !CLIP_ID_RE.test('abc'));
 
-// transcriptOfRange: the snapshot's words are the cues that OVERLAP the clip.
+// cuesOfRange: the clip page's lines are the cues that OVERLAP the clip, whole.
+const words = (cs) => cs.map((c) => c.text.trim()).join(' ');
 const cues = [
   { startTime: 0, endTime: 4, text: 'one' },
   { startTime: 4, text: ' two  words ' },      // no end: runs to the next start (9)
@@ -125,11 +148,14 @@ const cues = [
   { startTime: 20, text: 'four' },              // last, no end: 5 s
 ];
 check('cueEnd: own end, next start, else +5', cueEnd(cues, 0) === 4 && cueEnd(cues, 1) === 9 && cueEnd(cues, 3) === 25);
-check('range takes overlapping cues in order', transcriptOfRange(cues, 5, 10) === 'two words three');
-check('a cue that began before the clip is in', transcriptOfRange(cues, 8, 8.5) === 'two words');
-check('a cue ending exactly at start is out', transcriptOfRange(cues, 4, 5) === 'two words');
-check('no cues gives empty', transcriptOfRange(null, 0, 10) === '' && transcriptOfRange([], 0, 10) === '');
-check('capped at CLIP_TRANSCRIPT_MAX', transcriptOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5).length === 2000);
+check('range takes overlapping cues in order', words(cuesOfRange(cues, 5, 10)) === 'two  words three');
+check('a cue that began before the clip is in', words(cuesOfRange(cues, 8, 8.5)) === 'two  words');
+check('a cue ending exactly at start is out', words(cuesOfRange(cues, 4, 5)) === 'two  words');
+check('a cue starting exactly at the end is out', words(cuesOfRange(cues, 12, 20)) === '');
+check('no cues gives none', cuesOfRange(null, 0, 10).length === 0 && cuesOfRange([], 0, 10).length === 0);
+check('the cue objects come back as they are (speaker, times)', cuesOfRange([{ startTime: 0, endTime: 9, text: 'a', speaker: 'S' }], 0, 5)[0].speaker === 'S');
+// Never capped, never cut mid-word (a 186 s clip ran past 2,000 characters and ended "as it t").
+check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5)).length === 5000);
 
 // The "Clipped by" credit: the key's own profile wins over the typed name, a typed name alone
 // is NOT verified, and a profile with no name falls back to the typed one.
@@ -165,6 +191,85 @@ check('capped at CLIP_TRANSCRIPT_MAX', transcriptOfRange([{ startTime: 0, endTim
   check('zap: none on the clip this browser\'s guest key made', z({ guestPubkey: OWNER }) === false);
   check('zap: none while the guest key is still read', z({ guestKnown: false }) === false);
   check('zap: none for an owner that is not a 64-hex key', z({ ownerPubkey: 'A'.repeat(64) }) === false && z({ ownerPubkey: 'a'.repeat(63) }) === false);
+}
+
+// ── The public feed of every clip (/feeds/clips.xml) ─────────────────────────
+// Read back with the app's OWN feed readers, so a tag another app cannot read fails here.
+{
+  const OWNER = 'a'.repeat(64);
+  const npubOf = (k) => `npub-of-${k.slice(0, 4)}`;
+  const stored = (o = {}) => ({
+    ...base(), id: 'abcdefghij', ownerPubkey: OWNER, ownerName: 'Chad',
+    createdAt: '2026-12-19T10:00:00.000Z', updatedAt: '2026-12-19T11:00:00.000Z',
+    snapshot: { episodeTitle: 'Ep 1', showTitle: 'Show', episodeArt: 'https://cdn.example/a.jpg', feedUrl: 'https://show.example/rss' }, ...o,
+  });
+  const opts = {
+    feedUrl: 'https://site.example/feeds/clips.xml', pageUrl: 'https://site.example/clips', podcastGuid: 'guid-1',
+    imageUrl: 'https://site.example/i.png', siteName: 'Site', generator: 'Site (https://site.example)',
+    docs: 'https://site.example/llms.txt', builtAt: new Date('2026-12-19T12:00:00Z'), clipUrl: (id) => `https://site.example/clip/${id}`,
+  };
+  const feed = (...clips) => buildClipsFeedXml(clips.map((c) => clipFeedEntry(publicClip(c), npubOf)), opts);
+  const items = (xml) => findBlocks(xml, 'item');
+
+  const one = feed(stored());
+  const item = one.slice(one.indexOf('<item>'), one.indexOf('</item>'));
+  check('feed: one item per clip', items(one).length === 1 && items(feed(stored(), stored({ id: 'klmnopqrst' }))).length === 2);
+  check('feed: the item names the episode by its own two guids', /<podcast:remoteItem feedGuid="feed-guid-1" itemGuid="item-guid-1" feedUrl="https:\/\/show\.example\/rss" title="Ep 1"\/>/.test(item));
+  check('feed: start and LENGTH, not start and end', item.includes('<podcast:soundbite startTime="120" duration="54">A good bit</podcast:soundbite>'));
+  check('feed: a length of cents has no float tail', clipFeedEntry(stored({ startSec: 0.1, endSec: 30.3 }), npubOf).durationSec === 30.2);
+  check('feed: the audio is the episode file at the range', item.includes('<enclosure url="https://cdn.example/ep.mp3#t=120,174" length="0" type="audio/mpeg"/>'));
+  check('feed: an enclosure that has a fragment keeps one only', clipAudioUrl(stored({ enclosureUrl: 'https://cdn.example/ep.mp3#x' })) === 'https://cdn.example/ep.mp3#t=120,174');
+  check('feed: the type follows the file, past a query', clipFeedEntry(stored({ enclosureUrl: 'https://cdn.example/ep.M4A?x=1.mp3' }), npubOf).audioType === 'audio/mp4');
+  check('feed: the words name show, episode, times and maker',
+    item.includes('<description>From &quot;Ep 1&quot;, Show, 2:00 to 2:54. Clipped by Chad.</description>'));
+  check('feed: the maker has a name and a key', item.includes('<itunes:author>Chad</itunes:author>') && item.includes('<podcast:txt purpose="npub">npub-of-aaaa</podcast:txt>'));
+  check('feed: the show\'s own feed is the item\'s <source>', item.includes('<source url="https://show.example/rss">Show</source>'));
+  check('feed: link and guid are the clip\'s page', item.includes('<link>https://site.example/clip/abcdefghij</link>') && item.includes('<guid isPermaLink="true">https://site.example/clip/abcdefghij</guid>'));
+
+  const hidden = feed(stored({ hideName: true, ownerName: 'SecretName' }));
+  check('feed: a "hide my name" clip has no name and no key anywhere', items(hidden).length === 1
+    && !/SecretName|npub-of|Clipped by/.test(hidden) && !hidden.slice(hidden.indexOf('<item>')).includes('itunes:author'));
+  check('feed: it names NO payee', !/podcast:value|lud16|valueRecipient/i.test(one + hidden));
+
+  const evil = feed(stored({
+    title: ']]></title><podcast:value/>&"\u0000\uD800', ownerName: '</itunes:author><item>',
+    itemGuid: '" feedGuid="other', snapshot: { episodeTitle: '<b>"x"</b>', showTitle: "a'b&c", feedUrl: 'https://s.example/?a=1&b="2"' },
+  }));
+  check('feed: hostile text makes no tag, no attribute and no forbidden character', items(evil).length === 1
+    && !/<podcast:value|<b>|\u0000|\uD800/.test(evil) && (evil.match(/<item>/g) ?? []).length === 1);
+  const remote = /<podcast:remoteItem [^>]*>/.exec(evil)?.[0] ?? '';
+  check('feed: ...and the guid reads back as it was stored', decodeXmlText(readAttr(remote, 'itemGuid') ?? '') === '" feedGuid="other'
+    && readAttr(remote, 'feedGuid') === 'feed-guid-1');
+
+  // RSS apps decode <description> once and then read it as HTML, this app too (`looksEscapedHtml`,
+  // lib/pi.ts), so the XML escape alone left a typed name live there: a link, and an open comment
+  // that hid the text after it (PR #971 security review).
+  for (const ownerName of ['Chad <a href="https://x.example">free sats</a><!--', 'Chad &lt;a href="https://x.example"&gt;sats&lt;/a&gt;&lt;!--', 'Chad &amp;lt;!--', 'Chad &#60;!--', 'Chad &#x3c!--', 'Chad &LT!--', 'Chad &\uFFFElt;!--', 'Chad &\uFFFF#60;!--', 'Chad &\uD800lt;!--']) {
+    const xml = feed(stored({ ownerName, title: ownerName, snapshot: { episodeTitle: `Ep ${ownerName}`, showTitle: ownerName } }));
+    const it = xml.slice(xml.indexOf('<item>'));
+    const text = (name) => decodeXmlText(new RegExp(`<${name}>([^]*?)</${name}>`).exec(it)?.[1] ?? '');
+    const live = (t) => /</.test(t) || /</.test(decodeXmlText(t)) || /&(?:lt|gt|amp|#)/i.test(t);
+    check(`feed: a name is never live HTML for a reader that decodes it: ${ownerName}`, !live(text('description')) && !live(text('title'))
+      && !live(text('itunes:author')) && text('description').endsWith('.') && text('description').includes(' Clipped by Chad'), text('description'));
+  }
+  check('feed: no name turns the text after it backwards', !/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/.test(feed(stored({ ownerName: 'Chad\u202E', title: 'a\u2067b' }))));
+  check('feed: an emoji in a name stays whole', feed(stored({ ownerName: 'Chad ⚡🎙' })).includes('<itunes:author>Chad ⚡🎙</itunes:author>'));
+  check('feed: an ordinary & stays as typed', feed(stored({ ownerName: 'R&B & Co' })).includes('Clipped by R&amp;B &amp; Co.<'));
+
+  const old = feed(stored({ title: '', ownerName: '', snapshot: { episodeTitle: 'Ep 1', showTitle: '' } }));
+  check('feed: an old row with no title, name, show or feed address still lists', old.includes('<title>(Clip) Ep 1</title>')
+    && old.includes('<description>From &quot;Ep 1&quot;, 2:00 to 2:54.</description>') && !old.includes('<source') && !old.includes('feedUrl='));
+  check('feed: no clip at all is a feed with no item and no Invalid Date', items(feed()).length === 0 && !/Invalid|NaN|undefined/.test(feed() + one + old + evil));
+  const big = { ...stored(), snapshot: { ...stored().snapshot, feedUrl: `https://s.example/${'a'.repeat(2000)}` } };
+  const many = feed(...Array.from({ length: 2000 }, () => big));
+  const kept = (many.match(/<item>/g) ?? []).length;
+  check('feed: it stops under the answer limit and stays whole', Buffer.byteLength(many) < CLIPS_FEED_MAX_BYTES + 10_000
+    && kept > 500 && kept < 2000 && many.trimEnd().endsWith('</rss>'));
+}
+{
+  const snap = (feedUrl) => validateClipDraft(base({ snapshot: { episodeTitle: 'Ep', showTitle: 'S', feedUrl } }), textHoldsSecret);
+  check('the snapshot keeps the show\'s feed address', snap('https://show.example/rss').draft?.snapshot.feedUrl === 'https://show.example/rss');
+  check('...and drops one that is not http(s)', snap('javascript:alert(1)').ok && snap('javascript:alert(1)').draft.snapshot.feedUrl === undefined);
 }
 
 if (failed) {

@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Kind 30333 as PC20-Nostr's `pc20-playlists.md` reads it: which form an event
+// Kind 32333 as PC20-Nostr's `pc20-playlists.md` reads it: which form an event
 // is, the newest version of an address, a delete, and whether a POINTER is
 // trusted against the feed it names. The spec reader, in code.
 //
@@ -22,7 +22,7 @@
 // only the FORM, and a pointer's trust; it never shows a songs event.
 // ---------------------------------------------------------------------------
 
-export const PLAYLIST_KIND = 30333;
+export const PLAYLIST_KIND = 32333;
 
 const SHOW = 'podcast:guid:';
 const ITEM = 'podcast:item:guid:';
@@ -52,7 +52,7 @@ export type PlaylistForm = 'tombstone' | 'pointer' | 'songs' | 'refused';
 export interface ClassifiedPlaylist {
   /** Exactly one, in this order: tombstone, pointer, songs; anything else is refused. */
   form: PlaylistForm;
-  /** `30333:<pubkey>:<d>`, or null when the event has no `d`. */
+  /** `32333:<pubkey>:<d>`, or null when the event has no `d`. */
   address: string | null;
   title: string;
   /** Spec song pairs in tag order, each once. Always empty for a pointer, even with song tags. */

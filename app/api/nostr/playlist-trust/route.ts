@@ -7,7 +7,7 @@ import { readableFeedUrl, trustPlaylistPointer } from '@/lib/playlist-trust';
 export const runtime = 'nodejs';
 
 /**
- * The kind 30333 trust rule for one POINTER (PC20-Nostr `pc20-playlists.md`,
+ * The kind 32333 trust rule for one POINTER (PC20-Nostr `pc20-playlists.md`,
  * "Trust"): does the feed at `url` name `pubkey` in its channel's
  * `<podcast:txt purpose="npub|nostr">`, carry `<podcast:guid>` `guid`, and say
  * `musicL`? The browser asks here because it cannot read another origin's feed;

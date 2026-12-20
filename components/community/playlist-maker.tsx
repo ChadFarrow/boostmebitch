@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useApp } from '@/lib/store';
-import { storage, type PlaylistDraftCache } from '@/lib/storage';
+import { NEW_DRAFT_PREFIX, storage, type PlaylistDraftCache } from '@/lib/storage';
 import { ModalShell } from '@/components/modal-shell';
 import { RowThumb } from '@/components/chapter-ui';
-import { artCandidates, mapLimit } from '@/lib/util';
+import { artCandidates, mapLimit, randomId } from '@/lib/util';
 import { whyNotPlayable, type SongKnown } from './song-check';
 import { SongPreviewButton } from '@/components/community/song-preview-button';
 import { cleanText } from '@/lib/community/clean-text';
@@ -22,7 +22,7 @@ import {
 } from '@/lib/community/client';
 import { ensureGuestKey, guestSigner, loadGuestKey, type GuestKeyInfo } from '@/lib/community/guest-key';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type DraftSong } from '@/lib/community/local-drafts';
+import { dropLocalDraft, guestDefaultHasOwnSlot, isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type DraftSong } from '@/lib/community/local-drafts';
 import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from '@/lib/nostr-playlists-flag';
 import { decodeBase, encodeBase } from '@/lib/nostr/playlist-event';
 import { ArtUploadError, fetchBlossomServers, uploadPlaylistArt, type ArtUploadFailure } from '@/lib/community/blossom';
@@ -319,9 +319,17 @@ export function PlaylistMaker() {
     seen.current = [];
     const params = new URLSearchParams(window.location.search);
     const id = params.get('id');
-    // With the switch off the parameter does not exist: nothing reads kind 30333.
+    // With the switch off the parameter does not exist: nothing reads kind 32333.
     const naddrParam = NOSTR_PLAYLISTS_ON && !id ? params.get('naddr') : null;
-    const wanted = params.get('draft');
+    let wanted = params.get('draft');
+    // `?new=1`, what every "make" button links to: a NEW playlist in a slot of its own. The
+    // bare address opens the unsent draft of the default slot, so a person who pressed
+    // "make" got their last one back with no word (Chad, 2026-12-19). The address takes the
+    // slot's name, so a reload, or a sign-in that leaves the page, comes back to this one.
+    if (!id && !naddrParam && !wanted && params.get('new')) {
+      wanted = `${NEW_DRAFT_PREFIX}${randomId()}`;
+      window.history.replaceState(null, '', `/playlists/make?draft=${wanted}`);
+    }
     const local = !id && !naddrParam && isNewDraftSlot(wanted) ? wanted : null;
     const apply = (c: PlaylistDraftCache) => {
       createdAt.current = c.createdAt ?? null;
@@ -363,7 +371,7 @@ export function PlaylistMaker() {
         // LANDED, so a refused write never loses it from both places. An Amber
         // sign-in reloads the page, so this cannot tell a sign-in from a restore;
         // it moves at the first signed-in load either way.
-        const work = guestWork.current ?? storage.playlistDraft.get(null);
+        const work = guestWork.current ?? (guestDefaultHasOwnSlot(npub) ? null : storage.playlistDraft.get(null));
         guestWork.current = null;
         const own = storage.playlistDraft.get(npub);
         if (work && hasWork(work.draft)) {
@@ -599,6 +607,16 @@ export function PlaylistMaker() {
     setLabels((l) => withLabels(l, out.songs.slice(before), items));
     return out;
   };
+  // Songs taken out in Add songs, by the press that put them in. Not while a PUBLISH, SAVE
+  // or DELETE is out, as `addAlbum`.
+  const removeSongs = (out: PlaylistSong[]): boolean => {
+    if (gen !== formGen.current || closedNow.current) return false;
+    const stays = (s: PlaylistSong) => !out.some((x) => x.feedGuid === s.feedGuid && x.itemGuid === s.itemGuid);
+    songsNow.current = songsNow.current.filter(stays);
+    setDirty(true);
+    setSongs((cur) => cur.filter(stays));
+    return true;
+  };
   const remove = (i: number) => { setDirty(true); setSongs((s) => s.filter((_, k) => k !== i)); };
 
   // Every guest key this page makes goes through here, so <StartChoice> knows one exists.
@@ -765,7 +783,7 @@ export function PlaylistMaker() {
       // after the clear, the disk: they become this playlist's unsaved changes.
       const held = storage.playlistDraft.get(slot, sentFrom);
       const late = held ? songsAddedElsewhere(v.draft.songs, held.draft.songs, v.draft.songs) : [];
-      storage.playlistDraft.clear(slot, sentFrom);
+      dropLocalDraft(slot, sentFrom);
       setLocalDraft(null); setDirty(false); setUnsaved(false);
       setNostrEdit({ naddr, d });
       setExpectedUpdatedAt(baseText);
@@ -843,7 +861,7 @@ export function PlaylistMaker() {
         // playlist's unsaved changes instead, and the next screen says so.
         const held = storage.playlistDraft.get(slot, sentFrom);
         const late = held ? songsAddedElsewhere(v.draft.songs, held.draft.songs, v.draft.songs) : [];
-        storage.playlistDraft.clear(slot, sentFrom);
+        dropLocalDraft(slot, sentFrom);
         setLocalDraft(null);
         setDirty(false); setUnsaved(false);
         if (kept) { setSignAs('guest'); setGuestSlot(kept.npub); setGuestKept(kept.persisted); }
@@ -1073,7 +1091,8 @@ export function PlaylistMaker() {
       <section>
         <h1 className="headline text-3xl sm:text-4xl">edit music playlist</h1>
         <p role="alert" className="mt-3 text-sm text-bone/80">{loadError}</p>
-        <Link href="/playlists/make" className="btn-ghost btn-compact mt-4 inline-flex">+ MAKE A NEW MUSIC PLAYLIST</Link>
+        {/* A full load: a `<Link>` to this same page leaves the form, and its error, as it is. */}
+        <button type="button" className="btn-ghost btn-compact mt-4" onClick={() => window.location.assign('/playlists/make?new=1')}>+ MAKE A NEW MUSIC PLAYLIST</button>
       </section>
     );
   }
@@ -1333,6 +1352,7 @@ export function PlaylistMaker() {
           unsaved={unsaved}
           onClose={() => setAddOpen(false)}
           onAddAlbum={addAlbum}
+          onRemove={removeSongs}
           onLate={setLateAdd}
           onAdd={(song, label) => {
             setDirty(true);

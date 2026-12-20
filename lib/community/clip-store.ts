@@ -23,13 +23,14 @@ interface Row {
   title: string;
   visibility: string;
   snapshot: unknown;
+  hide_name: boolean | null;
   created_at: Date;
   updated_at: Date;
 }
 
 const COLS =
   'id, owner_pubkey, owner_name, feed_guid, item_guid, feed_id, item_id, enclosure_url, duration_sec, '
-  + 'start_sec, end_sec, title, visibility, snapshot, created_at, updated_at';
+  + 'start_sec, end_sec, title, visibility, snapshot, hide_name, created_at, updated_at';
 
 function db() {
   const p = communityPool();
@@ -53,6 +54,7 @@ function toClip(r: Row): StoredClip {
     title: r.title,
     visibility: r.visibility === 'link' ? 'link' : 'public',
     snapshot: (r.snapshot && typeof r.snapshot === 'object' ? r.snapshot : { episodeTitle: '', showTitle: '' }) as ClipSnapshot,
+    hideName: r.hide_name === true,
     createdAt: r.created_at.toISOString(),
     updatedAt: r.updated_at.toISOString(),
   };
@@ -79,13 +81,14 @@ export async function createClip(owner: string, d: ClipDraft): Promise<StoredCli
       const { rows } = await db().query<Row>(
         `insert into community_clips
            (id, owner_pubkey, owner_name, feed_guid, item_guid, feed_id, item_id, enclosure_url,
-            duration_sec, start_sec, end_sec, title, visibility, snapshot)
-         select $1, $2::text, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb
+            duration_sec, start_sec, end_sec, title, visibility, snapshot, hide_name)
+         select $1, $2::text, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15
           where not exists (select 1 from community_bans where pubkey = $2::text)
          returning ${COLS}`,
         [
           newClipId(), owner, d.ownerName, d.feedGuid, d.itemGuid, d.feedId ?? null, d.itemId ?? null,
           d.enclosureUrl, d.durationSec, d.startSec, d.endSec, d.title, d.visibility, JSON.stringify(d.snapshot),
+          d.hideName === true,
         ],
       );
       return rows[0] ? toClip(rows[0]) : 'banned';
@@ -124,11 +127,30 @@ export async function updateClip(id: string, p: ClipPatch): Promise<StoredClip |
   const { rows } = await db().query<Row>(
     `update community_clips
         set start_sec = $2, end_sec = $3, title = $4, visibility = $5, owner_name = $6,
+            hide_name = coalesce($7, hide_name),
             updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
       where id = $1 and deleted_at is null
         and not exists (select 1 from community_bans b where b.pubkey = community_clips.owner_pubkey)
       returning ${COLS}`,
-    [id, p.startSec, p.endSec, p.title, p.visibility, p.ownerName],
+    [id, p.startSec, p.endSec, p.title, p.visibility, p.ownerName, p.hideName ?? null],
+  );
+  return rows[0] ? toClip(rows[0]) : null;
+}
+
+/**
+ * The owner's "hide my name" switch alone (My clips): changes nothing else, so a row saved
+ * before a rule (an empty title, a 'link' row) can still be switched without a full SAVE that
+ * `validateClipPatch` would refuse. Null as `updateClip`, the ban test inside the UPDATE too.
+ */
+export async function setClipHideName(id: string, hide: boolean): Promise<StoredClip | null> {
+  const { rows } = await db().query<Row>(
+    `update community_clips
+        set hide_name = $2,
+            updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
+      where id = $1 and deleted_at is null
+        and not exists (select 1 from community_bans b where b.pubkey = community_clips.owner_pubkey)
+      returning ${COLS}`,
+    [id, hide],
   );
   return rows[0] ? toClip(rows[0]) : null;
 }
@@ -148,23 +170,45 @@ export const MAX_CLIP_LIST = 100;
  * Live clips, newest first. By item or feed: PUBLIC only. By owner: every visibility (the
  * route serves that list only to a request the owner signed).
  */
-export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner?: string; recent?: boolean; limit?: number }): Promise<StoredClip[]> {
+export async function listClips(q: { itemGuid?: string; feedGuid?: string; owner?: string; recent?: boolean; before?: string; limit?: number }): Promise<StoredClip[]> {
   const limit = Math.max(1, Math.min(MAX_CLIP_LIST, q.limit ?? 50));
   let where: string;
   let value: string;
   if (q.owner) { where = 'owner_pubkey = $1'; value = q.owner; }
   else if (q.itemGuid) { where = `item_guid = $1 and visibility = 'public'`; value = q.itemGuid; }
   else if (q.feedGuid) { where = `feed_guid = $1 and visibility = 'public'`; value = q.feedGuid; }
-  // Every PUBLIC clip, newest first: the Podcasts tab's "New clips" (Chad, 2026-12-12).
-  // `$1 = $1` keeps one query shape; a 'link' row from before 2026-12-12 is never listed here.
-  else if (q.recent) { where = `$1 = $1 and visibility = 'public'`; value = 'recent'; }
+  // Every PUBLIC clip, newest first: `/clips` and the Podcasts tab (Chad, 2026-12-12). A
+  // 'link' row from before 2026-12-12 is never listed here. `before` is the id of the last clip
+  // the reader holds: the page after it. By the ROW (a deleted one stays, so its place does
+  // too) and not by a time alone, which would skip a clip saved in the same millisecond.
+  else if (q.recent) {
+    where = `visibility = 'public' and ($1 = '' or (created_at, id) < (select b.created_at, b.id from community_clips b where b.id = $1))`;
+    value = q.before ?? '';
+  }
   else return [];
   const { rows } = await readQuery<Row>(
     `select ${COLS} from community_clips
       where ${where} and deleted_at is null
         and owner_pubkey not in (select pubkey from community_bans)
-      order by created_at desc limit $2`,
+      order by created_at desc, id desc limit $2`,
     [value, limit],
+  );
+  return rows.map(toClip);
+}
+
+/** The most clips the public feed lists: the newest. The feed has a byte limit too
+ *  (`CLIPS_FEED_MAX_BYTES`, lib/community/feed-doc.ts). */
+export const CLIP_FEED_MAX = 2000;
+
+/** Every public clip, newest first, for `/feeds/clips.xml`: `listClips` stops at 100, and a
+ *  feed built on it would lose the older clips with no sign. The caller runs `publicClip`. */
+export async function listClipFeedRows(limit = CLIP_FEED_MAX): Promise<StoredClip[]> {
+  const { rows } = await readQuery<Row>(
+    `select ${COLS} from community_clips
+      where visibility = 'public' and deleted_at is null
+        and owner_pubkey not in (select pubkey from community_bans)
+      order by created_at desc, id desc limit $1`,
+    [limit],
   );
   return rows.map(toClip);
 }

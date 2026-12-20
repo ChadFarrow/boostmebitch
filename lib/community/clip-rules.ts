@@ -47,6 +47,9 @@ export interface ClipSnapshot {
   showTitle: string;
   episodeArt?: string;
   showArt?: string;
+  /** The show's own RSS address, as Podcast Index lists it: the clips feed names the show with
+   *  it (`<source url>`). Absent on a clip saved before 2026-12-19. */
+  feedUrl?: string;
   /** Unix seconds. */
   pubDate?: number;
   /**
@@ -72,6 +75,10 @@ export interface ClipDraft {
   visibility: ClipVisibility;
   ownerName: string;
   snapshot: ClipSnapshot;
+  /** "Hide my name" (Chad, 2026-12-17: "Yes hide my name"): the public reads show no name,
+   *  no profile and no owner key (`publicClip`). The server keeps the key, so only the
+   *  owner can still change or delete the clip. Absent is false. */
+  hideName?: boolean;
 }
 
 export interface StoredClip extends ClipDraft {
@@ -88,8 +95,9 @@ export type ClipProblem =
   /** The server: Podcast Index does not list this feed guid + item guid pair. */
   | 'episode';
 
-/** The fields an owner may change after saving. */
-export type ClipPatch = Pick<ClipDraft, 'startSec' | 'endSec' | 'title' | 'visibility' | 'ownerName'>;
+/** The fields an owner may change after saving. `hideName` absent KEEPS the stored value: a
+ *  default of false would show a hidden name again on any other SAVE. */
+export type ClipPatch = Pick<ClipDraft, 'startSec' | 'endSec' | 'title' | 'visibility' | 'ownerName'> & { hideName?: boolean };
 
 const len = (s: string) => [...s].length;
 /** A letter, digit, punctuation mark or symbol (an emoji is a symbol): what a reader can see. */
@@ -175,6 +183,8 @@ function cleanSnapshot(raw: unknown): ClipSnapshot | null {
   if (episodeArt) out.episodeArt = episodeArt;
   const showArt = httpsUrl(r.showArt);
   if (showArt) out.showArt = showArt;
+  const feedUrl = mediaUrl(r.feedUrl);
+  if (feedUrl) out.feedUrl = feedUrl;
   const pubDate = posInt(r.pubDate);
   if (pubDate) out.pubDate = pubDate;
   const transcript = clip(foldLine(r.transcript), CLIP_TRANSCRIPT_MAX);
@@ -218,6 +228,8 @@ export function validateClipDraft(
   if (feedId) draft.feedId = feedId;
   const itemId = posInt(r.itemId);
   if (itemId) draft.itemId = itemId;
+  // Only a literal true hides: a string "false" or 1 from a hostile client changes nothing.
+  if (r.hideName === true) draft.hideName = true;
   return { ok: true, draft };
 }
 
@@ -258,8 +270,9 @@ export interface MakerCredit {
  * key from an account key, and `ownerName` is whatever the saving browser sent: a guest can
  * type any name. So the credit is VERIFIED only when the clip's own signing key has a kind:0
  * profile with a name, and that profile's name is the one shown (never `ownerName`, which
- * could say "Chad" over a stranger's key). With no such profile, a typed name is shown as
- * not verified; with neither, no credit. `profile` is what the relays gave for `ownerPubkey`.
+ * could say "Chad" over a stranger's key). With no such profile, a typed name is shown, with
+ * `verified: false`: no link and no ZAP. With neither, no credit. `profile` is what the relays
+ * gave for `ownerPubkey`.
  */
 export function makerCredit(
   profile: { name?: string; display_name?: string } | null | undefined,
@@ -316,7 +329,22 @@ export function validateClipPatch(
   const f = validateClipFields(r, holdsSecret);
   if (!f.ok) problems.push(...f.problems);
   if (problems.length || !f.ok) return { ok: false, problems };
-  return { ok: true, patch: { startSec, endSec, ...f.fields } };
+  const patch: ClipPatch = { startSec, endSec, ...f.fields };
+  if (typeof r.hideName === 'boolean') patch.hideName = r.hideName;
+  return { ok: true, patch };
+}
+
+/**
+ * A clip as a PUBLIC read gives it (every list, `GET /api/clips/<id>`, the `/clip/<id>` page).
+ * With "hide my name" on, no name and no owner key: then the page shows no credit, reads no
+ * profile, links no npub and shows no ZAP, exactly as for a guest clip with no name (Chad,
+ * 2026-12-17). The flag itself is dropped from every public copy, so a reader cannot tell a
+ * hidden name from an empty one. Only the owner's own reads (`?mine=1`, the answers to their
+ * POST and PUT) and the admin's list keep the key, the name and the flag.
+ */
+export function publicClip<C extends StoredClip>(c: C): C {
+  const { hideName, ...rest } = c;
+  return (hideName ? { ...rest, ownerPubkey: '', ownerName: '' } : rest) as C;
 }
 
 /** `0:54`, `12:04`, `1:02:03`. */
@@ -335,6 +363,92 @@ export function clipTimeLabel(totalSec: number): string {
  */
 export function clipDisplayTitle(c: { title: string; snapshot: Pick<ClipSnapshot, 'episodeTitle'> }): string {
   return clipTitleShows(c.title) ? c.title : `(Clip) ${c.snapshot.episodeTitle}`;
+}
+
+/** One clip as the public RSS feed lists it (`buildClipsFeedXml`, lib/community/feed-doc.ts). */
+export interface ClipFeedEntry {
+  id: string;
+  title: string;
+  /** Plain text: the episode, the show, the times and the maker. */
+  description: string;
+  makerName: string;
+  makerNpub: string;
+  feedGuid: string;
+  itemGuid: string;
+  feedUrl?: string;
+  episodeTitle: string;
+  showTitle: string;
+  art?: string;
+  /** The episode's own file at the clip's range, as a W3C media fragment. Never a cut file. */
+  audioUrl: string;
+  audioType: string;
+  startSec: number;
+  durationSec: number;
+  createdAt: string;
+}
+
+/** The MIME type an `<enclosure>` must carry. The store keeps no type, so it is read off the
+ *  file name; a tracker prefix keeps the name, and no known ending is MP3, as most are. */
+function audioTypeOf(url: string): string {
+  const path = url.split(/[?#]/)[0].toLowerCase();
+  if (/\.(m4a|m4b|aac)$/.test(path)) return 'audio/mp4';
+  if (/\.(ogg|oga|opus)$/.test(path)) return 'audio/ogg';
+  if (/\.(mp4|m4v)$/.test(path)) return 'video/mp4';
+  return 'audio/mpeg';
+}
+
+/** The episode file at the clip's range (`#t=<start>,<end>`). A player that does not know the
+ *  fragment plays the whole episode; a server never receives it. */
+export function clipAudioUrl(c: Pick<StoredClip, 'enclosureUrl' | 'startSec' | 'endSec'>): string {
+  return `${c.enclosureUrl.split('#')[0]}#t=${c.startSec},${c.endSec}`;
+}
+
+/**
+ * Text that stays text in a reader that takes it for HTML, as RSS apps take `<description>`, and
+ * in one that decodes it twice. The XML escape alone does not do that: a maker named
+ * `Chad <a href=…>free sats</a><!--` put a live link in the item, and the open comment hid
+ * the text after it. Both brackets become ‹ ›, and an `&` that starts an
+ * escape of one gets a space; any other `&` stays. First out: U+FFFE, U+FFFF and half of a
+ * surrogate pair, which `escapeXml` deletes later (`&\uFFFElt;` would close up into an escape), and the marks that
+ * turn the direction of text, which print the words after a name backwards.
+ */
+const inertText = (s: string): string =>
+  s.replace(/[\uFFFE\uFFFF\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uD800-\uDFFF]/gu, '').replace(/</g, '‹').replace(/>/g, '›').replace(/&(?=#|lt|gt|amp)/gi, '& ');
+
+/**
+ * A clip as the feed lists it. Takes the PUBLIC copy only (`publicClip`), so a "hide my name"
+ * clip arrives with no name and no key and its entry has neither. `npubOf` is handed in, for
+ * this file's import-free rule.
+ *
+ * THE NAME IS WHAT THE SAVING BROWSER SENT (`makerCredit`): the server cannot tell a guest from
+ * an account, so the maker's npub, the key that signed the save, goes beside it for a reader
+ * that wants to check. The words do not say that the name is only typed (Chad, 2026-12-19).
+ */
+export function clipFeedEntry(c: StoredClip, npubOf: (pubkey: string) => string): ClipFeedEntry {
+  const s = c.snapshot;
+  const makerName = inertText(clip(foldLine(c.ownerName), CLIP_NAME_MAX));
+  const from = inertText(s.showTitle ? `From "${s.episodeTitle}", ${s.showTitle}` : `From "${s.episodeTitle}"`);
+  const times = `${clipTimeLabel(c.startSec)} to ${clipTimeLabel(c.endSec)}`;
+  const entry: ClipFeedEntry = {
+    id: c.id,
+    title: inertText(clipDisplayTitle(c)),
+    description: `${from}, ${times}.${makerName ? ` Clipped by ${makerName}.` : ''}`,
+    makerName,
+    makerNpub: HEX64.test(c.ownerPubkey) ? npubOf(c.ownerPubkey) : '',
+    feedGuid: c.feedGuid,
+    itemGuid: c.itemGuid,
+    episodeTitle: s.episodeTitle,
+    showTitle: s.showTitle,
+    audioUrl: clipAudioUrl(c),
+    audioType: audioTypeOf(c.enclosureUrl),
+    startSec: c.startSec,
+    durationSec: Math.round((c.endSec - c.startSec) * 100) / 100,
+    createdAt: c.createdAt,
+  };
+  if (s.feedUrl) entry.feedUrl = s.feedUrl;
+  const art = s.episodeArt ?? s.showArt;
+  if (art) entry.art = art;
+  return entry;
 }
 
 /** The one line a problem shows in the sheet. */
@@ -385,16 +499,18 @@ export function cueEnd(cues: readonly ClipCue[], i: number): number {
 }
 
 /**
- * The transcript text of [startSec, endSec): every cue that overlaps it, in order, one
- * space between, capped at `CLIP_TRANSCRIPT_MAX`. A cue with no end runs to the next
- * cue's start, so a cue that began before the clip and runs into it is in.
+ * The transcript LINES of [startSec, endSec): every cue that overlaps it, whole and in
+ * order. A cue with no end runs to the next cue's start (measured in the FULL list), so a
+ * cue that began before the clip and runs into it is in. Never capped and never cut: the
+ * clip page shows them as lines that follow playback (Chad, 2026-12-17: "can it follow the
+ * transcript when it plays?"), and a 2,000-character cut ended a fast talker's 186 s clip
+ * mid-word. `CLIP_TRANSCRIPT_MAX` caps only a STORED snapshot excerpt (`coerceSnapshot`).
  */
-export function transcriptOfRange(cues: readonly ClipCue[] | null | undefined, startSec: number, endSec: number): string {
-  if (!cues?.length) return '';
-  const out: string[] = [];
+export function cuesOfRange<C extends ClipCue>(cues: readonly C[] | null | undefined, startSec: number, endSec: number): C[] {
+  if (!cues?.length) return [];
+  const out: C[] = [];
   for (let i = 0; i < cues.length; i++) {
-    const c = cues[i];
-    if (cueEnd(cues, i) > startSec && c.startTime < endSec) out.push(c.text.trim());
+    if (cueEnd(cues, i) > startSec && cues[i].startTime < endSec) out.push(cues[i]);
   }
-  return out.join(' ').replace(/\s+/g, ' ').trim().slice(0, CLIP_TRANSCRIPT_MAX);
+  return out;
 }

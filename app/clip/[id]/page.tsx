@@ -5,7 +5,8 @@ import { AppHeader } from '@/components/app-header';
 import { ClipView, ClipGone, ClipsOff } from '@/components/clips/clip-view';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { BRAND } from '@/lib/brand';
-import { CLIP_ID_RE, clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
+import { clipPublicUrl } from '@/lib/clip-links';
+import { CLIP_ID_RE, clipAudioUrl, clipDisplayTitle, clipTimeLabel, publicClip, type StoredClip } from '@/lib/community/clip-rules';
 import { communityStoreConfigured } from '@/lib/community/store';
 import { getClip } from '@/lib/community/clip-store';
 
@@ -25,13 +26,11 @@ type Props = { params: Promise<{ id: string }> };
 const load = cache(async (id: string): Promise<StoredClip | 'gone' | 'off' | null> => {
   if (!CLIPS_ON || !CLIP_ID_RE.test(id)) return null;
   if (!communityStoreConfigured()) return 'off';
-  return getClip(id, { hideBanned: true });
+  // A public page: the props reach the HTML, so a "hide my name" clip loses its name and
+  // owner key HERE, before the metadata or the view sees it (publicClip).
+  const c = await getClip(id, { hideBanned: true });
+  return c && c !== 'gone' ? publicClip(c) : c;
 });
-
-/** The episode file at the clip's range, as a W3C media fragment. */
-function audioAt(c: StoredClip): string {
-  return `${c.enclosureUrl.split('#')[0]}#t=${c.startSec},${c.endSec}`;
-}
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id } = await params;
@@ -54,9 +53,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       type: 'music.song',
       title,
       description,
-      url: `/clip/${clip.id}`,
+      // The clip's PUBLIC address, on the Buddy origin from both sites (Chad's link rule,
+      // 2026-12-17: clips are public-facing; lib/clip-links.ts). Never relative: a relative
+      // URL resolves against `metadataBase` (BRAND.origin), the site that served the page.
+      url: clipPublicUrl(clip.id),
       ...(image ? { images: [{ url: image }] } : {}),
-      audio: [{ url: audioAt(clip) }],
+      audio: [{ url: clipAudioUrl(clip) }],
     },
     twitter: { card: image ? 'summary_large_image' : 'summary', title, description, ...(image ? { images: [image] } : {}) },
   };

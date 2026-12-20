@@ -20,7 +20,9 @@ import {
 export const runtime = 'nodejs';
 // The Podcast Index notice runs in `after()` and waits for its second pubnotify
 // (lib/community/pi-notify.ts): the whole path is sized to finish inside this.
-export const maxDuration = 60;
+// A SAVE inside the 10 minutes after a podping waits for their end in `after()`, long after
+// its answer is sent (`podpingPublish`, lib/community/pi-notify.ts). A literal: Next reads it.
+export const maxDuration = 700;
 
 type Ctx = { params: Promise<{ id: string }> };
 type Problem =
@@ -121,11 +123,12 @@ export async function PUT(req: Request, ctx: Ctx) {
     // (lib/community/feed-cdn.ts): the readers a ping wakes must get the new feed.
     await dropCommunityFeedCopies();
     // `publish`: a SAVE announces the feed again, at most once in 10 minutes
-    // (`piNoticeAllowed`), so a playlist made before the switch is announced too.
+    // (`piNoticeAllowed`), so a playlist made before the switch is announced too. Inside
+    // those 10 minutes its podping goes late, when they end.
     notifyPodcastIndexAfter(id, 'publish');
     requestPlaylistArchiveAfter();
     // `changed`: whether the feed now says something else (`sameFeedContent`). The
-    // maker sends a kind 30333 pointer only for a change (lib/nostr/playlists.ts).
+    // maker sends a kind 32333 pointer only for a change (lib/nostr/playlists.ts).
     return NextResponse.json({ playlist: out, changed: !sameFeedContent(cur, out) }, { headers: NO_STORE });
   }, 'could not save the playlist');
 }

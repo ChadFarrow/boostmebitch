@@ -184,7 +184,7 @@ if (OFF) {
   // switch off: its DeMu tab alone, as on production (lib/admin-gate.ts). The playlist tabs are not there.
   const adminRes = await fetch(`${APP}/admin`);
   const adminHtml = await adminRes.text();
-  t.equal('off: /admin with ADMIN_NPUBS is 200 with ONE tab, DeMu', [adminRes.status, (adminHtml.match(/role="tab"/g) ?? []).length, /role="tab"[^>]*>DeMu</.test(adminHtml)], [200, 1, true]);
+  t.equal('off: /admin with ADMIN_NPUBS is 200 with the hide lists and no playlist section', [adminRes.status, adminHtml.includes('href="/admin/demu"'), adminHtml.includes('href="/admin/playlists"')], [200, true, false]);
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   await exit(t.fails ? 1 : 0);
 }
@@ -239,7 +239,7 @@ if (NODB) {
   t.ok('/playlists: the group for this app is there', await waitFor(`${here}`, 30000));
   t.ok('...it says saving is off', await waitFor(`${here}?.querySelector('[data-testid=store-off]')?.innerText === 'Saving playlists is off on this site for now, so none show here.'`, 30000));
   t.ok('...with no count and no "could not be loaded" line', await js(`!/\\d+ playlists?\\b/i.test(${here}.innerText) && !${here}.querySelector('[data-testid=store-down]')`), await js(`${here}.innerText`));
-  t.equal('...and its maker link', await js(`${here}.querySelector('a[data-make-playlist]')?.getAttribute('href')`), '/playlists/make');
+  t.equal('...and its maker link', await js(`${here}.querySelector('a[data-make-playlist]')?.getAttribute('href')`), '/playlists/make?new=1');
   t.ok('/playlists: no horizontal overflow', await overflowFree());
 
   // A shared `?playlist=<guid>` link: a playlist this site hosts is found only
@@ -288,15 +288,135 @@ if (NODB) {
 
 // ---- 1. the maker is on /playlists, not on Home -------------------------------
 // + MAKE PLAYLIST was Home's, beside BROWSE PLAYLISTS, until layout B (2026-12-08)
-// moved Playlists into the Music tab. /playlists already links the maker from
-// its "Made on" section (and from the empty "Your music playlists"), so Home's
-// button left with no copy.
+// moved Playlists into the Music tab. Its one copy then showed only to a person with no
+// playlist and no draft, so Chad had no way in (2026-12-19). It is at the top of
+// /playlists now, for everybody, and always starts a new playlist (`--make`: this part only).
 console.log('--- 1. the maker is on /playlists, and Home has no playlist buttons (390 x 844) ---');
 await go('/playlists');
 t.ok('/playlists links the maker', await waitFor(`!!document.querySelector('[data-playlist-app="here"] a[data-make-playlist]')`), 'not found');
 t.ok('/playlists: no horizontal overflow', await overflowFree());
 await go('/');
 t.equal('home carries no playlist buttons now', await js(`document.body.innerText.includes('+ MAKE PLAYLIST') || document.body.innerText.includes('BROWSE PLAYLISTS')`), false);
+
+const makeNew = `document.querySelector('a[data-make-new]')`;
+const shot = async (name) => { if (!process.env.SHOTS) return; const { mkdirSync, writeFileSync } = await import('node:fs'); mkdirSync(process.env.SHOTS, { recursive: true });
+  writeFileSync(`${process.env.SHOTS}/${name}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); };
+const noStart = async () => { await waitFor(`document.querySelector('[data-start-choice]')`, 10000);
+  await click(`document.querySelector('[data-start-choice]')?.closest('[role=dialog]')?.querySelector('button[aria-label=Close]')`); await waitFor(`!document.querySelector('[role=dialog]')`, 3000); };
+const titleNow = () => js(`document.querySelector('#pl-title')?.value ?? null`);
+const onDevice = () => js(`[...document.querySelectorAll('[data-local-drafts] li p:first-child')].map((e) => e.textContent.trim()).sort()`);
+// A person who has an unsent draft already: the one that the button was hidden from.
+await seedGuest(draft({ title: 'my last draft' }), labels);
+for (const [w, h, name] of [[320, 640, 'small'], [390, 844, 'phone'], [1280, 800, 'desktop']]) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: w < 1000 });
+  await go('/playlists');
+  t.ok(`${w} px: "+ MAKE MUSIC PLAYLIST" is there for a person with a draft`, await waitFor(`${makeNew}?.textContent.trim() === '+ MAKE MUSIC PLAYLIST' && document.querySelector('[data-local-drafts]')`));
+  const at = await js(`(() => { const r = ${makeNew}.getBoundingClientRect(); return { top: Math.round(r.top), h: Math.round(r.height), w: Math.round(r.width), hit: ${makeNew}.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) }; })()`);
+  t.ok(`${w} px: ...at the top, with no scroll, and nothing over it (${JSON.stringify(at)})`, at.top < 320 && at.hit && at.h >= (w < 1000 ? 44 : 24));
+  t.ok(`${w} px: no horizontal overflow`, await overflowFree());
+  await shot(`playlists-${name}`);
+}
+await phone();
+await go('/playlists');
+await waitFor(makeNew);
+t.ok('a press opens a NEW playlist, not the last draft', (await click(makeNew)) && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
+t.equal('...with no songs, in a slot of its own', [await rows(), /^\?draft=new-[\w-]+$/.test(await js('location.search'))], [0, true]);
+await noStart();
+await setValue('#pl-title', 'the second one'); await wait(300);
+await send('Page.reload'); await wait(1500);
+t.ok('...and a reload comes back to it', await waitFor(`document.querySelector('#pl-title')?.value === 'the second one'`), String(await titleNow()));
+t.equal('the last draft is as it was', (await guestStored())?.draft.title, 'my last draft');
+await go('/playlists');
+await waitFor(`document.querySelectorAll('[data-local-drafts] li').length === 2`);
+t.equal('/playlists lists both', await onDevice(), ['my last draft', 'the second one']);
+t.ok('the next press is new again', (await click(makeNew)) && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
+await noStart(); // an open dialog is a step of its own
+await js('history.back()');
+t.ok('BACK is /playlists, in one step', await waitFor(`location.pathname === '/playlists'`, 5000));
+t.ok('the link in "Made on" starts a new one too', (await waitFor(`document.querySelector('[data-playlist-app="here"] a[data-make-playlist]')`)) && (await click(`document.querySelector('[data-playlist-app="here"] a[data-make-playlist]')`))
+  && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
+await go('/playlists/make');
+t.ok('the bare address still opens the last draft', await waitFor(`document.querySelector('#pl-title')?.value === 'my last draft'`), String(await titleNow()));
+// A playlist that could not be loaded: its button must leave that page's error.
+await go('/playlists/make?id=00000000-0000-0000-0000-000000000000');
+await waitFor(byText('+ MAKE A NEW MUSIC PLAYLIST'));
+t.ok('"+ MAKE A NEW MUSIC PLAYLIST" opens an empty form', (await click(byText('+ MAKE A NEW MUSIC PLAYLIST'))) && await waitFor(`document.querySelector('#pl-title') && location.search.startsWith('?draft=new-')`) && (await titleNow()) === '', String(await titleNow()));
+// Signed in, a draft begun signed out stays in sight, beside the account's own unsent one. Both
+// were at the bare address: OPEN on either showed the signed-out one, written over the other.
+await signedIn();
+await seed(draft({ title: "the account's own" }), labels);
+await go('/playlists');
+const drafts3 = ['my last draft', "the account's own", 'the second one'];
+t.ok('signed in: the drafts made signed out are listed, with its own', await waitFor(`document.querySelectorAll('[data-local-drafts] li').length === 3`), JSON.stringify(await onDevice()));
+t.equal('...all of them', await onDevice(), drafts3);
+for (const title of drafts3) {
+  await click(`[...document.querySelectorAll('[data-local-drafts] li')].find((l) => l.innerText.includes(${JSON.stringify(title)}))?.querySelector('a')`);
+  t.ok(`OPEN on "${title}" opens that one`, await waitFor(`document.querySelector('#pl-title')?.value === ${JSON.stringify(title)}`, 10000), String(await titleNow()));
+  await wait(400);
+  await go('/playlists');
+  await waitFor(`document.querySelector('[data-local-drafts] li')`);
+  t.equal('...and all three are still there', await onDevice(), drafts3);
+}
+// A browser that refuses every new write of the account's drafts (a full store). The two drafts made
+// signed out cannot move, so each stays on the disk: still one row each, OPEN opens that one and
+// leaves the account's own, and DISCARD takes out that one and no other (reviews of #977, #979).
+await js(`(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playlist_draft')) localStorage.removeItem(k); return 1; })()`);
+await seedGuest(draft({ title: 'my last draft' }), labels);
+const NAMED = `${GUEST_KEY}:new-e2efull`;
+await js(`localStorage.setItem(${JSON.stringify(NAMED)}, localStorage.getItem(${JSON.stringify(GUEST_KEY)}).replace('my last draft', 'a named one')); 1`);
+await seed(draft({ title: "the account's own" }), labels);
+const full = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k.startsWith('bmb:playlist_draft:npub')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()` });
+const onDisk = () => js(`[${JSON.stringify(GUEST_KEY)}, ${JSON.stringify(NAMED)}, ${JSON.stringify(KEY)}].map((k) => JSON.parse(localStorage.getItem(k) ?? 'null')?.draft.title ?? null)`);
+const drafts3full = ['a named one', 'my last draft', "the account's own"];
+const rowOf = (title) => `[...document.querySelectorAll('[data-local-drafts] li')].find((l) => l.innerText.includes(${JSON.stringify(title)}))`;
+await go('/playlists');
+await waitFor(`document.querySelector('[data-local-drafts] li')`);
+await wait(800);
+t.equal('a full store: one row for each draft', await onDevice(), drafts3full);
+t.equal('...and each is still on the disk', await onDisk(), ['my last draft', 'a named one', "the account's own"]);
+for (const title of drafts3full) {
+  await click(`${rowOf(title)}?.querySelector('a')`);
+  t.ok(`a full store: OPEN on "${title}" opens that one`, await waitFor(`document.querySelector('#pl-title')?.value === ${JSON.stringify(title)}`, 10000), String(await titleNow()));
+  await wait(400);
+  await js('history.back()');
+  await waitFor(`location.pathname === '/playlists' && document.querySelector('[data-local-drafts] li')`, 10000);
+  await wait(400);
+  t.equal('...and all three are still listed and on the disk', [await onDevice(), await onDisk()], [drafts3full, ['my last draft', 'a named one', "the account's own"]]);
+}
+for (const [title, rest, disk] of [['my last draft', ['a named one', "the account's own"], [null, 'a named one', "the account's own"]], ['a named one', ["the account's own"], [null, null, "the account's own"]]]) {
+  await click(`${rowOf(title)}?.querySelector('button')`);
+  await waitFor(`[...${rowOf(title)}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'YES')`, 3000);
+  await click(`[...${rowOf(title)}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'YES')`);
+  await wait(600);
+  t.equal(`a full store: DISCARD on "${title}" takes out that one, for good`, [await onDevice(), await onDisk()], [rest, disk]);
+}
+// The signed-out draft changed after its refused move (a sign-out in the same tab): no row shows the newer
+// work, so DISCARD of the older copy leaves it, and the next look lists it.
+await seedGuest(draft({ title: 'my last draft' }), labels);
+await go('/playlists');
+await waitFor(rowOf('my last draft')); await wait(600);
+await seedGuest(draft({ title: 'newer work' }), labels);
+await click(`${rowOf('my last draft')}?.querySelector('button')`);
+await waitFor(`[...${rowOf('my last draft')}.querySelectorAll('button')].some((b) => b.textContent.trim() === 'YES')`, 3000);
+await click(`[...${rowOf('my last draft')}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'YES')`);
+await wait(600);
+t.equal('a full store: DISCARD of an older copy leaves the newer work', [await onDevice(), await onDisk()], [['newer work', "the account's own"], ['newer work', null, "the account's own"]]);
+// PUBLISH (answered here, never sent) is the end of a draft too: the original did not come back as "not published".
+await click(`${rowOf('newer work')}?.querySelector('a')`);
+await waitFor(`document.querySelector('#pl-title')?.value === 'newer work'`, 10000);
+await wait(600);
+await js(`(() => { const f = window.fetch; window.__published = 0; window.fetch = (u, i) => {
+  if (String(u).includes('/api/community-playlists') && i?.method === 'POST') { window.__published++; return Promise.resolve(new Response(JSON.stringify({ id: '00000000-0000-4000-8000-0000000000fe', feedUrl: 'https://www.boostmebuddy.com/feeds/playlists/x.xml' }), { status: 201, headers: { 'Content-Type': 'application/json' } })); }
+  return f(u, i); }; return 1; })()`);
+await click(byText('PUBLISH'));
+t.ok('a full store: PUBLISH of a moved draft is answered', await waitFor(`window.__published === 1 && !document.querySelector('#pl-title')`, 15000), await js(`document.querySelector('main')?.innerText.slice(0, 400)`));
+t.equal('...and its signed-out original is gone, the account\'s own is not', await onDisk(), [null, null, "the account's own"]);
+await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: full.result.identifier });
+await go('/playlists');
+await waitFor(makeNew);
+t.ok('signed in: a press is a new playlist', (await click(makeNew)) && await waitFor(`location.pathname === '/playlists/make' && document.querySelector('#pl-title')`) && (await titleNow()) === '', String(await titleNow()));
+await js(`(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('bmb:playlist_draft')) localStorage.removeItem(k); localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); localStorage.removeItem('bmb:relays'); return 1; })()`);
+if (process.argv.includes('--make')) { console.log(`\n${t.count - t.fails}/${t.count} passed`); await exit(t.fails ? 1 : 0); }
 
 // ---- 2. signed out: the form works, and PUBLISH lists what is missing ---------
 // Chad, 2026-11-15: a press of PUBLISH with something missing opens a popup, and
@@ -729,7 +849,7 @@ await waitFor(`!/loading playlists/i.test(${community}.innerText)`, 60000);
 t.ok('the v4vmusic.com group lists the curated playlists, none with EDIT', await js(`${groupRows('v4vmusic')}.length >= 10 && !${group('v4vmusic')}.querySelector('a[data-edit-playlist]')`), String(await js(`${groupRows('v4vmusic')}.length`)));
 t.equal('the make links: this app\'s maker, then v4vmusic.com/playlists and podtunes.app/playlists in a new tab',
   await js(`[...${community}.querySelectorAll('a[data-make-playlist]')].map((a) => [a.closest('[data-playlist-app]').dataset.playlistApp, a.getAttribute('href'), a.target || null])`),
-  [['here', '/playlists/make', null], ['v4vmusic', 'https://v4vmusic.com/playlists', '_blank'], ['podtunes', 'https://podtunes.app/playlists', '_blank']]);
+  [['here', '/playlists/make?new=1', null], ['v4vmusic', 'https://v4vmusic.com/playlists', '_blank'], ['podtunes', 'https://podtunes.app/playlists', '_blank']]);
 t.equal('each group\'s count line equals its rows', await js(`[...${community}.querySelectorAll('[data-playlist-app]')].map((g) => { const m = /^(\\d+)(?: of \\d+)? playlists?$/mi.exec(g.innerText); return !!m && Number(m[1]) === g.querySelectorAll('li').length; })`), [true, true, true]);
 t.equal('the make links are at least 24 px tall', await tooSmall('a[data-make-playlist]', 0, 24), []);
 t.equal('exactly one EDIT in the section, on that row', await js(`[${comRows}.filter((l) => l.querySelector('a[data-edit-playlist]')).length, ${comRows}[0].querySelector('a[data-edit-playlist]')?.getAttribute('href')]`), [1, `/playlists/make?id=${id}`]);
@@ -848,6 +968,10 @@ const favs = Object.fromEntries(real.slice(6, 12).map((e, i) => [e.guid, {
   itemGuid: e.guid, feedGuid: e.podcastGuid, title: e.title, podcastTitle: e.feedTitle ?? 'Artist', medium: 'music', addedAt: 1000 + i }]));
 favs['ep-podcast-guid'] = { itemGuid: 'ep-podcast-guid', feedGuid: 'feed-podcast-guid', title: 'A Podcast Episode', medium: 'podcast', addedAt: 5000 };
 favs['undef-with-enclosure'] = { itemGuid: 'undef-with-enclosure', feedGuid: 'feed-x', title: 'Undefined Medium Episode', enclosureUrl: 'https://example.com/a.mp3', addedAt: 5002 };
+// Their host closed (lib/moved-feeds.ts): left out of Add songs, and still favorites. The third
+// moved: its file plays, only its old cover is dead, so it stays.
+favs['closed-audio'] = { itemGuid: 'closed-audio', feedGuid: 'feed-c1', title: 'Closed Audio', medium: 'music', enclosureUrl: 'https://op3.dev/e/media.rssblue.com/a.mp3', addedAt: 5003 };
+favs['closed-cover'] = { itemGuid: 'closed-cover', feedGuid: 'feed-c2', title: 'Closed Cover Only', medium: 'music', image: 'https://media.rssblue.com/a.jpg', addedAt: 5004 };
 favs['no-feed-guid'] = { itemGuid: 'no-feed-guid', title: 'Orphan Track', medium: 'music', addedAt: 5001 };
 await go('/');
 await js(`localStorage.setItem(${JSON.stringify(favKey)}, ${JSON.stringify(JSON.stringify(favs))}); 1`);
@@ -900,11 +1024,23 @@ await click(dlgBtn('FAVORITES'));
 t.ok('FAVORITES lists the six saved songs, no podcast, no orphan', await waitFor(`document.querySelectorAll('[data-add-row]').length === 6`, 10000), await body());
 const favText = await js(`document.querySelector('[role=dialog]').innerText`);
 t.ok('no podcast episode and no orphan listed', !favText.includes('A Podcast Episode') && !favText.includes('Orphan Track') && !favText.includes('Undefined Medium Episode'));
+t.ok('a saved song whose host closed is not offered', !favText.includes('Closed Audio') && !favText.includes('Closed Cover Only'));
+t.equal('...one line says how many, with a link to Favorites', await js(`(() => { const p = document.querySelector('[data-fav-left-out]'); return [p?.innerText.trim(), p?.querySelector('a')?.getAttribute('href')]; })()`), ['2 saved songs are left out: their host closed. See Favorites', '/favorites']);
+await shot('favorites-left-out-phone');
+await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }); await wait(300);
+await shot('favorites-left-out-desktop'); await phone(); await wait(300);
+t.ok('...and they are still favorites', await js(`['closed-audio', 'closed-cover'].every((k) => k in JSON.parse(localStorage.getItem(${JSON.stringify(favKey)})))`));
 t.equal('each favorite has + ADD', await js(`document.querySelectorAll('[data-add-row] button[aria-label^="Add "]').length`), 6);
 t.equal('favorites: every control at least 24 x 24', await tooSmall('[role=dialog] button', 24, 24), []);
 for (let i = 0; i < 6; i++) await addNext();
 t.equal('the header reads 12 in sheet playlist', await js(`document.querySelector('[data-testid=add-count]').innerText`), '12 in sheet playlist');
 t.equal('six ADDED in favorites', await js(`document.querySelectorAll('[data-added]').length`), 6);
+// ✓ ADDED takes the song out again (Chad, 2026-12-19), and + ADD puts it back.
+await wait(700);
+await click(`document.querySelector('[data-added]')`);
+t.ok('a press on ✓ ADDED takes the song out', await waitFor(`document.querySelectorAll('[data-added]').length === 5 && document.querySelector('[data-testid=add-count]').innerText === '11 in sheet playlist'`, 3000));
+await addNext();
+t.equal('+ ADD puts it back', await js(`document.querySelector('[data-testid=add-count]').innerText`), '12 in sheet playlist');
 await click(dlgBtn('DONE'));
 await wait(400);
 t.ok('DONE closes the sheet', await js(`!document.querySelector('[role=dialog]')`));
@@ -938,6 +1074,16 @@ await click(`document.querySelectorAll('[aria-label="Remove"]')[0]`); await wait
 await click(byText('+ ADD SONGS')); await waitFor(dlg());
 await click(dlgBtn('FAVORITES')); await wait(300);
 t.equal('after removing it, the sheet offers + ADD again', await js(`[document.querySelectorAll('[data-added]').length, document.querySelectorAll('[data-add-row] button[aria-label^="Add "]').length]`), [0, 1]);
+
+// Every saved song is on a closed host: "No saved songs yet" would be false. The link leaves the maker.
+await js(`localStorage.setItem(${JSON.stringify(favKey)}, ${JSON.stringify(JSON.stringify({ 'closed-audio': favs['closed-audio'] }))}); 1`);
+await go('/playlists/make');
+await waitFor(`document.querySelector('#pl-title')`); await wait(500);
+await click(byText('+ ADD SONGS')); await waitFor(dlg());
+await click(dlgBtn('FAVORITES'));
+t.ok('all left out: the line alone', await waitFor(`document.querySelector('[data-fav-left-out]')?.innerText.trim() === '1 saved song is left out: its host closed. See Favorites'`, 20000) && await js(`!/No saved songs yet|Loading your saved/.test(document.querySelector('[role=dialog]').innerText)`), await js(`document.querySelector('[role=dialog]').innerText`));
+await click(`document.querySelector('[data-fav-left-out] a')`);
+t.ok('the link goes to Favorites, and the sheet is closed', await waitFor(`location.pathname === '/favorites' && !document.querySelector('[role=dialog]')`, 20000), await js('location.href'));
 
 // An unanswered favorites read is not "no saved songs": relays that never answer.
 await js(`localStorage.removeItem(${JSON.stringify(favKey)}); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(['ws://127.0.0.1:1']))}); 1`);
@@ -1077,34 +1223,35 @@ const as = async (key, hex) => {
 const inDialog = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const rowBtn = (pid, label) => `[...document.querySelector('[data-admin-playlist="${pid}"]').querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const adminIds = () => js(`[...document.querySelectorAll('[data-admin-playlist]')].map((e) => e.getAttribute('data-admin-playlist'))`);
-// /admin shows one tab at a time (components/admin-page.tsx); each section is drawn only on its tab.
+// /admin shows one section at a time (components/admin/admin-shell.tsx); each section is drawn only on its tab.
 const tabTo = async (label) => {
-  const ok = await click(`[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`);
-  return ok && waitFor(`[...document.querySelectorAll('[role=tab]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})?.getAttribute('aria-selected') === 'true'`, 5000);
+  const link = `[...document.querySelectorAll('#admin-menu a')].find((a) => a.querySelector('span').textContent.trim() === ${JSON.stringify(label)})`;
+  const ok = await js(`(() => { const a = ${link}; a?.click(); return !!a; })()`);
+  return ok && waitFor(`${link}?.getAttribute('aria-current') === 'page'`, 10000);
 };
 
 // signed out
 await js(`localStorage.removeItem('bmb:npub'); localStorage.removeItem('bmb:signer'); 1`);
-await go('/admin');
+await go('/admin/playlists');
 t.ok('/admin signed out: the page says SIGN IN', await waitFor(`document.querySelector('main')?.innerText.includes('SIGN IN')`, 15000));
 t.ok('and the SIGN IN button is there', await click(byText('SIGN IN')));
 t.ok('/admin signed out: no horizontal overflow', await overflowFree());
 
 // a non-admin
 await as(sk, pk);
-await go('/admin');
+await go('/admin/playlists');
 t.ok('a non-admin sees: This account is not an admin.', await waitFor(`document.querySelector('main')?.innerText.includes('This account is not an admin.')`, 20000));
 t.ok('and no DELETE button', await js(`!${byText('DELETE')}`));
 
 // the admin
 await as(ADMIN_SK, adminPk);
-await go('/admin');
+await go('/admin/playlists');
 t.ok('the admin sees the rows', await waitFor(`document.querySelectorAll('[data-admin-playlist]').length >= 3`, 30000));
 const ids = await adminIds();
 t.ok('rows are newest first (B1, A2, A1 in that order)', ids.indexOf(pb1.id) < ids.indexOf(pa2.id) && ids.indexOf(pa2.id) < ids.indexOf(pa1.id), ids.join(','));
 // The fallback list: Podcast Index does not list a localhost feed, so A1 is in it, with
 // its feed address, COPY and PI's own form (Chad adds it by hand; the form has a captcha).
-t.ok('admin: the Not in PI tab opens', await tabTo('Not in PI'));
+t.ok('admin: the Not in PI tab opens', await tabTo('Not in Podcast Index'));
 t.equal('admin: one section at a time: no playlist row on the Not in PI tab', await js(`document.querySelectorAll('[data-admin-playlist]').length`), 0);
 t.ok('admin: "Not in Podcast Index" lists a playlist PI does not list', await waitFor(`!!document.querySelector('[data-admin-unlisted="${pa1.id}"]')`, 10000),
   await js(`document.querySelector('[data-testid=admin-pi-unknown]')?.innerText ?? 'no unknown note'`));
@@ -1124,7 +1271,7 @@ t.equal('admin: every control at least 24 x 24', await tooSmall('main button, ma
 t.ok('admin: no horizontal overflow', await overflowFree());
 t.ok('the Banned tab is there', await tabTo('Banned'));
 t.ok('and says no one is banned', await waitFor(`document.querySelector('main')?.innerText.includes('No one is banned.')`, 5000));
-t.ok('admin: the tab is in the URL', await js(`location.hash === '#banned'`));
+t.ok('admin: the section is in the URL', await js(`location.pathname === '/admin/banned'`));
 await tabTo('Playlists');
 
 // DELETE asks first
@@ -1145,7 +1292,7 @@ t.ok('and the other rows stay', (await adminIds()).includes(pa2.id));
 // The maker has TWO playlists left (A2 and A4): the two ban buttons must differ in what they do to the other one.
 const pa4 = await apiPublish(sk, A4);
 t.ok('a second playlist for the maker', pa4.status === 201 && !!pa4.id, JSON.stringify(pa4.j));
-await go('/admin');
+await go('/admin/playlists');
 await waitFor(`document.querySelector('[data-admin-playlist="${pa4.id}"]')`, 30000);
 const publishRefused = async (title) => {
   await as(sk, pk);
@@ -1187,7 +1334,7 @@ t.ok('BAN ONLY: the maker PUBLISH is refused', await publishRefused(`e2e admin A
 t.ok('UNBAN after BAN ONLY', await unbanFirst());
 
 // (b) BAN AND DELETE ALL, from the row of ONE of the two: both go
-await go('/admin');
+await go('/admin/playlists');
 await waitFor(`document.querySelector('[data-admin-playlist="${pa4.id}"]')`, 30000);
 await click(rowBtn(pa2.id, 'BAN MAKER'));
 await waitFor(`document.querySelector('[role=dialog]')`);
@@ -1215,7 +1362,7 @@ const feed3 = await js(`document.querySelector('#feed-address').value`);
 
 // clean up what this section made
 await as(ADMIN_SK, adminPk);
-await go('/admin');
+await go('/admin/playlists');
 await waitFor(`document.querySelectorAll('[data-admin-playlist]').length >= 2`, 30000);
 for (const pid of [/([0-9a-f-]{36})\.xml$/.exec(feed3)?.[1], pb1.id]) {
   await click(rowBtn(pid, 'DELETE'));

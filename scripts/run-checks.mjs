@@ -9,7 +9,7 @@
 // vectors, which are red on purpose where the spec is ahead of this app (see
 // scripts/conformance.mjs), and it exits 2 when the sibling checkout is absent.
 // Gating on it would make this command red on every run, which teaches people
-// to stop reading it. `check:playlistconformance` (the kind 30333 vectors) is
+// to stop reading it. `check:playlistconformance` (the kind 32333 vectors) is
 // reported the same way: its suite is on an open spec branch.
 
 import { spawnSync } from 'node:child_process';

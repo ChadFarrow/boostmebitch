@@ -31,9 +31,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { finalizeEvent } from 'nostr-tools/pure';
 import { getToken } from 'nostr-tools/nip98';
+import { requireFence } from './no-public-relays.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://localhost:3123');
+await requireFence(APP);
 const DB_URL = localDbUrl();
 const PLAYLISTS = '/api/community-playlists';
 const HERE = dirname(fileURLToPath(import.meta.url));

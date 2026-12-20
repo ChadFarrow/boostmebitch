@@ -23,6 +23,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checker, wait } from './cdp.mjs';
+import { testServerEnv } from './test-server.mjs';
 import { DEMU_HIDE_LIST } from '../lib/demu-hide-list.ts';
 import { demuTagGroup } from '../lib/demu-admin.ts';
 import { DEMU_PLATFORM_GENERATORS, DEMU_TOOL_GENERATORS, generatorMatches } from '../lib/demu-generators.ts';
@@ -102,10 +103,10 @@ let server = null;
 async function start({ store = true, env = {} } = {}) {
   for (const n of ['calls.log', 'drops.log', 'writes.log']) writeFileSync(file(n), '');
   server = spawn('node_modules/.bin/next', ['start', '-p', String(PORT), '-H', '127.0.0.1'], {
-    env: {
+    env: testServerEnv({
       ...process.env, NODE_OPTIONS: `--require ${file('preload.cjs')}`, E2E_STORE: store ? '1' : '0',
       PODCAST_INDEX_KEY: 'E2E', PODCAST_INDEX_SECRET: 'E2E', COMMUNITY_DB_URL: '', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'e2e', VERCEL_URL: '', ...env,
-    },
+    }),
     stdio: 'ignore',
   });
   for (let i = 0; i < 100; i++) {

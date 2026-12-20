@@ -321,6 +321,7 @@ The resolved target becomes an ordinary bucket in the streaming ledger, so the p
 
 - **HLS video** plays in-app via `hls.js` (dynamic-imported; native HLS on Safari). A single `<video>` lives in a **reverse portal** so it moves between the mini-bar and the fullscreen pane without remounting (audio keeps playing when collapsed). Non-HLS media stays on the native `<audio>`.
 - **Two share routes.** `/stream/<naddr>` pins one broadcast; `/live/<npub>` resolves a host's *current* stream at click time, so the URL a show puts in its bio stays valid across broadcasts (each new stream gets a fresh dTag, the npub never changes) and renders a "not live / next up" placeholder when they're offline. `<Player>` is mounted in the root layout, so playback survives browse ↔ stream navigation.
+- **Who a boost pays.** The stream's `zap` splits count when the host signed the event, when the host's NIP-53 proof is on it, or when a known platform published it. Otherwise the boost goes to the host (`lib/nostr/live-payees.ts`).
 - **Live chat** subscribes to **kind:1311** (chat) **and kind:9735** (zap receipts / boosts) for the stream. Both render in one row list; zaps get a `⚡ N sats` badge, and a **total-sats-zapped** line shows at the top. New messages re-sync periodically and on focus (relay subscriptions go stale when a device backgrounds). Signed-in users can post (kind:1311).
 - **What played so far.** A live show publishes no timeline, so the app remembers each payment target the watcher resolved and renders them as a played-track log — **every row carries a working favorite heart**, which is why the log is scoped to the item's guid: a list shown for the wrong show is a favorite for a song the listener never heard.
 
@@ -329,6 +330,12 @@ The resolved target becomes an ordinary bucket in the streaming ledger, so the p
 ## Playlists
 
 A Podcasting 2.0 **playlist** is any `*L` medium, and a `musicL` feed is the awkward case: it publishes **no `<item>` elements at all**. Its contents are channel-level `<podcast:remoteItem>` refs — one Podcast Index lookup each, and the live Homegrown Hits list carries 1,217 of them.
+
+**For people who make other apps.** Three public addresses let an app read these playlists and list its own:
+
+- `https://www.boostmebuddy.com/feeds/playlists.opml`: every playlist made on this app, as OPML.
+- `https://www.boostmebuddy.com/feeds/directory.opml`: every playlist `/playlists` shows, one group per source, as OPML.
+- [The playlist spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-playlists.md): the kind 32333 Nostr event that announces a `musicL` playlist feed. The relay filter is `{"kinds":[32333]}`.
 
 `/api/playlist?url=&offset=&limit=` returns one **page** of resolved tracks. It is deliberately a GET: the answer is public and byte-identical for every viewer, so a shared CDN cache can serve it, unlike the per-user POST batch routes. `/playlists` collects two curated sets — one publisher feed of our own, so a new playlist appears with no deploy, and a separate list of playlists by other authors on other hosts, kept separate so attribution is never implied falsely. `lib/musicl-resolver.ts` is the RSS rescue for remote items Podcast Index hasn't indexed, walking host feed → publisher feed → album feed.
 
@@ -342,7 +349,7 @@ A Podcasting 2.0 **playlist** is any `*L` medium, and a `musicL` feed is the awk
 
 `<podcast:chapters>` JSON and the best **timed** `<podcast:transcript>` (ranked JSON > SRT > VTT) are parsed from the RSS enrichment pass, fetched through `/api/chapters` and `/api/transcript` — many hosts serve them with no `Access-Control-Allow-Origin`, so a direct browser fetch is silently CORS-blocked. The transcript proxy always returns inert `text/plain` + `nosniff`, never the upstream Content-Type: transcript URLs come from arbitrary feeds, and a host serving `text/html` with a `<script>` would otherwise execute in *our* origin.
 
-Both surface in three places — the episode detail page, the fullscreen player's **About / Chapters / Transcript** tab strip, and the mini-player — with seek-bar tick marks, a current-chapter label, chapter-stepping ⏮/⏭, tap-to-seek rows, and an in-panel transcript search that filters while keeping the playing line's highlight correct. `<Player>` owns the single fetch for both; the gates (`chapterUrlFor`, `transcriptSourceFor`) return empty for live streams and music feeds, so this is podcasts-only everywhere at once.
+Both surface in three places — the episode detail page, the fullscreen player's **About / Chapters / Transcript** tab strip, and the mini-player — with seek-bar tick marks, a current-chapter label, chapter-stepping ⏮/⏭, tap-to-seek rows, and an in-panel transcript search that filters while keeping the playing line's highlight correct. A chapter with `"toc": false` changes the picture and is never listed, marked, named or stepped to. `<Player>` owns the single fetch for both; the gates (`chapterUrlFor`, `transcriptSourceFor`) return empty for live streams and music feeds, so this is podcasts-only everywhere at once.
 
 Chapters and `valueTimeSplit` windows render in **one merged list**, merged on timestamp — but a chapter is never mapped to a window. They are distinct row types, so a chapter row has no track identifiers to hand a favorite heart even by accident: on some shows the windows overlap, and "the window covering this chapter" would name the wrong song.
 
@@ -397,6 +404,8 @@ We emit the boostagram in TLV `7629169` only — never a separate `696969` sende
 ```
 wss://relay.damus.io · wss://relay.primal.net · wss://nos.lol · wss://relay.fountain.fm
 ```
+
+Every boost note also goes to `wss://relay.onlyboosts.social`, a relay for boosts only, and to `wss://chadf.nostr1.com`, the owner's relay, which takes whitelisted keys only. Both are beside that set: they are not counted and nothing waits for them. A `bmb:relays` override leaves them out for a note signed with your own key.
 
 ### The note's picture (`/api/og/boost.png`)
 

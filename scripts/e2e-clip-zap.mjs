@@ -216,6 +216,9 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e) };
     // The stub wallet. It pays nothing: it records the invoice and hands back a preimage.
     window.__paid = [];
+    // The picked wallet: a present extension is no wallet until a press picks it
+    // (Chad, 2026-12-17); without the pick the wallet modal opens over the zap.
+    try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
     window.webln = {
       enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e stub' } }), getBalance: async () => ({ balance: 0 }),
       sendPayment: async (pr) => { window.__paid.push(pr); return { preimage: 'ab'.repeat(32) }; },
@@ -398,9 +401,9 @@ await setup({ as: viewer });
 t.ok('a maker whose kind:0 has no address: opens', await open(C.noAddr));
 t.ok('...credited by the kind:0 name, and no ZAP', await noTileAfterCredit() && (await creditText()) === 'Clipped by noaddr', await creditText());
 t.ok('a typed name with no kind:0 (a guest key): opens', await open(C.guestish));
-t.ok('...credited "(not verified)", and no ZAP', await noTileAfterCredit() && (await creditText()) === 'Clipped by Typed Guest (not verified)', await creditText());
+t.ok('...credited by the typed name alone, and no ZAP', await noTileAfterCredit() && (await creditText()) === 'Clipped by Typed Guest', await creditText());
 t.ok('a kind:0 with an address and no name: opens', await open(C.unnamed));
-t.ok('...credited by the typed name, and no ZAP', await noTileAfterCredit() && (await creditText()) === 'Clipped by Typed Name (not verified)', await creditText());
+t.ok('...credited by the typed name, and no ZAP', await noTileAfterCredit() && (await creditText()) === 'Clipped by Typed Name', await creditText());
 await setup({ as: maker });
 t.ok('the maker opens their own clip', await open(C.maker));
 t.ok('...and sees no ZAP', await noTileAfterCredit(), await creditText());

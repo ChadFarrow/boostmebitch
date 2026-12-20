@@ -1,4 +1,4 @@
-// The POINTER form of kind 30333 (PC20-Nostr `pc20-playlists.md`; the switch
+// The POINTER form of kind 32333 (PC20-Nostr `pc20-playlists.md`; the switch
 // `NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS`): what an account's PUBLISH, SAVE and DELETE of
 // an RSS playlist send, and what a reader trusts of a pointer.
 //
@@ -21,7 +21,8 @@
 //   default, at 1280 x 800 and 390 x 844 `mobile: true`:
 //     PUBLISH stores the row and sends ONE pointer at d = the row's id: `r` = its https feed,
 //     `["i","podcast:guid:<the STORED guid>"]`, the title, the cover, no song tag. A SAVE that
-//     changes nothing signs nothing. A SAVE that changes the title sends a later version,
+//     changes nothing signs nothing, but over alpha's old full copy it sends the pointer.
+//     A SAVE that changes the title sends a later version,
 //     also after a version ahead of the clock. The pointer's naddr opens the playlist (the
 //     trust route says trusted). A pointer that another key signs for the same feed, and one
 //     that claims the GUID from another feed, are not shown. The trust route refuses an http
@@ -29,7 +30,7 @@
 //     whose redirect goes to plain http is unreadable (the shipping module, `fetch` stubbed,
 //     DNS lookups only), and so is any pointer while the store does not answer (a child
 //     process on a dead database: the GUID claim fails closed). DELETE
-//     sends a tombstone and a kind 5 with ["k","30333"]; then a pointer to the deleted feed
+//     sends a tombstone and a kind 5 with ["k","32333"]; then a pointer to the deleted feed
 //     (a 410) reads as deleted, with no delete event of its own. No sideways scroll.
 //   --pointers-only: no PUBLISH AS choice, the note says PUBLISH tells Nostr apps, PUBLISH
 //     sends the pointer, an unchanged SAVE signs nothing, DELETE sends tombstone + kind 5.
@@ -76,7 +77,7 @@ const NETWORK = process.argv.includes('--network');
 const APP = localAppUrl('http://localhost:3141');
 if (!NETWORK) localDbUrl();
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
-const KIND = 30333;
+const KIND = 32333;
 const t = checker();
 // A fresh client address per run: the routes count per address.
 const IP = `10.79.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250) + 1}`;
@@ -279,7 +280,7 @@ async function run(label) {
   await press();
   t.ok(`${label}: PUBLISH stores the row`, await waitFor(`!!document.getElementById('published-heading')`, 30000));
   t.ok(`${label}: and tells Nostr apps`, await waitFor(`${MIRROR} === 'point-sent'`, 30000));
-  t.equal(`${label}: one event signed, a kind 30333 (the 27235 of the request aside)`, signed.slice(s0), [KIND]);
+  t.equal(`${label}: one event signed, a kind 32333 (the 27235 of the request aside)`, signed.slice(s0), [KIND]);
   t.ok(`${label}: every page relay socket went to the local relay`, (await js(`window.__relayAsked.length`)) > 0);
   t.ok(`${label}: the published screen fits`, await overflowFree());
   await shot('pointer-published', label);
@@ -306,6 +307,19 @@ async function run(label) {
   t.equal(`${label}: and signs nothing`, signed.length, s1);
   t.equal(`${label}: and sends nothing`, atD(id, pk).length, n1);
   t.ok(`${label}: and shows no Nostr line`, !(await js(`!!document.querySelector('[data-testid=nostr-copy]')`)));
+
+  // The old full copy alpha sent before this switch, and a SAVE with NO change (what its
+  // maker does to repair it): the relays do not hold this pointer, so one goes out.
+  const oldCopy = finalizeEvent({ kind: KIND, created_at: newestOf(atD(id, pk)).created_at + 1, content: '',
+    tags: [['d', id], ['title', `E2E Pointer ${label}`], ['r', feedUrl], ...SONGS.slice(0, 10).map((s) => ['i', `podcast:guid:${s.feedGuid}`, `podcast:item:guid:${s.itemGuid}`]), ['client', 'BoostMeBitch']] }, sk);
+  relay.events.set(oldCopy.id, oldCopy);
+  await go(`/playlists/make?id=${id}`);
+  await waitFor(`document.getElementById('pl-title')?.value === ${JSON.stringify(`E2E Pointer ${label}`)}`);
+  await press();
+  t.ok(`${label}: an unchanged SAVE over the old full copy tells Nostr apps`, await waitFor(`${MIRROR} === 'point-sent'`, 30000));
+  const fixed = newestOf(atD(id, pk));
+  t.ok(`${label}: with a later version`, fixed.created_at > oldCopy.created_at);
+  t.equal(`${label}: that is the pointer, with no song`, pointerTags(fixed), [['i', `podcast:guid:${guid}`]]);
 
   // A version ahead of the clock (the old full copy, from a slow-clock app): the next
   // SAVE replaces it with a later pointer.
@@ -363,8 +377,8 @@ async function run(label) {
   const tomb = newestOf(atD(id, pk));
   t.ok(`${label}: the newest version is a tombstone`, tomb.tags.some((x) => x[0] === 'deleted' && x[1] === '1') && tag(tomb, 'title') === '');
   t.ok(`${label}: after the version ahead of the clock`, tomb.created_at > v2.created_at);
-  t.ok(`${label}: a kind 5 names the address with k 30333`, ofKind(5, pk).some((e) =>
-    e.tags.some((x) => x[0] === 'a' && x[1] === `${KIND}:${pk}:${id}`) && e.tags.some((x) => x[0] === 'k' && x[1] === '30333')));
+  t.ok(`${label}: a kind 5 names the address with k 32333`, ofKind(5, pk).some((e) =>
+    e.tags.some((x) => x[0] === 'a' && x[1] === `${KIND}:${pk}:${id}`) && e.tags.some((x) => x[0] === 'k' && x[1] === '32333')));
   t.equal(`${label}: trust: the deleted feed is a 410, deleted`, (await trustOf({ url: feedUrl, pubkey: pk, guid })).verdict, 'deleted');
 
   if (!ONLY) {

@@ -759,10 +759,9 @@ them too, through the store's `nowPlayingCover`: both in-app covers as the LAST
 rung of their ladder, and the OS lock screen as its one entry while the browser
 is offline (`docs/ui.md`, "The lock screen is the third surface").
 
-`/downloads` passes the blob **alone**, with no `artwork` beside it:
-`artCandidates` puts every proxied URL ahead of every raw one and a `blob:` is not
-proxyable, so passing both would order the network copy first and leave the local
-bytes as its fallback.
+`/downloads` passes the blob **alone**, with no `artwork` beside it: it is the one
+surface that has to paint with no connection, so nothing on the network stands
+behind the stored bytes.
 
 ## The service worker is network-first, which is not precaching
 
@@ -1644,7 +1643,7 @@ What the numbers say, and what each one does not:
 harness notes.
 
 ```bash
-npm run build && npx next start -p 4041 -H 127.0.0.1      # another terminal
+npm run build && npm run e2e:server -- start -p 4041 -H 127.0.0.1      # another terminal
 APP_URL=http://127.0.0.1:4041 HOST_PORT=4042 npm run e2e:dlmemory
 APP_URL=http://127.0.0.1:4041 RATE_MBPS=2 MAX_RENDERER_MB=64 MAX_TOTAL_MB=96 npm run e2e:dlmemory
 HOST_PORT=4043 npm run e2e:dlprobe                         # Chrome

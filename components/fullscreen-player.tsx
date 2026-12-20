@@ -646,6 +646,7 @@ export function FullscreenPlayer({
   onGoLive,
   artOk,
   splitArt,
+  chapterImage,
   splits,
   splitsRead,
   pipAvailable,
@@ -700,6 +701,10 @@ export function FullscreenPlayer({
    *  `lib/track-art.ts`) — this component is
    *  always mounted, so its own hook would double every episode's request. */
   splitArt?: string;
+  /** The chapter picture for this second (`chapterPictureAt`), a picture-only
+   *  chapter's included. Not `activeChapter.img`: `chapters` holds the listed
+   *  ones only. */
+  chapterImage?: string;
   /** The same windows `splitArt` was picked out of, in full — the episode's
    *  tracks, for the Tracks tab. One fetch, two readers, for the reason above. */
   splits: ValueTimeSplit[] | null;
@@ -1502,7 +1507,7 @@ export function FullscreenPlayer({
               screen that makes a redirected payment self-evident — then the
               track a <podcast:valueTimeSplit> redirects to (the same thing,
               one episode later: BOOST pressed here pays that artist), then
-              the active chapter's artwork (Podcasting 2.0 chapters `img`).
+              the chapter picture (Podcasting 2.0 chapters `img`).
               PodcastCover falls back image→artwork→initial-tile, so a
               broken/missing image degrades to the episode/podcast art. */}
           {/* lowPriority is not cosmetic here. This pane is ALWAYS MOUNTED —
@@ -1516,11 +1521,14 @@ export function FullscreenPlayer({
               nowPlayingArt({
                 liveBlockImage,
                 splitImage: splitArt,
-                chapterImage: activeChapter?.img,
+                chapterImage,
                 artOk,
               }) || episode.image || podcast.image
             }
-            artwork={podcast.artwork}
+            // `|| podcast.image`: `buildPodcast` drops an `artwork` equal to
+            // `image`, and without a second small copy `smallFirst` below has
+            // nothing to fall to: a track's 10 MB original, with the gate shut.
+            artwork={podcast.artwork || podcast.image}
             // The downloaded cover, and it is the LAST rung — see
             // <PodcastCover>'s `localSrc` and `nowPlayingCover` in the
             // store. Chapter and track art still win whenever the network
@@ -1531,6 +1539,9 @@ export function FullscreenPlayer({
             title={podcast.title}
             seed={podcast.id?.toString()}
             lowPriority
+            // While the art gate is shut (`preferOriginal` below is off): no
+            // full-size original on a starved connection.
+            smallFirst
             // The one surface that paints a cover large. Every other
             // caller takes the 320 default, which is a list tile at 2x.
             w={640}
@@ -2231,7 +2242,9 @@ export function FullscreenPlayer({
                 </div>
               )}
               <div {...tabPanelProps(liveTabsId, activeLiveTab)} className="flex-1 min-h-0 flex flex-col">
-                <div className={activeLiveTab === 'chat' ? 'flex-1 min-h-0' : 'hidden'}>
+                {/* `sm:min-h-80`: on a phone turned sideways the pane above left the
+                    message list 0px. With a floor, the row scrolls to it. */}
+                <div className={activeLiveTab === 'chat' ? 'flex-1 min-h-0 sm:min-h-80' : 'hidden'}>
                   {ircNode && <OutPortal node={ircNode} />}
                 </div>
                 {activeLiveTab !== 'chat' && (

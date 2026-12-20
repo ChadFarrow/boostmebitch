@@ -1,4 +1,4 @@
-// SERVER-ONLY. The kind 30333 trust rule against a REAL feed (PC20-Nostr
+// SERVER-ONLY. The kind 32333 trust rule against a REAL feed (PC20-Nostr
 // `pc20-playlists.md`, "Trust"): read the feed a pointer's `r` names, and judge
 // the pointer with `pointerTrust` (lib/playlist-pointer.ts).
 //
@@ -43,10 +43,12 @@ export function readableFeedUrl(url: string): boolean {
   }
 }
 
+/** One redirect a feed read followed: its status, and the address it went to. */
+export interface FeedHop { status: number; to: string }
+
 /** One read of the network, behind every guard above. Null: it never answered. */
-async function networkFetch(url: string): Promise<{ status: number; body: string } | null> {
+async function networkFetch(url: string, hops: FeedHop[]): Promise<{ status: number; body: string } | null> {
   try {
-    const hops: { status: number; to: string }[] = [];
     const res = await safeFetch(url, {
       headers: { 'User-Agent': serverUserAgent(), Accept: 'application/rss+xml, application/xml, text/xml' },
       signal: AbortSignal.timeout(PLAYLIST_FEED_TIMEOUT_MS),
@@ -71,8 +73,10 @@ async function networkFetch(url: string): Promise<{ status: number; body: string
 /**
  * What the feed at `url` says, as `pointerTrust` reads it. A feed this app serves
  * comes from the store (see the header); any other `https` feed from the network.
+ * `hops`, when given, receives each redirect the read followed: the last `to` is the
+ * address that answered.
  */
-export async function readPlaylistFeed(url: string): Promise<PlaylistFeedAnswer> {
+export async function readPlaylistFeed(url: string, hops: FeedHop[] = []): Promise<PlaylistFeedAnswer> {
   if (!readableFeedUrl(url)) return null;
   const ownId = communityIdFromFeedUrl(url);
   if (ownId && communityStoreConfigured()) {
@@ -85,7 +89,7 @@ export async function readPlaylistFeed(url: string): Promise<PlaylistFeedAnswer>
       return null;
     }
   }
-  const got = await networkFetch(url);
+  const got = await networkFetch(url, hops);
   if (!got) return null;
   return { status: got.status, facts: got.status === 200 ? playlistFeedFacts(got.body) : null };
 }
@@ -120,10 +124,11 @@ async function storeClaim(feedUrl: string, feedGuid: string): Promise<'refused' 
  */
 export async function trustPlaylistPointer(
   pointer: { pubkey: string; feedUrl: string; feedGuid: string | null },
+  hops: FeedHop[] = [],
 ): Promise<PointerTrust> {
   if (!readableFeedUrl(pointer.feedUrl) || !pointer.feedGuid) return 'refused';
   const claim = await storeClaim(pointer.feedUrl, pointer.feedGuid);
   if (claim) return claim;
-  const answer = await readPlaylistFeed(pointer.feedUrl);
+  const answer = await readPlaylistFeed(pointer.feedUrl, hops);
   return pointerTrust({ pubkey: pointer.pubkey, feedGuid: pointer.feedGuid }, answer);
 }

@@ -20,9 +20,11 @@ import { randomBytes } from 'node:crypto';
 import { finalizeEvent, getPublicKey } from 'nostr-tools/pure';
 import { getToken } from 'nostr-tools/nip98';
 import { npubEncode, nsecEncode } from 'nostr-tools/nip19';
+import { requireFence } from './no-public-relays.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://localhost:3123');
+await requireFence(APP);
 const DB_URL = localDbUrl();
 const PLAYLISTS = '/api/community-playlists';
 

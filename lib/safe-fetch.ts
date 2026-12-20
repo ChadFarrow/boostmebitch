@@ -153,11 +153,12 @@ export async function assertResolvedHostSafe(host: string): Promise<void> {
   let addrs: { address: string }[];
   try {
     addrs = await lookup(host, { all: true, verbatim: true });
-  } catch {
+  } catch (e) {
     // Resolution failed. Refuse rather than hand the name to `fetch` and hope —
     // fail closed is the whole posture of this module, and an unresolvable host
-    // was never going to serve a feed anyway.
-    throw new Error(`unsafe fetch url (unresolvable host): ${host}`);
+    // was never going to serve a feed anyway. The `cause` carries the DNS code, so a
+    // caller can tell "no such name" (ENOTFOUND) from "DNS did not answer" (EAI_AGAIN).
+    throw new Error(`unsafe fetch url (unresolvable host): ${host}`, { cause: e });
   }
   for (const { address } of addrs) {
     if (isPrivateIp(address)) {

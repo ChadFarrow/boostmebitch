@@ -651,7 +651,7 @@ export function channelSlice(xml: string): string {
 const MAX_TRUST_KEYS = 16;
 
 /**
- * What the kind 30333 trust rule reads off a playlist feed (PC20-Nostr
+ * What the kind 32333 trust rule reads off a playlist feed (PC20-Nostr
  * `pc20-playlists.md`, "Trust"; `pointerTrust` in lib/playlist-pointer.ts): the
  * keys the CHANNEL names in `<podcast:txt purpose="npub|nostr">` (hex,
  * checksum-validated), the channel's `<podcast:guid>` and its `<podcast:medium>`.

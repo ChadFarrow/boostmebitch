@@ -67,6 +67,7 @@ import { fileURLToPath } from 'node:url';
 import { createRelay } from './local-relay.mjs';
 import { createFakeStampAddress } from './fake-stamp-address.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { testServerEnv } from './test-server.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
@@ -155,13 +156,13 @@ if (buddyDir) {
   buddy = spawn(process.execPath, [join(buddyDir, 'node_modules/next/dist/bin/next'), 'dev', '-p', String(BUDDY_PORT)], {
     cwd: buddyDir,
     // A minimal environment: nothing of this shell's, no key but the throwaway one.
-    env: {
+    env: testServerEnv({
       PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR ?? tmpdir(),
       NEXT_TELEMETRY_DISABLED: '1',
       NEXT_PUBLIC_BRAND: 'buddy',
       SITE_NOSTR_SK: Buffer.from(buddySk).toString('hex'),
       SITE_STAMP_LNADDRESS: stampAddr.address,
-    },
+    }),
     detached: true,
     stdio: ['ignore', logFd, logFd],
   });

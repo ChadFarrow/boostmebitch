@@ -136,7 +136,7 @@ export function readPlaylistParam(
 ): { guid: string; feedUrl?: undefined } | { feedUrl: string; guid?: undefined } | null {
   const v = value?.trim();
   if (!v) return null;
-  // A Nostr-only playlist (kind 30333) is named by its `naddr1…`, read as a
+  // A Nostr-only playlist (kind 32333) is named by its `naddr1…`, read as a
   // `feedUrl` so `loadPlaylistPage` takes it (lib/nostr/playlists.ts); as a
   // `guid` it would go to Podcast Index, which has never heard of it.
   return /^https?:\/\//i.test(v) || isNostrPlaylistRef(v) ? { feedUrl: v } : { guid: v };
@@ -2688,6 +2688,9 @@ export function compareLiveShows(a: LiveShow, b: LiveShow): number {
  * byterm could not reach; its hits come after byterm's, which are ranked
  * answers rather than substring matches. Order is otherwise preserved
  * throughout — this promotes, it does not re-rank.
+ *
+ * Only a match on the playlist's own NAME is promoted. One found by its MAKER
+ * goes under the shows and music of that name (`rankPlaylistSearch`).
  */
 export function rankPlaylistsFirst<T extends Pick<Podcast, 'id' | 'title' | 'author' | 'medium'>>(
   feeds: readonly T[],
@@ -2697,7 +2700,7 @@ export function rankPlaylistsFirst<T extends Pick<Podcast, 'id' | 'title' | 'aut
 ): T[] {
   const bytermIds = new Set(feeds.map((f) => f.id));
   const promoted = [
-    ...filterPlaylistsByQuery(feeds, q, limit),
+    ...playlistsInTier(feeds, q, 'name', limit),
     ...roster.filter((p) => !bytermIds.has(p.id)),
   ].slice(0, limit);
   const promotedIds = new Set(promoted.map((f) => f.id));
@@ -2762,7 +2765,7 @@ export function rankPublishersFirst<T extends Pick<Podcast, 'title' | 'author' |
  * Case-folded substrings, and EVERY whitespace-separated term must appear, so
  * "mutton music" does not match a feed that only says "music". A blank query has
  * no terms and matches nothing — an empty box must not promote anything. The
- * playlist and publisher promotions both use it, so one set of words lifts both.
+ * publisher promotion uses it; a playlist has its own test (`playlistMatch`).
  */
 function titleOrAuthorMatches(f: Pick<Podcast, 'title' | 'author'>, q: string): boolean {
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -2771,22 +2774,111 @@ function titleOrAuthorMatches(f: Pick<Podcast, 'title' | 'author'>, q: string): 
   return terms.every((t) => hay.includes(t));
 }
 
+/** How a playlist answers a query: by its own name, by its maker, or through a typo. */
+export type PlaylistMatch = 'name' | 'maker' | 'near';
+
 /**
- * Which playlists a typed query should surface.
+ * A title, a maker or a query as the playlist test reads it: lower case, no
+ * accents, an apostrophe dropped (`Mike's` is `mikes`), `&` read as `and`, and
+ * every other mark a space. So a name typed without its marks still matches.
+ */
+function playlistWords(s: string | undefined): string[] {
+  return foldForNearMatch((s ?? '').replace(/['\u2018\u2019\u02bc`\u00b4]/g, '').replace(/&/g, ' and '))
+    .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+const DIGIT_LETTERS: Readonly<Record<string, string>> = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't' };
+
+/** `sch3m3s` also reads as `schemes`: a title spelled with digits for letters is typed with the letters. */
+function withDigitsAsLetters(words: readonly string[]): string[] {
+  const read = words.filter((w) => /\p{L}/u.test(w) && /[013457]/.test(w))
+    .map((w) => w.replace(/[013457]/g, (d) => DIGIT_LETTERS[d]));
+  return [...words, ...read];
+}
+
+/**
+ * One term in a row's words: the START of a word, or five letters and more
+ * anywhere in one. A short term inside a word is an accident, not a match:
+ * measured against 1,083 artist names, `SOD` found every "Episode" and `test`
+ * the "Greatest Hits".
+ */
+function termInWords(term: string, words: readonly string[]): boolean {
+  return words.some((w) => w.startsWith(term) || (term.length >= 5 && w.includes(term)));
+}
+
+/**
+ * The whole query as one run of whole words, spaces ignored: `333` is `3:33`,
+ * `Chad F` is `ChadF` and `ChadF's`. It must end where a word ends, or `Theo` is
+ * "The O…".
+ */
+function runOfWords(terms: readonly string[], words: readonly string[]): boolean {
+  const want = terms.join('');
+  if (want.length < 3) return false;
+  return words.some((_, i) => {
+    let run = '';
+    for (let j = i; j < words.length && run.length < want.length; j++) run += words[j];
+    return run === want || run === `${want}s`;
+  });
+}
+
+/**
+ * How one playlist answers a typed query, or null when it does not.
+ *
+ * **Its own NAME, or the name of the person who MADE it (`author`), and nothing
+ * else** — never a song, an artist or a word of its description. Chad,
+ * 2026-12-19: "if I go there and I search for, say, Joe Martin, I just want to
+ * find his stuff. And not some playlist some dude made." Every term must land:
+ * all of them in the title is `'name'`; with the maker's name it is `'maker'`;
+ * one of them a typo away is `'near'`.
+ *
+ * A typo is forgiven from five letters here, one later than `nearTermBudget`:
+ * `Bass` is one edit from "Mass" and `Theo` from "The".
+ */
+export function playlistMatch(f: Pick<Podcast, 'title' | 'author'>, q: string): PlaylistMatch | null {
+  const terms = playlistWords(q);
+  // One letter is not a search yet, and neither is a row of them.
+  if (!terms.some((t) => t.length > 1)) return null;
+  const title = withDigitsAsLetters(playlistWords(f.title));
+  if (terms.every((t) => termInWords(t, title)) || runOfWords(terms, title)) return 'name';
+  const maker = playlistWords(f.author);
+  const all = [...title, ...maker];
+  if (terms.every((t) => termInWords(t, all)) || runOfWords(terms, maker)) return 'maker';
+  const near = (t: string) => termInWords(t, all) || (t.length >= 5 && termNearlyIn(t, all));
+  return terms.every(near) ? 'near' : null;
+}
+
+/**
+ * The playlists of one tier, in the order they came, at most `limit`.
+ *
+ * The medium is re-checked here rather than trusted from the caller: what comes
+ * out is surfaced as "a playlist", and a base-medium feed would be stamped as one
+ * it is not.
+ */
+function playlistsInTier<T extends Pick<Podcast, 'title' | 'author' | 'medium'>>(
+  feeds: readonly T[],
+  q: string,
+  tier: PlaylistMatch,
+  limit: number,
+): T[] {
+  const out: T[] = [];
+  for (const f of feeds) {
+    if (out.length >= limit) break;
+    if (isPlaylistMedium(f) && playlistMatch(f, q) === tier) out.push(f);
+  }
+  return out;
+}
+
+/**
+ * Which playlists a typed query should surface: the ones whose NAME it is, then
+ * the ones whose MAKER it is (`playlistMatch`), each in the order given.
  *
  * Podcast Index's `/search/byterm` has **no medium parameter**, so a playlist it
  * ranks poorly — or has indexed under a title the query does not lead with — is
  * unreachable by keyword no matter what the user types. This is the filter for
  * the separate `/podcasts/bymedium` lane that fills that gap.
  *
- * Deliberately simple, and deliberately NOT a relevance ranker: the candidate
- * set is already narrowed to playlists, which is the strong signal. It matches a
- * case-folded substring against the title and author, requires **every**
- * whitespace-separated term to appear (so "mutton music" does not match a feed
- * that only says "music"), and preserves the order Podcast Index returned.
- *
- * `q` is trimmed and a blank one matches NOTHING — an empty search box must not
- * pour every playlist in the index into the results.
+ * A blank query matches NOTHING: an empty search box must not pour every
+ * playlist in the index into the results.
  *
  * It is here rather than in the route because `lib/util.ts` loads under
  * `node --experimental-strip-types`, which is what lets `check:musicl` pin it.
@@ -2796,18 +2888,46 @@ export function filterPlaylistsByQuery<T extends Pick<Podcast, 'title' | 'author
   q: string,
   limit: number,
 ): T[] {
-  if (limit <= 0) return [];
-  const out: T[] = [];
-  for (const f of feeds) {
-    // The medium is re-checked here rather than trusted from the caller: this
-    // list is what a search surfaces as "a playlist", and a base-medium feed
-    // reaching it would be stamped as one it is not.
-    if (!isPlaylistMedium(f)) continue;
-    if (!titleOrAuthorMatches(f, q)) continue;
-    out.push(f);
-    if (out.length >= limit) break;
-  }
-  return out;
+  const named = playlistsInTier(feeds, q, 'name', limit);
+  return [...named, ...playlistsInTier(feeds, q, 'maker', limit - named.length)];
+}
+
+/**
+ * The whole ALL answer: Podcast Index's rows with the playlists put in their place.
+ *
+ * 1. A playlist PI returned for anything but its name or its maker is DROPPED.
+ *    byterm runs with `fulltext`, so it also answers with a playlist whose
+ *    description or owner address holds the word.
+ * 2. Named playlists are lifted under PI's leader (`rankPlaylistsFirst`), `lift`
+ *    of them; the named ones past that go after PI's rows, so none is lost.
+ * 3. Playlists of a MAKER by that name go under the leader and under every show
+ *    and album whose title or author is the query, and above PI's looser rows.
+ *    Chad, 2026-12-19: shows and music by a name stay above a maker's playlists.
+ * 4. Typo matches come last.
+ *
+ * With no maker match PI's order is untouched. `lanes` holds what the playlist
+ * lanes found; a row PI also returned is not listed twice.
+ */
+export function rankPlaylistSearch<T extends Pick<Podcast, 'id' | 'title' | 'author' | 'medium' | 'url'>>(
+  feeds: readonly T[],
+  lanes: readonly T[],
+  q: string,
+  lift: number,
+): T[] {
+  const kept = feeds.filter((f) => !isPlaylistMedium(f) || playlistMatch(f, q));
+  const extra = curatedNotListed(lanes, kept);
+  const both = [...kept, ...extra];
+  const makers = playlistsInTier(both, q, 'maker', Infinity);
+  const near = playlistsInTier(both, q, 'near', Infinity);
+  const late = new Set<T>([...makers, ...near]);
+  const ranked = rankPlaylistsFirst(kept.filter((f) => !late.has(f)), playlistsInTier(extra, q, 'name', lift), q, lift);
+  const overflow = playlistsInTier(both, q, 'name', Infinity).filter((f) => !ranked.includes(f));
+  if (!makers.length) return [...ranked, ...overflow, ...near];
+  const own = (f: T, i: number) => i === 0 || isPlaylistMedium(f) || titleOrAuthorMatches(f, q);
+  return [
+    ...ranked.filter(own), ...overflow, ...makers,
+    ...ranked.filter((f, i) => !own(f, i)), ...near,
+  ];
 }
 
 /**
@@ -2880,9 +3000,9 @@ export function nearMatchTerms(q: string): string[] {
  * substring of them, `'near'` when every term is a substring or within
  * `nearTermBudget` edits of one of their words, `null` otherwise.
  *
- * The ONE typo test: `nearPlaylistsByQuery` asks it of a playlist roster and
- * `matchSavedShows` (`lib/saved-show-search.ts`) of the shows a device has
- * saved, so the two cannot drift apart on what a typo is.
+ * `matchSavedShows` (`lib/saved-show-search.ts`) asks it of the shows a device
+ * has saved. A playlist has its own, stricter test (`playlistMatch`); both ask
+ * `termNearlyIn` what a typo is.
  */
 export function nearMatchKind(
   terms: readonly string[],
@@ -2901,8 +3021,8 @@ export function nearMatchKind(
  *
  * Same contract as that function otherwise: every term must land, the medium is
  * re-checked, a blank query matches nothing, and PI's order is kept. A term
- * lands when it is a substring of the title or author, as there, or when it is
- * within `nearTermBudget` edits of one of their words. So `muton` and
+ * lands as it does there, or within `nearTermBudget` edits of a word of the
+ * title or the maker (`playlistMatch`). So `muton` and
  * `homegrwn hits` find their playlists, and `pod` finds no new one.
  *
  * Kept APART from the exact matches rather than merged into them, because the
@@ -2915,17 +3035,7 @@ export function nearPlaylistsByQuery<T extends Pick<Podcast, 'title' | 'author' 
   q: string,
   limit: number,
 ): T[] {
-  const terms = nearMatchTerms(q);
-  if (!terms.length || limit <= 0) return [];
-  const exact = new Set(filterPlaylistsByQuery(feeds, q, feeds.length));
-  const out: T[] = [];
-  for (const f of feeds) {
-    if (exact.has(f) || !isPlaylistMedium(f)) continue;
-    if (!nearMatchKind(terms, f.title, f.author)) continue;
-    out.push(f);
-    if (out.length >= limit) break;
-  }
-  return out;
+  return playlistsInTier(feeds, q, 'near', limit);
 }
 
 /**
@@ -3793,7 +3903,7 @@ export function lnurlErrorReason(body: string): string | undefined {
 export type PaymentErrorCode =
   | 'engine' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
   | 'lnurl_refused' | 'lnurl_bad' | 'balance' | 'budget' | 'wallet_cancelled'
-  | 'not_allowed' | 'no_route' | 'timeout' | 'other';
+  | 'not_allowed' | 'no_route' | 'timeout' | 'no_answer' | 'other';
 
 export interface PaymentErrorExplanation {
   /**
@@ -3932,6 +4042,18 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
   if (has(/user (?:rejected|denied|cancell?ed)|rejected by (?:the )?user|cancell?ed by (?:the )?user/i)) {
     return { code: 'wallet_cancelled', cause: 'The payment was cancelled in your wallet.', whose: 'yours', nothingSent: false };
   }
+  if (has(/\bNOT_IMPLEMENTED\b/)) {
+    // A wallet that does not know the request at all: the usual answer to a
+    // `pay_keysend` from a wallet with no keysend. No proof here, as for the
+    // rest below: `nothingSent` stays false, so no leg becomes retryable.
+    return {
+      code: 'not_allowed',
+      cause: 'Your wallet does not support this kind of payment.',
+      action: 'Boost with a wallet that does, such as Alby Hub.',
+      whose: 'yours',
+      nothingSent: false,
+    };
+  }
   if (has(/unauthori[sz]ed|restricted|not implemented|not supported/i)) {
     return {
       code: 'not_allowed',
@@ -3956,6 +4078,20 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       cause: 'Your wallet or its relay did not respond in time.',
       action: 'Check your wallet before you boost again.',
       whose: 'yours',
+      nothingSent: false,
+    };
+  }
+  // The connection broke while a payment ran. Spark's SDK throws its own four
+  // AFTER the sats can have left for its service (`payLightningInvoice`: the swap
+  // first, then the request to pay), and a browser's fetch error says only that
+  // no answer was read. `direct: …` is our own LNURL read (`lnurl-fetch.ts`):
+  // there was no invoice yet, so no payment whose answer could be lost.
+  if (!has(/^direct: /) && has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage)|networkerror when|load failed/i)) {
+    return {
+      code: 'no_answer',
+      cause: 'The connection broke before your wallet confirmed this payment.',
+      action: 'Check your wallet before you boost again.',
+      whose: 'unknown',
       nothingSent: false,
     };
   }
@@ -4064,6 +4200,162 @@ export function retryableLegs(results: readonly (BoostResult | undefined)[]): nu
   // Stable, biggest share first — `recipientOrder`'s rule, applied to the legs'
   // own sats because a retried leg's amount is fixed; it is not re-split.
   return out.sort((a, b) => results[b]!.sats - results[a]!.sats);
+}
+
+/**
+ * A payee's name inside a sentence of ours. It is a string a feed wrote, so it
+ * becomes one short line, and it loses the characters that turn the text after
+ * it around: those could make "was not paid" read as something else.
+ */
+function payeeLineName(r: ValueRecipient): string {
+  const clean = (s: string) => s.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+  const name = clean(r.name ?? '') || clean(recipientAddress(r));
+  return name.length > 40 ? `${name.slice(0, 39).trimEnd()}…` : name;
+}
+
+/**
+ * May this leg have paid although nothing says so? `?` is the state for it, and
+ * it is narrow on purpose (invariant 11: one error class, on NWC). A timeout or a
+ * broken connection that arrives as a plain failure proves as little: the relay
+ * took the request and sent no OK in time, or Spark lost its service after the
+ * sats left. The reason under the list says "Check your wallet before you boost
+ * again", so the line above it may not say "not paid". Words only: a retry asks
+ * `retryableLegs`.
+ */
+function mayHavePaid(r: BoostResult): boolean {
+  if (r.ok || r.stopped) return false;
+  const { code } = explainPaymentError(r.error);
+  return !!r.indeterminate || code === 'timeout' || code === 'no_answer';
+}
+
+/** What a boost whose sats did not all arrive says about itself: `boostOutcome`. */
+export interface BoostOutcome {
+  /** Sats on legs that are `ok`. Confirmed only: an unanswered leg is not in it. */
+  paidSats: number;
+  /** The sats the person typed, as sent. */
+  totalSats: number;
+  /** Every leg of theirs failed or was cancelled. */
+  unpaid: string[];
+  /** Paid on one leg and not on another: the show's share, once per track. */
+  partly: string[];
+  /** No answer came in time (`mayHavePaid`), so nobody may say "not paid". */
+  unconfirmed: string[];
+}
+
+/**
+ * Who a finished boost did not reach, for the line at the top of the boost
+ * window, or null when every leg paid. Each list is biggest amount first.
+ *
+ * Asked of the LEGS, never of `paidSats < totalSats`: a payee the split could
+ * not give a whole sat (`payableLeg`) is in no leg, and a boost whose legs are
+ * all ✓ has nothing to report.
+ *
+ * Three lists, because three things are true. A leg with no answer may have paid
+ * (`mayHavePaid`), so its name never goes under "not paid", even when another
+ * leg of the same name failed. And one name can be paid and not paid in one
+ * boost: BOOST ALL pays the show once per track.
+ */
+export function boostOutcome(results: readonly BoostResult[], totalSats: number): BoostOutcome | null {
+  if (results.every((r) => r.ok)) return null;
+  const byName = new Map<string, { ok: boolean; bad: boolean; unknown: boolean; sats: number }>();
+  let paidSats = 0;
+  for (const r of results) {
+    const name = payeeLineName(r.recipient);
+    const e = byName.get(name) ?? { ok: false, bad: false, unknown: false, sats: 0 };
+    if (r.ok) {
+      e.ok = true;
+      paidSats += r.sats;
+    } else {
+      if (mayHavePaid(r)) e.unknown = true;
+      else e.bad = true;
+      e.sats += r.sats;
+    }
+    byName.set(name, e);
+  }
+  const out: BoostOutcome = { paidSats, totalSats, unpaid: [], partly: [], unconfirmed: [] };
+  for (const [name, e] of [...byName].sort((a, b) => b[1].sats - a[1].sats)) {
+    if (e.unknown) out.unconfirmed.push(name);
+    else if (e.bad) (e.ok ? out.partly : out.unpaid).push(name);
+  }
+  return out;
+}
+
+const satsText = (n: number) => n.toLocaleString('en-US');
+
+/**
+ * The sats half: "20 of 420 sats paid". With an unconfirmed leg the figure is a
+ * floor, not the total, and "paid" alone would call the rest unpaid.
+ */
+export function boostOutcomeSats(o: BoostOutcome): string {
+  return `${satsText(o.paidSats)} of ${satsText(o.totalSats)} sats ${o.unconfirmed.length ? 'confirmed as paid' : 'paid'}`;
+}
+
+/** "A", "A and B", "A · B · C", and past four names "A · B · C and 5 more". The
+ *  dots, because a payee's name carries commas of its own ("Mutton, Mead & Music"). */
+function nameList(names: readonly string[]): string {
+  if (names.length <= 2) return names.join(' and ');
+  if (names.length <= 4) return names.join(' · ');
+  return `${names.slice(0, 3).join(' · ')} and ${names.length - 3} more`;
+}
+
+/** The whole line. Why each one was not paid stays where it was, beside the legs. */
+export function boostOutcomeText(o: BoostOutcome): string {
+  const be = (names: readonly string[], one: string, many: string) => (names.length === 1 ? one : many);
+  return [
+    `${boostOutcomeSats(o)}.`,
+    o.unpaid.length && `${nameList(o.unpaid)} ${be(o.unpaid, 'was', 'were')} not paid.`,
+    o.partly.length && `${nameList(o.partly)} ${be(o.partly, 'was', 'were')} paid only in part.`,
+    o.unconfirmed.length && `${nameList(o.unconfirmed)} ${be(o.unconfirmed, 'is', 'are')} unconfirmed: look below before you boost again.`,
+  ].filter(Boolean).join(' ');
+}
+
+/**
+ * Does the boost window close by itself? Only when something was paid and nobody
+ * was missed (`boostOutcome` is null). `stayOpen`: the person is looking at the
+ * answer about one leg. It was "any leg paid, and none to retry or to ask about",
+ * which closed over every leg that had failed for good.
+ */
+export function boostClosesItself(anyPaid: boolean, outcome: BoostOutcome | null, stayOpen = false): boolean {
+  return anyPaid && !outcome && !stayOpen;
+}
+
+/**
+ * Do the confetti and the sound fire? When at least half of the typed sats are
+ * confirmed as paid. They say "it worked", and 20 of 420 sats is not that: a
+ * sender who heard the chime closed the window sure that all of it arrived.
+ * One small leg that fails (a 5% app fee) does not take the party away from a
+ * boost that worked.
+ */
+export function boostCelebrates(paidSats: number, totalSats: number): boolean {
+  return paidSats > 0 && paidSats * 2 >= totalSats;
+}
+
+/**
+ * What a wallet with no keysend cannot pay in this boost, or null when it can
+ * pay all of it. Information before the press, never a gate.
+ *
+ * A payee with no `@` in its address is a node pubkey, and keysend is the only
+ * way to pay one. The test is the ADDRESS, not `isLnAddressRecipient`: a feed
+ * can label a bare pubkey `type="lnaddress"`, and that leg fails on every
+ * wallet, so counting it as payable here would promise sats that cannot leave.
+ */
+export function noKeysendGap(legs: readonly Pick<PayableLeg, 'recipients' | 'splits'>[]): { sats: number; names: string[] } | null {
+  const byName = new Map<string, number>();
+  for (const leg of legs) {
+    leg.recipients.forEach((r, i) => {
+      if (r.address.includes('@')) return;
+      const name = payeeLineName(r);
+      byName.set(name, (byName.get(name) ?? 0) + leg.splits[i]);
+    });
+  }
+  if (byName.size === 0) return null;
+  const rows = [...byName].sort((a, b) => b[1] - a[1]);
+  return { sats: rows.reduce((sum, [, n]) => sum + n, 0), names: rows.map(([name]) => name) };
+}
+
+/** The line for it: "This wallet can pay 20 of 420 sats. …" */
+export function noKeysendText(gap: { sats: number; names: string[] }, totalSats: number): string {
+  return `This wallet can pay ${satsText(totalSats - gap.sats)} of ${satsText(totalSats)} sats. It has no keysend, so it cannot pay ${nameList(gap.names)}.`;
 }
 
 /**
@@ -4257,32 +4549,35 @@ export function railAfterWalletChange<R extends string>(
 
 /**
  * Which rail pays when the caller names none: `pickRail()` (lib/v4v/boost.ts)
- * reads the four wallet facts and asks this. That is every streaming settle and
+ * reads the wallet facts and asks this. That is every streaming settle and
  * note zap, and the rail each boost modal opens on.
  *
- * The stored preference wins while its rail is CONNECTED, then NWC > Spark >
- * WebLN. For WebLN "connected" is `weblnEnabled` (`isWeblnEnabled()`: enabled
- * in THIS page load), never the extension's mere presence, because that is what
- * the header chip and the wallet modal show. Until 2026-11-27 this took the
- * `webln` preference on `weblnPresent`; a reload resets the enabled flag, so
- * after one the chip said NWC while the extension paid, with the boost modal
- * opening on WebLN under it. The cost, on purpose: beside NWC or Spark a WebLN
- * choice lasts until the next reload, and then the rail the chip shows pays.
+ * The stored preference wins while its rail is ready, then NWC > Spark >
+ * WebLN. WebLN is ready only when the person PICKED it on this device
+ * (`isWeblnChosen()`: the stored `bmb:webln_picked`, written by a press on
+ * WebLN, and the extension is here). Chad, 2026-12-17: "they should just pick
+ * what wallet they want. And then we honor that. We shouldn't be trying to
+ * auto connect. WebLN." A pick lasts across reloads until another wallet is
+ * connected or WebLN is disconnected.
  *
- * The last line still takes the extension on presence alone, so a person with
- * ONLY the extension can pay after a reload (the payment enables it). Pinned by
+ * Two older rules are gone. Until 2026-12-17 the last line took a merely
+ * PRESENT extension, so an extension the person never chose paid (and asked
+ * for permission boxes on its own). And a `webln` preference counted only
+ * while WebLN was enabled in this page load, so a reload forgot the pick.
+ * `railPref` itself is no pick: every payment writes it, and the Nostr
+ * settings backup brings it from other devices. Pinned by
  * `npm run check:nwcerror`; the wiring by `npm run e2e:weblnrail`.
  */
 export function railWhenUnnamed(
   pref: 'nwc' | 'spark' | 'webln' | null,
-  ready: { nwc: boolean; spark: boolean; weblnEnabled: boolean; weblnPresent: boolean },
+  ready: { nwc: boolean; spark: boolean; weblnChosen: boolean },
 ): 'nwc' | 'spark' | 'webln' | null {
   if (pref === 'nwc' && ready.nwc) return 'nwc';
   if (pref === 'spark' && ready.spark) return 'spark';
-  if (pref === 'webln' && ready.weblnEnabled) return 'webln';
+  if (pref === 'webln' && ready.weblnChosen) return 'webln';
   if (ready.nwc) return 'nwc';
   if (ready.spark) return 'spark';
-  if (ready.weblnPresent) return 'webln';
+  if (ready.weblnChosen) return 'webln';
   return null;
 }
 
@@ -4821,6 +5116,88 @@ export function withFeedMediums<T extends { remoteItem?: { feedGuid?: string } }
     const medium = guid ? feeds[guid]?.medium : undefined;
     return medium ? { ...s, feedMedium: medium } : s;
   });
+}
+
+/**
+ * Every entry of a Podcasting 2.0 chapters document, the picture-only ones
+ * included. `useChapters` (`lib/chapters.ts`) splits the answer; nothing that
+ * lists or names chapters reads this one.
+ *
+ * **Only the boolean `false` makes an entry picture-only.** That is the spec's
+ * rule, and it is the safe direction: a `0`, a `null` or the string `"false"`
+ * stays a chapter the listener can see.
+ *
+ * `url` goes through `httpUrl`, not a bare string test. It is rendered as an
+ * `href` by `<ChapterUrlLink>` (a chapter row and the player's chapter line),
+ * and a chapters document is attacker-chosen bytes at a URL the FEED names —
+ * the same trust level as the feed itself. React does not block a
+ * `javascript:` href, it only warns in dev, and this origin holds the wallet
+ * credential. A rejected url leaves the entry with no link, which renders no
+ * link mark at all.
+ *
+ * `img` deliberately stays a plain string: it is only ever an `<img src>`,
+ * where no scheme executes, and narrowing it would drop the `data:` covers
+ * some feeds legitimately inline.
+ */
+export function readChapters(doc: unknown): ChapterEntry[] {
+  const raw = (doc as { chapters?: unknown } | null | undefined)?.chapters;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((c: { startTime?: unknown; title?: unknown; img?: unknown; url?: unknown; toc?: unknown }) => ({
+    startTime: Number(c.startTime) || 0,
+    title: typeof c.title === 'string' ? c.title : undefined,
+    img: typeof c.img === 'string' && c.img ? c.img : undefined,
+    url: httpUrl(typeof c.url === 'string' ? c.url : undefined) ?? undefined,
+    ...(c.toc === false ? { pictureOnly: true as const } : {}),
+  }));
+}
+
+/** The chapters a listener sees: every entry that is not picture-only. */
+export function listedChapters(all: readonly ChapterEntry[]): ChapterEntry[] {
+  return all.filter((c) => !c.pictureOnly);
+}
+
+/** Index of the last entry whose start has passed, -1 before the first. */
+function lastStartedIndex(chapters: readonly ChapterEntry[] | null | undefined, positionSec: number): number {
+  if (!chapters?.length) return -1;
+  return chapters.reduce((acc, c, i) => (positionSec >= c.startTime ? i : acc), -1);
+}
+
+/** The active chapter + its bounds for the current playback position. Takes the
+ *  LISTED chapters, so a chapter ends where the next listed one starts. */
+export function chapterState(
+  chapters: ChapterEntry[] | null,
+  positionSec: number,
+  duration: number,
+): { index: number; chapter: ChapterEntry | null; end: number } {
+  const index = lastStartedIndex(chapters, positionSec);
+  const chapter = index >= 0 && chapters ? chapters[index] : null;
+  const end = chapter && chapters ? chapters[index + 1]?.startTime ?? duration : 0;
+  return { index, chapter, end };
+}
+
+/**
+ * The chapter picture for this second, read from EVERY entry of the file.
+ *
+ * A picture-only entry covers the listed chapter it sits in until the next
+ * entry of either kind starts. With no picture of its own it shows that listed
+ * chapter's. A listed chapter with no picture answers undefined, as it always
+ * did, so the caller's own fallback (the episode cover) shows; it never borrows
+ * the picture before it. At the same second the picture-only entry wins,
+ * whatever the order in the file: a picture is all it is there for.
+ *
+ * Feed the answer to `nowPlayingArt` (`lib/track-art.ts`), never to an `<img>`:
+ * that is where the `artOk` gate is.
+ */
+export function chapterPictureAt(
+  all: readonly ChapterEntry[] | null | undefined,
+  positionSec: number,
+): string | undefined {
+  if (!all?.length) return undefined;
+  const startedLast = (list: readonly ChapterEntry[]) => list[lastStartedIndex(list, positionSec)];
+  const listed = startedLast(listedChapters(all));
+  const extra = startedLast(all.filter((c) => c.pictureOnly));
+  const covers = extra && (!listed || extra.startTime >= listed.startTime);
+  return (covers && extra.img) || listed?.img;
 }
 
 /**
@@ -6974,6 +7351,30 @@ export function artWidth(raw: string | null | undefined): ArtWidth | null {
   return (ART_WIDTHS as readonly number[]).includes(n) ? (n as ArtWidth) : null;
 }
 
+/**
+ * The most pixels the server decodes from one feed picture: 5000 x 5000, a size
+ * artists do publish. `limitInputPixels` refuses one pixel more, from the
+ * header, before anything is allocated.
+ *
+ * It was 24,000,000 until 2026-12-20, "well above any real podcast cover". Two
+ * songs of one playlist carry 5000 x 5000 covers (885 KB and 10.3 MB), so both
+ * answered 502 and their rows showed the playlist's cover.
+ *
+ * Read it against what a decode COSTS, not against what sharp allows (its own
+ * default is 268 MP). Peak memory above idle at w=1024, one CPU, sharp 0.35.5,
+ * at 4899 x 4899 (what the old number let in) and at 5000 x 5000:
+ *   JPEG               17 MB ->  17 MB, 0.3 s
+ *   JPEG, progressive 155 MB -> 160 MB, 0.8 s
+ *   PNG, interlaced   245 MB -> 254 MB, 1.9 s (16-bit RGBA, the worst PNG)
+ *   AVIF              438 MB -> 459 MB, 1.5 s (the worst of all)
+ * So this step costs 5% of the worst case, while 36 MP would take the PNG to
+ * 2.7 s of the route's 3 s budget and 351 MB. A picture over it still has its
+ * own original behind it in `artCandidates`.
+ *
+ * Shared by /api/art and the playlist covers (`lib/community/{checks,cover}.ts`).
+ */
+export const MAX_ART_PIXELS = 25_000_000;
+
 /** Only an absolute http(s) URL can be fetched server-side; safeFetch refuses
  *  the rest, and a `data:` URL is already inline so proxying it would upload
  *  the bytes to ourselves to be handed straight back. */
@@ -6992,24 +7393,42 @@ function artProxyUrl(url: string, width: ArtWidth): string {
 /**
  * The ordered list `<PodcastCover>` walks with its `onError` ladder.
  *
- * **The raw URLs at the tail are what make this feature unable to make things
- * worse.** Proxied first, so covers actually shrink; originals still behind
- * them, so a proxy that is down, undeployed, out of memory, or handed a format
+ * `image` is the item's own picture and `artwork` the one behind it, which is
+ * often a cover of SOMETHING ELSE: the album, the show, the playlist.
+ *
+ * **So the walk is picture by picture: the small copy of `image`, its original,
+ * and only then `artwork`, the same way.** Until 2026-12-20 both small copies
+ * came before both originals, so a song whose own cover the proxy could not
+ * shrink showed the playlist's cover and never asked for its own (Chad: "Why do
+ * two of those tracks have the playlist art for the track art?"). The cost is
+ * one full-size download for such a row, up to 10 MB or more on a phone. It is
+ * taken because it is rare (a picture over 12 MB or MAX_ART_PIXELS, or a host
+ * that refuses our server), the rows load lazily, and a wrong cover names the
+ * wrong record. A dead address costs one more failed request.
+ *
+ * **`smallFirst` keeps both small copies ahead of both originals**, for the
+ * surfaces that paint beside the playing audio: there a full-size original on
+ * the enclosure's connection can stop the sound, and that outranks the cover.
+ * `preferOriginal` wins over it.
+ *
+ * **The raw URLs are what make this feature unable to make things
+ * worse.** Proxied first, so covers actually shrink; the original still behind
+ * it, so a proxy that is down, undeployed, out of memory, or handed a format
  * sharp cannot decode falls back to exactly the behaviour the app had before
- * this existed. Drop the tail and one broken route blanks every cover on all
+ * this existed. Drop them and one broken route blanks every cover on all
  * twelve surfaces that render this component, several seconds after they
  * appeared, looking like a CDN fault. Put the raw URLs first and the feature is
  * installed but inert.
  *
- * **`preferOriginal` swaps the two halves and is not an optimisation switch.**
+ * **`preferOriginal` puts each original before its small copy and is not an optimisation switch.**
  * `/api/art` takes frame one — it is a still tile — so a chapter whose art is
  * an animated GIF does not move under the proxy. One surface wants the file as
  * the artist published it: the fullscreen player's big cover, and only while it
  * is open and the art gate allows it. Everywhere else the proxy stays first,
  * because that cover measured 4,472,805 bytes against 5,502 at w=160.
  *
- * **The other half is still BEHIND it, not dropped**, for the same reason the
- * raw tail exists in the normal order: a host that refuses the request the
+ * **The small copy is still BEHIND it, not dropped**, for the same reason the
+ * original is there in the normal order: a host that refuses the request the
  * browser makes (hotlink rules, a mixed-content block) leaves the proxied copy
  * as a real second chance, and a still cover beats no cover.
  */
@@ -7017,13 +7436,15 @@ export function artCandidates(
   image: string | null | undefined,
   artwork: string | null | undefined,
   width: ArtWidth,
-  { preferOriginal = false }: { preferOriginal?: boolean } = {},
+  { preferOriginal = false, smallFirst = false }: { preferOriginal?: boolean; smallFirst?: boolean } = {},
 ): string[] {
   const raw: string[] = [];
   if (image) raw.push(image);
   if (artwork && artwork !== image) raw.push(artwork);
-  const proxied = raw.filter(isProxyable).map((u) => artProxyUrl(u, width));
-  return preferOriginal ? [...raw, ...proxied] : [...proxied, ...raw];
+  const small = (u: string) => (isProxyable(u) ? [artProxyUrl(u, width)] : []);
+  if (preferOriginal) return raw.flatMap((u) => [u, ...small(u)]);
+  if (smallFirst) return [...raw.flatMap(small), ...raw];
+  return raw.flatMap((u) => [...small(u), u]);
 }
 
 /**

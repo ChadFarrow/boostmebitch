@@ -26,7 +26,7 @@ import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
 import { valueNotRead, isMomentLink, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
-import { useChapters, chapterUrlFor, chapterState, buildChapterNav } from '@/lib/chapters';
+import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
@@ -1680,7 +1680,7 @@ export function Player() {
   // so it isn't fetched twice. No-ops on an empty url (music/live/no tag). Above
   // the early return (and the lock-screen metadata effect below, which reads the
   // active chapter's art) for hook order.
-  const { chapters, loading: chaptersLoading } = useChapters(chapterUrlFor(current));
+  const { chapters, allChapters, loading: chaptersLoading } = useChapters(chapterUrlFor(current));
 
   // Single transcript fetch for the whole player — passed down to
   // <FullscreenPlayer>. Mirrors the chapters fetch (no-ops when there's no
@@ -1776,10 +1776,15 @@ export function Player() {
     positionSec,
     duration,
   );
+  // The picture follows EVERY entry of the chapters file, the picture-only ones
+  // included (`"toc": false`), where the name, the ticks and ⏮/⏭ above follow
+  // the listed ones. Passed down to <FullscreenPlayer> like `splitArt`, so the
+  // two covers cannot name two different pictures.
+  const chapterImage = chapterPictureAt(allChapters, positionSec);
   // The artwork for the moment being played — the redirected track's cover
   // ahead of the chapter's own `img`, and only while the buffer can afford it.
   // Both art surfaces compose it through `nowPlayingArt`, never from
-  // `activeChapter.img` directly, so neither the gate nor the precedence can be
+  // `chapterImage` directly, so neither the gate nor the precedence can be
   // half-applied: one surface still fetching the 36 MB GIF starves the audio
   // just as thoroughly as two did.
   //
@@ -1801,7 +1806,7 @@ export function Player() {
   const nowArt = nowPlayingArt({
     liveBlockImage,
     splitImage: splitArt,
-    chapterImage: activeChapter?.img,
+    chapterImage,
     artOk: artUsable,
   });
 
@@ -2556,6 +2561,8 @@ export function Player() {
               seed={podcast.id?.toString()}
               // Nothing about a 48px thumbnail is worth a frame of audio.
               lowPriority
+              // Nor a 10 MB original, when the proxy cannot shrink the track's art.
+              smallFirst
               w={160}
               // The tile changes IN PLACE on every track, so it holds the old
               // picture until the new one has loaded. Without it ⏭ left it
@@ -2733,6 +2740,7 @@ export function Player() {
         onGoLive={goLive}
         artOk={artUsable}
         splitArt={splitArt}
+        chapterImage={chapterImage}
         splits={splits}
         splitsRead={splitsRead}
         pipAvailable={stagePipOk}

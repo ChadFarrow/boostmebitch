@@ -5,7 +5,7 @@
 //   npm run check:nostrplaylist
 //
 // WHY. A Nostr-only playlist has no database row and no write route: any app or
-// script can publish kind 30333, so every check a route made at write time is
+// script can publish kind 32333, so every check a route made at write time is
 // made again at READ time, by this module. A reader that trusts the event
 // renders a pasted nsec, a `javascript:` cover, or walks a million tags.
 //
@@ -152,7 +152,7 @@ console.log('\n3. hostile text');
 const nsec = nsecEncode(generateSecretKey());
 const good = parsePlaylistEvent(ev(base([['description', 'Sunday'], ['image', 'https://img.test/a.png'], ['maker', 'Chad'], ...mixed, CLIENT])), deps);
 equal('a good event parses', good && { a: good.address, t: good.title, i: good.image, m: good.maker, n: good.songs.length, c: good.client, del: good.deleted },
-  { a: `30333:${PK}:uuid-1`, t: 'Brunch', i: 'https://img.test/a.png', m: 'Chad', n: 3, c: 'BoostMeBitch', del: false });
+  { a: `32333:${PK}:uuid-1`, t: 'Brunch', i: 'https://img.test/a.png', m: 'Chad', n: 3, c: 'BoostMeBitch', del: false });
 equal('nsec in title refused', parsePlaylistEvent(ev([['d', 'x'], ['title', `mix ${nsec}`]]), deps), null);
 equal('nsec in description refused', parsePlaylistEvent(ev(base([['description', `key=${nsec}`]])), deps), null);
 equal('NWC string in maker refused', parsePlaylistEvent(ev(base([['maker', 'nostr+walletconnect://abc']])), deps), null);
@@ -197,7 +197,7 @@ equal('a built event reads back to the same songs', parsePlaylistEvent({ ...buil
 
 console.log('\n5. delete');
 const tomb = parsePlaylistEvent({ ...buildTombstoneTemplate('uuid-1', 2000, CLIENT), id: '2'.repeat(64), pubkey: PK }, deps);
-equal('tombstone reads as deleted, no songs', tomb && { del: tomb.deleted, n: tomb.songs.length, a: tomb.address }, { del: true, n: 0, a: `30333:${PK}:uuid-1` });
+equal('tombstone reads as deleted, no songs', tomb && { del: tomb.deleted, n: tomb.songs.length, a: tomb.address }, { del: true, n: 0, a: `32333:${PK}:uuid-1` });
 equal('a deleted tag with songs still has none', parsePlaylistEvent(ev(base([['deleted', '1'], ...mixed])), deps)?.songs.length, 0);
 const addr = playlistAddress(PK, 'uuid-1');
 const k5 = (created_at, pubkey = PK, a = addr) => ({ kind: 5, pubkey, created_at, tags: [['a', a]] });
@@ -379,7 +379,7 @@ console.log('\n18. the pointer reader');
   const P = (tags, over) => ev(tags, over);
   const ptr = (extra = []) => P([['d', 'p1'], ['title', 'Brunch'], ['r', R], ['i', `podcast:guid:${G}`], ...extra]);
   const c = classifyPlaylist(ptr());
-  equal('a pointer', [c.form, c.feedUrl, c.feedGuid, c.songs.length, c.address], ['pointer', R, G, 0, `30333:${PK}:p1`]);
+  equal('a pointer', [c.form, c.feedUrl, c.feedGuid, c.songs.length, c.address], ['pointer', R, G, 0, `32333:${PK}:p1`]);
   equal("a pointer's song tags are never read", classifyPlaylist(ptr([['i', `podcast:guid:${F}`, 'podcast:item:guid:x']])).songs, []);
   equal('a tombstone first, also with an r', classifyPlaylist(P([['d', 'p1'], ['title', ''], ['deleted', '1'], ['r', R]])).form, 'tombstone');
   equal('an http r is refused', classifyPlaylist(P([['d', 'p1'], ['title', 'x'], ['r', 'http://feeds.example/p.xml']])).form, 'refused');
@@ -390,7 +390,7 @@ console.log('\n18. the pointer reader');
   equal('songs form, no r', classifyPlaylist(P(base([['i', `podcast:guid:${F}`, 'podcast:item:guid:x1']]))).form, 'songs');
   const v = (id, created_at) => P([['d', 'p1'], ['title', id], ['r', R]], { id: id.repeat(64), created_at });
   equal('newest wins, a tie to the lowest id', newestVersions([v('2', 10), v('1', 10), v('3', 5)]).map((e) => e.id[0]), ['1']);
-  const k5 = (pubkey, created_at, a = `30333:${PK}:p1`) => ({ kind: 5, pubkey, created_at, tags: [['a', a], ['k', '30333']] });
+  const k5 = (pubkey, created_at, a = `32333:${PK}:p1`) => ({ kind: 5, pubkey, created_at, tags: [['a', a], ['k', '32333']] });
   check('a kind 5 as new deletes', playlistDeleted(ptr(), [k5(PK, 1000)]));
   check('an older kind 5 does not', !playlistDeleted(ptr(), [k5(PK, 999)]));
   check("another key's kind 5 does not", !playlistDeleted(ptr(), [k5(PK2, 2000)]));

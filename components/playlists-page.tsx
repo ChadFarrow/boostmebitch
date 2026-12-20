@@ -414,7 +414,7 @@ export function PlaylistsPage() {
           <div className="mt-6" data-playlist-app="here">
             <h3 className="font-display text-base">Made on {BRAND.displayName}</h3>
             <p className="text-xs text-muted">
-              <Link href="/playlists/make" data-make-playlist className={makeLink}>
+              <Link href="/playlists/make?new=1" data-make-playlist className={makeLink}>
                 Make your own on {BRAND.displayName}
               </Link>
             </p>
@@ -512,7 +512,15 @@ export function PlaylistsPage() {
     <>
       {/* The switch's word under the Music tab (UI review, 2026-12-08); the
           line under it still says MUSIC playlists (docs/ui.md). */}
-      <h1 className="headline text-3xl sm:text-4xl">playlists<span className="text-bolt">.</span></h1>
+      {/* The button is for EVERY visitor: it stood on Home, went with Home's playlist
+          section in layout B, and then a person who had a playlist or a draft had only
+          a small link far down the page (Chad, 2026-12-19). Signed out the maker asks. */}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <h1 className="headline text-3xl sm:text-4xl">playlists<span className="text-bolt">.</span></h1>
+        {COMMUNITY_PLAYLISTS_ON && (
+          <Link href="/playlists/make?new=1" data-make-new className="btn-bolt-soft btn-compact min-h-[44px] sm:min-h-0">+ MAKE MUSIC PLAYLIST</Link>
+        )}
+      </div>
       <p className="mt-2 max-w-xl text-sm leading-relaxed text-bone/80">
         <PhoneShort phone="Music playlists that pay artists.">
           Curated Podcasting 2.0 music playlists. Every track lives in its own artist&apos;s feed, so a
@@ -526,7 +534,7 @@ export function PlaylistsPage() {
         <YourPlaylists onOpen={openPlaylist} curated={curatedMine} curatedCounts={counts} curatedPending={curatedPending} />
       )}
 
-      {/* Nostr-only playlists (kind 30333), read from the relays. Nothing while the
+      {/* Nostr-only playlists (kind 32333), read from the relays. Nothing while the
           switch is off: the deploy neither reads nor writes the kind. */}
       {NOSTR_PLAYLISTS_ON && <NostrPlaylistRows onOpen={openPlaylist} />}
 

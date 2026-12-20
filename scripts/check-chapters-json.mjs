@@ -1,10 +1,12 @@
 // Pins the tolerant chapters parse that `/api/chapters` runs over feed-supplied
-// bytes.
+// bytes, and (second half) which chapters the app LISTS and whose picture it
+// SHOWS: `readChapters`, `listedChapters`, `chapterState` and
+// `chapterPictureAt` in lib/util.ts.
 //
 // Usage:
 //   npm run check:chapters
 //
-// Run it after ANY edit to lib/chapters-json.ts.
+// Run it after ANY edit to lib/chapters-json.ts or to those four functions.
 //
 // Why this earns a check script. The input is attacker-chosen: a podcast feed
 // names the URL and the host serves the bytes. The module's whole job is to
@@ -36,7 +38,9 @@
 //
 // `--experimental-strip-types` lets this .mjs import the real .ts module.
 
+import { readFileSync } from 'node:fs';
 import { parseChaptersJson, repairOrphanDigits } from '../lib/chapters-json.ts';
+import { chapterPictureAt, chapterState, listedChapters, readChapters } from '../lib/util.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
 let failures = 0;
@@ -293,6 +297,109 @@ console.log('\nchapters-json.ts stays loadable under plain Node');
     failures += problems.length;
   } else {
     console.log('  ok    lib/chapters-json.ts has no imports that plain Node cannot resolve');
+  }
+}
+
+// ── `"toc": false`: a chapter that changes only the picture ─────────────────
+//
+// The spec (jsonChapters.md): with `toc` present and false, a chapter "should
+// not display visibly to the user in either the table of contents or as a
+// jump-to point"; with `toc` true or absent it is a normal chapter. The app
+// dropped the key, so candr 018 listed 33 chapters, 17 of them picture-only,
+// with "Boostagrams" four times (Chad, 2026-12-18).
+//
+// The fixture is that episode's file, byte for byte, as Podhome served it on
+// 2026-12-18. Both failure directions are silent: hide too much and a real
+// chapter is gone from the list; hide too little, or look the picture up in
+// the wrong list, and nothing anywhere reports it.
+console.log('\npicture-only chapters (`"toc": false`)');
+const DOC_018 = parseChaptersJson(
+  readFileSync(new URL('./fixtures/candr-018-chapters.json', import.meta.url), 'utf8'),
+);
+const DURATION_018 = 8700;
+const pic = (n) => `https://assets.podhome.fm/11708875-2ff3-4c2e-a00b-08dee99f0b15/${n}_chapter.jpg`;
+const doc = (...chapters) => ({ chapters });
+
+const TOC_V = [];
+/** One call: `kind` names the question, `args` is the document and a second. */
+const toc = (label, kind, args, expected, opts = {}) => TOC_V.push({ label, kind, args, expected, ...opts });
+
+function ask(impl, kind, [document, sec]) {
+  const all = impl.read(document);
+  const listed = impl.listed(all);
+  if (kind === 'starts') return listed.map((c) => c.startTime);
+  if (kind === 'boostagrams') return listed.filter((c) => c.title === 'Boostagrams').length;
+  if (kind === 'picture') return impl.picture(all, sec) ?? null;
+  const { index, chapter, end } = impl.state(listed, sec, DURATION_018);
+  return { index, title: chapter?.title ?? null, end };
+}
+
+toc('018: the 16 normal chapters are listed, in order', 'starts', [DOC_018],
+  [0, 183, 335, 445, 850, 1280, 1552, 1832, 2313, 3923, 4578, 5774, 5830, 6313, 6633, 8593]);
+toc('018: "Boostagrams" is listed once, not four times', 'boostagrams', [DOC_018], 1);
+toc('018 at 500: the picture-only chapter at 477 is not named, and 445 ends at 850', 'state', [DOC_018, 500],
+  { index: 3, title: 'NWC wallet budgets and the Fountain breach', end: 850 });
+toc('018 at 1290: the chapter at 1280 ends at 1552, not at 1282', 'state', [DOC_018, 1290],
+  { index: 5, title: 'Primal key leak bug and safer Nostr login', end: 1552 });
+toc('018 at 500: the picture is the picture-only chapter\'s', 'picture', [DOC_018, 500], pic('639331449299443470'));
+toc('018 at 1281: 1280 has no picture, and 1282 has not started', 'picture', [DOC_018, 1281], null, { alsoNaive: true });
+toc('018 at 1282: two seconds later the picture-only one shows', 'picture', [DOC_018, 1282], pic('639331450415200793'));
+toc('018 at 1400: neither 1398 nor 1280 has a picture, so the episode cover shows', 'picture', [DOC_018, 1400], null, { alsoNaive: true });
+toc('018 at 1560: the next normal chapter takes the picture back', 'picture', [DOC_018, 1560], pic('639331457504144112'), { alsoNaive: true });
+
+const N = (startTime, title, img) => ({ startTime, title, ...(img ? { img } : {}) });
+const P = (startTime, img) => ({ startTime, toc: false, ...(img ? { img } : {}) });
+toc('a picture-only chapter with no picture shows the covering chapter\'s', 'picture',
+  [doc(N(0, 'A', 'a.png'), P(10, 'b.png'), P(20), N(30, 'C')), 25], 'a.png');
+toc('a picture-only chapter at 0 shows before the first normal one', 'picture',
+  [doc(P(0, 'cover.png'), N(60, 'A', 'a.png')), 5], 'cover.png');
+toc('…and no chapter is named there', 'state', [doc(P(0, 'cover.png'), N(60, 'A', 'a.png')), 5],
+  { index: -1, title: null, end: 0 });
+toc('both at the same second, the normal one last: the picture-only picture shows', 'picture',
+  [doc(P(10, 'b.png'), N(10, 'A', 'a.png')), 12], 'b.png');
+toc('every chapter picture-only: nothing is listed', 'starts', [doc(P(0, 'a.png'), P(10, 'b.png'))], []);
+toc('…and the pictures still change', 'picture', [doc(P(0, 'a.png'), P(10, 'b.png')), 12], 'b.png');
+toc('only the boolean false hides a chapter', 'starts',
+  [doc(...[undefined, true, null, 0, '', 'false', 'no'].map((v, i) => ({ startTime: i, title: `c${i}`, toc: v })), { startTime: 7, toc: false })],
+  [0, 1, 2, 3, 4, 5, 6]);
+toc('a file with no toc keeps every chapter', 'starts', [doc(N(0, 'A'), N(10, 'B'))], [0, 10], { alsoNaive: true });
+toc('…and a normal chapter with no picture does not borrow the one before', 'picture',
+  [doc(N(0, 'A', 'a.png'), N(10, 'B')), 12], null);
+toc('a document with no chapters array lists nothing', 'starts', [{ version: '1.2.0' }], [], { alsoNaive: true });
+
+const SHIPPING = { read: readChapters, listed: listedChapters, state: chapterState, picture: chapterPictureAt };
+for (const v of TOC_V) check(v.label, ask(SHIPPING, v.kind, v.args), v.expected);
+
+// The link of a chapter is rendered as an `href`, so the parse is its guard.
+check('a chapter url with a script scheme is dropped at the parse',
+  readChapters(doc({ startTime: 0, url: 'javascript:alert(1)' }, { startTime: 1, url: 'https://example.com/a' })).map((c) => c.url ?? null),
+  [null, 'https://example.com/a']);
+
+console.log('\ntoc vectors are proved against wrong implementations');
+const last = (l, sec) => l.filter((c) => c.startTime <= sec).at(-1);
+const withToc = (d) => (Array.isArray(d?.chapters) ? d.chapters : []);
+const stateOf = (l, sec, dur) => chapterState(l, sec, dur);
+const TOC_NAIVES = [
+  // What shipped before: `toc` is dropped, so all 33 are listed.
+  ['toc ignored', { read: withToc, listed: (a) => a, state: stateOf, picture: (a, s) => last(a, s)?.img }],
+  // Filtered at the parse: a correct list, and the pictures never change.
+  ['hidden chapters thrown away', { read: (d) => withToc(d).filter((c) => c.toc !== false), listed: (a) => a, state: stateOf, picture: (a, s) => last(a, s)?.img }],
+  // Any falsy toc hides, and a picture-only chapter with none inherits the last picture seen.
+  ['falsy toc, last picture seen', { read: withToc, listed: (a) => a.filter((c) => !('toc' in c) || c.toc), state: stateOf, picture: (a, s) => last(a.filter((c) => c.img), s)?.img }],
+  // `'false'` the string hides too, and the picture rule knows no covering chapter.
+  ['string "false" hides, no covering picture', { read: withToc, listed: (a) => a.filter((c) => String(c.toc) !== 'false'), state: stateOf, picture: (a, s) => last(a, s)?.img }],
+];
+for (const v of TOC_V) {
+  if (v.alsoNaive) {
+    console.log(`  --    ${v.label} (exempt: a wrong version handles this input too)`);
+    continue;
+  }
+  const bites = TOC_NAIVES.filter(([, impl]) => JSON.stringify(ask(impl, v.kind, v.args)) !== JSON.stringify(v.expected));
+  if (!bites.length) {
+    console.log(`  FAIL  ${v.label} — every naive version passes it, so it proves nothing`);
+    failures++;
+  } else {
+    console.log(`  ok    ${v.label} — rejects ${bites.length}/${TOC_NAIVES.length}`);
   }
 }
 

@@ -1,5 +1,5 @@
-// `check:landing` — a press that goes to a page LANDS there. Two causes, two
-// halves:
+// `check:landing` — a press that goes to a page LANDS there. Three
+// parts:
 //
 //   1. no press both NAVIGATES and CLOSES an overlay that owns a browser-history
 //      entry (such a press lands on the wrong page);
@@ -7,6 +7,9 @@
 //      `router.push/replace`, a `location` write; a `${…}` counts as one
 //      segment) names a page or route the app has (`app/**/page.tsx`,
 //      `route.ts`, a `public/` file) — else the press lands on the 404 page.
+//
+//   3. a redirect of next.config.mjs is one plain address that had no page, and its
+//      destination has one (`/playlist` goes to `/playlists`).
 //
 //   npm run check:landing
 //   node scripts/check-landing.mjs --root <dir>   # scan another tree (a `git archive`)
@@ -49,7 +52,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HOLE, analyzeSource, analyzeTree, literalTargets, matcherFor, routeMatcher } from './nav-landing.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -411,6 +414,22 @@ for (const f of tree.sources) {
     fail(`${x.file}:${x.line} ${x.how} ${x.target.replaceAll(HOLE, '${…}')} names no page`,
       'no app/**/page.tsx, route.ts or public/ file answers it, so the press lands on the 404 page');
   }
+}
+
+// ---------------------------------------------------------------------------
+// The redirects of next.config.mjs. Each comes before every page and route, so one that is a
+// pattern can take an address that other apps read for good (`/feeds/…`).
+// ---------------------------------------------------------------------------
+
+const { redirects } = (await import(pathToFileURL(join(ROOT, 'next.config.mjs')).href)).default;
+const moves = redirects ? await redirects() : [];
+if (ROOT === REPO && !moves.some((r) => r.source === '/playlist' && r.destination === '/playlists' && r.permanent)) {
+  fail('/playlist does not go to /playlists', 'next.config.mjs, redirects()');
+}
+for (const r of moves) {
+  if (!/^(\/[\w-]+)+$/.test(r.source)) fail(`redirect ${r.source} is a pattern`, 'name each address');
+  else if (routes.matches(r.source)) fail(`redirect ${r.source} hides a page or route`);
+  if (!routes.matches(r.destination)) fail(`redirect ${r.source} goes to ${r.destination}, which names no page`);
 }
 
 if (failures) {

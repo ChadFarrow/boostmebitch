@@ -1,4 +1,4 @@
-// The switch for Nostr-only playlists (kind 30333,
+// The switch for Nostr-only playlists (kind 32333,
 // docs/superpowers/specs/2026-12-14-nostr-only-playlists-design.md). Import-free:
 // `check:nostrplaylist` loads it under plain Node.
 //
@@ -7,7 +7,7 @@
 // in Chad's batch merge, so the read path is gated too, not only the maker.
 export const NOSTR_PLAYLISTS_ON: boolean = process.env.NEXT_PUBLIC_NOSTR_PLAYLISTS === 'on';
 
-// The POINTER form of kind 30333 (PC20-Nostr `pc20-playlists.md`; plan "playlist
+// The POINTER form of kind 32333 (PC20-Nostr `pc20-playlists.md`; plan "playlist
 // directory and the Nostr update signal", PR 4). ON: an account's SAVE or PUBLISH of
 // an RSS playlist sends a pointer (its feed URL, feed GUID, title and cover, no
 // songs) in place of the full Nostr copy, and an naddr that names a pointer opens
