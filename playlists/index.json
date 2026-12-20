@@ -1,7 +1,16 @@
 {
   "origin": "https://www.boostmebuddy.com",
-  "count": 4,
+  "count": 5,
   "playlists": [
+    {
+      "id": "edcb4e71-d79b-4771-b349-d57a8442efaf",
+      "title": "I hate christmas music",
+      "podcastGuid": "15d51822-b75a-580c-9983-611e5fdab207",
+      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/edcb4e71-d79b-4771-b349-d57a8442efaf.xml",
+      "file": "edcb4e71-d79b-4771-b349-d57a8442efaf.xml",
+      "songs": 10,
+      "updated": "2026-12-19T23:15:33.000Z"
+    },
     {
       "id": "836ced9e-6f6b-415a-80a0-8c698b68069b",
       "title": "Songs Discovered",

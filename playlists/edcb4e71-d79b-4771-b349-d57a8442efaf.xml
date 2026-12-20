@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>I hate christmas music</title>
+    <description>A community playlist on Boost Me Buddy.</description>
+    <link>https://www.boostmebuddy.com/feeds/playlists/edcb4e71-d79b-4771-b349-d57a8442efaf.xml</link>
+    <language>en</language>
+    <pubDate>Sat, 19 Dec 2026 23:15:33 GMT</pubDate>
+    <lastBuildDate>Sat, 19 Dec 2026 23:15:33 GMT</lastBuildDate>
+    <generator>Boost Me Buddy (https://www.boostmebuddy.com)</generator>
+    <podcast:guid>15d51822-b75a-580c-9983-611e5fdab207</podcast:guid>
+    <podcast:publisher>
+      <podcast:remoteItem medium="publisher" rel="curator" feedGuid="385ee3de-9325-5781-a073-e57885a97b5f" feedUrl="https://www.boostmebuddy.com/feeds/publishers/npub177fz5zkm87jdmf0we2nz7mm7uc2e7l64uzqrv6rvdrsg8qkrg7yqx0aaq7.xml"/>
+    </podcast:publisher>
+    <podcast:medium>musicL</podcast:medium>
+    <podcast:txt purpose="npub">npub177fz5zkm87jdmf0we2nz7mm7uc2e7l64uzqrv6rvdrsg8qkrg7yqx0aaq7</podcast:txt>
+    <itunes:author>ChadF</itunes:author>
+    <itunes:image href="https://podtards.com/be1896e7b51c6798e3f98aa274d975f59c9cb523065f851e4a33e7c69311e268.jpg"/>
+    <image>
+      <url>https://podtards.com/be1896e7b51c6798e3f98aa274d975f59c9cb523065f851e4a33e7c69311e268.jpg</url>
+      <title>I hate christmas music</title>
+      <link>https://www.boostmebuddy.com/feeds/playlists/edcb4e71-d79b-4771-b349-d57a8442efaf.xml</link>
+    </image>
+    <podcast:remoteItem feedGuid="a2d2e313-9cbd-5169-b89c-ab07b33ecc33" itemGuid="1c8b3ce3-45b6-4f7e-b5d6-10568e3328e4" feedUrl="https://files.heycitizen.xyz/Songs/Albums/The-Heycitizen-Experience/the_heycitizen_experience.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="a2d2e313-9cbd-5169-b89c-ab07b33ecc33" itemGuid="ea838a3e-9d71-422a-96ae-2ffb80f895c6" feedUrl="https://files.heycitizen.xyz/Songs/Albums/The-Heycitizen-Experience/the_heycitizen_experience.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="fc14d225-ef84-5801-bb73-6e5231f954a5" itemGuid="279bfce1-b80b-4523-bff8-c2089dc64bf7" feedUrl="https://feed.homegrownhits.xyz/lavishXmas.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="ece6541b-984d-5f8f-aa02-bb6d0bb1d0ca" itemGuid="548bd314-5e9a-4374-8eae-529ac5628064" feedUrl="https://cdn.staticsave.com/mspfiles/mmhc.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="a3d6d7d5-4b5d-5161-b119-cf5e99d35fda" itemGuid="d6df67e4-75cb-4621-9310-71ed32772591" feedUrl="https://www.doerfelverse.com/feeds/first-married-christmas.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="187f22db-79cb-5ac4-aa60-54e424e3915e" itemGuid="83b608cb-fbb8-4cc4-895e-bd1cf2b08ae3" feedUrl="https://files.heycitizen.xyz/Songs/Albums/Lofi-Experience/lofi.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="2b62ef49-fcff-523c-b81a-0a7dde2b0609" itemGuid="b4c6270b-b6a5-4d11-b15b-251d450e2c9d" feedUrl="https://www.doerfelverse.com/feeds/music-from-the-doerfelverse.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="2b62ef49-fcff-523c-b81a-0a7dde2b0609" itemGuid="40d92e5e-7846-4077-88f1-feac94c3b4d8" feedUrl="https://www.doerfelverse.com/feeds/music-from-the-doerfelverse.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="2b62ef49-fcff-523c-b81a-0a7dde2b0609" itemGuid="d8928087-3ca9-4b7d-90cd-f63350832b83" feedUrl="https://www.doerfelverse.com/feeds/music-from-the-doerfelverse.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="69c634ad-afea-5826-ad9a-8e1f06d6470b" itemGuid="be15639d-3c00-4d6a-a78d-18be7d99980b" feedUrl="https://www.sirtjthewrathful.com/wp-content/uploads/2023/08/Kurtisdrums-V1.xml" medium="music"/>
+  </channel>
+</rss>
