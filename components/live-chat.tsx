@@ -3,13 +3,14 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import type { Event } from 'nostr-tools';
 import { subscribeLiveChat, publishLiveChat, LIVE_STREAM_RELAYS } from '@/lib/nostr';
 import { fetchProfilesFor } from '@/lib/nostr';
-import { parseZapReceipt, zapSats } from '@/lib/nostr/zap-receipt';
+import { parseZapReceipt, zapperIsProven, zapSats } from '@/lib/nostr/zap-receipt';
 import type { ProfileMetadata } from '@/lib/nostr/auth';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
 import { getErrorMessage } from '@/lib/util';
 import { fmtClock, mentionedPubkeys, renderNostrText } from '@/lib/format';
 import { Avatar } from './avatar';
+import { BlockButton } from './block-button';
 import { MessageInput } from './message-input';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 
@@ -67,12 +68,15 @@ const ChatRow = memo(function ChatRow({
   timestamp,
   content,
   badge,
+  proven = true,
 }: {
   pubkey: string;
   profile?: ProfileMetadata | null;
   timestamp: number;
   content: ReactNode;
   badge?: ReactNode;
+  /** False for a zap receipt whose sender nobody signed for: it offers no BLOCK. */
+  proven?: boolean;
 }) {
   return (
     <div className={`flex gap-2 text-sm ${badge ? 'bg-bolt/5 rounded -mx-1 px-1 py-0.5' : ''}`}>
@@ -90,6 +94,14 @@ const ChatRow = memo(function ChatRow({
         </span>
         {content}
       </div>
+      {/* A column of its own, so no message text runs under it. */}
+      <BlockButton
+        pubkey={proven ? pubkey : null}
+        name={authorName(profile, pubkey)}
+        className="shrink-0 self-start h-6 w-6 text-center text-muted hover:text-stop"
+      >
+        <span aria-hidden>⊖</span>
+      </BlockButton>
     </div>
   );
 });
@@ -313,6 +325,7 @@ export function LiveChat({ streamId }: { streamId: string }) {
                 <ChatRow
                   key={m.id}
                   pubkey={z.zapper}
+                  proven={zapperIsProven(m)}
                   profile={profiles[z.zapper]}
                   timestamp={m.created_at}
                   badge={

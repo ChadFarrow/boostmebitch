@@ -8,6 +8,7 @@ import { PodcastResults } from '@/components/lists';
 import { RowFooter } from '@/components/lists/moved-offer';
 import { PhoneShort } from '@/components/phone-short';
 import { useApp } from '@/lib/store';
+import { playlistAuthor } from '@/lib/use-blocked';
 import {
   MUSICL_PUBLISHER_URL,
   COMMUNITY_COLLECTION_URL,
@@ -141,6 +142,7 @@ export function PlaylistsPage() {
   const selectPodcast = useApp((s) => s.selectPodcast);
   const setShowOrigin = useApp((s) => s.setShowOrigin);
   const identity = useApp((s) => s.identity);
+  const blocked = useApp((s) => s.mutedPubkeys);
   // The guest key's public half (never made here): a playlist made with no account is still editable.
   const guest = useGuestKey();
   const router = useRouter();
@@ -262,6 +264,9 @@ export function PlaylistsPage() {
    * section too, as the store's rows stay in Community.
    */
   const pubkey = identity?.pubkey ?? null;
+  /** Made by somebody blocked here: our store's own word, or the key the feed names. */
+  const isBlockedPlaylist = (p: Podcast) => blocked.has(playlistAuthor(p)?.pubkey ?? '')
+    || (!!p.url && Object.hasOwn(makers, p.url) && makers[p.url].some((k) => blocked.has(k)));
   const curatedMine = useMemo(() => {
     if (!pubkey) return [];
     const seen = new Set<string>();
@@ -406,7 +411,17 @@ export function PlaylistsPage() {
   function communityGroups(i: number, state: SectionState, rows: Podcast[]) {
     // The store's rows by the store's own word (`stored`), never by their URL.
     const mine = new Set(rows.slice(0, state.stored));
-    const g = groupCommunityRows(rows, COMMUNITY_PLAYLIST_APPS, (p) => mine.has(p));
+    // Grouped WITH the blocked people's rows, which leave after: an app's shortfall
+    // ("2 more couldn't be loaded") is a claim about the load, never about a block.
+    const all = groupCommunityRows(rows, COMMUNITY_PLAYLIST_APPS, (p) => mine.has(p));
+    const g = {
+      stored: all.stored.filter((p) => !isBlockedPlaylist(p)),
+      apps: all.apps.map((a) => {
+        const shown = a.rows.filter((p) => !isBlockedPlaylist(p));
+        return { ...a, rows: shown, listed: a.listed - (a.rows.length - shown.length) };
+      }),
+      other: all.other.filter((p) => !isBlockedPlaylist(p)),
+    };
     const makeLink = 'inline-flex items-center min-h-[24px] underline decoration-muted/50 underline-offset-2 hover:text-bone';
     return (
       <>
@@ -540,10 +555,12 @@ export function PlaylistsPage() {
 
       {SECTIONS.map((section, i) => {
         const state = sections[i];
-        const rows = state.playlists ?? [];
+        const loaded = state.playlists ?? [];
+        const rows = loaded.filter((p) => !isBlockedPlaylist(p));
         // Never negative: `listed` is 0 before the first successful load, and an
         // older deploy of the route reports it as the row count rather than as 0.
-        const missing = Math.max(0, state.listed - rows.length);
+        // Counted on what LOADED: a blocked maker's row is not "couldn't be loaded".
+        const missing = Math.max(0, state.listed - loaded.length);
         if (section.url === COMMUNITY_COLLECTION_URL) {
           return (
             <section key={section.url} className="mt-8">
@@ -559,7 +576,7 @@ export function PlaylistsPage() {
                   </button>
                 </p>
               )}
-              {communityGroups(i, state, rows)}
+              {communityGroups(i, state, loaded)}
             </section>
           );
         }
@@ -578,7 +595,7 @@ export function PlaylistsPage() {
                 {state.loading
                   ? 'loading playlists…'
                   : missing > 0
-                    ? `${rows.length} of ${state.listed} playlists`
+                    ? `${rows.length} of ${rows.length + missing} playlists`
                     : `${rows.length} playlists`}
               </div>
             )}

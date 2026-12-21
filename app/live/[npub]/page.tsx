@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, usePathname, useRouter } from 'next/navigation';
 import { nip19 } from 'nostr-tools';
 import {
@@ -15,6 +15,8 @@ import { useApp } from '@/lib/store';
 import { NostrAuth } from '@/components/nostr-auth';
 import { leavePlayerPage } from '@/components/player/use-player-history';
 import { Avatar } from '@/components/avatar';
+import { BlockedNotice } from '@/components/block-button';
+import { useBlocked } from '@/lib/use-blocked';
 import { fmtLiveTime } from '@/lib/format';
 
 // Permanent per-host live link: `/live/<npub>`. Unlike `/stream/<naddr>` (which
@@ -52,13 +54,19 @@ export default function LivePage() {
   const pathname = usePathname();
   const ownPath = useRef(pathname);
 
-  useEffect(() => {
-    let pubkey = '';
+  const pubkey = useMemo(() => {
     try {
       const decoded = nip19.decode(npub);
-      if (decoded.type === 'npub') pubkey = decoded.data;
+      if (decoded.type === 'npub') return decoded.data;
     } catch { /* malformed */ }
+    return '';
+  }, [npub]);
+  const blocked = useBlocked(pubkey);
+
+  useEffect(() => {
     if (!pubkey) { setStatus('notfound'); return; }
+    // Nothing of a blocked host is read or played, UNBLOCK runs this again.
+    if (blocked) return;
 
     setStatus('loading');
     let cancelled = false;
@@ -82,7 +90,8 @@ export default function LivePage() {
         const read = await fetchLatestStreamByPubkey(pubkey);
         // Keep what a read found, even an untrusted one: a planned stream in
         // hand is still the "next up" hint.
-        if (read.stream) stream = read.stream;
+        // One that a blocked key published for this host is hidden here as on /live.
+        if (read.stream && !useApp.getState().isMuted(read.stream.pubkey)) stream = read.stream;
         believed ||= read.trustworthy;
         if (stream?.status === 'live') break; // live now — stop early
       }
@@ -105,7 +114,9 @@ export default function LivePage() {
         // and BOOST would sit under "Checking for a value block…" for the rest
         // of the broadcast. A settled read is worth painting whatever it says.
         const v4v = await resolveStreamV4VRetrying(stream, { cancelled: () => cancelled });
-        if (!cancelled && useApp.getState().current?.episode.guid === stream.id) {
+        // Not after a block of the publisher during that read: `play()` would start it again.
+        // (A block of the host cancels the read.)
+        if (!cancelled && useApp.getState().current?.episode.guid === stream.id && !useApp.getState().isMuted(stream.pubkey)) {
           play(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
         }
       } else {
@@ -113,7 +124,7 @@ export default function LivePage() {
       }
     })();
     return () => { cancelled = true; };
-  }, [npub, play, setPlayerExpanded, attempt]);
+  }, [pubkey, blocked, play, setPlayerExpanded, attempt]);
 
   // When the user collapses the fullscreen player, leave this page and go home —
   // the stream keeps playing in the mini-bar (the Player lives in the layout).
@@ -141,7 +152,12 @@ export default function LivePage() {
         className="fixed inset-0 z-40 bg-ink flex flex-col items-center justify-center gap-4 text-muted px-6 text-center"
         style={{ paddingTop: 'env(safe-area-inset-top)' }}
       >
-        {status === 'notfound' ? (
+        {blocked ? (
+          <>
+            <BlockedNotice pubkey={pubkey}>You blocked this host, so their broadcast is hidden in this app.</BlockedNotice>
+            <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>
+          </>
+        ) : status === 'notfound' ? (
           <>
             <span className="text-sm">That host link isn&apos;t valid.</span>
             <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>

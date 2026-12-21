@@ -140,7 +140,7 @@ const press = (steps, ms = 12000) => js(`(async () => {
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
 // "Sign out" is on the menu's first screen. After an unmute the menu is on its
-// "Muted accounts" screen, so this step presses "← Account" first and waits.
+// "Blocked accounts" screen, so this step presses "← Account" first and waits.
 const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
   return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
 const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
@@ -174,7 +174,7 @@ async function muteMessage() {
   return js(`([...document.querySelectorAll('[role="status"]')].map((n) => n.innerText).find((x) => /mute list/i.test(x)) ?? null)`);
 }
 
-/** Pubkeys in the open menu's "Muted accounts" screen (a row of the first screen). */
+/** Pubkeys in the open menu's "Blocked accounts" screen (a row of the first screen). */
 async function mutedOnScreen() {
   await press([openMenu]);
   await wait(300);

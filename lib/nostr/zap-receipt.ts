@@ -1,4 +1,4 @@
-import type { Event } from 'nostr-tools';
+import { verifyEvent, type Event } from 'nostr-tools';
 import { bolt11AmountMsat } from '../v4v/bolt11';
 import { nip73GuidsFromTags } from './zap-request';
 
@@ -18,7 +18,7 @@ import { nip73GuidsFromTags } from './zap-request';
  * A boost explorer needs the union, and a third copy is how the live chat and
  * the explorer would come to disagree about who sent the same zap.
  *
- * Imports stay at nostr-tools types + the pure bolt11 HRP parser. Nothing here
+ * Imports stay at nostr-tools + the pure bolt11 HRP parser. Nothing here
  * reaches ../storage, which would close the cycle CLAUDE.md warns about.
  */
 export interface ZapReceipt {
@@ -121,6 +121,28 @@ export function parseZapReceipt(e: Event): ZapReceipt | null {
     episodeGuids,
     rawEvent: e,
   };
+}
+
+const signed = new WeakMap<Event, boolean>();
+
+/**
+ * Did the `zapper` really write this receipt's request? `parseZapReceipt` does
+ * not ask: any key can publish a receipt that names a stranger as its sender,
+ * with any words. A surface may show such a row, but an ACTION on the person it
+ * names (BLOCK, a report) needs this first. One signature check per event, kept.
+ */
+export function zapperIsProven(e: Event): boolean {
+  let ok = signed.get(e);
+  if (ok === undefined) {
+    const req = zapRequest(e) as Event | null;
+    try {
+      ok = !!req && req.kind === 9734 && verifyEvent(req);
+    } catch {
+      ok = false; // a stranger's JSON of any shape
+    }
+    signed.set(e, ok);
+  }
+  return ok;
 }
 
 /** Whole sats, floored — what every surface renders. */

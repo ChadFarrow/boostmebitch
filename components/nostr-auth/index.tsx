@@ -846,8 +846,8 @@ export function NostrAuth() {
     // purpose — replacing would delete them. The identity-switch block above has
     // already cleared the store when this is a switch, so nothing leaks from A
     // into B. Mutes replace, matching the restore effect: there is no guest-mute
-    // adoption path, and showing a `:guest` mute the account's own state doesn't
-    // carry would render a control the user cannot turn off.
+    // adoption path, because this list is PUBLISHED. The people a visitor blocked
+    // on this device stay hidden beside it (`blockedPubkeys`, lib/store.ts).
     const cachedProfileOnSignIn = storage.profile.get(id.pubkey);
     if (cachedProfileOnSignIn && !id.profile) {
       startTransition(() => setIdentity({ ...id, profile: cachedProfileOnSignIn }));
