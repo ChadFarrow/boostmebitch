@@ -39,6 +39,11 @@
 //      nothing — no invoice request, no invoice to the wallet. 6b closes with
 //      the × instead, which was live before too: before 2026-12-20 it left the
 //      zap running, so a late approval paid a zap whose dialog was gone.
+//      6c closes earlier, while the address is looked up: the signer is not
+//      asked at all. 6d has no close: the reader goes to another page of the app
+//      and the dialog goes with the note card. The late signature pays nothing.
+//   7. A zap that is paid AFTER its dialog was closed does not close the dialog
+//      that the reader opened next on the same note.
 //
 // E2E_SHOTS=<dir> also saves the dialog of 4, 5 and 6 at phone and desktop
 // width, dark and light.
@@ -100,6 +105,9 @@ const lud06Note = put(lud06Author, 1, 'e2e boost note for the long lud06 zap', b
 
 // ---- the stub LNURL server -----------------------------------------------------
 const callbacks = [];
+// Section 6c: the address lookup waits on this until the test lets it go.
+let lookupGate = null;
+let lookups = 0;
 const proxyHits = [];
 const ZAPPER = getPublicKey(generateSecretKey());
 const payRequest = (name) => ({
@@ -126,7 +134,7 @@ page.on(async (m) => {
   let status = 200;
   let body;
   if (u.hostname === STUB) {
-    if (u.pathname === `/.well-known/lnurlp/${LUD16_NAME}`) body = payRequest('lud16');
+    if (u.pathname === `/.well-known/lnurlp/${LUD16_NAME}`) { lookups += 1; await lookupGate; body = payRequest('lud16'); }
     else if (u.pathname === '/lnurlp/an-older-profile-with-only-a-lud06') body = payRequest('lud06');
     else if (u.pathname.startsWith('/cb/')) {
       callbacks.push(request.url);
@@ -190,7 +198,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     try { if (localStorage.getItem('e2e:unpicked') !== '1') localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
     window.webln = {
       enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e stub' } }), getBalance: async () => ({ balance: 0 }),
-      sendPayment: async (pr) => { window.__invoices.push(pr); return { preimage: 'ab'.repeat(32) }; },
+      sendPayment: async (pr) => { window.__invoices.push(pr); await window.__walletGate; return { preimage: 'ab'.repeat(32) }; },
     };
     // Every relay socket goes to the local relay. The dev server's own socket stays.
     const Real = window.WebSocket;
@@ -392,7 +400,68 @@ console.log('--- 6b. the same, closed with the × ---');
   await wait(4000);
   t.equal('the late signature asked for no invoice', callbacks.length - before, 0);
   t.equal('...and nothing reached the wallet', await js('window.__invoices'), []);
+}
+
+const until = async (test, ms = 8000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await wait(100)) if (test()) return true;
+  return false;
+};
+const CLOSE = `(() => { ${zapDialog}?.querySelector('button[aria-label="Close"]')?.click(); return 1; })()`;
+
+console.log('--- 6c. closed while the address is looked up: the signer is not asked ---');
+{
   zapSign = 'sign';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  let letGo;
+  lookupGate = new Promise((r) => { letGo = r; });
+  lookups = 0;
+  await js(`${sendBtn}?.click()`);
+  t.ok('the address is looked up', await until(() => lookups === 1));
+  t.equal('...and the signer is not asked yet', zapSignCalls.length, 0);
+  await js(CLOSE);
+  t.ok('the × closes the dialog', await waitFor(`!${zapDialog}`, 5000));
+  letGo();
+  lookupGate = null;
+  await wait(4000);
+  t.equal('the signer was not asked for the closed zap', zapSignCalls.length, 0);
+  t.equal('nothing asked for an invoice', callbacks.length - before, 0);
+}
+
+console.log('--- 6d. the dialog goes away with its page, and nobody pressed close ---');
+{
+  zapSign = 'hold';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`window.__samePage = 1; ${sendBtn}?.click()`);
+  t.ok('the signer is asked', await until(() => zapSignCalls.length === 1));
+  t.ok('a link of the app is on the page', await js(`(() => { const a = document.querySelector('a[href="/"]'); a?.click(); return !!a; })()`));
+  t.ok('the page changes, and the dialog goes with it', await waitFor(`location.pathname === '/' && !${zapDialog}`, 60000));
+  t.equal('...with no reload, so the zap could have gone on', await js('window.__samePage'), 1);
+  await releaseHeld();
+  await wait(4000);
+  t.equal('the late signature asked for no invoice', callbacks.length - before, 0);
+  t.equal('...and nothing reached the wallet', await js('window.__invoices'), []);
+  zapSign = 'sign';
+}
+
+console.log('--- 7. a payment that ends after its dialog was closed ---');
+{
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`window.__walletGate = new Promise((r) => { window.__walletPays = r; }); ${sendBtn}?.click()`);
+  t.ok('the invoice is with the wallet', await waitFor(`window.__invoices.length === 1`, 10000));
+  await js(CLOSE);
+  t.ok('the × closes the dialog', await waitFor(`!${zapDialog}`, 5000));
+  await js(`${ZAP_ACTION}.click()`);
+  t.ok('⚡ zap opens a new dialog on the same note', await waitFor(zapDialog, 8000));
+  await js(`window.__walletPays(); 1`);
+  await wait(5000);
+  t.ok('the first zap is paid, and the new dialog stays open', await js(`!!${zapDialog}`));
+  t.equal('one invoice request', callbacks.length - before, 1);
+  t.equal('one payment', await js('window.__invoices.length'), 1);
 }
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);

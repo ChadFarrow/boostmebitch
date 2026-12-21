@@ -267,6 +267,9 @@ async function prepareZap(args: Parameters<typeof sendZap>[0]): Promise<Prepared
   // dialog's close: before it, a close left this running, so a signature that
   // came after it (an approval tapped a minute later) paid a zap whose dialog
   // was gone.
+  // Stopped already, during the address lookup above: the signer is not asked,
+  // or its prompt would come up for a zap that nobody waits for.
+  if (args.signal?.aborted) throw new ZapNotAttemptedError('the zap was stopped before it was paid');
   let signed: Awaited<ReturnType<typeof nostr.signEvent>>;
   try {
     signed = await unlessStopped(nostr.signEvent(template), args.signal);

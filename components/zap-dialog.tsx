@@ -18,7 +18,7 @@
 // invariant 12): no boostagram, no value block, no keysend. docs/money-boosts.md,
 // "A playlist maker's ZAP".
 
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ModalShell } from './modal-shell';
 import { cancelBunkerApprovalWait, resolvePublishRelays, shortNpub } from '@/lib/nostr';
 import type { Nip73Refs } from '@/lib/nostr/zap-request';
@@ -42,6 +42,19 @@ export interface ZapRecipient {
   name?: string;
   lud16?: string;
   lud06?: string;
+}
+
+/**
+ * Stop a zap that is not with the wallet yet: a late signature is dropped and
+ * nothing is paid. It also ends a bunker's re-issues, as the approval notice's
+ * Stop waiting does. Once the invoice is with the wallet this stops nothing: the
+ * payment is the wallet's then.
+ */
+function stopUnpaid(stopRef: RefObject<AbortController | null>, payingRef: RefObject<boolean>) {
+  const stop = stopRef.current;
+  if (!stop || stop.signal.aborted || payingRef.current) return;
+  stop.abort();
+  cancelBunkerApprovalWait();
 }
 
 export function ZapDialog({
@@ -100,6 +113,20 @@ export function ZapDialog({
   // The ref answers the close handler at once; the state re-renders the shell.
   const stopRef = useRef<AbortController | null>(null);
   const payingRef = useRef(false);
+  // A dialog can also go away with no close: its note card leaves the list, or
+  // the reader goes back a page. Same rule, so the same stop runs on unmount.
+  // And a zap that ends later may not call the parent's `onClose` then: it would
+  // close the next dialog that the reader opened on the same note.
+  const goneRef = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    goneRef.current = false;
+    return () => {
+      goneRef.current = true;
+      clearTimeout(closeTimer.current);
+      stopUnpaid(stopRef, payingRef);
+    };
+  }, []);
   const [signed, setSigned] = useState(false);
   const [paying, setPaying] = useState(false);
   // The signer did not sign: the user's own choice (or no answer), nothing
@@ -177,7 +204,7 @@ export function ZapDialog({
       // Open while the bolt is on screen, and never shorter than a boost's
       // 1.5 s: under reduced motion the bolt fades for 2.2 s, so the dialog
       // and its "✓ zapped" outlast it.
-      setTimeout(onClose, Math.max(1500, shown + 400));
+      if (!goneRef.current) closeTimer.current = setTimeout(onClose, Math.max(1500, shown + 400));
     } catch (e) {
       payingRef.current = false;
       // Closed while the signer was asked: the dialog is gone, nothing was paid.
@@ -189,19 +216,14 @@ export function ZapDialog({
       setNotSigned(e instanceof ZapNotSignedError);
       setErr(getErrorMessage(e, 'zap failed'));
       setState('error');
+    } finally {
+      // This zap is over: a later close has nothing of it to stop.
+      if (stopRef.current === stop) stopRef.current = null;
     }
   }
 
-  // Closing while the signer is asked stops the zap: a late signature is
-  // dropped and nothing is paid. It also ends a bunker's re-issues, as the
-  // approval notice's Stop waiting does. Once the invoice is with the wallet a
-  // close stops nothing: the payment is the wallet's now.
   function close() {
-    const stop = stopRef.current;
-    if (state === 'busy' && !payingRef.current && stop && !stop.signal.aborted) {
-      stop.abort();
-      cancelBunkerApprovalWait();
-    }
+    stopUnpaid(stopRef, payingRef);
     onClose();
   }
 
