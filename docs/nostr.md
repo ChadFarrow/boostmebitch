@@ -1253,8 +1253,7 @@ a remote signer and a pasted key. Four guards, each owning its own checks in
   to themselves goes through it (mutes, favorites, the settings, both wallet
   backups; `check:mutes` scans for a bare `.encrypt(`). Only an extension is
   asked: the other signers hold one account per session, and Amber or a remote
-  signer would open another app for the question. One gap stays: an extension that
-  goes back to A after the encrypt and before that question.
+  signer would open another app for the question.
 
 **Mute, then switch inside the 1.5 s: the change is kept, not published under the
 wrong key, and not lost.** It is already saved under A, and the refusal calls
