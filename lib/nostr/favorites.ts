@@ -2,7 +2,7 @@ import type { Event, EventTemplate } from 'nostr-tools';
 import {
   assertPublished,
   NoRelayAcceptedError,
-  signAndPublish,
+  encryptForOwner, signAndPublish,
   type PublishedNote,
 } from './publish';
 import { fetchLatestEventDetailed } from './event-queries';
@@ -536,7 +536,7 @@ async function encryptPrivateHalf(pubkey: string, tags: string[][]): Promise<{ c
       + 'external signer a payload it will truncate. encodePrivateFavorites has regressed.',
     );
   }
-  return { content: await requireNip44().encrypt(pubkey, plaintext), plaintext };
+  return { content: await encryptForOwner(pubkey, requireNip44(), plaintext), plaintext };
 }
 
 /**

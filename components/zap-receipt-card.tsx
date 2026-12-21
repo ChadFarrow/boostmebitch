@@ -5,6 +5,7 @@ import { useApp } from '@/lib/store';
 import { linkify, timeAgo } from '@/lib/format';
 import type { Episode, Podcast } from '@/lib/types';
 import { Avatar } from './avatar';
+import { BlockButton } from './block-button';
 
 /**
  * One NIP-57 zap receipt, rendered as a boost.
@@ -71,6 +72,8 @@ function ZapReceiptCardImpl({
             <span className="stamp text-bolt border-bolt/60">⚡ {sats.toLocaleString()} sats</span>
           )}
           <span className="stamp text-muted border-bone/20">zap</span>
+          {/* The zapper signed the request (`parseZapReceipt`), so this names a real sender. */}
+          <BlockButton pubkey={zap.zapper} name={name} className="ml-auto min-h-6 text-[11px] text-muted hover:text-stop" />
         </div>
         {/* Third-party text. `linkify` emits React elements — never
             dangerouslySetInnerHTML, and never a bare href: React does not block

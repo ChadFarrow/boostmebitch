@@ -60,6 +60,10 @@ and the receipt carry). Opt-ins are `bmb:stream_receipts` and
 in `components/streaming-settings.tsx`, shown on the wallet's Streaming screen
 and, since 2026-12-05, in the account menu's "Posting to Nostr" screen.
 
+Both publishes name their `owner`: a signature from another account (an extension
+that changed accounts by itself) is not published, and a 33369 under the wrong
+key would replace that account's own.
+
 ## Why a summary is derived and not accumulated
 
 **This is the rule the whole 33369 implementation hangs off, and the obvious

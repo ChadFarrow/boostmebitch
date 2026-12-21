@@ -14,7 +14,7 @@
 
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
 import { escapeJsonForAmber } from './amber-safe-text';
-import { signAndPublish } from './publish';
+import { encryptForOwner, signAndPublish } from './publish';
 import { fetchLatestEvent } from './event-queries';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { requireNip44, getNip44, decryptWithTimeout, type DecryptPurpose } from './signer';
@@ -141,8 +141,9 @@ export async function publishSettings(
   // `senderName` is typed by the user, so a `?` in it would truncate the
   // request inside Amber's URI parser; `\u003f` is the same JSON to the reader
   // below and no `?` on the wire — see lib/nostr/amber-safe-text.ts.
-  const ciphertext = await requireNip44().encrypt(
+  const ciphertext = await encryptForOwner(
     identity.pubkey,
+    requireNip44(),
     escapeJsonForAmber(JSON.stringify(settings)),
   );
   await signAndPublish(

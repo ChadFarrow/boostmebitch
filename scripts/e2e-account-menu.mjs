@@ -13,7 +13,7 @@
 // WHAT IT PINS:
 //   1. The first screen: the header, then a row per thing — Posting to Nostr
 //      (with its value), the three switches (spam, New count, theme) in place,
-//      Report a bug, Sign out. No Muted accounts row with no mutes, and no
+//      Report a bug, Sign out. No Blocked accounts row with no mutes, and no
 //      Keys row when neither of its two applies. Every row is at least 44px
 //      tall, the screen rows 52px.
 //   2. Posting to Nostr: the three-way boost choice writes the SAME keys the
@@ -24,7 +24,7 @@
 //      and back puts it on the row, whose value now says what changed.
 //   3. The Favorites row names the mode in the control's words and goes to
 //      /favorites; the Wallet backup row opens the wallet.
-//   4. Muted accounts: the row counts them; its screen lists them; an unmute
+//   4. Blocked accounts: the row counts them; its screen lists them; an unmute
 //      changes the count; the row goes when the list is empty.
 //   5. Keys & private lists: the row shows when the lists open by themselves;
 //      "ask me again instead" leaves the screen saying there is nothing to set.
@@ -63,7 +63,7 @@
 // relay or Podcast Index.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp, wait, SEEN_WHATS_NEW } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
 // Streaming receipts are PARKED unless the app was built with
@@ -184,7 +184,8 @@ async function signedIn({ mutes = [], extra = {} } = {}) {
   seedMutes(mutes);
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear();
+  // Seen again after the clear, or the "What's new" window opens over the menu.
+  await js(`(() => { localStorage.clear(); ${SEEN_WHATS_NEW}
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
     localStorage.setItem('bmb:signer', 'nip07');
@@ -372,7 +373,7 @@ await js(`${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click()`);
 await until(NO_MODAL, 5000);
 
 // ---------------------------------------------------------------------------
-console.log('\n4. Muted accounts');
+console.log('\n4. Blocked accounts');
 await signedIn({ mutes: [MUTE_A, MUTE_B] });
 await openMenu();
 t.ok('the row counts the mutes from the relay', await until(`(${inMenu('[data-menu-row="muted"] [data-row-value]')}?.textContent ?? '') === '2 accounts'`, 15000),
@@ -389,7 +390,7 @@ await until(`${MENU}?.querySelectorAll('[data-muted-list] li').length === 1`, 30
 await pressAt(`${MENU}.querySelector('[data-muted-list] li button')`);
 t.ok('the last unmute: the screen says there are none', await until(`!!${inMenu('[data-muted-list="empty"]')}`, 5000));
 await pressAt(inMenu('[data-menu-back]'));
-t.ok('back: no Muted accounts row', await until(`!${inMenu('[data-menu-row="muted"]')}`, 3000));
+t.ok('back: no Blocked accounts row', await until(`!${inMenu('[data-menu-row="muted"]')}`, 3000));
 await closeMenu();
 
 // ---------------------------------------------------------------------------
@@ -466,7 +467,7 @@ if (RECEIPTS) {
   // Signed out: there is no account menu, so the wallet is the one place.
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
+  await js(`(() => { localStorage.clear(); ${SEEN_WHATS_NEW} localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
   await send('Page.navigate', { url: `${APP}/listen` });
   await until(`[...document.querySelectorAll('header button[aria-haspopup="menu"]')].some((b) => /sign in/i.test(b.textContent))`, 30000);
   await connectWebln();
@@ -487,7 +488,7 @@ if (RECEIPTS) {
   await closeWallet();
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
+  await js(`(() => { localStorage.clear(); ${SEEN_WHATS_NEW} localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
   await send('Page.navigate', { url: `${APP}/listen` });
   await until(`[...document.querySelectorAll('header button[aria-haspopup="menu"]')].some((b) => /sign in/i.test(b.textContent))`, 30000);
   await connectWebln();
@@ -534,15 +535,19 @@ for (const [w, h] of [[320, 568], [390, 844]]) {
     if (screen === 'main') {
       // The header is sticky and paints under the dock, so a panel taller than
       // the room hid "Sign out" under the tab bar, where no scroll reached it.
-      await js(`(() => { const m = ${MENU}; m.scrollTop = m.scrollHeight; return 1; })()`);
-      await wait(200);
-      const reach = JSON.parse(await js(`JSON.stringify((() => {
-        const dock = [...document.querySelectorAll('[data-mini-player], nav[aria-label="Main"]')].map((d) => d.getBoundingClientRect())
-          .filter((r) => r.height > 0).reduce((min, r) => Math.min(min, r.top), innerHeight);
-        const so = ${MENU}.querySelector('[data-menu-row="signout"]'); const r = so.getBoundingClientRect();
-        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return { menuBottom: Math.round(${MENU}.getBoundingClientRect().bottom), dock: Math.round(dock), soBottom: Math.round(r.bottom), hit: !!hit && so.contains(hit) };
-      })())`));
+      // Again when the menu's own first focus came after the scroll and took it back to the top.
+      let reach = {};
+      for (let i = 0; i < 4 && !reach.hit; i++) {
+        await js(`(() => { const m = ${MENU}; m.scrollTop = m.scrollHeight; return 1; })()`);
+        await wait(200);
+        reach = JSON.parse(await js(`JSON.stringify((() => {
+          const dock = [...document.querySelectorAll('[data-mini-player], nav[aria-label="Main"]')].map((d) => d.getBoundingClientRect())
+            .filter((r) => r.height > 0).reduce((min, r) => Math.min(min, r.top), innerHeight);
+          const so = ${MENU}.querySelector('[data-menu-row="signout"]'); const r = so.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return { menuBottom: Math.round(${MENU}.getBoundingClientRect().bottom), dock: Math.round(dock), soBottom: Math.round(r.bottom), hit: !!hit && so.contains(hit) };
+        })())`));
+      }
       t.ok(`${w}: the menu ends above the dock, and "Sign out" scrolls into reach`,
         reach.menuBottom <= reach.dock && reach.soBottom <= reach.dock && reach.hit, JSON.stringify(reach));
     }
@@ -601,8 +606,12 @@ const top = JSON.parse(await js(`JSON.stringify((() => { const d = document.quer
 t.ok('…on top of the page, no sideways overflow', top.onTop && top.sw === top.cw, JSON.stringify(top));
 // The lock. The mode dialog is the window's child: while it is up the window
 // shows no ×, and Escape closes the dialog only.
-await js(`(() => { document.querySelector('[data-fav-settings] button[aria-haspopup="menu"][aria-label^="Favorites are"]').click(); return 1; })()`);
-await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
+// A press in the first moment after the window opened is lost (a script can make
+// one, a finger cannot: 300 ms is enough), so press until the menu shows.
+for (let i = 0; i < 3; i++) {
+  await js(`(() => { document.querySelector('[data-fav-settings] button[aria-haspopup="menu"][aria-label^="Favorites are"]').click(); return 1; })()`);
+  if (await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 1000)) break;
+}
 await js(`(() => { [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public').click(); return 1; })()`);
 const SWITCH = `[...document.querySelectorAll('[role="dialog"]')].find((d) => !d.querySelector('[data-fav-settings]'))`;
 t.ok('choosing Public opens the switch dialog over the window', await until(`/Switch to Public/.test(${SWITCH}?.textContent ?? '')`, 5000));

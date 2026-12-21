@@ -47,6 +47,7 @@ function naddrIn(text: string): string | null {
 export function NostrPlaylistRows({ onOpen }: { onOpen: (p: Podcast) => void }) {
   const router = useRouter();
   const identity = useApp((s) => s.identity);
+  const blocked = useApp((s) => s.mutedPubkeys);
   const [mod, setMod] = useState<ModerationRead | 'loading'>('loading');
   const [parts, setParts] = useState<Record<Key, Part | null>>({ featured: null, yours: null, follows: null, everyone: null });
   const [find, setFind] = useState('');
@@ -104,7 +105,7 @@ export function NostrPlaylistRows({ onOpen }: { onOpen: (p: Podcast) => void }) 
       const p = parts[k];
       if (!p || p.state !== 'done') continue;
       for (const r of p.rows) {
-        if (seen.has(r.playlist.address)) continue;
+        if (seen.has(r.playlist.address) || blocked.has(r.playlist.pubkey)) continue;
         // People you follow loads before the moderation list; once that list is read,
         // a hidden playlist or a banned maker leaves it as it leaves Everyone. Yours keeps
         // the maker's own (its link still says "hidden on this site").
@@ -116,7 +117,7 @@ export function NostrPlaylistRows({ onOpen }: { onOpen: (p: Podcast) => void }) 
       }
     }
     return out;
-  }, [parts, find, mod]);
+  }, [parts, find, mod, blocked]);
 
   const pasted = naddrIn(find);
   const secret = looksLikeSecretKey(find.trim());

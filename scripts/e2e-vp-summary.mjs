@@ -46,6 +46,7 @@ globalThis.localStorage = {
 };
 globalThis.window = globalThis;
 let signs = 0;
+let signWith = sk; // an extension can change its account by itself
 // `hold` makes the next signEvent wait until the test releases it: how a
 // signer that prompts, or goes away, looks from here.
 let hold = null;
@@ -59,7 +60,7 @@ globalThis.window.nostr = {
       h.asked();
       await h.released;
     }
-    return finalizeEvent(e, sk);
+    return finalizeEvent(e, signWith);
   },
 };
 const nextSecond = () => new Promise((r) => setTimeout(r, 1100));
@@ -143,6 +144,27 @@ await updateValuePlaybackSummary(args);
 t.equal('without the abort, the next cycle publishes 251', countOf(summaries(relayA)[0]), 251);
 
 // ---------------------------------------------------------------------------
+console.log('\n2b. Another account\'s signature is not published');
+// ---------------------------------------------------------------------------
+{
+  const other = generateSecretKey();
+  const more = finalizeEvent({
+    ...buildValuePlaybackReceipt({ feedGuid: FEED, msat: 1000, action: 'stream', startSec: T0 + 250.5 * 60, endSec: T0 + 251 * 60 }),
+    created_at: T0 + 251 * 60 + 1,
+  }, sk);
+  relayA.events.set(more.id, more);
+  await nextSecond();
+  signWith = other;
+  const before = signs;
+  await updateValuePlaybackSummary(args);
+  const others = [relayA, relayB].flatMap((x) => [...x.events.values()]).filter((e) => e.pubkey === getPublicKey(other)).length;
+  t.equal('the signer was asked, and nothing of the other account is on a relay', [signs - before, others], [1, 0]);
+  signWith = sk;
+  await updateValuePlaybackSummary(args);
+  t.equal('the account is back: its next cycle publishes 252', countOf(summaries(relayA)[0]), 252);
+}
+
+// ---------------------------------------------------------------------------
 console.log('\n3. A relay that stops answering publishes nothing');
 // ---------------------------------------------------------------------------
 // C accepts the socket and never answers a REQ. A total that leaves it out is
@@ -161,7 +183,7 @@ await nextSecond();
 const signsBeforeSilent = signs;
 await updateValuePlaybackSummary({ ...args, relays: [A, B, C] });
 t.equal('a silent relay in the set: nothing signed', signs - signsBeforeSilent, 0);
-t.equal('...and the stored summary is unchanged', countOf(summaries(relayA)[0]), 251);
+t.equal('...and the stored summary is unchanged', countOf(summaries(relayA)[0]), 252);
 
 t.equal('every socket this run opened went to this machine',
   relayGuard.opened.length > 0 && relayGuard.opened.every((u) => u.startsWith('ws://127.0.0.1:')), true);
