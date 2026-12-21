@@ -231,7 +231,7 @@ type Screen = 'main' | 'posting' | 'muted' | 'keys';
 
 const SCREEN_TITLE: Record<Exclude<Screen, 'main'>, string> = {
   posting: 'Posting to Nostr',
-  muted: 'Muted accounts',
+  muted: 'Blocked accounts',
   keys: 'Keys & private lists',
 };
 
@@ -786,7 +786,7 @@ export function AccountMenu({
                   <MenuRow
                     id="muted"
                     glyph="⊖"
-                    label="Muted accounts"
+                    label="Blocked accounts"
                     value={`${mutedCount} ${mutedCount === 1 ? 'account' : 'accounts'}`}
                     onClick={() => setScreen('muted')}
                     rowRef={(el) => { rowRefs.current.muted = el; }}

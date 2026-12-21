@@ -7,6 +7,7 @@ import { fetchClips } from '@/lib/community/clip-client';
 import type { StoredClip } from '@/lib/community/clip-rules';
 import { useClipMakers } from './clip-maker';
 import { ClipRow, resolveClipEpisode } from './clip-row';
+import { useUnblockedClips } from '@/lib/use-blocked';
 
 /**
  * Home's "New clips" row (Chad, 2026-12-17: "the clips need to have their own section ...
@@ -19,7 +20,8 @@ import { ClipRow, resolveClipEpisode } from './clip-row';
  * Home has no room for a "could not load" line about an extra.
  */
 export function HomeClips() {
-  const [clips, setClips] = useState<StoredClip[] | null>(null);
+  const [read, setClips] = useState<StoredClip[] | null>(null);
+  const clips = useUnblockedClips(read);
   useEffect(() => {
     if (!CLIPS_ON) return;
     let live = true;

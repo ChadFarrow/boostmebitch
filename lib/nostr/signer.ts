@@ -208,6 +208,12 @@ export function deactivateAmberSigner() {
   notifySigner();
 }
 
+/** Does this TAB sign with the browser's extension? The stored signer kind is
+ *  shared by every tab, and another tab can change it. */
+export function isExtensionSigner(): boolean {
+  return !amberInstance && !bunkerInstance && !localInstance;
+}
+
 export function isAmberActive(): boolean {
   return amberInstance !== null;
 }
@@ -522,7 +528,7 @@ export function listDecryptOnLoadOk(npub: string | null | undefined): boolean {
 // extension.
 
 type Nip04Api = NonNullable<NonNullable<Window['nostr']>['nip04']>;
-type Nip44Api = NonNullable<NonNullable<Window['nostr']>['nip44']>;
+export type Nip44Api = NonNullable<NonNullable<Window['nostr']>['nip44']>;
 
 /**
  * The signer whose ciphers this session may use: `activeNostr()`, EXCEPT while

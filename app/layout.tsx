@@ -42,6 +42,7 @@ import { NewCheckOnOpen } from '@/components/new-check-on-open';
 import { TopBlurGuard } from '@/components/top-blur-guard';
 import { WhatsNew } from '@/components/whats-new';
 import { WalletModalHost } from '@/components/wallet-modal-host';
+import { BlockHost, BlockedFooterLink } from '@/components/block-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
 import { FavoritesSettingsHost } from '@/components/favorites-settings';
 import { ErrorBoundary } from '@/components/error-boundary';
@@ -337,6 +338,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             >
               Privacy Policy
             </a>
+            <BlockedFooterLink />
           </footer>
           </ListenerChrome>
         </div>
@@ -408,6 +410,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             it through `favSettings`. Here, beside the first-favorite prompt,
             so nothing that publishes kind:10333 is a child of a menu or page. */}
         <FavoritesSettingsHost />
+        {/* The BLOCK question and the signed-out "Blocked accounts" window. Here,
+            not in the card that asked: a block unmounts that card, on any route. */}
+        <BlockHost />
         <ServiceWorkerRegister />
       </body>
     </html>

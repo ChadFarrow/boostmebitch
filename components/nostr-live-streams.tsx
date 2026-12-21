@@ -1,12 +1,13 @@
 'use client';
 import dynamic from 'next/dynamic';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   fetchNostrLiveEvents,
   resolveStreamV4V,
   shapeLiveStreams,
   streamAddrOf,
+  streamBlockKey,
   streamHostPubkey,
   liveHostShareUrl,
   streamToEpisode,
@@ -15,9 +16,9 @@ import {
   type NostrLiveStream,
   type StreamV4V,
 } from '@/lib/nostr/live-streams';
-import { fetchProfilesFor, indexedLiveStreams, LIVE_STREAM_RELAYS } from '@/lib/nostr';
+import { fetchProfilesFor, indexedLiveStreams, LIVE_STREAM_RELAYS, shortNpub } from '@/lib/nostr';
 import { keepNewestVersions } from '@/lib/nostr/live-versions';
-import type { Event } from 'nostr-tools';
+import { nip19, type Event } from 'nostr-tools';
 import { FEED_FANOUT, hasValueRecipients, mapLimit } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
@@ -31,6 +32,7 @@ const BoostModal = dynamic(
   () => import('./boost-modal').then((m) => m.BoostModal),
   { ssr: false },
 );
+import { BlockButton } from './block-button';
 import { LiveCard, LIVE_ACTION, LIVE_GRID, LIVE_PLAY } from './live-card';
 import { CopyLinkButton } from './copy-link-button';
 import { fmtLiveTime } from '@/lib/format';
@@ -62,7 +64,15 @@ function is247(stream: NostrLiveStream): boolean {
 }
 
 export function NostrLiveStreams() {
-  const [resolved, setResolved] = useState<ResolvedStream[]>([]);
+  const [allResolved, setResolved] = useState<ResolvedStream[]>([]);
+  // A blocked host's broadcast is not listed, and neither is one a blocked key
+  // published for somebody else. Filtered at render, so a block (and an unblock)
+  // shows at once, and the resolved row is still there for the unblock.
+  const blocked = useApp((s) => s.mutedPubkeys);
+  const resolved = useMemo(
+    () => allResolved.filter(({ stream }) => !blocked.has(streamHostPubkey(stream)) && !blocked.has(stream.pubkey)),
+    [allResolved, blocked],
+  );
   const [loading, setLoading] = useState(true);
   // Said out loud: a failed relay pass and "nobody is live" rendered the same
   // nothing, with no way to retry. Every peer surface offers ↻ RETRY.
@@ -419,6 +429,12 @@ function StreamCard({
 
   const displayName =
     profile?.display_name ?? profile?.name ?? stream.npub.slice(0, 12) + '…';
+  // The name and the key of BLOCK belong to ONE person: `displayName` is the
+  // publisher's, which for a streaming service's broadcast is not the host.
+  const blockKey = streamBlockKey(stream);
+  const blockProfile = blockKey === stream.pubkey ? profile : storage.profile.get(blockKey);
+  const blockName =
+    blockProfile?.display_name?.trim() || blockProfile?.name?.trim() || shortNpub(nip19.npubEncode(blockKey));
   return (
     <LiveCard
       // BOTH SLOTS, never one `??` expression over the two. `<PodcastCover>`'s
@@ -569,6 +585,9 @@ function StreamCard({
             title="Copy link to this stream"
             className={LIVE_ACTION}
           />
+          <BlockButton pubkey={blockKey} name={blockName} className={LIVE_ACTION}>
+            <span aria-hidden>⊖</span>
+          </BlockButton>
         </>
       }
     />
