@@ -2012,8 +2012,8 @@ export const storage = {
   /**
    * Last DiscoveredNote[] per feed surface. Used by `useNostrFeed` for the
    * stale-while-revalidate paint: returned regardless of age (no TTL) since
-   * every mount also runs a `since`-bounded incremental refresh that
-   * prepends new events. Stored as a bare array on disk; the legacy
+   * a mount also reads the relays in full (Home not within a minute of its
+   * last read, `feed-pause.ts`). Stored as a bare array on disk; the legacy
    * `{ t, v }` wrapper from earlier versions is still accepted on read so
    * an existing user's cache survives the deploy. Keys: 'global' for the
    * global feed, 'podcast:<guid>' per podcast.
