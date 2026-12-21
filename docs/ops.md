@@ -704,10 +704,9 @@ stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
   commit: each update is a NEW commit whose tree is the source's tree.
 - **After a merge into the branch that `alpha` follows**, write that commit and
   push it. Its first parent is the old `alpha`, so the push is a fast-forward;
-  `alpha` is not a release branch to the push guard, so there is no box, when the
-  push is a Bash call of its own: beside other commands the guard cannot tell the
-  branch, and Chad gets a box. Not
-  `git merge`: a merge can conflict, and after `ui-batch` is made again from
+  `alpha` is not a release branch to the push guard, so there is no box. Make the
+  push a Bash call of its own: beside other commands the guard cannot tell the
+  branch, and Chad gets a box. Do not use `git merge`: a merge can conflict, and after `ui-batch` is made again from
   `main` it can keep old lines with no message (see "Re-landing a reverted
   feature" below). This writes the source's tree exactly:
   ```bash
