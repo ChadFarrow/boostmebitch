@@ -1367,7 +1367,7 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   check('the /api/value-splits fetch carries a timeout signal',
     /fetch\(`\/api\/value-splits[^`]*`,\s*\{\s*signal: AbortSignal\.timeout\(/.test(engine), true);
   check('a settle that paid nobody asks settleMayHavePaid before a refund',
-    /indeterminate = settleMayHavePaid\(results, rail\);/.test(engine), true);
+    /indeterminate = settleMayHavePaid\(results\);/.test(engine), true);
   // Spark's "nobody here can be paid" refusal reads the ADDRESS: with the
   // feed's `type`, a show whose Lightning addresses are all labelled `node`
   // was never streamed to from Spark, while a boost to it was paid.

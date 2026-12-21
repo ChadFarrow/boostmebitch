@@ -1219,7 +1219,7 @@ async function runSettle(
       rail,
     });
     if (!paidAny(results)) {
-      indeterminate = settleMayHavePaid(results, rail);
+      indeterminate = settleMayHavePaid(results);
       throw new Error(results.find((r) => r.error)?.error || 'no recipient could be paid');
     }
     consecutiveFailures = 0;
