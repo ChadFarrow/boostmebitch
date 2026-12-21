@@ -411,7 +411,7 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
                 Lightning server of this npub, or a payment that never happened.{' '}
               </>
             )}
-            The sender is read from the signed zap request inside the receipt; one with no such
+            The sender is read from the zap request inside the receipt; one with no such
             request is not listed. A zap that a boost note already quotes appears above, not twice.
           </p>
         }

@@ -2627,15 +2627,15 @@ up that key's receipts only.
   (4% of the last weeks' receipts, up to 45% of a year ago, measured on 2,592).
   `null` means that the key is not known: the receipt is not counted and not
   marked. With one payee that is NO total; a chat with several adds up the ones
-  whose key is known, so its total can be too low, never too high.
+  whose key is known, so its total can leave receipts out.
 - **In a live chat only the stream's payees count** (`Episode.livePayeePubkeys`):
   a receipt can carry the stream's `a` tag and pay the person who wrote it, whose
   own server signs whatever they like. That server is not even asked.
 - **The pay document is read through `/api/lnurl`, never directly**, unlike a
   payment (`lnurlFetch`): the page's subject picks the address, and a direct read
   would tell that host the IP address of every visitor.
-- What it cannot show: a person's own server can sign a receipt for a payment to
-  themselves that never happened.
+- What it cannot show: that the money reached the payee. The signature says which
+  server wrote the receipt, nothing more.
 Pinned by `check:zapreceipt` and `e2e:zapsigner`.
 
 **Zap receipts are read, in their OWN section, and must never be merged into the
