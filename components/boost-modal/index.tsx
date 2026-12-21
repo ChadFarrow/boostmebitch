@@ -10,7 +10,7 @@ import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, record
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
-import { boostagramFeedUrl, boostCelebrates, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg } from '@/lib/util';
+import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -62,8 +62,9 @@ import type { Event } from 'nostr-tools';
 function liveBoostFields(t: LiveTarget | null, episodeGuid?: string) {
   if (!episodeGuid || t?.guid !== episodeGuid || !t.split?.value?.recipients?.length) return {};
   const remote = t.split.remoteItem;
+  const feedGuid = boostedFeedGuid(t.split);
   return {
-    ...(remote?.feedGuid ? { remote_feed_guid: remote.feedGuid } : {}),
+    ...(feedGuid ? { remote_feed_guid: feedGuid } : {}),
     ...(remote?.itemGuid ? { remote_item_guid: remote.itemGuid } : {}),
     ...(t.event ?? {}),
   };
@@ -979,7 +980,7 @@ export function BoostModal(props: Props) {
       ...(episode?.podcastGuid && episode.podcastGuid !== podcast.podcastGuid
         ? { remote_feed_guid: episode.podcastGuid, remote_item_guid: episode.guid }
         : {}),
-      ...(redirect?.remoteItem?.feedGuid ? { remote_feed_guid: redirect.remoteItem.feedGuid } : {}),
+      ...(boostedFeedGuid(redirect) ? { remote_feed_guid: boostedFeedGuid(redirect) } : {}),
       ...(redirect?.remoteItem?.itemGuid ? { remote_item_guid: redirect.remoteItem.itemGuid } : {}),
     };
 

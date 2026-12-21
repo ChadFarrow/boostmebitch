@@ -826,6 +826,23 @@ Pinned by `check:moved` (the decisions) and `e2e:moved` (the flow, against live 
 
 Pinned by `check:moved` (`permanentMoveTarget`, `pickMovedEntry`, in the real shapes: a normalized `Podcast` as the old entry, PI's raw record as the candidate).
 
+## An album whose feed got a new guid — a checked table pays the song in an old show
+
+**Measured 2026-12-20.** A `<podcast:valueTimeSplit>` names each song by its album's feed guid and its item guid, written once, when the show's episode went out. Some albums have another feed guid today (the feed moved to MSP 2.0 or Wavlake, or the artist's tool made a new one). Podcast Index answers "No feeds match this guid" for the old one, so `resolveOneSplit` found no feed URL and named nobody: a boost during the song said "Couldn't look up the track playing here" and paid the SHOW, BOOST ALL left the song out, and streaming paid the show. 26 of the 27 old guids at https://musicindex.org/?browse=guid-pairs failed that way, over 93 windows in 78 episodes of 18 shows. The item guids had not changed.
+
+**`RENUMBERED_ALBUMS` (`lib/moved-feeds.ts`) says old guid → the guid of today, artist, album.** `resolveOneSplit` looks the split's feed guid up there FIRST, asks Podcast Index for the new one, and lets the album's own RSS name the payee, as for every other song.
+
+- **A table in the repo, not a job and not a live list.** A row decides who gets paid, so it changes only through a reviewed commit. A daily job over somebody else's file would let that file name a payee with no person in between. The app never asks musicindex.org. A lookup by item guid alone is not possible (Podcast Index has none) and would be the attack: anybody can copy an item guid into their own feed.
+- **The run time still asks, and a failed answer changes nothing.** `isRenumberedAlbum` wants the row's guid, the row's artist, a live feed and an open host; then the item must be in that feed's RSS (`resolveRemoteItemFromRss`, item match only, never the channel block of a feed without the song). Any miss names no payee, so the show is paid, as before.
+- **Table first, never "try the old guid, then the table".** An old guid that nobody holds is free for anyone to publish a feed under. The old guid of a row is never looked up for a payee, so such a feed collects nothing.
+- **`remoteItem` keeps the guid the show wrote; the new one goes in `parentFeedGuid`.** Streaming matches a window to its resolved song by `remoteItem` (`trackBucket`), so a rewritten guid would pay the show. What names the song to others — `remote_feed_guid` in a boostagram, the `podcast:guid` tag of a boost note — reads `boostedFeedGuid(split)` (`lib/util.ts`), which prefers `parentFeedGuid`.
+
+**Adding a row.** All of these, or no row: (1) Podcast Index holds nothing under the old guid and one live feed under the new; (2) every item guid that shows name under the old guid is in that feed's RSS; (3) no other feed that Podcast Index lists for the artist or the title holds one of those item guids; (4) the show's own chapter at the second the window starts names that song. Then say what more there is: `address` when the old guid is the UUID v5 of the artist's own feed address (`check:moved` recomputes it), or a show that wrote the old guid beside the album's `feedUrl`. An item guid match alone is not enough.
+
+**Left out:** CityBeach `9dd3d9f3…` (his publisher feed today; the publisher walk pays the song) and "Utah Snow" `9a586e61…` (no feed at Podcast Index under either guid, so the show is still paid).
+
+Pinned by `check:moved` (the table and the rule), `check:vts` (`boostedFeedGuid`) and `e2e:renumbered` (who the wallet is asked to pay, hostile feeds included).
+
 ## Every server request names the app (`BRAND.userAgent`)
 
 Every `fetch` and `safeFetch` the server sends carries `BRAND.userAgent`: `BoostMeBitch/<version> (+https://www.boostmebitch.com)` on one deploy and `BoostMeBuddy/<version> (+https://www.boostmebuddy.com)` on the other (Chad, 2026-11-27: one form for all his apps, a link and no email). Browser fetches cannot set the header and keep the browser's own.
