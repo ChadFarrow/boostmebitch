@@ -2,6 +2,7 @@ import { nip19, type Event, type EventTemplate } from 'nostr-tools';
 import { withPool } from './pool';
 import { activeNostr, isExtensionSigner, type Nip44Api } from './signer';
 import { trackPending } from './debounced-publish';
+import { endFeedPauses } from './feed-pause';
 
 export interface PublishedNote {
   id: string;
@@ -190,6 +191,10 @@ export async function publishSignedEvent(
   relays: string[],
   settle: PublishSettle = 'all',
 ): Promise<PublishedNote> {
+  // Before and after: a feed opened while the note is still on its way must read,
+  // and what that read found may not hold the note yet.
+  const isNote = signed.kind === 1;
+  if (isNote) endFeedPauses();
   return withPool(relays, async (pool) => {
     const accepted: string[] = [];
     const failed: string[] = [];
@@ -211,6 +216,7 @@ export async function publishSignedEvent(
       ),
     );
     await (settle === 'first' ? Promise.race([first, all]) : all);
+    if (isNote) endFeedPauses();
     return {
       id: signed.id,
       nevent: nip19.neventEncode({ id: signed.id, relays: accepted.slice(0, 3) }),

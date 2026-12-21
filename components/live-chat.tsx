@@ -4,12 +4,15 @@ import type { Event } from 'nostr-tools';
 import { subscribeLiveChat, publishLiveChat, LIVE_STREAM_RELAYS } from '@/lib/nostr';
 import { fetchProfilesFor } from '@/lib/nostr';
 import { parseZapReceipt, zapSats } from '@/lib/nostr/zap-receipt';
+import { zapConfirmed } from '@/lib/nostr/zap-request';
+import { useZapSigners } from '@/lib/use-zap-signers';
 import type { ProfileMetadata } from '@/lib/nostr/auth';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
 import { getErrorMessage } from '@/lib/util';
 import { fmtClock, mentionedPubkeys, renderNostrText } from '@/lib/format';
 import { Avatar } from './avatar';
+import { BlockButton } from './block-button';
 import { MessageInput } from './message-input';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 
@@ -85,11 +88,19 @@ const ChatRow = memo(function ChatRow({
       <div className="min-w-0 flex-1">
         <span className="text-xs font-display text-bolt mr-1.5">{authorName(profile, pubkey)}</span>
         {badge}
-        <span className="text-[11px] text-muted font-mono mr-1.5" title={new Date(timestamp * 1000).toLocaleString()}>
+        <span className="text-[11px] text-muted font-mono mr-1.5 whitespace-nowrap" title={new Date(timestamp * 1000).toLocaleString()}>
           {fmtClock(timestamp)}
         </span>
         {content}
       </div>
+      {/* A column of its own, so no message text runs under it. */}
+      <BlockButton
+        pubkey={pubkey}
+        name={authorName(profile, pubkey)}
+        className="shrink-0 self-start h-6 w-6 text-center text-muted hover:text-stop"
+      >
+        <span aria-hidden>⊖</span>
+      </BlockButton>
     </div>
   );
 });
@@ -101,7 +112,10 @@ function mergeMessage(prev: Event[], e: Event): Event[] {
   return next.length > MAX_MESSAGES ? next.slice(next.length - MAX_MESSAGES) : next;
 }
 
-export function LiveChat({ streamId }: { streamId: string }) {
+const NO_PAYEES: string[] = [];
+
+export function LiveChat({ streamId, payees = NO_PAYEES }: { streamId: string; payees?: string[] }) {
+  const signers = useZapSigners(payees, LIVE_STREAM_RELAYS);
   const identity = useApp((s) => s.identity);
   const mutedPubkeys = useApp((s) => s.mutedPubkeys);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
@@ -265,26 +279,31 @@ export function LiveChat({ streamId }: { streamId: string }) {
   // composer below (setDraft). `parseZapReceipt` runs JSON.parse over a zap request
   // blob, so an untouched typing pass was re-parsing up to MAX_MESSAGES of
   // them, per character, to arrive at the number it already had.
+  // A receipt that `parseZapReceipt` refuses gets no row, so the count in the
+  // heading leaves it out too.
   const visible = useMemo(
-    () => messages.filter((m) => !mutedPubkeys.has(itemAuthor(m))),
+    () => messages.filter((m) => (m.kind !== 9735 || parseZapReceipt(m)) && !mutedPubkeys.has(itemAuthor(m))),
     [messages, mutedPubkeys],
   );
 
-  // Total sats zapped to this stream — sum of every kind:9735 receipt (not the
-  // mute-filtered list; muting an author doesn't un-raise the stream's sats).
+  // Total sats zapped to this stream (not the mute-filtered list; muting an
+  // author doesn't un-raise the stream's sats). ONLY the receipts that the
+  // payee's own Lightning server signed: anybody can publish a kind:9735 with
+  // this stream's `a` tag and any amount. While that key is unknown there is no
+  // total, rather than one that a stranger can write.
   const totalSats = useMemo(
     () => messages.reduce((n, m) => {
       if (m.kind !== 9735) return n;
-      const z = parseZapReceipt(m);
+      const z = zapConfirmed(m, signers) ? parseZapReceipt(m) : null;
       return z ? n + zapSats(z) : n;
     }, 0),
-    [messages],
+    [messages, signers],
   );
 
   return (
     <div className="flex flex-col h-full min-h-0">
       {totalSats > 0 && (
-        <div className="font-display text-bolt text-sm flex-shrink-0 mb-1">
+        <div data-chat-total className="font-display text-bolt text-sm flex-shrink-0 mb-1">
           ⚡ {totalSats.toLocaleString()} sats
         </div>
       )}
@@ -309,6 +328,7 @@ export function LiveChat({ streamId }: { streamId: string }) {
             if (m.kind === 9735) {
               const z = parseZapReceipt(m);
               if (!z) return null;
+              const refuted = zapConfirmed(m, signers) === false;
               return (
                 <ChatRow
                   key={m.id}
@@ -316,9 +336,16 @@ export function LiveChat({ streamId }: { streamId: string }) {
                   profile={profiles[z.zapper]}
                   timestamp={m.created_at}
                   badge={
-                    <span className="stamp text-bolt border-bolt/60 bg-bolt/10 text-[11px] px-1 py-0 mr-1.5">
-                      ⚡ {zapSats(z).toLocaleString()} sats
-                    </span>
+                    <>
+                      <span className={`stamp text-[11px] px-1 py-0 mr-1.5 ${refuted ? 'text-muted border-bone/20' : 'text-bolt border-bolt/60 bg-bolt/10'}`}>
+                        ⚡ {zapSats(z).toLocaleString()} sats
+                      </span>
+                      {refuted && (
+                        <span className="text-[11px] text-muted mr-1.5 whitespace-nowrap" title="Not signed by the host's Lightning server, so it is not in the total">
+                          not confirmed
+                        </span>
+                      )}
+                    </>
                   }
                   content={
                     z.comment ? (

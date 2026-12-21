@@ -282,7 +282,7 @@ try {
     s = await readSection();
     t.equal('the count stays', s.count, '(3)');
     t.equal('the rows are hidden', s.rows.length, 0);
-    t.ok('the page says why', /you have muted this npub/.test(s.text), s.text);
+    t.ok('the page says why', /you have blocked this npub/.test(s.text), s.text);
     await jsOrThrow(`localStorage.removeItem('bmb:muted:guest')`);
 
     console.log('— phone, 390×844 —');

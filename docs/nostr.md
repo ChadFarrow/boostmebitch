@@ -1222,9 +1222,51 @@ the tab sends it the newest once (`publishSignedEvent` to the relays that answer
 a minute; `unreadable` never is. The rules of the format are the import-free leaf
 `lib/nostr/playlist-event.ts` (`check:nostrplaylist`); the page half is in docs/feeds.md.
 
+## Blocking a person
+
+Chad, 2026-12-20: *"yes, start both now"*, to Block, Report and the terms for the web app (the App
+Store's guideline 1.2 asks for them, and they are useful with no app). **A block is a mute.** The
+word on screen is BLOCK; the list is the kind:10000 mute list below, and there is no second one.
+
+- **One set hides a person everywhere: the store's `mutedPubkeys`.** Note cards, zap cards and chat
+  rows read it themselves. The surfaces with no note go through `lib/use-blocked.ts`: community and
+  Nostr playlists (the list, a search, the playlist's own page), clips (Home, the show, the episode,
+  `/clips`, the clip's page), the broadcast cards on `/live`, and `/live/<npub>`, `/stream/<naddr>`
+  and `/npub/<npub>`. **A new surface that shows what another person made filters by that set**, and
+  `npm run e2e:block` gets a row for it. Filter at render, never at the read: a block and an unblock
+  must show at once, and a page cursor counts what was READ.
+- **A blocked person's own page says so and carries UNBLOCK** (`<BlockedNotice>`). `/live` and
+  `/stream` start nothing: an address a person opens must not play somebody they blocked.
+- **`<BlockButton>` asks through one dialog in the layout** (`<BlockHost>`, `askBlock`). The card
+  that asked is gone the moment the block lands, so a dialog inside it would go too. It says what
+  happens on Nostr before the press.
+- **With no account the block stays on the device**: the `bmb:muted:*` record of a visitor, which
+  the store always had. **It keeps working after a sign-in, and is never merged into the account's
+  list**, because that list is PUBLISHED and the visitor never asked for that. `blockedPubkeys`
+  (`lib/store.ts`) is the union; an unblock takes the person off both, and publishes only when the
+  account's own list held them. "Blocked accounts" is in the account menu, and in the footer for a
+  visitor who is not signed in (with a wallet connected there is no menu at all).
+- **A playlist is somebody's only when that is a fact** (`playlistAuthor`): our store's row or the
+  author of a kind:32333. A third-party feed names any key it likes in `<podcast:txt>`, so BLOCK is
+  not offered on one. The curated list still HIDES a feed that names a blocked key.
+- **Two things a block cannot reach.** A clip whose maker hid their name carries no key. And the
+  site keys sign every boost sent with no account, so blocking one hides all of those: the dialog
+  says that.
+- **BLOCK needs a proven key, and the question names THAT key.** Signed in, the press puts it in a
+  signed list that other apps obey too. A broadcast is blocked by its host only when the event speaks
+  for them (`streamBlockKey`: with standing `other`, a stranger's `p` tag, it is the publisher), and a
+  zap receipt is shown at all only when the person it names signed the request inside it
+  (`signedZapRequest`, behind `parseZapReceipt`): anybody can publish a receipt that names somebody
+  else. The question shows the short npub under the name, because a name can be copied.
+- **A block pauses that person's broadcast** when it is what plays (`<BlockHost>`), also when the
+  block arrives late from the relays.
+- **No hydration from the list.** It comes out of localStorage, so a server-rendered page asks
+  `useBlocked`, which is false until the page has hydrated.
+- IRC is not covered.
+
 ## Mutes (NIP-51 kind:10000)
 
-🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new private mutes stay on this device until the half is opened. **A private entry never goes out in clear, with any signer.** A signer that cannot encrypt in the list's cipher keeps the private entries on this device (`storage.muted.keptHere`, so a load that finds the newer relay copy keeps them too), carries the relays' private half as this device read it (`knownPrivateContent`), and publishes nothing when it does not know those bytes; the account menu says so (`mutesKeptHere`, `<MutesSyncNotice>`). Pinned by `e2e:mutes` step 6. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
+⊖ on a `<NoteCard>` mutes that author (the word on screen is BLOCK, see above). Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new private mutes stay on this device until the half is opened. **A private entry never goes out in clear, with any signer.** A signer that cannot encrypt in the list's cipher keeps the private entries on this device (`storage.muted.keptHere`, so a load that finds the newer relay copy keeps them too), carries the relays' private half as this device read it (`knownPrivateContent`), and publishes nothing when it does not know those bytes; the account menu says so (`mutesKeptHere`, `<MutesSyncNotice>`). Pinned by `e2e:mutes` step 6. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
 
 ### A mute list belongs to one account, and the account can change mid-wait (#785)
 
@@ -1503,7 +1545,7 @@ re-sent, and the private mute survives. Neutering the predicate reproduces the
 user's exact sentence on the reload, which is how the assertion was proved to
 bite.
 
-Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. The account menu has a "Muted accounts" row with the count (only while the list has someone), and its screen lists them with an unmute each; the kind:0 lookups fire only while that screen is open (`<MutedAccountsSection>` mounts with it). Until 2026-12-05 it was a collapsible "Muted accounts (N)" in the menu's body.
+Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. The account menu has a "Blocked accounts" row with the count (only while the list has someone; its id is still `muted`), and its screen lists them with an unblock each; the kind:0 lookups fire only while that screen is open (`<MutedAccountsSection>` mounts with it). Until 2026-12-05 it was a collapsible "Muted accounts (N)" in the menu's body.
 
 **A reconcile reads its local side AFTER the network round trip, never before it.** `hydrateMutes` took `storage.muted.get(npub)` as its first line and then awaited `fetchMutedPubkeys`, so every decision below was made against a snapshot taken up to ten seconds earlier — this hydration does not even *start* until the NIP-65 write set resolves (up to 4 s), then spends up to another 4 s on `fetchLatestEvent`, plus a NIP-04 decrypt. That window is not idle time: it is the user scrolling the feed the page has already painted, which is exactly when a spam account gets muted. A mute made in it was invisible to the reconcile, and both branches then wrote a state without it — to the store, so the note reappeared on screen a few seconds after being hidden, and to `bmb:muted:<npub>`, so it did not survive the reload either. The local-ahead branch also *republished* the loss, so the deletion propagated to the relays and to the user's other clients. Reported as "I keep muting this account but it keeps showing up", which is precisely what it does: the mute works, then a background promise undoes it. **Everything after the read is synchronous, so reading late closes the window rather than narrowing it** — a `setTimeout`-free tail is what makes that true, and a new `await` added below that line reopens the bug. `favorites-hydrator.ts` already reads its merge inputs (`localFavoriteEntries()`, `trustedBaseline()`) after its own await; mutes was the one that did not.
 
@@ -1618,7 +1660,7 @@ Retries up to 3× at 800 ms, breaking early on `live`, for the cold-relay timeou
 
 **Live chat (`lib/nostr/live-chat.ts` + `components/live-chat.tsx`).** Shown in the fullscreen right pane for live streams. `subscribeLiveChat(streamId, onEvent)` owns a long-lived `SimplePool` and runs three phases: (1) `querySync` history backfill — relays trickle stored events slowly over a bare `subscribeMany`, so a reload would show only a handful; (2) one subscription per live relay for live messages; (3) a **re-sync backstop** every 12 s and on `visibilitychange`/focus, a `since`-bounded re-query, because the persistent subscription goes stale when a device backgrounds or a socket drops and the chat diverges across devices / from Fountain. **The backstop backs off** (`nextResyncDelay`, 2026-12-20): 12 s, then twice as long after each re-sync that found nothing new, up to 60 s; 12 s again when one finds a message the subscriptions missed, when an open subscription drops, and while none is open. A return to the tab or to the network re-syncs at once, ONE re-sync for the `visibilitychange` + `focus` pair. At a fixed 12 s a quiet stream page sent 84 REQs in three minutes over the six live relays and received 336 events, every one a repeat (`npm run e2e:nostrperf -- --pages=/stream/@stream --each=180`). **The back-off is safe only because a dropped subscription is opened again** (at the next re-sync, with `since`). nostr-tools never does that, so after one phone lock the poll used to be the only thing that delivered the chat, and the first version of the back-off, which left that alone, would have made every later message up to 60 s late. `subscribeLiveChat` now hands each event id to `onEvent` once, so the backfill, the subscription's `limit` and the re-syncs' 30 s of slack no longer reach the component as repeats. `npm run e2e:livechatresync` pins the cadence, the reset, the single re-sync on return, and a line pushed after every socket dropped. **`<LiveChat>` asks for its authors' profiles once per BURST, not once per render** (`PROFILE_BATCH_MS`, 250 ms): the backfill and the subscription deliver one message per socket frame and React renders between frames, so a batch per render is luck: the same room of 40 authors took 2 profile queries while repeated events kept the main thread busy, and 11 (77 REQs over seven relays) once `subscribeLiveChat` stopped passing the repeats on. The same test pins it for a room of twenty and one message that mentions 300 strangers: a query names everybody who wrote and at most 100 people who were only mentioned (`PROFILE_MENTIONS_MAX`); somebody mentioned first who then writes within the same 250 ms counts as mentioned until the next message. Together, a quiet stream page for three minutes: 129 REQs and 1,355 events before, 62 and 1,115 after.
 
-It subscribes to **kind:[1311, 9735]** — chat messages and zap receipts tagged to the stream. `<LiveChat>` renders both through one `<ChatRow>` (zap rows add a `⚡ N sats` badge + tint), shows a total-sats-zapped line (sum of 9735 amounts via `zapInfo`), resolves author/zapper/`@mention` profiles against `LIVE_STREAM_RELAYS`, renders `nostr:npub` mentions as `@names` and http links as anchors, applies the mute filter, and gates the composer on sign-in. `publishLiveChat(streamId, content, mentions?)` posts a kind:1311.
+It subscribes to **kind:[1311, 9735]** — chat messages and zap receipts tagged to the stream. `<LiveChat>` renders both through one `<ChatRow>` (zap rows add a `⚡ N sats` badge + tint), shows a total-sats-zapped line (only the receipts that `zapConfirmed` proves, see "A sum of zaps" below), resolves author/zapper/`@mention` profiles against `LIVE_STREAM_RELAYS`, renders `nostr:npub` mentions as `@names` and http links as anchors, applies the mute filter, and gates the composer on sign-in. `publishLiveChat(streamId, content, mentions?)` posts a kind:1311.
 
 **The composer takes @mentions, and the `p` tag is the half that is invisible from the screen.** It is `<MessageInput>` — the same picker the boost modals and `<NoteCard>` use — and `publishLiveChat` runs the picked people through `mentionParts`, exactly like a reply. Four things about that are worth knowing before editing either file.
 
@@ -2191,7 +2233,7 @@ no phone in the sandbox).
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
 | ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later | yes | listed on "Posting to Nostr" | a console line; asked again on the next change |
-| ✓ MUTE (its dialog), and a load where this device holds a mute no relay has | the mute list, kind 10000; the new mute in its encrypted half | yes, once per load | the dialog; "Posting to Nostr" | nothing sent; asked again on the next load, never in a loop |
+| ✓ BLOCK (its dialog; it is a mute), and a load where this device holds a mute no relay has | the mute list, kind 10000; the new mute in its encrypted half | yes, once per load | the dialog; "Posting to Nostr" | nothing sent; asked again on the next load, never in a loop |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
 | Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup | the wallet backup, kind 30078, encrypted | yes | the wallet window; "Posting to Nostr" | "no backup" and RETRY, or the next sign-in retries |
 | NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |
@@ -2222,7 +2264,7 @@ Since Lightning and Nostr are independent logins, a signed-out boost would other
 `lib/nostr/use-feed.ts` is the stale-while-revalidate hook behind global + per-podcast feeds:
 
 1. **Cache always paints first.** `storage.feedNotes.get(cacheKey)` returns whatever's there regardless of age (no TTL gate), set into state synchronously in the mount effect.
-2. **Full fetch on every load.** Mount and user-triggered `refresh()` both do a full relay fetch (no `since`). Stale cached state is replaced, not merged — simpler, and stale notes can't block new relay activity.
+2. **Full fetch on every load, with one pause on Home.** Mount and user-triggered `refresh()` both do a full relay fetch (no `since`). **The exception is a return to Home within 60 s of the last full read** (`revisitPauseMs`, `lib/nostr/feed-pause.ts`, 2026-12-21): it paints the cache and asks nothing, because each return read the whole feed from five relays again. Somebody else's new note can then show up to a minute late, counted from the START of that read. It never holds back what somebody asked for: REFRESH reads, a page reload reads (the record is in memory only), and **`publishSignedEvent` ends every pause for a kind:1, before it sends and again when the relays have answered**, so a boost, reply or quote of one's own is read on the next return. An empty answer is not recorded (offline looks the same). Only the Home feed passes the option; a new surface that passes it inherits all of this. Pinned by `npm run e2e:feedpause`. Stale cached state is replaced, not merged — simpler, and stale notes can't block new relay activity.
 3. **No auto-refresh.** Mount + user click only, never a timer. Local mutations (e.g. `boostsTick` after a sent boost) intermix client-side, not via re-fetch.
 4. **The relay pass commits SEVERAL times — roots, roots again as their profiles land, then the assembled tree.** `assembleNotes` hands its top-level notes to `FetchOpts.onRoots` the moment the kind:1 scan returns, before the reply / profile / quoted stages, and `useNostrFeed` commits that. Everything after that line is enrichment: it changes what a note *shows*, never which notes exist. Holding it all back until the last stage is why a relay-only load painted nothing for the whole chain while the notes themselves had arrived at the first stage. It lives in `assembleNotes` — the one funnel all six fetchers pass through — rather than at each call site, for the same reason `recordLivePlay` lives in `setTarget`. **Only the three FEED fetchers pass it**; `fetchBoostsSentBy` / `fetchBoostsReceivedBy` end with `notes.filter(n => n.isBoost)`, and `isBoost` for a Fountain wrapper is adopted from a quoted kind:9735 that is not fetched at root time — so emitting there would publish notes the final answer excludes, and `mergeNotes` unions rather than replaces, so they would never leave.
 5. **`loading` means "nothing to show yet", not "a fetch is running".** It is cleared on the FIRST commit from any source. It used to be cleared only in the relay pass's `finally`, which made it a claim the screen contradicted: measured on production 2026-08-25, the feed painted from the index at 387 ms and the refresh control read `loading…` and stayed DISABLED until 22 686 ms. An early clear is safe only because `mergeNotes` unions by id — a later answer can add to what is on screen but can never take it away.
@@ -2583,6 +2625,27 @@ timeline instead — `authors` already bounds the scan to one person, and a tag
 filter there would silently drop a client whose tags we hadn't thought of.
 `eventLooksLikeBoost` trims the raw events **before** `assembleNotes`, so the
 reply-tree BFS never walks a mention that was never going to render.
+
+**A sum of zaps counts only what the payee's own Lightning server signed**
+(`zapConfirmed` in `zap-request.ts`, `useZapSigners`, 2026-12-20). Anybody can
+publish a kind:9735, so NIP-57 has the payee's pay document name the key that
+signs its receipts (`nostrPubkey`), and both totals (`/npub`, the live chat) add
+up that key's receipts only.
+- **Three answers, not two.** `false` marks the row "not confirmed" and keeps it
+  in the list: a person who changed provider has real receipts from the old key
+  (4% of the last weeks' receipts, up to 45% of a year ago, measured on 2,592).
+  `null` means that the key is not known: the receipt is not counted and not
+  marked. With one payee that is NO total; a chat with several adds up the ones
+  whose key is known, so its total can leave receipts out.
+- **In a live chat only the stream's payees count** (`Episode.livePayeePubkeys`):
+  a receipt can carry the stream's `a` tag and pay the person who wrote it, whose
+  own server signs whatever they like. That server is not even asked.
+- **The pay document is read through `/api/lnurl`, never directly**, unlike a
+  payment (`lnurlFetch`): the page's subject picks the address, and a direct read
+  would tell that host the IP address of every visitor.
+- What it cannot show: that the money reached the payee. The signature says which
+  server wrote the receipt, nothing more.
+Pinned by `check:zapreceipt` and `e2e:zapsigner`.
 
 **Zap receipts are read, in their OWN section, and must never be merged into the
 boosts list.** The history is the rule here, because both halves of it were

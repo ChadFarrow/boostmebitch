@@ -19,6 +19,7 @@ import type { SearchType } from '@/lib/util';
 
 import { loadCollection } from '@/lib/playlist-collection';
 import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { useUnblockedPlaylists } from '@/lib/use-blocked';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { communityStoreOff } from '@/lib/community/client';
 import type { Podcast } from '@/lib/types';
@@ -105,7 +106,9 @@ function arrivalNamesShow(search: string): boolean {
 export function HomePage({ tab }: { tab?: DetailTab } = {}) {
   /** The path this page draws its views on: `/`, or the tab's detail route. */
   const ownPath = tab ? DETAIL_PATHS[tab] : '/';
-  const [feeds, setFeeds] = useState<Podcast[]>([]);
+  const [foundFeeds, setFeeds] = useState<Podcast[]>([]);
+  // Without the playlists of people blocked here (a search lists community playlists too).
+  const feeds = useUnblockedPlaylists(foundFeeds);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   /**
