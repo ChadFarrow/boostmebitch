@@ -37,6 +37,9 @@
 //      signature is right, and the text is one A cannot open. A's good copy stays.
 //      The same for the wallet backup, whose old copy may be the only one (3f).
 
+//   4. "Mute list" off for A ("Nostr settings"): B on the same device keeps its own switch,
+//      nothing of A's is signed, and A's change goes out when A turns it on again.
+
 import { createRelay } from './local-relay.mjs';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
@@ -644,6 +647,38 @@ if (runs('3d')) {
   t.ok('B\'s press is signed by B', await until2(async () => signedBy.some((s) => s.kind === 3 && s.pk === B.pk), 15000));
   await wait(2000);
   t.equal('B\'s list is B\'s own, plus the new follow', follows(B).sort(), [Z, S.pk].sort());
+}
+
+if (runs('4')) {
+  console.log('\n4. "Mute list" is off for A on this device, and on for B');
+  const [A, B] = seedPair();
+  const SWITCH = `${MENU}?.querySelector('[data-nostr-sync="mutes"]')`;
+  const settings = `() => ${SWITCH} ? document.createElement('i') : (${MENU}?.querySelector('[data-menu-back]')?.click(), ${MENU}?.querySelector('[data-menu-row="posting"]'))`;
+  const isOn = async () => { await press([openMenu, settings]); await until(`!!${SWITCH}`, 5000); return js(`${SWITCH}.getAttribute('aria-checked')`); };
+  /** The muted accounts, also from the settings screen. */
+  const onList = async () => { await press([openMenu, `() => { const b = ${MENU}?.querySelector('[data-menu-screen="posting"]') && ${MENU}.querySelector('[data-menu-back]'); if (b) { b.click(); return null; } return document.createElement('i'); }`]); return mutedOnScreen(); };
+  await loadAs(A, null);
+  t.ok('A\'s three mutes are on screen', await until2(async () => (await onList()).length === 3, 25000));
+  await wait(1500);
+  t.equal('it is on for A at first', await isOn(), 'true');
+  await press([`() => ${SWITCH}`]);
+  t.equal('...and goes off', await isOn(), 'false');
+  await onList();
+  await press([unmute(X)]);
+  t.equal('an unmute works here', await until2(async () => (await onList()).length === 2), true);
+  t.ok('the app switched to B', await switchTo(B));
+  t.equal('it is on for B', await isOn(), 'true');
+  t.ok('B\'s own mutes are on screen', await until2(async () => JSON.stringify(await onList()) === JSON.stringify([npubOf(Z)]), 20000));
+  t.ok('A signs in again', await switchTo(A));
+  await wait(5000);
+  t.equal('still off for A, with the unmute kept', [await isOn(), (await onList()).length], ['false', 2]);
+  t.equal('no mute list was signed, with either key', lists().length, 0);
+  t.equal('...and both lists on the relay are as they were', [pTags(onRelay(A)), pTags(onRelay(B))], [[X, KEEP, W], [Z]]);
+  await isOn();
+  await press([`() => ${SWITCH}`]);
+  t.ok('on again: A\'s unmute is published under A\'s key', await until2(async () => JSON.stringify(pTags(onRelay(A))) === JSON.stringify([KEEP, W]), 20000), JSON.stringify(pTags(onRelay(A))));
+  await wait(2500);
+  t.equal('...with one signature, A\'s', lists().map((s) => s.pk), [A.pk]);
 }
 
 console.log(`\n${t.count - t.fails} of ${t.count} passed`);

@@ -4,6 +4,7 @@ import { nip19 } from 'nostr-tools';
 import { BRANDS } from '@/lib/brand';
 import { isLiveStreamId, parseStreamId, shortNpub } from '@/lib/nostr';
 import { useApp } from '@/lib/store';
+import { storage } from '@/lib/storage';
 import { ConfirmDialog } from './confirm-dialog';
 import { ModalShell } from './modal-shell';
 import { MutedAccountsSection } from './nostr-auth/muted-accounts';
@@ -25,13 +26,13 @@ const SITE_KEYS: ReadonlySet<string> = new Set(Object.values(BRANDS).flatMap((b)
  *
  * The text says what the press does on NOSTR before it is made: signed in, a
  * block is a change to the account's mute list (kind:10000), signed with its key
- * (docs/nostr.md, "What this app signs, and who asked"). Signed out, nothing
- * leaves the device.
+ * (docs/nostr.md, "What this app signs, and who asked"). Signed out, or with
+ * "Mute list" off on "Nostr settings", nothing leaves the device.
  */
 export function BlockHost() {
   const ask = useApp((s) => s.blockAsk);
   const askBlock = useApp((s) => s.askBlock);
-  const signedIn = useApp((s) => !!s.identity);
+  const npub = useApp((s) => s.identity?.npub);
   const mutePubkey = useApp((s) => s.mutePubkey);
   const listOpen = useApp((s) => s.blockedOpen);
   const setListOpen = useApp((s) => s.setBlockedOpen);
@@ -63,7 +64,12 @@ export function BlockHost() {
                 playing, it stops.
               </p>
             )}
-            {signedIn ? (
+            {npub && !storage.nostrSync.on('mutes', npub) ? (
+              <p>
+                Your mute list on Nostr is turned off here, so the mute is kept on this device only.
+                You can unmute them in your account menu, under Muted accounts.
+              </p>
+            ) : npub ? (
               <p>
                 Your mute list on Nostr is updated too, signed with your key. You can unmute them in
                 your account menu, under Muted accounts.

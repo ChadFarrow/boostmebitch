@@ -1,0 +1,396 @@
+'use client';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { listDecryptDefault, removeSettingsFromNostr, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
+import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
+import { hasNwc } from '@/lib/v4v/nwc-state';
+import { hasSpark, sparkAvailable } from '@/lib/v4v/spark';
+import { useWalletChange } from '@/lib/use-wallet-change';
+import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
+import { useNostrSend } from '@/lib/use-nostr-send';
+import { useListUnlock, useNostrSync } from '@/lib/use-nostr-sync';
+import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
+import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
+import { ScissorsIcon } from '../icons';
+import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
+import { useSharePicker } from '../boost-modal/use-share-picker';
+import { StreamReceipts, receiptsWithheld } from '../streaming-settings';
+import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
+
+/**
+ * "Nostr settings", a screen of the account menu: one row for everything this app sends to
+ * Nostr in the person's name, with its state and its default (Chad, 2026-12-21; "Posting to
+ * Nostr" before). docs/nostr.md, "Nostr settings".
+ *
+ * Every row shows the ONE value that its own place shows too: the boost picker is the boost
+ * window's (`useSharePicker`), Playlists and Clips are the box beside SAVE
+ * (`useNostrSend`), the favorites and wallet rows open the control that owns them. Mute
+ * list, App settings and "Open my private lists by themselves" are set here
+ * (`lib/use-nostr-sync.ts`). The rows here never decide what is sent: the code that sends
+ * reads the same value at the moment it sends.
+ */
+
+/**
+ * The menu row's value: "Boosts: my feed · playlists off · mutes on · settings on". A row
+ * value is a claim: "streaming record on" only when a receipt WOULD publish
+ * (`receiptsWithheld`, the test the screen's own notice uses). "Streaming record" is the
+ * switch's own title ("Public record of my streaming payments"), one name for one thing.
+ */
+export function nostrSettingsSummary(identity: NostrIdentity): string {
+  const { npub } = identity;
+  const boosts = !storage.shareNostr.get()
+    ? 'not posted'
+    : storage.shareNostrAs.get() === 'site' ? 'anonymous' : 'my feed';
+  const receipts = !storage.streamReceipts.get()
+    ? []
+    : [receiptsWithheld(identity) === 'none' ? 'streaming record on' : 'streaming record on, not published'];
+  const onOff = (label: string, on: boolean) => `${label} ${on ? 'on' : 'off'}`;
+  return [
+    `Boosts: ${boosts}`,
+    ...receipts,
+    ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => onOff(x.label.toLowerCase(), maySendToNostr(x.id, npub))),
+    onOff('mutes', storage.nostrSync.on('mutes', npub)),
+    onOff('settings', storage.nostrSync.on('settings', npub)),
+  ].join(' · ');
+}
+
+const VISIT_ONLY = ' This visit only: this browser did not keep it.';
+
+/** One switch: the state in words, then the default. */
+function SwitchRow({ id, glyph, label, on, onChange, text, visitOnly, dflt, data }: {
+  id: string;
+  glyph: ReactNode;
+  label: string;
+  on: boolean;
+  onChange: (v: boolean) => void;
+  text: string;
+  visitOnly: boolean;
+  dflt: string;
+  data?: Record<`data-${string}`, string>;
+}) {
+  return (
+    <MenuRowFrame
+      id={id}
+      role="menuitemcheckbox"
+      checked={on}
+      onClick={() => onChange(!on)}
+      data={data}
+      glyph={glyph}
+      label={label}
+      value={`${text}${visitOnly ? VISIT_ONLY : ''}`}
+      valueWarn={visitOnly}
+      note={`Default: ${dflt}`}
+      trailing={<OnOffBox on={on} />}
+    />
+  );
+}
+
+/** A row that opens the control which owns the setting. */
+function OpenRow({ id, glyph, glyphClass, label, value, warn, dflt, onClick }: {
+  id: string; glyph: ReactNode; glyphClass?: string; label: string; value: string | null; warn?: boolean; dflt: string; onClick: () => void;
+}) {
+  return (
+    <MenuRowFrame
+      id={id}
+      glyph={glyph}
+      glyphClass={glyphClass}
+      label={label}
+      value={value}
+      valueWarn={warn}
+      note={`Default: ${dflt}`}
+      onClick={onClick}
+      trailing={<RowChevron />}
+    />
+  );
+}
+
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section>
+      <h5 className="text-[11px] uppercase tracking-widest text-muted mt-5 mb-1.5">{title}</h5>
+      {children}
+    </section>
+  );
+}
+
+const Rows = ({ children }: { children: ReactNode }) => <div className="border-t border-bone/15">{children}</div>;
+
+// A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
+// most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
+const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clips: <ScissorsIcon /> };
+
+function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
+  const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
+  return (
+    <SwitchRow
+      id={`send-${type.id}`}
+      data={{ 'data-nostr-send': type.id }}
+      glyph={SEND_ICONS[type.id] ?? type.glyph}
+      label={type.label}
+      on={on}
+      onChange={setOn}
+      text={on ? `On: ${type.sends}` : 'Off: saved on this site only.'}
+      visitOnly={visitOnly}
+      dflt="off"
+    />
+  );
+}
+
+function MuteListRow({ identity }: { identity: NostrIdentity }) {
+  const [on, setOn, visitOnly] = useNostrSync('mutes', identity);
+  return (
+    <SwitchRow
+      id="sync-mutes"
+      data={{ 'data-nostr-sync': 'mutes' }}
+      glyph="⊖"
+      label="Mute list"
+      on={on}
+      onChange={setOn}
+      text={on
+        ? 'On: a mute here also mutes in Damus, Primal and other apps.'
+        : 'Off: a mute here works on this device only. Your list on Nostr stays as it is.'}
+      visitOnly={visitOnly}
+      dflt="on"
+    />
+  );
+}
+
+function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
+  const [on, setOn, visitOnly] = useNostrSync('settings', identity);
+  const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
+  const waitsText = unattendedDecryptOk()
+    ? ' A change made here waits until Nostr answers.'
+    : ' A change made here waits. Turn this off and on to send it.';
+  return (
+    <>
+      <SwitchRow
+        id="sync-settings"
+        data={{ 'data-nostr-sync': 'settings' }}
+        glyph="⚙"
+        label="App settings"
+        on={on}
+        onChange={setOn}
+        text={on
+          ? `On: your last wallet and your favorites choice follow you to your other devices.${unattendedDecryptOk() ? '' : ' With your signer, this device sends them but does not read them by itself.'}${waits ? waitsText : ''}`
+          : 'Off: they stay on this device. The copy on Nostr is not read or changed.'}
+        visitOnly={visitOnly}
+        dflt="on"
+      />
+      {!on && <RemoveSettings identity={identity} />}
+    </>
+  );
+}
+
+/**
+ * REMOVE FROM NOSTR, only while the switch is off: with it on, the next change sends a new
+ * copy. The signer is asked by this press alone, and a no or a silence ends in a line here.
+ */
+function RemoveSettings({ identity }: { identity: NostrIdentity }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'removed' | 'none' | 'failed'>('idle');
+  async function remove() {
+    setState('busy');
+    try {
+      setState((await removeSettingsFromNostr(identity)) ? 'removed' : 'none');
+    } catch {
+      setState('failed');
+    }
+  }
+  const said = {
+    idle: 'Replaces the copy on Nostr with an empty one.',
+    busy: 'Your signer may ask you to approve this.',
+    removed: 'Removed: the copy on Nostr is empty now. A device with this switch on can send a new one.',
+    none: 'There is no copy on Nostr.',
+    failed: 'Not removed: your signer or your relays did not accept it.',
+  }[state];
+  return (
+    <div className="pl-7 py-2 border-b border-bone/15" data-settings-remove={state}>
+      {state !== 'removed' && state !== 'none' && (
+        <button type="button" onClick={() => void remove()} disabled={state === 'busy'} className="btn-ghost text-[11px] py-1 px-2 min-h-6">
+          {state === 'busy' ? 'REMOVING…' : 'REMOVE FROM NOSTR'}
+        </button>
+      )}
+      <p role="status" className={`text-[11px] ${state === 'failed' ? 'text-nostr' : 'text-muted'} ${state === 'removed' || state === 'none' ? '' : 'mt-1'}`}>{said}</p>
+    </div>
+  );
+}
+
+/** "Open my private lists by themselves". Its default is the signer's (`listDecryptDefault`). */
+function ReadingRow({ npub }: { npub: string }) {
+  const { on, set, thisVisitOnly } = useListUnlock(npub);
+  const signer = storage.signer.get();
+  const label = 'Open my private lists by themselves';
+  if (signer === 'amber') {
+    // No switch: Amber opens as its own app, so this app never asks it to at a page load
+    // (`UnattendedDecryptRefused`), whatever is stored.
+    return (
+      <MenuRowFrame
+        id="list-unlock"
+        data={{ 'data-list-unlock': 'amber' }}
+        glyph="⚿"
+        label={label}
+        value="Not with Amber: your private favorites and mutes open when you press “load”."
+        note="Default: off for Amber"
+      />
+    );
+  }
+  const whose = signer === 'bunker' ? 'a remote signer' : signer === 'local' ? 'the key this app keeps' : 'a browser extension';
+  return (
+    <SwitchRow
+      id="list-unlock"
+      data={{ 'data-list-unlock': 'switch' }}
+      glyph="⚿"
+      label={label}
+      on={on}
+      onChange={set}
+      text={on
+        ? 'On: your private favorites and mutes open when the app starts.'
+        : 'Off: they stay closed until you press “load”. That press turns this on again.'}
+      visitOnly={thisVisitOnly}
+      dflt={`${listDecryptDefault() ? 'on' : 'off'} for ${whose}`}
+    />
+  );
+}
+
+/** What the wallet backups are today. The wallet owns them; these rows only say it. */
+function walletRows(npub: string) {
+  const spark = !hasSpark()
+    ? 'No Spark wallet is open on this device.'
+    : storage.sparkBackup.get(npub) ? 'On: your seed, encrypted.' : 'This device knows of no backup.';
+  const nwc = storage.nwcBackupOwed.get(npub)
+    ? 'The backup of a wallet you disconnected is still on Nostr.'
+    : !hasNwc() ? 'No NWC wallet is connected on this device.'
+      : storage.nwcBackup.get(npub) ? 'On: your connection, encrypted.' : 'Off.';
+  return { spark: `${spark} Opens the wallet.`, nwc: `${nwc} Opens the wallet.` };
+}
+
+export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
+  identity: NostrIdentity;
+  onFavorites: () => void;
+  onWallet: () => void;
+}) {
+  const { npub } = identity;
+  const { shareNostr, setShareNostr, shareAs, setShareAs } = useSharePicker(identity);
+  const sendTypes = NOSTR_SEND_TYPES.filter((x) => x.offered);
+  const { mode, mounted } = useFavoritesMode();
+  const [, bump] = useState(0);
+  useWalletChange(() => bump((n) => n + 1));
+  const wallet = walletRows(npub);
+  const [reset, setReset] = useState<{ n: number; said: string } | null>(null);
+
+  /**
+   * The switches only. It writes the values and starts nothing: no read, no signer, no
+   * publish. What was changed here while a switch was off waits for the next load, or for
+   * the next change of that kind, which reads first as always.
+   */
+  function resetToDefaults() {
+    setShareNostr(true);
+    setShareAs('self');
+    const kept = [
+      ...(STREAM_RECEIPTS_OFFERED ? [storage.streamReceipts.set(false), storage.streamSummaries.set(false)] : []),
+      ...sendTypes.filter((x) => maySendToNostr(x.id, npub)).map((x) => storage.nostrSend.set(x.id, npub, false)),
+      ...(['mutes', 'settings'] as const).filter((id) => !storage.nostrSync.on(id, npub)).map((id) => storage.nostrSync.set(id, npub, true)),
+    ];
+    storage.listUnlock.clear(npub);
+    const edits = storage.muted.edits(npub);
+    // With a signer that opens nothing by itself, the App settings row says what to do instead.
+    const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub));
+    setReset((r) => ({
+      n: (r?.n ?? 0) + 1,
+      said: `Done. Nothing was sent.${waits ? ' Changes that waited on this device go out later: the next time you open the app, or with your next change.' : ''}${kept.includes(false) ? VISIT_ONLY : ''}`,
+    }));
+  }
+
+  return (
+    // The id stays "posting": the menu's screen and row were named so before.
+    <div data-menu-screen="posting">
+      <p className="text-[11px] text-muted">
+        Everything this app sends to Nostr in your name. Your choices are for this device:
+        another device still sends.
+      </p>
+
+      <Group title="Public posts">
+        <p className="text-sm mb-1.5">Boost notes</p>
+        <ShareNostrPicker
+          signedIn
+          share={shareNostr}
+          shareAs={shareAs}
+          onShareChange={setShareNostr}
+          onShareAsChange={setShareAs}
+          noteNoun="A public note"
+        />
+        <p className="text-[11px] text-muted mt-1.5">
+          Default: My feed. The boost window shows the same choice. On a live stream, “My feed”
+          also posts the boost in the stream&apos;s chat.
+        </p>
+        <StreamReceipts key={reset?.n ?? 0} recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
+        {/* What a SAVE on this site may also send (Chad, 2026-12-20). Only the types this
+            build can send (lib/nostr-send.ts), so none on a site without them. */}
+        {sendTypes.length > 0 && (
+          <>
+            <div className="border-t border-bone/15 mt-3">
+              {sendTypes.map((x) => <NostrSendRow key={x.id} type={x} npub={npub} />)}
+            </div>
+            <p className="text-[11px] text-muted mt-1.5">
+              The box “Also send to Nostr” beside SAVE is the same switch.
+            </p>
+          </>
+        )}
+      </Group>
+
+      <Group title="Lists your other Nostr apps share">
+        <Rows>
+          <OpenRow
+            id="favorites"
+            glyph="♡"
+            label="Favorites list"
+            value={!mounted ? null : mode ? FAVORITES_MODE_LABEL[mode] : 'Not chosen yet'}
+            dflt="asked at your first favorite"
+            onClick={onFavorites}
+          />
+          <MuteListRow identity={identity} />
+        </Rows>
+      </Group>
+
+      <Group title="Private backups — encrypted, only you can read them">
+        <Rows>
+          <AppSettingsRow identity={identity} />
+          {/* Not in the iOS app, which has no Spark wallet. */}
+          {sparkAvailable() && (
+            <OpenRow id="spark-backup" glyph="⚡" glyphClass="text-bolt" label="Spark wallet backup" value={wallet.spark} dflt="on" onClick={onWallet} />
+          )}
+          <OpenRow id="nwc-backup" glyph="⚡" glyphClass="text-bolt" label="NWC backup" value={wallet.nwc} dflt="off" onClick={onWallet} />
+        </Rows>
+        {/* docs/nostr.md, "What this app signs, and who asked": no second press for these. */}
+        <p className="text-[11px] text-muted mt-1.5" data-posting-by-itself>
+          While they are on, the lists and backups go out by themselves, a moment after a change
+          you make.
+        </p>
+      </Group>
+
+      <Group title="Reading">
+        <Rows><ReadingRow npub={npub} /></Rows>
+        <p className="text-[11px] text-muted mt-1.5">
+          To show your profile, follows, relays and notes, the app reads them from Nostr. A read
+          sends nothing in your name. A switch that is off also stops that list&apos;s read.
+        </p>
+      </Group>
+
+      <Group title="Only when you press it">
+        <p className="text-[11px] text-muted">
+          Likes, replies, reposts, follows, zaps, chat messages{CLIP_EVENTS_ON ? ', a clip you send to Nostr' : ''} and
+          profile edits go out only when you press them, and are public.
+        </p>
+      </Group>
+
+      <div className="border-t border-bone/15 mt-5 pt-3">
+        <button type="button" onClick={resetToDefaults} data-nostr-reset className="btn-ghost text-[11px] py-1 px-2 min-h-6">
+          RESET TO DEFAULTS
+        </button>
+        <p className="text-[11px] text-muted mt-1.5">
+          Puts the boost choice and every switch on this screen back to its default. Your
+          favorites list and your wallet backups stay as they are.
+        </p>
+        <p role="status" className="text-[11px] text-bone" data-nostr-reset-said>{reset?.said}</p>
+      </div>
+    </div>
+  );
+}
