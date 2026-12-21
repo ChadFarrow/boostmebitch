@@ -1,24 +1,24 @@
-// `npm run e2e:block`: BLOCK, on every surface that shows what another person wrote, in a real
-// browser (docs/nostr.md, "Blocking a person").
+// `npm run e2e:block`: MUTE, on every surface that shows what another person wrote, in a real
+// browser (docs/nostr.md, "Muting a person").
 //
 // WHAT IT PINS, signed OUT at 390 x 844 (mobile: true) and 1280 x 800:
-//   1. A note, a chat line, a broadcast, a profile, a playlist and a clip each offer BLOCK, and
-//      the question says that the block stays on this device. The control is at least 24 x 24.
+//   1. A note, a chat line, a broadcast, a profile, a playlist and a clip each offer MUTE, and
+//      the question says that the mute stays on this device. The control is at least 24 x 24.
 //   2. One block hides that person on ALL of them at once, with no reload, and after a reload.
 //      Nothing is published: a block with no account never leaves the device.
 //   3. Their own pages (/npub, /live, /stream, /clip, the playlist) say why they are empty and
-//      carry UNBLOCK, and nothing of a blocked host plays.
-//   4. "Blocked accounts" in the footer lists them and takes the block back.
+//      carry UNMUTE, and nothing of a blocked host plays.
+//   4. "Muted accounts" in the footer lists them and takes the block back.
 // Signed IN with a throwaway key (NIP-07 stand-in):
 //   5. The question says that the Nostr mute list changes, BEFORE the press; Cancel signs nothing.
 //   6. The block publishes one kind:10000, with the person in the encrypted half.
 //   7. A block made signed out still hides after the sign-in, is in no published list, and an
-//      UNBLOCK of it publishes nothing.
-//   8. No BLOCK on the viewer's own note.
+//      UNMUTE of it publishes nothing.
+//   8. No MUTE on the viewer's own note.
 // Who a block is about (`--part=who`), signed out:
 //   9. The question names the person whose key it blocks: the proven host of a broadcast that a
 //      service published, and the PUBLISHER of one that names a stranger as its host.
-//  10. A zap receipt whose request nobody signed has no row; a signed one has its row and a BLOCK.
+//  10. A zap receipt whose request nobody signed has no row; a signed one has its row and a MUTE.
 //  11. A block pauses that person's broadcast, and a broadcast that a blocked key published for
 //      somebody else does not play at its own address.
 //
@@ -162,7 +162,7 @@ async function open(name) {
     return true;
   };
   const dialog = () => js(`${q('[role=dialog]')}?.innerText ?? ''`);
-  /** The BLOCK question's own buttons, by their word. */
+  /** The MUTE question's own buttons, by their word. */
   const answer = (word) => js(`(() => { const b = [...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent.trim().toLowerCase() === ${JSON.stringify(word)}); if (!b) return false; b.click(); return true; })()`);
   const has = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
   const size = (phone) => send('Emulation.setDeviceMetricsOverride', phone
@@ -208,13 +208,13 @@ try {
     const p = await open(`out-${at}`);
     await p.size(phone);
 
-    section(`${at}, signed out: every surface offers BLOCK`);
+    section(`${at}, signed out: every surface offers MUTE`);
     for (const s of SURFACES) {
       await p.go(s.path);
       t.ok(`${s.name} shows both people`, await p.until(`${p.has(s.bad)} && ${p.has(s.good)}`, 60000));
       if (s.path === '/playlists' || s.path === '/clips') continue; // the control is on the playlist's or clip's own page
       const b = await p.box(blockSel(BAD));
-      t.ok(`...with a BLOCK of at least 24 high (${b})`, !!b && b[1] >= 18 && (s.path === '/' || (b[0] >= 24 && b[1] >= 24)), String(b));
+      t.ok(`...with a MUTE of at least 24 high (${b})`, !!b && b[1] >= 18 && (s.path === '/' || (b[0] >= 24 && b[1] >= 24)), String(b));
       await p.shot(`${at}-${s.name.replaceAll(' ', '-')}`, blockSel(BAD));
       t.ok('...and no sideways scroll', await p.noSideways());
     }
@@ -225,7 +225,7 @@ try {
         await p.until(`!!document.querySelector('button[aria-label="More for this show"]')`, 20000);
         await p.press('button[aria-label="More for this show"]');
       }
-      t.ok(`${s.name} offers BLOCK`, await p.until(`!!document.querySelector('${blockSel(BAD)}')`, 30000));
+      t.ok(`${s.name} offers MUTE`, await p.until(`!!document.querySelector('${blockSel(BAD)}')`, 30000));
       await wait(300);
       await p.shot(`${at}-${s.name.replaceAll(/[^a-z]+/g, '-')}`);
       t.ok('...and no sideways scroll', await p.noSideways());
@@ -234,17 +234,17 @@ try {
     section(`${at}, signed out: one block`);
     await p.go('/');
     await p.until(p.has(`a note by ${BAD.name}`), 60000);
-    t.ok('BLOCK is pressed on a note', await p.press(blockSel(BAD)));
+    t.ok('MUTE is pressed on a note', await p.press(blockSel(BAD)));
     await p.until('!!document.querySelector("[role=dialog]")', 5000);
     const said = await p.dialog();
-    t.ok('the question names the person and says it stays on this device', said.toLowerCase().includes(`block ${BAD.name}?`) && /this device only/.test(said) && !/signed with your key/.test(said), said);
+    t.ok('the question names the person and says it stays on this device', said.toLowerCase().includes(`mute ${BAD.name}?`) && /this device only/.test(said) && !/signed with your key/.test(said), said);
     await p.shot(`${at}-question`);
     await p.answer('cancel');
     await wait(300);
     t.ok('Cancel changes nothing', await p.js(p.has(`a note by ${BAD.name}`)));
     await p.press(blockSel(BAD));
     await wait(300);
-    t.ok('Block is pressed', await p.answer('block'));
+    t.ok('Mute is pressed', await p.answer('mute'));
     t.ok('the notes are gone at once, the other person stays', await p.until(`!${p.has(`a note by ${BAD.name}`)} && ${p.has(`a note by ${GOOD.name}`)}`, 3000));
     for (const s of SURFACES) {
       await p.go(s.path);
@@ -263,13 +263,13 @@ try {
 
     section(`${at}, signed out: taking it back`);
     await p.go('/privacy');
-    t.ok('the footer offers Blocked accounts', await p.until('!!document.querySelector("[data-blocked-open]")', 10000));
+    t.ok('the footer offers Muted accounts', await p.until('!!document.querySelector("[data-blocked-open]")', 10000));
     await p.press('[data-blocked-open]');
     t.ok('the window lists the person', await p.until(`(document.querySelector('[role=dialog]')?.innerText ?? '').includes('${BAD.name}')`, 15000), await p.dialog());
     await p.shot(`${at}-blocked-accounts`);
-    t.ok('unblock is pressed', await p.answer('unblock'));
+    t.ok('unmute is pressed', await p.answer('unmute'));
     await wait(300);
-    t.ok('the list says that it is empty', /No blocked accounts/.test(await p.dialog()), await p.dialog());
+    t.ok('the list says that it is empty', /No muted accounts/.test(await p.dialog()), await p.dialog());
     await p.go('/clips');
     t.ok('their clip is back', await p.until(p.has(`clip of ${BAD.name}`), 30000));
     await p.go(`/live/${BAD.npub}`);
@@ -288,7 +288,7 @@ try {
   await p.until(`!!document.querySelector('${blockSel(GOOD)}')`, 30000);
   await p.press(blockSel(GOOD));
   await wait(300);
-  await p.answer('block');
+  await p.answer('mute');
   t.ok('blocked with no account', await p.until(`!!document.querySelector('[data-blocked-notice]')`, 5000));
   await p.js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(ME.npub)}); localStorage.setItem('bmb:signer', 'nip07'); return 1; })()`);
   await p.go('/');
@@ -296,7 +296,7 @@ try {
   t.ok('the feed shows the other people', await p.until(`${p.has(`a note by ${BAD.name}`)} && ${p.has(`a note by ${ME.name}`)}`, 60000));
   await wait(3000);
   t.ok('the person blocked before the sign-in is still hidden', !(await p.js(p.has(`a note by ${GOOD.name}`))));
-  t.equal('no BLOCK on the viewer\'s own note', await p.js(`document.querySelectorAll('${blockSel(ME)}').length`), 0);
+  t.equal('no MUTE on the viewer\'s own note', await p.js(`document.querySelectorAll('${blockSel(ME)}').length`), 0);
   await p.press(blockSel(BAD));
   await p.until('!!document.querySelector("[role=dialog]")', 5000);
   const said = await p.dialog();
@@ -307,7 +307,7 @@ try {
   t.equal('Cancel signed no mute list', p.signs.filter((k) => k === 10000).length, 0);
   await p.press(blockSel(BAD));
   await wait(300);
-  await p.answer('block');
+  await p.answer('mute');
   t.ok('hidden at once', await p.until(`!${p.has(`a note by ${BAD.name}`)}`, 3000));
   for (let i = 0; i < 100 && !muteLists().length; i++) await wait(200);
   await wait(1500);
@@ -320,13 +320,13 @@ try {
   await p.go(`/npub/${GOOD.npub}`);
   await p.until(`!!document.querySelector('[data-blocked-notice]')`, 30000);
   await p.press('[data-blocked-notice] button');
-  t.ok('UNBLOCK of the device\'s block shows their page', await p.until(`!document.querySelector('[data-blocked-notice]') && ${p.has(`a note by ${GOOD.name}`)}`, 30000));
+  t.ok('UNMUTE of the device\'s mute shows their page', await p.until(`!document.querySelector('[data-blocked-notice]') && ${p.has(`a note by ${GOOD.name}`)}`, 30000));
   await wait(4000);
   t.equal('...and signs nothing', p.signs.filter((k) => k === 10000).length, signed);
   await p.go('/');
   await p.until(`!!document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`, 60000);
   await p.press('button[aria-haspopup="menu"][aria-label^="Account:"]');
-  t.ok('the account menu has Blocked accounts, with one person', await p.until(`/Blocked accounts[\\s\\S]*1 account/.test(document.querySelector('[data-menu-row="muted"]')?.innerText ?? '')`, 15000));
+  t.ok('the account menu has Muted accounts, with one person', await p.until(`/Muted accounts[\\s\\S]*1 account/.test(document.querySelector('[data-menu-row="muted"]')?.innerText ?? '')`, 15000));
   t.equal('no exception and no hydration mismatch', p.errors, []);
   await p.browser.close();
   }
@@ -366,7 +366,7 @@ try {
   const p = await open('who');
   await p.size(true);
   const short = (x) => `npub1${x.npub.slice(5, 8)}`;
-  /** The question's text after a press on the BLOCK of the card or row that holds `text`. */
+  /** The question's text after a press on the MUTE of the card or row that holds `text`. */
   const ask = async (sel) => {
     // Not while the last question closes, and not while the page still moves its cards: `press`
     // measures the button and then clicks that place, and a miss opens no question.
@@ -393,7 +393,7 @@ try {
   await p.answer('cancel');
   await wait(300);
   said = await ask(blockSel(MALLORY));
-  t.ok('a claimed host: the question names the publisher', said.toLowerCase().includes(`block ${MALLORY.name}?`) && said.includes(short(MALLORY)), said);
+  t.ok('a claimed host: the question names the publisher', said.toLowerCase().includes(`mute ${MALLORY.name}?`) && said.includes(short(MALLORY)), said);
   await p.answer('cancel');
   await wait(500); // the window steps back in the history as it closes, which would cancel the load
 
@@ -401,7 +401,7 @@ try {
   t.ok('the chat shows the signed zap', await p.until(p.has(`zap words of ${HOSTED.name}`), 60000));
   await wait(1500); // the relay sends both receipts in one answer
   t.ok('…and no row for the one that nobody signed', !(await p.js(p.has(`forged words ${RUN}`))));
-  t.equal('the signed zap offers BLOCK, and no control names the person the other one claims', await p.js(`[${JSON.stringify(blockSel(HOSTED))}, ${JSON.stringify(blockSel(VICTIM))}].map((s) => document.querySelectorAll(s).length)`), [1, 0]);
+  t.equal('the signed zap offers MUTE, and no control names the person the other one claims', await p.js(`[${JSON.stringify(blockSel(HOSTED))}, ${JSON.stringify(blockSel(VICTIM))}].map((s) => document.querySelectorAll(s).length)`), [1, 0]);
 
   const plays = `[...document.querySelectorAll('audio, video')].some((m) => !m.paused && m.currentTime > 0)`;
   const claimed = `/stream/${nip19.naddrEncode({ kind: 30311, pubkey: MALLORY.pk, identifier: 'claimed' })}`;
@@ -421,11 +421,11 @@ try {
   t.ok('it goes on playing in the bar', await p.js(plays));
   await p.press(blockSel(MALLORY));
   await wait(300);
-  t.ok('its publisher is blocked while it plays', await p.answer('block'));
+  t.ok('its publisher is blocked while it plays', await p.answer('mute'));
   t.ok('...and it stops', await p.until(`!(${plays})`, 5000));
   await p.go(claimed);
-  t.ok('its address says that they are blocked, and carries UNBLOCK', await p.until(`!!document.querySelector('[data-blocked-notice="${MALLORY.pk}"]')`, 30000));
-  t.ok('…with the npub of the person that UNBLOCK takes off the list',
+  t.ok('its address says that they are muted, and carries UNMUTE', await p.until(`!!document.querySelector('[data-blocked-notice="${MALLORY.pk}"]')`, 30000));
+  t.ok('…with the npub of the person that UNMUTE takes off the list',
     await p.js(`document.querySelector('[data-blocked-notice]').textContent.includes(${JSON.stringify(nip19.npubEncode(MALLORY.pk).slice(-6))})`));
   await p.go(`/live/${VICTIM.npub}`);
   await wait(9000);

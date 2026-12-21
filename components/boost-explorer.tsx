@@ -307,7 +307,7 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
         <CopyLinkButton url={shareUrl} title="Copy link to this boost history" />
       </header>
       {subjectMuted && (
-        <BlockedNotice pubkey={pubkey}>You blocked this person, so what they post is hidden in this app.</BlockedNotice>
+        <BlockedNotice pubkey={pubkey}>You muted this person, so what they post is hidden in this app.</BlockedNotice>
       )}
 
       {/* First, because it is short and it is what this person MADE; it renders
@@ -339,7 +339,7 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
         err={sent.err}
         emptyMessage={
           subjectMuted
-            ? 'you have blocked this npub, so its own boosts are hidden here. Unblock to see them.'
+            ? 'you have muted this npub, so its own boosts are hidden here. Unmute to see them.'
             : 'no boosts from this npub surfaced from these relays — see the note above.'
         }
         onRefresh={sent.refresh}

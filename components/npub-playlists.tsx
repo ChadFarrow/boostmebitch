@@ -158,7 +158,7 @@ function NpubPlaylistsSection({ pubkey, npub, muted }: { pubkey: string; npub: s
             )}
             {muted && feeds.length > 0 ? (
               <p className="text-sm text-muted">
-                you have blocked this npub, so its playlists are hidden here. Unblock to see them.
+                you have muted this npub, so its playlists are hidden here. Unmute to see them.
               </p>
             ) : feeds.length > 0 ? (
               <PodcastResults

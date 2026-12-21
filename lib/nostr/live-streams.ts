@@ -36,7 +36,7 @@ export function streamHostPubkey(stream: NostrLiveStream): string {
 }
 
 /**
- * The key that a BLOCK on this broadcast is about. The host, but only when the
+ * The key that a MUTE of this broadcast is about. The host, but only when the
  * event speaks for them: with standing `other`, anybody can write a stranger's
  * key in the `p` tag, and a block would put that stranger in the viewer's signed
  * mute list and leave the author of the broadcast alone.

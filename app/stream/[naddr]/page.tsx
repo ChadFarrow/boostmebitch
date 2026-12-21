@@ -106,7 +106,7 @@ export default function StreamPage() {
       }
     })();
     return () => { cancelled = true; };
-    // `blocked`: UNBLOCK runs the read again, and a block stops one still running.
+    // `blocked`: UNMUTE runs the read again, and a block stops one still running.
   }, [naddr, blocked, play, setPlayerExpanded]);
 
   // When the user collapses the fullscreen player (← back / ✕), leave this
@@ -139,7 +139,7 @@ export default function StreamPage() {
       >
       {blocked ? (
         <>
-          <BlockedNotice pubkey={hostBlocked ? by.host : by.publisher}>You blocked this host, so their broadcast is hidden in this app.</BlockedNotice>
+          <BlockedNotice pubkey={hostBlocked ? by.host : by.publisher} who="HOST">You muted this host, so their broadcast is hidden in this app.</BlockedNotice>
           <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>
         </>
       ) : status === 'notfound' ? (

@@ -51,7 +51,7 @@ export function clipDrifted(clip: Pick<StoredClip, 'durationSec'>, episode: Epis
 
 export function ClipView({ clip }: { clip: StoredClip }) {
   const blocked = useBlocked(clip.ownerPubkey);
-  if (blocked) return <BlockedNotice pubkey={clip.ownerPubkey}>You blocked the person who made this clip.</BlockedNotice>;
+  if (blocked) return <BlockedNotice pubkey={clip.ownerPubkey} who="MAKER">You muted the person who made this clip.</BlockedNotice>;
   return <ClipPage clip={clip} />;
 }
 
@@ -175,7 +175,9 @@ function ClipPage({ clip }: { clip: StoredClip }) {
             pubkey={clip.ownerPubkey}
             name={makerCredit(makers?.get(clip.ownerPubkey), clip.ownerName)?.name ?? 'this clip’s maker'}
             className="self-start min-h-11 sm:min-h-6 text-xs text-muted hover:text-stop"
-          />
+          >
+            ⊖ mute maker
+          </BlockButton>
         </div>
       </div>
 

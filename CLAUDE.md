@@ -45,6 +45,8 @@ These docs hold the "this shipped broken once" reasoning that is not in the code
 - **`SITE_NOSTR_SK` — a DIFFERENT KEY PER DEPLOY, its npub pinned as `BRAND.siteNpub`.** It signs a signed-out or Anonymous boost note, so one shared key puts the other brand's name and nip05 on every family-friendly note. `scripts/publish-site-profile.mjs` refuses a key that does not derive the active brand's npub. **Vercel stores both as *sensitive*, which nothing can read back** — the owner types each into `.env.local` / `.env.buddy.local`; never ask for one in chat.
 - **`BRAND.iconDir`** — its `icon-512.png` is also the site kind:0 `picture`, the TWA `iconUrl` and the Zapstore icon, so a rename blanks the site's avatar on every client until `publish:site-profile` runs again. → [`brand/README.md`](brand/README.md)
 
+**The user reads "Mute" (a person), never "Block"** (Chad, 2026-12-21; `docs/nostr.md`).
+
 **`lib/brand.ts` is an import-free leaf and must stay one**; it holds `DEFAULT_SENDER_NAME` and `resolveSenderName`. → [`docs/money-boosts.md`](docs/money-boosts.md)
 
 **Three things are deliberately NOT per-brand, and each would destroy data if branded.** The kind:30078 d-tags `boostmebitch:wallet:spark`, `boostmebitch:wallet:nwc` and `boostmebitch:settings` are addressable at the **user's** pubkey, so one person using both deploys opens ONE wallet backup; branding them points the new deploy at an address nothing ever wrote, and every backup reads back as *"No backup found on Nostr for this account"* — intact, unreachable, reported as never having existed. The `bmb:*` `localStorage` prefix stays too.
@@ -64,7 +66,6 @@ npm run dev / build / start / lint
 **They are PURE-FUNCTION pins, and the wiring BETWEEN them is where this repo's bugs live.** No `check:*` sees a cycle that never decrypts, a planner answering "nothing changed" about a half it could not read, or a hydrator recording a baseline for a publish it refused: all three shipped on one branch and were found only by driving the real app against a real signer and relay — `npm run e2e:favorites`. Reach for it when a change spans modules.
 
 **`services/nostr-index` has its own checks and this repo's `check:*` do not run them** — `cd services/nostr-index && npm run typecheck && DATABASE_URL=... npm run verify`. → [`docs/nostr-index.md`](docs/nostr-index.md)
-
 
 **`npm run check:claudemd`** guards this file's size and completeness (budget in the script), and **`check:conformance`** runs the spec's 32 vectors against the favorites merge (needs `../PC20-Nostr` or `PC20_NOSTR_DIR`). Neither pins a pure function. **`npm run check` runs every `check:*`** (conformance reported, never gating); **run it with typecheck/lint/build before shipping.**
 
@@ -221,11 +222,11 @@ Everything else lives in `localStorage` and is never sent server-side.
 
 ## Styling tokens
 
-Custom palette in `tailwind.config.ts` — don't introduce new colors without adding them here: `ink` (page bg), `bone` (primary fg), `bolt` (Lightning yellow; `text-bolt` reads `--bolt-fg`), `on-bolt` (text on a bolt fill), `nostr` (magenta), `muted` (secondary), `line` (borders), `nick-0`…`nick-9` (IRC names, `nickColor`), `stop` (the red X of `/admin`'s DeMu list, and every download error and RETRY — `red-400` is about 2.6:1 on the light theme). Fonts: `font-display` (Bricolage Grotesque), `font-mono` (JetBrains Mono).
+Palette in `tailwind.config.ts` — add a new color here first: `ink` (page bg), `bone` (primary fg), `bolt` (Lightning yellow; `text-bolt` reads `--bolt-fg`), `on-bolt` (text on a bolt fill), `nostr` (magenta), `muted` (secondary), `line` (borders), `nick-0`…`nick-9` (IRC names, `nickColor`), `stop` (the red X of `/admin`'s DeMu list, and every download error and RETRY — `red-400` is about 2.6:1 on the light theme). Fonts: `font-display` (Bricolage Grotesque), `font-mono` (JetBrains Mono).
 
 **Fonts are loaded by `next/font` in `app/layout.tsx` and reached through `var(--font-display)` / `var(--font-mono)` — never name the family literally, and NEVER add an `@import` to `app/globals.css`**: an `@import` serializes the critical path four hops across three origins, and a literal family name bypasses the size-adjusted fallback that stops `display: swap` shifting layout. Three places move together: the two `next/font` calls in `app/layout.tsx`, `fontFamily` in `tailwind.config.ts`, and the two raw declarations in `globals.css`.
 
-Reusable element classes — `.card`, `.btn`, `.btn-bolt`, `.btn-ghost`, `.btn-mini`, `.btn-inline`, `.tile`, `.input`, `.stamp`, `.headline`, `.seek` — are defined in `app/globals.css`. Read that before inventing new ones.
+Reusable element classes — `.card`, `.btn`, `.btn-bolt`, `.btn-ghost`, `.btn-mini`, `.btn-inline`, `.tile`, `.input`, `.stamp`, `.headline`, `.seek` — are in `app/globals.css`: read it first.
 
 ## Conventions worth keeping
 

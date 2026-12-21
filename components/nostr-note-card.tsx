@@ -445,7 +445,7 @@ function NoteCardImpl({
 
   const blockControl = (
     <BlockButton pubkey={note.pubkey} name={name} className="text-muted hover:text-stop">
-      ⊖ block
+      ⊖ mute
     </BlockButton>
   );
 
