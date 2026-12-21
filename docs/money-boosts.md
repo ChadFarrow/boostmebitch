@@ -81,7 +81,7 @@ The `⚡ BOOST N TRACKS` button on each episode row (`components/lists.tsx`) ope
 2. **PI's `/episodes/byguid` requires `podcastguid`** — lowercase. `feedGuid`/`feedid` are silently rejected with "This call requires either a valid feedid, feedurl or podcastguid argument".
 3. **Fallback to RSS chain** (`lib/musicl-resolver.ts:resolveRemoteItemFromRss`) when PI returns "Episode not found". Server-side, two cases: an album feed → find the `<item>` with matching `<guid>`, extract `<podcast:value>` (or channel-level); a publisher feed (`<podcast:medium>publisher`) → walk `<podcast:remoteItem feedUrl>` entries, fetch each album feed in parallel, return the first match. 5-min in-memory cache keyed on feed URL, 5 s `AbortSignal.timeout` per fetch. **Without this fallback ~50% of music-podcast tracks fail to resolve**, because PI doesn't index every album feed.
 
-**Modal-side filtering.** Splits whose remote items didn't resolve to a value block are dropped; the header reads `Tracks (N of M — K unresolved)` when there's a gap. Remaining gaps are host-RSS authoring problems (stale feedGuid, no feedUrl hint, feed not in PI) and are unrecoverable from the client.
+**Modal-side filtering.** Splits whose remote items didn't resolve to a value block are dropped; the header reads `Tracks (N of M — K unresolved)` when there's a gap. Remaining gaps are host-RSS authoring problems (no feedUrl hint, feed not in PI) and are unrecoverable from the client. A stale feedGuid is recovered only when `RENUMBERED_ALBUMS` has a row for it ([`feeds.md`](feeds.md), "An album whose feed got a new guid").
 
 **Per-track payment loop (`BoostAllModal.go()`):**
 

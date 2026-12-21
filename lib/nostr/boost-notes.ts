@@ -62,7 +62,7 @@ interface PublishArgs {
    * its tags.
    */
   track?: {
-    split: Pick<ValueTimeSplit, 'title' | 'artist' | 'remoteItem'>;
+    split: Pick<ValueTimeSplit, 'title' | 'artist' | 'remoteItem' | 'parentFeedGuid'>;
     results: BoostResult[];
   };
   /**

@@ -35,7 +35,7 @@ import { escapeHtmlAttr, safeUrlAttr } from './safe-url-attr';
 import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace } from './util';
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
-import { closedService, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, type RedirectHop } from './moved-feeds';
+import { closedService, isRenumberedAlbum, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, renumberedAlbum, type RedirectHop } from './moved-feeds';
 import { DEMU_DELTA_EVERY_MS, DEMU_DELTA_WINDOW_MS, demuCopiesToHide, demuCopyCandidates, demuDeltaMerge, demuDeltaPick, demuItemValueGaps, demuPlatformOf, demuRosterFromPi, demuRowFromPiFeed, demuValueGaps, hasValueBlock, isDemuFeed, keepForDemu, looseName, NEW_MUSIC_MAX, NEW_MUSIC_NEEDS_VALUE, NEW_MUSIC_WINDOW, newMusicRows, newMusicStep, newMusicWindow, newMusicWithDemu, withCoverFallback, withGenMarks } from './demu';
 import { DEMU_CLOCK_FEEDS, DEMU_CLOCK_ROWS, demuClock, demuDatesInHand, demuKnownIn, demuKnownKey, demuKnownOut, demuNewness, demuOlderRecords } from './demu-new';
 import type { DemuClockPoint, DemuTrackRow } from './demu-new';
@@ -3320,7 +3320,13 @@ async function resolveOneSplit(split: ValueTimeSplit): Promise<ValueTimeSplit> {
   // Podcast Index is the DIRECTORY here: the track's title and art, and the feed
   // URL. The payee only ever comes from the feed. A throw here is how
   // `resolveValueTimeSplits`' probe learns that PI is down.
-  const ep = await getEpisodeByGuid(split.remoteItem.feedGuid, split.remoteItem.itemGuid);
+  //
+  // An album whose feed has a new guid is asked for under that one, and never
+  // under the old: Podcast Index holds nothing there, so whoever publishes a feed
+  // with that guid tomorrow would be paid for the song. `RENUMBERED_ALBUMS`.
+  const renumbered = renumberedAlbum(split.remoteItem.feedGuid);
+  const feedGuid = renumbered?.now ?? split.remoteItem.feedGuid;
+  const ep = await getEpisodeByGuid(feedGuid, split.remoteItem.itemGuid);
   // The track's own length, on EVERY way out below. It is independent of whether
   // the item could be paid: an item PI holds with no value block still has a
   // length, and a song still plays at 1× (`musicHoldSpans`, lib/util.ts).
@@ -3334,6 +3340,9 @@ async function resolveOneSplit(split: ValueTimeSplit): Promise<ValueTimeSplit> {
     // The song's lyrics, out of the same record (`ValueTimeSplit.transcriptUrl`).
     // No extra read: PI's episode record carries its transcript already.
     ...(ep?.transcriptUrl ? { transcriptUrl: ep.transcriptUrl, transcriptType: ep.transcriptType } : {}),
+    // `remoteItem` stays as the show wrote it: streaming finds a resolved window
+    // by that pair (`trackBucket`), so a new guid there would pay the show.
+    ...(renumbered && ep ? { parentFeedGuid: renumbered.now } : {}),
   };
   // The RSS chain covers two more cases on top of the ordinary one:
   //   1. PI knows the feed but hasn't crawled the specific item
@@ -3342,12 +3351,14 @@ async function resolveOneSplit(split: ValueTimeSplit): Promise<ValueTimeSplit> {
   //      actual album feed URLs we need to fetch.
   try {
     const feedRes = await pi<any>(
-      `/podcasts/byguid?guid=${encodeURIComponent(split.remoteItem.feedGuid)}`,
+      `/podcasts/byguid?guid=${encodeURIComponent(feedGuid)}`,
     );
     // An album on a closed host is read from its live same-guid copy, so the
     // payee comes from the RSS that still answers (Chad, 2026-11-14: payment
     // follows the switch). The dead feed answers 410 and pays no one.
     const feed = await preferLiveTwin(Array.isArray(feedRes.feed) ? feedRes.feed[0] : feedRes.feed);
+    // Not that artist's album any more: nothing of it is used, name included.
+    if (renumbered && !isRenumberedAlbum(renumbered, feed)) return split;
     const feedUrl: string | undefined = feed?.url;
     if (!feedUrl) return named;
     const rss = await resolveRemoteItemFromRss(feedUrl, split.remoteItem.itemGuid);
@@ -3369,10 +3380,11 @@ async function resolveOneSplit(split: ValueTimeSplit): Promise<ValueTimeSplit> {
       // says "known unresolvable" — which is a different claim from the
       // `undefined` that case 1 leaves behind, where the guid is correct and
       // only PI's crawl is behind. See ValueTimeSplit.parentFeedGuid.
-      parentFeedGuid: rss.viaPublisher ? rss.albumFeedGuid ?? null : undefined,
+      parentFeedGuid: rss.viaPublisher ? rss.albumFeedGuid ?? null : renumbered?.now,
     };
   } catch {
-    return named;
+    // Before the artist check answered, a renumbered album has proved nothing.
+    return renumbered ? split : named;
   }
 }
 

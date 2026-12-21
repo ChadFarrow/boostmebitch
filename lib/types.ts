@@ -91,8 +91,10 @@ export interface ValueTimeSplit {
    *   - `undefined` — nothing learned. Fall back to `remoteItem.feedGuid`; a
    *     favorite recorded against it may be a placeholder until Podcast Index
    *     crawls the item, which is ordinary and self-healing.
-   *   - a string — the real album guid, recovered by walking a publisher feed.
-   *     Use it in place of `remoteItem.feedGuid`.
+   *   - a string — the real album guid: recovered by walking a publisher feed,
+   *     or the album's guid of today when its feed changed it
+   *     (`RENUMBERED_ALBUMS`, lib/moved-feeds.ts). Use it in place of
+   *     `remoteItem.feedGuid`.
    *   - `null` — the host's `feedGuid` points at a PUBLISHER feed and the album
    *     it led to declares no guid of its own. There is no resolvable parent to
    *     record, so no favorite may be offered: `/episodes/byguid` needs a real

@@ -5605,6 +5605,23 @@ export function trackSharePct(remotePercentage: number | undefined, hostHasRecip
 }
 
 /**
+ * The feed a BOOST names for the track it pays: `remote_feed_guid` on every leg,
+ * and the note's tag.
+ *
+ * The feed the track is really in when resolution learned it (`parentFeedGuid`),
+ * else the one the show wrote. An old show can name an album by a feed guid that
+ * opens nothing today (`RENUMBERED_ALBUMS`, lib/moved-feeds.ts), and the artist's
+ * tools look the song up by what this says. Streaming's `paymentIds` reads the
+ * same field; `null` ("known unresolvable") keeps the show's guid here, as a boost
+ * always did.
+ */
+export function boostedFeedGuid(
+  split: Pick<ValueTimeSplit, 'remoteItem' | 'parentFeedGuid'> | null | undefined,
+): string | undefined {
+  return split?.parentFeedGuid ?? split?.remoteItem?.feedGuid;
+}
+
+/**
  * What a boost note says about the TRACK a boost paid — its title and artist,
  * which `boostSentence` puts in the note's one sentence, and the track's NIP-73
  * identifiers — or `null` when it says nothing.
@@ -5660,7 +5677,7 @@ function noteTrackGuid(g: string | undefined, already: string | undefined): stri
 }
 
 export function boostNoteTrack(args: {
-  split: Pick<ValueTimeSplit, 'title' | 'artist' | 'remoteItem'> | null | undefined;
+  split: Pick<ValueTimeSplit, 'title' | 'artist' | 'remoteItem' | 'parentFeedGuid'> | null | undefined;
   trackResults: Pick<BoostResult, 'ok' | 'sats'>[];
   /** The guids the note already tags as its show and its episode. */
   showGuid?: string;
@@ -5672,7 +5689,7 @@ export function boostNoteTrack(args: {
   const title = noteTrackText(split.title);
   let artist = noteTrackText(split.artist);
   if (artist.toLowerCase() === title.toLowerCase()) artist = '';
-  const feedGuid = noteTrackGuid(split.remoteItem?.feedGuid, args.showGuid);
+  const feedGuid = noteTrackGuid(boostedFeedGuid(split), args.showGuid);
   const itemGuid = noteTrackGuid(split.remoteItem?.itemGuid, args.episodeGuid);
   if (!title && !feedGuid && !itemGuid) return null;
   return {
