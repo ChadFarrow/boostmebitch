@@ -179,8 +179,8 @@ const READ_AGAIN_MS = [2_000, 8_000];
 
 /** The newest run. An older one that still waits for a relay or a signer sends nothing. */
 let latestRun = 0;
-/** The date of the newest event signed here: on a tie the relays keep the lower id. */
-let lastDate = 0;
+/** The date of the newest event signed here, per account: on a tie the relays keep the lower id. */
+const lastDate = new Map<string, number>();
 
 /**
  * Bring this device and the copy on Nostr together: at a page load or sign-in ('load'),
@@ -209,6 +209,8 @@ export async function hydrateSettings(identity: NostrIdentity, why: 'load' | 'on
   const { npub } = identity;
   const mayOpen = unattendedDecryptOk();
   if (why === 'load' && !mayOpen && syncOn(npub)) return;
+  // A timer of the account that left: it must not stop the run of the one signed in now.
+  if (storage.npub.get() !== npub) return;
   const run = ++latestRun;
   if (!mayAsk(npub)) return;
   const privacyBefore = favPrivacyOf(npub);
@@ -284,12 +286,13 @@ async function sendSettings(
   // same JSON to the reader and no `?` on the wire (lib/nostr/amber-safe-text.ts).
   const content = await encryptForOwner(pubkey, requireNip44(), escapeJsonForAmber(JSON.stringify(next)));
   await stopIfOld();
-  lastDate = Math.max(Math.floor(Date.now() / 1000), copyAt + 1, lastDate + 1);
+  const date = Math.max(Math.floor(Date.now() / 1000), copyAt + 1, (lastDate.get(npub) ?? 0) + 1);
+  lastDate.set(npub, date);
   const { event } = assertPublished(
     await signAndPublish(
       {
         kind: SETTINGS_KIND,
-        created_at: lastDate,
+        created_at: date,
         tags: [['d', SETTINGS_D_TAG]],
         content,
       },
