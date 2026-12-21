@@ -1,7 +1,7 @@
 'use client';
 
 // /admin › Nostr playlists: the moderation list of Nostr-only playlists (kind
-// 30333). There is no row to delete, so moderation is a read filter: one kind
+// 32333). There is no row to delete, so moderation is a read filter: one kind
 // 30078 per moderator, signed by THAT moderator's own signer here (D4); the site
 // key and the server sign nothing (spec, "Moderation without the database").
 //

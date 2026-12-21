@@ -11,6 +11,7 @@ import {
   SpamReplies,
   useSpamReplyIds,
 } from '@/lib/nostr';
+import { HOME_FEED_PAUSE_MS } from '@/lib/nostr/feed-pause';
 import { episodeRefOf, useNoteMeta } from '@/lib/use-note-meta';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
@@ -40,6 +41,7 @@ export function GlobalNostrFeed() {
     // One request for the notes, their replies, quoted events and author
     // profiles. Runs alongside the relay pass, never instead of it.
     indexFetcher: indexedGlobalNotes,
+    revisitPauseMs: HOME_FEED_PAUSE_MS,
   });
   // Show + episode titles for every note's NIP-73 guids. Shared with the boost
   // explorer, which needs the same probe-first-then-batch PI resolution.

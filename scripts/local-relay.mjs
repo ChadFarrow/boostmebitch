@@ -211,7 +211,9 @@ export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, l
   // `close` stops new connections only: `ws` keeps every open socket alive.
   // `kill` also ends those, so a page then reaches no relay at all.
   const kill = () => { for (const c of wss.clients) c.terminate(); wss.close(); };
-  return { events, close: () => wss.close(), kill, ready };
+  // `drop` ends the open sockets and keeps listening: a network that came back.
+  const drop = () => { for (const c of wss.clients) c.terminate(); };
+  return { events, close: () => wss.close(), kill, drop, ready };
 }
 
 // --- CLI ---------------------------------------------------------------------

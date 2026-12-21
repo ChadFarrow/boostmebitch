@@ -17,7 +17,7 @@ import {
 } from './keysend-lookup';
 import { storeBoostMetadata, boostboxIdFromUrl } from './boostbox';
 import { storage } from '@/lib/storage';
-import { payInOrder, recipientOrder, isLnAddressRecipient, splitSats, stoppedLeg, legLogFields, railWhenUnnamed } from '@/lib/util';
+import { payInOrder, recipientOrder, isLnAddressRecipient, splitSats, stoppedLeg, legLogFields, railWhenUnnamed, sparkFeeCap } from '@/lib/util';
 import { logPlayback } from '@/lib/playback-log';
 import { bolt11AmountMsat, bolt11PaymentHash } from './bolt11';
 import { STAMP_MAX_FEE_SATS } from '@/lib/site-stamp';
@@ -212,8 +212,10 @@ async function payLnurl(
       if (paymentHash) noteUnanswered(e, { paymentHash, resend: { kind: 'invoice', invoice } });
       throw e;
     }
-  } else if (rail === 'spark') preimage = await sparkPayInvoice(invoice);
-  else preimage = await weblnPayInvoice(invoice);
+  } else if (rail === 'spark') {
+    // 'auto' and 'stream' are the two unattended actions (`streamAction`).
+    preimage = await sparkPayInvoice(invoice, sparkFeeCap(sats, boostagram.action !== 'boost'));
+  } else preimage = await weblnPayInvoice(invoice);
   return {
     recipient,
     sats,

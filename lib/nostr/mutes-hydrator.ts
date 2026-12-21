@@ -163,6 +163,14 @@ export async function hydrateMutes(
   // stayed shut again — the button worked and could not stick.
   const reopened = privateHalfAlreadyOpened(muteEvent, cached);
 
+  // This device holds private entries that no relay has: its signer could not
+  // encrypt them (`publishMuteList`). The account menu says so from the first load.
+  const keptHere = storage.muted.keptHere(identity.npub)
+    && (cached.privatePubkeys.length > 0 || cached.privateOtherTags.length > 0);
+  if (keptHere && useApp.getState().mutesKeptHere !== identity.pubkey) {
+    useApp.setState({ mutesKeptHere: identity.pubkey });
+  }
+
   const nostrNewer = muteEvent.updatedAt >= cached.updatedAt;
   if (nostrNewer) {
     // A private section we could not read must NOT take the cached one down
@@ -193,7 +201,17 @@ export async function hydrateMutes(
           // longer there, and the claim must not survive into the next cycle.
           knownPrivateContent: reopened ? cached.knownPrivateContent : undefined,
         }
-      : muteEvent;
+      : keptHere
+        // THE RELAYS DO NOT HAVE THESE. The signer could not encrypt them, so
+        // `publishMuteList` left them out of the copy that is now newer, and taking
+        // that copy as it is would drop them with nothing said. Keep them beside
+        // whatever the relays' private half decoded to.
+        ? {
+            ...muteEvent,
+            privatePubkeys: [...new Set([...muteEvent.privatePubkeys, ...cached.privatePubkeys])],
+            privateOtherTags: unionTags(muteEvent.privateOtherTags, cached.privateOtherTags),
+          }
+        : muteEvent;
     storage.muted.set(identity.npub, adopted);
     setMutes(adopted);
     // REPORT ON THE RESOLVED STATE, not on the raw read. `adopted` is what the
@@ -222,8 +240,10 @@ export async function hydrateMutes(
       privateCipher: muteEvent.privateCipher ?? cached.privateCipher,
       // Named by hand like every other field here, and for the same reason the
       // comment above gives about `privateCipher`: one this object forgets is
-      // dropped on every reload.
-      knownPrivateContent: reopened ? cached.knownPrivateContent : undefined,
+      // dropped on every reload. Without a reopen, the bytes this read decoded
+      // itself (a plaintext half, or one the signer just opened): they are what
+      // the relays hold now, and a signer with no cipher carries them as they are.
+      knownPrivateContent: reopened ? cached.knownPrivateContent : muteEvent.knownPrivateContent,
       updatedAt: cached.updatedAt,
     };
     storage.muted.set(identity.npub, merged);
@@ -293,6 +313,11 @@ function openWhenSignerReturns(identity: NostrIdentity): void {
  * asked and it did not open, which is worth a retry and may mean this signer
  * does not implement the cipher the list is written in.
  */
+function unionTags(a: string[][], b: string[][]): string[][] {
+  const seen = new Set(a.map((t) => JSON.stringify(t)));
+  return [...a, ...b.filter((t) => !seen.has(JSON.stringify(t)))];
+}
+
 function reportPrivateHalf(read: MuteListState, decryptPrivate: boolean): void {
   const setMutesSync = useApp.getState().setMutesSync;
   if (!read.unreadablePrivateContent) {
