@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { notFound } from 'next/navigation';
 import { AdminShell } from '@/components/admin/admin-shell';
-import { adminPageOn, adminSectionsHere } from '@/lib/admin-gate';
+import { adminCollecting, adminPageOn, adminSectionsHere } from '@/lib/admin-gate';
 import { BRAND } from '@/lib/brand';
 
 // The admin dashboard: a place of its own, not a page of the listener site (Chad,
@@ -21,7 +21,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   if (!adminPageOn()) notFound();
   return (
     <>
-      <AdminShell sections={adminSectionsHere()} />
+      <AdminShell sections={adminSectionsHere()} collecting={adminCollecting()} />
       {children}
     </>
   );
