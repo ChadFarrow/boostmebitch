@@ -55,6 +55,7 @@ import './no-public-relays.mjs';
 import {
   claimsHeldHere,
   privateStillHere,
+  splitKnownPrivate,
   withoutPrivateClaims,
   EMPTY_BASELINE,
   EMPTY_LOCAL,
@@ -3442,7 +3443,7 @@ section('An emptied private half does not delete what this device still holds');
 
   // The hydrator's own steps, from the wire: both halves merged, then planned.
   const cycle = ({ wire = emptied, privWire = null, content = '', held = held5, mode = 'private',
-    base = baseline, unreadable = false, confirm, withdraw = false, exists = true } = {}) => {
+    base = baseline, unreadable = false, confirm, withdraw = false, exists = true, answered = 3, asked = 3, saw = true } = {}) => {
     const all = groupLocalFavorites(held);
     const pubLocal = mode === 'private' || withdraw ? EMPTY_LOCAL : all;
     const privLocal = mode === 'private' && !withdraw ? all : EMPTY_LOCAL;
@@ -3457,7 +3458,7 @@ section('An emptied private half does not delete what this device still holds');
         merged, readTags: wire, exists, trustworthy: true, local: pubLocal, mode,
         privateMerged, readPrivateTags: readPrivTags, readContent: content, privateUnreadable: unreadable,
         privateLocal: privLocal, held: withdraw ? EMPTY_LOCAL : all, emptyIsIntentional: withdraw,
-        withdraw, previousBaseline: base, absence: { answered: 3, asked: 3 }, sawList: true,
+        withdraw, previousBaseline: base, absence: { answered, asked }, sawList: saw,
         removalConfirmed: confirm,
       }),
     };
@@ -3581,6 +3582,48 @@ section('An emptied private half does not delete what this device still holds');
   check('an answer in the dialog drops the mark and the claims of held entries only', chose,
     { feeds: [], items: [], privateFeeds: [showId(F_NEW)], privateItems: [] });
   check('...and then the list goes out', cycle({ wire: rewritten, mode: 'public', base: chose }).plan.reason, 'publish');
+
+  // "Done, there is nothing to take down" is a claim about the relays. A read
+  // that missed the list, or one relay with an old version of it, cannot make it:
+  // the dialog then recorded "Not on Nostr" over entries still on the relays.
+  const gone = (o) => cycle({ withdraw: true, wire: rewritten, mode: 'public', ...o }).plan.reason;
+  check('withdraw, the list names none of ours: nothing there', gone({}), 'unchanged');
+  check('...on one relay of three: not believed', gone({ answered: 1 }), 'degraded');
+  check('...on the only relay there is: believed', gone({ answered: 1, asked: 1 }), 'unchanged');
+  check('withdraw, NO list, on a device that saw one: refused', gone({ exists: false, wire: [] }), 'create-held');
+  check('...on a device that never saw one: nothing to do', gone({ exists: false, wire: [], saw: false }), 'nothing-to-create');
+
+  // A public cycle nobody pressed for: what is known as private stays out of
+  // the public half, whether the encrypted half names it, opened, or neither.
+  const count = (l) => l.groups.reduce((n, g) => n + g.itemGuids.length + (g.favorited === false ? 0 : 1), 0) + l.loose.length;
+  const split = (base, tags = [], entries = held5) => {
+    const s = splitKnownPrivate(groupLocalFavorites(entries), base, tags);
+    return [count(s.open), count(s.hidden)];
+  };
+  check('split: all five are known as private', split(baseline), [0, 5]);
+  check('...by the mark alone too', split(after), [0, 5]);
+  check('...a new favorite is not', split(baseline, [], [...held5, { id: showId(F_NEW) }]), [1, 5]);
+  check('...nor one that the public half names already', split(baseline, [['i', showId(F_MUSIC)], ['i', itemId(I_A)]]), [2, 3]);
+  check('...and nothing is, with no private claim', split(none), [5, 0]);
+  const mixed = splitKnownPrivate(groupLocalFavorites([...held5, { id: showId(F_POD) }]), baseline, [['i', showId(F_POD)]]).open;
+  check('...a public show keeps its group, without the private episodes', mixed.groups.map((g) => [g.feedGuid, g.favorited, g.itemGuids.length]), [[F_POD, true, 0]]);
+
+  // The last public favorite is taken off, and the half with the rest did not
+  // open. The device still holds that rest, so this is not an empty store.
+  const lastPublic = (hidden) => planFavoritesPublish({
+    merged: mergeFavoritesList({ read: parseFavoritesList([...rewritten, ['i', showId(F_NEW)]]), local: EMPTY_LOCAL, baseline: { feeds: [showId(F_NEW)], items: [] } }),
+    readTags: [...rewritten, ['i', showId(F_NEW)]], exists: true, trustworthy: true, local: EMPTY_LOCAL, mode: 'public',
+    privateMerged: null, readPrivateTags: [], readContent: 'nip44:…', privateUnreadable: true, privateLocal: hidden,
+    held: hidden, emptyIsIntentional: false, previousBaseline: { ...baseline, feeds: [showId(F_NEW)] }, sawList: true,
+  });
+  const off = lastPublic(all5);
+  check('the last public one off, the rest in an unopened half: it goes out', [off.reason, off.content], ['publish', 'nip44:…']);
+  check('...but not from a store that holds nothing', lastPublic(EMPTY_LOCAL).reason, 'wholesale-delete');
+
+  // An item guid may hold the separator of a pair claim.
+  const odd = { groups: [], loose: [{ tag: ['i', itemId('a|b')] }] };
+  check('a "|" in an item guid does not lose the mark',
+    privateStillHere({ feeds: [], items: [], privateItems: [itemId('a|b')] }, none, odd), [itemId('a|b')]);
 
   // One count, one question: "remove them here" for the private entries does
   // not also approve a removal of public ones in the same pass.

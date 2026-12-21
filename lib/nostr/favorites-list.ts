@@ -620,8 +620,15 @@ function holderOf(held: LocalList): (claim: string) => boolean {
   return (claim) => ours.has(claim) || loose.has(bareClaim(claim));
 }
 
-/** The identifier a claim is about: the item of a pair, else the claim itself. */
-const bareClaim = (claim: string): string => claim.slice(claim.lastIndexOf(CLAIM_SEP) + 1);
+/**
+ * The identifier a claim is about: the item of a pair, else the claim itself. A
+ * pair splits on the FIRST separator (see `itemClaim`), and a claim that does
+ * not open with a feed is no pair: an item guid may hold a `|` of its own.
+ */
+function bareClaim(claim: string): string {
+  const at = claim.startsWith(showId('')) ? claim.indexOf(CLAIM_SEP) : -1;
+  return at < 0 ? claim : claim.slice(at + 1);
+}
 
 /**
  * The baseline for ONE cycle that covers everything this device holds: "restore
@@ -637,6 +644,58 @@ export function withoutPrivateClaims(b: FavoritesBaseline, held: LocalList): Fav
   const holds = holderOf(held);
   const gone = (ids?: string[]) => (ids ?? []).filter((id) => !holds(id));
   return { feeds: b.feeds, items: b.items, privateFeeds: gone(b.privateFeeds), privateItems: gone(b.privateItems) };
+}
+
+/**
+ * A PUBLIC CYCLE NOBODY PRESSED FOR PUTS NO KNOWN-PRIVATE ENTRY IN THE PUBLIC HALF.
+ *
+ * `hidden`: what this device holds and knows as private (a private claim, or
+ * `privateHere`) and the public half does not name. `open`: the rest. Only the
+ * second may feed the public merge; the first goes to the private one, which
+ * keeps what is there and drops nothing.
+ *
+ * Without it the whole held list feeds the public merge, where a private entry
+ * reads as a new local favorite. The mode can turn public with no press here:
+ * the setting is synced between devices, and another writer can state it. The
+ * question (`missingPrivateEntries`) covers what the list lacks; this covers
+ * what the encrypted half still holds, opened or not. An answer in the privacy
+ * dialog does not come through here.
+ *
+ * A show that is claimed only as the PARENT of a private episode counts as known
+ * too: a claim cannot tell the two apart. Its own new ♡ then waits for a press,
+ * which is the side that can be corrected.
+ */
+export function splitKnownPrivate(
+  held: LocalList,
+  baseline: FavoritesBaseline,
+  readTags: string[][],
+): { open: LocalList; hidden: LocalList } {
+  const known = new Set([
+    ...(baseline.privateFeeds ?? []), ...(baseline.privateItems ?? []), ...(baseline.privateHere ?? []),
+  ]);
+  if (known.size === 0) return { open: held, hidden: EMPTY_LOCAL };
+  const named = new Set(readTags.map(entryIdentifier));
+  const hides = (id: string, isKnown: boolean) => isKnown && !named.has(id);
+
+  const open: LocalList = { groups: [], loose: [] };
+  const hidden: LocalList = { groups: [], loose: [] };
+  for (const g of held.groups) {
+    const feed = showId(g.feedGuid);
+    const feedHidden = g.favorited !== false && hides(feed, known.has(feed));
+    const itemHidden = (guid: string) => hides(itemId(guid), claimedItem(known, itemId(guid), g.feedGuid));
+    const kept = g.itemGuids.filter(itemHidden);
+    if (!feedHidden && kept.length === 0) { open.groups.push(g); continue; }
+    const rest = g.itemGuids.filter((i) => !itemHidden(i));
+    hidden.groups.push({ ...g, favorited: feedHidden, itemGuids: kept });
+    if (rest.length > 0 || (g.favorited !== false && !feedHidden)) {
+      open.groups.push({ ...g, favorited: feedHidden ? false : g.favorited, itemGuids: rest });
+    }
+  }
+  for (const e of held.loose) {
+    const id = e.tag[1] ?? '';
+    (hides(id, known.has(id)) ? hidden : open).loose.push(e);
+  }
+  return { open, hidden };
 }
 
 /**
@@ -2906,10 +2965,23 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
     && privateSame
     && JSON.stringify(tags)
       === JSON.stringify(frameForCompare(input.readTags, statedVisibility(input.readTags)))) {
+    // A WITHDRAWAL THAT FINDS NOTHING TO TAKE DOWN is told "done", and one relay
+    // with an old version of the list says the same as a list without our
+    // entries. So it needs the answers a create needs, below.
+    if (input.withdraw && input.sawList && input.absence && !absenceConfirmed(input.absence)) {
+      return plan(false, 'degraded');
+    }
     return plan(false, 'unchanged');
   }
 
   const publicNodes = input.merged.nodes.length;
+
+  // Nor may a withdrawal end in "nothing there" because the read MISSED the
+  // list: this device's baseline is proof there was one, the entries can still
+  // be on it, and 'nothing-to-create' below would record that they are not.
+  if (input.withdraw && !input.exists && input.sawList) {
+    return plan(false, 'create-held');
+  }
 
   // Don't mint an empty event for a user who has no favorites — otherwise every
   // signed-in visitor gets a kind:10333 they never asked for.
@@ -2984,9 +3056,12 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
   // never be the silent default for a merged list — which is why
   // `mergeFavoritesList` always sets the field.
   const publicLocalFed = input.merged.localFed ?? input.merged.nodes.length;
+  // An unopened half has no merge to count, and in a public cycle this device can
+  // still hold entries of it (`splitKnownPrivate`): then the store is not empty,
+  // and the last public favorite is one the user took off.
   const privateLocalFed = input.privateMerged
     ? input.privateMerged.localFed ?? input.privateMerged.nodes.length
-    : 0;
+    : (input.privateLocal?.groups.length ?? 0) + (input.privateLocal?.loose.length ?? 0);
   if (publicLocalFed === 0 && privateLocalFed === 0 && readHadEntries && !input.emptyIsIntentional) {
     return plan(false, 'wholesale-delete');
   }

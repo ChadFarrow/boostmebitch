@@ -303,6 +303,26 @@ lets it through**. A private half that still holds other entries is no excuse
 there either, so the missing ones are counted then too. Pinned by
 `npm run e2e:favprivate` §6 and §7.
 
+**A public cycle nobody pressed for puts no known-private entry in the public
+half (`splitKnownPrivate`).** The question covers what the list LACKS. When the
+encrypted half still holds the entries, nothing is missing, and the public merge
+took them in all the same: a page load moved four of them into plaintext tags
+(measured 2026-12-21, §12). The mode can turn public with no press on this
+device, because another writer can state it and the setting is synced. So both
+callers split the held list: what a private claim or `privateHere` names, and the
+public half does not, feeds the PRIVATE merge, which keeps it; the rest feeds the
+public one. It holds whether or not the half opened. When it did not, the
+hydrator paints nothing (the paint would drop them from this device) and says the
+half was not opened, while a ♡ still publishes the public half and carries
+`content`. The planner's wipe guard counts the hidden entries, or taking off the
+last public favorite would read as an empty store. Only a press in the dialog
+moves a private half to public (`licensedPublic`). **That is narrower than the
+spec, on purpose**: there, a writer that can read both halves converges toward the
+stated mode by itself, and this app did (a ♡ in a tab opened before another writer
+changed the tag published the whole encrypted half). Only a writer that breaks the
+spec leaves that state, an `i` tag cannot be taken back, and a move that waits for
+a press loses nothing.
+
 **A press in the privacy dialog covers everything this device holds**
 (`coversHeld` in `syncFavorites`), in both directions. The switch to Private that
 the notice names is therefore the restore: with the old claims it was refused by
@@ -319,15 +339,22 @@ next load published them as tags (found by review, measured in a browser
 2026-12-21). So every baseline write goes through `storeFavoritesBaseline`, and
 `privateStillHere` moves a private claim that disappears while the entry is still
 held into `privateHere`. In a public list those are asked about like missing
-ones, whether or not the private half opened and whether or not a list exists. In
+ones, even when the private half did not open or no list exists. In
 a private list they mean nothing: the merge adds them back, encrypted. The mark
 ends when a half claims the entry again or the entry is unfavorited. Only two
 writes may bypass it: `dropBaselineIfWriteFailed`, which spreads the old value,
-and a restore from a backup, which empties the store first. And
-`withdrawThisDevice` now answers `'nothing-there'` when a trustworthy read named
-none of this device's claims, so that press ends in "Not on Nostr". The setting is
+and a restore from a backup, which empties the store first. The setting is
 synced, so another device's "Public" reaches this one without a press here; that
 is a question, not an answer (§10).
+
+**`withdrawThisDevice` answers `'nothing-there'` only with a list in hand that
+names none of this device's claims**, so that press ends in "Not on Nostr". When
+NO relay returned the list, the baseline is proof that there was one, and the
+planner answers `'create-held'`: nothing is recorded, the claims stay, and the
+dialog says that the list was not found. When fewer than `MIN_ABSENCE_ANSWERS`
+relays answered it answers `'degraded'`, because one relay can hold an old
+version. The first form of this answer covered both, and the dialog recorded "Not
+on Nostr" over entries that were still on the relays (§10).
 
 ### Testing it without touching a real relay
 
@@ -416,8 +443,9 @@ writer publishes into one half while the tag names the other.
 - **With the tag, `private → public` may move another app's entries; without
   it, it may not.** The asymmetry existed because no app could tell the user's
   intent for the whole list from the event. The tag is that intent. `syncFavorites`
-  folds the halves in that direction only when the event already says public, or
-  the user is choosing public now in an app that can read the other half.
+  folds the halves in that direction only when the user is choosing public now in
+  an app that can read the other half; a list that already says public is not
+  enough here (`splitKnownPrivate`, "An emptied private half is a question").
 - **`'off'` is local and is not on the wire.** There is no third value. Writing
   one would tell every other writer to stop on the strength of one device's
   setting.
@@ -1261,7 +1289,8 @@ finding 14): a refused move closed the dialog while the entries stayed where
 they were — for a switch to Private, in plaintext, under a control reading
 Private. A refused move now keeps the dialog open with the reason; the mode
 stays recorded (reverting it would publish the next heart under the mode the
-person left) and every later cycle retries the move.
+person left) and every later cycle retries the move to Private. A move to Public is
+made by the press only (`splitKnownPrivate`).
 
 **The dialog's "hold" is reported SYNCHRONOUSLY, before the mode is written.**
 `<FavoritesPrivacyPrompt>` closes itself once a mode exists, unless the dialog

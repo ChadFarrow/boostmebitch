@@ -305,11 +305,6 @@ export function recordFavoritesBaseline(identity: NostrIdentity, baseline: Favor
   useApp.getState().setFavoritesSync('ok');
 }
 
-const claimsPrivateHalf = (npub: string): boolean => {
-  const b = storage.favBaseline.get(npub);
-  return !!(b.privateFeeds?.length || b.privateItems?.length);
-};
-
 /**
  * The sync options for one cycle, with the private half wired in.
  *
@@ -362,11 +357,7 @@ function cycleOptionsFor(
     // request to decrypt: on Amber this refuses, parks the ciphertext, and
     // surfaces the notice with its "unlock" button. That is the intended
     // degradation, not a failure to work around here.
-    //
-    // One public-mode case asks too: this device still claims entries in the
-    // private half. Unopened, that half cannot say whether they are still in
-    // it, and one that is not would go out as a public tag.
-    purpose: purpose ?? (mode === 'private' || claimsPrivateHalf(identity.npub) ? 'unattended' : undefined),
+    purpose: purpose ?? (mode === 'private' ? 'unattended' : undefined),
   };
 }
 
@@ -556,8 +547,10 @@ export function withdrawThisDevice(
     // favorites, and the cycle then finds nothing to remove.
     const claimed = baselineSawList(trustedBaseline(identity.npub));
     const out = await observeCycle(cycleOptionsFor(identity, 'user-initiated'), withdrawFavorites);
-    // A trustworthy read that names none of our claims: another app took them
-    // off, so the user has what the press asked for.
+    // A list in hand that names none of our claims: another app took them off,
+    // so the user has what the press asked for. NO list, or one relay's word
+    // for it, never gets here: the planner refuses both on a device that saw
+    // the list, because the entries can still be on a relay that did not answer.
     return out.kind === 'unchanged' && claimed ? { kind: 'nothing-there' } : out;
   });
 }

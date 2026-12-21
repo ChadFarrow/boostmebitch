@@ -58,6 +58,7 @@ import {
   PRIVATE_PLAINTEXT_WARN,
   partitionList,
   planFavoritesPublish,
+  splitKnownPrivate,
   publishFavoritesTags,
   tagsFromList,
   type ParsedList,
@@ -439,12 +440,16 @@ async function runHydrate(
   // ONE local list, split by the mode: everything this device holds goes into
   // one half, and the other is still read, merged and carried so another app's
   // entries — or our own, mid-switch — survive.
+  //
+  // But in a public list, never what this device knows as private: this plan
+  // schedules the publish. See `splitKnownPrivate`.
   const all = groupLocalFavorites(localFavoriteEntries());
-  const local = mode === 'private' ? EMPTY_LOCAL : all;
-  const privateLocal = mode === 'private' ? all : EMPTY_LOCAL;
   // Same guard the publish path uses. Read directly and this function becomes
   // the one place that still believes a baseline no other caller does.
   const baseline = trustedBaseline(identity.npub);
+  const split = splitKnownPrivate(all, baseline, read.tags);
+  const local = mode === 'private' ? EMPTY_LOCAL : split.open;
+  const privateLocal = mode === 'private' ? all : split.hidden;
   // The user answered "remove them here" to the 'private-missing' question, for
   // at least as many entries as are missing now. That answers for THOSE
   // entries only: the planner gets the count (`removalConfirmed`), never
@@ -596,7 +601,13 @@ async function runHydrate(
   // everything they chose to hide. Keep what is on screen and say why. The
   // planner has already refused the publish for the same reason; this is the
   // rendering half of the same decision.
-  if (plan.reason === 'private-unreadable') {
+  //
+  // A PUBLIC list can have such a half too, with entries of this device in it.
+  // The planner publishes there (it carries `content`), but the paint would
+  // still drop them from this device.
+  const hiddenUnread = mode !== 'private' && read.privateUnreadable
+    && (split.hidden.groups.length > 0 || split.hidden.loose.length > 0);
+  if (plan.reason === 'private-unreadable' || hiddenUnread) {
     // Two states behind one planner answer. With `decryptPrivate` false the
     // half was never asked for — Amber would put the plaintext on its approval
     // sheet uninvited, a bunker on the user's phone would prompt — so nothing
@@ -917,6 +928,10 @@ async function runHydrate(
     }
     setFavoriteEpisodes(mergedEpisodes);
   }
+
+  // The rows above came from Podcast Index, so the account can have changed
+  // since the paint. What follows publishes and records from the store.
+  if (useApp.getState().identity?.npub !== identity.npub) return;
 
   // Publish only when the bytes actually differ from what the relay holds. A
   // no-op republish on every page load would bump created_at for nothing, race

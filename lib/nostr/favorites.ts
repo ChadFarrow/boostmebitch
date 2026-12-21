@@ -23,6 +23,7 @@ import {
   nextCreatedAt,
   parseFavoritesList,
   planFavoritesPublish,
+  splitKnownPrivate,
   withoutPrivateClaims,
   type FavoritesBaseline,
   type FavoritesPrivacy,
@@ -590,10 +591,27 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // makes it a removal of exactly this device's baseline rather than of the
   // event: `mergeFavoritesList` only drops what the baseline claims.
   const all = opts.local();
-  const publicLocal = opts.withdraw || mode === 'private' ? EMPTY_LOCAL : all;
-  const privateLocal = opts.withdraw || mode !== 'private' ? EMPTY_LOCAL : all;
-
   const trusted = opts.baseline();
+  // GOING PUBLIC FOLDS THE WHOLE LIST TOO, AND ONLY A PRESS DOES IT.
+  //
+  // private → public is a disclosure: it publishes `i` tags relays index and
+  // cannot be taken back. So it needs the user choosing public right now, in an
+  // app that can read the other half.
+  //
+  // NARROWER THAN THE SPEC, ON PURPOSE: there, a writer that can read both
+  // halves converges toward the stated mode by itself. With that, a heart press
+  // in a tab opened before another writer changed the tag published the whole
+  // encrypted half. A move that waits for a press loses nothing.
+  const licensedPublic = mode === 'public' && !opts.withdraw && !!opts.userChose
+    && !read.privateUnreadable && (read.list.visibility === 'public' || stating === 'public');
+  // Every other public cycle leaves what is known as private out of the public
+  // half, whether or not the encrypted one opened: see `splitKnownPrivate`.
+  const split = mode === 'public' && !opts.withdraw && !opts.userChose
+    ? splitKnownPrivate(all, trusted, read.tags)
+    : { open: all, hidden: EMPTY_LOCAL };
+  const publicLocal = opts.withdraw || mode === 'private' ? EMPTY_LOCAL : split.open;
+  const privateLocal = opts.withdraw ? EMPTY_LOCAL : mode === 'private' ? all : split.hidden;
+
   // TWO PRESSES COVER EVERYTHING THIS DEVICE HOLDS: "restore them", and an
   // answer in the privacy dialog, in either direction. With the old private
   // claims the merge reads the entries an emptied half lost as removed
@@ -644,20 +662,6 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   const movingWholeList = WHOLE_LIST_PRIVACY_MOVE && mode === 'private'
     && !opts.withdraw && privateMerged !== null;
 
-  // THE SAME FOLD IN THE OTHER DIRECTION, AND ONLY A STATED MODE LICENSES IT.
-  //
-  // private → public is a disclosure: it publishes `i` tags relays index and
-  // cannot be taken back, so it has always been limited to what our baseline
-  // claims. `visibility` is the one thing that lifts that, because it is the
-  // user's intent for the WHOLE list and only a writer that could read both
-  // halves may have written it. Two ways to have it: the event already says
-  // public, or the user is choosing public right now in an app that can read
-  // the other half.
-  //
-  // Without it nothing changes — a list with no tag keeps the conservative
-  // rule, which is what `stating === null` means.
-  const licensedPublic = mode === 'public' && !opts.withdraw && privateMerged !== null
-    && (read.list.visibility === 'public' || (stating === 'public' && !!opts.userChose));
   const movingWholePublic = licensedPublic && privateMerged!.nodes.length > 0;
 
   // A MOVE BETWEEN HALVES IS A MERGE, NOT A COPY, AND IT FOLDS ON THE READ SIDE.

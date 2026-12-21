@@ -366,11 +366,13 @@ export function FavoritesPrivacyModal({
         // agreement. `withdrawThisDevice` tells the two apart.
         const out = await withdrawThisDevice(identity);
         if (out.kind !== 'published' && out.kind !== 'nothing-there') {
-          setError(
-            'Could not remove your entries from Nostr just now — your relays did not '
-            + 'confirm the change, so nothing was altered and your setting is unchanged. '
-            + 'Try again in a moment.',
-          );
+          setError(out.kind === 'refused' && out.reason === 'create-held'
+            ? 'Could not find your list on Nostr just now, so nothing was removed and your '
+              + 'setting is unchanged. Try again in a moment, or choose "Just stop syncing '
+              + 'from now on".'
+            : 'Could not remove your entries from Nostr just now — your relays did not '
+              + 'confirm the change, so nothing was altered and your setting is unchanged. '
+              + 'Try again in a moment.');
           return;
         }
       }
