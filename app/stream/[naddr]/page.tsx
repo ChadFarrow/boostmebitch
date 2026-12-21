@@ -10,8 +10,11 @@ import {
   fetchProfile,
   streamIdOf,
 } from '@/lib/nostr';
+import { streamHostPubkey } from '@/lib/nostr/live-streams';
 import { useApp } from '@/lib/store';
 import { NostrAuth } from '@/components/nostr-auth';
+import { BlockedNotice } from '@/components/block-button';
+import { useBlocked } from '@/lib/use-blocked';
 import { leavePlayerPage } from '@/components/player/use-player-history';
 
 // Dedicated standalone page for a single Nostr live stream. Renders ONLY a
@@ -27,6 +30,13 @@ export default function StreamPage() {
   const playerExpanded = useApp((s) => s.playerExpanded);
 
   const [status, setStatus] = useState<'loading' | 'open' | 'notfound'>('loading');
+  // Who the stream is by, known once it is read: the host it names and the key that
+  // published it, which can be a streaming service's own. A block on either one hides it,
+  // as on /live.
+  const [by, setBy] = useState({ host: '', publisher: '' });
+  const hostBlocked = useBlocked(by.host);
+  const publisherBlocked = useBlocked(by.publisher);
+  const blocked = hostBlocked || publisherBlocked;
   const wasOpen = useRef(false);
   /** This page's own path, held from its first render — `leavePlayerPage` acts
    *  only while it is the address. The router's, not `window.location`: on a
@@ -48,7 +58,11 @@ export default function StreamPage() {
     // Fast-path: a card click already played this stream (current matches), so
     // just open the player — no re-fetch. On a cold refresh `current` is null,
     // so this is skipped and the full fetch below restores the stream.
-    if (useApp.getState().current?.episode.guid === streamIdOf(pubkey, identifier)) {
+    const loaded = useApp.getState().current?.episode;
+    if (loaded?.guid === streamIdOf(pubkey, identifier)) {
+      const host = loaded.liveHostPubkey ?? pubkey;
+      setBy({ host, publisher: pubkey });
+      if (useApp.getState().isMuted(host) || useApp.getState().isMuted(pubkey)) return;
       setPlayerExpanded(true);
       setStatus('open');
       return;
@@ -66,6 +80,9 @@ export default function StreamPage() {
       }
       if (cancelled) return;
       if (!stream) { setStatus('notfound'); return; }
+      const host = streamHostPubkey(stream);
+      setBy({ host, publisher: stream.pubkey });
+      if (useApp.getState().isMuted(host) || useApp.getState().isMuted(stream.pubkey)) return;
       play(streamToEpisode(stream, null), streamToPodcast(stream, null));
       setPlayerExpanded(true);
       setStatus('open');
@@ -89,7 +106,8 @@ export default function StreamPage() {
       }
     })();
     return () => { cancelled = true; };
-  }, [naddr, play, setPlayerExpanded]);
+    // `blocked`: UNBLOCK runs the read again, and a block stops one still running.
+  }, [naddr, blocked, play, setPlayerExpanded]);
 
   // When the user collapses the fullscreen player (← back / ✕), leave this
   // standalone page and go home — the stream keeps playing in the mini-bar
@@ -119,7 +137,12 @@ export default function StreamPage() {
         className="fixed inset-0 z-40 bg-ink flex flex-col items-center justify-center gap-3 text-muted"
         style={{ paddingTop: 'env(safe-area-inset-top)' }}
       >
-      {status === 'notfound' ? (
+      {blocked ? (
+        <>
+          <BlockedNotice pubkey={hostBlocked ? by.host : by.publisher}>You blocked this host, so their broadcast is hidden in this app.</BlockedNotice>
+          <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>
+        </>
+      ) : status === 'notfound' ? (
         <>
           <span className="text-sm">Stream not found or ended.</span>
           <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>

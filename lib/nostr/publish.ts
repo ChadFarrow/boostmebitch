@@ -1,6 +1,6 @@
 import { nip19, type Event, type EventTemplate } from 'nostr-tools';
 import { withPool } from './pool';
-import { activeNostr } from './signer';
+import { activeNostr, isExtensionSigner, type Nip44Api } from './signer';
 import { trackPending } from './debounced-publish';
 import { endFeedPauses } from './feed-pause';
 
@@ -86,6 +86,35 @@ export class WrongSignerError extends Error {
     super('the signer answered with another account\'s key; nothing was published');
     this.name = 'WrongSignerError';
   }
+}
+
+/**
+ * Encrypt `plaintext` to `owner`'s own key, and refuse when the signer is on
+ * another account by then. Use it for every event that replaces a stored one
+ * with content its author must be able to open again: a wallet backup, the
+ * settings, the private half of a list.
+ *
+ * WHY THE SIGNATURE CHECK IS NOT ENOUGH. The encrypt and the signature are two
+ * requests, often two prompts, and a browser extension can change its account
+ * between them. A text encrypted by B and signed by A passes `owner`, replaces
+ * A's good copy, and A cannot open it. The ciphertext does not say who wrote it.
+ *
+ * So an extension is asked for its account right after the encrypt, which it
+ * answers without a prompt for a site it already knows. Not a decrypt of what it
+ * just wrote: that would put a seed phrase in a second prompt. The other signers
+ * are not asked: each one holds one account for the whole session, and Amber and
+ * a remote signer would open another app for it.
+ */
+export async function encryptForOwner(
+  owner: string,
+  api: Pick<Nip44Api, 'encrypt'>,
+  plaintext: string,
+): Promise<string> {
+  const content = await api.encrypt(owner, plaintext);
+  if (isExtensionSigner() && (await activeNostr()?.getPublicKey()) !== owner) {
+    throw new WrongSignerError();
+  }
+  return content;
 }
 
 // Sign + publish a single event template across the given relays. Used by

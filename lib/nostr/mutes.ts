@@ -1,12 +1,13 @@
 import type { EventTemplate } from 'nostr-tools';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { DEFAULT_RELAYS } from './relays';
-import { signAndPublish, type PublishedNote } from './publish';
+import { encryptForOwner, signAndPublish, type PublishedNote } from './publish';
 import {
   getNip04,
   getNip44,
-  withDecryptTimeout,
   decryptWithTimeout,
+  nip04DecryptWithTimeout,
+  UnattendedDecryptRefused,
   waitForListSigner,
   type DecryptPurpose,
 } from './signer';
@@ -130,6 +131,13 @@ export async function fetchMutedPubkeys(
      * hydrator says that calmly and opens the half when the signer is back.
      */
     onSignerAbsent?: () => void;
+    /**
+     * Called when the decrypt was refused before it was sent, because it was
+     * unattended on a signer that leaves the page (`UnattendedDecryptRefused`).
+     * Nothing was asked, so the hydrator reports the half as withheld, never as
+     * "couldn't open".
+     */
+    onWithheld?: () => void;
   },
 ): Promise<MuteListState | null> {
   const decryptPrivate = opts?.decryptPrivate ?? true;
@@ -211,9 +219,13 @@ export async function fetchMutedPubkeys(
             // The NIP-44 branch goes through `decryptWithTimeout` instead, which
             // adds the same bound plus the refusal that stops an unattended
             // Amber decrypt rendering a plaintext the user never asked to see.
+            //
+            // `bunkerApproval`: a phone signer that holds the request until
+            // its user taps answers after the 10 s cap, and the late answer was
+            // dropped under "couldn't open" — see `DecryptWaitOptions`.
             const plaintext = privateCipher === 'nip44'
-              ? await decryptWithTimeout(pubkey, newest.content, purpose)
-              : await withDecryptTimeout(api.decrypt(pubkey, newest.content), 'nip04 decrypt');
+              ? await decryptWithTimeout(pubkey, newest.content, purpose, { bunkerApproval: true })
+              : await nip04DecryptWithTimeout(pubkey, newest.content, purpose, { bunkerApproval: true });
             const tags = parseMuteTags(plaintext);
             if (tags) {
               const split = partitionTags(tags);
@@ -229,10 +241,15 @@ export async function fetchMutedPubkeys(
             }
           } catch (e) {
             unreadablePrivateContent = newest.content;
-            console.warn(
-              `[mutes] ${privateCipher} decrypt failed — preserving as opaque blob:`,
-              (e as Error)?.message ?? e,
-            );
+            if (e instanceof UnattendedDecryptRefused) {
+              opts?.onWithheld?.();
+              console.info('[mutes] private mute list left unread — not opened unattended on this signer');
+            } else {
+              console.warn(
+                `[mutes] ${privateCipher} decrypt failed — preserving as opaque blob:`,
+                (e as Error)?.message ?? e,
+              );
+            }
           }
         }
       }
@@ -385,7 +402,7 @@ export async function publishMuteList(
     const api = wanted === 'nip44' ? nip44 : nip04;
 
     if (api) {
-      content = await api.encrypt(owner.pubkey, plaintext);
+      content = await encryptForOwner(owner.pubkey, api, plaintext);
       assertOwnerSignedIn(owner);
       // Cleared only once a relay holds the entries (below), never before.
       keptHere = false;

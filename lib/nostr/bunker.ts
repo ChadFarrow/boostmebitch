@@ -278,7 +278,10 @@ const NOSTRCONNECT_TIMEOUT_MS = 120_000;
 // the typical 1-3s round-trip but short enough that the user can
 // recover via the "Reconnect" affordance instead of staring at a
 // frozen UI.
-const BUNKER_CALL_TIMEOUT_MS = 30_000;
+//
+// Exported for `decryptWithTimeout`'s bunker wait (lib/nostr/signer.ts): a
+// decrypt the signer holds for its user's tap can take this long and no longer.
+export const BUNKER_CALL_TIMEOUT_MS = 30_000;
 
 // First-time `connect()` is the slow path — Primal/Clave/nsec.app may
 // surface an auth_url that the user has to tap, switch apps, approve,

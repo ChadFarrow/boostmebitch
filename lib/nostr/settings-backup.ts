@@ -14,7 +14,7 @@
 
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
 import { escapeJsonForAmber } from './amber-safe-text';
-import { signAndPublish } from './publish';
+import { encryptForOwner, signAndPublish } from './publish';
 import { fetchLatestEvent } from './event-queries';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { requireNip44, getNip44, decryptWithTimeout, type DecryptPurpose } from './signer';
@@ -87,11 +87,21 @@ function localSettings(npub: string): SyncedSettings {
   };
 }
 
-/** Write what a relay told us into this device's local state. */
-export function applySyncedSettings(npub: string, settings: SyncedSettings | null): void {
+/**
+ * Write what a relay told us into this device's local state.
+ *
+ * `privacyBefore` is this device's favorites setting from BEFORE the fetch. A
+ * remote signer can hold that decrypt while the user answers in the dialog; a
+ * setting that changed meanwhile is newer than the backup, so it stays.
+ */
+export function applySyncedSettings(
+  npub: string,
+  settings: SyncedSettings | null,
+  privacyBefore: FavoritesPrivacy | null,
+): void {
   if (!settings) return;
   if (settings.railPref) storage.railPref.set(settings.railPref);
-  if (settings.favPrivacy) storage.favPrivacy.set(npub, settings.favPrivacy);
+  if (settings.favPrivacy && storage.favPrivacy.get(npub) === privacyBefore) storage.favPrivacy.set(npub, settings.favPrivacy);
 }
 
 /** Decrypt the user's synced settings, or null if none exist / unreadable. */
@@ -131,8 +141,9 @@ export async function publishSettings(
   // `senderName` is typed by the user, so a `?` in it would truncate the
   // request inside Amber's URI parser; `\u003f` is the same JSON to the reader
   // below and no `?` on the wire — see lib/nostr/amber-safe-text.ts.
-  const ciphertext = await requireNip44().encrypt(
+  const ciphertext = await encryptForOwner(
     identity.pubkey,
+    requireNip44(),
     escapeJsonForAmber(JSON.stringify(settings)),
   );
   await signAndPublish(

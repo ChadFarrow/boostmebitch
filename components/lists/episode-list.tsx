@@ -19,6 +19,8 @@ import { applyLiveStatuses } from '@/lib/live-status';
 import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
 import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
 import { PlaylistZapButton, playlistMaker } from './playlist-zap';
+import { BlockButton, BlockedNotice } from '../block-button';
+import { playlistAuthor, useBlocked } from '@/lib/use-blocked';
 // DEFERRED. It is already rendered conditionally at the site below, so its code
 // was in the bundle for a modal most readers never open — `dynamic()` makes the
 // download match that condition. `.then((m) => m.BoostModal)` because it is a
@@ -574,6 +576,10 @@ export function EpisodeList({
   const showClips = useShowClips(data.podcast);
   const clipCounts = useMemo(() => clipCountsByItem(showClips), [showClips]);
 
+  // The maker of a community playlist, for ⋯ › BLOCK; null on any show.
+  const maker = playlistAuthor(data.podcast);
+  const makerBlocked = useBlocked(maker?.pubkey);
+
   if (!feedId) {
     return (
       <div ref={containerRef} className="text-muted text-sm py-12 text-center px-4 border border-dashed border-bone/15">
@@ -597,6 +603,14 @@ export function EpisodeList({
     );
   }
   if (!data.podcast) return <div ref={containerRef} className="text-muted text-sm py-8">not found</div>;
+
+  if (maker && makerBlocked) {
+    return (
+      <div ref={containerRef} className="py-4">
+        <BlockedNotice pubkey={maker.pubkey}>You blocked the person who made this playlist.</BlockedNotice>
+      </div>
+    );
+  }
 
   const showHasValue = hasValueRecipients(data.podcast.value);
   // The header's pay action: BOOST, or a hosted playlist's ZAP (see the cluster).
@@ -916,6 +930,12 @@ export function EpisodeList({
                   { className: 'tile' },
                   <span aria-hidden className="text-lg leading-none">≋</span>,
                   'STREAM',
+                )}
+                {maker && (
+                  <BlockButton pubkey={maker.pubkey} name={data.podcast.author || 'this playlist’s maker'} className="tile">
+                    <span aria-hidden className="text-lg leading-none">⊖</span>
+                    BLOCK MAKER
+                  </BlockButton>
                 )}
               </>
             )}

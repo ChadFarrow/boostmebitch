@@ -254,7 +254,7 @@ const noticeText = async () => {
   })()`);
 };
 /** Press the notice's own load/retry button, in the open menu. */
-// Unmute one account through the account menu: "Muted accounts (N)" opens the
+// Unmute one account through the account menu: "Blocked accounts" (on main "Muted accounts (N)") opens the
 // list in place on main; on ui-batch it is a row that opens its own screen.
 async function unmuteViaMenu(pubkeyHex) {
   if (!await openAccountMenu()) return false;
@@ -268,7 +268,7 @@ async function unmuteViaMenu(pubkeyHex) {
   await wait(500);
   return js(`(() => {
     const span = document.querySelector('li span[title=${JSON.stringify(nip19.npubEncode(pubkeyHex))}]');
-    const b = span && [...span.closest('li').querySelectorAll('button')].find((x) => /unmute/i.test(x.textContent || ''));
+    const b = span && [...span.closest('li').querySelectorAll('button')].find((x) => /unmute|unblock/i.test(x.textContent || ''));
     if (b) b.click();
     return !!b;
   })()`);
