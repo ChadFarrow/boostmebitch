@@ -1255,9 +1255,9 @@ word on screen is BLOCK; the list is the kind:10000 mute list below, and there i
 - **BLOCK needs a proven key, and the question names THAT key.** Signed in, the press puts it in a
   signed list that other apps obey too. A broadcast is blocked by its host only when the event speaks
   for them (`streamBlockKey`: with standing `other`, a stranger's `p` tag, it is the publisher), and a
-  zap receipt offers BLOCK only when the request inside it is signed (`zapperIsProven`): anybody can
-  publish a receipt that names somebody else. The question shows the short npub under the name,
-  because a name can be copied.
+  zap receipt is shown at all only when the person it names signed the request inside it
+  (`signedZapRequest`, behind `parseZapReceipt`): anybody can publish a receipt that names somebody
+  else. The question shows the short npub under the name, because a name can be copied.
 - **A block pauses that person's broadcast** when it is what plays (`<BlockHost>`), also when the
   block arrives late from the relays.
 - **No hydration from the list.** It comes out of localStorage, so a server-rendered page asks
@@ -1275,7 +1275,7 @@ signer is whatever is active when it is asked. So a read or a publish that
 account A started kept going after the user switched to B: A's mutes and A's
 "couldn't open your private mute list" line appeared on B's screen, and A's list,
 signed by B's key, REPLACED B's list on the relays. Reproduced with an extension,
-a remote signer and a pasted key. Three guards, each owning its own checks in
+a remote signer and a pasted key. Four guards, each owning its own checks in
 `npm run e2e:accountswitch`:
 
 - **`hydrateMutes` returns when its account is no longer the store's `identity`**,
@@ -1287,6 +1287,15 @@ a remote signer and a pasted key. Three guards, each owning its own checks in
 - **`signAndPublish({ owner })` compares the signature's pubkey and publishes
   nothing on a mismatch** (`WrongSignerError`). It is the only one that sees an
   extension or a remote signer change accounts by itself.
+- **`encryptForOwner` (`publish.ts`) asks an extension for its account right after
+  it encrypted** (2026-12-20). The encrypt and the signature are two requests, so
+  an extension can be on B for the first and on A for the second: the signature
+  is A's, the text is one A cannot open, and it replaces A's good copy. For a
+  wallet backup that copy may be the only one. Every text that a person encrypts
+  to themselves goes through it (mutes, favorites, the settings, both wallet
+  backups; `check:mutes` scans for a bare `.encrypt(`). Only an extension is
+  asked: the other signers hold one account per session, and Amber or a remote
+  signer would open another app for the question.
 
 **Mute, then switch inside the 1.5 s: the change is kept, not published under the
 wrong key, and not lost.** It is already saved under A, and the refusal calls
@@ -2700,8 +2709,12 @@ unreadable msat to 0, so those rows are counted out loud rather than left to sin
 into the sum. This is not licence to bring the boosts sum back.
 
 Two further guards the surface has to name rather than apply silently.
-`parseZapReceipt` returns `null` for a receipt carrying no usable kind:9734, and
-those are **dropped rather than attributed to the LNURL server** — a card naming
+`parseZapReceipt` returns `null` for a receipt with no kind:9734 that its author
+SIGNED for this payee (`signedZapRequest`, `zap-request.ts`, since 2026-12-20:
+anybody can publish a kind:9735, and an unsigned request in it named any npub as
+the sender; and a request signed for somebody else, or for another stream, is no
+payment here either, so EVERY `p` tag must be the request's payee and every `a`
+tag must be in the request), and those are **dropped rather than attributed to the LNURL server** — a card naming
 the server as the payer would be worse than no card. And mutes are filtered in
 `<BoostExplorer>` as well as inside `<ZapReceiptCard>`: the card returns `null`
 for a muted zapper, but `<FeedSection>` counts `notes.length` and renders one

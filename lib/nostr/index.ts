@@ -78,7 +78,7 @@ export {
   type ReceivedZap,
 } from './discover';
 
-export { parseZapReceipt, zapperIsProven, zapSats, type ZapReceipt } from './zap-receipt';
+export { parseZapReceipt, zapSats, type ZapReceipt } from './zap-receipt';
 export type { Nip73Refs } from './zap-request';
 export { mintSummaryReceipt, type QuotedZapReceipt } from './zap-summary-receipt';
 

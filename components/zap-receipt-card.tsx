@@ -1,6 +1,6 @@
 'use client';
 import { memo } from 'react';
-import { shortNpub, zapperIsProven, zapSats, type ReceivedZap } from '@/lib/nostr';
+import { shortNpub, zapSats, type ReceivedZap } from '@/lib/nostr';
 import { useApp } from '@/lib/store';
 import { linkify, timeAgo } from '@/lib/format';
 import type { Episode, Podcast } from '@/lib/types';
@@ -75,10 +75,8 @@ function ZapReceiptCardImpl({
             <span className={`stamp ${confirmed === false ? 'text-muted border-bone/20' : 'text-bolt border-bolt/60'}`}>⚡ {sats.toLocaleString()} sats</span>
           )}
           <span className="stamp text-muted border-bone/20">{confirmed === false ? 'not confirmed' : 'zap'}</span>
-          {/* Only on a sender the request's signature proves: see `zapperIsProven`. */}
-          {zapperIsProven(zap.rawEvent) && (
-            <BlockButton pubkey={zap.zapper} name={name} className="ml-auto min-h-6 text-[11px] text-muted hover:text-stop" />
-          )}
+          {/* The zapper signed the request (`parseZapReceipt`), so this names a real sender. */}
+          <BlockButton pubkey={zap.zapper} name={name} className="ml-auto min-h-6 text-[11px] text-muted hover:text-stop" />
         </div>
         {/* Third-party text. `linkify` emits React elements — never
             dangerouslySetInnerHTML, and never a bare href: React does not block

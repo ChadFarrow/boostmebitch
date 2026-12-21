@@ -5,7 +5,7 @@ import { storage } from '../storage';
 import { parseProfileContent, type ProfileMetadata } from './auth';
 import { collectEventsByAuthors } from './event-queries';
 import { warmRelays } from './relay-health';
-import { parseZapReceipt, zapReceiptAmountMsat, type ZapReceipt } from './zap-receipt';
+import { parseZapReceipts, zapReceiptAmountMsat, type ZapReceipt } from './zap-receipt';
 import { nip73GuidsFromTags } from './zap-request';
 import { stripNostrUris, extractImages, mentionedPubkeys } from '../format';
 import { deletedNoteIds, withoutDeleted, NOTE_DELETION_KIND } from './note-deletions';
@@ -687,13 +687,8 @@ export async function fetchZapsReceivedBy(
       return [];
     }
 
-    const receipts: ZapReceipt[] = [];
-    for (const e of events) {
-      const parsed = parseZapReceipt(e);
-      if (parsed) receipts.push(parsed);
-    }
+    const receipts = await parseZapReceipts(events);
     if (!receipts.length) return [];
-    receipts.sort((a, b) => b.createdAt - a.createdAt);
 
     // Same batch profile path the feeds use, so zapper avatars come out of the
     // shared bmb:profile4 cache instead of a second lookup per card.

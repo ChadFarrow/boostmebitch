@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import type { Event } from 'nostr-tools';
 import { subscribeLiveChat, publishLiveChat, LIVE_STREAM_RELAYS } from '@/lib/nostr';
 import { fetchProfilesFor } from '@/lib/nostr';
-import { parseZapReceipt, zapperIsProven, zapSats } from '@/lib/nostr/zap-receipt';
+import { parseZapReceipt, zapSats } from '@/lib/nostr/zap-receipt';
 import { zapConfirmed } from '@/lib/nostr/zap-request';
 import { useZapSigners } from '@/lib/use-zap-signers';
 import type { ProfileMetadata } from '@/lib/nostr/auth';
@@ -70,15 +70,12 @@ const ChatRow = memo(function ChatRow({
   timestamp,
   content,
   badge,
-  proven = true,
 }: {
   pubkey: string;
   profile?: ProfileMetadata | null;
   timestamp: number;
   content: ReactNode;
   badge?: ReactNode;
-  /** False for a zap receipt whose sender nobody signed for: it offers no BLOCK. */
-  proven?: boolean;
 }) {
   return (
     <div className={`flex gap-2 text-sm ${badge ? 'bg-bolt/5 rounded -mx-1 px-1 py-0.5' : ''}`}>
@@ -98,7 +95,7 @@ const ChatRow = memo(function ChatRow({
       </div>
       {/* A column of its own, so no message text runs under it. */}
       <BlockButton
-        pubkey={proven ? pubkey : null}
+        pubkey={pubkey}
         name={authorName(profile, pubkey)}
         className="shrink-0 self-start h-6 w-6 text-center text-muted hover:text-stop"
       >
@@ -334,7 +331,6 @@ export function LiveChat({ streamId, payees = NO_PAYEES }: { streamId: string; p
                 <ChatRow
                   key={m.id}
                   pubkey={z.zapper}
-                  proven={zapperIsProven(m)}
                   profile={profiles[z.zapper]}
                   timestamp={m.created_at}
                   badge={
