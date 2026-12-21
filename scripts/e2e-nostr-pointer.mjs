@@ -271,11 +271,15 @@ async function run(label) {
   if (ONLY) {
     await wait(1200);
     t.ok(`${label}: no PUBLISH AS choice with the Nostr-only switch off`, !(await js(`!!${CHOICE}`)));
-    t.ok(`${label}: the note says PUBLISH tells Nostr apps`,
-      await waitFor(`/PUBLISH also tells Nostr apps/.test(document.querySelector('[data-testid=nostr-copy-note]')?.innerText ?? '')`, 5000));
   } else {
     t.ok(`${label}: the choice shows`, await waitFor(CHOICE, 15000));
   }
+  // "Also send to Nostr" is off until ticked (Chad, 2026-12-20; e2e:nostrconsent pins it).
+  // Ticked once here, it stays ticked for this account's every later SAVE in the run.
+  t.ok(`${label}: "Also send to Nostr" shows, off`, await waitFor(`document.querySelector('[data-testid=nostr-send] input')?.checked === false`, 5000));
+  await js(`(() => { document.querySelector('[data-testid=nostr-send] input').click(); return 1; })()`);
+  t.ok(`${label}: ticked, its line says PUBLISH tells Nostr apps`,
+    await waitFor(`/PUBLISH and SAVE also tell Nostr apps/.test(document.querySelector('[data-testid=nostr-send]')?.innerText ?? '')`, 5000));
   await js(`(() => { document.querySelector('[data-publish]').scrollIntoView({ block: 'center' }); return 1; })()`);
   await wait(300);
   await shot('pointer-form', label);
@@ -333,7 +337,8 @@ async function run(label) {
   relay.events.set(ahead.id, ahead);
   await go(`/playlists/make?id=${id}`);
   await waitFor(`document.getElementById('pl-title')?.value === ${JSON.stringify(`E2E Pointer ${label}`)}`);
-  if (!ONLY) t.ok(`${label}: the edit form says SAVE tells Nostr apps`, /SAVE also tells Nostr apps/.test(await js(`document.querySelector('[data-testid=nostr-copy-note]')?.innerText ?? ''`)));
+  t.ok(`${label}: the edit form says SAVE updates its entry on Nostr`,
+    await waitFor(`/SAVE updates its entry there/.test(document.querySelector('[data-testid=nostr-entry]')?.innerText ?? '')`, 20000));
   await setTitle(`E2E Pointer ${label} v2`);
   await setArt(ART);
   await press();

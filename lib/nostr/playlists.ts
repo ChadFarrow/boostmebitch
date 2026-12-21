@@ -335,21 +335,55 @@ export async function saveNostrPlaylist(naddr: string, draft: PlaylistDraft, bas
   return { base: { createdAt: ev.created_at, id: ev.id } };
 }
 
+/** What the playlist form knows about a playlist's own entry on Nostr. */
+export type NostrEntry = 'on-nostr' | 'not-on-nostr' | 'unknown';
+
+/**
+ * Whether this account's playlist `d` is on Nostr now, for the playlist form: a READ, so
+ * nothing is signed (the read can pass on a version this key already signed to a relay
+ * that holds an older one, as every read of a playlist does). `unknown`: no version was
+ * found and not every relay answered, so "not on Nostr" cannot be claimed.
+ */
+export async function playlistOnNostr(pubkey: string, d: string): Promise<NostrEntry> {
+  return (await playlistEntry(pubkey, d)).state;
+}
+
+/**
+ * `playlistOnNostr`, and whether the entry is already what `now` would send: the pointer
+ * of `pointPlaylist` (feed, GUID, title) with the same picture. False without `now`, and
+ * for the full copy of the alpha switch, whose songs only a new copy can bring up to date.
+ */
+export async function playlistEntry(pubkey: string, d: string, now?: PointerDraft):
+  Promise<{ state: NostrEntry; current: boolean }> {
+  const r = await readOwn(pubkey, d);
+  if (r.state !== 'found') return { state: r.state === 'unreadable' ? 'unknown' : 'not-on-nostr', current: false };
+  const image = r.event.tags.find((t) => t[0] === 'image')?.[1] ?? null;
+  return { state: 'on-nostr', current: !!now && pointerIsCurrent(r.event, now) && image === now.image };
+}
+
 /**
  * DELETE the playlist at (`identity`, `d`): first a tombstone (a newer version
  * with no songs and `['deleted','1']`, which a relay that ignores NIP-09 still
  * serves), then a NIP-09 kind 5 naming the address, no older than the
  * tombstone. Both must reach a relay. It does not refuse on a changed base:
  * the maker asked to delete whatever version is newest. A read that could not
- * finish still deletes, after now.
+ * finish still deletes, after now, unless `unread: 'skip'`.
+ *
+ * `onlyIfPresent` (the DELETE of an RSS playlist, which may never have been sent):
+ * nothing is signed when every relay answered and none holds a version. `unread: 'skip'`
+ * signs nothing either when the read could not finish and found nothing (`'unknown'`):
+ * the playlist form passes it when this account never said yes to Nostr for it, so a
+ * delete never puts a first public event about a playlist under the user's key (Chad,
+ * 2026-12-20).
  */
 export async function deleteNostrAddress(d: string, identity: NostrIdentity, signal?: AbortSignal,
-  opts: { onlyIfPresent?: boolean } = {}): Promise<boolean> {
+  opts: { onlyIfPresent?: boolean; unread?: 'delete' | 'skip' } = {}): Promise<'sent' | 'none' | 'unknown'> {
   const address = playlistAddress(identity.pubkey, d);
   const r = await readOwn(identity.pubkey, d);
   // An RSS playlist that never had a copy (every relay answered, none holds one)
-  // gets no tombstone; a read that could not finish still deletes.
-  if (opts.onlyIfPresent && (r.state === 'missing' || r.state === 'deleted')) return false;
+  // gets no tombstone; a read that could not finish still deletes, unless told not to.
+  if (opts.onlyIfPresent && (r.state === 'missing' || r.state === 'deleted')) return 'none';
+  if (opts.unread === 'skip' && r.state === 'unreadable') return 'unknown';
   const also = r.state === 'found' ? r.answered : [];
   const tomb = await send(buildTombstoneTemplate(d, nextCreatedAt(nowSec(), writeBase(r)), clientTag()), identity, also, signal);
   const kind5 = await send({
@@ -359,7 +393,7 @@ export async function deleteNostrAddress(d: string, identity: NostrIdentity, sig
     tags: [['a', address], ['k', String(NOSTR_PLAYLIST_KIND)], clientTag()],
   }, identity, also, signal);
   remember(address, { state: 'deleted', at: kind5.created_at });
-  return true;
+  return 'sent';
 }
 
 /** What `mirrorPlaylist` did. `removed`: the playlist grew past one event, so its old copy was deleted. */

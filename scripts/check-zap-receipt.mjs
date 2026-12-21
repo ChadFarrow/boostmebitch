@@ -556,6 +556,11 @@ if (!/acceptedRelays\.length === 0\) return null/.test(mintSrc)) {
 } else {
   ok('mintSummaryReceipt quotes nothing when no relay took the receipt');
 }
+if (!/const wanted = args\.as === 'site' \? DEFAULT_RELAYS : args\.relays;/.test(mintSrc) || (mintSrc.match(/args\.relays/g) ?? []).length !== 1) {
+  fail('a site-authored receipt must go to DEFAULT_RELAYS, like the note that quotes it.');
+} else {
+  ok('a site-authored receipt goes to DEFAULT_RELAYS, whatever the caller passes');
+}
 for (const f of ['components/boost-modal/index.tsx', 'components/boost-all-modal.tsx']) {
   const src = readFileSync(f, 'utf8');
   if (!/mintSummaryReceipt\(/.test(src)) fail(`${f} no longer mints the summary receipt.`);
