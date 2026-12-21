@@ -3929,12 +3929,14 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
   // session AFTER the swap took the sats, not a wallet saying no.
   // Spark's SDK throws its own AFTER the sats can have left for its service
   // (`payLightningInvoice`: the swap first, then the request to pay), NWC's throws
-  // two for an answer it could not read, and a browser's fetch error says only that
-  // no answer was read. `direct: …` is our own LNURL read (`lnurl-fetch.ts`):
+  // two for an answer it could not read, a relay socket that drops before its `OK`
+  // ("failed to publish: … relay connection closed") had the request already, and a
+  // browser's fetch error says only that no answer was read. A relay's own refusal
+  // ("failed to publish: … blocked: …") is not one of these: it took nothing. `direct: …` is our own LNURL read (`lnurl-fetch.ts`):
   // there was no invoice yet, so no payment whose answer could be lost.
   const ownRead = has(/^direct: /);
   const unreadable = has(/failed to deserialize response|response from NWC failed validation/i);
-  if (!ownRead && (unreadable || has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage|authenticate after|get challenge|verify challenge)|networkerror when|load failed/i))) {
+  if (!ownRead && (unreadable || has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage|authenticate after|get challenge|verify challenge)|relay connection (?:closed|errored)|networkerror when|network error|deadline exceeded|load failed/i))) {
     return {
       code: 'no_answer',
       cause: unreadable

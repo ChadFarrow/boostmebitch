@@ -954,6 +954,12 @@ console.log('\nboostOutcome');
   for (const e of ['Failed to authenticate after unauthorized response', 'Failed to get challenge', 'Failed to verify challenge', 'Failed to authenticate after retries',
     'Failed to contact SSP', 'Failed to execute GraphQL query',
     'publish timeout: 5e1f', 'failed to deserialize response', 'response from NWC failed validation: {"preimage":null}',
+    // As the relay code says them (@getalby/sdk's nostr-tools, abstract-relay.js):
+    // its own timer ends before the SDK's, and a socket that drops rejects the publish.
+    'failed to publish: Error: publish timed out', 'failed to publish: Error: relay connection closed',
+    'failed to publish: Error: relay connection errored', 'failed to publish: Error: relay connection closed by us',
+    'keysend: UNAUTHORIZED; LNURL retry: failed to publish: Error: relay connection closed',
+    'Network Error', 'context deadline exceeded',
     'keysend: UNAUTHORIZED; LNURL retry: publish timeout: 5e1f', 'Payment timed out', 'Failed to fetch']) {
     check(`"${e}" may have paid`, settleMayHavePaid([legFailed(e)]), true);
   }
@@ -961,6 +967,7 @@ console.log('\nboostOutcome');
   check('the unanswered NWC class, whatever its text', settleMayHavePaid([legFailed('x', { indeterminate: true })]), true);
   // MUST STILL BE REFUNDED: a refusal, a dial that failed, a lookup of our own.
   for (const e of ['insufficient available balance requested=30 available=2', 'UNAUTHORIZED: this connection may not pay', 'QUOTA_EXCEEDED', 'User rejected the request', 'no route found',
+    'failed to publish: Error: blocked: pubkey not admitted',
     'Failed to connect to wss://relay.getalby.com', 'maxFeeSats does not cover fee estimate', 'LNURL callback failed (503): down',
     'direct: Load failed; proxy: proxy returned 429', 'direct: The request timed out.; proxy: Load failed']) {
     check(`"${e}" goes back to the ledger`, settleMayHavePaid([legFailed(e)]), false);

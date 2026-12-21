@@ -107,9 +107,11 @@ export class NwcMethodUnsupportedError extends NwcNotAttemptedError {
  * reply timeout proves nothing at all, so the leg must NOT be retried and must
  * NOT be called failed.
  *
- * Deliberately NOT raised for `Nip47PublishTimeoutError`: the relay sent no OK
- * within the SDK's 5 s. That usually means a dead socket, so the leg is an
- * ordinary failure here. **It is not proof that nothing was paid**: the relay may
+ * Deliberately NOT raised for a publish with no `OK`: `Nip47PublishError` with
+ * "publish timed out" after 4.4 s (the relay code's own timer, the usual one),
+ * `Nip47PublishTimeoutError` after the SDK's 5 s, or "relay connection closed"
+ * when the socket drops. The socket is dead, so the leg is an ordinary failure
+ * here. **It is not proof that nothing was paid**: the relay may
  * have passed the request on. So nothing may retry it (`retryableLegs`), its
  * words say "unconfirmed" (`mayHavePaid`), and a streaming settle does not send
  * it again (`settleMayHavePaid`), all in `lib/util.ts`.
@@ -168,6 +170,9 @@ export function mapNwcError(e: unknown): unknown {
  * money-path predicate is how two callers come to disagree about what a dead
  * connection is. `nwc.ts` imports it for its lease-discard decision.
  *
+ * "publish timed out" is that same timeout from the relay code, whose 4.4 s end
+ * before the SDK's own 5 s: it arrives as a `Nip47PublishError`.
+ *
  * `Nip47NetworkError` is a dial that failed: the SDK throws it from
  * `_checkConnected`, ahead of any publish, and nowhere else. It is tested by CLASS
  * because its message says "Failed to connect to wss://…", which the words below
@@ -180,7 +185,7 @@ export function isSocketSuspect(e: unknown): boolean {
   if (e instanceof nwc.Nip47PublishTimeoutError) return true;
   if (e instanceof nwc.Nip47NetworkError) return true;
   const msg = e instanceof Error ? e.message : '';
-  return /not connected|connection|websocket|socket closed/i.test(msg);
+  return /not connected|connection|websocket|socket closed|publish timed out/i.test(msg);
 }
 
 // Refusals about the payer's own money, quota or permissions. They prove no

@@ -244,6 +244,7 @@ section('isSocketSuspect — is the CONNECTION bad, or did the wallet decline?')
   check('a publish timeout is a suspect socket', isSocketSuspect(publishTimeout()), true);
   // The same leaf-class rule as mapNwcError, for the same money reason: a reply
   // timeout means the wallet HAS the request, so the socket is fine.
+  check('...also in the relay code\'s own words, which come first', isSocketSuspect(new nwc.Nip47PublishError('failed to publish: Error: publish timed out', 'OTHER')), true);
   check('a reply timeout is NOT', isSocketSuspect(replyTimeout()), false);
   check('a websocket message is', isSocketSuspect(new Error('socket closed')), true);
   check('a wallet refusal is not', isSocketSuspect(walletError('NOT_IMPLEMENTED')), false);
