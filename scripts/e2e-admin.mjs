@@ -64,6 +64,7 @@ const api = await call(ADMIN_SK);
 t.ok('the admin: 200, no-store', api.status === 200 && /no-store/.test(api.cache), `${api.status} ${api.cache}`);
 t.ok('a switch is a name, a text and on or off, nothing else', api.body.switches.length > 5
   && api.body.switches.every((s) => JSON.stringify(Object.keys(s).sort()) === '["name","on","what"]' && typeof s.on === 'boolean'), JSON.stringify(api.body.switches));
+t.ok('each Nostr playlist switch has its row', ['NEXT_PUBLIC_NOSTR_PLAYLISTS', 'NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS'].every((n) => api.body.switches.some((s) => s.name === n)));
 t.equal('an address with no section is a 404', (await fetch(`${APP}/admin/nope`)).status, 404);
 
 // ---- the browser --------------------------------------------------------------------
