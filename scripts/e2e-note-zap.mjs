@@ -23,8 +23,10 @@
 //      wallet is handed the invoice.
 //   2. An author with only a long `lud06` (upper case, as LUD-01 writes it for a
 //      QR code): the same, with the URL decoded from the lud06.
-//   3. No request ever reaches `/api/lnurl` (the server fallback): the stub
-//      server answers with CORS, so the browser reads it directly.
+//   3. The zap never uses `/api/lnurl` (the server fallback): the stub server
+//      answers with CORS, so the browser reads it directly. The /npub page itself
+//      asks there once, for the key that signs the author's zap receipts
+//      (lib/nostr/zap-signer.ts), so section 3 counts one request per page.
 //   4. No wallet picked (the extension is present, but nobody pressed WebLN):
 //      the dialog says "⚡ NO WALLET — CONNECT ONE" and Send stays off. That
 //      button opens the wallet modal, its WebLN row picks the extension, and
@@ -52,7 +54,7 @@
 //   - every relay socket the page opens is redirected to a LOCAL relay, which
 //     holds the two authors' kind:0 and one boost note each;
 //   - the LNURL endpoints are a `.test` host answered by CDP Fetch interception,
-//     and `/api/lnurl` is answered 502 and counted;
+//     and `/api/lnurl` is answered with the author's pay document and counted;
 //   - the wallet is a stub `window.webln` that records the invoice it is handed
 //     and pays nothing; the invoice is a stub string no node could pay;
 //   - the viewer's favorites mode is `off`, so the signed-in page publishes
@@ -142,8 +144,9 @@ page.on(async (m) => {
       body = { pr: `lnbc${sats * 10}n1pe2estubinvoice`, routes: [] };
     } else { status = 404; body = { status: 'ERROR', reason: 'no such stub' }; }
   } else {
-    proxyHits.push(request.url);
-    status = 502; body = { error: 'blocked by e2e' };
+    // An answer with a key, so that the page does not ask again after 15 s.
+    proxyHits.push(JSON.parse(request.postData ?? '{}').url);
+    body = { status: 200, text: JSON.stringify(payRequest('proxy')) };
   }
   await send('Fetch.fulfillRequest', {
     requestId, responseCode: status,
@@ -269,7 +272,9 @@ const zapOnce = async (label, author, note, expectLnurl) => {
 await zapOnce('1. an author with a long lud16', lud16Author, lud16Note, LUD16_LNURL);
 await zapOnce('2. an author with only a long lud06 (upper case)', lud06Author, lud06Note, LUD06.toLowerCase());
 console.log('--- 3. the server fallback ---');
-t.equal('no request reached /api/lnurl', proxyHits.length, 0);
+t.equal('/api/lnurl got one request per page, for the key of the zap receipts, and none for a zap', proxyHits, [
+  `https://${STUB}/.well-known/lnurlp/${LUD16_NAME}`, LUD06_URL,
+]);
 
 console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to the wallet ---');
 {
