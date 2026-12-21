@@ -35,7 +35,7 @@ Read NIP-55 carefully and it never promised otherwise: with no `callbackUrl` the
 Two consequences to keep in mind, because neither is free:
 
 - **On Amber the private mute list is never decrypted on a cold start** — `hydrateMutes` is its only caller. Private mutes come from this device's cache, so a *fresh* Amber device applies none of them until something decrypts. That was a silent withholding of the kind [`../CLAUDE.md`](../CLAUDE.md) says must be visible, and the "user-initiated load my private mutes" action this file used to list as the missing piece now exists: `<MutesSyncNotice>` (in the account menu, with a dot on the account button) renders when a private half is present and shut, and its button runs `hydrateMutes(identity, 'user-initiated')`. **The callbackUrl work did NOT close this**: `nip04_decrypt` is deliberately absent from both `RESUMABLE_TYPES` and `AMBER_PERSISTABLE_TYPES`, the second because a decrypt result is a plaintext and the records now reach disk.
-- **The `nostrNewer` branch had a latent bug of its own**, independent of Amber: an undecryptable private section made `privatePubkeys` `[]`, and adopting the relay state wholesale overwrote the cached list — silently un-muting everyone the user had muted privately, with no error. It now keeps the cached private entries and takes only the relay's public tags and its newer ciphertext.
+- **Adopting the relays' list had a latent bug of its own**, independent of Amber: an undecryptable private section made `privatePubkeys` `[]`, and adopting the relay state wholesale overwrote the cached list — silently un-muting everyone the user had muted privately, with no error. It (`reconcileMutes` now) keeps the cached private entries and takes only the relay's public tags and its newer ciphertext.
 
 ### An out-of-browser signer is two signers, not one
 
@@ -158,16 +158,17 @@ about a signer nobody had asked.
   (`openFavoritesWhenSignerReturns`). Without it every Clave cold start with a
   private favorites half said "couldn't open".
 - **`publishMuteList` waits for it too, and publishes nothing if it does not
-  come.** With no cipher it writes decoded private entries as PUBLIC p-tags (the
-  fallback for a signer that lacks one), and the page's extension would still
-  sign that. The load publishes by itself when this device is ahead of the relay
+  come.** With no cipher it keeps the private entries on this device and leaves
+  them out of the publish (the branch for a signer that lacks one), and the
+  page's extension would still sign that. A load publishes by itself when a change waits on this device
   and the half is one it has opened, so this needs no press to reach.
-- **Wait, then read the list** (`schedulePublishMuteList`). The debounce does
+- **Wait, then read the list** (`saveMuteList`). The debounce does
   not make runs take turns, so a change during the wait fires a second run that
   waits beside the first, and both sign when the adapter installs, in the same
   second. A run that read its state before the wait signed the list from before
   the change, and the relay could keep that one (the review gate found it; 5k D
-  unmutes during the wait and was red until the read moved).
+  unmutes during the wait and was red until the read moved). Since 2026-12-21 the
+  runs of one account take turns too (`scheduleMuteSave`).
 
 Pinned by `e2e:mutes` 5k: an extension in the page and the bunker 5 s late; no
 extension and the bunker 5 s late; a restore that ends `unreachable`, after
@@ -749,6 +750,18 @@ favorites half and "Restore from Nostr" still fail at ten seconds. Closing that
 means teaching `withDecryptTimeout` about the bunker case **first**, in
 `signer.ts`, and only then wrapping those two lines.
 
+**The first half of that is done for the two list halves (2026-12-20), and the
+wrapping is still not.** `decryptWithTimeout` and `nip04DecryptWithTimeout` take
+`{ bunkerApproval: true }`, and on an active bunker that raises the outer cap to
+`BUNKER_CALL_TIMEOUT_MS` (30 s), the bound the bunker's own call already has —
+so the race no longer outruns a request that is still waiting for its user's
+tap, and nothing re-issues (`DecryptWaitOptions`). Clave set to approve each
+request holds the decrypt and answers on the same id after the tap, which the
+10 s race had been dropping under "couldn't open". The private favorites half
+and the private mute half pass it; "Restore from Nostr" and the cold-start
+settings, Spark and NWC reads do not, and keep 10 s. `npm run e2e:favprivate` §4
+holds a bunker's decrypt answer for 15 s and asserts both lists open.
+
 **THE RISK THIS ACCEPTS, stated so it is not rediscovered as a bug.** NIP-46
 standardises no error strings, so a signer REFUSING outright may phrase it
 identically to one that is queueing — `permission denied` is a very plausible
@@ -762,6 +775,15 @@ where the wait actually bites, in `<AccountMenu>` so the control exists outside
 that one surface, and — see the next section — anchored under the account button
 while the menu is CLOSED, which is the only one of the three a page-load restore
 can reach.
+
+**The boost panel's own stop ends the re-issues too.** While a boost note is
+signed, the `publishing` panel's stop control aborts the note (`unlessStopped`)
+AND calls `cancelBunkerApprovalWait()`. Before 2026-12-20 it aborted only the
+await: the panel moved on, but `withApprovalWait` kept re-issuing `sign_event`
+behind it for the rest of its 90 s, so the signer showed new prompts for a note
+the user had already given up. The zap dialog's close does the same
+(`docs/money-boosts.md`). The payment is never touched: the boost has paid
+before the note is signed (invariant: Lightning before Nostr).
 
 **No `check:*` can pin the re-issue itself** — `bunker.ts` imports
 `nostr-tools` and touches browser globals. `scripts/e2e-mutes.mjs` scenarios
@@ -1392,11 +1414,12 @@ inner wait its own budget would stack them — 90 s of re-issues then a further
 **STILL OPEN: the two decrypts.** They get the probe, so a capped decrypt no
 longer accuses a live signer — which is what made the banner appear on its own,
 with nobody touching anything, for a user whose private favorites half and mute
-list are decrypted on every load. But they still FAIL at ten seconds on a signer
-that queues, because `decryptWithTimeout` / `withDecryptTimeout` in `signer.ts`
-races above them and this module cannot see it. Closing that still means teaching
-`withDecryptTimeout` about the bunker case first, exactly as the block comment in
-`adaptToWindowNostr` says.
+list are decrypted on every load. They no longer fail at ten seconds on a signer
+that HOLDS a request until the tap: both pass `{ bunkerApproval: true }`, which
+on a bunker matches the outer cap to the 30 s bound of the call itself (see
+"The two decrypts are deliberately NOT wrapped" above). A signer that answers
+"not yet" for a decrypt still fails, because the decrypts are still not wrapped
+in the approval loop.
 
 ### Two signer apps, one key: Amber's `no permission` beat Clave's answer, every time
 

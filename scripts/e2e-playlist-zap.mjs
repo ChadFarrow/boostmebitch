@@ -13,7 +13,9 @@
 //   - every relay socket the page opens is redirected to a LOCAL relay, which
 //     holds the makers' kind:0 events (the page's own dev-server socket is not);
 //   - the maker's LNURL endpoints are a `.test` host answered by interception,
-//     and `/api/lnurl` (the server fallback) is answered 502 and counted;
+//     and `/api/lnurl` is answered with a pay document and counted: no zap uses
+//     it, and the /npub page of section 6 asks there once for the key that signs
+//     the maker's zap receipts (lib/nostr/zap-signer.ts);
 //   - the wallet is a stub `window.webln` that records the invoice it is handed.
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -144,8 +146,9 @@ page.on(async (m) => {
     const h = makerHints.get(u.searchParams.get('guid'));
     if (h) body = h; else { status = 404; body = { error: 'not found' }; }
   } else if (u.pathname.startsWith('/api/lnurl')) {
-    lnurlProxyHits.push(request.url);
-    status = 502; body = { error: 'blocked by e2e' };
+    // An answer with a key, so that the page does not ask again after 15 s.
+    lnurlProxyHits.push(JSON.parse(request.postData ?? '{}').url);
+    body = { status: 200, text: JSON.stringify(payRequest('proxy', true)) };
   } else {
     const feed = u.searchParams.get('url');
     if (playlists.has(feed)) body = playlists.get(feed);
@@ -267,6 +270,15 @@ const armEarlyPress = () => js(`(() => {
   };
   requestAnimationFrame(look); return 1;
 })()`);
+/** The same picture in the light theme too (`bmb:theme`, app/layout.tsx). */
+const shotBoth = async (name) => {
+  await shot(name);
+  if (!process.env.SHOTS) return;
+  await js(`(document.documentElement.setAttribute('data-theme', 'light'), 1)`);
+  await wait(400);
+  await shot(`${name}-light`);
+  await js(`(document.documentElement.removeAttribute('data-theme'), 1)`);
+};
 // SHOTS=<dir> saves the header, the dialog and the zap's bolt as PNGs, for a look by eye.
 const shot = async (name) => {
   if (!process.env.SHOTS) return;
@@ -307,6 +319,7 @@ const moreBesideTitle = () => js(`(() => { const m = ${SHOW_MORE}, h = document.
 // mid-scroll and a viewport reading moved with the scroll (5 px and 40 px up,
 // once each in about ten runs) while the row itself never moved.
 const moreRect = () => js(`(() => { const b = ${SHOW_MORE}; if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.left + window.scrollX), Math.round(r.top + window.scrollY), Math.round(r.width)]; })()`);
+const cacheProfile = (k, v) => js(`(() => { localStorage.setItem('bmb:profile4:${k.pk}', ${JSON.stringify(JSON.stringify({ t: Date.now(), v }))}); return 1; })()`);
 const clickTile = () => js(`(() => { const b = ${TILE}; if (b) b.click(); return !!b; })()`);
 const setValue = (sel, v) => js(`(() => { const el = ${sel};
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(v)});
@@ -356,8 +369,8 @@ const row = await js(`(() => { const z = document.querySelector('[role=menu] .ti
 // The RSS tile is on every playlist, on beta and off it, and the address is not
 // written out under the title (Chad, 2026-11-25: one control, beside SHARE).
 const words = (row?.labels ?? []).map((l) => l.split(/\s+/).pop());
-t.equal('the menu is FAV / SHARE / RSS', words, ['FAV', 'SHARE', 'RSS']);
-t.equal('all three tiles on ONE row at 390 px', row?.tops.length, 1);
+t.equal('the menu is FAV / SHARE / RSS / MUTE MAKER', words, ['FAV', 'SHARE', 'RSS', 'MAKER']);
+t.equal('the tiles are on two rows at 390 px', row?.tops.length, 2);
 t.ok('no RSS address written out under the title', await js(`!document.querySelector('[data-feed-address]')`));
 t.ok('the tile is at least 24 x 24', row && row.w >= 24 && row.h >= 24, JSON.stringify(row));
 t.ok('no horizontal overflow at 390 px', await overflowFree());
@@ -447,7 +460,7 @@ t.ok('Send is on again (nothing was attempted)', await js(`![...${zapDialog}.que
 await closeDialog();
 
 // ---- 3. no tile where there is nothing to zap, or nobody to trust ---------------
-console.log('--- 3. no tile: no address, no profile, the maker is the viewer, a third-party feed, two keys ---');
+console.log('--- 3. no tile: no address, no profile, the guest key of this browser, a third-party feed, two keys ---');
 await setup({ as: viewer });
 t.ok('a maker whose kind:0 has no address: opens', await open(NOADDR));
 t.ok('...and shows no tile', await noTileAfterRead());
@@ -455,10 +468,6 @@ t.ok('...and the ⋯ sits beside the title, not on a row of its own', await more
 await setup({ as: viewer });
 t.ok('a maker with no kind:0 (a guest key): opens', await open(NOPROFILE));
 t.ok('...and shows no tile', await noTileAfterRead());
-await setup({ as: maker });
-t.ok('the maker opens their own playlist', await open(A));
-t.ok('...and sees no tile', await noTileAfterRead());
-t.ok('...and the ⋯ sits beside the title', await moreBesideTitle());
 await setup({ as: viewer });
 t.ok('a third-party feed naming the same npub: opens', await open(THIRD));
 t.ok('...and shows no tile (the payee guard)', await noTileAfterRead());
@@ -469,6 +478,70 @@ t.ok('...and writes no RSS address under the title', await js(`!document.querySe
 await setup({ as: viewer });
 t.ok('a hosted playlist naming TWO keys: opens', await open(TWO));
 t.ok('...and shows no tile', await noTileAfterRead());
+
+// This browser's guest key made the playlist: the key is put where the app keeps it.
+await setup({});
+await js(`new Promise((done, fail) => {
+  const req = indexedDB.open('bmb-guest', 1);
+  req.onupgradeneeded = () => req.result.createObjectStore('keys', { keyPath: 'id' });
+  req.onerror = () => fail(req.error);
+  req.onsuccess = async () => {
+    const wrap = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    const tx = req.result.transaction('keys', 'readwrite');
+    tx.objectStore('keys').put({ id: 'playlist-v1', pubkey: ${JSON.stringify(maker.pk)}, iv: new Uint8Array(12), ct: new ArrayBuffer(48), wrap });
+    tx.oncomplete = () => { req.result.close(); done(1); };
+  };
+})`);
+t.ok('a playlist this browser made with its guest key: opens', await open(A));
+t.ok('...and shows no tile, also with an address on that key', await noTileAfterRead());
+await js(`new Promise((done) => { const r = indexedDB.deleteDatabase('bmb-guest'); r.onsuccess = r.onerror = r.onblocked = () => done(1); })`);
+
+// ---- 3b. your own playlist (Chad, 2026-12-20) ------------------------------------
+console.log('--- 3b. your own playlist: the box names the address, and nothing can be paid ---');
+const OWN_BOX = `[...document.querySelectorAll('[role=dialog]')].find((d) => d.querySelector('[data-own-zap]'))`;
+const key3 = async (k, code) => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code, ...(type === 'keyDown' && k === 'Enter' ? { text: '\r' } : {}) }); };
+callbacks.length = 0;
+await setup({ as: maker });
+await js(`(localStorage.setItem('bmb:zap_default', '500'), 1)`); // a saved amount must not matter
+t.ok('the maker opens their own playlist', await open(A));
+t.ok('the tile lights, as it does for other people', await waitFor(TILE, 20000));
+t.equal('...and says it is theirs', await js(`[${TILE}.textContent.trim(), ${TILE}.getAttribute('aria-label')]`), ['ZAP', 'ZAP: see where zaps for your playlist go']);
+t.ok('no sideways scroll', await overflowFree());
+await shotBoth('own-tile');
+// The keyboard opens it, and presses on inside it.
+await js(`(${TILE}.focus(), 1)`);
+await key3('Enter', 13);
+t.ok('a press opens the info box', await waitFor(OWN_BOX, 8000));
+t.ok('it names the address that other people zap', await waitFor(`${OWN_BOX}.querySelector('[data-own-zap-address]')?.textContent === ${JSON.stringify(`${MAKER_LN}@${STUB}`)}`, 15000), await js(`${OWN_BOX}?.innerText`));
+t.ok('...and says you cannot zap it yourself', await js(`/your playlist, so you cannot zap it/.test(${OWN_BOX}.innerText)`));
+t.equal('no field, and no button but Close', await js(`[${OWN_BOX}.querySelectorAll('input, textarea, select').length, [...${OWN_BOX}.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)]`), [0, ['Close']]);
+t.ok('the zap dialog is not there', await js(`!${zapDialog}`));
+t.ok('the long address stays inside the box', await js(`(() => { const d = ${OWN_BOX}; return d.scrollWidth <= d.clientWidth; })()`) && await overflowFree());
+await shotBoth('own-found');
+for (let i = 0; i < 3; i++) { await key3('Tab', 9); await key3('Enter', 13); await wait(250); }
+await wait(800);
+t.equal('Tab and Enter pay nothing: no invoice, no wallet call', [callbacks.length, await js(`window.__paid.length`)], [0, 0]);
+t.ok('...and at no time open the zap dialog', await js(`!${zapDialog}`));
+await setup({ as: maker, relayTarget: SILENT });
+await cacheProfile(maker, { name: 'e2emaker', lud16: `cached@${STUB}` });
+t.ok('a cached profile: opens', await open(A));
+t.ok('the tile lights early', await waitFor(TILE, 3500));
+await clickTile();
+t.ok('before the read lands the box says it is reading, and names no cached address', await waitFor(OWN_BOX, 3000) && await js(`/Reading the Lightning address/.test(${OWN_BOX}.innerText) && !/cached@/.test(${OWN_BOX}.innerText)`), await js(`${OWN_BOX}?.innerText`));
+await setup({ as: noAddr });
+t.ok('a maker with no address opens their own playlist', await open(NOADDR));
+t.ok('the tile says ZAP OFF', await waitFor(`${TILE}?.textContent.trim() === 'ZAP OFF'`, 20000), await js(`${TILE}?.textContent`));
+t.ok('no sideways scroll', await overflowFree());
+await shotBoth('own-off-tile');
+await clickTile();
+t.ok('the box says nobody can zap, and why', await waitFor(`/Nobody can zap this playlist: your Nostr profile has no Lightning address/.test(${OWN_BOX}?.innerText ?? '')`, 8000), await js(`${OWN_BOX}?.innerText`));
+await shotBoth('own-none');
+await setup({ as: maker, relayTarget: DEAD });
+t.ok('every relay down: opens', await open(UNREAD));
+t.ok('the tile shows', await waitFor(TILE, 30000));
+await clickTile();
+t.ok('the box says "could not read", never "no address"', await waitFor(`/Could not read your Nostr profile/.test(${OWN_BOX}?.innerText ?? '')`, 30000) && await js(`!/no Lightning address/.test(${OWN_BOX}.innerText)`));
+t.equal('nothing was asked of a wallet or a provider in all of 3b', [callbacks.length, await js(`window.__paid.length`)], [0, 0]);
 
 // ---- 4. signed out: the press opens the sign-in sheet -----------------------
 console.log('--- 4. signed out ---');
@@ -544,12 +617,11 @@ t.equal('no NIP-73 refs on a note zap', [...ntag('k'), ...ntag('i')].length, 0);
 t.equal('the note zap carries the same long lnurl (shared encoder)', ntag('lnurl').map((x) => x[1]), [lnurl]);
 t.ok('signed by the viewer', nz.pubkey === viewer.pk && verifyEvent(nz));
 t.equal('the stub wallet paid it', await js(`window.__paid`), ['lnbc1000n1pe2estubinvoice']);
-t.equal('the server LNURL fallback was never used', lnurlProxyHits.length, 0);
+t.equal('/api/lnurl got only the /npub page\'s one request, and none for a zap', lnurlProxyHits, [`https://${STUB}/.well-known/lnurlp/${MAKER_LN}`]);
 
 // ---- 7. a hint lights the tile; only the settled read names the payee ---------
 console.log('--- 7. the cached kind:0 lights ZAP at once; Send waits for the settled read ---');
 // The device's profile cache, as `storage.profile.set` writes it.
-const cacheProfile = (k, v) => js(`(() => { localStorage.setItem('bmb:profile4:${k.pk}', ${JSON.stringify(JSON.stringify({ t: Date.now(), v }))}); return 1; })()`);
 callbacks.length = 0;
 await setup({ as: viewer, relayTarget: SILENT });
 await cacheProfile(maker, { name: 'e2emaker', display_name: MAKER_NAME, lud16: `stale-name@${STUB}` });

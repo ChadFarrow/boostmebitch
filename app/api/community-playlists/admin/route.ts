@@ -5,6 +5,7 @@ import { rateLimit } from '@/lib/rate-limit';
 import { COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { adminPiStates, notifyPodcastIndexAfter } from '@/lib/community/pi-notify';
 import { requestPlaylistArchiveAfter } from '@/lib/community/archive-notify';
+import { dropClipCopies } from '@/lib/community/clip-cdn';
 import { dropCommunityFeedCopies } from '@/lib/community/feed-cdn';
 import { adminPubkeys } from '@/lib/community/auth';
 import { authenticate, summaryOf, NOT_FOUND, NOT_CONFIGURED, UUID_RE } from '@/lib/community/http';
@@ -77,9 +78,11 @@ export async function POST(req: Request) {
       if (!pubkey) return NextResponse.json({ error: 'invalid pubkey' }, { status: 400 });
       if (b.action === 'unban') {
         await unbanPubkey(pubkey);
+        await dropClipCopies(); // the ban list is the clips' too (lib/community/clip-cdn.ts)
         return NextResponse.json({ ok: true }, { headers: NO_STORE });
       }
       await banPubkey(pubkey, auth.pubkey);
+      await dropClipCopies(); // a ban hides the maker's clips at once, where the clips switch is on
       const deletedIds = b.deleteAll === true ? await deletePlaylistsByOwner(pubkey, auth.pubkey) : [];
       if (deletedIds.length > 0) {
         // The feed origin drops its CDN copy BEFORE anything announces this write

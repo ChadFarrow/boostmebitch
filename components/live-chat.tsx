@@ -4,16 +4,26 @@ import type { Event } from 'nostr-tools';
 import { subscribeLiveChat, publishLiveChat, LIVE_STREAM_RELAYS } from '@/lib/nostr';
 import { fetchProfilesFor } from '@/lib/nostr';
 import { parseZapReceipt, zapSats } from '@/lib/nostr/zap-receipt';
+import { zapConfirmed } from '@/lib/nostr/zap-request';
+import { useZapSigners } from '@/lib/use-zap-signers';
 import type { ProfileMetadata } from '@/lib/nostr/auth';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
 import { getErrorMessage } from '@/lib/util';
 import { fmtClock, mentionedPubkeys, renderNostrText } from '@/lib/format';
 import { Avatar } from './avatar';
+import { BlockButton } from './block-button';
 import { MessageInput } from './message-input';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 
 const MAX_MESSAGES = 200;
+/** How long a new author waits for the rest of its burst before the one
+ *  profile query (see the profile effect in `<LiveChat>`). */
+const PROFILE_BATCH_MS = 250;
+/** The most MENTIONED people one profile query names, after everybody who wrote. A
+ *  single message can mention hundreds, and a relay that refuses a query that large
+ *  would leave the people who wrote with no name. */
+const PROFILE_MENTIONS_MAX = 100;
 
 /**
  * Longest message the composer accepts.
@@ -78,11 +88,19 @@ const ChatRow = memo(function ChatRow({
       <div className="min-w-0 flex-1">
         <span className="text-xs font-display text-bolt mr-1.5">{authorName(profile, pubkey)}</span>
         {badge}
-        <span className="text-[11px] text-muted font-mono mr-1.5" title={new Date(timestamp * 1000).toLocaleString()}>
+        <span className="text-[11px] text-muted font-mono mr-1.5 whitespace-nowrap" title={new Date(timestamp * 1000).toLocaleString()}>
           {fmtClock(timestamp)}
         </span>
         {content}
       </div>
+      {/* A column of its own, so no message text runs under it. */}
+      <BlockButton
+        pubkey={pubkey}
+        name={authorName(profile, pubkey)}
+        className="shrink-0 self-start h-6 w-6 text-center text-muted hover:text-stop"
+      >
+        <span aria-hidden>⊖</span>
+      </BlockButton>
     </div>
   );
 });
@@ -94,7 +112,10 @@ function mergeMessage(prev: Event[], e: Event): Event[] {
   return next.length > MAX_MESSAGES ? next.slice(next.length - MAX_MESSAGES) : next;
 }
 
-export function LiveChat({ streamId }: { streamId: string }) {
+const NO_PAYEES: string[] = [];
+
+export function LiveChat({ streamId, payees = NO_PAYEES }: { streamId: string; payees?: string[] }) {
+  const signers = useZapSigners(payees, LIVE_STREAM_RELAYS);
   const identity = useApp((s) => s.identity);
   const mutedPubkeys = useApp((s) => s.mutedPubkeys);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
@@ -119,6 +140,15 @@ export function LiveChat({ streamId }: { streamId: string }) {
    */
   const draftRef = useRef('');
   const attempted = useRef<Set<string>>(new Set());
+  // Authors waiting for the one profile query of their burst (see the effect).
+  const pendingAuthors = useRef<Set<string>>(new Set());
+  const pendingMentions = useRef<Set<string>>(new Set());
+  const profileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (profileTimer.current) clearTimeout(profileTimer.current);
+    // A handle left here would read as "a batch is waiting" after a remount.
+    profileTimer.current = null;
+  }, []);
 
   // Subscribe to live chat for this stream. New streamId → fresh subscription
   // and a cleared message list.
@@ -136,42 +166,60 @@ export function LiveChat({ streamId }: { streamId: string }) {
   // through storage.profile.
   useEffect(() => {
     const seed: Profiles = {};
-    const toFetch: string[] = [];
-    const consider = (pk: string) => {
-      if (!pk || pk in profiles || pk in seed || attempted.current.has(pk)) return;
+    const consider = (pk: string, pending: Set<string>) => {
+      // A forged zap receipt can name anything as its zapper, and a relay may
+      // refuse the whole filter for one value that is not a key.
+      if (!/^[0-9a-f]{64}$/.test(pk)) return;
+      if (pk in profiles || pk in seed || attempted.current.has(pk)) return;
       const cached = storage.profile.get(pk);
-      if (cached !== undefined) seed[pk] = cached;
-      else toFetch.push(pk);
+      if (cached !== undefined) { seed[pk] = cached; return; }
+      attempted.current.add(pk);
+      pending.add(pk);
     };
+    const texts: string[] = [];
     for (const m of messages) {
-      if (m.kind === 9735) {
-        const z = parseZapReceipt(m);
-        if (z) { consider(z.zapper); for (const pk of mentionedPubkeys(z.comment)) consider(pk); }
-      } else {
-        consider(m.pubkey);
-        for (const pk of mentionedPubkeys(m.content)) consider(pk);
-      }
+      const z = m.kind === 9735 ? parseZapReceipt(m) : null;
+      if (m.kind === 9735 && !z) continue;
+      consider(z ? z.zapper : m.pubkey, pendingAuthors.current);
+      texts.push(z ? z.comment : m.content);
     }
+    // Newest first, so one old message full of mentions cannot hold up a new one.
+    for (const text of texts.reverse()) for (const pk of mentionedPubkeys(text)) consider(pk, pendingMentions.current);
     if (Object.keys(seed).length) setProfiles((p) => ({ ...p, ...seed }));
-    if (!toFetch.length) return;
-    for (const pk of toFetch) attempted.current.add(pk);
-    // ONE query for everyone this pass learned about, not one per author.
-    // `fetchProfile` opens a subscription per relay, and a busy chat introduces
-    // people in bursts — a room of thirty participants was thirty lookups
-    // across six relays, which relays cap and silently drop, so the names that
-    // lost the race never arrived at all. The broad live-stream relay set is
-    // still what it asks: chat participants' profiles (and their lud16) often
-    // live on zap.stream/nostr.wine rather than a viewer's default relays.
-    fetchProfilesFor(toFetch, LIVE_STREAM_RELAYS).then((found) => {
-      setProfiles((prev) => {
-        const next = { ...prev };
-        // `null`, not absent, for the ones nobody held — `consider` above skips
-        // a pubkey already in `profiles`, and leaving it out would make every
-        // later message re-offer an author this pass already answered for.
-        for (const pk of toFetch) next[pk] = found.get(pk) ?? null;
-        return next;
+    if (profileTimer.current || !(pendingAuthors.current.size + pendingMentions.current.size)) return;
+    // ONE query for everyone a BURST introduced, not one per author or per
+    // render. `fetchProfile` opens a subscription per relay, and a busy chat
+    // introduces people in bursts — a room of thirty participants was thirty
+    // lookups across six relays, which relays cap and silently drop, so the
+    // names that lost the race never arrived at all. Batching per RENDER is
+    // luck: messages arrive one per socket frame, and React renders between
+    // frames as often as the main thread is free. The same room of 40 took 2
+    // queries while repeats kept the thread busy, and 11 once `subscribeLiveChat`
+    // dropped them (2026-12-20, `e2e:nostrperf`). Authors wait PROFILE_BATCH_MS
+    // for the rest of their burst; the timer is a ref, not this effect's
+    // cleanup, so a room that never stops talking cannot keep pushing it back.
+    // The broad live-stream relay set is still what it asks: chat participants'
+    // profiles (and their lud16) often live on zap.stream/nostr.wine rather
+    // than a viewer's default relays.
+    profileTimer.current = setTimeout(() => {
+      profileTimer.current = null;
+      const mentioned = [...pendingMentions.current];
+      // The ones past the limit are offered again with the next message.
+      for (const pk of mentioned.slice(PROFILE_MENTIONS_MAX)) attempted.current.delete(pk);
+      const batch = [...pendingAuthors.current, ...mentioned.slice(0, PROFILE_MENTIONS_MAX)];
+      pendingAuthors.current = new Set();
+      pendingMentions.current = new Set();
+      fetchProfilesFor(batch, LIVE_STREAM_RELAYS).then((found) => {
+        setProfiles((prev) => {
+          const next = { ...prev };
+          // `null`, not absent, for the ones nobody held — `consider` above skips
+          // a pubkey already in `profiles`, and leaving it out would make every
+          // later message re-offer an author this pass already answered for.
+          for (const pk of batch) next[pk] = found.get(pk) ?? null;
+          return next;
+        });
       });
-    });
+    }, PROFILE_BATCH_MS);
   }, [messages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-scroll to the newest message, but only if the user was already at the
@@ -231,26 +279,31 @@ export function LiveChat({ streamId }: { streamId: string }) {
   // composer below (setDraft). `parseZapReceipt` runs JSON.parse over a zap request
   // blob, so an untouched typing pass was re-parsing up to MAX_MESSAGES of
   // them, per character, to arrive at the number it already had.
+  // A receipt that `parseZapReceipt` refuses gets no row, so the count in the
+  // heading leaves it out too.
   const visible = useMemo(
-    () => messages.filter((m) => !mutedPubkeys.has(itemAuthor(m))),
+    () => messages.filter((m) => (m.kind !== 9735 || parseZapReceipt(m)) && !mutedPubkeys.has(itemAuthor(m))),
     [messages, mutedPubkeys],
   );
 
-  // Total sats zapped to this stream — sum of every kind:9735 receipt (not the
-  // mute-filtered list; muting an author doesn't un-raise the stream's sats).
+  // Total sats zapped to this stream (not the mute-filtered list; muting an
+  // author doesn't un-raise the stream's sats). ONLY the receipts that the
+  // payee's own Lightning server signed: anybody can publish a kind:9735 with
+  // this stream's `a` tag and any amount. While that key is unknown there is no
+  // total, rather than one that a stranger can write.
   const totalSats = useMemo(
     () => messages.reduce((n, m) => {
       if (m.kind !== 9735) return n;
-      const z = parseZapReceipt(m);
+      const z = zapConfirmed(m, signers) ? parseZapReceipt(m) : null;
       return z ? n + zapSats(z) : n;
     }, 0),
-    [messages],
+    [messages, signers],
   );
 
   return (
     <div className="flex flex-col h-full min-h-0">
       {totalSats > 0 && (
-        <div className="font-display text-bolt text-sm flex-shrink-0 mb-1">
+        <div data-chat-total className="font-display text-bolt text-sm flex-shrink-0 mb-1">
           ⚡ {totalSats.toLocaleString()} sats
         </div>
       )}
@@ -275,6 +328,7 @@ export function LiveChat({ streamId }: { streamId: string }) {
             if (m.kind === 9735) {
               const z = parseZapReceipt(m);
               if (!z) return null;
+              const refuted = zapConfirmed(m, signers) === false;
               return (
                 <ChatRow
                   key={m.id}
@@ -282,9 +336,16 @@ export function LiveChat({ streamId }: { streamId: string }) {
                   profile={profiles[z.zapper]}
                   timestamp={m.created_at}
                   badge={
-                    <span className="stamp text-bolt border-bolt/60 bg-bolt/10 text-[11px] px-1 py-0 mr-1.5">
-                      ⚡ {zapSats(z).toLocaleString()} sats
-                    </span>
+                    <>
+                      <span className={`stamp text-[11px] px-1 py-0 mr-1.5 ${refuted ? 'text-muted border-bone/20' : 'text-bolt border-bolt/60 bg-bolt/10'}`}>
+                        ⚡ {zapSats(z).toLocaleString()} sats
+                      </span>
+                      {refuted && (
+                        <span className="text-[11px] text-muted mr-1.5 whitespace-nowrap" title="Not signed by the host's Lightning server, so it is not in the total">
+                          not confirmed
+                        </span>
+                      )}
+                    </>
                   }
                   content={
                     z.comment ? (

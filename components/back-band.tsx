@@ -23,7 +23,13 @@ import type { ReactNode } from 'react';
  * ITS HEIGHT IS `--back-row-h` (app/globals.css), in rem so it grows with the
  * text, because one thing pins UNDER it: `<EpisodeList>`'s show header from
  * `sm:` (`top: calc(var(--app-header-h) + var(--back-row-h))`), and its scroll
- * target (`scroll-mt`). Change the height there, not here.
+ * target (`VIEW_TOP`). Change the height there, not here.
+ *
+ * NOTHING THAT SCROLLS WITH THE VIEW MAY BE `z-10` OR MORE: this comes first in
+ * the document, so an equal z-index later in it paints over the control. That
+ * header was `z-10` and did (Chad, 2026-12-21); it is `z-[5]`. Pinned by
+ * `e2e:backband`. The exception is a popup the reader opened, which may lie over
+ * the band until it closes: the ⋯ menu, `<MessageInput>`'s mention list.
  *
  * The parent must be the view's whole wrapper: a sticky element stays pinned
  * only inside its parent's box, and the wrapper holds the list below it.

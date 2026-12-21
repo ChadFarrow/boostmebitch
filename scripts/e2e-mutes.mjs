@@ -5,6 +5,7 @@
 //   npm run dev                  # in another terminal
 //   npm run e2e:mutes            # headless
 //   npm run e2e:mutes -- --headed --keep
+//   npm run e2e:mutes -- --only=6
 //
 // WHAT MAKES THIS WORTH HAVING. `check:mutes` pins `classifyMuteContent` and
 // `parseMuteTags`, which are pure. Neither can see the WIRING, and the wiring is
@@ -49,6 +50,13 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } f
 
 const APP = localAppUrl('http://localhost:3000'); // APP_URL overrides it, on this machine only
 const KEEP = process.argv.includes('--keep');
+// `--only=6` or `--only=2,2b`: these parts alone. Each part seeds its own state.
+const ONLY = process.argv.find((a) => a.startsWith('--only='))?.slice(7).split(',');
+const section = (id, title) => {
+  if (ONLY && !ONLY.includes(id)) return false;
+  console.log(`\n--- ${id}. ${title} ---`);
+  return true;
+};
 // NIP46_ERROR_GRACE_MS in lib/nostr/nip46-errors.ts: an ERROR answer waits this
 // long for a result on the same id before the caller hears it, because a second
 // signer app holding the same key may be the one that answered (see
@@ -74,15 +82,18 @@ const convo = nip44.v2.utils.getConversationKey(sk, pk);
 // private one is the whole point — if the read fails, it silently vanishes.
 const PUBLIC_MUTE = '1'.repeat(64);
 const PRIVATE_MUTE = '2'.repeat(64);
+const ADDED = '5'.repeat(64); // blocked on this device, on no relay yet
 const FOREIGN_WORD = 'a?iv=b'; // the trap: a keyword mute holding the NIP-04 separator
 
 const published = [];
+let muteReads = 0;
 // The kind:10333 lists the app publishes (5k E).
 const favPublished = [];
 const relay = createRelay({
   port: 0,
   log: null,
   onEvent: (e) => { if (e.kind === 10000) published.push(e); if (e.kind === 10333) favPublished.push(e); },
+  onReq: (filters) => { if (filters.some((f) => f.kinds?.includes(10000))) muteReads += 1; },
 });
 const { events } = relay;
 // Port 0 and read back, never a fixed port: another run can already hold one.
@@ -206,8 +217,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     // Scenario 5k turns the extension OFF for some loads: an iPhone signed in
     // with Clave has no window.nostr at all until the bunker adapter installs.
     if (localStorage.getItem('e2e:no-ext') === '1') return;
+    // Scenario 6: a NIP-07 signer that signs but has no cipher at all.
+    const noCipher = localStorage.getItem('e2e:no-cipher') === '1';
     const waiting = new Map(); let n = 0;
-    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
+    window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); if (!p) return; waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
     const call = (fn, ...args) => new Promise((resolve, reject) => {
       const rid = 'r' + (++n); waiting.set(rid, { resolve, reject });
       window.bmbSigner(JSON.stringify({ rid, fn, args }));
@@ -218,6 +231,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       nip44: { encrypt: (p, t) => call('nip44.encrypt', p, t), decrypt: (p, c) => call('nip44.decrypt', p, c) },
       nip04: { encrypt: (p, t) => call('nip04.encrypt', p, t), decrypt: (p, c) => call('nip04.decrypt', p, c) },
     };
+    if (noCipher) { delete window.nostr.nip44; delete window.nostr.nip04; }
   })();
 ` });
 
@@ -231,6 +245,28 @@ const bootstrap = (signerKind) => `(() => { localStorage.clear();
   localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
   localStorage.setItem('bmb:signer', ${JSON.stringify(signerKind)});
   return 1; })()`;
+
+// A page of this origin with NO APP on it, to set the storage of the next step on. A load
+// of the app itself runs under the step before, and publishes that step's list, dated now,
+// over the seed of this one: that was 8 of the 10 failures of 2026-12-20.
+async function blank() {
+  await send('Page.navigate', { url: `${APP}/manifest.json` });
+  await page.until('document.readyState === "complete"');
+}
+// Load the app and wait until it is done with the mute list: it has read it, and for 4 s
+// nothing was read, asked of the signer or published. (A publish waits 1.5 s, then reads.)
+async function loadApp() {
+  const had = muteReads;
+  await send('Page.navigate', { url: APP });
+  let last = ''; let since = Date.now();
+  for (const end = Date.now() + 40000; Date.now() < end; await wait(200)) {
+    const now = [muteReads, calls.length, published.length].join();
+    if (now !== last) { last = now; since = Date.now(); }
+    if (muteReads > had && Date.now() - since > 4000) return;
+  }
+}
+/** What this device changed and no relay has: the app's own record beside its saved list. */
+const editsJs = (e) => `localStorage.setItem('bmb:mutes_edits:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify(e))});`;
 
 // The store is not reachable from here — it is module state inside the bundle,
 // not on `window` — so every assertion is made against what the app actually
@@ -251,7 +287,7 @@ const noticeText = async () => {
   })()`);
 };
 /** Press the notice's own load/retry button, in the open menu. */
-// Unmute one account through the account menu: "Muted accounts (N)" opens the
+// Unmute one account through the account menu: "Muted accounts" opens the
 // list in place on main; on ui-batch it is a row that opens its own screen.
 async function unmuteViaMenu(pubkeyHex) {
   if (!await openAccountMenu()) return false;
@@ -290,20 +326,15 @@ const closedSigns = () => js(`(() => {
 console.log(`\n  throwaway npub ${npub.slice(0, 20)}…  relay ws://127.0.0.1:${PORT}\n`);
 
 // ---------------------------------------------------------------------------
-console.log('--- 1. A NIP-44 private half is READ (the reported bug) ---');
-// ---------------------------------------------------------------------------
-{
+if (section('1', 'A NIP-44 private half is READ (the reported bug)')) {
   const nip44Content = nip44.v2.encrypt(privateJson, convo);
   const seeded = seedMuteList(nip44Content, T0);
   check('the seeded content is NIP-44 shaped (no "?iv=")', seeded.content.includes('?iv='), false);
 
-  await send('Page.navigate', { url: APP }); await wait(2000);
+  await blank();
   await js(bootstrap('nip07'));
-  // Cleared HERE, not before the navigate above: that first load still runs
-  // under the previous scenario's localStorage and would charge its decrypts
-  // to this one.
   calls.length = 0;
-  await send('Page.navigate', { url: APP }); await wait(16000);
+  await loadApp();
 
   // THE ASSERTION THE BUG WOULD FAIL. Before this change the app called
   // nip04.decrypt on these bytes and the signer answered "Invalid base64".
@@ -316,14 +347,11 @@ console.log('--- 1. A NIP-44 private half is READ (the reported bug) ---');
 }
 
 // ---------------------------------------------------------------------------
-console.log('\n--- 2. ...and is republished AS NIP-44, never downgraded to NIP-04 ---');
-// ---------------------------------------------------------------------------
-{
-  // Driven through the LOCAL-AHEAD branch rather than by clicking a mute
-  // button, because a fresh home page has no notes on it and therefore no mute
-  // control — an earlier version of this scenario silently asserted nothing at
-  // all for exactly that reason. Seeding `bmb:muted:<npub>` with a cache newer
-  // than the relay event is the deterministic way in, and it exercises one more
+if (section('2', '...and is republished AS NIP-44, never downgraded to NIP-04')) {
+  // Driven through a saved copy that is AHEAD, as every build before 2026-12-21
+  // left it (a change inside the list, and its time in `updatedAt`), rather than
+  // by clicking a mute button: a fresh home page has no notes on it and therefore
+  // no mute control. (`e2e:mutesafe` presses MUTE.) It exercises one more
   // thing on the way: the cache round-trips through `coerceToMuteState`, so a
   // `privateCipher` that field-whitelist drops would show up here as a
   // downgrade rather than as a missing field.
@@ -333,16 +361,16 @@ console.log('\n--- 2. ...and is republished AS NIP-44, never downgraded to NIP-0
   const cache = JSON.stringify({
     publicPubkeys: [PUBLIC_MUTE],
     publicOtherTags: [],
-    privatePubkeys: [PRIVATE_MUTE],
+    privatePubkeys: [PRIVATE_MUTE, ADDED],
     privateOtherTags: [['word', FOREIGN_WORD]],
     privateCipher: 'nip44',
     updatedAt: relayAt + 50, // local is ahead → republish
   });
 
   const before = published.length;
-  await send('Page.navigate', { url: APP }); await wait(2000);
+  await blank();
   await js(`${bootstrap('nip07')}; localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(cache)});`);
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await loadApp();
 
   check('it republished', published.length > before, true);
   const last = published[published.length - 1];
@@ -353,6 +381,7 @@ console.log('\n--- 2. ...and is republished AS NIP-44, never downgraded to NIP-0
     check('the republished half is readable as NIP-44', Array.isArray(round), true);
     check('the private mute survived the round trip',
       !!round?.some((t) => t[0] === 'p' && t[1] === PRIVATE_MUTE), true);
+    check('...with the block this device added', !!round?.some((t) => t[1] === ADDED), true);
     check('...and so did the "?iv="-bearing keyword mute',
       !!round?.some((t) => t[0] === 'word' && t[1] === FOREIGN_WORD), true);
     check('the public tag is still public',
@@ -363,9 +392,7 @@ console.log('\n--- 2. ...and is republished AS NIP-44, never downgraded to NIP-0
 }
 
 // ---------------------------------------------------------------------------
-console.log('\n--- 2b. a NIP-04 list is republished AS NIP-04, never upgraded ---');
-// ---------------------------------------------------------------------------
-{
+if (section('2b', 'a NIP-04 list is republished AS NIP-04, never upgraded')) {
   // The mirror image. Silently "upgrading" to NIP-44 is the same interop break
   // pointed the other way: unreadable to the client that wrote it.
   const relayAt = T0 + 300;
@@ -374,16 +401,16 @@ console.log('\n--- 2b. a NIP-04 list is republished AS NIP-04, never upgraded --
   const cache = JSON.stringify({
     publicPubkeys: [PUBLIC_MUTE],
     publicOtherTags: [],
-    privatePubkeys: [PRIVATE_MUTE],
+    privatePubkeys: [PRIVATE_MUTE, ADDED],
     privateOtherTags: [],
     privateCipher: 'nip04',
     updatedAt: relayAt + 50,
   });
 
   const before = published.length;
-  await send('Page.navigate', { url: APP }); await wait(2000);
+  await blank();
   await js(`${bootstrap('nip07')}; localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(cache)});`);
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await loadApp();
 
   check('it republished', published.length > before, true);
   const last = published[published.length - 1];
@@ -392,25 +419,21 @@ console.log('\n--- 2b. a NIP-04 list is republished AS NIP-04, never upgraded --
     let round = null;
     try { round = JSON.parse(await nip04.decrypt(sk, pk, last.content)); } catch { /* stays null */ }
     check('the republished half is readable as NIP-04', Array.isArray(round), true);
-    check('the private mute survived', !!round?.some((t) => t[1] === PRIVATE_MUTE), true);
+    check('the private mute survived, and the added one is there',
+      [PRIVATE_MUTE, ADDED].every((p) => round?.some((t) => t[1] === p)), true);
   }
 }
 
 // ---------------------------------------------------------------------------
-console.log('\n--- 3. A NIP-04 private half still works ---');
-// ---------------------------------------------------------------------------
-{
+if (section('3', 'A NIP-04 private half still works')) {
   const nip04Content = await nip04.encrypt(sk, pk, privateJson);
   const seeded = seedMuteList(nip04Content, T0 + 500);
   check('the seeded content is NIP-04 shaped', seeded.content.includes('?iv='), true);
 
-  await send('Page.navigate', { url: APP }); await wait(2000);
+  await blank();
   await js(bootstrap('nip07'));
-  // Cleared HERE, not before the navigate above: that first load still runs
-  // under the previous scenario's localStorage and would charge its decrypts
-  // to this one.
   calls.length = 0;
-  await send('Page.navigate', { url: APP }); await wait(16000);
+  await loadApp();
 
   check('the app asked for nip04.decrypt', calls.includes('nip04.decrypt'), true);
   check('...and did NOT ask nip44.decrypt for a NIP-04 payload',
@@ -419,17 +442,16 @@ console.log('\n--- 3. A NIP-04 private half still works ---');
 }
 
 // ---------------------------------------------------------------------------
-console.log('\n--- 4. A half we cannot open is carried BYTE FOR BYTE, and says so ---');
-// ---------------------------------------------------------------------------
-{
+if (section('4', 'A half we cannot open is carried BYTE FOR BYTE, and says so')) {
   // Neither cipher, and not a tag array: the "unknown" branch. It must reach no
   // signer at all and survive any republish unchanged.
   const opaque = 'this is not a ciphertext this app can classify';
   const relayAt = T0 + 600;
   seedMuteList(opaque, relayAt);
 
-  // A local-ahead cache, so this scenario actually REPUBLISHES and the
-  // carry-verbatim claim below is tested rather than assumed. Without it there
+  // An unblock of a public entry waits here, so this scenario actually REPUBLISHES
+  // and the carry-verbatim claim below is tested rather than assumed. (A block could
+  // not: it belongs in the half that is shut, so it waits.) Without it there
   // is no new event and the assertion silently reads the previous scenario's —
   // which is what it did, and it reported a NIP-04 payload as a corrupted blob.
   const cache = JSON.stringify({
@@ -437,17 +459,14 @@ console.log('\n--- 4. A half we cannot open is carried BYTE FOR BYTE, and says s
     publicOtherTags: [],
     privatePubkeys: [],
     privateOtherTags: [],
-    updatedAt: relayAt + 50,
+    updatedAt: relayAt,
   });
 
   const before = published.length;
-  await send('Page.navigate', { url: APP }); await wait(2000);
-  await js(`${bootstrap('nip07')}; localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(cache)});`);
-  // Cleared HERE, not before the navigate above: that first load still runs
-  // under the previous scenario's localStorage and would charge its decrypts
-  // to this one.
+  await blank();
+  await js(`${bootstrap('nip07')}; localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(cache)}); ${editsJs({ at: relayAt, add: [ADDED], remove: [PUBLIC_MUTE] })}`);
   calls.length = 0;
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await loadApp();
 
   check('no decrypt was attempted on an unrecognized shape',
     calls.some((c) => c.endsWith('.decrypt')), false);
@@ -464,12 +483,13 @@ console.log('\n--- 4. A half we cannot open is carried BYTE FOR BYTE, and says s
   // exactly as it came down. Anything else destroys private mutes set in
   // another client, on someone else's device, with no undo.
   check('the opaque blob was carried byte for byte', after?.content, opaque);
+  check('...the unblocked one is out', after?.tags.some((t) => t[1] === PUBLIC_MUTE), false);
+  check('...and the block waits, in no public tag', [after?.tags.some((t) => t[1] === ADDED),
+    await js(`JSON.parse(localStorage.getItem('bmb:mutes_edits:' + ${JSON.stringify(npub)})).add`)], [false, [ADDED]]);
 }
 
 // ---------------------------------------------------------------------------
-console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no cold-start decrypt; an error is not a disconnect ---');
-// ---------------------------------------------------------------------------
-{
+if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-start decrypt; an error is not a disconnect')) {
   // A minimal remote signer speaking NIP-46 over the same local relay. It has
   // to be real: see the header for why writing `bmb:signer = 'bunker'` alone
   // signs the app out before the gate is read.
@@ -575,7 +595,7 @@ console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no col
   const nip44Content = nip44.v2.encrypt(privateJson, convo);
   seedMuteList(nip44Content, T0 + 700);
 
-  await send('Page.navigate', { url: APP }); await wait(2000);
+  await blank();
   await js(`(() => { localStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
@@ -880,16 +900,14 @@ console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no col
   // entries as PUBLIC p-tags when the signer has no cipher — right for a signer
   // that lacks one, a leak for a bunker that is merely reconnecting, because the
   // page's extension (same key here) would still SIGN it. The load publishes by
-  // itself when this device is ahead of the relay and the half is one it has
-  // opened: seed the remembered ciphertext again, make the cache newer, and hold
+  // itself when a change waits on this device and the half is one it has
+  // opened: seed the remembered ciphertext again, leave a block waiting, and hold
   // `connect`. Every kind:10000 that lands must keep the private mute private.
   signEnabled = true;
   // C's ciphertext when C opened it; else the same bytes, so D still runs.
   const knownNow = (await readMuted())?.knownPrivateContent ?? lateContent;
   const dSeed = seedMuteList(knownNow, T0 + 1100);
-  await js(`(() => { const k = 'bmb:muted:' + ${JSON.stringify(npub)};
-    const v = JSON.parse(localStorage.getItem(k)); v.updatedAt = Math.floor(Date.now() / 1000);
-    localStorage.setItem(k, JSON.stringify(v)); localStorage.removeItem('e2e:no-ext'); return 1; })()`);
+  await js(`(() => { ${editsJs({ at: T0 + 1000, add: [ADDED], remove: [] })} localStorage.removeItem('e2e:no-ext'); return 1; })()`);
   const publishedBefore = published.length;
   // Long enough that the load's publish has fired and is waiting when the
   // unmute below lands, short of LIST_SIGNER_WAIT_MS and the 30 s call timeout.
@@ -912,7 +930,7 @@ console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no col
   check('D: lists were published after the unmute', dAfterUnmute.length > 0, true);
   check('D: no list published after the unmute still names the unmuted account',
     dAfterUnmute.some((e) => e.tags.some((t) => t[0] === 'p' && t[1] === PUBLIC_MUTE)), false);
-  check('D: the load published the list (this device was ahead)', dPublished.length > 0, true);
+  check('D: the load published the list (a block was waiting)', dPublished.length > 0, true);
   check('D: no published list names the private mute in a PUBLIC tag',
     dPublished.some((e) => e.tags.some((t) => t[0] === 'p' && t[1] === PRIVATE_MUTE)), false);
   check('D: every published list carries it in the encrypted half',
@@ -1167,6 +1185,14 @@ console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no col
   seenIds.length = 0;
   denyFirst = { method: 'get_public_key', left: 1, error: 'no permission' };
 
+  // A record with no `pubkey`, as builds before #927 wrote it. Since then a saved
+  // session holds the key and the restore asks `connect` alone, so with the record
+  // 5e left `get_public_key` is never sent.
+  await blank();
+  await js(`(() => { const r = JSON.parse(localStorage.getItem('bmb:bunker')); delete r.pubkey;
+    localStorage.setItem('bmb:bunker', JSON.stringify(r)); return 1; })()`);
+  seen.length = 0;
+  seenIds.length = 0;
   const pairStart = Date.now();
   await send('Page.navigate', { url: APP }); await wait(25000);
   const pairMs = Date.now() - pairStart;
@@ -1229,7 +1255,7 @@ console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no col
         enumerable: true,
       });`,
     });
-    await send('Page.navigate', { url: APP }); await wait(2000);
+    await blank();
     await js(`(() => { localStorage.clear();
       localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
       localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
@@ -1300,6 +1326,112 @@ console.log('\n--- 5. A REAL NIP-46 bunker: after "ask me again instead", no col
   check('...and a logout reached the signer', seen.includes('logout'), true);
 
   relayWs.close();
+}
+
+// ---------------------------------------------------------------------------
+if (section('6', 'a signer with no cipher: a private mute stays private')) {
+  const NEW_PRIVATE = '3'.repeat(64);
+  const KEPT = /can.t keep a mute private on Nostr/;
+  const noCipher = `localStorage.setItem('e2e:no-cipher', '1');`;
+  const leaked = (e) => !!e && e.tags.some((t) => t[1] === PRIVATE_MUTE || t[1] === NEW_PRIVATE);
+  const ciphered = () => calls.some((c) => /^nip(04|44)\./.test(c));
+
+  // The relays' list, and what this device has beside it: a private block, and the unblock
+  // of a public entry, which is the one thing this signer can send.
+  const GONE = '6'.repeat(64);
+  const seedWith = (tags, content, at) => {
+    for (const [id, e] of events) if (e.kind === 10000) events.delete(id);
+    const ev = finalizeEvent({ kind: 10000, created_at: at, tags, content }, sk);
+    events.set(ev.id, ev);
+  };
+  const state = (over) => ({ publicPubkeys: [PUBLIC_MUTE, GONE], publicOtherTags: [], privatePubkeys: [], privateOtherTags: [], ...over });
+  const start = async (cache, edits, extra = noCipher) => {
+    await blank();
+    await js(`${bootstrap('nip07')}; ${extra} localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify(cache))}); ${edits ? editsJs(edits) : ''}`);
+    calls.length = 0;
+    before = published.length;
+    await loadApp();
+    return published.length > before ? published[published.length - 1] : null;
+  };
+  // What this device filters by in private: the saved half with its own blocks in it.
+  const kept = async () => js(`(() => { const get = (k) => JSON.parse(localStorage.getItem(k + ${JSON.stringify(npub)}) || 'null');
+    const m = get('bmb:muted:'); return { p: [...m.privatePubkeys, ...(get('bmb:mutes_edits:')?.add ?? [])].sort(), w: m.privateOtherTags, flag: localStorage.getItem('bmb:mutes_kept_here:' + ${JSON.stringify(npub)}) }; })()`);
+  const pOf = (e) => e?.tags.filter((t) => t[0] === 'p').map((t) => t[1]);
+  let before = 0;
+
+  // 6a. The relays' list has no private half.
+  seedWith([['p', PUBLIC_MUTE], ['p', GONE]], '', T0 + 900);
+  let last = await start(state(), { at: T0 + 900, add: [PRIVATE_MUTE], remove: [GONE] });
+  check('6a: it published the unblock, and no private entry', pOf(last), [PUBLIC_MUTE]);
+  check('6a: ...and an empty content: the relays had no private half', last?.content, '');
+  check('6a: no cipher was asked for', ciphered(), false);
+  check('6a: the menu says the private mutes stay on this device', KEPT.test(await noticeText() ?? ''), true);
+  check('6a: ...and this device still has them', (await kept()).p, [PRIVATE_MUTE]);
+
+  // 6a, reloaded. The relays now hold a NEWER copy without the private entries;
+  // the load must keep them, not take that copy as it is.
+  before = published.length;
+  await loadApp();
+  let k = await kept();
+  check('6a reload: this device still has the private mute', k.p, [PRIVATE_MUTE]);
+  check('6a reload: ...and remembers why', k.flag, '1');
+  check('6a reload: the menu says so from the load', KEPT.test(await noticeText() ?? ''), true);
+  check('6a reload: and nothing new is published', published.length, before);
+
+  // 6a, the copy an older build left: the private entries INSIDE the list, the time of
+  // the change in it, and the flag beside it. Nothing of it may be lost.
+  seedWith([['p', PUBLIC_MUTE]], '', T0 + 920);
+  await start({ ...state(), publicPubkeys: [PUBLIC_MUTE], privatePubkeys: [PRIVATE_MUTE], privateOtherTags: [['word', FOREIGN_WORD]], updatedAt: T0 + 910 }, null,
+    `${noCipher} localStorage.setItem('bmb:mutes_kept_here:' + ${JSON.stringify(npub)}, '1');`);
+  k = await kept();
+  check('6a older copy: this device still has the private mute and the word', [k.p, k.w, k.flag], [[PRIVATE_MUTE], [['word', FOREIGN_WORD]], '1']);
+
+  // 6b. The relays hold a NIP-44 private half this device read before, and a new
+  // private mute was added here: the half goes out BYTE FOR BYTE as it was.
+  const half = nip44.v2.encrypt(privateJson, convo);
+  seedWith([['p', PUBLIC_MUTE], ['p', GONE]], half, T0 + 950);
+  last = await start(state({ privatePubkeys: [PRIVATE_MUTE], privateOtherTags: [['word', FOREIGN_WORD]], privateCipher: 'nip44', knownPrivateContent: half, updatedAt: T0 + 950 }),
+    { at: T0 + 950, add: [NEW_PRIVATE], remove: [GONE] });
+  check('6b: it published', !!last, true);
+  check('6b: ...the private half exactly as the relays had it', last?.content === half, true);
+  check('6b: ...and the new private mute is not in its tags', leaked(last), false);
+  check('6b: the menu says so', KEPT.test(await noticeText() ?? ''), true);
+
+  // 6c. The one relay has lost the list, and this device does not know the bytes of the
+  // private half it had: an empty content would delete it, so nothing is published.
+  for (const [id, e] of events) if (e.kind === 10000) events.delete(id);
+  last = await start(state({ privatePubkeys: [PRIVATE_MUTE], privateCipher: 'nip44', updatedAt: T0 + 1100 }),
+    { at: T0 + 1100, add: [NEW_PRIVATE], remove: [GONE] });
+  check('6c: nothing is published', last, null);
+  check('6c: the menu says the private mutes stay on this device', KEPT.test(await noticeText() ?? ''), true);
+  check('6c: ...and that the unblock is not saved', /not saved to Nostr/.test(await js(`[...document.querySelectorAll('[role="menu"] [role="status"]')].map((e) => e.textContent).join(' ')`)), true);
+
+  // 6e. A PLAINTEXT private half on the relays (malformed, but readable without a
+  // cipher): it goes out as it was, the private mute made here does not join it,
+  // and a reload keeps both.
+  const OTHER = '4'.repeat(64);
+  const plain = JSON.stringify([['p', OTHER]]);
+  seedWith([['p', PUBLIC_MUTE], ['p', GONE]], plain, T0 + 1120);
+  last = await start(state({ privatePubkeys: [OTHER], privateCipher: 'plaintext', knownPrivateContent: plain, updatedAt: T0 + 1120 }),
+    { at: T0 + 1120, add: [PRIVATE_MUTE], remove: [GONE] });
+  check('6e: it published the plaintext half as it was', last?.content, plain);
+  check('6e: ...and the private mute is in neither its content nor its tags', leaked(last) || !!last?.content.includes(PRIVATE_MUTE), false);
+  await loadApp();
+  k = await kept();
+  check('6e reload: this device keeps both private mutes', k.p, [OTHER, PRIVATE_MUTE].sort());
+  check('6e reload: the menu says so', KEPT.test(await noticeText() ?? ''), true);
+
+  // 6d. An older build's copy, with a signer that can encrypt: the private half goes out
+  // encrypted and the line is gone.
+  seedMuteList(half, T0 + 1150);
+  last = await start({ ...state(), publicPubkeys: [PUBLIC_MUTE], privatePubkeys: [PRIVATE_MUTE, NEW_PRIVATE], privateCipher: 'nip44', knownPrivateContent: half, updatedAt: T0 + 1200 }, null,
+    `localStorage.setItem('bmb:mutes_kept_here:' + ${JSON.stringify(npub)}, '1');`);
+  let round = null;
+  try { round = JSON.parse(nip44.v2.decrypt(last.content, convo)); } catch { /* stays null */ }
+  check('6d: with a cipher, the new private mute goes out encrypted', !!round?.some((t) => t[1] === NEW_PRIVATE) && !leaked(last), true);
+  check('6d: ...and the line is gone', KEPT.test(await noticeText() ?? ''), false);
+  check('6d: ...and the device no longer keeps them alone', (await kept()).flag, null);
+  await js(`localStorage.removeItem('e2e:no-cipher'), 1`);
 }
 
 console.log('\n--- publish timeline ---');

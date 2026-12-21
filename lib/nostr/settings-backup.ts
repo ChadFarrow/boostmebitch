@@ -87,11 +87,21 @@ function localSettings(npub: string): SyncedSettings {
   };
 }
 
-/** Write what a relay told us into this device's local state. */
-export function applySyncedSettings(npub: string, settings: SyncedSettings | null): void {
+/**
+ * Write what a relay told us into this device's local state.
+ *
+ * `privacyBefore` is this device's favorites setting from BEFORE the fetch. A
+ * remote signer can hold that decrypt while the user answers in the dialog; a
+ * setting that changed meanwhile is newer than the backup, so it stays.
+ */
+export function applySyncedSettings(
+  npub: string,
+  settings: SyncedSettings | null,
+  privacyBefore: FavoritesPrivacy | null,
+): void {
   if (!settings) return;
   if (settings.railPref) storage.railPref.set(settings.railPref);
-  if (settings.favPrivacy) storage.favPrivacy.set(npub, settings.favPrivacy);
+  if (settings.favPrivacy && storage.favPrivacy.get(npub) === privacyBefore) storage.favPrivacy.set(npub, settings.favPrivacy);
 }
 
 /** Decrypt the user's synced settings, or null if none exist / unreadable. */

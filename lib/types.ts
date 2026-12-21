@@ -196,7 +196,7 @@ export interface Podcast {
    *  submitting it to PI. Carries a negative `id` (`-fnvHash(url)`) and no
    *  `podcastGuid`, which disables favorite/share/Nostr and URL mirroring. */
   isPreview?: boolean;
-  /** A Nostr playlist (kind 30333, `url` is its naddr) that is the copy of this RSS
+  /** A Nostr playlist (kind 32333, `url` is its naddr) that is the copy of this RSS
    *  feed (its `r` tag): it is not "Nostr only" (lib/nostr/playlists.ts). */
   nostrCopyOf?: string;
 }
@@ -348,6 +348,10 @@ export interface Episode {
    *  `/live/<npub>` share link must be built from this, not from the stream
    *  id's author half. */
   liveHostPubkey?: string;
+  /** Nostr live streams only: the keys a zap to this broadcast pays (the host,
+   *  or the event's own `zap` splits). A receipt that pays anybody else is not
+   *  part of the stream's total. */
+  livePayeePubkeys?: string[];
   /** Why a Nostr live stream's `value` is null, when it is not simply "this
    *  host takes no boosts". Absent means `value` is authoritative.
    *

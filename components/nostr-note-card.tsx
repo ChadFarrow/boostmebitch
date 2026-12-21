@@ -1,7 +1,6 @@
 'use client';
 import { memo, useContext, useEffect, useMemo, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { useConfirm } from './confirm-dialog';
 import {
   isPodcastComment,
   LocalNoteSink,
@@ -27,6 +26,7 @@ import { isShowRoute } from '@/lib/tabs';
 import { Avatar } from './avatar';
 import { PodcastCover } from './podcast-cover';
 import { FollowButton } from './follow-button';
+import { BlockButton } from './block-button';
 import { NoteEpisodeCard, NoteEpisodeControls } from './note-episode-card';
 
 type ActionState = 'idle' | 'busy' | 'done' | 'error';
@@ -147,7 +147,6 @@ function NoteCardImpl({
   // the fold below. Read HERE, through a selector, so every surface that
   // renders a card follows it — the card is memoized and takes no prop for it.
   const hideSpam = useApp((s) => s.hideSpam);
-  const mutePubkey = useApp((s) => s.mutePubkey);
   const selectPodcast = useApp((s) => s.selectPodcast);
   const openEpisode = useApp((s) => s.openEpisode);
   const syncSelectedPodcast = useApp((s) => s.syncSelectedPodcast);
@@ -300,7 +299,6 @@ function NoteCardImpl({
 
   const [zapOpen, setZapOpen] = useState(false);
   const router = useRouter();
-  const [confirm, confirmEl] = useConfirm();
   // The house pattern (tab-bar.tsx), not `window.location.pathname`: the
   // hook is SSR-safe and re-renders on a client navigation.
   const pathname = usePathname() ?? '/';
@@ -445,20 +443,14 @@ function NoteCardImpl({
   // callback, and an episode with no guid can't be looked up in the feed.
   const episodeGuid = episode?.guid;
 
-  async function onMute() {
-    if (!identity) return;
-    const ok = await confirm({
-      title: `Mute ${name}?`,
-      body: <p>Their notes won&apos;t appear in your feed. You can unmute from the account menu.</p>,
-      confirmLabel: 'Mute',
-    });
-    if (!ok) return;
-    mutePubkey(note.pubkey);
-  }
+  const blockControl = (
+    <BlockButton pubkey={note.pubkey} name={name} className="text-muted hover:text-stop">
+      ⊖ mute
+    </BlockButton>
+  );
 
   return (
     <div>
-    {confirmEl}
     <article data-note-id={note.id} className="card p-3 flex gap-3">
       <Avatar
         pubkey={note.pubkey}
@@ -686,14 +678,7 @@ function NoteCardImpl({
               >
                 ↗ quote
               </button>
-              <button
-                onClick={onMute}
-                className="text-muted hover:text-red-400"
-                aria-label="Hide author"
-                title="Hide this author from your feed"
-              >
-                🚫 hide
-              </button>
+              {blockControl}
               <button
                 onClick={() => setZapOpen(true)}
                 className="text-muted hover:text-bolt"
@@ -704,7 +689,11 @@ function NoteCardImpl({
               </button>
             </>
           ) : (
-            <span className="text-muted">sign in to reply / repost / quote / zap</span>
+            <>
+              <span className="text-muted">sign in to reply / repost / quote / zap</span>
+              {/* With no account too: the block is kept on this device. */}
+              {blockControl}
+            </>
           )}
           <span className="flex-1" />
           <a

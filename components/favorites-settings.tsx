@@ -12,11 +12,11 @@ import {
   auditHalves, auditSummary, favoriteIds, type PrivateOnlyEntry,
 } from '@/lib/favorites-audit';
 import {
-  fetchFavoritesList, hydrateFavorites, publishFavoritesTags, resolvePublishRelays,
-  syncFavoritesNow, WrongSignerError,
+  fetchFavoritesList, hydrateFavorites, localFavoriteList, publishFavoritesTags, resolvePublishRelays,
+  movePrivateToPublic, storeFavoritesBaseline, WrongSignerError,
 } from '@/lib/nostr';
 import {
-  EMPTY_PARSED, baselineOfList, checkRestore, massRemoval, parseFavoritesList, repairsProblem,
+  EMPTY_PARSED, baselineOfList, checkRestore, claimsHeldHere, massRemoval, parseFavoritesList, repairsProblem,
   restoreFeedGuids, restoreTags, type ParsedList, type RestoreCheck, type RestoreFeedFact, type RestoreFinding,
   type RestoreRepair,
 } from '@/lib/nostr/favorites-list';
@@ -247,7 +247,7 @@ interface Finding {
  * approval sheets, two panels of numbers that did not use the same words, and
  * no statement anywhere of what to do about it. The read is now done once and
  * the action is offered from the finding it produced. Building the plan from
- * that earlier read is no less safe: `syncFavoritesNow` re-reads before it
+ * that earlier read is no less safe: `movePrivateToPublic` re-reads before it
  * publishes, and an entry another app adds in between is simply not claimed by
  * the baseline, so it is carried rather than deleted — the correct direction
  * to fail in.
@@ -283,9 +283,11 @@ interface Finding {
  *     entries in both halves at once. The guard is right to be there — a
  *     baseline is a promise that these entries are ours to delete — and what
  *     was missing was the evidence, which the decrypt above produces.
- *  3. SYNC normally. Nothing bespoke publishes here: the ordinary cycle sees a
- *     store holding everything and a private baseline claiming the half, and
- *     converges to one public list by itself.
+ *  3. SYNC, with the answer "Public" for the entries the confirmation counted
+ *     and no other (`movePrivateToPublic`). Nothing bespoke publishes here: the
+ *     cycle sees a store holding everything and a private baseline claiming the
+ *     half. A private favorite that is on this device only was not counted, so
+ *     the cycle publishes nothing and the window says why.
  *
  * **What it deliberately cannot reach.** `baselineOfList` claims GROUPS only,
  * so a loose node in the private half — an identifier kind outside our table,
@@ -294,7 +296,7 @@ interface Finding {
  * this app does not model, it survives this repair. That is the correct
  * direction to fail in.
  *
- * **A refusal is a `null`, not a throw.** `syncFavoritesNow` returns null
+ * **A refusal is an outcome, not a throw.** `movePrivateToPublic` answers it
  * without recording anything on a degraded read, a wholesale-delete guard, an
  * unreadable private half, or a publish that reached no relay. `await` looks
  * like success and a `try/catch` catches nothing, so the return value is
@@ -318,7 +320,7 @@ function PrivateFavoritesTool() {
   const [problem, setProblem] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [done, setDone] = useState<string | null>(null);
-  // The repair publishes (`syncFavoritesNow`): the window stays open until it answers.
+  // The repair publishes (`movePrivateToPublic`): the window stays open until it answers.
   useReportFavoritesBusy('private-half', busy);
 
   const needed = privateHalf === 'present' || sync === 'degraded';
@@ -363,7 +365,8 @@ function PrivateFavoritesTool() {
         return;
       }
       const privateList = read.privateList ?? EMPTY_PARSED;
-      const audit = auditHalves(read.list, privateList);
+      const { favorites } = useApp.getState();
+      const audit = auditHalves(read.list, privateList, (feed) => !!favorites[feed] && !favorites[feed].carried);
       // The counts paint first and the titles fill in after: `nameEntries`
       // fans out to Podcast Index, and a panel that waits for it reads as a
       // button that did nothing for several seconds.
@@ -385,8 +388,16 @@ function PrivateFavoritesTool() {
     setProblem(null);
     try {
       // 1. Adopt, BEFORE the baseline claim — see the note above.
+      //    What is held already keeps its row. This device keeps one episode per
+      //    item guid, so the same guid of another show stays encrypted. A row
+      //    that names no show takes it from the list: published without it, the
+      //    episode could not be opened from the list by any app.
       const now = Date.now();
+      const held = useApp.getState();
       for (const e of f.audit.privateOnlyEntries) {
+        const episode = e.kind === 'item' ? held.favoriteEpisodes[e.guid] : undefined;
+        const row = e.kind === 'feed' ? held.favorites[e.guid] : episode?.feedGuid ? episode : undefined;
+        if (row && !row.carried) continue;
         if (e.kind === 'feed') {
           addFavorite({ id: 0, podcastGuid: e.guid, medium: e.medium, addedAt: now });
         } else if (e.parentFeedGuid) {
@@ -398,26 +409,29 @@ function PrivateFavoritesTool() {
       // 2. Claim the half we just read. The public claims are left exactly as
       //    they were: this promise is about the private half only, and
       //    rewriting the public one would disown entries this device published.
+      //    Only what is held here: a claim on anything else reads as a removal.
       const priv = baselineOfList(f.privateList);
       const existing = storage.favBaseline.get(identity.npub);
-      storage.favBaseline.set(identity.npub, {
+      storeFavoritesBaseline(identity.npub, claimsHeldHere({
         ...existing, privateFeeds: priv.feeds, privateItems: priv.items,
-      });
-      // 3. One ordinary cycle.
-      const note = await syncFavoritesNow(identity, 'user-initiated');
+      }, localFavoriteList(), existing));
+      // 3. One cycle, as the answer Public for what the confirmation named. A
+      //    private favorite that is only on this device is not in that count.
+      const out = await movePrivateToPublic(identity, f.audit.privateClaims);
       // The × stays live (see the window), so the account can change or sign
       // out while the cycle runs. What follows describes THIS account's list:
       // written into another account's store, it would be false there.
       if (!stillSignedInAs(identity.pubkey)) return;
-      if (!note) {
-        setProblem(
-          'The merge was not published — the app refused the cycle rather than write over '
-          + 'something it could not verify. Nothing on the relays changed. Try again in a moment.',
-        );
+      if (out.kind !== 'published') {
+        setProblem(out.kind === 'refused' && out.reason === 'private-missing'
+          ? 'Nothing was published. This device also holds a private favorite that is not in this '
+            + 'list. Close this window and answer the notice about it first, then try again.'
+          : 'The merge was not published — the app refused the cycle rather than write over '
+            + 'something it could not verify. Nothing on the relays changed. Try again in a moment.');
         return;
       }
       // What we actually published, never what we meant to publish.
-      const emptied = note.event.content === '';
+      const emptied = out.note.event.content === '';
       setFavoritesPrivateHalf(emptied ? 'none' : 'present');
       setFinding(null);
       setNamed(null);
@@ -452,7 +466,7 @@ function PrivateFavoritesTool() {
         {busy && !finding ? 'opening…' : '⌕ check private favorites'}
       </button>
 
-      {problem && <span className="text-[11px] text-bone max-w-prose">{problem}</span>}
+      {problem && !confirming && <span className="text-[11px] text-bone max-w-prose">{problem}</span>}
       {done && <span className="text-[11px] text-muted max-w-prose">{done}</span>}
 
       {finding && (
@@ -542,6 +556,8 @@ function PrivateFavoritesTool() {
                   cancel
                 </button>
               </span>
+              {/* Beside the press it answers: above, a long list puts it out of view. */}
+              {problem && <span role="alert" className="text-[11px] text-bone">{problem}</span>}
             </span>
           )}
 

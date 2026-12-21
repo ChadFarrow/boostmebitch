@@ -26,6 +26,7 @@ import {
   hydrateFavorites,
   startFavoritesReadRetry,
   hydrateMutes,
+  startMutesReadRetry,
   emptyMuteState,
   type NostrIdentity,
 } from '@/lib/nostr';
@@ -394,9 +395,10 @@ export function NostrAuth() {
     // favorites go. The second is why this is applied through one helper rather
     // than field by field — a privacy choice made on a phone has to reach this
     // device before it publishes the same list in plaintext.
+    const privacyBefore = favoritesMode(id.npub);
     const settingsPromise = decryptOk
       ? fetchSettings(enriched, 'unattended')
-          .then((s) => applySyncedSettings(id.npub, s))
+          .then((s) => applySyncedSettings(id.npub, s, privacyBefore))
           .catch(() => {})
       : Promise.resolve();
     // NWC backup: restore the encrypted connection string if this device has
@@ -566,7 +568,7 @@ export function NostrAuth() {
     if (Object.keys(cachedFavorites).length > 0) setFavorites(cachedFavorites);
     const cachedFavEpisodes = storage.favoriteEpisodes.get(stored);
     if (Object.keys(cachedFavEpisodes).length > 0) setFavoriteEpisodes(cachedFavEpisodes);
-    const cachedMutes = storage.muted.get(stored);
+    const cachedMutes = storage.muted.shown(stored);
     if (cachedMutes.publicPubkeys.length || cachedMutes.privatePubkeys.length) {
       setMutes(cachedMutes);
     }
@@ -633,6 +635,11 @@ export function NostrAuth() {
     if (!identity) return;
     return startFavoritesReadRetry();
   }, [identity]);
+
+  // The mute list races the same radio. By key, not by object: a profile that arrives
+  // must not give the ladder a fresh budget.
+  const signedInAs = identity?.pubkey;
+  useEffect(() => (signedInAs ? startMutesReadRetry() : undefined), [signedInAs]);
 
   // Account-change detector for multi-identity NIP-07 extensions
   // (Alby and nos2x both let the user switch active accounts in their
@@ -846,8 +853,8 @@ export function NostrAuth() {
     // purpose — replacing would delete them. The identity-switch block above has
     // already cleared the store when this is a switch, so nothing leaks from A
     // into B. Mutes replace, matching the restore effect: there is no guest-mute
-    // adoption path, and showing a `:guest` mute the account's own state doesn't
-    // carry would render a control the user cannot turn off.
+    // adoption path, because this list is PUBLISHED. The people a visitor blocked
+    // on this device stay hidden beside it (`blockedPubkeys`, lib/store.ts).
     const cachedProfileOnSignIn = storage.profile.get(id.pubkey);
     if (cachedProfileOnSignIn && !id.profile) {
       startTransition(() => setIdentity({ ...id, profile: cachedProfileOnSignIn }));
@@ -860,7 +867,7 @@ export function NostrAuth() {
     if (Object.keys(cachedFavEps).length > 0) {
       setFavoriteEpisodes({ ...cachedFavEps, ...useApp.getState().favoriteEpisodes });
     }
-    const cachedMuteState = storage.muted.get(id.npub);
+    const cachedMuteState = storage.muted.shown(id.npub);
     if (cachedMuteState.publicPubkeys.length || cachedMuteState.privatePubkeys.length) {
       setMutes(cachedMuteState);
     }

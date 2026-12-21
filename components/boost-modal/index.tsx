@@ -6,7 +6,7 @@ import { ModalShell } from '../modal-shell';
 import type { Episode, Podcast, Boostagram, StoredBoost, ValueBlock, ValueRecipient, ValueTimeSplit } from '@/lib/types';
 import { useApp } from '@/lib/store';
 import { sendBoost, pickRail, paidAny, payStampInvoice, SLOW_LEG_MS, type BoostResult, type Rail } from '@/lib/v4v/boost';
-import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, publishLiveChat, isLiveStreamId, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, SignStoppedError, STAMP_FAILURE_TEXT, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
+import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, publishLiveChat, isLiveStreamId, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, SignStoppedError, STAMP_FAILURE_TEXT, cancelBunkerApprovalWait, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
@@ -760,10 +760,19 @@ export function BoostModal(props: Props) {
     // of silence and stops the wait. Nothing is posted, a late signature is
     // dropped (`signAndPublish`'s `signal`), and RETRY NOTE posts it later.
     const stopper = new AbortController();
+    // STOP WAITING ENDS THE BUNKER'S RE-ISSUES TOO. The abort alone only drops
+    // the answer here: `withApprovalWait` (lib/nostr/bunker.ts) kept sending the
+    // same request to a signer that answers "not yet" for up to 90 s, a fresh
+    // prompt each time, after the user had pressed stop. The approval notice's
+    // own Stop waiting already cancels it; this button now does the same.
+    const stopWaiting = () => {
+      stopper.abort();
+      cancelBunkerApprovalWait();
+    };
     let slow: ReturnType<typeof setTimeout> | undefined;
     const awaitingSigner = () => {
       clearTimeout(slow);
-      slow = setTimeout(() => setPubState({ kind: 'publishing', stop: () => stopper.abort() }), NOTE_SIGNER_WAIT_MS);
+      slow = setTimeout(() => setPubState({ kind: 'publishing', stop: stopWaiting }), NOTE_SIGNER_WAIT_MS);
     };
     const signerAnswered = () => {
       clearTimeout(slow);

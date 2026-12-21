@@ -22,8 +22,12 @@ import {
 import type { ProfileMetadata } from '@/lib/nostr/auth';
 import { useApp } from '@/lib/store';
 import { BRAND } from '@/lib/brand';
+import { useBlocked } from '@/lib/use-blocked';
+import { useZapSigners } from '@/lib/use-zap-signers';
+import { zapConfirmed } from '@/lib/nostr/zap-request';
 import { useNoteMeta, episodeRefOf, type NoteRefs } from '@/lib/use-note-meta';
 import { Avatar } from './avatar';
+import { BlockButton, BlockedNotice } from './block-button';
 import { CopyLinkButton } from './copy-link-button';
 import { FeedSection } from './feed-section';
 import { NoteCard } from './nostr-note-card';
@@ -75,6 +79,8 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
   const [profile, setProfile] = useState<ProfileMetadata | null>(null);
   const mutedPubkeys = useApp((s) => s.mutedPubkeys);
   const mutedWords = useApp((s) => s.mutedWords);
+  const zapSigners = useZapSigners(useMemo(() => [pubkey], [pubkey]));
+  const zapSigner = zapSigners.get(pubkey);
   const identity = useApp((s) => s.identity);
 
   // Profile is chrome, so it loads on its own and never blocks either feed.
@@ -158,7 +164,7 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
   // site-signing and anonymity for it, which is the "a guard that silently
   // withholds must say so" rule in CLAUDE.md, broken. The received list is
   // written by other people, so the same filter is ordinary there.
-  const subjectMuted = mutedPubkeys.has(pubkey);
+  const subjectMuted = useBlocked(pubkey);
 
   const sentVisible = useMemo(
     () => (sent.notes ? visibleNotes(sent.notes, mutedPubkeys, mutedWords) : null),
@@ -273,8 +279,15 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
   // `zapSats` floors an unreadable msat to 0, so those rows are counted out loud
   // rather than left to sink into the sum. Do not read this as licence to bring
   // the received-boosts sum back.
-  const zapSatsTotal = (zapsVisible ?? []).reduce((n, z) => n + zapSats(z), 0);
-  const zapsNoAmount = (zapsVisible ?? []).filter((z) => z.msat === null).length;
+  //
+  // ONLY what this npub's own Lightning server signed is added up: anybody can
+  // publish a receipt with any amount. The others stay in the list, marked,
+  // because real ones are among them: a person who changed provider has receipts
+  // from the old one (4% of the last weeks', up to 45% of a year ago, 2026-12-20).
+  const zapsSigned = (zapsVisible ?? []).filter((z) => zapConfirmed(z.rawEvent, zapSigners));
+  const zapsUnsigned = (zapsVisible ?? []).filter((z) => zapConfirmed(z.rawEvent, zapSigners) === false).length;
+  const zapSatsTotal = zapsSigned.reduce((n, z) => n + zapSats(z), 0);
+  const zapsNoAmount = zapsSigned.filter((z) => z.msat === null).length;
 
   return (
     <div className="flex flex-col gap-10">
@@ -288,9 +301,14 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
         <div className="min-w-0 flex-1">
           <h1 className="font-display text-2xl sm:text-3xl truncate">{displayName}</h1>
           <p className="font-mono text-xs text-muted truncate" title={npub}>{npub}</p>
+          {/* Under the npub, not beside SHARE: two buttons leave the name one letter at 390px. */}
+          {!subjectMuted && <BlockButton pubkey={pubkey} name={displayName} className="min-h-11 sm:min-h-6 text-xs text-muted hover:text-stop" />}
         </div>
         <CopyLinkButton url={shareUrl} title="Copy link to this boost history" />
       </header>
+      {subjectMuted && (
+        <BlockedNotice pubkey={pubkey}>You muted this person, so what they post is hidden in this app.</BlockedNotice>
+      )}
 
       {/* First, because it is short and it is what this person MADE; it renders
           nothing unless community playlists are on and the npub has one. */}
@@ -377,17 +395,25 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
           <p className="text-xs text-muted leading-relaxed mb-3">
             NIP-57 zap receipts (
             <code className="font-mono text-bone/70">kind:9735</code>) addressed to this npub —
-            settled payments that posted no boost note of their own
+            zaps that posted no boost note of their own
             {zapsVisible && zapsVisible.length > 0 && (
-              <span className="text-bone/70">
-                {' '}— {zapsVisible.length} here, {zapSatsTotal.toLocaleString()} sats across the
-                receipts shown
-                {zapsNoAmount > 0 && ` (${zapsNoAmount} with no readable amount)`}
+              <span className="text-bone/70" data-zap-summary>
+                {' '}— {zapsVisible.length} here
+                {zapSigner
+                  ? `, ${zapSatsTotal.toLocaleString()} sats across the ${zapsSigned.length} that this npub’s Lightning server signed${zapsNoAmount > 0 ? ` (${zapsNoAmount} with no readable amount)` : ''}`
+                  : ', not added up until this npub’s Lightning server names the key that it signs with'}
               </span>
             )}
-            . A receipt is written by this npub&apos;s own Lightning server, so the sender is read
-            from the zap request inside it; one whose request can&apos;t be read names nobody and
-            is not listed. A zap that a boost note already quotes appears above, not twice.
+            .{' '}
+            {zapsUnsigned > 0 && (
+              <>
+                &ldquo;Not confirmed&rdquo; means that another key signed the receipt: an earlier
+                Lightning server of this npub, or a payment that never happened.{' '}
+              </>
+            )}
+            The sender is read from the zap request inside the receipt; one whose request
+            the sender did not sign is not listed. A zap that a boost note already quotes appears
+            above, not twice.
           </p>
         }
         notes={zapsVisible}
@@ -397,7 +423,7 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
         onRefresh={refreshZaps}
         itemKey={(z) => z.id}
         collapsibleKey="npub:zaps"
-        renderNote={(zap) => <ZapReceiptCard zap={zap} {...metaFor(zap)} />}
+        renderNote={(zap) => <ZapReceiptCard zap={zap} confirmed={zapConfirmed(zap.rawEvent, zapSigners)} {...metaFor(zap)} />}
       />
     </div>
   );

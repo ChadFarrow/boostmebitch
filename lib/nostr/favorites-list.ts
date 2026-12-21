@@ -135,6 +135,24 @@ export const PRIVATE_FAVORITES_ENABLED = true;
  */
 export const PRIVATE_PLAINTEXT_MAX = 60_000;
 
+/**
+ * The private plaintext past which the EVENT outgrows 65,536 bytes — and the
+ * ceiling for a remote (NIP-46) signer.
+ *
+ * NIP-44 pads a plaintext of 40,961 bytes up to 49,152, and that ciphertext
+ * base64-encodes to 65,628 characters. So past this line the kind:10333 event
+ * is larger than strfry's default `maxEventSize` (65,536), and a relay with that
+ * limit refuses it: the spec's warning line (PC20-Nostr, "Private lists").
+ *
+ * The same arithmetic makes it a HARD limit for a bunker. NIP-46 sends
+ * `sign_event` with the whole template inside one NIP-44 request, capped at
+ * 65,535 bytes (`NIP46_MAX_REQUEST_BYTES`), so a `content` of 65,628 characters
+ * cannot be sent for signing at all. At 40,960 the template's `content` is
+ * 54,704 characters and fits. A bunker's own relay may refuse a large request
+ * event earlier than that; that case is caught where the publish throws.
+ */
+export const PRIVATE_PLAINTEXT_WARN = 40_960;
+
 export const SHOW_KIND = 'podcast:guid';
 export const ITEM_KIND = 'podcast:item:guid';
 export const PUBLISHER_KIND = 'podcast:publisher:guid';
@@ -571,9 +589,260 @@ export interface FavoritesBaseline {
    */
   privateFeeds?: string[];
   privateItems?: string[];
+  /**
+   * NOT a claim about the list: entries this device still HOLDS, that it last
+   * agreed were private, and that no claim above names any more (a withdrawal,
+   * "keep them"). Feed ids and item claims in one list; only
+   * {@link privateStillHere} writes it.
+   *
+   * It exists because a held entry nobody claims reads as a new local favorite,
+   * and in a public list a new local favorite is published as a plaintext tag.
+   * So in a public list these are asked about (`missingPrivateEntries`). In a
+   * private one they mean nothing: the merge adds them back, encrypted.
+   */
+  privateHere?: string[];
 }
 
 export const EMPTY_BASELINE: FavoritesBaseline = { feeds: [], items: [] };
+
+/**
+ * Does `held` hold the entry this claim names? A feed counts when this device
+ * has a group for it, a placement included; an item whose parent is not known
+ * here matches its claim in any feed.
+ */
+function holderOf(held: LocalList): (claim: string) => boolean {
+  const ours = new Set<string>();
+  for (const g of held.groups) {
+    ours.add(showId(g.feedGuid));
+    for (const i of g.itemGuids) ours.add(itemClaim(itemId(i), g.feedGuid)).add(itemId(i));
+  }
+  const loose = new Set(held.loose.map((l) => l.tag[1]).filter((id): id is string => !!id));
+  return (claim) => ours.has(claim) || loose.has(bareClaim(claim));
+}
+
+/**
+ * The identifier a claim is about: the item of a pair, else the claim itself. A
+ * pair splits on the FIRST separator (see `itemClaim`), and a claim that does
+ * not open with a feed is no pair: an item guid may hold a `|` of its own.
+ */
+function bareClaim(claim: string): string {
+  const at = claim.startsWith(showId('')) ? claim.indexOf(CLAIM_SEP) : -1;
+  return at < 0 ? claim : claim.slice(at + 1);
+}
+
+/**
+ * The baseline for ONE cycle that covers everything this device holds: "restore
+ * them", and a press in the privacy dialog. The merge reads "we claimed it, the
+ * list lacks it, we hold it" as another app's removal; without the claim the
+ * same entry is an addition, into the half the mode names. A claim on an entry
+ * NOT held stays: that one is an unfavorite made here.
+ *
+ * A caller never STORES it: stored, a cycle whose signature is denied would
+ * leave the entries unclaimed.
+ */
+export function withoutPrivateClaims(b: FavoritesBaseline, held: LocalList): FavoritesBaseline {
+  const holds = holderOf(held);
+  const gone = (ids?: string[]) => (ids ?? []).filter((id) => !holds(id));
+  return { feeds: b.feeds, items: b.items, privateFeeds: gone(b.privateFeeds), privateItems: gone(b.privateItems) };
+}
+
+/**
+ * The baseline for a WITHDRAWAL: everything this device knows as its own, claimed
+ * in both halves. The user asks for "my entries off Nostr", and another device can
+ * have moved the list to the other half since this one last agreed with it. With
+ * the claims of each half apart, those entries read as another writer's: they
+ * stayed on the list, and the dialog said that they were gone.
+ *
+ * For that one merge only, never stored: an ordinary cycle must keep the halves
+ * apart, or a mode switch deletes what it moves (see `privateFeeds`).
+ */
+export function withdrawalClaims(b: FavoritesBaseline): FavoritesBaseline {
+  // One set for all four: `privateHere` holds feeds and items together, and a feed
+  // id never matches an item test.
+  const all = [...new Set([...b.feeds, ...b.items, ...knownPrivate(b)])];
+  return { feeds: all, items: all, privateFeeds: all, privateItems: all };
+}
+
+/**
+ * Which entries do these claims name? `item` asks for the PAIR: two shows can
+ * hold one item guid. When one side tells no show (a legacy claim, a held row
+ * whose show was never learned), the item guid alone matches.
+ */
+export function namedBy(claims: string[]): { feed: (id: string) => boolean; item: (id: string, feedGuid?: string) => boolean } {
+  const exact = new Set(claims);
+  const anyFeed = new Set(claims.map(bareClaim));
+  return {
+    feed: (id) => exact.has(id),
+    item: (id, feedGuid) => claimedItem(exact, id, feedGuid) || (feedGuid === undefined && anyFeed.has(id)),
+  };
+}
+
+/** One half as claims: every entry on it, another writer's and the unplaced ones too. */
+export function claimsOfList(list: ParsedList): string[] {
+  return list.nodes.flatMap((node) => {
+    if (node.t === 'loose') return entryIdentifier(node.loose.tag) ?? [];
+    if (node.t === 'item') return itemClaim(itemId(node.item.itemGuid), node.item.feedGuid);
+    const { feedGuid, itemGuids } = node.group;
+    return [showId(feedGuid), ...itemGuids.map((g) => itemClaim(itemId(g), feedGuid))];
+  });
+}
+
+const claimsOfTags = (tags: string[][]): string[] => claimsOfList(parseFavoritesList(tags));
+
+/** Everything `b` knows as private: claimed in the encrypted half, or marked. */
+export const knownPrivate = (b: FavoritesBaseline): string[] => [
+  ...(b.privateFeeds ?? []), ...(b.privateItems ?? []), ...(b.privateHere ?? []),
+];
+
+/**
+ * A PUBLIC CYCLE NOBODY PRESSED FOR PUTS NO KNOWN-PRIVATE ENTRY IN THE PUBLIC HALF.
+ *
+ * `hidden`: what this device holds and knows as private (a private claim, or
+ * `privateHere`) and the public half does not name. `open`: the rest. Only the
+ * second may feed the public merge; the first goes to the private one, which
+ * keeps what is there and drops nothing.
+ *
+ * Without it the whole held list feeds the public merge, where a private entry
+ * reads as a new local favorite. The mode can turn public with no press here:
+ * the setting is synced between devices, and another writer can state it. The
+ * question (`missingPrivateEntries`) covers what the list lacks; this covers
+ * what the encrypted half still holds, opened or not. An answer in the privacy
+ * dialog does not come through here.
+ *
+ * A show that is claimed only as the PARENT of a private episode counts as known
+ * too: a claim cannot tell the two apart. Its own new ♡ then waits for a press,
+ * which is the side that can be corrected.
+ */
+export function splitKnownPrivate(
+  held: LocalList,
+  baseline: FavoritesBaseline,
+  readTags: string[][],
+): { open: LocalList; hidden: LocalList } {
+  const claims = knownPrivate(baseline);
+  if (claims.length === 0) return { open: held, hidden: EMPTY_LOCAL };
+  const known = namedBy(claims);
+  const named = namedBy(claimsOfTags(readTags));
+
+  const open: LocalList = { groups: [], loose: [] };
+  const hidden: LocalList = { groups: [], loose: [] };
+  for (const g of held.groups) {
+    const feed = showId(g.feedGuid);
+    const feedHidden = g.favorited !== false && known.feed(feed) && !named.feed(feed);
+    const itemHidden = (guid: string) => known.item(itemId(guid), g.feedGuid) && !named.item(itemId(guid), g.feedGuid);
+    const kept = g.itemGuids.filter(itemHidden);
+    if (!feedHidden && kept.length === 0) { open.groups.push(g); continue; }
+    const rest = g.itemGuids.filter((i) => !itemHidden(i));
+    hidden.groups.push({ ...g, favorited: feedHidden, itemGuids: kept });
+    if (rest.length > 0 || (g.favorited !== false && !feedHidden)) {
+      open.groups.push({ ...g, favorited: feedHidden ? false : g.favorited, itemGuids: rest });
+    }
+  }
+  for (const e of held.loose) {
+    const id = e.tag[1] ?? '';
+    (known.item(id) && !named.item(id) ? hidden : open).loose.push(e);
+  }
+  return { open, hidden };
+}
+
+/**
+ * THE APP MAY NOT FORGET THAT AN ENTRY IS PRIVATE WHILE IT HOLDS IT. What
+ * `previous` knew as private, `held` still holds, and `next` claims in neither
+ * half: the `privateHere` of the baseline about to be stored.
+ *
+ * Every baseline write goes through this (`storeFavoritesBaseline`), because
+ * the claims were cleared in more than one place, and each cleared the only
+ * mark of privacy with them ("Not on Nostr" with nothing left to remove did). The
+ * next load of a list that another app made public would then read them as new.
+ *
+ * `held` null: the caller cannot know what is held, so every mark stays.
+ */
+export function privateStillHere(
+  previous: FavoritesBaseline,
+  next: FavoritesBaseline,
+  held: LocalList | null,
+): string[] {
+  const known = knownPrivate(previous);
+  if (known.length === 0) return [];
+  const holds = held ? holderOf(held) : () => true;
+  const claimed = new Set<string>();
+  for (const id of [...next.feeds, ...next.items, ...(next.privateFeeds ?? []), ...(next.privateItems ?? [])]) {
+    claimed.add(id).add(bareClaim(id));
+  }
+  return [...new Set(known)].filter((id) => holds(id) && !claimed.has(id));
+}
+
+/**
+ * `stored`, with the mark of each entry that THIS TAB knew as private (`seen`),
+ * still holds, and that no half of `stored` claims.
+ *
+ * The baseline is one for all tabs, and what is held is each tab's own. "Remove
+ * them here" in another tab takes the entries and their marks off the disk while
+ * this tab still shows them; unmarked, its next cycle would read them as new.
+ */
+export function withTabMarks(stored: FavoritesBaseline, seen: string[], held: LocalList): FavoritesBaseline {
+  const lost = privateStillHere({ ...EMPTY_BASELINE, privateHere: seen }, stored, held);
+  return lost.length > 0
+    ? { ...stored, privateHere: [...new Set([...(stored.privateHere ?? []), ...lost])] }
+    : stored;
+}
+
+/**
+ * THE LAST CHECK BEFORE A SIGNATURE: how many entries would turn up in the public
+ * half that are known as private, and that no answer covers?
+ *
+ * It looks at the tags that would be signed, not at how a cycle came to them.
+ * Each earlier rule closes one way in, and a new way in was found four times;
+ * a public tag cannot be taken back.
+ */
+export function unansweredPublic(input: {
+  tags: string[][];
+  readTags: string[][];
+  /** Claims, as in a baseline. */
+  known: string[];
+  /** The entries that the user answered "Public" for, as claims. */
+  covered: string[];
+}): number {
+  const [known, was, covered] = [input.known, claimsOfTags(input.readTags), input.covered].map(namedBy);
+  return claimsOfTags(input.tags).filter((claim) => {
+    const id = bareClaim(claim);
+    const show = id === claim ? undefined : claim.slice(SHOW_PREFIX.length, claim.length - id.length - CLAIM_SEP.length);
+    const names = (n: ReturnType<typeof namedBy>) => n.feed(claim) || n.item(id, show);
+    return names(known) && !names(was) && !names(covered);
+  }).length;
+}
+
+/**
+ * `b`, with every held entry that no half claims marked as private: what the user
+ * favorited while this account is set to Private, before a publish of it lands.
+ *
+ * The claim comes with that publish, and the signer can deny it or the page can
+ * close first. Unmarked, the next load of a list that another device made public
+ * reads the entry as a new public favorite.
+ */
+export function withHeldPrivate(b: FavoritesBaseline, held: LocalList): FavoritesBaseline {
+  // A placement group is not a favorite, but its items are.
+  const feeds = held.groups.filter((g) => g.favorited !== false).map((g) => showId(g.feedGuid));
+  const all = { ...b, privateHere: [...(b.privateHere ?? []), ...feeds, ...baselineFrom(held).items] };
+  return { ...b, privateHere: privateStillHere(all, b, held) };
+}
+
+/**
+ * `b`, with the mark of each private entry on the one that takes its place: a
+ * copy of a private favorite on another host is not a new public favorite.
+ */
+export function withReplacedPrivate(
+  b: FavoritesBaseline,
+  moves: { from: FavoriteEntry; to: FavoriteEntry }[],
+): FavoritesBaseline {
+  const known = namedBy(knownPrivate(b));
+  const open = namedBy([...b.feeds, ...b.items]);
+  const names = (n: ReturnType<typeof namedBy>, e: FavoriteEntry) => n.feed(e.id) || n.item(e.id, bareFeedGuid(e.feedRef));
+  const marks = moves.filter(({ from }) => names(known, from) && !names(open, from)).map(({ to }) => {
+    const show = bareFeedGuid(to.feedRef);
+    return show ? itemClaim(to.id, show) : to.id;
+  });
+  return marks.length > 0 ? { ...b, privateHere: [...(b.privateHere ?? []), ...marks] } : b;
+}
 
 /**
  * The two "nothing here" values, shared so the half a caller is NOT using is
@@ -930,6 +1199,64 @@ export function baselineOfList(list: ParsedList | null | undefined): FavoritesBa
     }
   }
   return { feeds, items };
+}
+
+/**
+ * What a cycle that publishes WITHOUT PAINTING may claim: the entries this
+ * device holds, and the ones it claimed before.
+ *
+ * `planFavoritesPublish`'s baseline claims the whole merged half, another
+ * app's entries included. That is right for the hydrator, which puts that half
+ * into the store before it records the claim. A heart press, a mode switch and
+ * a restore only merge and publish, so an entry another app added since the
+ * last load was claimed and not held, which is how the NEXT cycle spells "the
+ * user removed it here": two heart presses in an open tab deleted the other
+ * app's favorite from the shared list (measured 2026-12-21). Unclaimed, it is
+ * carried by every merge until a hydrate paints and claims it.
+ *
+ * `previous` stays because the merge already removed every entry it could: a
+ * claim of it still in `next` is a group kept for somebody's items, or a half
+ * this cycle could not read.
+ */
+export function claimsHeldHere(
+  next: FavoritesBaseline,
+  held: LocalList,
+  previous: FavoritesBaseline,
+): FavoritesBaseline {
+  const holds = holderOf(held);
+  const keep = (ids: string[], before: string[]) => {
+    const was = new Set(before);
+    return ids.filter((id) => was.has(id) || holds(id));
+  };
+  return {
+    feeds: keep(next.feeds, previous.feeds),
+    items: keep(next.items, previous.items),
+    privateFeeds: keep(next.privateFeeds ?? [], previous.privateFeeds ?? []),
+    privateItems: keep(next.privateItems ?? [], previous.privateItems ?? []),
+  };
+}
+
+/**
+ * `previous`, plus a private claim on each entry of the encrypted half that this
+ * device now holds: what a load records when it paints that half and still has
+ * something to publish.
+ *
+ * The publish records the whole baseline when it lands. When the signer denies
+ * it, nothing did, and the painted entries were held with no mark that they are
+ * private: a list that turns public later must not read them as new.
+ */
+export function withPaintedPrivate(
+  previous: FavoritesBaseline,
+  half: ParsedList,
+  held: LocalList,
+): FavoritesBaseline {
+  const seen = baselineOfList(half);
+  const union = (a: string[] | undefined, b: string[]) => [...new Set([...(a ?? []), ...b])];
+  return claimsHeldHere({
+    ...previous,
+    privateFeeds: union(previous.privateFeeds, seen.feeds),
+    privateItems: union(previous.privateItems, [...seen.items, ...looseIdsWePublished(half, held)]),
+  }, held, previous);
 }
 
 /**
@@ -2011,6 +2338,12 @@ export type PublishReason =
   // Clave and an extension all show "sign kind 10333", never "remove 79 of 81".
   // Issue #600. See `massRemoval`.
   | 'mass-removal'
+  // The list on the relays has no private half, and this device still holds
+  // private favorites it agreed with the relays on — gone from the list, not
+  // moved. Adopting that would delete them from this device too, so it is held
+  // until the user answers: restore them, or remove them here. See
+  // `missingPrivateEntries`.
+  | 'private-missing'
   // Not a plan outcome — the hydrator's. The read found NO list and this device
   // holds favorites, so publishing would CREATE one. A page load or a sign-in
   // never does that on its own: it asks. Issue #600, and see `runHydrate`.
@@ -2110,6 +2443,70 @@ export function massRemoval(count: RemovalCount, confirmed?: number): boolean {
   if (count.removed < MASS_REMOVAL_MIN) return false;
   if (count.removed * 2 <= count.total) return false;
   return !(confirmed !== undefined && count.removed <= confirmed);
+}
+
+/**
+ * How many private favorites this device holds that the list we read has LOST:
+ * the private half came back empty, the baseline says this device agreed with
+ * the relays on them in that half, and neither half of the read names them.
+ *
+ * In a PRIVATE list, 0 unless the read's private half is READABLE and holds no
+ * entry — `content` is the empty string, or opens onto a list with nothing in
+ * it. A half with entries left is a list somebody edited. An unreadable half is
+ * not evidence of anything (it is carried and refused elsewhere).
+ *
+ * In a PUBLIC list a half with other entries left is counted too, and so is
+ * `privateHere`, readable or not. There an entry this does not count is not
+ * dropped, it is PUBLISHED: the public merge reads it as a new local favorite.
+ *
+ * WHY THIS IS ASKED, NOT ADOPTED. The merge reads "in the baseline, absent from
+ * the read" as "another app removed it", and drops it from this device as well.
+ * That is right for one entry, and it is how a writer that did not carry
+ * `content` deletes a whole private list twice: once on the relays, and once
+ * more on the device that still had a copy. The device copy is then the only
+ * one left, and a page load that also holds one new, unpublished favorite paints
+ * the merge over it — the empty-merge guards see that one entry and stand down.
+ * A deliberate delete-all in another app writes the same bytes, so this cannot
+ * choose; it asks.
+ *
+ * An entry the read names in EITHER half is not counted: a list another device
+ * moved to public still has it, and a move is not a loss.
+ */
+export function missingPrivateEntries(input: {
+  readTags: string[][];
+  readPrivateTags: string[][];
+  privateUnreadable: boolean;
+  previousBaseline: FavoritesBaseline | null | undefined;
+  held: LocalList;
+  /** The half this cycle writes. */
+  mode: FavoritesPrivacy;
+}): number {
+  const inPublic = input.mode !== 'private';
+  const lost = !input.privateUnreadable
+    && (inPublic || !input.readPrivateTags.some((t) => t[0] === 'i'));
+  const here = inPublic ? input.previousBaseline?.privateHere ?? [] : [];
+  const claims = [...(lost ? knownPrivate({ ...input.previousBaseline ?? EMPTY_BASELINE, privateHere: [] }) : []), ...here];
+  if (claims.length === 0) return 0;
+
+  const known = namedBy(claims);
+  // Each half by itself: an entry that tells no show belongs to the one above it.
+  const named = namedBy([...claimsOfTags(input.readTags), ...claimsOfTags(input.readPrivateTags)]);
+
+  let missing = 0;
+  for (const g of input.held.groups) {
+    const feed = showId(g.feedGuid);
+    // A placement group is not a favorite: it names its items' parent only.
+    if (g.favorited !== false && known.feed(feed) && !named.feed(feed)) missing += 1;
+    for (const guid of g.itemGuids) {
+      const item = itemId(guid);
+      if (known.item(item, g.feedGuid) && !named.item(item, g.feedGuid)) missing += 1;
+    }
+  }
+  for (const e of input.held.loose) {
+    const id = e.tag[1];
+    if (id && known.item(id) && !named.item(id)) missing += 1;
+  }
+  return missing;
 }
 
 /**
@@ -2282,9 +2679,16 @@ export interface FavoritesPlanInput {
   sawList: boolean;
   /**
    * The removal the user approved in the "This removes N of your M favorites"
-   * prompt. See {@link massRemoval}.
+   * prompt. See {@link massRemoval}. Also the count approved in the "missing
+   * from your list on Nostr" prompt — see {@link missingPrivateEntries}.
    */
   removalConfirmed?: number;
+  /**
+   * The largest private plaintext this signer can publish, in UTF-8 bytes.
+   * Omitted: {@link PRIVATE_PLAINTEXT_MAX}. A remote (NIP-46) signer passes
+   * {@link PRIVATE_PLAINTEXT_WARN} — see that constant for why.
+   */
+  privateMax?: number;
 }
 
 export interface FavoritesPlan {
@@ -2634,6 +3038,40 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
   const wantsPrivateWrite = mode === 'private' || !!input.withdraw;
   if (privateUnreadable && wantsPrivateWrite) return plan(false, 'private-unreadable');
 
+  // A PRIVATE HALF THAT CAME BACK EMPTY, WHILE THIS DEVICE STILL HOLDS WHAT IT
+  // AGREED WAS IN IT, IS A QUESTION — see `missingPrivateEntries`.
+  //
+  // Asked BEFORE 'unchanged', and the order is the point: the merge has already
+  // dropped those entries as "removed by another app", so the plan matches the
+  // read and would report 'unchanged' — whose baseline no longer claims them,
+  // and whose paint takes them off this device. A withdrawal is excluded: it
+  // removes this device's entries on purpose. The count travels in `removal`,
+  // and an answer for at least that many lets the cycle through.
+  //
+  // ONE ENTRY IS ENOUGH, there is no floor as in `massRemoval`. A private half
+  // that is empty because its last entry was removed elsewhere asks one
+  // question too many; a floor drops the last copy of a private favorite.
+  //
+  // IN A PUBLIC LIST NO COUNT LETS IT THROUGH. There the merge does not drop
+  // these entries, it ADDS them: only the private baseline claims them, so they
+  // read as new local favorites and go out as plaintext tags that nobody can
+  // take back. Only a press in the privacy dialog does that, and it arrives
+  // here with those claims already left out (`withoutPrivateClaims`).
+  const missing = input.withdraw ? 0 : missingPrivateEntries({
+    readTags: input.readTags,
+    readPrivateTags,
+    // No event at all is not an emptied half: that is the create rule's case.
+    privateUnreadable: privateUnreadable || !input.exists,
+    previousBaseline: input.previousBaseline,
+    held: input.held ?? EMPTY_LOCAL,
+    mode,
+  });
+  const missingAnswered = mode === 'private'
+    && input.removalConfirmed !== undefined && missing <= input.removalConfirmed;
+  if (missing > 0 && !missingAnswered) {
+    return { ...plan(false, 'private-missing'), removal: { removed: missing, total: missing } };
+  }
+
   // ONLY NOW may we say "nothing changed", and the order is the whole point.
   //
   // `privateSame` is TRUE when the private half is unreadable — it has to be,
@@ -2666,10 +3104,23 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
     && privateSame
     && JSON.stringify(tags)
       === JSON.stringify(frameForCompare(input.readTags, statedVisibility(input.readTags)))) {
+    // A WITHDRAWAL THAT FINDS NOTHING TO TAKE DOWN is told "done", and one relay
+    // with an old version of the list says the same as a list without our
+    // entries. So it needs the answers a create needs, below.
+    if (input.withdraw && input.sawList && input.absence && !absenceConfirmed(input.absence)) {
+      return plan(false, 'degraded');
+    }
     return plan(false, 'unchanged');
   }
 
   const publicNodes = input.merged.nodes.length;
+
+  // Nor may a withdrawal end in "nothing there" because the read MISSED the
+  // list: this device's baseline is proof there was one, the entries can still
+  // be on it, and 'nothing-to-create' below would record that they are not.
+  if (input.withdraw && !input.exists && input.sawList) {
+    return plan(false, 'create-held');
+  }
 
   // Don't mint an empty event for a user who has no favorites — otherwise every
   // signed-in visitor gets a kind:10333 they never asked for.
@@ -2744,9 +3195,12 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
   // never be the silent default for a merged list — which is why
   // `mergeFavoritesList` always sets the field.
   const publicLocalFed = input.merged.localFed ?? input.merged.nodes.length;
+  // An unopened half has no merge to count, and in a public cycle this device can
+  // still hold entries of it (`splitKnownPrivate`): then the store is not empty,
+  // and the last public favorite is one the user took off.
   const privateLocalFed = input.privateMerged
     ? input.privateMerged.localFed ?? input.privateMerged.nodes.length
-    : 0;
+    : (input.privateLocal?.groups.length ?? 0) + (input.privateLocal?.loose.length ?? 0);
   if (publicLocalFed === 0 && privateLocalFed === 0 && readHadEntries && !input.emptyIsIntentional) {
     return plan(false, 'wholesale-delete');
   }
@@ -2761,19 +3215,22 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
   // a signer's approval sheet never says that (issue #600, Expected Behavior 2).
   //
   // A deliberate delete-all and a withdrawal are the user's own request and go
-  // through, the same exemption the guard above makes.
+  // through, the same exemption the guard above makes. A count that answered
+  // the question about missing private entries answers only that one.
   if (!input.emptyIsIntentional && !input.withdraw
-    && massRemoval(removal, input.removalConfirmed)) {
+    && massRemoval(removal, missing > 0 ? undefined : input.removalConfirmed)) {
     return plan(false, 'mass-removal');
   }
 
   // A private list too big for the oldest NIP-44 in the wild reads back as
   // EMPTY on whatever app hits the cliff, not as an error. Refusing here costs
-  // one favorite; publishing costs the whole list on that device.
+  // one favorite; publishing costs the whole list on that device. A remote
+  // signer's ceiling is lower (`privateMax`): past it the signing request
+  // cannot be sent, so refusing here also spares an encrypt prompt.
   if (
     encryptPrivate &&
     privateTags &&
-    plaintextBytes(encodePrivateFavorites(privateTags)) > PRIVATE_PLAINTEXT_MAX
+    plaintextBytes(encodePrivateFavorites(privateTags)) > (input.privateMax ?? PRIVATE_PLAINTEXT_MAX)
   ) {
     return plan(false, 'private-too-large');
   }

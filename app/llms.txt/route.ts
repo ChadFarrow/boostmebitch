@@ -1,4 +1,6 @@
 import { BRAND, type Brand } from '@/lib/brand';
+import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
+import { CLIPS_ON, CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEEDS_ON } from '@/lib/curated-playlists';
 import { BOOST_NOTE_RELAY, OWNER_RELAY } from '@/lib/nostr/boost-relay';
 import { DEFAULT_RELAYS, PROFILE_RELAYS } from '@/lib/nostr/relays';
@@ -39,7 +41,12 @@ const LIVE_READ_ONLY_RELAYS = ['wss://relay.wavlake.com'];
 
 const list = (relays: readonly string[]) => relays.map((r) => `\`${r}\``).join(', ');
 
-function llmsTxt(brand: Brand = BRAND, feedsOn: boolean = COMMUNITY_FEEDS_ON): string {
+/** Only where the app writes the kind (`NEXT_PUBLIC_CLIP_EVENTS`: alpha). The spec is a draft,
+ *  so this names its pull request, which stays when the branch goes. */
+const CLIP_EVENTS_LINE = `- A maker can also send their own clip to Nostr: one addressable event, kind:35333, signed by their own key, with the two \`i\` tags of a boost note, and \`start\` and \`end\` in seconds. It is not a note and not a boost. Ask a relay for \`{"kinds":[35333],"#k":["podcast:item:guid"]}\`. [The clip spec, a draft](https://github.com/ChadFarrow/PC20-Nostr/pull/64).
+`;
+
+function llmsTxt(brand: Brand = BRAND, feedsOn: boolean = COMMUNITY_FEEDS_ON, clipsOn: boolean = CLIPS_ON, clipEventsOn: boolean = CLIP_EVENTS_ON): string {
   const o = brand.origin;
   const feeds = feedsOn
     ? `
@@ -59,6 +66,19 @@ Community playlists are musicL RSS feeds that listeners make here. Any Podcastin
 - Each playlist is one \`<outline type="rss">\`: \`text\` and \`title\` are its name, \`xmlUrl\` is the address of its musicL feed, and \`podcast:guid\` is the feed's \`<podcast:guid>\` in lower case, when it is known. Fetch \`xmlUrl\` to get the tracks, one \`<podcast:remoteItem>\` each.
 - To tell Nostr about a playlist feed of your own app, publish a pointer: one small signed event (kind:32333) that names the feed by its address and GUID and carries no tracks. [The pointer spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-playlists.md).
 `
+    : '';
+  const clips = clipsOn
+    ? `
+## Clips that listeners made
+
+A clip is a named moment of a podcast episode: a start, an end and a title. No audio is cut or hosted here: a clip points at the episode's own file.
+
+- [The clips feed](${CLIP_LINK_ORIGIN}/feeds/clips.xml) (RSS 2.0, every public clip, newest first, no key, no paging). It is at this address only. A clip that is made, changed or deleted shows at the next request. Pages for people: [all clips](${CLIP_LINK_ORIGIN}/clips), and one clip at \`${CLIP_LINK_ORIGIN}/clip/<id>\`.
+- The episode: \`<podcast:remoteItem feedGuid itemGuid feedUrl title>\` inside each \`<item>\`. The podcast namespace defines that tag under \`<channel>\`; inside an \`<item>\` it is this site's extension. \`feedUrl\`, and RSS \`<source>\` with the show's name, are there when the show's address is known.
+- The times: \`<podcast:soundbite startTime duration>\`, in seconds. \`<enclosure>\` is the episode's file with a media fragment, \`#t=<start>,<end>\`; an app that reads neither plays the whole episode.
+- The maker: \`<itunes:author>\` and \`<dc:creator>\` are the name the maker typed, so it does not prove who they are. \`<podcast:txt purpose="npub">\` is the Nostr key that signed the save; it can be a key made in the browser with no profile. A maker who hides their name has none of these.
+- The feed names nobody to pay. To pay a clip's show, read \`<podcast:value>\` in the episode's own feed.
+${clipEventsOn ? CLIP_EVENTS_LINE : ''}`
     : '';
 
   return `# ${brand.displayName}
@@ -90,7 +110,7 @@ Each show link works for any feed that Podcast Index holds. Replace each \`<…>
 - Boosts sent to a Nostr account: \`${o}/npub/<npub>\`
 - A host's current live stream: \`${o}/live/<npub>\`
 - One Nostr live stream: \`${o}/stream/<naddr>\`, the \`naddr\` of a kind:30311 event.
-${feeds}
+${feeds}${clips}
 ## Where the data comes from
 
 - **The RSS feed** is the authority for who gets paid (\`<podcast:value>\`, \`<podcast:valueTimeSplit>\`), chapters, transcripts and live items. The app reads each feed itself.

@@ -252,6 +252,189 @@ capped plaintext at 65535 bytes; a library built to that text rejects anything
 past it, and an unreadable private list is indistinguishable from an empty one.
 Ciphertext runs 1.5–1.9× the plaintext after padding and base64.
 
+**The line that matters in practice is 40,960 bytes (`PRIVATE_PLAINTEXT_WARN`),
+and it is a padding step, not a guess.** NIP-44 pads a plaintext of 40,960 bytes
+to 40,960 (54,704 characters of base64), and one byte more to 49,152 (65,628
+characters). The second is past the 65,536-byte event limit of strfry's default
+config and past what a NIP-46 request can carry (`NIP46_MAX_REQUEST_BYTES`,
+65,535): so over a bunker a list past the line cannot be SIGNED at all, and on
+many relays it cannot be stored. Three consequences, all since 2026-12-20:
+`syncFavorites` and the hydrator pass `privateMax: PRIVATE_PLAINTEXT_WARN` on a
+bunker, so the planner answers `'private-too-large'` instead of sending a sign
+request the transport refuses; a `BunkerRequestTooLargeError` from the encrypt
+or the sign maps to the same reason; and "Who can see them" shows the size past
+the line (`favoritesPrivateBytes`, measured where the half opened).
+`check:favsync` measures both sides of the line with the real `nip44.v2`, and
+`npm run e2e:favprivate` §3 drives the warning.
+
+**An emptied private half is a question (`'private-missing'`).** A writer that
+replaces the list without carrying `content` takes the whole private half away
+in one event, and the merge reads every absence as a removal. With nothing new
+on this device the `'wholesale-delete'` guard held it, but stuck, behind a retry
+that reads the same list; with ONE new local favorite the planner published that
+one into an empty half and the hydrator painted 1 of N, so the device's copy was
+gone too. `missingPrivateEntries` counts the entries the baseline claims as
+private that neither half of the read names, and in a private list only when the
+read private half has no entry at all (a half with entries left is the ordinary
+removal case). From ONE missing entry the planner returns `'private-missing'`
+before the paint and the notice asks; a floor of three, as `massRemoval` has,
+dropped the last copy of one or two. **"restore them"**
+(`restorePrivateFavorites`) runs ONE cycle whose baseline has no private claims
+on what this device holds, so the merge reads those entries as additions and
+encrypts them back in (nothing is stored first: a denied signature leaves the
+claims, the entries and the question), then hydrates: the held paint missed what
+the other app added, and a list that went public behind the question needs its
+new mode. **"remove them here"** (`removePrivateFavoritesHere`) answers
+`removalConfirmed` with the count, the merge drops them, and nothing is
+published, because the list on the relays already lacks them. That count answers
+this question only, not a `'mass-removal'` in the same pass.
+
+**In a PUBLIC list the two answers change**, because the mode follows a
+`visibility: public` that the other writer stated (`seedFavoritesMode`). Every
+entry this device holds then feeds the PUBLIC merge, and only the private
+baseline claims these, so the merge reads them as new local favorites. An
+ordinary cycle would publish them as plaintext `i` tags, which relays index and
+nobody can take back. So **"restore them" is not offered** (the notice says the
+list is public now and points at Private in "Your favorites"; a cycle that
+settles on public ignores `restorePrivate`), **"remove them here" takes the
+claimed entries off this device first**, with their private claims
+(`dropPrivateClaimsHere`), before the cycle runs, **and no `removalConfirmed`
+lets it through**. A private half that still holds other entries is no excuse
+there either, so the missing ones are counted then too. Pinned by
+`npm run e2e:favprivate` §6 and §7.
+
+**A public cycle nobody pressed for puts no known-private entry in the public
+half (`splitKnownPrivate`).** The question covers what the list LACKS. When the
+encrypted half still holds the entries, nothing is missing, and the public merge
+would take them in all the same (§12). The mode can turn public with no press on this
+device, because another writer can state it and the setting is synced. So both
+callers split the held list: what a private claim or `privateHere` names, and the
+public half does not, feeds the PRIVATE merge, which keeps it; the rest feeds the
+public one. It holds whether or not the half opened. When it did not, the
+hydrator paints nothing (the paint would drop them from this device) and says the
+half was not opened, while a ♡ still publishes the public half and carries
+`content`. The planner's wipe guard counts the hidden entries, or taking off the
+last public favorite would read as an empty store. Only a press that answers
+"Public" moves a private half to public (`chosePublic`, `licensedPublic`): the
+dialog, and "move them into my public list". The second answers only for the entries that its
+confirmation counted (`movePrivateToPublic`, `covers`): a private favorite that only this device
+holds is still a question, and one that another app encrypted meanwhile stays encrypted (§16).
+It states no `visibility` that the list does not have, or another writer would move what it left.
+`auditHalves` counts an episode with its show, and the move takes its entries from that same count.
+**The tags are read once more before the signature (`unansweredPublic`)**: a known-private entry
+that the relay did not name in public, and that no answer covers, holds the publish, whatever rule
+let it through. Each rule above closes one way in, and a new way in was found four times.
+**Moving only on a press is narrower than the spec, on purpose**: there, a writer that can read both halves converges toward the
+stated mode by itself. Only a writer that breaks the spec leaves that state, an `i` tag cannot be taken back, and a move that waits for
+a press loses nothing.
+
+**A press in the privacy dialog covers everything this device holds**
+(`coversHeld` in `syncFavorites`), in both directions. The switch to Private that
+the notice names is therefore the restore: with the old claims it was refused by
+a question that offers no restore there, or left the entries out (§8). A switch
+to Public publishes them, because that is what the dialog says. Nothing else
+does.
+
+**A later answer wins over a running cycle (`settingNow`).** A cycle reads the
+setting when it starts, and its read can wait for the signer for 30 s. "Not on
+Nostr", or Private under a public cycle, pressed in that time now stops it before
+the signature (§16). "Also remove my entries" counts as
+"Not on Nostr" from the press on (`withdrawing`): it records the setting only when
+the entries are gone, and it waits behind the very cycle that it must stop. The
+setting is read again after the encryption and after the signature (`beforePublish`),
+which a signer can hold too: until a relay has the event, the later answer wins.
+
+**A press that the list overrules ends there.** `effectiveListMode` lets a stated
+mode win when the encrypted half did not open, so a press on Private over a list
+that states public settles on PUBLIC, and a press is exempt from the split. So
+`syncFavorites` refuses when the settled mode is not the answer, and the dialog
+puts the setting back (§12 and §14).
+
+**The press carries its answer; the cycle never reads it back from the setting.**
+A cycle waits in the queue, and a page load's read ahead of it (30 s on a bunker
+that waits for a tap) puts the list's stated mode over the setting. "Private"
+pressed then must not run as an answer "Public" (§15). `cycleOptionsFor` takes the
+answer and records it again when the cycle starts. "Not on Nostr" starts no
+cycle, so `runHydrate` asks for it again after each wait (`stoppedSyncing`), and
+`applySyncedSettings` leaves a setting that changed while the backup was fetched.
+
+**What is favorited in Private mode is private from the press on**
+(`markHeldPrivate`, called by `requestFavoritesSync` and by the first answer in
+the dialog). The claim comes only with a publish that lands, and the signer can
+deny it; the next load of a list made public elsewhere then published the entry.
+REPLACE carries the mark to the copy (`markReplacedPrivate`).
+
+**A stated mode that agrees with the setting is an answer too.** Without that,
+`seedFavoritesMode` fell through to its guess, and a list that states public with
+entries in the encrypted half only turned the setting to Private on every second
+load (§14).
+
+**The app may not forget that an entry is private while it holds it
+(`privateHere`).** The claims are the only mark of privacy, and more than one
+path clears them. "Not on Nostr" from this very question is one: when another app
+took the entries off already, the withdrawal has nothing to publish and records
+an empty baseline over private favorites that are still held. So every baseline write goes through `storeFavoritesBaseline`, and
+`privateStillHere` moves a private claim that disappears while the entry is still
+held into `privateHere`. In a public list those are asked about like missing
+ones, even when the private half did not open or no list exists. In
+a private list they mean nothing: the merge adds them back, encrypted. The mark
+ends when a half claims the entry again or the entry is unfavorited. Only two
+writes may bypass it: `dropBaselineIfWriteFailed`, which spreads the old value,
+and a restore from a backup, which empties the store first. The setting is
+synced, so another device's "Public" reaches this one without a press here; that
+is a question, not an answer (§10).
+
+**Each tab remembers the marks it saw (`favoritesBaseline`, `withTabMarks`).** The
+baseline is one for all tabs, and the held list is each tab's own memory. "Remove
+them here" in one tab takes the entries and their marks off the disk while another
+tab still shows them, and its next ♡ would then read them as new public favorites.
+So a reader that asks what is PRIVATE uses `favoritesBaseline`, never
+`storage.favBaseline.get`: it adds the marks that this tab saw, for entries that it
+still holds and that no half claims. The other tab then asks its own question
+(§17). **The marks go to the disk with the rows**: a ♡ writes every row of its tab to
+the disk, so without the marks the next page load would read them as new. A store
+subscription in `favorites-sync.ts` does it for every change of the rows, the paint
+of the cached ones included, and `storeFavoritesBaseline` forgets a mark only when
+neither the tab nor the disk holds the entry. The same marks stay when `trustedBaseline` drops the claims, because the rows
+can be missing from the disk alone (a full store).
+
+**`withdrawThisDevice` answers `'nothing-there'` only with a list in hand that
+names none of this device's claims**, so that press ends in "Not on Nostr". When
+NO relay returned the list, the baseline is proof that there was one, and the
+planner answers `'create-held'`: nothing is recorded, the claims stay, and the
+dialog says that the list was not found. When fewer than `MIN_ABSENCE_ANSWERS`
+relays answered it answers `'degraded'`, because one relay can hold an old
+version. The first form of this answer covered both, and the dialog recorded "Not
+on Nostr" over entries that were still on the relays (§10).
+
+**It answers `'rows-gone'`, and runs no cycle, when this device lost its own copy of
+the entries** (another tab, a full store) while the stored claims still name them.
+`trustedBaseline` drops those claims, so a cycle can remove nothing, and it would
+record its own empty claims: the dialog would then have nothing to offer, and the
+next press would end the sync without the removal. So the dialog keeps the offer and
+says to reload the page and to wait until the favorites are back (on Amber they come
+with the "unlock" of the notice). The same press then takes the entries off (§17).
+That load claims the entries of the half that the list's mode names. An entry in the
+other half counts as another app's from then on, and stays.
+
+**A withdrawal looks for this device's entries in BOTH halves
+(`withdrawalClaims`).** Another device can have moved the list to the other half
+since this one last agreed with it, and each half against its own claims finds
+nothing of ours there, although the entries are on the list.
+For that one merge every claim, and `privateHere`, counts in both halves. It is
+never stored: an ordinary cycle with shared claims deletes what a mode switch
+moves (§13).
+
+**A load that paints the encrypted half in Private mode claims those entries at
+once (`withPaintedPrivate`)**, and does not wait for the publish that may follow.
+The signer can deny that publish, and the entries would then be held with no mark
+(§13). Only when the rows reached disk,
+and never for the inactive half, whose rows are `carried`.
+
+**An item is matched by the pair of show and item guid** (`namesOf`) when the
+question and the split ask "does the list name this?". Two shows can hold one item
+guid. An entry that tells no show, on either side, matches by the guid alone.
+
 ### Testing it without touching a real relay
 
 "Testing locally" and "testing against local data" are different things, and
@@ -324,8 +507,10 @@ writer publishes into one half while the tag names the other.
   sign-in on every device and both deploys. Two apps therefore hold opposite
   answers about one shared event; letting whichever published last win is how a
   287-entry list flips halves on a page load with nothing on screen. Measured.
-- **Only `userChose` may write the tag or change one.** Set it where a human
-  actually answers — `<FavoritesPrivacyControl>`'s `apply` — and nowhere else. A
+- **Only `userChose` may write the tag or change one.** The answer itself goes
+  with the press (`syncFavoritesNowDetailed(…, choice)`, `cycleOptionsFor`), from
+  where a human actually answers — `<FavoritesPrivacyControl>`'s `apply`, and
+  "move them into my public list" — and nowhere else. A
   heart toggle says "save this", not "move the whole list between halves of a
   shared event". Stamping this app's standing default on a legacy list states a
   mode nobody picked, and on a list that already has a private half that stamp
@@ -339,8 +524,9 @@ writer publishes into one half while the tag names the other.
 - **With the tag, `private → public` may move another app's entries; without
   it, it may not.** The asymmetry existed because no app could tell the user's
   intent for the whole list from the event. The tag is that intent. `syncFavorites`
-  folds the halves in that direction only when the event already says public, or
-  the user is choosing public now in an app that can read the other half.
+  folds the halves in that direction only when the user is choosing public now in
+  an app that can read the other half; a list that already says public is not
+  enough here (`splitKnownPrivate`, "An emptied private half is a question").
 - **`'off'` is local and is not on the wire.** There is no third value. Writing
   one would tell every other writer to stop on the strength of one device's
   setting.
@@ -850,6 +1036,25 @@ another writer's entries included, so applying that test to bytes we cannot open
 would retire a private claim because a stranger's public entry happens to share
 the identifier — a removal that can never be redone.
 
+#### A cycle that paints nothing claims only what this device holds
+
+`plan.baseline` claims the whole ACTIVE half, because `runHydrate` puts that half
+into the store before it records the claim. `syncFavorites` paints nothing: a
+heart press, a mode switch and a restore merge, publish and record. An entry
+another app added since the last load would then be claimed and not held, which is
+the spelling of "the user removed it here", and the next cycle would take it off
+the shared list: after a second heart press, or in the hydrate that follows a
+switch to Private.
+
+`claimsHeldHere` is the filter, and `syncFavorites` passes both of its records
+(`published` and `unchanged`) through it: a claim stays when this device holds the
+entry or claimed it before. An unclaimed entry is carried by every merge, and the
+next hydrate paints it and claims it. **It is not in the planner on purpose**: the
+hydrator's `local` is taken before the paint, so the same filter there would
+disown the list a new device just adopted. Pinned by `check:favsync` ("a cycle
+that paints nothing") and `npm run e2e:favprivate` §9. A single cycle emits
+correct bytes here too, so a test needs TWO cycles.
+
 #### The count is `localFed`, never `nodes.length`
 
 A carried entry is not evidence that this device holds anything. With a private
@@ -1154,7 +1359,8 @@ reads `syncFavoritesNowDetailed`, never the bare `null`.** When the relay alread
 holds exactly these bytes, `syncFavorites` records the baseline through
 `onSynced` and returns `null` too. `syncFavoritesNowDetailed` and
 `withdrawThisDevice` answer a `FavoritesCycleOutcome` — `published`,
-`unchanged` or `refused` (with the reason) — told apart by which callback the
+`unchanged` or `refused` (with the reason), and for a withdrawal
+`nothing-there` or `rows-gone` — told apart by which callback the
 cycle called: every return path calls exactly one, or neither when it refuses
 before reading, and "unchanged" is a claim only `onSynced` may make. The switch
 half of the privacy dialog discarded the answer (full-code review 2026-11-19,
@@ -1162,7 +1368,8 @@ finding 14): a refused move closed the dialog while the entries stayed where
 they were — for a switch to Private, in plaintext, under a control reading
 Private. A refused move now keeps the dialog open with the reason; the mode
 stays recorded (reverting it would publish the next heart under the mode the
-person left) and every later cycle retries the move.
+person left) and every later cycle retries the move to Private. A move to Public is
+made by the press only (`splitKnownPrivate`).
 
 **The dialog's "hold" is reported SYNCHRONOUSLY, before the mode is written.**
 `<FavoritesPrivacyPrompt>` closes itself once a mode exists, unless the dialog
@@ -1210,7 +1417,7 @@ already correct; cleared for consistency. `resetFollows()` is explicit because
 stale `ok: true` gates the kind:3 publish path.)
 
 
-## Nostr-only playlists (kind 30333) — a reader that trusts nothing
+## Nostr-only playlists (kind 32333) — a reader that trusts nothing
 
 `lib/nostr/playlists.ts` reads one playlist from its naddr's relay hints (`wss://` only, at most
 four, through `sanitizeRelays`: an naddr is attacker-chosen), `DEFAULT_RELAYS`, and the maker's
@@ -1222,9 +1429,56 @@ the tab sends it the newest once (`publishSignedEvent` to the relays that answer
 a minute; `unreadable` never is. The rules of the format are the import-free leaf
 `lib/nostr/playlist-event.ts` (`check:nostrplaylist`); the page half is in docs/feeds.md.
 
+## Muting a person
+
+Chad, 2026-12-20: *"yes, start both now"*, to Block, Report and the terms for the web app (the App
+Store's guideline 1.2 asks for them, and they are useful with no app). **A block is a mute.** The
+list is the kind:10000 mute list below, and there is no second one. **The word for the user is
+"Mute", never "Block"** (Chad, 2026-12-21, of BLOCK: "might be too strong"; "technically it is using
+your mute list and I think mutes friendly term"): Mute, Unmute, Muted accounts. The code and this
+section still say block (`<BlockButton>`, `useBlocked`). **In an audio app a bare "mute" is the
+sound**, so where something plays the text says who (MUTE MAKER, UNMUTE HOST, the label "Mute
+<name>"), and the icon is ⊖, never a speaker.
+
+- **One set hides a person everywhere: the store's `mutedPubkeys`.** Note cards, zap cards and chat
+  rows read it themselves. The surfaces with no note go through `lib/use-blocked.ts`: community and
+  Nostr playlists (the list, a search, the playlist's own page), clips (Home, the show, the episode,
+  `/clips`, the clip's page), the broadcast cards on `/live`, and `/live/<npub>`, `/stream/<naddr>`
+  and `/npub/<npub>`. **A new surface that shows what another person made filters by that set**, and
+  `npm run e2e:block` gets a row for it. Filter at render, never at the read: a block and an unblock
+  must show at once, and a page cursor counts what was READ.
+- **A blocked person's own page says so and carries UNMUTE** (`<BlockedNotice>`). `/live` and
+  `/stream` start nothing: an address a person opens must not play somebody they blocked.
+- **`<BlockButton>` asks through one dialog in the layout** (`<BlockHost>`, `askBlock`). The card
+  that asked is gone the moment the block lands, so a dialog inside it would go too. It says what
+  happens on Nostr before the press, and that a broadcast of theirs which plays stops.
+- **With no account the block stays on the device**: the `bmb:muted:*` record of a visitor, which
+  the store always had. **It keeps working after a sign-in, and is never merged into the account's
+  list**, because that list is PUBLISHED and the visitor never asked for that. `blockedPubkeys`
+  (`lib/store.ts`) is the union; an unblock takes the person off both, and publishes only when the
+  account's own list held them. "Muted accounts" is in the account menu, and in the footer for a
+  visitor who is not signed in (with a wallet connected there is no menu at all).
+- **A playlist is somebody's only when that is a fact** (`playlistAuthor`): our store's row or the
+  author of a kind:32333. A third-party feed names any key it likes in `<podcast:txt>`, so MUTE is
+  not offered on one. The curated list still HIDES a feed that names a blocked key.
+- **Two things a block cannot reach.** A clip whose maker hid their name carries no key. And the
+  site keys sign every boost sent with no account, so blocking one hides all of those: the dialog
+  says that.
+- **MUTE needs a proven key, and the question names THAT key.** Signed in, the press puts it in a
+  signed list that other apps obey too. A broadcast is blocked by its host only when the event speaks
+  for them (`streamBlockKey`: with standing `other`, a stranger's `p` tag, it is the publisher), and a
+  zap receipt is shown at all only when the person it names signed the request inside it
+  (`signedZapRequest`, behind `parseZapReceipt`): anybody can publish a receipt that names somebody
+  else. The question shows the short npub under the name, because a name can be copied.
+- **A block pauses that person's broadcast** when it is what plays (`<BlockHost>`), also when the
+  block arrives late from the relays.
+- **No hydration from the list.** It comes out of localStorage, so a server-rendered page asks
+  `useBlocked`, which is false until the page has hydrated.
+- IRC is not covered.
+
 ## Mutes (NIP-51 kind:10000)
 
-🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new mutes degrade to public p-tags. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
+⊖ on a `<NoteCard>` mutes that author (see above). Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new private mutes stay on this device until the half is opened. **A private entry never goes out in clear, with any signer.** A signer that cannot encrypt in the list's cipher keeps the private entries on this device (`storage.muted.keptHere`, so a load that finds the newer relay copy keeps them too), carries the relays' private half as this device read it (`knownPrivateContent`), and publishes nothing when it does not know those bytes; the account menu says so (`mutesKeptHere`, `<MutesSyncNotice>`). Pinned by `e2e:mutes` step 6. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
 
 ### A mute list belongs to one account, and the account can change mid-wait (#785)
 
@@ -1239,7 +1493,7 @@ a remote signer and a pasted key. Four guards, each owning its own checks in
 - **`hydrateMutes` returns when its account is no longer the store's `identity`**,
   before it writes anything and again after the read. The store's identity and not
   `storage.npub`, which another tab can change.
-- **`publishMuteList` takes a `MuteListOwner` and asks `signedIn()` before the
+- **`saveMuteList` and `publishMuteList` ask the job's `signedIn()` before the
   encrypt and again before the signature.** Signed out counts as no: a signer is
   not asked after its account left.
 - **`signAndPublish({ owner })` compares the signature's pubkey and publishes
@@ -1256,25 +1510,74 @@ a remote signer and a pasted key. Four guards, each owning its own checks in
   signer would open another app for the question.
 
 **Mute, then switch inside the 1.5 s: the change is kept, not published under the
-wrong key, and not lost.** It is already saved under A, and the refusal calls
-`storage.muted.keepUnpublished`, which makes that copy newer than anything
-published so far. So A's next sign-in on this device takes the local-ahead branch
-and publishes it. Three details are load-bearing:
-
-- **The newer date.** Without it a change in the same second as A's previous
-  publish TIES with it, `nostrNewer` is a `>=`, and the change disappears with
-  nothing said.
-- **Only a change the USER made gets it, never a publish the load started.** A read
-  that nothing answered looks like "no event", so the load republishes a copy that
-  may be old. With a new date on it, A's next sign-in replaced a newer list from
-  A's other device.
-- **The timer is per account.** With one for all, B's first mute cancelled A's
-  waiting publish before it could be refused.
+wrong key, and not lost.** It waits under A in `bmb:mutes_edits:<npub>` (next
+section), so A's next sign-in on this device publishes it. **The timer is per
+account**: with one for all, B's first mute cancelled A's waiting publish before it
+could be refused.
 
 Publishing during the sign-out instead was rejected: a remote signer is
-disconnected and a pasted key erased in the same press. The result is as if the
-change had gone out at the moment of the refusal: a list that another device
-publishes after that wins, and one it published before that does not.
+disconnected and a pasted key erased in the same press.
+
+### A block is a change, put into the list the relays hold
+
+Several apps write a person's one kind:10000, and there is no undo. Until 2026-12-21
+this app published **its whole saved copy**, and the newer of two copies won. Each of
+these lost people that another app had muted (`npm run e2e:mutesafe`, all red before):
+
+- a load that NO RELAY ANSWERED looked like "there is no list", so the saved copy went
+  out, dated now, over a newer list;
+- a MUTE pressed before the list had loaded made the saved copy the newer one;
+- so did a MUTE after another app had changed the list, and one while the newest list
+  was on a slow relay.
+
+**So the saved list (`bmb:muted:<npub>`) is only ever a version the relays held, and a
+press waits beside it** in `MuteEdits` (`{ at, add, remove }`, `bmb:mutes_edits:<npub>`;
+`at` is the version the saved list is). The screen filters by both
+(`storage.muted.shown`). `saveMuteList` (`lib/nostr/mutes.ts`) is the one publisher:
+
+1. **It reads again first**, with no grace exit (`collectEventsDetailed`), whatever the
+   load read, and writes only to the relays that answered.
+2. **`mayWriteMutes` decides if that read is good enough.** A list at least as new as
+   the known one, from every relay that took the question, and those are more than half
+   of the listed ones: yes. None, or an older one,
+   where a newer one is known: only when every relay on the list says so. A first list:
+   the same, because a phone that reached one relay of five must not start one over the
+   list on the other four. A read that is not good enough is tried again after 2 s and
+   8 s. **On the last try a silent relay counts as down**, and more than half is enough
+   for a first list, or one relay that hangs would keep every block off Nostr for good.
+   **Where a newer list can still be missed:** no relay that answers has it, and the one
+   that does could not be reached while more than half answered, or gave no answer in
+   three tries.
+3. **It puts the changes into the list it just read** (`reconcileMutes`), signs, and
+   dates it after that list. A half that is shut or in a cipher this signer lacks goes
+   out byte for byte, so a block waits (`writableMuteEdits`) and only a public person's
+   unblock can go.
+4. **Only what a relay took is settled** (`assertPublished`). A press made while the
+   signer had the event stays a change. Runs take turns per account, and a new run stops
+   one that still waits for the signer: it carries every change, and a signature that
+   never comes must not hold the saves after it. **Only a press does that.** A load and a
+   return to the page leave a running save alone (`muteSaveRunning`), or the person who
+   came back from their signer would be asked again. A sign-out does stop it
+   (`stopMuteSave`): the change goes out at the next sign-in. And a list that was signed after a
+   load brought a newer one is not sent (`beforePublish`).
+5. **A change that a shut private half keeps back says so** (`waitsForPrivateHalf`, the
+   `'shut'` line), with the button that opens it. Private words an earlier signer could
+   not encrypt stay marked (`keptHere`) until a relay has them.
+
+**The load publishes nothing from its own read.** It brings the saved list up to the
+relays', and starts a save when a change is left. **A read that nothing answered shows
+the saved mutes, says so in the account menu, and is tried again by itself**
+(`startMutesReadRetry`: 2 s, 8 s, 20 s, then each wake).
+
+**A block that is not saved is said** (`mutesUnsaved`, a line with RETRY in the account
+menu and the dot on its button): it filters here at once, so nothing else tells the
+person that their other devices do not have it. A signer that said no is not asked again
+by itself, only by RETRY or the next load.
+
+**A copy saved by an older build has the changes INSIDE it** (no `MuteEdits` record).
+Where it is newer than the relays' list, what it holds beyond that list becomes a change.
+Its unblocks cannot be told from people that another app added, so those stay blocked:
+one press again, where the other guess would lose somebody with nothing said.
 
 ### A sign-out while a save is on its way asks first
 
@@ -1375,10 +1678,9 @@ the order is safe rather than lucky.
 The verdict is recorded as `MuteListState.privateCipher` and carried through
 `storage.muted` to `publishMuteList`, **which re-encrypts in the form it read**.
 Rewriting a NIP-44 list as NIP-04 makes it unreadable to the client that wrote
-it, from a publish that looks entirely successful on this side. Two places drop
-the field if you forget them, both silently: `coerceToMuteState`
-(`lib/storage.ts`) rebuilds the state field by field, and the local-ahead
-`merged` object in `mutes-hydrator.ts` lists every field by hand.
+it, from a publish that looks entirely successful on this side. One place drops
+the field silently if you forget it: `coerceToMuteState` (`lib/storage.ts`)
+rebuilds the state field by field.
 
 A `'plaintext'` half is read but never written back: `content` there is
 specified as encrypted, so plaintext is a malformed event rather than another
@@ -1414,6 +1716,15 @@ purpose.
 retry and may mean the signer does not implement the cipher the list uses. Both
 run `hydrateMutes(identity, 'user-initiated')` — the one path that spends a
 prompt on an out-of-browser signer.
+
+**A decrypt refused before it was sent is `'withheld'` too, in both hydrators
+(2026-12-20).** With Amber and `list_unlock` set, `listDecryptOnLoadOk` is true,
+so the hydrators asked, and `decryptWithTimeout` refused the unattended NIP-44
+decrypt (`UnattendedDecryptRefused`) — which the catch reported as "⚠ couldn't
+open" on every cold start, over a request nobody had made. `onWithheld` on both
+reads maps it to the calm sentence. The NIP-04 half of the mute list now goes
+through `nip04DecryptWithTimeout` with the same refusal; it was a bare call, so
+on the same account it sent `nip04_decrypt` to Amber on every load.
 
 **The favorites notice makes the same split since 2026-09-03, and it did not
 before.** `planFavoritesPublish` answers `'private-unreadable'` for any half it
@@ -1463,10 +1774,9 @@ Three properties, each a way to get it wrong:
   newer ones, on their device, with no undo.
 - **A publish must record the ciphertext it wrote.** Encryption is
   non-deterministic, so a re-encryption of the same entries is a different
-  string that cannot be recomputed later. `publishMuteList` calls back with the
-  content it published — gated on a relay having accepted it, since that is what
-  decides which bytes the next read finds — and `storage.muted.rememberPrivateContent`
-  stores it. Without this the notice returns every time the user mutes anybody,
+  string that cannot be recomputed later. `publishMuteList` returns the list it
+  published with that content in `knownPrivateContent`, once a relay accepted it
+  (that decides which bytes the next read finds), and `saveMuteList` stores it. Without this the notice returns every time the user mutes anybody,
   which is the same bug wearing a different hat.
 - **A rewrite by another client must bring the notice back.** The bytes differ,
   the match fails, the half parks. That is correct: there is a new document this
@@ -1503,9 +1813,9 @@ re-sent, and the private mute survives. Neutering the predicate reproduces the
 user's exact sentence on the reload, which is how the assertion was proved to
 bite.
 
-Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. The account menu has a "Muted accounts" row with the count (only while the list has someone), and its screen lists them with an unmute each; the kind:0 lookups fire only while that screen is open (`<MutedAccountsSection>` mounts with it). Until 2026-12-05 it was a collapsible "Muted accounts (N)" in the menu's body.
+Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. The account menu has a "Muted accounts" row with the count (only while the list has someone; its id is still `muted`), and its screen lists them with an unmute each; the kind:0 lookups fire only while that screen is open (`<MutedAccountsSection>` mounts with it). Until 2026-12-05 it was a collapsible "Muted accounts (N)" in the menu's body.
 
-**A reconcile reads its local side AFTER the network round trip, never before it.** `hydrateMutes` took `storage.muted.get(npub)` as its first line and then awaited `fetchMutedPubkeys`, so every decision below was made against a snapshot taken up to ten seconds earlier — this hydration does not even *start* until the NIP-65 write set resolves (up to 4 s), then spends up to another 4 s on `fetchLatestEvent`, plus a NIP-04 decrypt. That window is not idle time: it is the user scrolling the feed the page has already painted, which is exactly when a spam account gets muted. A mute made in it was invisible to the reconcile, and both branches then wrote a state without it — to the store, so the note reappeared on screen a few seconds after being hidden, and to `bmb:muted:<npub>`, so it did not survive the reload either. The local-ahead branch also *republished* the loss, so the deletion propagated to the relays and to the user's other clients. Reported as "I keep muting this account but it keeps showing up", which is precisely what it does: the mute works, then a background promise undoes it. **Everything after the read is synchronous, so reading late closes the window rather than narrowing it** — a `setTimeout`-free tail is what makes that true, and a new `await` added below that line reopens the bug. `favorites-hydrator.ts` already reads its merge inputs (`localFavoriteEntries()`, `trustedBaseline()`) after its own await; mutes was the one that did not.
+**A reconcile reads its local side AFTER the network round trip, never before it.** `hydrateMutes` took `storage.muted.get(npub)` as its first line and then awaited `fetchMutedPubkeys`, so every decision below was made against a snapshot taken up to ten seconds earlier — this hydration does not even *start* until the NIP-65 write set resolves (up to 4 s), then spends up to another 4 s on `fetchLatestEvent`, plus a NIP-04 decrypt. That window is not idle time: it is the user scrolling the feed the page has already painted, which is exactly when a spam account gets muted. A mute made in it was invisible to the reconcile, and both branches then wrote a state without it — to the store, so the note reappeared on screen a few seconds after being hidden, and to `bmb:muted:<npub>`, so it did not survive the reload either. The local-ahead branch also *republished* the loss, so the deletion propagated to the relays and to the user's other clients. (Since 2026-12-21 a press is its own record, so a late read could at worst repeat it; the order stays.) Reported as "I keep muting this account but it keeps showing up", which is precisely what it does: the mute works, then a background promise undoes it. **Everything after the read is synchronous, so reading late closes the window rather than narrowing it** — a `setTimeout`-free tail is what makes that true, and a new `await` added below that line reopens the bug. `favorites-hydrator.ts` already reads its merge inputs (`localFavoriteEntries()`, `trustedBaseline()`) after its own await; mutes was the one that did not.
 
 **`MuteListState` and `emptyMuteState()` are defined in `lib/nostr/mute-state.ts`, an import-free leaf, and re-exported by `mutes.ts`.** Both `mutes.ts` and `lib/storage.ts` need them, and `storage.ts` cannot import from `mutes.ts`: that closes a cycle, because `mutes.ts` → `relays.ts` → `../storage` (relays reads `storage.relays` for the user's relay override). So the shared piece moves **down** to a leaf rather than sideways. `storage.ts` takes the *value* import from the leaf directly while keeping `MuteListState` as a type-only import from the `./nostr` barrel — type imports erase and cannot cycle, value imports can, and the distinction is the whole reason this compiles.
 
@@ -1616,9 +1926,9 @@ A **"Live on Nostr"** horizontal card row renders above the global feed on the b
 
 Retries up to 3× at 800 ms, breaking early on `live`, for the cold-relay timeout `/stream` hits too. V4V enrichment lands as a second `play()` with the **same `episode.id`**, so the hls attachment isn't torn down.
 
-**Live chat (`lib/nostr/live-chat.ts` + `components/live-chat.tsx`).** Shown in the fullscreen right pane for live streams. `subscribeLiveChat(streamId, onEvent)` owns a long-lived `SimplePool` and runs three phases: (1) `querySync` history backfill — relays trickle stored events slowly over a bare `subscribeMany`, so a reload would show only a handful; (2) `subscribeMany` for live messages; (3) a **re-sync backstop** every 12 s and on `visibilitychange`/focus, a `since`-bounded re-query, because the persistent subscription goes stale when a device backgrounds or a socket drops and the chat diverges across devices / from Fountain.
+**Live chat (`lib/nostr/live-chat.ts` + `components/live-chat.tsx`).** Shown in the fullscreen right pane for live streams. `subscribeLiveChat(streamId, onEvent)` owns a long-lived `SimplePool` and runs three phases: (1) `querySync` history backfill — relays trickle stored events slowly over a bare `subscribeMany`, so a reload would show only a handful; (2) one subscription per live relay for live messages; (3) a **re-sync backstop** every 12 s and on `visibilitychange`/focus, a `since`-bounded re-query, because the persistent subscription goes stale when a device backgrounds or a socket drops and the chat diverges across devices / from Fountain. **The backstop backs off** (`nextResyncDelay`, 2026-12-20): 12 s, then twice as long after each re-sync that found nothing new, up to 60 s; 12 s again when one finds a message the subscriptions missed, when an open subscription drops, and while none is open. A return to the tab or to the network re-syncs at once, ONE re-sync for the `visibilitychange` + `focus` pair. At a fixed 12 s a quiet stream page sent 84 REQs in three minutes over the six live relays and received 336 events, every one a repeat (`npm run e2e:nostrperf -- --pages=/stream/@stream --each=180`). **The back-off is safe only because a dropped subscription is opened again** (at the next re-sync, with `since`). nostr-tools never does that, so after one phone lock the poll used to be the only thing that delivered the chat, and the first version of the back-off, which left that alone, would have made every later message up to 60 s late. `subscribeLiveChat` now hands each event id to `onEvent` once, so the backfill, the subscription's `limit` and the re-syncs' 30 s of slack no longer reach the component as repeats. `npm run e2e:livechatresync` pins the cadence, the reset, the single re-sync on return, and a line pushed after every socket dropped. **`<LiveChat>` asks for its authors' profiles once per BURST, not once per render** (`PROFILE_BATCH_MS`, 250 ms): the backfill and the subscription deliver one message per socket frame and React renders between frames, so a batch per render is luck: the same room of 40 authors took 2 profile queries while repeated events kept the main thread busy, and 11 (77 REQs over seven relays) once `subscribeLiveChat` stopped passing the repeats on. The same test pins it for a room of twenty and one message that mentions 300 strangers: a query names everybody who wrote and at most 100 people who were only mentioned (`PROFILE_MENTIONS_MAX`); somebody mentioned first who then writes within the same 250 ms counts as mentioned until the next message. Together, a quiet stream page for three minutes: 129 REQs and 1,355 events before, 62 and 1,115 after.
 
-It subscribes to **kind:[1311, 9735]** — chat messages and zap receipts tagged to the stream. `<LiveChat>` renders both through one `<ChatRow>` (zap rows add a `⚡ N sats` badge + tint), shows a total-sats-zapped line (sum of 9735 amounts via `zapInfo`), resolves author/zapper/`@mention` profiles against `LIVE_STREAM_RELAYS`, renders `nostr:npub` mentions as `@names` and http links as anchors, applies the mute filter, and gates the composer on sign-in. `publishLiveChat(streamId, content, mentions?)` posts a kind:1311.
+It subscribes to **kind:[1311, 9735]** — chat messages and zap receipts tagged to the stream. `<LiveChat>` renders both through one `<ChatRow>` (zap rows add a `⚡ N sats` badge + tint), shows a total-sats-zapped line (only the receipts that `zapConfirmed` proves, see "A sum of zaps" below), resolves author/zapper/`@mention` profiles against `LIVE_STREAM_RELAYS`, renders `nostr:npub` mentions as `@names` and http links as anchors, applies the mute filter, and gates the composer on sign-in. `publishLiveChat(streamId, content, mentions?)` posts a kind:1311.
 
 **The composer takes @mentions, and the `p` tag is the half that is invisible from the screen.** It is `<MessageInput>` — the same picker the boost modals and `<NoteCard>` use — and `publishLiveChat` runs the picked people through `mentionParts`, exactly like a reply. Four things about that are worth knowing before editing either file.
 
@@ -2160,6 +2470,51 @@ BOOST ALL builds its own body (`contentOverride`) with `boostAllLines`: `boosted
 
 `signAndPublish` handles both kind:1 boost notes and kind:10333 favorites — a third event kind is ~10 lines.
 
+## What this app signs, and who asked
+
+Chad, 2026-12-20: *"we shouldn't be just sending stuff to Nostr for the user, but then again they
+still have to approve it. And for my sites I just have my signer set to allow all, so I don't
+really know what pop-ups I'm getting"*. A signer set to allow all, and the key this app keeps on
+the device (`LocalSigner`, no popup at all), sign every request with no question, so **our own
+screen is the only "yes" the person sees**. The rule since then: **nothing public goes to Nostr
+under the person's key unless a screen said so before the press, or the person turned it on**. A
+save on this site never posts by itself: a type it could send has a box "Also send to Nostr",
+OFF until ticked, then remembered (`lib/nostr-send.ts`, `storage.nostrSend`; docs/feeds.md).
+"Posting to Nostr" in the account menu lists all of it.
+
+`e2e:nostrconsent` proves the rows marked ✓ in a real browser with a fake signer that logs each
+call and can refuse one kind: the NIP-07 extension, a remote signer (a NIP-46 stub on the local
+relay) and the key this app keeps. Amber signs through the same `nostrApi` methods, one intent per
+request, so it is asked exactly where the extension is (checked by reading `lib/nostr/amber.ts`;
+no phone in the sandbox).
+
+| What starts it | What is signed | Asked each time? | Said before? | On a refusal |
+|---|---|---|---|---|
+| ✓ Opening a page | nothing, but a login token (NIP-98 kind 27235, for our own server, never on a relay) on the clips page, to list your own clips | yes | no; it reaches no relay | the page lists nothing of yours |
+| ✓ PUBLISH, SAVE, DELETE of a hosted playlist | the login token (27235) | yes, once per press | the button | nothing is stored; "did not sign" |
+| ✓ PUBLISH or SAVE with "Also send to Nostr" ticked, UPDATE IT, RETRY | the playlist's entry, kind 32333 (a pointer to its feed, or the full copy where pointers are off), public | yes | the box and its help line | saved all the same; "Nostr apps were not told" with RETRY; no site key |
+| ✓ DELETE of a playlist that is on Nostr, REMOVE IT FROM NOSTR | an empty 32333 version and a kind 5, public | yes, two | the dialog names Nostr | "was not removed" with RETRY |
+| ✓ DELETE of a playlist never sent, box off, a relay silent | nothing | — | — | "could not check" with REMOVE IT FROM NOSTR |
+| PUBLISH with "Nostr only" (alpha) | the playlist, kind 32333, public | yes | the choice | nothing published |
+| A clip saved with its "Also send to Nostr" on, SEND TO NOSTR (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, public; DELETE and "Hide name" remove a copy that is out | yes | the box in the clip sheet (the switch "Clips" on "Posting to Nostr" is the same value), the button | docs/feeds.md, "Clips on Nostr" |
+| UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
+| ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
+| SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
+| ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later | yes | listed on "Posting to Nostr" | a console line; asked again on the next change |
+| ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; "Posting to Nostr" | nothing sent; asked again on the next load, never in a loop |
+| A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
+| Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup | the wallet backup, kind 30078, encrypted | yes | the wallet window; "Posting to Nostr" | "no backup" and RETRY, or the next sign-in retries |
+| NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |
+| Create account (Google) | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the create screen | a console line |
+| Streaming sats with receipts on (not offered on any deploy now) | kind 3369 per payment, 33369 totals, public | yes | the switch on "Posting to Nostr" | the receipt is dropped |
+| LIKE, reply, repost, follow, ZAP, a chat message, a profile edit | kind 17 (+5 to undo), 1, 6, 3, 9734 (to the payee's server), 1311, 0 | yes | the press | nothing sent |
+| A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
+
+**The site key never signs in place of a refused signature** (✓ for a refused playlist entry and
+a refused boost note). A refusal is asked once: the remote signer's "approval pending" wait
+(`withApprovalWait`) repeats one request inside `BUNKER_APPROVAL_BUDGET_MS`, with its STOP WAITING
+banner, and a refusal it reads as final ends at once.
+
 ## Site Nostr identity (boost notes for signed-out users)
 
 Since Lightning and Nostr are independent logins, a signed-out boost would otherwise never reach Nostr. The **site owns one persistent Nostr identity** that signs the note on the user's behalf, so "Share on Nostr" is usable when signed out.
@@ -2177,7 +2532,7 @@ Since Lightning and Nostr are independent logins, a signed-out boost would other
 `lib/nostr/use-feed.ts` is the stale-while-revalidate hook behind global + per-podcast feeds:
 
 1. **Cache always paints first.** `storage.feedNotes.get(cacheKey)` returns whatever's there regardless of age (no TTL gate), set into state synchronously in the mount effect.
-2. **Full fetch on every load.** Mount and user-triggered `refresh()` both do a full relay fetch (no `since`). Stale cached state is replaced, not merged — simpler, and stale notes can't block new relay activity.
+2. **Full fetch on every load, with one pause on Home.** Mount and user-triggered `refresh()` both do a full relay fetch (no `since`). **The exception is a return to Home within 60 s of the last full read** (`revisitPauseMs`, `lib/nostr/feed-pause.ts`, 2026-12-21): it paints the cache and asks nothing, because each return read the whole feed from five relays again. Somebody else's new note can then show up to a minute late, counted from the START of that read. It never holds back what somebody asked for: REFRESH reads, a page reload reads (the record is in memory only), and **`publishSignedEvent` ends every pause for a kind:1, before it sends and again when the relays have answered**, so a boost, reply or quote of one's own is read on the next return. An empty answer is not recorded (offline looks the same). Only the Home feed passes the option; a new surface that passes it inherits all of this. Pinned by `npm run e2e:feedpause`. Stale cached state is replaced, not merged — simpler, and stale notes can't block new relay activity.
 3. **No auto-refresh.** Mount + user click only, never a timer. Local mutations (e.g. `boostsTick` after a sent boost) intermix client-side, not via re-fetch.
 4. **The relay pass commits SEVERAL times — roots, roots again as their profiles land, then the assembled tree.** `assembleNotes` hands its top-level notes to `FetchOpts.onRoots` the moment the kind:1 scan returns, before the reply / profile / quoted stages, and `useNostrFeed` commits that. Everything after that line is enrichment: it changes what a note *shows*, never which notes exist. Holding it all back until the last stage is why a relay-only load painted nothing for the whole chain while the notes themselves had arrived at the first stage. It lives in `assembleNotes` — the one funnel all six fetchers pass through — rather than at each call site, for the same reason `recordLivePlay` lives in `setTarget`. **Only the three FEED fetchers pass it**; `fetchBoostsSentBy` / `fetchBoostsReceivedBy` end with `notes.filter(n => n.isBoost)`, and `isBoost` for a Fountain wrapper is adopted from a quoted kind:9735 that is not fetched at root time — so emitting there would publish notes the final answer excludes, and `mergeNotes` unions rather than replaces, so they would never leave.
 5. **`loading` means "nothing to show yet", not "a fetch is running".** It is cleared on the FIRST commit from any source. It used to be cleared only in the relay pass's `finally`, which made it a claim the screen contradicted: measured on production 2026-08-25, the feed painted from the index at 387 ms and the refresh control read `loading…` and stayed DISABLED until 22 686 ms. An early clear is safe only because `mergeNotes` unions by id — a later answer can add to what is on screen but can never take it away.
@@ -2538,6 +2893,27 @@ timeline instead — `authors` already bounds the scan to one person, and a tag
 filter there would silently drop a client whose tags we hadn't thought of.
 `eventLooksLikeBoost` trims the raw events **before** `assembleNotes`, so the
 reply-tree BFS never walks a mention that was never going to render.
+
+**A sum of zaps counts only what the payee's own Lightning server signed**
+(`zapConfirmed` in `zap-request.ts`, `useZapSigners`, 2026-12-20). Anybody can
+publish a kind:9735, so NIP-57 has the payee's pay document name the key that
+signs its receipts (`nostrPubkey`), and both totals (`/npub`, the live chat) add
+up that key's receipts only.
+- **Three answers, not two.** `false` marks the row "not confirmed" and keeps it
+  in the list: a person who changed provider has real receipts from the old key
+  (4% of the last weeks' receipts, up to 45% of a year ago, measured on 2,592).
+  `null` means that the key is not known: the receipt is not counted and not
+  marked. With one payee that is NO total; a chat with several adds up the ones
+  whose key is known, so its total can leave receipts out.
+- **In a live chat only the stream's payees count** (`Episode.livePayeePubkeys`):
+  a receipt can carry the stream's `a` tag and pay the person who wrote it, whose
+  own server signs whatever they like. That server is not even asked.
+- **The pay document is read through `/api/lnurl`, never directly**, unlike a
+  payment (`lnurlFetch`): the page's subject picks the address, and a direct read
+  would tell that host the IP address of every visitor.
+- What it cannot show: that the money reached the payee. The signature says which
+  server wrote the receipt, nothing more.
+Pinned by `check:zapreceipt` and `e2e:zapsigner`.
 
 **Zap receipts are read, in their OWN section, and must never be merged into the
 boosts list.** The history is the rule here, because both halves of it were
