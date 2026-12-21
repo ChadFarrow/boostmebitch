@@ -10,10 +10,10 @@
 //
 // The dispatch is the part worth pinning, not the table it feeds.
 // `Nip47ReplyTimeoutError` and `Nip47PublishTimeoutError` both extend
-// `Nip47TimeoutError`, and they mean OPPOSITE things — one says the request was
-// published and the wallet may have paid, the other says it never left. Match
-// the parent and they silently collapse into one answer, which is a money bug
-// in the direction that cannot be undone. Extracting a "pure mapping" while
+// `Nip47TimeoutError`, and they mean different things: one says the relay took the
+// request and the wallet did not answer, the other says the relay sent no OK
+// in time. Match the parent and they silently collapse into one answer, and the
+// `?` state then promises a check that the second one cannot have. Extracting a "pure mapping" while
 // leaving the `instanceof` behind in `nwc.ts` would have pinned the half that
 // was never going to break.
 //
@@ -107,9 +107,12 @@ export class NwcMethodUnsupportedError extends NwcNotAttemptedError {
  * reply timeout proves nothing at all, so the leg must NOT be retried and must
  * NOT be called failed.
  *
- * Deliberately NOT raised for `Nip47PublishTimeoutError` — that one means the
- * request never reached the relay, so no payment can have happened and an
- * ordinary failure is the honest answer.
+ * Deliberately NOT raised for `Nip47PublishTimeoutError`: the relay sent no OK
+ * within the SDK's 5 s. That usually means a dead socket, so the leg is an
+ * ordinary failure here. **It is not proof that nothing was paid**: the relay may
+ * have passed the request on. So nothing may retry it (`retryableLegs`), its
+ * words say "unconfirmed" (`mayHavePaid`), and a streaming settle does not send
+ * it again (`settleMayHavePaid`), all in `lib/util.ts`.
  */
 export class NwcIndeterminateError extends Error {
   constructor(message: string) {
@@ -143,8 +146,8 @@ export function mapNwcError(e: unknown): unknown {
     const refusal = e.code ? REFUSAL_MSG[e.code] : undefined;
     if (refusal) return new NwcNotAttemptedError(refusal, e.code as string);
   }
-  // Reply timeout only. Nip47PublishTimeoutError extends the same parent but
-  // means the opposite thing, so match the leaf class, not Nip47TimeoutError.
+  // Reply timeout only. Nip47PublishTimeoutError extends the same parent and is
+  // not this, so match the leaf class, not Nip47TimeoutError.
   if (e instanceof nwc.Nip47ReplyTimeoutError) {
     return new NwcIndeterminateError(TIMEOUT_MSG);
   }
@@ -153,8 +156,8 @@ export function mapNwcError(e: unknown): unknown {
 
 /**
  * True when a failure suggests the SOCKET is bad rather than the wallet
- * declining. A publish timeout means the request never reached the relay, which
- * is exactly what a dead or refused connection looks like.
+ * declining. A publish timeout means the relay sent no OK in time, which is
+ * what a dead or refused connection looks like.
  *
  * Deliberately does NOT include a reply timeout: that one means the request WAS
  * published and the wallet may have paid, so the socket is fine and the leg is

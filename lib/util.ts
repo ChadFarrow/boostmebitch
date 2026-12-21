@@ -3793,7 +3793,7 @@ export function lnurlErrorReason(body: string): string | undefined {
 export type PaymentErrorCode =
   | 'engine' | 'no_wallet' | 'relay_unreachable' | 'no_keysend' | 'bad_invoice_amount'
   | 'lnurl_refused' | 'lnurl_bad' | 'balance' | 'budget' | 'wallet_cancelled'
-  | 'not_allowed' | 'no_route' | 'timeout' | 'no_answer' | 'other';
+  | 'not_allowed' | 'no_route' | 'timeout' | 'no_answer' | 'fee_cap' | 'other';
 
 export interface PaymentErrorExplanation {
   /**
@@ -3910,7 +3910,41 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: true,
     };
   }
+  // Spark's SDK asks for the fee and compares it with our cap before it picks a
+  // single coin (`payLightningInvoice`), so this refusal moved nothing.
+  if (has(/maxFeeSats does not cover/i)) {
+    return {
+      code: 'fee_cap',
+      cause: 'The network fee for this payment is more than the app allows for its size.',
+      action: 'Send a larger amount, or try again later.',
+      whose: 'unknown',
+      nothingSent: true,
+    };
+  }
   // From here on, nothing proves the sats stayed put.
+  //
+  // The answer to a payment that may have gone out was LOST. First of these arms,
+  // because these texts also carry words the refusals below match: Spark's
+  // "Failed to authenticate after unauthorized response" is its service losing the
+  // session AFTER the swap took the sats, not a wallet saying no.
+  // Spark's SDK throws its own AFTER the sats can have left for its service
+  // (`payLightningInvoice`: the swap first, then the request to pay), NWC's throws
+  // two for an answer it could not read, and a browser's fetch error says only that
+  // no answer was read. `direct: …` is our own LNURL read (`lnurl-fetch.ts`):
+  // there was no invoice yet, so no payment whose answer could be lost.
+  const ownRead = has(/^direct: /);
+  const unreadable = has(/failed to deserialize response|response from NWC failed validation/i);
+  if (!ownRead && (unreadable || has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage|authenticate after|get challenge|verify challenge)|networkerror when|load failed/i))) {
+    return {
+      code: 'no_answer',
+      cause: unreadable
+        ? 'Your wallet sent an answer that this app could not read.'
+        : 'The connection broke before your wallet confirmed this payment.',
+      action: 'Check your wallet before you boost again.',
+      whose: 'unknown',
+      nothingSent: false,
+    };
+  }
   if (has(/insufficient|not enough (?:balance|funds)/i)) {
     return {
       code: 'balance',
@@ -3962,26 +3996,12 @@ export function explainPaymentError(raw: string | undefined): PaymentErrorExplan
       nothingSent: false,
     };
   }
-  if (has(/timed? ?out/i)) {
+  if (!ownRead && has(/timed? ?out/i)) {
     return {
       code: 'timeout',
       cause: 'Your wallet or its relay did not respond in time.',
       action: 'Check your wallet before you boost again.',
       whose: 'yours',
-      nothingSent: false,
-    };
-  }
-  // The connection broke while a payment ran. Spark's SDK throws its own four
-  // AFTER the sats can have left for its service (`payLightningInvoice`: the swap
-  // first, then the request to pay), and a browser's fetch error says only that
-  // no answer was read. `direct: …` is our own LNURL read (`lnurl-fetch.ts`):
-  // there was no invoice yet, so no payment whose answer could be lost.
-  if (!has(/^direct: /) && has(/failed to (?:fetch|contact ssp|execute graphql query|initiate preimage swap|swap nodes for preimage)|networkerror when|load failed/i)) {
-    return {
-      code: 'no_answer',
-      cause: 'The connection broke before your wallet confirmed this payment.',
-      action: 'Check your wallet before you boost again.',
-      whose: 'unknown',
       nothingSent: false,
     };
   }
@@ -4122,12 +4142,31 @@ function mayHavePaid(r: BoostResult): boolean {
  * May a streaming settle that confirmed no leg have paid one? Its sats then stay
  * debited (`failedRunIsRefundable`): put back, the timer sends them again.
  *
- * On Spark this reads the error too. The rail has no `?` state, and its SDK
- * throws "Failed to contact SSP" after the sats went to its service. The other
- * rails keep the narrow test, `indeterminate` alone.
+ * The error text is read on EVERY rail, as it is for a boost's outcome line. The
+ * flag `indeterminate` covers one NWC class. Spark and WebLN have no such state,
+ * and an NWC publish with no OK in time does not say that the wallet never got the
+ * request: the relay may have passed it on.
  */
-export function settleMayHavePaid(results: readonly BoostResult[], rail: string): boolean {
-  return results.some((r) => !!r.indeterminate || (rail === 'spark' && mayHavePaid(r)));
+export function settleMayHavePaid(results: readonly BoostResult[]): boolean {
+  return results.some(mayHavePaid);
+}
+
+/** The most a Spark payment may pay in network fees: a boost's own cap. */
+export const SPARK_MAX_FEE_SATS = 100;
+/** The least a cap may be. The stamp's cap too (`STAMP_MAX_FEE_SATS`). */
+const SPARK_MIN_FEE_CAP_SATS = 10;
+
+/**
+ * The network-fee cap for one Spark leg.
+ *
+ * A boost has a person in front of it and keeps the flat cap. A STREAMING leg
+ * has nobody, and it is often a few sats: a flat 100 let each one cost many
+ * times what it paid, every settle. Its cap is a tenth of the leg, never under
+ * 10, so that a small leg can still find a route, and never over the boost's.
+ */
+export function sparkFeeCap(sats: number, unattended: boolean): number {
+  if (!unattended) return SPARK_MAX_FEE_SATS;
+  return Math.min(SPARK_MAX_FEE_SATS, Math.max(SPARK_MIN_FEE_CAP_SATS, Math.ceil(sats / 10)));
 }
 
 /** What a boost whose sats did not all arrive says about itself: `boostOutcome`. */

@@ -37,10 +37,10 @@
 //                     sending them twice is not. Observed live against AlbyHub:
 //                     every leg showed ✗ while Alby pushed "Sent 10 sats" for
 //                     each one.
-//   publish timeout   the request never reached the relay, so no payment can
-//                     have happened. An ordinary failure is the honest answer,
-//                     and calling it indeterminate would tell the user not to
-//                     retry a leg that genuinely never sent.
+//   publish timeout   the relay sent no OK in time. An ordinary failure, with
+//                     no `?`: that state promises a check by payment hash. It is
+//                     no proof of "unpaid" either, so `check:lnurl` pins that no
+//                     retry and no streaming refund takes it.
 //   failed dial       the socket never opened, so `_checkConnected` threw ahead
 //                     of any publish. Same honest answer as a publish timeout,
 //                     and the class is what makes `withNwcClient` drop the
