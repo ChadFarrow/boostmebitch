@@ -10,7 +10,7 @@
 //   - Each type has ONE choice per account (`storage.nostrSend`), OFF until the person ticks
 //     it. Once ticked it stays ticked for every next save, also after a reload, until they
 //     untick it. No second question, no reminder.
-//   - The box beside the type's SAVE and the switch on "Posting to Nostr" (the account menu)
+//   - The box beside the type's SAVE and the switch on "Nostr settings" (the account menu)
 //     show and change that one value (`useNostrSend`, lib/use-nostr-send.ts).
 //   - A type is OFFERED only where it can do something: its feature is on in this build and
 //     this build writes its Nostr event. Signed out, and under the browser's own key for
@@ -31,7 +31,7 @@ import { CLIP_EVENTS_ON } from './clips-flag';
 export interface NostrSendType {
   /** The storage key's part, and `data-nostr-send` on the switch. Never renamed: a saved yes lives under it. */
   id: string;
-  /** The switch's label on "Posting to Nostr". */
+  /** The switch's label on "Nostr settings". */
   label: string;
   /** The switch's glyph: one character, in the menu's glyph cell. */
   glyph: string;
