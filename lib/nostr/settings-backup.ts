@@ -74,6 +74,14 @@ function isPrivacy(v: unknown): v is FavoritesPrivacy {
   return v === 'public' || v === 'private' || v === 'off';
 }
 
+/** A favorites switch whose move is on its way (`tryFavoritesPrivacy`): not a choice yet. */
+let trying: { npub: string; was: FavoritesPrivacy | null } | null = null;
+/** The favorites choice that stands: during a move, the one from before it. */
+const favPrivacyOf = (npub: string) => (trying?.npub === npub ? trying.was : storage.favPrivacy.get(npub));
+
+/** Counts the reads that ended an `unread` time: what was encrypted before one is old. */
+let firstReads = 0;
+
 /**
  * This device's whole view of the synced settings.
  *
@@ -91,7 +99,7 @@ function isPrivacy(v: unknown): v is FavoritesPrivacy {
  */
 function localSettings(npub: string): SyncedSettings {
   const rail = storage.railPref.get();
-  const privacy = storage.favPrivacy.get(npub);
+  const privacy = favPrivacyOf(npub);
   return {
     ...(rail ? { railPref: rail } : {}),
     ...(privacy ? { favPrivacy: privacy } : {}),
@@ -126,8 +134,10 @@ export function applySyncedSettings(
     return true;
   };
   if (settings.railPref && take('railPref')) storage.railPref.set(settings.railPref);
-  if (settings.favPrivacy && storage.favPrivacy.get(npub) === privacyBefore && take('favPrivacy')) {
-    storage.favPrivacy.set(npub, settings.favPrivacy);
+  if (settings.favPrivacy && favPrivacyOf(npub) === privacyBefore && take('favPrivacy')) {
+    // During a move this is what a put-back restores.
+    if (trying?.npub === npub) trying.was = settings.favPrivacy;
+    else storage.favPrivacy.set(npub, settings.favPrivacy);
   }
 }
 
@@ -176,10 +186,11 @@ async function openSettings(identity: NostrIdentity, content: string, purpose: D
  *
  * **It sends only over a copy it KNOWS**: every relay it reached answered, and it opened
  * the newest copy or there is none (`readSettingsToReplace`). A publish is this device's
- * whole view, and after a time with the switch off that view is old: sent over a copy nobody answered for, it would set a favorites choice
- * of "private" back to "public" on every other device. What could not go out keeps waiting,
- * and the row says so. The first change after the switch came on waits too, when no such
- * read was made yet (`storage.nostrSync.settingsUnread`).
+ * whole view, and after a time with the switch off that view is old: sent over a copy nobody
+ * answered for, it would set a favorites choice of "private" back to "public" on every other
+ * device. What could not go out keeps waiting, and the row says so. The first change after
+ * the switch came on waits too, when no such read was made yet
+ * (`storage.nostrSync.settingsUnread`).
  *
  * A remote signer and Amber are not asked to open the backup by themselves
  * (`unattendedDecryptOk`), so a load does nothing there. The press on the switch asks them.
@@ -194,7 +205,7 @@ export async function hydrateSettings(identity: NostrIdentity, turnedOn = false)
   const { npub } = identity;
   const mayOpen = unattendedDecryptOk();
   if (!mayAsk(npub) || !(mayOpen || turnedOn)) return;
-  const privacyBefore = storage.favPrivacy.get(npub);
+  const privacyBefore = favPrivacyOf(npub);
   const waits = () => storage.settingsWaiting.any(npub);
   const unread = () => storage.nostrSync.settingsUnread(npub);
   // A load with nothing to send only reads, and a new device's favorites wait for it.
@@ -212,7 +223,7 @@ export async function hydrateSettings(identity: NostrIdentity, turnedOn = false)
     known = read !== null;
   }
   if (!targets || !known) return;
-  storage.nostrSync.settingsRead(npub);
+  if (unread()) { firstReads += 1; storage.nostrSync.settingsRead(npub); }
   if (!(waits() || (turnedOn && !event?.content))) return;
   if (!getNip44() || !Object.keys(localSettings(npub)).length) return;
   scheduleSettings(() => publishSettings(identity, {}, {}, targets));
@@ -241,7 +252,7 @@ function maySendNow(identity: NostrIdentity, field: SyncedSettingsField, was: st
  *
  * With the switch off nothing is asked and nothing goes out; `patch` then waits here, with
  * `was`, the values before it. The same when its account signed out first, or the switch
- * went off and on while a signer held the request.
+ * went off and on while a signer held the request: then it reads once more, and goes out.
  *
  * `relays`: where it may go after a read (`readSettingsToReplace`). Default: all of them.
  */
@@ -252,9 +263,13 @@ export async function publishSettings(
   relays = resolvePublishRelays(identity),
 ): Promise<void> {
   const { npub } = identity;
+  const at = Math.floor(Date.now() / 1000);
+  const readsBefore = firstReads;
   const stopped = () => {
-    if (mayAsk(npub) && !storage.nostrSync.settingsUnread(npub)) return false;
-    for (const f of Object.keys(patch) as SyncedSettingsField[]) storage.settingsWaiting.add(npub, f, was[f] ?? null);
+    if (mayAsk(npub) && !storage.nostrSync.settingsUnread(npub) && firstReads === readsBefore) return false;
+    const fields = Object.keys(patch) as SyncedSettingsField[];
+    for (const f of fields) storage.settingsWaiting.add(npub, f, was[f] ?? null, at);
+    if (fields.length) void hydrateSettings(identity);
     return true;
   };
   if (stopped()) return;
@@ -353,22 +368,62 @@ export function recordFavoritesPrivacy(
   identity: NostrIdentity | null,
 ): boolean {
   const previous = storage.favPrivacy.get(npub);
-  const landed = storage.favPrivacy.set(npub, privacy);
-  if (!landed) {
-    // Put it back, and publish nothing. `safeSet` mirrors a write it cannot
-    // land into memory, so without this the choice silently applies for the
-    // rest of the session and is gone on the next reload — and the caller has
-    // just told the user nothing was changed. A half-applied privacy setting is
-    // worse than a refused one: it is the state where the app and the user
-    // disagree about where the next favorite goes.
-    if (previous) storage.favPrivacy.set(npub, previous);
-    else storage.favPrivacy.clear(npub);
-    return false;
-  }
+  if (!keepFavoritesPrivacy(npub, privacy)) return false;
+  sendFavoritesPrivacy(npub, privacy, identity, previous);
+  return true;
+}
+
+/**
+ * The same for a SWITCH that moves the list and is put back when the move is refused.
+ *
+ * **A put-back is not a choice.** Recorded as one, it was newer than what the person chose on
+ * another device meanwhile, and an old "public" replaced that "off" everywhere. So the value
+ * is only on this device while the move is on its way, and no settings publish carries it.
+ *
+ * Null when it did not reach disk. Else call `settle` once: `true`, the list moved and the
+ * choice is recorded; `false`, it is put back. It returns the setting that stands then.
+ */
+export function tryFavoritesPrivacy(
+  identity: NostrIdentity,
+  privacy: FavoritesPrivacy,
+): ((moved: boolean) => FavoritesPrivacy | null) | null {
+  const { npub } = identity;
+  const move = { npub, was: storage.favPrivacy.get(npub) };
+  if (!keepFavoritesPrivacy(npub, privacy)) return null;
+  trying = move;
+  return (moved) => {
+    trying = null;
+    if (moved) sendFavoritesPrivacy(npub, privacy, identity, move.was);
+    else if (move.was) storage.favPrivacy.set(npub, move.was);
+    return storage.favPrivacy.get(npub);
+  };
+}
+
+/** This device's half. False when it did not reach disk, and then nothing changed. */
+function keepFavoritesPrivacy(npub: string, privacy: FavoritesPrivacy): boolean {
+  const previous = storage.favPrivacy.get(npub);
+  if (storage.favPrivacy.set(npub, privacy)) return true;
+  // Put it back, and publish nothing. `safeSet` mirrors a write it cannot
+  // land into memory, so without this the choice silently applies for the
+  // rest of the session and is gone on the next reload — and the caller has
+  // just told the user nothing was changed. A half-applied privacy setting is
+  // worse than a refused one: it is the state where the app and the user
+  // disagree about where the next favorite goes.
+  if (previous) storage.favPrivacy.set(npub, previous);
+  else storage.favPrivacy.clear(npub);
+  return false;
+}
+
+/** The other devices' half: it goes out, or it waits. */
+function sendFavoritesPrivacy(
+  npub: string,
+  privacy: FavoritesPrivacy,
+  identity: NostrIdentity | null,
+  previous: FavoritesPrivacy | null,
+): void {
   if (!identity || identity.npub !== npub) {
     if (!syncOn(npub) || storage.nostrSync.settingsUnread(npub)) storage.settingsWaiting.add(npub, 'favPrivacy', previous);
   } else if (maySendNow(identity, 'favPrivacy', previous) && getNip44()) {
     scheduleFavPrivacy(() => publishSettings(identity, { favPrivacy: privacy }, { favPrivacy: previous ?? undefined }));
   }
-  return true;
 }

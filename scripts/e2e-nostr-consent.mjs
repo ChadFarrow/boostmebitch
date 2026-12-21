@@ -34,7 +34,8 @@
 //   settingsmerge  "App settings" on again: nothing goes out while no relay answers the read or the
 //                 signer will not open the copy; a later choice of another device wins, also from
 //                 a slow relay, a later copy about another setting does not; a sign-out stops it; the first
-//                 change after the switch came on (or RESET) reads the copy first
+//                 change after the switch came on (or RESET) reads the copy first; a refused favorites
+//                 switch that is put back is no choice
 //   reading       "Open my private lists by themselves": its default per signer, off = no decrypt,
 //                 one value with "Keys & private lists"; RESET TO DEFAULTS sends nothing
 //   bunker   the same playlist save through a remote signer (NIP-46): one request per signature
@@ -202,6 +203,16 @@ const ENTRY = `document.querySelector('[data-testid=nostr-entry]')?.dataset.stat
 const click = (expr) => js(`(() => { const el = ${expr}; if (!el) return false; el.click(); return true; })()`);
 const buttonWith = (re, root = 'document') => `[...(${root}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
 const DIALOG = `[...document.querySelectorAll('[role=dialog][aria-modal=true]:not([data-fullscreen-player])')].at(-1)`;
+// In the open "Your favorites" window: pick another mode, and Switch.
+const switchFavorites = async (label) => {
+  const MODE = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
+  await waitFor(MODE, 8000); await click(MODE);
+  const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === ${JSON.stringify(label)})`;
+  await waitFor(ITEM, 5000); await click(ITEM);
+  const OK = buttonWith('/^Switch$/', DIALOG);
+  await waitFor(OK, 5000); forget(); await click(OK);
+  await quiet(5000);
+};
 const setTitle = (v) => js(`(() => { const el = document.getElementById('pl-title');
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(v)});
   el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
@@ -631,13 +642,7 @@ const PARTS = {
       await go('/favorites');
       await waitFor(`document.querySelector('[data-fav-settings-open]')`, 30000); await quiet(3000);
       await click(`document.querySelector('[data-fav-settings-open]')`);
-      const MODE = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
-      await waitFor(MODE, 8000); await click(MODE);
-      const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === ${JSON.stringify(label)})`;
-      await waitFor(ITEM, 5000); await click(ITEM);
-      const OK = buttonWith('/^Switch$/', DIALOG);
-      await waitFor(OK, 5000); forget(); await click(OK);
-      await quiet(5000);
+      await switchFavorites(label);
     };
     const stored = () => js(`localStorage.getItem('bmb:fav_privacy:${user.npub}')`);
 
@@ -780,6 +785,45 @@ const PARTS = {
     t.ok('on, and the signer will not open the copy; then another wallet', await newWallet());
     await quiet(6000);
     t.equal('...nothing is signed or sent, and the wallet waits', [signs(), sent(), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[], [], ['railPref']]);
+
+    // A favorites switch that is refused is put back. That is not a choice of this device.
+    const listed = async () => {
+      await start('public', 'private', 600); await nothingWaits();
+      const e = finalizeEvent({ kind: 10333, created_at: now() - 3600, tags: [['visibility', 'public'], ['i', 'podcast:guid:6d1c0f2a-3b4c-5d6e-8f70-000000000001']], content: '' }, user.sk);
+      relay.events.set(e.id, e);
+      other({ favPrivacy: 'off' }, -60);
+      await go('/listen'); await openPosting(); await quiet(2500); forget();
+    };
+    const window_ = async () => { await click(`document.querySelector('[data-menu-row="favorites"]')`); };
+    const alert_ = () => js(`${DIALOG}?.querySelector('[role=alert]')?.textContent ?? ''`);
+    await listed();
+    refuse = (e) => e.kind === 10333;
+    await window_(); await switchFavorites('Private');
+    t.ok('App settings off, a switch to Private is refused: it says nothing was changed', /^Nothing was changed/.test(await alert_()) && signs().includes(10333), await alert_());
+    t.equal('...the old setting is back, and no change waits', [await here('fav_privacy'), await here('settings_waiting')], ['public', null]);
+    refuse = () => false;
+    await go('/listen'); await openPosting(); forget();
+    await click(ROW); await quiet(6000);
+    t.equal('...App settings on: the "Not on Nostr" of the other device stays, and nothing is sent', [await here('fav_privacy'), sent()], ['off', []]);
+
+    await listed();
+    await click(`document.querySelector('[data-nostr-reset]')`); await quiet(1500);
+    refuse = (e) => e.kind === 10333;
+    await window_(); await switchFavorites('Private');
+    t.equal('the same after RESET: put back, nothing waits, no settings sent', [/^Nothing was changed/.test(await alert_()) && signs().includes(10333), await here('fav_privacy'), await here('settings_waiting'), sent()], [true, 'public', null, []]);
+    refuse = () => false;
+    await click(buttonWith('/^Switch$/', DIALOG));
+    for (let i = 0; i < 80 && !sent().length; i++) await wait(250);
+    await quiet(2500);
+    t.equal('...Switch again and the list moves: that IS a choice, later than the other one', [await here('fav_privacy'), sent()], ['private', [{ favPrivacy: 'private' }]]);
+
+    await listed();
+    await js(`(() => { window.nostr.signEvent = () => new Promise((_, no) => setTimeout(() => no(new Error('denied')), 6000)); return 1; })()`);
+    state.settingsDelay = 4000;
+    await click(ROW); await window_(); await switchFavorites('Private');
+    await waitFor(`/^Nothing was changed/.test(${DIALOG}?.querySelector('[role=alert]')?.textContent ?? '')`, 15000);
+    t.equal('the copy is read while the switch is on its way, then the signer refuses: the newer "Not on Nostr" stands', [await here('fav_privacy'), await here('settings_waiting'), sent()], ['off', null, []]);
+    state.settingsDelay = 0;
 
     // The account leaves while the read is on its way. The extension is still in the page.
     await start('private', 'public', 600);

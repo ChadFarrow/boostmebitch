@@ -1376,7 +1376,7 @@ made by the press only (`splitKnownPrivate`).
 holds it. The hold used to be reported from an effect, which runs in the same
 commit as the mode write — and a parent's effect reads the state of its own
 render, so the prompt unmounted at the instant of Save, before the publish had
-answered. `apply` now calls `onBusyChange(true)` before `recordFavoritesPrivacy`,
+answered. `apply` now calls `onBusyChange(true)` before the mode is written,
 and the effect keeps the hold while an error is on screen.
 `npm run e2e:favrefusal` drives both (a fixture relay that answers REQs and
 refuses EVENTs); against the code before the fix, both scenarios fail.
@@ -2545,6 +2545,10 @@ account menu"). Two switches stop what the app does BY ITSELF, each per account 
   such a read was made: RESET reads nothing, so the next change reads first, also when none waited.
   A load with nothing to send keeps the fast read, because a new device's favorites wait for it. A
   remote signer and Amber read only at the press on the switch.
+- **A favorites switch that is put back is not a choice** (`tryFavoritesPrivacy`). The dialog
+  stores the new mode before the move and restores the old one when the move is refused; recorded
+  as choices, those two made an old "Public" the newest word over another device's "Not on Nostr".
+  The settings half (the mark or the publish) runs only after the list has moved.
 - **The account is asked too after every wait** (`mayAsk`). After a sign-out the active signer can be
   the browser's extension, and it is asked nothing for the account that left; the change waits for
   that account's next sign-in here.

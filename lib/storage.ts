@@ -1939,9 +1939,9 @@ export const storage = {
     },
     any: (npub: string): boolean => Object.keys(storage.settingsWaiting.get(npub)).length > 0,
     /** A second change keeps the FIRST `was`: that is the value the copy on Nostr may hold. */
-    add: (npub: string, field: SyncedSettingsField, was: string | null): void => {
+    add: (npub: string, field: SyncedSettingsField, was: string | null, at = Math.floor(Date.now() / 1000)): void => {
       const all = storage.settingsWaiting.get(npub);
-      all[field] = { at: Math.floor(Date.now() / 1000), was: all[field] ? all[field].was : was };
+      all[field] = { at: Math.max(at, all[field]?.at ?? 0), was: all[field] ? all[field].was : was };
       storage.settingsWaiting.set(npub, all);
     },
     set: (npub: string, all: WaitingSettings): void => {

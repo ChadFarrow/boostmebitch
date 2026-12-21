@@ -202,6 +202,7 @@ export {
   removeSettingsFromNostr,
   recordLastRail,
   recordFavoritesPrivacy,
+  tryFavoritesPrivacy,
 } from './settings-backup';
 
 export {
