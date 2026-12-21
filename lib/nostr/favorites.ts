@@ -12,6 +12,7 @@ import {
   EMPTY_PARSED,
   FAVORITES_KIND,
   baselineHalf,
+  claimsHeldHere,
   decodePrivateFavorites,
   encodePrivateFavorites,
   PRIVATE_PLAINTEXT_WARN,
@@ -752,6 +753,8 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // half past this line at all — see PRIVATE_PLAINTEXT_WARN.
     privateMax: isBunkerActive() ? PRIVATE_PLAINTEXT_WARN : undefined,
   });
+  // This cycle paints nothing, so it may not claim what another app added.
+  const claims = claimsHeldHere(plan.baseline, all, trusted);
 
   if (plan.reason === 'degraded') {
     opts.onDegraded?.(plan.reason);
@@ -842,7 +845,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // Nothing to say: the relay already holds exactly these bytes. Still record
     // the baseline — without it the first unfavorite on this device has nothing
     // to diff against and silently fails to propagate.
-    opts.onSynced(plan.baseline);
+    opts.onSynced(claims);
     return null;
   }
 
@@ -880,7 +883,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
-    opts.onSynced(plan.baseline);
+    opts.onSynced(claims);
     // Our own write: the next load reads these exact bytes back, and must not
     // spend a signer request to learn what it just encrypted.
     if (encrypted) opts.plainCache?.put(encrypted.content, encrypted.plaintext);

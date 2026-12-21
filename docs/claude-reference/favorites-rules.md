@@ -10,6 +10,8 @@ One replaceable event, many writer apps, no partial update, no history. **A wron
 
 **The feed-guid migration is a DEPLOY-ORDER fact:** this app reads AND writes the three-element item tag (stages 2 + 4), so **a StableKraft on stage 0 turns every saved episode into a followed show until it ships**. Stage 3 is not done: a placement feed entry already on the wire is carried, never retracted. `check:conformance` is **29 green / 3 red on purpose** (`scripts/conformance.mjs` says why); a NEW red is a regression.
 
+**A cycle that publishes without painting may claim only what this device holds (`claimsHeldHere`, 2026-12-21).** `plan.baseline` claims the whole merged half, which is true after a hydrate and false after a heart press: what another app added in between was claimed and not held, and the second press deleted it from the shared list. A new caller of `planFavoritesPublish` that records a baseline either paints first or passes it through that filter. Pinned by `check:favsync` and `npm run e2e:favprivate` §9; test with TWO cycles, one is always right.
+
 These eight you can break from an unrelated file:
 
 - **Favorites are ONE plain replaceable event at `kind:10333`: read → merge → publish, always, and never on a degraded read.** The read passes `dTag: ''` to `acceptsEvent` (no `d` tag, or an addressable event sharing the kind gets laundered in) and `syncFavorites` is the only writer. **The wire format is an external spec and is NOT ours to change** ([PC20-Nostr](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-favorites.md)): a format change is a PR there first. `PRIVATE_FAVORITES_ENABLED` is **true**; that gate stops you CHOOSING private and **must gate nothing else**.

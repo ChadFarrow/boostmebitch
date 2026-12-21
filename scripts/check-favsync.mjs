@@ -53,6 +53,7 @@
 // opens no socket, and this keeps it so (check:testfence).
 import './no-public-relays.mjs';
 import {
+  claimsHeldHere,
   EMPTY_BASELINE,
   EMPTY_LOCAL,
   EMPTY_PARSED,
@@ -800,6 +801,67 @@ section('The baseline — foreign entry vs. one we removed');
     emit(parseFavoritesList(survivingGroup), stillHoldsRemoved,
       { feeds: [showId(F_MUSIC)], items: [itemId(I_C)] })
       .some((t) => idOf(t) === itemId(I_A)), true);
+}
+
+// ---------------------------------------------------------------------------
+section('The baseline — a cycle that paints nothing claims only what is held here');
+// ---------------------------------------------------------------------------
+{
+  // The tab is open with F_MUSIC. Another app adds F_POD, with an item. Two
+  // heart presses follow, and no hydrate between them: the second one deleted
+  // the other app's entries, because the first had claimed them.
+  const pair = (feed, item) => `${showId(feed)}|${itemId(item)}`;
+  const held = (feeds, items = []) => groupLocalFavorites([
+    ...feeds.map((f) => ({ id: showId(f) })),
+    ...items.map(([f, i]) => ({ id: itemId(i), feedRef: f })),
+  ]);
+  const press = (tags, local, baseline, mode = 'public', guard = true) => {
+    const pub = mode === 'public';
+    const merged = mergeFavoritesList({ read: parseFavoritesList(tags), local, baseline: pub
+      ? { feeds: baseline.feeds, items: baseline.items }
+      : { feeds: baseline.privateFeeds ?? [], items: baseline.privateItems ?? [] } });
+    const plan = planFavoritesPublish({
+      merged: pub ? merged : EMPTY_PARSED, readTags: pub ? tags : [['alt', LIST_ALT]],
+      exists: true, trustworthy: true, local: pub ? local : NO_LOCAL, mode,
+      privateMerged: pub ? EMPTY_PARSED : merged, readPrivateTags: pub ? [] : tags,
+      readContent: pub ? '' : 'sealed', privateUnreadable: false,
+      privateLocal: pub ? NO_LOCAL : local, held: local, previousBaseline: baseline,
+    });
+    return {
+      tags: pub ? plan.tags : plan.privateTags,
+      baseline: guard ? claimsHeldHere(plan.baseline, local, baseline) : plan.baseline,
+    };
+  };
+  const theirs = [['i', showId(F_POD)], ['i', showId(F_UNKNOWN), itemId(I_C)]];
+  const has = (tags) => theirs.map((t) => tags.some((x) => idOf(x) === idOf(t)));
+  for (const mode of ['public', 'private']) {
+    const before = mode === 'public'
+      ? { feeds: [showId(F_MUSIC)], items: [] }
+      : { feeds: [], items: [], privateFeeds: [showId(F_MUSIC)], privateItems: [] };
+    const wire = [['alt', LIST_ALT], ['i', showId(F_MUSIC)], ...theirs];
+    const one = press(wire, held([F_MUSIC], [[F_MUSIC2, I_A]]), before, mode);
+    check(`${mode}: the first heart keeps the other app's show and song`, has(one.tags), [true, true]);
+    const [feeds, items] = mode === 'public'
+      ? [one.baseline.feeds, one.baseline.items] : [one.baseline.privateFeeds, one.baseline.privateItems];
+    check(`${mode}: ...and claims neither`, [feeds.includes(showId(F_POD)), items.includes(pair(F_UNKNOWN, I_C))], [false, false]);
+    check(`${mode}: ...but claims what is held here, the song with its feed`,
+      [feeds, items], [[showId(F_MUSIC)], [pair(F_MUSIC2, I_A)]]);
+    const two = press(one.tags, held([F_MUSIC]), one.baseline, mode);
+    check(`${mode}: the second heart keeps them too`, has(two.tags), [true, true]);
+    check(`${mode}: ...and still removes our own song`, two.tags.some((t) => idOf(t) === itemId(I_A)), false);
+  }
+  // What the guard is for: the planner's own baseline, recorded as it is.
+  const bare = press([['alt', LIST_ALT], ['i', showId(F_MUSIC)], ...theirs], held([F_MUSIC], [[F_MUSIC2, I_A]]),
+    { feeds: [showId(F_MUSIC)], items: [] }, 'public', false);
+  check('without the guard the second heart deletes them',
+    has(press(bare.tags, held([F_MUSIC]), bare.baseline, 'public', false).tags), [false, false]);
+
+  // A half this cycle could not read keeps every claim it had.
+  const sealed = { feeds: [], items: [], privateFeeds: [showId(F_POD)], privateItems: [pair(F_UNKNOWN, I_C)] };
+  check('a claim from before is kept, held or not', claimsHeldHere(sealed, NO_LOCAL, sealed), sealed);
+  check('a song held with no known feed keeps the claim of the pair',
+    claimsHeldHere({ feeds: [], items: [pair(F_UNKNOWN, I_C)] }, { groups: [], loose: [{ tag: ['i', itemId(I_C)] }] }, EMPTY_BASELINE).items,
+    [pair(F_UNKNOWN, I_C)]);
 }
 
 // ---------------------------------------------------------------------------

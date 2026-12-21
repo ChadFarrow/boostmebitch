@@ -280,7 +280,9 @@ has no entry at all (a half with entries left is the ordinary removal case). At
 paint and the notice asks. **"restore them"** (`restorePrivateFavorites`) runs
 ONE cycle whose baseline has no private claims, so the merge reads them as
 additions and encrypts them back in (nothing is stored first: a denied signature
-leaves the claims, the entries and the question); **"remove them here"** (`removePrivateFavoritesHere`)
+leaves the claims, the entries and the question), then hydrates: the held paint
+missed what the other app added, and a list that went public behind the question
+needs its new mode; **"remove them here"** (`removePrivateFavoritesHere`)
 answers `removalConfirmed` with the count, the merge drops them, and nothing is
 published, because the list on the relays already lacks them.
 
@@ -901,6 +903,27 @@ a half we did not edit. And this app's active baseline claims what it RENDERS,
 another writer's entries included, so applying that test to bytes we cannot open
 would retire a private claim because a stranger's public entry happens to share
 the identifier — a removal that can never be redone.
+
+#### A cycle that paints nothing claims only what this device holds
+
+`plan.baseline` claims the whole ACTIVE half, because `runHydrate` puts that half
+into the store before it records the claim. `syncFavorites` paints nothing: a
+heart press, a mode switch and a restore merge, publish and record. An entry
+another app added since the last load was then claimed and not held, which is the
+spelling of "the user removed it here", and the next cycle deleted it from the
+shared list. Measured in a browser on 2026-12-21: a tab open while another app
+adds a show, two heart presses, and that show is gone, in a public list and in a
+private one; and a switch to Private deleted an entry another app had put in the
+encrypted half, in the hydrate that follows the switch.
+
+`claimsHeldHere` is the filter, and `syncFavorites` passes both of its records
+(`published` and `unchanged`) through it: a claim stays when this device holds the
+entry or claimed it before. An unclaimed entry is carried by every merge, and the
+next hydrate paints it and claims it. **It is not in the planner on purpose**: the
+hydrator's `local` is taken before the paint, so the same filter there would
+disown the list a new device just adopted. Pinned by `check:favsync` ("a cycle
+that paints nothing") and `npm run e2e:favprivate` §9. A single cycle emits
+correct bytes here too, so a test needs TWO cycles.
 
 #### The count is `localFed`, never `nodes.length`
 

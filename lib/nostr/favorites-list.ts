@@ -962,6 +962,47 @@ export function baselineOfList(list: ParsedList | null | undefined): FavoritesBa
 }
 
 /**
+ * What a cycle that publishes WITHOUT PAINTING may claim: the entries this
+ * device holds, and the ones it claimed before.
+ *
+ * `planFavoritesPublish`'s baseline claims the whole merged half, another
+ * app's entries included. That is right for the hydrator, which puts that half
+ * into the store before it records the claim. A heart press, a mode switch and
+ * a restore only merge and publish, so an entry another app added since the
+ * last load was claimed and not held, which is how the NEXT cycle spells "the
+ * user removed it here": two heart presses in an open tab deleted the other
+ * app's favorite from the shared list (measured 2026-12-21). Unclaimed, it is
+ * carried by every merge until a hydrate paints and claims it.
+ *
+ * `previous` stays because the merge already removed every entry it could: a
+ * claim of it still in `next` is a group kept for somebody's items, or a half
+ * this cycle could not read.
+ */
+export function claimsHeldHere(
+  next: FavoritesBaseline,
+  held: LocalList,
+  previous: FavoritesBaseline,
+): FavoritesBaseline {
+  const ours = new Set<string>();
+  for (const g of held.groups) {
+    ours.add(showId(g.feedGuid));
+    for (const i of g.itemGuids) ours.add(itemClaim(itemId(i), g.feedGuid)).add(itemId(i));
+  }
+  // Held with no known parent, so it matches the claim of that item in any feed.
+  const loose = new Set(held.loose.map((l) => l.tag[1]).filter((id): id is string => !!id));
+  const keep = (ids: string[], before: string[]) => {
+    const was = new Set(before);
+    return ids.filter((id) => was.has(id) || ours.has(id) || loose.has(id.slice(id.lastIndexOf(CLAIM_SEP) + 1)));
+  };
+  return {
+    feeds: keep(next.feeds, previous.feeds),
+    items: keep(next.items, previous.items),
+    privateFeeds: keep(next.privateFeeds ?? [], previous.privateFeeds ?? []),
+    privateItems: keep(next.privateItems ?? [], previous.privateItems ?? []),
+  };
+}
+
+/**
  * The loose identifiers THIS DEVICE put on the wire.
  *
  * The intersection is the whole point. `merged` holds every loose node that

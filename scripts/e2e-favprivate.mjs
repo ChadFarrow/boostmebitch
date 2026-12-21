@@ -39,6 +39,8 @@
 //   8. What the notice of 6 and 7 tells the user to do: "Switch to Private". It
 //      puts the entries back ENCRYPTED, for one and for five. When the signer
 //      denies that list, nothing goes out and the question is still there.
+//   9. An entry another app adds while this tab is open stays in the list after
+//      two heart presses, private and public, and after a switch to Private.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
@@ -151,6 +153,21 @@ const bootstrap = (extra = '') => `(() => { localStorage.clear(); ${SEEN_WHATS_N
   ${extra}
   return 1; })()`;
 
+/** On /favorites: "Your favorites", the mode menu, Private, and the confirmation. */
+const switchMode = async () => {
+  await js(`document.querySelector('[data-fav-settings-open]').click()`);
+  const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
+  await until(`!!${TRIGGER}`, 8000);
+  await js(`${TRIGGER}.click()`);
+  const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Private')`;
+  await until(`!!(${ITEM})`, 5000);
+  await js(`${ITEM}.click()`);
+  const OK = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Switch')`;
+  const up = await until(`!!(${OK})`, 5000);
+  await js(`${OK}?.click()`);
+  return up;
+};
+
 /** The favorites notice on the home page, or null. */
 const notice = () => js(`(() => {
   const el = [...document.querySelectorAll('main [role="status"]')].find((e) => /favorit|private/i.test(e.textContent || ''));
@@ -220,8 +237,10 @@ if (runs(1)) {
     await untilAsync(async () => (await privateClaims()) === 5, 20000), true);
   check('...and holds them', await cachedFeeds(), 5);
 
-  // Another writer rewrites the list WITHOUT carrying `content`.
-  seed({ tags: [['alt', LIST_ALT]], createdAt: T0 + 60 });
+  // Another writer rewrites the list WITHOUT carrying `content`, and adds a
+  // show of its own.
+  const THEIRS = uuid(6);
+  seed({ tags: [['alt', LIST_ALT], ['i', `podcast:guid:${THEIRS}`]], createdAt: T0 + 60 });
   const before = published.length;
   await send('Page.navigate', { url: APP });
   const asked = await untilAsync(async () => /no longer in your list on Nostr/.test((await notice()) ?? ''), 20000);
@@ -248,9 +267,10 @@ if (runs(1)) {
   const restored = await untilAsync(async () => latest()?.content !== '' && latest()?.pubkey === pk, 20000);
   check('the list on the relay has an encrypted half again', restored, true);
   const back = privateTagsOf(latest()).filter((x) => x[0] === 'i').map((x) => x[1]).sort();
-  check('...holding the five', back, FEEDS.map((f) => `podcast:guid:${f}`).sort());
+  check('...holding the five, and the one the other app added', back, [...FEEDS, THEIRS].map((f) => `podcast:guid:${f}`).sort());
   check('...and no plaintext entry', latest().tags.filter((x) => x[0] === 'i').length, 0);
   check('the question is gone', await untilAsync(async () => (await notice()) === null, 10000), true);
+  check('...and the other app\'s show is on this device, with no reload', await untilAsync(async () => (await cachedFeeds()) === 6, 10000), true);
 
   // Emptied again; this time the user lets them go.
   seed({ tags: [['alt', LIST_ALT]], createdAt: now() + 1 });
@@ -449,8 +469,19 @@ if (runs(6)) {
   await send('Page.navigate', { url: APP });
   check('the device claims the five, privately',
     await untilAsync(async () => (await privateClaims()) === 5, 20000), true);
-  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], createdAt: T6 + 60 });
+  // First emptied, still private: the question offers "restore them". The list
+  // goes public BEHIND that question, so the press must publish nothing and
+  // leave the public form of the question, not the same button again.
   const before = published.length;
+  seed({ tags: [['alt', LIST_ALT]], createdAt: T6 + 30 });
+  await send('Page.navigate', { url: APP });
+  check('emptied, still private: the question is on screen',
+    await untilAsync(async () => /no longer in your list on Nostr/.test((await notice()) ?? ''), 20000), true);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], createdAt: T6 + 60 });
+  check('the list goes public, then "restore them" is pressed', await press('restore them'), true);
+  check('...the question now says the list is public', await untilAsync(async () => /public now/.test((await notice()) ?? ''), 15000), true);
+  check('...and nothing went out', published.length, before);
+
   await send('Page.navigate', { url: APP });
   const asked = await untilAsync(async () => /no longer in your list on Nostr/.test((await notice()) ?? ''), 20000);
   const said = await notice();
@@ -527,17 +558,7 @@ if (runs(8)) {
     await send('Page.navigate', { url: `${APP}/favorites` });
     await until(`!!document.querySelector('[data-fav-settings-open]')`, 20000);
     await untilAsync(async () => /no longer in your list on Nostr/.test((await notice()) ?? ''), 20000);
-    await js(`document.querySelector('[data-fav-settings-open]').click()`);
-    const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
-    await until(`!!${TRIGGER}`, 8000);
-    await js(`${TRIGGER}.click()`);
-    const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Private')`;
-    await until(`!!(${ITEM})`, 5000);
-    await js(`${ITEM}.click()`);
-    const OK = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Switch')`;
-    const up = await until(`!!(${OK})`, 5000);
-    await js(`${OK}?.click()`);
-    return up;
+    return switchMode();
   };
   const alert = () => js(`[...document.querySelectorAll('[role="dialog"] [role="alert"]')].map((e) => e.textContent.trim()).join(' | ')`);
   let T8 = now() - 1800;
@@ -573,6 +594,62 @@ if (runs(8)) {
     check(`${n}: a reload asks nothing`, await notice(), null);
     check(`${n}: ...and still holds them`, await cachedFeeds(), n);
   }
+}
+
+// ---------------------------------------------------------------------------
+if (runs(9)) {
+  console.log('\n--- 9. What another app adds while this tab is open stays in the list ---');
+  const idsOf = (tags) => (tags ?? []).filter((tg) => tg[0] === 'i').map((tg) => FEEDS.indexOf(tg[1].slice('podcast:guid:'.length)) + 1).sort();
+  const wire = () => { const e = latest(); return { pub: idsOf(e.tags), priv: idsOf(privateTagsOf(e)) }; };
+  const HEARTS = `[...document.querySelectorAll('[aria-label^="Unfavorite"]')]`;
+  const heartOff = async () => {
+    const before = published.length;
+    await js(`${HEARTS}[0]?.click()`);
+    return untilAsync(async () => published.length > before, 15000);
+  };
+  const T9 = now() - 900;
+  for (const mode of ['private', 'public']) {
+    const list = (ids) => (mode === 'private'
+      ? { tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(ids) }
+      : { tags: [...privateList(ids), ['visibility', 'public']] });
+    seed({ ...list(FEEDS.slice(0, 4)), createdAt: T9 + (mode === 'private' ? 0 : 300) });
+    await send('Page.navigate', { url: APP }); await wait(1000);
+    await js(bootstrap());
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    check(`${mode}: the page shows the four`, await untilAsync(async () => (await js(`${HEARTS}.length`)) === 4, 25000), true);
+    await wait(1500);
+    seed({ ...list(FEEDS), createdAt: T9 + (mode === 'private' ? 60 : 360) }); // the other app adds the fifth
+    check(`${mode}: one heart off goes out`, await heartOff(), true);
+    const one = wire()[mode === 'private' ? 'priv' : 'pub'];
+    check(`${mode}: ...with three of ours and the other app's`, [one.length, one.includes(5)], [4, true]);
+    await wait(1500);
+    check(`${mode}: a second heart off goes out`, await heartOff(), true);
+    const two = wire()[mode === 'private' ? 'priv' : 'pub'];
+    check(`${mode}: ...with two of ours and STILL the other app's`, [two.length, two.includes(5)], [3, true]);
+    const count = published.length;
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    check(`${mode}: a reload shows it here`, await untilAsync(async () => (await cachedFeeds()) === 3, 20000), true);
+    await wait(4000);
+    check(`${mode}: ...and publishes nothing`, published.length, count);
+  }
+
+  // A public list whose encrypted part holds an entry of ANOTHER app: a switch
+  // to Private moves ours in beside it, and the hydrate after it keeps it.
+  seed({ tags: privateList(FEEDS.slice(0, 2)), privateTags: privateList([FEEDS[4]]), createdAt: now() - 60 });
+  await send('Page.navigate', { url: APP }); await wait(1000);
+  await js(bootstrap(`localStorage.setItem('bmb:fav_private_optin', '1'); localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'public');`));
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  await until(`${HEARTS}.length > 1`, 20000);
+  await wait(3000);
+  const before = published.length;
+  check('mixed: the switch to Private is confirmed', await switchMode(), true);
+  check('mixed: the list goes out', await untilAsync(async () => published.length > before, 15000), true);
+  await wait(5000);
+  check('mixed: ...ours and the other app\'s are encrypted, none is public', wire(), { pub: [], priv: [1, 2, 5] });
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  await wait(6000);
+  check('mixed: a reload keeps all three in the list', wire(), { pub: [], priv: [1, 2, 5] });
+  check('mixed: ...and shows them here', await cachedFeeds(), 3);
 }
 
 relay.close?.();

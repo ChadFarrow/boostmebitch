@@ -72,6 +72,7 @@ import {
   requestFavoritesSync,
   seedFavoritesMode,
   serializeFavoritesCycle,
+  syncPrivateRestore,
   trustedBaseline,
   recordFavoritesBaseline,
   listDecryptOnLoadOk,
@@ -996,6 +997,23 @@ async function runHydrate(
 export async function keepFavoritesOnRelays(identity: NostrIdentity): Promise<void> {
   storage.favBaseline.set(identity.npub, EMPTY_BASELINE);
   await hydrateFavorites(identity, 'user-initiated');
+}
+
+/**
+ * "Restore them": the answer to "N private favorites on this device are no
+ * longer in your list on Nostr" (`'private-missing'`). One cycle puts them back
+ * into the encrypted half; it stores nothing first, so a denied signature
+ * throws here and leaves the claims, the entries and the question.
+ *
+ * The hydrate after it is not optional. The question held the paint, so what
+ * the other app ADDED is not on this device yet; and when the list went public
+ * behind the question, the cycle refuses and only a hydrate moves the stored
+ * mode, without which the notice offers this same button again. It costs no
+ * signer prompt: a landed publish put its own plaintext in the cache.
+ */
+export async function restorePrivateFavorites(identity: NostrIdentity): Promise<void> {
+  await syncPrivateRestore(identity);
+  await hydrateFavorites(identity);
 }
 
 /**
