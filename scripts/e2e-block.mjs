@@ -309,6 +309,12 @@ try {
   await wait(3000);
   t.ok('the person blocked before the sign-in is still hidden', !(await p.js(p.has(`a note by ${GOOD.name}`))));
   t.equal('no MUTE on the viewer\'s own note', await p.js(`document.querySelectorAll('${blockSel(ME)}').length`), 0);
+  for (const phone of [false, true]) {
+    await p.size(phone);
+    await wait(400);
+    await p.shot(`in-home-feed-${phone ? 'phone' : 'desktop'}`, blockSel(BAD));
+    t.ok('a note\'s row fits with no sideways scroll', await p.noSideways());
+  }
   await p.press(blockSel(BAD));
   await p.until('!!document.querySelector("[role=dialog]")', 5000);
   const said = await p.dialog();
@@ -434,6 +440,15 @@ try {
   t.ok('…and no row for the one that nobody signed', !(await p.js(p.has(`forged words ${RUN}`))));
   t.equal('the signed zap offers MUTE, and no control names the person the other one claims', await p.js(`[${JSON.stringify(blockSel(HOSTED))}, ${JSON.stringify(blockSel(VICTIM))}].map((s) => document.querySelectorAll(s).length)`), [1, 0]);
 
+  await p.go(`/npub/${GOOD.npub}`);
+  t.ok('a zap card on a profile offers MUTE too', await p.until(`${p.has(`zap words of ${HOSTED.name}`)} && !!document.querySelector('${blockSel(HOSTED)}')`, 60000));
+  for (const phone of [false, true]) {
+    await p.size(phone);
+    await wait(400);
+    await p.shot(`who-zap-card-${phone ? 'phone' : 'desktop'}`, blockSel(HOSTED));
+    t.equal('...with no sideways scroll and no old word', [await p.noSideways(), await p.js(OLD_WORD)], [true, null]);
+  }
+
   const plays = `[...document.querySelectorAll('audio, video')].some((m) => !m.paused && m.currentTime > 0)`;
   const claimed = `/stream/${nip19.naddrEncode({ kind: 30311, pubkey: MALLORY.pk, identifier: 'claimed' })}`;
   await p.go(claimed);
@@ -461,6 +476,12 @@ try {
   await p.go(`/live/${VICTIM.npub}`);
   await wait(9000);
   t.ok('/live/<the person they named> does not play it', !(await p.js(p.has(`claimed cast ${RUN}`))) && !(await p.js(plays)));
+  // Everybody with a clip in this database, as the presses above would have left them.
+  const makers = (await db.query('select distinct owner_pubkey from community_clips')).rows.map((x) => x.owner_pubkey);
+  await p.js(`localStorage.setItem('bmb:muted:guest', JSON.stringify({ publicPubkeys: ${JSON.stringify(makers)}, publicOtherTags: [], privatePubkeys: [], privateOtherTags: [], updatedAt: 0 }))`);
+  await p.go('/clips');
+  t.ok('/clips says that its clips are from people you muted', await p.until(p.has('The clips here are from people you muted.'), 20000), await p.js(OLD_WORD));
+  for (const phone of [false, true]) { await p.size(phone); await wait(400); await p.shot(`who-clips-all-muted-${phone ? 'phone' : 'desktop'}`); }
   t.equal('no exception and no hydration mismatch', p.errors, []);
   await p.browser.close();
   media.close();
