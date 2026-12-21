@@ -102,7 +102,8 @@ const calls = []; // 'sign:32333', 'nip44.encrypt', 'getPublicKey' …
 let refuse = () => false; // (template) => refuse this signature
 // Amber, on a page with `e2e:amber` set: the app's `intent:` link goes to this run, the answer
 // lands on the clipboard `amber.ms` later, and the person's next tap in the page reads it.
-const amber = { ms: 0 };
+// `junk`: a decrypt gets no answer, and the tap finds this text on the clipboard.
+const amber = { ms: 0, junk: null };
 const asked = () => calls.filter((c) => c.startsWith('sign:') || /encrypt|decrypt/.test(c));
 const signs = () => calls.filter((c) => c.startsWith('sign:')).map((c) => Number(c.slice(5)));
 const note = (label) => { if (LOG) console.log(`  [signer] ${label}: ${calls.join(' ') || 'nothing'}`); };
@@ -127,6 +128,7 @@ page.on(async (m) => {
     const [type, payload] = args;
     calls.push(type === 'sign_event' ? `sign:${JSON.parse(payload).kind}` : type);
     if (amber.ms) await wait(amber.ms);
+    if (amber.junk && type === 'nip44_decrypt') { await js(`window.__amberBack?.(${JSON.stringify(amber.junk)})`); return; }
     const self = nip44.v2.utils.getConversationKey(user.sk, user.pk);
     const answer = type === 'sign_event' ? JSON.stringify(finalizeEvent(JSON.parse(payload), user.sk))
       : type === 'nip44_encrypt' ? nip44.v2.encrypt(payload, self) : nip44.v2.decrypt(payload, self);
@@ -323,7 +325,7 @@ async function startBunker() {
   const bunkerSk = generateSecretKey(); const bunkerPk = getPublicKey(bunkerSk);
   const clientSk = generateSecretKey(); const clientPk = getPublicKey(clientSk);
   const rpc = nip44.v2.utils.getConversationKey(bunkerSk, clientPk);
-  const deny = { sign: false, open: false };
+  const deny = { sign: false, open: false, hold: null }; // `hold`: a promise; an open is answered after it
   const ws = new WebSocket(RELAY);
   await new Promise((res) => ws.addEventListener('open', res));
   ws.send(JSON.stringify(['REQ', 'bunker', { kinds: [24133], '#p': [bunkerPk] }]));
@@ -343,7 +345,8 @@ async function startBunker() {
     else if (q.method === 'nip44_decrypt' && deny.open) a.error = 'user rejected';
     else if (q.method === 'nip44_decrypt') a.result = nip44.v2.decrypt(q.params[1], self);
     else a.error = `unsupported: ${q.method}`;
-    ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', clientPk]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, bunkerSk)]));
+    const reply = () => ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', clientPk]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, bunkerSk)]));
+    if (deny.hold && q.method === 'nip44_decrypt') deny.hold.then(reply); else reply();
   });
   const setup = `localStorage.setItem('e2e:noext', '1');
     localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=${RELAY}`, clientSk: hex(clientSk) }))});`;
@@ -416,12 +419,45 @@ async function settingsThrough(signer) {
     note(`${signer}, the copy is not opened`);
     t.equal(`${signer}: it will not open the copy: asked once, nothing is sent, and the wallet waits`, [asked(), sentSettings(), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[ASK.open], [], ['railPref']]);
     await go('/listen'); await openPosting();
-    t.ok(`${signer}: ...the app works on, and the row says so`, await js(`/A change made here waits/.test(${ROW}.textContent)`));
+    t.ok(`${signer}: ...the app works on, and the row says so`, await js(`/not on Nostr yet/.test(${ROW}.textContent)`));
     remote.deny.open = false;
     await waitFor(`!!window.nostr`, 20000); await quiet(1500); forget();
     await click(ROW); await quiet(1000); await click(ROW); await anySent();
     t.equal(`${signer}: ...off and on, and it says yes: sent, with the other device's choice`, [await here('fav_privacy'), sentSettings(), await here('settings_waiting')], ['private', [{ railPref: 'webln', favPrivacy: 'private' }], null]);
+
+    // A second change while the signer holds the first one's "open". With `quietRead`, its own read
+    // gets no answer, so it waits for the next read when the first one ends.
+    for (const quietRead of [false, true]) {
+      otherDevice({ railPref: 'nwc', favPrivacy: 'off' }, quietRead ? 20 : 10);
+      await ready(`localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public'); localStorage.removeItem('bmb:settings_waiting:${user.npub}');`);
+      let answer; remote.deny.hold = new Promise((res) => { answer = res; });
+      await newWallet();
+      for (let i = 0; i < 60 && !asked().includes(ASK.open); i++) await wait(250);
+      const held = asked().join();
+      state.silentSettings = quietRead; reads.length = 0;
+      await js(`(() => { ${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click(); return 1; })()`); await wait(600);
+      await openPosting(); await click(`document.querySelector('[data-menu-row="favorites"]')`);
+      await switchFavorites('Not on Nostr', `document.querySelectorAll('input[name="fav-withdraw"]')[1]`);
+      const settingsReads = () => reads.filter((k) => k === `30078 ${SETTINGS_TAG}`).length;
+      for (let i = 0; i < 40 && !settingsReads(); i++) await wait(250);
+      await quiet(quietRead ? 8600 : 1500);
+      state.silentSettings = false; answer(); remote.deny.hold = null;
+      await anySent();
+      t.equal(`${signer}: a second change while the first waits for the signer${quietRead ? ', and a relay is silent then' : ''}: one event with both`,
+        [held, sentSettings(), await here('settings_waiting')], [ASK.open, [{ railPref: 'webln', favPrivacy: 'off' }], null]);
+    }
     remote.close();
+  } else {
+    // Amber's answer comes over the clipboard, which may hold something else.
+    for (const [what, junk] of [['digits', '1000'], ['a signed event', JSON.stringify(finalizeEvent({ kind: 1, created_at: 1, tags: [], content: '' }, user.sk))]]) {
+      otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, what === 'digits' ? 10 : 20);
+      await ready(`localStorage.removeItem('bmb:settings_copy:${user.npub}'); localStorage.removeItem('bmb:settings_waiting:${user.npub}');`);
+      amber.junk = junk;
+      await newWallet(); await quiet(6000);
+      t.equal(`amber: ${what} on the clipboard are not the settings: nothing is sent, the copy is not known, the wallet waits`,
+        [asked(), sentSettings(), await here('settings_copy'), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[ASK.open], [], null, ['railPref']]);
+      amber.junk = null;
+    }
   }
 }
 
@@ -829,6 +865,14 @@ const PARTS = {
     for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
     await quiet(2500);
     t.equal('ON after a removal: one new copy', [sentSettings(), opened(mine()[0])], [1, { favPrivacy: 'private' }]);
+    await click(ROW); await click(GO);
+    await waitFor(`${REMOVE}?.dataset.settingsRemove === 'removed'`, 20000);
+    state.silentSettings = true; forget(); await click(ROW); await quiet(9000);
+    t.equal('the same while no relay answers the read: nothing is signed', [signs(), sentSettings()], [[], 0]);
+    state.silentSettings = false;
+    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
+    await quiet(2500);
+    t.equal('...it answers the next read: one new copy', [sentSettings(), opened(mine()[0])], [1, { favPrivacy: 'private' }]);
   },
 
   async settingsmerge() {
@@ -848,7 +892,7 @@ const PARTS = {
     state.silentSettings = true;
     await click(ROW); await quiet(9000);
     t.equal('on again while no relay answers the read: nothing is signed or sent', [signs(), arrived.length], [[], 0]);
-    t.ok('...the change still waits, and the row says so', !!(await here('settings_waiting')) && await js(`/waits until Nostr answers/.test(${ROW}.textContent)`));
+    t.ok('...the change still waits, and the row says so', !!(await here('settings_waiting')) && await js(`/it waits for your signer and your relays/.test(${ROW}.textContent)`));
     state.silentSettings = false; forget();
     await go('/listen');
     for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
@@ -1102,7 +1146,7 @@ const PARTS = {
     note('page load, a setting waits');
     t.equal('a setting waits: a load asks the remote signer nothing and sends nothing', [asked(), arrived.length], [[], 0]);
     await openPosting();
-    t.ok('...and the row says what to do', await js(`/It goes with your next change, or turn this off and on/.test(${ROW}.textContent)`));
+    t.ok('...and the row says what to do', await js(`/If your signer asks, approve it. If this line stays, turn this off and on/.test(${ROW}.textContent)`));
     await waitFor(`!!window.nostr`, 20000); await quiet(1500); forget(); // the session's own `connect`
     await click(ROW); await quiet(1000); await click(ROW);
     for (let n = 0; n < 60 && !arrived.length; n++) await wait(250);
@@ -1193,7 +1237,7 @@ const PARTS = {
       await boot({ extra: `${look} localStorage.setItem('bmb:fav_privacy:${U.npub}', 'private'); localStorage.setItem('bmb:settings_waiting:${U.npub}', ${JSON.stringify(JSON.stringify({ favPrivacy: { at: Math.floor(Date.now() / 1000), was: 'public' } }))});` });
       refuse = (e) => e.kind === 30078;
       await go('/listen'); await openPosting(); await quiet(4000);
-      t.ok(`${theme}: a change waits`, await js(`/A change made here waits/.test(document.querySelector('${ROW}').textContent)`));
+      t.ok(`${theme}: a change waits`, await js(`/not on Nostr yet/.test(document.querySelector('${ROW}').textContent)`));
       await shoot(`settings-waits${sfx}`, 'App settings ON while a change waits on this device: how it goes out', ROW);
       const remote = await startBunker();
       await boot({ signer: 'bunker', extra: look + remote.setup });
@@ -1201,7 +1245,7 @@ const PARTS = {
       await shoot(`settings-remote${sfx}`, 'App settings ON with a remote signer: read only when a setting changes here', ROW);
       await js(`(() => { localStorage.setItem('bmb:settings_waiting:${U.npub}', ${JSON.stringify(JSON.stringify({ railPref: { at: Math.floor(Date.now() / 1000), was: null } }))}); return 1; })()`);
       await go('/listen'); await openPosting(); await quiet(3000);
-      t.ok(`${theme}: a change waits, with a remote signer`, await js(`/It goes with your next change, or turn this off and on/.test(document.querySelector('${ROW}').textContent)`));
+      t.ok(`${theme}: a change waits, with a remote signer`, await js(`/If this line stays, turn this off and on/.test(document.querySelector('${ROW}').textContent)`));
       await shoot(`settings-remote-waits${sfx}`, 'App settings ON with a remote signer while a change waits: how it goes out', ROW);
       remote.close();
     }

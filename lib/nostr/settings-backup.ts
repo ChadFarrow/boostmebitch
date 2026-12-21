@@ -158,12 +158,17 @@ async function readSettingsToReplace(identity: NostrIdentity) {
   };
 }
 
-/** Open the settings in one event, or null when the signer says no, is silent, or cannot. */
+/**
+ * Open the settings in one event, or null when the signer says no, is silent, or cannot.
+ * An answer with neither field is null too: Amber answers through the clipboard, which may
+ * hold something else, and this app never sends an event without one of the two.
+ */
 async function openSettings(identity: NostrIdentity, content: string, purpose: DecryptPurpose): Promise<SyncedSettings | null> {
   try {
     // A person who made the change now can approve it: on a phone signer that takes its time.
     const wait = { bunkerApproval: purpose === 'user-initiated', amberTrip: true };
-    return knownFields(JSON.parse(await decryptWithTimeout(identity.pubkey, content, purpose, wait)));
+    const copy = knownFields(JSON.parse(await decryptWithTimeout(identity.pubkey, content, purpose, wait)));
+    return copy.railPref || copy.favPrivacy ? copy : null;
   } catch {
     return null;
   }
@@ -174,6 +179,8 @@ const READ_AGAIN_MS = [2_000, 8_000];
 
 /** The newest run. An older one that still waits for a relay or a signer sends nothing. */
 let latestRun = 0;
+/** The date of the newest event signed here: on a tie the relays keep the lower id. */
+let lastDate = 0;
 
 /**
  * Bring this device and the copy on Nostr together: at a page load or sign-in ('load'),
@@ -181,8 +188,13 @@ let latestRun = 0;
  *
  * **Every send reads first, and sends the copy it read with only this device's own changes
  * in it** (`storage.settingsWaiting`): the other values here can be older than the copy.
- * Nothing goes out when a relay stayed silent (a change reads again two times), or when the
- * signer does not open the copy: the change waits, and the row on "Nostr settings" says so.
+ * Nothing goes out when a relay stayed silent (a change and the switch read again two
+ * times), or when the signer does not open the copy: the change waits, and the row on "Nostr
+ * settings" says so.
+ *
+ * **The newest run is the one that sends**, so nothing before that may stop it because an
+ * older run was faster, and an older run never touches the timer: the newest one may have
+ * its next read on it.
  *
  * **The signer opens a copy once** (`storage.settingsCopy`): the one this device sent or
  * opened last costs no request. A remote signer and Amber are asked nothing at a page load
@@ -207,25 +219,24 @@ export async function hydrateSettings(identity: NostrIdentity, why: 'load' | 'on
     : readSettingsEvent(identity).then((r) => ({ event: r.event, targets: null }))
   ).catch(() => ({ event: null, targets: null }));
   if (!mayAsk(npub)) return;
-  if (!targets && why === 'change') {
-    // Not a request to the signer yet: this read cannot settle the change.
+  // A newer change reads for this one too. No request to the signer for the old one.
+  if (why === 'change' && run !== latestRun) return;
+  const readAgain = () => {
     if (run === latestRun && reads < READ_AGAIN_MS.length) scheduleSettings(() => hydrateSettings(identity, why, reads + 1), READ_AGAIN_MS[reads]);
-    return;
-  }
+  };
+  // Not a request to the signer yet: this read cannot settle anything.
+  if (!targets && (why === 'change' || !mayOpen)) return readAgain();
 
   // The newest copy: what the relays sent, or the one this device knows when that is newer.
   const isNew = () => !!event && supersedes(event, storage.settingsCopy.get(npub));
   let copy: SyncedSettings | null = null;
   let copyAt = event?.created_at ?? 0;
-  if (event && isNew()) {
-    if (event.content) {
-      // A signer that opens nothing by itself is asked only when the read can settle something.
-      if (!mayOpen && !targets) return;
-      copy = await openSettings(identity, event.content, why === 'load' ? 'unattended' : 'user-initiated');
-      // Another run can have settled a newer copy meanwhile: this one is then old.
-      if (!copy || !mayAsk(npub) || !isNew()) return;
-    }
-  } else {
+  if (event?.content && isNew()) {
+    copy = await openSettings(identity, event.content, why === 'load' ? 'unattended' : 'user-initiated');
+    if (!mayAsk(npub) || (!copy && isNew())) return;
+  }
+  // Known already, or another run settled this copy or a newer one while the signer was asked.
+  if (!event || !isNew()) {
     const last = storage.settingsCopy.get(npub);
     copy = last && knownFields(last);
     copyAt = last?.created_at ?? 0;
@@ -233,7 +244,8 @@ export async function hydrateSettings(identity: NostrIdentity, why: 'load' | 'on
   if (copy && applySyncedSettings(npub, copy, copyAt, privacyBefore) && event && isNew()) {
     storage.settingsCopy.set(npub, { id: event.id, created_at: event.created_at, ...copy });
   }
-  if (!targets || !(waits() || (why === 'on' && !event?.content))) return;
+  if (run !== latestRun || !(waits() || (why === 'on' && !event?.content))) return;
+  if (!targets) return why === 'on' ? readAgain() : undefined;
   scheduleSettings(() => sendSettings(identity, { copy, copyAt, onRelays: !!event?.content }, targets, run), 0);
 }
 
@@ -272,11 +284,12 @@ async function sendSettings(
   // same JSON to the reader and no `?` on the wire (lib/nostr/amber-safe-text.ts).
   const content = await encryptForOwner(pubkey, requireNip44(), escapeJsonForAmber(JSON.stringify(next)));
   await stopIfOld();
+  lastDate = Math.max(Math.floor(Date.now() / 1000), copyAt + 1, lastDate + 1);
   const { event } = assertPublished(
     await signAndPublish(
       {
         kind: SETTINGS_KIND,
-        created_at: Math.max(Math.floor(Date.now() / 1000), copyAt + 1),
+        created_at: lastDate,
         tags: [['d', SETTINGS_D_TAG]],
         content,
       },
@@ -286,6 +299,8 @@ async function sendSettings(
     ),
     'app settings',
   );
+  // Slower than a newer send, which had this one's changes in it: that one stands.
+  if (!supersedes(event, storage.settingsCopy.get(npub))) return;
   storage.settingsCopy.set(npub, { id: event.id, created_at: event.created_at, ...next });
   isSent();
 }

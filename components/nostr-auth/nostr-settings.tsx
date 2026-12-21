@@ -157,9 +157,10 @@ function MuteListRow({ identity }: { identity: NostrIdentity }) {
 function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
   const [on, setOn, visitOnly] = useNostrSync('settings', identity);
   const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
+  // True while a send is on its way, and after one that failed.
   const waitsText = unattendedDecryptOk()
-    ? ' A change made here waits until Nostr answers.'
-    : ' A change made here waits. It goes with your next change, or turn this off and on.';
+    ? ' A change made here is not on Nostr yet: it waits for your signer and your relays.'
+    : ' A change made here is not on Nostr yet. If your signer asks, approve it. If this line stays, turn this off and on.';
   return (
     <>
       <SwitchRow
@@ -170,7 +171,7 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
         on={on}
         onChange={setOn}
         text={on
-          ? `On: your last wallet and your favorites choice follow you to your other devices. After a removal, turning this on sends one new copy.${unattendedDecryptOk() ? '' : ' With your signer, this device reads them only when you change one here.'}${waits ? waitsText : ''}`
+          ? `On: your last wallet and your favorites choice follow you to your other devices. After a removal, turning this on sends one new copy.${unattendedDecryptOk() ? '' : ' With your signer, this device reads them only when you change one here or turn this on.'}${waits ? waitsText : ''}`
           : 'Off: they stay on this device. The copy on Nostr is not read or changed.'}
         visitOnly={visitOnly}
         dflt="on"

@@ -2538,13 +2538,20 @@ account menu"). Two switches stop what the app does BY ITSELF, each per account 
   (`hydrateSettings`): every relay it reached answered (`readSettingsToReplace`, the rule in
   `docs/claude-reference/relay-publishing.md`), and it opened the newest copy or there is none.
   What goes out is that copy with only the fields changed here in it (`sendSettings`). A read with
-  a silent relay is made again after 2 s and after 8 s. Else the change waits, and the row says so. A
+  a silent relay is made again after 2 s and after 8 s, for a change and for the switch turned on.
+  Else the change waits. **The row says "not on Nostr yet" from the change until a relay has it**,
+  so its text must be true while a send is on its way too. A
   load with nothing to send keeps the fast read, because a new device's favorites wait for it.
 - **A change is marked in `storage.settingsWaiting` BEFORE the publish**, always, and the mark goes
   only when a relay took it. A publish that fails leaves it, so the next load keeps the change over
   the older copy and sends it. One scheduler and one function serve every change, and the newest run
   stops the ones before it (`latestRun`), so a change made while a signer holds a request is in the
-  next event.
+  next event. **So the newest run must always get to its send**: an older run that is faster may
+  settle the copy (the newest one then uses that), but it never starts a timer (the newest one may
+  have its next read on it). `clavesettings` has a step for each.
+- **An answer that holds neither field is not the settings** (`openSettings` gives null). Amber
+  answers through the clipboard and a decrypt has no shape to check, so digits or a signed event from
+  before can be read as the answer. The change then waits, as after a no.
 - **The signer opens each copy once** (`storage.settingsCopy`: the id, the date and the content of the
   newest one this device sent or opened). So a wallet change costs a remote signer or Amber two
   requests, encrypt and sign, and a third one first, the decrypt, only when another device wrote the
