@@ -55,7 +55,7 @@
 // back-to-back runs can draw a Podcast Index 429.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
@@ -223,6 +223,7 @@ section('1. Signed in with an extension, both receipt switches stored ON, stream
 await send('Page.navigate', { url: `${APP}/privacy` });
 await until('document.readyState === "complete"');
 await js(`(() => { localStorage.clear();
+  ${SEEN_WHATS_NEW} // the card is a dialog too, and step 1 waits for none
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([RELAY]))});
   localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
   localStorage.setItem('bmb:signer', 'nip07');
