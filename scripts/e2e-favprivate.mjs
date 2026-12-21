@@ -65,7 +65,7 @@
 //      nothing else: not a private favorite that only this device holds, not one
 //      that another app encrypted meanwhile, and not after a later "Not on Nostr",
 //      with or without "Also remove my entries". Two shows with one item guid are
-//      two favorites.
+//      two favorites, and an old row that names no show takes it from the list.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
@@ -1173,6 +1173,26 @@ if (runs(16)) {
   const pairs = (tags) => tags.filter((x) => x[2]).map((x) => x[1]);
   check('...the public one is still a tag, the private one is still encrypted', [pairs(latest().tags), pairs(privateTagsOf(latest()))], [[`podcast:guid:${uuid(21)}`], [`podcast:guid:${uuid(22)}`]]);
   check('...and the window says that the half is not empty', await until(`/the encrypted half is not empty/.test(document.body.innerText)`, 8000), true);
+
+  // An old row of an episode that names no show; the encrypted half names it. The
+  // half does not open at the load, so the load does not repaint the row.
+  const SHOW = uuid(23);
+  const ROWS = JSON.stringify(JSON.stringify(Object.fromEntries(FOUR.map((f) => [f, { id: 0, podcastGuid: f, addedAt: 1 }]))));
+  decryptFails = true;
+  await fresh(`localStorage.setItem('bmb:favepisodes:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify({ 'track-9': { itemGuid: 'track-9', addedAt: 1 } }))});
+    localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${ROWS});
+    localStorage.setItem('bmb:favbaseline:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify({ feeds: [], items: [], privateFeeds: FOUR.map((f) => `podcast:guid:${f}`), privateItems: [`podcast:guid:${SHOW}|podcast:item:guid:track-9`] }))});`);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: [...privateList(FOUR), ['i', `podcast:guid:${SHOW}`, 'podcast:item:guid:track-9']], createdAt: now() - 450 });
+  before = published.length;
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  await wait(6000);
+  check('an old row names no show: the load publishes nothing', published.length, before);
+  decryptFails = false;
+  await look(5);
+  await js(`${B('/^move$/')}.click()`);
+  check('...the move goes out', await untilAsync(async () => published.length > before, 15000), true);
+  check('...and the episode keeps its show', latest().tags.filter((x) => x.includes('podcast:item:guid:track-9')), [['i', `podcast:guid:${SHOW}`, 'podcast:item:guid:track-9']]);
+  check('...the encrypted half is empty', latest().content, '');
 
   // "Not on Nostr" comes after "move", first while the move waits for the signer,
   // then in the queue behind a heart that does, then while the signer holds the

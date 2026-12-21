@@ -389,11 +389,14 @@ function PrivateFavoritesTool() {
     try {
       // 1. Adopt, BEFORE the baseline claim — see the note above.
       //    What is held already keeps its row. This device keeps one episode per
-      //    item guid, so the same guid of another show stays encrypted.
+      //    item guid, so the same guid of another show stays encrypted. A row
+      //    that names no show takes it from the list: published without it, the
+      //    episode could not be opened from the list by any app.
       const now = Date.now();
       const held = useApp.getState();
       for (const e of f.audit.privateOnlyEntries) {
-        const row = e.kind === 'feed' ? held.favorites[e.guid] : held.favoriteEpisodes[e.guid];
+        const episode = e.kind === 'item' ? held.favoriteEpisodes[e.guid] : undefined;
+        const row = e.kind === 'feed' ? held.favorites[e.guid] : episode?.feedGuid ? episode : undefined;
         if (row && !row.carried) continue;
         if (e.kind === 'feed') {
           addFavorite({ id: 0, podcastGuid: e.guid, medium: e.medium, addedAt: now });

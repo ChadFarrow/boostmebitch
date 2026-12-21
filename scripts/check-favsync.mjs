@@ -114,7 +114,14 @@ import {
 import { nip46RequestBytes, NIP46_MAX_REQUEST_BYTES } from '../lib/nostr/nip46-errors.ts';
 import { nip44 } from 'nostr-tools';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { registerHooks } from 'node:module';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
+
+// `favorites-audit.ts` has one import, the module above, by its `@/` path. This maps
+// that path and no other, so the check loads the shipping file and a second import fails.
+const LIST_MODULE = new URL('../lib/nostr/favorites-list.ts', import.meta.url).href;
+registerHooks({ resolve: (name, ctx, next) => next(name === '@/lib/nostr/favorites-list' ? LIST_MODULE : name, ctx) });
+const { auditHalves } = await import('../lib/favorites-audit.ts');
 
 let failures = 0;
 
@@ -3646,6 +3653,21 @@ section('An emptied private half does not delete what this device still holds');
     readTags: [['i', showId(F_POD)]], known: [`${showId(F_POD)}|${itemId(I_A)}`], covered: [] }), 1);
   check('...the same item guid under another show is another entry', unansweredPublic({ tags: [['i', showId(F_NEW), itemId(I_A)]],
     readTags: [], known: [`${showId(F_POD)}|${itemId(I_A)}`], covered: [] }), 0);
+
+  // The count of "check private favorites", which is what the move may publish.
+  const halves = (pub, priv, holds) => {
+    const a = auditHalves(parseFavoritesList(pub), parseFavoritesList(priv), holds);
+    return [a.publicCount, a.inBoth, a.privateOnly, a.privateClaims];
+  };
+  const pairTag = (feed) => ['i', showId(feed), itemId(I_A)];
+  const pairClaim = (feed) => itemClaim(itemId(I_A), feed);
+  check('audit: an episode in both halves', halves([pairTag(F_POD)], [pairTag(F_POD)]), [1, 1, 0, [pairClaim(F_POD)]]);
+  check('...the same item guid under another show is private only', halves([pairTag(F_POD)], [pairTag(F_NEW)]), [1, 0, 1, [pairClaim(F_NEW)]]);
+  check('...a public one that names no show matches', halves([['i', itemId(I_A)]], [pairTag(F_POD)]), [1, 1, 0, [pairClaim(F_POD)]]);
+  const older = [['i', showId(F_POD)], ['i', itemId(I_A)]];
+  check('...the older form: the show is only the parent', halves([], older), [0, 0, 1, [pairClaim(F_POD)]]);
+  check('...and a favorite when this device holds it as one', halves([], older, (f) => f === F_POD), [0, 0, 2, [showId(F_POD), pairClaim(F_POD)]]);
+  check('...which the public half can name already', halves([['i', showId(F_POD)]], older, (f) => f === F_POD), [1, 1, 1, [showId(F_POD), pairClaim(F_POD)]]);
 
   // A row held with no show (`loose`): the claim, or the tag, can name one.
   const noShow = [{ id: itemId(I_A) }];
