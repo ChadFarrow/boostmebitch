@@ -1,6 +1,6 @@
-import type { Event } from 'nostr-tools';
+import { verifyEvent, type Event } from 'nostr-tools/pure';
 import { bolt11AmountMsat } from '../v4v/bolt11';
-import { nip73GuidsFromTags } from './zap-request';
+import { nip73GuidsFromTags, signedZapRequest } from './zap-request';
 
 /**
  * NIP-57 kind:9735 zap receipt, parsed.
@@ -93,21 +93,49 @@ export function zapReceiptAmountMsat(e: Event): number | null {
 
 /**
  * Parse a kind:9735 into everything a card needs. Returns null when the event
- * isn't a receipt or carries no usable zap request — without the request there
- * is no sender to name, and a card attributing the payment to the LNURL
- * server's pubkey would be worse than showing nothing. The sender must be a hex
- * pubkey: the request is text a stranger wrote, every reader encodes the key as
- * an npub, and that throws on anything else and takes the whole list with it.
+ * isn't a receipt or carries no zap request that its sender signed for this
+ * payee (`signedZapRequest`) — without it there is no sender to name, and a card
+ * attributing the payment to the LNURL server's pubkey, or to a person who never
+ * made it, would be worse than showing nothing. A signed request also names a
+ * real key, so no reader's npub encode can throw on it.
+ *
+ * The answer is kept per event object: the live chat asks on every render, and
+ * one signature check takes milliseconds.
  */
 export function parseZapReceipt(e: Event): ZapReceipt | null {
+  let parsed = parsedReceipts.get(e);
+  if (parsed === undefined) {
+    parsed = readZapReceipt(e);
+    parsedReceipts.set(e, parsed);
+  }
+  return parsed;
+}
+
+const parsedReceipts = new WeakMap<Event, ZapReceipt | null>();
+
+/**
+ * The usable receipts of `events`, newest first. For a list: it gives the page a
+ * turn after every few signature checks, so a hundred of them do not freeze a
+ * phone.
+ */
+export async function parseZapReceipts(events: readonly Event[]): Promise<ZapReceipt[]> {
+  const receipts: ZapReceipt[] = [];
+  for (const [i, e] of events.entries()) {
+    if (i > 0 && i % 8 === 0) await new Promise((resolve) => setTimeout(resolve));
+    const parsed = parseZapReceipt(e);
+    if (parsed) receipts.push(parsed);
+  }
+  return receipts.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+function readZapReceipt(e: Event): ZapReceipt | null {
   if (e.kind !== 9735) return null;
-  const req = zapRequest(e);
-  if (!req || typeof req.pubkey !== 'string' || !/^[0-9a-f]{64}$/.test(req.pubkey)) return null;
-  const reqTags = tagsOf(req);
+  const req = signedZapRequest(e.tags, verifyEvent);
+  if (!req) return null;
 
   // NIP-73 refs ride on the zap REQUEST (the podcast client wrote it), never on
   // the receipt the LNURL server generated.
-  const { podcastGuid, episodeGuids } = nip73GuidsFromTags(reqTags);
+  const { podcastGuid, episodeGuids } = nip73GuidsFromTags(req.tags);
 
   return {
     id: e.id,
@@ -115,7 +143,7 @@ export function parseZapReceipt(e: Event): ZapReceipt | null {
     zapper: req.pubkey,
     recipient: e.tags.find((t) => t[0] === 'p')?.[1] ?? null,
     msat: zapReceiptAmountMsat(e),
-    comment: typeof req.content === 'string' ? req.content : '',
+    comment: req.content,
     targetEventId: e.tags.find((t) => t[0] === 'e')?.[1] ?? null,
     podcastGuid,
     episodeGuids,

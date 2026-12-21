@@ -56,6 +56,8 @@ export const VALUE_PLAYBACK_RECEIPT_KIND = 3369;
 const RECEIPT_PUBLISH_TIMEOUT_MS = 15_000;
 
 export interface ValuePlaybackReceiptArgs {
+  /** The hex pubkey that paid. Another account's signature is not published. */
+  owner: string;
   /** Feed guid the payment was for — `podcast:guid:<feedGuid>`. */
   feedGuid?: string;
   /** Item guid the payment was for — `podcast:item:guid:<itemGuid>`. */
@@ -180,7 +182,7 @@ export async function publishValuePlaybackReceipt(
   const relays = args.relays?.length ? args.relays : DEFAULT_RELAYS;
   try {
     const note = await Promise.race([
-      signAndPublish(buildValuePlaybackReceipt(args), relays),
+      signAndPublish(buildValuePlaybackReceipt(args), relays, { owner: args.owner }),
       new Promise<never>((_, reject) =>
         setTimeout(
           () => reject(new Error('value playback receipt timed out')),
@@ -409,7 +411,7 @@ export async function updateValuePlaybackSummary(args: SummaryUpdateArgs, signal
     }
     if (signal?.aborted) return;
     // `signal` also drops a signature that arrives after the abort, unpublished.
-    const note = await signAndPublish(buildValuePlaybackSummary(args, derived), relays, { signal });
+    const note = await signAndPublish(buildValuePlaybackSummary(args, derived), relays, { signal, owner: args.pubkey });
     console.log(
       `[33369] summary published to ${note.acceptedRelays.length}/${relays.length} relays`,
       { id: args.id, amount: derived.amount, count: derived.count },

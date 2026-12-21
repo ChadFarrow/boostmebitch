@@ -22,8 +22,10 @@ import {
 import type { ProfileMetadata } from '@/lib/nostr/auth';
 import { useApp } from '@/lib/store';
 import { BRAND } from '@/lib/brand';
+import { useBlocked } from '@/lib/use-blocked';
 import { useNoteMeta, episodeRefOf, type NoteRefs } from '@/lib/use-note-meta';
 import { Avatar } from './avatar';
+import { BlockButton, BlockedNotice } from './block-button';
 import { CopyLinkButton } from './copy-link-button';
 import { FeedSection } from './feed-section';
 import { NoteCard } from './nostr-note-card';
@@ -158,7 +160,7 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
   // site-signing and anonymity for it, which is the "a guard that silently
   // withholds must say so" rule in CLAUDE.md, broken. The received list is
   // written by other people, so the same filter is ordinary there.
-  const subjectMuted = mutedPubkeys.has(pubkey);
+  const subjectMuted = useBlocked(pubkey);
 
   const sentVisible = useMemo(
     () => (sent.notes ? visibleNotes(sent.notes, mutedPubkeys, mutedWords) : null),
@@ -288,9 +290,14 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
         <div className="min-w-0 flex-1">
           <h1 className="font-display text-2xl sm:text-3xl truncate">{displayName}</h1>
           <p className="font-mono text-xs text-muted truncate" title={npub}>{npub}</p>
+          {/* Under the npub, not beside SHARE: two buttons leave the name one letter at 390px. */}
+          {!subjectMuted && <BlockButton pubkey={pubkey} name={displayName} className="min-h-11 sm:min-h-6 text-xs text-muted hover:text-stop" />}
         </div>
         <CopyLinkButton url={shareUrl} title="Copy link to this boost history" />
       </header>
+      {subjectMuted && (
+        <BlockedNotice pubkey={pubkey}>You blocked this person, so what they post is hidden in this app.</BlockedNotice>
+      )}
 
       {/* First, because it is short and it is what this person MADE; it renders
           nothing unless community playlists are on and the npub has one. */}
@@ -321,7 +328,7 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
         err={sent.err}
         emptyMessage={
           subjectMuted
-            ? 'you have muted this npub, so its own boosts are hidden here. Unmute to see them.'
+            ? 'you have blocked this npub, so its own boosts are hidden here. Unblock to see them.'
             : 'no boosts from this npub surfaced from these relays — see the note above.'
         }
         onRefresh={sent.refresh}

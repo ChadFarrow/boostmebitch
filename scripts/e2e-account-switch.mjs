@@ -33,6 +33,9 @@
 //      that changed accounts by itself, then a remote signer that signs with
 //      another key. Nothing is published, and the saved list stays. The same for
 //      the profile (3c): the editor stays open, and works once A is back.
+//      And between the two prompts of one save (3e): B encrypts, A signs. The
+//      signature is right, and the text is one A cannot open. A's good copy stays.
+//      The same for the wallet backup, whose old copy may be the only one (3f).
 
 import { createRelay } from './local-relay.mjs';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -62,6 +65,7 @@ let holdEncrypt = false;
 let holdSignKind = null; // hold the signature of this kind
 let held = []; // decrypts waiting for `release()`
 let signedBy = []; // { kind, pk } of every signature the app got
+let backAtSign = null; // the extension is on this account again when a signature is asked
 let encryptedBy = []; // the key behind every encrypt the app asked for
 let send; let until; let js;
 let browser = null;
@@ -86,6 +90,7 @@ async function freshBrowser() {
   page.on(async (m) => {
     if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
     const { rid, fn, args } = JSON.parse(m.params.payload);
+    if (fn === 'signEvent' && backAtSign) active = backAtSign;
     const who = active;
     const answer = async (fail = null) => {
       let out = null;
@@ -140,7 +145,7 @@ const press = (steps, ms = 12000) => js(`(async () => {
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
 // "Sign out" is on the menu's first screen. After an unmute the menu is on its
-// "Muted accounts" screen, so this step presses "← Account" first and waits.
+// "Blocked accounts" screen, so this step presses "← Account" first and waits.
 const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
   return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
 const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
@@ -174,7 +179,7 @@ async function muteMessage() {
   return js(`([...document.querySelectorAll('[role="status"]')].map((n) => n.innerText).find((x) => /mute list/i.test(x)) ?? null)`);
 }
 
-/** Pubkeys in the open menu's "Muted accounts" screen (a row of the first screen). */
+/** Pubkeys in the open menu's "Blocked accounts" screen (a row of the first screen). */
 async function mutedOnScreen() {
   await press([openMenu]);
   await wait(300);
@@ -215,6 +220,7 @@ async function loadAs(who, cache, storageJs = '') {
   published.length = 0;
   signedBy = [];
   encryptedBy = [];
+  backAtSign = null;
   held = [];
   await send('Page.navigate', { url: `${APP}/` });
   await until(`!!${TRIGGER}`, 45000);
@@ -497,6 +503,54 @@ if (runs('3')) {
   t.equal('nothing was published with B\'s key', published.filter((e) => e.pubkey === B.pk).length, 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
   t.equal('A\'s unmute stays saved on this device', await js(`JSON.parse(localStorage.getItem('bmb:muted:${A.npub}')).publicPubkeys`), []);
+}
+if (runs('3e')) {
+  console.log('  3e. the extension is on B for the encrypt, and on A again for the signature');
+  const A = account();
+  const B = account();
+  const toSelf = (who, text) => nip44.v2.encrypt(text, nip44.v2.utils.getConversationKey(who.sk, who.pk));
+  const opens = (who, e) => { try { return JSON.parse(nip44.v2.decrypt(e.content, nip44.v2.utils.getConversationKey(who.sk, who.pk))); } catch { return 'cannot open it'; } };
+  seed(A, [['p', X]], toSelf(A, JSON.stringify([['p', Y]])), T0);
+  await loadAs(A, null);
+  t.ok('A\'s two mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 2, 20000), JSON.stringify(await mutedOnScreen()));
+  await wait(1500);
+  active = B;
+  backAtSign = A;
+  await press([unmute(X)]);
+  t.ok('B was asked to encrypt', await until2(async () => encryptedBy.includes(B.pk), 15000));
+  await wait(3000);
+  t.equal('A can still open the private half of the list on the relay', opens(A, onRelay(A)), [['p', Y]]);
+  t.equal('nobody was asked to sign a list', lists().length, 0);
+  t.equal('A\'s unmute stays saved on this device', await js(`JSON.parse(localStorage.getItem('bmb:muted:${A.npub}')).publicPubkeys`), []);
+}
+if (runs('3f')) {
+  console.log('  3f. the same for the Spark wallet backup: "Create new", then "Back up to Nostr"');
+  const A = account();
+  const B = account();
+  const D = 'boostmebitch:wallet:spark';
+  const key = nip44.v2.utils.getConversationKey(A.sk, A.pk);
+  const old = finalizeEvent({ kind: 30078, created_at: T0, tags: [['d', D]], content: nip44.v2.encrypt('the seed of the old wallet', key) }, A.sk);
+  relay.events.set(old.id, old);
+  const newest = () => [...relay.events.values()].filter((e) => e.kind === 30078 && e.pubkey === A.pk && e.tags.some((x) => x[0] === 'd' && x[1] === D)).sort((x, y) => y.created_at - x.created_at)[0];
+  const opened = () => { try { return nip44.v2.decrypt(newest().content, key); } catch { return 'A cannot open it'; } };
+  const button = (text) => `() => { const b = [...document.querySelectorAll('[role="dialog"] button')].find((x) => x.textContent.trim() === '${text}'); return b && !b.disabled ? b : null; }`;
+  // The relay's old backup is opted out of on this device, so the page restores no wallet.
+  await loadAs(A, null, `localStorage.setItem('bmb:spark:opted_out:${A.npub}', '1');`);
+  await wait(1500);
+  await press([`() => document.querySelector('button[aria-label="Connect Lightning wallet"]')`, `() => [...document.querySelectorAll('[role="dialog"] button.card')].find((b) => /Spark/.test(b.textContent))`, button('Create new'), button('Overwrite backup')], 30000);
+  t.ok('a new seed is on screen', await until(`!!document.querySelector('[role="dialog"] input[type="checkbox"]')`, 20000), await js(`document.querySelector('[role="dialog"]')?.innerText ?? 'no dialog'`));
+  active = B;
+  backAtSign = A;
+  encryptedBy = [];
+  await press([`() => document.querySelector('[role="dialog"] input[type="checkbox"]')`, button('Back up to Nostr')]);
+  t.ok('B was asked to encrypt the seed', await until2(async () => encryptedBy.includes(B.pk), 15000));
+  await wait(3000);
+  t.equal('A can still open the backup on the relay: the old wallet\'s', opened(), 'the seed of the old wallet');
+  const said = await js(`document.querySelector('[role="dialog"]')?.innerText ?? ''`);
+  t.ok('the window stays open on the new seed and says why', /another account/i.test(said) && /Back up to Nostr/i.test(said), said.slice(0, 400));
+  active = A;
+  await press([button('Back up to Nostr')]);
+  t.ok('with A back, the same press backs up the new seed, and A can open it', await until2(async () => opened().split(' ').length === 12, 15000), opened());
 }
 if (runs('3b')) {
   console.log('  3b. a remote signer (NIP-46) that signs with another key');
