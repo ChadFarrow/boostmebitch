@@ -1121,7 +1121,8 @@ if (runs(16)) {
     await js(`document.querySelector('[data-fav-settings-open]').click()`);
     await until(`!!(${B('/check private favorites/')})`, 15000);
     await js(`${B('/check private favorites/')}?.click()`);
-    await until(`!!(${B('/^move them into my public list$/')})`, 20000);
+    // Enabled, not only there: it is disabled until the titles are in, and a press on it then does nothing.
+    await until(`${B('/^move them into my public list$/')}?.disabled === false`, 20000);
     await js(`${B('/^move them into my public list$/')}?.click()`);
     check(`the confirmation says ${n}`, await until(`/publish ${n}\\s+favorites as public tags/.test(document.body.innerText)`, 5000), true);
   };

@@ -367,7 +367,21 @@ try {
   await p.size(true);
   const short = (x) => `npub1${x.npub.slice(5, 8)}`;
   /** The question's text after a press on the BLOCK of the card or row that holds `text`. */
-  const ask = async (sel) => { await p.press(sel); await p.until('!!document.querySelector("[role=dialog]")', 5000); return p.dialog(); };
+  const ask = async (sel) => {
+    // Not while the last question closes, and not while the page still moves its cards: `press`
+    // measures the button and then clicks that place, and a miss opens no question.
+    await p.until('!document.querySelector("[role=dialog]")', 5000);
+    let at = null;
+    for (let i = 0, still = 0; i < 40 && still < 4; i++) {
+      const now = JSON.stringify(await p.js(`(() => { const r = document.querySelector('${sel}')?.getBoundingClientRect(); return r ? [r.x, r.y + scrollY] : null; })()`));
+      still = now !== 'null' && now === at ? still + 1 : 0;
+      at = now;
+      await wait(250);
+    }
+    const hit = await p.press(sel);
+    await p.until('!!document.querySelector("[role=dialog]")', 5000);
+    return (await p.dialog()) || `(no question; the press ${hit ? 'was sent' : 'found no free button'})`;
+  };
 
   await p.go('/live');
   t.ok('both broadcasts are listed', await p.until(`${p.has(`proven cast ${RUN}`)} && ${p.has(`claimed cast ${RUN}`)}`, 60000));
