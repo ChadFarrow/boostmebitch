@@ -342,6 +342,11 @@ function privateCipherFor(list: MuteListState) {
   return { cipher, api: cipher === 'nip44' ? nip44 : nip04 };
 }
 
+/** `encryptForOwner`, awaited where it is called: `check:mutes` reads that form. */
+async function encryptPrivateHalf(pubkey: string, api: Parameters<typeof encryptForOwner>[1], plaintext: string): Promise<string> {
+  return await encryptForOwner(pubkey, api, plaintext);
+}
+
 /**
  * Sign and publish `list`, dated after the version it replaces. Returns that version as
  * this device now knows it. Throws unless a relay took it.
@@ -373,7 +378,7 @@ async function publishMuteList(job: MuteSaveJob, list: MuteListState, relays: st
         ...list.privateOtherTags,
         ...list.privatePubkeys.map((pk) => ['p', pk]),
       ]));
-      content = await unlessStopped(encryptForOwner(job.pubkey, api, plaintext), stop);
+      content = await unlessStopped(encryptPrivateHalf(job.pubkey, api, plaintext), stop);
       assertOwnerSignedIn(job);
       privateCipher = cipher;
     } else if (list.privateCipher !== undefined) {
