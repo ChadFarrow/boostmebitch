@@ -185,6 +185,12 @@ async function open(name) {
 const blockSel = (p, root = '') => `${root} [data-block="${p.pk}"]`.trim();
 const playlistPath = (p) => `/?playlist=${encodeURIComponent(`${APP}/feeds/playlists/${listId[p.pk]}.xml`)}`;
 
+/** What a person reads or a screen reader says still has the old word, or null. */
+const OLD_WORD = `(() => {
+  const said = [document.body.innerText, ...[...document.querySelectorAll('[aria-label], [title]')].flatMap((e) => [e.getAttribute('aria-label'), e.getAttribute('title')])];
+  return said.map((x) => /.{0,40}\\b(un)?block(ed|s|ing)?\\b.{0,40}/i.exec((x ?? '').replace(/(no )?value.?block/gi, ''))?.[0]).find(Boolean) ?? null;
+})()`;
+
 /** Each surface: where it is, what BAD wrote there, and what GOOD wrote there. */
 const SURFACES = [
   { name: 'the home feed', path: '/', bad: `a note by ${BAD.name}`, good: `a note by ${GOOD.name}` },
@@ -195,10 +201,10 @@ const SURFACES = [
 ];
 const OWN_PAGES = [
   { name: '/npub', path: `/npub/${BAD.npub}`, gone: `a note by ${BAD.name}` },
-  { name: '/live/<npub>', path: `/live/${BAD.npub}`, gone: `the ${BAD.name} show` },
-  { name: '/stream/<naddr>', path: `/stream/${naddr(BAD)}`, gone: `the ${BAD.name} show` },
-  { name: '/clip/<id>', path: `/clip/${clipId[BAD.pk]}`, gone: `clip of ${BAD.name}` },
-  { name: 'the playlist', path: playlistPath(BAD), gone: `playlist of ${BAD.name}` },
+  { name: '/live/<npub>', path: `/live/${BAD.npub}`, gone: `the ${BAD.name} show`, who: ' HOST' },
+  { name: '/stream/<naddr>', path: `/stream/${naddr(BAD)}`, gone: `the ${BAD.name} show`, who: ' HOST' },
+  { name: '/clip/<id>', path: `/clip/${clipId[BAD.pk]}`, gone: `clip of ${BAD.name}`, who: ' MAKER' },
+  { name: 'the playlist', path: playlistPath(BAD), gone: `playlist of ${BAD.name}`, who: ' MAKER' },
 ];
 
 try {
@@ -217,6 +223,7 @@ try {
       t.ok(`...with a MUTE of at least 24 high (${b})`, !!b && b[1] >= 18 && (s.path === '/' || (b[0] >= 24 && b[1] >= 24)), String(b));
       await p.shot(`${at}-${s.name.replaceAll(' ', '-')}`, blockSel(BAD));
       t.ok('...and no sideways scroll', await p.noSideways());
+      t.equal('...and the word on it is Mute', [await p.js(`document.querySelector(${JSON.stringify(blockSel(BAD))}).getAttribute('aria-label')`), await p.js(OLD_WORD)], [`Mute ${BAD.name}`, null]);
     }
     for (const s of OWN_PAGES.filter((x) => !x.path.startsWith('/live') && !x.path.startsWith('/stream'))) {
       await p.go(s.path);
@@ -229,6 +236,8 @@ try {
       await wait(300);
       await p.shot(`${at}-${s.name.replaceAll(/[^a-z]+/g, '-')}`);
       t.ok('...and no sideways scroll', await p.noSideways());
+      t.equal('...in the word Mute, with who it is about beside a player', [(await p.js(`document.querySelector('${blockSel(BAD)}').innerText`)).replace(/\s+/g, ' ').trim().toLowerCase(), await p.js(OLD_WORD)],
+        [s.who ? '⊖ mute maker' : '⊖ mute', null]);
     }
 
     section(`${at}, signed out: one block`);
@@ -238,6 +247,7 @@ try {
     await p.until('!!document.querySelector("[role=dialog]")', 5000);
     const said = await p.dialog();
     t.ok('the question names the person and says it stays on this device', said.toLowerCase().includes(`mute ${BAD.name}?`) && /this device only/.test(said) && !/signed with your key/.test(said), said);
+    t.ok('...and that what they post is hidden and their broadcast stops', /hidden at once, everywhere in this app/.test(said) && /broadcast is playing, it stops/.test(said) && !/block/i.test(said), said);
     await p.shot(`${at}-question`);
     await p.answer('cancel');
     await wait(300);
@@ -257,7 +267,9 @@ try {
       t.ok(`${s.name} says that the person is blocked`, await p.until(`!!document.querySelector('[data-blocked-notice="${BAD.pk}"]')`, 60000));
       t.ok('...and shows nothing of theirs', !(await p.js(s.name === '/npub' ? p.has(s.gone) : `document.querySelector('main, body').innerText.includes(${JSON.stringify(s.gone)})`)));
       t.ok('...and nothing plays', await p.js(`![...document.querySelectorAll('audio, video')].some((m) => !m.paused)`));
-      if (s.name === '/npub' || s.name === '/live/<npub>') await p.shot(`${at}-blocked${s.name.replaceAll(/[^a-z]+/g, '-')}`);
+      t.equal('...and its button says who comes back', await p.js(`document.querySelector('[data-blocked-notice] button').textContent`), `UNMUTE${s.who ?? ''}`);
+      t.equal('...with no sideways scroll and no old word', [await p.noSideways(), await p.js(OLD_WORD)], [true, null]);
+      await p.shot(`${at}-blocked${s.name.replaceAll(/[^a-z]+/g, '-')}`);
     }
     t.equal('nothing was signed and no mute list was published', [p.signs.length, muteLists().length], [0, 0]);
 
@@ -327,6 +339,25 @@ try {
   await p.until(`!!document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`, 60000);
   await p.press('button[aria-haspopup="menu"][aria-label^="Account:"]');
   t.ok('the account menu has Muted accounts, with one person', await p.until(`/Muted accounts[\\s\\S]*1 account/.test(document.querySelector('[data-menu-row="muted"]')?.innerText ?? '')`, 15000));
+  for (const phone of [true, false]) {
+    await p.size(phone);
+    await wait(500);
+    await p.shot(`in-menu-${phone ? 'phone' : 'desktop'}`, '[data-menu-row="muted"]');
+    t.equal('...and no sideways scroll and no old word', [await p.noSideways(), await p.js(OLD_WORD)], [true, null]);
+  }
+  await p.press('[data-menu-row="muted"]');
+  t.ok('its screen offers unmute', await p.until(`[...document.querySelectorAll('[data-muted-list] button')].some((b) => b.textContent === 'unmute')`, 5000));
+  await p.shot('in-muted-accounts-desktop');
+  await p.size(true);
+  await wait(500);
+  await p.shot('in-muted-accounts-phone', '[data-muted-list]');
+  await p.size(false);
+  await p.go('/live');
+  await p.until(`!!document.querySelector('${blockSel(GOOD)}')`, 60000);
+  await p.press(blockSel(GOOD));
+  t.ok('the same question on desktop', await p.until('!!document.querySelector("[role=dialog]")', 5000));
+  await p.shot('in-question-desktop');
+  await p.answer('cancel');
   t.equal('no exception and no hydration mismatch', p.errors, []);
   await p.browser.close();
   }
