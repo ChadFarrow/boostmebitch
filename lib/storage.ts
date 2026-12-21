@@ -132,7 +132,7 @@ const KEYS = {
   streamReceipts: 'bmb:stream_receipts', // '1' when the listener opted into publishing kind:3369 value-playback receipts for streaming settles. Absent = OFF, unlike shareNostr — see the accessor.
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
   nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
-  nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
+  nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). 'unread' (settings only) = on again, and the copy on Nostr not read since. Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that have not gone out ("App settings" was off, or its copy was not read yet). `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
@@ -1899,14 +1899,25 @@ export const storage = {
    * publish of that event; what the relays hold stays as it is. Read at the moment of use,
    * and again after every wait, because it can change while a signer holds a request.
    * `set` returns whether the value reached disk.
+   *
+   * "App settings" that comes on again is `unread` until the copy on Nostr was read
+   * (`hydrateSettings`): this device's view is as old as the time the switch was off, and a
+   * settings publish sends all of it. One value with the switch, so the two cannot disagree.
    */
   nostrSync: {
     on: (id: NostrSyncId, npub: string | null | undefined): boolean =>
       !npub || safeGet(`${KEYS.nostrSyncPrefix}:${id}:${npub}`) !== '0',
     set: (id: NostrSyncId, npub: string, on: boolean): boolean => {
-      const landed = safeSet(`${KEYS.nostrSyncPrefix}:${id}:${npub}`, on ? '1' : '0');
+      const key = `${KEYS.nostrSyncPrefix}:${id}:${npub}`;
+      const wasOff = ['0', 'unread'].includes(safeGet(key) ?? '');
+      const landed = safeSet(key, !on ? '0' : id === 'settings' && wasOff ? 'unread' : '1');
       nostrSettingsObservable.notify();
       return landed;
+    },
+    settingsUnread: (npub: string): boolean => safeGet(`${KEYS.nostrSyncPrefix}:settings:${npub}`) === 'unread',
+    /** The copy was read. Not when the switch went off meanwhile. */
+    settingsRead: (npub: string): void => {
+      if (storage.nostrSync.settingsUnread(npub)) safeSet(`${KEYS.nostrSyncPrefix}:settings:${npub}`, '1');
     },
   },
   /**

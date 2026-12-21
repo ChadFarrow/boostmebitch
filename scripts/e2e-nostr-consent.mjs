@@ -33,7 +33,8 @@
 //                 favorites load with it off
 //   settingsmerge  "App settings" on again: nothing goes out while no relay answers the read or the
 //                 signer will not open the copy; a later choice of another device wins, also from
-//                 a slow relay, a later copy about another setting does not; a sign-out stops it
+//                 a slow relay, a later copy about another setting does not; a sign-out stops it; the first
+//                 change after the switch came on (or RESET) reads the copy first
 //   reading       "Open my private lists by themselves": its default per signer, off = no decrypt,
 //                 one value with "Keys & private lists"; RESET TO DEFAULTS sends nothing
 //   bunker   the same playlist save through a remote signer (NIP-46): one request per signature
@@ -754,6 +755,32 @@ const PARTS = {
       [signs(), arrived.length + slow.arrived.length, !!(await here('settings_waiting'))], [[], 0, true]);
     slow.delay = 0;
 
+    // Nothing waits, but this device read nothing while the switch was off: its view is old.
+    const WEBLN = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
+    const newWallet = async () => {
+      await click(`document.querySelector('[data-menu-row="nwc-backup"]')`);
+      await waitFor(WEBLN, 10000); await wait(1000); await click(WEBLN);
+      return waitFor(`localStorage.getItem('bmb:rail_pref') === 'webln'`, 8000);
+    };
+    const OLD = `localStorage.setItem('e2e:webln', '1');`;
+    const nothingWaits = () => js(`(() => { localStorage.removeItem('bmb:settings_waiting:${user.npub}'); return 1; })()`);
+    await start('public', 'private', 600, OLD); await nothingWaits();
+    other({ favPrivacy: 'off' }, -60);
+    await click(`document.querySelector('[data-nostr-reset]')`); await quiet(3000);
+    t.equal('RESET turns it on: nothing is read, asked or sent', [await js(`${ROW}.getAttribute('aria-checked')`), reads.filter((k) => k === `30078 ${TAG}`).length, asked(), arrived.length], ['true', 0, [], 0]);
+    t.ok('...then another wallet', await newWallet());
+    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
+    await quiet(2500);
+    t.equal('...the copy is read first: the newer "Not on Nostr" stays, here and in the one event', [await here('fav_privacy'), sent()], ['off', [{ railPref: 'webln', favPrivacy: 'off' }]]);
+
+    await start('public', 'private', 600, OLD); await nothingWaits();
+    other({ favPrivacy: 'off' }, -60);
+    await js(`(() => { const n = window.nostr.nip44; n.decrypt = async () => { throw new Error('denied'); }; return 1; })()`);
+    await click(ROW); await quiet(4000);
+    t.ok('on, and the signer will not open the copy; then another wallet', await newWallet());
+    await quiet(6000);
+    t.equal('...nothing is signed or sent, and the wallet waits', [signs(), sent(), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[], [], ['railPref']]);
+
     // The account leaves while the read is on its way. The extension is still in the page.
     await start('private', 'public', 600);
     other({ favPrivacy: 'public' }, -3600);
@@ -898,6 +925,8 @@ const PARTS = {
     note('App settings off and on');
     t.equal('off and on: opened, then one event with both settings', [calls.slice(), arrived.map((e) => JSON.parse(nip44.v2.decrypt(e.content, self)))],
       [['nip44_decrypt', 'nip44_encrypt', 'sign:30078'], [{ railPref: 'nwc', favPrivacy: 'private' }]]);
+    forget(); await click(ROW); await quiet(1000); await click(ROW); await quiet(5000);
+    t.equal('off and on, nothing waits: the copy is opened once, and nothing is sent', [calls.slice(), arrived.length], [['nip44_decrypt'], 0]);
     ws.close();
   },
 

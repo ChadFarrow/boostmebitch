@@ -2541,8 +2541,10 @@ account menu"). Two switches stop what the app does BY ITSELF, each per account 
   `docs/claude-reference/relay-publishing.md`). A publish is this device's whole view, and after a
   time with the switch off that view is old, so sent over a copy it did not see it would undo another
   device's "Private". Until then the change waits, the row says so, and a new change waits with it.
+  **The switch remembers that it was off** (`'unread'`, `storage.nostrSync.settingsUnread`) until
+  such a read was made: RESET reads nothing, so the next change reads first, also when none waited.
   A load with nothing to send keeps the fast read, because a new device's favorites wait for it. A
-  remote signer and Amber read only at the press on the switch, and only when something waits.
+  remote signer and Amber read only at the press on the switch.
 - **The account is asked too after every wait** (`mayAsk`). After a sign-out the active signer can be
   the browser's extension, and it is asked nothing for the account that left; the change waits for
   that account's next sign-in here.
