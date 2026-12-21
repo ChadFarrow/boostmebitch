@@ -414,8 +414,8 @@ function PrivateFavoritesTool() {
       if (!stillSignedInAs(identity.pubkey)) return;
       if (out.kind !== 'published') {
         setProblem(out.kind === 'refused' && out.reason === 'private-missing'
-          ? 'Nothing was published. This device also holds a private favorite that is not in the '
-            + 'list above. Answer the notice about it on the favorites page first, then try again.'
+          ? 'Nothing was published. This device also holds a private favorite that is not in this '
+            + 'list. Answer the notice about it on the favorites page first, then try again.'
           : 'The merge was not published — the app refused the cycle rather than write over '
             + 'something it could not verify. Nothing on the relays changed. Try again in a moment.');
         return;
@@ -456,7 +456,7 @@ function PrivateFavoritesTool() {
         {busy && !finding ? 'opening…' : '⌕ check private favorites'}
       </button>
 
-      {problem && <span className="text-[11px] text-bone max-w-prose">{problem}</span>}
+      {problem && !confirming && <span className="text-[11px] text-bone max-w-prose">{problem}</span>}
       {done && <span className="text-[11px] text-muted max-w-prose">{done}</span>}
 
       {finding && (
@@ -546,6 +546,8 @@ function PrivateFavoritesTool() {
                   cancel
                 </button>
               </span>
+              {/* Beside the press it answers: above, a long list puts it out of view. */}
+              {problem && <span role="alert" className="text-[11px] text-bone">{problem}</span>}
             </span>
           )}
 

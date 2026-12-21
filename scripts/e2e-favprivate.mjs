@@ -1129,7 +1129,7 @@ if (runs(16)) {
   await look(4);
   await js(`${B('/^move$/')}.click()`);
   check('"move": the window names the one it did not count',
-    await until(`/also holds a private favorite that is not in the\\s+list above/.test(document.body.innerText)`, 15000), true);
+    await until(`[...document.querySelectorAll('[role="dialog"] [role="alert"]')].some((e) => /also holds a private favorite that is not in this\\s+list/.test(e.textContent))`, 15000), true);
   await wait(3000);
   check('...nothing went out', published.length, before);
   check('...the notice still asks about one', /\b1 private favorite\b/.test((await notice()) ?? ''), true);
