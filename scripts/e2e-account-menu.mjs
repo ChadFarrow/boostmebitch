@@ -535,15 +535,19 @@ for (const [w, h] of [[320, 568], [390, 844]]) {
     if (screen === 'main') {
       // The header is sticky and paints under the dock, so a panel taller than
       // the room hid "Sign out" under the tab bar, where no scroll reached it.
-      await js(`(() => { const m = ${MENU}; m.scrollTop = m.scrollHeight; return 1; })()`);
-      await wait(200);
-      const reach = JSON.parse(await js(`JSON.stringify((() => {
-        const dock = [...document.querySelectorAll('[data-mini-player], nav[aria-label="Main"]')].map((d) => d.getBoundingClientRect())
-          .filter((r) => r.height > 0).reduce((min, r) => Math.min(min, r.top), innerHeight);
-        const so = ${MENU}.querySelector('[data-menu-row="signout"]'); const r = so.getBoundingClientRect();
-        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return { menuBottom: Math.round(${MENU}.getBoundingClientRect().bottom), dock: Math.round(dock), soBottom: Math.round(r.bottom), hit: !!hit && so.contains(hit) };
-      })())`));
+      // Again when the menu's own first focus came after the scroll and took it back to the top.
+      let reach = {};
+      for (let i = 0; i < 4 && !reach.hit; i++) {
+        await js(`(() => { const m = ${MENU}; m.scrollTop = m.scrollHeight; return 1; })()`);
+        await wait(200);
+        reach = JSON.parse(await js(`JSON.stringify((() => {
+          const dock = [...document.querySelectorAll('[data-mini-player], nav[aria-label="Main"]')].map((d) => d.getBoundingClientRect())
+            .filter((r) => r.height > 0).reduce((min, r) => Math.min(min, r.top), innerHeight);
+          const so = ${MENU}.querySelector('[data-menu-row="signout"]'); const r = so.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return { menuBottom: Math.round(${MENU}.getBoundingClientRect().bottom), dock: Math.round(dock), soBottom: Math.round(r.bottom), hit: !!hit && so.contains(hit) };
+        })())`));
+      }
       t.ok(`${w}: the menu ends above the dock, and "Sign out" scrolls into reach`,
         reach.menuBottom <= reach.dock && reach.soBottom <= reach.dock && reach.hit, JSON.stringify(reach));
     }
@@ -602,8 +606,12 @@ const top = JSON.parse(await js(`JSON.stringify((() => { const d = document.quer
 t.ok('…on top of the page, no sideways overflow', top.onTop && top.sw === top.cw, JSON.stringify(top));
 // The lock. The mode dialog is the window's child: while it is up the window
 // shows no ×, and Escape closes the dialog only.
-await js(`(() => { document.querySelector('[data-fav-settings] button[aria-haspopup="menu"][aria-label^="Favorites are"]').click(); return 1; })()`);
-await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
+// A press in the first moment after the window opened is lost (a script can make
+// one, a finger cannot: 300 ms is enough), so press until the menu shows.
+for (let i = 0; i < 3; i++) {
+  await js(`(() => { document.querySelector('[data-fav-settings] button[aria-haspopup="menu"][aria-label^="Favorites are"]').click(); return 1; })()`);
+  if (await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 1000)) break;
+}
 await js(`(() => { [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public').click(); return 1; })()`);
 const SWITCH = `[...document.querySelectorAll('[role="dialog"]')].find((d) => !d.querySelector('[data-fav-settings]'))`;
 t.ok('choosing Public opens the switch dialog over the window', await until(`/Switch to Public/.test(${SWITCH}?.textContent ?? '')`, 5000));
