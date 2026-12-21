@@ -202,6 +202,41 @@ The paste path deserves its own note: it warns rather than failing the connect, 
 
 **Post-restore balance race.** `<ReadyPanel>` attaches the SDK event listener BEFORE the first balance call, then re-polls at 2s/5s/12s — otherwise the initial sync can complete between init resolving and the listener attaching, leaving the panel stuck at a cached 0.
 
+### The backup switch: "Spark wallet backup" (Chad, 2026-12-21)
+
+A person may turn the backup off. **The backup can be the only copy of a wallet with money in it, so
+no single press loses it.** `<SparkBackupSwitch>` (`components/spark-backup-switch.tsx`) is the one
+control, in "Nostr settings" and in Wallet settings; `storage.nostrSync` `'spark'` is the value, per
+account on one device, on when unset.
+
+- **Off stops the sends of this device and nothing else.** The gate is in `publishEncryptedMnemonic`
+  (it returns null, and asks again before the publish), so Create, Paste, the Google sign-up and the
+  sign-in's repair all obey it, and `restampSparkBackup` answers `off`. A backup that is on Nostr
+  stays there and still opens the wallet at sign-in.
+- **With a wallet open, the switch goes off only after its words were on the screen.** The first press
+  opens a warning, and the switch is still on. With no wallet open nothing is at risk, so it goes off
+  at once.
+- **The warning depends on where the wallet came from** (`sparkIsFromKey`). A wallet made from the
+  account's own key opens again from that key in this app; any other wallet has only the backup and its
+  words. Not known: the stronger warning.
+- **REMOVE BACKUP FROM NOSTR (`removeSparkBackup`) runs only** while the switch is off, a wallet is open
+  here, its words were shown since the screen opened, and a second press said yes. Then it reads with
+  no grace exit, **opens the backup and compares it with those words**: another wallet's backup stays.
+  The empty event is newer than the backup and goes to the relays that answered.
+- **An empty event is an answer, not a missing backup.** The sign-in's repair publishes nothing
+  over it, on any device. BACK UP NOW and the switch do write over it.
+- **On again (`backUpSparkWallet`) never overwrites another wallet's backup.** Create and Paste ask
+  before they do; a switch has no such question, so it says "of another wallet" and stops. It asks
+  again after each wait for the signer that the same wallet is still the open one (`isOpen`).
+- **`sparkWords` (`lib/v4v/spark.ts`) is the only accessor that hands the words out.** The component
+  renders them and passes them to the two calls above. Never log them, store them, or let a test print
+  or photograph them (`e2e:nostrconsent` compares them and says yes or no).
+- **A wallet with no backup says so** (`useSparkUnbacked`): on its card, in the Wallet settings row,
+  and in a question before Disconnect.
+
+`npm run e2e:nostrconsent -- --only=sparkbackup,googlesignup` drives all of it with a stand-in for the
+Spark SDK, so it opens no wallet on Spark's network.
+
 ### The backup's "retired" tag: the sign-in reads it, a press writes it (#736)
 
 **OnlyBoosts opens the SAME Spark wallet** — the same derivation and the same kind:30078 backup (d `boostmebitch:wallet:spark`, the bare words NIP-44'd to self), so a wallet made here opens there and back. It writes `["status","retired"]` on that backup when the user replaces or disconnects the wallet there, republishing the same content (ReedBTC/onlyboosts `docs/onboarding.md`, "Replacing It Without It Coming Back"). This app kept its "do not restore" mark in ONE browser (`bmb:spark:opted_out:<npub>`), so a wallet the user turned off came back at sign-in on any other device, a cleared browser or the other app — and with no other wallet there, it paid.
@@ -230,4 +265,4 @@ The coordinate is REPLACEABLE and the backup may be the only copy of a funded se
 
 **Known limits, accepted:** a relay that never connects, or answers CLOSED, is not counted by the read (the read-trust rule), so a newer backup of another seed held ONLY there is not overwritten but loses the next cross-relay "newest" read to the restamp — the device that wrote it still holds that seed. A device whose clock runs ahead can date the restamp past a backup another device writes in the moment between the read and the signature. And picking NWC under "Switch wallet" counts as the press: the NWC form's restore on mount takes Spark down and retires it with no Connect tap, as it took Spark down before.
 
-**A mark that did not land is said on screen** (`sparkTagNote`, `<WalletModal>`): after a retire, wherever Spark is not running — "Spark is turned off on this device only…"; after a reopen, over the Spark card — "…its backup on Nostr still says it is turned off". Shown for `unread`, `unsent`, `unknown` and a throw, and for a retire that found `not-ours`; **not** for `absent` (no backup can open anything), a reopen's `not-ours`, or `stale` (a later press speaks). **`not-ours` is not "another wallet"**: NIP-44 ciphertext is random, so the same seed backed up again (a re-paste, the other app) has a new id AND a new fingerprint, and the retire note's words — the backup "was not marked", others "may still open a wallet from it" — are chosen to be true either way. There is no retry button: the next press of the same kind retries.
+**A mark that did not land is said on screen** (`sparkTagNote`, `<WalletModal>`): after a retire, wherever Spark is not running — "Spark is turned off on this device only…"; after a reopen, over the Spark card — "…its backup on Nostr still says it is turned off". Shown for `unread`, `unsent`, `unknown` and a throw, for a retire that found `not-ours`, and for `off` while this device knows of a backup; **not** for `absent` (no backup can open anything), a reopen's `not-ours`, or `stale` (a later press speaks). **`not-ours` is not "another wallet"**: NIP-44 ciphertext is random, so the same seed backed up again (a re-paste, the other app) has a new id AND a new fingerprint, and the retire note's words — the backup "was not marked", others "may still open a wallet from it" — are chosen to be true either way. There is no retry button: the next press of the same kind retries.

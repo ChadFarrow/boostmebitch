@@ -157,6 +157,16 @@ export function sparkSeedIsActive(mnemonic: string): boolean {
   return sdk !== null && activeMnemonic === normalizeSeed(mnemonic);
 }
 
+/**
+ * The words of the wallet that is open for `pubkey`, or null. THE ONLY ACCESSOR THAT HANDS
+ * THEM OUT, for the backup switch: SHOW 12 WORDS renders them, and its two presses compare
+ * the backup with them (components/spark-backup-switch.tsx). Never log them, store them, or
+ * put them in a URL, an error or a test picture.
+ */
+export function sparkWords(pubkey: string): string | null {
+  return sdk !== null && activePubkey === pubkey ? activeMnemonic : null;
+}
+
 // Bound how long callers wait on SparkWallet.initialize(). The SDK's operator
 // handshake retries challenge-based auth internally and can stay pending for
 // minutes on a degraded connection — without a cap, the wallet modal's

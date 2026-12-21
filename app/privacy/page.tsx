@@ -138,6 +138,17 @@ export default function PrivacyPage() {
           app settings off there: the app then neither reads nor sends them on that device, and
           what is on Nostr already stays until you remove it.
         </p>
+        <p>
+          The Spark wallet backup has a switch there too. Off: this device sends no backup. A
+          backup that is on Nostr already stays, and still opens your wallet. After the app has
+          shown you the words of the wallet, REMOVE BACKUP FROM NOSTR replaces it with an empty
+          one. Each of these switches is for one account on one device.
+        </p>
+        <p>
+          When you create an account with Google, the last screen has a box, ticked at first. With
+          it, a starter profile (a made-up name and picture) and the encrypted backup of your new
+          wallet go to Nostr. Without it, nothing does.
+        </p>
       </Section>
 
       <Section title="What is public by design">

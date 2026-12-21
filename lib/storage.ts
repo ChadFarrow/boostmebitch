@@ -108,8 +108,10 @@ const nostrSettingsObservable = createObservable();
 export const subscribeNostrSettings = nostrSettingsObservable.subscribe;
 
 /** What `storage.nostrSync` switches: the mute list (kind 10000), the app settings
- *  (kind 30078, `boostmebitch:settings`). Never renamed: a saved "off" lives under it. */
-export type NostrSyncId = 'mutes' | 'settings';
+ *  (kind 30078, `boostmebitch:settings`), the Spark wallet backup (kind 30078,
+ *  `boostmebitch:wallet:spark`; off stops the sends only, a backup there still opens the
+ *  wallet). Never renamed: a saved "off" lives under it. */
+export type NostrSyncId = 'mutes' | 'settings' | 'spark';
 /** The fields of the synced app settings, by name (`storage.settingsWaiting`). */
 export type SyncedSettingsField = 'railPref' | 'favPrivacy';
 /** A change of one field that has not gone out: when (unix seconds), and the value before it. */
@@ -1352,9 +1354,16 @@ export const storage = {
   sparkBackup: {
     get: (npub: string | null | undefined): SparkBackupRecord | null =>
       parseSparkBackupRecord(safeGet(identityKey(KEYS.sparkBackupPrefix, npub))),
-    set: (npub: string | null | undefined, rec: SparkBackupRecord) =>
-      safeSet(identityKey(KEYS.sparkBackupPrefix, npub), formatSparkBackupRecord(rec)),
-    clear: (npub: string | null | undefined) => safeRemove(identityKey(KEYS.sparkBackupPrefix, npub)),
+    // Both notify: "this wallet has no backup" is on screen in up to three places.
+    set: (npub: string | null | undefined, rec: SparkBackupRecord) => {
+      const kept = safeSet(identityKey(KEYS.sparkBackupPrefix, npub), formatSparkBackupRecord(rec));
+      nostrSettingsObservable.notify();
+      return kept;
+    },
+    clear: (npub: string | null | undefined) => {
+      safeRemove(identityKey(KEYS.sparkBackupPrefix, npub));
+      nostrSettingsObservable.notify();
+    },
   },
 
   /** Per-npub opt-in flag: '1' when the user wants their NWC connection

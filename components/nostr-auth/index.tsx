@@ -18,6 +18,7 @@ import {
   readSparkBackup,
   decryptSparkBackup,
   recordSparkBackup,
+  forgetSparkBackup,
   publishEncryptedMnemonic,
   fetchEncryptedNwcDetailed,
   hydrateSettings,
@@ -377,7 +378,15 @@ export function NostrAuth() {
           //  - the npub re-check — a failed signer restore runs
           //    abandonRestoredSession(); don't publish under a session that has
           //    already been torn down.
-          if (!trustworthy || !derived) return;
+          //
+          // And two answers of the person. AN EMPTY EVENT is REMOVE BACKUP FROM NOSTR,
+          // pressed here or on another device: a missing backup is repaired, a removed one
+          // is not. And with "Spark wallet backup" off on this device
+          // `publishEncryptedMnemonic` sends nothing.
+          if (!trustworthy) return;
+          // Two screens read the record as "backed up", and the relays just said it is not.
+          if (!hasSpark() || (derived && sparkSeedIsActive(derived))) forgetSparkBackup(id.npub);
+          if (event || !derived) return;
           if (!sparkSeedIsActive(derived) || storage.npub.get() !== id.npub) return;
 
           // `publishEncryptedMnemonic` throws when the event reached no relay.

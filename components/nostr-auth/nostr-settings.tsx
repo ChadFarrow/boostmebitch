@@ -3,7 +3,7 @@ import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { listDecryptDefault, removeSettingsFromNostr, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
 import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
-import { hasSpark, sparkAvailable } from '@/lib/v4v/spark';
+import { sparkAvailable } from '@/lib/v4v/spark';
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
 import { useNostrSend } from '@/lib/use-nostr-send';
@@ -11,6 +11,7 @@ import { useListUnlock, useNostrSync } from '@/lib/use-nostr-sync';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
 import { ScissorsIcon } from '../icons';
+import { SparkBackupSwitch } from '../spark-backup-switch';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
 import { StreamReceipts, receiptsWithheld } from '../streaming-settings';
@@ -23,14 +24,15 @@ import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-pr
  *
  * Every row shows the ONE value that its own place shows too: the boost picker is the boost
  * window's (`useSharePicker`), Playlists and Clips are the box beside SAVE
- * (`useNostrSend`), the favorites and wallet rows open the control that owns them. Mute
+ * (`useNostrSend`), the Spark backup is the switch of the wallet's own settings
+ * (`<SparkBackupSwitch>`), the favorites and NWC rows open the control that owns them. Mute
  * list, App settings and "Open my private lists by themselves" are set here
  * (`lib/use-nostr-sync.ts`). The rows here never decide what is sent: the code that sends
  * reads the same value at the moment it sends.
  */
 
 /**
- * The menu row's value: "Boosts: my feed · playlists off · mutes on · settings on". A row
+ * The menu row's value: "Boosts: my feed · playlists off · mutes on · settings on · wallet backup on". A row
  * value is a claim: "streaming record on" only when a receipt WOULD publish
  * (`receiptsWithheld`, the test the screen's own notice uses). "Streaming record" is the
  * switch's own title ("Public record of my streaming payments"), one name for one thing.
@@ -50,6 +52,7 @@ export function nostrSettingsSummary(identity: NostrIdentity): string {
     ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => onOff(x.label.toLowerCase(), maySendToNostr(x.id, npub))),
     onOff('mutes', storage.nostrSync.on('mutes', npub)),
     onOff('settings', storage.nostrSync.on('settings', npub)),
+    ...(sparkAvailable() ? [onOff('wallet backup', storage.nostrSync.on('spark', npub))] : []),
   ].join(' · ');
 }
 
@@ -250,16 +253,13 @@ function ReadingRow({ npub }: { npub: string }) {
   );
 }
 
-/** What the wallet backups are today. The wallet owns them; these rows only say it. */
-function walletRows(npub: string) {
-  const spark = !hasSpark()
-    ? 'No Spark wallet is open on this device.'
-    : storage.sparkBackup.get(npub) ? 'On: your seed, encrypted.' : 'This device knows of no backup.';
+/** What the NWC backup is today. The wallet owns it; this row only says it. */
+function nwcBackupText(npub: string): string {
   const nwc = storage.nwcBackupOwed.get(npub)
     ? 'The backup of a wallet you disconnected is still on Nostr.'
     : !hasNwc() ? 'No NWC wallet is connected on this device.'
       : storage.nwcBackup.get(npub) ? 'On: your connection, encrypted.' : 'Off.';
-  return { spark: `${spark} Opens the wallet.`, nwc: `${nwc} Opens the wallet.` };
+  return `${nwc} Opens the wallet.`;
 }
 
 export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
@@ -273,7 +273,6 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
   const { mode, mounted } = useFavoritesMode();
   const [, bump] = useState(0);
   useWalletChange(() => bump((n) => n + 1));
-  const wallet = walletRows(npub);
   const [reset, setReset] = useState<{ n: number; said: string } | null>(null);
 
   /**
@@ -287,7 +286,7 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
     const kept = [
       ...(STREAM_RECEIPTS_OFFERED ? [storage.streamReceipts.set(false), storage.streamSummaries.set(false)] : []),
       ...sendTypes.filter((x) => maySendToNostr(x.id, npub)).map((x) => storage.nostrSend.set(x.id, npub, false)),
-      ...(['mutes', 'settings'] as const).filter((id) => !storage.nostrSync.on(id, npub)).map((id) => storage.nostrSync.set(id, npub, true)),
+      ...(['mutes', 'settings', 'spark'] as const).filter((id) => !storage.nostrSync.on(id, npub)).map((id) => storage.nostrSync.set(id, npub, true)),
     ];
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
@@ -303,8 +302,8 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
     // The id stays "posting": the menu's screen and row were named so before.
     <div data-menu-screen="posting">
       <p className="text-[11px] text-muted">
-        Everything this app sends to Nostr in your name. Your choices are for this device:
-        another device still sends.
+        Everything this app sends to Nostr in your name. Your choices are for this account on
+        this device: another device still sends.
       </p>
 
       <Group title="Public posts">
@@ -355,9 +354,9 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
           <AppSettingsRow identity={identity} />
           {/* Not in the iOS app, which has no Spark wallet. */}
           {sparkAvailable() && (
-            <OpenRow id="spark-backup" glyph="⚡" glyphClass="text-bolt" label="Spark wallet backup" value={wallet.spark} dflt="on" onClick={onWallet} />
+            <SparkBackupSwitch key={`${npub}:${reset?.n ?? 0}`} identity={identity} place="menu" />
           )}
-          <OpenRow id="nwc-backup" glyph="⚡" glyphClass="text-bolt" label="NWC backup" value={wallet.nwc} dflt="off" onClick={onWallet} />
+          <OpenRow id="nwc-backup" glyph="⚡" glyphClass="text-bolt" label="NWC backup" value={nwcBackupText(npub)} dflt="off" onClick={onWallet} />
         </Rows>
         {/* docs/nostr.md, "What this app signs, and who asked": no second press for these. */}
         <p className="text-[11px] text-muted mt-1.5" data-posting-by-itself>
@@ -387,7 +386,7 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
         </button>
         <p className="text-[11px] text-muted mt-1.5">
           Puts the boost choice and every switch on this screen back to its default. Your
-          favorites list and your wallet backups stay as they are.
+          favorites list and the backups on Nostr stay as they are.
         </p>
         <p role="status" className="text-[11px] text-bone" data-nostr-reset-said>{reset?.said}</p>
       </div>
