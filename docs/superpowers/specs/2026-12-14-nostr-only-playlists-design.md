@@ -1,5 +1,8 @@
 # Nostr-only playlists — a playlist that lives only on relays
 
+> **2026-12-20: the kind is now `32333`.** This file keeps `30333`, the number of the day it was written
+> (docs/feeds.md, "Nostr-only playlists").
+
 Design, 2026-12-14. Chad answered the five design decisions on 2026-12-14 (D1–D5 below); what is
 still open before a build is listed at the end. **Scope change, same day (D6, below): a playlist an
 ACCOUNT makes in the BMB maker is now published in BOTH forms**, the hosted RSS feed of

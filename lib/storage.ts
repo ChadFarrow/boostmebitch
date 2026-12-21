@@ -96,6 +96,12 @@ export const subscribeAmountDefaults = amountDefaultObservable.subscribe;
 // A playlist draft slot was written or cleared in THIS tab (`playlistDraft.watch`).
 const playlistDraftChanged = createObservable();
 
+// "Also send to Nostr" changed (`storage.nostrSend`). Its box in a form and its switch on
+// "Posting to Nostr" can be on screen at once (the account menu opens over the form), so a
+// write from either one has to reach the other.
+const nostrSendObservable = createObservable();
+export const subscribeNostrSend = nostrSendObservable.subscribe;
+
 const KEYS = {
   npub: 'bmb:npub',
   signer: 'bmb:signer',               // 'amber' | 'bunker' | 'local' when a polyfill signer is active; absent = NIP-07 extension or none
@@ -105,11 +111,13 @@ const KEYS = {
   relays: 'bmb:relays',
   senderNamePrefix: 'bmb:sender_name', // + ':<npub>' — the boost modal's "From". Per-npub because it's an identity-linked display name, not a device setting.
   ircNickPrefix: 'bmb:irc_nick', // + ':<npub>' — the IRC chat's nick (docs/irc.md). Per-npub for the same reason as sender_name.
+  clipNostrPrefix: 'bmb:clip_nostr', // + ':<npub>' — LEGACY, read only: the clips' own "Also send to Nostr" choice before it joined `nostrSendPrefix` (type `clips`). `storage.nostrSend` reads it while the new key is absent and removes it on the first change.
   ircHoldPrefix: 'bmb:irc_hold', // + ':<channel, lower case>' — the IRC chat's held session on this device: the hold token, the last line number, the nick and the last 200 rows, so a refresh, a lock or a reopened app resumes it with the same nick (docs/irc.md "A refresh is a drop"). localStorage since 2026-11-24 (Chad reopened the app and met his own nick as "taken"). Cleared on HOLD GONE, QUIT and a leave; stale after 6 h. NOT evictable: dropping it brings back exactly that "taken" nick, so it displaces caches like a setting.
   shareNostr: 'bmb:share_nostr',
   shareNostrAs: 'bmb:share_nostr_as', // 'site' when a signed-in user prefers boost notes signed by the site key; absent = own key
   streamReceipts: 'bmb:stream_receipts', // '1' when the listener opted into publishing kind:3369 value-playback receipts for streaming settles. Absent = OFF, unlike shareNostr — see the accessor.
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
+  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
@@ -135,6 +143,7 @@ const KEYS = {
   boostsPrefix: 'bmb:boosts',         // sent-boost log, keyed by npub or 'guest'
   profilePrefix: 'bmb:profile4',      // kind:0 metadata, keyed by pubkey (hex). Bumped on each PROFILE_RELAYS expansion — and here, to flush negative-cache entries poisoned by a relay-stall bug — so stale misses don't pin missing profiles for the miss TTL.
   mutedPrefix: 'bmb:muted',           // NIP-51 kind:10000 mute list cache, keyed by npub or 'guest'
+  mutesKeptHerePrefix: 'bmb:mutes_kept_here', // + ':<npub>' — '1' while this device holds private mutes its signer could not encrypt, so a load keeps them (`hydrateMutes`)
   bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, pubkey? } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
   ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL. Its client key is sealed in `bmb-keys` (`nc-sk`), as bmb:bunker's is; a `clientSk` field here is legacy, migrated on load.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
@@ -1831,6 +1840,35 @@ export const storage = {
   },
 
   /**
+   * "Also send to Nostr", per type and per account (`lib/nostr-send.ts`, which is the
+   * one reader: `maySendToNostr`). **Unset = OFF**, the opposite of `shareNostr`: a
+   * boost note is the one post a press of SEND makes, and this box decides whether a
+   * SAVE on our own site ALSO posts something public under the user's key (Chad,
+   * 2026-12-20: "we shouldn't be just sending stuff to Nostr for the user"). Once
+   * ticked it stays ticked for every next save, until the user unticks it ("similar to
+   * how Fountain works"). Per account, never device-wide: a second account on this
+   * device has made no choice. `set` returns whether the value reached disk and
+   * notifies `subscribeNostrSend`.
+   */
+  nostrSend: {
+    get: (type: string, npub: string | null | undefined): boolean => {
+      if (!npub) return false;
+      const v = safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`);
+      // Clips kept this choice under their own key first (#987): read it until the first
+      // change, so a yes saved before the move is still a yes. Read only, never written here.
+      if (v === null && type === 'clips') return safeGet(identityKey(KEYS.clipNostrPrefix, npub)) === '1';
+      return v === '1';
+    },
+    set: (type: string, npub: string, v: boolean): boolean => {
+      const landed = safeSet(`${KEYS.nostrSendPrefix}:${type}:${npub}`, v ? '1' : '0');
+      // The new key holds the choice now; the old one goes only once it did land.
+      if (landed && type === 'clips') safeRemove(identityKey(KEYS.clipNostrPrefix, npub));
+      nostrSendObservable.notify();
+      return landed;
+    },
+  },
+
+  /**
    * Whether a finished listen also publishes a kind:33369 running total.
    *
    * **A separate key from `streamReceipts`, and off by default even when
@@ -2124,6 +2162,17 @@ export const storage = {
      */
     set: (npub: string | null | undefined, v: MuteListState): boolean =>
       safeSet(identityKey(KEYS.mutedPrefix, npub), JSON.stringify(v)),
+    /**
+     * True while this device holds private entries that its signer could not
+     * encrypt, so they are on no relay. A separate key, not a field of the state:
+     * every writer of the state rebuilds it field by field, and one that forgot a
+     * field would drop it. `hydrateMutes` reads it to keep those entries when the
+     * relay copy is newer; `publishMuteList`'s reporter writes it (lib/store.ts).
+     */
+    keptHere: (npub: string | null | undefined): boolean =>
+      safeGet(identityKey(KEYS.mutesKeptHerePrefix, npub)) === '1',
+    setKeptHere: (npub: string | null | undefined, kept: boolean): boolean =>
+      kept ? safeSet(identityKey(KEYS.mutesKeptHerePrefix, npub), '1') : (safeRemove(identityKey(KEYS.mutesKeptHerePrefix, npub)), true),
     /**
      * Record the ciphertext whose plaintext this device holds, leaving every
      * other field alone.

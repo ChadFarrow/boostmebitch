@@ -1,5 +1,8 @@
 # Nostr-only playlists Implementation Plan
 
+> **2026-12-20: the kind is now `32333`.** This file keeps `30333`, the number of the day it was written
+> (docs/feeds.md, "Nostr-only playlists").
+
 > **For agentic workers:** run inline with superpowers:executing-plans (workspace rule 10: plans
 > run inline, never subagent-driven). Steps use checkbox (`- [ ]`) syntax for tracking.
 

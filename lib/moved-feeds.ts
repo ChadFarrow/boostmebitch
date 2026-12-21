@@ -81,6 +81,15 @@ export function itemOnClosedHost(item: { enclosureUrl?: string; image?: string; 
   return !!(closedService(item.enclosureUrl) || closedService(item.image) || closedService(item.feedImage));
 }
 
+/**
+ * Whether a saved song cannot play because its host closed: the rule of
+ * `itemOnClosedHost`, but a song whose FILE is known and on an open host plays, and an
+ * album that moved can still name its old cover. Add songs leaves these out.
+ */
+export function songCannotPlay(item: { enclosureUrl?: string; image?: string; feedImage?: string }): boolean {
+  return item.enclosureUrl ? !!closedService(item.enclosureUrl) : itemOnClosedHost(item);
+}
+
 /** Lower-case, `&` → `and`, every non-alphanumeric run → one space, trimmed.
  *  `Mr. Videoman` and `Mr Videoman` are the same album on two hosts. */
 export function normTitle(s: string | null | undefined): string {

@@ -9,12 +9,15 @@
 // A SWITCH IS A NAME AND ON OR OFF. Never a value, and a secret has no row. A row says what
 // the site DOES, so one that needs a secret to work (the podping) is OFF without it.
 import { COMMUNITY_FEEDS_ON, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
-import { CLIPS_ON } from '@/lib/clips-flag';
+import { CLIPS_ON, CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { communityStoreConfigured, listBans, listPlaylists } from '@/lib/community/store';
 import { adminPiStates, piNotifyOn } from '@/lib/community/pi-notify';
 import { podpingTarget } from '@/lib/community/podping-notify';
 import { adminListClips } from '@/lib/community/clip-store';
+import { collectAdminList } from '@/lib/community/collect';
+import { collectSwitches } from '@/lib/community/collect-rules';
+import { adminCollecting } from '@/lib/admin-gate';
 import { ircGatewayOk } from '@/lib/irc/shows';
 import type { AdminSectionId } from '@/lib/admin-sections';
 
@@ -40,16 +43,35 @@ export interface AdminOverview {
 }
 
 function switches(): AdminSwitch[] {
+  const collect = collectSwitches(process.env);
   return [
     { name: 'NEXT_PUBLIC_COMMUNITY_PLAYLISTS', what: 'Playlist maker and Community playlists', on: COMMUNITY_PLAYLISTS_ON },
     { name: 'COMMUNITY_FEEDS', what: 'Playlist feeds for other apps', on: COMMUNITY_FEEDS_ON },
     { name: 'COMMUNITY_PI_NOTIFY', what: 'Tell Podcast Index about a playlist', on: piNotifyOn() },
     { name: 'COMMUNITY_PODPING', what: 'Send a podping about a playlist', on: podpingTarget() !== null },
     { name: 'NEXT_PUBLIC_NOSTR_PLAYLISTS', what: 'Nostr-only playlists', on: NOSTR_PLAYLISTS_ON },
+    { name: 'COMMUNITY_COLLECT_LISTS', what: 'Find playlists in the lists of other sites', on: collect.lists },
+    { name: 'COMMUNITY_COLLECT_POINTERS', what: 'Find playlists by Nostr pointers', on: collect.pointers },
+    { name: 'COMMUNITY_COLLECT_PODPING', what: 'Find playlists by podpings', on: collect.podping },
     { name: 'NEXT_PUBLIC_CLIPS', what: 'Listener clips', on: CLIPS_ON },
+    { name: 'NEXT_PUBLIC_CLIP_EVENTS', what: 'Send clips to Nostr', on: CLIP_EVENTS_ON },
     { name: 'NEXT_PUBLIC_IRC_GATEWAY_URL', what: 'IRC chat on live shows', on: ircGatewayOk(process.env.NEXT_PUBLIC_IRC_GATEWAY_URL) },
     { name: 'NEXT_PUBLIC_STREAM_RECEIPTS', what: 'Streaming receipts on Nostr', on: process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1' },
   ];
+}
+
+/**
+ * The found playlists that wait, or null after `FOUND_WAIT_MS`: a cold search reads every
+ * source for up to 40 s, and the overview must not. The search goes on, and the next
+ * opening of the page finds its answer.
+ */
+const FOUND_WAIT_MS = 8_000;
+async function foundWaiting(): Promise<number | null> {
+  const late = new Promise<null>((done) => { setTimeout(() => done(null), FOUND_WAIT_MS).unref?.(); });
+  const list = collectAdminList();
+  list.catch(() => {});
+  const got = await Promise.race([list, late]);
+  return got && got.finds.filter((f) => f.state === 'pending' || f.state === 'contested').length;
 }
 
 /** One read's count, or null when it failed. */
@@ -67,6 +89,7 @@ export async function adminOverview(): Promise<AdminOverview> {
   const counts: Promise<AdminCount>[] = [];
   const add = (section: AdminSectionId, what: string, needsYou: boolean, read: () => Promise<number | null>) =>
     counts.push(count(what, read).then((n) => ({ section, what, n, needsYou })));
+  if (adminCollecting()) add('found', 'found playlists that wait for a yes', true, foundWaiting);
   if (COMMUNITY_PLAYLISTS_ON && store) {
     add('not-in-pi', 'playlists not in Podcast Index', true, async () => (await adminPiStates(200))?.filter((s) => !s.piFeedId).length ?? null);
     add('playlists', 'playlists made here', false, async () => (await listPlaylists({ limit: 200 })).length);

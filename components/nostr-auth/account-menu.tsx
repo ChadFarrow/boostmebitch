@@ -14,7 +14,10 @@ import { ProfileEditor } from '../profile-editor';
 import { ThemeMenuRow } from '../theme-toggle';
 import { SpamMenuRow } from '../spam-toggle';
 import { NewBadgeMenuRow } from '../new-badge-toggle';
-import { MenuRowFrame, RowChevron } from '../menu-row';
+import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
+import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
+import { useNostrSend } from '@/lib/use-nostr-send';
+import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { BugIcon, ScissorsIcon, SignOutIcon } from '../icons';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
@@ -281,14 +284,42 @@ function MenuRow({
  * record" is the switch's own title ("Public record of my streaming
  * payments"), one name for one thing.
  */
-function postingSummary(identity: unknown): string {
+function postingSummary(identity: NostrIdentity): string {
   const boosts = !storage.shareNostr.get()
     ? 'not posted'
     : storage.shareNostrAs.get() === 'site' ? 'anonymous' : 'my feed';
   const receipts = !storage.streamReceipts.get()
     ? ''
     : receiptsWithheld(identity) === 'none' ? ' · streaming record on' : ' · streaming record on, not published';
-  return `Boosts: ${boosts}${receipts}`;
+  // Each "Also send to Nostr" type that is ON, by its own label ("playlists on").
+  const sends = NOSTR_SEND_TYPES.filter((x) => maySendToNostr(x.id, identity.npub)).map((x) => ` · ${x.label.toLowerCase()} on`).join('');
+  return `Boosts: ${boosts}${receipts}${sends}`;
+}
+
+/**
+ * One "Also send to Nostr" switch (lib/nostr-send.ts): the same value as the box beside
+ * that type's SAVE (`useNostrSend`), so a change here shows in an open form at once.
+ */
+// A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
+// most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
+const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clips: <ScissorsIcon /> };
+
+function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
+  const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
+  return (
+    <MenuRowFrame
+      id={`send-${type.id}`}
+      role="menuitemcheckbox"
+      checked={on}
+      onClick={() => setOn(!on)}
+      data={{ 'data-nostr-send': type.id }}
+      glyph={SEND_ICONS[type.id] ?? type.glyph}
+      label={type.label}
+      value={`${on ? type.sends : 'Off: saved on this site only.'}${visitOnly ? ' This visit only: this browser did not keep it.' : ''}`}
+      valueWarn={visitOnly}
+      trailing={<OnOffBox on={on} />}
+    />
+  );
 }
 
 /**
@@ -316,6 +347,7 @@ function PostingScreen({
   onWallet: () => void;
 }) {
   const { shareNostr, setShareNostr, shareAs, setShareAs } = useSharePicker(identity);
+  const sendTypes = NOSTR_SEND_TYPES.filter((x) => x.offered);
   const { mode, mounted } = useFavoritesMode();
   const favorites = !mounted ? null : mode ? FAVORITES_MODE_LABEL[mode] : 'Not chosen yet';
   // NWC is the one rail whose backup is a choice (the checkbox on its Wallet
@@ -341,15 +373,38 @@ function PostingScreen({
       />
       <p className="text-[11px] text-muted mt-1.5">
         The boost window shows the same choice. A change there changes it here.
+        On a live stream, “My feed” also posts the boost as a line in the stream&apos;s chat.
       </p>
       <StreamReceipts recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
+      {/* "Also send to Nostr" (Chad, 2026-12-20): what a SAVE on this site may also send.
+          Off until the person turns it on; the box beside that SAVE is the same value. Only
+          the types this build can send (lib/nostr-send.ts), so none on a site without them. */}
+      {sendTypes.length > 0 && (
+        <>
+          <p className="text-[11px] uppercase tracking-widest text-muted mt-4 mb-1.5">Also send to Nostr</p>
+          <p className="text-[11px] text-muted mb-1">
+            What you save stays on this site. When a switch is on, it also goes to Nostr, signed with your key. The box “Also send to Nostr” beside SAVE is the same switch.
+          </p>
+          <div className="border-t border-bone/15">
+            {sendTypes.map((x) => <NostrSendRow key={x.id} type={x} npub={identity.npub} />)}
+          </div>
+        </>
+      )}
       <p className="text-[11px] uppercase tracking-widest text-muted mt-4 mb-1.5">Your data on Nostr</p>
       <div className="border-t border-bone/15">
         <MenuRow id="favorites" glyph="♡" label="Favorites list" value={favorites} onClick={onFavorites} />
         <MenuRow id="wallet-backup" glyph="⚡" glyphClass="text-bolt" label="Wallet backup" value={backup} onClick={onWallet} />
       </div>
+      {/* The check of 2026-12-20 (docs/nostr.md, "What this app signs, and who asked"):
+          these go out after a change the person made, with no second press. */}
+      <p className="text-[11px] text-muted mt-2" data-posting-by-itself>
+        These go out by themselves, a moment after a change you make: your favorites list
+        (as chosen above), your mute list, app settings such as the last wallet you paid
+        with (encrypted), and a Spark wallet&apos;s backup (encrypted).
+      </p>
       <p className="text-[11px] text-muted mt-2">
-        LIKE, comments and zaps are public each time you press them.
+        Everything else goes out only when you press it, and is public: likes, replies,
+        reposts, follows, zaps, chat messages{CLIP_EVENTS_ON ? ', a clip you send to Nostr' : ''} and profile edits.
       </p>
     </div>
   );
