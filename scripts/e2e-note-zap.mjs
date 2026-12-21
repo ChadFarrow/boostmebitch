@@ -29,8 +29,24 @@
 //      the dialog says "⚡ NO WALLET — CONNECT ONE" and Send stays off. That
 //      button opens the wallet modal, its WebLN row picks the extension, and
 //      Send arms. Nothing is asked for an invoice. The button is at least 24x24
-//      (WCAG 2.5.8) and the page does not overflow at 390 px. E2E_SHOTS=<dir>
-//      also saves the dialog at phone and desktop width, dark and light.
+//      (WCAG 2.5.8) and the page does not overflow at 390 px.
+//   5. The signer DENIES the zap request: nothing is asked for an invoice,
+//      nothing reaches the wallet, the dialog says so once in the quiet colour
+//      ("Not sent: your signer did not sign the zap request …"), not as a red
+//      failure, and Send arms again. One press asks the signer once.
+//   6. The signer NEVER answers: Send reads "asking your signer…", Escape
+//      closes the dialog, and the signature that arrives AFTER the close pays
+//      nothing — no invoice request, no invoice to the wallet. 6b closes with
+//      the × instead, which was live before too: before 2026-12-20 it left the
+//      zap running, so a late approval paid a zap whose dialog was gone.
+//      6c closes earlier, while the address is looked up: the signer is not
+//      asked at all. 6d has no close: the reader goes to another page of the app
+//      and the dialog goes with the note card. The late signature pays nothing.
+//   7. A zap that is paid AFTER its dialog was closed does not close the dialog
+//      that the reader opened next on the same note.
+//
+// E2E_SHOTS=<dir> also saves the dialog of 4, 5 and 6 at phone and desktop
+// width, dark and light.
 //
 // NO SATS MOVE AND NOTHING REACHES A PUBLIC RELAY OR LNURL SERVER:
 //   - every relay socket the page opens is redirected to a LOCAL relay, which
@@ -89,6 +105,9 @@ const lud06Note = put(lud06Author, 1, 'e2e boost note for the long lud06 zap', b
 
 // ---- the stub LNURL server -----------------------------------------------------
 const callbacks = [];
+// Section 6c: the address lookup waits on this until the test lets it go.
+let lookupGate = null;
+let lookups = 0;
 const proxyHits = [];
 const ZAPPER = getPublicKey(generateSecretKey());
 const payRequest = (name) => ({
@@ -115,7 +134,7 @@ page.on(async (m) => {
   let status = 200;
   let body;
   if (u.hostname === STUB) {
-    if (u.pathname === `/.well-known/lnurlp/${LUD16_NAME}`) body = payRequest('lud16');
+    if (u.pathname === `/.well-known/lnurlp/${LUD16_NAME}`) { lookups += 1; await lookupGate; body = payRequest('lud16'); }
     else if (u.pathname === '/lnurlp/an-older-profile-with-only-a-lud06') body = payRequest('lud06');
     else if (u.pathname.startsWith('/cb/')) {
       callbacks.push(request.url);
@@ -134,17 +153,32 @@ page.on(async (m) => {
 });
 
 // The signer: the viewer's key behind a NIP-07 `window.nostr`, signed in Node.
+// `zapSign` (sections 5 and 6) changes what it does with a kind:9734 only:
+// 'deny' rejects it as an extension does, 'hold' answers nothing until
+// `releaseHeld()` signs it late.
+let zapSign = 'sign';
+const zapSignCalls = [];
+const held = [];
+const answer = (rid, r) => js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify(r)})`).catch(() => {});
+const releaseHeld = async () => {
+  for (const { rid, tmpl } of held.splice(0)) await answer(rid, { out: finalizeEvent(tmpl, viewer.sk), err: null });
+};
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
   const { rid, fn, args } = JSON.parse(m.params.payload);
+  if (fn === 'signEvent' && args[0]?.kind === 9734) {
+    zapSignCalls.push(zapSign);
+    if (zapSign === 'deny') return answer(rid, { out: null, err: 'User rejected' });
+    if (zapSign === 'hold') { held.push({ rid, tmpl: args[0] }); return; }
+  }
   let out, err = null;
   try {
     if (fn === 'getPublicKey') out = viewer.pk;
     else if (fn === 'signEvent') out = finalizeEvent(args[0], viewer.sk);
     else err = `no such method ${fn}`;
   } catch (e) { err = String(e?.message ?? e); }
-  await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
+  await answer(rid, { out, err });
 });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   try { if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); } catch {}
@@ -164,7 +198,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     try { if (localStorage.getItem('e2e:unpicked') !== '1') localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}
     window.webln = {
       enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e stub' } }), getBalance: async () => ({ balance: 0 }),
-      sendPayment: async (pr) => { window.__invoices.push(pr); return { preimage: 'ab'.repeat(32) }; },
+      sendPayment: async (pr) => { window.__invoices.push(pr); await window.__walletGate; return { preimage: 'ab'.repeat(32) }; },
     };
     // Every relay socket goes to the local relay. The dev server's own socket stays.
     const Real = window.WebSocket;
@@ -255,22 +289,7 @@ console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to th
   t.ok('the NO WALLET button is at least 24x24 (WCAG 2.5.8)', box.w >= 24 && box.h >= 24, JSON.stringify(box));
   const fit = JSON.parse(await js(`JSON.stringify({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth })`));
   t.ok('the page does not overflow at 390 px', fit.scroll <= fit.client, JSON.stringify(fit));
-  if (process.env.E2E_SHOTS) {
-    const dir = process.env.E2E_SHOTS;
-    mkdirSync(dir, { recursive: true });
-    for (const theme of ['dark', 'light']) {
-      await js(`(() => { if (${JSON.stringify(theme)} === 'light') document.documentElement.setAttribute('data-theme', 'light'); else document.documentElement.removeAttribute('data-theme'); return 1; })()`);
-      for (const [name, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
-        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
-        await wait(500);
-        const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
-        writeFileSync(`${dir}/zap-no-wallet-${name}${theme === 'light' ? '-light' : ''}.png`, Buffer.from(data, 'base64'));
-      }
-    }
-    await js(`(() => { document.documentElement.removeAttribute('data-theme'); return 1; })()`);
-    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await wait(300);
-  }
+  await shots('zap-no-wallet');
   await js(`${noWallet}.click()`);
   const TOP = `[...document.querySelectorAll('[role=dialog]')].at(-1)`;
   t.ok('the button opens the wallet modal over the dialog', await waitFor(`document.querySelectorAll('[role=dialog]').length === 2`, 8000));
@@ -286,6 +305,164 @@ console.log('--- 4. no wallet picked: Send stays off, and the dialog leads to th
     `opacity ${await js(`getComputedStyle(${sendBtn}).opacity`)}`);
   t.equal('nothing asked for an invoice', callbacks.length - before, 0);
   await js(`localStorage.removeItem('e2e:unpicked'); 1`);
+}
+
+/** E2E_SHOTS=<dir>: the page as it stands, at phone and desktop width, dark and light. */
+async function shots(name) {
+  const dir = process.env.E2E_SHOTS;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  for (const theme of ['dark', 'light']) {
+    await js(`(() => { if (${JSON.stringify(theme)} === 'light') document.documentElement.setAttribute('data-theme', 'light'); else document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+    for (const [size, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+      await wait(500);
+      const fit = JSON.parse(await js(`JSON.stringify({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth })`));
+      t.ok(`${name} at ${size} width, ${theme}: no sideways scroll`, fit.scroll <= fit.client, JSON.stringify(fit));
+      const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
+      writeFileSync(`${dir}/${name}-${size}${theme === 'light' ? '-light' : ''}.png`, Buffer.from(data, 'base64'));
+    }
+  }
+  await js(`(() => { document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await wait(300);
+}
+
+const openZap = async () => {
+  await send('Page.navigate', { url: `${APP}/npub/${lud16Author.npub}` });
+  t.ok('the boost note shows, with ⚡ zap', await waitFor(ZAP_ACTION, 45000));
+  t.ok('⚡ zap opens the dialog', (await js(`(() => { ${ZAP_ACTION}.click(); return 1; })()`)) && await waitFor(zapDialog, 8000));
+  const sendBtn = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Send 100 sats')`;
+  t.ok('Send arms', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 8000), await js(`${zapDialog}?.innerText`));
+  return sendBtn;
+};
+
+console.log('--- 5. the signer DENIES the zap request ---');
+{
+  zapSign = 'deny';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`${sendBtn}?.click()`);
+  const NOT_SIGNED = `${zapDialog}?.querySelector('[data-zap-not-signed]')`;
+  t.ok('the dialog says it was not sent', await waitFor(NOT_SIGNED, 10000), await js(`${zapDialog}?.innerText`));
+  const said = await js(`${NOT_SIGNED}?.textContent ?? ''`);
+  console.log(`        says: ${said}`);
+  t.ok('...that the signer did not sign, in its words, and that nothing was paid',
+    /did not sign the zap request/.test(said) && /User rejected/.test(said) && /nothing was paid/.test(said), said);
+  t.ok('...in the quiet colour, with no red failure line', !(await js(`!!${zapDialog}?.querySelector('.text-red-400')`)));
+  await shots('zap-denied');
+  t.equal('nothing asked for an invoice', callbacks.length - before, 0);
+  t.equal('nothing reached the wallet', await js('window.__invoices'), []);
+  t.equal('one press asked the signer once', zapSignCalls.length, 1);
+  t.ok('Send arms again', await waitFor(`${sendBtn} && !${sendBtn}.disabled`, 5000));
+  await wait(3000);
+  t.equal('...and nothing asked the signer again on its own', zapSignCalls.length, 1);
+}
+
+console.log('--- 6. the signer NEVER answers: the dialog closes, a late signature pays nothing ---');
+{
+  zapSign = 'hold';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`${sendBtn}?.click()`);
+  const asking = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'asking your signer…')`;
+  t.ok('Send reads "asking your signer…"', await waitFor(asking, 8000), await js(`${zapDialog}?.innerText`));
+  t.equal('...and a screen reader is told the same', await js(`${zapDialog}?.querySelector('[data-zap-status]')?.textContent`), 'Asking your signer…');
+  t.equal('the signer was asked', zapSignCalls.length, 1);
+  await shots('zap-asking');
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  t.ok('Escape closes the dialog while the signer is asked', await waitFor(`!${zapDialog}`, 5000));
+  // The user approves in their signer after closing: the signature arrives.
+  await releaseHeld();
+  await wait(4000);
+  t.equal('the late signature asked for no invoice', callbacks.length - before, 0);
+  t.equal('...and nothing reached the wallet', await js('window.__invoices'), []);
+}
+
+console.log('--- 6b. the same, closed with the × ---');
+{
+  // The × was always live (ModalShell), so this is the close that reached the
+  // fault: before 2026-12-20 it closed the dialog and the zap went on, and the
+  // late signature below asked for an invoice and paid it.
+  zapSign = 'hold';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`${sendBtn}?.click()`);
+  let asked = false;
+  for (let i = 0; i < 32 && !asked; i += 1) { asked = zapSignCalls.length === 1; if (!asked) await wait(250); }
+  t.ok('the signer is asked', asked);
+  await js(`(() => { ${zapDialog}?.querySelector('button[aria-label="Close"]')?.click(); return 1; })()`);
+  t.ok('the × closes the dialog', await waitFor(`!${zapDialog}`, 5000));
+  await releaseHeld();
+  await wait(4000);
+  t.equal('the late signature asked for no invoice', callbacks.length - before, 0);
+  t.equal('...and nothing reached the wallet', await js('window.__invoices'), []);
+}
+
+const until = async (test, ms = 8000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await wait(100)) if (test()) return true;
+  return false;
+};
+const CLOSE = `(() => { ${zapDialog}?.querySelector('button[aria-label="Close"]')?.click(); return 1; })()`;
+
+console.log('--- 6c. closed while the address is looked up: the signer is not asked ---');
+{
+  zapSign = 'sign';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  let letGo;
+  lookupGate = new Promise((r) => { letGo = r; });
+  lookups = 0;
+  await js(`${sendBtn}?.click()`);
+  t.ok('the address is looked up', await until(() => lookups === 1));
+  t.equal('...and the signer is not asked yet', zapSignCalls.length, 0);
+  await js(CLOSE);
+  t.ok('the × closes the dialog', await waitFor(`!${zapDialog}`, 5000));
+  letGo();
+  lookupGate = null;
+  await wait(4000);
+  t.equal('the signer was not asked for the closed zap', zapSignCalls.length, 0);
+  t.equal('nothing asked for an invoice', callbacks.length - before, 0);
+}
+
+console.log('--- 6d. the dialog goes away with its page, and nobody pressed close ---');
+{
+  zapSign = 'hold';
+  zapSignCalls.length = 0;
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`window.__samePage = 1; ${sendBtn}?.click()`);
+  t.ok('the signer is asked', await until(() => zapSignCalls.length === 1));
+  t.ok('a link of the app is on the page', await js(`(() => { const a = document.querySelector('a[href="/"]'); a?.click(); return !!a; })()`));
+  t.ok('the page changes, and the dialog goes with it', await waitFor(`location.pathname === '/' && !${zapDialog}`, 60000));
+  t.equal('...with no reload, so the zap could have gone on', await js('window.__samePage'), 1);
+  await releaseHeld();
+  await wait(4000);
+  t.equal('the late signature asked for no invoice', callbacks.length - before, 0);
+  t.equal('...and nothing reached the wallet', await js('window.__invoices'), []);
+  zapSign = 'sign';
+}
+
+console.log('--- 7. a payment that ends after its dialog was closed ---');
+{
+  const before = callbacks.length;
+  const sendBtn = await openZap();
+  await js(`window.__walletGate = new Promise((r) => { window.__walletPays = r; }); ${sendBtn}?.click()`);
+  t.ok('the invoice is with the wallet', await waitFor(`window.__invoices.length === 1`, 10000));
+  await js(CLOSE);
+  t.ok('the × closes the dialog', await waitFor(`!${zapDialog}`, 5000));
+  await js(`${ZAP_ACTION}.click()`);
+  t.ok('⚡ zap opens a new dialog on the same note', await waitFor(zapDialog, 8000));
+  await js(`window.__walletPays(); 1`);
+  await wait(5000);
+  t.ok('the first zap is paid, and the new dialog stays open', await js(`!!${zapDialog}`));
+  t.equal('one invoice request', callbacks.length - before, 1);
+  t.equal('one payment', await js('window.__invoices.length'), 1);
 }
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);

@@ -775,6 +775,15 @@ that one surface, and — see the next section — anchored under the account bu
 while the menu is CLOSED, which is the only one of the three a page-load restore
 can reach.
 
+**The boost panel's own stop ends the re-issues too.** While a boost note is
+signed, the `publishing` panel's stop control aborts the note (`unlessStopped`)
+AND calls `cancelBunkerApprovalWait()`. Before 2026-12-20 it aborted only the
+await: the panel moved on, but `withApprovalWait` kept re-issuing `sign_event`
+behind it for the rest of its 90 s, so the signer showed new prompts for a note
+the user had already given up. The zap dialog's close does the same
+(`docs/money-boosts.md`). The payment is never touched: the boost has paid
+before the note is signed (invariant: Lightning before Nostr).
+
 **No `check:*` can pin the re-issue itself** — `bunker.ts` imports
 `nostr-tools` and touches browser globals. `scripts/e2e-mutes.mjs` scenarios
 **5d** and **5e** are the proof instead, against a real NIP-46 stub: 5d denies
