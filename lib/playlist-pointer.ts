@@ -14,7 +14,9 @@
 // THE SAME FILE IS ON `main` AND ON `ui-batch`, byte for byte (plan "playlist
 // directory and the Nostr update signal", PRs 4 and 6): the collector on main and
 // the pointer writer on ui-batch both read pointers, and a second copy of the
-// trust rule would drift. Change both, or neither.
+// trust rule would drift. Change the pointer or the trust part on both, or not at
+// all. The songs form may go to ui-batch first, and reaches main with the batch, as
+// both tag orders did (2026-12-21): nothing on main reads `songs`.
 //
 // BMB's Nostr-only playlists keep their own, wider reader
 // (`parsePlaylistEvent`, lib/nostr/playlist-event.ts): it applies BMB's text caps.
