@@ -6,17 +6,17 @@
 //   APP_URL=http://127.0.0.1:3019 npm run e2e:accountmenu -- --headed --keep
 //
 // ASKED FOR (Chad, 2026-12-05, on the design canvas "BMB menu cleanup"): the
-// menu as rows, not buttons; one new screen, "Posting to Nostr", that lists
+// menu as rows, not buttons; one new screen, "Nostr settings", that lists
 // everything this app posts in the user's name; muted accounts and the keys one
 // level down; "no option goes away".
 //
 // WHAT IT PINS:
-//   1. The first screen: the header, then a row per thing — Posting to Nostr
+//   1. The first screen: the header, then a row per thing — Nostr settings
 //      (with its value), the three switches (spam, New count, theme) in place,
 //      Report a bug, Sign out. No Muted accounts row with no mutes, and no
 //      Keys row when neither of its two applies. Every row is at least 44px
 //      tall, the screen rows 52px.
-//   2. Posting to Nostr: the three-way boost choice writes the SAME keys the
+//   2. Nostr settings: the three-way boost choice writes the SAME keys the
 //      boost modals read (`bmb:share_nostr`, `bmb:share_nostr_as`); the
 //      receipts switch is here; its "Nothing is published while …" notice
 //      follows the choice on the SAME screen at once (`recheck`); the totals
@@ -48,7 +48,7 @@
 // least 52px, and an ON/OFF box in the Nostr colour where it has one; the
 // header carries the "NOSTR ACCOUNT" stamp; a row's hover colour shows only
 // where the device can hover (iOS keeps :hover on the last tapped element);
-// the receipts switches are magenta on "Posting to Nostr" and yellow in the
+// the receipts switches are magenta on "Nostr settings" and yellow in the
 // wallet, and each is named by its own title.
 //
 // PARKED RECEIPTS (Chad, 2026-12-06: "just remove it from the UI and stuff, but
@@ -213,7 +213,9 @@ await signedIn();
 t.ok('the menu opens', await openMenu());
 t.equal('its rows, in order (no mutes, no keys row)', await rows(),
   ['all-favorites', 'fav-privacy', 'fav-tools', 'posting', 'spam', 'new-badge', 'theme', 'bug', 'signout']);
-t.equal('Posting to Nostr says where boosts go', await rowValue('posting'), 'Boosts: my feed');
+// The row names each switch the build has, so the middle part follows the server's flags.
+const posting = async () => (await rowValue('posting') ?? '').replace(/ · (playlists|clips) off/g, '');
+t.equal('Nostr settings says where boosts go, and both sync switches', await posting(), 'Boosts: my feed · mutes on · settings on');
 const sw = JSON.parse(await js(`JSON.stringify({
   spam: !!${inMenu('[data-spam-setting]')},
   badge: !!${inMenu('[data-new-badge-setting]')},
@@ -267,7 +269,7 @@ t.ok('a spam switch press does not close the menu', await pressAt(inMenu('[data-
 await pressAt(inMenu('[data-spam-setting]')); // back to on
 
 // ---------------------------------------------------------------------------
-console.log('\n2. Posting to Nostr');
+console.log('\n2. Nostr settings');
 if (!RECEIPTS) {
   // PARKED (Chad, 2026-12-06): a listener who opted in before the park. The
   // stored choice is kept (Chad, 2026-12-12) but not read: the row must not
@@ -275,13 +277,13 @@ if (!RECEIPTS) {
   await closeMenu();
   await signedIn({ extra: { 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1' } });
   await openMenu();
-  t.equal('parked: the Posting row says only the boost choice', await rowValue('posting'), 'Boosts: my feed');
+  t.equal('parked: the row says nothing of a streaming record', await posting(), 'Boosts: my feed · mutes on · settings on');
   await wait(1000);
   t.ok('parked: the stored opt-in is kept',
     await js(`localStorage.getItem('bmb:stream_receipts') === '1' && localStorage.getItem('bmb:stream_summaries') === '1'`));
 }
 await pressAt(inMenu('[data-menu-row="posting"]'));
-t.ok('the screen opens with its title', await until(`!!${inMenu('[data-menu-screen="posting"]')} && /Posting to Nostr/.test(${MENU}.querySelector('h4')?.textContent ?? '')`, 3000));
+t.ok('the screen opens with its title', await until(`!!${inMenu('[data-menu-screen="posting"]')} && /Nostr settings/.test(${MENU}.querySelector('h4')?.textContent ?? '')`, 3000));
 t.ok('"← Account" has the focus', await until(`document.activeElement?.hasAttribute?.('data-menu-back')`, 2000));
 const pick = (label) => `[...(${MENU}?.querySelectorAll('button[aria-pressed]') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 t.equal('the three choices, My feed pressed',
@@ -305,11 +307,11 @@ if (RECEIPTS) {
   t.ok('the totals text says one lookup lists everyone who streamed to a show',
     await js(`${screenText}.includes('One lookup also lists everyone who streamed to that show')`));
   await wait(400); // the track's colour fades in over 150ms
-  t.equal('on "Posting to Nostr" the switch is magenta, a Nostr setting',
+  t.equal('on "Nostr settings" the switch is magenta, a Nostr setting',
     await js(`getComputedStyle(${inMenu('[data-receipts-switch] [data-switch-track]')}).borderColor`), NOSTR);
   t.ok('…with no "Nothing is published" notice on My feed', !(await js(`/Nothing is published/.test(${MENU}.textContent)`)));
 } else {
-  t.equal('parked: no receipts or totals switch on Posting to Nostr', await js(`${receipts}.length`), 0);
+  t.equal('parked: no receipts or totals switch on Nostr settings', await js(`${receipts}.length`), 0);
   t.ok('parked: no receipts words either', !(await js(`/Public record of my streaming payments|Nothing is published/.test(${MENU}.textContent)`)));
 }
 await pressAt(pick('Anonymous'));
@@ -332,10 +334,20 @@ if (RECEIPTS) {
   t.ok('the totals switch writes bmb:stream_summaries', await until(`localStorage.getItem('bmb:stream_summaries') === '1'`, 3000));
 }
 t.equal('the Favorites row names the mode in the control\'s words', await rowValue('favorites'), 'Not on Nostr');
-t.equal('the Wallet backup row has no value with no NWC wallet', await rowValue('wallet-backup'), null);
+t.equal('the two wallet backup rows say what is true with no wallet here', [await rowValue('spark-backup'), await rowValue('nwc-backup')],
+  ['No Spark wallet is open on this device. Opens the wallet.', 'No NWC wallet is connected on this device. Opens the wallet.']);
+const settingRows = JSON.parse(await js(`JSON.stringify([...${MENU}.querySelectorAll('[data-menu-screen="posting"] [data-menu-row]')].map((b) => [b.dataset.menuRow, b.querySelector('[data-row-note]')?.textContent ?? null]))`));
+t.equal('every row names its default', settingRows.filter(([id]) => !id.startsWith('send-')), [
+  ['favorites', 'Default: asked at your first favorite'], ['sync-mutes', 'Default: on'], ['sync-settings', 'Default: on'],
+  ['spark-backup', 'Default: on'], ['nwc-backup', 'Default: off'], ['list-unlock', 'Default: on for a browser extension']]);
+t.ok('...the types this build can send too, off', settingRows.filter(([id]) => id.startsWith('send-')).every(([, n]) => n === 'Default: off'));
+t.ok('the screen says the choices are for this device', await js(`/for this device/.test(${MENU}.textContent)`));
+t.ok('it never says Block', !(await js(`/\\bblock/i.test(${MENU}.textContent)`)));
+const small = JSON.parse(await js(`JSON.stringify([...${MENU}.querySelectorAll('button')].map((b) => [b.textContent.trim().slice(0, 24), Math.round(b.getBoundingClientRect().width), Math.round(b.getBoundingClientRect().height)]).filter(([, w, h]) => w < 24 || h < 24))`));
+t.equal('every control is 24 x 24 or more', small, []);
 await pressAt(inMenu('[data-menu-back]'));
 t.ok('back: the first screen, focus on the Posting row', await until(`document.activeElement?.dataset?.menuRow === 'posting'`, 2000));
-t.equal('…whose value now names what changed', await rowValue('posting'), RECEIPTS ? 'Boosts: my feed · streaming record on' : 'Boosts: my feed');
+t.equal('…whose value now names what changed', await posting(), `Boosts: my feed${RECEIPTS ? ' · streaming record on' : ''} · mutes on · settings on`);
 if (RECEIPTS) {
   // A row value is a claim: with Anonymous, receipts are on and none publish.
   await pressAt(inMenu('[data-menu-row="posting"]'));
@@ -344,7 +356,7 @@ if (RECEIPTS) {
   await until(`/Nothing is published while boosts are set to Anonymous/.test(${MENU}.textContent)`, 3000);
   await pressAt(inMenu('[data-menu-back]'));
   t.equal('with Anonymous, the row says the record is on and not published, as the screen does',
-    await rowValue('posting'), 'Boosts: anonymous · streaming record on, not published');
+    await posting(), 'Boosts: anonymous · streaming record on, not published · mutes on · settings on');
   await pressAt(inMenu('[data-menu-row="posting"]'));
   await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
   await pressAt(pick('My feed'));
@@ -355,7 +367,7 @@ await closeMenu();
 t.ok('a closed and opened menu starts on the first screen', await openMenu() && await js(`!!${inMenu('[data-menu-screen="main"]')}`));
 
 // ---------------------------------------------------------------------------
-console.log('\n3. The Favorites and Wallet backup rows leave the menu');
+console.log('\n3. The Favorites and wallet backup rows leave the menu');
 await pressAt(inMenu('[data-menu-row="posting"]'));
 await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
 await pressAt(inMenu('[data-menu-row="favorites"]'));
@@ -363,14 +375,16 @@ t.ok('Favorites list opens the "Your favorites" window and closes the menu',
   await until(`!!document.querySelector('[data-fav-settings]') && !${MENU}`, 5000));
 await js(`${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click()`);
 await until(NO_MODAL, 5000);
-await openMenu();
-await pressAt(inMenu('[data-menu-row="posting"]'));
-await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
-await pressAt(inMenu('[data-menu-row="wallet-backup"]'));
-t.ok('Wallet backup opens the wallet and closes the menu', await until(`!!document.querySelector('[role="dialog"]') && !${MENU}`, 5000));
-await wait(600);
-await js(`${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click()`);
-await until(NO_MODAL, 5000);
+for (const id of ['spark-backup', 'nwc-backup']) {
+  await openMenu();
+  await pressAt(inMenu('[data-menu-row="posting"]'));
+  await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
+  await pressAt(inMenu(`[data-menu-row="${id}"]`));
+  t.ok(`${id} opens the wallet and closes the menu`, await until(`!!document.querySelector('[role="dialog"]') && !${MENU}`, 5000));
+  await wait(600);
+  await js(`${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click()`);
+  await until(NO_MODAL, 5000);
+}
 
 // ---------------------------------------------------------------------------
 console.log('\n4. Muted accounts');
@@ -404,6 +418,7 @@ await pressAt(menuButton('/^ask me again instead$/i'));
 t.ok('…which clears the flag and says there is nothing to set', await until(`localStorage.getItem('bmb:list_unlock:${npub}') !== '1'
   && /Nothing to set here/.test(${MENU}?.textContent ?? '')`, 3000));
 await pressAt(inMenu('[data-menu-back]'));
+t.equal('…and the reading switch on "Nostr settings" is the same value', await js(`localStorage.getItem('bmb:list_unlock:${npub}')`), '0');
 t.ok('back: no Keys row', await until(`!!${inMenu('[data-menu-screen="main"]')} && !${inMenu('[data-menu-row="keys"]')}`, 3000));
 await closeMenu();
 
@@ -454,7 +469,7 @@ if (RECEIPTS) {
   t.ok('…and a press there turns it off', await until(`localStorage.getItem('bmb:stream_receipts') !== '1' && (${walletReceipts}).getAttribute('aria-checked') === 'false'`, 3000));
   await closeWallet();
   await openMenu();
-  t.equal('the Posting row says so', await rowValue('posting'), 'Boosts: my feed');
+  t.equal('the Nostr settings row says so', await posting(), 'Boosts: my feed · mutes on · settings on');
   await pressAt(inMenu('[data-menu-row="posting"]'));
   await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
   t.ok('…and its screen shows the same switch off', await js(`${receipts}[0]?.getAttribute('aria-checked') === 'false'`));
@@ -661,7 +676,7 @@ if (process.env.SHOTS) {
     writeFileSync(`${process.env.SHOTS}/${name}.png`, Buffer.from((s.result ?? s).data, 'base64'));
   }
   for (const theme of ['dark', 'light']) {
-    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1600, deviceScaleFactor: 2, mobile: true });
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 2000, deviceScaleFactor: 2, mobile: true });
     await signedIn({ mutes: [MUTE_A], extra: {
       [`bmb:list_unlock:${npub}`]: '1', 'bmb:stream_receipts': '1', ...(theme === 'light' ? { 'bmb:theme': 'light' } : {}),
     } });
@@ -672,6 +687,17 @@ if (process.env.SHOTS) {
       await pressAt(inMenu(`[data-menu-row="${screen}"]`));
       await until(`!!${inMenu('[data-menu-back]')}`, 3000);
       await shotOf(MENU, `menu-${theme}-${screen}`);
+      if (screen === 'posting') {
+        // Everything off, then the removal's answer and RESET's: the longest texts of the screen.
+        for (const id of ['sync-mutes', 'sync-settings', 'list-unlock']) await pressAt(inMenu(`[data-menu-row="${id}"]`));
+        await shotOf(MENU, `menu-${theme}-posting-off`);
+        await pressAt(inMenu('[data-settings-remove] button'));
+        await until(`!!${inMenu('[data-settings-remove="none"]')}`, 15000);
+        await shotOf(inMenu('[data-settings-remove]'), `menu-${theme}-posting-removed`);
+        await pressAt(inMenu('[data-nostr-reset]'));
+        await wait(300);
+        await shotOf(inMenu('[data-nostr-reset]').replace(/$/, '?.parentElement'), `menu-${theme}-posting-reset`);
+      }
       await pressAt(inMenu('[data-menu-back]'));
       await until(`!!${inMenu('[data-menu-screen="main"]')}`, 3000);
     }
@@ -707,6 +733,12 @@ if (process.env.SHOTS) {
   await openMenu();
   await until(`!!${inMenu('[data-menu-row="muted"]')}`, 15000);
   await shotOf(null, 'menu-dark-main-desktop');
+  await pressAt(inMenu('[data-menu-row="posting"]'));
+  await until(`!!${inMenu('[data-menu-back]')}`, 3000);
+  await shotOf(null, 'menu-dark-posting-desktop');
+  await js(`${inMenu('[data-menu-row="list-unlock"]')}.scrollIntoView({ block: 'end' })`);
+  await shotOf(null, 'menu-dark-posting-desktop-2');
+  await pressAt(inMenu('[data-menu-back]'));
   await pressAt(inMenu('[data-menu-row="fav-privacy"]'));
   await until(`!!document.querySelector('[data-fav-settings]')`, 5000);
   await shotOf(null, 'window-dark-desktop');

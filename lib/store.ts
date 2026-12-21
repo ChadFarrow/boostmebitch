@@ -1826,6 +1826,7 @@ export function muteJob(identity: NostrIdentity): MuteSaveJob {
     npub,
     pubkey,
     signedIn: () => useApp.getState().identity?.pubkey === pubkey,
+    syncOn: () => storage.nostrSync.on('mutes', npub),
     load: () => ({ saved: storage.muted.get(npub), edits: storage.muted.edits(npub), keptHere: storage.muted.keptHere(npub) }),
     store: (list, edits) => {
       // `at` says which version the saved list is, so it must not outlive a list that
@@ -1838,12 +1839,14 @@ export function muteJob(identity: NostrIdentity): MuteSaveJob {
     },
     keptHere: (kept) => {
       if (!storage.muted.setKeptHere(npub, kept)) warnMutesNotOnDisk();
+      if (!storage.nostrSync.on('mutes', npub)) return; // turned off meanwhile: no line about Nostr
       if (kept !== (useApp.getState().mutesKeptHere === pubkey)) useApp.setState({ mutesKeptHere: kept ? pubkey : null });
     },
     unsaved: (why) => {
       // A new object for each failed save, also for the same reason: the notice's
       // RETRY ends when it changes.
-      if (why) useApp.setState({ mutesUnsaved: { pubkey, why } });
+      // Nor a line about a save that the person turned off meanwhile.
+      if (why && storage.nostrSync.on('mutes', npub)) useApp.setState({ mutesUnsaved: { pubkey, why } });
       else if (useApp.getState().mutesUnsaved?.pubkey === pubkey) useApp.setState({ mutesUnsaved: null });
     },
   };

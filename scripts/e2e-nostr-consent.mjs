@@ -17,7 +17,7 @@
 // PARTS (each stands alone; --log prints the signer log of each flow)
 //   loads    opening each page signs nothing that goes to a relay
 //   maker    "Also send to Nostr" in the playlist form: off for a new user, remembered, the
-//            same value as the switch on "Posting to Nostr"; off sends nothing
+//            same value as the switch on "Nostr settings"; off sends nothing
 //   edit     an entry that is on Nostr already is named, and is updated or removed only by a press
 //   delete   DELETE removes the entry, also with the box off; a playlist never sent signs
 //            nothing, also when a relay does not answer
@@ -26,6 +26,13 @@
 //   boost    a refused boost note is not posted with the site's key, and is asked once
 //   lists    a mute this device holds and no relay does, refused: asked once, and once more on
 //            the next load; the muted key stays in the encrypted half
+//   syncmutes     the switch "Mute list": off = no read, no request to the signer, no event, and
+//                 MUTE still works here; on again = one event with every name of both; a second
+//                 account and a second device keep their own switch
+//   syncsettings  the switch "App settings": the same, REMOVE FROM NOSTR, and a new device's
+//                 favorites load with it off
+//   reading       "Open my private lists by themselves": its default per signer, off = no decrypt,
+//                 one value with "Keys & private lists"; RESET TO DEFAULTS sends nothing
 //   bunker   the same playlist save through a remote signer (NIP-46): one request per signature
 //   local    the key this app keeps on the device signs with no popup: our box is the only yes
 //   away     signed out, and the browser's own key: no box, no switch, nothing on a relay
@@ -55,9 +62,13 @@ const hex = (b) => Buffer.from(b).toString('hex');
 // `silent`: the relay takes a REQ of kind 32333 and never answers it.
 const state = { silent: false };
 const arrived = []; // every event the relay took, in order
+const reads = []; // what each REQ asked the relay for: '10000', '30078 boostmebitch:settings' …
 const relay = createRelay({
   port: 0, log: null, onEvent: (e) => { if (e.kind !== 24133) arrived.push(e); },
-  reqDelay: (filters) => (state.silent && filters.some((f) => f.kinds?.includes(PLAYLIST)) ? Infinity : 0),
+  reqDelay: (filters) => {
+    reads.push(...filters.flatMap((f) => (f.kinds ?? []).map((k) => [k, ...(f['#d'] ?? [])].join(' '))));
+    return state.silent && filters.some((f) => f.kinds?.includes(PLAYLIST)) ? Infinity : 0;
+  },
 });
 const RELAY = `ws://127.0.0.1:${await relay.ready}`;
 const tagOf = (e, n) => e?.tags.find((x) => x[0] === n)?.[1];
@@ -165,8 +176,9 @@ async function boot({ signer = 'nip07', extra = '' } = {}) {
     ${signer ? `localStorage.setItem('bmb:npub', ${JSON.stringify(user.npub)}); localStorage.setItem('bmb:signer', ${JSON.stringify(signer)});` : ''}
     ${extra}
     return 1; })()`);
-  calls.length = 0; arrived.length = 0; siteSigned.length = 0; refuse = () => false; state.silent = false;
+  forget(); siteSigned.length = 0; refuse = () => false; state.silent = false;
 }
+const forget = () => { calls.length = 0; arrived.length = 0; reads.length = 0; };
 const PUBLISH = `document.querySelector('[data-publish]')`;
 const BOX = `document.querySelector('[data-testid=nostr-send] input[type=checkbox]')`;
 const DONE = `document.getElementById('published-heading')`;
@@ -289,7 +301,7 @@ const PARTS = {
 
     // One value, two places.
     await openPosting();
-    t.equal('"Posting to Nostr" shows the same value', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'true');
+    t.equal('"Nostr settings" shows the same value', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'true');
     await click(SWITCH);
     t.equal('the switch off', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'false');
     t.equal('...unticks the open form at once', await js(`${BOX}?.checked`), false);
@@ -518,6 +530,200 @@ const PARTS = {
     t.equal('a load with nothing to send signs nothing', signs(), []);
   },
 
+  // ---- the switches of "Nostr settings" ---------------------------------------------------------
+  async syncmutes() {
+    const [THERE, SECRET, HERE] = ['a', 'b', 'c'].map(() => getPublicKey(generateSecretKey()));
+    const A = newUser(); const B = newUser(); user = A;
+    const seal = (who, tags) => nip44.v2.encrypt(JSON.stringify(tags), nip44.v2.utils.getConversationKey(who.sk, who.pk));
+    const seeded = (who) => finalizeEvent({ kind: 10000, created_at: Math.floor(Date.now() / 1000) - 3600, tags: [['p', THERE], ['word', 'spoiler']], content: seal(who, [['p', SECRET]]) }, who.sk);
+    for (const who of [A, B]) { const e = seeded(who); relay.events.set(e.id, e); }
+    const named = (e, who = A) => (e ? [...e.tags, ...JSON.parse(e.content ? nip44.v2.decrypt(e.content, nip44.v2.utils.getConversationKey(who.sk, who.pk)) : '[]')].map((x) => x[1]).sort() : null);
+    const newest = (who = A) => onRelay(10000, who.pk).sort((a, b) => b.created_at - a.created_at)[0];
+    const MUTES = `document.querySelector('[data-nostr-sync="mutes"]')`;
+    const isOn = () => js(`${MUTES}?.getAttribute('aria-checked') ?? null`);
+    const held = () => js(`(() => { const m = JSON.parse(localStorage.getItem('bmb:muted:${A.npub}') ?? 'null'); return m && [...m.publicPubkeys, ...m.privatePubkeys].length; })()`);
+    await boot({ extra: `localStorage.setItem('bmb:fav_privacy:${A.npub}', 'public');` });
+    await go('/listen'); await quiet(5000);
+    t.ok('on, the default: the list is read and opened', reads.includes('10000') && calls.includes('nip44.decrypt') && (await held()) === 2);
+    await openPosting();
+    t.equal('the row says ON, and its default', [await isOn(), await js(`${MUTES}?.querySelector('[data-row-note]')?.textContent`)], ['true', 'Default: on']);
+    forget();
+    await click(MUTES); await quiet(3000);
+    t.equal('OFF: the press itself reads, asks and sends nothing', [await isOn(), reads.filter((k) => k === '10000').length, asked(), arrived.length], ['false', 0, [], 0]);
+    await closeMenu();
+    forget();
+    await go(`/npub/${nip19.npubEncode(HERE)}`);
+    const MUTE = `document.querySelector('[data-block="${HERE}"]')`;
+    await waitFor(MUTE, 20000); await quiet(4000);
+    t.equal('a reload with it off: no read of the list, no decrypt', [reads.filter((k) => k === '10000').length, asked()], [0, []]);
+    await click(MUTE);
+    await waitFor(DIALOG, 5000);
+    t.ok('the question says the mute stays on this device', await js(`/kept on this device only/.test(${DIALOG}?.textContent ?? '') && !/updated too/.test(${DIALOG}?.textContent ?? '')`));
+    await click(buttonWith('/^mute$/i', DIALOG));
+    t.ok('MUTE works here at once', await waitFor(`document.querySelector('[data-blocked-notice]')`, 5000));
+    await quiet(5000);
+    note('MUTE with the switch off');
+    t.equal('...and the signer is asked nothing, no event goes out', [asked(), arrived.map((e) => e.kind)], [[], []]);
+    await go(`/npub/${nip19.npubEncode(HERE)}`);
+    t.ok('...and it holds after a reload', await waitFor(`document.querySelector('[data-blocked-notice]')`, 20000));
+    t.equal('the list on the relay is as it was', named(newest()), [THERE, SECRET, 'spoiler'].sort());
+    // Another app mutes one more person meanwhile.
+    const LATER = getPublicKey(generateSecretKey());
+    const later = finalizeEvent({ kind: 10000, created_at: Math.floor(Date.now() / 1000) - 60, tags: [['p', THERE], ['word', 'spoiler'], ['p', LATER]], content: seal(A, [['p', SECRET]]) }, A.sk);
+    relay.events.set(later.id, later);
+
+    // The other account of this browser has its own switch.
+    await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(B.npub)}); return 1; })()`);
+    user = B; forget();
+    await go('/listen'); await quiet(5000);
+    t.ok('account B on this device: still on, its list is read', reads.includes('10000') && calls.includes('nip44.decrypt'));
+    await openPosting();
+    t.equal('...and its row says ON', await isOn(), 'true');
+    await closeMenu();
+    await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(A.npub)}); return 1; })()`);
+    user = A; forget();
+    await go('/listen'); await quiet(4000);
+    await openPosting();
+    t.equal('back to A: still OFF, nothing read', [await isOn(), reads.filter((k) => k === '10000').length, arrived.length], ['false', 0, 0]);
+
+    forget();
+    await click(MUTES);
+    for (let i = 0; i < 80 && !arrived.length; i++) await wait(250);
+    await quiet(4000);
+    note('Mute list on again');
+    t.equal('ON again: one event', [arrived.map((e) => e.kind), signs()], [[10000], [10000]]);
+    t.equal('...it holds every name: there before, added by the other app, muted here', named(newest()), [THERE, SECRET, LATER, HERE, 'spoiler'].sort());
+    t.ok('...and the read came first', reads.includes('10000') && calls.indexOf('nip44.decrypt') < calls.indexOf('sign:10000'));
+
+    // A second device (a new profile): its own switch, at the default.
+    await boot(); await go('/listen'); await quiet(5000);
+    t.ok('a second device starts ON and gets the list', reads.includes('10000') && (await held()) === 4);
+    t.equal('...and signs nothing for that', signs(), []);
+  },
+
+  async syncsettings() {
+    newUser();
+    const SETTINGS = '30078 boostmebitch:settings';
+    const ROW = `document.querySelector('[data-nostr-sync="settings"]')`;
+    const REMOVE = `document.querySelector('[data-settings-remove]')`;
+    const isOn = () => js(`${ROW}?.getAttribute('aria-checked') ?? null`);
+    const mine = () => onRelay(30078, user.pk).filter((e) => tagOf(e, 'd') === 'boostmebitch:settings').sort((a, b) => b.created_at - a.created_at);
+    const opened = (e) => (e?.content ? JSON.parse(nip44.v2.decrypt(e.content, nip44.v2.utils.getConversationKey(user.sk, user.pk))) : null);
+    const sentSettings = () => arrived.filter((e) => tagOf(e, 'd') === 'boostmebitch:settings').length;
+    const favList = finalizeEvent({ kind: 10333, created_at: Math.floor(Date.now() / 1000) - 3600, tags: [['visibility', 'public'], ['i', 'podcast:guid:6d1c0f2a-3b4c-5d6e-8f70-000000000001']], content: '' }, user.sk);
+    relay.events.set(favList.id, favList);
+    const mode = async (label) => {
+      await go('/favorites');
+      await waitFor(`document.querySelector('[data-fav-settings-open]')`, 30000); await quiet(3000);
+      await click(`document.querySelector('[data-fav-settings-open]')`);
+      const MODE = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
+      await waitFor(MODE, 8000); await click(MODE);
+      const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === ${JSON.stringify(label)})`;
+      await waitFor(ITEM, 5000); await click(ITEM);
+      const OK = buttonWith('/^Switch$/', DIALOG);
+      await waitFor(OK, 5000); forget(); await click(OK);
+      await quiet(5000);
+    };
+    const stored = () => js(`localStorage.getItem('bmb:fav_privacy:${user.npub}')`);
+
+    // A new device with the switch off: the favorites come all the same.
+    await boot({ extra: `localStorage.setItem('bmb:nostr_sync:settings:${user.npub}', '0');` });
+    await go('/favorites');
+    t.ok('a new device, switch off: the favorites load without the settings', await waitFor(`document.querySelectorAll('[aria-label^="Unfavorite"]').length === 1`, 20000));
+    await quiet(3000);
+    t.equal('...no read of the settings, and no signature', [reads.filter((k) => k === SETTINGS).length, signs()], [0, []]);
+    await mode('Private');
+    note('a favorites choice with the switch off');
+    t.equal('OFF: a favorites choice sends the favorites list only', [await stored(), arrived.map((e) => e.kind)], ['private', [10333]]);
+    await openPosting();
+    t.equal('the row says OFF, and its default', [await isOn(), await js(`${ROW}?.querySelector('[data-row-note]')?.textContent`)], ['false', 'Default: on']);
+
+    forget();
+    await click(ROW);
+    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
+    await quiet(3000);
+    note('App settings on again');
+    t.equal('ON again: one event', [sentSettings(), signs()], [1, [30078]]);
+    t.equal('...with the choice made while it was off', opened(mine()[0]), { favPrivacy: 'private' });
+    t.ok('...encrypted', !mine()[0]?.content.includes('private'));
+
+    forget(); await go('/listen'); await quiet(5000);
+    t.ok('a load with it on reads the settings and signs nothing', reads.includes(SETTINGS) && signs().length === 0);
+    await openPosting();
+    t.ok('on: no REMOVE FROM NOSTR', !(await js(`!!${REMOVE}`)));
+    await click(ROW); await quiet(1500); forget();
+    const GO = `${REMOVE}?.querySelector('button')`;
+    refuse = () => true;
+    await click(GO);
+    t.ok('REMOVE FROM NOSTR, and the signer says no: the row says so', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'failed'`, 20000));
+    t.equal('...asked once, and the copy is as it was', [signs(), !!mine()[0]?.content], [[30078], true]);
+    refuse = () => false; forget();
+    await click(GO);
+    t.ok('pressed again: removed', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'removed'`, 20000));
+    t.equal('...one event, empty, at the same address, and no other', [arrived.map((e) => [e.kind, tagOf(e, 'd'), e.content]), signs()], [[[30078, 'boostmebitch:settings', '']], [30078]]);
+    t.equal('...this device keeps its own choice', await stored(), 'private');
+    await go('/listen'); await openPosting(); forget();
+    await click(GO);
+    t.ok('nothing there any more: it says so', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'none'`, 20000));
+    t.equal('...and signs nothing', signs(), []);
+    await click(ROW);
+    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
+    await quiet(2500);
+    t.equal('ON after a removal: one new copy', [sentSettings(), opened(mine()[0])], [1, { favPrivacy: 'private' }]);
+  },
+
+  async reading() {
+    newUser();
+    const SECRET = getPublicKey(generateSecretKey());
+    const self = nip44.v2.utils.getConversationKey(user.sk, user.pk);
+    const e = finalizeEvent({ kind: 10000, created_at: Math.floor(Date.now() / 1000) - 3600, tags: [], content: nip44.v2.encrypt(JSON.stringify([['p', SECRET]]), self) }, user.sk);
+    relay.events.set(e.id, e);
+    const ROW = `document.querySelector('[data-list-unlock]')`;
+    const noteOf = () => js(`${ROW}?.querySelector('[data-row-note]')?.textContent ?? null`);
+    const key = `bmb:list_unlock:${user.npub}`;
+    const choose = `localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public');`;
+    await boot({ extra: choose });
+    await go('/listen'); await quiet(4000);
+    t.ok('an extension, never chosen: the private half opens at the load', calls.includes('nip44.decrypt'));
+    await openPosting();
+    t.equal('the row: on, and the real default', [await js(`${ROW}?.getAttribute('aria-checked')`), await noteOf()], ['true', 'Default: on for a browser extension']);
+    await click(ROW);
+    t.equal('OFF is kept', await js(`localStorage.getItem('${key}')`), '0');
+    await js(`(() => { localStorage.removeItem('bmb:muted:${user.npub}'); return 1; })()`);
+    forget(); await go('/listen'); await quiet(5000);
+    t.equal('OFF, after a reload: nothing is decrypted', asked(), []);
+    await click(TRIGGER);
+    const LOAD = `[...document.querySelectorAll('[role=menu] [role=status] button')].find((b) => /load/i.test(b.textContent))`;
+    t.ok('...and the menu says the private half is closed, with "load"', await waitFor(LOAD, 8000));
+    await click(LOAD); await quiet(2500);
+    t.equal('"load" opens it, and turns the switch on again', [calls.includes('nip44.decrypt'), await js(`localStorage.getItem('${key}')`)], [true, '1']);
+    await waitFor(`document.querySelector('[data-menu-row="keys"]')`, 5000);
+    await click(`document.querySelector('[data-menu-row="keys"]')`);
+    await waitFor(buttonWith('/ask me again instead/i'), 5000);
+    await click(buttonWith('/ask me again instead/i'));
+    await click(`document.querySelector('[data-menu-back]')`);
+    await openPosting();
+    t.equal('"ask me again instead" under Keys & private lists turns the same switch off', await js(`${ROW}?.getAttribute('aria-checked')`), 'false');
+
+    // Everything off its default, then RESET.
+    await click(`document.querySelector('[data-nostr-sync="mutes"]')`);
+    await click(`document.querySelector('[data-nostr-sync="settings"]')`);
+    await click(SWITCH);
+    await click(buttonWith("/^Don't post$/", POSTING)); await quiet(2500); forget();
+    await click(`document.querySelector('[data-nostr-reset]')`); await quiet(4000);
+    t.equal('RESET TO DEFAULTS: every switch, in order', await js(`[...${POSTING}.querySelectorAll('[role=menuitemcheckbox]')].map((b) => b.dataset.menuRow + ':' + b.getAttribute('aria-checked')).join(' ')`),
+      `send-playlists:false ${await js(`!!document.querySelector('[data-nostr-send=clips]')`) ? 'send-clips:false ' : ''}sync-mutes:true sync-settings:true list-unlock:true`);
+    t.equal('...My feed again', await js(`[...${POSTING}.querySelectorAll('button[aria-pressed=true]')].map((b) => b.textContent.trim())`), ['My feed']);
+    t.equal('...and the press reads, asks and sends nothing', [reads.filter((k) => /^(10000|30078)/.test(k)), asked(), arrived.length], [[], [], 0]);
+    t.ok('...and says so', await js(`/Nothing was sent/.test(document.querySelector('[data-nostr-reset-said]')?.textContent ?? '')`));
+    t.equal('...the favorites choice stays', await js(`localStorage.getItem('bmb:fav_privacy:${user.npub}')`), 'public');
+
+    // Amber: no switch, and the truth.
+    await boot({ signer: 'amber', extra: choose });
+    await go('/listen'); await openPosting();
+    t.equal('Amber: a line and no switch', [await js(`${ROW}?.dataset.listUnlock`), await js(`${ROW}?.tagName`), await noteOf()], ['amber', 'DIV', 'Default: off for Amber']);
+  },
+
   // ---- a remote signer ---------------------------------------------------------------------------
   async bunker() {
     newUser();
@@ -550,6 +756,8 @@ const PARTS = {
     await go('/playlists/make'); await quiet(5000);
     note('page load');
     t.equal('a page load asks the remote signer for no signature', asked(), []);
+    await openPosting();
+    t.equal('the reading switch is there, on by default for a remote signer', await js(`[document.querySelector('[data-list-unlock]')?.getAttribute('aria-checked'), document.querySelector('[data-list-unlock] [data-row-note]')?.textContent]`), ['true', 'Default: on for a remote signer']);
     await openNew('Remote one');
     await waitFor(`!!window.nostr`, 20000);
     let r = await press(3500);
@@ -663,7 +871,7 @@ const PARTS = {
       await click(buttonWith('/^CANCEL$/', DIALOG));
       await openPosting();
       await js(`(() => { ${SWITCH}?.scrollIntoView({ block: 'center' }); return 1; })()`);
-      await shoot(`posting${sfx}`, '"Posting to Nostr": the new block "Also send to Nostr" with the Playlists switch (same value as the box), and the two last lines on what goes out by itself and what only at a press', '[data-menu-screen=posting]');
+      await shoot(`posting${sfx}`, '"Nostr settings": the new block "Also send to Nostr" with the Playlists switch (same value as the box), and the two last lines on what goes out by itself and what only at a press', '[data-menu-screen=posting]');
       await click(SWITCH);
       t.equal(`${theme}: the switch on`, await js(`${SWITCH}?.getAttribute('aria-checked')`), 'true');
       await js(`(() => { ${SWITCH}?.scrollIntoView({ block: 'center' }); return 1; })()`);

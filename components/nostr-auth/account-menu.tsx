@@ -6,22 +6,17 @@ import { usePathname, useRouter } from 'next/navigation';
 import { subscribeBunkerHealth, subscribeBunkerRestore, bunkerRefusal, restoreBunkerSigner, isKeyEphemeral, shortNpub, type NostrIdentity } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
-import { hasNwc } from '@/lib/v4v/nwc-state';
 import { getErrorMessage } from '@/lib/util';
 import { MutedAccountsSection } from './muted-accounts';
+import { NostrSettingsScreen, nostrSettingsSummary } from './nostr-settings';
 import { ExportKeySection } from './export-key';
 import { ProfileEditor } from '../profile-editor';
 import { ThemeMenuRow } from '../theme-toggle';
 import { SpamMenuRow } from '../spam-toggle';
 import { NewBadgeMenuRow } from '../new-badge-toggle';
-import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
-import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
-import { useNostrSend } from '@/lib/use-nostr-send';
-import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
+import { MenuRowFrame, RowChevron } from '../menu-row';
+import { useListUnlock } from '@/lib/use-nostr-sync';
 import { BugIcon, ScissorsIcon, SignOutIcon } from '../icons';
-import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
-import { useSharePicker } from '../boost-modal/use-share-picker';
-import { StreamReceipts, receiptsWithheld } from '../streaming-settings';
 import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
 import { useFavoritesTotal } from '../favorites-settings';
 import { BugReportModal } from '../bug-report-modal';
@@ -181,11 +176,14 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
  * worse in the other direction — a preference nobody has expressed, sitting in
  * the menu explaining a state that does not apply to them.
  *
+ * The switch itself is "Open my private lists by themselves" on "Nostr settings" (Chad,
+ * 2026-12-21). This is the same value (`useListUnlock`), in the place it was first.
+ *
  * Turning it off does not re-lock anything that is already on screen. The next
  * load simply stops asking the signer, and the notices come back, which is
  * exactly the state the user is asking to return to.
  */
-function ListUnlockSection({ npub, on, onOff }: { npub: string; on: boolean; onOff: () => void }) {
+function ListUnlockSection({ on, onOff }: { on: boolean; onOff: () => void }) {
   if (!on) return null;
 
   return (
@@ -199,7 +197,7 @@ function ListUnlockSection({ npub, on, onOff }: { npub: string; on: boolean; onO
       </p>
       <button
         type="button"
-        onClick={() => { storage.listUnlock.set(npub, false); onOff(); }}
+        onClick={onOff}
         className="btn-ghost text-[11px] py-1 px-2"
       >
         ask me again instead
@@ -208,29 +206,11 @@ function ListUnlockSection({ npub, on, onOff }: { npub: string; on: boolean; onO
   );
 }
 
-/**
- * Whether "open my private lists on load" is set for this account — the flag
- * <ListUnlockSection> is the way out of, and half of what puts the "Keys &
- * private lists" row in the menu.
- *
- * Read in an effect rather than during render: this is localStorage, so a
- * render-time read differs between the server pass and the first client one
- * and React calls that a hydration mismatch. Again when <MutesSyncNotice>
- * starts to load: its button is in this same menu and has just set the flag,
- * so the row shows at once.
- */
-function useListUnlock(npub: string): [boolean, (v: boolean) => void] {
-  const [on, setOn] = useState(false);
-  const loading = useApp((s) => s.mutesLoading);
-  useEffect(() => { setOn(storage.listUnlock.get(npub)); }, [npub, loading]);
-  return [on, setOn];
-}
-
 /** The sub-screens of the open menu. `main` is the list of rows. */
 type Screen = 'main' | 'posting' | 'muted' | 'keys';
 
 const SCREEN_TITLE: Record<Exclude<Screen, 'main'>, string> = {
-  posting: 'Posting to Nostr',
+  posting: 'Nostr settings',
   muted: 'Muted accounts',
   keys: 'Keys & private lists',
 };
@@ -273,140 +253,6 @@ function MenuRow({
       rowRef={rowRef}
       trailing={<RowChevron />}
     />
-  );
-}
-
-/**
- * "Boosts: my feed" — the posting row's value, from the keys the boost modals
- * write. A row value is a claim: "streaming record on" only when a receipt
- * WOULD publish (`receiptsWithheld`, the test the screen's own notice uses),
- * else "streaming record on, not published", as the screen says. "Streaming
- * record" is the switch's own title ("Public record of my streaming
- * payments"), one name for one thing.
- */
-function postingSummary(identity: NostrIdentity): string {
-  const boosts = !storage.shareNostr.get()
-    ? 'not posted'
-    : storage.shareNostrAs.get() === 'site' ? 'anonymous' : 'my feed';
-  const receipts = !storage.streamReceipts.get()
-    ? ''
-    : receiptsWithheld(identity) === 'none' ? ' · streaming record on' : ' · streaming record on, not published';
-  // Each "Also send to Nostr" type that is ON, by its own label ("playlists on").
-  const sends = NOSTR_SEND_TYPES.filter((x) => maySendToNostr(x.id, identity.npub)).map((x) => ` · ${x.label.toLowerCase()} on`).join('');
-  return `Boosts: ${boosts}${receipts}${sends}`;
-}
-
-/**
- * One "Also send to Nostr" switch (lib/nostr-send.ts): the same value as the box beside
- * that type's SAVE (`useNostrSend`), so a change here shows in an open form at once.
- */
-// A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
-// most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
-const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clips: <ScissorsIcon /> };
-
-function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
-  const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
-  return (
-    <MenuRowFrame
-      id={`send-${type.id}`}
-      role="menuitemcheckbox"
-      checked={on}
-      onClick={() => setOn(!on)}
-      data={{ 'data-nostr-send': type.id }}
-      glyph={SEND_ICONS[type.id] ?? type.glyph}
-      label={type.label}
-      value={`${on ? type.sends : 'Off: saved on this site only.'}${visitOnly ? ' This visit only: this browser did not keep it.' : ''}`}
-      valueWarn={visitOnly}
-      trailing={<OnOffBox on={on} />}
-    />
-  );
-}
-
-/**
- * "Posting to Nostr": everything this app posts in the user's name, in one
- * place (Chad's design canvas, 2026-12-05). Nothing here is a new setting:
- *
- *   - the boost share choice is the SAME pair of keys the two boost modals
- *     write (`useSharePicker`), drawn by the same `<ShareNostrPicker>`, so a
- *     change in either place is a change in both. The modals keep their picker
- *     for one boost;
- *   - the streaming receipts and running totals (`<StreamReceipts>`, the same
- *     control the wallet's Streaming screen shows), beside the share choice
- *     that withholds them;
- *   - favorites and the wallet backup keep their own controls, where their
- *     confirmations and warnings live. This screen shows their state and goes
- *     there.
- */
-function PostingScreen({
-  identity,
-  onFavorites,
-  onWallet,
-}: {
-  identity: NostrIdentity;
-  onFavorites: () => void;
-  onWallet: () => void;
-}) {
-  const { shareNostr, setShareNostr, shareAs, setShareAs } = useSharePicker(identity);
-  const sendTypes = NOSTR_SEND_TYPES.filter((x) => x.offered);
-  const { mode, mounted } = useFavoritesMode();
-  const favorites = !mounted ? null : mode ? FAVORITES_MODE_LABEL[mode] : 'Not chosen yet';
-  // NWC is the one rail whose backup is a choice (the checkbox on its Wallet
-  // settings screen). Spark backs its seed up by itself and WebLN has nothing
-  // to back up, so for those the row only goes to the wallet.
-  const backup = hasNwc()
-    ? (storage.nwcBackup.get(identity.npub) ? 'NWC: on, encrypted' : 'NWC: off')
-    : null;
-  return (
-    <div data-menu-screen="posting">
-      {/* Each block opens with the wallet's small uppercase label (Boost
-          notes, the receipts switch, Your data on Nostr), so this screen reads
-          like the wallet's Streaming screen (Chad, 2026-12-06). */}
-      <p className="text-[11px] text-muted mb-3">Everything this app can post to Nostr in your name.</p>
-      <p className="text-[11px] uppercase tracking-widest text-muted mb-1.5">Boost notes</p>
-      <ShareNostrPicker
-        signedIn
-        share={shareNostr}
-        shareAs={shareAs}
-        onShareChange={setShareNostr}
-        onShareAsChange={setShareAs}
-        noteNoun="A public note"
-      />
-      <p className="text-[11px] text-muted mt-1.5">
-        The boost window shows the same choice. A change there changes it here.
-        On a live stream, “My feed” also posts the boost as a line in the stream&apos;s chat.
-      </p>
-      <StreamReceipts recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
-      {/* "Also send to Nostr" (Chad, 2026-12-20): what a SAVE on this site may also send.
-          Off until the person turns it on; the box beside that SAVE is the same value. Only
-          the types this build can send (lib/nostr-send.ts), so none on a site without them. */}
-      {sendTypes.length > 0 && (
-        <>
-          <p className="text-[11px] uppercase tracking-widest text-muted mt-4 mb-1.5">Also send to Nostr</p>
-          <p className="text-[11px] text-muted mb-1">
-            What you save stays on this site. When a switch is on, it also goes to Nostr, signed with your key. The box “Also send to Nostr” beside SAVE is the same switch.
-          </p>
-          <div className="border-t border-bone/15">
-            {sendTypes.map((x) => <NostrSendRow key={x.id} type={x} npub={identity.npub} />)}
-          </div>
-        </>
-      )}
-      <p className="text-[11px] uppercase tracking-widest text-muted mt-4 mb-1.5">Your data on Nostr</p>
-      <div className="border-t border-bone/15">
-        <MenuRow id="favorites" glyph="♡" label="Favorites list" value={favorites} onClick={onFavorites} />
-        <MenuRow id="wallet-backup" glyph="⚡" glyphClass="text-bolt" label="Wallet backup" value={backup} onClick={onWallet} />
-      </div>
-      {/* The check of 2026-12-20 (docs/nostr.md, "What this app signs, and who asked"):
-          these go out after a change the person made, with no second press. */}
-      <p className="text-[11px] text-muted mt-2" data-posting-by-itself>
-        These go out by themselves, a moment after a change you make: your favorites list
-        (as chosen above), your mute list, app settings such as the last wallet you paid
-        with (encrypted), and a Spark wallet&apos;s backup (encrypted).
-      </p>
-      <p className="text-[11px] text-muted mt-2">
-        Everything else goes out only when you press it, and is public: likes, replies,
-        reposts, follows, zaps, chat messages{CLIP_EVENTS_ON ? ', a clip you send to Nostr' : ''} and profile edits.
-      </p>
-    </div>
   );
 }
 
@@ -554,7 +400,7 @@ export function AccountMenu({
   const muteName = (muteUnsaved === 'shut' || (mutesShut && !mutesUnread && !muteUnsaved)) ? ' — private mute list not opened'
     : muteUnsaved ? ' — a mute is not saved' : mutesUnread ? ' — mute list not loaded' : '';
   const mutedCount = useApp((s) => s.mutedPubkeys.size);
-  const [listUnlock, setListUnlock] = useListUnlock(identity.npub);
+  const { asked: listUnlock, set: setListUnlock } = useListUnlock(identity.npub);
   // YOUR FAVORITES (PR 4, mockup B). The count is the one /favorites shows
   // (`useFavoritesTotal`), and like the page it says nothing rather than "0".
   const favTotal = useFavoritesTotal();
@@ -757,8 +603,8 @@ export function AccountMenu({
                   switches change in place and do NOT close the menu, because
                   their change lands on the page behind it and a visitor wants to
                   see it land. Nothing that was in this menu went away: muted
-                  accounts and the keys moved one level down, and "Posting to
-                  Nostr" is new. */}
+                  accounts and the keys moved one level down, and "Nostr
+                  settings" ("Posting to Nostr" then) is new. */}
               <div data-menu-screen="main">
                 {/* Chad's mockup B (2026-12-08): the favorites group first, then
                     the account. "Who can see them" and "Backup, restore, OPML"
@@ -780,8 +626,8 @@ export function AccountMenu({
                 <MenuRow
                   id="posting"
                   glyph="◆"
-                  label="Posting to Nostr"
-                  value={postingSummary(identity)}
+                  label="Nostr settings"
+                  value={nostrSettingsSummary(identity)}
                   onClick={() => setScreen('posting')}
                   rowRef={(el) => { rowRefs.current.posting = el; }}
                 />
@@ -858,7 +704,7 @@ export function AccountMenu({
               </button>
               <h4 className="font-display text-lg leading-tight mb-2">{SCREEN_TITLE[screen]}</h4>
               {screen === 'posting' && (
-                <PostingScreen
+                <NostrSettingsScreen
                   identity={identity}
                   onFavorites={openFavSettings}
                   onWallet={() => { setOpen(false); useApp.getState().setWalletOpen(true); }}
@@ -868,7 +714,7 @@ export function AccountMenu({
               {screen === 'keys' && (
                 <div data-menu-screen="keys">
                   <ExportKeySection />
-                  <ListUnlockSection npub={identity.npub} on={listUnlock} onOff={() => setListUnlock(false)} />
+                  <ListUnlockSection on={listUnlock} onOff={() => setListUnlock(false)} />
                   {!keysValue && (
                     <p className="text-[11px] text-muted">Nothing to set here on this device now.</p>
                   )}

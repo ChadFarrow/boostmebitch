@@ -506,12 +506,20 @@ export function unattendedDecryptOk(): boolean {
  * **Amber over NIP-55 keeps the press.** Its decrypt leaves the page for another
  * app, and `decryptWithTimeout` refuses an `'unattended'` one outright, so a
  * default-on Amber would only trade the calm notice for a refusal.
+ *
+ * **The person's own choice wins with EVERY signer (Chad, 2026-12-21).** "Open my private
+ * lists by themselves" on "Nostr settings" is a switch, so an extension or a key this app
+ * keeps can be turned off too: before, a stored `false` did nothing there. It is still
+ * only these two lists; the wallet's gate above does not read it.
  */
 export function listDecryptOnLoadOk(npub: string | null | undefined): boolean {
-  if (unattendedDecryptOk()) return true;
-  const chosen = storage.listUnlock.chosen(npub);
-  if (chosen !== null) return chosen;
-  return storage.signer.get() === 'bunker';
+  return storage.listUnlock.chosen(npub) ?? listDecryptDefault();
+}
+
+/** What `listDecryptOnLoadOk` answers for the signer in use while nobody chose: on, but
+ *  for Amber. The switch names this as its default. */
+export function listDecryptDefault(): boolean {
+  return unattendedDecryptOk() || storage.signer.get() === 'bunker';
 }
 
 // Deliberately NO getActiveLocal() accessor, unlike getActiveBunker, which

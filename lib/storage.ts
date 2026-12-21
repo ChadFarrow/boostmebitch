@@ -97,10 +97,21 @@ export const subscribeAmountDefaults = amountDefaultObservable.subscribe;
 const playlistDraftChanged = createObservable();
 
 // "Also send to Nostr" changed (`storage.nostrSend`). Its box in a form and its switch on
-// "Posting to Nostr" can be on screen at once (the account menu opens over the form), so a
+// "Nostr settings" can be on screen at once (the account menu opens over the form), so a
 // write from either one has to reach the other.
 const nostrSendObservable = createObservable();
 export const subscribeNostrSend = nostrSendObservable.subscribe;
+
+// A sync switch (`storage.nostrSync`) or "Open my private lists by themselves"
+// (`storage.listUnlock`) changed. Both have more than one reader on screen in the account menu.
+const nostrSettingsObservable = createObservable();
+export const subscribeNostrSettings = nostrSettingsObservable.subscribe;
+
+/** What `storage.nostrSync` switches: the mute list (kind 10000), the app settings
+ *  (kind 30078, `boostmebitch:settings`). Never renamed: a saved "off" lives under it. */
+export type NostrSyncId = 'mutes' | 'settings';
+/** The fields of the synced app settings, by name (`storage.settingsWaiting`). */
+export type SyncedSettingsField = 'railPref' | 'favPrivacy';
 
 const KEYS = {
   npub: 'bmb:npub',
@@ -118,6 +129,8 @@ const KEYS = {
   streamReceipts: 'bmb:stream_receipts', // '1' when the listener opted into publishing kind:3369 value-playback receipts for streaming settles. Absent = OFF, unlike shareNostr — see the accessor.
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
   nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
+  settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — string[] of app-settings fields changed on this device while "App settings" was off. The backup on Nostr is OLDER than these, so a read must not write over them. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
@@ -926,7 +939,7 @@ function collapsedKeys(key: string) {
  * from a background tab of www: "stop the 3369/33369 events for now").
  *
  * `NEXT_PUBLIC_STREAM_RECEIPTS=1` at BUILD time brings the feature back as it
- * was: the switches in "Posting to Nostr" and the wallet's Streaming screen,
+ * was: the switches in "Nostr settings" and the wallet's Streaming screen,
  * and the publishing behind them. Written as the literal
  * `process.env.NEXT_PUBLIC_…` so Next inlines it into the browser bundle.
  * This is the ONE switch: nothing else needs to change.
@@ -1226,8 +1239,16 @@ export const storage = {
       const v = safeGet(identityKey(KEYS.listUnlockPrefix, npub));
       return v === '1' ? true : v === '0' ? false : null;
     },
-    set: (npub: string | null | undefined, on: boolean): boolean =>
-      safeSet(identityKey(KEYS.listUnlockPrefix, npub), on ? '1' : '0'),
+    set: (npub: string | null | undefined, on: boolean): boolean => {
+      const landed = safeSet(identityKey(KEYS.listUnlockPrefix, npub), on ? '1' : '0');
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+    /** Back to "never chosen": the signer kind decides again. */
+    clear: (npub: string | null | undefined): void => {
+      safeRemove(identityKey(KEYS.listUnlockPrefix, npub));
+      nostrSettingsObservable.notify();
+    },
   },
 
   /**
@@ -1869,6 +1890,40 @@ export const storage = {
     },
   },
 
+  /**
+   * The switches "Mute list" and "App settings" on "Nostr settings", per account on this
+   * device (Chad, 2026-12-21). **Unset = ON.** Off: no read, no request to the signer and no
+   * publish of that event; what the relays hold stays as it is. Read at the moment of use,
+   * and again after every wait, because it can change while a signer holds a request.
+   * `set` returns whether the value reached disk.
+   */
+  nostrSync: {
+    on: (id: NostrSyncId, npub: string | null | undefined): boolean =>
+      !npub || safeGet(`${KEYS.nostrSyncPrefix}:${id}:${npub}`) !== '0',
+    set: (id: NostrSyncId, npub: string, on: boolean): boolean => {
+      const landed = safeSet(`${KEYS.nostrSyncPrefix}:${id}:${npub}`, on ? '1' : '0');
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /**
+   * The app-settings fields this account changed here while "App settings" was off. The
+   * backup on Nostr is older than each of them, so `applySyncedSettings` skips them, and
+   * they go out once the switch is on (`hydrateSettings`).
+   */
+  settingsWaiting: {
+    get: (npub: string): SyncedSettingsField[] => {
+      try {
+        const v: unknown = JSON.parse(safeGet(`${KEYS.settingsWaitingPrefix}:${npub}`) ?? '[]');
+        return Array.isArray(v) ? v.filter((x): x is SyncedSettingsField => x === 'railPref' || x === 'favPrivacy') : [];
+      } catch {
+        return [];
+      }
+    },
+    add: (npub: string, fields: SyncedSettingsField[]): boolean =>
+      safeSet(`${KEYS.settingsWaitingPrefix}:${npub}`, JSON.stringify([...new Set([...storage.settingsWaiting.get(npub), ...fields])])),
+    clear: (npub: string): void => safeRemove(`${KEYS.settingsWaitingPrefix}:${npub}`),
+  },
   /**
    * Whether a finished listen also publishes a kind:33369 running total.
    *

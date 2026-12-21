@@ -147,6 +147,8 @@ export interface MuteReadOptions {
   decryptPrivate?: boolean;
   purpose?: DecryptPurpose;
   alreadyOpened?: (content: string) => boolean;
+  /** Asked right before the signer is. False: the person turned the mute list off meanwhile. */
+  stillOn?: () => boolean;
   /**
    * Called when the half was left shut because the session's bunker is not
    * connected (yet) — not a refusal, not a cipher this signer lacks. The
@@ -217,6 +219,8 @@ async function decodeMuteEvent(newest: Event, opts?: MuteReadOptions): Promise<M
       // `cipherHost` in ./signer.
       park('the signer is not connected yet — opening it when the signer is back');
       opts?.onSignerAbsent?.();
+    } else if (opts?.stillOn?.() === false) {
+      park('the mute list was turned off on this device');
     } else {
       const api = privateCipher === 'nip44' ? getNip44() : getNip04();
       if (!api) {
@@ -289,6 +293,8 @@ export interface MuteSaveJob {
   pubkey: string;
   /** Is this account still the one signed in? Asked again after every wait. */
   signedIn: () => boolean;
+  /** Is the switch "Mute list" on for this account (`storage.nostrSync`)? Asked again too. */
+  syncOn: () => boolean;
   /** Read at the moment of use, never before a wait: a press can land in between. */
   load: () => { saved: MuteListState; edits: MuteEdits | null; keptHere: boolean };
   store: (list: MuteListState, edits: MuteEdits) => void;
@@ -313,8 +319,12 @@ class MuteWaitError extends Error {
  *
  * A refusal loses no change: it waits on this device under its own account
  * (`storage.muted.edits`), and that account's next sign-in here sends it.
+ *
+ * And stop when the person turned "Mute list" off meanwhile: from then on nothing is asked
+ * of the signer and nothing goes out. The changes wait here until it is on again.
  */
-function assertOwnerSignedIn(job: MuteSaveJob): void {
+function assertMaySave(job: MuteSaveJob): void {
+  if (!job.syncOn()) throw new SignStoppedError();
   if (job.signedIn()) return;
   throw new Error(
     'its account signed out or was switched first. The change is saved on this device '
@@ -360,7 +370,7 @@ async function publishMuteList(job: MuteSaveJob, list: MuteListState, relays: st
   // have another signer that would sign (`cipherHost` in ./signer, `e2e:mutes` 5k D).
   if (!await unlessStopped(waitForListSigner(), stop)) throw new MuteWaitError('signer', 'the signer is not connected — nothing published');
   // Before the encrypt, which is the first thing here that asks a signer.
-  assertOwnerSignedIn(job);
+  assertMaySave(job);
   const tags: string[][] = [...list.publicOtherTags, ...list.publicPubkeys.map((pk) => ['p', pk])];
 
   let content = '';
@@ -379,7 +389,7 @@ async function publishMuteList(job: MuteSaveJob, list: MuteListState, relays: st
         ...list.privatePubkeys.map((pk) => ['p', pk]),
       ]));
       content = await unlessStopped(encryptPrivateHalf(job.pubkey, api, plaintext), stop);
-      assertOwnerSignedIn(job);
+      assertMaySave(job);
       privateCipher = cipher;
     } else if (list.privateCipher !== undefined) {
       // The relays hold a private half. Without its exact bytes an empty
@@ -401,6 +411,7 @@ async function publishMuteList(job: MuteSaveJob, list: MuteListState, relays: st
   };
   // A signer can take minutes, and a load meanwhile can bring a newer list. Then this one is old.
   const beforePublish = async () => {
+    if (!job.syncOn()) throw new SignStoppedError();
     if ((job.load().edits?.at ?? 0) > list.updatedAt) throw new MuteWaitError('read', 'a newer list arrived while the signer had this one — nothing published');
   };
   const note = assertPublished(await signAndPublish(template, relays, { signal: stop, owner: job.pubkey, beforePublish }), 'mutes');
@@ -427,13 +438,14 @@ async function publishMuteList(job: MuteSaveJob, list: MuteListState, relays: st
  * Resolves to `'shut'` when a change still waits for the private half, else null.
  */
 async function saveMuteList(job: MuteSaveJob, relays: string[], last: boolean, stop: AbortSignal): Promise<'shut' | null> {
+  assertMaySave(job);
   if (!await unlessStopped(waitForListSigner(), stop)) throw new MuteWaitError('signer', 'the signer is not connected — nothing published');
-  assertOwnerSignedIn(job);
+  assertMaySave(job);
   if (!hasMuteEdits(job.load().edits) && !job.load().keptHere) return null;
 
   const { events, reached, answered, answeredRelays } =
     await unlessStopped(collectEventsDetailed(relays, muteFilter(job.pubkey), undefined, muteExpect(job.pubkey)), stop);
-  assertOwnerSignedIn(job);
+  assertMaySave(job);
   const newest = events.reduce<Event | null>((best, e) => (supersedes(e, best) ? e : best), null);
   const before = job.load();
   const found = newest?.created_at ?? null;
@@ -444,8 +456,9 @@ async function saveMuteList(job: MuteSaveJob, relays: string[], last: boolean, s
   const read = newest && await unlessStopped(decodeMuteEvent(newest, {
     decryptPrivate: listDecryptOnLoadOk(job.npub),
     alreadyOpened: (content) => job.load().saved.knownPrivateContent === content,
+    stillOn: job.syncOn,
   }), stop);
-  assertOwnerSignedIn(job);
+  assertMaySave(job);
 
   const now = job.load();
   const { list, edits } = reconcileMutes(read, now.saved, now.edits, now.keptHere);
@@ -495,8 +508,8 @@ export function muteSaveRunning(pubkey: string): boolean {
   return slots.get(pubkey)?.running ?? false;
 }
 
-/** The account left. A save that has no signature yet ends here: the changes wait on this
- *  device, and an extension that never answers would else count as `muteSaveRunning` at
+/** The account left, or turned "Mute list" off. A save that has no signature yet ends here:
+ *  the changes wait on this device, and an extension that never answers would else count as `muteSaveRunning` at
  *  this account's next sign-in in the same tab, which then sends nothing. */
 export function stopMuteSave(pubkey: string): void {
   slots.get(pubkey)?.stop.abort();
@@ -510,6 +523,7 @@ export function stopMuteSave(pubkey: string): void {
  * it had it (`beforePublish`).
  */
 export function scheduleMuteSave(job: MuteSaveJob, relays: () => string[], attempt = 0, delayMs = 1500): void {
+  if (!job.syncOn()) return;
   const slot = slotFor(job.pubkey);
   slot.schedule(async () => {
     slot.stop.abort();
@@ -521,7 +535,8 @@ export function scheduleMuteSave(job: MuteSaveJob, relays: () => string[], attem
       const waits = await run;
       if (job.signedIn()) job.unsaved(waits);
     } catch (e) {
-      if (e instanceof SignStoppedError) return; // the run that stopped it carries the changes
+      // The run that stopped it carries the changes, or the switch is off and they wait here.
+      if (e instanceof SignStoppedError) return;
       if (job.signedIn()) {
         const why: MuteUnsaved = e instanceof MuteWaitError ? e.why : 'save';
         if (why === 'read' && attempt < SAVE_RETRY_GAPS_MS.length) {
