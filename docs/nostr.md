@@ -2535,11 +2535,17 @@ account menu"). Two switches stop what the app does BY ITSELF, each per account 
   turns "Private" back into "Public", **unless another device changed the same field later**: the
   copy is newer AND no longer holds the value from before the change. The date alone does not say
   so, because one date covers every field.
-- **Settings go out only over a copy the app KNOWS**: one it opened, or none because the relays
-  answered so (`hydrateSettings`). A publish is this device's whole view, and after a time with the
-  switch off that view is old, so sent over a silent relay it would undo another device's "Private".
-  Until then the change waits, the row says so, and a new change waits with it. A remote signer and
-  Amber read only at the press on the switch, and only when something waits.
+- **Settings go out only over a copy the app KNOWS** (`hydrateSettings`): every relay it reached
+  answered, and it opened the newest copy or there is none. The read has no grace exit and only the
+  relays that answered are written to (`readSettingsToReplace`, the rule in
+  `docs/claude-reference/relay-publishing.md`). A publish is this device's whole view, and after a
+  time with the switch off that view is old, so sent over a copy it did not see it would undo another
+  device's "Private". Until then the change waits, the row says so, and a new change waits with it.
+  A load with nothing to send keeps the fast read, because a new device's favorites wait for it. A
+  remote signer and Amber read only at the press on the switch, and only when something waits.
+- **The account is asked too after every wait** (`mayAsk`). After a sign-out the active signer can be
+  the browser's extension, and it is asked nothing for the account that left; the change waits for
+  that account's next sign-in here.
 - **Nothing may wait on a switched-off read.** The favorites of a new device wait for the app
   settings; `hydrateSettings` resolves at once when they are off.
 - **A read that is off raises no notice** (`keepMutesHere`: `mutesSync` idle, no dot).

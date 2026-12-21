@@ -32,8 +32,8 @@
 //   syncsettings  the switch "App settings": the same, REMOVE FROM NOSTR, and a new device's
 //                 favorites load with it off
 //   settingsmerge  "App settings" on again: nothing goes out while no relay answers the read or the
-//                 signer will not open the copy; a later choice of another device wins, a later
-//                 copy about another setting does not
+//                 signer will not open the copy; a later choice of another device wins, also from
+//                 a slow relay, a later copy about another setting does not; a sign-out stops it
 //   reading       "Open my private lists by themselves": its default per signer, off = no decrypt,
 //                 one value with "Keys & private lists"; RESET TO DEFAULTS sends nothing
 //   bunker   the same playlist save through a remote signer (NIP-46): one request per signature
@@ -63,8 +63,8 @@ const hex = (b) => Buffer.from(b).toString('hex');
 
 // ---- the relay -------------------------------------------------------------------------
 // `silent`: the relay takes a REQ of kind 32333 and never answers it.
-// `silentSettings`: the same for kind 30078.
-const state = { silent: false, silentSettings: false };
+// `silentSettings`: the same for kind 30078. `settingsDelay`: it answers that one so much later.
+const state = { silent: false, silentSettings: false, settingsDelay: 0 };
 const arrived = []; // every event the relay took, in order
 const reads = []; // what each REQ asked the relay for: '10000', '30078 boostmebitch:settings' …
 const relay = createRelay({
@@ -72,10 +72,18 @@ const relay = createRelay({
   reqDelay: (filters) => {
     reads.push(...filters.flatMap((f) => (f.kinds ?? []).map((k) => [k, ...(f['#d'] ?? [])].join(' '))));
     const asks = (kind) => filters.some((f) => f.kinds?.includes(kind));
-    return (state.silent && asks(PLAYLIST)) || (state.silentSettings && asks(30078)) ? Infinity : 0;
+    return (state.silent && asks(PLAYLIST)) || (state.silentSettings && asks(30078)) ? Infinity : asks(30078) ? state.settingsDelay : 0;
   },
 });
+// A second one, for a page with `e2e:slowrelay` set: nos.lol is this one there, and it takes
+// `slow.delay` ms to answer a read of kind 30078.
+const slow = { delay: 0, arrived: [] };
+const slowRelay = createRelay({
+  port: 0, log: null, onEvent: (e) => { if (e.kind !== 24133) slow.arrived.push(e); },
+  reqDelay: (filters) => (filters.some((f) => f.kinds?.includes(30078)) ? slow.delay : 0),
+});
 const RELAY = `ws://127.0.0.1:${await relay.ready}`;
+const SLOW_RELAY = `ws://127.0.0.1:${await slowRelay.ready}`;
 const tagOf = (e, n) => e?.tags.find((x) => x[0] === n)?.[1];
 const onRelay = (kind, pk) => [...relay.events.values()].filter((e) => e.kind === kind && e.pubkey === pk);
 
@@ -125,7 +133,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     const Real = window.WebSocket;
     function Local(url, protocols) {
       const u = String(url);
-      const target = /^wss?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/_next\\//.test(u) ? u : ${JSON.stringify(RELAY)};
+      const target = /^wss?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/_next\\//.test(u) ? u
+        : /nos\\.lol/.test(u) && localStorage.getItem('e2e:slowrelay') ? ${JSON.stringify(SLOW_RELAY)} : ${JSON.stringify(RELAY)};
       return protocols === undefined ? new Real(target) : new Real(target, protocols);
     }
     Local.prototype = Real.prototype;
@@ -181,7 +190,7 @@ async function boot({ signer = 'nip07', extra = '' } = {}) {
     ${signer ? `localStorage.setItem('bmb:npub', ${JSON.stringify(user.npub)}); localStorage.setItem('bmb:signer', ${JSON.stringify(signer)});` : ''}
     ${extra}
     return 1; })()`);
-  forget(); siteSigned.length = 0; refuse = () => false; state.silent = false; state.silentSettings = false;
+  forget(); siteSigned.length = 0; refuse = () => false; state.silent = false; state.silentSettings = false; state.settingsDelay = 0; slow.delay = 0; slow.arrived.length = 0;
 }
 const forget = () => { calls.length = 0; arrived.length = 0; reads.length = 0; };
 const PUBLISH = `document.querySelector('[data-publish]')`;
@@ -419,7 +428,7 @@ const PARTS = {
     t.equal('DELETE of a playlist we never sent, on a silent relay: the login only', signs(), [27235]);
     t.equal('...nothing on a relay', arrived.map((e) => e.kind), []);
     t.equal('...and it says that it could not check', await js(MIRROR), 'delete-unknown');
-    state.silent = false; state.silentSettings = false;
+    state.silent = false; state.silentSettings = false; state.settingsDelay = 0; slow.delay = 0; slow.arrived.length = 0;
   },
 
   // ---- refusals ----------------------------------------------------------------------------
@@ -683,17 +692,17 @@ const PARTS = {
     const now = () => Math.floor(Date.now() / 1000);
     const key = () => nip44.v2.utils.getConversationKey(user.sk, user.pk);
     // What another device of the same person sent, `at` seconds from now.
-    const other = (settings, at) => {
+    const other = (settings, at, on = relay) => {
       const e = finalizeEvent({ kind: 30078, created_at: now() + at, tags: [['d', TAG]], content: nip44.v2.encrypt(JSON.stringify(settings), key()) }, user.sk);
-      for (const [id, x] of relay.events) if (x.kind === 30078 && x.pubkey === user.pk && tagOf(x, 'd') === TAG) relay.events.delete(id);
-      relay.events.set(e.id, e);
+      for (const [id, x] of on.events) if (x.kind === 30078 && x.pubkey === user.pk && tagOf(x, 'd') === TAG) on.events.delete(id);
+      on.events.set(e.id, e);
     };
     const sent = () => arrived.filter((e) => tagOf(e, 'd') === TAG).map((e) => JSON.parse(nip44.v2.decrypt(e.content, key())));
     const here = (what) => js(`localStorage.getItem('bmb:${what}:${user.npub}')`);
     // Off, with a favorites choice made here `ago` seconds back, over the value `was`.
-    const start = async (mine, was, ago) => {
+    const start = async (mine, was, ago, extra = '') => {
       newUser();
-      await boot({ extra: `localStorage.setItem('bmb:nostr_sync:settings:${user.npub}', '0'); localStorage.setItem('bmb:fav_privacy:${user.npub}', '${mine}');
+      await boot({ extra: `${extra}localStorage.setItem('bmb:nostr_sync:settings:${user.npub}', '0'); localStorage.setItem('bmb:fav_privacy:${user.npub}', '${mine}');
         localStorage.setItem('bmb:settings_waiting:${user.npub}', ${JSON.stringify(JSON.stringify({ favPrivacy: { at: now() - ago, was } }))});` });
       await go('/listen'); await openPosting(); forget();
     };
@@ -728,6 +737,36 @@ const PARTS = {
     await js(`(() => { const n = window.nostr.nip44; n.decrypt = async () => { throw new Error('denied'); }; return 1; })()`);
     await click(ROW); await quiet(6000);
     t.equal('the signer will not open the copy: nothing is signed or sent, and the change is kept', [signs(), sent(), await here('fav_privacy'), !!(await here('settings_waiting'))], [[], [], 'private', true]);
+
+    // Two relays: the fast one missed the last update of the other device.
+    const TWO = `localStorage.setItem('e2e:slowrelay', '1'); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([RELAY, 'wss://nos.lol']))});`;
+    await start('public', 'private', 600, TWO);
+    slow.delay = 3000;
+    other({ favPrivacy: 'private' }, -3600); other({ favPrivacy: 'off' }, -60, slowRelay);
+    await click(ROW); await quiet(9000);
+    t.equal('a slow relay holds a newer "Not on Nostr", a fast one an old copy: the newer one wins, nothing is sent',
+      [await here('fav_privacy'), signs(), slow.arrived.length], ['off', [], 0]);
+    await start('public', 'private', 600, TWO);
+    slow.delay = Infinity;
+    other({ favPrivacy: 'private' }, -3600); other({ favPrivacy: 'off' }, -60, slowRelay);
+    await click(ROW); await quiet(12000);
+    t.equal('...it does not answer at all: nothing is sent, and the change waits',
+      [signs(), arrived.length + slow.arrived.length, !!(await here('settings_waiting'))], [[], 0, true]);
+    slow.delay = 0;
+
+    // The account leaves while the read is on its way. The extension is still in the page.
+    await start('private', 'public', 600);
+    other({ favPrivacy: 'public' }, -3600);
+    state.settingsDelay = 5000;
+    await click(ROW); await wait(300);
+    await click(`document.querySelector('[data-menu-back]')`);
+    await waitFor(`document.querySelector('[data-menu-row="signout"]')`, 5000);
+    await click(`document.querySelector('[data-menu-row="signout"]')`);
+    t.ok('sign-out while the settings are read', await waitFor(`!localStorage.getItem('bmb:npub')`, 4000));
+    await quiet(9000);
+    t.equal('...the signer is asked nothing for the account that left, and nothing is sent', [asked(), arrived.length], [[], 0]);
+    t.ok('...the change waits for its next sign-in', !!(await here('settings_waiting')));
+    state.settingsDelay = 0;
   },
 
   async reading() {

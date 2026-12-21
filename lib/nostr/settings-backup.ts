@@ -15,13 +15,15 @@
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
-import { fetchLatestEventDetailed } from './event-queries';
+import { collectEventsDetailed, fetchLatestEventDetailed } from './event-queries';
+import { supersedes } from './read-trust';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { requireNip44, getNip44, decryptWithTimeout, unattendedDecryptOk, type DecryptPurpose } from './signer';
 import { createScheduledPublish } from './debounced-publish';
 import { storage, type RailPref, type SyncedSettingsField } from '../storage';
 import type { FavoritesPrivacy } from './favorites-list';
 import type { NostrIdentity } from './auth';
+import type { Event } from 'nostr-tools';
 
 export const SETTINGS_KIND = 30078;
 /**
@@ -61,6 +63,8 @@ export interface SyncedSettings {
  * every wait, because the person can turn it off while a signer or a relay is asked.
  */
 const syncOn = (npub: string) => storage.nostrSync.on('settings', npub);
+/** ...and is it still the account that is signed in? */
+const mayAsk = (npub: string) => syncOn(npub) && storage.npub.get() === npub;
 
 function isRail(v: unknown): v is RailPref {
   return v === 'nwc' || v === 'spark' || v === 'webln';
@@ -127,13 +131,29 @@ export function applySyncedSettings(
   }
 }
 
-/** This app's settings event, without opening it. */
-const readSettingsEvent = (identity: NostrIdentity) => fetchLatestEventDetailed(
+const settingsRead = (identity: NostrIdentity): Parameters<typeof collectEventsDetailed> => [
   backupReadRelays(identity),
   { kinds: [SETTINGS_KIND], authors: [identity.pubkey], '#d': [SETTINGS_D_TAG], limit: 1 },
   FEED_QUERY_MAX_WAIT_MS,
   { pubkey: identity.pubkey, kinds: [SETTINGS_KIND], dTag: SETTINGS_D_TAG },
-);
+];
+
+/** This app's settings event, without opening it. For a reader: it may miss a slow relay. */
+const readSettingsEvent = (identity: NostrIdentity) => fetchLatestEventDetailed(...settingsRead(identity));
+
+/**
+ * The same for a PUBLISH over it: it waits for every relay, because a slow one may hold the
+ * newest copy. `targets`: the publish relays that answered, or null when one did not, and
+ * then nothing may go out (docs/claude-reference/relay-publishing.md).
+ */
+async function readSettingsToReplace(identity: NostrIdentity) {
+  const { events, complete, answeredRelays } = await collectEventsDetailed(...settingsRead(identity));
+  const targets = resolvePublishRelays(identity).filter((r) => answeredRelays.includes(r));
+  return {
+    event: events.reduce<Event | null>((best, e) => (supersedes(e, best) ? e : best), null),
+    targets: complete && targets.length ? targets : null,
+  };
+}
 
 /** Open the settings in one event, or null when the signer says no, is silent, or cannot. */
 async function openSettings(identity: NostrIdentity, content: string, purpose: DecryptPurpose): Promise<SyncedSettings | null> {
@@ -154,8 +174,8 @@ async function openSettings(identity: NostrIdentity, content: string, purpose: D
  * switch off it does nothing at all, and it resolves at once, so whoever waits for it (a
  * new device's favorites) goes on. Never rejects.
  *
- * **It sends only over a copy it KNOWS**: one it opened, or none because the relays
- * answered so. A publish is this device's whole view, and after a time with the switch off
+ * **It sends only over a copy it KNOWS**: every relay it reached answered, and it opened
+ * the newest copy or there is none (`readSettingsToReplace`). A publish is this device's whole view, and after a time with the switch off
  * that view is old: sent over a copy nobody answered for, it would set a favorites choice
  * of "private" back to "public" on every other device. What could not go out keeps waiting,
  * and the row says so.
@@ -166,25 +186,33 @@ async function openSettings(identity: NostrIdentity, content: string, purpose: D
  *
  * `turnedOn`: the person pressed the switch now. Where the relays hold no copy (REMOVE FROM
  * NOSTR), this device's own goes out, as the switch says. A load never does that.
+ *
+ * After every wait it stops when the switch is off or the account is no longer the one
+ * signed in: the signer is whatever is active NOW, and it is not asked for who left.
  */
 export async function hydrateSettings(identity: NostrIdentity, turnedOn = false): Promise<void> {
   const { npub } = identity;
   const mayOpen = unattendedDecryptOk();
-  if (!syncOn(npub) || !(mayOpen || turnedOn)) return;
+  if (!mayAsk(npub) || !(mayOpen || turnedOn)) return;
   const privacyBefore = storage.favPrivacy.get(npub);
   const waits = () => storage.settingsWaiting.any(npub);
-  const { event, trustworthy } = await readSettingsEvent(identity).catch(() => ({ event: null, trustworthy: false }));
-  if (!syncOn(npub)) return; // turned off while the relays were asked: no decrypt request
-  let known = trustworthy && !event?.content;
-  if (event?.content && (mayOpen || waits())) {
+  // A load with nothing to send only reads, and a new device's favorites wait for it.
+  const { event, targets } = await (waits() || turnedOn
+    ? readSettingsToReplace(identity)
+    : readSettingsEvent(identity).then((r) => ({ event: r.event, targets: null }))
+  ).catch(() => ({ event: null, targets: null }));
+  if (!mayAsk(npub)) return;
+  let known = !event?.content;
+  // A signer that opens nothing by itself is asked only when the change can go out after it.
+  if (event?.content && (mayOpen || (waits() && targets))) {
     const read = await openSettings(identity, event.content, turnedOn ? 'user-initiated' : 'unattended');
-    if (!syncOn(npub)) return;
+    if (!mayAsk(npub)) return;
     applySyncedSettings(npub, read, event.created_at, privacyBefore);
-    known = trustworthy && read !== null;
+    known = read !== null;
   }
-  if (!known || !(waits() || (turnedOn && !event?.content))) return;
+  if (!targets || !known || !(waits() || (turnedOn && !event?.content))) return;
   if (!getNip44() || !Object.keys(localSettings(npub)).length) return;
-  scheduleSettings(() => publishSettings(identity, {}));
+  scheduleSettings(() => publishSettings(identity, {}, {}, targets));
 }
 
 /**
@@ -208,16 +236,19 @@ function maySendNow(identity: NostrIdentity, field: SyncedSettingsField, was: st
  * alone, which un-sets every other one on every other device.
  *
  * With the switch off nothing is asked and nothing goes out; `patch` then waits here, with
- * `was`, the values before it.
+ * `was`, the values before it. The same when its account signed out first.
+ *
+ * `relays`: where it may go after a read (`readSettingsToReplace`). Default: all of them.
  */
 export async function publishSettings(
   identity: NostrIdentity,
   patch: SyncedSettings,
   was: SyncedSettings = {},
+  relays = resolvePublishRelays(identity),
 ): Promise<void> {
   const { npub } = identity;
   const stopped = () => {
-    if (syncOn(npub)) return false;
+    if (mayAsk(npub)) return false;
     for (const f of Object.keys(patch) as SyncedSettingsField[]) storage.settingsWaiting.add(npub, f, was[f] ?? null);
     return true;
   };
@@ -243,7 +274,7 @@ export async function publishSettings(
       tags: [['d', SETTINGS_D_TAG]],
       content: ciphertext,
     },
-    resolvePublishRelays(identity),
+    relays,
     { owner: identity.pubkey, beforePublish },
   );
   // Nothing waits any more, unless something changed again while this was on its way.
