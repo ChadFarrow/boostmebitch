@@ -645,22 +645,25 @@ export function movePrivateToPublic(identity: NostrIdentity, named: string[]): P
  *
  * Answers a `FavoritesCycleOutcome`, or 'nothing-there': the relays hold none of
  * the entries this device claims, which is a success for the person asking. A
- * bare 'unchanged' does not say that much, see below.
+ * bare 'unchanged' does not say that much, see below. Or 'rows-gone': this device
+ * lost its own copy of the entries, so nothing ran. The next page load reads them
+ * back from the list.
  */
 export function withdrawThisDevice(
   identity: NostrIdentity,
-): Promise<FavoritesCycleOutcome | { kind: 'nothing-there' }> {
+): Promise<FavoritesCycleOutcome | { kind: 'nothing-there' | 'rows-gone' }> {
   withdrawing.add(identity.npub);
   return serializeFavoritesCycle(async () => {
     // Read BEFORE the cycle, which records a new one. An empty answer proves
     // nothing: `trustedBaseline` drops the claims of a device that caches no
     // favorites, and the cycle then finds nothing to remove.
     const claimed = baselineSawList(trustedBaseline(identity.npub));
-    const opts = cycleOptionsFor(identity, 'user-initiated');
     // With the claims dropped, only the marks are left. Taking off those alone
-    // would report a part of the entries as all of them.
-    const dropped = !claimed && baselineSawList(storage.favBaseline.get(identity.npub));
-    const out = await observeCycle(dropped ? { ...opts, baseline: () => EMPTY_BASELINE } : opts, withdrawFavorites);
+    // would report a part of the entries as all of them. And no cycle at all: it
+    // would store its own empty claims over the ones on the disk, and those are
+    // what the dialog offers the removal for.
+    if (!claimed && baselineSawList(storage.favBaseline.get(identity.npub))) return { kind: 'rows-gone' as const };
+    const out = await observeCycle(cycleOptionsFor(identity, 'user-initiated'), withdrawFavorites);
     // A list in hand that names none of our claims: another app took them off,
     // so the user has what the press asked for. NO list, or one relay's word
     // for it, never gets here: the planner refuses both on a device that saw

@@ -1249,6 +1249,7 @@ if (runs(17)) {
   const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length)).sort();
   const OTHER = uuid(8);
   const HEART = `document.querySelector('main [aria-label^="Unfavorite"]')`;
+  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   const opened = async (at) => {
     for (const [id, e] of events) if (e.kind === 30078) events.delete(id); // §16 left a settings backup
     await send('Page.navigate', { url: APP }); await wait(1000);
@@ -1312,8 +1313,26 @@ if (runs(17)) {
   before = published.length;
   check('no rows on the disk: "Not on Nostr" is confirmed', await switchMode('Not on Nostr'), true);
   check('...the dialog says that nothing was removed', await untilAsync(async () => /Could not remove your entries/.test((await js(`[...document.querySelectorAll('[role="dialog"]')].map((d) => d.textContent).join(' ')`)) ?? ''), 15000), true);
-  check('...the setting is unchanged', await js(`localStorage.getItem('bmb:fav_privacy:' + ${JSON.stringify(npub)})`), 'private');
+  check('...and says what to do', /Reload the page, then try again/.test(await dialogAlert()), true);
+  await shots('removal-no-rows', `document.querySelector('[role="dialog"] [role="alert"]')`);
+  check('...the setting is unchanged', await storedMode(), 'private');
+  // The answer must not cost the offer: a cycle that records its own empty claims
+  // makes the dialog say "nothing to take down", and the next press ends the sync.
+  const OFFER = `document.querySelectorAll('input[name="fav-withdraw"]').length`;
+  check('...the dialog still offers the removal', await js(OFFER), 2);
+  await js(`${B('/^Switch$/')}.click()`);
+  await until(`!(${B('/^working…$/')})`, 15000);
+  await wait(1500);
+  check('a second press there: the same answer', [/Reload the page, then try again/.test(await dialogAlert()), await js(OFFER), await storedMode()], [true, 2, 'private']);
   check('...and nothing went out', published.length, before);
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  check('after a reload the five are on this device again', await untilAsync(async () => (await cachedFeeds()) >= 5, 20000), true);
+  await wait(3000);
+  before = published.length;
+  await switchMode('Not on Nostr');
+  check('...the same press takes them off Nostr', await untilAsync(async () => (await storedMode()) === 'off' && published.length > before, 20000), true);
+  check('...none of the five is left there', [latest().content, guids(latest().tags).filter((g) => FEEDS.includes(g))], ['', []]);
+  check('...and they are still on this device', (await cachedFeeds()) >= 5, true);
 
   // The signer holds the read of a heart's cycle, and the user signs out.
   await opened(now() - 700);

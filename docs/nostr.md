@@ -407,6 +407,14 @@ relays answered it answers `'degraded'`, because one relay can hold an old
 version. The first form of this answer covered both, and the dialog recorded "Not
 on Nostr" over entries that were still on the relays (§10).
 
+**It answers `'rows-gone'`, and runs no cycle, when this device lost its own copy of
+the entries** (another tab, a full store) while the stored claims still name them.
+`trustedBaseline` drops those claims, so a cycle can remove nothing, and it would
+record its own empty claims: the dialog would then have nothing to offer, and the
+next press would end the sync without the removal. So the dialog keeps the offer and
+says to reload the page: a load reads the list back onto this device, and the same
+press then takes the entries off (§17).
+
 **A withdrawal looks for this device's entries in BOTH halves
 (`withdrawalClaims`).** Another device can have moved the list to the other half
 since this one last agreed with it, and each half against its own claims finds
@@ -1350,7 +1358,7 @@ holds exactly these bytes, `syncFavorites` records the baseline through
 `onSynced` and returns `null` too. `syncFavoritesNowDetailed` and
 `withdrawThisDevice` answer a `FavoritesCycleOutcome` — `published`,
 `unchanged` or `refused` (with the reason), and for a withdrawal
-`nothing-there` — told apart by which callback the
+`nothing-there` or `rows-gone` — told apart by which callback the
 cycle called: every return path calls exactly one, or neither when it refuses
 before reading, and "unchanged" is a claim only `onSynced` may make. The switch
 half of the privacy dialog discarded the answer (full-code review 2026-11-19,

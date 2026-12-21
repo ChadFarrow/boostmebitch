@@ -359,21 +359,22 @@ export function FavoritesPrivacyModal({
         // leaves the mode unrecorded, which is what keeps the retry real.
         //
         // ONLY 'published' confirms a removal, and 'nothing-there' that there was
-        // none to make: another app took the entries off already. A bare
-        // 'unchanged' is not proof the entries are gone: the cycle plans from
-        // `trustedBaseline`, which is EMPTY when this device caches no entries
-        // while the raw baseline (what `published` counts) still names them —
-        // so it can remove nothing, find the bytes identical, and call that
-        // agreement. `withdrawThisDevice` tells the two apart.
+        // none to make: another app took the entries off already. 'rows-gone' is
+        // a device that caches no entries while the raw baseline (what
+        // `published` counts) still names them. Only a page load reads them back,
+        // so "try again in a moment" would send the person round in a circle.
         const out = await withdrawThisDevice(identity);
         if (out.kind !== 'published' && out.kind !== 'nothing-there') {
-          setError(out.kind === 'refused' && out.reason === 'create-held'
-            ? 'Could not find your list on Nostr just now, so nothing was removed and your '
-              + 'setting is unchanged. Try again in a moment, or choose "Just stop syncing '
-              + 'from now on".'
-            : 'Could not remove your entries from Nostr just now — your relays did not '
-              + 'confirm the change, so nothing was altered and your setting is unchanged. '
-              + 'Try again in a moment.');
+          setError(out.kind === 'rows-gone'
+            ? 'Could not remove your entries from Nostr — this device lost its own copy of them, '
+              + 'so nothing was altered and your setting is unchanged. Reload the page, then try again.'
+            : out.kind === 'refused' && out.reason === 'create-held'
+              ? 'Could not find your list on Nostr just now, so nothing was removed and your '
+                + 'setting is unchanged. Try again in a moment, or choose "Just stop syncing '
+                + 'from now on".'
+              : 'Could not remove your entries from Nostr just now — your relays did not '
+                + 'confirm the change, so nothing was altered and your setting is unchanged. '
+                + 'Try again in a moment.');
           return;
         }
       }
