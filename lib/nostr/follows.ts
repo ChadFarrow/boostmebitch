@@ -94,7 +94,7 @@ export async function publishFollow(
     content: current?.content ?? '',
   };
   const published = assertPublished(
-    await signAndPublish(template, resolvePublishRelays(identity)),
+    await signAndPublish(template, resolvePublishRelays(identity), { owner: identity.pubkey }),
     'follows',
   );
   return { event: published.event, following: followingFromTags(published.event.tags) };

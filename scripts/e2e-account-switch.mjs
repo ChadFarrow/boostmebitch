@@ -31,10 +31,11 @@
 //      publish, and B changes its own list before A's publish is due.
 //   3. The signer answers with a different key than the account's: an extension
 //      that changed accounts by itself, then a remote signer that signs with
-//      another key. Nothing is published, and the saved list stays.
+//      another key. Nothing is published, and the saved list stays. The same for
+//      the profile (3c): the editor stays open, and works once A is back.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
@@ -42,6 +43,8 @@ const APP = localAppUrl('http://127.0.0.1:3000'); // APP_URL overrides it, on th
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
 
 const t = checker();
+const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean); // ONLY=2d,3c runs those alone
+const runs = (id) => !ONLY.length || ONLY.includes(id);
 const account = () => {
   const sk = generateSecretKey();
   const pk = getPublicKey(sk);
@@ -100,6 +103,7 @@ async function freshBrowser() {
     else await answer();
   });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    ${SEEN_WHATS_NEW} // the card is a dialog over the page, and 2d waits for no dialog
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); if (!p) return; waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
     const call = (fn, ...args) => new Promise((resolve, reject) => { const rid = 'r' + (++n); waiting.set(rid, { resolve, reject }); window.bmbSigner(JSON.stringify({ rid, fn, args })); });
@@ -219,7 +223,7 @@ const muteCache = (over) => ({ publicPubkeys: [], publicOtherTags: [], privatePu
 // ===========================================================================
 console.log('\n1. A\'s list finishes loading after B signed in');
 // ===========================================================================
-{
+if (runs('1')) {
   const A = account();
   const B = account();
   seed(A, [['p', X]], nip44.v2.encrypt(JSON.stringify([['p', Y]]), A.convo), T0);
@@ -252,7 +256,7 @@ console.log('\n1. A\'s list finishes loading after B signed in');
 // ===========================================================================
 console.log('\n1b. The same, and A\'s private half does not open');
 // ===========================================================================
-{
+if (runs('1b')) {
   const A = account();
   const B = account();
   seed(A, [['p', X]], nip44.v2.encrypt(JSON.stringify([['p', Y]]), A.convo), T0);
@@ -359,7 +363,7 @@ async function remoteSigner(who) {
 // ===========================================================================
 console.log('\n1c. A page load that finds no list republishes A\'s OLD copy, and that publish is refused');
 // ===========================================================================
-{
+if (runs('1c')) {
   const A = account();
   const B = account();
   seed(A, [['p', X], ['p', Y]], '', T0 + 500); // A's other device published this
@@ -382,13 +386,13 @@ console.log('\n1c. A page load that finds no list republishes A\'s OLD copy, and
 // ===========================================================================
 console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
 // ===========================================================================
-{
+if (runs('2a')) {
   console.log('  2a. A signed in with an extension (NIP-07)');
   const [A, B] = seedPair();
   await loadAs(A, null);
   await muteThenSwitch(A, B, [signOutBtn, anyway], bySignature);
 }
-{
+if (runs('2b')) {
   console.log('  2b. A signed in with a remote signer (NIP-46)');
   const [A, B] = seedPair();
   const bunker = await remoteSigner(A);
@@ -396,7 +400,7 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
   await muteThenSwitch(A, B, [signOutBtn, anyway], bySignature);
   bunker.close();
 }
-{
+if (runs('2c')) {
   console.log('  2c. A signed in with a pasted key');
   const [A, B] = seedPair();
   // Only the iOS app offers the pasted key.
@@ -424,7 +428,7 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
   await muteThenSwitch(A, B, [signOutBtn, anyway, erase], onWire);
 }
 
-{
+if (runs('2d')) {
   console.log('  2d. the change falls in the same second as A\'s last publish, and B changes its own list at once');
   const A = account();
   const B = account();
@@ -448,7 +452,7 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
   t.equal('...and B\'s list is still B\'s own', pTags(onRelay(B)), [W]);
 }
 
-{
+if (runs('2e')) {
   console.log('  2e. the switch happens while A\'s signer still encrypts');
   const A = account();
   const B = account();
@@ -473,7 +477,7 @@ console.log('\n2. A unmutes someone and switches to B inside the 1.5 s');
 // ===========================================================================
 console.log('\n3. The extension changed accounts by itself: the app is A, the signature is B\'s');
 // ===========================================================================
-{
+if (runs('3')) {
   const A = account();
   const B = account();
   seed(A, [['p', X]], '', T0);
@@ -489,7 +493,7 @@ console.log('\n3. The extension changed accounts by itself: the app is A, the si
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
   t.equal('A\'s unmute stays saved on this device', await js(`JSON.parse(localStorage.getItem('bmb:muted:${A.npub}')).publicPubkeys`), []);
 }
-{
+if (runs('3b')) {
   console.log('  3b. a remote signer (NIP-46) that signs with another key');
   const A = account();
   const B = account();
@@ -507,6 +511,40 @@ console.log('\n3. The extension changed accounts by itself: the app is A, the si
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
   t.equal('A\'s unmute stays saved on this device', await js(`JSON.parse(localStorage.getItem('bmb:muted:${A.npub}')).publicPubkeys`), []);
   bunker.close();
+}
+
+if (runs('3c')) {
+  console.log('  3c. the same for the profile: "edit profile", then Publish');
+  const A = account();
+  const B = account();
+  const profileOf = (who, name) => {
+    const ev = finalizeEvent({ kind: 0, created_at: T0, tags: [], content: JSON.stringify({ name, display_name: name }) }, who.sk);
+    relay.events.set(ev.id, ev);
+  };
+  profileOf(A, 'account a');
+  profileOf(B, 'account b');
+  const names = (who) => [...relay.events.values()].filter((e) => e.kind === 0 && e.pubkey === who.pk).sort((x, y) => y.created_at - x.created_at).map((e) => JSON.parse(e.content).name)[0];
+  const DIALOG = `document.querySelector('[role="dialog"]')`;
+  const publish = `() => { const b = [...(${DIALOG}?.querySelectorAll('button') ?? [])].find((x) => x.textContent.trim() === 'Publish'); return b && !b.disabled ? b : null; }`;
+  const typeName = async (name) => {
+    await until(`(${DIALOG}?.querySelector('input')?.value ?? '') !== ''`, 20000);
+    return js(`(() => { const el = ${DIALOG}.querySelector('input');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(name)});
+      el.dispatchEvent(new Event('input', { bubbles: true })); return el.value; })()`);
+  };
+  await loadAs(A, null);
+  await wait(1500);
+  await press([openMenu, `() => [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'edit profile')`]);
+  t.equal('the editor holds the new name', await typeName('from the app'), 'from the app');
+  active = B; // no sign-out in the app
+  await press([publish]);
+  t.ok('the signer was asked', await until2(async () => signedBy.some((s) => s.kind === 0 && s.pk === B.pk), 15000));
+  await wait(3000);
+  t.equal('B\'s profile on the relay is B\'s own', names(B), 'account b');
+  t.ok('the editor stays open and says why', /signer|account/i.test(await js(`${DIALOG}?.innerText ?? ''`)), await js(`${DIALOG}?.innerText ?? 'closed'`));
+  active = A;
+  await press([publish]);
+  t.ok('with A back, the same press publishes it under A\'s key', await until2(async () => names(A) === 'from the app', 15000), names(A));
 }
 
 console.log(`\n${t.count - t.fails} of ${t.count} passed`);

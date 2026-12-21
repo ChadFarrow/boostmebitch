@@ -2572,6 +2572,10 @@ received read that FAILED with nothing on screen leaves `received.notes` null wi
 `err` set, and gating on null alone held the panel at "searching nostr relays…" for
 the life of the page. That second half has no e2e: `fetchBoostsReceivedBy` catches
 its own reads, so no input reaches the state.
+**A receipt whose zap request names no hex pubkey is skipped by
+`parseZapReceipt`**, not by each reader: the request is text a stranger wrote,
+`npubEncode` throws on it, and one such receipt took the whole list with it
+(`e2e:explorerzaps` §5, in each source alone).
 
 **The zaps section may print a sats total and the received-boosts one still may
 not** — see the review-pass note below for why the boosts sum was removed. The
