@@ -213,8 +213,6 @@ export {
   MUTES_KIND,
   emptyMuteState,
   fetchMutedPubkeys,
-  publishMuteList,
-  schedulePublishMuteList,
   unionMutedPubkeys,
   classifyMuteContent,
   parseMuteTags,
@@ -222,7 +220,7 @@ export {
   type MuteCipher,
 } from './mutes';
 
-export { hydrateMutes } from './mutes-hydrator';
+export { hydrateMutes, startMutesReadRetry } from './mutes-hydrator';
 
 export {
   fetchNostrLiveEvents,
