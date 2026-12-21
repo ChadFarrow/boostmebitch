@@ -12,11 +12,11 @@ import {
   auditHalves, auditSummary, favoriteIds, type PrivateOnlyEntry,
 } from '@/lib/favorites-audit';
 import {
-  fetchFavoritesList, hydrateFavorites, publishFavoritesTags, resolvePublishRelays,
+  fetchFavoritesList, hydrateFavorites, localFavoriteList, publishFavoritesTags, resolvePublishRelays,
   movePrivateToPublic, storeFavoritesBaseline, WrongSignerError,
 } from '@/lib/nostr';
 import {
-  EMPTY_PARSED, baselineOfList, checkRestore, claimsOfList, massRemoval, parseFavoritesList, repairsProblem,
+  EMPTY_PARSED, baselineOfList, checkRestore, claimsHeldHere, massRemoval, parseFavoritesList, repairsProblem,
   restoreFeedGuids, restoreTags, type ParsedList, type RestoreCheck, type RestoreFeedFact, type RestoreFinding,
   type RestoreRepair,
 } from '@/lib/nostr/favorites-list';
@@ -365,7 +365,8 @@ function PrivateFavoritesTool() {
         return;
       }
       const privateList = read.privateList ?? EMPTY_PARSED;
-      const audit = auditHalves(read.list, privateList);
+      const { favorites } = useApp.getState();
+      const audit = auditHalves(read.list, privateList, (feed) => !!favorites[feed] && !favorites[feed].carried);
       // The counts paint first and the titles fill in after: `nameEntries`
       // fans out to Podcast Index, and a panel that waits for it reads as a
       // button that did nothing for several seconds.
@@ -387,8 +388,13 @@ function PrivateFavoritesTool() {
     setProblem(null);
     try {
       // 1. Adopt, BEFORE the baseline claim — see the note above.
+      //    What is held already keeps its row. This device keeps one episode per
+      //    item guid, so the same guid of another show stays encrypted.
       const now = Date.now();
+      const held = useApp.getState();
       for (const e of f.audit.privateOnlyEntries) {
+        const row = e.kind === 'feed' ? held.favorites[e.guid] : held.favoriteEpisodes[e.guid];
+        if (row && !row.carried) continue;
         if (e.kind === 'feed') {
           addFavorite({ id: 0, podcastGuid: e.guid, medium: e.medium, addedAt: now });
         } else if (e.parentFeedGuid) {
@@ -400,14 +406,15 @@ function PrivateFavoritesTool() {
       // 2. Claim the half we just read. The public claims are left exactly as
       //    they were: this promise is about the private half only, and
       //    rewriting the public one would disown entries this device published.
+      //    Only what is held here: a claim on anything else reads as a removal.
       const priv = baselineOfList(f.privateList);
       const existing = storage.favBaseline.get(identity.npub);
-      storeFavoritesBaseline(identity.npub, {
+      storeFavoritesBaseline(identity.npub, claimsHeldHere({
         ...existing, privateFeeds: priv.feeds, privateItems: priv.items,
-      });
+      }, localFavoriteList(), existing));
       // 3. One cycle, as the answer Public for what the confirmation named. A
       //    private favorite that is only on this device is not in that count.
-      const out = await movePrivateToPublic(identity, claimsOfList(f.privateList));
+      const out = await movePrivateToPublic(identity, f.audit.privateClaims);
       // The × stays live (see the window), so the account can change or sign
       // out while the cycle runs. What follows describes THIS account's list:
       // written into another account's store, it would be false there.
@@ -415,7 +422,7 @@ function PrivateFavoritesTool() {
       if (out.kind !== 'published') {
         setProblem(out.kind === 'refused' && out.reason === 'private-missing'
           ? 'Nothing was published. This device also holds a private favorite that is not in this '
-            + 'list. Answer the notice about it on the favorites page first, then try again.'
+            + 'list. Close this window and answer the notice about it first, then try again.'
           : 'The merge was not published — the app refused the cycle rather than write over '
             + 'something it could not verify. Nothing on the relays changed. Try again in a moment.');
         return;

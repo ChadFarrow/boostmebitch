@@ -63,7 +63,9 @@
 //      with an older settings backup that says Public.
 //  16. "move them into my public list" moves what its confirmation counted and
 //      nothing else: not a private favorite that only this device holds, not one
-//      that another app encrypted meanwhile, and not after a later "Not on Nostr".
+//      that another app encrypted meanwhile, and not after a later "Not on Nostr",
+//      with or without "Also remove my entries". Two shows with one item guid are
+//      two favorites.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
@@ -129,6 +131,7 @@ const calls = [];
 let decryptFails = false;
 let decryptHoldMs = 0; // §11: the signer waits for its user
 let signHoldMs = 0; // §16: the same, for a signature
+let encryptHoldMs = 0; // §16: and for an encryption
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
@@ -142,7 +145,10 @@ page.on(async (m) => {
       if (signFails) throw new Error('user rejected');
       out = finalizeEvent(args[0], sk);
     }
-    else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
+    else if (fn === 'nip44.encrypt') {
+      if (encryptHoldMs) await wait(encryptHoldMs);
+      out = nip44.v2.encrypt(args[1], convo);
+    }
     else if (fn === 'nip44.decrypt') {
       if (decryptHoldMs) await wait(decryptHoldMs);
       if (decryptFails) throw new Error('user rejected');
@@ -1153,9 +1159,28 @@ if (runs(16)) {
   check('...the other one stays encrypted', guids(privateTagsOf(latest())), [OTHERS]);
   check('...and the window says that the half is not empty', await until(`/the encrypted half is not empty/.test(document.body.innerText)`, 8000), true);
 
+  // Two shows use one item guid, one public and one private: they are two
+  // favorites, and this device can hold one of them.
+  await fresh();
+  const pair = (feed) => ['i', `podcast:guid:${feed}`, 'podcast:item:guid:track-1'];
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public'], pair(uuid(21))], privateTags: [...privateList(FOUR), pair(uuid(22))], createdAt: now() - 500 });
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  await wait(6000);
+  before = published.length;
+  await look(6);
+  await js(`${B('/^move$/')}.click()`);
+  check('one item guid in two shows: the move goes out', await untilAsync(async () => published.length > before, 15000), true);
+  const pairs = (tags) => tags.filter((x) => x[2]).map((x) => x[1]);
+  check('...the public one is still a tag, the private one is still encrypted', [pairs(latest().tags), pairs(privateTagsOf(latest()))], [[`podcast:guid:${uuid(21)}`], [`podcast:guid:${uuid(22)}`]]);
+  check('...and the window says that the half is not empty', await until(`/the encrypted half is not empty/.test(document.body.innerText)`, 8000), true);
+
   // "Not on Nostr" comes after "move", first while the move waits for the signer,
-  // then while it waits in the queue behind a heart that does.
-  for (const queued of [false, true]) {
+  // then in the queue behind a heart that does, then while the signer holds the
+  // encryption of what stays. The last time with the choice that stands first:
+  // "Also remove my entries".
+  for (const how of ['decrypt', 'queue', 'encrypt', 'remove']) {
+    const [queued, keep] = [how === 'queue', how !== 'remove'];
+    console.log(`    (${how})`);
     await fresh(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${TITLED});`);
     list('public', FOUR, now() - (queued ? 300 : 400), [FIFTH, SIXTH]);
     await send('Page.navigate', { url: `${APP}/favorites` });
@@ -1168,22 +1193,25 @@ if (runs(16)) {
       await js(`${FIFTH_HEART}.click()`);
       check('a heart waits for the signer', await untilAsync(async () => calls.includes('signEvent'), 15000), true);
     } else {
-      list('public', FOUR, now() - 390, [FIFTH, SIXTH, OTHERS]);
-      decryptHoldMs = 9000;
+      list('public', how === 'encrypt' ? [...FOUR, uuid(10)] : FOUR, now() - 390, [FIFTH, SIXTH, OTHERS]);
+      if (how === 'encrypt') encryptHoldMs = 9000; else decryptHoldMs = 9000;
     }
     await js(`${B('/^move$/')}.click()`);
-    if (!queued) check('the move waits for the signer', await untilAsync(async () => calls.includes('nip44.decrypt'), 15000), true);
+    if (!queued) check('the move waits for the signer', await untilAsync(async () => calls.includes(how === 'encrypt' ? 'nip44.encrypt' : 'nip44.decrypt'), 15000), true);
     const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
     await js(`${TRIGGER}.click()`);
     await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr').click()`);
     await until(`document.querySelectorAll('input[name="fav-withdraw"]').length === 2`, 5000);
-    await js(`document.querySelectorAll('input[name="fav-withdraw"]')[1].click()`);
+    if (keep) await js(`document.querySelectorAll('input[name="fav-withdraw"]')[1].click()`);
     await js(`${B('/^Switch$/')}.click()`);
-    check('..."Not on Nostr" is the later answer', await untilAsync(async () => (await storedMode()) === 'off', 4000), true);
+    if (keep) check('..."Not on Nostr" is the later answer', await untilAsync(async () => (await storedMode()) === 'off', 4000), true);
+    else check('..."Also remove my entries" is the later answer', await until(`!!document.querySelector('input[name="fav-withdraw"]')`, 1000), true);
     check('...given before the signer answered', published.length, before);
-    [decryptHoldMs, signHoldMs] = [0, 0];
+    [decryptHoldMs, signHoldMs, encryptHoldMs] = [0, 0, 0];
     check('...the window says that nothing was merged', await until(`/The merge was not published/.test(document.body.innerText)`, 20000), true);
+    if (!keep) check('...the entries come off, and the setting follows', await untilAsync(async () => (await storedMode()) === 'off', 15000), true);
     await wait(3000);
+    if (!keep) check('...in one update', [published.length - before, guids(latest().tags)], [1, [OTHERS]]);
     check('...none of the four is in a tag', published.slice(before).flatMap((e) => guids(e.tags)).filter((g) => FOUR.includes(g)), []);
     check('...and the setting is still "Not on Nostr"', await storedMode(), 'off');
   }

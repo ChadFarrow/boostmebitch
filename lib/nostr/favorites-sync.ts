@@ -91,6 +91,17 @@ export function favoritesMode(npub: string): FavoritesPrivacy | null {
   return storage.favPrivacy.get(npub);
 }
 
+/** Accounts whose "Also remove my entries" is pressed and has not ended yet. */
+const withdrawing = new Set<string>();
+
+/**
+ * The setting that the user means NOW. The withdrawal records "Not on Nostr" only
+ * when the entries are off the relays, and it waits in the queue behind the very
+ * cycle that the press must stop.
+ */
+const settingNow = (npub: string): FavoritesPrivacy | null =>
+  (withdrawing.has(npub) ? 'off' : favoritesMode(npub));
+
 /** Record the choice. Returns whether it reached disk. */
 export function setFavoritesMode(npub: string, mode: FavoritesPrivacy): boolean {
   return storage.favPrivacy.set(npub, mode);
@@ -367,7 +378,7 @@ function cycleOptionsFor(
     // before that — so treating it as 'public' here only affects the paths that
     // have already established one.
     mode: mode ?? 'public',
-    settingNow: () => favoritesMode(identity.npub),
+    settingNow: () => settingNow(identity.npub),
     // Only a real answer may state or change the list's `visibility`. Every
     // background cycle and every heart toggle leaves this false, which is what
     // stops one app's standing setting overruling the app the user last
@@ -572,7 +583,7 @@ export function syncFavoritesNowDetailed(
 export function movePrivateToPublic(identity: NostrIdentity, named: string[]): Promise<FavoritesCycleOutcome> {
   const before = favoritesMode(identity.npub);
   return serializeFavoritesCycle(async () => {
-    if (before === 'off' || favoritesMode(identity.npub) !== before) return { kind: 'refused', reason: null };
+    if (before === 'off' || settingNow(identity.npub) !== before) return { kind: 'refused', reason: null };
     return observeCycle({ ...cycleOptionsFor(identity, 'user-initiated', 'public'), covers: named }, syncFavorites);
   });
 }
@@ -592,6 +603,7 @@ export function movePrivateToPublic(identity: NostrIdentity, named: string[]): P
 export function withdrawThisDevice(
   identity: NostrIdentity,
 ): Promise<FavoritesCycleOutcome | { kind: 'nothing-there' }> {
+  withdrawing.add(identity.npub);
   return serializeFavoritesCycle(async () => {
     // Read BEFORE the cycle, which records a new one. An empty answer proves
     // nothing: `trustedBaseline` drops the claims of a device that caches no
@@ -602,6 +614,6 @@ export function withdrawThisDevice(
     // so the user has what the press asked for. NO list, or one relay's word
     // for it, never gets here: the planner refuses both on a device that saw
     // the list, because the entries can still be on a relay that did not answer.
-    return out.kind === 'unchanged' && claimed ? { kind: 'nothing-there' } : out;
-  });
+    return out.kind === 'unchanged' && claimed ? { kind: 'nothing-there' as const } : out;
+  }).finally(() => withdrawing.delete(identity.npub));
 }

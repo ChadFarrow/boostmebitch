@@ -320,6 +320,8 @@ last public favorite would read as an empty store. Only a press that answers
 dialog, and "move them into my public list". The second answers only for the entries that its
 confirmation counted (`movePrivateToPublic`, `covers`): a private favorite that only this device
 holds is still a question, and one that another app encrypted meanwhile stays encrypted (§16).
+It states no `visibility` that the list does not have, or another writer would move what it left.
+`auditHalves` counts an episode with its show, and the move takes its entries from that same count.
 **The tags are read once more before the signature (`unansweredPublic`)**: a known-private entry
 that the relay did not name in public, and that no answer covers, holds the publish, whatever rule
 let it through. Each rule above closes one way in, and a new way in was found four times.
@@ -340,8 +342,10 @@ does.
 setting when it starts, and its read can wait for the signer for 30 s. "Not on
 Nostr", or Private under a public cycle, pressed in that time now stops it before
 the signature. The move into the public list published four private favorites
-after the user had stopped syncing (§16). "Also remove my entries" is the one
-cycle that this does not stop.
+after the user had stopped syncing (§16). "Also remove my entries" counts as
+"Not on Nostr" from the press on (`withdrawing`): it records the setting only when
+the entries are gone, and it waits behind the very cycle that it must stop. The
+setting is read again after the encryption, which a signer can hold too.
 
 **A press that the list overrules ends there.** `effectiveListMode` lets a stated
 mode win when the encrypted half did not open, so a press on Private over a list

@@ -594,7 +594,10 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   const { mode: effective, stating } = effectiveListMode({
     stored,
     stated: read.list.visibility,
-    userChose: opts.userChose,
+    // An answer for named entries is no answer about the list: it states nothing
+    // new, because an entry that it leaves encrypted would then be in a list that
+    // says public, and another writer moves it there.
+    userChose: opts.userChose && !opts.covers,
     // An unreadable half is one we cannot move, so we may not claim to have.
     canReadPrivate: !read.privateUnreadable,
     privateIsEmpty: !read.privateUnreadable && read.privateTags.every((t) => t[0] !== 'i'),
@@ -606,7 +609,8 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // (`effectiveListMode`), so that half did not open. Going on would act on the
   // OPPOSITE of the answer: "Private" published every held entry as a public tag.
   if (opts.userChose && !opts.withdraw && mode !== stored) {
-    opts.onDegraded?.(signerAbsent || withheld ? 'private-withheld' : 'private-unreadable');
+    // With `covers` the half can be open: the list turned private meanwhile.
+    if (read.privateUnreadable) opts.onDegraded?.(signerAbsent || withheld ? 'private-withheld' : 'private-unreadable');
     return null;
   }
   // The one press that makes private entries public, by its name.
@@ -876,11 +880,13 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
 
   // A LATER ANSWER WINS. The setting turned to "Not on Nostr", or to Private under
   // a public cycle, while the read waited for the signer: nothing goes out.
-  const setting = opts.settingNow?.() ?? stored;
-  if (!opts.withdraw && setting !== stored && (setting === 'off' || (setting === 'private' && mode === 'public'))) {
+  const overruled = () => {
+    const setting = opts.settingNow?.() ?? stored;
+    if (opts.withdraw || setting === stored || !(setting === 'off' || (setting === 'private' && mode === 'public'))) return false;
     console.warn(`[favorites] skipping publish — the setting changed to ${setting} while this cycle ran`);
-    return null;
-  }
+    return true;
+  };
+  if (overruled()) return null;
 
   // Whatever path led here: see `unansweredPublic`. When the answer names its
   // entries, what the encrypted half of THIS read holds is private too: another
@@ -922,6 +928,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     const encrypted = plan.encryptPrivate && plan.privateTags
       ? await encryptPrivateHalf(opts.pubkey, plan.privateTags)
       : null;
+    if (encrypted && overruled()) return null; // the signer can hold this one too
     const content = encrypted ? encrypted.content : plan.content;
     // A refusal by `owner` (WrongSignerError) rethrows below like a signer's
     // "no": `onSynced` does not run, so the baseline still lacks the change and
