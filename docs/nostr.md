@@ -1402,7 +1402,7 @@ already correct; cleared for consistency. `resetFollows()` is explicit because
 stale `ok: true` gates the kind:3 publish path.)
 
 
-## Nostr-only playlists (kind 30333) — a reader that trusts nothing
+## Nostr-only playlists (kind 32333) — a reader that trusts nothing
 
 `lib/nostr/playlists.ts` reads one playlist from its naddr's relay hints (`wss://` only, at most
 four, through `sanitizeRelays`: an naddr is attacker-chosen), `DEFAULT_RELAYS`, and the maker's
@@ -1416,7 +1416,7 @@ a minute; `unreadable` never is. The rules of the format are the import-free lea
 
 ## Mutes (NIP-51 kind:10000)
 
-🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new mutes degrade to public p-tags. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
+🚫 on a `<NoteCard>` mutes that author. Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new private mutes stay on this device until the half is opened. **A private entry never goes out in clear, with any signer.** A signer that cannot encrypt in the list's cipher keeps the private entries on this device (`storage.muted.keptHere`, so a load that finds the newer relay copy keeps them too), carries the relays' private half as this device read it (`knownPrivateContent`), and publishes nothing when it does not know those bytes; the account menu says so (`mutesKeptHere`, `<MutesSyncNotice>`). Pinned by `e2e:mutes` step 6. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
 
 ### A mute list belongs to one account, and the account can change mid-wait (#785)
 
@@ -1808,7 +1808,7 @@ A **"Live on Nostr"** horizontal card row renders above the global feed on the b
 
 Retries up to 3× at 800 ms, breaking early on `live`, for the cold-relay timeout `/stream` hits too. V4V enrichment lands as a second `play()` with the **same `episode.id`**, so the hls attachment isn't torn down.
 
-**Live chat (`lib/nostr/live-chat.ts` + `components/live-chat.tsx`).** Shown in the fullscreen right pane for live streams. `subscribeLiveChat(streamId, onEvent)` owns a long-lived `SimplePool` and runs three phases: (1) `querySync` history backfill — relays trickle stored events slowly over a bare `subscribeMany`, so a reload would show only a handful; (2) `subscribeMany` for live messages; (3) a **re-sync backstop** every 12 s and on `visibilitychange`/focus, a `since`-bounded re-query, because the persistent subscription goes stale when a device backgrounds or a socket drops and the chat diverges across devices / from Fountain.
+**Live chat (`lib/nostr/live-chat.ts` + `components/live-chat.tsx`).** Shown in the fullscreen right pane for live streams. `subscribeLiveChat(streamId, onEvent)` owns a long-lived `SimplePool` and runs three phases: (1) `querySync` history backfill — relays trickle stored events slowly over a bare `subscribeMany`, so a reload would show only a handful; (2) one subscription per live relay for live messages; (3) a **re-sync backstop** every 12 s and on `visibilitychange`/focus, a `since`-bounded re-query, because the persistent subscription goes stale when a device backgrounds or a socket drops and the chat diverges across devices / from Fountain. **The backstop backs off** (`nextResyncDelay`, 2026-12-20): 12 s, then twice as long after each re-sync that found nothing new, up to 60 s; 12 s again when one finds a message the subscriptions missed, when an open subscription drops, and while none is open. A return to the tab or to the network re-syncs at once, ONE re-sync for the `visibilitychange` + `focus` pair. At a fixed 12 s a quiet stream page sent 84 REQs in three minutes over the six live relays and received 336 events, every one a repeat (`npm run e2e:nostrperf -- --pages=/stream/@stream --each=180`). **The back-off is safe only because a dropped subscription is opened again** (at the next re-sync, with `since`). nostr-tools never does that, so after one phone lock the poll used to be the only thing that delivered the chat, and the first version of the back-off, which left that alone, would have made every later message up to 60 s late. `subscribeLiveChat` now hands each event id to `onEvent` once, so the backfill, the subscription's `limit` and the re-syncs' 30 s of slack no longer reach the component as repeats. `npm run e2e:livechatresync` pins the cadence, the reset, the single re-sync on return, and a line pushed after every socket dropped. **`<LiveChat>` asks for its authors' profiles once per BURST, not once per render** (`PROFILE_BATCH_MS`, 250 ms): the backfill and the subscription deliver one message per socket frame and React renders between frames, so a batch per render is luck: the same room of 40 authors took 2 profile queries while repeated events kept the main thread busy, and 11 (77 REQs over seven relays) once `subscribeLiveChat` stopped passing the repeats on. The same test pins it for a room of twenty and one message that mentions 300 strangers: a query names everybody who wrote and at most 100 people who were only mentioned (`PROFILE_MENTIONS_MAX`); somebody mentioned first who then writes within the same 250 ms counts as mentioned until the next message. Together, a quiet stream page for three minutes: 129 REQs and 1,355 events before, 62 and 1,115 after.
 
 It subscribes to **kind:[1311, 9735]** — chat messages and zap receipts tagged to the stream. `<LiveChat>` renders both through one `<ChatRow>` (zap rows add a `⚡ N sats` badge + tint), shows a total-sats-zapped line (sum of 9735 amounts via `zapInfo`), resolves author/zapper/`@mention` profiles against `LIVE_STREAM_RELAYS`, renders `nostr:npub` mentions as `@names` and http links as anchors, applies the mute filter, and gates the composer on sign-in. `publishLiveChat(streamId, content, mentions?)` posts a kind:1311.
 
@@ -2352,6 +2352,51 @@ BOOST ALL builds its own body (`contentOverride`) with `boostAllLines`: `boosted
 
 `signAndPublish` handles both kind:1 boost notes and kind:10333 favorites — a third event kind is ~10 lines.
 
+## What this app signs, and who asked
+
+Chad, 2026-12-20: *"we shouldn't be just sending stuff to Nostr for the user, but then again they
+still have to approve it. And for my sites I just have my signer set to allow all, so I don't
+really know what pop-ups I'm getting"*. A signer set to allow all, and the key this app keeps on
+the device (`LocalSigner`, no popup at all), sign every request with no question, so **our own
+screen is the only "yes" the person sees**. The rule since then: **nothing public goes to Nostr
+under the person's key unless a screen said so before the press, or the person turned it on**. A
+save on this site never posts by itself: a type it could send has a box "Also send to Nostr",
+OFF until ticked, then remembered (`lib/nostr-send.ts`, `storage.nostrSend`; docs/feeds.md).
+"Posting to Nostr" in the account menu lists all of it.
+
+`e2e:nostrconsent` proves the rows marked ✓ in a real browser with a fake signer that logs each
+call and can refuse one kind: the NIP-07 extension, a remote signer (a NIP-46 stub on the local
+relay) and the key this app keeps. Amber signs through the same `nostrApi` methods, one intent per
+request, so it is asked exactly where the extension is (checked by reading `lib/nostr/amber.ts`;
+no phone in the sandbox).
+
+| What starts it | What is signed | Asked each time? | Said before? | On a refusal |
+|---|---|---|---|---|
+| ✓ Opening a page | nothing, but a login token (NIP-98 kind 27235, for our own server, never on a relay) on the clips page, to list your own clips | yes | no; it reaches no relay | the page lists nothing of yours |
+| ✓ PUBLISH, SAVE, DELETE of a hosted playlist | the login token (27235) | yes, once per press | the button | nothing is stored; "did not sign" |
+| ✓ PUBLISH or SAVE with "Also send to Nostr" ticked, UPDATE IT, RETRY | the playlist's entry, kind 32333 (a pointer to its feed, or the full copy where pointers are off), public | yes | the box and its help line | saved all the same; "Nostr apps were not told" with RETRY; no site key |
+| ✓ DELETE of a playlist that is on Nostr, REMOVE IT FROM NOSTR | an empty 32333 version and a kind 5, public | yes, two | the dialog names Nostr | "was not removed" with RETRY |
+| ✓ DELETE of a playlist never sent, box off, a relay silent | nothing | — | — | "could not check" with REMOVE IT FROM NOSTR |
+| PUBLISH with "Nostr only" (alpha) | the playlist, kind 32333, public | yes | the choice | nothing published |
+| A clip saved with its "Also send to Nostr" on, SEND TO NOSTR (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, public; DELETE and "Hide name" remove a copy that is out | yes | the box in the clip sheet (the switch "Clips" on "Posting to Nostr" is the same value), the button | docs/feeds.md, "Clips on Nostr" |
+| UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
+| ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
+| SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
+| ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later | yes | listed on "Posting to Nostr" | a console line; asked again on the next change |
+| ✓ MUTE (its dialog), and a load where this device holds a mute no relay has | the mute list, kind 10000; the new mute in its encrypted half | yes, once per load | the dialog; "Posting to Nostr" | nothing sent; asked again on the next load, never in a loop |
+| A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
+| Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup | the wallet backup, kind 30078, encrypted | yes | the wallet window; "Posting to Nostr" | "no backup" and RETRY, or the next sign-in retries |
+| NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |
+| Create account (Google) | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the create screen | a console line |
+| Streaming sats with receipts on (not offered on any deploy now) | kind 3369 per payment, 33369 totals, public | yes | the switch on "Posting to Nostr" | the receipt is dropped |
+| LIKE, reply, repost, follow, ZAP, a chat message, a profile edit | kind 17 (+5 to undo), 1, 6, 3, 9734 (to the payee's server), 1311, 0 | yes | the press | nothing sent |
+| A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
+
+**The site key never signs in place of a refused signature** (✓ for a refused playlist entry and
+a refused boost note). A refusal is asked once: the remote signer's "approval pending" wait
+(`withApprovalWait`) repeats one request inside `BUNKER_APPROVAL_BUDGET_MS`, with its STOP WAITING
+banner, and a refusal it reads as final ends at once.
+
 ## Site Nostr identity (boost notes for signed-out users)
 
 Since Lightning and Nostr are independent logins, a signed-out boost would otherwise never reach Nostr. The **site owns one persistent Nostr identity** that signs the note on the user's behalf, so "Share on Nostr" is usable when signed out.
@@ -2369,7 +2414,7 @@ Since Lightning and Nostr are independent logins, a signed-out boost would other
 `lib/nostr/use-feed.ts` is the stale-while-revalidate hook behind global + per-podcast feeds:
 
 1. **Cache always paints first.** `storage.feedNotes.get(cacheKey)` returns whatever's there regardless of age (no TTL gate), set into state synchronously in the mount effect.
-2. **Full fetch on every load.** Mount and user-triggered `refresh()` both do a full relay fetch (no `since`). Stale cached state is replaced, not merged — simpler, and stale notes can't block new relay activity.
+2. **Full fetch on every load, with one pause on Home.** Mount and user-triggered `refresh()` both do a full relay fetch (no `since`). **The exception is a return to Home within 60 s of the last full read** (`revisitPauseMs`, `lib/nostr/feed-pause.ts`, 2026-12-21): it paints the cache and asks nothing, because each return read the whole feed from five relays again. Somebody else's new note can then show up to a minute late, counted from the START of that read. It never holds back what somebody asked for: REFRESH reads, a page reload reads (the record is in memory only), and **`publishSignedEvent` ends every pause for a kind:1, before it sends and again when the relays have answered**, so a boost, reply or quote of one's own is read on the next return. An empty answer is not recorded (offline looks the same). Only the Home feed passes the option; a new surface that passes it inherits all of this. Pinned by `npm run e2e:feedpause`. Stale cached state is replaced, not merged — simpler, and stale notes can't block new relay activity.
 3. **No auto-refresh.** Mount + user click only, never a timer. Local mutations (e.g. `boostsTick` after a sent boost) intermix client-side, not via re-fetch.
 4. **The relay pass commits SEVERAL times — roots, roots again as their profiles land, then the assembled tree.** `assembleNotes` hands its top-level notes to `FetchOpts.onRoots` the moment the kind:1 scan returns, before the reply / profile / quoted stages, and `useNostrFeed` commits that. Everything after that line is enrichment: it changes what a note *shows*, never which notes exist. Holding it all back until the last stage is why a relay-only load painted nothing for the whole chain while the notes themselves had arrived at the first stage. It lives in `assembleNotes` — the one funnel all six fetchers pass through — rather than at each call site, for the same reason `recordLivePlay` lives in `setTarget`. **Only the three FEED fetchers pass it**; `fetchBoostsSentBy` / `fetchBoostsReceivedBy` end with `notes.filter(n => n.isBoost)`, and `isBoost` for a Fountain wrapper is adopted from a quoted kind:9735 that is not fetched at root time — so emitting there would publish notes the final answer excludes, and `mergeNotes` unions rather than replaces, so they would never leave.
 5. **`loading` means "nothing to show yet", not "a fetch is running".** It is cleared on the FIRST commit from any source. It used to be cleared only in the relay pass's `finally`, which made it a claim the screen contradicted: measured on production 2026-08-25, the feed painted from the index at 387 ms and the refresh control read `loading…` and stayed DISABLED until 22 686 ms. An early clear is safe only because `mergeNotes` unions by id — a later answer can add to what is on screen but can never take it away.

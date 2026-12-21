@@ -158,9 +158,9 @@ about a signer nobody had asked.
   (`openFavoritesWhenSignerReturns`). Without it every Clave cold start with a
   private favorites half said "couldn't open".
 - **`publishMuteList` waits for it too, and publishes nothing if it does not
-  come.** With no cipher it writes decoded private entries as PUBLIC p-tags (the
-  fallback for a signer that lacks one), and the page's extension would still
-  sign that. The load publishes by itself when this device is ahead of the relay
+  come.** With no cipher it keeps the private entries on this device and leaves
+  them out of the publish (the branch for a signer that lacks one), and the
+  page's extension would still sign that. The load publishes by itself when this device is ahead of the relay
   and the half is one it has opened, so this needs no press to reach.
 - **Wait, then read the list** (`schedulePublishMuteList`). The debounce does
   not make runs take turns, so a change during the wait fires a second run that

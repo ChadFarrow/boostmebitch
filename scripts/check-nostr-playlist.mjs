@@ -5,7 +5,7 @@
 //   npm run check:nostrplaylist
 //
 // WHY. A Nostr-only playlist has no database row and no write route: any app or
-// script can publish kind 30333, so every check a route made at write time is
+// script can publish kind 32333, so every check a route made at write time is
 // made again at READ time, by this module. A reader that trusts the event
 // renders a pasted nsec, a `javascript:` cover, or walks a million tags.
 //
@@ -51,8 +51,28 @@
 //      version under the maker's kind 5 and one the reader refuses, and sorts
 //      newest first; an older version never comes back as a second row.
 //
+// THE POINTER FORM (lib/playlist-pointer.ts, `playlistFeedFacts`, the
+// `NOSTR_PLAYLIST_POINTERS_ON` switch; PC20-Nostr `pc20-playlists.md`):
+//  18. The reader's order: tombstone, pointer, songs, refused. A pointer with
+//      an `r` that is not https, or no title, is refused; a pointer's song tags
+//      are never read; its GUID comes only from a two-element `i`.
+//  19. A feed's facts come from the CHANNEL only: a `<podcast:txt>` in an item
+//      or a liveItem, a `<podcast:person>` npub and another purpose name no key;
+//      a body that is not RSS has no facts.
+//  20. The trust rule: wrong key, GUID or medium is refused, compared exactly
+//      (`MusicL` and an upper-case GUID too); a 410 is deleted; no answer, a
+//      404, a 5xx and a 200 that is not RSS are unreadable, never refused. A
+//      pointer built for a feed this app builds is trusted against that feed,
+//      and refused when another key signs it.
+//  21. The writer: the pointer's tags exactly, no song tag at any playlist
+//      length, and `pointerIsCurrent` (an unchanged SAVE sends nothing) false
+//      for the old full copy, a tombstone, another title or GUID.
+//  22. `sameFeedContent`: what the PUT route answers as `changed`.
+//  23. The pointer switch reads exactly `on`, apart from the Nostr-only switch.
+//
 // Nothing here uses the network.
 
+import { readFileSync } from 'node:fs';
 import {
   NOSTR_PLAYLIST_KIND, NOSTR_PLAYLIST_MAX_BYTES, MAX_PLAYLIST_REFS, PLAYLIST_MODERATION_KIND,
   PLAYLIST_MODERATION_D, BUDDY_PLAYLIST_MODERATION_D,
@@ -60,12 +80,19 @@ import {
   parsePlaylistEvent, newestPlaylistEvent, deletedByKind5, playlistAddress, nextCreatedAt,
   parseModeration, moderationHides, moderationTagsAfter,
   relayHintAllowed, foldLine, encodeBase, decodeBase, nostrDraftFits, nostrDraftFrom,
-  PLAYLIST_MODERATOR_PUBKEYS, moderatorsFrom, playlistsFromScan,
+  PLAYLIST_MODERATOR_PUBKEYS, moderatorsFrom, playlistsFromScan, buildPointerTemplate, pointerIsCurrent,
 } from '../lib/nostr/playlist-event.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
 import { httpUrl, boostagramFeedUrl, isNostrPlaylistRef } from '../lib/util.ts';
 import { songIdsFit, validatePlaylistDraft, MIN_SONGS } from '../lib/community/rules.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
+import {
+  classifyPlaylist, newestVersions, playlistDeleted, pointerTrust, eventTrust, pointersForGuid,
+} from '../lib/playlist-pointer.ts';
+import { playlistFeedFacts } from '../lib/feed-xml.ts';
+import { buildPlaylistFeedXml } from '../lib/community/feed-doc.ts';
+import { sameFeedContent } from '../lib/community/rules.ts';
+import { npubEncode } from 'nostr-tools/nip19';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { spawnSync } from 'node:child_process';
@@ -77,7 +104,7 @@ const j = (v) => JSON.stringify(v);
 const equal = (name, got, want) => (j(got) === j(want) ? ok(name) : fail(`${name}\n      got  ${j(got)}\n      want ${j(want)}`));
 const check = (name, cond) => (cond ? ok(name) : fail(name));
 
-for (const f of ['lib/nostr/playlist-event.ts', 'lib/nostr-playlists-flag.ts']) {
+for (const f of ['lib/nostr/playlist-event.ts', 'lib/nostr-playlists-flag.ts', 'lib/playlist-pointer.ts']) {
   const p = importFreeProblems(f);
   if (p.length) { explainImportFree(f, p); failed++; } else ok(f + ' import-free');
 }
@@ -125,7 +152,7 @@ console.log('\n3. hostile text');
 const nsec = nsecEncode(generateSecretKey());
 const good = parsePlaylistEvent(ev(base([['description', 'Sunday'], ['image', 'https://img.test/a.png'], ['maker', 'Chad'], ...mixed, CLIENT])), deps);
 equal('a good event parses', good && { a: good.address, t: good.title, i: good.image, m: good.maker, n: good.songs.length, c: good.client, del: good.deleted },
-  { a: `30333:${PK}:uuid-1`, t: 'Brunch', i: 'https://img.test/a.png', m: 'Chad', n: 3, c: 'BoostMeBitch', del: false });
+  { a: `32333:${PK}:uuid-1`, t: 'Brunch', i: 'https://img.test/a.png', m: 'Chad', n: 3, c: 'BoostMeBitch', del: false });
 equal('nsec in title refused', parsePlaylistEvent(ev([['d', 'x'], ['title', `mix ${nsec}`]]), deps), null);
 equal('nsec in description refused', parsePlaylistEvent(ev(base([['description', `key=${nsec}`]])), deps), null);
 equal('NWC string in maker refused', parsePlaylistEvent(ev(base([['maker', 'nostr+walletconnect://abc']])), deps), null);
@@ -170,7 +197,7 @@ equal('a built event reads back to the same songs', parsePlaylistEvent({ ...buil
 
 console.log('\n5. delete');
 const tomb = parsePlaylistEvent({ ...buildTombstoneTemplate('uuid-1', 2000, CLIENT), id: '2'.repeat(64), pubkey: PK }, deps);
-equal('tombstone reads as deleted, no songs', tomb && { del: tomb.deleted, n: tomb.songs.length, a: tomb.address }, { del: true, n: 0, a: `30333:${PK}:uuid-1` });
+equal('tombstone reads as deleted, no songs', tomb && { del: tomb.deleted, n: tomb.songs.length, a: tomb.address }, { del: true, n: 0, a: `32333:${PK}:uuid-1` });
 equal('a deleted tag with songs still has none', parsePlaylistEvent(ev(base([['deleted', '1'], ...mixed])), deps)?.songs.length, 0);
 const addr = playlistAddress(PK, 'uuid-1');
 const k5 = (created_at, pubkey = PK, a = addr) => ({ kind: 5, pubkey, created_at, tags: [['a', a]] });
@@ -344,6 +371,147 @@ console.log('\n17. a relay scan');
   equal('newest per address, tombstone, kind 5 and a secret dropped; newest first', scan.map((p) => p.title), ['A new', 'F']);
   equal("another key's kind 5 deletes nothing", scan.some((p) => p.d === 'f'), true);
   equal('an empty scan is empty', playlistsFromScan([], [], deps), []);
+}
+
+console.log('\n18. the pointer reader');
+{
+  const R = 'https://feeds.example/p.xml';
+  const P = (tags, over) => ev(tags, over);
+  const ptr = (extra = []) => P([['d', 'p1'], ['title', 'Brunch'], ['r', R], ['i', `podcast:guid:${G}`], ...extra]);
+  const c = classifyPlaylist(ptr());
+  equal('a pointer', [c.form, c.feedUrl, c.feedGuid, c.songs.length, c.address], ['pointer', R, G, 0, `32333:${PK}:p1`]);
+  equal("a pointer's song tags are never read", classifyPlaylist(ptr([['i', `podcast:guid:${F}`, 'podcast:item:guid:x']])).songs, []);
+  equal('a tombstone first, also with an r', classifyPlaylist(P([['d', 'p1'], ['title', ''], ['deleted', '1'], ['r', R]])).form, 'tombstone');
+  equal('an http r is refused', classifyPlaylist(P([['d', 'p1'], ['title', 'x'], ['r', 'http://feeds.example/p.xml']])).form, 'refused');
+  equal('a javascript: r is refused', classifyPlaylist(P([['d', 'p1'], ['title', 'x'], ['r', 'javascript:alert(1)']])).form, 'refused');
+  equal('no title is refused', classifyPlaylist(P([['d', 'p1'], ['r', R]])).form, 'refused');
+  equal('no d is refused', classifyPlaylist(P([['title', 'x'], ['r', R]])).form, 'refused');
+  equal('a three-element i names no GUID', classifyPlaylist(P([['d', 'p1'], ['title', 'x'], ['r', R], ['i', `podcast:guid:${G}`, 'podcast:item:guid:x']])).feedGuid, null);
+  equal('songs form, no r', classifyPlaylist(P(base([['i', `podcast:guid:${F}`, 'podcast:item:guid:x1']]))).form, 'songs');
+  const v = (id, created_at) => P([['d', 'p1'], ['title', id], ['r', R]], { id: id.repeat(64), created_at });
+  equal('newest wins, a tie to the lowest id', newestVersions([v('2', 10), v('1', 10), v('3', 5)]).map((e) => e.id[0]), ['1']);
+  const k5 = (pubkey, created_at, a = `32333:${PK}:p1`) => ({ kind: 5, pubkey, created_at, tags: [['a', a], ['k', '32333']] });
+  check('a kind 5 as new deletes', playlistDeleted(ptr(), [k5(PK, 1000)]));
+  check('an older kind 5 does not', !playlistDeleted(ptr(), [k5(PK, 999)]));
+  check("another key's kind 5 does not", !playlistDeleted(ptr(), [k5(PK2, 2000)]));
+  // A GUID is a claim: with the feed URL known, only the pointer whose r is it counts.
+  const mine = ptr();
+  const theirs = P([['d', 'q'], ['title', 'Copy'], ['r', 'https://evil.example/f.xml'], ['i', `podcast:guid:${G}`]], { pubkey: PK2, id: '9'.repeat(64) });
+  equal('known feed URL: the pointer with that r only', pointersForGuid([mine, theirs], G, R).map((e) => e.pubkey), [PK]);
+  equal('unknown: every pointer with the GUID', pointersForGuid([mine, theirs], G, null).length, 2);
+  equal('the GUID in capitals finds the same pointers', pointersForGuid([mine, theirs], G.toUpperCase(), null).length, 2);
+  check('the fixture GUID has letters, so the case vectors can fail', G !== G.toUpperCase());
+  // The store is asked by GUID before any feed is read: that question must be case-blind too.
+  check('the store is asked for the lower-case GUID', readFileSync(new URL('../lib/playlist-trust.ts', import.meta.url), 'utf8')
+    .includes('findPlaylistByGuid(playlistGuidKey(feedGuid))'));
+}
+
+console.log('\n19. a feed\'s facts, channel only');
+{
+  const N1 = npubEncode(PK);
+  const N2 = npubEncode(PK2);
+  const feed = (channel, items = '') => `<?xml version="1.0"?><rss version="2.0"><channel>${channel}${items}</channel></rss>`;
+  const head = `<podcast:guid>${G}</podcast:guid><podcast:medium>musicL</podcast:medium>`;
+  equal('txt npub in the channel', playlistFeedFacts(feed(`${head}<podcast:txt purpose="npub">${N1}</podcast:txt>`)),
+    { keys: [PK], guid: G, medium: 'musicL' });
+  equal('purpose nostr counts too', playlistFeedFacts(feed(`${head}<podcast:txt purpose="nostr">${N1}</podcast:txt>`))?.keys, [PK]);
+  equal('another purpose names no key', playlistFeedFacts(feed(`${head}<podcast:txt purpose="verify">${N1}</podcast:txt>`))?.keys, []);
+  equal('a txt inside an item names no key', playlistFeedFacts(feed(head, `<item><podcast:txt purpose="npub">${N2}</podcast:txt></item>`))?.keys, []);
+  equal('a txt inside a liveItem names no key', playlistFeedFacts(feed(`${head}<podcast:liveItem status="live"><podcast:txt purpose="npub">${N2}</podcast:txt></podcast:liveItem>`))?.keys, []);
+  // A live item's own text must not close the live item early (found in review, 2026-12-20).
+  const trap = `</podcast:liveItem><podcast:txt purpose="npub">${N2}</podcast:txt>`;
+  const live = (body) => feed(`<podcast:liveItem status="live"><description>${body}</description></podcast:liveItem>${head}<podcast:txt purpose="npub">${N1}</podcast:txt>`);
+  equal('a liveItem close tag in its CDATA does not put its txt in the channel', playlistFeedFacts(live(`<![CDATA[${trap}]]>`)), { keys: [PK], guid: G, medium: 'musicL' });
+  equal('...nor one in a comment', playlistFeedFacts(live(`<!-- ${trap} -->`))?.keys, [PK]);
+  equal('a liveItem that never closes names no key', playlistFeedFacts(feed(`${head}<podcast:liveItem status="live"><podcast:txt purpose="npub">${N2}</podcast:txt>`))?.keys, []);
+  equal('a GUID in CDATA is read', playlistFeedFacts(feed(`<podcast:guid><![CDATA[${G}]]></podcast:guid><podcast:medium>musicL</podcast:medium>`))?.guid, G);
+  equal('an <item written in the channel text does not end the channel', playlistFeedFacts(feed(`<description><![CDATA[see <item> one]]></description>${head}<podcast:txt purpose="npub">${N1}</podcast:txt>`))?.keys, [PK]);
+  equal('a person npub names no key', playlistFeedFacts(feed(`${head}<podcast:person npub="${N2}">Artist</podcast:person>`))?.keys, []);
+  equal('no rss tag: no facts', playlistFeedFacts(`<html><body>${head}</body></html>`), null);
+  equal('an item guid is not the feed GUID', playlistFeedFacts(feed('<podcast:medium>musicL</podcast:medium>', `<item><podcast:guid>${G}</podcast:guid></item>`))?.guid, null);
+}
+
+console.log('\n20. the trust rule');
+{
+  const pointer = { pubkey: PK, feedGuid: G };
+  const facts = { keys: [PK], guid: G, medium: 'musicL' };
+  equal('trusted', pointerTrust(pointer, { status: 200, facts }), 'trusted');
+  equal('wrong key', pointerTrust(pointer, { status: 200, facts: { ...facts, keys: [PK2] } }), 'refused');
+  equal('wrong GUID', pointerTrust(pointer, { status: 200, facts: { ...facts, guid: F } }), 'refused');
+  // Chad, 2026-12-16 (PC20-Nostr vector 10): the GUID in any case, the medium exactly.
+  // This vector said `refused` before that decision.
+  equal('GUID in upper case in the feed', pointerTrust(pointer, { status: 200, facts: { ...facts, guid: G.toUpperCase() } }), 'trusted');
+  equal('GUID in upper case in the pointer', pointerTrust({ ...pointer, feedGuid: G.toUpperCase() }, { status: 200, facts }), 'trusted');
+  equal('a feed with no GUID', pointerTrust(pointer, { status: 200, facts: { ...facts, guid: null } }), 'refused');
+  equal('medium music', pointerTrust(pointer, { status: 200, facts: { ...facts, medium: 'music' } }), 'refused');
+  equal('medium MusicL', pointerTrust(pointer, { status: 200, facts: { ...facts, medium: 'MusicL' } }), 'refused');
+  equal('no GUID on the pointer', pointerTrust({ pubkey: PK, feedGuid: null }, { status: 200, facts }), 'refused');
+  equal('410 is deleted', pointerTrust(pointer, { status: 410, facts: null }), 'deleted');
+  equal('404 is unreadable', pointerTrust(pointer, { status: 404, facts: null }), 'unreadable');
+  equal('503 is unreadable', pointerTrust(pointer, { status: 503, facts: null }), 'unreadable');
+  equal('no answer is unreadable', pointerTrust(pointer, null), 'unreadable');
+  equal('a 200 that is not RSS is unreadable', pointerTrust(pointer, { status: 200, facts: null }), 'unreadable');
+  // Round trip: the pointer this app sends, against the feed this app serves.
+  const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const feedUrl = `https://www.boostmebuddy.com/feeds/playlists/${id}.xml`;
+  const stored = { id, ownerPubkey: PK, title: 'Brunch & "Beats"', description: '', ownerName: '', artUrl: null,
+    songs: [{ feedGuid: F, itemGuid: 'x1' }], createdAt: '2026-12-16T00:00:00Z', updatedAt: '2026-12-16T00:00:00Z' };
+  const xml = buildPlaylistFeedXml(stored, {
+    feedUrl, coverUrl: 'https://www.boostmebuddy.com/c.png', ownerNpub: npubEncode(PK), fallbackDescription: 'x', podcastGuid: G,
+    generator: 'BoostMeBuddy', publisher: { feedUrl: 'https://www.boostmebuddy.com/feeds/publishers/x.xml', podcastGuid: F },
+  });
+  const sent = buildPointerTemplate({ d: id, title: stored.title, image: null, feedUrl, feedGuid: G }, 1000, CLIENT);
+  const signed = { ...sent, pubkey: PK, id: '1'.repeat(64) };
+  const answer = { status: 200, facts: playlistFeedFacts(xml) };
+  equal("this app's pointer against this app's feed", eventTrust(signed, answer), 'trusted');
+  equal('the same pointer signed by another key', eventTrust({ ...signed, pubkey: PK2 }, answer), 'refused');
+}
+
+console.log('\n21. the pointer writer');
+{
+  const R = 'https://www.boostmebuddy.com/feeds/playlists/p1.xml';
+  const draft = { d: 'p1', title: 'Brunch\nmix', image: 'https://www.boostmebuddy.com/c.png', feedUrl: R, feedGuid: G };
+  const t = buildPointerTemplate(draft, 1234, CLIENT);
+  equal('the tags', t.tags, [['d', 'p1'], ['title', 'Brunch mix'], ['image', draft.image], ['r', R], ['i', `podcast:guid:${G}`], CLIENT, ['alt', 'Music playlist: Brunch mix']]);
+  equal('kind, time, no content', [t.kind, t.created_at, t.content], [NOSTR_PLAYLIST_KIND, 1234, '']);
+  equal('no image tag for no cover', buildPointerTemplate({ ...draft, image: null }, 1, CLIENT).tags.some((x) => x[0] === 'image'), false);
+  equal('it reads back as a pointer', classifyPlaylist({ ...t, pubkey: PK, id: '1'.repeat(64) }).form, 'pointer');
+  check('it fits at any playlist length: no song tag', !t.tags.some((x) => x[0] === 'i' && x.length > 2));
+  check('an unchanged pointer is current', pointerIsCurrent(t, draft));
+  const up = { ...draft, feedGuid: G.toUpperCase() };
+  equal('the GUID is written in lower case', buildPointerTemplate(up, 1, CLIENT).tags.find((x) => x[0] === 'i'), ['i', `podcast:guid:${G}`]);
+  check('a pointer whose GUID is in capitals is not current: the next SAVE replaces it', !pointerIsCurrent(
+    { tags: t.tags.map((x) => (x[0] === 'i' ? ['i', `podcast:guid:${G.toUpperCase()}`] : x)) }, draft));
+  check('a new title is not', !pointerIsCurrent(t, { ...draft, title: 'Other' }));
+  check('a new GUID is not', !pointerIsCurrent(t, { ...draft, feedGuid: F }));
+  check('the old full copy (songs and r, no GUID tag) is not', !pointerIsCurrent(
+    { tags: [['d', 'p1'], ['title', 'Brunch mix'], ['r', R], ['i', `podcast:guid:${F}`, 'podcast:item:guid:x']] }, draft));
+  check('a tombstone is not', !pointerIsCurrent({ tags: [['d', 'p1'], ['title', ''], ['deleted', '1']] }, draft));
+  check('nothing is not', !pointerIsCurrent(null, draft));
+  equal('a version after a kind 5 that is ahead of the clock', nextCreatedAt(100, 500), 501);
+}
+
+console.log('\n22. what a SAVE changed');
+{
+  const a = { title: 'T', description: 'D', ownerName: '', artUrl: null, songs: [{ feedGuid: F, itemGuid: 'a' }, { feedGuid: G, itemGuid: 'b', feedUrl: 'https://x.test/f' }] };
+  check('the same', sameFeedContent(a, structuredClone(a)));
+  check('another title', !sameFeedContent(a, { ...a, title: 'U' }));
+  check('another name', !sameFeedContent(a, { ...a, ownerName: 'N' }));
+  check('another cover', !sameFeedContent(a, { ...a, artUrl: 'https://x.test/c.png' }));
+  check('another order', !sameFeedContent(a, { ...a, songs: [a.songs[1], a.songs[0]] }));
+  check('a song feed URL', !sameFeedContent(a, { ...a, songs: [a.songs[0], { ...a.songs[1], feedUrl: undefined }] }));
+  check('one song fewer', !sameFeedContent(a, { ...a, songs: [a.songs[0]] }));
+}
+
+console.log('\n23. the pointer switch');
+{
+  const pflag = (v, other = '') => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '-e',
+    "import('./lib/nostr-playlists-flag.ts').then((m) => process.stdout.write(`${m.NOSTR_PLAYLIST_POINTERS_ON}/${m.NOSTR_PLAYLISTS_ON}`))"],
+  { env: { ...process.env, NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: v, NEXT_PUBLIC_NOSTR_PLAYLISTS: other }, encoding: 'utf8' }).stdout;
+  equal('on, the other off', pflag('on'), 'true/false');
+  equal('ON is off', pflag('ON'), 'false/false');
+  equal('empty is off', pflag(''), 'false/false');
+  equal('the Nostr-only switch does not turn it on', pflag('', 'on'), 'false/true');
 }
 
 console.log(failed ? `\n${failed} FAILED` : '\nall nostr playlist checks passed');

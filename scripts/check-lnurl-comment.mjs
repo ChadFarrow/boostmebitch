@@ -49,6 +49,7 @@ import {
   lnurlErrorReason,
   needsKeysend,
   settleMayHavePaid,
+  sparkFeeCap,
   noKeysendGap,
   noKeysendText,
   payableLeg,
@@ -57,6 +58,7 @@ import {
   stoppedLeg,
   unreachableWalletRelay,
 } from '../lib/util.ts';
+import { readFileSync } from 'node:fs';
 import { formatPlaybackLogLine, isPlaybackLogLine } from '../lib/playback-log-line.ts';
 
 let failures = 0;
@@ -693,6 +695,8 @@ console.log('\nexplainPaymentError');
     // read "your Spark wallet" too — the arm matched the words, not the wallet.
     ['This WebLN wallet does not support keysend', 'yours', /your WebLN wallet cannot pay a node/],
     ['No payment provider available (connect NWC, Spark, or WebLN)', 'yours', /No wallet/],
+    // Thrown before the SDK picks a coin (`payLightningInvoice`, 0.16.0).
+    ['maxFeeSats does not cover fee estimate', 'unknown', /network fee/],
     ['payment engine failed to load — nothing was sent (x)', 'unknown', /did not load/],
     // A keysend that provably sent nothing, retried over LNURL: the retry decides.
     ['keysend: no route found; LNURL retry: LNURL callback failed (503): down for maintenance', 'recipient', /maintenance/],
@@ -716,6 +720,8 @@ console.log('\nexplainPaymentError');
     'publish timed out',
     'Failed to contact SSP',
     'Failed to fetch',
+    'Failed to authenticate after unauthorized response',
+    'response from NWC failed validation: {"preimage":null}',
     'Something nobody has seen before',
     '',
   ];
@@ -939,14 +945,43 @@ console.log('\nboostOutcome');
   console.log('\nneedsKeysend — the address decides, never the declared type');
   check('a Lightning address labelled node needs no keysend', needsKeysend({ type: 'node', address: 'a@getalby.com' }), false);
   check('a bare pubkey labelled lnaddress needs one', needsKeysend({ type: 'lnaddress', address: `02${'a'.repeat(64)}` }), true);
-  console.log('\nsettleMayHavePaid — a Spark settle that lost its answer is not sent again');
+  console.log('\nsettleMayHavePaid — a settle that lost its answer is not sent again, on any rail');
   const legFailed = (error, extra = {}) => ({ recipient: { address: 'a@getalby.com' }, sats: 10, ok: false, error, ...extra });
-  for (const e of ['Failed to contact SSP', 'Failed to execute GraphQL query']) {
-    check(`Spark: "${e}" may have paid`, settleMayHavePaid([legFailed(e)], 'spark'), true);
+  // The Spark SDK's own texts for a request that failed AFTER the swap took the
+  // sats (graphql/client.ts, 0.16.0). The first one carries "unauthorized", so it
+  // read as a wallet's refusal. Then the NWC SDK's: a publish with no OK in time,
+  // and an answer it could not read. Then what a WebLN extension passes on.
+  for (const e of ['Failed to authenticate after unauthorized response', 'Failed to get challenge', 'Failed to verify challenge', 'Failed to authenticate after retries',
+    'Failed to contact SSP', 'Failed to execute GraphQL query',
+    'publish timeout: 5e1f', 'failed to deserialize response', 'response from NWC failed validation: {"preimage":null}',
+    // As the relay code says them (@getalby/sdk's nostr-tools, abstract-relay.js):
+    // its own timer ends before the SDK's, and a socket that drops rejects the publish.
+    'failed to publish: Error: publish timed out', 'failed to publish: Error: relay connection closed',
+    'failed to publish: Error: relay connection errored', 'failed to publish: Error: relay connection closed by us',
+    'keysend: UNAUTHORIZED; LNURL retry: failed to publish: Error: relay connection closed',
+    'Network Error', 'context deadline exceeded',
+    'keysend: UNAUTHORIZED; LNURL retry: publish timeout: 5e1f', 'Payment timed out', 'Failed to fetch']) {
+    check(`"${e}" may have paid`, settleMayHavePaid([legFailed(e)]), true);
   }
-  check('Spark: one such leg is enough', settleMayHavePaid([legFailed('insufficient balance'), legFailed('Failed to contact SSP')], 'spark'), true);
-  check('Spark: a plain refusal did not pay', settleMayHavePaid([legFailed('insufficient balance')], 'spark'), false);
-  check('NWC: only the unanswered class', [settleMayHavePaid([legFailed('x', { indeterminate: true })], 'nwc'), settleMayHavePaid([legFailed('Failed to contact SSP')], 'nwc')].join(), 'true,false');
+  check('one such leg is enough', settleMayHavePaid([legFailed('insufficient balance'), legFailed('Failed to contact SSP')]), true);
+  check('the unanswered NWC class, whatever its text', settleMayHavePaid([legFailed('x', { indeterminate: true })]), true);
+  // MUST STILL BE REFUNDED: a refusal, a dial that failed, a lookup of our own.
+  for (const e of ['insufficient available balance requested=30 available=2', 'UNAUTHORIZED: this connection may not pay', 'QUOTA_EXCEEDED', 'User rejected the request', 'no route found',
+    'failed to publish: Error: blocked: pubkey not admitted',
+    'Failed to connect to wss://relay.getalby.com', 'maxFeeSats does not cover fee estimate', 'LNURL callback failed (503): down',
+    'direct: Load failed; proxy: proxy returned 429', 'direct: The request timed out.; proxy: Load failed']) {
+    check(`"${e}" goes back to the ledger`, settleMayHavePaid([legFailed(e)]), false);
+  }
+  // `naive()`: the rule before. The text was read on Spark only, and "unauthorized" won.
+  const naiveMay = (r) => !!r.indeterminate;
+  check('(naive) the flag alone sends an NWC publish timeout again', naiveMay(legFailed('publish timeout: 5e1f')), false);
+
+  console.log('\nsparkFeeCap — a streaming leg of a few sats may not cost a hundred');
+  check('a boost keeps the flat cap', [5, 1000, 50000].map((n) => sparkFeeCap(n, false)), [100, 100, 100]);
+  check('a streaming leg: a tenth, never under 10, never over the boost\'s', [1, 5, 100, 101, 400, 1000, 50000].map((n) => sparkFeeCap(n, true)), [10, 10, 10, 11, 40, 100, 100]);
+  const boostTs = readFileSync(new URL('../lib/v4v/boost.ts', import.meta.url), 'utf8');
+  check('the Spark leg asks for its cap by its action',
+    /sparkPayInvoice\(invoice, sparkFeeCap\(sats, boostagram\.action !== 'boost'\)\)/.test(boostTs), true);
   console.log('\nnoKeysendGap');
   // The feed of the report: the second payee is a node pubkey that the feed
   // labels "lnaddress".

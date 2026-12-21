@@ -304,6 +304,14 @@ function assertOwnerSignedIn(owner: MuteListOwner): void {
   );
 }
 
+// Who hears that a private entry stayed on this device because the signer cannot encrypt.
+// The store registers it (lib/store.ts): this module may not import the store, which
+// imports it. `kept` false clears it again, after a publish that could encrypt.
+let reportKeptHere: ((pubkey: string, kept: boolean) => void) | null = null;
+export function setPrivateMutesKeptHereReporter(fn: (pubkey: string, kept: boolean) => void): void {
+  reportKeptHere = fn;
+}
+
 /**
  * Sign and publish a kind:10000 reflecting the given state.
  *
@@ -320,10 +328,11 @@ function assertOwnerSignedIn(owner: MuteListOwner): void {
  * that is what NIP-51 specifies today and what this repo's private-favorites
  * half already writes.
  *
- * If the signer can't provide the wanted cipher, decoded private entries fall
- * back to public-tag form so the user's mute intent isn't silently lost. It
- * deliberately does NOT quietly swap to the other cipher — that is the
- * downgrade this function exists to prevent.
+ * If the signer can't provide the wanted cipher, the private entries stay on
+ * this device (`storage.muted.keptHere`) and never go out in clear; the private
+ * half on the relays is carried as this device read it. It deliberately does NOT
+ * quietly swap to the other cipher — that is the downgrade this function exists
+ * to prevent.
  */
 export async function publishMuteList(
   owner: MuteListOwner,
@@ -333,9 +342,9 @@ export async function publishMuteList(
 ): Promise<PublishedNote> {
   // A BUNKER THAT IS STILL RECONNECTING IS NOT A SIGNER WITHOUT A CIPHER.
   // While its adapter is not installed `getNip04()`/`getNip44()` answer null
-  // (`cipherHost` in ./signer), and the fallback below would then write every
-  // private mute as a PUBLIC p-tag — signed by whatever `window.nostr` the page
-  // has, a Safari extension holding the same key (`e2e:mutes` 5k D). So wait for
+  // (`cipherHost` in ./signer), and the no-cipher branch below would then take
+  // the private mutes off the relays' copy — signed by whatever `window.nostr`
+  // the page has, a Safari extension holding the same key (`e2e:mutes` 5k D). So wait for
   // it, and publish nothing if it does not come: the change stays on this device
   // and the next publish carries it.
   if (!await waitForListSigner()) {
@@ -347,6 +356,9 @@ export async function publishMuteList(
   for (const t of state.publicOtherTags) tags.push(t);
   for (const pk of state.publicPubkeys) tags.push(['p', pk]);
 
+  // false: this publish puts every private entry on the relays, so once one
+  // accepts it the device no longer keeps any of them alone.
+  let keptHere: boolean | undefined;
   let content = '';
   if (state.unreadablePrivateContent) {
     // Preserve verbatim — we never decoded it, so we mustn't rewrite it.
@@ -392,18 +404,30 @@ export async function publishMuteList(
     if (api) {
       content = await api.encrypt(owner.pubkey, plaintext);
       assertOwnerSignedIn(owner);
+      // Cleared only once a relay holds the entries (below), never before.
+      keptHere = false;
     } else {
-      // Degraded: signer can't encrypt with the cipher this list uses, so we
-      // surface privates as publics rather than silently drop them.
+      // A PRIVATE ENTRY NEVER GOES OUT IN CLEAR. This signer cannot encrypt in the
+      // cipher this list uses, so the private entries stay on this device, which
+      // keeps filtering with them, and the account menu says so (<MutesSyncNotice>).
+      // The private half on the relays is carried as it is: the ciphertext this
+      // device read (`knownPrivateContent`), or none where the relays had none.
+      reportKeptHere?.(owner.pubkey, true);
       console.warn(
         `[mutes] signer has no ${wanted === 'nip44' ? 'NIP-44' : 'NIP-04'} encrypt — `
-        + 'falling back to public p-tags for new mutes',
+        + 'private mutes stay on this device',
       );
-      for (const t of state.privateOtherTags) tags.push(t);
-      for (const pk of state.privatePubkeys) {
-        if (!state.publicPubkeys.includes(pk)) tags.push(['p', pk]);
+      if (state.privateCipher !== undefined) {
+        // The relays hold a private half. Without its exact bytes an empty
+        // `content` would delete it, so publish nothing: the change stays here.
+        if (!state.knownPrivateContent) {
+          throw new Error('[mutes] the signer cannot encrypt and the private half on the relays is not known here — nothing published');
+        }
+        content = state.knownPrivateContent;
       }
     }
+  } else {
+    keptHere = false;
   }
 
   const template: EventTemplate = {
@@ -433,6 +457,7 @@ export async function publishMuteList(
   if (!state.unreadablePrivateContent && note.acceptedRelays.length > 0) {
     onPrivateContentKnown?.(content);
   }
+  if (keptHere === false && note.acceptedRelays.length > 0) reportKeptHere?.(owner.pubkey, false);
   return note;
 }
 

@@ -5,7 +5,7 @@ import { BRAND } from '../brand';
 import { isNativeIos } from '../native/platform';
 import { sparkAccountNumber } from './spark-derive';
 import { logPlayback } from '../playback-log';
-import { getErrorMessage, sparkErrorCode, type SparkErrorCode } from '../util';
+import { getErrorMessage, SPARK_MAX_FEE_SATS, sparkErrorCode, type SparkErrorCode } from '../util';
 
 // Spark rail — Spark Labs SDK adapter (@buildonspark/spark-sdk). Self-custodial
 // wallet whose mnemonic is bootstrapped from a NIP-44-encrypted backup on Nostr
@@ -276,10 +276,11 @@ async function doInitFromMnemonic(args: {
 /**
  * Pay a BOLT11 invoice via the Spark SDK. The preimage is NOT returned
  * synchronously by payLightningInvoice, so we return '' — BoostResult.preimage
- * is optional and unread by the UI. `maxFeeSats`: a boost leg allows 100; a
- * note stamp passes its own cap (STAMP_MAX_FEE_SATS).
+ * is optional and unread by the UI. `maxFeeSats`: a boost and a zap allow
+ * SPARK_MAX_FEE_SATS, a streaming leg less (`sparkFeeCap`), a note stamp its own
+ * cap (STAMP_MAX_FEE_SATS).
  */
-export async function sparkPayInvoice(invoice: string, maxFeeSats = 100): Promise<string> {
+export async function sparkPayInvoice(invoice: string, maxFeeSats = SPARK_MAX_FEE_SATS): Promise<string> {
   if (!sdk) throw new Error('Spark wallet not initialized');
   await sdk.payLightningInvoice({ invoice, maxFeeSats });
   return '';
