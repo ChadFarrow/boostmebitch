@@ -43,14 +43,24 @@ import {
   claimedByBaseline,
   favoritesReadRetryable,
   baselineSawList,
+  itemId,
+  knownPrivate,
+  namedBy,
+  showId,
   type ListHalf,
   fetchFavoritesList,
   groupLocalFavorites,
   looksLikeFeedGuid,
   mayAdoptRefusedRead,
   mergeFavoritesList,
+  missingPrivateEntries,
+  plaintextBytes,
+  encodePrivateFavorites,
+  PRIVATE_PLAINTEXT_WARN,
   partitionList,
   planFavoritesPublish,
+  splitKnownPrivate,
+  withPaintedPrivate,
   publishFavoritesTags,
   tagsFromList,
   type ParsedList,
@@ -65,6 +75,9 @@ import {
   requestFavoritesSync,
   seedFavoritesMode,
   serializeFavoritesCycle,
+  favoritesBaseline,
+  storeFavoritesBaseline,
+  syncPrivateRestore,
   trustedBaseline,
   recordFavoritesBaseline,
   listDecryptOnLoadOk,
@@ -242,12 +255,26 @@ function openFavoritesWhenSignerReturns(identity: NostrIdentity): void {
  * stayed off the screen while the notice explaining their absence disappeared.
  * Passing 'user-initiated' spends exactly one prompt, under a control the user
  * pressed, and paints.
+ *
+ * `confirmRemoval` is the count the user approved in the "missing from your
+ * list on Nostr" question (`'private-missing'`): this pass may then adopt that
+ * removal, and paint a library without those entries. See
+ * `removePrivateFavoritesHere`.
  */
-export function hydrateFavorites(identity: NostrIdentity, purpose: DecryptPurpose = 'unattended'): Promise<void> {
-  if (inFlight?.npub === identity.npub) return inFlight.promise;
+export function hydrateFavorites(
+  identity: NostrIdentity,
+  purpose: DecryptPurpose = 'unattended',
+  confirmRemoval?: number,
+): Promise<void> {
+  if (inFlight?.npub === identity.npub) {
+    // An answer must not be folded into a pass that started before it was
+    // given: that pass never heard it, and would ask the same question again.
+    if (confirmRemoval === undefined) return inFlight.promise;
+    return inFlight.promise.catch(() => {}).then(() => hydrateFavorites(identity, purpose, confirmRemoval));
+  }
   let showsResolved = () => {};
   const shows = new Promise<void>((resolve) => { showsResolved = resolve; });
-  const promise = serializeFavoritesCycle(() => runHydrate(identity, purpose, showsResolved))
+  const promise = serializeFavoritesCycle(() => runHydrate(identity, purpose, showsResolved, confirmRemoval))
     .finally(() => {
       // Every exit ends the wait, the early returns and a throw included.
       showsResolved();
@@ -257,14 +284,22 @@ export function hydrateFavorites(identity: NostrIdentity, purpose: DecryptPurpos
   return promise;
 }
 
+/** Is this account set to "Not on Nostr"? Then the status says so too. */
+function stoppedSyncing(npub: string): boolean {
+  if (favoritesMode(npub) !== 'off') return false;
+  useApp.getState().setFavoritesSync('off');
+  return true;
+}
+
 /** `onShowsResolved`: see `favoritesShowsResolved`. */
 async function runHydrate(
   identity: NostrIdentity,
   purpose: DecryptPurpose = 'unattended',
   onShowsResolved: () => void = () => {},
+  confirmRemoval?: number,
 ): Promise<void> {
   const {
-    setFavorites, setFavoriteEpisodes, setFavoritesSync, setFavoritesPrivateHalf,
+    setFavorites, setFavoriteEpisodes, setFavoritesSync, setFavoritesPrivateHalf, setFavoritesPrivateBytes,
   } = useApp.getState();
   const cached = storage.favorites.get(identity.npub);
   const cachedEpisodes = storage.favoriteEpisodes.get(identity.npub);
@@ -283,10 +318,7 @@ async function runHydrate(
   // waiting on 'idle' is waiting for something that will never start, and
   // <FavoritesPage> renders that as "loading your favorites…" with nothing
   // behind it.
-  if (favoritesMode(identity.npub) === 'off') {
-    setFavoritesSync('off');
-    return;
-  }
+  if (stoppedSyncing(identity.npub)) return;
 
   setFavoritesSync('loading');
 
@@ -302,6 +334,9 @@ async function runHydrate(
   // so it is reported as withheld, and read again when the signer is back —
   // see `openFavoritesWhenSignerReturns`.
   let signerAbsent = false;
+  // Set when this app chose not to ask (Amber, unattended) — the same calm
+  // state as `signerAbsent`, never "couldn't open".
+  let withheld = false;
   let read: Awaited<ReturnType<typeof fetchFavoritesList>>;
   try {
     // DO NOT SPEND A SIGNER PROMPT HERE. This runs on every page load and on
@@ -343,11 +378,20 @@ async function runHydrate(
       // list asks the signer nothing (Chad, 2026-12-06).
       plainCache: favoritesPlainCache(identity.npub),
       onSignerAbsent: () => { signerAbsent = true; },
+      onWithheld: () => { withheld = true; },
     });
   } catch (e) {
     setFavoritesSync('degraded');
     throw e;
   }
+
+  // The signer can hold the read for 30 s (a remote signer waiting for a tap).
+  // The store below is one account's, so after a sign-out or a switch this read
+  // is nobody's: painted, it would put this account's list into the other one's.
+  if (useApp.getState().identity?.npub !== identity.npub) return;
+  // "Not on Nostr" was pressed while it ran. That starts no cycle of its own, so
+  // going on here would put the list's mode back and keep the app syncing.
+  if (stoppedSyncing(identity.npub)) return;
 
   if (!read.trustworthy) {
     // Nothing answered. Keep whatever is on screen and publish nothing — the
@@ -367,6 +411,14 @@ async function runHydrate(
   // Set only past the `trustworthy` return above. A degraded read leaves it
   // 'unknown', and the tool stays reachable on that state — see the field.
   setFavoritesPrivateHalf(read.content !== '' || read.privateUnreadable ? 'present' : 'none');
+  // How large the private half is, for the size warning in the privacy control
+  // (PRIVATE_PLAINTEXT_WARN). Only when it opened: a half we could not read
+  // has no size we know, and the last answer stands.
+  if (!read.privateUnreadable) {
+    setFavoritesPrivateBytes(read.privateTags.some((t) => t[0] === 'i')
+      ? plaintextBytes(encodePrivateFavorites(read.privateTags))
+      : 0);
+  }
 
   // An account that already HAS a list is never asked which half it wants — the
   // wire already says. Seeding here, off the one trustworthy read of the cycle,
@@ -390,7 +442,6 @@ async function runHydrate(
     && read.tags.some((t) => t[0] === 'i')
     && (read.privateUnreadable || read.privateTags.some((t) => t[0] === 'i'));
   const mode = seeded ?? recorded ?? 'public';
-  const deliberatelyEmpty = storage.favCleared.get(identity.npub);
 
   // First sign-in on a device that already has local favorites: adopt them and
   // push them up. This is why nostr-auth must clear favorites on an account
@@ -399,12 +450,32 @@ async function runHydrate(
   // ONE local list, split by the mode: everything this device holds goes into
   // one half, and the other is still read, merged and carried so another app's
   // entries — or our own, mid-switch — survive.
+  //
+  // But in a public list, never what this device knows as private: this plan
+  // schedules the publish. See `splitKnownPrivate`.
   const all = groupLocalFavorites(localFavoriteEntries());
-  const local = mode === 'private' ? EMPTY_LOCAL : all;
-  const privateLocal = mode === 'private' ? all : EMPTY_LOCAL;
   // Same guard the publish path uses. Read directly and this function becomes
   // the one place that still believes a baseline no other caller does.
   const baseline = trustedBaseline(identity.npub);
+  const split = splitKnownPrivate(all, baseline, read.tags);
+  const local = mode === 'private' ? EMPTY_LOCAL : split.open;
+  const privateLocal = mode === 'private' ? all : split.hidden;
+  // The user answered "remove them here" to the 'private-missing' question, for
+  // at least as many entries as are missing now. That answers for THOSE
+  // entries only: the planner gets the count (`removalConfirmed`), never
+  // `emptyIsIntentional`, so a public removal in the same pass that the user
+  // did not see still gets its own question; and the empty-cache guard below
+  // is excused only when the planner did not refuse.
+  const missingNow = missingPrivateEntries({
+    readTags: read.tags,
+    readPrivateTags: read.privateTags,
+    privateUnreadable: read.privateUnreadable || !read.exists,
+    previousBaseline: baseline,
+    held: all,
+    mode,
+  });
+  const removalAnswered = mode === 'private' && confirmRemoval !== undefined && missingNow > 0 && missingNow <= confirmRemoval;
+  const deliberatelyEmpty = storage.favCleared.get(identity.npub);
   const merged = mergeFavoritesList({
     read: read.list,
     local,
@@ -464,6 +535,10 @@ async function runHydrate(
     // How many relays said "no list" — the create rule's count. Issue #600.
     absence: { answered: read.answered, asked: relays.length },
     sawList: baselineSawList(storage.favBaseline.get(identity.npub)),
+    removalConfirmed: confirmRemoval,
+    // The same ceiling the publish path uses, so the plan here and the publish
+    // it schedules agree about a remote signer's size limit.
+    privateMax: isBunkerActive() ? PRIVATE_PLAINTEXT_WARN : undefined,
   });
 
   // THE READ FOUND NO LIST, AND TOO FEW RELAYS SAID SO TO BELIEVE IT.
@@ -514,12 +589,35 @@ async function runHydrate(
   // also missing (a narrowed read, another app's delete). Both refuse the same
   // way a degraded read does: keep what is on screen, publish nothing, and
   // record NO baseline — `onSynced` here would make the next cycle agree.
+  // THE PRIVATE HALF CAME BACK EMPTY, AND THIS DEVICE STILL HOLDS WHAT IT HAD
+  // AGREED WAS IN IT. Painting the merge would delete those favorites from this
+  // device as well — and when another writer emptied `content` without carrying
+  // it, this device's copy is the only one left. So nothing is painted and
+  // nothing is signed until the user answers: "restore them"
+  // (`restorePrivateFavorites`) or "remove them here"
+  // (`removePrivateFavoritesHere`). See `missingPrivateEntries`.
+  if (plan.reason === 'private-missing') {
+    setFavoritesSync('degraded', 'private-missing', plan.removal);
+    console.warn(
+      `[favorites] HOLDING — the list's private half is empty, and this device still holds `
+      + `${plan.removal.removed} private favorite(s) it last agreed were in it. Asking before `
+      + 'removing them here.',
+    );
+    return;
+  }
+
   // A private half we could not open is not a private half that is empty, and
   // painting from the public half alone would show the user a list missing
   // everything they chose to hide. Keep what is on screen and say why. The
   // planner has already refused the publish for the same reason; this is the
   // rendering half of the same decision.
-  if (plan.reason === 'private-unreadable') {
+  //
+  // A PUBLIC list can have such a half too, with entries of this device in it.
+  // The planner publishes there (it carries `content`), but the paint would
+  // still drop them from this device.
+  const hiddenUnread = mode !== 'private' && read.privateUnreadable
+    && (split.hidden.groups.length > 0 || split.hidden.loose.length > 0);
+  if (plan.reason === 'private-unreadable' || hiddenUnread) {
     // Two states behind one planner answer. With `decryptPrivate` false the
     // half was never asked for — Amber would put the plaintext on its approval
     // sheet uninvited, a bunker on the user's phone would prompt — so nothing
@@ -527,7 +625,7 @@ async function runHydrate(
     // saying exactly that, and an Amber user read it as an error on every load.
     // A bunker that has not answered yet is the same calm state: nothing was
     // asked, and the half opens by itself when the signer is back.
-    setFavoritesSync('degraded', decryptPrivate && !signerAbsent ? 'private-unreadable' : 'private-withheld');
+    setFavoritesSync('degraded', decryptPrivate && !signerAbsent && !withheld ? 'private-unreadable' : 'private-withheld');
     console.warn(
       '[favorites] this list has an encrypted half we could not read — keeping local '
       + 'favorites as-is and carrying the ciphertext untouched',
@@ -578,7 +676,10 @@ async function runHydrate(
     baselineClaimsEntries: baselineSawList(rawBaseline),
     carriedNodes,
   });
-  if (!deliberatelyEmpty && (plan.reason === 'wholesale-delete' || (mergedTotal === 0 && cacheHasEntries))) {
+  // A 'mass-removal' has already returned above with its own question.
+  const removalExcusesEmpty = removalAnswered && plan.reason !== 'wholesale-delete';
+  if (!deliberatelyEmpty && !removalExcusesEmpty
+    && (plan.reason === 'wholesale-delete' || (mergedTotal === 0 && cacheHasEntries))) {
     if (adoptable) {
       // Fall THROUGH to the paint, and only the paint. `plan` is untouched, so
       // nothing is published and `onSynced` is never called — no baseline is
@@ -771,8 +872,18 @@ async function runHydrate(
     }
   }
 
-  setFavorites(nextShows);
-  setFavoriteEpisodes(nextEpisodes);
+  const landed = [setFavorites(nextShows), setFavoriteEpisodes(nextEpisodes)].every(Boolean);
+
+  // PAINTED FROM THE ENCRYPTED HALF, SO KNOWN AS PRIVATE FROM NOW ON. The full
+  // baseline waits for the publish below, and the signer can deny that. In
+  // private mode only: in a public one that half is painted `carried`, which is
+  // not held. And only when the rows reached disk: a claim over an older cache
+  // reads as a removal.
+  if (landed && mode === 'private' && read.privateList) {
+    storeFavoritesBaseline(identity.npub, withPaintedPrivate(
+      storage.favBaseline.get(identity.npub), read.privateList, groupLocalFavorites(localFavoriteEntries()),
+    ));
+  }
 
   if (unresolvedShows.length > 0) {
     // Fill the caches in one request first. Purely additive: `resolveBatch`
@@ -837,6 +948,11 @@ async function runHydrate(
     }
     setFavoriteEpisodes(mergedEpisodes);
   }
+
+  // The rows above came from Podcast Index, so the account can have changed
+  // since the paint. What follows publishes and records from the store.
+  if (useApp.getState().identity?.npub !== identity.npub) return;
+  if (stoppedSyncing(identity.npub)) return;
 
   // Publish only when the bytes actually differ from what the relay holds. A
   // no-op republish on every page load would bump created_at for nothing, race
@@ -921,8 +1037,70 @@ async function runHydrate(
  * Issue #600.
  */
 export async function keepFavoritesOnRelays(identity: NostrIdentity): Promise<void> {
-  storage.favBaseline.set(identity.npub, EMPTY_BASELINE);
+  storeFavoritesBaseline(identity.npub, EMPTY_BASELINE);
   await hydrateFavorites(identity, 'user-initiated');
+}
+
+/**
+ * "Restore them": the answer to "N private favorites on this device are no
+ * longer in your list on Nostr" (`'private-missing'`). One cycle puts them back
+ * into the encrypted half; it stores nothing first, so a denied signature
+ * throws here and leaves the claims, the entries and the question.
+ *
+ * The hydrate after it is not optional. The question held the paint, so what
+ * the other app ADDED is not on this device yet; and when the list went public
+ * behind the question, the cycle refuses and only a hydrate moves the stored
+ * mode, without which the notice offers this same button again. It costs no
+ * signer prompt: a landed publish put its own plaintext in the cache.
+ */
+export async function restorePrivateFavorites(identity: NostrIdentity): Promise<void> {
+  await syncPrivateRestore(identity);
+  await hydrateFavorites(identity);
+}
+
+/**
+ * "Remove them here": the other answer. The list on Nostr already lacks them,
+ * so nothing is published for this; the hydrate adopts the removal and paints
+ * this device's library without them. `count` is the number the question
+ * showed — if more are missing by the time it runs, it asks again.
+ *
+ * IN A PUBLIC LIST THE MERGE CANNOT DO IT. Every entry this device holds feeds
+ * the PUBLIC merge there, and only the private baseline claims these, so the
+ * merge reads them as new local favorites: the question came back on every
+ * load, and an answer that only lifted it would publish them as plaintext tags.
+ * So they come off this device FIRST, with their private claims, and the
+ * cycle that follows sees neither. An entry the public read still names comes
+ * back from the read, as any other app's entry does.
+ */
+export function removePrivateFavoritesHere(identity: NostrIdentity, count: number): Promise<void> {
+  if (favoritesMode(identity.npub) !== 'private') {
+    dropPrivateClaimsHere(identity.npub);
+    return hydrateFavorites(identity, 'user-initiated');
+  }
+  return hydrateFavorites(identity, 'user-initiated', count);
+}
+
+/** Take every entry this device knows as private off it, then the claims. */
+function dropPrivateClaimsHere(npub: string): void {
+  const b = favoritesBaseline(npub);
+  // Together: a feed whose guid is not a UUID is claimed among the ITEMS.
+  const claims = knownPrivate(b);
+  if (claims.length === 0) return;
+  const known = namedBy(claims);
+  const s = useApp.getState();
+  const favs = { ...s.favorites };
+  for (const [k, f] of Object.entries(favs)) {
+    if (!f.carried && known.feed(showId(f.podcastGuid))) delete favs[k];
+  }
+  const eps = { ...s.favoriteEpisodes };
+  for (const [k, e] of Object.entries(eps)) {
+    if (!e.carried && known.item(itemId(e.itemGuid), e.feedGuid)) delete eps[k];
+  }
+  const landed = [s.setFavorites(favs), s.setFavoriteEpisodes(eps)].every(Boolean);
+  // A removal that did not reach disk is undone by the next load, and those
+  // entries must still be known as private then.
+  if (!landed) return;
+  storeFavoritesBaseline(npub, { ...storage.favBaseline.get(npub), privateFeeds: [], privateItems: [] });
 }
 
 /**
@@ -1020,7 +1198,7 @@ function installCleanupHook(identity: NostrIdentity, malformed: string[]) {
       // one remaining caller reproducing the shipped bug.
       const previous = storage.favBaseline.get(identity.npub);
       const active = baselineFrom(localFavoriteList());
-      storage.favBaseline.set(
+      storeFavoritesBaseline(
         identity.npub,
         favoritesMode(identity.npub) === 'private'
           ? { ...previous, privateFeeds: active.feeds, privateItems: active.items }

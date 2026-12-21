@@ -252,6 +252,179 @@ capped plaintext at 65535 bytes; a library built to that text rejects anything
 past it, and an unreadable private list is indistinguishable from an empty one.
 Ciphertext runs 1.5–1.9× the plaintext after padding and base64.
 
+**The line that matters in practice is 40,960 bytes (`PRIVATE_PLAINTEXT_WARN`),
+and it is a padding step, not a guess.** NIP-44 pads a plaintext of 40,960 bytes
+to 40,960 (54,704 characters of base64), and one byte more to 49,152 (65,628
+characters). The second is past the 65,536-byte event limit of strfry's default
+config and past what a NIP-46 request can carry (`NIP46_MAX_REQUEST_BYTES`,
+65,535): so over a bunker a list past the line cannot be SIGNED at all, and on
+many relays it cannot be stored. Three consequences, all since 2026-12-20:
+`syncFavorites` and the hydrator pass `privateMax: PRIVATE_PLAINTEXT_WARN` on a
+bunker, so the planner answers `'private-too-large'` instead of sending a sign
+request the transport refuses; a `BunkerRequestTooLargeError` from the encrypt
+or the sign maps to the same reason; and "Who can see them" shows the size past
+the line (`favoritesPrivateBytes`, measured where the half opened).
+`check:favsync` measures both sides of the line with the real `nip44.v2`, and
+`npm run e2e:favprivate` §3 drives the warning.
+
+**An emptied private half is a question (`'private-missing'`).** A writer that
+replaces the list without carrying `content` takes the whole private half away
+in one event, and the merge reads every absence as a removal. With nothing new
+on this device the `'wholesale-delete'` guard held it, but stuck, behind a retry
+that reads the same list; with ONE new local favorite the planner published that
+one into an empty half and the hydrator painted 1 of N, so the device's copy was
+gone too. `missingPrivateEntries` counts the entries the baseline claims as
+private that neither half of the read names, and in a private list only when the
+read private half has no entry at all (a half with entries left is the ordinary
+removal case). From ONE missing entry the planner returns `'private-missing'`
+before the paint and the notice asks; a floor of three, as `massRemoval` has,
+dropped the last copy of one or two. **"restore them"**
+(`restorePrivateFavorites`) runs ONE cycle whose baseline has no private claims
+on what this device holds, so the merge reads those entries as additions and
+encrypts them back in (nothing is stored first: a denied signature leaves the
+claims, the entries and the question), then hydrates: the held paint missed what
+the other app added, and a list that went public behind the question needs its
+new mode. **"remove them here"** (`removePrivateFavoritesHere`) answers
+`removalConfirmed` with the count, the merge drops them, and nothing is
+published, because the list on the relays already lacks them. That count answers
+this question only, not a `'mass-removal'` in the same pass.
+
+**In a PUBLIC list the two answers change**, because the mode follows a
+`visibility: public` that the other writer stated (`seedFavoritesMode`). Every
+entry this device holds then feeds the PUBLIC merge, and only the private
+baseline claims these, so the merge reads them as new local favorites. An
+ordinary cycle would publish them as plaintext `i` tags, which relays index and
+nobody can take back. So **"restore them" is not offered** (the notice says the
+list is public now and points at Private in "Your favorites"; a cycle that
+settles on public ignores `restorePrivate`), **"remove them here" takes the
+claimed entries off this device first**, with their private claims
+(`dropPrivateClaimsHere`), before the cycle runs, **and no `removalConfirmed`
+lets it through**. A private half that still holds other entries is no excuse
+there either, so the missing ones are counted then too. Pinned by
+`npm run e2e:favprivate` §6 and §7.
+
+**A public cycle nobody pressed for puts no known-private entry in the public
+half (`splitKnownPrivate`).** The question covers what the list LACKS. When the
+encrypted half still holds the entries, nothing is missing, and the public merge
+would take them in all the same (§12). The mode can turn public with no press on this
+device, because another writer can state it and the setting is synced. So both
+callers split the held list: what a private claim or `privateHere` names, and the
+public half does not, feeds the PRIVATE merge, which keeps it; the rest feeds the
+public one. It holds whether or not the half opened. When it did not, the
+hydrator paints nothing (the paint would drop them from this device) and says the
+half was not opened, while a ♡ still publishes the public half and carries
+`content`. The planner's wipe guard counts the hidden entries, or taking off the
+last public favorite would read as an empty store. Only a press that answers
+"Public" moves a private half to public (`chosePublic`, `licensedPublic`): the
+dialog, and "move them into my public list". The second answers only for the entries that its
+confirmation counted (`movePrivateToPublic`, `covers`): a private favorite that only this device
+holds is still a question, and one that another app encrypted meanwhile stays encrypted (§16).
+It states no `visibility` that the list does not have, or another writer would move what it left.
+`auditHalves` counts an episode with its show, and the move takes its entries from that same count.
+**The tags are read once more before the signature (`unansweredPublic`)**: a known-private entry
+that the relay did not name in public, and that no answer covers, holds the publish, whatever rule
+let it through. Each rule above closes one way in, and a new way in was found four times.
+**Moving only on a press is narrower than the spec, on purpose**: there, a writer that can read both halves converges toward the
+stated mode by itself. Only a writer that breaks the spec leaves that state, an `i` tag cannot be taken back, and a move that waits for
+a press loses nothing.
+
+**A press in the privacy dialog covers everything this device holds**
+(`coversHeld` in `syncFavorites`), in both directions. The switch to Private that
+the notice names is therefore the restore: with the old claims it was refused by
+a question that offers no restore there, or left the entries out (§8). A switch
+to Public publishes them, because that is what the dialog says. Nothing else
+does.
+
+**A later answer wins over a running cycle (`settingNow`).** A cycle reads the
+setting when it starts, and its read can wait for the signer for 30 s. "Not on
+Nostr", or Private under a public cycle, pressed in that time now stops it before
+the signature (§16). "Also remove my entries" counts as
+"Not on Nostr" from the press on (`withdrawing`): it records the setting only when
+the entries are gone, and it waits behind the very cycle that it must stop. The
+setting is read again after the encryption and after the signature (`beforePublish`),
+which a signer can hold too: until a relay has the event, the later answer wins.
+
+**A press that the list overrules ends there.** `effectiveListMode` lets a stated
+mode win when the encrypted half did not open, so a press on Private over a list
+that states public settles on PUBLIC, and a press is exempt from the split. So
+`syncFavorites` refuses when the settled mode is not the answer, and the dialog
+puts the setting back (§12 and §14).
+
+**The press carries its answer; the cycle never reads it back from the setting.**
+A cycle waits in the queue, and a page load's read ahead of it (30 s on a bunker
+that waits for a tap) puts the list's stated mode over the setting. "Private"
+pressed then must not run as an answer "Public" (§15). `cycleOptionsFor` takes the
+answer and records it again when the cycle starts. "Not on Nostr" starts no
+cycle, so `runHydrate` asks for it again after each wait (`stoppedSyncing`), and
+`applySyncedSettings` leaves a setting that changed while the backup was fetched.
+
+**What is favorited in Private mode is private from the press on**
+(`markHeldPrivate`, called by `requestFavoritesSync` and by the first answer in
+the dialog). The claim comes only with a publish that lands, and the signer can
+deny it; the next load of a list made public elsewhere then published the entry.
+REPLACE carries the mark to the copy (`markReplacedPrivate`).
+
+**A stated mode that agrees with the setting is an answer too.** Without that,
+`seedFavoritesMode` fell through to its guess, and a list that states public with
+entries in the encrypted half only turned the setting to Private on every second
+load (§14).
+
+**The app may not forget that an entry is private while it holds it
+(`privateHere`).** The claims are the only mark of privacy, and more than one
+path clears them. "Not on Nostr" from this very question is one: when another app
+took the entries off already, the withdrawal has nothing to publish and records
+an empty baseline over private favorites that are still held. So every baseline write goes through `storeFavoritesBaseline`, and
+`privateStillHere` moves a private claim that disappears while the entry is still
+held into `privateHere`. In a public list those are asked about like missing
+ones, even when the private half did not open or no list exists. In
+a private list they mean nothing: the merge adds them back, encrypted. The mark
+ends when a half claims the entry again or the entry is unfavorited. Only two
+writes may bypass it: `dropBaselineIfWriteFailed`, which spreads the old value,
+and a restore from a backup, which empties the store first. The setting is
+synced, so another device's "Public" reaches this one without a press here; that
+is a question, not an answer (§10).
+
+**Each tab remembers the marks it saw (`favoritesBaseline`, `withTabMarks`).** The
+baseline is one for all tabs, and the held list is each tab's own memory. "Remove
+them here" in one tab takes the entries and their marks off the disk while another
+tab still shows them, and its next ♡ would then read them as new public favorites.
+So a reader that asks what is PRIVATE uses `favoritesBaseline`, never
+`storage.favBaseline.get`: it adds the marks that this tab saw, for entries that it
+still holds and that no half claims. The other tab then asks its own question
+(§17). **The marks go to the disk with the rows**: a ♡ writes every row of its tab to
+the disk, so without the marks the next page load would read them as new. A store
+subscription in `favorites-sync.ts` does it for every change of the rows, the paint
+of the cached ones included, and `storeFavoritesBaseline` forgets a mark only when
+neither the tab nor the disk holds the entry. The same marks stay when `trustedBaseline` drops the claims, because the rows
+can be missing from the disk alone (a full store).
+
+**`withdrawThisDevice` answers `'nothing-there'` only with a list in hand that
+names none of this device's claims**, so that press ends in "Not on Nostr". When
+NO relay returned the list, the baseline is proof that there was one, and the
+planner answers `'create-held'`: nothing is recorded, the claims stay, and the
+dialog says that the list was not found. When fewer than `MIN_ABSENCE_ANSWERS`
+relays answered it answers `'degraded'`, because one relay can hold an old
+version. The first form of this answer covered both, and the dialog recorded "Not
+on Nostr" over entries that were still on the relays (§10).
+
+**A withdrawal looks for this device's entries in BOTH halves
+(`withdrawalClaims`).** Another device can have moved the list to the other half
+since this one last agreed with it, and each half against its own claims finds
+nothing of ours there, although the entries are on the list.
+For that one merge every claim, and `privateHere`, counts in both halves. It is
+never stored: an ordinary cycle with shared claims deletes what a mode switch
+moves (§13).
+
+**A load that paints the encrypted half in Private mode claims those entries at
+once (`withPaintedPrivate`)**, and does not wait for the publish that may follow.
+The signer can deny that publish, and the entries would then be held with no mark
+(§13). Only when the rows reached disk,
+and never for the inactive half, whose rows are `carried`.
+
+**An item is matched by the pair of show and item guid** (`namesOf`) when the
+question and the split ask "does the list name this?". Two shows can hold one item
+guid. An entry that tells no show, on either side, matches by the guid alone.
+
 ### Testing it without touching a real relay
 
 "Testing locally" and "testing against local data" are different things, and
@@ -324,8 +497,10 @@ writer publishes into one half while the tag names the other.
   sign-in on every device and both deploys. Two apps therefore hold opposite
   answers about one shared event; letting whichever published last win is how a
   287-entry list flips halves on a page load with nothing on screen. Measured.
-- **Only `userChose` may write the tag or change one.** Set it where a human
-  actually answers — `<FavoritesPrivacyControl>`'s `apply` — and nowhere else. A
+- **Only `userChose` may write the tag or change one.** The answer itself goes
+  with the press (`syncFavoritesNowDetailed(…, choice)`, `cycleOptionsFor`), from
+  where a human actually answers — `<FavoritesPrivacyControl>`'s `apply`, and
+  "move them into my public list" — and nowhere else. A
   heart toggle says "save this", not "move the whole list between halves of a
   shared event". Stamping this app's standing default on a legacy list states a
   mode nobody picked, and on a list that already has a private half that stamp
@@ -339,8 +514,9 @@ writer publishes into one half while the tag names the other.
 - **With the tag, `private → public` may move another app's entries; without
   it, it may not.** The asymmetry existed because no app could tell the user's
   intent for the whole list from the event. The tag is that intent. `syncFavorites`
-  folds the halves in that direction only when the event already says public, or
-  the user is choosing public now in an app that can read the other half.
+  folds the halves in that direction only when the user is choosing public now in
+  an app that can read the other half; a list that already says public is not
+  enough here (`splitKnownPrivate`, "An emptied private half is a question").
 - **`'off'` is local and is not on the wire.** There is no third value. Writing
   one would tell every other writer to stop on the strength of one device's
   setting.
@@ -850,6 +1026,25 @@ another writer's entries included, so applying that test to bytes we cannot open
 would retire a private claim because a stranger's public entry happens to share
 the identifier — a removal that can never be redone.
 
+#### A cycle that paints nothing claims only what this device holds
+
+`plan.baseline` claims the whole ACTIVE half, because `runHydrate` puts that half
+into the store before it records the claim. `syncFavorites` paints nothing: a
+heart press, a mode switch and a restore merge, publish and record. An entry
+another app added since the last load would then be claimed and not held, which is
+the spelling of "the user removed it here", and the next cycle would take it off
+the shared list: after a second heart press, or in the hydrate that follows a
+switch to Private.
+
+`claimsHeldHere` is the filter, and `syncFavorites` passes both of its records
+(`published` and `unchanged`) through it: a claim stays when this device holds the
+entry or claimed it before. An unclaimed entry is carried by every merge, and the
+next hydrate paints it and claims it. **It is not in the planner on purpose**: the
+hydrator's `local` is taken before the paint, so the same filter there would
+disown the list a new device just adopted. Pinned by `check:favsync` ("a cycle
+that paints nothing") and `npm run e2e:favprivate` §9. A single cycle emits
+correct bytes here too, so a test needs TWO cycles.
+
 #### The count is `localFed`, never `nodes.length`
 
 A carried entry is not evidence that this device holds anything. With a private
@@ -1154,7 +1349,8 @@ reads `syncFavoritesNowDetailed`, never the bare `null`.** When the relay alread
 holds exactly these bytes, `syncFavorites` records the baseline through
 `onSynced` and returns `null` too. `syncFavoritesNowDetailed` and
 `withdrawThisDevice` answer a `FavoritesCycleOutcome` — `published`,
-`unchanged` or `refused` (with the reason) — told apart by which callback the
+`unchanged` or `refused` (with the reason), and for a withdrawal
+`nothing-there` — told apart by which callback the
 cycle called: every return path calls exactly one, or neither when it refuses
 before reading, and "unchanged" is a claim only `onSynced` may make. The switch
 half of the privacy dialog discarded the answer (full-code review 2026-11-19,
@@ -1162,7 +1358,8 @@ finding 14): a refused move closed the dialog while the entries stayed where
 they were — for a switch to Private, in plaintext, under a control reading
 Private. A refused move now keeps the dialog open with the reason; the mode
 stays recorded (reverting it would publish the next heart under the mode the
-person left) and every later cycle retries the move.
+person left) and every later cycle retries the move to Private. A move to Public is
+made by the press only (`splitKnownPrivate`).
 
 **The dialog's "hold" is reported SYNCHRONOUSLY, before the mode is written.**
 `<FavoritesPrivacyPrompt>` closes itself once a mode exists, unless the dialog
@@ -1456,6 +1653,15 @@ purpose.
 retry and may mean the signer does not implement the cipher the list uses. Both
 run `hydrateMutes(identity, 'user-initiated')` — the one path that spends a
 prompt on an out-of-browser signer.
+
+**A decrypt refused before it was sent is `'withheld'` too, in both hydrators
+(2026-12-20).** With Amber and `list_unlock` set, `listDecryptOnLoadOk` is true,
+so the hydrators asked, and `decryptWithTimeout` refused the unattended NIP-44
+decrypt (`UnattendedDecryptRefused`) — which the catch reported as "⚠ couldn't
+open" on every cold start, over a request nobody had made. `onWithheld` on both
+reads maps it to the calm sentence. The NIP-04 half of the mute list now goes
+through `nip04DecryptWithTimeout` with the same refusal; it was a bare call, so
+on the same account it sent `nip04_decrypt` to Amber on every load.
 
 **The favorites notice makes the same split since 2026-09-03, and it did not
 before.** `planFavoritesPublish` answers `'private-unreadable'` for any half it
