@@ -75,6 +75,9 @@
 //      of the player's own Pause, then 6 s more owe nothing. After 30 s of play
 //      the song earns its fixed 100 sats, once, and the pause pays them. Against
 //      a wall-clock run the amount is owed right after the pause. ~2 min.
+//  10. A STREAMING settle whose wallet LOST its answer is not sent again
+//      (2026-12-20): every leg fails with a timeout, and the sats stay debited.
+//      The control fails every leg with a refusal, and the sats go back. ~40 s.
 //
 // APP_URL may also be a deployed site (a Vercel deployment URL, or production):
 // its host is the one Chrome may resolve then, and every rule above still holds.
@@ -289,6 +292,9 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     keysend: async (a) => {
       window.__legs.push({ destination: a.destination, amount: Number(a.amount), tlv: (a.customRecords || {})['7629169'] ?? null });
       await new Promise((r) => setTimeout(r, 40));
+      // Section 10: the wallet takes the request and answers with this error.
+      const refusal = localStorage.getItem('e2e:keysend_error');
+      if (refusal) throw new Error(refusal);
       return { preimage: '00'.repeat(32) };
     },
     sendPayment: async (pr) => {
@@ -826,6 +832,32 @@ if (section(9, 'Per-track streaming: a pause is not play time')) {
   await js(`(${shown('Pause')}).click()`);
   const legs = await legsAfter(mark, 30000);
   t.equal('the pause pays its 100 sats, once', sumMsat(legs), 100000);
+}
+
+// ---------------------------------------------------------------------------
+if (section(10, 'A streaming settle that lost its answer is not sent again')) {
+  const shown = (label) => `[...document.querySelectorAll('button[aria-label="${label}"]')].find((b) => b.offsetParent !== null)`;
+  const owedMsat = async () => Object.values(JSON.parse(await js(`localStorage.getItem('bmb:stream_pending') || 'null'`) ?? 'null')?.buckets ?? {}).reduce((n, v) => n + v, 0);
+  const lose = async (error) => {
+    t.ok(`streaming at 600 sats a minute, a wallet that answers "${error}"`,
+      await open(EPISODE, { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'e2e:keysend_error': error }));
+    const mark = await js('window.__legs.length');
+    await until(`!!(${PLAY})`, 60000);
+    await js(`(${PLAY}).click()`);
+    await until(`(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && a.duration > ${INSIDE_FIRST_WINDOW}; })()`, 30000);
+    await js(`(() => { document.querySelector('audio').currentTime = ${INSIDE_FIRST_WINDOW}; return 1; })()`);
+    await wait(7000);
+    await js(`(${shown('Pause')}).click()`);
+    const legs = await legsAfter(mark, 15000);
+    await wait(1000);
+    return { asked: sumMsat(legs), owed: await owedMsat() };
+  };
+  const lost = await lose('Payment timed out');
+  t.ok('the pause asked the wallet to pay at least 30 sats', lost.asked >= 30000, `${lost.asked} msat`);
+  t.ok('...and they are not owed again: the wallet may have paid', lost.owed < 10000, `${lost.owed} msat owed`);
+  const refused = await lose('insufficient balance');
+  t.ok('the control: a refusal, for at least 30 sats', refused.asked >= 30000, `${refused.asked} msat`);
+  t.ok('...is owed again: nothing left the wallet', refused.owed >= 30000, `${refused.owed} msat owed`);
 }
 
 // ---------------------------------------------------------------------------

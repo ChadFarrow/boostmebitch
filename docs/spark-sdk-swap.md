@@ -95,9 +95,10 @@ export async function sparkPayInvoice(invoice: string): Promise<string> {
 }
 ```
 
-`maxFeeSats: 100` is a reasonable hard cap for podcast boosts. Revisit if users report
-payment failures on small amounts — you could compute `Math.max(10, Math.ceil(amountSats * 0.05))`
-if you decode the invoice first, but that adds complexity for little gain.
+`maxFeeSats: 100` stays the cap of a boost. A streaming leg has its own, a tenth of the leg
+between 10 and 100 sats (`sparkFeeCap`, `lib/util.ts`, 2026-12-20): nobody watches it, and it is
+often a few sats. The SDK compares the cap with its fee estimate before it picks a coin, so a
+refusal ("maxFeeSats does not cover fee estimate") moved nothing.
 
 **Receive invoice:**
 ```ts
