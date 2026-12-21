@@ -9,7 +9,8 @@ export type FavoritesSyncReason = PublishReason | 'private-withheld';
 export interface FavoritesSyncCount { removed?: number; total: number }
 import { storage } from './storage';
 import { resolvePublishRelays } from './nostr/relays';
-import { schedulePublishMuteList, setPrivateMutesKeptHereReporter, unionMutedPubkeys, type MuteListState } from './nostr/mutes';
+import { scheduleMuteSave, stopMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
+import { applyMuteEdits, editMutes } from './nostr/mute-state';
 import { mutedWordsOf } from './nostr/reply-spam';
 import {
   addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
@@ -535,7 +536,8 @@ interface AppState {
    *  reached disk (`safeSet`'s answer), so the caller can say when it did not. */
   addFavorites: (ps: FavoritePodcast[]) => boolean;
   removeFavorite: (guid: string) => void;
-  setFavorites: (next: Record<string, FavoritePodcast>) => void;
+  /** Whether the list reached disk, as `storage.favorites.set` answers it. */
+  setFavorites: (next: Record<string, FavoritePodcast>) => boolean;
 
   // Episode favorites, keyed by item guid. Separate map from `favorites`
   // because the two carry different shapes and resolve through different PI
@@ -544,7 +546,7 @@ interface AppState {
   isFavoriteEpisode: (itemGuid: string | undefined) => boolean;
   addFavoriteEpisode: (e: FavoriteEpisode) => void;
   removeFavoriteEpisode: (itemGuid: string) => void;
-  setFavoriteEpisodes: (next: Record<string, FavoriteEpisode>) => void;
+  setFavoriteEpisodes: (next: Record<string, FavoriteEpisode>) => boolean;
 
   // Whether the favorites relay round-trip is working, so the UI can tell
   // "we couldn't ask" apart from "your list is empty". Those two render
@@ -606,13 +608,16 @@ interface AppState {
    * The numbers a withheld publish needs on screen, when its reason has any.
    * `'mass-removal'`: how many entries the publish would take off the list
    * read, out of how many. `'create-pending'`: how many favorites this device
-   * would put on a NEW list. Null with every other reason. Issue #600.
+   * would put on a NEW list. `'private-missing'`: how many private favorites
+   * this device holds that the list no longer has. Null with every other
+   * reason. Issue #600.
    */
   favoritesSyncCount: FavoritesSyncCount | null;
   setFavoritesSync: (s: FavoritesSyncStatus, reason?: FavoritesSyncReason, count?: FavoritesSyncCount) => void;
   /** Back to 'idle', for the identity teardowns in nostr-auth. Kept as its own
    *  call so the three places that clear it can't drift. Clears
-   *  `favoritesPrivateHalf` too: it is an observation about ONE account. */
+   *  `favoritesPrivateHalf` and `favoritesPrivateBytes` too: each is an
+   *  observation about ONE account. */
   resetFavoritesSync: () => void;
 
   /**
@@ -637,6 +642,15 @@ interface AppState {
    */
   favoritesPrivateHalf: FavoritesPrivateHalf;
   setFavoritesPrivateHalf: (h: FavoritesPrivateHalf) => void;
+
+  /**
+   * The private half's plaintext size in UTF-8 bytes, as the last read that
+   * OPENED it measured it: 0 when it holds nothing, null when no read has
+   * opened it. Past `PRIVATE_PLAINTEXT_WARN` the event outgrows the size many
+   * relays accept, which `<FavoritesPrivacyControl>` says on screen.
+   */
+  favoritesPrivateBytes: number | null;
+  setFavoritesPrivateBytes: (n: number | null) => void;
 
   /**
    * The "where should these go?" dialog is open.
@@ -667,7 +681,7 @@ interface AppState {
   // list, hydrated on login from the user's relay event, plus the people blocked
   // on this device while nobody was signed in (`blockedPubkeys` below). Filter is
   // applied at render time in NoteCard and every other surface that shows what
-  // another person wrote (docs/nostr.md, "Blocking a person").
+  // another person wrote (docs/nostr.md, "Muting a person").
   mutedPubkeys: Set<string>;
   /** The `word` tags of the same list, lower case (`mutedWordsOf`). A note or
    *  reply whose text contains one is hidden like a muted author's
@@ -690,12 +704,12 @@ interface AppState {
   /** Writes the switch through and reads it back, as `setHideSpam`. */
   setNewBadge: (on: boolean) => void;
   isMuted: (pubkey: string | undefined) => boolean;
-  /** Who the BLOCK dialog asks about, or null while it is closed. Lifted, and
+  /** Who the MUTE dialog asks about, or null while it is closed. Lifted, and
    *  the dialog mounted once in the layout (`<BlockHost>`): the press comes from
    *  a card that is gone the moment the block lands, and from every route. */
   blockAsk: { pubkey: string; name: string } | null;
   askBlock: (who: { pubkey: string; name: string } | null) => void;
-  /** The "Blocked accounts" window, for a visitor with no account menu. */
+  /** The "Muted accounts" window, for a visitor with no account menu. */
   blockedOpen: boolean;
   setBlockedOpen: (open: boolean) => void;
   mutePubkey: (pubkey: string) => void;
@@ -725,11 +739,14 @@ interface AppState {
    * control spends the prompt on purpose.
    * 'private-unreadable' — we asked and could not open it. Retrying is worth a
    * try; the cipher may be one this signer does not implement.
+   * 'unread' — no relay answered, so not even the public half is known. What is
+   * saved on this device filters, nothing is published over it, and
+   * `startMutesReadRetry` reads again by itself.
    *
    * Null while the status is anything but 'degraded'.
    */
-  mutesSyncReason: 'withheld' | 'private-unreadable' | null;
-  setMutesSync: (s: 'idle' | 'ok' | 'degraded', reason?: 'withheld' | 'private-unreadable') => void;
+  mutesSyncReason: 'withheld' | 'private-unreadable' | 'unread' | null;
+  setMutesSync: (s: 'idle' | 'ok' | 'degraded', reason?: 'withheld' | 'private-unreadable' | 'unread') => void;
   /**
    * <MutesSyncNotice>'s button is waiting for the signer. Here and not in the
    * component, which unmounts with the account menu: closed and opened again
@@ -739,10 +756,15 @@ interface AppState {
   setMutesLoading: (on: boolean) => void;
   /**
    * The pubkey whose last mute-list publish kept its private entries on this
-   * device, because the signer cannot encrypt them (`publishMuteList`). Null
+   * device, because the signer cannot encrypt them (`saveMuteList`). Null
    * once a publish could. <MutesSyncNotice> says so for the signed-in account.
    */
   mutesKeptHere: string | null;
+  /**
+   * The account whose last block or unblock is on no relay after its own tries, and
+   * why. Null when nothing waits. <MutesSyncNotice> says so, with a RETRY.
+   */
+  mutesUnsaved: { pubkey: string; why: MuteUnsaved } | null;
 
   // Increments whenever a boost is written to localStorage so feed surfaces
   // can re-derive without polling. Source of truth stays in storage.boosts.
@@ -858,11 +880,7 @@ function dropBaselineIfWriteFailed(landed: boolean, npub: string | undefined, wh
   // were not affected by this failed write. Unclaimed, `mergeFavoritesList`
   // reads them as another writer's and carries them through every republish:
   // unremovable, while the app still renders a heart for them.
-  const prev = storage.favBaseline.get(npub);
-  storage.favBaseline.set(npub, {
-    feeds: [], items: [],
-    privateFeeds: prev.privateFeeds ?? [], privateItems: prev.privateItems ?? [],
-  });
+  storage.favBaseline.set(npub, { ...storage.favBaseline.get(npub), feeds: [], items: [] });
   console.warn(
     `[favorites] the ${what} cache did not reach disk — dropping this device's baseline so it `
     + 'cannot be read as a removal on the next load. Local state is intact for this session only.',
@@ -1083,7 +1101,7 @@ function persistHistory(items: HistoryItem[]): boolean {
 /**
  * Write the queue through to disk, and do not drop `safeSet`'s answer.
  *
- * Same choke-point shape as `persistMuted` below, and the same reason: five
+ * Same choke-point shape as `editAccountMutes` below, and the same reason: five
  * writers is five places to forget.
  */
 function persistQueue(identity: NostrIdentity | null, items: QueueItem[]): boolean {
@@ -1120,7 +1138,11 @@ function applyStep(
 
 export const useApp = create<AppState>((set, get) => ({
   identity: null,
-  setIdentity: (i) => set({ identity: i }),
+  setIdentity: (i) => {
+    const before = get().identity?.pubkey;
+    if (before && before !== i?.pubkey) stopMuteSave(before);
+    set({ identity: i });
+  },
 
   current: null,
   isPlaying: false,
@@ -1613,10 +1635,13 @@ export const useApp = create<AppState>((set, get) => ({
   // nothing it does is a statement of user intent. Painting an empty store
   // during hydration is exactly the state the marker exists to be distinguished
   // FROM, so setting it here would erase the distinction.
-  setFavorites: (next) => set((s) => {
-    dropBaselineIfWriteFailed(storage.favorites.set(s.identity?.npub, next), s.identity?.npub, 'favorites');
-    return { favorites: next };
-  }),
+  setFavorites: (next) => {
+    const npub = get().identity?.npub;
+    const landed = storage.favorites.set(npub, next);
+    dropBaselineIfWriteFailed(landed, npub, 'favorites');
+    set({ favorites: next });
+    return landed;
+  },
 
   favoriteEpisodes: storage.favoriteEpisodes.get(null),
   isFavoriteEpisode: (itemGuid) => !!itemGuid && !!get().favoriteEpisodes[itemGuid],
@@ -1636,16 +1661,21 @@ export const useApp = create<AppState>((set, get) => ({
     markClearedIfEmpty(s.identity?.npub, s.favorites, next, s.favorites, s.favoriteEpisodes, landed);
     return { favoriteEpisodes: next };
   }),
-  setFavoriteEpisodes: (next) => set((s) => {
-    dropBaselineIfWriteFailed(storage.favoriteEpisodes.set(s.identity?.npub, next), s.identity?.npub, 'favorite-episodes');
-    return { favoriteEpisodes: next };
-  }),
+  setFavoriteEpisodes: (next) => {
+    const npub = get().identity?.npub;
+    const landed = storage.favoriteEpisodes.set(npub, next);
+    dropBaselineIfWriteFailed(landed, npub, 'favorite-episodes');
+    set({ favoriteEpisodes: next });
+    return landed;
+  },
 
   favoritesSync: 'idle',
   favoritesSyncReason: null,
   favoritesSyncCount: null,
   favoritesPrivateHalf: 'unknown',
   setFavoritesPrivateHalf: (h) => set({ favoritesPrivateHalf: h }),
+  favoritesPrivateBytes: null,
+  setFavoritesPrivateBytes: (n) => set({ favoritesPrivateBytes: n }),
   // The reason is cleared on every non-degraded status rather than left behind:
   // a stale "your signer couldn't decrypt this" sitting under a healthy 'ok' is
   // a notice about a problem that is over, which is the same lie as a silent
@@ -1656,7 +1686,10 @@ export const useApp = create<AppState>((set, get) => ({
       favoritesSyncReason: s === 'degraded' ? (reason ?? null) : null,
       favoritesSyncCount: s === 'degraded' ? (count ?? null) : null,
     }),
-  resetFavoritesSync: () => set({ favoritesSync: 'idle', favoritesSyncReason: null, favoritesSyncCount: null, favoritesPrivateHalf: 'unknown' }),
+  resetFavoritesSync: () => set({
+    favoritesSync: 'idle', favoritesSyncReason: null, favoritesSyncCount: null,
+    favoritesPrivateHalf: 'unknown', favoritesPrivateBytes: null,
+  }),
 
   favPrivacyPrompt: false,
   setFavPrivacyPrompt: (open) => set({ favPrivacyPrompt: open }),
@@ -1684,34 +1717,25 @@ export const useApp = create<AppState>((set, get) => ({
   setBlockedOpen: (open) => set({ blockedOpen: open }),
   mutePubkey: (pubkey) => set((s) => {
     if (!pubkey || s.mutedPubkeys.has(pubkey)) return s;
-    const cur = storage.muted.get(s.identity?.npub);
     // New mutes default to PRIVATE — matches Damus's default. A signer that
-    // cannot encrypt keeps them on this device only (`publishMuteList`).
-    const nextState: MuteListState = {
-      ...cur,
-      privatePubkeys: cur.privatePubkeys.includes(pubkey)
-        ? cur.privatePubkeys
-        : [...cur.privatePubkeys, pubkey],
-      updatedAt: Math.floor(Date.now() / 1000),
-    };
-    persistMuted(s.identity, nextState);
-    return { mutedPubkeys: blockedPubkeys(nextState) };
+    // cannot encrypt keeps them on this device only (`saveMuteList`).
+    if (s.identity) return { mutedPubkeys: blockedPubkeys(editAccountMutes(s.identity, pubkey, true)) };
+    const cur = storage.muted.get(null);
+    const next = { ...cur, privatePubkeys: [...cur.privatePubkeys.filter((p) => p !== pubkey), pubkey], updatedAt: Math.floor(Date.now() / 1000) };
+    writeDeviceMutes(next);
+    return { mutedPubkeys: blockedPubkeys(next) };
   }),
   unmutePubkey: (pubkey) => set((s) => {
     if (!pubkey || !s.mutedPubkeys.has(pubkey)) return s;
-    // Off this device's own list first. With an account signed in, that is a
+    // Off this device's own list too. With an account signed in, that is a
     // second list, and a block found only there changes nothing the account holds:
     // no publish, or an unblock would sign a kind:10000 that says nothing new.
-    if (s.identity) {
-      const device = storage.muted.get(null);
-      if (unionMutedPubkeys(device).has(pubkey)) persistMuted(null, withoutPubkey(device, pubkey));
-    }
-    const cur = storage.muted.get(s.identity?.npub);
+    const device = storage.muted.get(null);
+    if (unionMutedPubkeys(device).has(pubkey)) writeDeviceMutes(withoutPubkey(device, pubkey));
+    if (!s.identity) return { mutedPubkeys: blockedPubkeys(storage.muted.get(null)) };
+    const cur = storage.muted.shown(s.identity.npub);
     if (!unionMutedPubkeys(cur).has(pubkey)) return { mutedPubkeys: blockedPubkeys(cur) };
-    // Remove from BOTH lists so unmute is the inverse of either mute path.
-    const nextState = withoutPubkey(cur, pubkey);
-    persistMuted(s.identity, nextState);
-    return { mutedPubkeys: blockedPubkeys(nextState) };
+    return { mutedPubkeys: blockedPubkeys(editAccountMutes(s.identity, pubkey, false)) };
   }),
   setMutes: (state) => set((s) => {
     const words = mutedWordsOf(state);
@@ -1730,22 +1754,12 @@ export const useApp = create<AppState>((set, get) => ({
     set({ mutesSync: s, mutesSyncReason: s === 'degraded' ? (reason ?? null) : null }),
   mutesLoading: false,
   mutesKeptHere: null,
+  mutesUnsaved: null,
   setMutesLoading: (on) => set({ mutesLoading: on }),
 
   boostsTick: 0,
   bumpBoosts: () => set((s) => ({ boostsTick: s.boostsTick + 1 })),
 }));
-
-setPrivateMutesKeptHereReporter((pubkey, kept) => {
-  // Persisted too, so the next load keeps the entries the relays do not have
-  // (`storage.muted.keptHere`). Only for the account that is signed in: a publish
-  // checks its owner before it reports.
-  const id = useApp.getState().identity;
-  if (id?.pubkey === pubkey) storage.muted.setKeptHere(id.npub, kept);
-  const now = useApp.getState().mutesKeptHere;
-  if (kept) { if (now !== pubkey) useApp.setState({ mutesKeptHere: pubkey }); }
-  else if (now === pubkey) useApp.setState({ mutesKeptHere: null });
-});
 
 /**
  * Everybody hidden here: `state` (the signed-in account's list, or the device's
@@ -1770,43 +1784,69 @@ function withoutPubkey(state: MuteListState, pubkey: string): MuteListState {
   };
 }
 
-// Persist the full mute-list state and (when signed in) schedule a debounced
-// kind:10000 republish. The encryption decision happens at publish time so
-// the signer's NIP-04 capability is checked in one place.
-function persistMuted(identity: NostrIdentity | null, state: MuteListState) {
-  const npub = identity?.npub ?? null;
-  const landed = storage.muted.set(npub, state);
-  if (!landed) {
-    // The write fell back to safeSet's in-memory mirror: storage is blocked
-    // (Private Browsing, "Block All Cookies", a content blocker) or too full
-    // for even this. The mute filters for the rest of the session and is gone
-    // on the next load — which reads as "I muted them and they came back", not
-    // as a storage problem, because nothing else on screen looks wrong. Say so
-    // here rather than letting it be discovered as a mute that won't stick.
-    console.warn(
-      '[mutes] could not write the mute list to storage — it will not survive a reload' +
-        (identity ? '. The relay copy still will, once the publish below lands.' : '.'),
-    );
-  }
-  if (!identity) return; // guest mutes stay local — can't sign without a key
-  schedulePublishMuteList(
-    {
-      pubkey: identity.pubkey,
-      signedIn: () => useApp.getState().identity?.pubkey === identity.pubkey,
-      onUnsent: () => {
-        if (storage.muted.keepUnpublished(identity.npub)) return;
-        console.warn('[mutes] the unpublished change did not reach storage — it will not survive a reload');
-      },
+/** The list of a visitor with no account. It stays on this device: nothing can sign it. */
+function writeDeviceMutes(state: MuteListState): void {
+  if (!storage.muted.set(null, state)) warnMutesNotOnDisk();
+}
+
+// The write fell back to safeSet's in-memory mirror: storage is blocked (Private
+// Browsing, "Block All Cookies", a content blocker) or too full for even this. The
+// block filters for the rest of the session and is gone on the next load — which
+// reads as "I muted them and they came back", not as a storage problem.
+function warnMutesNotOnDisk(): void {
+  console.warn('[mutes] could not write a mute to storage — it will not survive a reload unless a relay has it');
+}
+
+/**
+ * One press on an account's list. The saved list stays what the relays held; the press
+ * waits beside it (`MuteEdits`) and `saveMuteList` puts it into the list the relays hold
+ * by then. Returns the list to show.
+ */
+function editAccountMutes(identity: NostrIdentity, pubkey: string, block: boolean): MuteListState {
+  const { npub } = identity;
+  if (!storage.muted.setEdits(npub, editMutes(storage.muted.edits(npub), pubkey, block))) warnMutesNotOnDisk();
+  saveMutes(identity);
+  return storage.muted.shown(npub);
+}
+
+/** Send what waits for this account, `delayMs` from now. */
+export function saveMutes(identity: NostrIdentity, delayMs?: number): void {
+  // The live identity: its write relays can arrive after the press.
+  const relays = () => {
+    const now = useApp.getState().identity;
+    return resolvePublishRelays(now?.pubkey === identity.pubkey ? now : identity);
+  };
+  scheduleMuteSave(muteJob(identity), relays, 0, delayMs);
+}
+
+/** `identity`'s block list, for the read and the save (lib/nostr/mutes.ts). */
+export function muteJob(identity: NostrIdentity): MuteSaveJob {
+  const { npub, pubkey } = identity;
+  return {
+    npub,
+    pubkey,
+    signedIn: () => useApp.getState().identity?.pubkey === pubkey,
+    load: () => ({ saved: storage.muted.get(npub), edits: storage.muted.edits(npub), keptHere: storage.muted.keptHere(npub) }),
+    store: (list, edits) => {
+      // `at` says which version the saved list is, so it must not outlive a list that
+      // did not reach disk. 0: the list speaks for itself.
+      const landed = storage.muted.set(npub, list);
+      const kept = storage.muted.setEdits(npub, landed ? edits : { ...edits, at: 0 });
+      if (!landed || !kept) warnMutesNotOnDisk();
+      // A relay can take the list after the account left. What it took is still true.
+      if (useApp.getState().identity?.pubkey === pubkey) useApp.getState().setMutes(applyMuteEdits(list, edits));
     },
-    () => storage.muted.get(identity.npub),
-    resolvePublishRelays(identity),
-    // Remember the ciphertext this publish wrote. We built it, so we know its
-    // plaintext — and encryption is non-deterministic, so this is the only
-    // chance to record it. Without this a signer that gets no unattended
-    // decrypt (Amber, a bunker) meets an unrecognized private half on the next
-    // load, every time the user mutes anybody.
-    (content) => storage.muted.rememberPrivateContent(identity.npub, content),
-  );
+    keptHere: (kept) => {
+      if (!storage.muted.setKeptHere(npub, kept)) warnMutesNotOnDisk();
+      if (kept !== (useApp.getState().mutesKeptHere === pubkey)) useApp.setState({ mutesKeptHere: kept ? pubkey : null });
+    },
+    unsaved: (why) => {
+      // A new object for each failed save, also for the same reason: the notice's
+      // RETRY ends when it changes.
+      if (why) useApp.setState({ mutesUnsaved: { pubkey, why } });
+      else if (useApp.getState().mutesUnsaved?.pubkey === pubkey) useApp.setState({ mutesUnsaved: null });
+    },
+  };
 }
 
 /**

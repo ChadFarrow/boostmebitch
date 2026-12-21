@@ -16,9 +16,9 @@
 //                      out, and on a shared device a hung signer must not keep
 //                      the account — and its NWC credential — signed in.
 //                      "Sign out anyway" stays live throughout.
-//   Sign out anyway  — signs out now. Nothing is cancelled: a waiting mute
-//                      publish still runs, is refused for the account that left,
-//                      and stays saved on this device (#785).
+//   Sign out anyway  — signs out now. No change is lost: a mute save that has no
+//                      signature yet stops (`stopMuteSave`), and the change stays
+//                      on this device for that account's next sign-in (#785).
 //   × / Escape       — no sign-out. The save goes on by itself.
 //
 // With nothing pending, `check()` answers at once and draws nothing, so the

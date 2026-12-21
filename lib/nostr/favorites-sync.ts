@@ -28,6 +28,11 @@ import {
 import {
   baselineIsTrustworthy,
   baselineSawList,
+  knownPrivate,
+  privateStillHere,
+  withHeldPrivate,
+  withReplacedPrivate,
+  withTabMarks,
   correctedModeFromWire,
   seedModeFromWire,
   EMPTY_BASELINE,
@@ -88,6 +93,17 @@ export function favoritesMode(npub: string): FavoritesPrivacy | null {
   return storage.favPrivacy.get(npub);
 }
 
+/** Accounts whose "Also remove my entries" is pressed and has not ended yet. */
+const withdrawing = new Set<string>();
+
+/**
+ * The setting that the user means NOW. The withdrawal records "Not on Nostr" only
+ * when the entries are off the relays, and it waits in the queue behind the very
+ * cycle that the press must stop.
+ */
+const settingNow = (npub: string): FavoritesPrivacy | null =>
+  (withdrawing.has(npub) ? 'off' : favoritesMode(npub));
+
 /** Record the choice. Returns whether it reached disk. */
 export function setFavoritesMode(npub: string, mode: FavoritesPrivacy): boolean {
   return storage.favPrivacy.set(npub, mode);
@@ -127,11 +143,12 @@ export function seedFavoritesMode(npub: string, read: FavoritesRead): FavoritesP
     // user's intent from another app's entries and the safe direction was the
     // only one available. `visibility` IS that intent, written by an app that
     // could read both halves, so following it is not a guess.
-    const stated = read.list.visibility;
-    const corrected = stated && stated !== existing
-      ? stated
-      : correctedModeFromWire(existing, hasPublicNow, hasPrivateNow);
-    if (corrected) {
+    //
+    // A stated mode that AGREES is an answer too. It fell through to the guess
+    // below, so a list that states public with entries in the encrypted half only
+    // turned the setting to Private on every second load.
+    const corrected = read.list.visibility ?? correctedModeFromWire(existing, hasPublicNow, hasPrivateNow);
+    if (corrected && corrected !== existing) {
       setFavoritesMode(npub, corrected);
       return corrected;
     }
@@ -179,7 +196,12 @@ export { unattendedDecryptOk, listDecryptOnLoadOk } from './signer';
  * slot for one, an `i` tag there being bare.
  */
 export function localFavoriteEntries(): FavoriteEntry[] {
-  const state = useApp.getState();
+  return entriesOf(useApp.getState());
+}
+
+type FavoriteRows = Pick<ReturnType<typeof useApp.getState>, 'favorites' | 'favoriteEpisodes'>;
+
+function entriesOf(rows: FavoriteRows): FavoriteEntry[] {
   const entries: FavoriteEntry[] = [];
   // `carried` entries are skipped, and this is the ONE place that decides it.
   // They live in the half this device does not write into and our baseline does
@@ -188,11 +210,11 @@ export function localFavoriteEntries(): FavoriteEntry[] {
   // next cycle — in public mode that is a private entry turned into a plaintext
   // `i` tag, which relays index and which cannot be taken back. See `carried`
   // in lib/types.ts.
-  for (const fav of Object.values(state.favorites)) {
+  for (const fav of Object.values(rows.favorites)) {
     if (fav.carried) continue;
     entries.push({ id: showId(fav.podcastGuid), medium: fav.medium });
   }
-  for (const ep of Object.values(state.favoriteEpisodes)) {
+  for (const ep of Object.values(rows.favoriteEpisodes)) {
     if (ep.carried) continue;
     entries.push({ id: itemId(ep.itemGuid), feedRef: ep.feedGuid, medium: ep.medium });
   }
@@ -204,6 +226,36 @@ export function localFavoriteList(): LocalList {
   return groupLocalFavorites(localFavoriteEntries());
 }
 
+// What THIS TAB knows as private, for each account. See `withTabMarks`.
+const tabPrivate = new Map<string, string[]>();
+
+/**
+ * The stored baseline, for every reader that asks what is PRIVATE. The marks that
+ * another tab cleared for entries that this one still holds are put back, on the
+ * disk too: this tab's rows go there with its next change (see below).
+ */
+export function favoritesBaseline(npub: string): FavoritesBaseline {
+  const stored = storage.favBaseline.get(npub);
+  // The store is one account's. After a switch it cannot say what `npub` holds.
+  if (useApp.getState().identity?.npub !== npub) return stored;
+  const seen = [...new Set([...(tabPrivate.get(npub) ?? []), ...knownPrivate(stored)])];
+  tabPrivate.set(npub, seen);
+  const marked = withTabMarks(stored, seen, localFavoriteList());
+  if (marked !== stored) storage.favBaseline.set(npub, marked);
+  return marked;
+}
+
+// THE MARKS GO TO THE DISK WITH THE ROWS. A change of the favorites writes all the
+// rows of this tab to the disk, where another tab can have cleared the marks; the
+// next page load would read those rows as new. Here, in one place, so that a ♡, a
+// paint, a REPLACE and an import cannot forget it. The paint of the cached rows
+// comes through here as well, so a tab knows its marks before the relays answer.
+useApp.subscribe((s, prev) => {
+  if (!s.identity) return;
+  if (s.favorites === prev.favorites && s.favoriteEpisodes === prev.favoriteEpisodes && s.identity === prev.identity) return;
+  favoritesBaseline(s.identity.npub);
+});
+
 /**
  * The stored baseline, or an empty one when it cannot be believed.
  *
@@ -211,7 +263,7 @@ export function localFavoriteList(): LocalList {
  * pair can fall out of step and why the empty answer is the safe one.
  */
 export function trustedBaseline(npub: string): FavoritesBaseline {
-  const baseline = storage.favBaseline.get(npub);
+  const baseline = favoritesBaseline(npub);
   const deliberatelyEmpty = storage.favCleared.get(npub);
   const localHasEntries =
     Object.keys(storage.favorites.get(npub)).length > 0
@@ -222,7 +274,11 @@ export function trustedBaseline(npub: string): FavoritesBaseline {
     + `${baseline.feeds.length + baseline.items.length} id(s) while this device caches none. `
     + 'Treating every entry on the relay as another writer\'s rather than as our removal.',
   );
-  return EMPTY_BASELINE;
+  // The claims go, the marks stay. The rows can be gone from the disk alone
+  // (another tab, a full store) while this tab still holds them.
+  return useApp.getState().identity?.npub === npub
+    ? withTabMarks(EMPTY_BASELINE, knownPrivate(baseline), localFavoriteList())
+    : EMPTY_BASELINE;
 }
 
 /**
@@ -246,6 +302,7 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
     // heart-taps publishes once with the final set.
     local: localFavoriteList,
     baseline: () => trustedBaseline(identity.npub),
+    stillOurs: () => useApp.getState().identity?.npub === identity.npub,
     // The RAW baseline, never `trustedBaseline`: an empty cache beside a list
     // that did not load is exactly when a create must not run. Issue #600.
     sawList: () => baselineSawList(storage.favBaseline.get(identity.npub)),
@@ -266,6 +323,51 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
 }
 
 /**
+ * Every baseline write that is not "this device forgets the account" goes
+ * through here, so none of them can drop the mark that an entry it still holds
+ * is private. See `privateStillHere`.
+ */
+export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): void {
+  const previous = favoritesBaseline(npub);
+  // The store is one account's. After a switch it cannot say what `npub` holds,
+  // so nothing is forgotten on its word.
+  const ours = useApp.getState().identity?.npub === npub;
+  const known = { ...previous, privateHere: [...(previous.privateHere ?? []), ...(next.privateHere ?? [])] };
+  // Held by this tab, or on the disk for the next load: another tab can have
+  // written those rows, and a removal can have failed to reach the disk.
+  const held = groupLocalFavorites([
+    ...localFavoriteEntries(),
+    ...entriesOf({ favorites: storage.favorites.get(npub), favoriteEpisodes: storage.favoriteEpisodes.get(npub) }),
+  ]);
+  const here = privateStillHere(known, next, ours ? held : null);
+  const { feeds, items, privateFeeds, privateItems } = next;
+  const stored = { feeds, items, privateFeeds, privateItems, ...(here.length > 0 ? { privateHere: here } : {}) };
+  storage.favBaseline.set(npub, stored);
+  if (ours) tabPrivate.set(npub, knownPrivate(stored));
+}
+
+/**
+ * While this account is set to Private, what it holds is private from the press
+ * on, not from the publish on. See `withHeldPrivate`.
+ */
+export function markHeldPrivate(npub: string): void {
+  // The store is one account's: see `storeFavoritesBaseline`.
+  if (favoritesMode(npub) !== 'private' || useApp.getState().identity?.npub !== npub) return;
+  storeFavoritesBaseline(npub, withHeldPrivate(storage.favBaseline.get(npub), localFavoriteList()));
+}
+
+/** REPLACE put `to` in the place of `from`, in the store already. See `withReplacedPrivate`. */
+export function markReplacedPrivate(
+  identity: NostrIdentity | null | undefined,
+  moves: { from: FavoriteEntry; to: FavoriteEntry }[],
+): void {
+  if (!identity) return;
+  const b = favoritesBaseline(identity.npub);
+  const next = withReplacedPrivate(b, moves);
+  if (next !== b) storeFavoritesBaseline(identity.npub, next);
+}
+
+/**
  * Agree with the relay: record what this device is now asserting, retire the
  * deliberate-clear marker, and clear the notice.
  *
@@ -282,10 +384,13 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
  * different act.
  */
 export function recordFavoritesBaseline(identity: NostrIdentity, baseline: FavoritesBaseline): void {
-  storage.favBaseline.set(identity.npub, baseline);
+  storeFavoritesBaseline(identity.npub, baseline);
   storage.favCleared.set(identity.npub, false);
   useApp.getState().setFavoritesSync('ok');
 }
+
+/** What a person can answer about where the list goes on Nostr. */
+export type FavoritesAnswer = Exclude<FavoritesPrivacy, 'off'>;
 
 /**
  * The sync options for one cycle, with the private half wired in.
@@ -296,14 +401,21 @@ export function recordFavoritesBaseline(identity: NostrIdentity, baseline: Favor
  * pressed a button for passes 'user-initiated' and spends the one prompt they
  * asked for. Hardcoding either here is the `fetchEncryptedMnemonic` mistake —
  * one level up, silently overriding every caller.
+ *
+ * `answer` is what the user just pressed, never "the user pressed something": a
+ * press on Private must not run under the setting of the moment, Public.
  */
 function cycleOptionsFor(
   identity: NostrIdentity,
   purpose?: DecryptPurpose,
-  userChose = false,
+  answer?: FavoritesAnswer,
   confirmRemoval?: number,
 ): SyncOptions {
-  const mode = favoritesMode(identity.npub);
+  // This runs when the QUEUE reaches the cycle. A read that was ahead of it can
+  // have put the list's own mode over the setting since the press, so the answer
+  // comes with the press, and is recorded again here.
+  if (answer && favoritesMode(identity.npub) !== answer) setFavoritesMode(identity.npub, answer);
+  const mode = answer ?? favoritesMode(identity.npub);
   return {
     ...syncOptionsFor(identity),
     // Only `syncFavoritesNow` passes this, from the "Remove them" button of the
@@ -313,12 +425,13 @@ function cycleOptionsFor(
     // before that — so treating it as 'public' here only affects the paths that
     // have already established one.
     mode: mode ?? 'public',
+    settingNow: () => settingNow(identity.npub),
     // Only a real answer may state or change the list's `visibility`. Every
     // background cycle and every heart toggle leaves this false, which is what
     // stops one app's standing setting overruling the app the user last
     // answered in — and stops a legacy list being stamped with a mode nobody
     // picked. See `effectiveListMode`.
-    userChose,
+    userChose: !!answer,
     localCleared: storage.favCleared.get(identity.npub),
     // IN PRIVATE MODE THE DECRYPT IS NOT OPTIONAL, AND THE DEFAULT MUST NOT BE
     // "don't spend a prompt".
@@ -418,6 +531,7 @@ export function requestFavoritesSync(identity: NostrIdentity | null | undefined)
     promptForMode?.();
     return;
   }
+  markHeldPrivate(identity.npub); // now, not in the debounced cycle: the page can close first
   scheduleFavoritesPublish(() =>
     serializeFavoritesCycle(() => syncFavorites(cycleOptionsFor(identity))),
   );
@@ -434,11 +548,17 @@ export function requestFavoritesSync(identity: NostrIdentity | null | undefined)
 export function syncFavoritesNow(
   identity: NostrIdentity,
   purpose?: DecryptPurpose,
-  userChose = false,
   confirmRemoval?: number,
 ) {
   return serializeFavoritesCycle(() =>
-    syncFavorites(cycleOptionsFor(identity, purpose, userChose, confirmRemoval)),
+    syncFavorites(cycleOptionsFor(identity, purpose, undefined, confirmRemoval)),
+  );
+}
+
+/** The publish half of "restore them": see `restorePrivateFavorites`. */
+export function syncPrivateRestore(identity: NostrIdentity) {
+  return serializeFavoritesCycle(() =>
+    syncFavorites({ ...cycleOptionsFor(identity, 'user-initiated'), restorePrivate: true }),
   );
 }
 
@@ -493,12 +613,26 @@ async function observeCycle(
 export function syncFavoritesNowDetailed(
   identity: NostrIdentity,
   purpose?: DecryptPurpose,
-  userChose = false,
-  confirmRemoval?: number,
+  answer?: FavoritesAnswer,
 ): Promise<FavoritesCycleOutcome> {
   return serializeFavoritesCycle(() =>
-    observeCycle(cycleOptionsFor(identity, purpose, userChose, confirmRemoval), syncFavorites),
+    observeCycle(cycleOptionsFor(identity, purpose, answer), syncFavorites),
   );
+}
+
+/**
+ * "move them into my public list": the answer "Public" for the entries that the
+ * confirmation named, `named` as claims, and for no other.
+ *
+ * The setting must still be what it was at the press. The privacy control stays
+ * usable while this waits in the queue, and a later answer there wins.
+ */
+export function movePrivateToPublic(identity: NostrIdentity, named: string[]): Promise<FavoritesCycleOutcome> {
+  const before = favoritesMode(identity.npub);
+  return serializeFavoritesCycle(async () => {
+    if (before === 'off' || settingNow(identity.npub) !== before) return { kind: 'refused', reason: null };
+    return observeCycle({ ...cycleOptionsFor(identity, 'user-initiated', 'public'), covers: named }, syncFavorites);
+  });
 }
 
 /**
@@ -509,11 +643,31 @@ export function syncFavoritesNowDetailed(
  * refuses on an untrustworthy read like every other cycle: "remove my entries"
  * is not a licence to publish over a list we could not see.
  *
- * Answers a `FavoritesCycleOutcome`: 'unchanged' means the relay already holds
- * none of this device's entries, which is a success for the person asking.
+ * Answers a `FavoritesCycleOutcome`, or 'nothing-there': the relays hold none of
+ * the entries this device claims, which is a success for the person asking. A
+ * bare 'unchanged' does not say that much, see below. Or 'rows-gone': this device
+ * lost its own copy of the entries, so nothing ran. The next page load reads them
+ * back from the list.
  */
-export function withdrawThisDevice(identity: NostrIdentity): Promise<FavoritesCycleOutcome> {
-  return serializeFavoritesCycle(() =>
-    observeCycle(cycleOptionsFor(identity, 'user-initiated'), withdrawFavorites),
-  );
+export function withdrawThisDevice(
+  identity: NostrIdentity,
+): Promise<FavoritesCycleOutcome | { kind: 'nothing-there' | 'rows-gone' }> {
+  withdrawing.add(identity.npub);
+  return serializeFavoritesCycle(async () => {
+    // Read BEFORE the cycle, which records a new one. An empty answer proves
+    // nothing: `trustedBaseline` drops the claims of a device that caches no
+    // favorites, and the cycle then finds nothing to remove.
+    const claimed = baselineSawList(trustedBaseline(identity.npub));
+    // With the claims dropped, only the marks are left. Taking off those alone
+    // would report a part of the entries as all of them. And no cycle at all: it
+    // would store its own empty claims over the ones on the disk, and those are
+    // what the dialog offers the removal for.
+    if (!claimed && baselineSawList(storage.favBaseline.get(identity.npub))) return { kind: 'rows-gone' as const };
+    const out = await observeCycle(cycleOptionsFor(identity, 'user-initiated'), withdrawFavorites);
+    // A list in hand that names none of our claims: another app took them off,
+    // so the user has what the press asked for. NO list, or one relay's word
+    // for it, never gets here: the planner refuses both on a device that saw
+    // the list, because the entries can still be on a relay that did not answer.
+    return out.kind === 'unchanged' && claimed ? { kind: 'nothing-there' as const } : out;
+  }).finally(() => withdrawing.delete(identity.npub));
 }

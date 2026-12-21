@@ -144,6 +144,7 @@ export {
   withdrawFavorites,
   PRIVATE_FAVORITES_ENABLED,
   PRIVATE_PLAINTEXT_MAX,
+  PRIVATE_PLAINTEXT_WARN,
   type FavoriteEntry,
   type FavoritesBaseline,
   type FavoritesPrivacy,
@@ -168,6 +169,9 @@ export {
   localFavoriteList,
   requestFavoritesSync,
   serializeFavoritesCycle,
+  storeFavoritesBaseline,
+  markHeldPrivate,
+  movePrivateToPublic,
   syncFavoritesNow,
   syncFavoritesNowDetailed,
   withdrawThisDevice,
@@ -200,14 +204,15 @@ export {
   recordFavoritesPrivacy,
 } from './settings-backup';
 
-export { favoriteFromPodcast, favoritesShowsResolved, hydrateFavorites, keepFavoritesOnRelays, startFavoritesReadRetry } from './favorites-hydrator';
+export {
+  favoriteFromPodcast, favoritesShowsResolved, hydrateFavorites, keepFavoritesOnRelays,
+  removePrivateFavoritesHere, restorePrivateFavorites, startFavoritesReadRetry,
+} from './favorites-hydrator';
 
 export {
   MUTES_KIND,
   emptyMuteState,
   fetchMutedPubkeys,
-  publishMuteList,
-  schedulePublishMuteList,
   unionMutedPubkeys,
   classifyMuteContent,
   parseMuteTags,
@@ -215,7 +220,7 @@ export {
   type MuteCipher,
 } from './mutes';
 
-export { hydrateMutes } from './mutes-hydrator';
+export { hydrateMutes, startMutesReadRetry } from './mutes-hydrator';
 
 export {
   fetchNostrLiveEvents,

@@ -12,8 +12,11 @@ import {
   EMPTY_PARSED,
   FAVORITES_KIND,
   baselineHalf,
+  claimsHeldHere,
+  claimsOfList,
   decodePrivateFavorites,
   encodePrivateFavorites,
+  PRIVATE_PLAINTEXT_WARN,
   WHOLE_LIST_PRIVACY_MOVE,
   effectiveListMode,
   foldHalves,
@@ -21,6 +24,11 @@ import {
   nextCreatedAt,
   parseFavoritesList,
   planFavoritesPublish,
+  knownPrivate,
+  splitKnownPrivate,
+  unansweredPublic,
+  withdrawalClaims,
+  withoutPrivateClaims,
   type FavoritesBaseline,
   type FavoritesPrivacy,
   type LocalList,
@@ -28,7 +36,16 @@ import {
   type PublishReason,
   type RemovalCount,
 } from './favorites-list';
-import { decryptWithTimeout, getNip44, requireNip44, waitForListSigner, type DecryptPurpose } from './signer';
+import {
+  UnattendedDecryptRefused,
+  decryptWithTimeout,
+  getNip44,
+  isBunkerActive,
+  requireNip44,
+  waitForListSigner,
+  type DecryptPurpose,
+} from './signer';
+import { bunkerRequestTooLarge } from './bunker';
 import { payloadSurvivesAmber } from './amber-callback-url';
 // ---------------------------------------------------------------------------
 // Cross-app favorites — the I/O half. The wire format and the merge live in
@@ -155,6 +172,15 @@ export interface FavoritesReadOptions {
    * lacks. The hydrator reports that calmly and reads again when it is back.
    */
   onSignerAbsent?: () => void;
+  /**
+   * Called when the half stayed shut because this app CHOSE not to ask: an
+   * `'unattended'` decrypt on Amber, which `decryptWithTimeout` refuses before
+   * dispatching. Nothing was asked and nothing failed, so it is reported as
+   * withheld ("weren't opened"), never as a signer that "couldn't". An Amber
+   * user who once pressed unlock (`listDecryptOnLoadOk`) reached the refusal on
+   * every load whose list had changed, and read the ⚠ notice each time.
+   */
+  onWithheld?: () => void;
 }
 
 /**
@@ -245,7 +271,9 @@ async function readPrivateHalf(
   }
 
   try {
-    const plaintext = await decryptWithTimeout(pubkey, content, opts.purpose);
+    // A bunker that holds the request for its user's tap gets the bunker's own
+    // wait, not 10 s — see `DecryptWaitOptions`.
+    const plaintext = await decryptWithTimeout(pubkey, content, opts.purpose, { bunkerApproval: true });
     const tags = decodePrivateFavorites(plaintext);
     if (!tags) {
       console.warn('[favorites] private half decrypted to something that is not a tag array — preserving as an opaque blob');
@@ -254,6 +282,11 @@ async function readPrivateHalf(
     opts.plainCache?.put(content, plaintext);
     return { privateList: parseFavoritesList(tags), privateTags: tags, privateUnreadable: false };
   } catch (e) {
+    if (e instanceof UnattendedDecryptRefused) {
+      console.info('[favorites] not asking this signer to decrypt unattended — private favorites carried verbatim');
+      opts.onWithheld?.();
+      return unreadable();
+    }
     console.warn(
       '[favorites] private half decrypt failed — preserving as an opaque blob:',
       (e as Error)?.message ?? e,
@@ -350,6 +383,8 @@ export async function publishFavoritesTags(
    * pubkey and publishes nothing on a mismatch (`WrongSignerError`, #785).
    */
   owner: string,
+  /** Asked after the signature, before any relay: a throw publishes nothing. */
+  beforePublish?: () => Promise<void>,
 ): Promise<PublishedNote> {
   // `signAndPublish` skips the comparison for a falsy owner, so an empty string
   // would switch the guard off without a type error.
@@ -360,8 +395,11 @@ export async function publishFavoritesTags(
     tags,
     content,
   };
-  return assertPublished(await signAndPublish(template, relays, { owner }), 'favorites');
+  return assertPublished(await signAndPublish(template, relays, { owner, beforePublish }), 'favorites');
 }
+
+/** The user answered again while the signer held the signature. */
+class OverruledError extends Error {}
 
 export interface SyncOptions {
   pubkey: string;
@@ -407,6 +445,13 @@ export interface SyncOptions {
    */
   mode?: FavoritesPrivacy;
   /**
+   * The setting as it is when it is asked. The read waits for the signer, up to
+   * 30 s on a bunker, and the user can answer again meanwhile.
+   */
+  settingNow?: () => FavoritesPrivacy | null;
+  /** Whether the store is still this account's. The same wait can outlive a sign-out. */
+  stillOurs?: () => boolean;
+  /**
    * Is the user CHOOSING this mode right now, rather than it being the setting
    * this device happens to hold?
    *
@@ -417,6 +462,12 @@ export interface SyncOptions {
    * and a page load says nothing at all. See `effectiveListMode`.
    */
   userChose?: boolean;
+  /**
+   * The entries (as claims) that the answer "Public" covers, when a confirmation
+   * named them: "move them into my public list". Omitted, it covers everything
+   * this device holds, because that is what the privacy dialog says.
+   */
+  covers?: string[];
   /**
    * Whether the user asked for this, for the private half's decrypt. Passed
    * through to `fetchFavoritesList`; omitted, the private half is not decrypted
@@ -457,6 +508,12 @@ export interface SyncOptions {
    * (`'mass-removal'`) and nothing is signed. Issue #600.
    */
   confirmRemoval?: number;
+  /**
+   * "Restore them", the answer to `'private-missing'`: private entries that the
+   * list lost go back into the encrypted half. Honoured only when this cycle
+   * settles on private; otherwise the question stands. Never a stored state.
+   */
+  restorePrivate?: boolean;
 }
 
 /**
@@ -521,12 +578,20 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // 'private-withheld', which the hydrator's "read again when the signer is
   // back" answers, not a "couldn't open".
   let signerAbsent = false;
+  // Set when the decrypt was not asked for at all (Amber, unattended): the
+  // refusal below is then the calm 'private-withheld' too.
+  let withheld = false;
   const read = await fetchFavoritesList(opts.pubkey, opts.relays, {
     decryptPrivate: !!opts.purpose,
     purpose: opts.purpose,
     plainCache: opts.plainCache,
     onSignerAbsent: () => { signerAbsent = true; },
+    onWithheld: () => { withheld = true; },
   });
+
+  // Signed out, or another account, while the signer held the read: `local()` is
+  // somebody else's list now. `runHydrate` stops at the same place.
+  if (opts.stillOurs && !opts.stillOurs()) return null;
 
   // THE LIST'S OWN ANSWER OUTRANKS THIS DEVICE'S SETTING.
   //
@@ -540,22 +605,67 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   const { mode: effective, stating } = effectiveListMode({
     stored,
     stated: read.list.visibility,
-    userChose: opts.userChose,
+    // An answer for named entries is no answer about the list: it states nothing
+    // new, because an entry that it leaves encrypted would then be in a list that
+    // says public, and another writer moves it there.
+    userChose: opts.userChose && !opts.covers,
     // An unreadable half is one we cannot move, so we may not claim to have.
     canReadPrivate: !read.privateUnreadable,
     privateIsEmpty: !read.privateUnreadable && read.privateTags.every((t) => t[0] !== 'i'),
   });
   const mode: FavoritesPrivacy = effective ?? stored;
   if (mode === 'off' && !opts.withdraw) return null;
+  // THE PRESS WAS OVERRULED, SO THERE IS NOTHING TO DO FOR IT. The list states the
+  // other mode, and only a writer that can open the encrypted half may change that
+  // (`effectiveListMode`), so that half did not open. Going on would act on the
+  // OPPOSITE of the answer.
+  if (opts.userChose && !opts.withdraw && mode !== stored) {
+    // With `covers` the half can be open: the list turned private meanwhile.
+    if (read.privateUnreadable) opts.onDegraded?.(signerAbsent || withheld ? 'private-withheld' : 'private-unreadable');
+    return null;
+  }
+  // The one press that makes private entries public, by its name.
+  const chosePublic = mode === 'public' && !opts.withdraw && !!opts.userChose;
 
   // ONE local list, split by the mode. Withdrawal empties both, which is what
   // makes it a removal of exactly this device's baseline rather than of the
   // event: `mergeFavoritesList` only drops what the baseline claims.
   const all = opts.local();
-  const publicLocal = opts.withdraw || mode === 'private' ? EMPTY_LOCAL : all;
-  const privateLocal = opts.withdraw || mode !== 'private' ? EMPTY_LOCAL : all;
+  const trusted = opts.baseline();
+  // GOING PUBLIC FOLDS THE WHOLE LIST TOO, AND ONLY A PRESS DOES IT.
+  //
+  // private → public is a disclosure: it publishes `i` tags relays index and
+  // cannot be taken back. So it needs the user choosing public right now, in an
+  // app that can read the other half.
+  //
+  // NARROWER THAN THE SPEC, ON PURPOSE: there, a writer that can read both
+  // halves converges toward the stated mode by itself. With that, a heart press
+  // could move the encrypted half because another writer changed the tag. A move
+  // that waits for a press loses nothing. An answer that
+  // `covers` named entries folds nothing: what it did not name stays encrypted.
+  const licensedPublic = chosePublic && !opts.covers && !read.privateUnreadable && (read.list.visibility === 'public' || stating === 'public');
+  // Every other public cycle leaves what is known as private out of the public
+  // half, whether or not the encrypted one opened: see `splitKnownPrivate`.
+  const split = mode === 'public' && !opts.withdraw && !chosePublic
+    ? splitKnownPrivate(all, trusted, read.tags)
+    : { open: all, hidden: EMPTY_LOCAL };
+  const publicLocal = opts.withdraw || mode === 'private' ? EMPTY_LOCAL : split.open;
+  const privateLocal = opts.withdraw ? EMPTY_LOCAL : mode === 'private' ? all : split.hidden;
 
-  const baseline = opts.baseline();
+  // TWO PRESSES COVER EVERYTHING THIS DEVICE HOLDS: "restore them", and an
+  // answer in the privacy dialog, in either direction. With the old private
+  // claims the merge reads the entries an emptied half lost as removed
+  // elsewhere, so a switch to Private, which is what the notice of a public
+  // list tells the user to do, was refused or left them out.
+  //
+  // A restore counts only when THIS READ settled on private: another app can
+  // state the list public between the question and the press. And it is for
+  // this cycle only, so a denied signature leaves the claims and the question.
+  // A half that did not open keeps its claims: they may all still be in it.
+  const coversHeld = !opts.withdraw && !opts.covers && !!(opts.userChose || (opts.restorePrivate && mode === 'private'));
+  const baseline = !coversHeld
+    ? (opts.withdraw ? withdrawalClaims(trusted) : trusted)
+    : read.privateUnreadable ? { ...trusted, privateHere: [] } : withoutPrivateClaims(trusted, all);
   const merged = mergeFavoritesList({
     read: read.list,
     local: publicLocal,
@@ -592,20 +702,6 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   const movingWholeList = WHOLE_LIST_PRIVACY_MOVE && mode === 'private'
     && !opts.withdraw && privateMerged !== null;
 
-  // THE SAME FOLD IN THE OTHER DIRECTION, AND ONLY A STATED MODE LICENSES IT.
-  //
-  // private → public is a disclosure: it publishes `i` tags relays index and
-  // cannot be taken back, so it has always been limited to what our baseline
-  // claims. `visibility` is the one thing that lifts that, because it is the
-  // user's intent for the WHOLE list and only a writer that could read both
-  // halves may have written it. Two ways to have it: the event already says
-  // public, or the user is choosing public right now in an app that can read
-  // the other half.
-  //
-  // Without it nothing changes — a list with no tag keeps the conservative
-  // rule, which is what `stating === null` means.
-  const licensedPublic = mode === 'public' && !opts.withdraw && privateMerged !== null
-    && (read.list.visibility === 'public' || (stating === 'public' && !!opts.userChose));
   const movingWholePublic = licensedPublic && privateMerged!.nodes.length > 0;
 
   // A MOVE BETWEEN HALVES IS A MERGE, NOT A COPY, AND IT FOLDS ON THE READ SIDE.
@@ -693,7 +789,12 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     absence: { answered: read.answered, asked: opts.relays.length },
     sawList: opts.sawList?.() ?? false,
     removalConfirmed: opts.confirmRemoval,
+    // A bunker signs through one NIP-46 request, which cannot carry a private
+    // half past this line at all — see PRIVATE_PLAINTEXT_WARN.
+    privateMax: isBunkerActive() ? PRIVATE_PLAINTEXT_WARN : undefined,
   });
+  // This cycle paints nothing, so it may not claim what another app added.
+  const claims = claimsHeldHere(plan.baseline, all, trusted);
 
   if (plan.reason === 'degraded') {
     opts.onDegraded?.(plan.reason);
@@ -725,7 +826,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // user cannot otherwise tell "hidden here by choice" from "this app has not
   // been able to open it", and both render as a shorter list.
   if (plan.reason === 'private-unreadable') {
-    opts.onDegraded?.(signerAbsent ? 'private-withheld' : plan.reason);
+    opts.onDegraded?.(signerAbsent || withheld ? 'private-withheld' : plan.reason);
     console.warn(
       '[favorites] REFUSING to publish — this list has an encrypted half we could not read, '
       + 'and this change would replace it. Carried verbatim instead.',
@@ -743,6 +844,21 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     opts.onDegraded?.(plan.reason);
     console.warn('[favorites] HOLDING this publish — no list on the relays, but this device saw one, '
       + 'so the read missed it. Not creating a new list.');
+    return null;
+  }
+
+  // The private half came back empty while this device still holds private
+  // favorites it agreed were in it. Held for the user's answer, like the
+  // removal below — see `missingPrivateEntries`. No baseline: recording this
+  // plan's would disown them, and the next cycle would then append them back
+  // without anyone having been asked.
+  if (plan.reason === 'private-missing') {
+    opts.onDegraded?.(plan.reason, plan.removal);
+    console.warn(
+      `[favorites] HOLDING this publish — the list's private half is empty, and this device `
+      + `still holds ${plan.removal.removed} private favorite(s) it last agreed were in it. `
+      + 'Waiting for the user to restore them or remove them here.',
+    );
     return null;
   }
 
@@ -769,7 +885,33 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // Nothing to say: the relay already holds exactly these bytes. Still record
     // the baseline — without it the first unfavorite on this device has nothing
     // to diff against and silently fails to propagate.
-    opts.onSynced(plan.baseline);
+    opts.onSynced(claims);
+    return null;
+  }
+
+  // A LATER ANSWER WINS. The setting turned to "Not on Nostr", or to Private under
+  // a public cycle, while the signer held the read, the encryption or the
+  // signature: nothing goes out.
+  const overruled = () => {
+    const setting = opts.settingNow?.() ?? stored;
+    if (opts.withdraw || setting === stored || !(setting === 'off' || (setting === 'private' && mode === 'public'))) return false;
+    console.warn(`[favorites] skipping publish — the setting changed to ${setting} while this cycle ran`);
+    return true;
+  };
+  if (overruled()) return null;
+
+  // Whatever path led here: see `unansweredPublic`. When the answer names its
+  // entries, what the encrypted half of THIS read holds is private too: another
+  // device can have put one there since the confirmation counted them.
+  const unanswered = chosePublic && !opts.covers ? 0 : unansweredPublic({
+    tags: plan.tags,
+    readTags: read.tags,
+    known: [...knownPrivate(trusted), ...(opts.covers ? claimsOfList(read.privateList ?? EMPTY_PARSED) : [])],
+    covered: opts.covers ?? [],
+  });
+  if (unanswered > 0) {
+    opts.onDegraded?.('private-missing', { removed: unanswered, total: unanswered });
+    console.warn(`[favorites] HOLDING this publish — ${unanswered} private favorite(s) would become public tags with no answer for them.`);
     return null;
   }
 
@@ -793,25 +935,39 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     return null;
   }
 
+  const encrypting = !!(plan.encryptPrivate && plan.privateTags);
   try {
     const encrypted = plan.encryptPrivate && plan.privateTags
       ? await encryptPrivateHalf(opts.pubkey, plan.privateTags)
       : null;
+    if (encrypted && overruled()) return null; // the signer can hold this one too
     const content = encrypted ? encrypted.content : plan.content;
     // A refusal by `owner` (WrongSignerError) rethrows below like a signer's
     // "no": `onSynced` does not run, so the baseline still lacks the change and
     // this account's next cycle publishes it under its own key, as #785 keeps
     // a mute change.
-    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey);
+    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey,
+      async () => { if (overruled()) throw new OverruledError(); });
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
-    opts.onSynced(plan.baseline);
+    opts.onSynced(claims);
     // Our own write: the next load reads these exact bytes back, and must not
     // spend a signer request to learn what it just encrypted.
     if (encrypted) opts.plainCache?.put(encrypted.content, encrypted.plaintext);
     return published;
   } catch (e) {
+    if (e instanceof OverruledError) return null;
+    // A private half too large for the bunker's request, found where the
+    // request was built (the public tags count too, so `privateMax` alone
+    // cannot rule it out). It is the size refusal, reported as one: before
+    // this it rethrew to a console line and the favorites stopped syncing
+    // with nothing on screen.
+    if (encrypting && bunkerRequestTooLarge(e)) {
+      opts.onDegraded?.('private-too-large');
+      console.warn('[favorites] the signer request for this private half is too large to send — nothing published');
+      return null;
+    }
     // Only the reached-nobody case is a relay problem. A signing rejection is
     // the user saying no, and reporting that as "couldn't reach the relays"
     // would be a lie — it rethrows to the debounce's own warn instead.

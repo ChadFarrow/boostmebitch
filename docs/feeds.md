@@ -650,7 +650,7 @@ nothing, and no SAVE moves it. The spec's reasons: PC20-Nostr `pc20-playlists.md
 The spec is `pc20-playlists.md` on PC20-Nostr `main` (BMB built against `08f86a5`). A **pointer** names the playlist an
 RSS feed IS: `d`, `title`, `image`, `['r', <https feed>]`, `['i', 'podcast:guid:<G>']` (exactly two
 elements), no song tags, so it has no size limit. **The switch is `NOSTR_PLAYLIST_POINTERS_ON`
-(`lib/nostr-playlists-flag.ts`), OFF on every deploy until Chad turns it on, and independent of
+(`lib/nostr-playlists-flag.ts`), on for alpha only since 2026-12-20 (docs/ops.md), and independent of
 `NEXT_PUBLIC_NOSTR_PLAYLISTS`**: www and beta can send pointers with the Nostr-only playlists off,
 and with it off alpha sends the full copy exactly as before.
 

@@ -231,7 +231,7 @@ type Screen = 'main' | 'posting' | 'muted' | 'keys';
 
 const SCREEN_TITLE: Record<Exclude<Screen, 'main'>, string> = {
   posting: 'Posting to Nostr',
-  muted: 'Blocked accounts',
+  muted: 'Muted accounts',
   keys: 'Keys & private lists',
 };
 
@@ -548,6 +548,11 @@ export function AccountMenu({
   // interrupts the sites home page"); with it in here, this dot is the only
   // thing a closed menu shows about it.
   const mutesShut = useApp((s) => s.mutesSync === 'degraded');
+  const mutesUnread = useApp((s) => s.mutesSyncReason === 'unread');
+  const muteUnsaved = useApp((s) => (s.mutesUnsaved?.pubkey === identity.pubkey ? s.mutesUnsaved.why : null));
+  // A mute that waits for the shut half: the half is the cause, and the name says that.
+  const muteName = (muteUnsaved === 'shut' || (mutesShut && !mutesUnread && !muteUnsaved)) ? ' — private mute list not opened'
+    : muteUnsaved ? ' — a mute is not saved' : mutesUnread ? ' — mute list not loaded' : '';
   const mutedCount = useApp((s) => s.mutedPubkeys.size);
   const [listUnlock, setListUnlock] = useListUnlock(identity.npub);
   // YOUR FAVORITES (PR 4, mockup B). The count is the one /favorites shows
@@ -614,7 +619,7 @@ export function AccountMenu({
           // accessible name of its own. It reads as part of the button's name
           // rather than as a `title`, because a hover tooltip is not reachable
           // on the phone this whole path exists for.
-          (signerStale ? ' — signer disconnected' : mutesShut ? ' — private mute list not opened' : '')
+          (signerStale ? ' — signer disconnected' : muteName)
         }
       >
         {/* THE MARKER IS AN OVERLAY, NEVER ITS OWN COLUMN. This row has no width
@@ -636,9 +641,9 @@ export function AccountMenu({
           ) : (
             <span className="text-nostr">◆</span>
           )}
-          {/* ONE dot for both, and it pulses for the signer alone: a dead link
+          {/* ONE dot for all of them, and it pulses for the signer alone: a dead link
               stops every signature, a shut mute list only shortens the list. */}
-          {(signerStale || mutesShut) && (
+          {(signerStale || muteName) && (
             <span
               aria-hidden
               data-account-dot
@@ -786,7 +791,7 @@ export function AccountMenu({
                   <MenuRow
                     id="muted"
                     glyph="⊖"
-                    label="Blocked accounts"
+                    label="Muted accounts"
                     value={`${mutedCount} ${mutedCount === 1 ? 'account' : 'accounts'}`}
                     onClick={() => setScreen('muted')}
                     rowRef={(el) => { rowRefs.current.muted = el; }}

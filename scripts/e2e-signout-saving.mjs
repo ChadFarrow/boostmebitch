@@ -210,7 +210,7 @@ const press = (steps, ms = 12000) => js(`(async () => {
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
 // "Sign out" is on the menu's first screen. After an unmute the menu is on its
-// "Blocked accounts" screen, so this step presses "← Account" first and waits.
+// "Muted accounts" screen, so this step presses "← Account" first and waits.
 const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
   return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].find((d) => d.textContent.includes('Still saving'))`;
@@ -248,7 +248,7 @@ const dialogState = () => js(`JSON.stringify((() => { const d = ${DIALOG}; if (!
     countdown: d.querySelector('[data-countdown]')?.textContent ?? null }; })())`).then(JSON.parse);
 const lists = (kind, who) => published.filter((e) => e.kind === kind && e.pubkey === who.pk);
 
-/** Open the account menu on its "Blocked accounts" screen (a row of the first screen). */
+/** Open the account menu on its "Muted accounts" screen (a row of the first screen). */
 async function mutedOnScreen() {
   await press([openMenu]);
   await wait(300);
@@ -428,7 +428,8 @@ if (want(6)) {
   // flight the question is honest. It landed about 5 s after the sign-in
   // when this section ran alone and later after another section, so a fixed
   // 5 s wait failed every full run (82/85) and passed every ONLY=6 run.
-  await until2(async () => published.some((e) => e.kind === 10000 && e.pubkey === A.pk && e.at >= signInAt), 20000);
+  t.ok('the unblock whose signature never came goes out now',
+    await until2(async () => published.some((e) => e.kind === 10000 && e.pubkey === A.pk && e.at >= signInAt), 20000));
   await wait(1000);
   await js('window.__sawSaving = false; window.__signedOutAt = 0');
   const at = await press([openMenu, signOutBtn]);

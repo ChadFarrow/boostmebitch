@@ -410,7 +410,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             it through `favSettings`. Here, beside the first-favorite prompt,
             so nothing that publishes kind:10333 is a child of a menu or page. */}
         <FavoritesSettingsHost />
-        {/* The BLOCK question and the signed-out "Blocked accounts" window. Here,
+        {/* The MUTE question and the signed-out "Muted accounts" window. Here,
             not in the card that asked: a block unmounts that card, on any route. */}
         <BlockHost />
         <ServiceWorkerRegister />

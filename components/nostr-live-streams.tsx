@@ -429,7 +429,7 @@ function StreamCard({
 
   const displayName =
     profile?.display_name ?? profile?.name ?? stream.npub.slice(0, 12) + '…';
-  // The name and the key of BLOCK belong to ONE person: `displayName` is the
+  // The name and the key of MUTE belong to ONE person: `displayName` is the
   // publisher's, which for a streaming service's broadcast is not the host.
   const blockKey = streamBlockKey(stream);
   const blockProfile = blockKey === stream.pubkey ? profile : storage.profile.get(blockKey);

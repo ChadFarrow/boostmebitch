@@ -7,8 +7,9 @@ import { useApp } from '@/lib/store';
 const HEX64 = /^[0-9a-f]{64}$/;
 
 /**
- * BLOCK, wherever the app shows what another person wrote (docs/nostr.md,
- * "Blocking a person"). It asks through the one dialog in the layout
+ * MUTE, wherever the app shows what another person wrote (docs/nostr.md,
+ * "Muting a person"). The user reads "mute", never "block" (Chad, 2026-12-21);
+ * near a player the text says WHO, because a bare "mute" is the sound. It asks through the one dialog in the layout
  * (`<BlockHost>`), signed in or not.
  *
  * Renders nothing for the viewer's own key, and nothing without a key: a clip
@@ -19,7 +20,7 @@ export function BlockButton({
   pubkey,
   name,
   className = 'btn-mini min-h-6 min-w-6',
-  children = '⊖ block',
+  children = '⊖ mute',
 }: {
   pubkey: string | null | undefined;
   name: string;
@@ -36,8 +37,8 @@ export function BlockButton({
       onClick={(e) => { e.stopPropagation(); askBlock({ pubkey, name }); }}
       className={className}
       aria-haspopup="dialog"
-      aria-label={`Block ${name}`}
-      title={`Block ${name}`}
+      aria-label={`Mute ${name}`}
+      title={`Mute ${name}`}
       data-block={pubkey}
     >
       {children}
@@ -46,11 +47,12 @@ export function BlockButton({
 }
 
 /**
- * What stands where a blocked person's own page, playlist, clip or stream was.
+ * What stands where a muted person's own page, playlist, clip or stream was.
  * It says why the place is empty and carries the way back. The short npub says whom
- * UNBLOCK takes off the list: a broadcast can name a host who never confirmed it.
+ * UNMUTE takes off the list: a broadcast can name a host who never confirmed it.
+ * `who` ends the button's word where something plays (UNMUTE HOST).
  */
-export function BlockedNotice({ pubkey, children }: { pubkey: string; children: ReactNode }) {
+export function BlockedNotice({ pubkey, who, children }: { pubkey: string; who?: 'HOST' | 'MAKER'; children: ReactNode }) {
   const unmutePubkey = useApp((s) => s.unmutePubkey);
   return (
     <div className="card p-3 flex flex-wrap items-center gap-3 text-sm" data-blocked-notice={pubkey} role="status">
@@ -58,7 +60,7 @@ export function BlockedNotice({ pubkey, children }: { pubkey: string; children: 
         {children}
         {HEX64.test(pubkey) && <span className="block mt-1 font-mono text-xs text-muted">{shortNpub(nip19.npubEncode(pubkey))}</span>}
       </p>
-      <button type="button" className="btn-ghost btn-compact" onClick={() => unmutePubkey(pubkey)}>UNBLOCK</button>
+      <button type="button" className="btn-ghost btn-compact" onClick={() => unmutePubkey(pubkey)}>UNMUTE{who ? ` ${who}` : ''}</button>
     </div>
   );
 }

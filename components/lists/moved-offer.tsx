@@ -3,7 +3,8 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useApp } from '@/lib/store';
 import { fetchMovedCandidates } from '@/lib/podcast-meta';
 import { favoriteFromEpisode, favoriteFromPodcast } from '@/lib/nostr/favorites-hydrator';
-import { requestFavoritesSync } from '@/lib/nostr/favorites-sync';
+import { itemId, showId, type FavoriteEntry } from '@/lib/nostr/favorites-list';
+import { markReplacedPrivate, requestFavoritesSync } from '@/lib/nostr/favorites-sync';
 import { matchTracks, movedFooterKind, planSwap } from '@/lib/moved-feeds';
 import type { Episode, MovedAnswer, Podcast } from '@/lib/types';
 
@@ -170,7 +171,9 @@ export function MovedOffer({
     });
 
     // ADDS first — see the note on the component.
+    const swapped: { from: FavoriteEntry; to: FavoriteEntry }[] = [];
     if (plan.addFeed) {
+      swapped.push({ from: { id: showId(feedGuid) }, to: { id: showId(newGuid) } });
       const fav = favoriteFromPodcast(c.podcast);
       if (fav) s.addFavorite({ ...fav, addedAt: oldFeed?.addedAt || fav.addedAt });
     }
@@ -183,7 +186,12 @@ export function MovedOffer({
       if (!fav) continue;
       s.addFavoriteEpisode({ ...fav, addedAt: old?.addedAt || fav.addedAt, medium: c.podcast.medium ?? old?.medium });
       placed.push(m.oldItemGuid);
+      swapped.push({
+        from: { id: itemId(m.oldItemGuid), feedRef: feedGuid },
+        to: { id: itemId(fav.itemGuid), feedRef: fav.feedGuid },
+      });
     }
+    markReplacedPrivate(s.identity, swapped);
     // Then REMOVES: only a track whose replacement is on the list now.
     for (const oldItemGuid of placed) s.removeFavoriteEpisode(oldItemGuid);
     if (plan.removeFeed && (plan.addFeed ? !!useApp.getState().favorites[newGuid] : true)) s.removeFavorite(feedGuid);

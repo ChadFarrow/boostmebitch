@@ -2,7 +2,9 @@
 import { useState } from 'react';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
-import { hydrateFavorites, keepFavoritesOnRelays, syncFavoritesNow } from '@/lib/nostr';
+import {
+  favoritesMode, hydrateFavorites, keepFavoritesOnRelays, removePrivateFavoritesHere, restorePrivateFavorites, syncFavoritesNow,
+} from '@/lib/nostr';
 import { resetPiBreaker } from '@/lib/podcast-meta';
 
 // "We couldn't reach the relays" made visible.
@@ -105,7 +107,41 @@ export function FavoritesSyncNotice() {
         busy={retrying}
         actions={[
           { label: 'keep them', run: () => keepFavoritesOnRelays(identity) },
-          { label: 'remove them', run: () => syncFavoritesNow(identity, undefined, false, removed) },
+          { label: 'remove them', run: () => syncFavoritesNow(identity, undefined, removed) },
+        ]}
+        setBusy={setRetrying}
+      />
+    );
+  }
+  // 'private-missing': the list's private half came back EMPTY while this
+  // device still holds private favorites it agreed were in it. They are
+  // already off the relays, so the question is about THIS device: put them
+  // back (RESTORE, the safe answer, first) or let them go here too. Another
+  // app that rewrote the list without carrying its encrypted half writes
+  // these bytes, and so does a delete-all made elsewhere, so nothing guesses.
+  //
+  // RESTORE ONLY INTO A PRIVATE LIST. The restore is an ordinary cycle, which
+  // publishes into the half the mode names, and a list another app rewrote as
+  // `visibility: public` has already moved the mode to public by the time this
+  // renders (`seedFavoritesMode`). Restoring there would publish these PRIVATE
+  // entries as plaintext tags. So the notice says where things stand and offers
+  // the removal only; the entries stay on this device until the user answers,
+  // and switching to Private in "Your favorites" restores them encrypted.
+  if (reason === 'private-missing' && count?.removed !== undefined) {
+    const removed = count.removed;
+    const plural = removed === 1 ? 'favorite' : 'favorites';
+    const missing = `⚠ ${removed} private ${plural} on this device ${removed === 1 ? 'is' : 'are'} no longer in your list on Nostr.`;
+    const privateList = favoritesMode(identity.npub) === 'private';
+    const them = removed === 1 ? 'it' : 'them';
+    return (
+      <QuestionNotice
+        message={privateList
+          ? `${missing} Another app may have removed ${them}.`
+          : `${missing} Your list is public now, so ${removed === 1 ? 'it is' : 'they are'} not put back there. Switch to Private in "Your favorites" first to put ${them} back encrypted.`}
+        busy={retrying}
+        actions={[
+          ...(privateList ? [{ label: `restore ${them}`, run: () => restorePrivateFavorites(identity) }] : []),
+          { label: `remove ${them} here`, run: () => removePrivateFavoritesHere(identity, removed) },
         ]}
         setBusy={setRetrying}
       />
@@ -186,7 +222,15 @@ export function FavoritesSyncNotice() {
       // Then publish, so the merge this device now understands goes back up.
       // Second, not first: a publish that precedes the paint cannot fix the
       // screen, and the hydrator is what owns the store.
-      if (privateUnreadable) await syncFavoritesNow(identity!, 'user-initiated');
+      //
+      // ONLY IF THE HALF OPENED. The publish reads the list again, and a half
+      // that did not open has no saved plaintext, so it asked the signer a
+      // SECOND time: one press, two decrypt prompts on a phone signer, and up
+      // to twice the wait before the same notice came back.
+      const after = useApp.getState();
+      const stillShut = after.favoritesSync === 'degraded'
+        && (after.favoritesSyncReason === 'private-unreadable' || after.favoritesSyncReason === 'private-withheld');
+      if (privateUnreadable && !stillShut) await syncFavoritesNow(identity!, 'user-initiated');
     } catch {
       // The hydrator already set 'degraded'; the notice simply stays up.
     } finally {

@@ -19,8 +19,8 @@
 //
 //   1. A's list finishes loading after B signed in. B's screen keeps B's mutes,
 //      and nothing of A's is signed by B.
-//      Also: A's read fails (1b), and a load that finds no list republishes
-//      A's OLD copy and is refused. That must not make the old copy the newest (1c).
+//      Also: A's read fails (1b), and a load that finds no list must send nothing of
+//      A's OLD copy (1c).
 //   2. A unmutes someone and switches to B inside the 1.5 s. Nothing of A's is
 //      signed by B, A's change stays saved on this device, and it is published
 //      under A's key the next time A signs in.
@@ -145,7 +145,7 @@ const press = (steps, ms = 12000) => js(`(async () => {
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
 // "Sign out" is on the menu's first screen. After an unmute the menu is on its
-// "Blocked accounts" screen, so this step presses "← Account" first and waits.
+// "Muted accounts" screen, so this step presses "← Account" first and waits.
 const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
   return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
 const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
@@ -179,7 +179,7 @@ async function muteMessage() {
   return js(`([...document.querySelectorAll('[role="status"]')].map((n) => n.innerText).find((x) => /mute list/i.test(x)) ?? null)`);
 }
 
-/** Pubkeys in the open menu's "Blocked accounts" screen (a row of the first screen). */
+/** Pubkeys in the open menu's "Muted accounts" screen (a row of the first screen). */
 async function mutedOnScreen() {
   await press([openMenu]);
   await wait(300);
@@ -202,6 +202,10 @@ const onRelay = (who) => [...relay.events.values()].filter((e) => e.kind === 100
 const pTags = (e) => (e?.tags ?? []).filter((x) => x[0] === 'p').map((x) => x[1]);
 const T0 = Math.floor(Date.now() / 1000) - 3600;
 const hex = (c) => c.repeat(64);
+/** `who`'s list as this device keeps it, [public, private]: the saved copy with the changes no relay has. */
+const savedHere = (who) => js(`(() => { const get = (k) => JSON.parse(localStorage.getItem(k + '${who.npub}') || 'null');
+  const s = get('bmb:muted:'); const e = get('bmb:mutes_edits:') ?? { add: [], remove: [] };
+  return [s.publicPubkeys, [...s.privatePubkeys, ...e.add]].map((l) => l.filter((p) => !e.remove.includes(p))); })()`);
 const npubOf = (pk) => nip19.npubEncode(pk);
 
 /** A page load, signed in as `who` with the extension. */
@@ -239,8 +243,9 @@ if (runs('1')) {
   const B = account();
   seed(A, [['p', X]], nip44.v2.encrypt(JSON.stringify([['p', Y]]), A.convo), T0);
   seed(B, [['p', Z]], '', T0);
-  // A's copy on this device is NEWER than the relay's, so the load also schedules a publish.
-  const cache = muteCache({ publicPubkeys: [X], privatePubkeys: [Y], privateCipher: 'nip44', updatedAt: T0 + 100 });
+  // A's copy on this device has a block the relay's has not, so the load also schedules a publish.
+  const NEW = hex('6');
+  const cache = muteCache({ publicPubkeys: [X], privatePubkeys: [Y, NEW], privateCipher: 'nip44', updatedAt: T0 + 100 });
   holdDecrypt = true;
   await loadAs(A, cache);
   t.ok('A\'s private half is being decrypted', await until2(async () => held.length > 0, 20000));
@@ -255,13 +260,13 @@ if (runs('1')) {
   t.equal('nothing was signed with B\'s key', signedBy.filter((s) => s.kind === 10000 && s.pk === B.pk).length, 0);
   t.equal('...or encrypted with it', encryptedBy.filter((k) => k === B.pk).length, 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
-  t.equal('A\'s saved list is whole', await js(`(() => { const s = JSON.parse(localStorage.getItem('bmb:muted:${A.npub}')); return [s.publicPubkeys, s.privatePubkeys]; })()`), [[X], [Y]]);
+  t.equal('A\'s saved list is whole', await savedHere(A), [[X], [Y, NEW]]);
 
   // Nothing of A's is lost by that: A signs in again and the newer copy goes out.
   t.ok('A signs in again', await switchTo(A));
   t.ok('...and A\'s list is published', await until2(async () => published.some((e) => e.pubkey === A.pk), 20000));
-  t.ok('...signed by A, with both mutes', pTags(onRelay(A)).includes(X) && nip44.v2.decrypt(onRelay(A)?.content || '', A.convo).includes(Y));
-  t.equal('...and on screen', await mutedOnScreen(), [npubOf(X), npubOf(Y)].sort());
+  t.ok('...signed by A, with everybody in it', pTags(onRelay(A)).includes(X) && [Y, NEW].every((p) => nip44.v2.decrypt(onRelay(A)?.content || '', A.convo).includes(p)));
+  t.equal('...and on screen', await mutedOnScreen(), [npubOf(X), npubOf(Y), npubOf(NEW)].sort());
 }
 
 // ===========================================================================
@@ -317,7 +322,7 @@ async function muteThenSwitch(A, B, signOutSteps, signature) {
   await wait(5000);
   t.equal('no mute list was signed, with either key', signature.count(), 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
-  t.equal('A\'s unmute stays saved on this device', await js(`JSON.parse(localStorage.getItem('bmb:muted:${A.npub}')).publicPubkeys`), [KEEP]);
+  t.equal('A\'s unmute stays saved on this device', (await savedHere(A))[0], [KEEP]);
   t.equal('...and B\'s mutes are on screen', await mutedOnScreen(), [npubOf(Z)]);
   t.ok('A signs in again', await switchTo(A));
   t.ok('A\'s unmute is published then, under A\'s key', await until2(async () => JSON.stringify(pTags(onRelay(A))) === JSON.stringify([KEEP]), 20000), JSON.stringify(pTags(onRelay(A))));
@@ -372,20 +377,20 @@ async function remoteSigner(who) {
 }
 
 // ===========================================================================
-console.log('\n1c. A page load that finds no list republishes A\'s OLD copy, and that publish is refused');
+console.log('\n1c. A page load that finds no list sends nothing of A\'s OLD copy');
 // ===========================================================================
 if (runs('1c')) {
   const A = account();
-  const B = account();
   seed(A, [['p', X], ['p', Y]], '', T0 + 500); // A's other device published this
   const oldCopy = muteCache({ publicPubkeys: [X], updatedAt: T0 });
-  // A relay that does not hold A's list. To the app that is the same `null` as a read that nothing answered.
-  const other = createRelay({ port: 0, log: null, onEvent: () => {} });
+  // A relay that answers, and does not hold A's list. Until 2026-12-21 the app sent the old copy there, dated now.
+  const sent = [];
+  const other = createRelay({ port: 0, log: null, onEvent: (e) => { if (e.kind === 10000) sent.push(e); } });
   const otherPort = await other.ready;
   await loadAs(A, oldCopy, `localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${otherPort}`]))});`);
-  active = B; // so the signature of that publish is the wrong one
-  t.ok('the load started a publish of the old copy', await until2(async () => signedBy.some((s) => s.kind === 10000 && s.pk === B.pk), 30000));
-  await wait(1500);
+  t.ok('A\'s old copy is on screen', await until2(async () => (await mutedOnScreen()).length === 1, 20000));
+  await wait(6000);
+  t.equal('nobody was asked to sign it, and nothing was sent', [lists().length, sent.length], [0, 0]);
   await js(`localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))})`);
   t.ok('A signs out and in again, and the relay answers', await switchTo(A));
   t.ok('A\'s newer list is on screen', await until2(async () => (await mutedOnScreen()).length === 2, 20000), JSON.stringify(await mutedOnScreen()));
@@ -502,7 +507,7 @@ if (runs('3')) {
   await wait(3000);
   t.equal('nothing was published with B\'s key', published.filter((e) => e.pubkey === B.pk).length, 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
-  t.equal('A\'s unmute stays saved on this device', await js(`JSON.parse(localStorage.getItem('bmb:muted:${A.npub}')).publicPubkeys`), []);
+  t.equal('A\'s unmute stays saved on this device', (await savedHere(A))[0], []);
 }
 if (runs('3e')) {
   console.log('  3e. the extension is on B for the encrypt, and on A again for the signature');
@@ -521,7 +526,7 @@ if (runs('3e')) {
   await wait(3000);
   t.equal('A can still open the private half of the list on the relay', opens(A, onRelay(A)), [['p', Y]]);
   t.equal('nobody was asked to sign a list', lists().length, 0);
-  t.equal('A\'s unmute stays saved on this device', await js(`JSON.parse(localStorage.getItem('bmb:muted:${A.npub}')).publicPubkeys`), []);
+  t.equal('A\'s unmute stays saved on this device', (await savedHere(A))[0], []);
 }
 if (runs('3f')) {
   console.log('  3f. the same for the Spark wallet backup: "Create new", then "Back up to Nostr"');
@@ -568,7 +573,7 @@ if (runs('3b')) {
   await wait(3000);
   t.equal('nothing was published with B\'s key', published.filter((e) => e.pubkey === B.pk).length, 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
-  t.equal('A\'s unmute stays saved on this device', await js(`JSON.parse(localStorage.getItem('bmb:muted:${A.npub}')).publicPubkeys`), []);
+  t.equal('A\'s unmute stays saved on this device', (await savedHere(A))[0], []);
   bunker.close();
 }
 

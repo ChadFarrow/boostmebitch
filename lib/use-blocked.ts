@@ -8,7 +8,7 @@ import { isNostrPlaylistRef } from './util';
 
 // Reading the block list on the surfaces that hold no Nostr note: playlists, clips and
 // broadcasts. `mutedPubkeys` is the one set behind all of them (docs/nostr.md,
-// "Blocking a person"); note cards, zap cards and chat rows read it themselves.
+// "Muting a person"); note cards, zap cards and chat rows read it themselves.
 
 const never = () => () => {};
 

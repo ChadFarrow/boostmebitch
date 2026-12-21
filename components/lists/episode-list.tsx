@@ -77,6 +77,16 @@ const PodcastNostrFeed = dynamic(
 );
 const Podroll = dynamic(() => import('../podroll').then((m) => m.Podroll), { ssr: false });
 
+/**
+ * Where the phone scroll on open stops: with the VIEW at its top, not only this
+ * list. Over the list are the app header, `<BackBand>` with the padding it
+ * reaches through, and the card's own `p-4` and border, so on a detail route
+ * this is scroll 0. EVERY container below carries it: the scroll starts on
+ * "loading…", which had none, so it aimed at the top of the SCREEN and left the
+ * title behind the band (Chad, 2026-12-21; `e2e:backband`).
+ */
+const VIEW_TOP = 'scroll-mt-[calc(var(--app-header-h)+var(--back-row-h)+var(--band-reach,0px)+1rem+1px)]';
+
 /** Rows revealed per press of "Load more episodes". */
 const PAGE_SIZE = 50;
 
@@ -576,25 +586,25 @@ export function EpisodeList({
   const showClips = useShowClips(data.podcast);
   const clipCounts = useMemo(() => clipCountsByItem(showClips), [showClips]);
 
-  // The maker of a community playlist, for ⋯ › BLOCK; null on any show.
+  // The maker of a community playlist, for ⋯ › MUTE MAKER; null on any show.
   const maker = playlistAuthor(data.podcast);
   const makerBlocked = useBlocked(maker?.pubkey);
 
   if (!feedId) {
     return (
-      <div ref={containerRef} className="text-muted text-sm py-12 text-center px-4 border border-dashed border-bone/15">
+      <div ref={containerRef} className={`${VIEW_TOP} text-muted text-sm py-12 text-center px-4 border border-dashed border-bone/15`}>
         <span className="lg:hidden">select a podcast above to see episodes</span>
         <span className="hidden lg:inline">select a podcast on the left to see episodes</span>
       </div>
     );
   }
-  if (loading) return <div ref={containerRef} className="text-muted text-sm py-8">loading episodes…</div>;
+  if (loading) return <div ref={containerRef} className={`${VIEW_TOP} text-muted text-sm py-8`}>loading episodes…</div>;
   // A dropped connection is not the same answer as "this show doesn't exist",
   // and telling a user the second when the first happened sends them looking
   // for a problem that isn't there.
   if (loadError) {
     return (
-      <div ref={containerRef} className="text-sm py-8 flex flex-wrap items-center gap-3">
+      <div ref={containerRef} className={`${VIEW_TOP} text-sm py-8 flex flex-wrap items-center gap-3`}>
         <span className="text-muted">couldn&apos;t load this show — check your connection</span>
         <button type="button" className="btn-ghost" onClick={() => setReloadKey((k) => k + 1)}>
           ↻ retry
@@ -602,12 +612,12 @@ export function EpisodeList({
       </div>
     );
   }
-  if (!data.podcast) return <div ref={containerRef} className="text-muted text-sm py-8">not found</div>;
+  if (!data.podcast) return <div ref={containerRef} className={`${VIEW_TOP} text-muted text-sm py-8`}>not found</div>;
 
   if (maker && makerBlocked) {
     return (
-      <div ref={containerRef} className="py-4">
-        <BlockedNotice pubkey={maker.pubkey}>You blocked the person who made this playlist.</BlockedNotice>
+      <div ref={containerRef} className={`${VIEW_TOP} py-4`}>
+        <BlockedNotice pubkey={maker.pubkey} who="MAKER">You muted the person who made this playlist.</BlockedNotice>
       </div>
     );
   }
@@ -725,7 +735,7 @@ export function EpisodeList({
   const remaining = orderedEpisodes.length - visibleEpisodes.length;
 
   return (
-    <div ref={containerRef} className="scroll-mt-[calc(var(--app-header-h)+var(--back-row-h))]">
+    <div ref={containerRef} className={VIEW_TOP}>
       {/* NOT sticky on phones. Pinned, this header plus the app header held 282px
           of an 844px viewport — a third of the screen — and tracks scrolled
           underneath the album art, reading as three stacked layers fighting each
@@ -741,8 +751,11 @@ export function EpisodeList({
           hoisted out of the text column below.
           SOLID `bg-ink` like <AppHeader>, which it pins under from sm:: the
           tracks that scroll under a 90% bar showed through it, blurred
-          (2026-12-05). */}
-      <header className="relative sm:sticky sm:top-[calc(var(--app-header-h)+var(--back-row-h))] z-10 bg-ink -mx-4 px-4 flex flex-wrap items-start gap-x-4 gap-y-3 pb-4 border-b border-bone/15">
+          (2026-12-05).
+          `z-[5]`: over the rows, UNDER the band's `z-10`. Both were `z-10`, and
+          the later element wins a tie, so on a phone, where this header
+          scrolls, it covered the back button (Chad, 2026-12-21). */}
+      <header className="relative sm:sticky sm:top-[calc(var(--app-header-h)+var(--back-row-h))] z-[5] bg-ink -mx-4 px-4 flex flex-wrap items-start gap-x-4 gap-y-3 pb-4 border-b border-bone/15">
         {asTracks && firstPlayable ? (
           <button
             type="button"
@@ -934,7 +947,7 @@ export function EpisodeList({
                 {maker && (
                   <BlockButton pubkey={maker.pubkey} name={data.podcast.author || 'this playlist’s maker'} className="tile">
                     <span aria-hidden className="text-lg leading-none">⊖</span>
-                    BLOCK MAKER
+                    MUTE MAKER
                   </BlockButton>
                 )}
               </>
