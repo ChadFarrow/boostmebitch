@@ -46,7 +46,7 @@ import { createBoundedCache } from '@/lib/bounded-cache';
 // resolveSenderName lives in lib/brand.ts, NOT in the boost modal that owns the
 // "From" field — importing it from `components/` here would invert the v4v
 // swap-out boundary and pull a 'use client' React module into the engine.
-import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, needsKeysend, payableValue, splitAtPosition, showStorageKey, randomId, streamAction } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, needsKeysend, payableValue, settleMayHavePaid, splitAtPosition, showStorageKey, randomId, streamAction } from '@/lib/util';
 import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
@@ -1218,7 +1218,7 @@ async function runSettle(
       rail,
     });
     if (!paidAny(results)) {
-      indeterminate = results.some((r) => r.indeterminate);
+      indeterminate = settleMayHavePaid(results, rail);
       throw new Error(results.find((r) => r.error)?.error || 'no recipient could be paid');
     }
     consecutiveFailures = 0;

@@ -4118,6 +4118,18 @@ function mayHavePaid(r: BoostResult): boolean {
   return !!r.indeterminate || code === 'timeout' || code === 'no_answer';
 }
 
+/**
+ * May a streaming settle that confirmed no leg have paid one? Its sats then stay
+ * debited (`failedRunIsRefundable`): put back, the timer sends them again.
+ *
+ * On Spark this reads the error too. The rail has no `?` state, and its SDK
+ * throws "Failed to contact SSP" after the sats went to its service. The other
+ * rails keep the narrow test, `indeterminate` alone.
+ */
+export function settleMayHavePaid(results: readonly BoostResult[], rail: string): boolean {
+  return results.some((r) => !!r.indeterminate || (rail === 'spark' && mayHavePaid(r)));
+}
+
 /** What a boost whose sats did not all arrive says about itself: `boostOutcome`. */
 export interface BoostOutcome {
   /** Sats on legs that are `ok`. Confirmed only: an unanswered leg is not in it. */
