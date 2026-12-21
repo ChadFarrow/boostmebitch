@@ -9,7 +9,7 @@ export type FavoritesSyncReason = PublishReason | 'private-withheld';
 export interface FavoritesSyncCount { removed?: number; total: number }
 import { storage } from './storage';
 import { resolvePublishRelays } from './nostr/relays';
-import { scheduleMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
+import { scheduleMuteSave, stopMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
 import { applyMuteEdits, editMutes } from './nostr/mute-state';
 import { mutedWordsOf } from './nostr/reply-spam';
 import {
@@ -1138,7 +1138,11 @@ function applyStep(
 
 export const useApp = create<AppState>((set, get) => ({
   identity: null,
-  setIdentity: (i) => set({ identity: i }),
+  setIdentity: (i) => {
+    const before = get().identity?.pubkey;
+    if (before && before !== i?.pubkey) stopMuteSave(before);
+    set({ identity: i });
+  },
 
   current: null,
   isPlaying: false,

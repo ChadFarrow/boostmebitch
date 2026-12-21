@@ -298,7 +298,7 @@ export interface MuteSaveJob {
   unsaved: (why: MuteUnsaved | null) => void;
 }
 
-/** `read`: no read could be trusted, no signer was asked. `signer`: it is not connected.
+/** `read`: no read could be trusted, or the one that was signed is old. `signer`: it is not connected.
  *  `save`: it said no, or no relay took the list. `shut`: the private half is not open. */
 export type MuteUnsaved = 'read' | 'signer' | 'save' | 'shut';
 
@@ -495,11 +495,19 @@ export function muteSaveRunning(pubkey: string): boolean {
   return slots.get(pubkey)?.running ?? false;
 }
 
+/** The account left. A save that has no signature yet ends here: the changes wait on this
+ *  device, and an extension that never answers would else count as `muteSaveRunning` at
+ *  this account's next sign-in in the same tab, which then sends nothing. */
+export function stopMuteSave(pubkey: string): void {
+  slots.get(pubkey)?.stop.abort();
+}
+
 /**
  * Save this account's changes, `delayMs` after the last press. A read that could not be
  * trusted is tried again by itself, on the same timer, so a sign-out in between asks
- * "Still saving". A signer is never asked twice for one press: that is RETRY's, or the
- * next load's.
+ * "Still saving". A signer that said no is never asked again for that press: that is
+ * RETRY's, or the next load's. It is asked again only for a list that became old while
+ * it had it (`beforePublish`).
  */
 export function scheduleMuteSave(job: MuteSaveJob, relays: () => string[], attempt = 0, delayMs = 1500): void {
   const slot = slotFor(job.pubkey);

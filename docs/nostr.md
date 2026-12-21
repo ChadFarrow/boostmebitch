@@ -1552,7 +1552,8 @@ press waits beside it** in `MuteEdits` (`{ at, add, remove }`, `bmb:mutes_edits:
    one that still waits for the signer: it carries every change, and a signature that
    never comes must not hold the saves after it. **Only a press does that.** A load and a
    return to the page leave a running save alone (`muteSaveRunning`), or the person who
-   came back from their signer would be asked again. And a list that was signed after a
+   came back from their signer would be asked again. A sign-out does stop it
+   (`stopMuteSave`): the change goes out at the next sign-in. And a list that was signed after a
    load brought a newer one is not sent (`beforePublish`).
 5. **A change that a shut private half keeps back says so** (`waitsForPrivateHalf`, the
    `'shut'` line), with the button that opens it. Private words an earlier signer could

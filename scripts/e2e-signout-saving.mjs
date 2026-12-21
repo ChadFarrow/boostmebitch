@@ -428,7 +428,8 @@ if (want(6)) {
   // flight the question is honest. It landed about 5 s after the sign-in
   // when this section ran alone and later after another section, so a fixed
   // 5 s wait failed every full run (82/85) and passed every ONLY=6 run.
-  await until2(async () => published.some((e) => e.kind === 10000 && e.pubkey === A.pk && e.at >= signInAt), 20000);
+  t.ok('the unblock whose signature never came goes out now',
+    await until2(async () => published.some((e) => e.kind === 10000 && e.pubkey === A.pk && e.at >= signInAt), 20000));
   await wait(1000);
   await js('window.__sawSaving = false; window.__signedOutAt = 0');
   const at = await press([openMenu, signOutBtn]);
