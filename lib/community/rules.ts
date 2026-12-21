@@ -434,6 +434,23 @@ export interface StoredPlaylist extends PlaylistDraft {
   updatedAt: string;
 }
 
+/**
+ * True when two stored versions of a playlist say the same thing in its feed: the
+ * title, description, maker name, cover link, and the songs in order with the feed
+ * each one names. The PUT route answers it as `changed`, so a SAVE that changes
+ * none of them sends no kind 32333 pointer (PC20-Nostr `pc20-playlists.md`, "Who
+ * writes": a save that changes nothing sends nothing). The feed's `<pubDate>` moves
+ * on every SAVE, so it is not the test.
+ */
+export function sameFeedContent(a: PlaylistDraft, b: PlaylistDraft): boolean {
+  if (a.title !== b.title || a.description !== b.description || (a.ownerName || '') !== (b.ownerName || '')) return false;
+  if ((a.artUrl ?? null) !== (b.artUrl ?? null) || a.songs.length !== b.songs.length) return false;
+  return a.songs.every((s, i) => {
+    const t = b.songs[i];
+    return s.feedGuid === t.feedGuid && s.itemGuid === t.itemGuid && (s.feedUrl ?? '') === (t.feedUrl ?? '');
+  });
+}
+
 export interface CommunityPlaylistSummary {
   id: string;
   title: string;
