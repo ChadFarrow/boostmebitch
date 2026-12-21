@@ -25,7 +25,7 @@
 //   unattendedDecryptOk()          — may we decrypt on a cycle nobody asked for
 
 import { storage } from '@/lib/storage';
-import { AmberSigner } from './amber';
+import { AMBER_TIMEOUT_MS, AmberSigner } from './amber';
 import { LocalSigner } from './local-signer';
 import {
   BUNKER_CALL_TIMEOUT_MS, closeBunkerSigner, sendBunkerLogout, subscribeBunkerRestore, type BunkerAdapter,
@@ -781,10 +781,17 @@ export interface DecryptWaitOptions {
    * Every other signer keeps 10 s: a decrypt is local work there.
    */
   bunkerApproval?: boolean;
+  /**
+   * On Amber, wait as long as Amber's own request does (`AMBER_TIMEOUT_MS`). Each request is
+   * a trip to another app and back, which a person seldom makes in 10 s; the answer that came
+   * later was dropped, and the next change asked again. The app settings ask for it.
+   */
+  amberTrip?: boolean;
 }
 
 /** The outer cap for one decrypt — see {@link DecryptWaitOptions}. */
 export function decryptWaitMs(opts: DecryptWaitOptions = {}): number {
+  if (opts.amberTrip && isAmberActive()) return AMBER_TIMEOUT_MS;
   return opts.bunkerApproval && bunkerInstance ? BUNKER_CALL_TIMEOUT_MS : NIP44_DECRYPT_TIMEOUT_MS;
 }
 

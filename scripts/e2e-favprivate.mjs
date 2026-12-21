@@ -83,7 +83,13 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } f
 
 const APP = localAppUrl('http://localhost:3000');
 const ONLY = (process.argv.find((a) => a.startsWith('--only=')) ?? '').slice(7).split(',').filter(Boolean);
-const runs = (n) => ONLY.length === 0 || ONLY.includes(String(n));
+/** Does part `n` run? It then starts with no app-settings copy on the relay: a switch to
+ *  Private leaves one, and it sets the mode of every browser that a later part starts. */
+const runs = (n) => {
+  if (ONLY.length && !ONLY.includes(String(n))) return false;
+  dropSettings();
+  return true;
+};
 
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run e2e:server -- dev -p 4012 -H 127.0.0.1\`.`);
 
@@ -105,6 +111,7 @@ const published = [];
 const relay = createRelay({ port: 0, log: null, onEvent: (e) => { if (e.kind === 10333) published.push(e); } });
 const PORT = await relay.ready;
 const { events } = relay;
+const dropSettings = () => { for (const [id, e] of events) if (e.kind === 30078) events.delete(id); };
 const latest = () => [...events.values()].filter((e) => e.kind === 10333 && e.pubkey === pk)
   .sort((a, b) => b.created_at - a.created_at)[0] ?? null;
 
@@ -1040,7 +1047,7 @@ if (runs(15)) {
   const stated = (mode, at) => seed({ tags: [['alt', LIST_ALT], ['visibility', mode]], privateTags: privateList(PRIV), createdAt: at });
   /** The four are known as private, the list states public, and a new version of it waits for the signer. */
   const waiting = async (at) => {
-    for (const [id, e] of events) if (e.kind === 30078) events.delete(id);
+    dropSettings();
     decryptHoldMs = 0;
     stated('private', at);
     await send('Page.navigate', { url: APP }); await wait(1000);
@@ -1107,7 +1114,7 @@ if (runs(16)) {
   const list = (mode, priv, at, pub = []) => seed({ tags: [['alt', LIST_ALT], ['visibility', mode], ...pub.map((f) => ['i', `podcast:guid:${f}`])], privateTags: privateList(priv), createdAt: at });
   const TITLED = JSON.stringify(JSON.stringify({ [FIFTH]: { id: 0, podcastGuid: FIFTH, title: 'The Fifth', addedAt: 1 } }));
   const fresh = async (extra) => {
-    for (const [id, e] of events) if (e.kind === 30078) events.delete(id);
+    dropSettings();
     await send('Page.navigate', { url: APP }); await wait(1000);
     await js(bootstrap(extra));
   };
@@ -1252,7 +1259,7 @@ if (runs(17)) {
   const HEART = `document.querySelector('main [aria-label^="Unfavorite"]')`;
   const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   const opened = async (at) => {
-    for (const [id, e] of events) if (e.kind === 30078) events.delete(id); // §16 left a settings backup
+    dropSettings();
     await send('Page.navigate', { url: APP }); await wait(1000);
     await js(bootstrap());
     seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS), createdAt: at });

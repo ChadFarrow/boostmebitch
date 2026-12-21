@@ -36,6 +36,11 @@
 //                 a slow relay, a later copy about another setting does not; a sign-out stops it; the first
 //                 change after the switch came on (or RESET) reads the copy first; a refused favorites
 //                 switch that is put back is no choice
+//   settingswait  a choice whose send is refused waits on disk, survives a reload and another
+//                 account, and goes out; so does a change while a relay does not answer
+//   clavesettings, ambersettings  a wallet change with a remote signer (NIP-46) and with Amber:
+//                 the copy on Nostr is read before the send, how many requests that costs, and
+//                 what a "no" or a slow approval does
 //   reading       "Open my private lists by themselves": its default per signer, off = no decrypt,
 //                 one value with "Keys & private lists"; RESET TO DEFAULTS sends nothing
 //   bunker   the same playlist save through a remote signer (NIP-46): one request per signature
@@ -94,6 +99,9 @@ let user = null; // { sk, pk, npub }
 const newUser = () => { const sk = generateSecretKey(); const pk = getPublicKey(sk); user = { sk, pk, npub: nip19.npubEncode(pk) }; return user; };
 const calls = []; // 'sign:32333', 'nip44.encrypt', 'getPublicKey' …
 let refuse = () => false; // (template) => refuse this signature
+// Amber, on a page with `e2e:amber` set: the app's `intent:` link goes to this run, the answer
+// lands on the clipboard `amber.ms` later, and the person's next tap in the page reads it.
+const amber = { ms: 0 };
 const asked = () => calls.filter((c) => c.startsWith('sign:') || /encrypt|decrypt/.test(c));
 const signs = () => calls.filter((c) => c.startsWith('sign:')).map((c) => Number(c.slice(5)));
 const note = (label) => { if (LOG) console.log(`  [signer] ${label}: ${calls.join(' ') || 'nothing'}`); };
@@ -114,6 +122,16 @@ page.on(async (m) => {
   }
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
   const { rid, fn, args } = JSON.parse(m.params.payload);
+  if (fn === 'amber') {
+    const [type, payload] = args;
+    calls.push(type === 'sign_event' ? `sign:${JSON.parse(payload).kind}` : type);
+    if (amber.ms) await wait(amber.ms);
+    const self = nip44.v2.utils.getConversationKey(user.sk, user.pk);
+    const answer = type === 'sign_event' ? JSON.stringify(finalizeEvent(JSON.parse(payload), user.sk))
+      : type === 'nip44_encrypt' ? nip44.v2.encrypt(payload, self) : nip44.v2.decrypt(payload, self);
+    await js(`window.__amberBack?.(${JSON.stringify(answer)})`);
+    return;
+  }
   calls.push(fn === 'signEvent' ? `sign:${args[0].kind}` : fn);
   let out, err = null;
   try {
@@ -152,6 +170,18 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       sendPayment: async () => { throw new Error('e2e: keysend only'); },
       makeInvoice: async () => { throw new Error('e2e: keysend only'); },
     };
+    if (localStorage.getItem('e2e:amber')) {
+      let clip = '';
+      Object.defineProperty(navigator, 'clipboard', { value: { readText: async () => clip, writeText: async (v) => { clip = v; } } });
+      window.__amberBack = (answer) => { clip = answer; document.dispatchEvent(new Event('pointerdown')); };
+      const real = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (!this.href.startsWith('intent:')) return real.call(this);
+        const [data, extras] = this.href.slice(7).split('#Intent;');
+        const type = decodeURIComponent(/S\.type=([^;]*)/.exec(extras)?.[1] ?? '');
+        window.bmbSigner(JSON.stringify({ rid: '', fn: 'amber', args: [type, decodeURIComponent(data)] }));
+      };
+    }
     if (localStorage.getItem('e2e:noext')) return;
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); if (!p) return; waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
@@ -204,13 +234,14 @@ const click = (expr) => js(`(() => { const el = ${expr}; if (!el) return false; 
 const buttonWith = (re, root = 'document') => `[...(${root}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
 const DIALOG = `[...document.querySelectorAll('[role=dialog][aria-modal=true]:not([data-fullscreen-player])')].at(-1)`;
 // In the open "Your favorites" window: pick another mode, and Switch.
-const switchFavorites = async (label) => {
+const switchFavorites = async (label, also) => {
   const MODE = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
   await waitFor(MODE, 8000); await click(MODE);
   const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === ${JSON.stringify(label)})`;
   await waitFor(ITEM, 5000); await click(ITEM);
   const OK = buttonWith('/^Switch$/', DIALOG);
-  await waitFor(OK, 5000); forget(); await click(OK);
+  await waitFor(OK, 5000); forget(); if (also) await click(also);
+  await click(OK);
   await quiet(5000);
 };
 const setTitle = (v) => js(`(() => { const el = document.getElementById('pl-title');
@@ -284,6 +315,113 @@ async function shoot(name, what, target) {
   }
   await send('Emulation.setDeviceMetricsOverride', PHONE);
   shotNotes.push(sec.join('\n'), '');
+}
+
+/** A NIP-46 signer that holds `user`'s key. `deny.sign`, `deny.open`: it says no to that. */
+async function startBunker() {
+  const bunkerSk = generateSecretKey(); const bunkerPk = getPublicKey(bunkerSk);
+  const clientSk = generateSecretKey(); const clientPk = getPublicKey(clientSk);
+  const rpc = nip44.v2.utils.getConversationKey(bunkerSk, clientPk);
+  const deny = { sign: false, open: false };
+  const ws = new WebSocket(RELAY);
+  await new Promise((res) => ws.addEventListener('open', res));
+  ws.send(JSON.stringify(['REQ', 'bunker', { kinds: [24133], '#p': [bunkerPk] }]));
+  ws.addEventListener('message', (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg[0] !== 'EVENT') return;
+    let q; try { q = JSON.parse(nip44.v2.decrypt(msg[2].content, rpc)); } catch { return; }
+    const self = nip44.v2.utils.getConversationKey(user.sk, user.pk);
+    const tpl = q.method === 'sign_event' ? JSON.parse(q.params[0]) : null;
+    if (q.method !== 'ping') calls.push(tpl ? `sign:${tpl.kind}` : q.method);
+    const a = { id: q.id };
+    if (tpl) { if (deny.sign) a.error = 'user rejected'; else a.result = JSON.stringify(finalizeEvent(tpl, user.sk)); }
+    else if (q.method === 'connect') a.result = 'ack';
+    else if (q.method === 'get_public_key') a.result = user.pk;
+    else if (q.method === 'ping') a.result = 'pong';
+    else if (q.method === 'nip44_encrypt') a.result = nip44.v2.encrypt(q.params[1], self);
+    else if (q.method === 'nip44_decrypt' && deny.open) a.error = 'user rejected';
+    else if (q.method === 'nip44_decrypt') a.result = nip44.v2.decrypt(q.params[1], self);
+    else a.error = `unsupported: ${q.method}`;
+    ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', clientPk]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, bunkerSk)]));
+  });
+  const setup = `localStorage.setItem('e2e:noext', '1');
+    localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=${RELAY}`, clientSk: hex(clientSk) }))});`;
+  return { deny, setup, close: () => ws.close() };
+}
+/** "Nostr settings" is open: the NWC row, and the WebLN stand-in as the new wallet. */
+async function newWallet() {
+  const WEBLN = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
+  await click(`document.querySelector('[data-menu-row="nwc-backup"]')`);
+  await waitFor(WEBLN, 10000); await wait(1000); await click(WEBLN);
+  return waitFor(`localStorage.getItem('bmb:rail_pref') === 'webln'`, 8000);
+}
+// The synced app settings of `user`, as another device of the same person sees them.
+const SETTINGS_TAG = 'boostmebitch:settings';
+const settingsKey = () => nip44.v2.utils.getConversationKey(user.sk, user.pk);
+/** What another device sent, `at` seconds from now. Returns the event. */
+function otherDevice(settings, at, on = relay) {
+  const e = finalizeEvent({ kind: 30078, created_at: Math.floor(Date.now() / 1000) + at, tags: [['d', SETTINGS_TAG]], content: nip44.v2.encrypt(JSON.stringify(settings), settingsKey()) }, user.sk);
+  for (const [id, x] of on.events) if (x.kind === 30078 && x.pubkey === user.pk && tagOf(x, 'd') === SETTINGS_TAG) on.events.delete(id);
+  on.events.set(e.id, e);
+  return e;
+}
+const sentSettings = () => arrived.filter((e) => tagOf(e, 'd') === SETTINGS_TAG).map((e) => JSON.parse(nip44.v2.decrypt(e.content, settingsKey())));
+const here = (what) => js(`localStorage.getItem('bmb:${what}:${user.npub}')`);
+const anySent = async (tries = 60) => { for (let i = 0; i < tries && !sentSettings().length; i++) await wait(250); await quiet(2000); };
+
+/** A wallet change through a signer that a page load asks nothing: 'bunker' or 'amber'. */
+async function settingsThrough(signer) {
+  const ROW = `document.querySelector('[data-nostr-sync="settings"]')`;
+  const ASK = { open: 'nip44_decrypt', send: ['nip44_encrypt', 'sign:30078'] };
+  newUser();
+  const remote = signer === 'bunker' ? await startBunker() : null;
+  await boot({ signer, extra: `localStorage.setItem('e2e:webln', '1'); localStorage.setItem('bmb:rail_pref', 'nwc'); localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public');
+    ${remote?.setup ?? `localStorage.setItem('e2e:noext', '1'); localStorage.setItem('e2e:amber', '1');`}` });
+  // The page as after a restart, with the wallet of before. A load asks this signer nothing.
+  const ready = async (extra = '') => {
+    await js(`(() => { localStorage.setItem('bmb:rail_pref', 'nwc'); localStorage.removeItem('bmb:webln_picked'); ${extra} return 1; })()`);
+    forget(); await go('/listen'); await openPosting();
+    await waitFor(`!!window.nostr || localStorage.getItem('bmb:signer') === 'amber'`, 20000); await quiet(2500);
+    if (asked().length || arrived.length) t.ok(`${signer}: a page load asks nothing`, false, asked().join(' '));
+    forget();
+  };
+
+  otherDevice({ railPref: 'nwc', favPrivacy: 'off' }, -60);
+  await ready();
+  t.ok(`${signer}: a newer copy from another device, then another wallet here`, await newWallet() && (await here('fav_privacy')) === 'public');
+  await anySent();
+  note(`${signer}, wallet change over a copy of another device`);
+  t.equal(`${signer}: ...one event: that copy with the new wallet in it, and this device takes its choice`, [await here('fav_privacy'), sentSettings()], ['off', [{ railPref: 'webln', favPrivacy: 'off' }]]);
+  t.equal(`${signer}: ...three requests: open the copy, encrypt, sign`, asked(), [ASK.open, ...ASK.send]);
+
+  const known = otherDevice({ railPref: 'nwc', favPrivacy: 'off' }, 1);
+  await ready(`localStorage.setItem('bmb:settings_copy:${user.npub}', ${JSON.stringify(JSON.stringify({ id: known.id, created_at: known.created_at, railPref: 'nwc', favPrivacy: 'off' }))});`);
+  await newWallet(); await anySent();
+  note(`${signer}, wallet change over a copy this device knows`);
+  t.equal(`${signer}: a copy this device knows is not opened again: two requests, as before`, [asked(), sentSettings()], [ASK.send, [{ railPref: 'webln', favPrivacy: 'off' }]]);
+
+  // First time with this signer: nothing says which of the two is older.
+  otherDevice({ railPref: 'nwc', favPrivacy: 'public' }, 2);
+  await ready(`localStorage.removeItem('bmb:settings_copy:${user.npub}');`);
+  if (signer === 'amber') amber.ms = 12000;
+  await newWallet(); await anySent(signer === 'amber' ? 180 : 60);
+  amber.ms = 0;
+  t.equal(`${signer}: ${signer === 'amber' ? 'each approval takes 12 s; ' : ''}the first copy this device opens, and a stricter choice here: each keeps its own`, [await here('fav_privacy'), sentSettings()], ['off', [{ railPref: 'webln', favPrivacy: 'public' }]]);
+
+  if (remote) {
+    otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, 1);
+    await ready(); remote.deny.open = true;
+    await newWallet(); await quiet(8000);
+    note(`${signer}, the copy is not opened`);
+    t.equal(`${signer}: it will not open the copy: asked once, nothing is sent, and the wallet waits`, [asked(), sentSettings(), Object.keys(JSON.parse(await here('settings_waiting') ?? '{}'))], [[ASK.open], [], ['railPref']]);
+    await go('/listen'); await openPosting();
+    t.ok(`${signer}: ...the app works on, and the row says so`, await js(`/A change made here waits/.test(${ROW}.textContent)`));
+    remote.deny.open = false;
+    await waitFor(`!!window.nostr`, 20000); await quiet(1500); forget();
+    await click(ROW); await quiet(1000); await click(ROW); await anySent();
+    t.equal(`${signer}: ...off and on, and it says yes: sent, with the other device's choice`, [await here('fav_privacy'), sentSettings(), await here('settings_waiting')], ['private', [{ railPref: 'webln', favPrivacy: 'private' }], null]);
+    remote.close();
+  }
 }
 
 const PARTS = {
@@ -694,17 +832,8 @@ const PARTS = {
 
   async settingsmerge() {
     const ROW = `document.querySelector('[data-nostr-sync="settings"]')`;
-    const TAG = 'boostmebitch:settings';
     const now = () => Math.floor(Date.now() / 1000);
-    const key = () => nip44.v2.utils.getConversationKey(user.sk, user.pk);
-    // What another device of the same person sent, `at` seconds from now.
-    const other = (settings, at, on = relay) => {
-      const e = finalizeEvent({ kind: 30078, created_at: now() + at, tags: [['d', TAG]], content: nip44.v2.encrypt(JSON.stringify(settings), key()) }, user.sk);
-      for (const [id, x] of on.events) if (x.kind === 30078 && x.pubkey === user.pk && tagOf(x, 'd') === TAG) on.events.delete(id);
-      on.events.set(e.id, e);
-    };
-    const sent = () => arrived.filter((e) => tagOf(e, 'd') === TAG).map((e) => JSON.parse(nip44.v2.decrypt(e.content, key())));
-    const here = (what) => js(`localStorage.getItem('bmb:${what}:${user.npub}')`);
+    const other = otherDevice; const sent = sentSettings;
     // Off, with a favorites choice made here `ago` seconds back, over the value `was`.
     const start = async (mine, was, ago, extra = '') => {
       newUser();
@@ -761,18 +890,12 @@ const PARTS = {
     slow.delay = 0;
 
     // Nothing waits, but this device read nothing while the switch was off: its view is old.
-    const WEBLN = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
-    const newWallet = async () => {
-      await click(`document.querySelector('[data-menu-row="nwc-backup"]')`);
-      await waitFor(WEBLN, 10000); await wait(1000); await click(WEBLN);
-      return waitFor(`localStorage.getItem('bmb:rail_pref') === 'webln'`, 8000);
-    };
     const OLD = `localStorage.setItem('e2e:webln', '1');`;
     const nothingWaits = () => js(`(() => { localStorage.removeItem('bmb:settings_waiting:${user.npub}'); return 1; })()`);
     await start('public', 'private', 600, OLD); await nothingWaits();
     other({ favPrivacy: 'off' }, -60);
     await click(`document.querySelector('[data-nostr-reset]')`); await quiet(3000);
-    t.equal('RESET turns it on: nothing is read, asked or sent', [await js(`${ROW}.getAttribute('aria-checked')`), reads.filter((k) => k === `30078 ${TAG}`).length, asked(), arrived.length], ['true', 0, [], 0]);
+    t.equal('RESET turns it on: nothing is read, asked or sent', [await js(`${ROW}.getAttribute('aria-checked')`), reads.filter((k) => k === `30078 ${SETTINGS_TAG}`).length, asked(), arrived.length], ['true', 0, [], 0]);
     t.ok('...then another wallet', await newWallet());
     for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
     await quiet(2500);
@@ -840,6 +963,47 @@ const PARTS = {
     state.settingsDelay = 0;
   },
 
+  // A change whose send does not succeed at once.
+  async settingswait() {
+    // A choice whose send is refused. It is on this device, and it must not be lost.
+    const PLAIN = { railPref: 'nwc', favPrivacy: 'public' };
+    const A = newUser();
+    await boot({ extra: `localStorage.setItem('bmb:fav_privacy:${A.npub}', 'public');` });
+    otherDevice(PLAIN, -3600);
+    await go('/listen'); await openPosting(); await quiet(2500);
+    refuse = (e) => e.kind === 30078;
+    await click(`document.querySelector('[data-menu-row="favorites"]')`);
+    await switchFavorites('Not on Nostr', `document.querySelectorAll('input[name="fav-withdraw"]')[1]`);
+    note('Not on Nostr, the settings refused');
+    t.equal('"Not on Nostr", and the signer says no to the settings: asked once, the choice is here and waits', [signs(), sentSettings(), await here('fav_privacy'), !!(await here('settings_waiting'))], [[30078], [], 'off', true]);
+    newUser(); await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(user.npub)}); return 1; })()`); forget();
+    await go('/listen'); await quiet(5000);
+    t.equal('...another account signs in here: nothing of the first one goes out, and nothing waits for the second', [sentSettings(), signs(), await here('settings_waiting'), await here('fav_privacy') === 'off'], [[], [], null, false]);
+    user = A; await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(A.npub)}); return 1; })()`); forget();
+    await go('/listen'); await quiet(6000);
+    t.equal('...the first one again, still refused: the choice stays over the older copy, asked once per load', [await here('fav_privacy'), signs(), sentSettings()], ['off', [30078], []]);
+    refuse = () => false; forget();
+    await go('/listen'); await anySent();
+    t.equal('...a reload, and the signer says yes: it goes out, with the rest of the copy as it was', [await here('fav_privacy'), sentSettings(), await here('settings_waiting')], ['off', [{ ...PLAIN, favPrivacy: 'off' }], null]);
+    forget(); await go('/listen'); await quiet(5000);
+    t.equal('...the load after that asks for nothing', [calls.filter((c) => c === 'nip44.decrypt').length, signs()], [0, []]);
+    await boot(); await go('/listen'); await quiet(5000);
+    t.equal('...and a second device gets it', [await here('fav_privacy'), sentSettings()], ['off', []]);
+
+    // The relay does not answer the read before a change.
+    newUser();
+    await boot({ extra: `localStorage.setItem('e2e:webln', '1'); localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public');` });
+    otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, -60);
+    await go('/listen'); await openPosting(); await quiet(2500);
+    state.silentSettings = true; forget();
+    t.ok('another wallet, and the relay does not answer the read', await newWallet());
+    await quiet(5000);
+    t.equal('...the signer is asked nothing, nothing is sent, and the wallet waits', [asked(), sentSettings(), !!(await here('settings_waiting'))], [[], [], true]);
+    state.silentSettings = false;
+    await anySent();
+    t.equal('...it answers again: the app reads once more by itself, and sends the change in the copy', [asked(), sentSettings(), await here('settings_waiting')], [['nip44.encrypt', 'sign:30078'], [{ railPref: 'webln', favPrivacy: 'private' }], null]);
+  },
+
   async reading() {
     newUser();
     const SECRET = getPublicKey(generateSecretKey());
@@ -895,32 +1059,8 @@ const PARTS = {
   // ---- a remote signer ---------------------------------------------------------------------------
   async bunker() {
     newUser();
-    const bunkerSk = generateSecretKey(); const bunkerPk = getPublicKey(bunkerSk);
-    const clientSk = generateSecretKey(); const clientPk = getPublicKey(clientSk);
-    const rpc = nip44.v2.utils.getConversationKey(bunkerSk, clientPk);
-    let deny = false;
-    const ws = new WebSocket(RELAY);
-    await new Promise((res) => ws.addEventListener('open', res));
-    ws.send(JSON.stringify(['REQ', 'bunker', { kinds: [24133], '#p': [bunkerPk] }]));
-    ws.addEventListener('message', (m) => {
-      const msg = JSON.parse(m.data);
-      if (msg[0] !== 'EVENT') return;
-      let q; try { q = JSON.parse(nip44.v2.decrypt(msg[2].content, rpc)); } catch { return; }
-      const self = nip44.v2.utils.getConversationKey(user.sk, user.pk);
-      const tpl = q.method === 'sign_event' ? JSON.parse(q.params[0]) : null;
-      if (q.method !== 'ping') calls.push(tpl ? `sign:${tpl.kind}` : q.method);
-      const a = { id: q.id };
-      if (tpl) { if (deny) a.error = 'user rejected'; else a.result = JSON.stringify(finalizeEvent(tpl, user.sk)); }
-      else if (q.method === 'connect') a.result = 'ack';
-      else if (q.method === 'get_public_key') a.result = user.pk;
-      else if (q.method === 'ping') a.result = 'pong';
-      else if (q.method === 'nip44_encrypt') a.result = nip44.v2.encrypt(q.params[1], self);
-      else if (q.method === 'nip44_decrypt') a.result = nip44.v2.decrypt(q.params[1], self);
-      else a.error = `unsupported: ${q.method}`;
-      ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', clientPk]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, bunkerSk)]));
-    });
-    await boot({ signer: 'bunker', extra: `localStorage.setItem('e2e:noext', '1');
-      localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=${RELAY}`, clientSk: hex(clientSk) }))});` });
+    const remote = await startBunker();
+    await boot({ signer: 'bunker', extra: remote.setup });
     await go('/playlists/make'); await quiet(5000);
     note('page load');
     t.equal('a page load asks the remote signer for no signature', asked(), []);
@@ -941,7 +1081,7 @@ const PARTS = {
     t.equal('...and the entry is on the relay', pointers().length, 1);
     await openNew('Remote three');
     await waitFor(`!!window.nostr`, 20000);
-    deny = true; calls.length = 0; arrived.length = 0;
+    remote.deny.sign = true; calls.length = 0; arrived.length = 0;
     await click(PUBLISH);
     await waitFor(`/did not sign/.test(document.querySelector('[data-testid=refusals]')?.textContent ?? '')`, 20000);
     await quiet(8000);
@@ -949,7 +1089,7 @@ const PARTS = {
     t.equal('a refusal: asked once, no loop', signs(), [27235]);
     t.equal('...nothing is stored and nothing is sent', [await rows(), arrived.length], [2, 0]);
     // A setting that waits here, over a copy on Nostr: read and sent at the press only.
-    deny = false;
+    remote.deny.sign = false;
     const ROW = `document.querySelector('[data-nostr-sync="settings"]')`;
     const self = nip44.v2.utils.getConversationKey(user.sk, user.pk);
     const at = Math.floor(Date.now() / 1000);
@@ -961,7 +1101,7 @@ const PARTS = {
     note('page load, a setting waits');
     t.equal('a setting waits: a load asks the remote signer nothing and sends nothing', [asked(), arrived.length], [[], 0]);
     await openPosting();
-    t.ok('...and the row says what to do', await js(`/Turn this off and on to send it/.test(${ROW}.textContent)`));
+    t.ok('...and the row says what to do', await js(`/It goes with your next change, or turn this off and on/.test(${ROW}.textContent)`));
     await waitFor(`!!window.nostr`, 20000); await quiet(1500); forget(); // the session's own `connect`
     await click(ROW); await quiet(1000); await click(ROW);
     for (let n = 0; n < 60 && !arrived.length; n++) await wait(250);
@@ -970,9 +1110,13 @@ const PARTS = {
     t.equal('off and on: opened, then one event with both settings', [calls.slice(), arrived.map((e) => JSON.parse(nip44.v2.decrypt(e.content, self)))],
       [['nip44_decrypt', 'nip44_encrypt', 'sign:30078'], [{ railPref: 'nwc', favPrivacy: 'private' }]]);
     forget(); await click(ROW); await quiet(1000); await click(ROW); await quiet(5000);
-    t.equal('off and on, nothing waits: the copy is opened once, and nothing is sent', [calls.slice(), arrived.length], [['nip44_decrypt'], 0]);
-    ws.close();
+    t.equal('off and on, nothing waits: the copy is the one this device sent, so nothing is asked or sent', [calls.slice(), arrived.length], [[], 0]);
+    remote.close();
   },
+
+  // ---- the app settings through a signer that is asked nothing at a page load --------------------
+  clavesettings: () => settingsThrough('bunker'),
+  ambersettings: () => settingsThrough('amber'),
 
   // ---- the key that the app keeps ----------------------------------------------------------------
   async local() {

@@ -159,7 +159,7 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
   const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
   const waitsText = unattendedDecryptOk()
     ? ' A change made here waits until Nostr answers.'
-    : ' A change made here waits. Turn this off and on to send it.';
+    : ' A change made here waits. It goes with your next change, or turn this off and on.';
   return (
     <>
       <SwitchRow
@@ -170,7 +170,7 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
         on={on}
         onChange={setOn}
         text={on
-          ? `On: your last wallet and your favorites choice follow you to your other devices.${unattendedDecryptOk() ? '' : ' With your signer, this device sends them but does not read them by itself.'}${waits ? waitsText : ''}`
+          ? `On: your last wallet and your favorites choice follow you to your other devices. After a removal, turning this on sends one new copy.${unattendedDecryptOk() ? '' : ' With your signer, this device reads them only when you change one here.'}${waits ? waitsText : ''}`
           : 'Off: they stay on this device. The copy on Nostr is not read or changed.'}
         visitOnly={visitOnly}
         dflt="on"
@@ -197,7 +197,7 @@ function RemoveSettings({ identity }: { identity: NostrIdentity }) {
   const said = {
     idle: 'Replaces the copy on Nostr with an empty one.',
     busy: 'Your signer may ask you to approve this.',
-    removed: 'Removed: the copy on Nostr is empty now. A device with this switch on can send a new one.',
+    removed: 'Removed: the copy on Nostr is empty now. Turning this on again sends one new copy. Another device with this switch on can send one too.',
     none: 'There is no copy on Nostr.',
     failed: 'Not removed: your signer or your relays did not accept it.',
   }[state];
@@ -370,7 +370,8 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
         <Rows><ReadingRow npub={npub} /></Rows>
         <p className="text-[11px] text-muted mt-1.5">
           To show your profile, follows, relays and notes, the app reads them from Nostr. A read
-          sends nothing in your name. A switch that is off also stops that list&apos;s read.
+          sends nothing in your name. While Mute list or App settings is off, the app does not read
+          that one either.
         </p>
       </Group>
 
