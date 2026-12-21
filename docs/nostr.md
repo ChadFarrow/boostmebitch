@@ -356,6 +356,24 @@ relays answered it answers `'degraded'`, because one relay can hold an old
 version. The first form of this answer covered both, and the dialog recorded "Not
 on Nostr" over entries that were still on the relays (§10).
 
+**A withdrawal looks for this device's entries in BOTH halves
+(`withdrawalClaims`).** Another device can have moved the list to the other half
+since this one last agreed with it, and each half against its own claims finds
+nothing of ours there: the answer was `'nothing-there'` over four plaintext tags.
+For that one merge every claim, and `privateHere`, counts in both halves. It is
+never stored: an ordinary cycle with shared claims deletes what a mode switch
+moves (§13).
+
+**A load that paints the encrypted half in Private mode claims those entries at
+once (`withPaintedPrivate`)**, and does not wait for the publish that may follow.
+The signer can deny that publish; the entries were then held with no mark, and a
+list stated public later took them as tags (§13). Only when the rows reached disk,
+and never for the inactive half, whose rows are `carried`.
+
+**An item is matched by the pair of show and item guid** (`namesOf`) when the
+question and the split ask "does the list name this?". Two shows can hold one item
+guid. An entry that tells no show, on either side, matches by the guid alone.
+
 ### Testing it without touching a real relay
 
 "Testing locally" and "testing against local data" are different things, and

@@ -59,6 +59,7 @@ import {
   partitionList,
   planFavoritesPublish,
   splitKnownPrivate,
+  withPaintedPrivate,
   publishFavoritesTags,
   tagsFromList,
   type ParsedList,
@@ -862,8 +863,18 @@ async function runHydrate(
     }
   }
 
-  setFavorites(nextShows);
-  setFavoriteEpisodes(nextEpisodes);
+  const landed = [setFavorites(nextShows), setFavoriteEpisodes(nextEpisodes)].every(Boolean);
+
+  // PAINTED FROM THE ENCRYPTED HALF, SO KNOWN AS PRIVATE FROM NOW ON. The full
+  // baseline waits for the publish below, and the signer can deny that. In
+  // private mode only: in a public one that half is painted `carried`, which is
+  // not held. And only when the rows reached disk: a claim over an older cache
+  // reads as a removal.
+  if (landed && mode === 'private' && read.privateList) {
+    storeFavoritesBaseline(identity.npub, withPaintedPrivate(
+      storage.favBaseline.get(identity.npub), read.privateList, groupLocalFavorites(localFavoriteEntries()),
+    ));
+  }
 
   if (unresolvedShows.length > 0) {
     // Fill the caches in one request first. Purely additive: `resolveBatch`

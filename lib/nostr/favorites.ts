@@ -24,6 +24,7 @@ import {
   parseFavoritesList,
   planFavoritesPublish,
   splitKnownPrivate,
+  withdrawalClaims,
   withoutPrivateClaims,
   type FavoritesBaseline,
   type FavoritesPrivacy,
@@ -624,7 +625,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // A half that did not open keeps its claims: they may all still be in it.
   const coversHeld = !opts.withdraw && !!(opts.userChose || (opts.restorePrivate && mode === 'private'));
   const baseline = !coversHeld
-    ? trusted
+    ? (opts.withdraw ? withdrawalClaims(trusted) : trusted)
     : read.privateUnreadable ? { ...trusted, privateHere: [] } : withoutPrivateClaims(trusted, all);
   const merged = mergeFavoritesList({
     read: read.list,

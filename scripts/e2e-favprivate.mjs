@@ -47,6 +47,10 @@
 //  11. A sign-out while the signer holds the read: the late list is not painted.
 //  12. The mode turns public with no press here, and the encrypted half still
 //      holds the entries: neither a page load nor a heart press moves them out.
+//  13. "Also remove my entries" when another device moved the list to the other
+//      half: they come off, both ways, with a reload and without one, and
+//      another app's entry stays. And a load that paints the encrypted half
+//      knows it as private, also when the signer denies the publish after it.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
@@ -832,6 +836,75 @@ if (runs(12)) {
   await js(`${HEARTS}[0]?.click()`);
   await wait(6000);
   check('a synced public setting: a heart press puts no private one in a tag', leaked(before), 0);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(13)) {
+  console.log('\n--- 13. "Also remove my entries" when the list moved to the other half ---');
+  const THEIRS = uuid(6);
+  const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length));
+  const MODE = `localStorage.getItem('bmb:fav_privacy:' + ${JSON.stringify(npub)})`;
+  const publicClaims = () => js(`(JSON.parse(localStorage.getItem('bmb:favbaseline:' + ${JSON.stringify(npub)}) || '{}').feeds || []).length`);
+  const go = async (to = APP) => { await send('Page.navigate', { url: to }); await wait(1500); };
+  const priv = (ids, at) => seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(ids), createdAt: at });
+  const pub = (ids, at) => seed({ tags: [...privateList(ids), ['visibility', 'public']], createdAt: at });
+  /** On /favorites with the five on this device, claimed in the half `claims` reads. */
+  const ready = async (claims) => {
+    await go(); await js(bootstrap());
+    await go(`${APP}/favorites`);
+    const ok = await untilAsync(async () => (await claims()) === 5, 20000);
+    if (!ok) t.ok('the device claims the five', false, String(await claims()));
+    await wait(3000);
+  };
+  const withdraw = async (label) => {
+    const before = published.length;
+    check(`${label}: "Not on Nostr" is confirmed`, await switchMode('Not on Nostr'), true);
+    check('...the list goes out once', [await untilAsync(async () => published.length > before, 15000), published.length - before], [true, 1]);
+    check('...the setting is "Not on Nostr"', await untilAsync(async () => (await js(MODE)) === 'off', 5000), true);
+    check('...the five stay on this device', await cachedFeeds(), 5);
+  };
+
+  priv(FEEDS, now() - 900);
+  await ready(privateClaims);
+  pub([THEIRS, ...FEEDS.slice(0, 4)], now() - 800);
+  await go(`${APP}/favorites`);
+  check('public now, one is missing: the question is on screen', await untilAsync(async () => /1 private favorite on this device/.test((await notice()) ?? ''), 20000), true);
+  await withdraw('private here, public there');
+  check('...none of the five is in a tag, and the other app\'s stays', guids(latest().tags), [THEIRS]);
+
+  priv(FEEDS, now() - 700);
+  await ready(privateClaims);
+  pub([THEIRS, ...FEEDS], now() - 1);
+  await withdraw('the same while this tab is open');
+  check('...none of the five is in a tag', guids(latest().tags), [THEIRS]);
+
+  pub(FEEDS, now() - 600);
+  await ready(publicClaims);
+  priv([THEIRS, ...FEEDS], now() - 1);
+  await withdraw('public here, private there');
+  check('...none of the five is in the encrypted half', guids(privateTagsOf(latest())), [THEIRS]);
+
+  // A first load with something new here: the list goes to the signer, which
+  // denies it. Later another writer states the list public.
+  const PRIV = FEEDS.slice(0, 4);
+  seed({ tags: [['alt', LIST_ALT]], privateTags: privateList(PRIV), createdAt: now() - 500 });
+  await go();
+  await js(bootstrap(`localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'private');
+    localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, JSON.stringify({ [${JSON.stringify(FEEDS[4])}]: { id: 0, podcastGuid: ${JSON.stringify(FEEDS[4])}, title: 'New here', addedAt: 1 } }));`));
+  signFails = true;
+  calls.length = 0;
+  const before = published.length;
+  await go();
+  check('a first load asks for a signature', await untilAsync(async () => calls.includes('signEvent'), 20000), true);
+  await wait(3000);
+  check('...it is denied, and nothing goes out', published.length, before);
+  check('...the four from the encrypted half are here, known as private', [await cachedFeeds(), await privateClaims()], [5, 4]);
+  signFails = false;
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: privateList(PRIV), createdAt: now() - 1 });
+  await go();
+  check('stated public: the new one goes out', await untilAsync(async () => published.length > before, 20000), true);
+  check('...and none of the four as a tag', published.slice(before).flatMap((e) => guids(e.tags)).filter((g) => PRIV.includes(g)), []);
+  check('...they are still in the encrypted half', guids(privateTagsOf(latest())).sort(), [...PRIV].sort());
 }
 
 relay.close?.();

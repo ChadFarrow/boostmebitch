@@ -56,6 +56,8 @@ import {
   claimsHeldHere,
   privateStillHere,
   splitKnownPrivate,
+  withdrawalClaims,
+  withPaintedPrivate,
   withoutPrivateClaims,
   EMPTY_BASELINE,
   EMPTY_LOCAL,
@@ -3593,6 +3595,21 @@ section('An emptied private half does not delete what this device still holds');
   check('withdraw, NO list, on a device that saw one: refused', gone({ exists: false, wire: [] }), 'create-held');
   check('...on a device that never saw one: nothing to do', gone({ exists: false, wire: [], saw: false }), 'nothing-to-create');
 
+  // THE LIST MOVED TO THE OTHER HALF on another device, and this one still claims
+  // its entries where they were. "Remove my entries" is about the entries.
+  const theirs = ['i', showId(F_NEW)];
+  const movedWire = [...rewritten, theirs, ...moved.filter((t) => t[0] === 'i').slice(0, -1)];
+  const ids = (tags) => (tags ?? []).filter((t) => t[0] === 'i');
+  check('(naive) each half against its own claims: "nothing there", over four tags', gone({ wire: movedWire }), 'unchanged');
+  const off1 = cycle({ withdraw: true, wire: movedWire, mode: 'public', base: withdrawalClaims(baseline) }).plan;
+  check('withdraw, private claims, the list is public now: they come off', [off1.reason, ids(off1.tags)], ['publish', [theirs]]);
+  check('...known by the mark alone too', ids(cycle({ withdraw: true, wire: movedWire, mode: 'public', base: withdrawalClaims(after) }).plan.tags), [theirs]);
+  const pubClaims = { feeds: claimed.feeds, items: claimed.items };
+  const off2 = cycle({ withdraw: true, wire: emptied, privWire: movedWire.filter((t) => t[0] !== VISIBILITY_TAG), content: 'nip44:…', base: withdrawalClaims(pubClaims) }).plan;
+  check('...and the other way round', [off2.reason, off2.encryptPrivate, ids(off2.privateTags)], ['publish', true, [theirs]]);
+  check('...and it claims nothing afterwards', off2.baseline, none);
+  check('...a list that names none of them is still "nothing there"', gone({ base: withdrawalClaims(baseline) }), 'unchanged');
+
   // A public cycle nobody pressed for: what is known as private stays out of
   // the public half, whether the encrypted half names it, opened, or neither.
   const count = (l) => l.groups.reduce((n, g) => n + g.itemGuids.length + (g.favorited === false ? 0 : 1), 0) + l.loose.length;
@@ -3603,10 +3620,22 @@ section('An emptied private half does not delete what this device still holds');
   check('split: all five are known as private', split(baseline), [0, 5]);
   check('...by the mark alone too', split(after), [0, 5]);
   check('...a new favorite is not', split(baseline, [], [...held5, { id: showId(F_NEW) }]), [1, 5]);
-  check('...nor one that the public half names already', split(baseline, [['i', showId(F_MUSIC)], ['i', itemId(I_A)]]), [2, 3]);
+  check('...nor one that the public half names already', split(baseline, [['i', itemId(I_A)], ['i', showId(F_MUSIC)]]), [2, 3]);
+  check('...by the pair, when the tag names its show', split(baseline, [['i', showId(F_POD), itemId(I_A)]]), [1, 4]);
+  check('...so the same item guid under another show does not name it', split(baseline, [['i', showId(F_MUSIC2), itemId(I_A)]]), [0, 5]);
+  check('...nor in the older form, beneath another show', split(baseline, [['i', showId(F_NEW)], ['i', itemId(I_A)]]), [0, 5]);
+  check('...and the question counts it the same way', missingPrivateEntries({ readTags: [['i', showId(F_MUSIC2), itemId(I_A)]], readPrivateTags: [],
+    privateUnreadable: false, previousBaseline: baseline, held: all5, mode: 'public' }), 5);
   check('...and nothing is, with no private claim', split(none), [5, 0]);
   const mixed = splitKnownPrivate(groupLocalFavorites([...held5, { id: showId(F_POD) }]), baseline, [['i', showId(F_POD)]]).open;
   check('...a public show keeps its group, without the private episodes', mixed.groups.map((g) => [g.feedGuid, g.favorited, g.itemGuids.length]), [[F_POD, true, 0]]);
+
+  // A load painted the encrypted half, and the publish after it was denied.
+  const half = parseFavoritesList(moved.filter((t) => t[0] === 'i'));
+  const painted = withPaintedPrivate(none, half, all5);
+  check('painted from the encrypted half: known as private', split(painted), [0, 5]);
+  check('...and only what this device holds', withPaintedPrivate(none, half, groupLocalFavorites(one)), { ...none, privateFeeds: [showId(F_MUSIC)] });
+  check('...and no claim it had is dropped', withPaintedPrivate({ ...none, privateFeeds: [showId(F_NEW)] }, half, all5).privateFeeds.includes(showId(F_NEW)), true);
 
   // The last public favorite is taken off, and the half with the rest did not
   // open. The device still holds that rest, so this is not an empty store.
