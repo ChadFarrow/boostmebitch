@@ -1,4 +1,4 @@
-// A Nostr-only playlist (kind 30333) opened by its link: read from relays and
+// A Nostr-only playlist (kind 32333) opened by its link: read from relays and
 // played (docs/superpowers/specs/2026-12-14-nostr-only-playlists-design.md).
 //
 // Server (the switch ON):
@@ -36,12 +36,12 @@ import { WebSocketServer } from 'ws';
 const OFF = process.argv.includes('--off');
 const APP = localAppUrl('http://localhost:3127');
 await requireApp(APP, `Nothing is serving ${APP}. Start the dev server (see the top of this file).`);
-const KIND = 30333;
+const KIND = 32333;
 
 // ---- relays ------------------------------------------------------------------
 // Every REQ that names the playlist kind, so the switch-off half can prove it asked none.
 let kindReqs = 0;
-const relay = createRelay({ port: 0, log: null, onReq: (filters) => { if (filters.some((f) => f.kinds?.includes(30333))) kindReqs += 1; } });
+const relay = createRelay({ port: 0, log: null, onReq: (filters) => { if (filters.some((f) => f.kinds?.includes(32333))) kindReqs += 1; } });
 const LIVE = `ws://127.0.0.1:${await relay.ready}`;
 // Accepts, then never answers: the read waits its ceiling and must say so.
 const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -138,7 +138,7 @@ if (OFF) {
   await wait(8000);
   t.ok('no playlist title', !(await js(`document.body.innerText.includes(${JSON.stringify(TITLE)})`)));
   t.ok('no Nostr link line', !(await js(`!!${NOTE}`)));
-  t.equal('no REQ for kind 30333 reached the relay', kindReqs, 0);
+  t.equal('no REQ for kind 32333 reached the relay', kindReqs, 0);
   silent.close();
   relay.close();
   console.log(`\n${t.fails ? `${t.fails} of ${t.count} FAILED` : `all ${t.count} passed`}`);

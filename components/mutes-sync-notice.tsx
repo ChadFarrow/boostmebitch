@@ -41,15 +41,27 @@ import { hydrateMutes } from '@/lib/nostr';
 // Signed out is excluded for the same reason the favorites notice excludes it:
 // there is no key, nothing is in flight, and there is no relay copy to fail at.
 
+// The second line is for a signer that cannot encrypt (`publishMuteList`): a private
+// mute then stays on this device and filters here, and nowhere else. No button: no
+// press here can change what the signer supports.
+const KEPT_HERE = 'This signer can’t keep a mute private on Nostr, so your private mutes stay on this device.';
+
 export function MutesSyncNotice() {
   const identity = useApp((s) => s.identity);
   const degraded = useApp((s) => s.mutesSync === 'degraded');
   const reason = useApp((s) => s.mutesSyncReason);
   const busy = useApp((s) => s.mutesLoading);
   const setBusy = useApp((s) => s.setMutesLoading);
+  const keptHere = useApp((s) => !!s.identity && s.mutesKeptHere === s.identity.pubkey);
 
+  if (!identity) return null;
+  const keptLine = keptHere && (
+    <div role="status" className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5 mb-2" data-mutes-kept-here>
+      {KEPT_HERE}
+    </div>
+  );
   // 'idle' is the pre-hydration and signed-out state, never a failure.
-  if (!identity || !degraded) return null;
+  if (!degraded) return keptLine || null;
 
   const withheld = reason === 'withheld';
 
@@ -79,6 +91,8 @@ export function MutesSyncNotice() {
   }
 
   return (
+    <>
+    {keptLine}
     <div
       role="status"
       className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5 mb-2 flex items-center justify-between gap-2"
@@ -93,5 +107,6 @@ export function MutesSyncNotice() {
         {busy ? 'loading…' : withheld ? 'load' : 'retry'}
       </button>
     </div>
+    </>
   );
 }

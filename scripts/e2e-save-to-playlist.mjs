@@ -33,11 +33,12 @@
 // profile only).
 //
 //   NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on npm run dev -- -p 3173
+//   (no NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN: the stub's feeds are on the real one)
 //   APP_URL=http://localhost:3173 node scripts/e2e-save-to-playlist.mjs   (--headed to watch)
 // The album is the fixture (Tinderbox, as e2e-album.mjs): any `medium=music` album
 // with two or more tracks works.
 
-import { checker, exit, launchChrome, MINI_BAR, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, MINI_BAR, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3173';
 const ALBUM_GUID = '537df90e-0cc4-535b-84d0-dcb3ca87f1f8';
@@ -74,10 +75,12 @@ const stored = () => ({
 const writes = []; // every non-GET request, in every tab
 async function setup(tab, { stubStore = false } = {}) {
   await tab.send('Page.enable'); await tab.send('Runtime.enable'); await tab.send('Network.enable');
+  await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
   await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
   tab.on((m) => {
     const r = m.method === 'Network.requestWillBeSent' ? m.params.request : null;
-    if (r && !['GET', 'HEAD', 'OPTIONS'].includes(r.method)) writes.push(`${r.method} ${r.url}`);
+    // `/__nextjs_`: the dev server's own error overlay, about a socket the fence refused.
+    if (r && !['GET', 'HEAD', 'OPTIONS'].includes(r.method) && !r.url.startsWith(`${APP}/__nextjs_`)) writes.push(`${r.method} ${r.url}`);
   });
   if (!stubStore) return;
   // Only OUR store's two reads are answered here; everything else goes to the real server.
@@ -92,7 +95,9 @@ async function setup(tab, { stubStore = false } = {}) {
       body: json(body),
     }).catch(() => {});
     if (request.method === 'GET' && u.pathname === '/api/community-playlists' && u.searchParams.get('owner')) {
-      // The owner asked about is this browser's guest key: the stub is "theirs".
+      // The all-zero key only asks whether the store is there. Any other is this browser's
+      // guest key: the stub is "theirs".
+      if (/^0+$/.test(u.searchParams.get('owner'))) return void reply({ playlists: [] });
       stub.owner = u.searchParams.get('owner');
       return void reply({ playlists: [summary(), ...(stub.created ? [stub.created] : [])] });
     }

@@ -15,7 +15,7 @@
  * Saved (`/music`), DeMu and Playlists, each of which carries the Music switch
  * (`components/music-nav.tsx`). Podcasts is For you and Saved (`/podcasts`,
  * `components/podcasts-nav.tsx`) and also owns `/new`, which redirects to it,
- * so an old link lights the tab it lands on. Up Next keeps the `/listen` URL
+ * so an old link lights the tab it lands on, and `/clips`, every listener clip. Up Next keeps the `/listen` URL
  * (and `/queue`, which redirects there). `/favorites` and `/downloads` stay as
  * pages, reached from the Saved pages (and the account menu), and light no tab.
  */
@@ -27,6 +27,7 @@ const ROOTS: readonly (readonly [string, TabId])[] = [
   ['/demu', 'music'],
   ['/playlists', 'music'],
   ['/podcasts', 'podcasts'],
+  ['/clips', 'podcasts'],
   ['/new', 'podcasts'],
   ['/live', 'live'],
   ['/listen', 'upnext'],
