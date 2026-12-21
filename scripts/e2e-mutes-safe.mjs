@@ -1,0 +1,285 @@
+// `npm run e2e:mutesafe`: the block list is published only over a list the app has read
+// (docs/nostr.md, "A block is a change, put into the list the relays hold").
+//
+//   ~/…/local-only.sh --read npm run e2e:server -- dev -p 5141 -H 127.0.0.1
+//   APP_URL=http://127.0.0.1:5141 npm run e2e:mutesafe          # `-- --only=a,c` runs those
+//
+// WHY. kind:10000 is one replaceable event that several apps write, with no undo. The app
+// used to publish THIS DEVICE'S WHOLE COPY: a load that no relay answered sent an old copy
+// with a new date, and a block pressed before the list had loaded dropped the people another
+// app had muted since. Every case below asks the same thing of the relay afterwards: is
+// everybody another app put there still there?
+//
+// Two local relays, a throwaway key, a NIP-07 stand-in. Nothing leaves this machine.
+
+import { createRelay } from './local-relay.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+
+const APP = localAppUrl('http://127.0.0.1:3000');
+await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run e2e:server -- dev -p <port>\`.`);
+const t = checker();
+const ONLY = process.argv.find((a) => a.startsWith('--only='))?.slice(7).split(',');
+const part = (id, title) => { if (ONLY && !ONLY.includes(id)) return false; console.log(`\n${id}. ${title}`); return true; };
+
+// ---- the relays ----------------------------------------------------------------------------
+// `delay` is asked at each REQ for the mute list: ms, or Infinity for a relay that takes the
+// question and says nothing.
+const makeRelay = async () => {
+  const r = { delay: 0, refuse: false, reads: 0, published: [] };
+  r.relay = createRelay({
+    port: 0, log: null,
+    reqDelay: (filters) => { if (!filters.some((f) => f.kinds?.includes(10000))) return 0; r.reads += 1; return r.delay; },
+    refuse: (e) => (r.refuse && e.kind === 10000 ? 'blocked: not today' : null),
+    onEvent: (e) => { if (e.kind === 10000) r.published.push(e); },
+  });
+  r.url = `ws://127.0.0.1:${await r.relay.ready}`;
+  return r;
+};
+const one = await makeRelay();
+const two = await makeRelay();
+// Nothing listens there: a relay that is down.
+const DEAD = 'ws://127.0.0.1:9';
+
+const hex = (c) => c.repeat(64);
+const MINE = hex('1');      // blocked here, in the copy this device holds
+const OTHER_APP = hex('2'); // muted by another app after that copy
+const SECRET = hex('3');    // muted by another app in the private half
+const FRESH = getPublicKey(generateSecretKey()); // blocked in the test
+const T0 = Math.floor(Date.now() / 1000) - 3600;
+
+let me;
+const account = () => { const sk = generateSecretKey(); const pk = getPublicKey(sk); me = { sk, pk, npub: nip19.npubEncode(pk), convo: nip44.v2.utils.getConversationKey(sk, pk) }; };
+const list = (at, pub, priv = null) => finalizeEvent({
+  kind: 10000, created_at: at, tags: pub.map((p) => ['p', p]),
+  content: priv ? nip44.v2.encrypt(JSON.stringify(priv.map((p) => ['p', p])), me.convo) : '',
+}, me.sk);
+const put = (r, e) => { r.relay.events.set(e.id, e); return e; };
+const newest = (...rs) => rs.flatMap((r) => [...r.relay.events.values()]).filter((e) => e.kind === 10000 && e.pubkey === me.pk).sort((a, b) => b.created_at - a.created_at)[0];
+/** Everybody the list names, in either half. */
+const names = (e) => {
+  if (!e) return null;
+  const inner = e.content ? JSON.parse(nip44.v2.decrypt(e.content, me.convo)) : [];
+  return [...e.tags, ...inner].filter((x) => x[0] === 'p').map((x) => x[1]).sort();
+};
+const sorted = (...a) => a.sort();
+const published = () => [...one.published, ...two.published];
+
+// ---- the page ------------------------------------------------------------------------------
+const { page } = await launchChrome({ name: 'mutesafe', args: ['--disable-gpu'] });
+const { send, until } = page;
+const js = page.jsOrThrow;
+await send('Page.enable'); await send('Runtime.enable');
+let deny = false;
+let signs = 0;
+const log = [];
+await send('Runtime.addBinding', { name: 'bmbSigner' });
+page.on(async (m) => {
+  if (m.method === 'Runtime.consoleAPICalled') log.push(m.params.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 200));
+  if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
+  const { rid, fn, args } = JSON.parse(m.params.payload);
+  let out = null; let err = null;
+  try {
+    if (fn === 'getPublicKey') out = me.pk;
+    else if (fn === 'signEvent') { if (args[0].kind === 10000) signs += 1; if (deny) err = 'user denied'; else out = finalizeEvent(args[0], me.sk); }
+    else if (fn === 'encrypt') out = nip44.v2.encrypt(args[1], me.convo);
+    else out = nip44.v2.decrypt(args[1], me.convo);
+  } catch (e) { err = String(e?.message ?? e); }
+  await page.js(`window.__done?.(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
+});
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `${SEEN_WHATS_NEW};
+  (() => { const waiting = new Map(); let n = 0;
+    window.__done = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); if (p) r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
+    const call = (fn, ...args) => new Promise((resolve, reject) => { const rid = 'r' + (++n); waiting.set(rid, { resolve, reject }); window.bmbSigner(JSON.stringify({ rid, fn, args })); });
+    window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e),
+      nip44: { encrypt: (p, x) => call('encrypt', p, x), decrypt: (p, x) => call('decrypt', p, x) } };
+  })();` });
+
+const until2 = async (fn, ms = 15000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(150)) if (await fn()) return true; return false; };
+const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`;
+
+/**
+ * Sign in and open the page of the person to block. The state is set on a page of this
+ * origin with no app on it, so no earlier session of the app can publish into this one.
+ */
+async function open(relays, { copy = null, at = T0, extra = '' } = {}) {
+  await send('Page.navigate', { url: `${APP}/manifest.json` });
+  await until('document.readyState === "complete"');
+  for (const r of [one, two]) r.published.length = 0;
+  signs = 0;
+  const saved = copy && { publicPubkeys: copy, publicOtherTags: [], privatePubkeys: [], privateOtherTags: [], updatedAt: at };
+  await js(`(() => { localStorage.clear(); sessionStorage.clear(); ${SEEN_WHATS_NEW}
+    localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(relays))});
+    localStorage.setItem('bmb:npub', '${me.npub}'); localStorage.setItem('bmb:signer', 'nip07');
+    ${saved ? `localStorage.setItem('bmb:muted:${me.npub}', ${JSON.stringify(JSON.stringify(saved))});` : ''} ${extra} return 1; })()`);
+  await load();
+}
+async function load() {
+  await send('Page.navigate', { url: `${APP}/npub/${nip19.npubEncode(FRESH)}` });
+  await until(`!!${TRIGGER}`, 45000);
+}
+/** BLOCK on the open page, through its question. */
+async function block() {
+  await until(`!!document.querySelector('[data-block="${FRESH}"]')`, 20000);
+  await js(`document.querySelector('[data-block="${FRESH}"]').click()`);
+  await until(`!!document.querySelector('[role=dialog]')`, 5000);
+  await js(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim().toLowerCase() === 'block').click()`);
+  return until(`!!document.querySelector('[data-blocked-notice]')`, 5000);
+}
+/** What the account menu says about the block list, or null. Leaves the menu as it found it. */
+async function said() {
+  await js(`${TRIGGER}.click()`);
+  await wait(250);
+  const text = await js(`(() => { const m = document.querySelector('[role="menu"]'); const n = m && [...m.querySelectorAll('[role="status"]')].filter((e) => /mute|block/i.test(e.textContent)); return n?.length ? n.map((e) => e.textContent.replace(/\\s+/g, ' ')).join(' | ') : null; })()`);
+  await js(`${TRIGGER}.click()`);
+  await wait(100);
+  return text;
+}
+/** SHOTS_DIR=<dir>: the open menu with its line, at both widths. */
+async function shot(name) {
+  if (!process.env.SHOTS_DIR) return;
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(process.env.SHOTS_DIR, { recursive: true });
+  // To Home inside the app: an npub page has no account button on screen.
+  const SEEN = `[...document.querySelectorAll('button[aria-haspopup="menu"][aria-label^="Account:"]')].find((b) => b.getBoundingClientRect().width > 0)`;
+  await js(`[...document.querySelectorAll('nav a, a')].find((a) => a.getAttribute('href') === '/').click()`);
+  await until(`!!${SEEN}`, 30000);
+  for (const [as, size] of [['phone', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+    await send('Emulation.setDeviceMetricsOverride', size);
+    await wait(600);
+    if (!(await js(`!!document.querySelector('[role="menu"]')`))) await js(`${SEEN}.click()`);
+    await wait(500);
+    const m = await js(`(() => { const s = document.createElement('style'); s.textContent = 'nextjs-portal{display:none}'; document.head.append(s);
+      const d = document.documentElement; const r = [...document.querySelectorAll('[role="menu"] [role="status"] button')].map((b) => { const x = b.getBoundingClientRect(); return Math.round(x.width) + 'x' + Math.round(x.height); });
+      return 'scrollWidth ' + d.scrollWidth + ' of ' + d.clientWidth + ', button ' + r.join(' '); })()`);
+    console.log(`       ${name}-${as}: ${m}`);
+    writeFileSync(`${process.env.SHOTS_DIR}/${name}-${as}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    await js(`${SEEN}.click()`);
+    await wait(200);
+  }
+  await send('Emulation.clearDeviceMetricsOverride');
+  await wait(300);
+}
+const dot = () => js(`!!document.querySelector('[data-account-dot]')`);
+
+// ===========================================================================================
+if (part('a', 'no relay answers at the load: an old copy is never sent')) {
+  account();
+  put(one, list(T0 + 500, [MINE, OTHER_APP]));
+  one.delay = Infinity;
+  await open([one.url], { copy: [MINE], at: T0 });
+  await until2(() => one.reads > 0);
+  await wait(7000); // the read gives up at 4 s, the old code published 1.5 s later
+  t.equal('nothing was published', published().length, 0);
+  t.equal('...and no signature was asked for', signs, 0);
+  t.ok('the account menu says that the list could not be loaded', /couldn’t be loaded/.test(await said() ?? ''), await said());
+  await shot('menu-list-not-loaded');
+  one.delay = 0;
+  t.ok('it reads again by itself, and the message goes', await until2(async () => !(await dot()), 25000));
+  await js(`${TRIGGER}.click()`);
+  t.ok('the newer list is here', await until(`/2 accounts/.test(document.querySelector('[data-menu-row="muted"]')?.innerText ?? '')`, 5000));
+  t.equal('...and it is untouched on the relay', names(newest(one)), sorted(MINE, OTHER_APP));
+}
+
+if (part('b', 'BLOCK before the list has loaded keeps what another app added')) {
+  account();
+  put(one, list(T0 + 500, [MINE, OTHER_APP], [SECRET]));
+  one.delay = 3500; // the list is on its way while the person presses
+  await open([one.url], { copy: [MINE], at: T0 });
+  t.ok('blocked at once', await block());
+  t.ok('the block went out', await until2(() => published().length > 0));
+  t.equal('everybody is in the list', names(newest(one)), sorted(MINE, OTHER_APP, SECRET, FRESH));
+  t.ok('the new one is in the private half', !JSON.stringify(newest(one).tags).includes(FRESH));
+  one.delay = 0;
+  await wait(2500);
+  t.equal('one publish', published().length, 1);
+}
+
+if (part('c', 'another app changed the list after this page loaded it')) {
+  account();
+  put(one, list(T0, [MINE]));
+  await open([one.url]);
+  await until2(() => one.reads > 0);
+  await wait(2500);
+  one.relay.events.clear();
+  put(one, list(T0 + 500, [MINE, OTHER_APP], [SECRET]));
+  t.ok('blocked', await block());
+  t.ok('the block went out', await until2(() => published().length > 0));
+  t.equal('everybody is in the list', names(newest(one)), sorted(MINE, OTHER_APP, SECRET, FRESH));
+}
+
+if (part('d', 'the newer list is on the slow relay')) {
+  account();
+  put(one, list(T0, [MINE]));
+  put(two, list(T0 + 500, [MINE, OTHER_APP]));
+  two.delay = 3000; // later than the 1.5 s a plain read waits after its first answer
+  await open([one.url, two.url]);
+  t.ok('blocked', await block());
+  t.ok('the block went out', await until2(() => published().length > 0));
+  t.equal('everybody is in the list', names(newest(one, two)), sorted(MINE, OTHER_APP, FRESH));
+  two.delay = 0;
+}
+
+if (part('e', 'a first device, and the one relay with the list is down')) {
+  account();
+  await open([one.url, DEAD]);
+  t.ok('blocked', await block());
+  t.ok('hidden here', await until(`!!document.querySelector('[data-blocked-notice]')`, 3000));
+  t.ok('after its tries the menu says that it is not saved', await until2(async () => /not saved/i.test(await said() ?? ''), 40000), await said());
+  t.equal('nothing was published over a list nobody could read', published().length, 0);
+  await shot('menu-block-not-saved');
+  // The relay is back, with the list.
+  put(two, list(T0, [MINE], [SECRET]));
+  await js(`localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([one.url, two.url]))})`);
+  await load();
+  t.ok('the next load sends the block by itself', await until2(() => published().length > 0));
+  t.equal('...into the list that was there', names(newest(one, two)), sorted(MINE, SECRET, FRESH));
+  t.ok('...and the message is gone', await until2(async () => (await said()) === null, 5000), await said());
+}
+
+if (part('f', 'the signer says no, then yes; and a relay that refuses')) {
+  account();
+  put(one, list(T0, [MINE]));
+  await open([one.url]);
+  deny = true;
+  t.ok('blocked', await block());
+  t.ok('the menu says that it is not saved', await until2(async () => /not saved/i.test(await said() ?? ''), 12000), await said());
+  t.ok('...and the closed menu has the dot', await dot());
+  const asked = signs;
+  await wait(4000);
+  t.equal('the signer is not asked again by itself', signs, asked);
+  deny = false;
+  await js(`${TRIGGER}.click()`);
+  await wait(300);
+  await js(`[...document.querySelectorAll('[role="menu"] [role="status"] button')].find((b) => /retry/i.test(b.textContent)).click()`);
+  t.ok('RETRY sends it', await until2(() => published().length === 1, 8000));
+  t.equal('with everybody in it', names(newest(one)), sorted(MINE, FRESH));
+  await js(`${TRIGGER}.click()`);
+  t.ok('the message is gone', await until2(async () => (await said()) === null, 5000), await said());
+  one.refuse = true;
+  await js(`document.querySelector('[data-blocked-notice] button').click()`);
+  t.ok('an UNBLOCK that the relay refuses is not saved either', await until2(async () => /not saved/i.test(await said() ?? ''), 12000), await said());
+  one.refuse = false;
+  await load();
+  t.ok('...and goes out at the next load', await until2(() => published().length === 2, 15000));
+  t.equal('without the unblocked person', names(newest(one)), [MINE]);
+}
+
+if (part('g', 'an UNBLOCK before the list has loaded')) {
+  account();
+  put(one, list(T0 + 500, [MINE, FRESH, OTHER_APP]));
+  one.delay = 3500;
+  await open([one.url], { copy: [MINE, FRESH], at: T0 });
+  await until(`!!document.querySelector('[data-blocked-notice] button')`, 15000);
+  await js(`document.querySelector('[data-blocked-notice] button').click()`);
+  t.ok('it went out', await until2(() => published().length > 0));
+  t.equal('only that person left the list', names(newest(one)), sorted(MINE, OTHER_APP));
+  one.delay = 0;
+  await wait(1500);
+  t.ok('and they stay unblocked here', !(await js(`!!document.querySelector('[data-blocked-notice]')`)));
+}
+
+if (t.fails) { console.log('\n--- page log ---'); log.filter((l) => /mute/i.test(l)).slice(-25).forEach((l) => console.log('  ' + l)); }
+console.log(t.fails ? `\n${t.fails} of ${t.count} FAILED` : `\n${t.count} of ${t.count} passed`);
+await exit(t.fails ? 1 : 0);

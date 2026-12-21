@@ -1488,7 +1488,7 @@ a remote signer and a pasted key. Four guards, each owning its own checks in
 - **`hydrateMutes` returns when its account is no longer the store's `identity`**,
   before it writes anything and again after the read. The store's identity and not
   `storage.npub`, which another tab can change.
-- **`publishMuteList` takes a `MuteListOwner` and asks `signedIn()` before the
+- **`saveMuteList` and `publishMuteList` ask the job's `signedIn()` before the
   encrypt and again before the signature.** Signed out counts as no: a signer is
   not asked after its account left.
 - **`signAndPublish({ owner })` compares the signature's pubkey and publishes
@@ -1505,25 +1505,65 @@ a remote signer and a pasted key. Four guards, each owning its own checks in
   signer would open another app for the question.
 
 **Mute, then switch inside the 1.5 s: the change is kept, not published under the
-wrong key, and not lost.** It is already saved under A, and the refusal calls
-`storage.muted.keepUnpublished`, which makes that copy newer than anything
-published so far. So A's next sign-in on this device takes the local-ahead branch
-and publishes it. Three details are load-bearing:
-
-- **The newer date.** Without it a change in the same second as A's previous
-  publish TIES with it, `nostrNewer` is a `>=`, and the change disappears with
-  nothing said.
-- **Only a change the USER made gets it, never a publish the load started.** A read
-  that nothing answered looks like "no event", so the load republishes a copy that
-  may be old. With a new date on it, A's next sign-in replaced a newer list from
-  A's other device.
-- **The timer is per account.** With one for all, B's first mute cancelled A's
-  waiting publish before it could be refused.
+wrong key, and not lost.** It waits under A in `bmb:mutes_edits:<npub>` (next
+section), so A's next sign-in on this device publishes it. **The timer is per
+account**: with one for all, B's first mute cancelled A's waiting publish before it
+could be refused.
 
 Publishing during the sign-out instead was rejected: a remote signer is
-disconnected and a pasted key erased in the same press. The result is as if the
-change had gone out at the moment of the refusal: a list that another device
-publishes after that wins, and one it published before that does not.
+disconnected and a pasted key erased in the same press.
+
+### A block is a change, put into the list the relays hold
+
+Several apps write a person's one kind:10000, and there is no undo. Until 2026-12-21
+this app published **its whole saved copy**, and the newer of two copies won. Each of
+these lost people that another app had muted (`npm run e2e:mutesafe`, all red before):
+
+- a load that NO RELAY ANSWERED looked like "there is no list", so the saved copy went
+  out, dated now, over a newer list;
+- a BLOCK pressed before the list had loaded made the saved copy the newer one;
+- so did a BLOCK after another app had changed the list, and one while the newest list
+  was on a slow relay.
+
+**So the saved list (`bmb:muted:<npub>`) is only ever a version the relays held, and a
+press waits beside it** in `MuteEdits` (`{ at, add, remove }`, `bmb:mutes_edits:<npub>`;
+`at` is the version the saved list is). The screen filters by both
+(`storage.muted.shown`). `saveMuteList` (`lib/nostr/mutes.ts`) is the one publisher:
+
+1. **It reads again first**, with no grace exit (`collectEventsDetailed`), whatever the
+   load read, and writes only to the relays that answered.
+2. **`mayWriteMutes` decides if that read is good enough.** A list at least as new as
+   the known one, from every relay that took the question: yes. None, or an older one,
+   where a newer one is known: only when every relay on the list says so. A first list:
+   the same, because a phone that reached one relay of five must not start one over the
+   list on the other four. A read that is not good enough is tried again after 2 s and
+   8 s. **On the last try a silent relay counts as down**, and more than half is enough
+   for a first list, or one relay that hangs would keep every block off Nostr for good.
+   That is the one case where a newer list can still be missed: it is on a relay that
+   said nothing in three tries.
+3. **It puts the changes into the list it just read** (`reconcileMutes`), signs, and
+   dates it after that list. A half that is shut or in a cipher this signer lacks goes
+   out byte for byte, so a block waits (`writableMuteEdits`) and only a public person's
+   unblock can go.
+4. **Only what a relay took is settled** (`assertPublished`). A press made while the
+   signer had the event stays a change. Runs take turns per account, and a new run stops
+   one that still waits for the signer: it carries every change, and a signature that
+   never comes must not hold the saves after it.
+
+**The load publishes nothing from its own read.** It brings the saved list up to the
+relays', and starts a save when a change is left. **A read that nothing answered shows
+the saved mutes, says so in the account menu, and is tried again by itself**
+(`startMutesReadRetry`: 2 s, 8 s, 20 s, then each wake).
+
+**A block that is not saved is said** (`mutesUnsaved`, a line with RETRY in the account
+menu and the dot on its button): it filters here at once, so nothing else tells the
+person that their other devices do not have it. A signer that said no is not asked again
+by itself, only by RETRY or the next load.
+
+**A copy saved by an older build has the changes INSIDE it** (no `MuteEdits` record).
+Where it is newer than the relays' list, what it holds beyond that list becomes a change.
+Its unblocks cannot be told from people that another app added, so those stay blocked:
+one press again, where the other guess would lose somebody with nothing said.
 
 ### A sign-out while a save is on its way asks first
 
@@ -1624,10 +1664,9 @@ the order is safe rather than lucky.
 The verdict is recorded as `MuteListState.privateCipher` and carried through
 `storage.muted` to `publishMuteList`, **which re-encrypts in the form it read**.
 Rewriting a NIP-44 list as NIP-04 makes it unreadable to the client that wrote
-it, from a publish that looks entirely successful on this side. Two places drop
-the field if you forget them, both silently: `coerceToMuteState`
-(`lib/storage.ts`) rebuilds the state field by field, and the local-ahead
-`merged` object in `mutes-hydrator.ts` lists every field by hand.
+it, from a publish that looks entirely successful on this side. One place drops
+the field silently if you forget it: `coerceToMuteState` (`lib/storage.ts`)
+rebuilds the state field by field.
 
 A `'plaintext'` half is read but never written back: `content` there is
 specified as encrypted, so plaintext is a malformed event rather than another
@@ -1721,10 +1760,9 @@ Three properties, each a way to get it wrong:
   newer ones, on their device, with no undo.
 - **A publish must record the ciphertext it wrote.** Encryption is
   non-deterministic, so a re-encryption of the same entries is a different
-  string that cannot be recomputed later. `publishMuteList` calls back with the
-  content it published — gated on a relay having accepted it, since that is what
-  decides which bytes the next read finds — and `storage.muted.rememberPrivateContent`
-  stores it. Without this the notice returns every time the user mutes anybody,
+  string that cannot be recomputed later. `publishMuteList` returns the list it
+  published with that content in `knownPrivateContent`, once a relay accepted it
+  (that decides which bytes the next read finds), and `saveMuteList` stores it. Without this the notice returns every time the user mutes anybody,
   which is the same bug wearing a different hat.
 - **A rewrite by another client must bring the notice back.** The bytes differ,
   the match fails, the half parks. That is correct: there is a new document this
@@ -1763,7 +1801,7 @@ bite.
 
 Filtering is at render time (`<NoteCard>` early-returns null; feeds filter top-level + replies before mapping). It hides muted authors and, since 2026-11-26, muted words (see "Spam replies"). `bmb:muted:<npub>` is `MuteListState` JSON; `lib/storage.ts` auto-promotes the legacy `{ pubkeys, otherTags }` shape on read. The account menu has a "Blocked accounts" row with the count (only while the list has someone; its id is still `muted`), and its screen lists them with an unblock each; the kind:0 lookups fire only while that screen is open (`<MutedAccountsSection>` mounts with it). Until 2026-12-05 it was a collapsible "Muted accounts (N)" in the menu's body.
 
-**A reconcile reads its local side AFTER the network round trip, never before it.** `hydrateMutes` took `storage.muted.get(npub)` as its first line and then awaited `fetchMutedPubkeys`, so every decision below was made against a snapshot taken up to ten seconds earlier — this hydration does not even *start* until the NIP-65 write set resolves (up to 4 s), then spends up to another 4 s on `fetchLatestEvent`, plus a NIP-04 decrypt. That window is not idle time: it is the user scrolling the feed the page has already painted, which is exactly when a spam account gets muted. A mute made in it was invisible to the reconcile, and both branches then wrote a state without it — to the store, so the note reappeared on screen a few seconds after being hidden, and to `bmb:muted:<npub>`, so it did not survive the reload either. The local-ahead branch also *republished* the loss, so the deletion propagated to the relays and to the user's other clients. Reported as "I keep muting this account but it keeps showing up", which is precisely what it does: the mute works, then a background promise undoes it. **Everything after the read is synchronous, so reading late closes the window rather than narrowing it** — a `setTimeout`-free tail is what makes that true, and a new `await` added below that line reopens the bug. `favorites-hydrator.ts` already reads its merge inputs (`localFavoriteEntries()`, `trustedBaseline()`) after its own await; mutes was the one that did not.
+**A reconcile reads its local side AFTER the network round trip, never before it.** `hydrateMutes` took `storage.muted.get(npub)` as its first line and then awaited `fetchMutedPubkeys`, so every decision below was made against a snapshot taken up to ten seconds earlier — this hydration does not even *start* until the NIP-65 write set resolves (up to 4 s), then spends up to another 4 s on `fetchLatestEvent`, plus a NIP-04 decrypt. That window is not idle time: it is the user scrolling the feed the page has already painted, which is exactly when a spam account gets muted. A mute made in it was invisible to the reconcile, and both branches then wrote a state without it — to the store, so the note reappeared on screen a few seconds after being hidden, and to `bmb:muted:<npub>`, so it did not survive the reload either. The local-ahead branch also *republished* the loss, so the deletion propagated to the relays and to the user's other clients. (Since 2026-12-21 a press is its own record, so a late read could at worst repeat it; the order stays.) Reported as "I keep muting this account but it keeps showing up", which is precisely what it does: the mute works, then a background promise undoes it. **Everything after the read is synchronous, so reading late closes the window rather than narrowing it** — a `setTimeout`-free tail is what makes that true, and a new `await` added below that line reopens the bug. `favorites-hydrator.ts` already reads its merge inputs (`localFavoriteEntries()`, `trustedBaseline()`) after its own await; mutes was the one that did not.
 
 **`MuteListState` and `emptyMuteState()` are defined in `lib/nostr/mute-state.ts`, an import-free leaf, and re-exported by `mutes.ts`.** Both `mutes.ts` and `lib/storage.ts` need them, and `storage.ts` cannot import from `mutes.ts`: that closes a cycle, because `mutes.ts` → `relays.ts` → `../storage` (relays reads `storage.relays` for the user's relay override). So the shared piece moves **down** to a leaf rather than sideways. `storage.ts` takes the *value* import from the leaf directly while keeping `MuteListState` as a type-only import from the `./nostr` barrel — type imports erase and cannot cycle, value imports can, and the distinction is the whole reason this compiles.
 
@@ -2449,7 +2487,7 @@ no phone in the sandbox).
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
 | ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later | yes | listed on "Posting to Nostr" | a console line; asked again on the next change |
-| ✓ BLOCK (its dialog; it is a mute), and a load where this device holds a mute no relay has | the mute list, kind 10000; the new mute in its encrypted half | yes, once per load | the dialog; "Posting to Nostr" | nothing sent; asked again on the next load, never in a loop |
+| ✓ BLOCK (its dialog; it is a mute), and a load where a block or unblock made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; "Posting to Nostr" | nothing sent; asked again on the next load, never in a loop |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
 | Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup | the wallet backup, kind 30078, encrypted | yes | the wallet window; "Posting to Nostr" | "no backup" and RETRY, or the next sign-in retries |
 | NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |

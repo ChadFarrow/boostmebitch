@@ -46,9 +46,14 @@
 
 import { readFileSync } from 'node:fs';
 import {
+  applyMuteEdits,
   classifyMuteContent,
+  editMutes,
+  mayWriteMutes,
   parseMuteTags,
   privateHalfAlreadyOpened,
+  reconcileMutes,
+  writableMuteEdits,
 } from '../lib/nostr/mute-state.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -81,6 +86,29 @@ function checkParse(label, plaintext, expected, { alsoNaive = false } = {}) {
   record('parse', label, [plaintext], alsoNaive);
 }
 
+/** What a publish would carry after a reconcile, and what waits. */
+const outcome = ({ list, edits }) => {
+  const shown = applyMuteEdits(list, edits);
+  return { all: [...shown.publicPubkeys, ...shown.privatePubkeys].sort(), at: edits.at, add: edits.add, remove: edits.remove, shut: list.unreadablePrivateContent };
+};
+function checkReconcile(label, args, expected, { alsoNaive = false } = {}) {
+  record('reconcile', label, args, alsoNaive);
+  eq(label, outcome(reconcileMutes(...args)), expected);
+}
+const halves = (e) => [e.add, e.remove];
+function checkWritable(label, args, expected, { alsoNaive = false } = {}) {
+  record('writable', label, args, alsoNaive);
+  eq(label, halves(writableMuteEdits(...args)), expected);
+}
+const pressAll = (edit) => (presses) => halves(presses.reduce((e, [p, block]) => edit(e, p, block), null));
+function checkPress(label, args, expected, { alsoNaive = false } = {}) {
+  record('press', label, args, alsoNaive);
+  eq(label, pressAll(editMutes)(...args), expected);
+}
+function checkMay(label, read, expected, { alsoNaive = false } = {}) {
+  record('may', label, [read], alsoNaive);
+  eq(label, mayWriteMutes(read), expected);
+}
 function checkOpened(label, read, cached, expected, { alsoNaive = false } = {}) {
   eq(label, privateHalfAlreadyOpened(read, cached), expected);
   record('opened', label, [read, cached], alsoNaive);
@@ -327,6 +355,74 @@ console.log('\na private half is reused only when it is byte-for-byte the same d
 }
 
 // ---------------------------------------------------------------------------
+console.log('\na block is a change, put into the list the relays hold');
+// ---------------------------------------------------------------------------
+//
+// kind:10000 is one replaceable event that several apps write, with no undo. Each vector
+// here is a list that would lose somebody, or a block that would vanish, under the rule
+// this app had until 2026-12-21: the newer of two whole copies wins. `result` is what a
+// publish would carry: everybody, sorted, and what still waits.
+{
+  const list = (at, pub = [], priv = [], over = {}) => ({ publicPubkeys: pub, publicOtherTags: [], privatePubkeys: priv, privateOtherTags: [], updatedAt: at, ...over });
+  const edits = (at, add = [], remove = []) => ({ at, add, remove });
+  const open = (content) => ({ privateCipher: 'nip44', knownPrivateContent: content });
+
+  checkReconcile('a newer list from another app, and a block pressed here: both are in',
+    [list(20, ['mine', 'theirs']), list(10, ['mine']), edits(10, ['new'])],
+    { all: ['mine', 'new', 'theirs'], at: 20, add: ['new'], remove: [] });
+  checkReconcile('...and the same with a copy an older build saved with the block inside it',
+    [list(20, ['mine', 'theirs']), list(30, ['mine'], ['new']), null],
+    { all: ['mine', 'new', 'theirs'], at: 20, add: ['new'], remove: [] });
+  checkReconcile('an unblock takes one person out, not the ones added elsewhere',
+    [list(20, ['a', 'b', 'theirs']), list(10, ['a', 'b']), edits(10, [], ['b'])],
+    { all: ['a', 'theirs'], at: 20, add: [], remove: ['b'] });
+  checkReconcile('a read that came without the newest list: the saved copy stays',
+    [list(10, ['a']), list(20, ['a', 'theirs']), edits(20, ['new'])],
+    { all: ['a', 'new', 'theirs'], at: 20, add: ['new'], remove: [] });
+  checkReconcile('the relays have none and this device knows one: it stays, and is not a change',
+    [null, list(20, ['a'], ['b'], open('x')), edits(20)],
+    { all: ['a', 'b'], at: 20, add: [], remove: [] }, { alsoNaive: true });
+  checkReconcile('an old build\'s first private block, never sent: it still goes out',
+    [null, list(20, [], ['new']), null],
+    { all: ['new'], at: 20, add: ['new'], remove: [] });
+  checkReconcile('a newer copy without the private entries this signer could not encrypt',
+    [list(20, ['a']), list(10, ['a'], ['kept']), null, true],
+    { all: ['a', 'kept'], at: 20, add: ['kept'], remove: [] });
+  checkReconcile('a change the newer list already carries is done',
+    [list(20, ['a'], ['new'], open('y')), list(10, ['a']), edits(10, ['new'], ['gone'])],
+    { all: ['a', 'new'], at: 20, add: [], remove: [] });
+  checkReconcile('a half that stayed shut: its old entries still filter, its bytes go along, the block waits',
+    [list(20, ['a'], [], { unreadablePrivateContent: 'z', privateCipher: 'nip44' }), list(10, ['a'], ['p'], open('x')), edits(10, ['new'])],
+    { all: ['a', 'new', 'p'], at: 20, add: ['new'], remove: [], shut: 'z' });
+  checkReconcile('the same bytes this device opened before: the half is open',
+    [list(20, ['a'], [], { unreadablePrivateContent: 'x', privateCipher: 'nip44' }), list(20, ['a'], ['p'], open('x')), edits(20, ['new'])],
+    { all: ['a', 'new', 'p'], at: 20, add: ['new'], remove: [] });
+  checkReconcile('...also in an older build\'s copy with a block inside it: the block is still sent',
+    [list(20, ['a'], [], { unreadablePrivateContent: 'x', privateCipher: 'nip44' }), list(30, ['a'], ['p', 'new'], open('x')), null],
+    { all: ['a', 'new', 'p'], at: 20, add: ['p', 'new'], remove: [] });
+
+  checkWritable('an open half takes every change', [list(1, ['a']), edits(1, ['n'], ['a', 'p']), false], [['n'], ['a', 'p']], { alsoNaive: true });
+  checkWritable('a sealed half takes only a public person\'s leaving', [list(1, ['a']), edits(1, ['n'], ['a', 'p']), true], [[], ['a']]);
+
+  checkPress('block, then unblock: the last press wins', [[['x', true], ['x', false]]], [[], ['x']]);
+  checkPress('unblock, then block again', [[['x', false], ['x', true]]], [['x'], []]);
+
+  const ask = (over) => ({ found: 20, known: 10, listed: 5, reached: 5, answered: 5, last: false, ...over });
+  checkMay('a newer list, everybody answered', ask(), true, { alsoNaive: true });
+  checkMay('nothing answered', ask({ found: null, answered: 0, reached: 0 }), false, { alsoNaive: true });
+  checkMay('a list, and one relay still silent: it may hold a newer one', ask({ answered: 4 }), false);
+  checkMay('...on the last try it counts as down', ask({ answered: 4, last: true }), true, { alsoNaive: true });
+  checkMay('a relay that is down does not stop a block', ask({ reached: 4, answered: 4 }), true, { alsoNaive: true });
+  checkMay('an older list than the known one: the relay with the newest is not here', ask({ found: 5, reached: 4, answered: 4, last: true }), false);
+  checkMay('no list where one is known, a relay down', ask({ found: null, reached: 4, answered: 4, last: true }), false);
+  checkMay('...and every relay says that it is gone', ask({ found: null }), true, { alsoNaive: true });
+  checkMay('a first list, one relay down, not the last try', ask({ found: null, known: 0, reached: 4, answered: 4 }), false);
+  checkMay('...on the last try most of them is enough', ask({ found: null, known: 0, reached: 4, answered: 4, last: true }), true, { alsoNaive: true });
+  checkMay('a first list from one relay of five', ask({ found: null, known: 0, reached: 1, answered: 1, last: true }), false);
+  checkMay('one of two is not most', ask({ found: null, known: 0, listed: 2, reached: 1, answered: 1, last: true }), false);
+}
+
+// ---------------------------------------------------------------------------
 console.log('\nevery vector fails against the obvious wrong implementation');
 // ---------------------------------------------------------------------------
 {
@@ -360,12 +456,28 @@ console.log('\nevery vector fails against the obvious wrong implementation');
     // to write it and the way that republishes our stale entries over whatever
     // another client wrote since.
     opened: (_read, cached) => !!cached.knownPrivateContent,
+    // What shipped: the newer of two whole copies wins, a press is inside the copy.
+    reconcile: (read, saved, edits) => {
+      const mine = applyMuteEdits(saved, edits);
+      const list = !read || (edits ? mine !== saved : saved.updatedAt > read.updatedAt) ? mine : read;
+      return outcome({ list, edits: { at: list.updatedAt, add: [], remove: [] } });
+    },
+    // "There is a change, so send it."
+    writable: (_list, edits) => halves(edits),
+    // Two lists that never look at each other.
+    press: pressAll((e, p, block) => ({ add: block ? [...(e?.add ?? []), p] : e?.add ?? [], remove: block ? e?.remove ?? [] : [...(e?.remove ?? []), p] })),
+    // "Something answered, so the read worked."
+    may: ({ answered }) => answered > 0,
   };
 
   const real = {
     classify: classifyMuteContent,
     parse: parseMuteTags,
     opened: privateHalfAlreadyOpened,
+    reconcile: (...args) => outcome(reconcileMutes(...args)),
+    writable: (...args) => halves(writableMuteEdits(...args)),
+    press: pressAll(editMutes),
+    may: mayWriteMutes,
   };
 
   const call = (impl, v) => {

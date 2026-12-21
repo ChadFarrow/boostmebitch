@@ -1,5 +1,6 @@
 'use client';
-import { useApp } from '@/lib/store';
+import { useState } from 'react';
+import { saveMutes, useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { hydrateMutes } from '@/lib/nostr';
 
@@ -32,7 +33,14 @@ import { hydrateMutes } from '@/lib/nostr';
 //    it may mean this signer does not implement the cipher the list is written
 //    in. Reading it as the first case would promise a fix that isn't coming.
 //
-// It renders ONLY when a private half actually exists — `reportPrivateHalf`
+//  - 'unread' — no relay answered, so the list was not read at all. Nothing is
+//    published over it, and the app reads again by itself; the button is for
+//    somebody who does not want to wait. It spends no prompt.
+//
+// AND A BLOCK THAT IS NOT SAVED (`mutesUnsaved`). It filters here at once, so without
+// a line nothing tells that person that their other devices never heard of it.
+//
+// The two private lines render ONLY when a private half actually exists — `reportPrivateHalf`
 // gates on `unreadablePrivateContent`, so an account with no private mutes, or
 // one whose private mutes opened fine, never sees this. A permanent banner for
 // everyone signed in with Amber would be noise, and noise is how a notice stops
@@ -41,10 +49,34 @@ import { hydrateMutes } from '@/lib/nostr';
 // Signed out is excluded for the same reason the favorites notice excludes it:
 // there is no key, nothing is in flight, and there is no relay copy to fail at.
 
-// The second line is for a signer that cannot encrypt (`publishMuteList`): a private
+// The second line is for a signer that cannot encrypt (`saveMuteList`): a private
 // mute then stays on this device and filters here, and nowhere else. No button: no
 // press here can change what the signer supports.
 const KEPT_HERE = 'This signer can’t keep a mute private on Nostr, so your private mutes stay on this device.';
+
+const UNSAVED = {
+  read: 'Your last block or unblock is not saved to Nostr yet: the relays didn’t answer. It works on this device.',
+  signer: 'Your last block or unblock is not saved to Nostr yet: your signer isn’t connected. It works on this device.',
+  save: 'Your last block or unblock is not saved to Nostr: your signer or the relays didn’t accept it. It works on this device.',
+};
+
+const LINE = 'text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5 mb-2';
+
+function Line({ text, label, busy, onPress }: { text: string; label: string; busy: boolean; onPress: () => void }) {
+  return (
+    <div role="status" className={`${LINE} flex items-center justify-between gap-2`}>
+      <span>{text}</span>
+      <button
+        type="button"
+        onClick={onPress}
+        disabled={busy}
+        className="underline underline-offset-2 hover:text-nostr disabled:opacity-40 flex-shrink-0 py-1 min-h-6 min-w-6"
+      >
+        {label}
+      </button>
+    </div>
+  );
+}
 
 export function MutesSyncNotice() {
   const identity = useApp((s) => s.identity);
@@ -53,21 +85,14 @@ export function MutesSyncNotice() {
   const busy = useApp((s) => s.mutesLoading);
   const setBusy = useApp((s) => s.setMutesLoading);
   const keptHere = useApp((s) => !!s.identity && s.mutesKeptHere === s.identity.pubkey);
+  const unsaved = useApp((s) => (s.identity && s.mutesUnsaved?.pubkey === s.identity.pubkey ? s.mutesUnsaved : null));
+  // The save that a press started. It ends when the store says something new: gone, or
+  // a fresh `mutesUnsaved`, also for the same reason.
+  const [retried, setRetried] = useState<object | null>(null);
 
   if (!identity) return null;
-  const keptLine = keptHere && (
-    <div role="status" className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5 mb-2" data-mutes-kept-here>
-      {KEPT_HERE}
-    </div>
-  );
-  // 'idle' is the pre-hydration and signed-out state, never a failure.
-  if (!degraded) return keptLine || null;
-
   const withheld = reason === 'withheld';
-
-  const message = withheld
-    ? 'Your private mute list wasn’t opened on load — showing the mutes saved on this device.'
-    : '⚠ Your signer couldn’t open your private mute list — showing the mutes saved on this device.';
+  const unread = reason === 'unread';
 
   async function load() {
     setBusy(true);
@@ -77,12 +102,12 @@ export function MutesSyncNotice() {
       // unprompted. A success flips `mutesSync` and unmounts this from under
       // us; `hydrateMutes` owns both the store and the cache, so there is
       // nothing to repaint here afterwards.
-      // This button has exactly one meaning — "open my private mute list" — so
-      // the consent is unconditional here, unlike the favorites notice whose
-      // control doubles as a plain relay retry. Written before the await for
+      // On the two private lines this button has exactly one meaning — "open my
+      // private mute list" — so the consent is unconditional there. On 'unread' it
+      // is a plain relay retry, and grants nothing. Written before the await for
       // the same reason: a success unmounts this component.
-      storage.listUnlock.set(identity!.npub, true);
-      await hydrateMutes(identity!, 'user-initiated');
+      if (!unread) storage.listUnlock.set(identity!.npub, true);
+      await hydrateMutes(identity!, unread ? 'unattended' : 'user-initiated');
     } catch {
       // hydrateMutes already reported the state; the notice simply stays up.
     } finally {
@@ -90,23 +115,30 @@ export function MutesSyncNotice() {
     }
   }
 
+  // 'idle' is the pre-hydration and signed-out state, never a failure.
   return (
     <>
-    {keptLine}
-    <div
-      role="status"
-      className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5 mb-2 flex items-center justify-between gap-2"
-    >
-      <span>{message}</span>
-      <button
-        type="button"
-        onClick={load}
-        disabled={busy}
-        className="underline underline-offset-2 hover:text-nostr disabled:opacity-40 flex-shrink-0 py-1"
-      >
-        {busy ? 'loading…' : withheld ? 'load' : 'retry'}
-      </button>
-    </div>
+      {keptHere && <div role="status" className={LINE} data-mutes-kept-here>{KEPT_HERE}</div>}
+      {unsaved && (
+        <Line
+          text={UNSAVED[unsaved.why]}
+          label={retried === unsaved ? 'saving…' : 'retry'}
+          busy={retried === unsaved}
+          onPress={() => { setRetried(unsaved); saveMutes(identity, 0); }}
+        />
+      )}
+      {degraded && (
+        <Line
+          text={unread
+            ? 'Your mute list couldn’t be loaded from Nostr — showing the mutes saved on this device.'
+            : withheld
+              ? 'Your private mute list wasn’t opened on load — showing the mutes saved on this device.'
+              : '⚠ Your signer couldn’t open your private mute list — showing the mutes saved on this device.'}
+          label={busy ? 'loading…' : withheld ? 'load' : 'retry'}
+          busy={busy}
+          onPress={load}
+        />
+      )}
     </>
   );
 }

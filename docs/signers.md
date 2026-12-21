@@ -35,7 +35,7 @@ Read NIP-55 carefully and it never promised otherwise: with no `callbackUrl` the
 Two consequences to keep in mind, because neither is free:
 
 - **On Amber the private mute list is never decrypted on a cold start** — `hydrateMutes` is its only caller. Private mutes come from this device's cache, so a *fresh* Amber device applies none of them until something decrypts. That was a silent withholding of the kind [`../CLAUDE.md`](../CLAUDE.md) says must be visible, and the "user-initiated load my private mutes" action this file used to list as the missing piece now exists: `<MutesSyncNotice>` (in the account menu, with a dot on the account button) renders when a private half is present and shut, and its button runs `hydrateMutes(identity, 'user-initiated')`. **The callbackUrl work did NOT close this**: `nip04_decrypt` is deliberately absent from both `RESUMABLE_TYPES` and `AMBER_PERSISTABLE_TYPES`, the second because a decrypt result is a plaintext and the records now reach disk.
-- **The `nostrNewer` branch had a latent bug of its own**, independent of Amber: an undecryptable private section made `privatePubkeys` `[]`, and adopting the relay state wholesale overwrote the cached list — silently un-muting everyone the user had muted privately, with no error. It now keeps the cached private entries and takes only the relay's public tags and its newer ciphertext.
+- **Adopting the relays' list had a latent bug of its own**, independent of Amber: an undecryptable private section made `privatePubkeys` `[]`, and adopting the relay state wholesale overwrote the cached list — silently un-muting everyone the user had muted privately, with no error. It (`reconcileMutes` now) keeps the cached private entries and takes only the relay's public tags and its newer ciphertext.
 
 ### An out-of-browser signer is two signers, not one
 
@@ -160,14 +160,15 @@ about a signer nobody had asked.
 - **`publishMuteList` waits for it too, and publishes nothing if it does not
   come.** With no cipher it keeps the private entries on this device and leaves
   them out of the publish (the branch for a signer that lacks one), and the
-  page's extension would still sign that. The load publishes by itself when this device is ahead of the relay
+  page's extension would still sign that. A load publishes by itself when a change waits on this device
   and the half is one it has opened, so this needs no press to reach.
-- **Wait, then read the list** (`schedulePublishMuteList`). The debounce does
+- **Wait, then read the list** (`saveMuteList`). The debounce does
   not make runs take turns, so a change during the wait fires a second run that
   waits beside the first, and both sign when the adapter installs, in the same
   second. A run that read its state before the wait signed the list from before
   the change, and the relay could keep that one (the review gate found it; 5k D
-  unmutes during the wait and was red until the read moved).
+  unmutes during the wait and was red until the read moved). Since 2026-12-21 the
+  runs of one account take turns too (`scheduleMuteSave`).
 
 Pinned by `e2e:mutes` 5k: an extension in the page and the bunker 5 s late; no
 extension and the bunker 5 s late; a restore that ends `unreachable`, after

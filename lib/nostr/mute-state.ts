@@ -239,3 +239,165 @@ export function parseMuteTags(plaintext: string): string[][] | null {
   if (!Array.isArray(parsed)) return null;
   return parsed.filter((t): t is string[] => Array.isArray(t));
 }
+
+// ---------------------------------------------------------------------------
+// A block is a CHANGE, put into the list the relays hold.
+//
+// kind:10000 is one replaceable event that several apps write, with no undo. This
+// app used to publish its whole saved copy, so an old copy with a new date replaced
+// a newer list, and a block pressed before the list had loaded dropped the people
+// another app had muted since (`e2e:mutesafe`). So the saved copy is only ever a
+// version the relays held, and what the person changed here waits BESIDE it until a
+// relay has it. Everything below is pure, and `check:mutes` pins it.
+// ---------------------------------------------------------------------------
+
+/** What this device changed and no relay has yet. */
+export interface MuteEdits {
+  /** `created_at` of the newest list this device has read or published; the saved
+   *  copy is that version. 0: none yet. */
+  at: number;
+  /** Blocked here. They go into the private half. */
+  add: string[];
+  /** Unblocked here. They leave both halves. */
+  remove: string[];
+}
+
+export function hasMuteEdits(e: MuteEdits | null): boolean {
+  return !!e && (e.add.length > 0 || e.remove.length > 0);
+}
+
+/** `edits` with one more press. The last press for a person wins. */
+export function editMutes(edits: MuteEdits | null, pubkey: string, block: boolean): MuteEdits {
+  const add = (edits?.add ?? []).filter((p) => p !== pubkey);
+  const remove = (edits?.remove ?? []).filter((p) => p !== pubkey);
+  (block ? add : remove).push(pubkey);
+  return { at: edits?.at ?? 0, add, remove };
+}
+
+/** `list` with the changes in it: what the screen filters by, and what a publish carries. */
+export function applyMuteEdits(list: MuteListState, edits: MuteEdits | null): MuteListState {
+  if (!edits || !hasMuteEdits(edits)) return list;
+  const keep = (p: string) => !edits.remove.includes(p);
+  const publicPubkeys = list.publicPubkeys.filter(keep);
+  const privatePubkeys = list.privatePubkeys.filter(keep);
+  const there = new Set([...publicPubkeys, ...privatePubkeys]);
+  return { ...list, publicPubkeys, privatePubkeys: [...privatePubkeys, ...edits.add.filter((p) => !there.has(p))] };
+}
+
+/**
+ * Drop the changes `list` already carries. A half that is still shut proves nothing:
+ * its entries here are an older version's, so only the public half settles a change.
+ */
+export function pruneMuteEdits(list: MuteListState, edits: MuteEdits): MuteEdits {
+  const shut = !!list.unreadablePrivateContent;
+  const has = (p: string) => list.publicPubkeys.includes(p) || (!shut && list.privatePubkeys.includes(p));
+  return { at: edits.at, add: edits.add.filter((p) => !has(p)), remove: edits.remove.filter((p) => shut || has(p)) };
+}
+
+/**
+ * The part of `edits` that may go out now. A private half that is `sealed` (shut, or
+ * written in a cipher this signer lacks) cannot be rewritten, so only somebody's
+ * leaving the public half can.
+ */
+export function writableMuteEdits(list: MuteListState, edits: MuteEdits, sealed: boolean): MuteEdits {
+  if (!sealed) return edits;
+  return { at: edits.at, add: [], remove: edits.remove.filter((p) => list.publicPubkeys.includes(p)) };
+}
+
+/** `created_at` of the newest list this device knows, 0 for none. A copy saved before
+ *  2026-12-21 carries the time of its last change instead, so it speaks only when the
+ *  relays found nothing. */
+export function knownMuteVersion(found: boolean, saved: MuteListState, edits: MuteEdits | null): number {
+  if (edits?.at) return edits.at;
+  return found ? 0 : saved.updatedAt;
+}
+
+/**
+ * The list to work from, and what is still to be put into it.
+ *
+ * `read` is what the relays answered (null: they have none). `edits` null means a copy
+ * saved before 2026-12-21, which had the changes inside it: what it holds beyond the
+ * relays' older list was never sent, so it becomes a change. Its unblocks cannot be told
+ * from people another app added, and stay blocked. `keptHere`: the signer could not
+ * encrypt, so the relays' newer copy was published without the private entries.
+ *
+ * A read OLDER than `edits.at` came without the relay that holds the newest list, and
+ * the saved copy is that newest list. So it stays.
+ */
+export function reconcileMutes(
+  read: MuteListState | null,
+  saved: MuteListState,
+  edits: MuteEdits | null,
+  keptHere = false,
+): { list: MuteListState; edits: MuteEdits } {
+  const known = knownMuteVersion(!!read, saved, edits);
+  const now = edits ?? { at: 0, add: [], remove: [] };
+  if (!read || read.updatedAt < known) {
+    // Private entries that came from no private half were never on a relay.
+    const unsent = !edits?.at && !saved.knownPrivateContent && !saved.unreadablePrivateContent && !saved.privateCipher
+      ? saved.privatePubkeys.filter((p) => !now.add.includes(p) && !now.remove.includes(p)) : [];
+    const list = unsent.length ? { ...saved, privatePubkeys: [] } : saved;
+    return { list, edits: pruneMuteEdits(list, { at: known, add: [...unsent, ...now.add], remove: now.remove }) };
+  }
+
+  let list = read;
+  const reopened = privateHalfAlreadyOpened(read, saved);
+  if (read.unreadablePrivateContent) {
+    // A HALF WE COULD NOT READ MUST NOT TAKE THE SAVED ONE DOWN WITH IT: `read` has no
+    // private entries then, and adopting that un-mutes everybody muted in private, with
+    // nothing on screen. Its bytes go along, and this device keeps filtering by what it
+    // decoded before. `reopened`: the bytes ARE what it decoded, so the half is open.
+    // Dropping the park then is the point: while it is set, no change can go into the half.
+    list = {
+      ...read,
+      privatePubkeys: saved.privatePubkeys,
+      privateOtherTags: saved.privateOtherTags,
+      unreadablePrivateContent: reopened ? undefined : read.unreadablePrivateContent,
+      knownPrivateContent: reopened ? saved.knownPrivateContent : undefined,
+    };
+  } else if (keptHere) {
+    const seen = new Set(read.privateOtherTags.map((x) => JSON.stringify(x)));
+    list = { ...read, privateOtherTags: [...read.privateOtherTags, ...saved.privateOtherTags.filter((x) => !seen.has(JSON.stringify(x)))] };
+  }
+
+  const old: string[] = [];
+  if (!edits?.at) {
+    const ahead = saved.updatedAt > read.updatedAt;
+    if (ahead) old.push(...saved.publicPubkeys);
+    if (ahead || keptHere) {
+      old.push(...saved.privatePubkeys);
+      // Which of these the opened half already has cannot be told here, so all of them
+      // go out again: counted as there, a new one would never be sent.
+      if (reopened) list = { ...list, privatePubkeys: [] };
+    }
+  }
+  const add = [...new Set([...old, ...now.add])].filter((p) => !now.remove.includes(p));
+  return { list, edits: pruneMuteEdits(list, { at: read.updatedAt, add, remove: now.remove }) };
+}
+
+/**
+ * May the changes be put into what this read found, and published?
+ *
+ * `found` and `known` are the `created_at` of the list the read found (null: none) and of
+ * the newest one this device knows (0: none). `listed` counts the relays asked, `reached`
+ * those that took the question, `answered` those that finished answering it.
+ *
+ * - A list at least as new as the known one: yes, once every relay that took the question
+ *   has answered. On the LAST try a silent relay counts as one that is down, or a single
+ *   one that hangs would keep every block off Nostr for good.
+ * - None, or an older one, where a newer one is known: the relay that has it is not here.
+ *   Only when every relay on the list has answered is it really gone.
+ * - None, and none known: the same, because a phone that reached one relay of five must
+ *   not start a first list over the one on the other four. On the last try more than half
+ *   is enough, so that one dead relay does not refuse a new account its first block.
+ */
+export function mayWriteMutes(
+  { found, known, listed, reached, answered, last }:
+  { found: number | null; known: number; listed: number; reached: number; answered: number; last: boolean },
+): boolean {
+  if (answered < 1) return false;
+  const complete = answered >= reached;
+  if (found !== null && found >= known) return complete || last;
+  if (answered >= listed) return true;
+  return known === 0 && last && complete && answered * 2 > listed;
+}

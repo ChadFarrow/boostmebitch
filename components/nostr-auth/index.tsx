@@ -26,6 +26,7 @@ import {
   hydrateFavorites,
   startFavoritesReadRetry,
   hydrateMutes,
+  startMutesReadRetry,
   emptyMuteState,
   type NostrIdentity,
 } from '@/lib/nostr';
@@ -567,7 +568,7 @@ export function NostrAuth() {
     if (Object.keys(cachedFavorites).length > 0) setFavorites(cachedFavorites);
     const cachedFavEpisodes = storage.favoriteEpisodes.get(stored);
     if (Object.keys(cachedFavEpisodes).length > 0) setFavoriteEpisodes(cachedFavEpisodes);
-    const cachedMutes = storage.muted.get(stored);
+    const cachedMutes = storage.muted.shown(stored);
     if (cachedMutes.publicPubkeys.length || cachedMutes.privatePubkeys.length) {
       setMutes(cachedMutes);
     }
@@ -634,6 +635,11 @@ export function NostrAuth() {
     if (!identity) return;
     return startFavoritesReadRetry();
   }, [identity]);
+
+  // The mute list races the same radio. By key, not by object: a profile that arrives
+  // must not give the ladder a fresh budget.
+  const signedInAs = identity?.pubkey;
+  useEffect(() => (signedInAs ? startMutesReadRetry() : undefined), [signedInAs]);
 
   // Account-change detector for multi-identity NIP-07 extensions
   // (Alby and nos2x both let the user switch active accounts in their
@@ -861,7 +867,7 @@ export function NostrAuth() {
     if (Object.keys(cachedFavEps).length > 0) {
       setFavoriteEpisodes({ ...cachedFavEps, ...useApp.getState().favoriteEpisodes });
     }
-    const cachedMuteState = storage.muted.get(id.npub);
+    const cachedMuteState = storage.muted.shown(id.npub);
     if (cachedMuteState.publicPubkeys.length || cachedMuteState.privatePubkeys.length) {
       setMutes(cachedMuteState);
     }

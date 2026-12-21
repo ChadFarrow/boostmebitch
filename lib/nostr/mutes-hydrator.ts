@@ -6,29 +6,22 @@
 // The state here covers both public p-tags and (best-effort) NIP-04
 // private p-tags — see lib/nostr/mutes.ts for the encoding details.
 
-import { useApp } from '@/lib/store';
+import { muteJob, saveMutes, useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
-import {
-  emptyMuteState,
-  fetchMutedPubkeys,
-  privateHalfAlreadyOpened,
-  schedulePublishMuteList,
-  type MuteListOwner,
-  type MuteListState,
-} from './mutes';
+import { fetchMutedPubkeys } from './mutes';
+import { applyMuteEdits, hasMuteEdits, reconcileMutes, writableMuteEdits, type MuteListState } from './mute-state';
 import { resolvePublishRelays } from './relays';
 import { isBunkerActive, listDecryptOnLoadOk, subscribeSigner, type DecryptPurpose } from './signer';
 import type { NostrIdentity } from './auth';
 
 /**
- * Reconcile local mute-list cache with the NIP-51 kind:10000 event.
- * Last-write-wins on `event.created_at` (s) vs local cache `updatedAt` (s).
+ * Read the account's NIP-51 kind:10000 and bring this device's copy up to it.
  *
- * On adoption from Nostr we replace the entire local state including the
- * private list (decrypted through the user's signer, in whichever cipher the
- * wire used, when we can). When the local cache is ahead, we merge the relay's
- * other-tags into local so we don't drop hashtag/keyword mutes from another
- * client, then republish.
+ * What the person changed here waits beside that copy and is put into the list just
+ * read (`reconcileMutes`); if anything is left to send, `saveMutes` reads again and
+ * publishes. THIS FUNCTION PUBLISHES NOTHING FROM ITS OWN READ, and nothing at all when
+ * no relay answered: it used to send its saved copy then, dated now, over whatever the
+ * relays held (`e2e:mutesafe` a).
  *
  * `purpose` is how an explicit retry differs from a page load — the same
  * distinction `hydrateFavorites` draws. `'user-initiated'` is what
@@ -49,15 +42,14 @@ export async function hydrateMutes(
   // `storage.npub`: another tab may sign in as someone else.
   const signedIn = () => useApp.getState().identity?.pubkey === identity.pubkey;
   if (!signedIn()) return;
-  // No `onUnsent`: what this publishes is no change the user made here.
-  const owner: MuteListOwner = { pubkey: identity.pubkey, signedIn };
   // NOT ON A USER-INITIATED RETRY. `<MutesSyncNotice>` renders on
   // `mutesSync === 'degraded'`, so clearing it here unmounted the notice the
   // instant its button was pressed: `loading…` never appeared, and a retry that
   // then FAILED read as a success that undid itself a moment later. On a page
   // load this still matters — it drops a status left by the previous identity —
   // and `reportPrivateHalf` overwrites it either way before this returns.
-  if (purpose !== 'user-initiated') setMutesSync('idle');
+  // Not on the retry of a read that nothing answered either: the line would blink.
+  if (purpose !== 'user-initiated' && useApp.getState().mutesSyncReason !== 'unread') setMutesSync('idle');
   // DO NOT SPEND AN OUT-OF-BROWSER SIGNER PROMPT HERE. This runs on every page
   // load, before the user has touched anything, and decrypting the private half
   // of the mute list is a signer call — which on Amber leaves the browser for
@@ -105,7 +97,7 @@ export async function hydrateMutes(
   // Set when the decrypt was refused before it was sent (an unattended one on
   // Amber with `list_unlock` set). Nothing was asked, so it is withheld too.
   let withheld = false;
-  const muteEvent = await fetchMutedPubkeys(identity.pubkey, relays, {
+  const { list: read, trustworthy } = await fetchMutedPubkeys(identity.pubkey, relays, {
     decryptPrivate,
     purpose,
     alreadyOpened: (content) => storage.muted.get(identity.npub).knownPrivateContent === content,
@@ -123,143 +115,34 @@ export async function hydrateMutes(
   // exactly while the user is scrolling the feed the page just painted, which
   // is when someone mutes a spam account.
   //
-  // A mute made in that window was invisible here, and BOTH branches below then
+  // A mute made in that window was invisible here, and what follows then
   // wrote a state without it: to the store, so the note came straight back on
   // screen, and to `storage.muted`, so it did not survive the reload either.
-  // The local-ahead branch went further and republished the loss, which is how
-  // muting the same account over and over never took. Everything after this
+  // It then republished the loss, which is how muting the same account over and
+  // over never took. Everything after this
   // line is synchronous, so reading here closes the window rather than
   // narrowing it.
-  const cached = storage.muted.get(identity.npub);
+  const job = muteJob(identity);
+  const { saved, edits, keptHere } = job.load();
 
-  if (!muteEvent) {
-    // No Nostr event yet; if we have a local cache, push it up so the user's
-    // first mute on a different device doesn't disappear next time we hydrate.
-    const hasLocal =
-      cached.publicPubkeys.length > 0 ||
-      cached.privatePubkeys.length > 0 ||
-      !!cached.unreadablePrivateContent;
-    if (hasLocal) {
-      setMutes(cached);
-      schedulePublishMuteList(
-        owner,
-        () => storage.muted.get(identity.npub),
-        relays,
-        (content) => storage.muted.rememberPrivateContent(identity.npub, content),
-      );
-    } else {
-      // Make sure the store reflects an empty state for this identity.
-      setMutes(emptyMuteState());
-    }
-    // No event on the relays means no private half to withhold. Not a failure.
-    setMutesSync('ok');
+  // NOTHING ANSWERED IS NOT "NO LIST". Filter by what this device has, publish nothing,
+  // say so, and read again (`startMutesReadRetry`).
+  if (!read && !trustworthy) {
+    setMutes(applyMuteEdits(saved, edits));
+    setMutesSync('degraded', 'unread');
     return;
   }
 
-  // IS THE PARKED BLOB ONE WE HAVE ALREADY OPENED? If so it is not a withheld
-  // half at all — this device holds its plaintext, so the read is as good as a
-  // successful decrypt and nothing needs to be asked of the signer.
-  //
-  // This is what stops the notice being permanent. `unattendedDecryptOk()` is
-  // false for Amber and for a bunker, and rightly so, so those signers park the
-  // private half on EVERY page load. Before this, the user pressed "load", the
-  // half opened, and the next load parked the identical bytes and said the half
-  // stayed shut again — the button worked and could not stick.
-  const reopened = privateHalfAlreadyOpened(muteEvent, cached);
-
-  // This device holds private entries that no relay has: its signer could not
-  // encrypt them (`publishMuteList`). The account menu says so from the first load.
-  const keptHere = storage.muted.keptHere(identity.npub)
-    && (cached.privatePubkeys.length > 0 || cached.privateOtherTags.length > 0);
-  if (keptHere && useApp.getState().mutesKeptHere !== identity.pubkey) {
-    useApp.setState({ mutesKeptHere: identity.pubkey });
-  }
-
-  const nostrNewer = muteEvent.updatedAt >= cached.updatedAt;
-  if (nostrNewer) {
-    // A private section we could not read must NOT take the cached one down
-    // with it. `muteEvent.privatePubkeys` is `[]` whenever the content stayed
-    // encrypted — because we declined the prompt above, because the signer
-    // has no NIP-04, or because the decrypt threw — and adopting that
-    // wholesale silently un-mutes everyone the user muted privately, on a
-    // path with no error and nothing on screen. Take the relay's public tags
-    // and its (newer) ciphertext, keep this device's decoded private entries
-    // for filtering. Nothing is lost on republish either: publishMuteList
-    // passes `unreadablePrivateContent` through verbatim and ignores
-    // `privatePubkeys` when it is set.
-    const adopted: MuteListState = muteEvent.unreadablePrivateContent
-      ? {
-          ...muteEvent,
-          privatePubkeys: cached.privatePubkeys,
-          privateOtherTags: cached.privateOtherTags,
-          // DROPPING THE PARK IS THE POINT, not a tidy-up. While
-          // `unreadablePrivateContent` is set the state is opaque to everything
-          // downstream: `<MutesSyncNotice>` renders, and `publishMuteList`
-          // round-trips the blob and ignores `privatePubkeys` entirely — so a
-          // new mute on this device filters locally and never reaches a relay.
-          // Clearing it on bytes we have decoded makes both behave as they would
-          // have if the decrypt had just run, which is the truth of the matter.
-          unreadablePrivateContent: reopened ? undefined : muteEvent.unreadablePrivateContent,
-          // Carried only on a match. Otherwise another client has rewritten the
-          // private half, the cached plaintext describes a document that is no
-          // longer there, and the claim must not survive into the next cycle.
-          knownPrivateContent: reopened ? cached.knownPrivateContent : undefined,
-        }
-      : keptHere
-        // THE RELAYS DO NOT HAVE THESE. The signer could not encrypt them, so
-        // `publishMuteList` left them out of the copy that is now newer, and taking
-        // that copy as it is would drop them with nothing said. Keep them beside
-        // whatever the relays' private half decoded to.
-        ? {
-            ...muteEvent,
-            privatePubkeys: [...new Set([...muteEvent.privatePubkeys, ...cached.privatePubkeys])],
-            privateOtherTags: unionTags(muteEvent.privateOtherTags, cached.privateOtherTags),
-          }
-        : muteEvent;
-    storage.muted.set(identity.npub, adopted);
-    setMutes(adopted);
-    // REPORT ON THE RESOLVED STATE, not on the raw read. `adopted` is what the
-    // app is actually working from, and it is the only one of the two that knows
-    // the blob was reopened.
-    reportPrivateHalf(adopted, decryptPrivate && !signerAbsent && !withheld);
-  } else {
-    // Local is ahead. Keep our pubkeys + non-`p` tags, but adopt the relay's
-    // non-`p` tags too so cross-client hashtag mutes survive.
-    const merged: MuteListState = {
-      publicPubkeys: cached.publicPubkeys,
-      publicOtherTags: muteEvent.publicOtherTags,
-      privatePubkeys: cached.privatePubkeys,
-      // A reopened read carries no private tags of its own — it parked instead of
-      // decoding — so taking the relay's would drop the hashtag and keyword mutes
-      // sitting in the half we DO hold the plaintext of.
-      privateOtherTags: reopened ? cached.privateOtherTags : muteEvent.privateOtherTags,
-      unreadablePrivateContent: reopened
-        ? undefined
-        : cached.unreadablePrivateContent ?? muteEvent.unreadablePrivateContent,
-      // The RELAY observation is the authority on what cipher the wire holds —
-      // the cached one may predate a rewrite by another client. This object
-      // lists every field by hand, so a new one that isn't named here is
-      // dropped, and `publishMuteList` would then re-encode the list in the
-      // wrong cipher on the very republish this branch is about to schedule.
-      privateCipher: muteEvent.privateCipher ?? cached.privateCipher,
-      // Named by hand like every other field here, and for the same reason the
-      // comment above gives about `privateCipher`: one this object forgets is
-      // dropped on every reload. Without a reopen, the bytes this read decoded
-      // itself (a plaintext half, or one the signer just opened): they are what
-      // the relays hold now, and a signer with no cipher carries them as they are.
-      knownPrivateContent: reopened ? cached.knownPrivateContent : muteEvent.knownPrivateContent,
-      updatedAt: cached.updatedAt,
-    };
-    storage.muted.set(identity.npub, merged);
-    setMutes(merged);
-    reportPrivateHalf(merged, decryptPrivate && !signerAbsent && !withheld);
-    schedulePublishMuteList(
-      owner,
-      () => storage.muted.get(identity.npub),
-      relays,
-      (content) => storage.muted.rememberPrivateContent(identity.npub, content),
-    );
-  }
+  const next = reconcileMutes(read, saved, edits, keptHere);
+  job.store(next.list, next.edits);
+  // On this device only, because its signer could not encrypt. The menu says so from
+  // the first load; the save below asks the signer of THIS session again.
+  if (keptHere) job.keptHere(next.edits.add.length > 0 || next.list.privateOtherTags.length > 0);
+  // REPORT ON THE RESOLVED STATE, not on the raw read: only it knows that a parked
+  // blob is one this device has opened before.
+  reportPrivateHalf(next.list, decryptPrivate && !signerAbsent && !withheld);
+  if (hasMuteEdits(writableMuteEdits(next.list, next.edits, !!next.list.unreadablePrivateContent))) saveMutes(identity);
+  else if (!hasMuteEdits(next.edits)) job.unsaved(null);
 
   if (signerAbsent && useApp.getState().mutesSync === 'degraded') openWhenSignerReturns(identity);
 }
@@ -317,11 +200,6 @@ function openWhenSignerReturns(identity: NostrIdentity): void {
  * asked and it did not open, which is worth a retry and may mean this signer
  * does not implement the cipher the list is written in.
  */
-function unionTags(a: string[][], b: string[][]): string[][] {
-  const seen = new Set(a.map((t) => JSON.stringify(t)));
-  return [...a, ...b.filter((t) => !seen.has(JSON.stringify(t)))];
-}
-
 function reportPrivateHalf(read: MuteListState, decryptPrivate: boolean): void {
   const setMutesSync = useApp.getState().setMutesSync;
   if (!read.unreadablePrivateContent) {
@@ -331,6 +209,63 @@ function reportPrivateHalf(read: MuteListState, decryptPrivate: boolean): void {
   setMutesSync('degraded', decryptPrivate ? 'private-unreadable' : 'withheld');
 }
 
-// Re-export so `lib/store.ts` can build an empty state for guest users
-// without dragging in the full module.
-export { emptyMuteState };
+// ---------------------------------------------------------------------------
+// The read that nothing answered, tried again by itself. The same ladder as
+// `startFavoritesReadRetry` (its comments say why): on a phone the radio is late, not
+// broken; a wake gets a fresh budget; only a read that ANSWERED resets it, or every
+// rung would re-arm the first.
+// ---------------------------------------------------------------------------
+const READ_RETRY_GAPS_MS = [2_000, 8_000, 20_000];
+
+/** Mounted once per session (components/nostr-auth). Returns its teardown. */
+export function startMutesReadRetry(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  let step = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let running = false;
+  const unread = () => useApp.getState().mutesSyncReason === 'unread';
+  const cancel = () => { if (timer) clearTimeout(timer); timer = null; };
+  const run = async () => {
+    cancel();
+    const { identity } = useApp.getState();
+    if (!identity || running || !unread()) return;
+    running = true;
+    await hydrateMutes(identity).catch(() => { /* it reports its own state */ });
+    running = false;
+    arm();
+  };
+  const arm = () => {
+    if (timer || running || !unread() || step >= READ_RETRY_GAPS_MS.length) return;
+    timer = setTimeout(() => void run(), READ_RETRY_GAPS_MS[step]);
+    step += 1;
+  };
+  const onWake = () => {
+    if (document.visibilityState === 'hidden') return;
+    step = 0;
+    void run();
+    // A block that waits only for a relay or the signer's return. Not one that a signer
+    // refused: a wake must not ask for that again.
+    const { identity, mutesUnsaved } = useApp.getState();
+    if (identity && mutesUnsaved?.pubkey === identity.pubkey && mutesUnsaved.why !== 'save') saveMutes(identity);
+  };
+  document.addEventListener('visibilitychange', onWake);
+  window.addEventListener('focus', onWake);
+  window.addEventListener('online', onWake);
+  const offSigner = subscribeSigner(() => {
+    const { identity, mutesUnsaved } = useApp.getState();
+    if (identity && isBunkerActive() && mutesUnsaved?.pubkey === identity.pubkey && mutesUnsaved.why === 'signer') saveMutes(identity);
+  });
+  const offStore = useApp.subscribe((s) => {
+    if (s.mutesSyncReason === 'unread') arm();
+    else if (s.mutesSync !== 'idle') { cancel(); step = 0; }
+  });
+  arm();
+  return () => {
+    document.removeEventListener('visibilitychange', onWake);
+    window.removeEventListener('focus', onWake);
+    window.removeEventListener('online', onWake);
+    offSigner();
+    offStore();
+    cancel();
+  };
+}
