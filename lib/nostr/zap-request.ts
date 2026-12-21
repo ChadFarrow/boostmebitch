@@ -339,3 +339,41 @@ export function summaryReceiptTemplate(
     ],
   };
 }
+
+/** A zap request as its author signed it. */
+export interface SignedZapRequest {
+  pubkey: string;
+  content: string;
+  tags: string[][];
+}
+
+/**
+ * The kind:9734 inside a receipt's `description`, or null unless its author
+ * signed it, for the payee the receipt names (NIP-57 Appendix F).
+ *
+ * ANYBODY CAN PUBLISH A kind:9735. The relay pool checks the receipt's own
+ * signature, which is the publisher's, and says nothing about the text inside:
+ * an unsigned request in there puts any npub's name, and any words, on a payment
+ * that person never made. The `p` test stops a real request, which is public,
+ * from being shown again as a payment to someone else.
+ *
+ * It does NOT prove that sats moved. Only the payee's own LNURL server can say
+ * that, by the key that signed the receipt. An amount that differs from the
+ * invoice's is no reason to refuse: real wallets round it.
+ *
+ * `verify` is nostr-tools' `verifyEvent`, handed in to keep this file import-free.
+ */
+export function signedZapRequest(
+  receiptTags: string[][],
+  verify: (event: never) => boolean,
+): SignedZapRequest | null {
+  const first = (tags: string[][], name: string) => tags.find((t) => t[0] === name)?.[1];
+  try {
+    const req = JSON.parse(first(receiptTags, 'description') ?? '') as SignedZapRequest & { kind: unknown };
+    if (req.kind !== 9734 || !verify(req as never)) return null;
+    const payee = first(receiptTags, 'p');
+    return payee && first(req.tags, 'p') === payee ? req : null;
+  } catch {
+    return null;
+  }
+}

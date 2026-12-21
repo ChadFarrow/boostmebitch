@@ -37,10 +37,12 @@
 // NEGATIVE. Nothing positive here is invented.
 import {
   zapRequestTags, nip73Tags, validateSummaryRequest, summaryReceiptTemplate,
-  summaryRequestTemplateFromSpec, SUMMARY_MAX_MSAT,
+  summaryRequestTemplateFromSpec, signedZapRequest, SUMMARY_MAX_MSAT,
 } from '../lib/nostr/zap-request.ts';
 import { encodeLnurl, decodeLnurl } from '../lib/v4v/lnurl-bech32.ts';
 import { bech32 } from '@scure/base';
+import { finalizeEvent, verifyEvent } from 'nostr-tools/pure';
+import './no-public-relays.mjs';
 import { importFreeProblems } from './import-free.mjs';
 import { readFileSync } from 'node:fs';
 
@@ -586,6 +588,41 @@ if (!/'q',/.test(noteSrc) || !/nostr:\$\{/.test(noteSrc)) {
   fail('lib/nostr/boost-notes.ts quotes something other than the ONE summary receipt.');
 } else {
   ok('the boost note quotes exactly one receipt, in the tag and in the body');
+}
+
+// ---------------------------------------------------------------------------
+// READING a receipt: `signedZapRequest`, behind every card and total of a zap.
+// WHAT BREAKS: anybody can publish a kind:9735, so a card that takes the text
+// inside at its word puts any npub's name on a payment that person never made.
+{
+  const from = (receipt) => signedZapRequest(receipt.tags, verifyEvent)?.pubkey ?? null;
+  /** The receipt with its `description` (or its payee) changed. */
+  const swap = (receipt, name, value) => ({ ...receipt, tags: receipt.tags.map((t) => (t[0] === name ? [name, value] : t)) });
+  const withRequest = (req) => swap(RECEIPT_1, 'description', typeof req === 'string' ? req : JSON.stringify(req));
+  eq('both real receipts name the person who signed the request', [from(RECEIPT_1), from(RECEIPT_2)], [SENDER, OTHER_REQUEST.pubkey]);
+  const key = new Uint8Array(32).fill(7);
+  const signed = (o) => finalizeEvent({ kind: 9734, created_at: REAL_REQUEST.created_at, tags: REAL_REQUEST.tags, content: '', ...o }, key);
+  eq('a request signed for this payee is read', from(withRequest(signed({}))) !== null, true);
+  const forged = [
+    ['a request with no signature', withRequest({ ...REAL_REQUEST, sig: undefined })],
+    ['a real request with another sender\'s name', withRequest({ ...REAL_REQUEST, pubkey: STRANGER })],
+    ['a real request with other words', withRequest({ ...REAL_REQUEST, content: 'I paid this' })],
+    ['a real request with another amount', withRequest({ ...REAL_REQUEST, tags: REAL_REQUEST.tags.map((t) => (t[0] === 'amount' ? ['amount', '99000000'] : t)) })],
+    ['a real request, shown again as a payment to someone else', swap(RECEIPT_1, 'p', STRANGER)],
+    ['a signed note, not a zap request', withRequest(signed({ kind: 1 }))],
+    ['a request that names no payee', withRequest(signed({ tags: [['amount', '1000']] }))],
+    ['a sender that is no key', withRequest({ ...REAL_REQUEST, pubkey: 'g'.repeat(64) })],
+    ['text that is not JSON', withRequest('zap!')],
+    ['JSON that is no object', withRequest('null')],
+    ['no request at all', { ...RECEIPT_1, tags: [['p', PAYEE]] }],
+  ];
+  for (const [name, receipt] of forged) eq(`refused: ${name}`, from(receipt), null);
+  // `naive()`: the reader before. The text parsed and named a hex key, so it was believed.
+  const naiveFrom = (receipt) => { try { const { pubkey } = requestOf(receipt); return /^[0-9a-f]{64}$/.test(pubkey) ? pubkey : null; } catch { return null; } };
+  eq('(naive) the shape alone names a stranger who paid nothing', naiveFrom(forged[1][1]), STRANGER);
+  // The verifier is handed in; the one reader must hand in the real one.
+  if (/signedZapRequest\(e\.tags, verifyEvent\)/.test(readFileSync('lib/nostr/zap-receipt.ts', 'utf8'))) ok('zap-receipt.ts checks the signature with verifyEvent');
+  else fail('lib/nostr/zap-receipt.ts does not hand verifyEvent to signedZapRequest.');
 }
 
 console.log(failures

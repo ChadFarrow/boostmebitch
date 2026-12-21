@@ -522,7 +522,7 @@ export function listDecryptOnLoadOk(npub: string | null | undefined): boolean {
 // extension.
 
 type Nip04Api = NonNullable<NonNullable<Window['nostr']>['nip04']>;
-type Nip44Api = NonNullable<NonNullable<Window['nostr']>['nip44']>;
+export type Nip44Api = NonNullable<NonNullable<Window['nostr']>['nip44']>;
 
 /**
  * The signer whose ciphers this session may use: `activeNostr()`, EXCEPT while

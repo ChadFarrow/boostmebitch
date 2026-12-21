@@ -1233,7 +1233,7 @@ signer is whatever is active when it is asked. So a read or a publish that
 account A started kept going after the user switched to B: A's mutes and A's
 "couldn't open your private mute list" line appeared on B's screen, and A's list,
 signed by B's key, REPLACED B's list on the relays. Reproduced with an extension,
-a remote signer and a pasted key. Three guards, each owning its own checks in
+a remote signer and a pasted key. Four guards, each owning its own checks in
 `npm run e2e:accountswitch`:
 
 - **`hydrateMutes` returns when its account is no longer the store's `identity`**,
@@ -1245,6 +1245,16 @@ a remote signer and a pasted key. Three guards, each owning its own checks in
 - **`signAndPublish({ owner })` compares the signature's pubkey and publishes
   nothing on a mismatch** (`WrongSignerError`). It is the only one that sees an
   extension or a remote signer change accounts by itself.
+- **`encryptForOwner` (`publish.ts`) asks an extension for its account right after
+  it encrypted** (2026-12-20). The encrypt and the signature are two requests, so
+  an extension can be on B for the first and on A for the second: the signature
+  is A's, the text is one A cannot open, and it replaces A's good copy. For a
+  wallet backup that copy may be the only one. Every text that a person encrypts
+  to themselves goes through it (mutes, favorites, the settings, both wallet
+  backups; `check:mutes` scans for a bare `.encrypt(`). Only an extension is
+  asked: the other signers hold one account per session, and Amber or a remote
+  signer would open another app for the question. One gap stays: an extension that
+  goes back to A after the encrypt and before that question.
 
 **Mute, then switch inside the 1.5 s: the change is kept, not published under the
 wrong key, and not lost.** It is already saved under A, and the refusal calls
@@ -2592,8 +2602,10 @@ unreadable msat to 0, so those rows are counted out loud rather than left to sin
 into the sum. This is not licence to bring the boosts sum back.
 
 Two further guards the surface has to name rather than apply silently.
-`parseZapReceipt` returns `null` for a receipt carrying no usable kind:9734, and
-those are **dropped rather than attributed to the LNURL server** — a card naming
+`parseZapReceipt` returns `null` for a receipt with no kind:9734 that its author
+SIGNED for this payee (`signedZapRequest`, `zap-request.ts`, since 2026-12-20:
+anybody can publish a kind:9735, and an unsigned request in it named any npub as
+the sender), and those are **dropped rather than attributed to the LNURL server** — a card naming
 the server as the payer would be worse than no card. And mutes are filtered in
 `<BoostExplorer>` as well as inside `<ZapReceiptCard>`: the card returns `null`
 for a muted zapper, but `<FeedSection>` counts `notes.length` and renders one

@@ -1,7 +1,7 @@
 import type { EventTemplate } from 'nostr-tools';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { DEFAULT_RELAYS } from './relays';
-import { signAndPublish, type PublishedNote } from './publish';
+import { encryptForOwner, signAndPublish, type PublishedNote } from './publish';
 import {
   getNip04,
   getNip44,
@@ -373,7 +373,7 @@ export async function publishMuteList(
     const api = wanted === 'nip44' ? nip44 : nip04;
 
     if (api) {
-      content = await api.encrypt(owner.pubkey, plaintext);
+      content = await encryptForOwner(owner.pubkey, api, plaintext);
       assertOwnerSignedIn(owner);
     } else {
       // Degraded: signer can't encrypt with the cipher this list uses, so we

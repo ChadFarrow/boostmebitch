@@ -1157,6 +1157,7 @@ function maybePublishReceipt(
       }
     }
     void publishValuePlaybackReceipt({
+      owner: identity.pubkey,
       feedGuid,
       itemGuid,
       msat: settledMsat,
