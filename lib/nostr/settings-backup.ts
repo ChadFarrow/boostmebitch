@@ -143,6 +143,7 @@ export async function publishSettings(
       content: ciphertext,
     },
     resolvePublishRelays(identity),
+    { owner: identity.pubkey },
   );
 }
 
