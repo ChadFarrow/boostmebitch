@@ -244,10 +244,12 @@ export async function fetchMutedPubkeys(
             if (e instanceof UnattendedDecryptRefused) {
               opts?.onWithheld?.();
               console.info('[mutes] private mute list left unread — not opened unattended on this signer');
-            } else console.warn(
-              `[mutes] ${privateCipher} decrypt failed — preserving as opaque blob:`,
-              (e as Error)?.message ?? e,
-            );
+            } else {
+              console.warn(
+                `[mutes] ${privateCipher} decrypt failed — preserving as opaque blob:`,
+                (e as Error)?.message ?? e,
+              );
+            }
           }
         }
       }

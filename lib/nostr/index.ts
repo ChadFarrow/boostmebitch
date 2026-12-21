@@ -169,6 +169,7 @@ export {
   localFavoriteList,
   requestFavoritesSync,
   serializeFavoritesCycle,
+  storeFavoritesBaseline,
   syncFavoritesNow,
   syncFavoritesNowDetailed,
   withdrawThisDevice,

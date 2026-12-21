@@ -54,6 +54,8 @@
 import './no-public-relays.mjs';
 import {
   claimsHeldHere,
+  privateStillHere,
+  withoutPrivateClaims,
   EMPTY_BASELINE,
   EMPTY_LOCAL,
   EMPTY_PARSED,
@@ -101,7 +103,6 @@ import {
   itemFirstPair,
   nextCreatedAt,
   missingPrivateEntries,
-  MASS_REMOVAL_MIN,
   PRIVATE_PLAINTEXT_WARN,
 } from '../lib/nostr/favorites-list.ts';
 import { nip46RequestBytes, NIP46_MAX_REQUEST_BYTES } from '../lib/nostr/nip46-errors.ts';
@@ -3488,25 +3489,26 @@ section('An emptied private half does not delete what this device still holds');
       .filter((t) => t[0] === 'i')];
   check('the list moved to public elsewhere: nothing is missing',
     missingPrivateEntries({ readTags: moved, readPrivateTags: [], privateUnreadable: false, previousBaseline: baseline,
-      held: groupLocalFavorites(held5) }), 0);
+      held: groupLocalFavorites(held5), mode: 'public' }), 0);
   check('...and the cycle is not held', cycle({ wire: moved, mode: 'public' }).plan.reason !== 'private-missing', true);
 
   // A half that did not open says nothing about what is in it.
   check('an unreadable half is not counted',
     missingPrivateEntries({ readTags: emptied, readPrivateTags: [], privateUnreadable: true, previousBaseline: baseline,
-      held: groupLocalFavorites(held5) }), 0);
+      held: groupLocalFavorites(held5), mode: 'private' }), 0);
   check('...and the cycle keeps its own refusal', cycle({ unreadable: true, content: 'nip44:…' }).plan.reason,
     'private-unreadable');
 
-  // One ordinary removal elsewhere can empty a small half. Below the floor the
-  // merge's answer stands, as it does for a publish (`massRemoval`).
-  const two = held5.slice(0, MASS_REMOVAL_MIN - 1);
-  const twoClaimed = baselineFrom(groupLocalFavorites(two));
-  check(`fewer than ${MASS_REMOVAL_MIN} missing: not asked`,
-    cycle({ held: two, base: { feeds: [], items: [], privateFeeds: twoClaimed.feeds, privateItems: twoClaimed.items } })
-      .plan.reason !== 'private-missing', true);
+  // There is no floor. One removal elsewhere can empty a small half, and then
+  // this asks once too often; a floor of three dropped the last copy of one or
+  // two private favorites instead (Chad, 2026-12-20: they must never be lost).
+  const last = held5.slice(0, 1);
+  const lastClaimed = baselineFrom(groupLocalFavorites(last));
+  const lastBase = { feeds: [], items: [], privateFeeds: lastClaimed.feeds, privateItems: lastClaimed.items };
+  check('ONE missing in a private list: held too', cycle({ held: last, base: lastBase }).plan.reason, 'private-missing');
+  check('...and its answer lets the cycle through', cycle({ held: last, base: lastBase, confirm: 1 }).plan.reason, 'unchanged');
 
-  // IN A PUBLIC LIST THE FLOOR IS ONE. The merge does not drop these entries
+  // IN A PUBLIC LIST NO COUNT ANSWERS IT. The merge does not drop these entries
   // there, it adds them as new local favorites, so the publish below would
   // carry a private favorite as a plaintext tag. No count lets it through:
   // `removalConfirmed` is also the answer to 'mass-removal'.
@@ -3523,18 +3525,23 @@ section('An emptied private half does not delete what this device still holds');
     cycle({ wire: rewritten, mode: 'public', held: one, base: EMPTY_BASELINE }).plan.reason, 'publish');
 
   // A half that still holds an entry is a list somebody edited, not one that
-  // was dropped: this rule is about the EMPTY half only.
+  // was dropped: in a private list this rule is about the EMPTY half only. In a
+  // public one the entries it lacks would go out as tags, so there they count.
   const kept = [['alt', LIST_ALT], ['i', showId(F_MUSIC)]];
   check('a private half with an entry left is not this case', cycle({ privWire: kept, content: 'nip44:…' }).plan.reason
     !== 'private-missing', true);
+  const keptPub = cycle({ wire: rewritten, privWire: kept, content: 'nip44:…', mode: 'public' });
+  check('...but in a public list the four it lacks are held', [keptPub.plan.reason, keptPub.plan.removal],
+    ['private-missing', { removed: 4, total: 4 }]);
 
   // The answer. "Remove them here" approves the count shown; if more are
   // missing by then, it asks again.
   check('an answer for all five lets the cycle through', cycle({ confirm: 5 }).plan.reason, 'unchanged');
   check('an answer for fewer than are missing asks again', cycle({ confirm: 4 }).plan.reason, 'private-missing');
 
-  // "Restore them": forget the private claims, and the merge is a union.
-  const restore = cycle({ base: { feeds: [], items: [], privateFeeds: [], privateItems: [] } });
+  // "Restore them": one cycle without the private claims, and the merge is a union.
+  const all5 = groupLocalFavorites(held5);
+  const restore = cycle({ base: withoutPrivateClaims(baseline, all5) });
   check('restore: the five go back into the private half', restore.plan.reason, 'publish');
   check('...encrypted', restore.plan.encryptPrivate, true);
   check('...all five of them', (restore.plan.privateTags ?? []).filter((t) => t[0] === 'i').length, 5);
@@ -3543,6 +3550,44 @@ section('An emptied private half does not delete what this device still holds');
   // purpose, and a list that is not there at all is the create rule's.
   check('a withdrawal is not asked', cycle({ withdraw: true }).plan.reason !== 'private-missing', true);
   check('no event at all is left to the create rule', cycle({ exists: false }).plan.reason !== 'private-missing', true);
+
+  // THE CLAIMS GO, THE ENTRIES STAY, AND THE MARK MAY NOT GO WITH THE CLAIMS.
+  // "Not on Nostr" with nothing left to remove recorded an empty baseline over
+  // five held private favorites; the next load of a public list published them.
+  const none = { feeds: [], items: [], privateFeeds: [], privateItems: [] };
+  const here = privateStillHere(baseline, none, all5);
+  check('claims dropped, entries held: all five are still known as private', here.length, claimed.feeds.length + claimed.items.length);
+  const after = { ...none, privateHere: here };
+  const pub = cycle({ wire: rewritten, mode: 'public', base: after });
+  check('...so a public list asks about the five', [pub.plan.reason, pub.plan.removal, pub.plan.publish],
+    ['private-missing', { removed: 5, total: 5 }, false]);
+  check('...also when its private half does not open', cycle({ wire: rewritten, mode: 'public', base: after, unreadable: true, content: 'nip44:…' }).plan.reason, 'private-missing');
+  check('...also when there is no list yet', cycle({ exists: false, mode: 'public', base: after }).plan.reason, 'private-missing');
+  check('...and without the mark they go out as tags', cycle({ wire: rewritten, mode: 'public', base: none }).plan.tags.filter((t) => t[0] === 'i').length > 0, true);
+  const back = cycle({ base: after });
+  check('...while a private list takes them back, encrypted',
+    [back.plan.reason, (back.plan.privateTags ?? []).filter((t) => t[0] === 'i').length], ['publish', 5]);
+  check('the mark survives a second record', privateStillHere(after, none, all5), here);
+  check('...ends when a half claims the entry again', privateStillHere(after, baseline, all5), []);
+  check('...in the public half too', privateStillHere(after, { feeds: claimed.feeds, items: claimed.items }, all5), []);
+  check('...and when the entry is unfavorited', privateStillHere(after, none, EMPTY_LOCAL), []);
+  check('...but an unknown holding forgets nothing', privateStillHere(after, none, null), here);
+  check('...a legacy bare item claim ends with the pair',
+    privateStillHere({ feeds: [], items: [], privateItems: [itemId(I_A)] }, { feeds: [], items: claimed.items }, all5), []);
+
+  // The user's own answer "Public" covers what this device holds, so nothing is
+  // left to ask; an entry unfavorited here keeps its claim, or it would return.
+  const chose = withoutPrivateClaims({ ...after, privateFeeds: [showId(F_NEW)] }, all5);
+  check('an answer in the dialog drops the mark and the claims of held entries only', chose,
+    { feeds: [], items: [], privateFeeds: [showId(F_NEW)], privateItems: [] });
+  check('...and then the list goes out', cycle({ wire: rewritten, mode: 'public', base: chose }).plan.reason, 'publish');
+
+  // One count, one question: "remove them here" for the private entries does
+  // not also approve a removal of public ones in the same pass.
+  const pubFour = [F_POD, '11111111-7d4b-5f09-a1e2-6b7c8d9e0f12', '22222222-7d4b-5f09-a1e2-6b7c8d9e0f12', '33333333-7d4b-5f09-a1e2-6b7c8d9e0f12'].map(showId);
+  check('...one count does not answer two questions',
+    cycle({ held: [...held5, { id: showId(F_NEW) }], wire: [...emptied, ...pubFour.map((id) => ['i', id])],
+      base: { ...baseline, feeds: pubFour }, confirm: 5 }).plan.reason, 'mass-removal');
 
   check('a held question is not retried by a timer', favoritesReadRetryable('private-missing'), false);
 }

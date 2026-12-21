@@ -72,6 +72,7 @@ import {
   requestFavoritesSync,
   seedFavoritesMode,
   serializeFavoritesCycle,
+  storeFavoritesBaseline,
   syncPrivateRestore,
   trustedBaseline,
   recordFavoritesBaseline,
@@ -250,8 +251,7 @@ function openFavoritesWhenSignerReturns(identity: NostrIdentity): void {
  * stayed off the screen while the notice explaining their absence disappeared.
  * Passing 'user-initiated' spends exactly one prompt, under a control the user
  * pressed, and paints.
- */
-/**
+ *
  * `confirmRemoval` is the count the user approved in the "missing from your
  * list on Nostr" question (`'private-missing'`): this pass may then adopt that
  * removal, and paint a library without those entries. See
@@ -377,6 +377,11 @@ async function runHydrate(
     throw e;
   }
 
+  // The signer can hold the read for 30 s (a remote signer waiting for a tap).
+  // The store below is one account's, so after a sign-out or a switch this read
+  // is nobody's: painted, it would put this account's list into the other one's.
+  if (useApp.getState().identity?.npub !== identity.npub) return;
+
   if (!read.trustworthy) {
     // Nothing answered. Keep whatever is on screen and publish nothing — the
     // next toggle or page load retries. Silently adopting the empty result here
@@ -449,11 +454,12 @@ async function runHydrate(
   const missingNow = missingPrivateEntries({
     readTags: read.tags,
     readPrivateTags: read.privateTags,
-    privateUnreadable: read.privateUnreadable,
+    privateUnreadable: read.privateUnreadable || !read.exists,
     previousBaseline: baseline,
     held: all,
+    mode,
   });
-  const removalAnswered = confirmRemoval !== undefined && missingNow > 0 && missingNow <= confirmRemoval;
+  const removalAnswered = mode === 'private' && confirmRemoval !== undefined && missingNow > 0 && missingNow <= confirmRemoval;
   const deliberatelyEmpty = storage.favCleared.get(identity.npub);
   const merged = mergeFavoritesList({
     read: read.list,
@@ -995,7 +1001,7 @@ async function runHydrate(
  * Issue #600.
  */
 export async function keepFavoritesOnRelays(identity: NostrIdentity): Promise<void> {
-  storage.favBaseline.set(identity.npub, EMPTY_BASELINE);
+  storeFavoritesBaseline(identity.npub, EMPTY_BASELINE);
   await hydrateFavorites(identity, 'user-initiated');
 }
 
@@ -1038,25 +1044,26 @@ export function removePrivateFavoritesHere(identity: NostrIdentity, count: numbe
   return hydrateFavorites(identity, 'user-initiated', count);
 }
 
-/** Take every entry the private baseline claims off this device, then the claims. */
+/** Take every entry this device knows as private off it, then the claims. */
 function dropPrivateClaimsHere(npub: string): void {
   const b = storage.favBaseline.get(npub);
-  if (!b) return;
-  const feeds = new Set(b.privateFeeds ?? []);
-  const items = new Set(b.privateItems ?? []);
-  if (feeds.size === 0 && items.size === 0) return;
+  // One set: a feed whose guid is not a UUID is claimed among the ITEMS.
+  const known = new Set([...(b.privateFeeds ?? []), ...(b.privateItems ?? []), ...(b.privateHere ?? [])]);
+  if (known.size === 0) return;
   const s = useApp.getState();
   const favs = { ...s.favorites };
   for (const [k, f] of Object.entries(favs)) {
-    if (!f.carried && feeds.has(showId(f.podcastGuid))) delete favs[k];
+    if (!f.carried && known.has(showId(f.podcastGuid))) delete favs[k];
   }
   const eps = { ...s.favoriteEpisodes };
   for (const [k, e] of Object.entries(eps)) {
-    if (!e.carried && claimedItem(items, itemId(e.itemGuid), e.feedGuid)) delete eps[k];
+    if (!e.carried && claimedItem(known, itemId(e.itemGuid), e.feedGuid)) delete eps[k];
   }
-  s.setFavorites(favs);
-  s.setFavoriteEpisodes(eps);
-  storage.favBaseline.set(npub, { ...b, privateFeeds: [], privateItems: [] });
+  const landed = [s.setFavorites(favs), s.setFavoriteEpisodes(eps)].every(Boolean);
+  // A removal that did not reach disk is undone by the next load, and those
+  // entries must still be known as private then.
+  if (!landed) return;
+  storeFavoritesBaseline(npub, { ...storage.favBaseline.get(npub), privateFeeds: [], privateItems: [] });
 }
 
 /**
@@ -1154,7 +1161,7 @@ function installCleanupHook(identity: NostrIdentity, malformed: string[]) {
       // one remaining caller reproducing the shipped bug.
       const previous = storage.favBaseline.get(identity.npub);
       const active = baselineFrom(localFavoriteList());
-      storage.favBaseline.set(
+      storeFavoritesBaseline(
         identity.npub,
         favoritesMode(identity.npub) === 'private'
           ? { ...previous, privateFeeds: active.feeds, privateItems: active.items }

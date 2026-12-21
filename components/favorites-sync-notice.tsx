@@ -132,16 +132,15 @@ export function FavoritesSyncNotice() {
     const plural = removed === 1 ? 'favorite' : 'favorites';
     const missing = `⚠ ${removed} private ${plural} on this device ${removed === 1 ? 'is' : 'are'} no longer in your list on Nostr.`;
     const privateList = favoritesMode(identity.npub) === 'private';
-    // A public list asks from ONE entry up, a private one from three.
     const them = removed === 1 ? 'it' : 'them';
     return (
       <QuestionNotice
         message={privateList
-          ? `${missing} Another app may have removed them.`
+          ? `${missing} Another app may have removed ${them}.`
           : `${missing} Your list is public now, so ${removed === 1 ? 'it is' : 'they are'} not put back there. Switch to Private in "Your favorites" first to put ${them} back encrypted.`}
         busy={retrying}
         actions={[
-          ...(privateList ? [{ label: 'restore them', run: () => restorePrivateFavorites(identity) }] : []),
+          ...(privateList ? [{ label: `restore ${them}`, run: () => restorePrivateFavorites(identity) }] : []),
           { label: `remove ${them} here`, run: () => removePrivateFavoritesHere(identity, removed) },
         ]}
         setBusy={setRetrying}

@@ -93,10 +93,7 @@ function refusalReason(reason: Extract<FavoritesCycleOutcome, { kind: 'refused' 
       : reason === 'mass-removal'
         ? 'it would take more than half of the entries off the list, so it waits for your answer '
           + 'in the notice on the favorites page'
-        : reason === 'private-missing'
-          ? 'your list on Nostr is missing private favorites this device still has, so it waits '
-            + 'for your answer to the question about them'
-          : 'your relays did not confirm the list, so the app wrote nothing over it';
+        : 'your relays did not confirm the list, so the app wrote nothing over it';
 }
 
 /**
@@ -360,13 +357,15 @@ export function FavoritesPrivacyModal({
         // and `requestFavoritesSync`, so NOTHING EVER RETRIES. Stopping here
         // leaves the mode unrecorded, which is what keeps the retry real.
         //
-        // ONLY 'published' confirms a removal. 'unchanged' is not proof the
-        // entries are gone: the cycle plans from `trustedBaseline`, which is
-        // EMPTY when this device caches no entries while the raw baseline (what
-        // `published` counts) still names them — so it can remove nothing, find
-        // the bytes identical, and call that agreement.
+        // ONLY 'published' confirms a removal, and 'nothing-there' that there was
+        // none to make: another app took the entries off already. A bare
+        // 'unchanged' is not proof the entries are gone: the cycle plans from
+        // `trustedBaseline`, which is EMPTY when this device caches no entries
+        // while the raw baseline (what `published` counts) still names them —
+        // so it can remove nothing, find the bytes identical, and call that
+        // agreement. `withdrawThisDevice` tells the two apart.
         const out = await withdrawThisDevice(identity);
-        if (out.kind !== 'published') {
+        if (out.kind !== 'published' && out.kind !== 'nothing-there') {
           setError(
             'Could not remove your entries from Nostr just now — your relays did not '
             + 'confirm the change, so nothing was altered and your setting is unchanged. '

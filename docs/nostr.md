@@ -274,17 +274,20 @@ on this device the `'wholesale-delete'` guard held it, but stuck, behind a retry
 that reads the same list; with ONE new local favorite the planner published that
 one into an empty half and the hydrator painted 1 of N, so the device's copy was
 gone too. `missingPrivateEntries` counts the entries the baseline claims as
-private that neither half of the read names, and only when the read private half
-has no entry at all (a half with entries left is the ordinary removal case). At
-`MASS_REMOVAL_MIN` or more the planner returns `'private-missing'` before the
-paint and the notice asks. **"restore them"** (`restorePrivateFavorites`) runs
-ONE cycle whose baseline has no private claims, so the merge reads them as
-additions and encrypts them back in (nothing is stored first: a denied signature
-leaves the claims, the entries and the question), then hydrates: the held paint
-missed what the other app added, and a list that went public behind the question
-needs its new mode; **"remove them here"** (`removePrivateFavoritesHere`)
-answers `removalConfirmed` with the count, the merge drops them, and nothing is
-published, because the list on the relays already lacks them.
+private that neither half of the read names, and in a private list only when the
+read private half has no entry at all (a half with entries left is the ordinary
+removal case). From ONE missing entry the planner returns `'private-missing'`
+before the paint and the notice asks; a floor of three, as `massRemoval` has,
+dropped the last copy of one or two. **"restore them"**
+(`restorePrivateFavorites`) runs ONE cycle whose baseline has no private claims
+on what this device holds, so the merge reads those entries as additions and
+encrypts them back in (nothing is stored first: a denied signature leaves the
+claims, the entries and the question), then hydrates: the held paint missed what
+the other app added, and a list that went public behind the question needs its
+new mode. **"remove them here"** (`removePrivateFavoritesHere`) answers
+`removalConfirmed` with the count, the merge drops them, and nothing is
+published, because the list on the relays already lacks them. That count answers
+this question only, not a `'mass-removal'` in the same pass.
 
 **In a PUBLIC list the two answers change**, because the mode follows a
 `visibility: public` that the other writer stated (`seedFavoritesMode`). Every
@@ -292,19 +295,39 @@ entry this device holds then feeds the PUBLIC merge, and only the private
 baseline claims these, so the merge reads them as new local favorites. An
 ordinary cycle would publish them as plaintext `i` tags, which relays index and
 nobody can take back. So **"restore them" is not offered** (the notice says the
-list is public now and points at Private in "Your favorites";
-a cycle that settles on public ignores `restorePrivate`), and
-**"remove them here" takes the claimed entries off this device first**, with
-their private claims (`dropPrivateClaimsHere`), before the cycle runs. Pinned by
-`npm run e2e:favprivate` §6: no restore button, the removal empties the device,
-no tag for those feeds goes out, and a reload asks nothing again. **The switch to
-Private that the notice names IS the restore**: a cycle with `userChose` that
-settles on private takes the same one-cycle baseline (`puttingBack` in
-`syncFavorites`). Without it the switch was refused from three missing entries up,
-by a question that offers no restore there, and left out one or two (§8). **The floor is
-ONE there, not `MASS_REMOVAL_MIN`, and no `removalConfirmed` lets it through**:
-the floor is for a wrong guess that costs a repaint, and here it costs a
-plaintext tag (§7, and the `check:favsync` vectors beside it).
+list is public now and points at Private in "Your favorites"; a cycle that
+settles on public ignores `restorePrivate`), **"remove them here" takes the
+claimed entries off this device first**, with their private claims
+(`dropPrivateClaimsHere`), before the cycle runs, **and no `removalConfirmed`
+lets it through**. A private half that still holds other entries is no excuse
+there either, so the missing ones are counted then too. Pinned by
+`npm run e2e:favprivate` §6 and §7.
+
+**A press in the privacy dialog covers everything this device holds**
+(`coversHeld` in `syncFavorites`), in both directions. The switch to Private that
+the notice names is therefore the restore: with the old claims it was refused by
+a question that offers no restore there, or left the entries out (§8). A switch
+to Public publishes them, because that is what the dialog says. Nothing else
+does.
+
+**The app may not forget that an entry is private while it holds it
+(`privateHere`).** The claims are the only mark of privacy, and more than one
+path clears them. "Not on Nostr" from this very question was one: another app had
+taken the entries off already, so the withdrawal had nothing to publish, recorded
+an empty baseline over five held private favorites and reported a failure; the
+next load published them as tags (found by review, measured in a browser
+2026-12-21). So every baseline write goes through `storeFavoritesBaseline`, and
+`privateStillHere` moves a private claim that disappears while the entry is still
+held into `privateHere`. In a public list those are asked about like missing
+ones, whether or not the private half opened and whether or not a list exists. In
+a private list they mean nothing: the merge adds them back, encrypted. The mark
+ends when a half claims the entry again or the entry is unfavorited. Only two
+writes may bypass it: `dropBaselineIfWriteFailed`, which spreads the old value,
+and a restore from a backup, which empties the store first. And
+`withdrawThisDevice` now answers `'nothing-there'` when a trustworthy read named
+none of this device's claims, so that press ends in "Not on Nostr". The setting is
+synced, so another device's "Public" reaches this one without a press here; that
+is a question, not an answer (§10).
 
 ### Testing it without touching a real relay
 
@@ -1229,7 +1252,8 @@ reads `syncFavoritesNowDetailed`, never the bare `null`.** When the relay alread
 holds exactly these bytes, `syncFavorites` records the baseline through
 `onSynced` and returns `null` too. `syncFavoritesNowDetailed` and
 `withdrawThisDevice` answer a `FavoritesCycleOutcome` — `published`,
-`unchanged` or `refused` (with the reason) — told apart by which callback the
+`unchanged` or `refused` (with the reason), and for a withdrawal
+`nothing-there` — told apart by which callback the
 cycle called: every return path calls exactly one, or neither when it refuses
 before reading, and "unchanged" is a claim only `onSynced` may make. The switch
 half of the privacy dialog discarded the answer (full-code review 2026-11-19,

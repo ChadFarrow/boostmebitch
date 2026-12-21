@@ -13,7 +13,7 @@ import {
 } from '@/lib/favorites-audit';
 import {
   fetchFavoritesList, hydrateFavorites, publishFavoritesTags, resolvePublishRelays,
-  syncFavoritesNow, WrongSignerError,
+  storeFavoritesBaseline, syncFavoritesNow, WrongSignerError,
 } from '@/lib/nostr';
 import {
   EMPTY_PARSED, baselineOfList, checkRestore, massRemoval, parseFavoritesList, repairsProblem,
@@ -400,7 +400,7 @@ function PrivateFavoritesTool() {
       //    rewriting the public one would disown entries this device published.
       const priv = baselineOfList(f.privateList);
       const existing = storage.favBaseline.get(identity.npub);
-      storage.favBaseline.set(identity.npub, {
+      storeFavoritesBaseline(identity.npub, {
         ...existing, privateFeeds: priv.feeds, privateItems: priv.items,
       });
       // 3. One ordinary cycle.

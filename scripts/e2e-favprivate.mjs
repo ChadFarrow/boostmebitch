@@ -41,6 +41,10 @@
 //      denies that list, nothing goes out and the question is still there.
 //   9. An entry another app adds while this tab is open stays in the list after
 //      two heart presses, private and public, and after a switch to Private.
+//  10. "Not on Nostr" while the question is up: it ends there, and the entries
+//      stay known as private, so a later public setting asks. Only the user's
+//      own "Public" in the dialog publishes them.
+//  11. A sign-out while the signer holds the read: the late list is not painted.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
@@ -104,6 +108,7 @@ page.on((m) => {
 let signFails = false; // §8: the signer denies the list
 const calls = [];
 let decryptFails = false;
+let decryptHoldMs = 0; // §11: the signer waits for its user
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
@@ -118,6 +123,7 @@ page.on(async (m) => {
     }
     else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
     else if (fn === 'nip44.decrypt') {
+      if (decryptHoldMs) await wait(decryptHoldMs);
       if (decryptFails) throw new Error('user rejected');
       out = nip44.v2.decrypt(args[1], convo);
     } else err = `no such method ${fn}`;
@@ -153,13 +159,13 @@ const bootstrap = (extra = '') => `(() => { localStorage.clear(); ${SEEN_WHATS_N
   ${extra}
   return 1; })()`;
 
-/** On /favorites: "Your favorites", the mode menu, Private, and the confirmation. */
-const switchMode = async () => {
+/** On /favorites: "Your favorites", the mode menu, `label`, and the confirmation. */
+const switchMode = async (label = 'Private') => {
   await js(`document.querySelector('[data-fav-settings-open]').click()`);
   const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
   await until(`!!${TRIGGER}`, 8000);
   await js(`${TRIGGER}.click()`);
-  const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Private')`;
+  const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === ${JSON.stringify(label)})`;
   await until(`!!(${ITEM})`, 5000);
   await js(`${ITEM}.click()`);
   const OK = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Switch')`;
@@ -516,11 +522,9 @@ if (runs(6)) {
 
 // ---------------------------------------------------------------------------
 if (runs(7)) {
-  // In a private list a hold starts at three missing entries, because one or
-  // two is what an ordinary removal elsewhere looks like and the worst a wrong
-  // guess does is take them off this device. In a public list the wrong guess
-  // publishes them as plaintext tags, so ONE is enough to ask.
-  console.log('\n--- 7. Rewritten as public with ONE private favorite here: still a question ---');
+  // No floor: in a private list a wrong guess drops the last copy, in a public
+  // one it publishes a plaintext tag.
+  console.log('\n--- 7. ONE private favorite here: still a question, private list or public ---');
   const T7 = now() - 2400;
   seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS.slice(0, 1)), createdAt: T7 });
   await send('Page.navigate', { url: APP }); await wait(1500);
@@ -528,6 +532,14 @@ if (runs(7)) {
   await send('Page.navigate', { url: APP });
   check('the device claims the one, privately',
     await untilAsync(async () => (await privateClaims()) === 1, 20000), true);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], createdAt: T7 + 30 });
+  await send('Page.navigate', { url: APP });
+  check('emptied, still private: the question names the one',
+    await untilAsync(async () => /\b1 private favorite on this device is no longer/.test((await notice()) ?? ''), 20000), true);
+  console.log(`        notice: ${await notice()}`);
+  check('...and this device still holds it', await cachedFeeds(), 1);
+  await shots('question-private-list-one', QUESTION);
+
   seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], createdAt: T7 + 60 });
   const before = published.length;
   await send('Page.navigate', { url: APP });
@@ -650,6 +662,77 @@ if (runs(9)) {
   await wait(6000);
   check('mixed: a reload keeps all three in the list', wire(), { pub: [], priv: [1, 2, 5] });
   check('mixed: ...and shows them here', await cachedFeeds(), 3);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(10)) {
+  // The other thing the notice's menu offers. Another app already took the
+  // entries off, so "Also remove my entries" has nothing to publish: the press
+  // must still end in "Not on Nostr", and must not forget that what stays on
+  // this device is private.
+  console.log('\n--- 10. "Not on Nostr" while the question is up: private stays private ---');
+  const MODE = `localStorage.getItem('bmb:fav_privacy:' + ${JSON.stringify(npub)})`;
+  const goFavorites = async () => {
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    return until(`!!document.querySelector('[data-fav-settings-open]')`, 20000);
+  };
+  const asks = () => untilAsync(async () => /5 private favorites on this device are no longer/.test((await notice()) ?? ''), 20000);
+  const T10 = now() - 1200;
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS), createdAt: T10 });
+  await send('Page.navigate', { url: APP }); await wait(1000);
+  await js(bootstrap());
+  await send('Page.navigate', { url: APP });
+  check('the device claims the five, privately', await untilAsync(async () => (await privateClaims()) === 5, 20000), true);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], createdAt: T10 + 60 });
+  const before = published.length;
+  await goFavorites();
+  check('the question is on screen', await asks(), true);
+  check('"Not on Nostr" is confirmed, with "Also remove my entries" on', await switchMode('Not on Nostr'), true);
+  check('...the dialog closes, there is nothing to report', await untilAsync(async () => (await js(`[...document.querySelectorAll('[role="dialog"]')].filter((d) => !d.querySelector('[data-fav-settings]')).length`)) === 0, 15000), true);
+  check('...the setting is "Not on Nostr"', await js(MODE), 'off');
+  check('...the five stay on this device', await cachedFeeds(), 5);
+  check('...and nothing went out', published.length, before);
+
+  // The setting is synced: another device answers "Public", and this one follows
+  // it on the next load. That is not an answer about these five.
+  await js(`localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'public')`);
+  await goFavorites();
+  check('the setting turns public from elsewhere: the question is back', await asks(), true);
+  await js(`document.querySelector('[aria-label^="Unfavorite"]')?.click()`);
+  await wait(5000);
+  check('...a heart press publishes nothing either', published.length, before);
+  check('...four are left here', await cachedFeeds(), 4);
+
+  // The user's own answer in the dialog is one: "Public" is what it says.
+  await js(`localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'off')`);
+  await goFavorites(); await wait(1500);
+  check('the user switches to Public', await switchMode('Public'), true);
+  check('...and the list goes out', await untilAsync(async () => published.length > before, 15000), true);
+  check('...with the four as tags', (published.at(-1)?.tags ?? []).filter((tg) => tg[0] === 'i').length, 4);
+  await send('Page.navigate', { url: APP }); await wait(5000);
+  check('...and a reload asks nothing', await notice(), null);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(11)) {
+  console.log('\n--- 11. A sign-out while the signer holds the read: the late list is nobody\'s ---');
+  const guest = () => js(`Object.keys(JSON.parse(localStorage.getItem('bmb:favorites:guest') || '{}')).length`);
+  seed({ tags: privateList(FEEDS.slice(0, 3)), privateTags: privateList([FEEDS[3]]), createdAt: now() - 30 });
+  await send('Page.navigate', { url: APP }); await wait(1000);
+  await js(bootstrap(`localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'private');`));
+  decryptHoldMs = 7000;
+  calls.length = 0;
+  await send('Page.navigate', { url: APP });
+  check('the signer has the request', await untilAsync(async () => calls.includes('nip44.decrypt'), 15000), true);
+  const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || ''))`;
+  await js(`${TRIGGER}?.click()`);
+  const OUT = `[...document.querySelectorAll('[role="menu"] button')].find((b) => /^sign out$/i.test(b.textContent.trim()))`;
+  await until(`!!(${OUT})`, 4000);
+  await js(`${OUT}?.click()`);
+  check('the user signs out', await untilAsync(async () => (await js(`localStorage.getItem('bmb:npub')`)) === null, 4000), true);
+  await wait(9000);
+  check('the late list is not painted into the signed-out app', await guest(), 0);
+  decryptHoldMs = 0;
 }
 
 relay.close?.();

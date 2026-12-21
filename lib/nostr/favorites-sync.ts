@@ -28,6 +28,7 @@ import {
 import {
   baselineIsTrustworthy,
   baselineSawList,
+  privateStillHere,
   correctedModeFromWire,
   seedModeFromWire,
   EMPTY_BASELINE,
@@ -266,6 +267,23 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
 }
 
 /**
+ * Every baseline write that is not "this device forgets the account" goes
+ * through here, so none of them can drop the mark that an entry it still holds
+ * is private. See `privateStillHere`.
+ */
+export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): void {
+  const previous = storage.favBaseline.get(npub);
+  // The store is one account's. After a switch it cannot say what `npub` holds,
+  // so nothing is forgotten on its word.
+  const ours = useApp.getState().identity?.npub === npub;
+  const here = privateStillHere(previous, next, ours ? localFavoriteList() : null);
+  const { feeds, items, privateFeeds, privateItems } = next;
+  storage.favBaseline.set(npub, {
+    feeds, items, privateFeeds, privateItems, ...(here.length > 0 ? { privateHere: here } : {}),
+  });
+}
+
+/**
  * Agree with the relay: record what this device is now asserting, retire the
  * deliberate-clear marker, and clear the notice.
  *
@@ -282,10 +300,15 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
  * different act.
  */
 export function recordFavoritesBaseline(identity: NostrIdentity, baseline: FavoritesBaseline): void {
-  storage.favBaseline.set(identity.npub, baseline);
+  storeFavoritesBaseline(identity.npub, baseline);
   storage.favCleared.set(identity.npub, false);
   useApp.getState().setFavoritesSync('ok');
 }
+
+const claimsPrivateHalf = (npub: string): boolean => {
+  const b = storage.favBaseline.get(npub);
+  return !!(b.privateFeeds?.length || b.privateItems?.length);
+};
 
 /**
  * The sync options for one cycle, with the private half wired in.
@@ -339,7 +362,11 @@ function cycleOptionsFor(
     // request to decrypt: on Amber this refuses, parks the ciphertext, and
     // surfaces the notice with its "unlock" button. That is the intended
     // degradation, not a failure to work around here.
-    purpose: purpose ?? (mode === 'private' ? 'unattended' : undefined),
+    //
+    // One public-mode case asks too: this device still claims entries in the
+    // private half. Unopened, that half cannot say whether they are still in
+    // it, and one that is not would go out as a public tag.
+    purpose: purpose ?? (mode === 'private' || claimsPrivateHalf(identity.npub) ? 'unattended' : undefined),
   };
 }
 
@@ -516,11 +543,21 @@ export function syncFavoritesNowDetailed(
  * refuses on an untrustworthy read like every other cycle: "remove my entries"
  * is not a licence to publish over a list we could not see.
  *
- * Answers a `FavoritesCycleOutcome`: 'unchanged' means the relay already holds
- * none of this device's entries, which is a success for the person asking.
+ * Answers a `FavoritesCycleOutcome`, or 'nothing-there': the relays hold none of
+ * the entries this device claims, which is a success for the person asking. A
+ * bare 'unchanged' does not say that much, see below.
  */
-export function withdrawThisDevice(identity: NostrIdentity): Promise<FavoritesCycleOutcome> {
-  return serializeFavoritesCycle(() =>
-    observeCycle(cycleOptionsFor(identity, 'user-initiated'), withdrawFavorites),
-  );
+export function withdrawThisDevice(
+  identity: NostrIdentity,
+): Promise<FavoritesCycleOutcome | { kind: 'nothing-there' }> {
+  return serializeFavoritesCycle(async () => {
+    // Read BEFORE the cycle, which records a new one. An empty answer proves
+    // nothing: `trustedBaseline` drops the claims of a device that caches no
+    // favorites, and the cycle then finds nothing to remove.
+    const claimed = baselineSawList(trustedBaseline(identity.npub));
+    const out = await observeCycle(cycleOptionsFor(identity, 'user-initiated'), withdrawFavorites);
+    // A trustworthy read that names none of our claims: another app took them
+    // off, so the user has what the press asked for.
+    return out.kind === 'unchanged' && claimed ? { kind: 'nothing-there' } : out;
+  });
 }
