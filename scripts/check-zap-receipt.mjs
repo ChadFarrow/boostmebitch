@@ -38,6 +38,8 @@
 import {
   zapRequestTags, nip73Tags, validateSummaryRequest, summaryReceiptTemplate,
   summaryRequestTemplateFromSpec, signedZapRequest, SUMMARY_MAX_MSAT,
+  zapConfirmed,
+  zapSignerFromPayDocument,
 } from '../lib/nostr/zap-request.ts';
 import { encodeLnurl, decodeLnurl } from '../lib/v4v/lnurl-bech32.ts';
 import { bech32 } from '@scure/base';
@@ -633,6 +635,29 @@ if (!/'q',/.test(noteSrc) || !/nostr:\$\{/.test(noteSrc)) {
   // The verifier is handed in; the one reader must hand in the real one.
   if (/signedZapRequest\(e\.tags, verifyEvent\)/.test(readFileSync('lib/nostr/zap-receipt.ts', 'utf8'))) ok('zap-receipt.ts checks the signature with verifyEvent');
   else fail('lib/nostr/zap-receipt.ts does not hand verifyEvent to signedZapRequest.');
+}
+
+// WHO SIGNED a receipt: `zapSignerFromPayDocument` and `zapConfirmed`, behind both
+// totals of zaps (/npub and a live chat).
+// WHAT BREAKS: anybody can publish a receipt with any amount, so a total that does
+// not ask whose server signed it is a number a stranger can write.
+{
+  const [host, other, server, stranger] = ['a', 'b', 'c', 'd'].map((c) => c.repeat(64));
+  const doc = (o) => JSON.stringify({ tag: 'payRequest', allowsNostr: true, nostrPubkey: server, ...o });
+  eq('the key of a pay document', zapSignerFromPayDocument(doc({})), server);
+  eq('...in capitals is the same key', zapSignerFromPayDocument(doc({ nostrPubkey: server.toUpperCase() })), server);
+  for (const [name, text] of [
+    ['one that takes no zaps', doc({ allowsNostr: false })], ['one with no key', doc({ nostrPubkey: undefined })],
+    ['one whose key is an npub', doc({ nostrPubkey: 'npub1abc' })], ['an error page', '<html>'], ['null', 'null'],
+  ]) eq(`no key from ${name}`, zapSignerFromPayDocument(text), null);
+  const by = (pubkey, ...payees) => ({ pubkey, tags: payees.map((p) => ['p', p]) });
+  const known = new Map([[host, server]]);
+  eq('signed by the payee\'s server: confirmed', zapConfirmed(by(server, host), known), true);
+  eq('signed by another key: refuted', zapConfirmed(by(stranger, host), known), false);
+  eq('the key is not known: nobody can say', zapConfirmed(by(stranger, host), new Map([[host, null]])), null);
+  eq('it pays somebody this surface is not about', zapConfirmed(by(server, other), known), false);
+  eq('it names two payees', zapConfirmed(by(server, host, other), known), false);
+  eq('it names no payee', zapConfirmed(by(server), known), false);
 }
 
 console.log(failures
