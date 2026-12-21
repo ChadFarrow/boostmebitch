@@ -47,6 +47,8 @@ import {
   LEG_STOPPED_MSG,
   legLogFields,
   lnurlErrorReason,
+  needsKeysend,
+  settleMayHavePaid,
   noKeysendGap,
   noKeysendText,
   payableLeg,
@@ -934,6 +936,17 @@ console.log('\nboostOutcome');
   // `naive()`: the rule before, any leg paid.
   check('(naive) celebrates 20 of 420 sats', 20 > 0 && !boostCelebrates(20, 420), true);
 
+  console.log('\nneedsKeysend — the address decides, never the declared type');
+  check('a Lightning address labelled node needs no keysend', needsKeysend({ type: 'node', address: 'a@getalby.com' }), false);
+  check('a bare pubkey labelled lnaddress needs one', needsKeysend({ type: 'lnaddress', address: `02${'a'.repeat(64)}` }), true);
+  console.log('\nsettleMayHavePaid — a Spark settle that lost its answer is not sent again');
+  const legFailed = (error, extra = {}) => ({ recipient: { address: 'a@getalby.com' }, sats: 10, ok: false, error, ...extra });
+  for (const e of ['Failed to contact SSP', 'Failed to execute GraphQL query']) {
+    check(`Spark: "${e}" may have paid`, settleMayHavePaid([legFailed(e)], 'spark'), true);
+  }
+  check('Spark: one such leg is enough', settleMayHavePaid([legFailed('insufficient balance'), legFailed('Failed to contact SSP')], 'spark'), true);
+  check('Spark: a plain refusal did not pay', settleMayHavePaid([legFailed('insufficient balance')], 'spark'), false);
+  check('NWC: only the unanswered class', [settleMayHavePaid([legFailed('x', { indeterminate: true })], 'nwc'), settleMayHavePaid([legFailed('Failed to contact SSP')], 'nwc')].join(), 'true,false');
   console.log('\nnoKeysendGap');
   // The feed of the report: the second payee is a node pubkey that the feed
   // labels "lnaddress".

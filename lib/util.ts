@@ -4118,6 +4118,18 @@ function mayHavePaid(r: BoostResult): boolean {
   return !!r.indeterminate || code === 'timeout' || code === 'no_answer';
 }
 
+/**
+ * May a streaming settle that confirmed no leg have paid one? Its sats then stay
+ * debited (`failedRunIsRefundable`): put back, the timer sends them again.
+ *
+ * On Spark this reads the error too. The rail has no `?` state, and its SDK
+ * throws "Failed to contact SSP" after the sats went to its service. The other
+ * rails keep the narrow test, `indeterminate` alone.
+ */
+export function settleMayHavePaid(results: readonly BoostResult[], rail: string): boolean {
+  return results.some((r) => !!r.indeterminate || (rail === 'spark' && mayHavePaid(r)));
+}
+
 /** What a boost whose sats did not all arrive says about itself: `boostOutcome`. */
 export interface BoostOutcome {
   /** Sats on legs that are `ok`. Confirmed only: an unanswered leg is not in it. */
@@ -4221,19 +4233,24 @@ export function boostCelebrates(paidSats: number, totalSats: number): boolean {
 }
 
 /**
+ * Can only keysend pay this payee? One with no `@` in its address is a node
+ * pubkey. The test is the ADDRESS, never the feed's `type`: a feed can label a
+ * bare pubkey `lnaddress`, and that leg fails on every wallet, and many label a
+ * Lightning address `node`, which every wallet can pay.
+ */
+export function needsKeysend(r: Pick<ValueRecipient, 'address'>): boolean {
+  return !r.address.includes('@');
+}
+
+/**
  * What a wallet with no keysend cannot pay in this boost, or null when it can
  * pay all of it. Information before the press, never a gate.
- *
- * A payee with no `@` in its address is a node pubkey, and keysend is the only
- * way to pay one. The test is the ADDRESS, not `isLnAddressRecipient`: a feed
- * can label a bare pubkey `type="lnaddress"`, and that leg fails on every
- * wallet, so counting it as payable here would promise sats that cannot leave.
  */
 export function noKeysendGap(legs: readonly Pick<PayableLeg, 'recipients' | 'splits'>[]): { sats: number; names: string[] } | null {
   const byName = new Map<string, number>();
   for (const leg of legs) {
     leg.recipients.forEach((r, i) => {
-      if (r.address.includes('@')) return;
+      if (!needsKeysend(r)) return;
       const name = payeeLineName(r);
       byName.set(name, (byName.get(name) ?? 0) + leg.splits[i]);
     });
@@ -5588,6 +5605,23 @@ export function trackSharePct(remotePercentage: number | undefined, hostHasRecip
 }
 
 /**
+ * The feed a BOOST names for the track it pays: `remote_feed_guid` on every leg,
+ * and the note's tag.
+ *
+ * The feed the track is really in when resolution learned it (`parentFeedGuid`),
+ * else the one the show wrote. An old show can name an album by a feed guid that
+ * opens nothing today (`RENUMBERED_ALBUMS`, lib/moved-feeds.ts), and the artist's
+ * tools look the song up by what this says. Streaming's `paymentIds` reads the
+ * same field; `null` ("known unresolvable") keeps the show's guid here, as a boost
+ * always did.
+ */
+export function boostedFeedGuid(
+  split: Pick<ValueTimeSplit, 'remoteItem' | 'parentFeedGuid'> | null | undefined,
+): string | undefined {
+  return split?.parentFeedGuid ?? split?.remoteItem?.feedGuid;
+}
+
+/**
  * What a boost note says about the TRACK a boost paid — its title and artist,
  * which `boostSentence` puts in the note's one sentence, and the track's NIP-73
  * identifiers — or `null` when it says nothing.
@@ -5643,7 +5677,7 @@ function noteTrackGuid(g: string | undefined, already: string | undefined): stri
 }
 
 export function boostNoteTrack(args: {
-  split: Pick<ValueTimeSplit, 'title' | 'artist' | 'remoteItem'> | null | undefined;
+  split: Pick<ValueTimeSplit, 'title' | 'artist' | 'remoteItem' | 'parentFeedGuid'> | null | undefined;
   trackResults: Pick<BoostResult, 'ok' | 'sats'>[];
   /** The guids the note already tags as its show and its episode. */
   showGuid?: string;
@@ -5655,7 +5689,7 @@ export function boostNoteTrack(args: {
   const title = noteTrackText(split.title);
   let artist = noteTrackText(split.artist);
   if (artist.toLowerCase() === title.toLowerCase()) artist = '';
-  const feedGuid = noteTrackGuid(split.remoteItem?.feedGuid, args.showGuid);
+  const feedGuid = noteTrackGuid(boostedFeedGuid(split), args.showGuid);
   const itemGuid = noteTrackGuid(split.remoteItem?.itemGuid, args.episodeGuid);
   if (!title && !feedGuid && !itemGuid) return null;
   return {

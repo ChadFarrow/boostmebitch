@@ -501,11 +501,10 @@ try {
   const bNewest = byB.reduce((a, e) => (!a || e.created_at >= a.created_at ? e : a), null);
   t.ok('no restore replaced B\'s list on the relay: B\'s album is still in it', !!bNewest?.tags.some((x) => x[0] === 'i' && x[1] === sg(A3) && x.length === 2), JSON.stringify(bNewest?.tags));
   t.ok('…and on this device', (await bCache()).includes(A3), JSON.stringify(await bCache()));
-  // Measured 2026-12-08: the same switch can ALSO publish A's favorites INTO
-  // B's list under B's key (merged with B's own, not replacing it). That is
-  // the favorites half of the #785 switch gap (A's load lands after the
-  // switch; Chad, 2026-12-04: not fixed for favorites), not RESTORE, and the
-  // keyed tools do not cause it. Reported, not asserted.
+  // Measured 2026-12-08: the same switch could ALSO publish A's favorites INTO
+  // B's list under B's key (merged with B's own, not replacing it): A's load
+  // landed after the switch. `runHydrate` drops such a read since 2026-12-21
+  // (`e2e:favprivate` §11). Not RESTORE's, so reported here, not asserted.
   const leaked = published.slice(before).filter((e) => e.pubkey === getPublicKey(skB));
   if (leaked.length) console.log(`  note ${leaked.length} event(s) by B after the switch; B's list on this device: ${JSON.stringify(await bCache())}`);
   await shot('after-switch-desktop');
