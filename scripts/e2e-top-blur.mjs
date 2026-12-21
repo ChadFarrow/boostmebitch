@@ -37,7 +37,7 @@ const t = checker();
 for (const [file, needle] of [
   ['components/app-header.tsx', 'sticky top-0 z-20 bg-ink '],
   ['components/favorites-page.tsx', 'sticky top-[var(--app-header-h)] z-10 flex gap-1 py-1 bg-ink"'],
-  ['components/lists/episode-list.tsx', 'sm:sticky sm:top-[var(--app-header-h)] z-10 bg-ink '],
+  ['components/lists/episode-list.tsx', 'sm:sticky sm:top-[calc(var(--app-header-h)+var(--back-row-h))] z-[5] bg-ink '],
 ]) {
   const src = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
   t.ok(`${file}: the pinned bar is solid bg-ink`, src.includes(needle));
