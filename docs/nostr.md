@@ -1252,13 +1252,21 @@ word on screen is BLOCK; the list is the kind:10000 mute list below, and there i
 - **Two things a block cannot reach.** A clip whose maker hid their name carries no key. And the
   site keys sign every boost sent with no account, so blocking one hides all of those: the dialog
   says that.
+- **BLOCK needs a proven key, and the question names THAT key.** Signed in, the press puts it in a
+  signed list that other apps obey too. A broadcast is blocked by its host only when the event speaks
+  for them (`streamBlockKey`: with standing `other`, a stranger's `p` tag, it is the publisher), and a
+  zap receipt offers BLOCK only when the request inside it is signed (`zapperIsProven`): anybody can
+  publish a receipt that names somebody else. The question shows the short npub under the name,
+  because a name can be copied.
+- **A block pauses that person's broadcast** when it is what plays (`<BlockHost>`), also when the
+  block arrives late from the relays.
 - **No hydration from the list.** It comes out of localStorage, so a server-rendered page asks
   `useBlocked`, which is false until the page has hydrated.
 - IRC is not covered.
 
 ## Mutes (NIP-51 kind:10000)
 
-🚫 on a `<NoteCard>` mutes that author (the word on screen is BLOCK, see above). Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new private mutes stay on this device until the half is opened. **A private entry never goes out in clear, with any signer.** A signer that cannot encrypt in the list's cipher keeps the private entries on this device (`storage.muted.keptHere`, so a load that finds the newer relay copy keeps them too), carries the relays' private half as this device read it (`knownPrivateContent`), and publishes nothing when it does not know those bytes; the account menu says so (`mutesKeptHere`, `<MutesSyncNotice>`). Pinned by `e2e:mutes` step 6. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
+⊖ on a `<NoteCard>` mutes that author (the word on screen is BLOCK, see above). Interoperates with Damus/Amethyst/Coracle. `MuteListState` (`lib/nostr/mutes.ts`) carries parallel **public** p-tags (event tags) and **private** p-tags (an encrypted JSON tag-array in `event.content`). New mutes go private (Damus default); when the private half cannot be opened, the read path parks the raw ciphertext in `unreadablePrivateContent` and the publish path passes it through verbatim — **we never destroy private mutes set in another client** — while new private mutes stay on this device until the half is opened. **A private entry never goes out in clear, with any signer.** A signer that cannot encrypt in the list's cipher keeps the private entries on this device (`storage.muted.keptHere`, so a load that finds the newer relay copy keeps them too), carries the relays' private half as this device read it (`knownPrivateContent`), and publishes nothing when it does not know those bytes; the account menu says so (`mutesKeptHere`, `<MutesSyncNotice>`). Pinned by `e2e:mutes` step 6. Non-`p` tags (`e`, `t`, `word`) are preserved verbatim too.
 
 ### A mute list belongs to one account, and the account can change mid-wait (#785)
 

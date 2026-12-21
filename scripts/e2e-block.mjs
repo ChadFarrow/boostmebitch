@@ -15,6 +15,12 @@
 //   7. A block made signed out still hides after the sign-in, is in no published list, and an
 //      UNBLOCK of it publishes nothing.
 //   8. No BLOCK on the viewer's own note.
+// Who a block is about (`--part=who`), signed out:
+//   9. The question names the person whose key it blocks: the proven host of a broadcast that a
+//      service published, and the PUBLISHER of one that names a stranger as its host.
+//  10. A zap receipt whose request nobody signed offers no BLOCK; a signed one does.
+//  11. A block pauses that person's broadcast, and a broadcast that a blocked key published for
+//      somebody else does not play at its own address.
 //
 // Everything is on this machine: a local relay takes every relay socket of the page
 // (`outsideRelay`), and the playlists and clips are rows in a LOCAL Postgres that the script
@@ -24,6 +30,9 @@
 //     NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:5101 npm run e2e:server -- dev -p 5101
 //   COMMUNITY_DB_URL=<the same> APP_URL=http://localhost:5101 npm run e2e:block
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { schnorr } from '@noble/curves/secp256k1';
+import { sha256 } from '@noble/hashes/sha2.js';
 import pg from 'pg';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { createRelay } from './local-relay.mjs';
@@ -36,7 +45,7 @@ if (!DB_URL) { console.error('COMMUNITY_DB_URL (a LOCAL Postgres) is needed'); p
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. See the top of this file.`);
 
 const t = checker();
-// `--part=phone|desktop|in`: one part, so the three can run at the same time.
+// `--part=phone|desktop|in|who`: one part, so they can run at the same time.
 const PART = process.argv.find((a) => a.startsWith('--part='))?.slice(7);
 const section = (s) => console.log(`\n${s}`);
 const now = Math.floor(Date.now() / 1000);
@@ -100,7 +109,7 @@ const shotsDir = process.env.SHOTS_DIR;
 async function open(name) {
   const browser = await launchChrome({
     name: `block-${name}`, outsideRelay: RELAY_URL,
-    args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
+    args: ['--disable-gpu', '--autoplay-policy=no-user-gesture-required', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
   });
   const { page } = browser;
   const { send, js, jsOrThrow, until } = page;
@@ -320,6 +329,92 @@ try {
   t.ok('the account menu has Blocked accounts, with one person', await p.until(`/Blocked accounts[\\s\\S]*1 account/.test(document.querySelector('[data-menu-row="muted"]')?.innerText ?? '')`, 15000));
   t.equal('no exception and no hydration mismatch', p.errors, []);
   await p.browser.close();
+  }
+
+  if (!PART || PART === 'who') {
+  section('who a block is about');
+  const [SVC, HOSTED, MALLORY, VICTIM] = ['service', 'hosted', 'mallory', 'victim'].map((n) => key(`${n}${RUN}`));
+  for (const x of [SVC, HOSTED, MALLORY, VICTIM]) put(finalizeEvent({ kind: 0, created_at: now - 86400, tags: [], content: JSON.stringify({ name: x.name }) }, x.sk));
+  // Ten minutes of silence, so that something really plays.
+  const wav = Buffer.alloc(44 + 8000 * 600, 128);
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28);
+  wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+  const media = createServer((req, res) => {
+    const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0);
+    res.writeHead(req.headers.range ? 206 : 200, {
+      'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'access-control-allow-origin': '*', 'content-length': wav.length - from,
+      ...(req.headers.range ? { 'content-range': `bytes ${from}-${wav.length - 1}/${wav.length}` } : {}),
+    });
+    res.end(req.method === 'HEAD' ? undefined : wav.subarray(from));
+  });
+  await new Promise((r) => media.listen(0, '127.0.0.1', r));
+  const src = `http://127.0.0.1:${media.address().port}/live.wav`;
+  const cast = (by, d, host) => put(finalizeEvent({
+    kind: 30311, created_at: now - 500, content: '',
+    tags: [['d', d], ['title', `${d} cast ${RUN}`], ['status', 'live'], ['streaming', src], ['starts', String(now - 900)], ...(host ? [host] : [])],
+  }, by.sk));
+  const proof = Buffer.from(schnorr.sign(sha256(new TextEncoder().encode(`30311:${SVC.pk}:proven`)), HOSTED.sk)).toString('hex');
+  cast(SVC, 'proven', ['p', HOSTED.pk, '', 'host', proof]);
+  cast(MALLORY, 'claimed', ['p', VICTIM.pk, '', 'host']);
+  const request = (by) => finalizeEvent({ kind: 9734, created_at: now - 100, tags: [['amount', '21000'], ['a', room]], content: `zap words of ${by.name}` }, by.sk);
+  const forged = { ...request(VICTIM), content: `forged words ${RUN}` };
+  for (const r of [request(HOSTED), forged]) {
+    put(finalizeEvent({ kind: 9735, created_at: now - 90, tags: [['p', GOOD.pk], ['a', room], ['amount', '21000'], ['description', JSON.stringify(r)]], content: '' }, MALLORY.sk));
+  }
+
+  const p = await open('who');
+  await p.size(true);
+  const short = (x) => `npub1${x.npub.slice(5, 8)}`;
+  /** The question's text after a press on the BLOCK of the card or row that holds `text`. */
+  const ask = async (sel) => { await p.press(sel); await p.until('!!document.querySelector("[role=dialog]")', 5000); return p.dialog(); };
+
+  await p.go('/live');
+  t.ok('both broadcasts are listed', await p.until(`${p.has(`proven cast ${RUN}`)} && ${p.has(`claimed cast ${RUN}`)}`, 60000));
+  await wait(1500);
+  t.equal('no control on /live is about the person a stranger named', await p.js(`document.querySelectorAll('${blockSel(VICTIM)}').length`), 0);
+  let said = await ask(blockSel(HOSTED));
+  t.ok('a service\'s broadcast: the question shows the key of the host', said.includes(short(HOSTED)) && !said.includes(SVC.name), said);
+  await p.shot('who-proven-host');
+  await p.answer('cancel');
+  await wait(300);
+  said = await ask(blockSel(MALLORY));
+  t.ok('a claimed host: the question names the publisher', said.toLowerCase().includes(`block ${MALLORY.name}?`) && said.includes(short(MALLORY)), said);
+  await p.answer('cancel');
+  await wait(500); // the window steps back in the history as it closes, which would cancel the load
+
+  await p.go(`/stream/${naddr(GOOD)}`);
+  t.ok('the chat shows both zaps', await p.until(`${p.has(`zap words of ${HOSTED.name}`)} && ${p.has(`forged words ${RUN}`)}`, 60000));
+  t.equal('a signed zap offers BLOCK, a forged one does not', await p.js(`[${JSON.stringify(blockSel(HOSTED))}, ${JSON.stringify(blockSel(VICTIM))}].map((s) => document.querySelectorAll(s).length)`), [1, 0]);
+
+  const plays = `[...document.querySelectorAll('audio, video')].some((m) => !m.paused && m.currentTime > 0)`;
+  const claimed = `/stream/${nip19.naddrEncode({ kind: 30311, pubkey: MALLORY.pk, identifier: 'claimed' })}`;
+  await p.go(claimed);
+  t.ok('the claimed broadcast plays at its address', await p.until(plays, 20000));
+  // From the card, so that it goes on playing in the bar while the page behind it changes.
+  await p.go('/live');
+  await p.until(`!!document.querySelector('${blockSel(MALLORY)}')`, 60000);
+  await p.js(`(() => { const card = document.querySelector('${blockSel(MALLORY)}').parentElement; [...card.querySelectorAll('button')].find((x) => /play/i.test(x.textContent)).click(); })()`);
+  await p.until(plays, 20000);
+  await p.until(`!!document.querySelector('button[aria-label="Close fullscreen player"]')`, 10000);
+  await p.press('button[aria-label="Close fullscreen player"]');
+  await wait(1500);
+  if (!(await p.js(`location.pathname === '/live'`))) await p.js(`document.querySelector('a[href="/live"]').click()`);
+  await p.until(`!!document.querySelector('${blockSel(MALLORY)}')`, 30000);
+  await wait(500);
+  t.ok('it goes on playing in the bar', await p.js(plays));
+  await p.press(blockSel(MALLORY));
+  await wait(300);
+  t.ok('its publisher is blocked while it plays', await p.answer('block'));
+  t.ok('...and it stops', await p.until(`!(${plays})`, 5000));
+  await p.go(claimed);
+  t.ok('its address says that they are blocked, and carries UNBLOCK', await p.until(`!!document.querySelector('[data-blocked-notice="${MALLORY.pk}"]')`, 30000));
+  await p.go(`/live/${VICTIM.npub}`);
+  await wait(9000);
+  t.ok('/live/<the person they named> does not play it', !(await p.js(p.has(`claimed cast ${RUN}`))) && !(await p.js(plays)));
+  t.equal('no exception and no hydration mismatch', p.errors, []);
+  await p.browser.close();
+  media.close();
   }
 } finally {
   await cleanup();

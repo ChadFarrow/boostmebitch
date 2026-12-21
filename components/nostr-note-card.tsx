@@ -444,8 +444,8 @@ function NoteCardImpl({
   const episodeGuid = episode?.guid;
 
   const blockControl = (
-    <BlockButton pubkey={note.pubkey} name={name} className="text-muted hover:text-red-400">
-      🚫 block
+    <BlockButton pubkey={note.pubkey} name={name} className="text-muted hover:text-stop">
+      ⊖ block
     </BlockButton>
   );
 

@@ -90,7 +90,8 @@ export default function LivePage() {
         const read = await fetchLatestStreamByPubkey(pubkey);
         // Keep what a read found, even an untrusted one: a planned stream in
         // hand is still the "next up" hint.
-        if (read.stream) stream = read.stream;
+        // One that a blocked key published for this host is hidden here as on /live.
+        if (read.stream && !useApp.getState().isMuted(read.stream.pubkey)) stream = read.stream;
         believed ||= read.trustworthy;
         if (stream?.status === 'live') break; // live now — stop early
       }

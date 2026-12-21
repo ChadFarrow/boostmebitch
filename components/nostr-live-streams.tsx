@@ -7,6 +7,7 @@ import {
   resolveStreamV4V,
   shapeLiveStreams,
   streamAddrOf,
+  streamBlockKey,
   streamHostPubkey,
   liveHostShareUrl,
   streamToEpisode,
@@ -15,9 +16,9 @@ import {
   type NostrLiveStream,
   type StreamV4V,
 } from '@/lib/nostr/live-streams';
-import { fetchProfilesFor, indexedLiveStreams, LIVE_STREAM_RELAYS } from '@/lib/nostr';
+import { fetchProfilesFor, indexedLiveStreams, LIVE_STREAM_RELAYS, shortNpub } from '@/lib/nostr';
 import { keepNewestVersions } from '@/lib/nostr/live-versions';
-import type { Event } from 'nostr-tools';
+import { nip19, type Event } from 'nostr-tools';
 import { FEED_FANOUT, hasValueRecipients, mapLimit } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
@@ -428,6 +429,12 @@ function StreamCard({
 
   const displayName =
     profile?.display_name ?? profile?.name ?? stream.npub.slice(0, 12) + '…';
+  // The name and the key of BLOCK belong to ONE person: `displayName` is the
+  // publisher's, which for a streaming service's broadcast is not the host.
+  const blockKey = streamBlockKey(stream);
+  const blockProfile = blockKey === stream.pubkey ? profile : storage.profile.get(blockKey);
+  const blockName =
+    blockProfile?.display_name?.trim() || blockProfile?.name?.trim() || shortNpub(nip19.npubEncode(blockKey));
   return (
     <LiveCard
       // BOTH SLOTS, never one `??` expression over the two. `<PodcastCover>`'s
@@ -578,7 +585,7 @@ function StreamCard({
             title="Copy link to this stream"
             className={LIVE_ACTION}
           />
-          <BlockButton pubkey={streamHostPubkey(stream)} name={displayName} className={LIVE_ACTION}>
+          <BlockButton pubkey={blockKey} name={blockName} className={LIVE_ACTION}>
             <span aria-hidden>⊖</span>
           </BlockButton>
         </>

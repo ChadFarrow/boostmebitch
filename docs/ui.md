@@ -776,7 +776,7 @@ Two rows make it concrete, and both had already drifted inside a single flex con
 
 ### The deferral, written down so it is not mistaken for the rule
 
-**Three `hover:underline` links survive, in `<NoteCard>` and `<NoteEpisodeCard>`.** The author scoped the feed cards out of this pass, and the reason is real: five of these ride *every* card in a scrolling list, so a permanent underline there is a different trade from a permanent underline in a modal that holds one. The feed's action row — 💬 reply · 🔁 repost · ↗ quote · 🚫 hide · ⚡ zap — was left alone for the same reason, and each of those at least carries an emoji glyph. **New code does not inherit that exemption**; `globals.css` says so at the class.
+**Three `hover:underline` links survive, in `<NoteCard>` and `<NoteEpisodeCard>`.** The author scoped the feed cards out of this pass, and the reason is real: five of these ride *every* card in a scrolling list, so a permanent underline there is a different trade from a permanent underline in a modal that holds one. The feed's action row — 💬 reply · 🔁 repost · ↗ quote · ⊖ block · ⚡ zap — was left alone for the same reason, and each of those at least carries an emoji glyph. **New code does not inherit that exemption**; `globals.css` says so at the class.
 
 `components/boost-card.tsx`'s BoostBox link was converted, because MY BOOSTS is not the feed.
 

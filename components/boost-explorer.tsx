@@ -291,7 +291,7 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
           <h1 className="font-display text-2xl sm:text-3xl truncate">{displayName}</h1>
           <p className="font-mono text-xs text-muted truncate" title={npub}>{npub}</p>
           {/* Under the npub, not beside SHARE: two buttons leave the name one letter at 390px. */}
-          {!subjectMuted && <BlockButton pubkey={pubkey} name={displayName} className="min-h-11 sm:min-h-6 text-xs text-muted hover:text-red-400" />}
+          {!subjectMuted && <BlockButton pubkey={pubkey} name={displayName} className="min-h-11 sm:min-h-6 text-xs text-muted hover:text-stop" />}
         </div>
         <CopyLinkButton url={shareUrl} title="Copy link to this boost history" />
       </header>

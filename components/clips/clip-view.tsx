@@ -174,7 +174,7 @@ function ClipPage({ clip }: { clip: StoredClip }) {
           <BlockButton
             pubkey={clip.ownerPubkey}
             name={makerCredit(makers?.get(clip.ownerPubkey), clip.ownerName)?.name ?? 'this clip’s maker'}
-            className="self-start min-h-11 sm:min-h-6 text-xs text-muted hover:text-red-400"
+            className="self-start min-h-11 sm:min-h-6 text-xs text-muted hover:text-stop"
           />
         </div>
       </div>

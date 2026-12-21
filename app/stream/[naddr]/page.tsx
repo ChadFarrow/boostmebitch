@@ -30,10 +30,13 @@ export default function StreamPage() {
   const playerExpanded = useApp((s) => s.playerExpanded);
 
   const [status, setStatus] = useState<'loading' | 'open' | 'notfound'>('loading');
-  // The host the stream names, known once it is read. The key that PUBLISHED it can be a
-  // streaming service's own, so the block is asked about the host.
-  const [hostPk, setHostPk] = useState('');
-  const blocked = useBlocked(hostPk);
+  // Who the stream is by, known once it is read: the host it names and the key that
+  // published it, which can be a streaming service's own. A block on either one hides it,
+  // as on /live.
+  const [by, setBy] = useState({ host: '', publisher: '' });
+  const hostBlocked = useBlocked(by.host);
+  const publisherBlocked = useBlocked(by.publisher);
+  const blocked = hostBlocked || publisherBlocked;
   const wasOpen = useRef(false);
   /** This page's own path, held from its first render — `leavePlayerPage` acts
    *  only while it is the address. The router's, not `window.location`: on a
@@ -55,7 +58,11 @@ export default function StreamPage() {
     // Fast-path: a card click already played this stream (current matches), so
     // just open the player — no re-fetch. On a cold refresh `current` is null,
     // so this is skipped and the full fetch below restores the stream.
-    if (useApp.getState().current?.episode.guid === streamIdOf(pubkey, identifier)) {
+    const loaded = useApp.getState().current?.episode;
+    if (loaded?.guid === streamIdOf(pubkey, identifier)) {
+      const host = loaded.liveHostPubkey ?? pubkey;
+      setBy({ host, publisher: pubkey });
+      if (useApp.getState().isMuted(host) || useApp.getState().isMuted(pubkey)) return;
       setPlayerExpanded(true);
       setStatus('open');
       return;
@@ -74,8 +81,8 @@ export default function StreamPage() {
       if (cancelled) return;
       if (!stream) { setStatus('notfound'); return; }
       const host = streamHostPubkey(stream);
-      setHostPk(host);
-      if (useApp.getState().isMuted(host)) return;
+      setBy({ host, publisher: stream.pubkey });
+      if (useApp.getState().isMuted(host) || useApp.getState().isMuted(stream.pubkey)) return;
       play(streamToEpisode(stream, null), streamToPodcast(stream, null));
       setPlayerExpanded(true);
       setStatus('open');
@@ -132,7 +139,7 @@ export default function StreamPage() {
       >
       {blocked ? (
         <>
-          <BlockedNotice pubkey={hostPk}>You blocked this host, so their broadcast is hidden in this app.</BlockedNotice>
+          <BlockedNotice pubkey={hostBlocked ? by.host : by.publisher}>You blocked this host, so their broadcast is hidden in this app.</BlockedNotice>
           <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>
         </>
       ) : status === 'notfound' ? (

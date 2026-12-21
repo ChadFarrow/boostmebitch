@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { nip19 } from 'nostr-tools';
 import { BRANDS } from '@/lib/brand';
+import { isLiveStreamId, parseStreamId, shortNpub } from '@/lib/nostr';
 import { useApp } from '@/lib/store';
 import { ConfirmDialog } from './confirm-dialog';
 import { ModalShell } from './modal-shell';
@@ -35,12 +36,23 @@ export function BlockHost() {
   const listOpen = useApp((s) => s.blockedOpen);
   const setListOpen = useApp((s) => s.setBlockedOpen);
 
+  // A broadcast of a blocked person stops: it would go on playing in the bar, and streaming
+  // sats would go on paying them. Only when the block or what plays changes, so ▶ still works.
+  const playing = useApp((s) => s.current?.episode);
+  const blocked = useApp((s) => s.mutedPubkeys);
+  useEffect(() => {
+    const live = playing?.guid && isLiveStreamId(playing.guid) ? parseStreamId(playing.guid) : null;
+    if (!live) return;
+    if (blocked.has(live.pubkey) || blocked.has(playing?.liveHostPubkey ?? '')) useApp.getState().setPlaying(false);
+  }, [playing?.guid, playing?.liveHostPubkey, blocked]);
+
   if (ask) {
     return (
       <ConfirmDialog
         title={`Block ${ask.name}?`}
         body={(
           <>
+            <p className="font-mono text-xs text-muted" data-block-npub>{shortNpub(nip19.npubEncode(ask.pubkey))}</p>
             {SITE_KEYS.has(ask.pubkey) ? (
               <p>
                 This boost was sent without an account, so the site signed it. A block hides every
@@ -57,7 +69,7 @@ export function BlockHost() {
             ) : (
               <p>
                 You are not signed in, so the block is kept on this device only. You can unblock them
-                at the bottom of the page, under Blocked accounts.
+                under Blocked accounts, at the bottom of the home page.
               </p>
             )}
           </>
