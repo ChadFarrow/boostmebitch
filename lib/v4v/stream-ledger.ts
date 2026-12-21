@@ -234,6 +234,31 @@ export const STREAM_AMOUNT_MIN_SATS = 100;
 export const STREAM_TRACK_MIN_PLAY_MS = 30_000;
 
 /**
+ * One uninterrupted run of a payment target, per-track mode. `playedMs` is time
+ * PLAYED on it: a pause stops the count and does not reset it.
+ */
+export interface TrackRun {
+  bucket: string;
+  playedMs: number;
+  credited: boolean;
+}
+
+/**
+ * Add one tick to the current run, or start a new run at 0 when the target
+ * changed (the tick that saw the change belongs to neither run).
+ *
+ * `elapsedMs` is what `accrue` counted for the same tick: the rise of
+ * `billedMs`, so `min(wall clock, position)` and 0 while paused. The run used to
+ * be a wall-clock start time, and a pause then counted as listening: three
+ * seconds of a song, a minute of pause, and the first tick after ▶ owed the full
+ * per-track amount.
+ */
+export function advanceTrackRun(run: TrackRun | undefined, bucket: string, elapsedMs: number): TrackRun {
+  if (run?.bucket !== bucket) return { bucket, playedMs: 0, credited: false };
+  return elapsedMs > 0 ? { ...run, playedMs: run.playedMs + elapsedMs } : run;
+}
+
+/**
  * How long a bucket is immune from a SECOND per-track credit.
  *
  * Distinct from the minimum above, and both are needed. The minimum stops a
