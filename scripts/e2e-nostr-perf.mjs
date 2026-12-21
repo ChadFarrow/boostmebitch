@@ -190,7 +190,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
     return ws;
   }
   Counted.prototype = Fenced.prototype;
-  Object.assign(Counted, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3, __bmbFence: true });
+  Object.assign(Counted, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3, __bmbFence: Fenced.__bmbFence });
   window.WebSocket = Counted;
   try {
     new PerformanceObserver((l) => { for (const e of l.getEntries()) P.longtasks.push({ at: e.startTime, ms: e.duration }); }).observe({ type: 'longtask', buffered: true });

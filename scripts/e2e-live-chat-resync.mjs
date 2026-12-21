@@ -16,7 +16,7 @@
 //
 // THE CLOCK. The waits are 12 to 60 s, so the page's `setTimeout` runs those (and only
 // those) SPEED times faster, and records what was asked for. The test reads the exact
-// waits from the record and the REQs from the relay. About 40 s in all; at real speed
+// waits from the record and the REQs from the relay. About a minute in all; at real speed
 // (2026-12-20) the re-syncs came 12, 36 and 84 s after the chat opened.
 
 import { createRelay } from './local-relay.mjs';
@@ -39,8 +39,8 @@ const room = [...Array(20)].map(() => generateSecretKey());
 const addr = `30311:${hostPk}:${ADDR_D}`;
 const now = () => Math.floor(Date.now() / 1000);
 
-// Every re-sync is a kind:1311 REQ that carries `since`; the backfill and the
-// subscription carry none. One re-sync asks every live relay, and the page fence
+// Every re-sync is a kind:1311 REQ with `since` and `limit: 200`; the backfill has no
+// `since`, and a subscription has `limit: 100`. One re-sync asks every live relay, and the page fence
 // sends them all here, so a re-sync is a burst of REQs within a second.
 const resyncReqs = [];
 const roomPks = new Set(room.map((sk) => getPublicKey(sk)));
@@ -48,7 +48,7 @@ const profileReqs = []; // the filters of each kind:0 REQ that asks for any of t
 const relay = createRelay({
   port: 0, log: null, capAt: 500,
   onReq: (filters) => {
-    if (filters.some((f) => f.kinds?.includes(1311) && f.since !== undefined)) resyncReqs.push(Date.now());
+    if (filters.some((f) => f.kinds?.includes(1311) && f.since !== undefined && f.limit === 200)) resyncReqs.push(Date.now());
     if (filters.some((f) => f.kinds?.includes(0) && f.authors?.some((a) => roomPks.has(a)))) profileReqs.push(JSON.stringify(filters));
   },
 });
@@ -135,6 +135,27 @@ const burst = resyncReqs.length - n0;
 // One re-sync is one REQ per live relay; the page fence sends each to this relay.
 const perResync = resyncReqs.filter((at) => Math.abs(at - after[0]) < 1000).length;
 t.ok(`one re-sync (${burst} REQs), not two`, burst > 0 && burst === perResync, `${burst} REQs, one re-sync is ${perResync}`);
+
+console.log('--- 4. every socket drops while the wait is long: the subscriptions come back ---');
+// A new EVENT by the wire, so the relay pushes it to whoever is subscribed.
+const say = (content) => new Promise((resolve, reject) => {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`);
+  ws.onopen = () => ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 1311, created_at: now(), tags: [['a', addr]], content }, chatter)]));
+  ws.onmessage = () => { ws.close(); resolve(); };
+  ws.onerror = () => reject(new Error('the local relay did not take the event'));
+});
+await until(`window.__waits.filter((ms) => ms === 60000).length > 1`, 60_000 / SPEED + 12_000);
+relay.drop();
+await wait(16_000 / SPEED); // the drop brings the 60 s wait forward to 12 s
+await until(`window.__waits.at(-1) >= 24000`, 10_000); // a quiet re-sync since: the next is far off
+await say('pushed after the drop');
+t.ok('a line sent after the drop comes by push, with no wait for a re-sync', await until(shows('pushed after the drop'), 1500));
+
+console.log('--- 5. the network comes back: a re-sync at once ---');
+const n1 = resyncReqs.length;
+await js(`(() => { window.dispatchEvent(new Event('online')); return 1; })()`);
+await wait(700);
+t.ok('`online` makes one re-sync', resyncReqs.length - n1 === perResync, `${resyncReqs.length - n1} REQs`);
 
 await browser.close();
 relay.close?.();

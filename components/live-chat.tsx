@@ -17,6 +17,10 @@ const MAX_MESSAGES = 200;
 /** How long a new author waits for the rest of its burst before the one
  *  profile query (see the profile effect in `<LiveChat>`). */
 const PROFILE_BATCH_MS = 250;
+/** The most people one profile query names; the rest go in the next one. A single
+ *  message can mention hundreds, and a relay that refuses a query that large would
+ *  leave everybody else in it with no name. */
+const PROFILE_BATCH_MAX = 100;
 
 /**
  * Longest message the composer accepts.
@@ -157,11 +161,15 @@ export function LiveChat({ streamId }: { streamId: string }) {
     for (const m of messages) {
       if (m.kind === 9735) {
         const z = parseZapReceipt(m);
-        if (z) { consider(z.zapper); for (const pk of mentionedPubkeys(z.comment)) consider(pk); }
+        if (z) consider(z.zapper);
       } else {
         consider(m.pubkey);
-        for (const pk of mentionedPubkeys(m.content)) consider(pk);
       }
+    }
+    // The people who wrote come before the people they mention.
+    for (const m of messages) {
+      const text = m.kind === 9735 ? parseZapReceipt(m)?.comment : m.content;
+      if (text) for (const pk of mentionedPubkeys(text)) consider(pk);
     }
     if (Object.keys(seed).length) setProfiles((p) => ({ ...p, ...seed }));
     if (!toFetch.length) return;
@@ -182,10 +190,9 @@ export function LiveChat({ streamId }: { streamId: string }) {
     // than a viewer's default relays.
     pendingProfiles.current.push(...toFetch);
     if (profileTimer.current) return;
-    profileTimer.current = setTimeout(() => {
-      profileTimer.current = null;
-      const batch = pendingProfiles.current;
-      pendingProfiles.current = [];
+    const flush = () => {
+      const batch = pendingProfiles.current.splice(0, PROFILE_BATCH_MAX);
+      profileTimer.current = pendingProfiles.current.length ? setTimeout(flush, PROFILE_BATCH_MS) : null;
       if (!batch.length) return;
       fetchProfilesFor(batch, LIVE_STREAM_RELAYS).then((found) => {
         setProfiles((prev) => {
@@ -197,7 +204,8 @@ export function LiveChat({ streamId }: { streamId: string }) {
           return next;
         });
       });
-    }, PROFILE_BATCH_MS);
+    };
+    profileTimer.current = setTimeout(flush, PROFILE_BATCH_MS);
   }, [messages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-scroll to the newest message, but only if the user was already at the
