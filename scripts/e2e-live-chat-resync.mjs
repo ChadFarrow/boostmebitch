@@ -14,7 +14,10 @@
 // page's subscription never hears of it and only a re-sync can find it, which is
 // the case the backstop exists for.
 //
-// It takes about three minutes: the back-off is measured in real time.
+// THE CLOCK. The waits are 12 to 60 s, so the page's `setTimeout` runs those (and only
+// those) SPEED times faster, and records what was asked for. The test reads the exact
+// waits from the record and the REQs from the relay. About 40 s in all; at real speed
+// (2026-12-20) the re-syncs came 12, 36 and 84 s after the chat opened.
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -24,6 +27,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-too
 const APP = localAppUrl('http://127.0.0.1:4031');
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run e2e:server -- start -p 4031\`.`);
 const t = checker();
+const SPEED = 6;
 
 const ADDR_D = 'resync-live';
 const host = generateSecretKey();
@@ -62,10 +66,10 @@ for (const [i, sk] of room.entries()) {
   put(finalizeEvent({ kind: 1311, created_at: now() - 200 + i, tags: [['a', addr]], content: `hello from ${i}` }, sk));
 }
 
-/** The re-syncs so far: REQ bursts at least 2 s apart, as times in ms. */
+/** The re-syncs so far: REQ bursts at least 1 s apart, as times in ms. */
 const resyncs = () => {
   const out = [];
-  for (const at of resyncReqs) if (!out.length || at - out.at(-1) > 2000) out.push(at);
+  for (const at of resyncReqs) if (!out.length || at - out.at(-1) > 1000) out.push(at);
   return out;
 };
 
@@ -79,6 +83,13 @@ const { send, until } = page;
 const js = page.jsOrThrow;
 await send('Page.enable');
 await send('Runtime.enable');
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+  const real = window.setTimeout; const realEvery = window.setInterval;
+  window.__waits = [];
+  const fast = (ms) => (ms >= 12000 && ms <= 60000 ? ms / ${SPEED} : ms);
+  window.setTimeout = (fn, ms, ...a) => { if (ms >= 12000 && ms <= 60000) window.__waits.push(ms); return real(fn, fast(ms), ...a); };
+  window.setInterval = (fn, ms, ...a) => realEvery(fn, fast(ms), ...a);
+})();` });
 
 const naddr = nip19.naddrEncode({ kind: 30311, pubkey: hostPk, identifier: ADDR_D });
 await send('Page.navigate', { url: `${APP}/stream/${naddr}` });
@@ -96,35 +107,33 @@ const queries = new Set(profileReqs).size;
 t.ok(`the names came in at most two profile queries (${profileReqs.length} REQs)`, queries >= 1 && queries <= 2, `${queries} queries`);
 
 console.log('--- 1. a quiet room: the re-sync backs off ---');
-await wait(92_000);
-const quiet = resyncs().map((at) => Math.round((at - opened) / 1000));
-console.log(`         re-syncs at ${quiet.join(', ')} s after the chat opened`);
-// 12 s, then 24 and 48: at about 12, 36 and 84 s. The old fixed 12 s made 7.
+// 12 + 24 + 48 s of the page's clock is 14 s here; the old fixed 12 s makes seven.
+await wait(92_000 / SPEED - (Date.now() - opened));
+const quiet = resyncs().map((at) => Math.round(((at - opened) * SPEED) / 1000));
+console.log(`         re-syncs at ${quiet.join(', ')} s of the page's clock`);
 t.ok('three re-syncs in 92 s, not seven', quiet.length === 3, `got ${quiet.length}`);
-const gaps = quiet.slice(1).map((s, i) => s - quiet[i]);
-t.ok('each wait is longer than the one before', gaps.every((g, i) => i === 0 || g > gaps[i - 1]), `gaps ${gaps.join(', ')}`);
+const chatWaits = () => js(`window.__waits.filter((ms) => [12000, 24000, 48000, 60000].includes(ms))`);
+const waits = await chatWaits();
+t.ok('the waits were 12, 24, 48 and then 60 s', [12000, 24000, 48000, 60000].every((ms) => waits.includes(ms)), JSON.stringify(waits));
 
 console.log('--- 2. a message the subscription missed is found, and the cadence resets ---');
 const before = resyncs().length;
 put(finalizeEvent({ kind: 1311, created_at: now(), tags: [['a', addr]], content: 'the missed line' }, chatter));
-const putAt = Date.now();
-const found = await until(shows('the missed line'), 75_000);
-const foundAfter = Math.round((Date.now() - putAt) / 1000);
-t.ok(`the missed line shows, ${foundAfter} s after it was stored (at most the 60 s cap)`, found && foundAfter <= 62);
-const foundAt = resyncs().at(-1);
-await wait(15_000);
+const found = await until(shows('the missed line'), 75_000 / SPEED);
+t.ok('the missed line shows, within the 60 s cap', found);
+await wait(16_000 / SPEED);
 const after = resyncs();
-const next = after.length > before + 1 ? Math.round((after.at(-1) - foundAt) / 1000) : null;
-t.ok('the next re-sync comes 12 s after the one that found it', next !== null && next >= 11 && next <= 14, `next ${next}`);
+const next = after.length > before + 1 ? ((after[before + 1] - after[before]) * SPEED) / 1000 : null;
+t.ok('the next re-sync comes 12 s after the one that found it', next !== null && next >= 11 && next <= 16, `next ${next}`);
 
 console.log('--- 3. a return to the tab fires `visibilitychange` and `focus`: one re-sync ---');
-await wait(3000); // clear of the timer's own re-sync
+await wait(1500); // clear of the timer's own re-sync (the wait is 24 s now, 4 s here)
 const n0 = resyncReqs.length;
 await js(`(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); return 1; })()`);
-await wait(2500);
+await wait(700);
 const burst = resyncReqs.length - n0;
 // One re-sync is one REQ per live relay; the page fence sends each to this relay.
-const perResync = after.length ? resyncReqs.filter((at) => Math.abs(at - after[0]) < 2000).length : 0;
+const perResync = resyncReqs.filter((at) => Math.abs(at - after[0]) < 1000).length;
 t.ok(`one re-sync (${burst} REQs), not two`, burst > 0 && burst === perResync, `${burst} REQs, one re-sync is ${perResync}`);
 
 await browser.close();

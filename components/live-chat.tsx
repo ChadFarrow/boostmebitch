@@ -127,6 +127,8 @@ export function LiveChat({ streamId }: { streamId: string }) {
   const profileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
     if (profileTimer.current) clearTimeout(profileTimer.current);
+    // A handle left here would read as "a batch is waiting" after a remount.
+    profileTimer.current = null;
   }, []);
 
   // Subscribe to live chat for this stream. New streamId → fresh subscription
@@ -168,12 +170,11 @@ export function LiveChat({ streamId }: { streamId: string }) {
     // render. `fetchProfile` opens a subscription per relay, and a busy chat
     // introduces people in bursts — a room of thirty participants was thirty
     // lookups across six relays, which relays cap and silently drop, so the
-    // names that lost the race never arrived at all. Batching per render was
-    // not enough either: the backfill and the subscription deliver one message
-    // per socket frame, and React renders between frames as often as the main
-    // thread is free: a stream page opened on a room of 40 authors sent 11
-    // batches, 77 REQs over the seven live relays, for 40 profiles (measured
-    // 2026-12-20, `e2e:nostrperf`). Authors wait PROFILE_BATCH_MS
+    // names that lost the race never arrived at all. Batching per RENDER is
+    // luck: messages arrive one per socket frame, and React renders between
+    // frames as often as the main thread is free. The same room of 40 took 2
+    // queries while repeats kept the thread busy, and 11 once `subscribeLiveChat`
+    // dropped them (2026-12-20, `e2e:nostrperf`). Authors wait PROFILE_BATCH_MS
     // for the rest of their burst; the timer is a ref, not this effect's
     // cleanup, so a room that never stops talking cannot keep pushing it back.
     // The broad live-stream relay set is still what it asks: chat participants'

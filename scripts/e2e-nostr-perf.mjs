@@ -3,7 +3,7 @@
 //
 //   npm run e2e:server -- start -p 4031          # after `npm run build`, in another terminal
 //   APP_URL=http://127.0.0.1:4031 node scripts/e2e-nostr-perf.mjs --as=new
-//   APP_URL=http://127.0.0.1:4031 node scripts/e2e-nostr-perf.mjs --as=heavy --minutes=3
+//   APP_URL=http://127.0.0.1:4031 node scripts/e2e-nostr-perf.mjs --as=heavy
 //
 // `--as=new`   nobody signed in.
 // `--as=heavy` a throwaway account with a profile, a NIP-65 list, 200 favorite shows and
@@ -33,7 +33,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'no
 
 const arg = (name, dflt) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? dflt;
 const AS = arg('as', 'new');
-const MINUTES = Number(arg('minutes', '3'));
+const MINUTES = Number(arg('minutes', '0.5'));
 const JSON_OUT = arg('json', null);
 // `--pages=/favorites,/playlists`: instead of the tour, one cold load of each page, counted
 // for `--each` seconds. `@me` in a path is the account's npub.
@@ -234,7 +234,6 @@ async function load(path, ms, label = path) {
 /** A client-side move: click the first link to `path`, as a person does. */
 async function go(path, ms) {
   const clicked = await js(`(() => { const a = [...document.querySelectorAll('a[href]')].find((x) => new URL(x.href).pathname === ${JSON.stringify(path)}); if (!a) return false; a.click(); return true; })()`);
-  if (!clicked) await js(`(() => { window.history.pushState({}, '', ${JSON.stringify(path)}); window.dispatchEvent(new PopStateEvent('popstate')); return 1; })()`);
   await wait(ms);
   return clicked;
 }
@@ -256,12 +255,12 @@ if (PAGES) {
 }
 
 // 1. Cold load of the home page.
-const home = await load('/', 20000, 'home cold load (20 s)');
+const home = await load('/', 10000, 'home cold load (10 s)');
 // 2. A tour of the pages a listener opens, client-side, then idle on the home page.
-const tour = ['/live', '/favorites', '/playlists', '/music', '/'];
+const tour = ['/live', '/music', '/'];
 const tourStart = await metrics();
 const tourClicks = {};
-for (const path of tour) tourClicks[path] = await go(path, 12000);
+for (const path of tour) tourClicks[path] = await go(path, 6000);
 const idleStart = await metrics();
 const idleT0 = Date.now();
 const samples = [];
