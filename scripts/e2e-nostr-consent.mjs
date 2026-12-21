@@ -871,7 +871,7 @@ const PARTS = {
       await click(buttonWith('/^CANCEL$/', DIALOG));
       await openPosting();
       await js(`(() => { ${SWITCH}?.scrollIntoView({ block: 'center' }); return 1; })()`);
-      await shoot(`posting${sfx}`, '"Nostr settings": the new block "Also send to Nostr" with the Playlists switch (same value as the box), and the two last lines on what goes out by itself and what only at a press', '[data-menu-screen=posting]');
+      await shoot(`posting${sfx}`, '"Nostr settings": the Playlists switch (same value as the box) under Public posts, the other groups with their defaults, and the last group on what goes out only at a press', '[data-menu-screen=posting]');
       await click(SWITCH);
       t.equal(`${theme}: the switch on`, await js(`${SWITCH}?.getAttribute('aria-checked')`), 'true');
       await js(`(() => { ${SWITCH}?.scrollIntoView({ block: 'center' }); return 1; })()`);

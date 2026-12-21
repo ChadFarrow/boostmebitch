@@ -540,6 +540,7 @@ for (const [w, h] of [[320, 568], [390, 844]]) {
       await pressAt(inMenu(`[data-menu-row="${screen}"]`));
       await until(`!!${inMenu('[data-menu-back]')}`, 3000);
       await wait(250);
+      t.equal(`${w}: ${screen}: opens at its top, also from a scrolled menu`, await js(`${MENU}.scrollTop`), 0);
     }
     const m = JSON.parse(await js(`JSON.stringify((() => { const menu = ${MENU}; const r = menu.getBoundingClientRect();
       const out = [...menu.querySelectorAll('button, [role="switch"]')].filter((b) => { const q = b.getBoundingClientRect();

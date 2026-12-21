@@ -349,8 +349,11 @@ export function AccountMenu({
     const from = lastScreen.current;
     lastScreen.current = screen;
     if (!open || from === screen) return;
-    if (screen !== 'main') backRef.current?.focus();
-    else rowRefs.current[from]?.focus();
+    if (screen !== 'main') {
+      backRef.current?.focus();
+      // A screen opens at its top: focus alone scrolls only until the button shows.
+      if (menuRef.current) menuRef.current.scrollTop = 0;
+    } else rowRefs.current[from]?.focus();
   }, [screen, open]);
 
   // BOTH SIGNER SIGNALS LIVE INSIDE THE CLOSED MENU, AND THAT IS WHY NEITHER

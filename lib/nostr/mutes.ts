@@ -509,8 +509,8 @@ export function muteSaveRunning(pubkey: string): boolean {
 }
 
 /** The account left, or turned "Mute list" off. A save that has no signature yet ends here:
- *  the changes wait on this device, and an extension that never answers would else count as `muteSaveRunning` at
- *  this account's next sign-in in the same tab, which then sends nothing. */
+ *  the changes wait on this device, and an extension that never answers would else count as
+ *  `muteSaveRunning` at this account's next sign-in in the same tab, which then sends nothing. */
 export function stopMuteSave(pubkey: string): void {
   slots.get(pubkey)?.stop.abort();
 }
