@@ -46,7 +46,7 @@ import { createBoundedCache } from '@/lib/bounded-cache';
 // resolveSenderName lives in lib/brand.ts, NOT in the boost modal that owns the
 // "From" field — importing it from `components/` here would invert the v4v
 // swap-out boundary and pull a 'use client' React module into the engine.
-import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, payableValue, splitAtPosition, showStorageKey, randomId, streamAction } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, needsKeysend, payableValue, splitAtPosition, showStorageKey, randomId, streamAction } from '@/lib/util';
 import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
@@ -60,6 +60,7 @@ import { liveEndedGuid, liveTargetSnapshot, subscribeLiveTarget, type LiveTarget
 import {
   accrue,
   accruedSats,
+  advanceTrackRun,
   allocationTrackBucket,
   createLedger,
   failedRunIsRefundable,
@@ -77,6 +78,7 @@ import {
   type SplitLoadState,
   type StreamAllocation,
   type StreamLedger,
+  type TrackRun,
 } from './stream-ledger';
 
 const TICK_MS = 1_000;
@@ -150,14 +152,15 @@ interface StreamContext {
   /** Sats credited per track when `mode === 'track'`. */
   amountPerTrack: number;
   /**
-   * The current uninterrupted run of one bucket being the credited target.
+   * The current uninterrupted run of one bucket being the credited target,
+   * counted in time PLAYED (`advanceTrackRun`).
    *
    * Per-track mode fires 30 s in, not on the change itself, so "has this run
    * already paid?" cannot be answered by a time window — a five-minute song
    * would clear any window and be credited again. It needs an explicit
    * once-per-run flag, which is what `credited` is.
    */
-  run?: { bucket: string; sinceMs: number; credited: boolean };
+  run?: TrackRun;
   /**
    * Opaque id grouping every settle of ONE listen, for the `session` tag on a
    * kind:3369 receipt. Stamped by openContext rather than by the caller: `next`
@@ -357,7 +360,8 @@ function adoptLiveTarget(c: StreamContext, t: LiveTarget | null) {
 
 /**
  * Per-track mode: the current target earns the fixed amount, once, after it has
- * actually been on for `STREAM_TRACK_MIN_PLAY_MS`.
+ * actually PLAYED for `STREAM_TRACK_MIN_PLAY_MS`. `elapsedMs` is the time
+ * `accrue` counted for this tick, so a pause adds nothing.
  *
  * **Every kind of block earns** — songs and the host's own segments alike. The
  * listener chose an amount for this show, and a promo or a shoutout is the show.
@@ -386,9 +390,9 @@ function adoptLiveTarget(c: StreamContext, t: LiveTarget | null) {
 function applyTrackCredit(
   c: StreamContext,
   l: StreamLedger,
-  args: { track: string | null; allocation: StreamAllocation[]; nowMs: number; playing: boolean },
+  args: { track: string | null; allocation: StreamAllocation[]; nowMs: number; playing: boolean; elapsedMs: number },
 ): StreamLedger {
-  const { track, allocation, nowMs, playing } = args;
+  const { track, allocation, nowMs, playing, elapsedMs } = args;
   if (c.mode !== 'track') return l;
 
   // Drop the credited marker as soon as a different target is current.
@@ -402,13 +406,13 @@ function applyTrackCredit(
   }
   if (!playing) return ledgerNext;
 
-  if (c.run?.bucket !== track) c.run = { bucket: track, sinceMs: nowMs, credited: false };
-  const run = c.run;
+  const run = advanceTrackRun(c.run, track, elapsedMs);
+  c.run = run;
   const lastPaidMs = ledgerNext.creditedAt?.[track] ?? -Infinity;
   const due =
     !run.credited
     && ledgerNext.creditedRun !== track
-    && nowMs - run.sinceMs >= STREAM_TRACK_MIN_PLAY_MS
+    && run.playedMs >= STREAM_TRACK_MIN_PLAY_MS
     && nowMs - lastPaidMs >= STREAM_TRACK_CREDIT_DEBOUNCE_MS;
   if (!due) return ledgerNext;
 
@@ -1186,10 +1190,11 @@ async function runSettle(
     return;
   }
   const { value, label } = targetFor(c, bucket);
-  // Spark is BOLT11-only, so a value block of nothing but node pubkeys can
-  // never be paid from it — no amount of retrying changes that, and telling the
+  // Spark is BOLT11-only, so a value block of nothing but node pubkeys (by
+  // ADDRESS: feeds label Lightning addresses `node` too) can never be paid
+  // from it — no amount of retrying changes that, and telling the
   // user to change the rate just loops them through the same failure.
-  if (rail === 'spark' && value.recipients.every((r) => r.type === 'node')) {
+  if (rail === 'spark' && value.recipients.every(needsKeysend)) {
     refund(c, bucket, sats);
     noteFailure(
       c,
@@ -1551,6 +1556,7 @@ function tick() {
   // clears the carry. Skipping it would leave the clock fields stale, and
   // switching the unit back to per-minute mid-show would bill one enormous
   // catch-up tick for every minute spent in track mode.
+  const billedBeforeMs = ledger.billedMs;
   ledger = accrue(ledger, {
     nowMs: now,
     positionSec: st.positionSec,
@@ -1572,6 +1578,7 @@ function tick() {
     allocation,
     nowMs: now,
     playing: st.isPlaying,
+    elapsedMs: ledger.billedMs - billedBeforeMs,
   });
   ctx.lastTrack = track;
 

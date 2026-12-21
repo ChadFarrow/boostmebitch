@@ -47,6 +47,7 @@ import {
   LEG_STOPPED_MSG,
   legLogFields,
   lnurlErrorReason,
+  needsKeysend,
   noKeysendGap,
   noKeysendText,
   payableLeg,
@@ -934,6 +935,9 @@ console.log('\nboostOutcome');
   // `naive()`: the rule before, any leg paid.
   check('(naive) celebrates 20 of 420 sats', 20 > 0 && !boostCelebrates(20, 420), true);
 
+  console.log('\nneedsKeysend — the address decides, never the declared type');
+  check('a Lightning address labelled node needs no keysend', needsKeysend({ type: 'node', address: 'a@getalby.com' }), false);
+  check('a bare pubkey labelled lnaddress needs one', needsKeysend({ type: 'lnaddress', address: `02${'a'.repeat(64)}` }), true);
   console.log('\nnoKeysendGap');
   // The feed of the report: the second payee is a node pubkey that the feed
   // labels "lnaddress".

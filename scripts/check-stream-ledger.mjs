@@ -54,6 +54,7 @@
 import {
   accrue,
   accruedSats,
+  advanceTrackRun,
   allocationTrackBucket,
   clearCreditedRun,
   creditFixed,
@@ -844,6 +845,48 @@ console.log('\nper-track guard constants');
     STREAM_TRACK_CREDIT_DEBOUNCE_MS > STREAM_TRACK_MIN_PLAY_MS, true);
 }
 
+// --- advanceTrackRun: the minimum play is PLAYED time -----------------------
+// The run held a wall-clock start, so a pause counted as listening: three
+// seconds of a song, a minute of pause, and the first tick after ▶ owed the full
+// amount. The run is fed the rise of `accrue`'s own `billedMs`, driven here the
+// way `tick()` drives it.
+console.log('\nadvanceTrackRun — a pause is not play time');
+{
+  let l = createLedger('ep', T0);
+  let run;
+  let now = T0;
+  let pos = 0;
+  const tick = (wallSec, posSec, playing, bucket = 't:a:1') => {
+    now += wallSec * 1000;
+    pos += posSec;
+    const before = l.billedMs;
+    l = accrue(l, { nowMs: now, positionSec: pos, playing, ratePerMin: 0 });
+    // `applyTrackCredit` returns before the run while paused.
+    if (playing) run = advanceTrackRun(run, bucket, l.billedMs - before);
+  };
+  tick(1, 1, true);
+  check('the tick that saw the target starts at 0', run.playedMs, 0);
+  for (let i = 0; i < 3; i++) tick(1, 1, true);
+  check('three seconds of play count as three', run.playedMs, 3000);
+  for (let i = 0; i < 60; i++) tick(1, 0, false);
+  tick(1, 1, true);
+  check('a minute of pause adds nothing', run.playedMs, 4000);
+  check('…so the target is not due', run.playedMs >= STREAM_TRACK_MIN_PLAY_MS, false);
+  // A phone that freezes the page while paused runs no tick at all: the next one
+  // spans the pause and already reads as playing.
+  tick(600, 2, true);
+  check('a frozen pause with no tick adds only what played', run.playedMs, 6000);
+  // And the other direction: iOS stops timers while the audio plays on.
+  tick(24, 24, true);
+  check('a late tick over real play counts all of it', run.playedMs >= STREAM_TRACK_MIN_PLAY_MS, true);
+  run = { ...run, credited: true };
+  tick(1, 1, true);
+  check('the credited mark survives a tick', run.credited, true);
+  tick(1, 1, true, 't:b:2');
+  check('another target starts a run of its own', JSON.stringify(run),
+    JSON.stringify({ bucket: 't:b:2', playedMs: 0, credited: false }));
+}
+
 // --- the double-pay guards live on the LEDGER ------------------------------
 // THIS SECTION EXISTS BECAUSE ITS ABSENCE LET A BUG SHIP. The guards started on
 // the StreamContext, which is rebuilt on every reload, Fast Refresh and item
@@ -1323,6 +1366,11 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   check('streaming.ts never REPLACES a context\'s splits map', /\b(?:ctx|c)\.splits\s*=[^=]/.test(engine), false);
   check('the /api/value-splits fetch carries a timeout signal',
     /fetch\(`\/api\/value-splits[^`]*`,\s*\{\s*signal: AbortSignal\.timeout\(/.test(engine), true);
+  // Spark's "nobody here can be paid" refusal reads the ADDRESS: with the
+  // feed's `type`, a show whose Lightning addresses are all labelled `node`
+  // was never streamed to from Spark, while a boost to it was paid.
+  check('the Spark refusal asks needsKeysend, never the declared type',
+    /rail === 'spark' && value\.recipients\.every\(needsKeysend\)/.test(engine) && !/\.type === 'node'/.test(engine), true);
   check('tick() runs a due retry', /splitRetryDue\(ctx\.splitRetry\.nextAtMs, now, st\.isPlaying, !!ctx\.splitsLoading\)/.test(engine), true);
 }
 

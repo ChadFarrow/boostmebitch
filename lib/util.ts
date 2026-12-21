@@ -4221,19 +4221,24 @@ export function boostCelebrates(paidSats: number, totalSats: number): boolean {
 }
 
 /**
+ * Can only keysend pay this payee? One with no `@` in its address is a node
+ * pubkey. The test is the ADDRESS, never the feed's `type`: a feed can label a
+ * bare pubkey `lnaddress`, and that leg fails on every wallet, and many label a
+ * Lightning address `node`, which every wallet can pay.
+ */
+export function needsKeysend(r: Pick<ValueRecipient, 'address'>): boolean {
+  return !r.address.includes('@');
+}
+
+/**
  * What a wallet with no keysend cannot pay in this boost, or null when it can
  * pay all of it. Information before the press, never a gate.
- *
- * A payee with no `@` in its address is a node pubkey, and keysend is the only
- * way to pay one. The test is the ADDRESS, not `isLnAddressRecipient`: a feed
- * can label a bare pubkey `type="lnaddress"`, and that leg fails on every
- * wallet, so counting it as payable here would promise sats that cannot leave.
  */
 export function noKeysendGap(legs: readonly Pick<PayableLeg, 'recipients' | 'splits'>[]): { sats: number; names: string[] } | null {
   const byName = new Map<string, number>();
   for (const leg of legs) {
     leg.recipients.forEach((r, i) => {
-      if (r.address.includes('@')) return;
+      if (!needsKeysend(r)) return;
       const name = payeeLineName(r);
       byName.set(name, (byName.get(name) ?? 0) + leg.splits[i]);
     });
