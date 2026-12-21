@@ -369,6 +369,7 @@ console.log('--- 6. the signer NEVER answers: the dialog closes, a late signatur
   await js(`${sendBtn}?.click()`);
   const asking = `[...(${zapDialog}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'asking your signer…')`;
   t.ok('Send reads "asking your signer…"', await waitFor(asking, 8000), await js(`${zapDialog}?.innerText`));
+  t.equal('...and a screen reader is told the same', await js(`${zapDialog}?.querySelector('[data-zap-status]')?.textContent`), 'Asking your signer…');
   t.equal('the signer was asked', zapSignCalls.length, 1);
   await shots('zap-asking');
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });

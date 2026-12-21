@@ -333,7 +333,7 @@ export function ZapDialog({
               )}
             </div>
             <p role="status" className="sr-only" data-zap-status>
-              {state === 'busy' ? 'Paying…' : state === 'done' ? `Zapped ${amount} sats.` : ''}
+              {state === 'busy' ? (signed ? 'Paying…' : 'Asking your signer…') : state === 'done' ? `Zapped ${amount} sats.` : ''}
             </p>
           </>
         )}
