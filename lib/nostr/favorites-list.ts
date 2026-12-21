@@ -594,6 +594,17 @@ export interface FavoritesBaseline {
 export const EMPTY_BASELINE: FavoritesBaseline = { feeds: [], items: [] };
 
 /**
+ * The baseline for ONE cycle that puts private entries BACK. The merge reads
+ * "we claimed it, the list lacks it, we hold it" as another app's removal;
+ * without the claim the same entry is an addition, into whichever half the
+ * mode names. So a caller uses this ONLY when that half is the private one, and
+ * never STORES it: stored, a cycle whose signature is denied leaves the
+ * entries unclaimed, and a later public cycle would publish them.
+ */
+export const withoutPrivateClaims = (b: FavoritesBaseline): FavoritesBaseline =>
+  ({ ...b, privateFeeds: [], privateItems: [] });
+
+/**
  * The two "nothing here" values, shared so the half a caller is NOT using is
  * spelled the same way everywhere.
  *

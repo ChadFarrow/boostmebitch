@@ -277,9 +277,10 @@ gone too. `missingPrivateEntries` counts the entries the baseline claims as
 private that neither half of the read names, and only when the read private half
 has no entry at all (a half with entries left is the ordinary removal case). At
 `MASS_REMOVAL_MIN` or more the planner returns `'private-missing'` before the
-paint and the notice asks. **"restore them"** (`restorePrivateFavorites`) clears
-the private claims from the baseline, so the next cycle reads them as additions
-and encrypts them back in; **"remove them here"** (`removePrivateFavoritesHere`)
+paint and the notice asks. **"restore them"** (`restorePrivateFavorites`) runs
+ONE cycle whose baseline has no private claims, so the merge reads them as
+additions and encrypts them back in (nothing is stored first: a denied signature
+leaves the claims, the entries and the question); **"remove them here"** (`removePrivateFavoritesHere`)
 answers `removalConfirmed` with the count, the merge drops them, and nothing is
 published, because the list on the relays already lacks them.
 
@@ -290,11 +291,15 @@ baseline claims these, so the merge reads them as new local favorites. An
 ordinary cycle would publish them as plaintext `i` tags, which relays index and
 nobody can take back. So **"restore them" is not offered** (the notice says the
 list is public now and points at Private in "Your favorites";
-`restorePrivateFavorites` also returns at once outside private mode), and
+a cycle that settles on public ignores `restorePrivate`), and
 **"remove them here" takes the claimed entries off this device first**, with
 their private claims (`dropPrivateClaimsHere`), before the cycle runs. Pinned by
 `npm run e2e:favprivate` §6: no restore button, the removal empties the device,
-no tag for those feeds goes out, and a reload asks nothing again. **The floor is
+no tag for those feeds goes out, and a reload asks nothing again. **The switch to
+Private that the notice names IS the restore**: a cycle with `userChose` that
+settles on private takes the same one-cycle baseline (`puttingBack` in
+`syncFavorites`). Without it the switch was refused from three missing entries up,
+by a question that offers no restore there, and left out one or two (§8). **The floor is
 ONE there, not `MASS_REMOVAL_MIN`, and no `removalConfirmed` lets it through**:
 the floor is for a wrong guess that costs a repaint, and here it costs a
 plaintext tag (§7, and the `check:favsync` vectors beside it).

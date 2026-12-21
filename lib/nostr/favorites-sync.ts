@@ -443,6 +443,19 @@ export function syncFavoritesNow(
 }
 
 /**
+ * "Restore them": one cycle that puts the private entries an emptied half lost
+ * back into it, encrypted. The hydrator painted nothing over them, so the
+ * screen is already right and no hydrate follows. A denied signature throws
+ * and changes nothing here; a list that went public meanwhile refuses with the
+ * question in its public form. See `restorePrivate` in `SyncOptions`.
+ */
+export function restorePrivateFavorites(identity: NostrIdentity) {
+  return serializeFavoritesCycle(() =>
+    syncFavorites({ ...cycleOptionsFor(identity, 'user-initiated'), restorePrivate: true }),
+  );
+}
+
+/**
  * What one cycle a person pressed a button for actually did.
  *
  * `syncFavorites` answers `null` for TWO different things: a REFUSAL (a

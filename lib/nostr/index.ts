@@ -169,6 +169,7 @@ export {
   localFavoriteList,
   requestFavoritesSync,
   serializeFavoritesCycle,
+  restorePrivateFavorites,
   syncFavoritesNow,
   syncFavoritesNowDetailed,
   withdrawThisDevice,
@@ -203,7 +204,7 @@ export {
 
 export {
   favoriteFromPodcast, favoritesShowsResolved, hydrateFavorites, keepFavoritesOnRelays,
-  removePrivateFavoritesHere, restorePrivateFavorites, startFavoritesReadRetry,
+  removePrivateFavoritesHere, startFavoritesReadRetry,
 } from './favorites-hydrator';
 
 export {

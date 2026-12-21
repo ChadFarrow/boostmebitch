@@ -999,28 +999,6 @@ export async function keepFavoritesOnRelays(identity: NostrIdentity): Promise<vo
 }
 
 /**
- * "Restore them": the answer to "N private favorites on this device are no
- * longer in your list on Nostr" (`'private-missing'`).
- *
- * The same move as `keepFavoritesOnRelays`, narrowed to the PRIVATE claims: it
- * is those claims that make the merge read the missing entries as "removed by
- * another app". Forget them and the private merge is a union, so the entries
- * this device holds go back into the list — into the half the list's mode
- * says, by the ordinary cycle the hydrate schedules. The public claims stay,
- * so a public removal another app made is still honoured.
- */
-export async function restorePrivateFavorites(identity: NostrIdentity): Promise<void> {
-  // Only into a PRIVATE list: the cycle publishes into the half the mode names,
-  // and in a public list these entries would go out as plaintext tags. The
-  // notice offers this only in private mode; this is the backstop for a stale
-  // render, and the question stays on screen.
-  if (favoritesMode(identity.npub) !== 'private') return;
-  const b = storage.favBaseline.get(identity.npub);
-  storage.favBaseline.set(identity.npub, { ...b, privateFeeds: [], privateItems: [] });
-  await hydrateFavorites(identity, 'user-initiated');
-}
-
-/**
  * "Remove them here": the other answer. The list on Nostr already lacks them,
  * so nothing is published for this; the hydrate adopts the removal and paints
  * this device's library without them. `count` is the number the question

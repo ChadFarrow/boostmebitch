@@ -36,6 +36,9 @@
 //      published. "remove them here" takes them off this device, with no tag.
 //   7. The same with ONE private favorite here: still a question. A private
 //      list asks from three; here a wrong guess publishes, so one is enough.
+//   8. What the notice of 6 and 7 tells the user to do: "Switch to Private". It
+//      puts the entries back ENCRYPTED, for one and for five. When the signer
+//      denies that list, nothing goes out and the question is still there.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
@@ -96,6 +99,7 @@ page.on((m) => {
 
 // The extension stand-in. `decryptFails` makes every decrypt throw, as a
 // signer that refused or lost its background would.
+let signFails = false; // §8: the signer denies the list
 const calls = [];
 let decryptFails = false;
 await send('Runtime.addBinding', { name: 'bmbSigner' });
@@ -106,7 +110,10 @@ page.on(async (m) => {
   let out, err = null;
   try {
     if (fn === 'getPublicKey') out = pk;
-    else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
+    else if (fn === 'signEvent') {
+      if (signFails) throw new Error('user rejected');
+      out = finalizeEvent(args[0], sk);
+    }
     else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
     else if (fn === 'nip44.decrypt') {
       if (decryptFails) throw new Error('user rejected');
@@ -225,6 +232,16 @@ if (runs(1)) {
   await wait(4000); // longer than the publish debounce
   check('nothing was published over the question', published.length, before);
   await shots('question-private-list', QUESTION);
+
+  // "restore them", and the signer DENIES the list: nothing stored changes, so
+  // the question stays and a later cycle has nothing new to publish.
+  signFails = true;
+  check('"restore them" is pressed, and the signer denies it', await press('restore them'), true);
+  await wait(4000);
+  check('...nothing went out', published.length, before);
+  check('...the claims and the entries are still here', [await privateClaims(), await cachedFeeds()], [5, 5]);
+  check('...and so is the question', /no longer in your list/.test((await notice()) ?? ''), true);
+  signFails = false;
 
   // "restore them": back into the encrypted half.
   check('"restore them" is offered first', await press('restore them'), true);
@@ -496,6 +513,66 @@ if (runs(7)) {
   check('...and this device lets it go', await untilAsync(async () => (await cachedFeeds()) === 0, 15000), true);
   await wait(4000);
   check('...with no tag for it', tagged(), 0);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(8)) {
+  console.log('\n--- 8. "Switch to Private" puts them back encrypted ---');
+  const lastPrivate = () => {
+    const e = published.at(-1);
+    return e?.content ? JSON.parse(nip44.v2.decrypt(e.content, convo)).filter((tg) => tg[0] === 'i').length : 0;
+  };
+  /** The mode menu of "Your favorites", then the confirmation's own button. */
+  const switchToPrivate = async () => {
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    await until(`!!document.querySelector('[data-fav-settings-open]')`, 20000);
+    await untilAsync(async () => /no longer in your list on Nostr/.test((await notice()) ?? ''), 20000);
+    await js(`document.querySelector('[data-fav-settings-open]').click()`);
+    const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
+    await until(`!!${TRIGGER}`, 8000);
+    await js(`${TRIGGER}.click()`);
+    const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Private')`;
+    await until(`!!(${ITEM})`, 5000);
+    await js(`${ITEM}.click()`);
+    const OK = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Switch')`;
+    const up = await until(`!!(${OK})`, 5000);
+    await js(`${OK}?.click()`);
+    return up;
+  };
+  const alert = () => js(`[...document.querySelectorAll('[role="dialog"] [role="alert"]')].map((e) => e.textContent.trim()).join(' | ')`);
+  let T8 = now() - 1800;
+  for (const n of [5, 1]) {
+    const ids = FEEDS.slice(0, n);
+    signFails = false;
+    seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(ids), createdAt: T8 });
+    await send('Page.navigate', { url: APP }); await wait(1000);
+    await js(bootstrap(`localStorage.setItem('bmb:fav_private_optin', '1');`));
+    await send('Page.navigate', { url: APP });
+    check(`${n}: the device claims them, privately`, await untilAsync(async () => (await privateClaims()) === n, 20000), true);
+    seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], createdAt: T8 + 60 });
+    T8 += 600;
+    const before = published.length;
+    if (n === 5) {
+      signFails = true;
+      check('5: the switch is confirmed, and the signer DENIES the list', await switchToPrivate(), true);
+      check('5: ...the dialog says it did not go through', await untilAsync(async () => (await alert()) !== '', 15000), true);
+      console.log(`        alert: ${await alert()}`);
+      check('5: ...nothing went out', published.length, before);
+      check('5: ...this device still holds them, and still claims them', [await cachedFeeds(), await privateClaims()], [5, 5]);
+      signFails = false;
+    }
+    check(`${n}: the switch is confirmed`, await switchToPrivate(), true);
+    check(`${n}: the list goes out`, await untilAsync(async () => published.length > before, 15000), true);
+    console.log(`        alert: ${await alert()}`);
+    check(`${n}: ...with all of them in the ENCRYPTED half`, lastPrivate(), n);
+    check(`${n}: ...and none as a tag`, published.slice(before).flatMap((e) => e.tags).filter((tg) => tg[0] === 'i').length, 0);
+    check(`${n}: ...the list says private`, published.at(-1)?.tags.find((tg) => tg[0] === 'visibility')?.[1], 'private');
+    await wait(3000);
+    check(`${n}: this device still holds them`, await cachedFeeds(), n);
+    await send('Page.navigate', { url: APP }); await wait(5000);
+    check(`${n}: a reload asks nothing`, await notice(), null);
+    check(`${n}: ...and still holds them`, await cachedFeeds(), n);
+  }
 }
 
 relay.close?.();

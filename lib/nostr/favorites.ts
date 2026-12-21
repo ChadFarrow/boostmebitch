@@ -19,9 +19,11 @@ import {
   effectiveListMode,
   foldHalves,
   mergeFavoritesList,
+  missingPrivateEntries,
   nextCreatedAt,
   parseFavoritesList,
   planFavoritesPublish,
+  withoutPrivateClaims,
   type FavoritesBaseline,
   type FavoritesPrivacy,
   type LocalList,
@@ -483,6 +485,12 @@ export interface SyncOptions {
    * (`'mass-removal'`) and nothing is signed. Issue #600.
    */
   confirmRemoval?: number;
+  /**
+   * "Restore them", the answer to `'private-missing'`: private entries that the
+   * list lost go back into the encrypted half. Honoured only when this cycle
+   * settles on private; otherwise the question stands. Never a stored state.
+   */
+  restorePrivate?: boolean;
 }
 
 /**
@@ -585,7 +593,24 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   const publicLocal = opts.withdraw || mode === 'private' ? EMPTY_LOCAL : all;
   const privateLocal = opts.withdraw || mode !== 'private' ? EMPTY_LOCAL : all;
 
-  const baseline = opts.baseline();
+  const trusted = opts.baseline();
+  // PUTTING BACK WHAT AN EMPTIED PRIVATE HALF LOST. Two presses ask for it:
+  // "restore them", and a switch to Private, which is what the notice of a
+  // public list tells the user to do. With the old private claims the merge
+  // reads those entries as removed elsewhere, so from three up the switch was
+  // refused by a question that offers no restore there, and below that it left
+  // them out. Decided on the mode THIS READ settled, because another app can
+  // state the list public between the question and the press; and for this
+  // cycle only, so a denied signature leaves the claims and the question.
+  const puttingBack = mode === 'private' && !opts.withdraw && !!(opts.restorePrivate || opts.userChose)
+    && missingPrivateEntries({
+      readTags: read.tags,
+      readPrivateTags: read.privateTags,
+      privateUnreadable: read.privateUnreadable,
+      previousBaseline: trusted,
+      held: all,
+    }) > 0;
+  const baseline = puttingBack ? withoutPrivateClaims(trusted) : trusted;
   const merged = mergeFavoritesList({
     read: read.list,
     local: publicLocal,
