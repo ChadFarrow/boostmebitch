@@ -690,6 +690,7 @@ export function streamToEpisode(
     liveStatus: stream.status === 'planned' ? 'pending' : stream.status,
     liveStartTime: stream.startsAt,
     liveHostPubkey: streamHostPubkey(stream),
+    livePayeePubkeys: stream.payees.map((p) => p.pubkey),
     value: v4v?.value ?? null,
     liveValueState: !v4v ? 'pending' : v4v.value || v4v.trustworthy ? undefined : 'unread',
   };
