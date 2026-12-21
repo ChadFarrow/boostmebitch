@@ -112,6 +112,9 @@ export const subscribeNostrSettings = nostrSettingsObservable.subscribe;
 export type NostrSyncId = 'mutes' | 'settings';
 /** The fields of the synced app settings, by name (`storage.settingsWaiting`). */
 export type SyncedSettingsField = 'railPref' | 'favPrivacy';
+/** A change of one field that has not gone out: when (unix seconds), and the value before it. */
+export interface WaitingSetting { at: number; was: string | null }
+export type WaitingSettings = Partial<Record<SyncedSettingsField, WaitingSetting>>;
 
 const KEYS = {
   npub: 'bmb:npub',
@@ -130,7 +133,7 @@ const KEYS = {
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
   nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
-  settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — string[] of app-settings fields changed on this device while "App settings" was off. The backup on Nostr is OLDER than these, so a read must not write over them. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
+  settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that have not gone out ("App settings" was off, or its copy was not read yet). `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
@@ -1907,22 +1910,34 @@ export const storage = {
     },
   },
   /**
-   * The app-settings fields this account changed here while "App settings" was off. The
-   * backup on Nostr is older than each of them, so `applySyncedSettings` skips them, and
-   * they go out once the switch is on (`hydrateSettings`).
+   * The app-settings fields this account changed here that have not gone out: "App settings"
+   * was off, or the copy on Nostr was not read yet. They go out after that read
+   * (`hydrateSettings`), unless another device changed the same field later.
    */
   settingsWaiting: {
-    get: (npub: string): SyncedSettingsField[] => {
+    get: (npub: string): WaitingSettings => {
+      const out: WaitingSettings = {};
       try {
-        const v: unknown = JSON.parse(safeGet(`${KEYS.settingsWaitingPrefix}:${npub}`) ?? '[]');
-        return Array.isArray(v) ? v.filter((x): x is SyncedSettingsField => x === 'railPref' || x === 'favPrivacy') : [];
-      } catch {
-        return [];
-      }
+        const v = JSON.parse(safeGet(`${KEYS.settingsWaitingPrefix}:${npub}`) ?? '{}') as Record<string, Partial<WaitingSetting> | undefined>;
+        for (const f of ['railPref', 'favPrivacy'] as const) {
+          const x = v?.[f];
+          if (x && typeof x.at === 'number') out[f] = { at: x.at, was: typeof x.was === 'string' ? x.was : null };
+        }
+      } catch { /* none */ }
+      return out;
     },
-    add: (npub: string, fields: SyncedSettingsField[]): boolean =>
-      safeSet(`${KEYS.settingsWaitingPrefix}:${npub}`, JSON.stringify([...new Set([...storage.settingsWaiting.get(npub), ...fields])])),
-    clear: (npub: string): void => safeRemove(`${KEYS.settingsWaitingPrefix}:${npub}`),
+    any: (npub: string): boolean => Object.keys(storage.settingsWaiting.get(npub)).length > 0,
+    /** A second change keeps the FIRST `was`: that is the value the copy on Nostr may hold. */
+    add: (npub: string, field: SyncedSettingsField, was: string | null): void => {
+      const all = storage.settingsWaiting.get(npub);
+      all[field] = { at: Math.floor(Date.now() / 1000), was: all[field] ? all[field].was : was };
+      storage.settingsWaiting.set(npub, all);
+    },
+    set: (npub: string, all: WaitingSettings): void => {
+      const key = `${KEYS.settingsWaitingPrefix}:${npub}`;
+      if (Object.keys(all).length) safeSet(key, JSON.stringify(all)); else safeRemove(key);
+      nostrSettingsObservable.notify();
+    },
   },
   /**
    * Whether a finished listen also publishes a kind:33369 running total.

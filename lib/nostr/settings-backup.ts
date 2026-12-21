@@ -15,7 +15,7 @@
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
 import { escapeJsonForAmber } from './amber-safe-text';
 import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
-import { fetchLatestEvent, fetchLatestEventDetailed } from './event-queries';
+import { fetchLatestEventDetailed } from './event-queries';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { requireNip44, getNip44, decryptWithTimeout, unattendedDecryptOk, type DecryptPurpose } from './signer';
 import { createScheduledPublish } from './debounced-publish';
@@ -99,19 +99,30 @@ function localSettings(npub: string): SyncedSettings {
  *
  * `privacyBefore` is this device's favorites setting from BEFORE the fetch. A
  * remote signer can hold that decrypt while the user answers in the dialog; a
- * setting that changed meanwhile is newer than the backup, so it stays. So does a
- * field changed here while the switch was off (`storage.settingsWaiting`): the backup
- * never heard of it.
+ * setting that changed meanwhile is newer than the backup, so it stays.
+ *
+ * `copyAt` is the date of the copy. A field changed here that still waits
+ * (`storage.settingsWaiting`) stays too, unless another device changed the same field
+ * later: the copy is newer than the change AND no longer holds the value from before it.
+ * The date alone is not enough, because one date covers every field: another wallet on the
+ * phone makes the copy newer without a word about the favorites.
  */
 export function applySyncedSettings(
   npub: string,
   settings: SyncedSettings | null,
+  copyAt: number,
   privacyBefore: FavoritesPrivacy | null,
 ): void {
   if (!settings) return;
-  const newerHere = storage.settingsWaiting.get(npub);
-  if (settings.railPref && !newerHere.includes('railPref')) storage.railPref.set(settings.railPref);
-  if (settings.favPrivacy && !newerHere.includes('favPrivacy') && storage.favPrivacy.get(npub) === privacyBefore) {
+  const waiting = storage.settingsWaiting.get(npub);
+  const take = (field: SyncedSettingsField) => {
+    const mine = waiting[field];
+    if (!settings[field] || (mine && (copyAt <= mine.at || settings[field] === mine.was))) return false;
+    if (mine) { delete waiting[field]; storage.settingsWaiting.set(npub, waiting); }
+    return true;
+  };
+  if (settings.railPref && take('railPref')) storage.railPref.set(settings.railPref);
+  if (settings.favPrivacy && storage.favPrivacy.get(npub) === privacyBefore && take('favPrivacy')) {
     storage.favPrivacy.set(npub, settings.favPrivacy);
   }
 }
@@ -124,25 +135,10 @@ const readSettingsEvent = (identity: NostrIdentity) => fetchLatestEventDetailed(
   { pubkey: identity.pubkey, kinds: [SETTINGS_KIND], dTag: SETTINGS_D_TAG },
 );
 
-async function noCopyOnNostr(identity: NostrIdentity): Promise<boolean> {
-  const { event, trustworthy } = await readSettingsEvent(identity).catch(() => ({ event: null, trustworthy: false }));
-  return trustworthy && !event?.content;
-}
-
-/** Decrypt the user's synced settings, or null if none exist / unreadable. */
-export async function fetchSettings(
-  identity: NostrIdentity,
-  purpose: DecryptPurpose,
-): Promise<SyncedSettings | null> {
-  const event = await fetchLatestEvent(
-    backupReadRelays(identity),
-    { kinds: [SETTINGS_KIND], authors: [identity.pubkey], '#d': [SETTINGS_D_TAG], limit: 1 },
-    FEED_QUERY_MAX_WAIT_MS,
-  );
-  if (!event || !event.content) return null;
-  if (!syncOn(identity.npub)) return null; // turned off while the relays were asked: no decrypt request
+/** Open the settings in one event, or null when the signer says no, is silent, or cannot. */
+async function openSettings(identity: NostrIdentity, content: string, purpose: DecryptPurpose): Promise<SyncedSettings | null> {
   try {
-    const parsed = JSON.parse(await decryptWithTimeout(identity.pubkey, event.content, purpose));
+    const parsed = JSON.parse(await decryptWithTimeout(identity.pubkey, content, purpose));
     return {
       railPref: isRail(parsed?.railPref) ? parsed.railPref : undefined,
       favPrivacy: isPrivacy(parsed?.favPrivacy) ? parsed.favPrivacy : undefined,
@@ -158,24 +154,50 @@ export async function fetchSettings(
  * switch off it does nothing at all, and it resolves at once, so whoever waits for it (a
  * new device's favorites) goes on. Never rejects.
  *
- * A remote signer and Amber are not asked to open the backup by themselves
- * (`unattendedDecryptOk`), so there only the second half runs.
+ * **It sends only over a copy it KNOWS**: one it opened, or none because the relays
+ * answered so. A publish is this device's whole view, and after a time with the switch off
+ * that view is old: sent over a copy nobody answered for, it would set a favorites choice
+ * of "private" back to "public" on every other device. What could not go out keeps waiting,
+ * and the row says so.
  *
- * `turnedOn`: the person pressed the switch now. Where the relays answered and hold no copy
- * (REMOVE FROM NOSTR), this device's own goes out, as the switch says. A load never does that.
+ * A remote signer and Amber are not asked to open the backup by themselves
+ * (`unattendedDecryptOk`), so a load does nothing there. The press on the switch asks them,
+ * and only when a change waits here.
+ *
+ * `turnedOn`: the person pressed the switch now. Where the relays hold no copy (REMOVE FROM
+ * NOSTR), this device's own goes out, as the switch says. A load never does that.
  */
 export async function hydrateSettings(identity: NostrIdentity, turnedOn = false): Promise<void> {
   const { npub } = identity;
-  if (!syncOn(npub)) return;
-  if (unattendedDecryptOk()) {
-    const privacyBefore = storage.favPrivacy.get(npub);
-    const read = await fetchSettings(identity, 'unattended').catch(() => null);
+  const mayOpen = unattendedDecryptOk();
+  if (!syncOn(npub) || !(mayOpen || turnedOn)) return;
+  const privacyBefore = storage.favPrivacy.get(npub);
+  const waits = () => storage.settingsWaiting.any(npub);
+  const { event, trustworthy } = await readSettingsEvent(identity).catch(() => ({ event: null, trustworthy: false }));
+  if (!syncOn(npub)) return; // turned off while the relays were asked: no decrypt request
+  let known = trustworthy && !event?.content;
+  if (event?.content && (mayOpen || waits())) {
+    const read = await openSettings(identity, event.content, turnedOn ? 'user-initiated' : 'unattended');
     if (!syncOn(npub)) return;
-    applySyncedSettings(npub, read, privacyBefore);
+    applySyncedSettings(npub, read, event.created_at, privacyBefore);
+    known = trustworthy && read !== null;
   }
-  const owed = storage.settingsWaiting.get(npub).length > 0 || (turnedOn && await noCopyOnNostr(identity));
-  if (!owed || !syncOn(npub) || !getNip44() || !Object.keys(localSettings(npub)).length) return;
+  if (!known || !(waits() || (turnedOn && !event?.content))) return;
+  if (!getNip44() || !Object.keys(localSettings(npub)).length) return;
   scheduleSettings(() => publishSettings(identity, {}));
+}
+
+/**
+ * May a setting that changed on this device go out now? When not, it waits: the switch is
+ * off, or an older change still waits for its read. `was`: its value before.
+ */
+function maySendNow(identity: NostrIdentity, field: SyncedSettingsField, was: string | null): boolean {
+  const { npub } = identity;
+  const on = syncOn(npub);
+  if (on && !storage.settingsWaiting.any(npub)) return true;
+  storage.settingsWaiting.add(npub, field, was);
+  if (on) void hydrateSettings(identity);
+  return false;
 }
 
 /**
@@ -185,19 +207,23 @@ export async function hydrateSettings(identity: NostrIdentity, turnedOn = false)
  * A caller that sends only its own field replaces the event with that field
  * alone, which un-sets every other one on every other device.
  *
- * With the switch off nothing is asked and nothing goes out; `patch` then waits here.
+ * With the switch off nothing is asked and nothing goes out; `patch` then waits here, with
+ * `was`, the values before it.
  */
 export async function publishSettings(
   identity: NostrIdentity,
   patch: SyncedSettings,
+  was: SyncedSettings = {},
 ): Promise<void> {
   const { npub } = identity;
   const stopped = () => {
     if (syncOn(npub)) return false;
-    storage.settingsWaiting.add(npub, Object.keys(patch) as SyncedSettingsField[]);
+    for (const f of Object.keys(patch) as SyncedSettingsField[]) storage.settingsWaiting.add(npub, f, was[f] ?? null);
     return true;
   };
   if (stopped()) return;
+  const waiting = () => JSON.stringify(storage.settingsWaiting.get(npub));
+  const sent = waiting();
   const settings = { ...localSettings(npub), ...patch };
   // `senderName` is typed by the user, so a `?` in it would truncate the
   // request inside Amber's URI parser; `\u003f` is the same JSON to the reader
@@ -220,7 +246,8 @@ export async function publishSettings(
     resolvePublishRelays(identity),
     { owner: identity.pubkey, beforePublish },
   );
-  if (note.acceptedRelays.length && syncOn(npub)) storage.settingsWaiting.clear(npub);
+  // Nothing waits any more, unless something changed again while this was on its way.
+  if (note.acceptedRelays.length && syncOn(npub) && waiting() === sent) storage.settingsWaiting.set(npub, {});
 }
 
 /** How long REMOVE FROM NOSTR waits for a signer that does not answer. */
@@ -237,6 +264,8 @@ const REMOVE_WAIT_MS = 120_000;
 export async function removeSettingsFromNostr(identity: NostrIdentity): Promise<PublishedNote | null> {
   const { event, trustworthy } = await readSettingsEvent(identity);
   if (trustworthy && !event?.content) return null;
+  // Turned on again while the signer held the request: the copy is wanted after all.
+  const beforePublish = async () => { if (syncOn(identity.npub)) throw new SignStoppedError(); };
   return assertPublished(
     await signAndPublish(
       {
@@ -246,7 +275,7 @@ export async function removeSettingsFromNostr(identity: NostrIdentity): Promise<
         content: '',
       },
       resolvePublishRelays(identity),
-      { owner: identity.pubkey, signal: AbortSignal.timeout(REMOVE_WAIT_MS) },
+      { owner: identity.pubkey, signal: AbortSignal.timeout(REMOVE_WAIT_MS), beforePublish },
     ),
     'app settings removal',
   );
@@ -261,12 +290,11 @@ const scheduleSettings = createScheduledPublish('settings');
  * is unchanged, signed out, or the signer can't encrypt.
  */
 export function recordLastRail(rail: RailPref, identity: NostrIdentity | null): void {
-  const changed = storage.railPref.get() !== rail;
+  const previous = storage.railPref.get();
   storage.railPref.set(rail);
-  if (!changed || !identity) return;
-  if (!syncOn(identity.npub)) { storage.settingsWaiting.add(identity.npub, ['railPref']); return; }
-  if (!getNip44()) return;
-  scheduleSettings(() => publishSettings(identity, { railPref: rail }));
+  if (previous === rail || !identity) return;
+  if (!maySendNow(identity, 'railPref', previous) || !getNip44()) return;
+  scheduleSettings(() => publishSettings(identity, { railPref: rail }, { railPref: previous ?? undefined }));
 }
 
 const scheduleFavPrivacy = createScheduledPublish('fav-privacy');
@@ -298,9 +326,10 @@ export function recordFavoritesPrivacy(
     else storage.favPrivacy.clear(npub);
     return false;
   }
-  if (!syncOn(npub)) storage.settingsWaiting.add(npub, ['favPrivacy']);
-  else if (identity && identity.npub === npub && getNip44()) {
-    scheduleFavPrivacy(() => publishSettings(identity, { favPrivacy: privacy }));
+  if (!identity || identity.npub !== npub) {
+    if (!syncOn(npub)) storage.settingsWaiting.add(npub, 'favPrivacy', previous);
+  } else if (maySendNow(identity, 'favPrivacy', previous) && getNip44()) {
+    scheduleFavPrivacy(() => publishSettings(identity, { favPrivacy: privacy }, { favPrivacy: previous ?? undefined }));
   }
   return true;
 }

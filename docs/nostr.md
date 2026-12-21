@@ -2530,9 +2530,16 @@ account menu"). Two switches stop what the app does BY ITSELF, each per account 
   `SignStoppedError`, which says nothing, because nothing went wrong.
 - **A change made while it is off waits on this device and goes out when it is on again**, after a
   read: mutes in `storage.muted.edits` through the usual `reconcileMutes` / `saveMuteList` path, so
-  names that another app added meanwhile stay; settings as the names in `storage.settingsWaiting`.
-  **`applySyncedSettings` skips a field named there**: the copy on Nostr is older than it, and
-  would turn "Private" back into "Public".
+  names that another app added meanwhile stay; settings in `storage.settingsWaiting`, each with its
+  time and the value before it. **`applySyncedSettings` keeps the change that waits**, or an old copy
+  turns "Private" back into "Public", **unless another device changed the same field later**: the
+  copy is newer AND no longer holds the value from before the change. The date alone does not say
+  so, because one date covers every field.
+- **Settings go out only over a copy the app KNOWS**: one it opened, or none because the relays
+  answered so (`hydrateSettings`). A publish is this device's whole view, and after a time with the
+  switch off that view is old, so sent over a silent relay it would undo another device's "Private".
+  Until then the change waits, the row says so, and a new change waits with it. A remote signer and
+  Amber read only at the press on the switch, and only when something waits.
 - **Nothing may wait on a switched-off read.** The favorites of a new device wait for the app
   settings; `hydrateSettings` resolves at once when they are off.
 - **A read that is off raises no notice** (`keepMutesHere`: `mutesSync` idle, no dot).

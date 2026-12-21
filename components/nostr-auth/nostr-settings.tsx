@@ -1,7 +1,7 @@
 'use client';
-import { useState, type ReactNode } from 'react';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { listDecryptDefault, removeSettingsFromNostr, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
-import { storage, STREAM_RECEIPTS_OFFERED } from '@/lib/storage';
+import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { hasSpark, sparkAvailable } from '@/lib/v4v/spark';
 import { useWalletChange } from '@/lib/use-wallet-change';
@@ -156,6 +156,10 @@ function MuteListRow({ identity }: { identity: NostrIdentity }) {
 
 function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
   const [on, setOn, visitOnly] = useNostrSync('settings', identity);
+  const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
+  const waitsText = unattendedDecryptOk()
+    ? ' A change made here waits until Nostr answers.'
+    : ' A change made here waits. Turn this off and on to send it.';
   return (
     <>
       <SwitchRow
@@ -166,7 +170,7 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
         on={on}
         onChange={setOn}
         text={on
-          ? `On: your last wallet and your favorites choice follow you to your other devices.${unattendedDecryptOk() ? '' : ' With your signer, this device sends them but does not read them.'}`
+          ? `On: your last wallet and your favorites choice follow you to your other devices.${unattendedDecryptOk() ? '' : ' With your signer, this device sends them but does not read them by itself.'}${waits ? waitsText : ''}`
           : 'Off: they stay on this device. The copy on Nostr is not read or changed.'}
         visitOnly={visitOnly}
         dflt="on"
@@ -191,7 +195,7 @@ function RemoveSettings({ identity }: { identity: NostrIdentity }) {
     }
   }
   const said = {
-    idle: null,
+    idle: 'Replaces the copy on Nostr with an empty one.',
     busy: 'Your signer may ask you to approve this.',
     removed: 'Removed: the copy on Nostr is empty now. A device with this switch on can send a new one.',
     none: 'There is no copy on Nostr.',
@@ -204,7 +208,7 @@ function RemoveSettings({ identity }: { identity: NostrIdentity }) {
           {state === 'busy' ? 'REMOVING…' : 'REMOVE FROM NOSTR'}
         </button>
       )}
-      <p role="status" className={`text-[11px] ${state === 'failed' ? 'text-nostr mt-1' : 'text-muted'} ${state === 'busy' ? 'mt-1' : ''}`}>{said}</p>
+      <p role="status" className={`text-[11px] ${state === 'failed' ? 'text-nostr' : 'text-muted'} ${state === 'removed' || state === 'none' ? '' : 'mt-1'}`}>{said}</p>
     </div>
   );
 }
@@ -287,10 +291,11 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
     ];
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
-    const waits = !!edits && edits.add.length + edits.remove.length > 0 || storage.settingsWaiting.get(npub).length > 0;
+    // With a signer that opens nothing by itself, the App settings row says what to do instead.
+    const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub));
     setReset((r) => ({
       n: (r?.n ?? 0) + 1,
-      said: `Done. Nothing was sent.${waits ? ' Changes that waited on this device go out the next time you open the app.' : ''}${kept.includes(false) ? VISIT_ONLY : ''}`,
+      said: `Done. Nothing was sent.${waits ? ' Changes that waited on this device go out later: the next time you open the app, or with your next change.' : ''}${kept.includes(false) ? VISIT_ONLY : ''}`,
     }));
   }
 

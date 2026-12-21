@@ -31,6 +31,9 @@
 //                 account and a second device keep their own switch
 //   syncsettings  the switch "App settings": the same, REMOVE FROM NOSTR, and a new device's
 //                 favorites load with it off
+//   settingsmerge  "App settings" on again: nothing goes out while no relay answers the read or the
+//                 signer will not open the copy; a later choice of another device wins, a later
+//                 copy about another setting does not
 //   reading       "Open my private lists by themselves": its default per signer, off = no decrypt,
 //                 one value with "Keys & private lists"; RESET TO DEFAULTS sends nothing
 //   bunker   the same playlist save through a remote signer (NIP-46): one request per signature
@@ -60,14 +63,16 @@ const hex = (b) => Buffer.from(b).toString('hex');
 
 // ---- the relay -------------------------------------------------------------------------
 // `silent`: the relay takes a REQ of kind 32333 and never answers it.
-const state = { silent: false };
+// `silentSettings`: the same for kind 30078.
+const state = { silent: false, silentSettings: false };
 const arrived = []; // every event the relay took, in order
 const reads = []; // what each REQ asked the relay for: '10000', '30078 boostmebitch:settings' …
 const relay = createRelay({
   port: 0, log: null, onEvent: (e) => { if (e.kind !== 24133) arrived.push(e); },
   reqDelay: (filters) => {
     reads.push(...filters.flatMap((f) => (f.kinds ?? []).map((k) => [k, ...(f['#d'] ?? [])].join(' '))));
-    return state.silent && filters.some((f) => f.kinds?.includes(PLAYLIST)) ? Infinity : 0;
+    const asks = (kind) => filters.some((f) => f.kinds?.includes(kind));
+    return (state.silent && asks(PLAYLIST)) || (state.silentSettings && asks(30078)) ? Infinity : 0;
   },
 });
 const RELAY = `ws://127.0.0.1:${await relay.ready}`;
@@ -176,7 +181,7 @@ async function boot({ signer = 'nip07', extra = '' } = {}) {
     ${signer ? `localStorage.setItem('bmb:npub', ${JSON.stringify(user.npub)}); localStorage.setItem('bmb:signer', ${JSON.stringify(signer)});` : ''}
     ${extra}
     return 1; })()`);
-  forget(); siteSigned.length = 0; refuse = () => false; state.silent = false;
+  forget(); siteSigned.length = 0; refuse = () => false; state.silent = false; state.silentSettings = false;
 }
 const forget = () => { calls.length = 0; arrived.length = 0; reads.length = 0; };
 const PUBLISH = `document.querySelector('[data-publish]')`;
@@ -414,7 +419,7 @@ const PARTS = {
     t.equal('DELETE of a playlist we never sent, on a silent relay: the login only', signs(), [27235]);
     t.equal('...nothing on a relay', arrived.map((e) => e.kind), []);
     t.equal('...and it says that it could not check', await js(MIRROR), 'delete-unknown');
-    state.silent = false;
+    state.silent = false; state.silentSettings = false;
   },
 
   // ---- refusals ----------------------------------------------------------------------------
@@ -672,6 +677,59 @@ const PARTS = {
     t.equal('ON after a removal: one new copy', [sentSettings(), opened(mine()[0])], [1, { favPrivacy: 'private' }]);
   },
 
+  async settingsmerge() {
+    const ROW = `document.querySelector('[data-nostr-sync="settings"]')`;
+    const TAG = 'boostmebitch:settings';
+    const now = () => Math.floor(Date.now() / 1000);
+    const key = () => nip44.v2.utils.getConversationKey(user.sk, user.pk);
+    // What another device of the same person sent, `at` seconds from now.
+    const other = (settings, at) => {
+      const e = finalizeEvent({ kind: 30078, created_at: now() + at, tags: [['d', TAG]], content: nip44.v2.encrypt(JSON.stringify(settings), key()) }, user.sk);
+      for (const [id, x] of relay.events) if (x.kind === 30078 && x.pubkey === user.pk && tagOf(x, 'd') === TAG) relay.events.delete(id);
+      relay.events.set(e.id, e);
+    };
+    const sent = () => arrived.filter((e) => tagOf(e, 'd') === TAG).map((e) => JSON.parse(nip44.v2.decrypt(e.content, key())));
+    const here = (what) => js(`localStorage.getItem('bmb:${what}:${user.npub}')`);
+    // Off, with a favorites choice made here `ago` seconds back, over the value `was`.
+    const start = async (mine, was, ago) => {
+      newUser();
+      await boot({ extra: `localStorage.setItem('bmb:nostr_sync:settings:${user.npub}', '0'); localStorage.setItem('bmb:fav_privacy:${user.npub}', '${mine}');
+        localStorage.setItem('bmb:settings_waiting:${user.npub}', ${JSON.stringify(JSON.stringify({ favPrivacy: { at: now() - ago, was } }))});` });
+      await go('/listen'); await openPosting(); forget();
+    };
+
+    await start('private', 'public', 600);
+    other({ favPrivacy: 'public' }, -3600);
+    state.silentSettings = true;
+    await click(ROW); await quiet(9000);
+    t.equal('on again while no relay answers the read: nothing is signed or sent', [signs(), arrived.length], [[], 0]);
+    t.ok('...the change still waits, and the row says so', !!(await here('settings_waiting')) && await js(`/waits until Nostr answers/.test(${ROW}.textContent)`));
+    state.silentSettings = false; forget();
+    await go('/listen');
+    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
+    await quiet(2500);
+    t.equal('the next load, the relay answers: one event with the change', [sent(), signs()], [[{ favPrivacy: 'private' }], [30078]]);
+    t.equal('...and nothing waits any more', await here('settings_waiting'), null);
+
+    await start('public', 'private', 600);
+    other({ favPrivacy: 'off' }, -60);
+    await click(ROW); await quiet(6000);
+    t.equal('another device changed the same choice LATER: that one wins, and nothing is sent', [await here('fav_privacy'), sent(), await here('settings_waiting')], ['off', [], null]);
+
+    await start('private', 'public', 600);
+    other({ railPref: 'nwc', favPrivacy: 'public' }, -60);
+    await click(ROW);
+    for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
+    await quiet(2500);
+    t.equal('a later copy about ANOTHER setting does not undo the choice made here', [await here('fav_privacy'), sent()], ['private', [{ railPref: 'nwc', favPrivacy: 'private' }]]);
+
+    await start('private', 'public', 600);
+    other({ favPrivacy: 'public' }, -3600);
+    await js(`(() => { const n = window.nostr.nip44; n.decrypt = async () => { throw new Error('denied'); }; return 1; })()`);
+    await click(ROW); await quiet(6000);
+    t.equal('the signer will not open the copy: nothing is signed or sent, and the change is kept', [signs(), sent(), await here('fav_privacy'), !!(await here('settings_waiting'))], [[], [], 'private', true]);
+  },
+
   async reading() {
     newUser();
     const SECRET = getPublicKey(generateSecretKey());
@@ -780,6 +838,27 @@ const PARTS = {
     note('PUBLISH, refused');
     t.equal('a refusal: asked once, no loop', signs(), [27235]);
     t.equal('...nothing is stored and nothing is sent', [await rows(), arrived.length], [2, 0]);
+    // A setting that waits here, over a copy on Nostr: read and sent at the press only.
+    deny = false;
+    const ROW = `document.querySelector('[data-nostr-sync="settings"]')`;
+    const self = nip44.v2.utils.getConversationKey(user.sk, user.pk);
+    const at = Math.floor(Date.now() / 1000);
+    const copy = finalizeEvent({ kind: 30078, created_at: at - 3600, tags: [['d', 'boostmebitch:settings']], content: nip44.v2.encrypt(JSON.stringify({ railPref: 'nwc', favPrivacy: 'public' }), self) }, user.sk);
+    relay.events.set(copy.id, copy);
+    await js(`(() => { localStorage.setItem('bmb:fav_privacy:${user.npub}', 'private');
+      localStorage.setItem('bmb:settings_waiting:${user.npub}', ${JSON.stringify(JSON.stringify({ favPrivacy: { at: at - 600, was: 'public' } }))}); return 1; })()`);
+    forget(); await go('/listen'); await waitFor(`!!window.nostr`, 20000); await quiet(5000);
+    note('page load, a setting waits');
+    t.equal('a setting waits: a load asks the remote signer nothing and sends nothing', [asked(), arrived.length], [[], 0]);
+    await openPosting();
+    t.ok('...and the row says what to do', await js(`/Turn this off and on to send it/.test(${ROW}.textContent)`));
+    await waitFor(`!!window.nostr`, 20000); await quiet(1500); forget(); // the session's own `connect`
+    await click(ROW); await quiet(1000); await click(ROW);
+    for (let n = 0; n < 60 && !arrived.length; n++) await wait(250);
+    await quiet(2500);
+    note('App settings off and on');
+    t.equal('off and on: opened, then one event with both settings', [calls.slice(), arrived.map((e) => JSON.parse(nip44.v2.decrypt(e.content, self)))],
+      [['nip44_decrypt', 'nip44_encrypt', 'sign:30078'], [{ railPref: 'nwc', favPrivacy: 'private' }]]);
     ws.close();
   },
 
