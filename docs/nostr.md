@@ -2604,7 +2604,9 @@ Two further guards the surface has to name rather than apply silently.
 `parseZapReceipt` returns `null` for a receipt with no kind:9734 that its author
 SIGNED for this payee (`signedZapRequest`, `zap-request.ts`, since 2026-12-20:
 anybody can publish a kind:9735, and an unsigned request in it named any npub as
-the sender), and those are **dropped rather than attributed to the LNURL server** — a card naming
+the sender; and a request signed for somebody else, or for another stream, is no
+payment here either, so EVERY `p` tag must be the request's payee and every `a`
+tag must be in the request), and those are **dropped rather than attributed to the LNURL server** — a card naming
 the server as the payer would be worse than no card. And mutes are filtered in
 `<BoostExplorer>` as well as inside `<ZapReceiptCard>`: the card returns `null`
 for a muted zapper, but `<FeedSection>` counts `notes.length` and renders one

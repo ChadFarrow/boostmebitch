@@ -1,7 +1,6 @@
 import { nip19, type Event, type EventTemplate } from 'nostr-tools';
 import { withPool } from './pool';
-import { activeNostr, type Nip44Api } from './signer';
-import { storage } from '../storage';
+import { activeNostr, isExtensionSigner, type Nip44Api } from './signer';
 import { trackPending } from './debounced-publish';
 
 export interface PublishedNote {
@@ -105,7 +104,7 @@ export async function encryptForOwner(
   plaintext: string,
 ): Promise<string> {
   const content = await api.encrypt(owner, plaintext);
-  if (storage.signer.get() === null && (await activeNostr()?.getPublicKey()) !== owner) {
+  if (isExtensionSigner() && (await activeNostr()?.getPublicKey()) !== owner) {
     throw new WrongSignerError();
   }
   return content;

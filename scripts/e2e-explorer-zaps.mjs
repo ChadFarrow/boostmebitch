@@ -184,6 +184,15 @@ const FORGED = (() => {
     tags: [['p', subject], ['description', JSON.stringify({ ...req, pubkey: getPublicKey(generateSecretKey()), content: 'e2e zap forged' })]],
   }, generateSecretKey());
 })();
+/** A real request to somebody else, with this npub as a second payee. */
+const SECOND_PAYEE = (() => {
+  const other = getPublicKey(generateSecretKey());
+  const req = finalizeEvent({ kind: 9734, created_at: now() - 50, content: 'e2e zap second', tags: [['p', other], ['amount', '5000000']] }, generateSecretKey());
+  return finalizeEvent({
+    kind: 9735, created_at: now() - 45, content: '',
+    tags: [['p', other], ['p', subject], ['description', JSON.stringify(req)]],
+  }, generateSecretKey());
+})();
 
 // ------------------------------------------------------------------------------------
 section('1. The index holds two receipts; the relays answer none');
@@ -240,8 +249,8 @@ section('4. Phone emulation (390×844): case 2, and no sideways overflow');
 }
 
 // ------------------------------------------------------------------------------------
-section('5. Receipts whose request nobody signed (no real key; another npub\'s name): skipped, and the others stay');
-for (const [where, index, relayEvents] of [['the index', [A, B, BAD, FORGED], []], ['the relays', [], [A, B, BAD, FORGED]]]) {
+section('5. Receipts whose request nobody signed (no real key; another npub\'s name), or signed for somebody else: skipped, and the others stay');
+for (const [where, index, relayEvents] of [['the index', [A, B, BAD, FORGED, SECOND_PAYEE], []], ['the relays', [], [A, B, BAD, FORGED, SECOND_PAYEE]]]) {
   indexReceipts = index;
   const sc = await startScenario({ relayEvents });
   await openPage(sc);

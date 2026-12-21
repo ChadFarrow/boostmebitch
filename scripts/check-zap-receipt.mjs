@@ -603,12 +603,22 @@ if (!/'q',/.test(noteSrc) || !/nostr:\$\{/.test(noteSrc)) {
   const key = new Uint8Array(32).fill(7);
   const signed = (o) => finalizeEvent({ kind: 9734, created_at: REAL_REQUEST.created_at, tags: REAL_REQUEST.tags, content: '', ...o }, key);
   eq('a request signed for this payee is read', from(withRequest(signed({}))) !== null, true);
+  const STREAM = `30311:${PAYEE}:show`;
+  const inStream = withRequest(signed({ tags: [...REAL_REQUEST.tags, ['a', STREAM]] }));
+  eq('a request that names the stream is read in its chat', from({ ...inStream, tags: [...inStream.tags, ['a', STREAM]] }) !== null, true);
   const forged = [
     ['a request with no signature', withRequest({ ...REAL_REQUEST, sig: undefined })],
     ['a real request with another sender\'s name', withRequest({ ...REAL_REQUEST, pubkey: STRANGER })],
     ['a real request with other words', withRequest({ ...REAL_REQUEST, content: 'I paid this' })],
     ['a real request with another amount', withRequest({ ...REAL_REQUEST, tags: REAL_REQUEST.tags.map((t) => (t[0] === 'amount' ? ['amount', '99000000'] : t)) })],
     ['a real request, shown again as a payment to someone else', swap(RECEIPT_1, 'p', STRANGER)],
+    ['a real request, with a second payee beside the real one', { ...RECEIPT_1, tags: [...RECEIPT_1.tags, ['p', STRANGER]] }],
+    ['a real request, with a second payee in front of the real one', { ...RECEIPT_1, tags: [['p', STRANGER], ...RECEIPT_1.tags] }],
+    ['a real request, shown in the chat of a stream it does not name', { ...RECEIPT_1, tags: [...RECEIPT_1.tags, ['a', STREAM]] }],
+    ['a request for one stream, shown in another', (() => {
+      const r = withRequest(signed({ tags: [...REAL_REQUEST.tags, ['a', STREAM]] }));
+      return { ...r, tags: [...r.tags, ['a', `${STREAM}2`]] };
+    })()],
     ['a signed note, not a zap request', withRequest(signed({ kind: 1 }))],
     ['a request that names no payee', withRequest(signed({ tags: [['amount', '1000']] }))],
     ['a sender that is no key', withRequest({ ...REAL_REQUEST, pubkey: 'g'.repeat(64) })],
