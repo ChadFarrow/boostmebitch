@@ -292,7 +292,8 @@ export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): v
  * on, not from the publish on. See `withHeldPrivate`.
  */
 export function markHeldPrivate(npub: string): void {
-  if (favoritesMode(npub) !== 'private') return;
+  // The store is one account's: see `storeFavoritesBaseline`.
+  if (favoritesMode(npub) !== 'private' || useApp.getState().identity?.npub !== npub) return;
   storeFavoritesBaseline(npub, withHeldPrivate(storage.favBaseline.get(npub), localFavoriteList()));
 }
 
@@ -329,6 +330,9 @@ export function recordFavoritesBaseline(identity: NostrIdentity, baseline: Favor
   useApp.getState().setFavoritesSync('ok');
 }
 
+/** What a person can answer about where the list goes on Nostr. */
+export type FavoritesAnswer = Exclude<FavoritesPrivacy, 'off'>;
+
 /**
  * The sync options for one cycle, with the private half wired in.
  *
@@ -338,14 +342,22 @@ export function recordFavoritesBaseline(identity: NostrIdentity, baseline: Favor
  * pressed a button for passes 'user-initiated' and spends the one prompt they
  * asked for. Hardcoding either here is the `fetchEncryptedMnemonic` mistake —
  * one level up, silently overriding every caller.
+ *
+ * `answer` is what the user just pressed, never "the user pressed something": a
+ * press on Private that ran under the setting of the moment, Public, published
+ * every private favorite as a tag.
  */
 function cycleOptionsFor(
   identity: NostrIdentity,
   purpose?: DecryptPurpose,
-  userChose = false,
+  answer?: FavoritesAnswer,
   confirmRemoval?: number,
 ): SyncOptions {
-  const mode = favoritesMode(identity.npub);
+  // This runs when the QUEUE reaches the cycle. A read that was ahead of it can
+  // have put the list's own mode over the setting since the press, so the answer
+  // comes with the press, and is recorded again here.
+  if (answer && favoritesMode(identity.npub) !== answer) setFavoritesMode(identity.npub, answer);
+  const mode = answer ?? favoritesMode(identity.npub);
   return {
     ...syncOptionsFor(identity),
     // Only `syncFavoritesNow` passes this, from the "Remove them" button of the
@@ -360,7 +372,7 @@ function cycleOptionsFor(
     // stops one app's standing setting overruling the app the user last
     // answered in — and stops a legacy list being stamped with a mode nobody
     // picked. See `effectiveListMode`.
-    userChose,
+    userChose: !!answer,
     localCleared: storage.favCleared.get(identity.npub),
     // IN PRIVATE MODE THE DECRYPT IS NOT OPTIONAL, AND THE DEFAULT MUST NOT BE
     // "don't spend a prompt".
@@ -477,11 +489,11 @@ export function requestFavoritesSync(identity: NostrIdentity | null | undefined)
 export function syncFavoritesNow(
   identity: NostrIdentity,
   purpose?: DecryptPurpose,
-  userChose = false,
+  answer?: FavoritesAnswer,
   confirmRemoval?: number,
 ) {
   return serializeFavoritesCycle(() =>
-    syncFavorites(cycleOptionsFor(identity, purpose, userChose, confirmRemoval)),
+    syncFavorites(cycleOptionsFor(identity, purpose, answer, confirmRemoval)),
   );
 }
 
@@ -543,11 +555,11 @@ async function observeCycle(
 export function syncFavoritesNowDetailed(
   identity: NostrIdentity,
   purpose?: DecryptPurpose,
-  userChose = false,
+  answer?: FavoritesAnswer,
   confirmRemoval?: number,
 ): Promise<FavoritesCycleOutcome> {
   return serializeFavoritesCycle(() =>
-    observeCycle(cycleOptionsFor(identity, purpose, userChose, confirmRemoval), syncFavorites),
+    observeCycle(cycleOptionsFor(identity, purpose, answer, confirmRemoval), syncFavorites),
   );
 }
 

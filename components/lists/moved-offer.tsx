@@ -188,7 +188,7 @@ export function MovedOffer({
       placed.push(m.oldItemGuid);
       swapped.push({
         from: { id: itemId(m.oldItemGuid), feedRef: feedGuid },
-        to: { id: itemId(m.newItemGuid), feedRef: newGuid },
+        to: { id: itemId(fav.itemGuid), feedRef: fav.feedGuid },
       });
     }
     markReplacedPrivate(s.identity, swapped);

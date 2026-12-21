@@ -283,6 +283,13 @@ export function hydrateFavorites(
   return promise;
 }
 
+/** Is this account set to "Not on Nostr"? Then the status says so too. */
+function stoppedSyncing(npub: string): boolean {
+  if (favoritesMode(npub) !== 'off') return false;
+  useApp.getState().setFavoritesSync('off');
+  return true;
+}
+
 /** `onShowsResolved`: see `favoritesShowsResolved`. */
 async function runHydrate(
   identity: NostrIdentity,
@@ -310,10 +317,7 @@ async function runHydrate(
   // waiting on 'idle' is waiting for something that will never start, and
   // <FavoritesPage> renders that as "loading your favorites…" with nothing
   // behind it.
-  if (favoritesMode(identity.npub) === 'off') {
-    setFavoritesSync('off');
-    return;
-  }
+  if (stoppedSyncing(identity.npub)) return;
 
   setFavoritesSync('loading');
 
@@ -384,6 +388,9 @@ async function runHydrate(
   // The store below is one account's, so after a sign-out or a switch this read
   // is nobody's: painted, it would put this account's list into the other one's.
   if (useApp.getState().identity?.npub !== identity.npub) return;
+  // "Not on Nostr" was pressed while it ran. That starts no cycle of its own, so
+  // going on here would put the list's mode back and keep the app syncing.
+  if (stoppedSyncing(identity.npub)) return;
 
   if (!read.trustworthy) {
     // Nothing answered. Keep whatever is on screen and publish nothing — the
@@ -944,6 +951,7 @@ async function runHydrate(
   // The rows above came from Podcast Index, so the account can have changed
   // since the paint. What follows publishes and records from the store.
   if (useApp.getState().identity?.npub !== identity.npub) return;
+  if (stoppedSyncing(identity.npub)) return;
 
   // Publish only when the bytes actually differ from what the relay holds. A
   // no-op republish on every page load would bump created_at for nothing, race

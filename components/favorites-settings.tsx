@@ -403,10 +403,10 @@ function PrivateFavoritesTool() {
       storeFavoritesBaseline(identity.npub, {
         ...existing, privateFeeds: priv.feeds, privateItems: priv.items,
       });
-      // 3. One cycle, as a press on Public (`userChose`): the confirmation says that
+      // 3. One cycle, as the answer Public: the confirmation says that
       //    it publishes these as public tags. Without that, a public cycle keeps
       //    what this device knows as private in the encrypted half.
-      const note = await syncFavoritesNow(identity, 'user-initiated', true);
+      const note = await syncFavoritesNow(identity, 'user-initiated', mode === 'off' ? undefined : 'public');
       // The × stays live (see the window), so the account can change or sign
       // out while the cycle runs. What follows describes THIS account's list:
       // written into another account's store, it would be false there.

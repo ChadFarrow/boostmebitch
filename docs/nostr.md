@@ -338,6 +338,15 @@ it published every held private favorite as a tag and closed the dialog as done
 (found by review, measured 2026-12-21, §12 and §14). `syncFavorites` now refuses
 when the settled mode is not the answer, and the dialog puts the setting back.
 
+**The press carries its answer; the cycle never reads it back from the setting.**
+A cycle waits in the queue, and a page load's read ahead of it (30 s on a bunker
+that waits for a tap) puts the list's stated mode over the setting. "Private"
+pressed then ran as an answer "Public" and moved the whole encrypted half into
+tags (found by review, measured 2026-12-21, §15). `cycleOptionsFor` takes the
+answer and records it again when the cycle starts. "Not on Nostr" starts no
+cycle, so `runHydrate` asks for it again after each wait (`stoppedSyncing`), and
+`applySyncedSettings` leaves a setting that changed while the backup was fetched.
+
 **What is favorited in Private mode is private from the press on**
 (`markHeldPrivate`, called by `requestFavoritesSync` and by the first answer in
 the dialog). The claim comes only with a publish that lands, and the signer can
@@ -465,8 +474,10 @@ writer publishes into one half while the tag names the other.
   sign-in on every device and both deploys. Two apps therefore hold opposite
   answers about one shared event; letting whichever published last win is how a
   287-entry list flips halves on a page load with nothing on screen. Measured.
-- **Only `userChose` may write the tag or change one.** Set it where a human
-  actually answers — `<FavoritesPrivacyControl>`'s `apply` — and nowhere else. A
+- **Only `userChose` may write the tag or change one.** The answer itself goes
+  with the press (`syncFavoritesNowDetailed(…, choice)`, `cycleOptionsFor`), from
+  where a human actually answers — `<FavoritesPrivacyControl>`'s `apply`, and
+  "move them into my public list" — and nowhere else. A
   heart toggle says "save this", not "move the whole list between halves of a
   shared event". Stamping this app's standing default on a legacy list states a
   mode nobody picked, and on a list that already has a private half that stamp

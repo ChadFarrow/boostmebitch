@@ -57,6 +57,10 @@
 //  14. "Private" as the FIRST answer, over a list that states public with a half
 //      that does not open: nothing goes out, then or after a reload. And "move
 //      them into my public list" does what its confirmation says.
+//  15. A press while a page load's read waits for the signer. "Private" over a
+//      list that states public: nothing goes out as a tag, and the list ends up
+//      encrypted. "Just stop syncing": the setting stays "Not on Nostr", also
+//      with an older settings backup that says Public.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
@@ -1010,6 +1014,71 @@ if (runs(14)) {
   check('...the four are tags', guids(latest().tags), FEEDS.slice(0, 4).sort());
   check('...and the encrypted half is empty', latest().content, '');
   check('...which is what the window says', await until(`/in the public tags only, and the encrypted half is now\\s+empty/.test(document.body.innerText)`, 8000), true);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(15)) {
+  console.log('\n--- 15. A press while the page load still waits for the signer ---');
+  const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length)).sort();
+  const PRIV = FEEDS.slice(0, 4);
+  const stated = (mode, at) => seed({ tags: [['alt', LIST_ALT], ['visibility', mode]], privateTags: privateList(PRIV), createdAt: at });
+  /** The four are known as private, the list states public, and a new version of it waits for the signer. */
+  const waiting = async (at) => {
+    for (const [id, e] of events) if (e.kind === 30078) events.delete(id);
+    decryptHoldMs = 0;
+    stated('private', at);
+    await send('Page.navigate', { url: APP }); await wait(1000);
+    await js(bootstrap());
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    const ok = await untilAsync(async () => (await privateClaims()) === 4, 20000);
+    if (!ok) t.ok('the device claims the four, privately', false, String(await privateClaims()));
+    await wait(3000);
+    stated('public', at + 10);
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    check('the list states public: so does the setting', await untilAsync(async () => (await storedMode()) === 'public', 20000), true);
+    await wait(4000);
+    stated('public', at + 20);
+  };
+  const reload = async () => {
+    decryptHoldMs = 9000;
+    calls.length = 0;
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    check('a page load waits for the signer', await untilAsync(async () => calls.includes('nip44.decrypt'), 20000), true);
+  };
+
+  await waiting(now() - 900);
+  let before = published.length;
+  await reload();
+  check('"Private" is pressed meanwhile', await switchMode('Private'), true);
+  check('...before the signer answered', [published.length, await storedMode()], [before, 'private']);
+  decryptHoldMs = 0;
+  check('...a list goes out', await untilAsync(async () => published.length > before, 30000), true);
+  await wait(4000);
+  check('...with none of the four in a tag', published.slice(before).flatMap((e) => guids(e.tags)), []);
+  check('...it states private and holds the four, encrypted', [latest().tags.find((x) => x[0] === 'visibility')?.[1], guids(privateTagsOf(latest()))], ['private', PRIV]);
+  check('...and the setting is Private', await storedMode(), 'private');
+
+  await waiting(now() - 600);
+  const old = finalizeEvent({ kind: 30078, created_at: now() - 5000, tags: [['d', 'boostmebitch:settings']], content: nip44.v2.encrypt(JSON.stringify({ favPrivacy: 'public' }), convo) }, sk);
+  events.set(old.id, old);
+  before = published.length;
+  await reload();
+  await js(`document.querySelector('[data-fav-settings-open]').click()`);
+  const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
+  await until(`!!${TRIGGER}`, 8000);
+  await js(`${TRIGGER}.click()`);
+  await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr').click()`);
+  await until(`document.querySelectorAll('input[name="fav-withdraw"]').length === 2`, 5000);
+  await js(`document.querySelectorAll('input[name="fav-withdraw"]')[1].click()`);
+  await js(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Switch').click()`);
+  check('"Just stop syncing from now on" is pressed meanwhile', await untilAsync(async () => (await storedMode()) === 'off', 4000), true);
+  const asked = calls.filter((c) => c === 'nip44.decrypt').length;
+  await wait(12000);
+  check('...the signer answers, and the setting is still "Not on Nostr"', await storedMode(), 'off');
+  check('...the settings backup was read too', asked >= 2 || calls.filter((c) => c === 'nip44.decrypt').length >= 2, true);
+  check('...nothing goes out', published.length, before);
+  check('...and the four stay on this device', await cachedFeeds(), 4);
+  decryptHoldMs = 0;
 }
 
 relay.close?.();

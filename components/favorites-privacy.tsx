@@ -408,10 +408,11 @@ export function FavoritesPrivacyModal({
         // being left drops what this device's baseline claims, and the half
         // being joined gains it, in one publish.
         //
-        // `userChose` — this press IS the answer, and it is the ONLY thing that
-        // may write the list's `visibility` tag or change one already there. A
-        // heart toggle and a page load both leave it false. See
-        // `effectiveListMode`.
+        // `choice` goes with the press. It IS the answer, and it is the ONLY
+        // thing that may write the list's `visibility` tag or change one already
+        // there; a heart toggle and a page load carry none. Never read it back
+        // from the setting: a read that is ahead in the queue can change that.
+        // See `effectiveListMode`.
         //
         // **A refusal is reported, not closed over** (full-code review
         // 2026-11-19, finding 14). This line ignored the answer, so a degraded
@@ -427,7 +428,7 @@ export function FavoritesPrivacyModal({
         );
         let out: FavoritesCycleOutcome;
         try {
-          out = await syncFavoritesNowDetailed(identity, 'user-initiated', true);
+          out = await syncFavoritesNowDetailed(identity, 'user-initiated', choice);
         } catch (e) {
           // A throw (the signer said no, or something unexpected) published
           // nothing either, so it leaves the same state as a refusal.
