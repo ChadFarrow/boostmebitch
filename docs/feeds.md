@@ -598,7 +598,7 @@ nothing, and no SAVE moves it. The spec's reasons: PC20-Nostr `pc20-playlists.md
   signed it with no popup). The box sits above the buttons wherever an account edits its own RSS
   playlist (`boxShown`), is OFF for every account until it ticks it, then stays ticked for every
   next playlist, also after a reload (`storage.nostrSend`, per account; "similar to how Fountain
-  works"), and is the same value as the Playlists switch on "Posting to Nostr" (`useNostrSend`,
+  works"), and is the same value as the Playlists switch on "Nostr settings" (`useNostrSend`,
   `lib/nostr-send.ts`, which is also where Clips is added in one line). `submit` reads it AT THE
   PRESS. The save on this site works the same either way. **An edit of a playlist that is on Nostr
   already says so** (`playlistOnNostr`, a read; `nostr-entry`) with REMOVE IT FROM NOSTR; a SAVE with
