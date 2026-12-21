@@ -65,7 +65,7 @@ export function RecentClips({ showEpisode = false }: { showEpisode?: boolean }) 
   if (clips.length === 0) return <p className="text-sm text-muted">No clips yet.</p>;
   return (
     <>
-      {shown.length === 0 && <p className="text-sm text-muted" data-clips-all-blocked>The clips here are from people you blocked.</p>}
+      {shown.length === 0 && <p className="text-sm text-muted" data-clips-all-blocked>The clips here are from people you muted.</p>}
       <ul className="flex flex-col divide-y divide-bone/10">
         {shown.map((c) => (
           <ClipRow key={c.id} clip={c} makers={makers} where="all" showEpisode={showEpisode} resolve={() => resolveClipEpisode(c)} />

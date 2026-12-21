@@ -18,8 +18,8 @@ const SITE_KEYS: ReadonlySet<string> = new Set(Object.values(BRANDS).flatMap((b)
 }));
 
 /**
- * The BLOCK question and the "Blocked accounts" window, mounted once in the
- * layout. Every BLOCK control opens the question through `askBlock`: the card
+ * The MUTE question and the "Muted accounts" window, mounted once in the
+ * layout. Every MUTE control opens the question through `askBlock`: the card
  * that asked is gone as soon as the block lands, and a dialog inside it would go
  * in the middle of its own close.
  *
@@ -48,32 +48,35 @@ export function BlockHost() {
   if (ask) {
     return (
       <ConfirmDialog
-        title={`Block ${ask.name}?`}
+        title={`Mute ${ask.name}?`}
         body={(
           <>
             <p className="font-mono text-xs text-muted" data-block-npub>{shortNpub(nip19.npubEncode(ask.pubkey))}</p>
             {SITE_KEYS.has(ask.pubkey) ? (
               <p>
-                This boost was sent without an account, so the site signed it. A block hides every
+                This boost was sent without an account, so the site signed it. A mute hides every
                 boost that was sent this way, not only this person&apos;s.
               </p>
             ) : (
-              <p>Everything they post is hidden at once, everywhere in this app.</p>
+              <p>
+                Everything they post is hidden at once, everywhere in this app. If their broadcast is
+                playing, it stops.
+              </p>
             )}
             {signedIn ? (
               <p>
-                Your mute list on Nostr is updated too, signed with your key. You can unblock them in
-                your account menu, under Blocked accounts.
+                Your mute list on Nostr is updated too, signed with your key. You can unmute them in
+                your account menu, under Muted accounts.
               </p>
             ) : (
               <p>
-                You are not signed in, so the block is kept on this device only. You can unblock them
-                under Blocked accounts, at the bottom of the home page.
+                You are not signed in, so the mute is kept on this device only. You can unmute them
+                under Muted accounts, at the bottom of the home page.
               </p>
             )}
           </>
         )}
-        confirmLabel="Block"
+        confirmLabel="Mute"
         danger
         onConfirm={() => { mutePubkey(ask.pubkey); askBlock(null); }}
         onCancel={() => askBlock(null)}
@@ -82,8 +85,8 @@ export function BlockHost() {
   }
   if (listOpen) {
     return (
-      <ModalShell onClose={() => setListOpen(false)} label="Blocked accounts" className="w-full max-w-sm p-5" closeButton>
-        <h2 className="font-display text-xl mb-3 pr-12">Blocked accounts</h2>
+      <ModalShell onClose={() => setListOpen(false)} label="Muted accounts" className="w-full max-w-sm p-5" closeButton>
+        <h2 className="font-display text-xl mb-3 pr-12">Muted accounts</h2>
         <MutedAccountsSection />
       </ModalShell>
     );
@@ -92,7 +95,7 @@ export function BlockHost() {
 }
 
 /**
- * "Blocked accounts" in the site footer, only while somebody is blocked: a
+ * "Muted accounts" in the site footer, only while somebody is muted: a
  * visitor who is not signed in has no account menu, and with a wallet connected
  * no menu at all.
  */
@@ -111,7 +114,7 @@ export function BlockedFooterLink() {
       className="inline-block py-1.5 ml-4 text-[11px] text-muted hover:text-bone"
       data-blocked-open
     >
-      Blocked accounts ({count})
+      Muted accounts ({count})
     </button>
   );
 }

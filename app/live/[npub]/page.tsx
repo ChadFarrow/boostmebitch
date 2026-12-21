@@ -65,7 +65,7 @@ export default function LivePage() {
 
   useEffect(() => {
     if (!pubkey) { setStatus('notfound'); return; }
-    // Nothing of a blocked host is read or played, UNBLOCK runs this again.
+    // Nothing of a blocked host is read or played, UNMUTE runs this again.
     if (blocked) return;
 
     setStatus('loading');
@@ -154,7 +154,7 @@ export default function LivePage() {
       >
         {blocked ? (
           <>
-            <BlockedNotice pubkey={pubkey}>You blocked this host, so their broadcast is hidden in this app.</BlockedNotice>
+            <BlockedNotice pubkey={pubkey} who="HOST">You muted this host, so their broadcast is hidden in this app.</BlockedNotice>
             <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>
           </>
         ) : status === 'notfound' ? (

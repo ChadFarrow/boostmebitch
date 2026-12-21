@@ -586,7 +586,7 @@ export function EpisodeList({
   const showClips = useShowClips(data.podcast);
   const clipCounts = useMemo(() => clipCountsByItem(showClips), [showClips]);
 
-  // The maker of a community playlist, for ⋯ › BLOCK; null on any show.
+  // The maker of a community playlist, for ⋯ › MUTE MAKER; null on any show.
   const maker = playlistAuthor(data.podcast);
   const makerBlocked = useBlocked(maker?.pubkey);
 
@@ -617,7 +617,7 @@ export function EpisodeList({
   if (maker && makerBlocked) {
     return (
       <div ref={containerRef} className={`${VIEW_TOP} py-4`}>
-        <BlockedNotice pubkey={maker.pubkey}>You blocked the person who made this playlist.</BlockedNotice>
+        <BlockedNotice pubkey={maker.pubkey} who="MAKER">You muted the person who made this playlist.</BlockedNotice>
       </div>
     );
   }
@@ -947,7 +947,7 @@ export function EpisodeList({
                 {maker && (
                   <BlockButton pubkey={maker.pubkey} name={data.podcast.author || 'this playlist’s maker'} className="tile">
                     <span aria-hidden className="text-lg leading-none">⊖</span>
-                    BLOCK MAKER
+                    MUTE MAKER
                   </BlockButton>
                 )}
               </>
