@@ -223,7 +223,7 @@ import { assembleFromBundle, type DiscoveredNote, type ReceivedZap } from './dis
 import { shapeLiveStreams, type NostrLiveStream } from './live-streams';
 import { DEFAULT_RELAYS } from './relays';
 import { parseProfileContent } from './auth';
-import { parseZapReceipt, type ZapReceipt } from './zap-receipt';
+import { parseZapReceipts } from './zap-receipt';
 import { isTestBoostNote } from './test-boost-notes';
 import { storage } from '../storage';
 
@@ -283,15 +283,10 @@ export async function indexedZapsReceivedBy(pubkey: string): Promise<ReceivedZap
   const raw = await indexZapsReceivedBy(pubkey);
   if (!raw) return null;
 
-  const receipts: ZapReceipt[] = [];
-  for (const e of raw.receipts) {
-    const parsed = parseZapReceipt(e);
-    if (parsed) receipts.push(parsed);
-  }
+  const receipts = await parseZapReceipts(raw.receipts);
   // No usable receipts is not an answer this may make — the index may simply
   // not have crawled them. Let the relay pass speak.
   if (!receipts.length) return null;
-  receipts.sort((a, b) => b.createdAt - a.createdAt);
 
   const profiles = new Map<string, ReturnType<typeof parseProfileContent>>();
   for (const p of raw.profiles) {

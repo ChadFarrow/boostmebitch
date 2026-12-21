@@ -6,6 +6,7 @@ import type { StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
 import { useClipMakers } from './clip-maker';
 import { ClipRow, resolveClipEpisode } from './clip-row';
+import { useUnblockedClips } from '@/lib/use-blocked';
 
 /** Fired after a clip is saved or deleted, so an open CLIPS tab reads its list again. */
 export const CLIPS_CHANGED = 'bmb:clips-changed';
@@ -37,7 +38,7 @@ export function useEpisodeClips(episode: Episode | null | undefined, podcast: Po
     window.addEventListener(CLIPS_CHANGED, read);
     return () => { live = false; window.removeEventListener(CLIPS_CHANGED, read); };
   }, [itemGuid]);
-  return itemGuid && state?.guid === itemGuid ? state.clips : null;
+  return useUnblockedClips(itemGuid && state?.guid === itemGuid ? state.clips : null);
 }
 
 /**
@@ -59,7 +60,7 @@ export function useShowClips(podcast: Pick<Podcast, 'podcastGuid' | 'medium'> | 
     window.addEventListener(CLIPS_CHANGED, read);
     return () => { live = false; window.removeEventListener(CLIPS_CHANGED, read); };
   }, [feedGuid]);
-  return feedGuid && state?.guid === feedGuid ? state.clips : null;
+  return useUnblockedClips(feedGuid && state?.guid === feedGuid ? state.clips : null);
 }
 
 /** The CLIPS tab's panel: one row per clip, ▶ plays it in place, the title opens its page. */

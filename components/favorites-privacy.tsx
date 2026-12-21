@@ -24,8 +24,10 @@ import { SelectMenu } from './select-menu';
 import {
   favoritesMode,
   hydrateFavorites,
+  markHeldPrivate,
   onFavoritesModeNeeded,
   privateFavoritesEnabled,
+  PRIVATE_PLAINTEXT_WARN,
   recordFavoritesPrivacy,
   syncFavoritesNowDetailed,
   withdrawThisDevice,
@@ -158,6 +160,7 @@ export function FavoritesPrivacyControl() {
   const identity = useApp((s) => s.identity);
   const { mode, mounted } = useFavoritesMode();
   const [pending, setPending] = useState<FavoritesPrivacy | null>(null);
+  const privateBytes = useApp((s) => s.favoritesPrivateBytes);
   const gated = mounted && !privateFavoritesEnabled();
   // The switch dialog is this control's child, so the window around it must
   // not close while it is up — see components/favorites-busy.ts.
@@ -220,6 +223,17 @@ export function FavoritesPrivacyControl() {
         </p>
         {gated && (
           <p className="w-full text-[11px] text-muted/70">Private: {GATE_REASON}</p>
+        )}
+        {/* The spec's size warning (PC20-Nostr, "Private lists"). Past this
+            line the event is larger than many relays accept, and a remote
+            signer cannot send it for signing at all — so a private list that
+            keeps growing stops syncing. Said while there is still room, in
+            the place the person would go to change where the list lives. */}
+        {current === 'private' && privateBytes !== null && privateBytes > PRIVATE_PLAINTEXT_WARN && (
+          <p className="w-full text-[11px] text-nostr/80" data-private-size-warning>
+            ⚠ Your private favorites take {Math.ceil(privateBytes / 1024)} KB. Many relays refuse a list
+            this large, and a remote signer cannot sign it. Remove some to keep the list in sync.
+          </p>
         )}
       </div>
 
@@ -344,18 +358,25 @@ export function FavoritesPrivacyModal({
         // and `requestFavoritesSync`, so NOTHING EVER RETRIES. Stopping here
         // leaves the mode unrecorded, which is what keeps the retry real.
         //
-        // ONLY 'published' confirms a removal. 'unchanged' is not proof the
-        // entries are gone: the cycle plans from `trustedBaseline`, which is
-        // EMPTY when this device caches no entries while the raw baseline (what
-        // `published` counts) still names them — so it can remove nothing, find
-        // the bytes identical, and call that agreement.
+        // ONLY 'published' confirms a removal, and 'nothing-there' that there was
+        // none to make: another app took the entries off already. 'rows-gone' is
+        // a device that caches no entries while the raw baseline (what
+        // `published` counts) still names them. Only a page load reads them back
+        // (on Amber after the notice's "unlock"), so "try again in a moment" would
+        // send the person round in a circle.
         const out = await withdrawThisDevice(identity);
-        if (out.kind !== 'published') {
-          setError(
-            'Could not remove your entries from Nostr just now — your relays did not '
-            + 'confirm the change, so nothing was altered and your setting is unchanged. '
-            + 'Try again in a moment.',
-          );
+        if (out.kind !== 'published' && out.kind !== 'nothing-there') {
+          setError(out.kind === 'rows-gone'
+            ? 'Could not remove your entries from Nostr — this device lost its own copy of them, '
+              + 'so nothing was altered and your setting is unchanged. Reload the page, and try '
+              + 'again when your favorites are back.'
+            : out.kind === 'refused' && out.reason === 'create-held'
+              ? 'Could not find your list on Nostr just now, so nothing was removed and your '
+                + 'setting is unchanged. Try again in a moment, or choose "Just stop syncing '
+                + 'from now on".'
+              : 'Could not remove your entries from Nostr just now — your relays did not '
+                + 'confirm the change, so nothing was altered and your setting is unchanged. '
+                + 'Try again in a moment.');
           return;
         }
       }
@@ -375,6 +396,9 @@ export function FavoritesPrivacyModal({
         );
         return;
       }
+      // The first answer stays when its publish is refused, so what it is about is
+      // private from here on. A refused SWITCH is put back, and marks nothing.
+      if (asking) markHeldPrivate(identity.npub);
       if (choice === 'off') {
         // The status is normally set by `runHydrate`, and turning sync off is
         // the one transition that stops it running — so nothing else would move
@@ -387,10 +411,11 @@ export function FavoritesPrivacyModal({
         // being left drops what this device's baseline claims, and the half
         // being joined gains it, in one publish.
         //
-        // `userChose` — this press IS the answer, and it is the ONLY thing that
-        // may write the list's `visibility` tag or change one already there. A
-        // heart toggle and a page load both leave it false. See
-        // `effectiveListMode`.
+        // `choice` goes with the press. It IS the answer, and it is the ONLY
+        // thing that may write the list's `visibility` tag or change one already
+        // there; a heart toggle and a page load carry none. Never read it back
+        // from the setting: a read that is ahead in the queue can change that.
+        // See `effectiveListMode`.
         //
         // **A refusal is reported, not closed over** (full-code review
         // 2026-11-19, finding 14). This line ignored the answer, so a degraded
@@ -406,7 +431,7 @@ export function FavoritesPrivacyModal({
         );
         let out: FavoritesCycleOutcome;
         try {
-          out = await syncFavoritesNowDetailed(identity, 'user-initiated', true);
+          out = await syncFavoritesNowDetailed(identity, 'user-initiated', choice);
         } catch (e) {
           // A throw (the signer said no, or something unexpected) published
           // nothing either, so it leaves the same state as a refusal.

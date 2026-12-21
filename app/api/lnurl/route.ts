@@ -27,7 +27,8 @@ const MAX_REQUEST_BYTES = 16 * 1024;
  * design, so nearly every provider sends `Access-Control-Allow-Origin: *` and
  * the client pays them directly, which keeps this server out of the money path
  * and keeps the user's boost message off it. `lib/v4v/lnurl-fetch.ts` only
- * comes here when the direct fetch throws.
+ * comes here when the direct fetch throws. `lib/nostr/zap-signer.ts` always does:
+ * it reads for no payment, from a host that the page's subject chose.
  *
  * The exception is real and was reported live: `livewire.io` answers
  * `/.well-known/lnurlp/reflex` with a 302 to a host that sets no CORS header,

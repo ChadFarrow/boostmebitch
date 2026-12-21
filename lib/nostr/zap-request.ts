@@ -339,3 +339,79 @@ export function summaryReceiptTemplate(
     ],
   };
 }
+
+/** A zap request as its author signed it. */
+export interface SignedZapRequest {
+  pubkey: string;
+  content: string;
+  tags: string[][];
+}
+
+/**
+ * The kind:9734 inside a receipt's `description`, or null unless its author
+ * signed it, for the payee the receipt names (NIP-57 Appendix F).
+ *
+ * ANYBODY CAN PUBLISH A kind:9735. The relay pool checks the receipt's own
+ * signature, which is the publisher's, and says nothing about the text inside:
+ * an unsigned request in there puts any npub's name, and any words, on a payment
+ * that person never made. A real request is public too, so the `p` and `a` tests
+ * stop one from being shown again as a payment to someone else, or in the chat
+ * of another stream. EVERY such tag counts, not the first: a relay and the read
+ * index answer `#p` and `#a` for any tag of the event. Measured on 2,571 real
+ * receipts (2026-12-20): none broke either rule. An extra `e` is let through,
+ * because one real server adds it, and nothing reads who was paid from it.
+ *
+ * It does NOT prove that sats moved. Only the payee's own LNURL server can say
+ * that, by the key that signed the receipt. An amount that differs from the
+ * invoice's is no reason to refuse: real wallets round it.
+ *
+ * `verify` is nostr-tools' `verifyEvent`, handed in to keep this file import-free.
+ */
+export function signedZapRequest(
+  receiptTags: string[][],
+  verify: (event: never) => boolean,
+): SignedZapRequest | null {
+  const first = (tags: string[][], name: string) => tags.find((t) => t[0] === name)?.[1];
+  try {
+    const req = JSON.parse(first(receiptTags, 'description') ?? '') as SignedZapRequest & { kind: unknown };
+    if (req.kind !== 9734 || !verify(req as never)) return null;
+    const payee = first(req.tags, 'p');
+    const says = (name: string, ok: (value: string) => boolean) =>
+      receiptTags.every((t) => t[0] !== name || ok(t[1]));
+    const samePayee = first(receiptTags, 'p') !== undefined && says('p', (p) => p === payee);
+    const sameEvent = says('a', (a) => req.tags.some((t) => t[0] === 'a' && t[1] === a));
+    return samePayee && sameEvent ? req : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The key that a Lightning address signs its zap receipts with, from the text of
+ * its pay document (LUD-06 plus NIP-57's `allowsNostr` and `nostrPubkey`), or
+ * null when it takes no zaps or names no usable key.
+ */
+export function zapSignerFromPayDocument(text: string): string | null {
+  try {
+    const doc = JSON.parse(text) as { allowsNostr?: unknown; nostrPubkey?: unknown } | null;
+    const key = typeof doc?.nostrPubkey === 'string' ? doc.nostrPubkey.toLowerCase() : '';
+    return doc?.allowsNostr === true && /^[0-9a-f]{64}$/.test(key) ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Did the payee's own Lightning server sign this receipt? Null when nobody can
+ * say: the key is still asked, or could not be read. `signers` holds the payees
+ * of the surface, and a receipt that pays anybody else is not one of its zaps.
+ */
+export function zapConfirmed(
+  receipt: { pubkey: string; tags: string[][] },
+  signers: ReadonlyMap<string, string | null>,
+): boolean | null {
+  const paid = receipt.tags.filter((t) => t[0] === 'p').map((t) => t[1]);
+  if (paid.length !== 1 || !signers.has(paid[0])) return false;
+  const signer = signers.get(paid[0]);
+  return signer ? signer === receipt.pubkey : null;
+}

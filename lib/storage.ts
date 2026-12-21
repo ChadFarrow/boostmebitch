@@ -10,7 +10,7 @@ import type { DiscoveredNote, FavoritesBaseline, FavoritesPrivacy, MuteListState
 // Value import, so it must come from the import-free leaf rather than the
 // './nostr' barrel: the barrel pulls in relays.ts, which imports this module,
 // and unlike the type-only line above a value import does NOT erase.
-import { emptyMuteState, type MuteCipher } from './nostr/mute-state';
+import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from './nostr/mute-state';
 // `lib/util.ts` imports nothing at runtime (its one import line is type-only,
 // which is what lets the check scripts load it under plain Node), so taking a
 // value import from it here cannot close a cycle.
@@ -143,6 +143,7 @@ const KEYS = {
   boostsPrefix: 'bmb:boosts',         // sent-boost log, keyed by npub or 'guest'
   profilePrefix: 'bmb:profile4',      // kind:0 metadata, keyed by pubkey (hex). Bumped on each PROFILE_RELAYS expansion — and here, to flush negative-cache entries poisoned by a relay-stall bug — so stale misses don't pin missing profiles for the miss TTL.
   mutedPrefix: 'bmb:muted',           // NIP-51 kind:10000 mute list cache, keyed by npub or 'guest'
+  mutesEditsPrefix: 'bmb:mutes_edits', // + ':<npub>' — what this device blocked and unblocked that no relay has yet, and the version `mutedPrefix` is (`MuteEdits`). A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   mutesKeptHerePrefix: 'bmb:mutes_kept_here', // + ':<npub>' — '1' while this device holds private mutes its signer could not encrypt, so a load keeps them (`hydrateMutes`)
   bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, pubkey? } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
   ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL. Its client key is sealed in `bmb-keys` (`nc-sk`), as bmb:bunker's is; a `clientSk` field here is legacy, migrated on load.
@@ -862,7 +863,7 @@ function coerceToMuteState(parsed: unknown): MuteListState {
     // the state field by field, so one it does not name is dropped silently —
     // and the symptom is not a missing field, it is `publishMuteList` seeing no
     // observed cipher and rewriting a NIP-44 list as NIP-04 the next time a
-    // local mute fires `schedulePublishMuteList`. Unreadable to the client that
+    // local mute is saved (`saveMuteList`). Unreadable to the client that
     // wrote it, with nothing on screen saying so.
     privateCipher: cipher(p.privateCipher),
     updatedAt: ts,
@@ -2012,8 +2013,8 @@ export const storage = {
   /**
    * Last DiscoveredNote[] per feed surface. Used by `useNostrFeed` for the
    * stale-while-revalidate paint: returned regardless of age (no TTL) since
-   * every mount also runs a `since`-bounded incremental refresh that
-   * prepends new events. Stored as a bare array on disk; the legacy
+   * a mount also reads the relays in full (Home not within a minute of its
+   * last read, `feed-pause.ts`). Stored as a bare array on disk; the legacy
    * `{ t, v }` wrapper from earlier versions is still accepted on read so
    * an existing user's cache survives the deploy. Keys: 'global' for the
    * global feed, 'podcast:<guid>' per podcast.
@@ -2166,45 +2167,36 @@ export const storage = {
      * True while this device holds private entries that its signer could not
      * encrypt, so they are on no relay. A separate key, not a field of the state:
      * every writer of the state rebuilds it field by field, and one that forgot a
-     * field would drop it. `hydrateMutes` reads it to keep those entries when the
-     * relay copy is newer; `publishMuteList`'s reporter writes it (lib/store.ts).
+     * field would drop it. Written by `muteJob` (lib/store.ts), read by
+     * `reconcileMutes`.
      */
     keptHere: (npub: string | null | undefined): boolean =>
       safeGet(identityKey(KEYS.mutesKeptHerePrefix, npub)) === '1',
     setKeptHere: (npub: string | null | undefined, kept: boolean): boolean =>
       kept ? safeSet(identityKey(KEYS.mutesKeptHerePrefix, npub), '1') : (safeRemove(identityKey(KEYS.mutesKeptHerePrefix, npub)), true),
     /**
-     * Record the ciphertext whose plaintext this device holds, leaving every
-     * other field alone.
-     *
-     * Read-modify-write rather than a field on the caller's own `set`, because
-     * the two writers are a publish that has just landed and a hydrate that has
-     * just read — and the publish fires from a debounce, up to 1.5 s after the
-     * state it was built from was persisted. Writing the whole state from there
-     * would take a mute the user made in between back off the list.
+     * An account's changes that no relay has yet, and the version its saved list is.
+     * Null: a list saved before 2026-12-21, or none. A key of its own, because the list
+     * must stay what the relays held: with the changes inside it, nobody could tell them
+     * from people another app added or removed since (`reconcileMutes`).
      */
-    rememberPrivateContent: (npub: string | null | undefined, content: string): boolean => {
-      const cur = storage.muted.get(npub);
-      if (cur.knownPrivateContent === content) return true;
-      return storage.muted.set(npub, { ...cur, knownPrivateContent: content });
+    edits: (npub: string): MuteEdits | null => {
+      const raw = safeGet(`${KEYS.mutesEditsPrefix}:${npub}`);
+      if (!raw) return null;
+      try {
+        const p = JSON.parse(raw) as Partial<Record<keyof MuteEdits, unknown>> | null;
+        if (!p || typeof p !== 'object') return null;
+        const keys = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+        return { at: typeof p.at === 'number' ? p.at : 0, add: keys(p.add), remove: keys(p.remove) };
+      } catch {
+        return null;
+      }
     },
-    /**
-     * A change the user made here was NOT published (its account left, another
-     * key answered, the signer said no): make the saved copy newer than anything
-     * published so far, so `hydrateMutes` takes its local-ahead branch at this
-     * account's next sign-in. Never for a publish a page load started — see
-     * `MuteListOwner.onUnsent`.
-     * Without it a change made in the same second as the account's previous
-     * publish ties with that publish, the relay's copy wins the tie, and the
-     * change is gone with nothing said (#785).
-     */
-    keepUnpublished: (npub: string | null | undefined): boolean => {
-      const cur = storage.muted.get(npub);
-      return storage.muted.set(npub, {
-        ...cur,
-        updatedAt: Math.max(cur.updatedAt, Math.floor(Date.now() / 1000)) + 1,
-      });
-    },
+    /** Returns whether it reached disk, like `set`. */
+    setEdits: (npub: string, e: MuteEdits): boolean => safeSet(`${KEYS.mutesEditsPrefix}:${npub}`, JSON.stringify(e)),
+    /** The list with this device's own changes in it: what the screen filters by. */
+    shown: (npub: string | null | undefined): MuteListState =>
+      applyMuteEdits(storage.muted.get(npub), npub ? storage.muted.edits(npub) : null),
   },
 
   /**
@@ -3108,6 +3100,7 @@ export const storage = {
           items: strings(parsed?.items),
           privateFeeds: strings(parsed?.privateFeeds),
           privateItems: strings(parsed?.privateItems),
+          privateHere: strings(parsed?.privateHere),
         };
       } catch {
         return { feeds: [], items: [] };

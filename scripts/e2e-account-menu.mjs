@@ -63,7 +63,7 @@
 // relay or Podcast Index.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp, wait, SEEN_WHATS_NEW } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
 // Streaming receipts are PARKED unless the app was built with
@@ -184,7 +184,8 @@ async function signedIn({ mutes = [], extra = {} } = {}) {
   seedMutes(mutes);
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear();
+  // Seen again after the clear, or the "What's new" window opens over the menu.
+  await js(`(() => { localStorage.clear(); ${SEEN_WHATS_NEW}
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
     localStorage.setItem('bmb:signer', 'nip07');
@@ -466,7 +467,7 @@ if (RECEIPTS) {
   // Signed out: there is no account menu, so the wallet is the one place.
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
+  await js(`(() => { localStorage.clear(); ${SEEN_WHATS_NEW} localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
   await send('Page.navigate', { url: `${APP}/listen` });
   await until(`[...document.querySelectorAll('header button[aria-haspopup="menu"]')].some((b) => /sign in/i.test(b.textContent))`, 30000);
   await connectWebln();
@@ -487,7 +488,7 @@ if (RECEIPTS) {
   await closeWallet();
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
+  await js(`(() => { localStorage.clear(); ${SEEN_WHATS_NEW} localStorage.setItem('bmb:stream_receipts', '1'); return 1; })()`);
   await send('Page.navigate', { url: `${APP}/listen` });
   await until(`[...document.querySelectorAll('header button[aria-haspopup="menu"]')].some((b) => /sign in/i.test(b.textContent))`, 30000);
   await connectWebln();
@@ -534,15 +535,19 @@ for (const [w, h] of [[320, 568], [390, 844]]) {
     if (screen === 'main') {
       // The header is sticky and paints under the dock, so a panel taller than
       // the room hid "Sign out" under the tab bar, where no scroll reached it.
-      await js(`(() => { const m = ${MENU}; m.scrollTop = m.scrollHeight; return 1; })()`);
-      await wait(200);
-      const reach = JSON.parse(await js(`JSON.stringify((() => {
-        const dock = [...document.querySelectorAll('[data-mini-player], nav[aria-label="Main"]')].map((d) => d.getBoundingClientRect())
-          .filter((r) => r.height > 0).reduce((min, r) => Math.min(min, r.top), innerHeight);
-        const so = ${MENU}.querySelector('[data-menu-row="signout"]'); const r = so.getBoundingClientRect();
-        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        return { menuBottom: Math.round(${MENU}.getBoundingClientRect().bottom), dock: Math.round(dock), soBottom: Math.round(r.bottom), hit: !!hit && so.contains(hit) };
-      })())`));
+      // Again when the menu's own first focus came after the scroll and took it back to the top.
+      let reach = {};
+      for (let i = 0; i < 4 && !reach.hit; i++) {
+        await js(`(() => { const m = ${MENU}; m.scrollTop = m.scrollHeight; return 1; })()`);
+        await wait(200);
+        reach = JSON.parse(await js(`JSON.stringify((() => {
+          const dock = [...document.querySelectorAll('[data-mini-player], nav[aria-label="Main"]')].map((d) => d.getBoundingClientRect())
+            .filter((r) => r.height > 0).reduce((min, r) => Math.min(min, r.top), innerHeight);
+          const so = ${MENU}.querySelector('[data-menu-row="signout"]'); const r = so.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return { menuBottom: Math.round(${MENU}.getBoundingClientRect().bottom), dock: Math.round(dock), soBottom: Math.round(r.bottom), hit: !!hit && so.contains(hit) };
+        })())`));
+      }
       t.ok(`${w}: the menu ends above the dock, and "Sign out" scrolls into reach`,
         reach.menuBottom <= reach.dock && reach.soBottom <= reach.dock && reach.hit, JSON.stringify(reach));
     }
@@ -601,8 +606,12 @@ const top = JSON.parse(await js(`JSON.stringify((() => { const d = document.quer
 t.ok('…on top of the page, no sideways overflow', top.onTop && top.sw === top.cw, JSON.stringify(top));
 // The lock. The mode dialog is the window's child: while it is up the window
 // shows no ×, and Escape closes the dialog only.
-await js(`(() => { document.querySelector('[data-fav-settings] button[aria-haspopup="menu"][aria-label^="Favorites are"]').click(); return 1; })()`);
-await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
+// A press in the first moment after the window opened is lost (a script can make
+// one, a finger cannot: 300 ms is enough), so press until the menu shows.
+for (let i = 0; i < 3; i++) {
+  await js(`(() => { document.querySelector('[data-fav-settings] button[aria-haspopup="menu"][aria-label^="Favorites are"]').click(); return 1; })()`);
+  if (await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 1000)) break;
+}
 await js(`(() => { [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public').click(); return 1; })()`);
 const SWITCH = `[...document.querySelectorAll('[role="dialog"]')].find((d) => !d.querySelector('[data-fav-settings]'))`;
 t.ok('choosing Public opens the switch dialog over the window', await until(`/Switch to Public/.test(${SWITCH}?.textContent ?? '')`, 5000));

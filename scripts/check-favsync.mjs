@@ -49,7 +49,20 @@
 // drifts. favorites-list.ts is importable by plain Node because it has NO
 // imports at all — keep it that way.
 
+// FIRST: the size-line section signs a throwaway event with nostr-tools. It
+// opens no socket, and this keeps it so (check:testfence).
+import './no-public-relays.mjs';
 import {
+  claimsHeldHere,
+  privateStillHere,
+  splitKnownPrivate,
+  unansweredPublic,
+  withHeldPrivate,
+  withReplacedPrivate,
+  withTabMarks,
+  withdrawalClaims,
+  withPaintedPrivate,
+  withoutPrivateClaims,
   EMPTY_BASELINE,
   EMPTY_LOCAL,
   EMPTY_PARSED,
@@ -96,8 +109,20 @@ import {
   baselineSawList,
   itemFirstPair,
   nextCreatedAt,
+  missingPrivateEntries,
+  PRIVATE_PLAINTEXT_WARN,
 } from '../lib/nostr/favorites-list.ts';
+import { nip46RequestBytes, NIP46_MAX_REQUEST_BYTES } from '../lib/nostr/nip46-errors.ts';
+import { nip44 } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
+import { registerHooks } from 'node:module';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
+
+// `favorites-audit.ts` has one import, the module above, by its `@/` path. This maps
+// that path and no other, so the check loads the shipping file and a second import fails.
+const LIST_MODULE = new URL('../lib/nostr/favorites-list.ts', import.meta.url).href;
+registerHooks({ resolve: (name, ctx, next) => next(name === '@/lib/nostr/favorites-list' ? LIST_MODULE : name, ctx) });
+const { auditHalves } = await import('../lib/favorites-audit.ts');
 
 let failures = 0;
 
@@ -791,6 +816,67 @@ section('The baseline — foreign entry vs. one we removed');
     emit(parseFavoritesList(survivingGroup), stillHoldsRemoved,
       { feeds: [showId(F_MUSIC)], items: [itemId(I_C)] })
       .some((t) => idOf(t) === itemId(I_A)), true);
+}
+
+// ---------------------------------------------------------------------------
+section('The baseline — a cycle that paints nothing claims only what is held here');
+// ---------------------------------------------------------------------------
+{
+  // The tab is open with F_MUSIC. Another app adds F_POD, with an item. Two
+  // heart presses follow, and no hydrate between them: the second one deleted
+  // the other app's entries, because the first had claimed them.
+  const pair = (feed, item) => `${showId(feed)}|${itemId(item)}`;
+  const held = (feeds, items = []) => groupLocalFavorites([
+    ...feeds.map((f) => ({ id: showId(f) })),
+    ...items.map(([f, i]) => ({ id: itemId(i), feedRef: f })),
+  ]);
+  const press = (tags, local, baseline, mode = 'public', guard = true) => {
+    const pub = mode === 'public';
+    const merged = mergeFavoritesList({ read: parseFavoritesList(tags), local, baseline: pub
+      ? { feeds: baseline.feeds, items: baseline.items }
+      : { feeds: baseline.privateFeeds ?? [], items: baseline.privateItems ?? [] } });
+    const plan = planFavoritesPublish({
+      merged: pub ? merged : EMPTY_PARSED, readTags: pub ? tags : [['alt', LIST_ALT]],
+      exists: true, trustworthy: true, local: pub ? local : NO_LOCAL, mode,
+      privateMerged: pub ? EMPTY_PARSED : merged, readPrivateTags: pub ? [] : tags,
+      readContent: pub ? '' : 'sealed', privateUnreadable: false,
+      privateLocal: pub ? NO_LOCAL : local, held: local, previousBaseline: baseline,
+    });
+    return {
+      tags: pub ? plan.tags : plan.privateTags,
+      baseline: guard ? claimsHeldHere(plan.baseline, local, baseline) : plan.baseline,
+    };
+  };
+  const theirs = [['i', showId(F_POD)], ['i', showId(F_UNKNOWN), itemId(I_C)]];
+  const has = (tags) => theirs.map((t) => tags.some((x) => idOf(x) === idOf(t)));
+  for (const mode of ['public', 'private']) {
+    const before = mode === 'public'
+      ? { feeds: [showId(F_MUSIC)], items: [] }
+      : { feeds: [], items: [], privateFeeds: [showId(F_MUSIC)], privateItems: [] };
+    const wire = [['alt', LIST_ALT], ['i', showId(F_MUSIC)], ...theirs];
+    const one = press(wire, held([F_MUSIC], [[F_MUSIC2, I_A]]), before, mode);
+    check(`${mode}: the first heart keeps the other app's show and song`, has(one.tags), [true, true]);
+    const [feeds, items] = mode === 'public'
+      ? [one.baseline.feeds, one.baseline.items] : [one.baseline.privateFeeds, one.baseline.privateItems];
+    check(`${mode}: ...and claims neither`, [feeds.includes(showId(F_POD)), items.includes(pair(F_UNKNOWN, I_C))], [false, false]);
+    check(`${mode}: ...but claims what is held here, the song with its feed`,
+      [feeds, items], [[showId(F_MUSIC)], [pair(F_MUSIC2, I_A)]]);
+    const two = press(one.tags, held([F_MUSIC]), one.baseline, mode);
+    check(`${mode}: the second heart keeps them too`, has(two.tags), [true, true]);
+    check(`${mode}: ...and still removes our own song`, two.tags.some((t) => idOf(t) === itemId(I_A)), false);
+  }
+  // What the guard is for: the planner's own baseline, recorded as it is.
+  const bare = press([['alt', LIST_ALT], ['i', showId(F_MUSIC)], ...theirs], held([F_MUSIC], [[F_MUSIC2, I_A]]),
+    { feeds: [showId(F_MUSIC)], items: [] }, 'public', false);
+  check('without the guard the second heart deletes them',
+    has(press(bare.tags, held([F_MUSIC]), bare.baseline, 'public', false).tags), [false, false]);
+
+  // A half this cycle could not read keeps every claim it had.
+  const sealed = { feeds: [], items: [], privateFeeds: [showId(F_POD)], privateItems: [pair(F_UNKNOWN, I_C)] };
+  check('a claim from before is kept, held or not', claimsHeldHere(sealed, NO_LOCAL, sealed), sealed);
+  check('a song held with no known feed keeps the claim of the pair',
+    claimsHeldHere({ feeds: [], items: [pair(F_UNKNOWN, I_C)] }, { groups: [], loose: [{ tag: ['i', itemId(I_C)] }] }, EMPTY_BASELINE).items,
+    [pair(F_UNKNOWN, I_C)]);
 }
 
 // ---------------------------------------------------------------------------
@@ -3339,6 +3425,369 @@ section('Item first — the NIP-73 item layout the 2026-11-29 review proposes (f
   check('finding 3, row 2: an item-first tag keeps the feed it names, not the album above',
     partitionList(f3).items.find((i) => i.itemGuid === I_A)?.feedGuid, F_MUSIC);
   check('...and is emitted byte for byte', f3out.some((t) => JSON.stringify(t) === JSON.stringify(FIRST)), true);
+}
+
+// ---------------------------------------------------------------------------
+section('An emptied private half does not delete what this device still holds');
+// ---------------------------------------------------------------------------
+{
+  // THE SHAPE. This device keeps its favorites private and last agreed with the
+  // relays on five of them in `content`. The list it reads now has `content: ''`
+  // — another writer rewrote the event without carrying the encrypted half, or
+  // the user removed them all in another app. Those two write the same bytes.
+  //
+  // The merge reads each of the five as "in the baseline, absent from the read:
+  // another app removed it" and drops it. With nothing new on this device, the
+  // empty-merge guards then refused the paint (safe, and stuck). With ONE new
+  // favorite not yet published, they stood down — something was left — and the
+  // hydrator painted 1 of 6 over this device's library and published it. The
+  // device copy was the last copy.
+  const held5 = [
+    { id: showId(F_MUSIC), medium: 'music' },
+    { id: showId(F_MUSIC2), medium: 'music' },
+    { id: showId(F_UNKNOWN) },
+    { id: itemId(I_A), feedRef: F_POD, medium: 'podcast' },
+    { id: itemId(I_B), feedRef: F_POD, medium: 'podcast' },
+  ];
+  const claimed = baselineFrom(groupLocalFavorites(held5));
+  const baseline = { feeds: [], items: [], privateFeeds: claimed.feeds, privateItems: claimed.items };
+  // The WIRE another writer left: framing only, and an empty `content`.
+  const emptied = [['alt', LIST_ALT], [VISIBILITY_TAG, 'private']];
+
+  // The hydrator's own steps, from the wire: both halves merged, then planned.
+  const cycle = ({ wire = emptied, privWire = null, content = '', held = held5, mode = 'private',
+    base = baseline, unreadable = false, confirm, withdraw = false, exists = true, answered = 3, asked = 3, saw = true } = {}) => {
+    const all = groupLocalFavorites(held);
+    const pubLocal = mode === 'private' || withdraw ? EMPTY_LOCAL : all;
+    const privLocal = mode === 'private' && !withdraw ? all : EMPTY_LOCAL;
+    const readPrivTags = privWire ?? [];
+    const merged = mergeFavoritesList({ read: parseFavoritesList(wire), local: pubLocal, baseline: baselineHalf(base, 'public') });
+    const privateMerged = unreadable ? null : mergeFavoritesList({
+      read: privWire ? parseFavoritesList(privWire) : EMPTY_PARSED, local: privLocal, baseline: baselineHalf(base, 'private'),
+    });
+    return {
+      privateMerged,
+      plan: planFavoritesPublish({
+        merged, readTags: wire, exists, trustworthy: true, local: pubLocal, mode,
+        privateMerged, readPrivateTags: readPrivTags, readContent: content, privateUnreadable: unreadable,
+        privateLocal: privLocal, held: withdraw ? EMPTY_LOCAL : all, emptyIsIntentional: withdraw,
+        withdraw, previousBaseline: base, absence: { answered, asked }, sawList: saw,
+        removalConfirmed: confirm,
+      }),
+    };
+  };
+
+  // (naive) what the merge alone does with it: none of the five survive, which
+  // is what a paint would write through to this device's storage.
+  // A feed this device favorited after its last publish: in no baseline.
+  const F_NEW = '3c8e2a51-7d4b-5f09-a1e2-6b7c8d9e0f12';
+  const bare = cycle({ held: [...held5, { id: showId(F_NEW) }] });
+  check('(naive) the merge alone keeps 1 of the 6 this device holds',
+    partitionList(bare.privateMerged).feeds.length + partitionList(bare.privateMerged).items.length, 1);
+
+  const a = cycle();
+  check('content emptied, nothing new here: held as a question', a.plan.reason, 'private-missing');
+  check('...naming the five', a.plan.removal, { removed: 5, total: 5 });
+  check('...and publishing nothing', a.plan.publish, false);
+
+  const b = cycle({ held: [...held5, { id: showId(F_NEW) }] });
+  check('one new favorite here too (the shape that painted 1 of 6): still held', b.plan.reason, 'private-missing');
+
+  const c = cycle({ wire: [['alt', LIST_ALT], ['i', showId('0f5b6c40-9a64-5e1e-9b5d-1f6f2c3d4e5f')]] });
+  check('another app also added a public entry, and dropped the tag: still held', c.plan.reason, 'private-missing');
+
+  // MUST STILL WORK. A move is not a loss: another device took the list public,
+  // so the five are in the public tags.
+  const moved = [['alt', LIST_ALT], [VISIBILITY_TAG, 'public'],
+    ...tagsFromList(mergeFavoritesList({ read: EMPTY_PARSED, local: groupLocalFavorites(held5), baseline: EMPTY_BASELINE }))
+      .filter((t) => t[0] === 'i')];
+  check('the list moved to public elsewhere: nothing is missing',
+    missingPrivateEntries({ readTags: moved, readPrivateTags: [], privateUnreadable: false, previousBaseline: baseline,
+      held: groupLocalFavorites(held5), mode: 'public' }), 0);
+  check('...and the cycle is not held', cycle({ wire: moved, mode: 'public' }).plan.reason !== 'private-missing', true);
+
+  // A half that did not open says nothing about what is in it.
+  check('an unreadable half is not counted',
+    missingPrivateEntries({ readTags: emptied, readPrivateTags: [], privateUnreadable: true, previousBaseline: baseline,
+      held: groupLocalFavorites(held5), mode: 'private' }), 0);
+  check('...and the cycle keeps its own refusal', cycle({ unreadable: true, content: 'nip44:…' }).plan.reason,
+    'private-unreadable');
+
+  // There is no floor. One removal elsewhere can empty a small half, and then
+  // this asks once too often; a floor of three dropped the last copy of one or
+  // two private favorites instead (Chad, 2026-12-20: they must never be lost).
+  const last = held5.slice(0, 1);
+  const lastClaimed = baselineFrom(groupLocalFavorites(last));
+  const lastBase = { feeds: [], items: [], privateFeeds: lastClaimed.feeds, privateItems: lastClaimed.items };
+  check('ONE missing in a private list: held too', cycle({ held: last, base: lastBase }).plan.reason, 'private-missing');
+  check('...and its answer lets the cycle through', cycle({ held: last, base: lastBase, confirm: 1 }).plan.reason, 'unchanged');
+
+  // IN A PUBLIC LIST NO COUNT ANSWERS IT. The merge does not drop these entries
+  // there, it adds them as new local favorites, so the publish below would
+  // carry a private favorite as a plaintext tag. No count lets it through:
+  // `removalConfirmed` is also the answer to 'mass-removal'.
+  const rewritten = [['alt', LIST_ALT], [VISIBILITY_TAG, 'public']];
+  const one = held5.slice(0, 1);
+  const oneClaimed = baselineFrom(groupLocalFavorites(one));
+  const oneBase = { feeds: [], items: [], privateFeeds: oneClaimed.feeds, privateItems: oneClaimed.items };
+  const p1 = cycle({ wire: rewritten, mode: 'public', held: one, base: oneBase });
+  check('rewritten as public, ONE private favorite here: held', p1.plan.reason, 'private-missing');
+  check('...naming the one, and publishing nothing', [p1.plan.removal, p1.plan.publish], [{ removed: 1, total: 1 }, false]);
+  check('...and an answer to another removal question does not let it through',
+    cycle({ wire: rewritten, mode: 'public', held: one, base: oneBase, confirm: 99 }).plan.reason, 'private-missing');
+  check('a favorite with no private claim still publishes in a public list',
+    cycle({ wire: rewritten, mode: 'public', held: one, base: EMPTY_BASELINE }).plan.reason, 'publish');
+
+  // A half that still holds an entry is a list somebody edited, not one that
+  // was dropped: in a private list this rule is about the EMPTY half only. In a
+  // public one the entries it lacks would go out as tags, so there they count.
+  const kept = [['alt', LIST_ALT], ['i', showId(F_MUSIC)]];
+  check('a private half with an entry left is not this case', cycle({ privWire: kept, content: 'nip44:…' }).plan.reason
+    !== 'private-missing', true);
+  const keptPub = cycle({ wire: rewritten, privWire: kept, content: 'nip44:…', mode: 'public' });
+  check('...but in a public list the four it lacks are held', [keptPub.plan.reason, keptPub.plan.removal],
+    ['private-missing', { removed: 4, total: 4 }]);
+
+  // The answer. "Remove them here" approves the count shown; if more are
+  // missing by then, it asks again.
+  check('an answer for all five lets the cycle through', cycle({ confirm: 5 }).plan.reason, 'unchanged');
+  check('an answer for fewer than are missing asks again', cycle({ confirm: 4 }).plan.reason, 'private-missing');
+
+  // "Restore them": one cycle without the private claims, and the merge is a union.
+  const all5 = groupLocalFavorites(held5);
+  const restore = cycle({ base: withoutPrivateClaims(baseline, all5) });
+  check('restore: the five go back into the private half', restore.plan.reason, 'publish');
+  check('...encrypted', restore.plan.encryptPrivate, true);
+  check('...all five of them', (restore.plan.privateTags ?? []).filter((t) => t[0] === 'i').length, 5);
+
+  // Not this rule's business: a withdrawal removes this device's entries on
+  // purpose, and a list that is not there at all is the create rule's.
+  check('a withdrawal is not asked', cycle({ withdraw: true }).plan.reason !== 'private-missing', true);
+  check('no event at all is left to the create rule', cycle({ exists: false }).plan.reason !== 'private-missing', true);
+
+  // THE CLAIMS GO, THE ENTRIES STAY, AND THE MARK MAY NOT GO WITH THE CLAIMS.
+  // "Not on Nostr" with nothing left to remove recorded an empty baseline over
+  // five held private favorites, so nothing marked them as private any more.
+  const none = { feeds: [], items: [], privateFeeds: [], privateItems: [] };
+  const here = privateStillHere(baseline, none, all5);
+  check('claims dropped, entries held: all five are still known as private', here.length, claimed.feeds.length + claimed.items.length);
+  const after = { ...none, privateHere: here };
+  const pub = cycle({ wire: rewritten, mode: 'public', base: after });
+  check('...so a public list asks about the five', [pub.plan.reason, pub.plan.removal, pub.plan.publish],
+    ['private-missing', { removed: 5, total: 5 }, false]);
+  check('...also when its private half does not open', cycle({ wire: rewritten, mode: 'public', base: after, unreadable: true, content: 'nip44:…' }).plan.reason, 'private-missing');
+  check('...also when there is no list yet', cycle({ exists: false, mode: 'public', base: after }).plan.reason, 'private-missing');
+  check('...and without the mark they go out as tags', cycle({ wire: rewritten, mode: 'public', base: none }).plan.tags.filter((t) => t[0] === 'i').length > 0, true);
+  const back = cycle({ base: after });
+  check('...while a private list takes them back, encrypted',
+    [back.plan.reason, (back.plan.privateTags ?? []).filter((t) => t[0] === 'i').length], ['publish', 5]);
+  check('the mark survives a second record', privateStillHere(after, none, all5), here);
+  check('...ends when a half claims the entry again', privateStillHere(after, baseline, all5), []);
+  check('...in the public half too', privateStillHere(after, { feeds: claimed.feeds, items: claimed.items }, all5), []);
+  check('...and when the entry is unfavorited', privateStillHere(after, none, EMPTY_LOCAL), []);
+  check('...but an unknown holding forgets nothing', privateStillHere(after, none, null), here);
+  // Another tab cleared the baseline on disk; this tab knew the marks and still holds the entries.
+  const seen = [...(baseline.privateFeeds ?? []), ...(baseline.privateItems ?? [])];
+  check('a mark that another tab cleared stays while this tab holds the entry', withTabMarks(none, seen, all5).privateHere, here);
+  check('...not for what this tab no longer holds', withTabMarks(none, seen, EMPTY_LOCAL), none);
+  check('...not for what a half claims now', withTabMarks({ feeds: claimed.feeds, items: claimed.items }, seen, all5).privateHere, undefined);
+  check('...and it keeps the marks that are on disk, once', withTabMarks(after, seen, all5).privateHere, after.privateHere);
+  check('...a legacy bare item claim ends with the pair',
+    privateStillHere({ feeds: [], items: [], privateItems: [itemId(I_A)] }, { feeds: [], items: claimed.items }, all5), []);
+
+  // The user's own answer "Public" covers what this device holds, so nothing is
+  // left to ask; an entry unfavorited here keeps its claim, or it would return.
+  const chose = withoutPrivateClaims({ ...after, privateFeeds: [showId(F_NEW)] }, all5);
+  check('an answer in the dialog drops the mark and the claims of held entries only', chose,
+    { feeds: [], items: [], privateFeeds: [showId(F_NEW)], privateItems: [] });
+  check('...and then the list goes out', cycle({ wire: rewritten, mode: 'public', base: chose }).plan.reason, 'publish');
+
+  // "Done, there is nothing to take down" is a claim about the relays. A read
+  // that missed the list, or one relay with an old version of it, cannot make it:
+  // the dialog then recorded "Not on Nostr" over entries still on the relays.
+  const gone = (o) => cycle({ withdraw: true, wire: rewritten, mode: 'public', ...o }).plan.reason;
+  check('withdraw, the list names none of ours: nothing there', gone({}), 'unchanged');
+  check('...on one relay of three: not believed', gone({ answered: 1 }), 'degraded');
+  check('...on the only relay there is: believed', gone({ answered: 1, asked: 1 }), 'unchanged');
+  check('withdraw, NO list, on a device that saw one: refused', gone({ exists: false, wire: [] }), 'create-held');
+  check('...on a device that never saw one: nothing to do', gone({ exists: false, wire: [], saw: false }), 'nothing-to-create');
+
+  // THE LIST MOVED TO THE OTHER HALF on another device, and this one still claims
+  // its entries where they were. "Remove my entries" is about the entries.
+  const theirs = ['i', showId(F_NEW)];
+  const movedWire = [...rewritten, theirs, ...moved.filter((t) => t[0] === 'i').slice(0, -1)];
+  const ids = (tags) => (tags ?? []).filter((t) => t[0] === 'i');
+  check('(naive) each half against its own claims: "nothing there", over four tags', gone({ wire: movedWire }), 'unchanged');
+  const off1 = cycle({ withdraw: true, wire: movedWire, mode: 'public', base: withdrawalClaims(baseline) }).plan;
+  check('withdraw, private claims, the list is public now: they come off', [off1.reason, ids(off1.tags)], ['publish', [theirs]]);
+  check('...known by the mark alone too', ids(cycle({ withdraw: true, wire: movedWire, mode: 'public', base: withdrawalClaims(after) }).plan.tags), [theirs]);
+  const pubClaims = { feeds: claimed.feeds, items: claimed.items };
+  const off2 = cycle({ withdraw: true, wire: emptied, privWire: movedWire.filter((t) => t[0] !== VISIBILITY_TAG), content: 'nip44:…', base: withdrawalClaims(pubClaims) }).plan;
+  check('...and the other way round', [off2.reason, off2.encryptPrivate, ids(off2.privateTags)], ['publish', true, [theirs]]);
+  check('...and it claims nothing afterwards', off2.baseline, none);
+  check('...a list that names none of them is still "nothing there"', gone({ base: withdrawalClaims(baseline) }), 'unchanged');
+
+  // A public cycle nobody pressed for: what is known as private stays out of
+  // the public half, whether the encrypted half names it, opened, or neither.
+  const count = (l) => l.groups.reduce((n, g) => n + g.itemGuids.length + (g.favorited === false ? 0 : 1), 0) + l.loose.length;
+  const split = (base, tags = [], entries = held5) => {
+    const s = splitKnownPrivate(groupLocalFavorites(entries), base, tags);
+    return [count(s.open), count(s.hidden)];
+  };
+  check('split: all five are known as private', split(baseline), [0, 5]);
+  check('...by the mark alone too', split(after), [0, 5]);
+  check('...a new favorite is not', split(baseline, [], [...held5, { id: showId(F_NEW) }]), [1, 5]);
+  check('...nor one that the public half names already', split(baseline, [['i', itemId(I_A)], ['i', showId(F_MUSIC)]]), [2, 3]);
+  check('...by the pair, when the tag names its show', split(baseline, [['i', showId(F_POD), itemId(I_A)]]), [1, 4]);
+  check('...so the same item guid under another show does not name it', split(baseline, [['i', showId(F_MUSIC2), itemId(I_A)]]), [0, 5]);
+  check('...nor in the older form, beneath another show', split(baseline, [['i', showId(F_NEW)], ['i', itemId(I_A)]]), [0, 5]);
+  check('...and the question counts it the same way', missingPrivateEntries({ readTags: [['i', showId(F_MUSIC2), itemId(I_A)]], readPrivateTags: [],
+    privateUnreadable: false, previousBaseline: baseline, held: all5, mode: 'public' }), 5);
+  check('...and nothing is, with no private claim', split(none), [5, 0]);
+  const mixed = splitKnownPrivate(groupLocalFavorites([...held5, { id: showId(F_POD) }]), baseline, [['i', showId(F_POD)]]).open;
+  check('...a public show keeps its group, without the private episodes', mixed.groups.map((g) => [g.feedGuid, g.favorited, g.itemGuids.length]), [[F_POD, true, 0]]);
+
+  // The last look at the tags themselves, whatever rule let them through.
+  const fiveTags = moved.filter((t) => t[0] === 'i');
+  const known5 = [...claimed.feeds, ...claimed.items];
+  const loud = (o) => unansweredPublic({ tags: fiveTags, readTags: [], known: known5, covered: [], ...o });
+  check('last check: five known as private, in the tags with no answer', loud(), 5);
+  check('...none is known as private', loud({ known: [] }), 0);
+  check('...the relay names one already', loud({ readTags: [fiveTags[0]] }), 4);
+  check('...the answer names four', loud({ covered: known5.slice(1) }), 1);
+  check('...the answer names all', loud({ covered: known5 }), 0);
+  check('...an episode in the older form, beneath its show', unansweredPublic({ tags: [['i', showId(F_POD)], ['i', itemId(I_A)]],
+    readTags: [['i', showId(F_POD)]], known: [`${showId(F_POD)}|${itemId(I_A)}`], covered: [] }), 1);
+  check('...the same item guid under another show is another entry', unansweredPublic({ tags: [['i', showId(F_NEW), itemId(I_A)]],
+    readTags: [], known: [`${showId(F_POD)}|${itemId(I_A)}`], covered: [] }), 0);
+
+  // The count of "check private favorites", which is what the move may publish.
+  const halves = (pub, priv, holds) => {
+    const a = auditHalves(parseFavoritesList(pub), parseFavoritesList(priv), holds);
+    return [a.publicCount, a.inBoth, a.privateOnly, a.privateClaims];
+  };
+  const pairTag = (feed) => ['i', showId(feed), itemId(I_A)];
+  const pairClaim = (feed) => itemClaim(itemId(I_A), feed);
+  check('audit: an episode in both halves', halves([pairTag(F_POD)], [pairTag(F_POD)]), [1, 1, 0, [pairClaim(F_POD)]]);
+  check('...the same item guid under another show is private only', halves([pairTag(F_POD)], [pairTag(F_NEW)]), [1, 0, 1, [pairClaim(F_NEW)]]);
+  check('...a public one that names no show matches', halves([['i', itemId(I_A)]], [pairTag(F_POD)]), [1, 1, 0, [pairClaim(F_POD)]]);
+  const older = [['i', showId(F_POD)], ['i', itemId(I_A)]];
+  check('...the older form: the show is only the parent', halves([], older), [0, 0, 1, [pairClaim(F_POD)]]);
+  check('...and a favorite when this device holds it as one', halves([], older, (f) => f === F_POD), [0, 0, 2, [showId(F_POD), pairClaim(F_POD)]]);
+  check('...which the public half can name already', halves([['i', showId(F_POD)]], older, (f) => f === F_POD), [1, 1, 1, [showId(F_POD), pairClaim(F_POD)]]);
+
+  // A row held with no show (`loose`): the claim, or the tag, can name one.
+  const noShow = [{ id: itemId(I_A) }];
+  const byPair = { ...none, privateItems: claimed.items.filter((c) => c.endsWith(itemId(I_A))) };
+  check('split: a held episode with no known show matches the pair claim', split(byPair, [], noShow), [0, 1]);
+  check('...and the question counts it', missingPrivateEntries({ readTags: rewritten, readPrivateTags: [], privateUnreadable: false,
+    previousBaseline: byPair, held: groupLocalFavorites(noShow), mode: 'public' }), 1);
+  check('...but not another episode', split(byPair, [], [{ id: itemId('another') }]), [1, 0]);
+
+  // Favorited while the account is set to Private: known as private from the
+  // press on, whether or not a publish of it ever landed.
+  check('held in Private mode: all five are known as private', split(withHeldPrivate(none, all5)), [0, 5]);
+  check('...what the public half claims is not', withHeldPrivate({ ...none, feeds: claimed.feeds, items: claimed.items }, all5).privateHere, []);
+  check('...what the encrypted half claims needs no mark', withHeldPrivate(baseline, all5).privateHere, []);
+  const child = { groups: [{ feedGuid: F_POD, itemGuids: [I_A], favorited: false }], loose: [] };
+  check('...and a show that is only a parent gets none', withHeldPrivate(none, child).privateHere.length, 1);
+
+  // REPLACE: a copy of a private favorite on another host is private too.
+  const swap = [{ from: { id: showId(F_MUSIC) }, to: { id: showId(F_NEW) } }];
+  check('replaced: the mark follows a private show', withReplacedPrivate(baseline, swap).privateHere, [showId(F_NEW)]);
+  check('...and an episode, by its new show', withReplacedPrivate(byPair,
+    [{ from: { id: itemId(I_A), feedRef: byPair.privateItems[0].split('|')[0] }, to: { id: itemId('n1'), feedRef: F_NEW } }]).privateHere, [`${showId(F_NEW)}|${itemId('n1')}`]);
+  check('...a public one gets no mark', withReplacedPrivate({ ...none, feeds: claimed.feeds }, swap).privateHere ?? [], []);
+  check('...nor one that both halves name', withReplacedPrivate({ ...baseline, feeds: claimed.feeds }, swap).privateHere ?? [], []);
+
+  // A load painted the encrypted half, and the publish after it was denied.
+  const half = parseFavoritesList(moved.filter((t) => t[0] === 'i'));
+  const painted = withPaintedPrivate(none, half, all5);
+  check('painted from the encrypted half: known as private', split(painted), [0, 5]);
+  check('...and only what this device holds', withPaintedPrivate(none, half, groupLocalFavorites(one)), { ...none, privateFeeds: [showId(F_MUSIC)] });
+  check('...and no claim it had is dropped', withPaintedPrivate({ ...none, privateFeeds: [showId(F_NEW)] }, half, all5).privateFeeds.includes(showId(F_NEW)), true);
+
+  // The last public favorite is taken off, and the half with the rest did not
+  // open. The device still holds that rest, so this is not an empty store.
+  const lastPublic = (hidden) => planFavoritesPublish({
+    merged: mergeFavoritesList({ read: parseFavoritesList([...rewritten, ['i', showId(F_NEW)]]), local: EMPTY_LOCAL, baseline: { feeds: [showId(F_NEW)], items: [] } }),
+    readTags: [...rewritten, ['i', showId(F_NEW)]], exists: true, trustworthy: true, local: EMPTY_LOCAL, mode: 'public',
+    privateMerged: null, readPrivateTags: [], readContent: 'nip44:…', privateUnreadable: true, privateLocal: hidden,
+    held: hidden, emptyIsIntentional: false, previousBaseline: { ...baseline, feeds: [showId(F_NEW)] }, sawList: true,
+  });
+  const off = lastPublic(all5);
+  check('the last public one off, the rest in an unopened half: it goes out', [off.reason, off.content], ['publish', 'nip44:…']);
+  check('...but not from a store that holds nothing', lastPublic(EMPTY_LOCAL).reason, 'wholesale-delete');
+
+  // An item guid may hold the separator of a pair claim.
+  const odd = { groups: [], loose: [{ tag: ['i', itemId('a|b')] }] };
+  check('a "|" in an item guid does not lose the mark',
+    privateStillHere({ feeds: [], items: [], privateItems: [itemId('a|b')] }, none, odd), [itemId('a|b')]);
+
+  // One count, one question: "remove them here" for the private entries does
+  // not also approve a removal of public ones in the same pass.
+  const pubFour = [F_POD, '11111111-7d4b-5f09-a1e2-6b7c8d9e0f12', '22222222-7d4b-5f09-a1e2-6b7c8d9e0f12', '33333333-7d4b-5f09-a1e2-6b7c8d9e0f12'].map(showId);
+  check('...one count does not answer two questions',
+    cycle({ held: [...held5, { id: showId(F_NEW) }], wire: [...emptied, ...pubFour.map((id) => ['i', id])],
+      base: { ...baseline, feeds: pubFour }, confirm: 5 }).plan.reason, 'mass-removal');
+
+  check('a held question is not retried by a timer', favoritesReadRetryable('private-missing'), false);
+}
+
+// ---------------------------------------------------------------------------
+section('The size line — 40,960 bytes, measured with the real NIP-44');
+// ---------------------------------------------------------------------------
+{
+  // PRIVATE_PLAINTEXT_WARN is not a round number someone liked. It is the last
+  // plaintext NIP-44 pads to 40,960; one byte more pads to 49,152. Measured here
+  // with nostr-tools' own nip44 v2 and the NIP-46 request builder the bunker
+  // adapter measures with, so a change to either moves this check, not a user.
+  const sk = generateSecretKey();
+  const pk = getPublicKey(sk);
+  const key = nip44.v2.utils.getConversationKey(sk, pk);
+  const atSize = (n) => {
+    // A tag array of exactly n bytes: the shape `encodePrivateFavorites` writes.
+    const head = JSON.stringify([['i', showId(F_MUSIC), '']]);
+    const pad = 'x'.repeat(n - head.length);
+    const text = JSON.stringify([['i', showId(F_MUSIC), pad]]);
+    if (plaintextBytes(text) !== n) throw new Error(`fixture is ${plaintextBytes(text)} bytes, wanted ${n}`);
+    return text;
+  };
+  const templateFor = (n) => ({
+    kind: 10333, created_at: 1_766_000_000,
+    tags: [['alt', LIST_ALT], [VISIBILITY_TAG, 'private']],
+    content: nip44.v2.encrypt(atSize(n), key),
+  });
+  const signBytes = (t) => nip46RequestBytes('sign_event', [JSON.stringify(t)]);
+  const eventBytes = (t) => new TextEncoder().encode(JSON.stringify(finalizeEvent(t, sk))).length;
+
+  const at = templateFor(PRIVATE_PLAINTEXT_WARN);
+  const over = templateFor(PRIVATE_PLAINTEXT_WARN + 1);
+  check('at the line, a bunker can be asked to sign it', signBytes(at) <= NIP46_MAX_REQUEST_BYTES, true);
+  check('one byte past it, the signing request cannot be sent', signBytes(over) > NIP46_MAX_REQUEST_BYTES, true);
+  check('at the line, the event fits a 65,536-byte relay', eventBytes(at) <= 65_536, true);
+  check('one byte past it, it does not', eventBytes(over) > 65_536, true);
+
+  // The planner holds that line for a remote signer, and only for one.
+  // Grown one favorite at a time until it is past the line: about 45 KB.
+  const many = [];
+  let local = EMPTY_LOCAL;
+  let merged = EMPTY_PARSED;
+  let bytes = 0;
+  while (bytes <= PRIVATE_PLAINTEXT_WARN + 4_000) {
+    many.push({ id: itemId(`${I_A}-${many.length}`), feedRef: F_MUSIC });
+    local = groupLocalFavorites(many);
+    merged = mergeFavoritesList({ read: EMPTY_PARSED, local, baseline: EMPTY_BASELINE });
+    bytes = plaintextBytes(encodePrivateFavorites(tagsFromList(merged)));
+  }
+  check('the fixture sits between the two limits',
+    bytes > PRIVATE_PLAINTEXT_WARN && bytes <= PRIVATE_PLAINTEXT_MAX, true);
+  const plan = (privateMax) => planFavoritesPublish({
+    merged: EMPTY_PARSED, readTags: [], exists: true, trustworthy: true, local: EMPTY_LOCAL, mode: 'private',
+    privateMerged: merged, readPrivateTags: [], readContent: '', privateLocal: local, privateMax,
+  });
+  check('a remote signer is refused before any prompt', plan(PRIVATE_PLAINTEXT_WARN).reason, 'private-too-large');
+  check('(must still work) any other signer publishes it', plan(undefined).reason, 'publish');
 }
 
 // ---------------------------------------------------------------------------

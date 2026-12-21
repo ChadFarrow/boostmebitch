@@ -25,7 +25,7 @@
  * user who has 56, and would then have overstated the overlap between the
  * halves by the same 161.
  */
-import type { ParsedList } from '@/lib/nostr/favorites-list';
+import { claimsOfList, itemClaim, namedBy, type ParsedList } from '@/lib/nostr/favorites-list';
 
 /**
  * One entry that exists in the encrypted half and nowhere else.
@@ -81,6 +81,8 @@ export interface HalfAudit {
    * already visible on the page.
    */
   privateOnlyEntries: PrivateOnlyEntry[];
+  /** Everything counted in the private half, as claims: what a move may publish. */
+  privateClaims: string[];
 }
 
 /**
@@ -89,8 +91,14 @@ export interface HalfAudit {
  * Loose nodes are included: a loose entry is a real entry on the list, either
  * ours (a favorite whose parent feed we never learned) or another writer's.
  * Excluding them would undercount a half whose writer groups differently.
+ *
+ * `holdsShow`: a group with items is a favorite too when this device holds its
+ * show as one. The tag cannot say it, and a move publishes that show.
  */
-export function favoriteEntries(list: ParsedList): PrivateOnlyEntry[] {
+export function favoriteEntries(
+  list: ParsedList,
+  holdsShow: (feedGuid: string) => boolean = () => false,
+): PrivateOnlyEntry[] {
   const out: PrivateOnlyEntry[] = [];
   for (const node of list.nodes) {
     if (node.t === 'loose') {
@@ -120,9 +128,8 @@ export function favoriteEntries(list: ParsedList): PrivateOnlyEntry[] {
       continue;
     }
     const { feedGuid, itemGuids, medium } = node.group;
-    if (itemGuids.length === 0) {
+    if (itemGuids.length === 0 || holdsShow(feedGuid)) {
       out.push({ id: `podcast:guid:${feedGuid}`, kind: 'feed', guid: feedGuid, medium });
-      continue;
     }
     for (const guid of itemGuids) {
       out.push({
@@ -149,30 +156,32 @@ export function placementGroups(list: ParsedList): number {
  * Sets, not arrays: a half may legitimately name an id twice (two writers'
  * groups for one feed survive a merge), and counting that as two favorites
  * would inflate every number here.
+ *
+ * An episode is compared WITH its show: two shows can use one item guid, and by
+ * the guid alone the private one read as public already.
  */
-export function auditHalves(publicList: ParsedList, privateList: ParsedList): HalfAudit {
-  const pub = new Set(favoriteIds(publicList));
-  const privEntries = favoriteEntries(privateList);
-  const priv = new Set(privEntries.map((e) => e.id));
-  let inBoth = 0;
-  for (const id of priv) if (pub.has(id)) inBoth += 1;
-  // Deduped by id as well: a half may name one entry twice when two writers'
-  // groups for a feed both survive a merge, and listing it twice would make
-  // the rows disagree with the count above them.
-  const seen = new Set<string>();
-  const privateOnlyEntries = privEntries.filter((e) => {
-    if (pub.has(e.id) || seen.has(e.id)) return false;
-    seen.add(e.id);
-    return true;
-  });
+export function auditHalves(
+  publicList: ParsedList,
+  privateList: ParsedList,
+  holdsShow?: (feedGuid: string) => boolean,
+): HalfAudit {
+  const claim = (e: PrivateOnlyEntry) =>
+    e.kind === 'item' && e.parentFeedGuid ? itemClaim(e.id, e.parentFeedGuid) : e.id;
+  const pub = new Set(favoriteEntries(publicList).map(claim));
+  const priv = new Map(favoriteEntries(privateList, holdsShow).map((e) => [claim(e), e]));
+  const named = namedBy(claimsOfList(publicList));
+  const privateOnlyEntries = [...priv.values()].filter((e) =>
+    !(e.kind === 'feed' ? named.feed(e.id) : named.item(e.id, e.parentFeedGuid)));
+  const inBoth = priv.size - privateOnlyEntries.length;
   return {
     publicCount: pub.size,
     privateCount: priv.size,
     inBoth,
-    publicOnly: pub.size - inBoth,
-    privateOnly: priv.size - inBoth,
+    publicOnly: Math.max(0, pub.size - inBoth),
+    privateOnly: privateOnlyEntries.length,
     publicPlacementGroups: placementGroups(publicList),
     privateOnlyEntries,
+    privateClaims: [...priv.keys()],
   };
 }
 

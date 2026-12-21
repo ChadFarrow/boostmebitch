@@ -17,7 +17,7 @@
 // boostmebitch app data, not a portable Cashu wallet.
 
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
-import { assertPublished, publishSignedEvent, signAndPublish, type PublishedNote } from './publish';
+import { assertPublished, encryptForOwner, publishSignedEvent, signAndPublish, type PublishedNote } from './publish';
 import { collectEventsDetailed, fetchLatestEventDetailed } from './event-queries';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { activeNostr, requireNip44, decryptWithTimeout, type DecryptPurpose } from './signer';
@@ -178,7 +178,7 @@ export async function publishEncryptedMnemonic(
   identity: NostrIdentity,
   mnemonic: string,
 ): Promise<PublishedNote> {
-  const ciphertext = await requireNip44().encrypt(identity.pubkey, mnemonic);
+  const ciphertext = await encryptForOwner(identity.pubkey, requireNip44(), mnemonic);
 
   const note = assertPublished(
     await signAndPublish(
@@ -511,8 +511,9 @@ export async function publishEncryptedNwc(
   identity: NostrIdentity,
   uri: string,
 ): Promise<PublishedNote> {
-  const ciphertext = await requireNip44().encrypt(
+  const ciphertext = await encryptForOwner(
     identity.pubkey,
+    requireNip44(),
     encodeAmberSafe(JSON.stringify({ uri })),
   );
   return assertPublished(

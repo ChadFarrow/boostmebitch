@@ -37,10 +37,14 @@
 // NEGATIVE. Nothing positive here is invented.
 import {
   zapRequestTags, nip73Tags, validateSummaryRequest, summaryReceiptTemplate,
-  summaryRequestTemplateFromSpec, SUMMARY_MAX_MSAT,
+  summaryRequestTemplateFromSpec, signedZapRequest, SUMMARY_MAX_MSAT,
+  zapConfirmed,
+  zapSignerFromPayDocument,
 } from '../lib/nostr/zap-request.ts';
 import { encodeLnurl, decodeLnurl } from '../lib/v4v/lnurl-bech32.ts';
 import { bech32 } from '@scure/base';
+import { finalizeEvent, verifyEvent } from 'nostr-tools/pure';
+import './no-public-relays.mjs';
 import { importFreeProblems } from './import-free.mjs';
 import { readFileSync } from 'node:fs';
 
@@ -586,6 +590,74 @@ if (!/'q',/.test(noteSrc) || !/nostr:\$\{/.test(noteSrc)) {
   fail('lib/nostr/boost-notes.ts quotes something other than the ONE summary receipt.');
 } else {
   ok('the boost note quotes exactly one receipt, in the tag and in the body');
+}
+
+// ---------------------------------------------------------------------------
+// READING a receipt: `signedZapRequest`, behind every card and total of a zap.
+// WHAT BREAKS: anybody can publish a kind:9735, so a card that takes the text
+// inside at its word puts any npub's name on a payment that person never made.
+{
+  const from = (receipt) => signedZapRequest(receipt.tags, verifyEvent)?.pubkey ?? null;
+  /** The receipt with its `description` (or its payee) changed. */
+  const swap = (receipt, name, value) => ({ ...receipt, tags: receipt.tags.map((t) => (t[0] === name ? [name, value] : t)) });
+  const withRequest = (req) => swap(RECEIPT_1, 'description', typeof req === 'string' ? req : JSON.stringify(req));
+  eq('both real receipts name the person who signed the request', [from(RECEIPT_1), from(RECEIPT_2)], [SENDER, OTHER_REQUEST.pubkey]);
+  const key = new Uint8Array(32).fill(7);
+  const signed = (o) => finalizeEvent({ kind: 9734, created_at: REAL_REQUEST.created_at, tags: REAL_REQUEST.tags, content: '', ...o }, key);
+  eq('a request signed for this payee is read', from(withRequest(signed({}))) !== null, true);
+  const STREAM = `30311:${PAYEE}:show`;
+  const inStream = withRequest(signed({ tags: [...REAL_REQUEST.tags, ['a', STREAM]] }));
+  eq('a request that names the stream is read in its chat', from({ ...inStream, tags: [...inStream.tags, ['a', STREAM]] }) !== null, true);
+  const forged = [
+    ['a request with no signature', withRequest({ ...REAL_REQUEST, sig: undefined })],
+    ['a real request with another sender\'s name', withRequest({ ...REAL_REQUEST, pubkey: STRANGER })],
+    ['a real request with other words', withRequest({ ...REAL_REQUEST, content: 'I paid this' })],
+    ['a real request with another amount', withRequest({ ...REAL_REQUEST, tags: REAL_REQUEST.tags.map((t) => (t[0] === 'amount' ? ['amount', '99000000'] : t)) })],
+    ['a real request, shown again as a payment to someone else', swap(RECEIPT_1, 'p', STRANGER)],
+    ['a real request, with a second payee beside the real one', { ...RECEIPT_1, tags: [...RECEIPT_1.tags, ['p', STRANGER]] }],
+    ['a real request, with a second payee in front of the real one', { ...RECEIPT_1, tags: [['p', STRANGER], ...RECEIPT_1.tags] }],
+    ['a real request, shown in the chat of a stream it does not name', { ...RECEIPT_1, tags: [...RECEIPT_1.tags, ['a', STREAM]] }],
+    ['a request for one stream, shown in another', (() => {
+      const r = withRequest(signed({ tags: [...REAL_REQUEST.tags, ['a', STREAM]] }));
+      return { ...r, tags: [...r.tags, ['a', `${STREAM}2`]] };
+    })()],
+    ['a signed note, not a zap request', withRequest(signed({ kind: 1 }))],
+    ['a request that names no payee', withRequest(signed({ tags: [['amount', '1000']] }))],
+    ['a sender that is no key', withRequest({ ...REAL_REQUEST, pubkey: 'g'.repeat(64) })],
+    ['text that is not JSON', withRequest('zap!')],
+    ['JSON that is no object', withRequest('null')],
+    ['no request at all', { ...RECEIPT_1, tags: [['p', PAYEE]] }],
+  ];
+  for (const [name, receipt] of forged) eq(`refused: ${name}`, from(receipt), null);
+  // `naive()`: the reader before. The text parsed and named a hex key, so it was believed.
+  const naiveFrom = (receipt) => { try { const { pubkey } = requestOf(receipt); return /^[0-9a-f]{64}$/.test(pubkey) ? pubkey : null; } catch { return null; } };
+  eq('(naive) the shape alone names a stranger who paid nothing', naiveFrom(forged[1][1]), STRANGER);
+  // The verifier is handed in; the one reader must hand in the real one.
+  if (/signedZapRequest\(e\.tags, verifyEvent\)/.test(readFileSync('lib/nostr/zap-receipt.ts', 'utf8'))) ok('zap-receipt.ts checks the signature with verifyEvent');
+  else fail('lib/nostr/zap-receipt.ts does not hand verifyEvent to signedZapRequest.');
+}
+
+// WHO SIGNED a receipt: `zapSignerFromPayDocument` and `zapConfirmed`, behind both
+// totals of zaps (/npub and a live chat).
+// WHAT BREAKS: anybody can publish a receipt with any amount, so a total that does
+// not ask whose server signed it is a number a stranger can write.
+{
+  const [host, other, server, stranger] = ['a', 'b', 'c', 'd'].map((c) => c.repeat(64));
+  const doc = (o) => JSON.stringify({ tag: 'payRequest', allowsNostr: true, nostrPubkey: server, ...o });
+  eq('the key of a pay document', zapSignerFromPayDocument(doc({})), server);
+  eq('...in capitals is the same key', zapSignerFromPayDocument(doc({ nostrPubkey: server.toUpperCase() })), server);
+  for (const [name, text] of [
+    ['one that takes no zaps', doc({ allowsNostr: false })], ['one with no key', doc({ nostrPubkey: undefined })],
+    ['one whose key is an npub', doc({ nostrPubkey: 'npub1abc' })], ['an error page', '<html>'], ['null', 'null'],
+  ]) eq(`no key from ${name}`, zapSignerFromPayDocument(text), null);
+  const by = (pubkey, ...payees) => ({ pubkey, tags: payees.map((p) => ['p', p]) });
+  const known = new Map([[host, server]]);
+  eq('signed by the payee\'s server: confirmed', zapConfirmed(by(server, host), known), true);
+  eq('signed by another key: refuted', zapConfirmed(by(stranger, host), known), false);
+  eq('the key is not known: nobody can say', zapConfirmed(by(stranger, host), new Map([[host, null]])), null);
+  eq('it pays somebody this surface is not about', zapConfirmed(by(server, other), known), false);
+  eq('it names two payees', zapConfirmed(by(server, host, other), known), false);
+  eq('it names no payee', zapConfirmed(by(server), known), false);
 }
 
 console.log(failures

@@ -18,11 +18,11 @@
 // invariant 12): no boostagram, no value block, no keysend. docs/money-boosts.md,
 // "A playlist maker's ZAP".
 
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ModalShell } from './modal-shell';
-import { resolvePublishRelays, shortNpub } from '@/lib/nostr';
+import { cancelBunkerApprovalWait, resolvePublishRelays, shortNpub } from '@/lib/nostr';
 import type { Nip73Refs } from '@/lib/nostr/zap-request';
-import { sendZap, NwcIndeterminateError } from '@/lib/v4v/zap';
+import { sendZap, NwcIndeterminateError, ZapNotSignedError } from '@/lib/v4v/zap';
 import { DefaultAmountControl, MIN_BOOST_SATS, readAmountDefault } from './boost-modal/amount-input';
 import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { useApp } from '@/lib/store';
@@ -42,6 +42,19 @@ export interface ZapRecipient {
   name?: string;
   lud16?: string;
   lud06?: string;
+}
+
+/**
+ * Stop a zap that is not with the wallet yet: a late signature is dropped and
+ * nothing is paid. It also ends a bunker's re-issues, as the approval notice's
+ * Stop waiting does. Once the invoice is with the wallet this stops nothing: the
+ * payment is the wallet's then.
+ */
+function stopUnpaid(stopRef: RefObject<AbortController | null>, payingRef: RefObject<boolean>) {
+  const stop = stopRef.current;
+  if (!stop || stop.signal.aborted || payingRef.current) return;
+  stop.abort();
+  cancelBunkerApprovalWait();
 }
 
 export function ZapDialog({
@@ -88,6 +101,37 @@ export function ZapDialog({
   // The wallet was asked and never answered: the zap MAY have been paid. Send
   // stays disabled, because pressing it again is how the same sats go out twice.
   const [unanswered, setUnanswered] = useState(false);
+  // WHERE THE ZAP IS, for what a close does. A NIP-57 zap is SIGNED before it
+  // is paid, and a signer can take as long as its user does — or, a NIP-07
+  // extension that went away, forever. The × always closed the dialog, but the
+  // zap went on without it: a signature that came after the close (the user
+  // approved in Clave a minute later) PAID a zap whose dialog was gone, with
+  // nothing on screen to say so. Until `onPaying` nothing is paid, so a close
+  // now stops the zap (`signal`) and Escape and the backdrop work too; from
+  // `onPaying` the invoice is with the wallet, Escape and the backdrop are off
+  // as before, and the × closes without stopping anything (ModalShell's rule).
+  // The ref answers the close handler at once; the state re-renders the shell.
+  const stopRef = useRef<AbortController | null>(null);
+  const payingRef = useRef(false);
+  // A dialog can also go away with no close: its note card leaves the list, or
+  // the reader goes back a page. Same rule, so the same stop runs on unmount.
+  // And a zap that ends later may not call the parent's `onClose` then: it would
+  // close the next dialog that the reader opened on the same note.
+  const goneRef = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    goneRef.current = false;
+    return () => {
+      goneRef.current = true;
+      clearTimeout(closeTimer.current);
+      stopUnpaid(stopRef, payingRef);
+    };
+  }, []);
+  const [signed, setSigned] = useState(false);
+  const [paying, setPaying] = useState(false);
+  // The signer did not sign: the user's own choice (or no answer), nothing
+  // paid. Said in the quiet colour, not as a failure.
+  const [notSigned, setNotSigned] = useState(false);
   // The note card renders inside feeds, which sit in the layout's `relative z-0`
   // content wrapper, so this dialog's z-index couldn't rise above the
   // body-level mini-player (z-30) without escaping it. <ModalShell> owns the
@@ -126,6 +170,12 @@ export function ZapDialog({
     preloadZapBolt();
     setState('busy');
     setErr(null);
+    setNotSigned(false);
+    setSigned(false);
+    setPaying(false);
+    payingRef.current = false;
+    const stop = new AbortController();
+    stopRef.current = stop;
     try {
       await sendZap({
         recipientPubkey: recipient.pubkey,
@@ -136,7 +186,11 @@ export function ZapDialog({
         eventId,
         refs,
         relays: resolvePublishRelays(identity),
+        signal: stop.signal,
+        onSigned: () => setSigned(true),
+        onPaying: () => { payingRef.current = true; setPaying(true); },
       });
+      payingRef.current = false;
       // `sendZap` resolved, so the wallet returned a preimage: the zap is paid.
       // Celebrate ONCE and only here: a lightning bolt and the boost's ping
       // (Chad, 2026-11-25: "some kinda confirmation would be nice", then "Let's
@@ -150,15 +204,27 @@ export function ZapDialog({
       // Open while the bolt is on screen, and never shorter than a boost's
       // 1.5 s: under reduced motion the bolt fades for 2.2 s, so the dialog
       // and its "✓ zapped" outlast it.
-      setTimeout(onClose, Math.max(1500, shown + 400));
+      if (!goneRef.current) closeTimer.current = setTimeout(onClose, Math.max(1500, shown + 400));
     } catch (e) {
+      payingRef.current = false;
+      // Closed while the signer was asked: the dialog is gone, nothing was paid.
+      if (stop.signal.aborted) return;
       // `sendZap` keeps a reply timeout as `NwcIndeterminateError`: the request
       // was published and the wallet may have paid. A plain failure re-enables
       // Send; this one must not (boost invariant 11, docs/money-boosts.md).
       if (e instanceof NwcIndeterminateError) setUnanswered(true);
+      setNotSigned(e instanceof ZapNotSignedError);
       setErr(getErrorMessage(e, 'zap failed'));
       setState('error');
+    } finally {
+      // This zap is over: a later close has nothing of it to stop.
+      if (stopRef.current === stop) stopRef.current = null;
     }
+  }
+
+  function close() {
+    stopUnpaid(stopRef, payingRef);
+    onClose();
   }
 
   const zapTarget = recipient.name || shortNpub(recipient.npub, 6);
@@ -168,12 +234,13 @@ export function ZapDialog({
   const commentId = useId();
 
   return (
-    // Not dismissable while paying — this is a real Lightning send.
+    // Not dismissable while paying — this is a real Lightning send. While the
+    // signer is asked nothing is paid yet, so it may close (`close`).
     <ModalShell
-      onClose={onClose}
+      onClose={close}
       label={`Zap ${zapTarget}`}
       className="p-4 [--modal-pad:1rem] max-w-sm w-full"
-      dismissable={state !== 'busy'}
+      dismissable={state !== 'busy' || !paying}
       closeButton
     >
         {/* `pr-8` keeps the title clear of the shell's × in the corner. */}
@@ -249,14 +316,16 @@ export function ZapDialog({
               className={`btn-bolt w-full${noWallet ? ' opacity-40' : ''}`}
               data-zap-done={state === 'done' ? '' : undefined}
             >
-              {state === 'busy' ? 'paying…' : state === 'done' ? `✓ zapped ${amount} sats ⚡` : unanswered ? 'check your wallet' : `Send ${amount} sats`}
+              {state === 'busy' ? (signed ? 'paying…' : 'asking your signer…') : state === 'done' ? `✓ zapped ${amount} sats ⚡` : unanswered ? 'check your wallet' : `Send ${amount} sats`}
             </button>
             {/* The result of Send is a status message (WCAG 4.1.3), and the button it
                 came from goes disabled, so a screen reader would hear nothing. Both
                 regions are ALWAYS rendered: a region mounted together with its text is
                 often not announced. The alert is empty (0 px) until a failure. */}
             <div role="alert" data-zap-alert>
-              {err && <p className="text-xs text-red-400 mt-2">{err}</p>}
+              {err && (notSigned
+                ? <p className="text-xs text-muted mt-2" data-zap-not-signed>Not sent: {err}.</p>
+                : <p className="text-xs text-red-400 mt-2">{err}</p>)}
               {unanswered && (
                 <p className="text-xs text-muted mt-2">
                   Your wallet did not answer, so this zap may have been paid. Check your wallet before you zap again.
@@ -264,7 +333,7 @@ export function ZapDialog({
               )}
             </div>
             <p role="status" className="sr-only" data-zap-status>
-              {state === 'busy' ? 'Paying…' : state === 'done' ? `Zapped ${amount} sats.` : ''}
+              {state === 'busy' ? (signed ? 'Paying…' : 'Asking your signer…') : state === 'done' ? `Zapped ${amount} sats.` : ''}
             </p>
           </>
         )}
