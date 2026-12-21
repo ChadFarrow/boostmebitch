@@ -1305,7 +1305,8 @@ pending it asks nothing, and sign-out stays one press.
   key, and is refused (`publishFavoritesTags`' `owner`, `WrongSignerError`) if
   it answers with any other. Favorites has no `signedIn()` check before the
   signature, as mutes do. A waiting settings publish goes as it did before this
-  question existed: its owner check is still "not yet".
+  question existed; if the signer answers with another account it is refused
+  (its `owner`, since 2026-12-20).
 - **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
   on by itself.
 - **Each sign-out starts a new count** (`forgetPendingSaves`, Chad: "c"). A
@@ -2617,6 +2618,10 @@ received read that FAILED with nothing on screen leaves `received.notes` null wi
 `err` set, and gating on null alone held the panel at "searching nostr relays…" for
 the life of the page. That second half has no e2e: `fetchBoostsReceivedBy` catches
 its own reads, so no input reaches the state.
+**A receipt whose zap request names no hex pubkey is skipped by
+`parseZapReceipt`**, not by each reader: the request is text a stranger wrote,
+`npubEncode` throws on it, and one such receipt took the whole list with it
+(`e2e:explorerzaps` §5, in each source alone).
 
 **The zaps section may print a sats total and the received-boosts one still may
 not** — see the review-pass note below for why the boosts sum was removed. The

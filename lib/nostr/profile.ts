@@ -167,6 +167,7 @@ export async function publishProfile(
       created_at: Math.floor(Date.now() / 1000),
     },
     relays,
+    { owner: identity.pubkey },
   );
 
   // Reseed AFTER the event is signed and sent, for two different callers.
