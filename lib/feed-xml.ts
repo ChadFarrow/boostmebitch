@@ -647,6 +647,60 @@ export function channelSlice(xml: string): string {
   return stripBlocks(firstItem === -1 ? xml : xml.slice(0, firstItem), ['podcast:liveItem']);
 }
 
+/**
+ * `channelSlice` for the trust rule, where a wrong boundary names a wrong KEY. The
+ * first item and the live items are found on the masked text (`maskInert`), so a
+ * `</podcast:liveItem>` written inside a live item's CDATA or a comment does not end
+ * it and put the rest of its text in the channel. A live item that never closes takes
+ * the rest with it: the trust rule fails closed.
+ */
+function trustHead(xml: string): string {
+  const firstItem = maskInert(xml).search(/<item\b/i);
+  const head = firstItem === -1 ? xml : xml.slice(0, firstItem);
+  const parts: string[] = [];
+  let kept = 0;
+  for (const b of findBlocks(head, LIVE_ITEM_TAG)) {
+    parts.push(head.slice(kept, b.start));
+    kept = b.end;
+  }
+  const unclosed = maskInert(head).slice(kept).search(/<podcast:liveItem\b/i);
+  parts.push(unclosed === -1 ? head.slice(kept) : head.slice(kept, kept + unclosed));
+  return parts.join('');
+}
+
+/** How many keys one feed may name for the trust rule. Far above any real feed. */
+const MAX_TRUST_KEYS = 16;
+
+/**
+ * What the kind 32333 trust rule reads off a playlist feed (PC20-Nostr
+ * `pc20-playlists.md`, "Trust"; `pointerTrust` in lib/playlist-pointer.ts): the
+ * keys the CHANNEL names in `<podcast:txt purpose="npub|nostr">` (hex,
+ * checksum-validated), the channel's `<podcast:guid>` and its `<podcast:medium>`.
+ * Null when the body is not an RSS document.
+ *
+ * Channel level only (`trustHead`): a `<podcast:txt>` inside an `<item>` or a
+ * `<podcast:liveItem>` names one episode's guest, and `<podcast:person npub>`
+ * names a participant, never the feed. `parseFeedNpubs` reads both of those
+ * places, so it is the WRONG reader here: a playlist that features an artist
+ * would answer for the artist's key. Every value is answered as the feed
+ * spells it; the caller compares the GUID in any case and the medium exactly.
+ */
+export function playlistFeedFacts(xml: string): { keys: string[]; guid: string | null; medium: string | null } | null {
+  if (!/<rss[\s>]/.test(xml)) return null;
+  const head = trustHead(xml);
+  const keys: string[] = [];
+  for (const n of txtNpubs(head)) {
+    if (keys.includes(n.pubkey)) continue;
+    keys.push(n.pubkey);
+    if (keys.length >= MAX_TRUST_KEYS) break;
+  }
+  return {
+    keys,
+    guid: extractText(head, 'podcast:guid')?.trim() || null,
+    medium: extractText(head, 'podcast:medium')?.trim() || null,
+  };
+}
+
 /** Cap on how many npubs one feed level contributes. */
 const MAX_FEED_NPUBS = 4;
 

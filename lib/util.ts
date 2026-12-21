@@ -136,7 +136,7 @@ export function readPlaylistParam(
 ): { guid: string; feedUrl?: undefined } | { feedUrl: string; guid?: undefined } | null {
   const v = value?.trim();
   if (!v) return null;
-  // A Nostr-only playlist (kind 30333) is named by its `naddr1…`, read as a
+  // A Nostr-only playlist (kind 32333) is named by its `naddr1…`, read as a
   // `feedUrl` so `loadPlaylistPage` takes it (lib/nostr/playlists.ts); as a
   // `guid` it would go to Podcast Index, which has never heard of it.
   return /^https?:\/\//i.test(v) || isNostrPlaylistRef(v) ? { feedUrl: v } : { guid: v };
@@ -2688,6 +2688,9 @@ export function compareLiveShows(a: LiveShow, b: LiveShow): number {
  * byterm could not reach; its hits come after byterm's, which are ranked
  * answers rather than substring matches. Order is otherwise preserved
  * throughout — this promotes, it does not re-rank.
+ *
+ * Only a match on the playlist's own NAME is promoted. One found by its MAKER
+ * goes under the shows and music of that name (`rankPlaylistSearch`).
  */
 export function rankPlaylistsFirst<T extends Pick<Podcast, 'id' | 'title' | 'author' | 'medium'>>(
   feeds: readonly T[],
@@ -2697,7 +2700,7 @@ export function rankPlaylistsFirst<T extends Pick<Podcast, 'id' | 'title' | 'aut
 ): T[] {
   const bytermIds = new Set(feeds.map((f) => f.id));
   const promoted = [
-    ...filterPlaylistsByQuery(feeds, q, limit),
+    ...playlistsInTier(feeds, q, 'name', limit),
     ...roster.filter((p) => !bytermIds.has(p.id)),
   ].slice(0, limit);
   const promotedIds = new Set(promoted.map((f) => f.id));
@@ -2762,7 +2765,7 @@ export function rankPublishersFirst<T extends Pick<Podcast, 'title' | 'author' |
  * Case-folded substrings, and EVERY whitespace-separated term must appear, so
  * "mutton music" does not match a feed that only says "music". A blank query has
  * no terms and matches nothing — an empty box must not promote anything. The
- * playlist and publisher promotions both use it, so one set of words lifts both.
+ * publisher promotion uses it; a playlist has its own test (`playlistMatch`).
  */
 function titleOrAuthorMatches(f: Pick<Podcast, 'title' | 'author'>, q: string): boolean {
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -2771,22 +2774,111 @@ function titleOrAuthorMatches(f: Pick<Podcast, 'title' | 'author'>, q: string): 
   return terms.every((t) => hay.includes(t));
 }
 
+/** How a playlist answers a query: by its own name, by its maker, or through a typo. */
+export type PlaylistMatch = 'name' | 'maker' | 'near';
+
 /**
- * Which playlists a typed query should surface.
+ * A title, a maker or a query as the playlist test reads it: lower case, no
+ * accents, an apostrophe dropped (`Mike's` is `mikes`), `&` read as `and`, and
+ * every other mark a space. So a name typed without its marks still matches.
+ */
+function playlistWords(s: string | undefined): string[] {
+  return foldForNearMatch((s ?? '').replace(/['\u2018\u2019\u02bc`\u00b4]/g, '').replace(/&/g, ' and '))
+    .split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+const DIGIT_LETTERS: Readonly<Record<string, string>> = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't' };
+
+/** `sch3m3s` also reads as `schemes`: a title spelled with digits for letters is typed with the letters. */
+function withDigitsAsLetters(words: readonly string[]): string[] {
+  const read = words.filter((w) => /\p{L}/u.test(w) && /[013457]/.test(w))
+    .map((w) => w.replace(/[013457]/g, (d) => DIGIT_LETTERS[d]));
+  return [...words, ...read];
+}
+
+/**
+ * One term in a row's words: the START of a word, or five letters and more
+ * anywhere in one. A short term inside a word is an accident, not a match:
+ * measured against 1,083 artist names, `SOD` found every "Episode" and `test`
+ * the "Greatest Hits".
+ */
+function termInWords(term: string, words: readonly string[]): boolean {
+  return words.some((w) => w.startsWith(term) || (term.length >= 5 && w.includes(term)));
+}
+
+/**
+ * The whole query as one run of whole words, spaces ignored: `333` is `3:33`,
+ * `Chad F` is `ChadF` and `ChadF's`. It must end where a word ends, or `Theo` is
+ * "The O…".
+ */
+function runOfWords(terms: readonly string[], words: readonly string[]): boolean {
+  const want = terms.join('');
+  if (want.length < 3) return false;
+  return words.some((_, i) => {
+    let run = '';
+    for (let j = i; j < words.length && run.length < want.length; j++) run += words[j];
+    return run === want || run === `${want}s`;
+  });
+}
+
+/**
+ * How one playlist answers a typed query, or null when it does not.
+ *
+ * **Its own NAME, or the name of the person who MADE it (`author`), and nothing
+ * else** — never a song, an artist or a word of its description. Chad,
+ * 2026-12-19: "if I go there and I search for, say, Joe Martin, I just want to
+ * find his stuff. And not some playlist some dude made." Every term must land:
+ * all of them in the title is `'name'`; with the maker's name it is `'maker'`;
+ * one of them a typo away is `'near'`.
+ *
+ * A typo is forgiven from five letters here, one later than `nearTermBudget`:
+ * `Bass` is one edit from "Mass" and `Theo` from "The".
+ */
+export function playlistMatch(f: Pick<Podcast, 'title' | 'author'>, q: string): PlaylistMatch | null {
+  const terms = playlistWords(q);
+  // One letter is not a search yet, and neither is a row of them.
+  if (!terms.some((t) => t.length > 1)) return null;
+  const title = withDigitsAsLetters(playlistWords(f.title));
+  if (terms.every((t) => termInWords(t, title)) || runOfWords(terms, title)) return 'name';
+  const maker = playlistWords(f.author);
+  const all = [...title, ...maker];
+  if (terms.every((t) => termInWords(t, all)) || runOfWords(terms, maker)) return 'maker';
+  const near = (t: string) => termInWords(t, all) || (t.length >= 5 && termNearlyIn(t, all));
+  return terms.every(near) ? 'near' : null;
+}
+
+/**
+ * The playlists of one tier, in the order they came, at most `limit`.
+ *
+ * The medium is re-checked here rather than trusted from the caller: what comes
+ * out is surfaced as "a playlist", and a base-medium feed would be stamped as one
+ * it is not.
+ */
+function playlistsInTier<T extends Pick<Podcast, 'title' | 'author' | 'medium'>>(
+  feeds: readonly T[],
+  q: string,
+  tier: PlaylistMatch,
+  limit: number,
+): T[] {
+  const out: T[] = [];
+  for (const f of feeds) {
+    if (out.length >= limit) break;
+    if (isPlaylistMedium(f) && playlistMatch(f, q) === tier) out.push(f);
+  }
+  return out;
+}
+
+/**
+ * Which playlists a typed query should surface: the ones whose NAME it is, then
+ * the ones whose MAKER it is (`playlistMatch`), each in the order given.
  *
  * Podcast Index's `/search/byterm` has **no medium parameter**, so a playlist it
  * ranks poorly — or has indexed under a title the query does not lead with — is
  * unreachable by keyword no matter what the user types. This is the filter for
  * the separate `/podcasts/bymedium` lane that fills that gap.
  *
- * Deliberately simple, and deliberately NOT a relevance ranker: the candidate
- * set is already narrowed to playlists, which is the strong signal. It matches a
- * case-folded substring against the title and author, requires **every**
- * whitespace-separated term to appear (so "mutton music" does not match a feed
- * that only says "music"), and preserves the order Podcast Index returned.
- *
- * `q` is trimmed and a blank one matches NOTHING — an empty search box must not
- * pour every playlist in the index into the results.
+ * A blank query matches NOTHING: an empty search box must not pour every
+ * playlist in the index into the results.
  *
  * It is here rather than in the route because `lib/util.ts` loads under
  * `node --experimental-strip-types`, which is what lets `check:musicl` pin it.
@@ -2796,18 +2888,46 @@ export function filterPlaylistsByQuery<T extends Pick<Podcast, 'title' | 'author
   q: string,
   limit: number,
 ): T[] {
-  if (limit <= 0) return [];
-  const out: T[] = [];
-  for (const f of feeds) {
-    // The medium is re-checked here rather than trusted from the caller: this
-    // list is what a search surfaces as "a playlist", and a base-medium feed
-    // reaching it would be stamped as one it is not.
-    if (!isPlaylistMedium(f)) continue;
-    if (!titleOrAuthorMatches(f, q)) continue;
-    out.push(f);
-    if (out.length >= limit) break;
-  }
-  return out;
+  const named = playlistsInTier(feeds, q, 'name', limit);
+  return [...named, ...playlistsInTier(feeds, q, 'maker', limit - named.length)];
+}
+
+/**
+ * The whole ALL answer: Podcast Index's rows with the playlists put in their place.
+ *
+ * 1. A playlist PI returned for anything but its name or its maker is DROPPED.
+ *    byterm runs with `fulltext`, so it also answers with a playlist whose
+ *    description or owner address holds the word.
+ * 2. Named playlists are lifted under PI's leader (`rankPlaylistsFirst`), `lift`
+ *    of them; the named ones past that go after PI's rows, so none is lost.
+ * 3. Playlists of a MAKER by that name go under the leader and under every show
+ *    and album whose title or author is the query, and above PI's looser rows.
+ *    Chad, 2026-12-19: shows and music by a name stay above a maker's playlists.
+ * 4. Typo matches come last.
+ *
+ * With no maker match PI's order is untouched. `lanes` holds what the playlist
+ * lanes found; a row PI also returned is not listed twice.
+ */
+export function rankPlaylistSearch<T extends Pick<Podcast, 'id' | 'title' | 'author' | 'medium' | 'url'>>(
+  feeds: readonly T[],
+  lanes: readonly T[],
+  q: string,
+  lift: number,
+): T[] {
+  const kept = feeds.filter((f) => !isPlaylistMedium(f) || playlistMatch(f, q));
+  const extra = curatedNotListed(lanes, kept);
+  const both = [...kept, ...extra];
+  const makers = playlistsInTier(both, q, 'maker', Infinity);
+  const near = playlistsInTier(both, q, 'near', Infinity);
+  const late = new Set<T>([...makers, ...near]);
+  const ranked = rankPlaylistsFirst(kept.filter((f) => !late.has(f)), playlistsInTier(extra, q, 'name', lift), q, lift);
+  const overflow = playlistsInTier(both, q, 'name', Infinity).filter((f) => !ranked.includes(f));
+  if (!makers.length) return [...ranked, ...overflow, ...near];
+  const own = (f: T, i: number) => i === 0 || isPlaylistMedium(f) || titleOrAuthorMatches(f, q);
+  return [
+    ...ranked.filter(own), ...overflow, ...makers,
+    ...ranked.filter((f, i) => !own(f, i)), ...near,
+  ];
 }
 
 /**
@@ -2880,9 +3000,9 @@ export function nearMatchTerms(q: string): string[] {
  * substring of them, `'near'` when every term is a substring or within
  * `nearTermBudget` edits of one of their words, `null` otherwise.
  *
- * The ONE typo test: `nearPlaylistsByQuery` asks it of a playlist roster and
- * `matchSavedShows` (`lib/saved-show-search.ts`) of the shows a device has
- * saved, so the two cannot drift apart on what a typo is.
+ * `matchSavedShows` (`lib/saved-show-search.ts`) asks it of the shows a device
+ * has saved. A playlist has its own, stricter test (`playlistMatch`); both ask
+ * `termNearlyIn` what a typo is.
  */
 export function nearMatchKind(
   terms: readonly string[],
@@ -2901,8 +3021,8 @@ export function nearMatchKind(
  *
  * Same contract as that function otherwise: every term must land, the medium is
  * re-checked, a blank query matches nothing, and PI's order is kept. A term
- * lands when it is a substring of the title or author, as there, or when it is
- * within `nearTermBudget` edits of one of their words. So `muton` and
+ * lands as it does there, or within `nearTermBudget` edits of a word of the
+ * title or the maker (`playlistMatch`). So `muton` and
  * `homegrwn hits` find their playlists, and `pod` finds no new one.
  *
  * Kept APART from the exact matches rather than merged into them, because the
@@ -2915,17 +3035,7 @@ export function nearPlaylistsByQuery<T extends Pick<Podcast, 'title' | 'author' 
   q: string,
   limit: number,
 ): T[] {
-  const terms = nearMatchTerms(q);
-  if (!terms.length || limit <= 0) return [];
-  const exact = new Set(filterPlaylistsByQuery(feeds, q, feeds.length));
-  const out: T[] = [];
-  for (const f of feeds) {
-    if (exact.has(f) || !isPlaylistMedium(f)) continue;
-    if (!nearMatchKind(terms, f.title, f.author)) continue;
-    out.push(f);
-    if (out.length >= limit) break;
-  }
-  return out;
+  return playlistsInTier(feeds, q, 'near', limit);
 }
 
 /**
@@ -3116,6 +3226,26 @@ export function feedUrlKey(url: string | undefined): string {
   } catch {
     return raw;
   }
+}
+
+/**
+ * The found playlists that nothing in `listed` names already, grouped by the app or site
+ * they come from, groups in name order. A playlist is the same one by its feed address or
+ * by its GUID. ONE rule for `/playlists` and `/feeds/directory.opml`, so the page and the
+ * file for other apps list the same found playlists (Chad, 2026-12-18).
+ */
+export function groupFound<T>(
+  rows: readonly { item: T; from: string; url: string | undefined; guid: string | undefined }[],
+  listed: readonly { url: string | undefined; guid: string | undefined }[],
+): { from: string; items: T[] }[] {
+  const urls = new Set(listed.map((p) => feedUrlKey(p.url)).filter(Boolean));
+  const guids = new Set(listed.map((p) => p.guid?.toLowerCase()).filter(Boolean));
+  const groups = new Map<string, T[]>();
+  for (const { item, from, url, guid } of rows) {
+    if (urls.has(feedUrlKey(url)) || (guid && guids.has(guid.toLowerCase()))) continue;
+    groups.set(from, [...(groups.get(from) ?? []), item]);
+  }
+  return [...groups].map(([from, items]) => ({ from, items })).sort((a, b) => a.from.localeCompare(b.from));
 }
 
 /**

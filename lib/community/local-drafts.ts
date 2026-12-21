@@ -17,9 +17,9 @@ import { randomId } from '@/lib/util';
 export type SongLabel = PlaylistDraftCache['labels'][string];
 
 /**
- * The draft slot of an edit of a Nostr-only playlist (kind 30333): `nostr-<d>`.
+ * The draft slot of an edit of a Nostr-only playlist (kind 32333): `nostr-<d>`.
  * A slot may hold no `:` (`playlistDraft.list` skips one), so the address
- * `30333:<pubkey>:<d>` cannot be the key; the slot already sits under the
+ * `32333:<pubkey>:<d>` cannot be the key; the slot already sits under the
  * maker's npub, so `d` alone names the address. Never a UUID alone: a bare UUID
  * slot is an RSS playlist's id.
  */
@@ -171,6 +171,30 @@ export function heldExtra(slotNpub: string, id: string, storedCount: number): nu
 }
 
 /**
+ * The moves that a full store REFUSED, by the slot of the account's copy. That copy is in
+ * memory only and the original is still on the disk, so one draft is in two places until the
+ * page reloads. `was` is the original as it was copied: one changed since is another draft.
+ */
+const refusedMoves = new Map<string, { from: PlaylistDraftSlot | undefined; was: string }>();
+const originalOf = (slot: string): boolean => {
+  const r = refusedMoves.get(slot);
+  return !!r && JSON.stringify(storage.playlistDraft.get(null, r.from)) === r.was;
+};
+function moveGuestDraft(npub: string, cache: PlaylistDraftCache, from: PlaylistDraftSlot | undefined, to: string): void {
+  if (storage.playlistDraft.set(npub, { ...cache, editingId: null, expectedUpdatedAt: null }, to)) {
+    storage.playlistDraft.clear(null, from);
+    refusedMoves.delete(to);
+  } else refusedMoves.set(to, { from, was: JSON.stringify(cache) });
+}
+/** The slot in which this account holds the signed-out DEFAULT draft after a refused move. */
+function defaultDraftSlot(npub: string): string | null {
+  for (const [slot, r] of refusedMoves) {
+    if (r.from === undefined && originalOf(slot) && storage.playlistDraft.get(npub, slot)) return slot;
+  }
+  return null;
+}
+
+/**
  * The `new-<id>` drafts made signed out MOVE to the account that signs in, as the
  * maker's default `:guest` draft does: left under `:guest`, the next account to
  * sign in on this device would take them. Each is cleared from `:guest` only
@@ -181,9 +205,7 @@ export function moveGuestNewDrafts(npub: string): void {
   for (const { slot, cache } of storage.playlistDraft.list(null)) {
     if (!isNewDraftSlot(slot)) continue;
     if (storage.playlistDraft.get(npub, slot)) continue;
-    if (storage.playlistDraft.set(npub, { ...cache, editingId: null, expectedUpdatedAt: null }, slot)) {
-      storage.playlistDraft.clear(null, slot);
-    }
+    moveGuestDraft(npub, cache, slot, slot);
   }
 }
 
@@ -191,12 +213,25 @@ export function moveGuestNewDrafts(npub: string): void {
  * The same for the maker's DEFAULT signed-out draft, into a `new-<id>` slot of its own:
  * the account's own default draft opens at the same address, `/playlists/make`, and
  * opening that one would write the signed-out draft over it. For "On this device", which
- * lists both; the maker takes the default draft over itself, at a sign-in there.
+ * lists both; the maker takes the default draft over itself, at a sign-in there. A refused
+ * move is not tried again under a new name: each look listed one more copy (review of #977).
  */
 export function moveGuestDefaultDraft(npub: string): void {
   const work = storage.playlistDraft.get(null);
-  if (!work || (!work.draft.title.trim() && !work.draft.songs.length)) return;
-  if (storage.playlistDraft.set(npub, { ...work, editingId: null, expectedUpdatedAt: null }, NEW_DRAFT_PREFIX + randomId())) {
-    storage.playlistDraft.clear(null);
-  }
+  if (!work || (!work.draft.title.trim() && !work.draft.songs.length) || defaultDraftSlot(npub)) return;
+  moveGuestDraft(npub, work, undefined, `${NEW_DRAFT_PREFIX}${randomId()}`);
+}
+
+/** The default signed-out draft is listed in a slot of its own, so the bare address is the account's. */
+export const guestDefaultHasOwnSlot = (npub: string): boolean => defaultDraftSlot(npub) !== null;
+
+/**
+ * A draft is done with (DISCARD, or it was published): its slot, and the signed-out original
+ * that a refused move left on the disk, or the draft came back at the next look. An original
+ * changed since is newer work that no row showed, and it stays (reviews of #979).
+ */
+export function dropLocalDraft(npub: string | null, slot?: string): void {
+  if (npub && slot && originalOf(slot)) storage.playlistDraft.clear(null, refusedMoves.get(slot)?.from);
+  if (slot) refusedMoves.delete(slot);
+  storage.playlistDraft.clear(npub, slot);
 }

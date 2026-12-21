@@ -21,12 +21,14 @@
 // ---------------------------------------------------------------------------
 
 /**
- * The event kind. ONE constant: a later change is this one line (Chad, 2026-12-14:
- * "Use 30333 if it makes sense for this"). 30333 was free in
- * nostr-protocol/registry-of-kinds on 2026-12-14; 34139 is "Music Playlist" there
- * (songs as `a` tags, a different model), 10333 is PC20 favorites.
+ * The event kind. ONE constant: a later change is this one line. It was 30333 until
+ * 2026-12-20, when Chad moved it ("lets use 32333"): an open request in
+ * nostr-protocol/registry-of-kinds (#3) claims 30333, and unrelated apps fill it on
+ * the relays. An event at 30333 is at another address, so nothing here reads it.
+ * 34139 is "Music Playlist" there (songs as `a` tags, a different model), 10333 is
+ * PC20 favorites. The reasons: PC20-Nostr pc20-playlists.md, "Changes".
  */
-export const NOSTR_PLAYLIST_KIND = 30333;
+export const NOSTR_PLAYLIST_KIND = 32333;
 
 /**
  * PUBLISH refuses an unsigned event JSON over this many UTF-8 bytes — about 300
@@ -121,7 +123,7 @@ export interface PlaylistEventShape extends PlaylistTemplate {
 }
 
 export interface ParsedNostrPlaylist {
-  /** `30333:<pubkey>:<d>` — the NIP-01 address, the playlist's one identity. */
+  /** `32333:<pubkey>:<d>` — the NIP-01 address, the playlist's one identity. */
   address: string;
   pubkey: string;
   d: string;
@@ -252,6 +254,65 @@ export function buildTombstoneTemplate(d: string, createdAt: number, client: str
     tags: [['d', d], ['title', ''], ['deleted', '1'], client, ['alt', 'Deleted music playlist']],
     content: '',
   };
+}
+
+/**
+ * What a POINTER names (PC20-Nostr `pc20-playlists.md`, "The event"): the playlist
+ * that a `musicL` RSS feed IS. No songs: the feed has them, and when the two
+ * disagree the feed wins.
+ */
+export interface PointerDraft {
+  /** The address: the stored playlist's row id, so every SAVE lands on ONE address. */
+  d: string;
+  title: string;
+  /** The feed's cover (https), or null for none. */
+  image: string | null;
+  /** The feed URL (`r`). */
+  feedUrl: string;
+  /** The feed's `<podcast:guid>`, as the store saved it. `pointerGuidId` writes it. */
+  feedGuid: string;
+}
+
+/**
+ * A pointer's GUID identifier, in LOWER CASE whatever the caller holds (spec, "Who
+ * writes"): a relay matches `#i` exactly, so a GUID in capitals is a playlist that a
+ * lookup never finds.
+ */
+const pointerGuidId = (feedGuid: string) => `${SHOW_PREFIX}${feedGuid.toLowerCase()}`;
+
+/**
+ * The pointer form of a playlist hosted as RSS (the `NOSTR_PLAYLIST_POINTERS_ON`
+ * switch). It has no song tags, so it has no size limit: a playlist of any length
+ * gets one, where the full copy stops at `NOSTR_PLAYLIST_MAX_BYTES`. `client` is
+ * `clientTag()` (lib/brand.ts), passed in because this leaf imports nothing.
+ */
+export function buildPointerTemplate(p: PointerDraft, createdAt: number, client: string[]): PlaylistTemplate {
+  const title = foldLine(p.title);
+  const tags: string[][] = [['d', p.d], ['title', title]];
+  if (p.image) tags.push(['image', p.image]);
+  tags.push(['r', p.feedUrl]);
+  tags.push(['i', pointerGuidId(p.feedGuid)]);
+  tags.push(client);
+  tags.push(['alt', `Music playlist: ${title}`]);
+  return { kind: NOSTR_PLAYLIST_KIND, created_at: createdAt, tags, content: '' };
+}
+
+/**
+ * True when `newest` (the newest version at the address) is already the pointer
+ * `p` would send: a pointer with the same `r`, the same feed GUID tag, the same
+ * title, and no song tag. An unchanged SAVE then sends nothing (spec, "Who
+ * writes"). The full copy of the alpha switch (every song plus `r`, no GUID tag)
+ * is NOT current: the next SAVE replaces it, changed or not.
+ */
+export function pointerIsCurrent(newest: { tags: string[][] } | null, p: PointerDraft): boolean {
+  if (!newest || !Array.isArray(newest.tags)) return false;
+  const tags = newest.tags;
+  if (tags.some((t) => t[0] === 'deleted')) return false;
+  if (firstValue(tags, 'r') !== p.feedUrl) return false;
+  if (firstValue(tags, 'title') !== foldLine(p.title)) return false;
+  const guids = tags.filter((t) => t[0] === 'i' && t.length === 2);
+  if (guids.length !== 1 || guids[0][1] !== pointerGuidId(p.feedGuid)) return false;
+  return !tags.some((t) => t[0] === 'i' && t.length > 2);
 }
 
 /** UTF-8 bytes of the unsigned event JSON — what the byte budget measures. */

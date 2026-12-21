@@ -8,7 +8,10 @@ import { guestSigner } from '@/lib/community/guest-key';
 import { clipErrorLine, deleteOwnClip, fetchMyClips, markClipsChanged, setClipNameHidden } from '@/lib/community/clip-client';
 import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import type { SignOptions } from '@/lib/community/client';
+import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { announceClipsChanged } from './episode-clips';
+import { ClipNostrLine, ClipNostrResultLines } from './clip-nostr-line';
+import { useClipNostr } from './use-clip-nostr';
 
 /**
  * "My clips". Signed in, the account's clips; signed out, the clips of this browser's
@@ -24,6 +27,7 @@ export function MyClipsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, confirmElement] = useConfirm();
+  const nostr = useClipNostr(clips);
 
   const who: 'account' | 'guest' | 'none' | 'wait' = identity ? 'account' : guest === undefined ? 'wait' : guest ? 'guest' : 'none';
   const opts: SignOptions | undefined = who === 'guest' ? { signer: guestSigner } : undefined;
@@ -47,10 +51,19 @@ export function MyClipsPage() {
     else { seq.current++; setClips(null); }
   }, [who, identity?.pubkey, load]);
 
+  // What the account has on Nostr, once its list is here. Relay reads only: no signer is asked.
+  // Guest clips are never sent, so a guest has no Nostr line at all.
+  const onNostr = CLIP_EVENTS_ON && who === 'account';
+  const haveClips = clips !== null;
+  const { check } = nostr;
+  useEffect(() => { if (onNostr && haveClips) void check(); }, [onNostr, haveClips, check]);
+
   const remove = async (c: StoredClip) => {
     if (!(await confirm({
       title: 'Delete this clip?',
-      body: 'Its link stops working for everyone. This cannot be undone.',
+      body: nostr.read?.own.get(c.id)?.event && onNostr
+        ? 'Its link stops working for everyone, and it is removed from Nostr. Copies that others made there can stay. This cannot be undone.'
+        : 'Its link stops working for everyone. This cannot be undone.',
       confirmLabel: 'Delete clip',
       danger: true,
     }))) return;
@@ -60,6 +73,9 @@ export function MyClipsPage() {
       await deleteOwnClip(c.id, opts);
       setClips((l) => l?.filter((x) => x.id !== c.id) ?? null);
       announceClipsChanged();
+      // The site first, then Nostr: a removal that fails leaves the clip under "Still on Nostr"
+      // below, with its own button.
+      if (onNostr) void nostr.remove(c.id, true);
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
@@ -77,12 +93,16 @@ export function MyClipsPage() {
       setClips((l) => l?.map((x) => (x.id === c.id ? out : x)) ?? null);
       markClipsChanged();
       announceClipsChanged();
+      if (onNostr && out.hideName) void nostr.remove(c.id, true);
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
       setBusy(null);
     }
   };
+
+  // A hidden clip is still in the list, so its own row says that a copy is out.
+  const left = nostr.left.filter((x) => !clips?.some((c) => c.id === x.id));
 
   return (
     <section data-my-clips>
@@ -92,6 +112,14 @@ export function MyClipsPage() {
           ? 'The clips saved in this browser without Nostr.'
           : 'The clips you saved.'}
       </p>
+      {onNostr && clips && clips.length > 0 && (
+        <p className="text-xs text-muted -mt-2 mb-4" data-clip-nostr-note>
+          SEND TO NOSTR puts a clip on your relays with your Nostr name. You can remove it later, but copies that others made can stay.
+          {nostr.read && !nostr.read.complete && !nostr.checking && (
+            <> Not every relay answered. <button type="button" className="btn-inline" onClick={() => void check()} data-clip-nostr-check>Check again</button></>
+          )}
+        </p>
+      )}
       {who === 'none' && (
         <div className="flex flex-col items-start gap-3">
           <p className="text-sm">Sign in to see the clips you saved.</p>
@@ -111,7 +139,7 @@ export function MyClipsPage() {
       {clips && clips.length > 0 && (
         <ul className="flex flex-col divide-y divide-bone/10">
           {clips.map((c) => (
-            <li key={c.id} className="flex items-center gap-3 py-2" data-my-clip={c.id}>
+            <li key={c.id} className="flex flex-wrap items-center gap-x-3 py-2" data-my-clip={c.id}>
               <Link href={`/clip/${c.id}`} className="min-w-0 flex-1 min-h-11 flex flex-col justify-center">
                 <span className="text-sm text-bone break-words">{clipDisplayTitle(c)}</span>
                 <span className="text-xs text-muted">
@@ -126,7 +154,7 @@ export function MyClipsPage() {
                     type="checkbox"
                     className="accent-bolt"
                     checked={!!c.hideName}
-                    disabled={busy === c.id}
+                    disabled={busy === c.id || nostr.busy?.id === c.id}
                     onChange={() => void toggleName(c)}
                     aria-label={`Hide name: ${clipDisplayTitle(c)}`}
                     data-my-clip-hide-name
@@ -137,17 +165,38 @@ export function MyClipsPage() {
               <button
                 type="button"
                 className="btn-ghost min-h-11 shrink-0"
-                disabled={busy === c.id}
+                disabled={busy === c.id || nostr.busy?.id === c.id}
                 aria-label={`Delete ${clipDisplayTitle(c)}`}
                 onClick={() => void remove(c)}
                 data-my-clip-delete
               >
                 {busy === c.id ? '…' : 'DELETE'}
               </button>
+              {onNostr && (
+                <ClipNostrLine id={c.id} title={clipDisplayTitle(c)} state={nostr.stateOf(c)} hidden={!!c.hideName} nostr={nostr} disabled={busy === c.id} />
+              )}
             </li>
           ))}
         </ul>
       )}
+      {onNostr && left.length > 0 && (
+        <div className="mt-6" data-clip-nostr-left>
+          <h3 className="font-display text-lg mb-1">Deleted here, still on Nostr</h3>
+          <ul className="flex flex-col divide-y divide-bone/10">
+            {left.map((x) => (
+              <li key={x.id} className="py-2" data-clip-nostr-left-id={x.id}>
+                <p className="text-sm text-bone break-words">{x.title}</p>
+                <ClipNostrLine id={x.id} title={x.title} state="saved" hidden nostr={nostr} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {/* A clip that is gone from both lists still says what its removal did. */}
+      {onNostr && clips && Object.entries(nostr.results).map(([id, r]) => (
+        r && !clips.some((c) => c.id === id) && !left.some((x) => x.id === id)
+          ? <div key={id} className="mt-3"><ClipNostrResultLines result={r} /></div> : null
+      ))}
       {confirmElement}
     </section>
   );
