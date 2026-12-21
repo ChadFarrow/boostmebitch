@@ -749,6 +749,18 @@ favorites half and "Restore from Nostr" still fail at ten seconds. Closing that
 means teaching `withDecryptTimeout` about the bunker case **first**, in
 `signer.ts`, and only then wrapping those two lines.
 
+**The first half of that is done for the two list halves (2026-12-20), and the
+wrapping is still not.** `decryptWithTimeout` and `nip04DecryptWithTimeout` take
+`{ bunkerApproval: true }`, and on an active bunker that raises the outer cap to
+`BUNKER_CALL_TIMEOUT_MS` (30 s), the bound the bunker's own call already has —
+so the race no longer outruns a request that is still waiting for its user's
+tap, and nothing re-issues (`DecryptWaitOptions`). Clave set to approve each
+request holds the decrypt and answers on the same id after the tap, which the
+10 s race had been dropping under "couldn't open". The private favorites half
+and the private mute half pass it; "Restore from Nostr" and the cold-start
+settings, Spark and NWC reads do not, and keep 10 s. `npm run e2e:favprivate` §4
+holds a bunker's decrypt answer for 15 s and asserts both lists open.
+
 **THE RISK THIS ACCEPTS, stated so it is not rediscovered as a bug.** NIP-46
 standardises no error strings, so a signer REFUSING outright may phrase it
 identically to one that is queueing — `permission denied` is a very plausible
@@ -1392,11 +1404,12 @@ inner wait its own budget would stack them — 90 s of re-issues then a further
 **STILL OPEN: the two decrypts.** They get the probe, so a capped decrypt no
 longer accuses a live signer — which is what made the banner appear on its own,
 with nobody touching anything, for a user whose private favorites half and mute
-list are decrypted on every load. But they still FAIL at ten seconds on a signer
-that queues, because `decryptWithTimeout` / `withDecryptTimeout` in `signer.ts`
-races above them and this module cannot see it. Closing that still means teaching
-`withDecryptTimeout` about the bunker case first, exactly as the block comment in
-`adaptToWindowNostr` says.
+list are decrypted on every load. They no longer fail at ten seconds on a signer
+that HOLDS a request until the tap: both pass `{ bunkerApproval: true }`, which
+on a bunker matches the outer cap to the 30 s bound of the call itself (see
+"The two decrypts are deliberately NOT wrapped" above). A signer that answers
+"not yet" for a decrypt still fails, because the decrypts are still not wrapped
+in the approval loop.
 
 ### Two signer apps, one key: Amber's `no permission` beat Clave's answer, every time
 

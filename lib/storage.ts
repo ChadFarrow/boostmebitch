@@ -3108,6 +3108,7 @@ export const storage = {
           items: strings(parsed?.items),
           privateFeeds: strings(parsed?.privateFeeds),
           privateItems: strings(parsed?.privateItems),
+          privateHere: strings(parsed?.privateHere),
         };
       } catch {
         return { feeds: [], items: [] };

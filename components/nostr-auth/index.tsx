@@ -394,9 +394,10 @@ export function NostrAuth() {
     // favorites go. The second is why this is applied through one helper rather
     // than field by field — a privacy choice made on a phone has to reach this
     // device before it publishes the same list in plaintext.
+    const privacyBefore = favoritesMode(id.npub);
     const settingsPromise = decryptOk
       ? fetchSettings(enriched, 'unattended')
-          .then((s) => applySyncedSettings(id.npub, s))
+          .then((s) => applySyncedSettings(id.npub, s, privacyBefore))
           .catch(() => {})
       : Promise.resolve();
     // NWC backup: restore the encrypted connection string if this device has

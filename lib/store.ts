@@ -535,7 +535,8 @@ interface AppState {
    *  reached disk (`safeSet`'s answer), so the caller can say when it did not. */
   addFavorites: (ps: FavoritePodcast[]) => boolean;
   removeFavorite: (guid: string) => void;
-  setFavorites: (next: Record<string, FavoritePodcast>) => void;
+  /** Whether the list reached disk, as `storage.favorites.set` answers it. */
+  setFavorites: (next: Record<string, FavoritePodcast>) => boolean;
 
   // Episode favorites, keyed by item guid. Separate map from `favorites`
   // because the two carry different shapes and resolve through different PI
@@ -544,7 +545,7 @@ interface AppState {
   isFavoriteEpisode: (itemGuid: string | undefined) => boolean;
   addFavoriteEpisode: (e: FavoriteEpisode) => void;
   removeFavoriteEpisode: (itemGuid: string) => void;
-  setFavoriteEpisodes: (next: Record<string, FavoriteEpisode>) => void;
+  setFavoriteEpisodes: (next: Record<string, FavoriteEpisode>) => boolean;
 
   // Whether the favorites relay round-trip is working, so the UI can tell
   // "we couldn't ask" apart from "your list is empty". Those two render
@@ -606,13 +607,16 @@ interface AppState {
    * The numbers a withheld publish needs on screen, when its reason has any.
    * `'mass-removal'`: how many entries the publish would take off the list
    * read, out of how many. `'create-pending'`: how many favorites this device
-   * would put on a NEW list. Null with every other reason. Issue #600.
+   * would put on a NEW list. `'private-missing'`: how many private favorites
+   * this device holds that the list no longer has. Null with every other
+   * reason. Issue #600.
    */
   favoritesSyncCount: FavoritesSyncCount | null;
   setFavoritesSync: (s: FavoritesSyncStatus, reason?: FavoritesSyncReason, count?: FavoritesSyncCount) => void;
   /** Back to 'idle', for the identity teardowns in nostr-auth. Kept as its own
    *  call so the three places that clear it can't drift. Clears
-   *  `favoritesPrivateHalf` too: it is an observation about ONE account. */
+   *  `favoritesPrivateHalf` and `favoritesPrivateBytes` too: each is an
+   *  observation about ONE account. */
   resetFavoritesSync: () => void;
 
   /**
@@ -637,6 +641,15 @@ interface AppState {
    */
   favoritesPrivateHalf: FavoritesPrivateHalf;
   setFavoritesPrivateHalf: (h: FavoritesPrivateHalf) => void;
+
+  /**
+   * The private half's plaintext size in UTF-8 bytes, as the last read that
+   * OPENED it measured it: 0 when it holds nothing, null when no read has
+   * opened it. Past `PRIVATE_PLAINTEXT_WARN` the event outgrows the size many
+   * relays accept, which `<FavoritesPrivacyControl>` says on screen.
+   */
+  favoritesPrivateBytes: number | null;
+  setFavoritesPrivateBytes: (n: number | null) => void;
 
   /**
    * The "where should these go?" dialog is open.
@@ -858,11 +871,7 @@ function dropBaselineIfWriteFailed(landed: boolean, npub: string | undefined, wh
   // were not affected by this failed write. Unclaimed, `mergeFavoritesList`
   // reads them as another writer's and carries them through every republish:
   // unremovable, while the app still renders a heart for them.
-  const prev = storage.favBaseline.get(npub);
-  storage.favBaseline.set(npub, {
-    feeds: [], items: [],
-    privateFeeds: prev.privateFeeds ?? [], privateItems: prev.privateItems ?? [],
-  });
+  storage.favBaseline.set(npub, { ...storage.favBaseline.get(npub), feeds: [], items: [] });
   console.warn(
     `[favorites] the ${what} cache did not reach disk — dropping this device's baseline so it `
     + 'cannot be read as a removal on the next load. Local state is intact for this session only.',
@@ -1613,10 +1622,13 @@ export const useApp = create<AppState>((set, get) => ({
   // nothing it does is a statement of user intent. Painting an empty store
   // during hydration is exactly the state the marker exists to be distinguished
   // FROM, so setting it here would erase the distinction.
-  setFavorites: (next) => set((s) => {
-    dropBaselineIfWriteFailed(storage.favorites.set(s.identity?.npub, next), s.identity?.npub, 'favorites');
-    return { favorites: next };
-  }),
+  setFavorites: (next) => {
+    const npub = get().identity?.npub;
+    const landed = storage.favorites.set(npub, next);
+    dropBaselineIfWriteFailed(landed, npub, 'favorites');
+    set({ favorites: next });
+    return landed;
+  },
 
   favoriteEpisodes: storage.favoriteEpisodes.get(null),
   isFavoriteEpisode: (itemGuid) => !!itemGuid && !!get().favoriteEpisodes[itemGuid],
@@ -1636,16 +1648,21 @@ export const useApp = create<AppState>((set, get) => ({
     markClearedIfEmpty(s.identity?.npub, s.favorites, next, s.favorites, s.favoriteEpisodes, landed);
     return { favoriteEpisodes: next };
   }),
-  setFavoriteEpisodes: (next) => set((s) => {
-    dropBaselineIfWriteFailed(storage.favoriteEpisodes.set(s.identity?.npub, next), s.identity?.npub, 'favorite-episodes');
-    return { favoriteEpisodes: next };
-  }),
+  setFavoriteEpisodes: (next) => {
+    const npub = get().identity?.npub;
+    const landed = storage.favoriteEpisodes.set(npub, next);
+    dropBaselineIfWriteFailed(landed, npub, 'favorite-episodes');
+    set({ favoriteEpisodes: next });
+    return landed;
+  },
 
   favoritesSync: 'idle',
   favoritesSyncReason: null,
   favoritesSyncCount: null,
   favoritesPrivateHalf: 'unknown',
   setFavoritesPrivateHalf: (h) => set({ favoritesPrivateHalf: h }),
+  favoritesPrivateBytes: null,
+  setFavoritesPrivateBytes: (n) => set({ favoritesPrivateBytes: n }),
   // The reason is cleared on every non-degraded status rather than left behind:
   // a stale "your signer couldn't decrypt this" sitting under a healthy 'ok' is
   // a notice about a problem that is over, which is the same lie as a silent
@@ -1656,7 +1673,10 @@ export const useApp = create<AppState>((set, get) => ({
       favoritesSyncReason: s === 'degraded' ? (reason ?? null) : null,
       favoritesSyncCount: s === 'degraded' ? (count ?? null) : null,
     }),
-  resetFavoritesSync: () => set({ favoritesSync: 'idle', favoritesSyncReason: null, favoritesSyncCount: null, favoritesPrivateHalf: 'unknown' }),
+  resetFavoritesSync: () => set({
+    favoritesSync: 'idle', favoritesSyncReason: null, favoritesSyncCount: null,
+    favoritesPrivateHalf: 'unknown', favoritesPrivateBytes: null,
+  }),
 
   favPrivacyPrompt: false,
   setFavPrivacyPrompt: (open) => set({ favPrivacyPrompt: open }),

@@ -40,7 +40,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp, wait, SEEN_WHATS_NEW } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 import WebSocket from 'ws';
 
@@ -186,7 +186,7 @@ async function shoot(name) {
   else await send('Emulation.clearDeviceMetricsOverride');
 }
 
-const seedDevice = () => js(`(() => { localStorage.clear();
+const seedDevice = () => js(`(() => { localStorage.clear(); ${SEEN_WHATS_NEW}
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
   localStorage.setItem('bmb:fav_private_optin', '1');
   localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
