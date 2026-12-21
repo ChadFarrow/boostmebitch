@@ -430,7 +430,7 @@ async function settingsThrough(signer) {
     // A second change while the signer holds the first one's "open". With `quietRead`, its own read
     // gets no answer, so it waits for the next read when the first one ends.
     for (const quietRead of [false, true]) {
-      otherDevice({ railPref: 'nwc', favPrivacy: 'off' }, quietRead ? 20 : 10);
+      otherDevice({ railPref: 'nwc', favPrivacy: 'off' }, 1);
       await ready(`localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public'); localStorage.removeItem('bmb:settings_waiting:${user.npub}');`);
       let answer; remote.deny.hold = new Promise((res) => { answer = res; });
       await newWallet();
@@ -452,7 +452,7 @@ async function settingsThrough(signer) {
   } else {
     // Amber's answer comes over the clipboard, which may hold something else.
     for (const [what, junk] of [['digits', '1000'], ['a signed event', JSON.stringify(finalizeEvent({ kind: 1, created_at: 1, tags: [], content: '' }, user.sk))]]) {
-      otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, what === 'digits' ? 10 : 20);
+      otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, 1);
       await ready(`localStorage.removeItem('bmb:settings_copy:${user.npub}'); localStorage.removeItem('bmb:settings_waiting:${user.npub}');`);
       amber.junk = junk;
       await newWallet(); await quiet(6000);
