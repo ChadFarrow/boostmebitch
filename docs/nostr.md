@@ -1651,7 +1651,7 @@ Retries up to 3× at 800 ms, breaking early on `live`, for the cold-relay timeou
 
 **Live chat (`lib/nostr/live-chat.ts` + `components/live-chat.tsx`).** Shown in the fullscreen right pane for live streams. `subscribeLiveChat(streamId, onEvent)` owns a long-lived `SimplePool` and runs three phases: (1) `querySync` history backfill — relays trickle stored events slowly over a bare `subscribeMany`, so a reload would show only a handful; (2) one subscription per live relay for live messages; (3) a **re-sync backstop** every 12 s and on `visibilitychange`/focus, a `since`-bounded re-query, because the persistent subscription goes stale when a device backgrounds or a socket drops and the chat diverges across devices / from Fountain. **The backstop backs off** (`nextResyncDelay`, 2026-12-20): 12 s, then twice as long after each re-sync that found nothing new, up to 60 s; 12 s again when one finds a message the subscriptions missed, when an open subscription drops, and while none is open. A return to the tab or to the network re-syncs at once, ONE re-sync for the `visibilitychange` + `focus` pair. At a fixed 12 s a quiet stream page sent 84 REQs in three minutes over the six live relays and received 336 events, every one a repeat (`npm run e2e:nostrperf -- --pages=/stream/@stream --each=180`). **The back-off is safe only because a dropped subscription is opened again** (at the next re-sync, with `since`). nostr-tools never does that, so after one phone lock the poll used to be the only thing that delivered the chat, and the first version of the back-off, which left that alone, would have made every later message up to 60 s late. `subscribeLiveChat` now hands each event id to `onEvent` once, so the backfill, the subscription's `limit` and the re-syncs' 30 s of slack no longer reach the component as repeats. `npm run e2e:livechatresync` pins the cadence, the reset, the single re-sync on return, and a line pushed after every socket dropped. **`<LiveChat>` asks for its authors' profiles once per BURST, not once per render** (`PROFILE_BATCH_MS`, 250 ms): the backfill and the subscription deliver one message per socket frame and React renders between frames, so a batch per render is luck: the same room of 40 authors took 2 profile queries while repeated events kept the main thread busy, and 11 (77 REQs over seven relays) once `subscribeLiveChat` stopped passing the repeats on. The same test pins it for a room of twenty and one message that mentions 300 strangers: a query names everybody who wrote and at most 100 people who were only mentioned (`PROFILE_MENTIONS_MAX`); somebody mentioned first who then writes within the same 250 ms counts as mentioned until the next message. Together, a quiet stream page for three minutes: 129 REQs and 1,355 events before, 62 and 1,115 after.
 
-It subscribes to **kind:[1311, 9735]** — chat messages and zap receipts tagged to the stream. `<LiveChat>` renders both through one `<ChatRow>` (zap rows add a `⚡ N sats` badge + tint), shows a total-sats-zapped line (sum of 9735 amounts via `zapInfo`), resolves author/zapper/`@mention` profiles against `LIVE_STREAM_RELAYS`, renders `nostr:npub` mentions as `@names` and http links as anchors, applies the mute filter, and gates the composer on sign-in. `publishLiveChat(streamId, content, mentions?)` posts a kind:1311.
+It subscribes to **kind:[1311, 9735]** — chat messages and zap receipts tagged to the stream. `<LiveChat>` renders both through one `<ChatRow>` (zap rows add a `⚡ N sats` badge + tint), shows a total-sats-zapped line (only the receipts that `zapConfirmed` proves, see "A sum of zaps" below), resolves author/zapper/`@mention` profiles against `LIVE_STREAM_RELAYS`, renders `nostr:npub` mentions as `@names` and http links as anchors, applies the mute filter, and gates the composer on sign-in. `publishLiveChat(streamId, content, mentions?)` posts a kind:1311.
 
 **The composer takes @mentions, and the `p` tag is the half that is invisible from the screen.** It is `<MessageInput>` — the same picker the boost modals and `<NoteCard>` use — and `publishLiveChat` runs the picked people through `mentionParts`, exactly like a reply. Four things about that are worth knowing before editing either file.
 
@@ -2616,6 +2616,25 @@ timeline instead — `authors` already bounds the scan to one person, and a tag
 filter there would silently drop a client whose tags we hadn't thought of.
 `eventLooksLikeBoost` trims the raw events **before** `assembleNotes`, so the
 reply-tree BFS never walks a mention that was never going to render.
+
+**A sum of zaps counts only what the payee's own Lightning server signed**
+(`zapConfirmed` in `zap-request.ts`, `useZapSigners`, 2026-12-20). Anybody can
+publish a kind:9735, so NIP-57 has the payee's pay document name the key that
+signs its receipts (`nostrPubkey`), and both totals (`/npub`, the live chat) add
+up that key's receipts only.
+- **Three answers, not two.** `false` marks the row "not confirmed" and keeps it
+  in the list: a person who changed provider has real receipts from the old key
+  (4% of the last weeks' receipts, up to 45% of a year ago, measured on 2,592).
+  `null` means that the key is not known, and then there is NO total and no mark.
+- **In a live chat only the stream's payees count** (`Episode.livePayeePubkeys`):
+  a receipt can carry the stream's `a` tag and pay the person who wrote it, whose
+  own server signs whatever they like. That server is not even asked.
+- **The pay document is read through `/api/lnurl`, never directly**, unlike a
+  payment (`lnurlFetch`): the page's subject picks the address, and a direct read
+  would tell that host the IP address of every visitor.
+- What it cannot show: a person's own server can sign a receipt for a payment to
+  themselves that never happened.
+Pinned by `check:zapreceipt` and `e2e:zapsigner`.
 
 **Zap receipts are read, in their OWN section, and must never be merged into the
 boosts list.** The history is the rule here, because both halves of it were

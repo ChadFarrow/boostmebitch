@@ -339,3 +339,33 @@ export function summaryReceiptTemplate(
     ],
   };
 }
+
+/**
+ * The key that a Lightning address signs its zap receipts with, from the text of
+ * its pay document (LUD-06 plus NIP-57's `allowsNostr` and `nostrPubkey`), or
+ * null when it takes no zaps or names no usable key.
+ */
+export function zapSignerFromPayDocument(text: string): string | null {
+  try {
+    const doc = JSON.parse(text) as { allowsNostr?: unknown; nostrPubkey?: unknown } | null;
+    const key = typeof doc?.nostrPubkey === 'string' ? doc.nostrPubkey.toLowerCase() : '';
+    return doc?.allowsNostr === true && /^[0-9a-f]{64}$/.test(key) ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Did the payee's own Lightning server sign this receipt? Null when nobody can
+ * say: the key is still asked, or could not be read. `signers` holds the payees
+ * of the surface, and a receipt that pays anybody else is not one of its zaps.
+ */
+export function zapConfirmed(
+  receipt: { pubkey: string; tags: string[][] },
+  signers: ReadonlyMap<string, string | null>,
+): boolean | null {
+  const paid = receipt.tags.filter((t) => t[0] === 'p').map((t) => t[1]);
+  if (paid.length !== 1 || !signers.has(paid[0])) return false;
+  const signer = signers.get(paid[0]);
+  return signer ? signer === receipt.pubkey : null;
+}

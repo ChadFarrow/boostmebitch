@@ -34,10 +34,13 @@ function ZapReceiptCardImpl({
   zap,
   podcast,
   episode,
+  confirmed,
 }: {
   zap: ReceivedZap;
   podcast?: Podcast | null;
   episode?: Episode | null;
+  /** `zapConfirmed`: false when another key than the payee's server signed it. */
+  confirmed?: boolean | null;
 }) {
   const mutedPubkeys = useApp((s) => s.mutedPubkeys);
   if (mutedPubkeys.has(zap.zapper)) return null;
@@ -69,9 +72,9 @@ function ZapReceiptCardImpl({
           </a>
           <span className="text-muted">· {timeAgo(zap.createdAt)}</span>
           {sats > 0 && (
-            <span className="stamp text-bolt border-bolt/60">⚡ {sats.toLocaleString()} sats</span>
+            <span className={`stamp ${confirmed === false ? 'text-muted border-bone/20' : 'text-bolt border-bolt/60'}`}>⚡ {sats.toLocaleString()} sats</span>
           )}
-          <span className="stamp text-muted border-bone/20">zap</span>
+          <span className="stamp text-muted border-bone/20">{confirmed === false ? 'not confirmed' : 'zap'}</span>
           {/* Only on a sender the request's signature proves: see `zapperIsProven`. */}
           {zapperIsProven(zap.rawEvent) && (
             <BlockButton pubkey={zap.zapper} name={name} className="ml-auto min-h-6 text-[11px] text-muted hover:text-stop" />

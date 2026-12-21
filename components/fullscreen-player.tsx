@@ -2093,7 +2093,7 @@ export function FullscreenPlayer({
               </div>
             </div>
             <div className="flex-1 min-h-0">
-              <Pane id={liveStreamId} label="LiveChat"><LiveChat streamId={liveStreamId} /></Pane>
+              <Pane id={liveStreamId} label="LiveChat"><LiveChat streamId={liveStreamId} payees={episode.livePayeePubkeys} /></Pane>
             </div>
           </div>
         ) : (

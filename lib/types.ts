@@ -348,6 +348,10 @@ export interface Episode {
    *  `/live/<npub>` share link must be built from this, not from the stream
    *  id's author half. */
   liveHostPubkey?: string;
+  /** Nostr live streams only: the keys a zap to this broadcast pays (the host,
+   *  or the event's own `zap` splits). A receipt that pays anybody else is not
+   *  part of the stream's total. */
+  livePayeePubkeys?: string[];
   /** Why a Nostr live stream's `value` is null, when it is not simply "this
    *  host takes no boosts". Absent means `value` is authoritative.
    *
