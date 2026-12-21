@@ -13,7 +13,7 @@
 // WHAT IT PINS:
 //   1. The first screen: the header, then a row per thing — Posting to Nostr
 //      (with its value), the three switches (spam, New count, theme) in place,
-//      Report a bug, Sign out. No Blocked accounts row with no mutes, and no
+//      Report a bug, Sign out. No Muted accounts row with no mutes, and no
 //      Keys row when neither of its two applies. Every row is at least 44px
 //      tall, the screen rows 52px.
 //   2. Posting to Nostr: the three-way boost choice writes the SAME keys the
@@ -24,7 +24,7 @@
 //      and back puts it on the row, whose value now says what changed.
 //   3. The Favorites row names the mode in the control's words and goes to
 //      /favorites; the Wallet backup row opens the wallet.
-//   4. Blocked accounts: the row counts them; its screen lists them; an unmute
+//   4. Muted accounts: the row counts them; its screen lists them; an unmute
 //      changes the count; the row goes when the list is empty.
 //   5. Keys & private lists: the row shows when the lists open by themselves;
 //      "ask me again instead" leaves the screen saying there is nothing to set.
@@ -373,7 +373,7 @@ await js(`${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click()`);
 await until(NO_MODAL, 5000);
 
 // ---------------------------------------------------------------------------
-console.log('\n4. Blocked accounts');
+console.log('\n4. Muted accounts');
 await signedIn({ mutes: [MUTE_A, MUTE_B] });
 await openMenu();
 t.ok('the row counts the mutes from the relay', await until(`(${inMenu('[data-menu-row="muted"] [data-row-value]')}?.textContent ?? '') === '2 accounts'`, 15000),
@@ -390,7 +390,7 @@ await until(`${MENU}?.querySelectorAll('[data-muted-list] li').length === 1`, 30
 await pressAt(`${MENU}.querySelector('[data-muted-list] li button')`);
 t.ok('the last unmute: the screen says there are none', await until(`!!${inMenu('[data-muted-list="empty"]')}`, 5000));
 await pressAt(inMenu('[data-menu-back]'));
-t.ok('back: no Blocked accounts row', await until(`!${inMenu('[data-menu-row="muted"]')}`, 3000));
+t.ok('back: no Muted accounts row', await until(`!${inMenu('[data-menu-row="muted"]')}`, 3000));
 await closeMenu();
 
 // ---------------------------------------------------------------------------

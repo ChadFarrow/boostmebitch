@@ -122,12 +122,12 @@ async function load() {
   await send('Page.navigate', { url: `${APP}/npub/${nip19.npubEncode(FRESH)}` });
   await until(`!!${TRIGGER}`, 45000);
 }
-/** BLOCK on the open page, through its question. */
+/** MUTE on the open page, through its question. */
 async function block() {
   await until(`!!document.querySelector('[data-block="${FRESH}"]')`, 20000);
   await js(`document.querySelector('[data-block="${FRESH}"]').click()`);
   await until(`!!document.querySelector('[role=dialog]')`, 5000);
-  await js(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim().toLowerCase() === 'block').click()`);
+  await js(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim().toLowerCase() === 'mute').click()`);
   return until(`!!document.querySelector('[data-blocked-notice]')`, 5000);
 }
 /** What the account menu says about the block list, or null. Leaves the menu as it found it. */
@@ -185,7 +185,7 @@ if (part('a', 'no relay answers at the load: an old copy is never sent')) {
   t.equal('...and it is untouched on the relay', names(newest(one)), sorted(MINE, OTHER_APP));
 }
 
-if (part('b', 'BLOCK before the list has loaded keeps what another app added')) {
+if (part('b', 'MUTE before the list has loaded keeps what another app added')) {
   account();
   put(one, list(T0 + 500, [MINE, OTHER_APP], [SECRET]));
   one.delay = 3500; // the list is on its way while the person presses
@@ -262,14 +262,14 @@ if (part('f', 'the signer says no, then yes; and a relay that refuses')) {
   t.ok('the message is gone', await until2(async () => (await said()) === null, 5000), await said());
   one.refuse = true;
   await js(`document.querySelector('[data-blocked-notice] button').click()`);
-  t.ok('an UNBLOCK that the relay refuses is not saved either', await until2(async () => /not saved/i.test(await said() ?? ''), 12000), await said());
+  t.ok('an UNMUTE that the relay refuses is not saved either', await until2(async () => /not saved/i.test(await said() ?? ''), 12000), await said());
   one.refuse = false;
   await load();
   t.ok('...and goes out at the next load', await until2(() => published().length === 2, 15000));
   t.equal('without the unblocked person', names(newest(one)), [MINE]);
 }
 
-if (part('g', 'an UNBLOCK before the list has loaded')) {
+if (part('g', 'an UNMUTE before the list has loaded')) {
   account();
   put(one, list(T0 + 500, [MINE, FRESH, OTHER_APP]));
   one.delay = 3500;

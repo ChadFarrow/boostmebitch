@@ -681,7 +681,7 @@ interface AppState {
   // list, hydrated on login from the user's relay event, plus the people blocked
   // on this device while nobody was signed in (`blockedPubkeys` below). Filter is
   // applied at render time in NoteCard and every other surface that shows what
-  // another person wrote (docs/nostr.md, "Blocking a person").
+  // another person wrote (docs/nostr.md, "Muting a person").
   mutedPubkeys: Set<string>;
   /** The `word` tags of the same list, lower case (`mutedWordsOf`). A note or
    *  reply whose text contains one is hidden like a muted author's
@@ -704,12 +704,12 @@ interface AppState {
   /** Writes the switch through and reads it back, as `setHideSpam`. */
   setNewBadge: (on: boolean) => void;
   isMuted: (pubkey: string | undefined) => boolean;
-  /** Who the BLOCK dialog asks about, or null while it is closed. Lifted, and
+  /** Who the MUTE dialog asks about, or null while it is closed. Lifted, and
    *  the dialog mounted once in the layout (`<BlockHost>`): the press comes from
    *  a card that is gone the moment the block lands, and from every route. */
   blockAsk: { pubkey: string; name: string } | null;
   askBlock: (who: { pubkey: string; name: string } | null) => void;
-  /** The "Blocked accounts" window, for a visitor with no account menu. */
+  /** The "Muted accounts" window, for a visitor with no account menu. */
   blockedOpen: boolean;
   setBlockedOpen: (open: boolean) => void;
   mutePubkey: (pubkey: string) => void;
@@ -1794,7 +1794,7 @@ function writeDeviceMutes(state: MuteListState): void {
 // block filters for the rest of the session and is gone on the next load — which
 // reads as "I muted them and they came back", not as a storage problem.
 function warnMutesNotOnDisk(): void {
-  console.warn('[mutes] could not write a block to storage — it will not survive a reload unless a relay has it');
+  console.warn('[mutes] could not write a mute to storage — it will not survive a reload unless a relay has it');
 }
 
 /**

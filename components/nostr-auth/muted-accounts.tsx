@@ -6,12 +6,12 @@ import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { Avatar } from '../avatar';
 
-// Blocked accounts (the NIP-51 kind:10000 mute list, plus the people blocked on
-// this device with no account): the account menu's "Blocked accounts" screen, and
+// Muted accounts (the NIP-51 kind:10000 mute list, plus the people muted on
+// this device with no account): the account menu's "Muted accounts" screen, and
 // the footer's window for a visitor who is not signed in (`<BlockHost>`). The
-// menu shows the row only when at least one pubkey is blocked, so it stays
+// menu shows the row only when at least one pubkey is muted, so it stays
 // compact for users who haven't used the feature; this screen says so when the
-// last one is unblocked under it. Profile names are best-effort
+// last one is unmuted under it. Profile names are best-effort
 // from the kind:0 cache; an unresolved pubkey falls back to its short-npub.
 //
 // It was a fold in the menu (`Muted accounts (N) ▸`) until the menu cleanup
@@ -66,7 +66,7 @@ export function MutedAccountsSection() {
   }, [pubkeys]);
 
   if (pubkeys.length === 0) {
-    return <p data-muted-list="empty" className="text-[11px] text-muted">No blocked accounts.</p>;
+    return <p data-muted-list="empty" className="text-[11px] text-muted">No muted accounts.</p>;
   }
 
   return (
@@ -93,9 +93,9 @@ export function MutedAccountsSection() {
               <button
                 onClick={() => unmutePubkey(pk)}
                 className="btn-mini"
-                title="Unblock this account"
+                title="Unmute this account"
               >
-                unblock
+                unmute
               </button>
             </li>
           );

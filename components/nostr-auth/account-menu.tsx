@@ -231,7 +231,7 @@ type Screen = 'main' | 'posting' | 'muted' | 'keys';
 
 const SCREEN_TITLE: Record<Exclude<Screen, 'main'>, string> = {
   posting: 'Posting to Nostr',
-  muted: 'Blocked accounts',
+  muted: 'Muted accounts',
   keys: 'Keys & private lists',
 };
 
@@ -550,9 +550,9 @@ export function AccountMenu({
   const mutesShut = useApp((s) => s.mutesSync === 'degraded');
   const mutesUnread = useApp((s) => s.mutesSyncReason === 'unread');
   const muteUnsaved = useApp((s) => (s.mutesUnsaved?.pubkey === identity.pubkey ? s.mutesUnsaved.why : null));
-  // A block that waits for the shut half: the half is the cause, and the name says that.
+  // A mute that waits for the shut half: the half is the cause, and the name says that.
   const muteName = (muteUnsaved === 'shut' || (mutesShut && !mutesUnread && !muteUnsaved)) ? ' — private mute list not opened'
-    : muteUnsaved ? ' — a block is not saved' : mutesUnread ? ' — mute list not loaded' : '';
+    : muteUnsaved ? ' — a mute is not saved' : mutesUnread ? ' — mute list not loaded' : '';
   const mutedCount = useApp((s) => s.mutedPubkeys.size);
   const [listUnlock, setListUnlock] = useListUnlock(identity.npub);
   // YOUR FAVORITES (PR 4, mockup B). The count is the one /favorites shows
@@ -791,7 +791,7 @@ export function AccountMenu({
                   <MenuRow
                     id="muted"
                     glyph="⊖"
-                    label="Blocked accounts"
+                    label="Muted accounts"
                     value={`${mutedCount} ${mutedCount === 1 ? 'account' : 'accounts'}`}
                     onClick={() => setScreen('muted')}
                     rowRef={(el) => { rowRefs.current.muted = el; }}

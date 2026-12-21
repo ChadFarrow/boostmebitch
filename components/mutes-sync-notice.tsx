@@ -37,7 +37,7 @@ import { hydrateMutes } from '@/lib/nostr';
 //    published over it, and the app reads again by itself; the button is for
 //    somebody who does not want to wait. It spends no prompt.
 //
-// AND A BLOCK THAT IS NOT SAVED (`mutesUnsaved`). It filters here at once, so without
+// AND A MUTE THAT IS NOT SAVED (`mutesUnsaved`). It filters here at once, so without
 // a line nothing tells that person that their other devices never heard of it.
 //
 // The two private lines render ONLY when a private half actually exists — `reportPrivateHalf`
@@ -55,10 +55,10 @@ import { hydrateMutes } from '@/lib/nostr';
 const KEPT_HERE = 'This signer can’t keep a mute private on Nostr, so your private mutes stay on this device.';
 
 const UNSAVED = {
-  read: 'Your last block or unblock is not saved to Nostr yet: the relays didn’t answer. It works on this device.',
-  signer: 'Your last block or unblock is not saved to Nostr yet: your signer isn’t connected. It works on this device.',
-  save: 'Your last block or unblock is not saved to Nostr: your signer or the relays didn’t accept it. It works on this device.',
-  shut: 'Your last block or unblock is not saved to Nostr yet: your private mute list isn’t open. It works on this device.',
+  read: 'Your last mute or unmute is not saved to Nostr yet: the relays didn’t answer. It works on this device.',
+  signer: 'Your last mute or unmute is not saved to Nostr yet: your signer isn’t connected. It works on this device.',
+  save: 'Your last mute or unmute is not saved to Nostr: your signer or the relays didn’t accept it. It works on this device.',
+  shut: 'Your last mute or unmute is not saved to Nostr yet: your private mute list isn’t open. It works on this device.',
 };
 
 const LINE = 'text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5 mb-2';

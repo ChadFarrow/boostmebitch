@@ -369,7 +369,7 @@ const row = await js(`(() => { const z = document.querySelector('[role=menu] .ti
 // The RSS tile is on every playlist, on beta and off it, and the address is not
 // written out under the title (Chad, 2026-11-25: one control, beside SHARE).
 const words = (row?.labels ?? []).map((l) => l.split(/\s+/).pop());
-t.equal('the menu is FAV / SHARE / RSS / BLOCK MAKER', words, ['FAV', 'SHARE', 'RSS', 'MAKER']);
+t.equal('the menu is FAV / SHARE / RSS / MUTE MAKER', words, ['FAV', 'SHARE', 'RSS', 'MAKER']);
 t.equal('the tiles are on two rows at 390 px', row?.tops.length, 2);
 t.ok('no RSS address written out under the title', await js(`!document.querySelector('[data-feed-address]')`));
 t.ok('the tile is at least 24 x 24', row && row.w >= 24 && row.h >= 24, JSON.stringify(row));
