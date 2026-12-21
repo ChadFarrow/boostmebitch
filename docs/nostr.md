@@ -315,8 +315,9 @@ public one. It holds whether or not the half opened. When it did not, the
 hydrator paints nothing (the paint would drop them from this device) and says the
 half was not opened, while a ♡ still publishes the public half and carries
 `content`. The planner's wipe guard counts the hidden entries, or taking off the
-last public favorite would read as an empty store. Only a press in the dialog
-moves a private half to public (`licensedPublic`). **That is narrower than the
+last public favorite would read as an empty store. Only a press that answers
+"Public" moves a private half to public (`chosePublic`, `licensedPublic`): the
+dialog, and "move them into my public list", whose confirmation says so. **That is narrower than the
 spec, on purpose**: there, a writer that can read both halves converges toward the
 stated mode by itself, and this app did (a ♡ in a tab opened before another writer
 changed the tag published the whole encrypted half). Only a writer that breaks the
@@ -329,6 +330,24 @@ the notice names is therefore the restore: with the old claims it was refused by
 a question that offers no restore there, or left the entries out (§8). A switch
 to Public publishes them, because that is what the dialog says. Nothing else
 does.
+
+**A press that the list overrules ends there.** `effectiveListMode` lets a stated
+mode win when the encrypted half did not open, so a press on Private over a list
+that states public settled on PUBLIC, and as a press it was exempt from the split:
+it published every held private favorite as a tag and closed the dialog as done
+(found by review, measured 2026-12-21, §12 and §14). `syncFavorites` now refuses
+when the settled mode is not the answer, and the dialog puts the setting back.
+
+**What is favorited in Private mode is private from the press on**
+(`markHeldPrivate`, called by `requestFavoritesSync` and by the first answer in
+the dialog). The claim comes only with a publish that lands, and the signer can
+deny it; the next load of a list made public elsewhere then published the entry.
+REPLACE carries the mark to the copy (`markReplacedPrivate`).
+
+**A stated mode that agrees with the setting is an answer too.** Without that,
+`seedFavoritesMode` fell through to its guess, and a list that states public with
+entries in the encrypted half only turned the setting to Private on every second
+load (§14).
 
 **The app may not forget that an entry is private while it holds it
 (`privateHere`).** The claims are the only mark of privacy, and more than one

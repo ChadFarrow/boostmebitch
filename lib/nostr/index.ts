@@ -170,6 +170,7 @@ export {
   requestFavoritesSync,
   serializeFavoritesCycle,
   storeFavoritesBaseline,
+  markHeldPrivate,
   syncFavoritesNow,
   syncFavoritesNowDetailed,
   withdrawThisDevice,

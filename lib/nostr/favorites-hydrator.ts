@@ -43,8 +43,9 @@ import {
   claimedByBaseline,
   favoritesReadRetryable,
   baselineSawList,
-  claimedItem,
   itemId,
+  knownPrivate,
+  namedBy,
   showId,
   type ListHalf,
   fetchFavoritesList,
@@ -1073,17 +1074,18 @@ export function removePrivateFavoritesHere(identity: NostrIdentity, count: numbe
 /** Take every entry this device knows as private off it, then the claims. */
 function dropPrivateClaimsHere(npub: string): void {
   const b = storage.favBaseline.get(npub);
-  // One set: a feed whose guid is not a UUID is claimed among the ITEMS.
-  const known = new Set([...(b.privateFeeds ?? []), ...(b.privateItems ?? []), ...(b.privateHere ?? [])]);
-  if (known.size === 0) return;
+  // Together: a feed whose guid is not a UUID is claimed among the ITEMS.
+  const claims = knownPrivate(b);
+  if (claims.length === 0) return;
+  const known = namedBy(claims);
   const s = useApp.getState();
   const favs = { ...s.favorites };
   for (const [k, f] of Object.entries(favs)) {
-    if (!f.carried && known.has(showId(f.podcastGuid))) delete favs[k];
+    if (!f.carried && known.feed(showId(f.podcastGuid))) delete favs[k];
   }
   const eps = { ...s.favoriteEpisodes };
   for (const [k, e] of Object.entries(eps)) {
-    if (!e.carried && claimedItem(known, itemId(e.itemGuid), e.feedGuid)) delete eps[k];
+    if (!e.carried && known.item(itemId(e.itemGuid), e.feedGuid)) delete eps[k];
   }
   const landed = [s.setFavorites(favs), s.setFavoriteEpisodes(eps)].every(Boolean);
   // A removal that did not reach disk is undone by the next load, and those

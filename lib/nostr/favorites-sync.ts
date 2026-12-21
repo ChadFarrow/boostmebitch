@@ -29,6 +29,8 @@ import {
   baselineIsTrustworthy,
   baselineSawList,
   privateStillHere,
+  withHeldPrivate,
+  withReplacedPrivate,
   correctedModeFromWire,
   seedModeFromWire,
   EMPTY_BASELINE,
@@ -128,11 +130,12 @@ export function seedFavoritesMode(npub: string, read: FavoritesRead): FavoritesP
     // user's intent from another app's entries and the safe direction was the
     // only one available. `visibility` IS that intent, written by an app that
     // could read both halves, so following it is not a guess.
-    const stated = read.list.visibility;
-    const corrected = stated && stated !== existing
-      ? stated
-      : correctedModeFromWire(existing, hasPublicNow, hasPrivateNow);
-    if (corrected) {
+    //
+    // A stated mode that AGREES is an answer too. It fell through to the guess
+    // below, so a list that states public with entries in the encrypted half only
+    // turned the setting to Private on every second load.
+    const corrected = read.list.visibility ?? correctedModeFromWire(existing, hasPublicNow, hasPrivateNow);
+    if (corrected && corrected !== existing) {
       setFavoritesMode(npub, corrected);
       return corrected;
     }
@@ -276,11 +279,32 @@ export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): v
   // The store is one account's. After a switch it cannot say what `npub` holds,
   // so nothing is forgotten on its word.
   const ours = useApp.getState().identity?.npub === npub;
-  const here = privateStillHere(previous, next, ours ? localFavoriteList() : null);
+  const known = { ...previous, privateHere: [...(previous.privateHere ?? []), ...(next.privateHere ?? [])] };
+  const here = privateStillHere(known, next, ours ? localFavoriteList() : null);
   const { feeds, items, privateFeeds, privateItems } = next;
   storage.favBaseline.set(npub, {
     feeds, items, privateFeeds, privateItems, ...(here.length > 0 ? { privateHere: here } : {}),
   });
+}
+
+/**
+ * While this account is set to Private, what it holds is private from the press
+ * on, not from the publish on. See `withHeldPrivate`.
+ */
+export function markHeldPrivate(npub: string): void {
+  if (favoritesMode(npub) !== 'private') return;
+  storeFavoritesBaseline(npub, withHeldPrivate(storage.favBaseline.get(npub), localFavoriteList()));
+}
+
+/** REPLACE put `to` in the place of `from`, in the store already. See `withReplacedPrivate`. */
+export function markReplacedPrivate(
+  identity: NostrIdentity | null | undefined,
+  moves: { from: FavoriteEntry; to: FavoriteEntry }[],
+): void {
+  if (!identity) return;
+  const b = storage.favBaseline.get(identity.npub);
+  const next = withReplacedPrivate(b, moves);
+  if (next !== b) storeFavoritesBaseline(identity.npub, next);
 }
 
 /**
@@ -436,6 +460,7 @@ export function requestFavoritesSync(identity: NostrIdentity | null | undefined)
     promptForMode?.();
     return;
   }
+  markHeldPrivate(identity.npub); // now, not in the debounced cycle: the page can close first
   scheduleFavoritesPublish(() =>
     serializeFavoritesCycle(() => syncFavorites(cycleOptionsFor(identity))),
   );

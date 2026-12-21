@@ -56,6 +56,8 @@ import {
   claimsHeldHere,
   privateStillHere,
   splitKnownPrivate,
+  withHeldPrivate,
+  withReplacedPrivate,
   withdrawalClaims,
   withPaintedPrivate,
   withoutPrivateClaims,
@@ -3629,6 +3631,30 @@ section('An emptied private half does not delete what this device still holds');
   check('...and nothing is, with no private claim', split(none), [5, 0]);
   const mixed = splitKnownPrivate(groupLocalFavorites([...held5, { id: showId(F_POD) }]), baseline, [['i', showId(F_POD)]]).open;
   check('...a public show keeps its group, without the private episodes', mixed.groups.map((g) => [g.feedGuid, g.favorited, g.itemGuids.length]), [[F_POD, true, 0]]);
+
+  // A row held with no show (`loose`): the claim, or the tag, can name one.
+  const noShow = [{ id: itemId(I_A) }];
+  const byPair = { ...none, privateItems: claimed.items.filter((c) => c.endsWith(itemId(I_A))) };
+  check('split: a held episode with no known show matches the pair claim', split(byPair, [], noShow), [0, 1]);
+  check('...and the question counts it', missingPrivateEntries({ readTags: rewritten, readPrivateTags: [], privateUnreadable: false,
+    previousBaseline: byPair, held: groupLocalFavorites(noShow), mode: 'public' }), 1);
+  check('...but not another episode', split(byPair, [], [{ id: itemId('another') }]), [1, 0]);
+
+  // Favorited while the account is set to Private: known as private from the
+  // press on, whether or not a publish of it ever landed.
+  check('held in Private mode: all five are known as private', split(withHeldPrivate(none, all5)), [0, 5]);
+  check('...what the public half claims is not', withHeldPrivate({ ...none, feeds: claimed.feeds, items: claimed.items }, all5).privateHere, []);
+  check('...what the encrypted half claims needs no mark', withHeldPrivate(baseline, all5).privateHere, []);
+  const child = { groups: [{ feedGuid: F_POD, itemGuids: [I_A], favorited: false }], loose: [] };
+  check('...and a show that is only a parent gets none', withHeldPrivate(none, child).privateHere.length, 1);
+
+  // REPLACE: a copy of a private favorite on another host is private too.
+  const swap = [{ from: { id: showId(F_MUSIC) }, to: { id: showId(F_NEW) } }];
+  check('replaced: the mark follows a private show', withReplacedPrivate(baseline, swap).privateHere, [showId(F_NEW)]);
+  check('...and an episode, by its new show', withReplacedPrivate(byPair,
+    [{ from: { id: itemId(I_A), feedRef: byPair.privateItems[0].split('|')[0] }, to: { id: itemId('n1'), feedRef: F_NEW } }]).privateHere, [`${showId(F_NEW)}|${itemId('n1')}`]);
+  check('...a public one gets no mark', withReplacedPrivate({ ...none, feeds: claimed.feeds }, swap).privateHere ?? [], []);
+  check('...nor one that both halves name', withReplacedPrivate({ ...baseline, feeds: claimed.feeds }, swap).privateHere ?? [], []);
 
   // A load painted the encrypted half, and the publish after it was denied.
   const half = parseFavoritesList(moved.filter((t) => t[0] === 'i'));

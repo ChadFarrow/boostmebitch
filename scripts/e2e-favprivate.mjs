@@ -47,10 +47,16 @@
 //  11. A sign-out while the signer holds the read: the late list is not painted.
 //  12. The mode turns public with no press here, and the encrypted half still
 //      holds the entries: neither a page load nor a heart press moves them out.
+//      Nor does a press on "Private" while that half does not open: the dialog
+//      says so and puts the setting back, with and without NIP-44.
 //  13. "Also remove my entries" when another device moved the list to the other
 //      half: they come off, both ways, with a reload and without one, and
 //      another app's entry stays. And a load that paints the encrypted half
 //      knows it as private, also when the signer denies the publish after it.
+//      The one favorited here meanwhile, in Private mode, is private too.
+//  14. "Private" as the FIRST answer, over a list that states public with a half
+//      that does not open: nothing goes out, then or after a reload. And "move
+//      them into my public list" does what its confirmation says.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
@@ -152,6 +158,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       signEvent: (e) => call('signEvent', e),
       nip44: { encrypt: (p, t) => call('nip44.encrypt', p, t), decrypt: (p, c) => call('nip44.decrypt', p, c) },
     };
+    if (localStorage.getItem('e2e:no-nip44') === '1') delete window.nostr.nip44;
   })();
 ` });
 
@@ -191,6 +198,9 @@ const press = (label) => js(`(() => {
   if (b) b.click();
   return !!b;
 })()`);
+/** What the open privacy dialog reports, or ''. */
+const dialogAlert = async () => (await js(`[...document.querySelectorAll('[role="dialog"] [role="alert"]')].map((e) => e.textContent).join(' ')`)) ?? '';
+const storedMode = () => js(`localStorage.getItem('bmb:fav_privacy:' + ${JSON.stringify(npub)})`);
 const cachedFeeds = () => js(`Object.keys(JSON.parse(localStorage.getItem('bmb:favorites:' + ${JSON.stringify(npub)}) || '{}')).length`);
 const privateClaims = () => js(`(JSON.parse(localStorage.getItem('bmb:favbaseline:' + ${JSON.stringify(npub)}) || '{}').privateFeeds || []).length`);
 /**
@@ -823,6 +833,22 @@ if (runs(12)) {
   check('...the four stay on this device', await cachedFeeds(), 4);
   await js(`${HEARTS}[0]?.click()`); await wait(4000);
   check('...neither the load nor a heart press puts a private one in a tag', leaked(before), 0);
+
+  // The notice names "Private", so the user presses it, and the half stays shut:
+  // the signer denies the decrypt, then it has no NIP-44 at all.
+  for (const [label, key] of [['the signer denies the decrypt', '0'], ['the signer has no NIP-44', '1']]) {
+    await js(`localStorage.setItem('e2e:no-nip44', ${JSON.stringify(key)})`);
+    await open(3); // the heart press above took one off
+    await wait(4000);
+    before = published.length;
+    check(`"Private" is pressed, and ${label}`, await switchMode('Private'), true);
+    check('...the dialog says that nothing changed', await untilAsync(async () => /Nothing was changed: your signer could not open/.test(await dialogAlert()), 15000), true);
+    await wait(3000);
+    check('...nothing went out', published.length, before);
+    check('...the setting is back at Public', await storedMode(), 'public');
+    check('...the three are here, and no claim is lost', [await cachedFeeds(), await privateClaims()], [3, 4]);
+  }
+  await js(`localStorage.removeItem('e2e:no-nip44')`);
   decryptFails = false;
 
   // c. The setting turns public on another device, over a list with no stated mode.
@@ -902,9 +928,88 @@ if (runs(13)) {
   signFails = false;
   seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: privateList(PRIV), createdAt: now() - 1 });
   await go();
-  check('stated public: the new one goes out', await untilAsync(async () => published.length > before, 20000), true);
-  check('...and none of the four as a tag', published.slice(before).flatMap((e) => guids(e.tags)).filter((g) => PRIV.includes(g)), []);
-  check('...they are still in the encrypted half', guids(privateTagsOf(latest())).sort(), [...PRIV].sort());
+  check('stated public: the new one is asked about', await untilAsync(async () => /1 private favorite on this device/.test((await notice()) ?? ''), 20000), true);
+  await wait(4000);
+  check('...none of the five went out as a tag', published.slice(before).flatMap((e) => guids(e.tags)), []);
+  check('...the four are still in the encrypted half', guids(privateTagsOf(latest())).sort(), [...PRIV].sort());
+  await go(`${APP}/favorites`);
+  await wait(3000);
+  check('...and "Private", which the notice names, adds the fifth to them', await switchMode('Private'), true);
+  check('...encrypted', await untilAsync(async () => guids(privateTagsOf(latest())).length === 5 && guids(latest().tags).length === 0, 15000), true);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(14)) {
+  console.log('\n--- 14. "Private" as the first answer, and "move them into my public list" ---');
+  const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length)).sort();
+  const PRIV = FEEDS.slice(0, 3);
+  const LIVE = JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]));
+  const DEAD = JSON.stringify(JSON.stringify(['ws://127.0.0.1:9']));
+  const held = JSON.stringify(JSON.stringify(Object.fromEntries(FEEDS.slice(3).map((f) => [f, { id: 0, podcastGuid: f, title: `New ${f.slice(-1)}`, addedAt: 1 }]))));
+
+  // Stated public, and only the encrypted half holds entries: the setting stays
+  // what the list says, load after load, and a new device shows the three. First
+  // here: an answer in the dialog also syncs, and would hide a wrong setting.
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: privateList(PRIV), createdAt: now() - 350 });
+  await send('Page.navigate', { url: APP }); await wait(1000);
+  await js(bootstrap());
+  let before = published.length;
+  const seen = [];
+  for (let n = 0; n < 3; n += 1) {
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    await wait(7000);
+    seen.push([await storedMode(), await cachedFeeds()]);
+  }
+  check('stated public, entries only in the encrypted half: three loads agree', seen, [['public', 3], ['public', 3], ['public', 3]]);
+  check('...and publish nothing', published.length, before);
+
+  // No relay answers the load, so no setting is recorded, and a press asks.
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: privateList(PRIV), createdAt: now() - 400 });
+  await send('Page.navigate', { url: APP }); await wait(1000);
+  await js(bootstrap(`localStorage.setItem('bmb:relays', ${DEAD}); localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${held});`));
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  const HEARTS = `[...document.querySelectorAll('[aria-label^="Unfavorite"]')]`;
+  check('two favorites are here, and no setting', [await untilAsync(async () => (await js(`${HEARTS}.length`)) === 2, 25000), await storedMode()], [true, null]);
+  await untilAsync(async () => (await notice()) !== null, 25000);
+  await js(`${HEARTS}[0]?.click()`);
+  const SAVE = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Save')`;
+  check('a heart press asks where they should live', await until(`!!(${SAVE})`, 15000), true);
+  await js(`localStorage.setItem('bmb:relays', ${LIVE})`);
+  decryptFails = true;
+  before = published.length;
+  await js(`[...document.querySelectorAll('[role="dialog"] label')].find((l) => /^Private/.test(l.textContent.trim()))?.querySelector('input').click()`);
+  await js(`${SAVE}.click()`);
+  check('"Private" is the answer, and the half does not open: the dialog says so',
+    await untilAsync(async () => /nothing on Nostr has moved yet: your signer could not open/.test(await dialogAlert()), 20000), true);
+  console.log(`        alert: ${(await dialogAlert()).trim()}`);
+  await wait(3000);
+  check('...nothing went out', published.length, before);
+  await send('Page.navigate', { url: APP });
+  check('...after a reload the list says Public', await untilAsync(async () => (await storedMode()) === 'public', 20000), true);
+  await wait(6000);
+  check('...and the favorite still does not go out', published.length, before);
+  decryptFails = false;
+
+  // The repair tool: public mode, three entries in the encrypted half only.
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public'], ['i', `podcast:guid:${FEEDS[3]}`]], privateTags: privateList(PRIV), createdAt: now() - 300 });
+  await send('Page.navigate', { url: APP }); await wait(1000);
+  await js(bootstrap(`localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'public');`));
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  await until(`!!document.querySelector('[data-fav-settings-open]')`, 20000);
+  await wait(4000);
+  before = published.length;
+  await js(`document.querySelector('[data-fav-settings-open]').click()`);
+  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
+  check('"check private favorites" is there', await until(`!!(${B('/check private favorites/')})`, 10000), true);
+  await js(`${B('/check private favorites/')}.click()`);
+  check('...and offers the move', await until(`!!(${B('/^move them into my public list$/')})`, 20000), true);
+  await js(`${B('/^move them into my public list$/')}.click()`);
+  check('...it says 4 favorites go out as public tags', await until(`/publish 4\\s+favorites as public tags/.test(document.body.innerText)`, 5000), true);
+  await js(`${B('/^move$/')}.click()`);
+  check('the move goes out once', [await untilAsync(async () => published.length > before, 15000), published.length - before], [true, 1]);
+  check('...the four are tags', guids(latest().tags), FEEDS.slice(0, 4).sort());
+  check('...and the encrypted half is empty', latest().content, '');
+  check('...which is what the window says', await until(`/in the public tags only, and the encrypted half is now\\s+empty/.test(document.body.innerText)`, 8000), true);
 }
 
 relay.close?.();

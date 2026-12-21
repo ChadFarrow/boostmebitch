@@ -24,6 +24,7 @@ import { SelectMenu } from './select-menu';
 import {
   favoritesMode,
   hydrateFavorites,
+  markHeldPrivate,
   onFavoritesModeNeeded,
   privateFavoritesEnabled,
   PRIVATE_PLAINTEXT_WARN,
@@ -392,6 +393,9 @@ export function FavoritesPrivacyModal({
         );
         return;
       }
+      // The first answer stays when its publish is refused, so what it is about is
+      // private from here on. A refused SWITCH is put back, and marks nothing.
+      if (asking) markHeldPrivate(identity.npub);
       if (choice === 'off') {
         // The status is normally set by `runHydrate`, and turning sync off is
         // the one transition that stops it running — so nothing else would move

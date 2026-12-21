@@ -587,6 +587,16 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   });
   const mode: FavoritesPrivacy = effective ?? stored;
   if (mode === 'off' && !opts.withdraw) return null;
+  // THE PRESS WAS OVERRULED, SO THERE IS NOTHING TO DO FOR IT. The list states the
+  // other mode, and only a writer that can open the encrypted half may change that
+  // (`effectiveListMode`), so that half did not open. Going on would act on the
+  // OPPOSITE of the answer: "Private" published every held entry as a public tag.
+  if (opts.userChose && !opts.withdraw && mode !== stored) {
+    opts.onDegraded?.(signerAbsent || withheld ? 'private-withheld' : 'private-unreadable');
+    return null;
+  }
+  // The one press that makes private entries public, by its name.
+  const chosePublic = mode === 'public' && !opts.withdraw && !!opts.userChose;
 
   // ONE local list, split by the mode. Withdrawal empties both, which is what
   // makes it a removal of exactly this device's baseline rather than of the
@@ -603,11 +613,10 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // halves converges toward the stated mode by itself. With that, a heart press
   // in a tab opened before another writer changed the tag published the whole
   // encrypted half. A move that waits for a press loses nothing.
-  const licensedPublic = mode === 'public' && !opts.withdraw && !!opts.userChose
-    && !read.privateUnreadable && (read.list.visibility === 'public' || stating === 'public');
+  const licensedPublic = chosePublic && !read.privateUnreadable && (read.list.visibility === 'public' || stating === 'public');
   // Every other public cycle leaves what is known as private out of the public
   // half, whether or not the encrypted one opened: see `splitKnownPrivate`.
-  const split = mode === 'public' && !opts.withdraw && !opts.userChose
+  const split = mode === 'public' && !opts.withdraw && !chosePublic
     ? splitKnownPrivate(all, trusted, read.tags)
     : { open: all, hidden: EMPTY_LOCAL };
   const publicLocal = opts.withdraw || mode === 'private' ? EMPTY_LOCAL : split.open;

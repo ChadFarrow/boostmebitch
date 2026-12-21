@@ -659,41 +659,38 @@ export function withoutPrivateClaims(b: FavoritesBaseline, held: LocalList): Fav
 export function withdrawalClaims(b: FavoritesBaseline): FavoritesBaseline {
   // One set for all four: `privateHere` holds feeds and items together, and a feed
   // id never matches an item test.
-  const all = [...new Set([
-    ...b.feeds, ...b.items, ...(b.privateFeeds ?? []), ...(b.privateItems ?? []), ...(b.privateHere ?? []),
-  ])];
+  const all = [...new Set([...b.feeds, ...b.items, ...knownPrivate(b)])];
   return { feeds: all, items: all, privateFeeds: all, privateItems: all };
 }
 
 /**
- * What the given halves name. `item` asks for the PAIR: two shows can hold one
- * item guid. An entry that tells no feed, on either side, matches by guid alone.
+ * Which entries do these claims name? `item` asks for the PAIR: two shows can
+ * hold one item guid. When one side tells no show (a legacy claim, a held row
+ * whose show was never learned), the item guid alone matches.
  */
-function namesOf(...halves: string[][][]): { feed: (id: string) => boolean; item: (id: string, feedGuid?: string) => boolean } {
-  const exact = new Set<string>();
-  const anyFeed = new Set<string>();
-  for (const { nodes } of halves.map(parseFavoritesList)) {
-    for (const node of nodes) {
-      if (node.t === 'loose') {
-        const id = entryIdentifier(node.loose.tag);
-        if (id) exact.add(id);
-      } else if (node.t === 'item') {
-        exact.add(itemClaim(itemId(node.item.itemGuid), node.item.feedGuid));
-        anyFeed.add(itemId(node.item.itemGuid));
-      } else {
-        exact.add(showId(node.group.feedGuid));
-        for (const g of node.group.itemGuids) {
-          exact.add(itemClaim(itemId(g), node.group.feedGuid));
-          anyFeed.add(itemId(g));
-        }
-      }
-    }
-  }
+export function namedBy(claims: string[]): { feed: (id: string) => boolean; item: (id: string, feedGuid?: string) => boolean } {
+  const exact = new Set(claims);
+  const anyFeed = new Set(claims.map(bareClaim));
   return {
     feed: (id) => exact.has(id),
     item: (id, feedGuid) => claimedItem(exact, id, feedGuid) || (feedGuid === undefined && anyFeed.has(id)),
   };
 }
+
+/** One half as claims: every entry on it, another writer's and the unplaced ones too. */
+function claimsOfTags(tags: string[][]): string[] {
+  return parseFavoritesList(tags).nodes.flatMap((node) => {
+    if (node.t === 'loose') return entryIdentifier(node.loose.tag) ?? [];
+    if (node.t === 'item') return itemClaim(itemId(node.item.itemGuid), node.item.feedGuid);
+    const { feedGuid, itemGuids } = node.group;
+    return [showId(feedGuid), ...itemGuids.map((g) => itemClaim(itemId(g), feedGuid))];
+  });
+}
+
+/** Everything `b` knows as private: claimed in the encrypted half, or marked. */
+export const knownPrivate = (b: FavoritesBaseline): string[] => [
+  ...(b.privateFeeds ?? []), ...(b.privateItems ?? []), ...(b.privateHere ?? []),
+];
 
 /**
  * A PUBLIC CYCLE NOBODY PRESSED FOR PUTS NO KNOWN-PRIVATE ENTRY IN THE PUBLIC HALF.
@@ -719,19 +716,17 @@ export function splitKnownPrivate(
   baseline: FavoritesBaseline,
   readTags: string[][],
 ): { open: LocalList; hidden: LocalList } {
-  const known = new Set([
-    ...(baseline.privateFeeds ?? []), ...(baseline.privateItems ?? []), ...(baseline.privateHere ?? []),
-  ]);
-  if (known.size === 0) return { open: held, hidden: EMPTY_LOCAL };
-  const named = namesOf(readTags);
+  const claims = knownPrivate(baseline);
+  if (claims.length === 0) return { open: held, hidden: EMPTY_LOCAL };
+  const known = namedBy(claims);
+  const named = namedBy(claimsOfTags(readTags));
 
   const open: LocalList = { groups: [], loose: [] };
   const hidden: LocalList = { groups: [], loose: [] };
   for (const g of held.groups) {
     const feed = showId(g.feedGuid);
-    const feedHidden = g.favorited !== false && known.has(feed) && !named.feed(feed);
-    const itemHidden = (guid: string) => claimedItem(known, itemId(guid), g.feedGuid)
-      && !named.item(itemId(guid), g.feedGuid);
+    const feedHidden = g.favorited !== false && known.feed(feed) && !named.feed(feed);
+    const itemHidden = (guid: string) => known.item(itemId(guid), g.feedGuid) && !named.item(itemId(guid), g.feedGuid);
     const kept = g.itemGuids.filter(itemHidden);
     if (!feedHidden && kept.length === 0) { open.groups.push(g); continue; }
     const rest = g.itemGuids.filter((i) => !itemHidden(i));
@@ -742,7 +737,7 @@ export function splitKnownPrivate(
   }
   for (const e of held.loose) {
     const id = e.tag[1] ?? '';
-    (known.has(id) && !named.item(id) ? hidden : open).loose.push(e);
+    (known.item(id) && !named.item(id) ? hidden : open).loose.push(e);
   }
   return { open, hidden };
 }
@@ -764,7 +759,7 @@ export function privateStillHere(
   next: FavoritesBaseline,
   held: LocalList | null,
 ): string[] {
-  const known = [...(previous.privateFeeds ?? []), ...(previous.privateItems ?? []), ...(previous.privateHere ?? [])];
+  const known = knownPrivate(previous);
   if (known.length === 0) return [];
   const holds = held ? holderOf(held) : () => true;
   const claimed = new Set<string>();
@@ -772,6 +767,39 @@ export function privateStillHere(
     claimed.add(id).add(bareClaim(id));
   }
   return [...new Set(known)].filter((id) => holds(id) && !claimed.has(id));
+}
+
+/**
+ * `b`, with every held entry that no half claims marked as private: what the user
+ * favorited while this account is set to Private, before a publish of it lands.
+ *
+ * The claim comes with that publish, and the signer can deny it or the page can
+ * close first. Unmarked, the next load of a list that another device made public
+ * reads the entry as a new public favorite.
+ */
+export function withHeldPrivate(b: FavoritesBaseline, held: LocalList): FavoritesBaseline {
+  // A placement group is not a favorite, but its items are.
+  const feeds = held.groups.filter((g) => g.favorited !== false).map((g) => showId(g.feedGuid));
+  const all = { ...b, privateHere: [...(b.privateHere ?? []), ...feeds, ...baselineFrom(held).items] };
+  return { ...b, privateHere: privateStillHere(all, b, held) };
+}
+
+/**
+ * `b`, with the mark of each private entry on the one that takes its place: a
+ * copy of a private favorite on another host is not a new public favorite.
+ */
+export function withReplacedPrivate(
+  b: FavoritesBaseline,
+  moves: { from: FavoriteEntry; to: FavoriteEntry }[],
+): FavoritesBaseline {
+  const known = namedBy(knownPrivate(b));
+  const open = namedBy([...b.feeds, ...b.items]);
+  const names = (n: ReturnType<typeof namedBy>, e: FavoriteEntry) => n.feed(e.id) || n.item(e.id, bareFeedGuid(e.feedRef));
+  const marks = moves.filter(({ from }) => names(known, from) && !names(open, from)).map(({ to }) => {
+    const show = bareFeedGuid(to.feedRef);
+    return show ? itemClaim(to.id, show) : to.id;
+  });
+  return marks.length > 0 ? { ...b, privateHere: [...(b.privateHere ?? []), ...marks] } : b;
 }
 
 /**
@@ -2415,25 +2443,26 @@ export function missingPrivateEntries(input: {
   const lost = !input.privateUnreadable
     && (inPublic || !input.readPrivateTags.some((t) => t[0] === 'i'));
   const here = inPublic ? input.previousBaseline?.privateHere ?? [] : [];
-  const feeds = new Set([...(lost ? input.previousBaseline?.privateFeeds ?? [] : []), ...here]);
-  const items = new Set([...(lost ? input.previousBaseline?.privateItems ?? [] : []), ...here]);
-  if (feeds.size === 0 && items.size === 0) return 0;
+  const claims = [...(lost ? knownPrivate({ ...input.previousBaseline ?? EMPTY_BASELINE, privateHere: [] }) : []), ...here];
+  if (claims.length === 0) return 0;
 
-  const named = namesOf(input.readTags, input.readPrivateTags);
+  const known = namedBy(claims);
+  // Each half by itself: an entry that tells no show belongs to the one above it.
+  const named = namedBy([...claimsOfTags(input.readTags), ...claimsOfTags(input.readPrivateTags)]);
 
   let missing = 0;
   for (const g of input.held.groups) {
     const feed = showId(g.feedGuid);
     // A placement group is not a favorite: it names its items' parent only.
-    if (g.favorited !== false && feeds.has(feed) && !named.feed(feed)) missing += 1;
+    if (g.favorited !== false && known.feed(feed) && !named.feed(feed)) missing += 1;
     for (const guid of g.itemGuids) {
       const item = itemId(guid);
-      if (claimedItem(items, item, g.feedGuid) && !named.item(item, g.feedGuid)) missing += 1;
+      if (known.item(item, g.feedGuid) && !named.item(item, g.feedGuid)) missing += 1;
     }
   }
   for (const e of input.held.loose) {
     const id = e.tag[1];
-    if (id && items.has(id) && !named.item(id)) missing += 1;
+    if (id && known.item(id) && !named.item(id)) missing += 1;
   }
   return missing;
 }
