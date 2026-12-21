@@ -32,7 +32,7 @@ A native app has its own bundle id (`com.boostmebuddy.app`) and its own audio se
 
 What it is: `@capacitor/ios` 9, `capacitor.config.json`, the generated Xcode project in `ios/` (Swift Package Manager, no CocoaPods), and these native edits:
 
-- `ios/App/App/Info.plist` — `UIBackgroundModes: [audio]`.
+- `ios/App/App/Info.plist` — `UIBackgroundModes: [audio]`, and `WKAppBoundDomains` ("The phone test, 2026-12").
 - `ios/App/App/AppDelegate.swift` — `AVAudioSession` category `.playback`, policy `.longFormAudio`, at launch; and the signer-handoff background task (below, "Background time around the Clave handoff").
 
 **Capacitor 9 (2026-12-20, from 8.6.2).** It needs Xcode 27, iOS 16 and Node 24. Three things moved, all from `npx cap migrate`:
@@ -49,7 +49,7 @@ The web player is unchanged: its `<audio>` element and `navigator.mediaSession` 
 1. Xcode 27.2 is on the external SSD: `/Volumes/VibeSSD/tools/Xcode.app`. **Do not run `xcode-select`**: `/usr/bin/git` follows it, so git would break for every agent while the SSD is unplugged. Put `DEVELOPER_DIR=/Volumes/VibeSSD/tools/Xcode.app/Contents/Developer` in front of each `npx cap`, `xcodebuild`, `xcrun` and `simctl` call, and open that Xcode by its path.
 2. `git checkout ios-capacitor-shell && npm ci`
 3. `npm run ios:sync`, then open `ios/App/App.xcodeproj` in that Xcode. Keep build output on the SSD: `xcodebuild … -derivedDataPath /Volumes/VibeSSD/build/boostmebitch-ios/DerivedData -clonedSourcePackagesDirPath /Volumes/VibeSSD/build/boostmebitch-ios/SourcePackages`.
-4. Xcode → target **App** → **Signing & Capabilities** → **Team**: your Apple ID (Personal Team). Leave the bundle id as `com.boostmebuddy.app`; if Xcode says it is taken, change it to something unique for testing only.
+4. **Xcode needs an Apple account once** (Settings → Apple Accounts → +). The certificate in the keychain is not enough: the 7-day profile comes from Apple, and without an account `xcodebuild -allowProvisioningUpdates` fails with `No Accounts`. Then build from the command line with `-allowProvisioningUpdates DEVELOPMENT_TEAM=<team id>`, or in Xcode: target **App** → **Signing & Capabilities** → **Team**: your Apple ID (Personal Team). Leave the bundle id as `com.boostmebuddy.app`; if Xcode says it is taken, change it to something unique for testing only.
 5. iPhone: **Settings → Privacy & Security → Developer Mode** on (the phone restarts).
 6. Connect by cable, select the phone, **Run**.
 7. First launch: **Settings → General → VPN & Device Management** → trust the certificate.
@@ -66,6 +66,25 @@ A free Personal Team build expires after 7 days; run it again from Xcode. TestFl
 5. Turn on streaming sats with a small budget. Play 30 minutes locked. **Pass:** settlements kept arriving (`bmb:streamed:<npub>`, or the wallet's history). The streaming timer is JS; iOS may throttle a WKWebView in the background even while audio plays.
 
 Results on 2026-11-20: step 1 pass; step 3 fails as described above for ANY player (the entry survives in Control Center); step 4 pass; **step 5 not run yet**.
+
+## The phone test, 2026-12 (step 1 of the TestFlight plan)
+
+**The question: is playback in this shell better than in the home-screen web app?** If not, the plan stops. In order: a phone call during playback, the next song while locked, a downloaded episode in airplane mode, and (only with the owner's yes, it is a real payment) streaming sats while locked.
+
+What the test build adds, all in `ios/App/App/PhoneTest.swift` and all inside `#if DEBUG`:
+
+- **A log file**, because the questions are about a locked phone with no cable. It holds the page's media events, the audio-session signals, lock and unlock, and each gap in which iOS froze the app (`frozen for N s`). No title, address or account. Read it with `xcrun devicectl device copy from --device <id> --domain-type appDataContainer --domain-identifier com.boostmebuddy.app --source Library/Caches/phone-test.log --destination <file>`.
+- **A native resume after an interruption, OFF by default.** WebKit has a resume of its own, so the web player is measured alone first. Turn it on without a new build: `xcrun devicectl device process launch --device <id> com.boostmebuddy.app --native-resume on` (`off` turns it off; the choice stays until then), then force-quit and start from the icon. On iOS 27 it listens to `didBecomeInactiveNotification` and `resumptionRecommendationNotification`, before that to `interruptionNotification`. iOS sends these to an ACTIVE session only, and WebKit's active session is in another process, so with the switch on the app process activates its own at each `playing`. It waits 2 s for WebKit, then plays the element, and only if it was playing when the interruption began.
+- **`mediaSession.playbackState` cannot say who paused.** WebKit sets it to `paused` when the element pauses, whatever the page wrote. The first version asked it and refused every resume.
+
+**App-Bound Domains are on** (`WKAppBoundDomains` in `Info.plist`, `limitsNavigationsToAppBoundDomains` in `capacitor.config.json`), in every configuration. **Without them WKWebView has no service worker**, so [`downloads.md`](downloads.md)'s offline shell does not exist and an app started in airplane mode loads nothing. A new origin for the app (the plan's `ios.` address) must be on that list; `boostmebuddy.com` covers its subdomains.
+
+Measured in the Simulator (iPhone 17, iOS 27.2, 2026-12-20):
+
+- Live site, setting off: `serviceWorker=false` on both starts. Setting on: `serviceWorker=true`, and `controlled=true` from the second start.
+- A local page with a service worker, its server stopped before the second start: it loads with the setting, and does not load without it.
+- Native resume, driven by lldb with a silent local page: paused by the interruption, it plays again; paused by the listener well before, it does not.
+- **The Simulator does not enforce interruptions between apps:** a second app that starts audio leaves the first one playing. So it answers nothing about a call.
 
 ## Stage 2 — a native audio player: measured, then removed
 

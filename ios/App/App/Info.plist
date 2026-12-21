@@ -52,5 +52,9 @@
     </array>
     <key>UIViewControllerBasedStatusBarAppearance</key>
     <true/>
+    <key>WKAppBoundDomains</key>
+    <array>
+      <string>boostmebuddy.com</string>
+    </array>
   </dict>
 </plist>

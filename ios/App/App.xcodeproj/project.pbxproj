@@ -17,6 +17,7 @@
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
 		7E9FEA5463184309BA0EC0BB /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B28AE936E7E442F8461DD6B /* App.swift */; };
 		1AFC592B49EF40119D9B7A74 /* CapacitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6EE1591C9445A0ADA6AD10 /* CapacitorView.swift */; };
+		B0057E570000000000000002 /* PhoneTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0057E570000000000000001 /* PhoneTest.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -31,6 +32,7 @@
 		9582B6822FE993A50072D4E8 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		6B28AE936E7E442F8461DD6B /* App.swift */ = {isa = PBXFileReference; name = "App.swift"; path = "App.swift"; sourceTree = "<group>"; fileEncoding = 4; lastKnownFileType = sourcecode.swift; explicitFileType = undefined; includeInIndex = 0; };
 		4D6EE1591C9445A0ADA6AD10 /* CapacitorView.swift */ = {isa = PBXFileReference; name = "CapacitorView.swift"; path = "CapacitorView.swift"; sourceTree = "<group>"; fileEncoding = 4; lastKnownFileType = sourcecode.swift; explicitFileType = undefined; includeInIndex = 0; };
+		B0057E570000000000000001 /* PhoneTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTest.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -74,6 +76,7 @@
 				50B271D01FEDC1A000F3C39B /* public */,
 				6B28AE936E7E442F8461DD6B /* App.swift */,
 				4D6EE1591C9445A0ADA6AD10 /* CapacitorView.swift */,
+				B0057E570000000000000001 /* PhoneTest.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -162,6 +165,7 @@
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 				7E9FEA5463184309BA0EC0BB /* App.swift in Sources */,
 				1AFC592B49EF40119D9B7A74 /* CapacitorView.swift in Sources */,
+				B0057E570000000000000002 /* PhoneTest.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
