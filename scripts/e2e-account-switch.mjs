@@ -59,6 +59,7 @@ const PORT = await relay.ready;
 let active = null; // the account the extension answers for
 let holdDecrypt = false;
 let holdEncrypt = false;
+let holdSignKind = null; // hold the signature of this kind
 let held = []; // decrypts waiting for `release()`
 let signedBy = []; // { kind, pk } of every signature the app got
 let encryptedBy = []; // the key behind every encrypt the app asked for
@@ -99,11 +100,15 @@ async function freshBrowser() {
       } catch (e) { err = String(e?.message ?? e); }
       await js(`window.__bmbResolve?.(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`).catch(() => {});
     };
-    if ((fn === 'nip44.decrypt' && holdDecrypt) || (fn === 'nip44.encrypt' && holdEncrypt)) held.push(answer);
+    if ((fn === 'nip44.decrypt' && holdDecrypt) || (fn === 'nip44.encrypt' && holdEncrypt) || (fn === 'signEvent' && args[0].kind === holdSignKind)) held.push(answer);
     else await answer();
   });
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
     ${SEEN_WHATS_NEW} // the card is a dialog over the page, and 2d waits for no dialog
+    if (localStorage.getItem('e2e:one_relay')) { // 3d: the page's feed reads the default relays
+      const Real = window.WebSocket;
+      window.WebSocket = class extends Real { constructor(u, p) { super(/\\/_next\\//.test(String(u)) ? u : localStorage.getItem('e2e:one_relay'), p); } };
+    }
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); if (!p) return; waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
     const call = (fn, ...args) => new Promise((resolve, reject) => { const rid = 'r' + (++n); waiting.set(rid, { resolve, reject }); window.bmbSigner(JSON.stringify({ rid, fn, args })); });
@@ -545,6 +550,41 @@ if (runs('3c')) {
   active = A;
   await press([publish]);
   t.ok('with A back, the same press publishes it under A\'s key', await until2(async () => names(A) === 'from the app', 15000), names(A));
+}
+
+if (runs('3d')) {
+  console.log('  3d. a follow whose signature arrives after B signed in');
+  const A = account();
+  const B = account();
+  const S = account(); // wrote the boost note on the page
+  const put = (who, kind, tags, content = '') => { const ev = finalizeEvent({ kind, created_at: T0, tags, content }, who.sk); relay.events.set(ev.id, ev); };
+  put(A, 3, [['p', X]]);
+  put(B, 3, [['p', Z]]);
+  put(S, 1, [['t', 'boostagram'], ['amount', '21000']], 'e2e boost note');
+  const follows = (who) => pTags([...relay.events.values()].filter((e) => e.kind === 3 && e.pubkey === who.pk).sort((x, y) => y.created_at - x.created_at)[0]);
+  const BTN = `document.querySelector('article[data-note-id] button.npub-follow-btn')`;
+  const ready = `() => { const b = ${BTN}; return b && !b.disabled && /Follow/.test(b.textContent) ? b : null; }`;
+  await loadAs(A, null, `localStorage.setItem('e2e:one_relay', 'ws://127.0.0.1:${PORT}');`);
+  await send('Page.navigate', { url: `${APP}/npub/${S.npub}` });
+  t.ok('A sees a follow button', await until(`!!(${ready})()`, 40000));
+  holdSignKind = 3;
+  await press([ready]);
+  t.ok('the follow waits for the signature', await until2(async () => held.length > 0, 15000));
+  // This page has no sign-in control: back to the home page and here again, with no reload.
+  await press([`() => [...document.querySelectorAll('main a')].find((x) => x.textContent.includes('back to'))`]);
+  await until(`location.pathname === '/' && !!${TRIGGER}`, 30000);
+  t.ok('the app switched to B', await switchTo(B));
+  await js('history.back(); 1');
+  t.ok('B sees the button, with B\'s own list loaded', await until(`!!(${ready})()`, 40000));
+  holdSignKind = null;
+  for (const answer of held.splice(0)) await answer();
+  t.ok('A\'s follow is published under A\'s key', await until2(async () => follows(A).length === 2, 15000), JSON.stringify(follows(A)));
+  await wait(1500);
+  t.equal('the button shows B\'s own list', await js(`${BTN}?.textContent.trim()`), '+ Follow');
+  await press([ready]);
+  t.ok('B\'s press is signed by B', await until2(async () => signedBy.some((s) => s.kind === 3 && s.pk === B.pk), 15000));
+  await wait(2000);
+  t.equal('B\'s list is B\'s own, plus the new follow', follows(B).sort(), [Z, S.pk].sort());
 }
 
 console.log(`\n${t.count - t.fails} of ${t.count} passed`);

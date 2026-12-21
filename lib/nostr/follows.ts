@@ -172,8 +172,14 @@ let chain: Promise<void> = Promise.resolve();
 /** Toggle following a pubkey. Requires a reliably-loaded list (throws otherwise
  *  — the caller keeps the button in an error/retry state). Serialized app-wide. */
 export function toggleFollow(identity: NostrIdentity, hex: string): Promise<void> {
+  // `state` belongs to whoever `pendingFor` names (set by the load, cleared by
+  // resetFollows). Asked again after EVERY await: a toggle that outlives its
+  // account must neither read the next account's list nor write its own over it.
+  // The `owner` check cannot see that: signer and identity then agree on the
+  // new account, and only the list is the old one's.
+  const mine = () => pendingFor === identity.pubkey;
   const run = chain.then(async () => {
-    if (!state.ok) throw new Error('follow list not loaded');
+    if (!state.ok || !mine()) throw new Error('follow list not loaded');
     // Nuke-guard. The ONLY way a toggle wipes the real list is publishing onto
     // an empty base (state.event === null) that was actually a transient
     // false-empty: the initial load EOSE'd against relays that didn't hold the
@@ -190,6 +196,7 @@ export function toggleFollow(identity: NostrIdentity, hex: string): Promise<void
     // Only runs on the empty-base path, so normal toggles pay no extra fetch.
     if (state.event === null) {
       const confirm = await fetchFollowList(identity);
+      if (!mine()) throw new Error('the account changed — not publishing');
       if (confirm.event) {
         state = { ...confirm, ok: true };
       } else if (!confirm.ok) {
@@ -209,8 +216,9 @@ export function toggleFollow(identity: NostrIdentity, hex: string): Promise<void
       }
     }
     const { event, following } = await publishFollow(identity, state.event, hex, !state.following.has(hex));
+    storage.follows.set(identity.npub, [...following]); // update last-known-good, keyed by account
+    if (!mine()) return;
     state = { event, following, ok: true };
-    storage.follows.set(identity.npub, [...following]); // update last-known-good
     notify();
   });
   chain = run.catch(() => {}); // keep the chain alive after a failed toggle

@@ -1305,7 +1305,8 @@ pending it asks nothing, and sign-out stays one press.
   key, and is refused (`publishFavoritesTags`' `owner`, `WrongSignerError`) if
   it answers with any other. Favorites has no `signedIn()` check before the
   signature, as mutes do. A waiting settings publish goes as it did before this
-  question existed: its owner check is still "not yet".
+  question existed; if the signer answers with another account it is refused
+  (its `owner`, since 2026-12-20).
 - **× (or Escape, or the backdrop)** keeps the account signed in; the save goes
   on by itself.
 - **Each sign-out starts a new count** (`forgetPendingSaves`, Chad: "c"). A
