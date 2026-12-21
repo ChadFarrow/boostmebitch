@@ -1183,8 +1183,7 @@ const PARTS = {
       const U = newUser(); await boot({ extra: look });
       otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, -60);
       await go('/listen'); await openPosting(); await quiet(2500);
-      await js(`(() => { ${POSTING}.scrollTop = 0; scrollTo(0, 0); return 1; })()`);
-      await shoot(`settings-top${sfx}`, 'The first lines of "Nostr settings": while Mute list or App settings is off, the app does not read that one either', '[data-menu-screen=posting] p');
+      await shoot(`settings-end${sfx}`, 'The last lines of "Nostr settings": while Mute list or App settings is off, the app does not read that one either', '[data-nostr-reset]');
       await shoot(`settings-on${sfx}`, 'App settings ON: what it does, and that one new copy goes out after a removal', ROW);
       await click(`document.querySelector('${ROW}')`); await wait(500);
       await shoot(`settings-off${sfx}`, 'App settings OFF, with REMOVE FROM NOSTR under it', ROW);
@@ -1200,6 +1199,10 @@ const PARTS = {
       await boot({ signer: 'bunker', extra: look + remote.setup });
       await go('/listen'); await openPosting(); await quiet(3000);
       await shoot(`settings-remote${sfx}`, 'App settings ON with a remote signer: read only when a setting changes here', ROW);
+      await js(`(() => { localStorage.setItem('bmb:settings_waiting:${U.npub}', ${JSON.stringify(JSON.stringify({ railPref: { at: Math.floor(Date.now() / 1000), was: null } }))}); return 1; })()`);
+      await go('/listen'); await openPosting(); await quiet(3000);
+      t.ok(`${theme}: a change waits, with a remote signer`, await js(`/It goes with your next change, or turn this off and on/.test(document.querySelector('${ROW}').textContent)`));
+      await shoot(`settings-remote-waits${sfx}`, 'App settings ON with a remote signer while a change waits: how it goes out', ROW);
       remote.close();
     }
   },
