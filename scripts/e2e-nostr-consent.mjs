@@ -46,6 +46,7 @@
 //   bunker   the same playlist save through a remote signer (NIP-46): one request per signature
 //   local    the key this app keeps on the device signs with no popup: our box is the only yes
 //   away     signed out, and the browser's own key: no box, no switch, nothing on a relay
+//   shotsettings  with SHOTS=<dir> only: the App settings row on, off, removed, waiting, remote signer
 //   shots    with SHOTS=<dir> only: phone (390, mobile) and desktop (1280) pictures of each new
 //            state, dark and light, for the review gate (review-screens.mjs shoots signed out only),
 //            and <dir>/notes.md with scrollWidth against clientWidth and each control's size
@@ -1173,6 +1174,35 @@ const PARTS = {
   },
 
   // ---- pictures for the review gate (SHOTS=<dir>) -------------------------------------------------
+  async shotsettings() {
+    mkdirSync(SHOTS, { recursive: true });
+    const ROW = '[data-nostr-sync="settings"]';
+    for (const theme of ['dark', 'light']) {
+      const sfx = theme === 'light' ? '-light' : '';
+      const look = theme === 'light' ? `localStorage.setItem('bmb:theme', 'light');` : '';
+      const U = newUser(); await boot({ extra: look });
+      otherDevice({ railPref: 'nwc', favPrivacy: 'private' }, -60);
+      await go('/listen'); await openPosting(); await quiet(2500);
+      await js(`(() => { ${POSTING}.scrollTop = 0; scrollTo(0, 0); return 1; })()`);
+      await shoot(`settings-top${sfx}`, 'The first lines of "Nostr settings": while Mute list or App settings is off, the app does not read that one either', '[data-menu-screen=posting] p');
+      await shoot(`settings-on${sfx}`, 'App settings ON: what it does, and that one new copy goes out after a removal', ROW);
+      await click(`document.querySelector('${ROW}')`); await wait(500);
+      await shoot(`settings-off${sfx}`, 'App settings OFF, with REMOVE FROM NOSTR under it', ROW);
+      await click(buttonWith('/^REMOVE FROM NOSTR$/i', POSTING));
+      t.ok(`${theme}: removed`, await waitFor(`/Removed: the copy on Nostr is empty now/.test(${POSTING}.textContent)`, 15000));
+      await shoot(`settings-removed${sfx}`, 'After REMOVE FROM NOSTR: what turning it on again does, here and on another device', ROW);
+      await boot({ extra: `${look} localStorage.setItem('bmb:fav_privacy:${U.npub}', 'private'); localStorage.setItem('bmb:settings_waiting:${U.npub}', ${JSON.stringify(JSON.stringify({ favPrivacy: { at: Math.floor(Date.now() / 1000), was: 'public' } }))});` });
+      refuse = (e) => e.kind === 30078;
+      await go('/listen'); await openPosting(); await quiet(4000);
+      t.ok(`${theme}: a change waits`, await js(`/A change made here waits/.test(document.querySelector('${ROW}').textContent)`));
+      await shoot(`settings-waits${sfx}`, 'App settings ON while a change waits on this device: how it goes out', ROW);
+      const remote = await startBunker();
+      await boot({ signer: 'bunker', extra: look + remote.setup });
+      await go('/listen'); await openPosting(); await quiet(3000);
+      await shoot(`settings-remote${sfx}`, 'App settings ON with a remote signer: read only when a setting changes here', ROW);
+      remote.close();
+    }
+  },
   async shots() {
     mkdirSync(SHOTS, { recursive: true });
     for (const theme of ['dark', 'light']) {
@@ -1220,7 +1250,7 @@ for (const [label, metrics] of [['phone 390', { width: 390, height: 844, deviceS
   await send('Emulation.setDeviceMetricsOverride', metrics);
   for (const [name, run] of Object.entries(PARTS)) {
     if (ONLY.length && !ONLY.includes(name)) continue;
-    if (name === 'shots' && !SHOTS) continue;
+    if (name.startsWith('shots') && !SHOTS) continue;
     const t0 = Date.now();
     console.log(`\n--- ${name} (${label}) ---`);
     await run();
