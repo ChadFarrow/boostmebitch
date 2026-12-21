@@ -17,10 +17,10 @@ const MAX_MESSAGES = 200;
 /** How long a new author waits for the rest of its burst before the one
  *  profile query (see the profile effect in `<LiveChat>`). */
 const PROFILE_BATCH_MS = 250;
-/** The most people one profile query names; the rest go in the next one. A single
- *  message can mention hundreds, and a relay that refuses a query that large would
- *  leave everybody else in it with no name. */
-const PROFILE_BATCH_MAX = 100;
+/** The most MENTIONED people one profile query names, after everybody who wrote. A
+ *  single message can mention hundreds, and a relay that refuses a query that large
+ *  would leave the people who wrote with no name. */
+const PROFILE_MENTIONS_MAX = 100;
 
 /**
  * Longest message the composer accepts.
@@ -127,7 +127,8 @@ export function LiveChat({ streamId }: { streamId: string }) {
   const draftRef = useRef('');
   const attempted = useRef<Set<string>>(new Set());
   // Authors waiting for the one profile query of their burst (see the effect).
-  const pendingProfiles = useRef<string[]>([]);
+  const pendingAuthors = useRef<Set<string>>(new Set());
+  const pendingMentions = useRef<Set<string>>(new Set());
   const profileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
     if (profileTimer.current) clearTimeout(profileTimer.current);
@@ -151,29 +152,27 @@ export function LiveChat({ streamId }: { streamId: string }) {
   // through storage.profile.
   useEffect(() => {
     const seed: Profiles = {};
-    const toFetch: string[] = [];
-    const consider = (pk: string) => {
-      if (!pk || pk in profiles || pk in seed || attempted.current.has(pk)) return;
+    const consider = (pk: string, pending: Set<string>) => {
+      // A forged zap receipt can name anything as its zapper, and a relay may
+      // refuse the whole filter for one value that is not a key.
+      if (!/^[0-9a-f]{64}$/.test(pk)) return;
+      if (pk in profiles || pk in seed || attempted.current.has(pk)) return;
       const cached = storage.profile.get(pk);
-      if (cached !== undefined) seed[pk] = cached;
-      else toFetch.push(pk);
+      if (cached !== undefined) { seed[pk] = cached; return; }
+      attempted.current.add(pk);
+      pending.add(pk);
     };
+    const texts: string[] = [];
     for (const m of messages) {
-      if (m.kind === 9735) {
-        const z = parseZapReceipt(m);
-        if (z) consider(z.zapper);
-      } else {
-        consider(m.pubkey);
-      }
+      const z = m.kind === 9735 ? parseZapReceipt(m) : null;
+      if (m.kind === 9735 && !z) continue;
+      consider(z ? z.zapper : m.pubkey, pendingAuthors.current);
+      texts.push(z ? z.comment : m.content);
     }
-    // The people who wrote come before the people they mention.
-    for (const m of messages) {
-      const text = m.kind === 9735 ? parseZapReceipt(m)?.comment : m.content;
-      if (text) for (const pk of mentionedPubkeys(text)) consider(pk);
-    }
+    // Newest first, so one old message full of mentions cannot hold up a new one.
+    for (const text of texts.reverse()) for (const pk of mentionedPubkeys(text)) consider(pk, pendingMentions.current);
     if (Object.keys(seed).length) setProfiles((p) => ({ ...p, ...seed }));
-    if (!toFetch.length) return;
-    for (const pk of toFetch) attempted.current.add(pk);
+    if (profileTimer.current || !(pendingAuthors.current.size + pendingMentions.current.size)) return;
     // ONE query for everyone a BURST introduced, not one per author or per
     // render. `fetchProfile` opens a subscription per relay, and a busy chat
     // introduces people in bursts — a room of thirty participants was thirty
@@ -188,12 +187,14 @@ export function LiveChat({ streamId }: { streamId: string }) {
     // The broad live-stream relay set is still what it asks: chat participants'
     // profiles (and their lud16) often live on zap.stream/nostr.wine rather
     // than a viewer's default relays.
-    pendingProfiles.current.push(...toFetch);
-    if (profileTimer.current) return;
-    const flush = () => {
-      const batch = pendingProfiles.current.splice(0, PROFILE_BATCH_MAX);
-      profileTimer.current = pendingProfiles.current.length ? setTimeout(flush, PROFILE_BATCH_MS) : null;
-      if (!batch.length) return;
+    profileTimer.current = setTimeout(() => {
+      profileTimer.current = null;
+      const mentioned = [...pendingMentions.current];
+      // The ones past the limit are offered again with the next message.
+      for (const pk of mentioned.slice(PROFILE_MENTIONS_MAX)) attempted.current.delete(pk);
+      const batch = [...pendingAuthors.current, ...mentioned.slice(0, PROFILE_MENTIONS_MAX)];
+      pendingAuthors.current = new Set();
+      pendingMentions.current = new Set();
       fetchProfilesFor(batch, LIVE_STREAM_RELAYS).then((found) => {
         setProfiles((prev) => {
           const next = { ...prev };
@@ -204,8 +205,7 @@ export function LiveChat({ streamId }: { streamId: string }) {
           return next;
         });
       });
-    };
-    profileTimer.current = setTimeout(flush, PROFILE_BATCH_MS);
+    }, PROFILE_BATCH_MS);
   }, [messages]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-scroll to the newest message, but only if the user was already at the

@@ -43,13 +43,13 @@ const now = () => Math.floor(Date.now() / 1000);
 // `since`, and a subscription has `limit: 100`. One re-sync asks every live relay, and the page fence
 // sends them all here, so a re-sync is a burst of REQs within a second.
 const resyncReqs = [];
-const roomPks = new Set(room.map((sk) => getPublicKey(sk)));
-const profileReqs = []; // the filters of each kind:0 REQ that asks for any of the room
+const roomPks = new Set([chatter, ...room].map((sk) => getPublicKey(sk)));
+const profileReqs = []; // the authors of each kind:0 REQ about people in the chat (the host's own asks for one)
 const relay = createRelay({
   port: 0, log: null, capAt: 500,
   onReq: (filters) => {
     if (filters.some((f) => f.kinds?.includes(1311) && f.since !== undefined && f.limit === 200)) resyncReqs.push(Date.now());
-    if (filters.some((f) => f.kinds?.includes(0) && f.authors?.some((a) => roomPks.has(a)))) profileReqs.push(JSON.stringify(filters));
+    for (const f of filters) if (f.kinds?.includes(0) && f.authors?.length > 1) profileReqs.push(f.authors);
   },
 });
 const PORT = await relay.ready;
@@ -65,6 +65,11 @@ for (const [i, sk] of room.entries()) {
   put(finalizeEvent({ kind: 0, created_at: now() - 86400, tags: [], content: JSON.stringify({ name: `roomie${i}x` }) }, sk));
   put(finalizeEvent({ kind: 1311, created_at: now() - 200 + i, tags: [['a', addr]], content: `hello from ${i}` }, sk));
 }
+// One message that mentions 300 strangers, dated tomorrow: the mentions must not cost
+// the room its names or start a string of queries, and the date must not move the
+// `since` of the re-sync that section 2 needs.
+const strangers = [...Array(300)].map(() => nip19.npubEncode(getPublicKey(generateSecretKey())));
+put(finalizeEvent({ kind: 1311, created_at: now() + 86400, tags: [['a', addr]], content: strangers.map((n) => `nostr:${n}`).join(' ') }, chatter));
 
 /** The re-syncs so far: REQ bursts at least 1 s apart, as times in ms. */
 const resyncs = () => {
@@ -103,8 +108,12 @@ t.ok('all twenty names show', named);
 // One query sends the same filter to each of the seven live relays
 // (`fetchProfilesFor` with LIVE_STREAM_RELAYS, plus the profile outbox), so a
 // query is one distinct filter here. Per render, it was one per arriving author.
-const queries = new Set(profileReqs).size;
-t.ok(`the names came in at most two profile queries (${profileReqs.length} REQs)`, queries >= 1 && queries <= 2, `${queries} queries`);
+await wait(1200); // a second batch would come 250 ms after the first
+const queries = [...new Set(profileReqs.map((a) => a.join()))].map((q) => q.split(','));
+t.ok(`the names came in at most two profile queries (${profileReqs.length} REQs)`, queries.length >= 1 && queries.length <= 2, `${queries.length} queries`);
+t.ok('a query names nobody twice, and at most 100 of the 300 mentioned strangers',
+  queries.every((q) => new Set(q).size === q.length && q.length <= 21 + 100), `sizes ${queries.map((q) => q.length)}`);
+t.ok('the people who wrote are in the first query', [...roomPks].every((pk) => queries[0]?.includes(pk)));
 
 console.log('--- 1. a quiet room: the re-sync backs off ---');
 // 12 + 24 + 48 s of the page's clock is 14 s here; the old fixed 12 s makes seven.
