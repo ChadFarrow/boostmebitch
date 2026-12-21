@@ -24,6 +24,7 @@ import { nip19, type Event } from 'nostr-tools';
 import { BRAND, type Brand } from '@/lib/brand';
 import { activeNostr } from './signer';
 import { publishSignedEvent, unlessStopped } from './publish';
+import { DEFAULT_RELAYS } from './relays';
 import { zapRequestTags, type Nip73Refs, type SummarySpec } from './zap-request';
 
 /** The summary receipt, ready to be quoted by the boost note. */
@@ -60,7 +61,10 @@ export async function mintSummaryReceipt(args: {
   paidSats: number;
   /** The show and item the boost was for; mirrored onto the receipt. */
   refs: Nip73Refs;
-  /** Where the receipt is published, and what its request names. */
+  /**
+   * Where the receipt is published, and what its request names, for `as: 'self'`.
+   * A site-authored receipt goes to DEFAULT_RELAYS, like the note that quotes it.
+   */
   relays: string[];
   /** Who authors the request — the same answer as who signs the note. */
   as: 'self' | 'site';
@@ -87,7 +91,9 @@ export async function mintSummaryReceipt(args: {
     const { brand } = args;
     const site = siteHexPubkey(brand);
     if (!site) return null;
-    const relays = [...new Set(args.relays.filter((r) => r.startsWith('wss://')))].slice(0, 8);
+    // Decided HERE, not by the callers: both modals pass the sender's own list.
+    const wanted = args.as === 'site' ? DEFAULT_RELAYS : args.relays;
+    const relays = [...new Set(wanted.filter((r) => r.startsWith('wss://')))].slice(0, 8);
     if (relays.length === 0) return null;
     const amountMsat = Math.floor(args.paidSats) * 1000;
 

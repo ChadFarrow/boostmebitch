@@ -11,6 +11,7 @@
  *   mergeEpisodeContents — which rows of the one contents list may carry a heart
  *   streamAction      — 'auto' for a leg paying a song, 'stream' for the show
  *   boostNoteTrack    — what the public boost note says about the track it paid
+ *   boostedFeedGuid   — which feed a boost names for the track it pays
  *   boostSentence     — the one sentence a boost note says: what, by whom, from where
  *   itemFeedGuid      — whether a row lives in another feed than the one listing it
  *   musicHoldSpans    — which stretches of an episode play at 1× under a set speed
@@ -57,7 +58,7 @@ import {
   inMusicHold, mergeEpisodeContents, musicHoldLeadSec, musicHoldSpans, payableLeg, payableSplit,
   redirectLegs, splitAtPosition, splitSats, splitTrackAndHost, streamAction, boostNoteTrack,
   withFeedMediums, boostSentence, itemFeedGuid, boostAllLines, noteNamesClient, splitsShownAt,
-  trackSharePct, itemFavoriteMedium, trackFavoriteMedium,
+  trackSharePct, itemFavoriteMedium, trackFavoriteMedium, boostedFeedGuid,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -601,6 +602,20 @@ check('an album leg stays auto under a chapter block',
   streamAction(ALBUM, { blockType: 'chapter' }), 'auto');
 
 
+// ── boostedFeedGuid ─────────────────────────────────────────────────────────
+// The feed a boost names for the track it pays (`remote_feed_guid`, and the
+// note's tag). Homegrown Hits 132 at 2602 s names "Rule The World" by a feed
+// guid Podcast Index holds nothing for; the album that was paid has a new one,
+// and a guid that opens nothing tells the artist nothing.
+console.log('\nboostedFeedGuid — the feed a boost names for its track');
+const OLD_THEM = { feedGuid: 'e4ce7211-2982-5d6e-a20d-9ddd46bb893b', itemGuid: '9ac3be63-c9a3-4065-88fe-5f07006a1abe' };
+const NOW_THEM = 'b62cd990-782c-59b2-b894-be436e0d1774';
+check('the show\'s own guid when nothing better is known', boostedFeedGuid({ remoteItem: OLD_THEM }), OLD_THEM.feedGuid);
+check('the album\'s guid of today when resolution learned it', boostedFeedGuid({ remoteItem: OLD_THEM, parentFeedGuid: NOW_THEM }), NOW_THEM);
+check('a known-unresolvable parent (null) keeps the show\'s, as before', boostedFeedGuid({ remoteItem: OLD_THEM, parentFeedGuid: null }), OLD_THEM.feedGuid);
+check('a live block with no remote item names no feed', boostedFeedGuid({}) ?? null, null);
+check('no split names no feed', boostedFeedGuid(null) ?? null, null);
+
 // ── boostNoteTrack ──────────────────────────────────────────────────────────
 // What the kind:1 boost note adds about the TRACK the boost paid. The note is
 // signed, public and cannot be edited, and it may be signed by the SITE, so
@@ -620,6 +635,10 @@ const NOTE_TRACK_VECTORS = [
     args: { split: CPH, trackResults: PAID, showGuid: NOTE_SHOW, episodeGuid: NOTE_EP },
     expect: { title: 'Copenhagen Time', artist: 'Matt Finlay',
       feedGuid: COPENHAGEN.remoteItem.feedGuid, itemGuid: COPENHAGEN.remoteItem.itemGuid } },
+  { name: 'an album with a new feed guid is tagged with the guid that opens it',
+    args: { split: { title: 'Rule The World', artist: 'The Doerfels', remoteItem: OLD_THEM, parentFeedGuid: NOW_THEM },
+      trackResults: PAID, showGuid: NOTE_SHOW, episodeGuid: NOTE_EP },
+    expect: { title: 'Rule The World', artist: 'The Doerfels', feedGuid: NOW_THEM, itemGuid: OLD_THEM.itemGuid } },
   { name: 'no split → nothing', alsoNaive: true,
     args: { split: null, trackResults: PAID }, expect: null },
   { name: 'the track leg FAILED (only the show was paid) → the artist is not named',

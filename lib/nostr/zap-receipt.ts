@@ -95,12 +95,14 @@ export function zapReceiptAmountMsat(e: Event): number | null {
  * Parse a kind:9735 into everything a card needs. Returns null when the event
  * isn't a receipt or carries no usable zap request — without the request there
  * is no sender to name, and a card attributing the payment to the LNURL
- * server's pubkey would be worse than showing nothing.
+ * server's pubkey would be worse than showing nothing. The sender must be a hex
+ * pubkey: the request is text a stranger wrote, every reader encodes the key as
+ * an npub, and that throws on anything else and takes the whole list with it.
  */
 export function parseZapReceipt(e: Event): ZapReceipt | null {
   if (e.kind !== 9735) return null;
   const req = zapRequest(e);
-  if (!req || typeof req.pubkey !== 'string' || req.pubkey.length !== 64) return null;
+  if (!req || typeof req.pubkey !== 'string' || !/^[0-9a-f]{64}$/.test(req.pubkey)) return null;
   const reqTags = tagsOf(req);
 
   // NIP-73 refs ride on the zap REQUEST (the podcast client wrote it), never on

@@ -12,7 +12,7 @@ import { activeNostr } from '@/lib/nostr/signer';
 import { useSharePicker } from './boost-modal/use-share-picker';
 import { useWalletFirst } from './boost-modal/use-wallet-first';
 import { loadValueSplits } from '@/lib/podcast-meta';
-import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostFeedId, boostOutcome, boostOutcomeSats, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
+import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -310,7 +310,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         episode: episode.title,
         itemID: episode.id,
         episode_guid: episode.guid,
-        remote_feed_guid: split.remoteItem?.feedGuid,
+        remote_feed_guid: boostedFeedGuid(split),
         remote_item_guid: split.remoteItem?.itemGuid,
         ts: 0,
         // The per-track amount the listener typed (bLIP-10), not the
@@ -392,7 +392,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           episode: episode.title,
           itemID: episode.id,
           episode_guid: episode.guid,
-          remote_feed_guid: split.remoteItem?.feedGuid,
+          remote_feed_guid: boostedFeedGuid(split),
           remote_item_guid: split.remoteItem?.itemGuid,
           ts: 0,
           value_msat_total: sats * 1000,

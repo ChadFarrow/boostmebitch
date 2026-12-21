@@ -44,6 +44,7 @@
 // drifts. mute-state.ts is importable by plain Node because it has NO imports
 // at all — keep it that way.
 
+import { readFileSync } from 'node:fs';
 import {
   classifyMuteContent,
   parseMuteTags,
@@ -399,6 +400,25 @@ console.log('\nmute-state.ts stays loadable under plain Node');
   const problems = importFreeProblems('lib/nostr/mute-state.ts');
   if (problems.length) { explainImportFree('lib/nostr/mute-state.ts', problems); failures += problems.length; }
   else console.log('  ok    lib/nostr/mute-state.ts has no imports that plain Node cannot resolve');
+}
+
+// ---------------------------------------------------------------------------
+console.log('\nevery replaceable event of the person is published with its owner (#785)');
+// ---------------------------------------------------------------------------
+{
+  // One missing `owner` lets another account's signature replace that account's
+  // own follows, profile, backup or settings, with no undo.
+  for (const f of ['mutes', 'favorites', 'follows', 'profile', 'wallet-backup', 'settings-backup', 'playlists']) {
+    const src = readFileSync(`lib/nostr/${f}.ts`, 'utf8').replace(/^\s*(\/\/|\*).*$/gm, '');
+    const calls = src.split('signAndPublish(').slice(1).map((rest) => {
+      let depth = 1; let i = 0;
+      for (; i < rest.length && depth; i += 1) depth += rest[i] === '(' ? 1 : rest[i] === ')' ? -1 : 0;
+      return rest.slice(0, i);
+    });
+    const bare = calls.filter((c) => !/\{[^{}]*\bowner\b[^{}]*\}\s*,?\s*\)$/.test(c));
+    if (!calls.length || bare.length) { failures += 1; console.error(`  FAIL  ${f}.ts: ${bare.length} of ${calls.length} signAndPublish calls name no owner`); }
+    else console.log(`  ok    ${f}.ts: ${calls.length} call(s), each with its owner`);
+  }
 }
 
 if (failures) {
