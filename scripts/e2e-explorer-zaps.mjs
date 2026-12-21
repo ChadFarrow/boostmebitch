@@ -16,6 +16,8 @@
 //   3. Neither holds any: the panel says "no zaps…" and is not left searching.
 //   4. Under phone emulation (390×844): case 2 again, and the page does not
 //      overflow sideways.
+//   5. A receipt whose zap request names no real key, in both sources: skipped,
+//      and the real ones stay listed (2026-12-20).
 //
 // NOT PINNED: the panel waiting forever when the RECEIVED BOOSTS read fails with
 // nothing on screen (the same review, :180, also fixed here). `useNostrFeed` sets
@@ -169,6 +171,11 @@ const settle = () => wait(RELAY_DELAY_MS + 2500 + 3000);
 const A = receipt(subject, 21, 'e2e zap alpha', 300);
 const B = receipt(subject, 42, 'e2e zap bravo', 200);
 const C = receipt(subject, 63, 'e2e zap charlie', 100);
+/** A well-signed receipt whose zap request names no real key: anybody can write one. */
+const BAD = finalizeEvent({
+  kind: 9735, created_at: now() - 50, content: '',
+  tags: [['p', subject], ['description', JSON.stringify({ kind: 9734, pubkey: 'g'.repeat(64), content: 'e2e zap bad', tags: [['p', subject], ['amount', '1000']] })]],
+}, generateSecretKey());
 
 // ------------------------------------------------------------------------------------
 section('1. The index holds two receipts; the relays answer none');
@@ -221,6 +228,17 @@ section('4. Phone emulation (390×844): case 2, and no sideways overflow');
   const overflow = await js('document.documentElement.scrollWidth - document.documentElement.clientWidth');
   t.ok('the page does not overflow sideways', overflow <= 0, `overflow ${overflow}px`);
   await send('Emulation.clearDeviceMetricsOverride');
+  await sc.close();
+}
+
+// ------------------------------------------------------------------------------------
+section('5. One receipt whose request names no real key: it is skipped, and the others stay');
+for (const [where, index, relayEvents] of [['the index', [A, B, BAD], []], ['the relays', [], [A, B, BAD]]]) {
+  indexReceipts = index;
+  const sc = await startScenario({ relayEvents });
+  await openPage(sc);
+  await settle();
+  t.equal(`in ${where}: the two real zaps are listed, and only they`, await zapCards(), ['e2e zap bravo', 'e2e zap alpha']);
   await sc.close();
 }
 

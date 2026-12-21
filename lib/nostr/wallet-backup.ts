@@ -189,6 +189,7 @@ export async function publishEncryptedMnemonic(
         content: ciphertext,
       },
       resolvePublishRelays(identity),
+      { owner: identity.pubkey },
     ),
     'spark wallet backup',
   );
@@ -523,6 +524,7 @@ export async function publishEncryptedNwc(
         content: ciphertext,
       },
       resolvePublishRelays(identity),
+      { owner: identity.pubkey },
     ),
     'NWC connection backup',
   );
@@ -552,6 +554,7 @@ export async function deleteEncryptedNwc(
         content: '',
       },
       resolvePublishRelays(identity),
+      { owner: identity.pubkey },
     ),
     'NWC connection backup removal',
   );

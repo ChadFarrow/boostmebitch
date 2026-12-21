@@ -479,11 +479,12 @@ const dialogText = async () => String(await js(`${DIALOG}?.innerText ?? ''`));
 const ONE_TIME = 'Posted from a one-time key';
 
 /** A fresh store for one section: who is signed in, what is shared, which rail. */
-function sessionScript({ signedIn = false, share = true, shareAs = 'self', rail = 'webln', nwcUri = null } = {}) {
+function sessionScript({ signedIn = false, share = true, shareAs = 'self', rail = 'webln', nwcUri = null, relays = null } = {}) {
   return `localStorage.clear();
     localStorage.setItem('bmb:rail_pref', ${JSON.stringify(rail)});
     localStorage.setItem('bmb:share_nostr', ${JSON.stringify(share ? '1' : '0')});
     ${shareAs === 'site' ? `localStorage.setItem('bmb:share_nostr_as', 'site');` : ''}
+    ${relays ? `localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(relays))});` : ''}
     ${nwcUri ? `localStorage.setItem('bmb:nwc_uri', ${JSON.stringify(nwcUri)});` : ''}
     ${signedIn ? `localStorage.setItem('bmb:npub', ${JSON.stringify(userNpub)}); localStorage.setItem('bmb:signer', 'nip07');` : ''}`;
 }
@@ -767,7 +768,7 @@ if (runs(9)) {
   section('9. signed in, Anonymous: the site signs; the user signs no kind:1');
   stampAddr.reset();
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
-  t.ok('the episode page opens (390 × 844)', await openEpisode({ signedIn: true, shareAs: 'site' }));
+  t.ok('the episode page opens (390 × 844)', await openEpisode({ signedIn: true, shareAs: 'site', relays: ['wss://e2e-own.example', ...DEFAULT_RELAYS] }));
   await until(`!!window.nostr`, 20000);
   t.ok('the boost modal opens', await openBoost());
   // The Anonymous line may never take MORE lines than "My feed"'s, so flipping
@@ -809,6 +810,11 @@ if (runs(9)) {
   t.ok('the note reaches the relays', !!note, note ? '' : await dialogText());
   t.equal('...signed by the site key', note?.pubkey, sitePk);
   t.equal('one stamp asked and paid', [since(m).asks, since(m).pays], [1, 1]);
+  // The receipt it quotes goes where the note goes, whatever relay list this browser holds.
+  const quoted = await receiptById(note?.tags.find((x) => x[0] === 'q')?.[1]);
+  t.ok('the note quotes a receipt', !!quoted);
+  t.equal('...whose request names the four DEFAULT_RELAYS and no other',
+    JSON.parse(quoted?.tags.find((x) => x[0] === 'description')?.[1] ?? '{"tags":[]}').tags.find((x) => x[0] === 'relays')?.slice(1).map((u) => u.replace(/\/+$/, '')).sort(), [...DEFAULT_RELAYS].sort());
   t.ok('the user\'s signer signed no kind:1', !signerKinds.slice(kindsBefore).includes(1), JSON.stringify(signerKinds.slice(kindsBefore)));
   await send('Emulation.clearDeviceMetricsOverride');
 }

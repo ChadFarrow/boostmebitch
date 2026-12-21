@@ -3,7 +3,8 @@
 // docs/superpowers/specs/2026-11-14-moved-feeds-design.md. And (#708) the show
 // page following a feed that MOVED with a 301 to another Podcast Index entry
 // with the same guid: which redirect chain is a move, and which entry may
-// stand in for the one `/podcasts/byguid` answered.
+// stand in for the one `/podcasts/byguid` answered. And the albums whose feed
+// got a NEW guid: which old guid a time split may follow, and to whom.
 //
 // Every function here decides something a person cannot undo by looking:
 // which host counts as closed (a lookalike must not), which copy receives
@@ -13,8 +14,9 @@
 
 import {
   closedService, itemOnClosedHost, normTitle, pickLiveTwin, movedCandidates, matchTracks, planSwap, mergeResolvedRow,
-  movedFooterKind, permanentMoveTarget, pickMovedEntry,
+  movedFooterKind, permanentMoveTarget, pickMovedEntry, RENUMBERED_ALBUMS, renumberedAlbum, isRenumberedAlbum,
 } from '../lib/moved-feeds.ts';
+import { createHash } from 'node:crypto';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
 let failures = 0;
@@ -217,6 +219,66 @@ check('a 500 last crawl: not taken', pickMovedEntry(oldPodcast, { ...newRaw, las
 check('a string id is not an entry', pickMovedEntry(oldPodcast, { ...newRaw, id: '8129640' }), null);
 check('no candidate', pickMovedEntry(oldPodcast, null), null);
 check('PI answered an empty list (feed: [] reads as undefined)', pickMovedEntry(oldPodcast, undefined), null);
+
+console.log('RENUMBERED_ALBUMS: the table that sends a song\'s sats to a new feed guid');
+{
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const rows = RENUMBERED_ALBUMS;
+  const bad = (f) => rows.filter(f).map((r) => r.old);
+  check('there are rows', rows.length > 0, true);
+  check('every guid is a lower-case UUID', bad((r) => !UUID.test(r.old) || !UUID.test(r.now)), []);
+  check('one row per old guid', new Set(rows.map((r) => r.old)).size, rows.length);
+  check('no new guid is itself an old one (a chain or a loop)', bad((r) => rows.some((x) => x.old === r.now)), []);
+  // An empty artist would make the runtime test (`isRenumberedAlbum`) vacuous.
+  check('every row names an artist and an album', bad((r) => !normTitle(r.artist) || !normTitle(r.album)), []);
+  check('two rows for one album name one artist',
+    bad((r) => rows.some((x) => x.now === r.now && (x.artist !== r.artist || x.album !== r.album))), []);
+  // The strongest proof a row can carry, recomputed here and not believed: the
+  // spec derives a feed guid as the UUID v5 of the feed's address with no
+  // scheme, so a hash that matches says the old guid was made from THAT address.
+  const v5 = (name) => {
+    const h = createHash('sha1').update(Buffer.from('ead4c236bf5858c6a2c6a6b28d128cb6', 'hex')).update(name).digest().subarray(0, 16);
+    h[6] = (h[6] & 0x0f) | 0x50;
+    h[8] = (h[8] & 0x3f) | 0x80;
+    return h.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+  };
+  // A guid this repo did not compute (the Podcasting 2.0 show's own), so a wrong
+  // hash here cannot agree with itself.
+  check('the UUID v5 here is the spec\'s', v5('mp3s.nashownotes.com/pc20rss.xml'), '917393e3-1b1e-5cef-ace4-edaa54e1f810');
+  check('a row that names an address: its old guid IS that address\'s', bad((r) => r.address && v5(r.address) !== r.old), []);
+}
+
+console.log('renumberedAlbum');
+{
+  const THEM = 'b62cd990-782c-59b2-b894-be436e0d1774';
+  check('Homegrown Hits 132, "Rule The World"', renumberedAlbum('e4ce7211-2982-5d6e-a20d-9ddd46bb893b')?.now, THEM);
+  check('a show that wrote it in capitals, with a space', renumberedAlbum(' E4CE7211-2982-5D6E-A20D-9DDD46BB893B ')?.now, THEM);
+  check('a guid with no row', renumberedAlbum(THEM), null);
+  // CityBeach's old guid is his PUBLISHER feed now, and the walk pays the song.
+  check('an old guid that still leads to the song has no row', renumberedAlbum('9dd3d9f3-5371-54c5-91e6-c68e157dd1ea'), null);
+  // Podcast Index holds no feed under either of its guids.
+  check('an album with no live feed has no row', renumberedAlbum('9a586e61-bfa5-5c10-94e3-202ceefc2405'), null);
+  check('a property name is not a guid', renumberedAlbum('constructor'), null);
+  for (const v of ['', undefined, null]) check(`nothing named (${JSON.stringify(v)})`, renumberedAlbum(v), null);
+}
+
+console.log('isRenumberedAlbum: is what Podcast Index answered still that artist\'s album');
+{
+  const row = renumberedAlbum('e4ce7211-2982-5d6e-a20d-9ddd46bb893b') ?? {};
+  const feed = { id: 7814960, podcastGuid: row.now, url: 'https://www.doerfelverse.com/feeds/them.xml', title: 'Them', author: 'The Doerfels', dead: 0 };
+  check('the album', isRenumberedAlbum(row, feed), true);
+  check('the artist in other capitals', isRenumberedAlbum(row, { ...feed, author: ' the doerfels ' }), true);
+  check('the album has a new title: the artist still fits', isRenumberedAlbum(row, { ...feed, title: 'Them (Remastered)' }), true);
+  // The copy: somebody's feed that took the guid, the title and every item guid.
+  check('a copy under another artist', isRenumberedAlbum(row, { ...feed, id: 9, url: 'https://copy.example/them.xml', author: 'Somebody Else' }), false);
+  check('a longer name that only starts the same', isRenumberedAlbum(row, { ...feed, author: 'The Doerfels Tribute' }), false);
+  check('no artist to compare', isRenumberedAlbum(row, { ...feed, author: '' }), false);
+  check('a record for another guid', isRenumberedAlbum(row, { ...feed, podcastGuid: row.old }), false);
+  check('a feed Podcast Index marks dead', isRenumberedAlbum(row, { ...feed, dead: 1 }), false);
+  check('a feed on a closed host', isRenumberedAlbum(row, { ...feed, url: 'https://feeds.rssblue.com/them' }), false);
+  check('Podcast Index holds nothing (its miss is `feed: []`)', isRenumberedAlbum(row, undefined), false);
+  check('and null', isRenumberedAlbum(row, null), false);
+}
 
 const problems = importFreeProblems('lib/moved-feeds.ts');
 if (problems.length) {
