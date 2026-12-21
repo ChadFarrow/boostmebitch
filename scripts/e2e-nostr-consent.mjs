@@ -75,10 +75,12 @@ const hex = (b) => Buffer.from(b).toString('hex');
 const state = { silent: false, silentSettings: false, settingsDelay: 0 };
 const arrived = []; // every event the relay took, in order
 const reads = []; // what each REQ asked the relay for: '10000', '30078 boostmebitch:settings' …
+const settingsReadAt = []; // when each REQ for the app settings came in, ms
 const relay = createRelay({
   port: 0, log: null, onEvent: (e) => { if (e.kind !== 24133) arrived.push(e); },
   reqDelay: (filters) => {
     reads.push(...filters.flatMap((f) => (f.kinds ?? []).map((k) => [k, ...(f['#d'] ?? [])].join(' '))));
+    if (filters.some((f) => f['#d']?.includes('boostmebitch:settings'))) settingsReadAt.push(Date.now());
     const asks = (kind) => filters.some((f) => f.kinds?.includes(kind));
     return (state.silent && asks(PLAYLIST)) || (state.silentSettings && asks(30078)) ? Infinity : asks(30078) ? state.settingsDelay : 0;
   },
@@ -434,13 +436,13 @@ async function settingsThrough(signer) {
       await newWallet();
       for (let i = 0; i < 60 && !asked().includes(ASK.open); i++) await wait(250);
       const held = asked().join();
-      state.silentSettings = quietRead; reads.length = 0;
+      state.silentSettings = quietRead; settingsReadAt.length = 0;
       await js(`(() => { ${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click(); return 1; })()`); await wait(600);
       await openPosting(); await click(`document.querySelector('[data-menu-row="favorites"]')`);
       await switchFavorites('Not on Nostr', `document.querySelectorAll('input[name="fav-withdraw"]')[1]`);
-      const settingsReads = () => reads.filter((k) => k === `30078 ${SETTINGS_TAG}`).length;
-      for (let i = 0; i < 40 && !settingsReads(); i++) await wait(250);
-      await quiet(quietRead ? 8600 : 1500);
+      for (let i = 0; i < 40 && !settingsReadAt.length; i++) await wait(250);
+      // A silent read ends after 8 s, and the next one starts 2 s later: the answer comes between.
+      if (quietRead) await wait(Math.max(0, settingsReadAt[0] + 8900 - Date.now()));
       state.silentSettings = false; answer(); remote.deny.hold = null;
       await anySent();
       t.equal(`${signer}: a second change while the first waits for the signer${quietRead ? ', and a relay is silent then' : ''}: one event with both`,
