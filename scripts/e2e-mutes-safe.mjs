@@ -72,6 +72,8 @@ const { send, until } = page;
 const js = page.jsOrThrow;
 await send('Page.enable'); await send('Runtime.enable');
 let deny = false;
+let shut = false; // the signer refuses each decrypt
+let held = null;  // an array: signatures of the list wait in it
 let signs = 0;
 const log = [];
 await send('Runtime.addBinding', { name: 'bmbSigner' });
@@ -82,8 +84,9 @@ page.on(async (m) => {
   let out = null; let err = null;
   try {
     if (fn === 'getPublicKey') out = me.pk;
-    else if (fn === 'signEvent') { if (args[0].kind === 10000) signs += 1; if (deny) err = 'user denied'; else out = finalizeEvent(args[0], me.sk); }
+    else if (fn === 'signEvent') { if (args[0].kind === 10000) signs += 1; if (deny) err = 'user denied'; else { out = finalizeEvent(args[0], me.sk); if (held && args[0].kind === 10000) await new Promise((go) => held.push(go)); } }
     else if (fn === 'encrypt') out = nip44.v2.encrypt(args[1], me.convo);
+    else if (shut) err = 'user denied';
     else out = nip44.v2.decrypt(args[1], me.convo);
   } catch (e) { err = String(e?.message ?? e); }
   await page.js(`window.__done?.(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
@@ -278,6 +281,93 @@ if (part('g', 'an UNBLOCK before the list has loaded')) {
   one.delay = 0;
   await wait(1500);
   t.ok('and they stay unblocked here', !(await js(`!!document.querySelector('[data-blocked-notice]')`)));
+}
+
+/** Press the button of the menu's line about the block list. */
+async function pressLine() {
+  await js(`${TRIGGER}.click()`);
+  await wait(300);
+  await js(`[...document.querySelectorAll('[role="menu"] [role="status"]')].find((e) => /mute|block/i.test(e.textContent)).querySelector('button').click()`);
+  await wait(200);
+  await js(`${TRIGGER}.click()`);
+}
+
+if (part('h', 'another app rewrote the private half, and the signer does not open it')) {
+  account();
+  put(one, list(T0, [MINE], [SECRET]));
+  await open([one.url]);
+  await until2(() => js(`(JSON.parse(localStorage.getItem('bmb:muted:${me.npub}') ?? '{}').privatePubkeys ?? []).length === 1`));
+  const theirs = put(one, list(T0 + 500, [MINE], [SECRET, OTHER_APP]));
+  shut = true;
+  t.ok('blocked', await block());
+  t.ok('the menu says that it is not saved, and why', await until2(async () => /not saved.*private/i.test(await said() ?? ''), 12000), await said());
+  t.equal('...in one line, not two', (await said())?.includes(' | '), false);
+  t.equal('nothing was published', published().length, 0);
+  await shot('menu-private-half-shut');
+  shut = false;
+  await pressLine();
+  t.ok('opened from that line, the block goes out', await until2(() => published().length > 0));
+  t.ok('...dated after the other app\'s list', newest(one).created_at > theirs.created_at);
+  t.equal('...with everybody in it', names(newest(one)), sorted(MINE, SECRET, OTHER_APP, FRESH));
+  t.ok('...and the message is gone', await until2(async () => (await said()) === null, 5000), await said());
+}
+
+if (part('i', 'coming back to the page does not ask a signer twice')) {
+  account();
+  put(one, list(T0, [MINE]));
+  await open([one.url]);
+  await until2(() => one.reads > 0);
+  await wait(1500);
+  one.delay = Infinity;
+  t.ok('blocked', await block());
+  t.ok('no relay answered its tries', await until2(async () => /not saved/i.test(await said() ?? ''), 45000), await said());
+  one.delay = 0;
+  held = [];
+  await pressLine();
+  t.ok('RETRY asks for the signature', await until2(() => signs === 1, 8000));
+  await js(`window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange'))`);
+  await wait(4000);
+  t.equal('a return to the page asks for no second one', signs, 1);
+  const go = held; held = null; go.forEach((f) => f());
+  t.ok('the signature that was given is used', await until2(() => published().length === 1, 6000));
+  t.equal('with everybody in it', names(newest(one)), sorted(MINE, FRESH));
+}
+
+if (part('j', 'the relay with the newer list cannot be reached at first')) {
+  account();
+  put(one, list(T0, [MINE]));
+  const { createServer } = await import('node:net');
+  const port = await new Promise((done) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => done(p)); }); });
+  await open([one.url, `ws://127.0.0.1:${port}`, DEAD]);
+  await until2(() => one.reads > 0);
+  await wait(1500);
+  const before = one.reads;
+  t.ok('blocked', await block());
+  await until2(() => one.reads > before);
+  await wait(500);
+  const late = createRelay({ port, log: null, onEvent: (e) => { if (e.kind === 10000) two.published.push(e); } });
+  await late.ready;
+  const theirs = list(T0 + 500, [MINE, OTHER_APP]);
+  late.events.set(theirs.id, theirs);
+  t.ok('the block went out', await until2(() => published().length > 0, 25000));
+  t.equal('into the newer list', names(published().sort((a, b) => b.created_at - a.created_at)[0]), sorted(MINE, OTHER_APP, FRESH));
+  late.close?.();
+}
+
+if (part('k', 'a private word kept here survives a relay that refuses')) {
+  account();
+  put(one, list(T0, [MINE]));
+  one.refuse = true;
+  const kept = { publicPubkeys: [MINE], publicOtherTags: [], privatePubkeys: [], privateOtherTags: [['word', 'spoiler']], updatedAt: T0 };
+  await open([one.url], { extra: `localStorage.setItem('bmb:muted:${me.npub}', ${JSON.stringify(JSON.stringify(kept))});
+    localStorage.setItem('bmb:mutes_edits:${me.npub}', ${JSON.stringify(JSON.stringify({ at: T0, add: [FRESH], remove: [] }))}); localStorage.setItem('bmb:mutes_kept_here:${me.npub}', '1');` });
+  t.ok('the save that the relay refuses is tried', await until2(() => signs === 1, 20000));
+  await wait(1500);
+  one.refuse = false;
+  await load();
+  t.ok('the next load sends it', await until2(() => published().length > 0, 15000));
+  const inner = newest(one).content ? JSON.parse(nip44.v2.decrypt(newest(one).content, me.convo)) : [];
+  t.equal('...with the word and the block', inner.map((x) => x[1]).sort(), sorted('spoiler', FRESH));
 }
 
 if (t.fails) { console.log('\n--- page log ---'); log.filter((l) => /mute/i.test(l)).slice(-25).forEach((l) => console.log('  ' + l)); }

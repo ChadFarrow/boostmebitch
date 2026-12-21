@@ -58,6 +58,7 @@ const UNSAVED = {
   read: 'Your last block or unblock is not saved to Nostr yet: the relays didn’t answer. It works on this device.',
   signer: 'Your last block or unblock is not saved to Nostr yet: your signer isn’t connected. It works on this device.',
   save: 'Your last block or unblock is not saved to Nostr: your signer or the relays didn’t accept it. It works on this device.',
+  shut: 'Your last block or unblock is not saved to Nostr yet: your private mute list isn’t open. It works on this device.',
 };
 
 const LINE = 'text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5 mb-2';
@@ -93,8 +94,11 @@ export function MutesSyncNotice() {
   if (!identity) return null;
   const withheld = reason === 'withheld';
   const unread = reason === 'unread';
+  // Its line says all that the private lines below would, and has their button.
+  const shut = unsaved?.why === 'shut';
 
-  async function load() {
+  /** `open`: with the private half, which can ask the signer. */
+  async function load(open: boolean) {
     setBusy(true);
     try {
       // 'user-initiated' is the whole point of the button: it is the one thing
@@ -106,8 +110,8 @@ export function MutesSyncNotice() {
       // private mute list" — so the consent is unconditional there. On 'unread' it
       // is a plain relay retry, and grants nothing. Written before the await for
       // the same reason: a success unmounts this component.
-      if (!unread) storage.listUnlock.set(identity!.npub, true);
-      await hydrateMutes(identity!, unread ? 'unattended' : 'user-initiated');
+      if (open) storage.listUnlock.set(identity!.npub, true);
+      await hydrateMutes(identity!, open ? 'user-initiated' : 'unattended');
     } catch {
       // hydrateMutes already reported the state; the notice simply stays up.
     } finally {
@@ -122,12 +126,12 @@ export function MutesSyncNotice() {
       {unsaved && (
         <Line
           text={UNSAVED[unsaved.why]}
-          label={retried === unsaved ? 'saving…' : 'retry'}
-          busy={retried === unsaved}
-          onPress={() => { setRetried(unsaved); saveMutes(identity, 0); }}
+          label={shut ? (busy ? 'loading…' : 'load') : retried === unsaved ? 'saving…' : 'retry'}
+          busy={shut ? busy : retried === unsaved}
+          onPress={shut ? () => void load(true) : () => { setRetried(unsaved); saveMutes(identity, 0); }}
         />
       )}
-      {degraded && (
+      {degraded && (unread || !shut) && (
         <Line
           text={unread
             ? 'Your mute list couldn’t be loaded from Nostr — showing the mutes saved on this device.'
@@ -136,7 +140,7 @@ export function MutesSyncNotice() {
               : '⚠ Your signer couldn’t open your private mute list — showing the mutes saved on this device.'}
           label={busy ? 'loading…' : withheld ? 'load' : 'retry'}
           busy={busy}
-          onPress={load}
+          onPress={() => void load(!unread)}
         />
       )}
     </>

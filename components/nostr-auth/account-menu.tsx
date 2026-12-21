@@ -549,7 +549,10 @@ export function AccountMenu({
   // thing a closed menu shows about it.
   const mutesShut = useApp((s) => s.mutesSync === 'degraded');
   const mutesUnread = useApp((s) => s.mutesSyncReason === 'unread');
-  const muteUnsaved = useApp((s) => s.mutesUnsaved?.pubkey === identity.pubkey);
+  const muteUnsaved = useApp((s) => (s.mutesUnsaved?.pubkey === identity.pubkey ? s.mutesUnsaved.why : null));
+  // A block that waits for the shut half: the half is the cause, and the name says that.
+  const muteName = (muteUnsaved === 'shut' || (mutesShut && !mutesUnread && !muteUnsaved)) ? ' — private mute list not opened'
+    : muteUnsaved ? ' — a block is not saved' : mutesUnread ? ' — mute list not loaded' : '';
   const mutedCount = useApp((s) => s.mutedPubkeys.size);
   const [listUnlock, setListUnlock] = useListUnlock(identity.npub);
   // YOUR FAVORITES (PR 4, mockup B). The count is the one /favorites shows
@@ -616,7 +619,7 @@ export function AccountMenu({
           // accessible name of its own. It reads as part of the button's name
           // rather than as a `title`, because a hover tooltip is not reachable
           // on the phone this whole path exists for.
-          (signerStale ? ' — signer disconnected' : muteUnsaved ? ' — a block is not saved' : mutesUnread ? ' — mute list not loaded' : mutesShut ? ' — private mute list not opened' : '')
+          (signerStale ? ' — signer disconnected' : muteName)
         }
       >
         {/* THE MARKER IS AN OVERLAY, NEVER ITS OWN COLUMN. This row has no width
@@ -640,7 +643,7 @@ export function AccountMenu({
           )}
           {/* ONE dot for all of them, and it pulses for the signer alone: a dead link
               stops every signature, a shut mute list only shortens the list. */}
-          {(signerStale || mutesShut || muteUnsaved) && (
+          {(signerStale || muteName) && (
             <span
               aria-hidden
               data-account-dot

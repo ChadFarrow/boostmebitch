@@ -1533,14 +1533,16 @@ press waits beside it** in `MuteEdits` (`{ at, add, remove }`, `bmb:mutes_edits:
 1. **It reads again first**, with no grace exit (`collectEventsDetailed`), whatever the
    load read, and writes only to the relays that answered.
 2. **`mayWriteMutes` decides if that read is good enough.** A list at least as new as
-   the known one, from every relay that took the question: yes. None, or an older one,
+   the known one, from every relay that took the question, and those are more than half
+   of the listed ones: yes. None, or an older one,
    where a newer one is known: only when every relay on the list says so. A first list:
    the same, because a phone that reached one relay of five must not start one over the
    list on the other four. A read that is not good enough is tried again after 2 s and
    8 s. **On the last try a silent relay counts as down**, and more than half is enough
    for a first list, or one relay that hangs would keep every block off Nostr for good.
-   That is the one case where a newer list can still be missed: it is on a relay that
-   said nothing in three tries.
+   **Where a newer list can still be missed:** no relay that answers has it, and the one
+   that does could not be reached while more than half answered, or gave no answer in
+   three tries.
 3. **It puts the changes into the list it just read** (`reconcileMutes`), signs, and
    dates it after that list. A half that is shut or in a cipher this signer lacks goes
    out byte for byte, so a block waits (`writableMuteEdits`) and only a public person's
@@ -1548,7 +1550,13 @@ press waits beside it** in `MuteEdits` (`{ at, add, remove }`, `bmb:mutes_edits:
 4. **Only what a relay took is settled** (`assertPublished`). A press made while the
    signer had the event stays a change. Runs take turns per account, and a new run stops
    one that still waits for the signer: it carries every change, and a signature that
-   never comes must not hold the saves after it.
+   never comes must not hold the saves after it. **Only a press does that.** A load and a
+   return to the page leave a running save alone (`muteSaveRunning`), or the person who
+   came back from their signer would be asked again. And a list that was signed after a
+   load brought a newer one is not sent (`beforePublish`).
+5. **A change that a shut private half keeps back says so** (`waitsForPrivateHalf`, the
+   `'shut'` line), with the button that opens it. Private words an earlier signer could
+   not encrypt stay marked (`keptHere`) until a relay has them.
 
 **The load publishes nothing from its own read.** It brings the saved list up to the
 relays', and starts a save when a change is left. **A read that nothing answered shows

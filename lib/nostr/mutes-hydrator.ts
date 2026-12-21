@@ -8,8 +8,8 @@
 
 import { muteJob, saveMutes, useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
-import { fetchMutedPubkeys } from './mutes';
-import { applyMuteEdits, hasMuteEdits, reconcileMutes, writableMuteEdits, type MuteListState } from './mute-state';
+import { fetchMutedPubkeys, muteSaveRunning } from './mutes';
+import { applyMuteEdits, hasMuteEdits, reconcileMutes, waitsForPrivateHalf, writableMuteEdits, type MuteListState } from './mute-state';
 import { resolvePublishRelays } from './relays';
 import { isBunkerActive, listDecryptOnLoadOk, subscribeSigner, type DecryptPurpose } from './signer';
 import type { NostrIdentity } from './auth';
@@ -141,10 +141,16 @@ export async function hydrateMutes(
   // REPORT ON THE RESOLVED STATE, not on the raw read: only it knows that a parked
   // blob is one this device has opened before.
   reportPrivateHalf(next.list, decryptPrivate && !signerAbsent && !withheld);
-  if (hasMuteEdits(writableMuteEdits(next.list, next.edits, !!next.list.unreadablePrivateContent))) saveMutes(identity);
-  else if (!hasMuteEdits(next.edits)) job.unsaved(null);
+  const shut = !!next.list.unreadablePrivateContent;
+  if ((keptHere && !shut) || hasMuteEdits(writableMuteEdits(next.list, next.edits, shut))) saveUnlessRunning(identity);
+  else job.unsaved(waitsForPrivateHalf(next.list, next.edits) ? 'shut' : null);
 
   if (signerAbsent && useApp.getState().mutesSync === 'degraded') openWhenSignerReturns(identity);
+}
+
+/** A save that nobody pressed for (`muteSaveRunning` says why it may not stop another). */
+function saveUnlessRunning(identity: NostrIdentity): void {
+  if (!muteSaveRunning(identity.pubkey)) saveMutes(identity);
 }
 
 // The one pending "open it when the signer is back". One at a time: a second
@@ -244,16 +250,16 @@ export function startMutesReadRetry(): () => void {
     step = 0;
     void run();
     // A block that waits only for a relay or the signer's return. Not one that a signer
-    // refused: a wake must not ask for that again.
+    // refused, or that needs a decrypt: a wake must not ask for that again.
     const { identity, mutesUnsaved } = useApp.getState();
-    if (identity && mutesUnsaved?.pubkey === identity.pubkey && mutesUnsaved.why !== 'save') saveMutes(identity);
+    if (identity && mutesUnsaved?.pubkey === identity.pubkey && (mutesUnsaved.why === 'read' || mutesUnsaved.why === 'signer')) saveUnlessRunning(identity);
   };
   document.addEventListener('visibilitychange', onWake);
   window.addEventListener('focus', onWake);
   window.addEventListener('online', onWake);
   const offSigner = subscribeSigner(() => {
     const { identity, mutesUnsaved } = useApp.getState();
-    if (identity && isBunkerActive() && mutesUnsaved?.pubkey === identity.pubkey && mutesUnsaved.why === 'signer') saveMutes(identity);
+    if (identity && isBunkerActive() && mutesUnsaved?.pubkey === identity.pubkey && mutesUnsaved.why === 'signer') saveUnlessRunning(identity);
   });
   const offStore = useApp.subscribe((s) => {
     if (s.mutesSyncReason === 'unread') arm();

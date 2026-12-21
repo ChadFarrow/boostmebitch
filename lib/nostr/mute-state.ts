@@ -304,6 +304,13 @@ export function writableMuteEdits(list: MuteListState, edits: MuteEdits, sealed:
   return { at: edits.at, add: [], remove: edits.remove.filter((p) => list.publicPubkeys.includes(p)) };
 }
 
+/** Does a change wait only because the private half is shut? A block does, and so does
+ *  the unblock of somebody this device last saw in that half. */
+export function waitsForPrivateHalf(list: MuteListState, edits: MuteEdits): boolean {
+  return !!list.unreadablePrivateContent
+    && (edits.add.length > 0 || edits.remove.some((p) => list.privatePubkeys.includes(p)));
+}
+
 /** `created_at` of the newest list this device knows, 0 for none. A copy saved before
  *  2026-12-21 carries the time of its last change instead, so it speaks only when the
  *  relays found nothing. */
@@ -383,8 +390,9 @@ export function reconcileMutes(
  * those that took the question, `answered` those that finished answering it.
  *
  * - A list at least as new as the known one: yes, once every relay that took the question
- *   has answered. On the LAST try a silent relay counts as one that is down, or a single
- *   one that hangs would keep every block off Nostr for good.
+ *   has answered, and those are more than half of the listed ones: a relay that cannot be
+ *   reached may hold a newer list just as a silent one may. On the LAST try all of them
+ *   count as down, or a single one that hangs would keep every block off Nostr for good.
  * - None, or an older one, where a newer one is known: the relay that has it is not here.
  *   Only when every relay on the list has answered is it really gone.
  * - None, and none known: the same, because a phone that reached one relay of five must
@@ -396,8 +404,8 @@ export function mayWriteMutes(
   { found: number | null; known: number; listed: number; reached: number; answered: number; last: boolean },
 ): boolean {
   if (answered < 1) return false;
-  const complete = answered >= reached;
-  if (found !== null && found >= known) return complete || last;
+  const most = answered >= reached && answered * 2 > listed;
+  if (found !== null && found >= known) return most || last;
   if (answered >= listed) return true;
-  return known === 0 && last && complete && answered * 2 > listed;
+  return known === 0 && last && most;
 }

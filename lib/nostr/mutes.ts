@@ -52,7 +52,7 @@ export {
 } from './mute-state';
 import {
   applyMuteEdits, classifyMuteContent, hasMuteEdits, knownMuteVersion, mayWriteMutes, parseMuteTags, pruneMuteEdits,
-  reconcileMutes, writableMuteEdits,
+  reconcileMutes, waitsForPrivateHalf, writableMuteEdits,
 } from './mute-state';
 import type { MuteEdits, MuteListState, MuteCipher } from './mute-state';
 
@@ -299,8 +299,8 @@ export interface MuteSaveJob {
 }
 
 /** `read`: no read could be trusted, no signer was asked. `signer`: it is not connected.
- *  `save`: it said no, or no relay took the list. */
-export type MuteUnsaved = 'read' | 'signer' | 'save';
+ *  `save`: it said no, or no relay took the list. `shut`: the private half is not open. */
+export type MuteUnsaved = 'read' | 'signer' | 'save' | 'shut';
 
 class MuteWaitError extends Error {
   constructor(readonly why: 'read' | 'signer', message: string) { super(message); this.name = 'MuteWaitError'; }
@@ -399,7 +399,11 @@ async function publishMuteList(job: MuteSaveJob, list: MuteListState, relays: st
     tags,
     content,
   };
-  const note = assertPublished(await signAndPublish(template, relays, { signal: stop, owner: job.pubkey }), 'mutes');
+  // A signer can take minutes, and a load meanwhile can bring a newer list. Then this one is old.
+  const beforePublish = async () => {
+    if ((job.load().edits?.at ?? 0) > list.updatedAt) throw new MuteWaitError('read', 'a newer list arrived while the signer had this one — nothing published');
+  };
+  const note = assertPublished(await signAndPublish(template, relays, { signal: stop, owner: job.pubkey, beforePublish }), 'mutes');
   return {
     ...list,
     updatedAt: note.event.created_at,
@@ -420,11 +424,12 @@ async function publishMuteList(job: MuteSaveJob, list: MuteListState, relays: st
  * slow relay may hold the newest version, and only the relays that answered are written to
  * (docs/claude-reference/relay-publishing.md). `last`: see `mayWriteMutes`. `stop` ends every
  * wait up to the signature; from there the run finishes, since a relay may have the list.
+ * Resolves to `'shut'` when a change still waits for the private half, else null.
  */
-async function saveMuteList(job: MuteSaveJob, relays: string[], last: boolean, stop: AbortSignal): Promise<void> {
+async function saveMuteList(job: MuteSaveJob, relays: string[], last: boolean, stop: AbortSignal): Promise<'shut' | null> {
   if (!await unlessStopped(waitForListSigner(), stop)) throw new MuteWaitError('signer', 'the signer is not connected — nothing published');
   assertOwnerSignedIn(job);
-  if (!hasMuteEdits(job.load().edits)) return;
+  if (!hasMuteEdits(job.load().edits) && !job.load().keptHere) return null;
 
   const { events, reached, answered, answeredRelays } =
     await unlessStopped(collectEventsDetailed(relays, muteFilter(job.pubkey), undefined, muteExpect(job.pubkey)), stop);
@@ -447,13 +452,20 @@ async function saveMuteList(job: MuteSaveJob, relays: string[], last: boolean, s
   job.store(list, edits);
   const noCipher = !privateCipherFor(list).api;
   const shut = !!list.unreadablePrivateContent;
-  job.keptHere(noCipher && !shut && (edits.add.length > 0 || (now.keptHere && list.privateOtherTags.length > 0)));
+  // Private words and tags an earlier signer could not encrypt. They are no change of a
+  // person, so the mark is all that keeps them: it goes once a relay has them, not before.
+  const wordsWait = now.keptHere && (shut || list.privateOtherTags.length > (read?.privateOtherTags.length ?? 0));
+  const kept = wordsWait || (noCipher && !shut && edits.add.length > 0);
+  job.keptHere(kept);
   const out = writableMuteEdits(list, edits, shut || noCipher);
-  if (!hasMuteEdits(out)) return; // the rest waits here, and <MutesSyncNotice> says why
+  if (!hasMuteEdits(out) && !(wordsWait && !shut && !noCipher)) return waitsForPrivateHalf(list, edits) ? 'shut' : null;
 
   const next = await publishMuteList(job, applyMuteEdits(list, out), answeredRelays, stop);
   const pressed = job.load().edits; // with whatever was pressed while the signer had it
-  job.store(next, pruneMuteEdits(next, { add: pressed?.add ?? [], remove: pressed?.remove ?? [], at: next.updatedAt }));
+  const rest = pruneMuteEdits(next, { add: pressed?.add ?? [], remove: pressed?.remove ?? [], at: next.updatedAt });
+  job.store(next, rest);
+  if (kept && !shut && !noCipher) job.keptHere(false);
+  return waitsForPrivateHalf(next, rest) ? 'shut' : null;
 }
 
 /** The waits before the second and the third try of a read that could not be trusted. */
@@ -466,14 +478,21 @@ const SAVE_RETRY_GAPS_MS = [2_000, 8_000];
 // does not queue behind a signer: it STOPS the one before it, unless that one already has
 // its signature. It sends every change, so nothing is lost, and a signature that never
 // comes would otherwise hold every later save in this tab (`e2e:signoutsaving` 6).
-interface Slot { schedule: ReturnType<typeof createScheduledPublish>; turn: Promise<void>; stop: AbortController }
+interface Slot { schedule: ReturnType<typeof createScheduledPublish>; turn: Promise<void>; stop: AbortController; running: boolean }
 const slots = new Map<string, Slot>();
 function slotFor(pubkey: string): Slot {
   const known = slots.get(pubkey);
   if (known) return known;
-  const made: Slot = { schedule: createScheduledPublish('mutes'), turn: Promise.resolve(), stop: new AbortController() };
+  const made: Slot = { schedule: createScheduledPublish('mutes'), turn: Promise.resolve(), stop: new AbortController(), running: false };
   slots.set(pubkey, made);
   return made;
+}
+
+/** Is a save of this account at work, perhaps with its signer? What starts one without a
+ *  press (a load, a return to the page) must then leave it alone: a second run stops the
+ *  first, and the person who just approved it would be asked again. */
+export function muteSaveRunning(pubkey: string): boolean {
+  return slots.get(pubkey)?.running ?? false;
 }
 
 /**
@@ -488,10 +507,11 @@ export function scheduleMuteSave(job: MuteSaveJob, relays: () => string[], attem
     slot.stop.abort();
     const { signal } = (slot.stop = new AbortController());
     const run = slot.turn.then(() => saveMuteList(job, relays(), attempt >= SAVE_RETRY_GAPS_MS.length, signal));
-    slot.turn = run.catch(() => {});
+    slot.turn = run.then(() => {}, () => {});
+    slot.running = true;
     try {
-      await run;
-      if (job.signedIn()) job.unsaved(null);
+      const waits = await run;
+      if (job.signedIn()) job.unsaved(waits);
     } catch (e) {
       if (e instanceof SignStoppedError) return; // the run that stopped it carries the changes
       if (job.signedIn()) {
@@ -501,6 +521,8 @@ export function scheduleMuteSave(job: MuteSaveJob, relays: () => string[], attem
         } else job.unsaved(why);
       }
       throw e; // the scheduler says it in the console
+    } finally {
+      if (slot.stop.signal === signal) slot.running = false; // else a later run has the slot
     }
   }, delayMs);
 }

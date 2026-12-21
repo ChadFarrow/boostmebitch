@@ -50,6 +50,7 @@ import {
   classifyMuteContent,
   editMutes,
   mayWriteMutes,
+  waitsForPrivateHalf,
   parseMuteTags,
   privateHalfAlreadyOpened,
   reconcileMutes,
@@ -104,6 +105,10 @@ const pressAll = (edit) => (presses) => halves(presses.reduce((e, [p, block]) =>
 function checkPress(label, args, expected, { alsoNaive = false } = {}) {
   record('press', label, args, alsoNaive);
   eq(label, pressAll(editMutes)(...args), expected);
+}
+function checkWaits(label, args, expected, { alsoNaive = false } = {}) {
+  record('waits', label, args, alsoNaive);
+  eq(label, waitsForPrivateHalf(...args), expected);
 }
 function checkMay(label, read, expected, { alsoNaive = false } = {}) {
   record('may', label, [read], alsoNaive);
@@ -404,6 +409,12 @@ console.log('\na block is a change, put into the list the relays hold');
   checkWritable('an open half takes every change', [list(1, ['a']), edits(1, ['n'], ['a', 'p']), false], [['n'], ['a', 'p']], { alsoNaive: true });
   checkWritable('a sealed half takes only a public person\'s leaving', [list(1, ['a']), edits(1, ['n'], ['a', 'p']), true], [[], ['a']]);
 
+  const shutHalf = list(20, ['a'], ['p'], { unreadablePrivateContent: 'z', privateCipher: 'nip44' });
+  checkWaits('a block waits for a shut half', [shutHalf, edits(20, ['new'])], true, { alsoNaive: true });
+  checkWaits('so does the unblock of somebody last seen in it', [shutHalf, edits(20, [], ['p'])], true, { alsoNaive: true });
+  checkWaits('the unblock of a public person does not', [shutHalf, edits(20, [], ['a'])], false);
+  checkWaits('an open half: nothing waits for it', [list(20, ['a'], ['p']), edits(20, ['new'])], false);
+
   checkPress('block, then unblock: the last press wins', [[['x', true], ['x', false]]], [[], ['x']]);
   checkPress('unblock, then block again', [[['x', false], ['x', true]]], [['x'], []]);
 
@@ -413,6 +424,8 @@ console.log('\na block is a change, put into the list the relays hold');
   checkMay('a list, and one relay still silent: it may hold a newer one', ask({ answered: 4 }), false);
   checkMay('...on the last try it counts as down', ask({ answered: 4, last: true }), true, { alsoNaive: true });
   checkMay('a relay that is down does not stop a block', ask({ reached: 4, answered: 4 }), true, { alsoNaive: true });
+  checkMay('one relay of five can be reached: its list may be an old one', ask({ reached: 1, answered: 1 }), false);
+  checkMay('...on the last try it is the list there is', ask({ reached: 1, answered: 1, last: true }), true, { alsoNaive: true });
   checkMay('an older list than the known one: the relay with the newest is not here', ask({ found: 5, reached: 4, answered: 4, last: true }), false);
   checkMay('no list where one is known, a relay down', ask({ found: null, reached: 4, answered: 4, last: true }), false);
   checkMay('...and every relay says that it is gone', ask({ found: null }), true, { alsoNaive: true });
@@ -468,6 +481,8 @@ console.log('\nevery vector fails against the obvious wrong implementation');
     press: pressAll((e, p, block) => ({ add: block ? [...(e?.add ?? []), p] : e?.add ?? [], remove: block ? e?.remove ?? [] : [...(e?.remove ?? []), p] })),
     // "Something answered, so the read worked."
     may: ({ answered }) => answered > 0,
+    // "There is a change left, so it waits."
+    waits: (_list, edits) => edits.add.length + edits.remove.length > 0,
   };
 
   const real = {
@@ -478,6 +493,7 @@ console.log('\nevery vector fails against the obvious wrong implementation');
     writable: (...args) => halves(writableMuteEdits(...args)),
     press: pressAll(editMutes),
     may: mayWriteMutes,
+    waits: waitsForPrivateHalf,
   };
 
   const call = (impl, v) => {
