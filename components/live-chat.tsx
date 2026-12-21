@@ -91,7 +91,7 @@ const ChatRow = memo(function ChatRow({
       <div className="min-w-0 flex-1">
         <span className="text-xs font-display text-bolt mr-1.5">{authorName(profile, pubkey)}</span>
         {badge}
-        <span className="text-[11px] text-muted font-mono mr-1.5" title={new Date(timestamp * 1000).toLocaleString()}>
+        <span className="text-[11px] text-muted font-mono mr-1.5 whitespace-nowrap" title={new Date(timestamp * 1000).toLocaleString()}>
           {fmtClock(timestamp)}
         </span>
         {content}

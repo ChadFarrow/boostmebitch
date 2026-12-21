@@ -2625,7 +2625,9 @@ up that key's receipts only.
 - **Three answers, not two.** `false` marks the row "not confirmed" and keeps it
   in the list: a person who changed provider has real receipts from the old key
   (4% of the last weeks' receipts, up to 45% of a year ago, measured on 2,592).
-  `null` means that the key is not known, and then there is NO total and no mark.
+  `null` means that the key is not known: the receipt is not counted and not
+  marked. With one payee that is NO total; a chat with several adds up the ones
+  whose key is known, so its total can be too low, never too high.
 - **In a live chat only the stream's payees count** (`Episode.livePayeePubkeys`):
   a receipt can carry the stream's `a` tag and pay the person who wrote it, whose
   own server signs whatever they like. That server is not even asked.

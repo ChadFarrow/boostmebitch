@@ -401,7 +401,7 @@ export function BoostExplorer({ pubkey, npub }: { pubkey: string; npub: string }
                 {' '}— {zapsVisible.length} here
                 {zapSigner
                   ? `, ${zapSatsTotal.toLocaleString()} sats across the ${zapsSigned.length} that this npub’s Lightning server signed${zapsNoAmount > 0 ? ` (${zapsNoAmount} with no readable amount)` : ''}`
-                  : ', not added up, because the key of this npub’s Lightning server is not known'}
+                  : ', not added up until this npub’s Lightning server names the key that it signs with'}
               </span>
             )}
             .{' '}
