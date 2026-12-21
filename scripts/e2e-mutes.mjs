@@ -806,6 +806,13 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   await send('Page.navigate', { url: APP }); await wait(20000);
   check('5l: after it, new versions of both lists are NOT decrypted', seen.filter((m) => m.endsWith('_decrypt')), []);
   check('5l: ...and the mute notice is the calm one', /wasn/i.test(await noticeText() ?? ''), true);
+  // "Mute list" off: the bunker is not asked for the mute half, whatever the reading switch says.
+  await js(`(() => { localStorage.setItem(${JSON.stringify(unlockKey)}, '1'); localStorage.setItem('bmb:nostr_sync:mutes:${npub}', '0'); return 1; })()`);
+  decrypted.length = 0; muteReads = 0;
+  await send('Page.navigate', { url: APP }); await wait(20000);
+  check('5l: with "Mute list" off the bunker opens the favorites half only, and the list is not read', [decrypted.filter((c) => c === muteContent).length, decrypted.filter((c) => c === favContent).length, muteReads], [0, 1, 0]);
+  check('5l: ...with no mute notice', await noticeText(), null);
+  await js(`(() => { localStorage.removeItem('bmb:nostr_sync:mutes:${npub}'); return 1; })()`);
   // Back to the permission 5c granted, which 5k is written against.
   await js(`(() => { localStorage.setItem(${JSON.stringify(unlockKey)}, '1'); return 1; })()`);
 
@@ -1432,6 +1439,35 @@ if (section('6', 'a signer with no cipher: a private mute stays private')) {
   check('6d: ...and the line is gone', KEPT.test(await noticeText() ?? ''), false);
   check('6d: ...and the device no longer keeps them alone', (await kept()).flag, null);
   await js(`localStorage.removeItem('e2e:no-cipher'), 1`);
+}
+
+// ---------------------------------------------------------------------------
+if (section('7', '"Mute list" off, then on again: the private half is not touched, and keeps its cipher')) {
+  const syncKey = `bmb:nostr_sync:mutes:${npub}`;
+  for (const [cipher, sealed, open] of [
+    ['nip44', nip44.v2.encrypt(privateJson, convo), (c) => nip44.v2.decrypt(c, convo)],
+    ['nip04', await nip04.encrypt(sk, pk, privateJson), (c) => nip04.decrypt(sk, pk, c)],
+  ]) {
+    const at = T0 + (cipher === 'nip44' ? 1300 : 1400);
+    const seeded = seedMuteList(sealed, at);
+    const cache = JSON.stringify({ publicPubkeys: [PUBLIC_MUTE], publicOtherTags: [], privatePubkeys: [PRIVATE_MUTE], privateOtherTags: [['word', FOREIGN_WORD]], privateCipher: cipher, knownPrivateContent: sealed, updatedAt: at });
+    await blank();
+    await js(`${bootstrap('nip07')}; localStorage.setItem(${JSON.stringify(syncKey)}, '0'); localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(cache)}); ${editsJs({ at, add: [ADDED], remove: [] })}`);
+    calls.length = 0; muteReads = 0;
+    const before = published.length;
+    await send('Page.navigate', { url: APP }); await wait(9000);
+    check(`${cipher}, off: the list is not read, the signer is asked nothing, nothing goes out`, [muteReads, calls.filter((c) => c !== 'getPublicKey'), published.length - before], [0, [], 0]);
+    check(`${cipher}, off: no notice and no dot`, [await noticeText(), (await closedSigns()).dot], [null, false]);
+    check(`${cipher}, off: the event on the relay is the same one`, [...events.values()].filter((e) => e.kind === 10000).map((e) => e.id), [seeded.id]);
+    await js(`(() => { localStorage.setItem(${JSON.stringify(syncKey)}, '1'); return 1; })()`);
+    await loadApp();
+    check(`${cipher}, on again: one publish`, published.length - before, 1);
+    const last = published[published.length - 1];
+    let round = null;
+    try { round = JSON.parse(await open(last.content)); } catch { /* stays null */ }
+    check(`${cipher}, on again: in its own cipher, the private half with the word, and the one added while off`, round?.map((x) => x[1]).sort(), [PRIVATE_MUTE, FOREIGN_WORD, ADDED].sort());
+    check(`${cipher}, on again: nothing private in a tag`, last?.tags.map((x) => x[1]), [PUBLIC_MUTE]);
+  }
 }
 
 console.log('\n--- publish timeline ---');

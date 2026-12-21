@@ -43,9 +43,13 @@ Two consequences to keep in mind, because neither is free:
 ### The lists opt out of it; the mnemonic never does
 
 `listDecryptOnLoadOk(npub)` widens `unattendedDecryptOk()` for **the private half
-of favorites and mutes, and nothing else**. It is `unattendedDecryptOk()`, else
-the user's choice (`storage.listUnlock.chosen`: `true` / `false`), else — never
-chosen — `signer === 'bunker'`.
+of favorites and mutes, and nothing else**. It is the user's choice
+(`storage.listUnlock.chosen`: `true` / `false`), else — never chosen — the signer's
+default (`listDecryptDefault`): on for an extension, a key this app keeps and a
+bunker, off for Amber. **The choice wins with every signer since 2026-12-21**: "Open
+my private lists by themselves" on "Nostr settings" is a switch, and a stored `'0'`
+used to do nothing for an extension. Amber gets a line there and no switch, because an
+unattended decrypt is refused for it whatever is stored.
 
 **A NIP-46 bunker opens both lists on load by default (Chad, 2026-12-06).**
 Asked whether apps decrypt a private mute list at all (Jumble does, on load, and
@@ -81,7 +85,8 @@ not a one-time consent but a permanent tax.
 
 `storage.listUnlock` is written **only** from a control the user pressed — the
 `unlock` on `<FavoritesSyncNotice>` and the `load` on `<MutesSyncNotice>` write
-`'1'`, "ask me again instead" writes `'0'` — and never inferred. `'0'` is
+`'1'`, "ask me again instead" and the switch on "Nostr settings" write `'0'` — and never
+inferred. The switch put back at the signer's own default removes the key. `'0'` is
 explicit rather than a removed key because an absent key now means "let the
 signer kind decide", which is ON for a bunker. Both write it BEFORE the pass that spends it, because a success
 flips the sync status and unmounts the notice mid-await.
