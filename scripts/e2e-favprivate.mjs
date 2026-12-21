@@ -66,9 +66,12 @@
 //      that another app encrypted meanwhile, and not after a later "Not on Nostr",
 //      with or without "Also remove my entries". Two shows with one item guid are
 //      two favorites, and an old row that names no show takes it from the list.
+//  17. Two tabs, and a sign-out in a running cycle. Another tab took the private
+//      entries and their marks off the disk while this tab still holds them: a ♡
+//      here asks its own question and puts none of them in a tag. And a user who
+//      signs out while the signer holds a ♡'s read: the cycle stops there.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
-// Not run against main here. The planner half of 1 is pinned in
-// `check:favsync`, where it fails against main's planner.
+// The planner half of 1 is pinned in `check:favsync` too.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
@@ -1196,9 +1199,10 @@ if (runs(16)) {
 
   // "Not on Nostr" comes after "move", first while the move waits for the signer,
   // then in the queue behind a heart that does, then while the signer holds the
-  // encryption of what stays. The last time with the choice that stands first:
+  // encryption of what stays, then the signature. The last time with the choice that stands first:
   // "Also remove my entries".
-  for (const how of ['decrypt', 'queue', 'encrypt', 'remove']) {
+  const HOLDS = { encrypt: 'nip44.encrypt', sign: 'signEvent' };
+  for (const how of ['decrypt', 'queue', 'encrypt', 'sign', 'remove']) {
     const [queued, keep] = [how === 'queue', how !== 'remove'];
     console.log(`    (${how})`);
     await fresh(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${TITLED});`);
@@ -1214,10 +1218,10 @@ if (runs(16)) {
       check('a heart waits for the signer', await untilAsync(async () => calls.includes('signEvent'), 15000), true);
     } else {
       list('public', how === 'encrypt' ? [...FOUR, uuid(10)] : FOUR, now() - 390, [FIFTH, SIXTH, OTHERS]);
-      if (how === 'encrypt') encryptHoldMs = 9000; else decryptHoldMs = 9000;
+      if (how === 'encrypt') encryptHoldMs = 9000; else if (how === 'sign') signHoldMs = 9000; else decryptHoldMs = 9000;
     }
     await js(`${B('/^move$/')}.click()`);
-    if (!queued) check('the move waits for the signer', await untilAsync(async () => calls.includes(how === 'encrypt' ? 'nip44.encrypt' : 'nip44.decrypt'), 15000), true);
+    if (!queued) check('the move waits for the signer', await untilAsync(async () => calls.includes(HOLDS[how] ?? 'nip44.decrypt'), 15000), true);
     const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
     await js(`${TRIGGER}.click()`);
     await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr').click()`);
@@ -1235,6 +1239,66 @@ if (runs(16)) {
     check('...none of the four is in a tag', published.slice(before).flatMap((e) => guids(e.tags)).filter((g) => FOUR.includes(g)), []);
     check('...and the setting is still "Not on Nostr"', await storedMode(), 'off');
   }
+}
+
+// ---------------------------------------------------------------------------
+if (runs(17)) {
+  console.log('\n--- 17. Another tab answered, or the user left, while this tab still holds the list ---');
+  const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length)).sort();
+  const OTHER = uuid(8);
+  const HEART = `document.querySelector('main [aria-label^="Unfavorite"]')`;
+  const opened = async (at) => {
+    for (const [id, e] of events) if (e.kind === 30078) events.delete(id); // §16 left a settings backup
+    await send('Page.navigate', { url: APP }); await wait(1000);
+    await js(bootstrap());
+    seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS), createdAt: at });
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    check('this tab opens five private favorites', await untilAsync(async () => (await privateClaims()) === 5, 20000), true);
+    await wait(3000);
+  };
+
+  // Another app made the list public without them. A second tab of this browser
+  // read that, and "remove them here" there took them and their marks off the disk.
+  await opened(now() - 900);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public'], ['i', `podcast:guid:${OTHER}`]], createdAt: now() - 800 });
+  await js(`(() => { const k = (n) => n + ':' + ${JSON.stringify(npub)};
+    localStorage.setItem(k('bmb:fav_privacy'), 'public');
+    localStorage.setItem(k('bmb:favorites'), JSON.stringify({ ${JSON.stringify(OTHER)}: { id: 0, podcastGuid: ${JSON.stringify(OTHER)}, addedAt: 1 } }));
+    localStorage.setItem(k('bmb:favbaseline'), JSON.stringify({ feeds: ['podcast:guid:${OTHER}'], items: [], privateFeeds: [], privateItems: [] }));
+    return 1; })()`);
+  let before = published.length;
+  await js(`${HEART}.click()`);
+  check('a heart in this tab: the notice asks about the other four', await untilAsync(async () => /\b4 private favorites\b/.test((await notice()) ?? ''), 20000), true);
+  await wait(2000);
+  const tagged = () => published.slice(before).flatMap((e) => guids(e.tags)).filter((g) => FEEDS.includes(g));
+  check('...and none of the five is in a tag', tagged(), []);
+  check('"remove them here" is offered here too', await press('remove them here'), true);
+  check('...it takes the four off this tab', await untilAsync(async () => (await cachedFeeds()) === 1, 15000), true);
+  check('...the question is over', await untilAsync(async () => !/private favorite/.test((await notice()) ?? ''), 8000), true);
+  check('...and still none of them is in a tag', tagged(), []);
+
+  // The signer holds the read of a heart's cycle, and the user signs out.
+  await opened(now() - 700);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList([...FEEDS, OTHER]), createdAt: now() - 600 });
+  before = published.length;
+  decryptHoldMs = 8000;
+  calls.length = 0;
+  await js(`${HEART}.click()`);
+  check('a heart waits for the signer', await untilAsync(async () => calls.includes('nip44.decrypt'), 15000), true);
+  await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || ''))?.click()`);
+  const OUT = `[...document.querySelectorAll('[role="menu"] button')].find((b) => /^sign out$/i.test(b.textContent.trim()))`;
+  await until(`!!(${OUT})`, 4000);
+  const logged = pageLog.length;
+  await js(`${OUT}?.click()`);
+  const ANYWAY = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /^sign out anyway$/i.test(b.textContent.trim()))`;
+  check('the app asks first, the change is not saved', await until(`!!(${ANYWAY})`, 4000), true);
+  await js(`${ANYWAY}?.click()`);
+  check('the user signs out', await untilAsync(async () => (await js(`localStorage.getItem('bmb:npub')`)) === null, 4000), true);
+  await wait(9000);
+  check('...the signer is asked for nothing more', calls.filter((c) => c !== 'nip44.decrypt'), []);
+  check('...nothing goes out', published.length, before);
+  check('...and the cycle reports nothing about the guest\'s list', pageLog.slice(logged).filter((l) => /^\[favorites\]/.test(l)), []);
+  decryptHoldMs = 0;
 }
 
 relay.close?.();

@@ -28,9 +28,11 @@ import {
 import {
   baselineIsTrustworthy,
   baselineSawList,
+  knownPrivate,
   privateStillHere,
   withHeldPrivate,
   withReplacedPrivate,
+  withTabMarks,
   correctedModeFromWire,
   seedModeFromWire,
   EMPTY_BASELINE,
@@ -219,6 +221,22 @@ export function localFavoriteList(): LocalList {
   return groupLocalFavorites(localFavoriteEntries());
 }
 
+// What THIS TAB knows as private, for each account. See `withTabMarks`.
+const tabPrivate = new Map<string, string[]>();
+
+/**
+ * The stored baseline, for every reader that asks what is PRIVATE: with the marks
+ * that another tab cleared for entries that this one still holds.
+ */
+export function favoritesBaseline(npub: string): FavoritesBaseline {
+  const stored = storage.favBaseline.get(npub);
+  // The store is one account's. After a switch it cannot say what `npub` holds.
+  if (useApp.getState().identity?.npub !== npub) return stored;
+  const seen = [...new Set([...(tabPrivate.get(npub) ?? []), ...knownPrivate(stored)])];
+  tabPrivate.set(npub, seen);
+  return withTabMarks(stored, seen, localFavoriteList());
+}
+
 /**
  * The stored baseline, or an empty one when it cannot be believed.
  *
@@ -226,7 +244,7 @@ export function localFavoriteList(): LocalList {
  * pair can fall out of step and why the empty answer is the safe one.
  */
 export function trustedBaseline(npub: string): FavoritesBaseline {
-  const baseline = storage.favBaseline.get(npub);
+  const baseline = favoritesBaseline(npub);
   const deliberatelyEmpty = storage.favCleared.get(npub);
   const localHasEntries =
     Object.keys(storage.favorites.get(npub)).length > 0
@@ -237,7 +255,11 @@ export function trustedBaseline(npub: string): FavoritesBaseline {
     + `${baseline.feeds.length + baseline.items.length} id(s) while this device caches none. `
     + 'Treating every entry on the relay as another writer\'s rather than as our removal.',
   );
-  return EMPTY_BASELINE;
+  // The claims go, the marks stay. The rows can be gone from the disk alone
+  // (another tab, a full store) while this tab still holds them.
+  return useApp.getState().identity?.npub === npub
+    ? withTabMarks(EMPTY_BASELINE, knownPrivate(baseline), localFavoriteList())
+    : EMPTY_BASELINE;
 }
 
 /**
@@ -261,6 +283,7 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
     // heart-taps publishes once with the final set.
     local: localFavoriteList,
     baseline: () => trustedBaseline(identity.npub),
+    stillOurs: () => useApp.getState().identity?.npub === identity.npub,
     // The RAW baseline, never `trustedBaseline`: an empty cache beside a list
     // that did not load is exactly when a create must not run. Issue #600.
     sawList: () => baselineSawList(storage.favBaseline.get(identity.npub)),
@@ -286,16 +309,16 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
  * is private. See `privateStillHere`.
  */
 export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): void {
-  const previous = storage.favBaseline.get(npub);
+  const previous = favoritesBaseline(npub);
   // The store is one account's. After a switch it cannot say what `npub` holds,
   // so nothing is forgotten on its word.
   const ours = useApp.getState().identity?.npub === npub;
   const known = { ...previous, privateHere: [...(previous.privateHere ?? []), ...(next.privateHere ?? [])] };
   const here = privateStillHere(known, next, ours ? localFavoriteList() : null);
   const { feeds, items, privateFeeds, privateItems } = next;
-  storage.favBaseline.set(npub, {
-    feeds, items, privateFeeds, privateItems, ...(here.length > 0 ? { privateHere: here } : {}),
-  });
+  const stored = { feeds, items, privateFeeds, privateItems, ...(here.length > 0 ? { privateHere: here } : {}) };
+  storage.favBaseline.set(npub, stored);
+  if (ours) tabPrivate.set(npub, knownPrivate(stored));
 }
 
 /**
@@ -314,7 +337,7 @@ export function markReplacedPrivate(
   moves: { from: FavoriteEntry; to: FavoriteEntry }[],
 ): void {
   if (!identity) return;
-  const b = storage.favBaseline.get(identity.npub);
+  const b = favoritesBaseline(identity.npub);
   const next = withReplacedPrivate(b, moves);
   if (next !== b) storeFavoritesBaseline(identity.npub, next);
 }
@@ -355,8 +378,7 @@ export type FavoritesAnswer = Exclude<FavoritesPrivacy, 'off'>;
  * one level up, silently overriding every caller.
  *
  * `answer` is what the user just pressed, never "the user pressed something": a
- * press on Private that ran under the setting of the moment, Public, published
- * every private favorite as a tag.
+ * press on Private must not run under the setting of the moment, Public.
  */
 function cycleOptionsFor(
   identity: NostrIdentity,

@@ -306,8 +306,7 @@ there either, so the missing ones are counted then too. Pinned by
 **A public cycle nobody pressed for puts no known-private entry in the public
 half (`splitKnownPrivate`).** The question covers what the list LACKS. When the
 encrypted half still holds the entries, nothing is missing, and the public merge
-took them in all the same: a page load moved four of them into plaintext tags
-(measured 2026-12-21, §12). The mode can turn public with no press on this
+would take them in all the same (§12). The mode can turn public with no press on this
 device, because another writer can state it and the setting is synced. So both
 callers split the held list: what a private claim or `privateHere` names, and the
 public half does not, feeds the PRIVATE merge, which keeps it; the rest feeds the
@@ -326,9 +325,7 @@ It states no `visibility` that the list does not have, or another writer would m
 that the relay did not name in public, and that no answer covers, holds the publish, whatever rule
 let it through. Each rule above closes one way in, and a new way in was found four times.
 **Moving only on a press is narrower than the spec, on purpose**: there, a writer that can read both halves converges toward the
-stated mode by itself, and this app did (a ♡ in a tab opened before another writer
-changed the tag published the whole encrypted half). Only a writer that breaks the
-spec leaves that state, an `i` tag cannot be taken back, and a move that waits for
+stated mode by itself. Only a writer that breaks the spec leaves that state, an `i` tag cannot be taken back, and a move that waits for
 a press loses nothing.
 
 **A press in the privacy dialog covers everything this device holds**
@@ -341,24 +338,22 @@ does.
 **A later answer wins over a running cycle (`settingNow`).** A cycle reads the
 setting when it starts, and its read can wait for the signer for 30 s. "Not on
 Nostr", or Private under a public cycle, pressed in that time now stops it before
-the signature. The move into the public list published four private favorites
-after the user had stopped syncing (§16). "Also remove my entries" counts as
+the signature (§16). "Also remove my entries" counts as
 "Not on Nostr" from the press on (`withdrawing`): it records the setting only when
 the entries are gone, and it waits behind the very cycle that it must stop. The
-setting is read again after the encryption, which a signer can hold too.
+setting is read again after the encryption and after the signature (`beforePublish`),
+which a signer can hold too: until a relay has the event, the later answer wins.
 
 **A press that the list overrules ends there.** `effectiveListMode` lets a stated
 mode win when the encrypted half did not open, so a press on Private over a list
-that states public settled on PUBLIC, and as a press it was exempt from the split:
-it published every held private favorite as a tag and closed the dialog as done
-(found by review, measured 2026-12-21, §12 and §14). `syncFavorites` now refuses
-when the settled mode is not the answer, and the dialog puts the setting back.
+that states public settles on PUBLIC, and a press is exempt from the split. So
+`syncFavorites` refuses when the settled mode is not the answer, and the dialog
+puts the setting back (§12 and §14).
 
 **The press carries its answer; the cycle never reads it back from the setting.**
 A cycle waits in the queue, and a page load's read ahead of it (30 s on a bunker
 that waits for a tap) puts the list's stated mode over the setting. "Private"
-pressed then ran as an answer "Public" and moved the whole encrypted half into
-tags (found by review, measured 2026-12-21, §15). `cycleOptionsFor` takes the
+pressed then must not run as an answer "Public" (§15). `cycleOptionsFor` takes the
 answer and records it again when the cycle starts. "Not on Nostr" starts no
 cycle, so `runHydrate` asks for it again after each wait (`stoppedSyncing`), and
 `applySyncedSettings` leaves a setting that changed while the backup was fetched.
@@ -376,11 +371,9 @@ load (§14).
 
 **The app may not forget that an entry is private while it holds it
 (`privateHere`).** The claims are the only mark of privacy, and more than one
-path clears them. "Not on Nostr" from this very question was one: another app had
-taken the entries off already, so the withdrawal had nothing to publish, recorded
-an empty baseline over five held private favorites and reported a failure; the
-next load published them as tags (found by review, measured in a browser
-2026-12-21). So every baseline write goes through `storeFavoritesBaseline`, and
+path clears them. "Not on Nostr" from this very question is one: when another app
+took the entries off already, the withdrawal has nothing to publish and records
+an empty baseline over private favorites that are still held. So every baseline write goes through `storeFavoritesBaseline`, and
 `privateStillHere` moves a private claim that disappears while the entry is still
 held into `privateHere`. In a public list those are asked about like missing
 ones, even when the private half did not open or no list exists. In
@@ -390,6 +383,16 @@ writes may bypass it: `dropBaselineIfWriteFailed`, which spreads the old value,
 and a restore from a backup, which empties the store first. The setting is
 synced, so another device's "Public" reaches this one without a press here; that
 is a question, not an answer (§10).
+
+**Each tab remembers the marks it saw (`favoritesBaseline`, `withTabMarks`).** The
+baseline is one for all tabs, and the held list is each tab's own memory. "Remove
+them here" in one tab takes the entries and their marks off the disk while another
+tab still shows them, and its next ♡ would then read them as new public favorites.
+So a reader that asks what is PRIVATE uses `favoritesBaseline`, never
+`storage.favBaseline.get`: it adds the marks that this tab saw, for entries that it
+still holds and that no half claims. The other tab then asks its own question
+(§17). The same marks stay when `trustedBaseline` drops the claims, because the rows
+can be missing from the disk alone (a full store).
 
 **`withdrawThisDevice` answers `'nothing-there'` only with a list in hand that
 names none of this device's claims**, so that press ends in "Not on Nostr". When
@@ -403,15 +406,15 @@ on Nostr" over entries that were still on the relays (§10).
 **A withdrawal looks for this device's entries in BOTH halves
 (`withdrawalClaims`).** Another device can have moved the list to the other half
 since this one last agreed with it, and each half against its own claims finds
-nothing of ours there: the answer was `'nothing-there'` over four plaintext tags.
+nothing of ours there, although the entries are on the list.
 For that one merge every claim, and `privateHere`, counts in both halves. It is
 never stored: an ordinary cycle with shared claims deletes what a mode switch
 moves (§13).
 
 **A load that paints the encrypted half in Private mode claims those entries at
 once (`withPaintedPrivate`)**, and does not wait for the publish that may follow.
-The signer can deny that publish; the entries were then held with no mark, and a
-list stated public later took them as tags (§13). Only when the rows reached disk,
+The signer can deny that publish, and the entries would then be held with no mark
+(§13). Only when the rows reached disk,
 and never for the inactive half, whose rows are `carried`.
 
 **An item is matched by the pair of show and item guid** (`namesOf`) when the
@@ -1024,12 +1027,10 @@ the identifier — a removal that can never be redone.
 `plan.baseline` claims the whole ACTIVE half, because `runHydrate` puts that half
 into the store before it records the claim. `syncFavorites` paints nothing: a
 heart press, a mode switch and a restore merge, publish and record. An entry
-another app added since the last load was then claimed and not held, which is the
-spelling of "the user removed it here", and the next cycle deleted it from the
-shared list. Measured in a browser on 2026-12-21: a tab open while another app
-adds a show, two heart presses, and that show is gone, in a public list and in a
-private one; and a switch to Private deleted an entry another app had put in the
-encrypted half, in the hydrate that follows the switch.
+another app added since the last load would then be claimed and not held, which is
+the spelling of "the user removed it here", and the next cycle would take it off
+the shared list: after a second heart press, or in the hydrate that follows a
+switch to Private.
 
 `claimsHeldHere` is the filter, and `syncFavorites` passes both of its records
 (`published` and `unchanged`) through it: a claim stays when this device holds the

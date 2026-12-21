@@ -59,6 +59,7 @@ import {
   unansweredPublic,
   withHeldPrivate,
   withReplacedPrivate,
+  withTabMarks,
   withdrawalClaims,
   withPaintedPrivate,
   withoutPrivateClaims,
@@ -3566,7 +3567,7 @@ section('An emptied private half does not delete what this device still holds');
 
   // THE CLAIMS GO, THE ENTRIES STAY, AND THE MARK MAY NOT GO WITH THE CLAIMS.
   // "Not on Nostr" with nothing left to remove recorded an empty baseline over
-  // five held private favorites; the next load of a public list published them.
+  // five held private favorites, so nothing marked them as private any more.
   const none = { feeds: [], items: [], privateFeeds: [], privateItems: [] };
   const here = privateStillHere(baseline, none, all5);
   check('claims dropped, entries held: all five are still known as private', here.length, claimed.feeds.length + claimed.items.length);
@@ -3585,6 +3586,12 @@ section('An emptied private half does not delete what this device still holds');
   check('...in the public half too', privateStillHere(after, { feeds: claimed.feeds, items: claimed.items }, all5), []);
   check('...and when the entry is unfavorited', privateStillHere(after, none, EMPTY_LOCAL), []);
   check('...but an unknown holding forgets nothing', privateStillHere(after, none, null), here);
+  // Another tab cleared the baseline on disk; this tab knew the marks and still holds the entries.
+  const seen = [...(baseline.privateFeeds ?? []), ...(baseline.privateItems ?? [])];
+  check('a mark that another tab cleared stays while this tab holds the entry', withTabMarks(none, seen, all5).privateHere, here);
+  check('...not for what this tab no longer holds', withTabMarks(none, seen, EMPTY_LOCAL), none);
+  check('...not for what a half claims now', withTabMarks({ feeds: claimed.feeds, items: claimed.items }, seen, all5).privateHere, undefined);
+  check('...and it keeps the marks that are on disk, once', withTabMarks(after, seen, all5).privateHere, after.privateHere);
   check('...a legacy bare item claim ends with the pair',
     privateStillHere({ feeds: [], items: [], privateItems: [itemId(I_A)] }, { feeds: [], items: claimed.items }, all5), []);
 

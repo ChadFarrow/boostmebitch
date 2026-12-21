@@ -751,8 +751,8 @@ export function splitKnownPrivate(
  *
  * Every baseline write goes through this (`storeFavoritesBaseline`), because
  * the claims were cleared in more than one place, and each cleared the only
- * mark of privacy with them: "Not on Nostr" with nothing left to remove did, and
- * the next load of a list another app had made public published those entries.
+ * mark of privacy with them ("Not on Nostr" with nothing left to remove did). The
+ * next load of a list that another app made public would then read them as new.
  *
  * `held` null: the caller cannot know what is held, so every mark stays.
  */
@@ -769,6 +769,21 @@ export function privateStillHere(
     claimed.add(id).add(bareClaim(id));
   }
   return [...new Set(known)].filter((id) => holds(id) && !claimed.has(id));
+}
+
+/**
+ * `stored`, with the mark of each entry that THIS TAB knew as private (`seen`),
+ * still holds, and that no half of `stored` claims.
+ *
+ * The baseline is one for all tabs, and what is held is each tab's own. "Remove
+ * them here" in another tab takes the entries and their marks off the disk while
+ * this tab still shows them; unmarked, its next cycle would read them as new.
+ */
+export function withTabMarks(stored: FavoritesBaseline, seen: string[], held: LocalList): FavoritesBaseline {
+  const lost = privateStillHere({ ...EMPTY_BASELINE, privateHere: seen }, stored, held);
+  return lost.length > 0
+    ? { ...stored, privateHere: [...new Set([...(stored.privateHere ?? []), ...lost])] }
+    : stored;
 }
 
 /**
@@ -1228,7 +1243,7 @@ export function claimsHeldHere(
  *
  * The publish records the whole baseline when it lands. When the signer denies
  * it, nothing did, and the painted entries were held with no mark that they are
- * private: a list that turned public later took them out as plaintext tags.
+ * private: a list that turns public later must not read them as new.
  */
 export function withPaintedPrivate(
   previous: FavoritesBaseline,

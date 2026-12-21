@@ -383,6 +383,8 @@ export async function publishFavoritesTags(
    * pubkey and publishes nothing on a mismatch (`WrongSignerError`, #785).
    */
   owner: string,
+  /** Asked after the signature, before any relay: a throw publishes nothing. */
+  beforePublish?: () => Promise<void>,
 ): Promise<PublishedNote> {
   // `signAndPublish` skips the comparison for a falsy owner, so an empty string
   // would switch the guard off without a type error.
@@ -393,8 +395,11 @@ export async function publishFavoritesTags(
     tags,
     content,
   };
-  return assertPublished(await signAndPublish(template, relays, { owner }), 'favorites');
+  return assertPublished(await signAndPublish(template, relays, { owner, beforePublish }), 'favorites');
 }
+
+/** The user answered again while the signer held the signature. */
+class OverruledError extends Error {}
 
 export interface SyncOptions {
   pubkey: string;
@@ -444,6 +449,8 @@ export interface SyncOptions {
    * 30 s on a bunker, and the user can answer again meanwhile.
    */
   settingNow?: () => FavoritesPrivacy | null;
+  /** Whether the store is still this account's. The same wait can outlive a sign-out. */
+  stillOurs?: () => boolean;
   /**
    * Is the user CHOOSING this mode right now, rather than it being the setting
    * this device happens to hold?
@@ -582,6 +589,10 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     onWithheld: () => { withheld = true; },
   });
 
+  // Signed out, or another account, while the signer held the read: `local()` is
+  // somebody else's list now. `runHydrate` stops at the same place.
+  if (opts.stillOurs && !opts.stillOurs()) return null;
+
   // THE LIST'S OWN ANSWER OUTRANKS THIS DEVICE'S SETTING.
   //
   // `visibility` is a fact about the list; `favPrivacy` is a preference held
@@ -607,7 +618,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // THE PRESS WAS OVERRULED, SO THERE IS NOTHING TO DO FOR IT. The list states the
   // other mode, and only a writer that can open the encrypted half may change that
   // (`effectiveListMode`), so that half did not open. Going on would act on the
-  // OPPOSITE of the answer: "Private" published every held entry as a public tag.
+  // OPPOSITE of the answer.
   if (opts.userChose && !opts.withdraw && mode !== stored) {
     // With `covers` the half can be open: the list turned private meanwhile.
     if (read.privateUnreadable) opts.onDegraded?.(signerAbsent || withheld ? 'private-withheld' : 'private-unreadable');
@@ -629,8 +640,8 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   //
   // NARROWER THAN THE SPEC, ON PURPOSE: there, a writer that can read both
   // halves converges toward the stated mode by itself. With that, a heart press
-  // in a tab opened before another writer changed the tag published the whole
-  // encrypted half. A move that waits for a press loses nothing. An answer that
+  // could move the encrypted half because another writer changed the tag. A move
+  // that waits for a press loses nothing. An answer that
   // `covers` named entries folds nothing: what it did not name stays encrypted.
   const licensedPublic = chosePublic && !opts.covers && !read.privateUnreadable && (read.list.visibility === 'public' || stating === 'public');
   // Every other public cycle leaves what is known as private out of the public
@@ -879,7 +890,8 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   }
 
   // A LATER ANSWER WINS. The setting turned to "Not on Nostr", or to Private under
-  // a public cycle, while the read waited for the signer: nothing goes out.
+  // a public cycle, while the signer held the read, the encryption or the
+  // signature: nothing goes out.
   const overruled = () => {
     const setting = opts.settingNow?.() ?? stored;
     if (opts.withdraw || setting === stored || !(setting === 'off' || (setting === 'private' && mode === 'public'))) return false;
@@ -934,7 +946,8 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // "no": `onSynced` does not run, so the baseline still lacks the change and
     // this account's next cycle publishes it under its own key, as #785 keeps
     // a mute change.
-    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey);
+    const published = await publishFavoritesTags(plan.tags, content, opts.relays, read.updatedAt, opts.pubkey,
+      async () => { if (overruled()) throw new OverruledError(); });
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
@@ -944,6 +957,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     if (encrypted) opts.plainCache?.put(encrypted.content, encrypted.plaintext);
     return published;
   } catch (e) {
+    if (e instanceof OverruledError) return null;
     // A private half too large for the bunker's request, found where the
     // request was built (the public tags count too, so `privateMax` alone
     // cannot rule it out). It is the size refusal, reported as one: before

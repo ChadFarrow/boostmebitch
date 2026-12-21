@@ -75,6 +75,7 @@ import {
   requestFavoritesSync,
   seedFavoritesMode,
   serializeFavoritesCycle,
+  favoritesBaseline,
   storeFavoritesBaseline,
   syncPrivateRestore,
   trustedBaseline,
@@ -1081,7 +1082,7 @@ export function removePrivateFavoritesHere(identity: NostrIdentity, count: numbe
 
 /** Take every entry this device knows as private off it, then the claims. */
 function dropPrivateClaimsHere(npub: string): void {
-  const b = storage.favBaseline.get(npub);
+  const b = favoritesBaseline(npub);
   // Together: a feed whose guid is not a UUID is claimed among the ITEMS.
   const claims = knownPrivate(b);
   if (claims.length === 0) return;
