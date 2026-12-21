@@ -8,6 +8,7 @@
 //      signed. The others stay in the list, marked "not confirmed".
 //   2. A live chat: the same, and a receipt that pays somebody else but carries the
 //      stream's `a` tag counts for nothing. That person's server is never asked.
+//      A receipt whose request nobody signed has no row, and the heading does not count it.
 //   3. The pay document cannot be read: no total and no mark, on both.
 //   4. The address is read through /api/lnurl only: no request goes to its own host.
 //
@@ -40,9 +41,9 @@ put(finalizeEvent({
   tags: [['d', 'e2e'], ['title', 'the hostess show'], ['status', 'live'], ['streaming', 'https://stream.example.test/live.m3u8'], ['starts', String(now - 1800)]],
 }, HOST.sk));
 /** A receipt for a request that `by` really signed, itself signed by `server`. */
-function zap(words, sats, { by, to, server, age }) {
+function zap(words, sats, { by, to, server, age, change = {} }) {
   const extra = [['p', to.pk], ['a', ROOM]];
-  const request = finalizeEvent({ kind: 9734, created_at: now - age, content: words, tags: [...extra, ['amount', String(sats * 1000)]] }, by.sk);
+  const request = { ...finalizeEvent({ kind: 9734, created_at: now - age, content: words, tags: [...extra, ['amount', String(sats * 1000)]] }, by.sk), ...change };
   put(finalizeEvent({ kind: 9735, created_at: now - age, content: '', tags: [...extra, ['amount', String(sats * 1000)], ['description', JSON.stringify(request)]] }, server.sk));
 }
 zap('real zap', 21, { by: FAN, to: HOST, server: SERVER, age: 300 });
@@ -50,6 +51,7 @@ zap('second real zap', 42, { by: FAN, to: HOST, server: SERVER, age: 250 });
 zap('zap from before', 63, { by: FAN, to: HOST, server: OLD_SERVER, age: 200 });
 zap('invented zap', 7_000_000, { by: MALLORY, to: HOST, server: MALLORY, age: 150 });
 zap('zap to somebody else', 9_000_000, { by: FAN, to: MALLORY, server: MALLORY_SERVER, age: 100 });
+zap('words', 8_000_000, { by: FAN, to: HOST, server: MALLORY, age: 50, change: { content: 'words nobody signed' } });
 
 const { page, close } = await launchChrome({
   name: 'zap-signer', outsideRelay: RELAY_URL,
@@ -101,6 +103,10 @@ const open = async (path) => { // a fresh load, so nothing asked before is remem
   await until('document.readyState === "complete"', 30000);
 };
 const SUMMARY = `(document.querySelector('[data-zap-summary]')?.textContent ?? '')`;
+const toSummary = async () => {
+  await js(`document.querySelector('[data-zap-summary]').scrollIntoView({ block: 'start' }), window.scrollBy(0, -160)`);
+  await wait(400);
+};
 const cards = () => js(`Object.fromEntries([...document.querySelectorAll('article')].filter((a) => /zap/.test(a.innerText)).map((a) => [a.querySelector('p')?.innerText ?? '?', /not confirmed/i.test(a.innerText)]))`);
 const chatRow = (words) => js(`(() => { const row = [...document.querySelectorAll('.stamp')].map((s) => s.closest('div')).find((d) => d.textContent.includes(${JSON.stringify(words)})); return row ? /not confirmed/i.test(row.textContent) : null; })()`);
 const TOTAL = `(document.querySelector('[data-chat-total]')?.textContent.trim() ?? null)`;
@@ -118,9 +124,7 @@ for (const phone of [true, false]) {
     'invented zap': true, 'zap from before': true, 'second real zap': false, 'real zap': false,
   });
   t.ok('the page says what "not confirmed" means', await js(`/means that another key signed the receipt/.test(document.body.innerText)`));
-  await js(`document.querySelector('[data-zap-summary]').scrollIntoView({ block: 'start' })`);
-  await js('window.scrollBy(0, -160)');
-  await wait(400);
+  await toSummary();
   await shot(`npub-zaps-${at}`);
   t.ok('no sideways scroll', await noSideways());
 
@@ -130,6 +134,7 @@ for (const phone of [true, false]) {
   t.ok('the chat shows the zaps', await until(`document.body.innerText.includes('zap to somebody else')`, 30000));
   t.ok('the total is the two receipts the host\'s server signed', await until(`${TOTAL} === '⚡ 63 sats'`, 15000), await js(TOTAL));
   t.equal('the marks: real, invented, to somebody else', [await chatRow('second real zap'), await chatRow('invented zap'), await chatRow('zap to somebody else')], [false, true, true]);
+  t.equal('the request that nobody signed has no row, and the heading counts the five rows', await js(`[document.body.innerText.includes('words nobody signed'), /live chat\\s*· (\\d+)/i.exec(document.body.innerText)?.[1]]`), [false, '5']);
   t.equal('only the host\'s address was asked for', [...new Set(asked)], [`https://${PAY_HOST}/.well-known/lnurlp/hostess`]);
   await shot(`live-chat-zaps-${at}`);
   t.ok('no sideways scroll', await noSideways());
@@ -142,6 +147,7 @@ await open(npubPath);
 t.ok('/npub lists the four and adds nothing up', await until(`/4 here, not added up/.test(${SUMMARY})`, 30000), await js(SUMMARY));
 await wait(1500);
 t.equal('...and marks none of them', Object.values(await cards()), [false, false, false, false]);
+await toSummary();
 await shot('npub-zaps-unread-phone');
 await open(streamPath);
 await until(`document.body.innerText.includes('second real zap')`, 30000);

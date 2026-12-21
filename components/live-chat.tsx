@@ -279,8 +279,10 @@ export function LiveChat({ streamId, payees = NO_PAYEES }: { streamId: string; p
   // composer below (setDraft). `parseZapReceipt` runs JSON.parse over a zap request
   // blob, so an untouched typing pass was re-parsing up to MAX_MESSAGES of
   // them, per character, to arrive at the number it already had.
+  // A receipt that `parseZapReceipt` refuses gets no row, so the count in the
+  // heading leaves it out too.
   const visible = useMemo(
-    () => messages.filter((m) => !mutedPubkeys.has(itemAuthor(m))),
+    () => messages.filter((m) => (m.kind !== 9735 || parseZapReceipt(m)) && !mutedPubkeys.has(itemAuthor(m))),
     [messages, mutedPubkeys],
   );
 
