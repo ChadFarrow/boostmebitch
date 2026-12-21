@@ -4,6 +4,7 @@ import { storage } from '../storage';
 import { noteHasSubstance, type DiscoveredNote } from './discover';
 import { dropBoostEchoes } from './boost-echo';
 import { withoutDeleted } from './note-deletions';
+import { feedPaused, noteFeedRead } from './feed-pause';
 import { isTestBoostNote } from './test-boost-notes';
 import { mutedWordHit, spamReplyIds } from './reply-spam';
 import { BRANDS } from '../brand';
@@ -23,6 +24,8 @@ import { BRANDS } from '../brand';
  *     passes `[podcastGuid]`; the global feed passes `[]`).
  *   - Both mount and user-triggered `refresh()` do a full fetch (no `since`
  *     filter) so stale cached state never prevents seeing recent relay activity.
+ *     The one exception is a mount within `revisitPauseMs` of the last full read
+ *     (`feed-pause.ts`), which shows the cache; only the Home feed asks for it.
  *   - Cache the result on every successful load.
  *
  * THE THREE SOURCES UNION, THEY DO NOT REPLACE.
@@ -50,6 +53,7 @@ export function useNostrFeed({
   fetcher,
   indexFetcher,
   deps = [],
+  revisitPauseMs = 0,
 }: {
   cacheKey: string;
   fetcher: (opts?: {
@@ -66,6 +70,9 @@ export function useNostrFeed({
    *  unreachable, or it has nothing — never an empty array meaning "none". */
   indexFetcher?: () => Promise<DiscoveredNote[] | null>;
   deps?: unknown[];
+  /** A mount this soon after the last full read shows the cache and reads nothing.
+   *  `refresh()`, a page reload and this device's own new note always read. */
+  revisitPauseMs?: number;
 }): {
   notes: DiscoveredNote[] | null;
   loading: boolean;
@@ -122,6 +129,7 @@ export function useNostrFeed({
 
   async function refresh() {
     const myGen = ++gen.current;
+    const startedAt = Date.now();
     setLoading(true);
     setErr(null);
 
@@ -149,6 +157,7 @@ export function useNostrFeed({
       });
       if (myGen !== gen.current) return; // superseded
       commit(result, myGen);
+      if (result.length) noteFeedRead(cacheKey, startedAt);
     } catch (e) {
       if (myGen !== gen.current) return;
       // Only surface the error if nothing is on screen. An index hit followed
@@ -171,7 +180,13 @@ export function useNostrFeed({
       shown.current = withoutDeleted(cached, deleted.current);
       setNotes(shown.current);
     }
-    refresh();
+    if (cached?.length && feedPaused(cacheKey, revisitPauseMs)) {
+      // A read that a change of `deps` cut off can no longer clear these.
+      setLoading(false);
+      setErr(null);
+    } else {
+      refresh();
+    }
     // Bump the invalidation counter on cleanup so any in-flight fetch bails.
     // `gen` is a plain counter ref (not a DOM node), so the exhaustive-deps
     // "ref may have changed" heuristic doesn't apply — changing it is the point.
