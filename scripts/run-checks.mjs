@@ -9,12 +9,13 @@
 // vectors, which are red on purpose where the spec is ahead of this app (see
 // scripts/conformance.mjs), and it exits 2 when the sibling checkout is absent.
 // Gating on it would make this command red on every run, which teaches people
-// to stop reading it.
+// to stop reading it. `check:playlistconformance` (the kind 32333 vectors) is
+// reported the same way: its suite is on an open spec branch.
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-const REPORTED_ONLY = new Set(['check:conformance']);
+const REPORTED_ONLY = new Set(['check:conformance', 'check:playlistconformance']);
 
 const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const names = Object.keys(scripts).filter((n) => n.startsWith('check:'));

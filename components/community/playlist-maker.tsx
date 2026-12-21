@@ -22,11 +22,14 @@ import {
 } from '@/lib/community/client';
 import { ensureGuestKey, guestSigner, loadGuestKey, type GuestKeyInfo } from '@/lib/community/guest-key';
 import { useGuestKey } from '@/lib/community/use-guest-key';
-import { isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type DraftSong } from '@/lib/community/local-drafts';
-import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
+import { dropLocalDraft, guestDefaultHasOwnSlot, isNewDraftSlot, moveGuestNewDrafts, nostrDraftSlot, withLabels, type DraftSong } from '@/lib/community/local-drafts';
+import { NOSTR_PLAYLISTS_ON, NOSTR_PLAYLIST_POINTERS_ON } from '@/lib/nostr-playlists-flag';
+import { nostrSendType } from '@/lib/nostr-send';
+import { useNostrSend } from '@/lib/use-nostr-send';
+import type { NostrEntry, PointerResult } from '@/lib/nostr/playlists';
 import { decodeBase, encodeBase } from '@/lib/nostr/playlist-event';
 import { ArtUploadError, fetchBlossomServers, uploadPlaylistArt, type ArtUploadFailure } from '@/lib/community/blossom';
-import { COMMUNITY_PLAYLISTS_ON, communityFeedUrl, communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { COMMUNITY_PLAYLISTS_ON, communityCoverUrl, communityFeedUrl, communityIdFromFeedUrl, coverVersion } from '@/lib/curated-playlists';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { PlaylistPublished } from './playlist-published';
 import { AddSongsSheet } from './add-songs-sheet';
@@ -119,14 +122,29 @@ const SAVING_OFF_NOSTR = 'RSS playlists are off on this site for now. PUBLISH se
 /** How long the Nostr copy waits for the signer before it says so (a hung extension never answers). */
 const MIRROR_WAIT_MS = 120_000;
 
-/** The Nostr copy of a playlist hosted as RSS, or its delete (docs/feeds.md, "Nostr-only playlists"). */
+/**
+ * "Also send to Nostr" (lib/nostr-send.ts): offered in this build. Off for every account
+ * until it ticks the box beside PUBLISH / SAVE; then it stays ticked (Chad, 2026-12-20).
+ */
+const NOSTR_SEND = nostrSendType('playlists');
+
+/**
+ * The Nostr copy of a playlist hosted as RSS, its POINTER (`point`, the pointer
+ * switch), or its delete (docs/feeds.md, "Nostr-only playlists").
+ *
+ * `kept`: a SAVE with the box off left an entry on Nostr as it was (its title or picture
+ * can be old), said with UPDATE IT and REMOVE IT FROM NOSTR. `unknown`: not every relay
+ * answered, so whether an entry is there could not be checked; nothing was signed.
+ * `removeOnly`: a delete of the Nostr entry alone, the playlist stays.
+ */
 type MirrorState = {
-  op: 'copy' | 'delete';
+  op: 'copy' | 'point' | 'delete';
   id: string;
   feedUrl: string;
-  state: 'sending' | 'sent' | 'too-large' | 'removed' | 'failed' | 'none';
+  state: 'sending' | 'sent' | 'too-large' | 'removed' | 'failed' | 'none' | 'kept' | 'unknown';
   naddr?: string;
   why?: string;
+  removeOnly?: boolean;
 };
 
 /** Words for a Nostr write that failed after the signer was asked. */
@@ -234,7 +252,15 @@ export function PlaylistMaker() {
   // playlist on screen (`?naddr=`). `target`: what a NEW playlist of an ACCOUNT publishes
   // as (Chad, 2026-12-14: new ones do both; a guest key stays RSS only, his D3 answer).
   const [nostrEdit, setNostrEdit] = useState<{ naddr: string; d: string } | null>(null);
-  const [target, setTarget] = useState<'both' | 'nostr'>('both');
+  const [target, setTarget] = useState<'rss' | 'nostr'>('rss');
+  // The playlist on screen, as the relays answered for this account's own entry: read once
+  // when an edit opens, and set by this page's own sends and removals (`entryGen` drops a
+  // read that finished after one). Only for an account's RSS playlist, where the box shows.
+  const [entry, setEntry] = useState<{ id: string; state: NostrEntry | 'checking' } | null>(null);
+  const entryGen = useRef(0);
+  const setEntryNow = useCallback((id: string, state: NostrEntry) => { entryGen.current += 1; setEntry({ id, state }); }, []);
+  // REMOVE IT FROM NOSTR asks first: the id it removes.
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [nostrPublished, setNostrPublished] = useState<{ naddr: string; title: string; tracks: number } | null>(null);
   const [mirror, setMirror] = useState<MirrorState | null>(null);
   const [linkCopied, setLinkCopied] = useState<boolean | null>(null);
@@ -274,6 +300,12 @@ export function PlaylistMaker() {
   const name = identity?.profile?.display_name || identity?.profile?.name || (npub ? `${npub.slice(0, 12)}…` : '');
   const owner = npub ?? GUEST;
   const ready = formOwner === owner;
+  // "Also send to Nostr": one value with the switch on "Posting to Nostr" (lib/use-nostr-send.ts).
+  const [sendOn, setSendOn, sendVisitOnly] = useNostrSend('playlists', npub);
+  // Where the box shows: an account's RSS playlist, new or its own edit. Not signed out, not
+  // under the browser's own key, not a Nostr-only playlist (that is its own choice above).
+  const boxShown = NOSTR_SEND.offered && !!identity && !storeOff && !nostrEdit
+    && (editingId ? signAs === 'account' : !NOSTR_PLAYLISTS_ON || target === 'rss');
   // Where the draft on screen is kept: the account's slot, the guest key's slot for an
   // edit of a guest-made playlist, or (null) the `:guest` slot of a new signed-out one.
   const slot = guestSlot ?? npub;
@@ -308,7 +340,8 @@ export function PlaylistMaker() {
     setSignAs('account'); setGuestSlot(null); setGuestKept(null);
     setFormOwner(null); setTitle(''); setDescription(''); setOwnerName(''); setArtUrl(''); setSongs([]); setLabels({});
     setEditingId(null); setLocalDraft(null); createdAt.current = null; setExpectedUpdatedAt(null); setDirty(false); setUnsaved(false); setRefusals([]);
-    setNostrEdit(null); setTarget('both'); setNostrPublished(null); setMirror(null); setLinkCopied(null);
+    setNostrEdit(null); setTarget('rss'); setNostrPublished(null); setMirror(null); setLinkCopied(null);
+    entryGen.current += 1; setEntry(null); setConfirmRemove(null);
     setNote(null); setLoadError(null); setDeleted(null); setPublished(null); setConfirmDelete(false);
     setUploadNote(null); setUploading(false); formGen.current += 1;
     setCheckOpen(false); setEditNeedsSignIn(false); setCarryNote(null); setLateAdds(0);
@@ -316,7 +349,7 @@ export function PlaylistMaker() {
     seen.current = [];
     const params = new URLSearchParams(window.location.search);
     const id = params.get('id');
-    // With the switch off the parameter does not exist: nothing reads kind 30333.
+    // With the switch off the parameter does not exist: nothing reads kind 32333.
     const naddrParam = NOSTR_PLAYLISTS_ON && !id ? params.get('naddr') : null;
     let wanted = params.get('draft');
     // `?new=1`, what every "make" button links to: a NEW playlist in a slot of its own. The
@@ -368,7 +401,7 @@ export function PlaylistMaker() {
         // LANDED, so a refused write never loses it from both places. An Amber
         // sign-in reloads the page, so this cannot tell a sign-in from a restore;
         // it moves at the first signed-in load either way.
-        const work = guestWork.current ?? storage.playlistDraft.get(null);
+        const work = guestWork.current ?? (guestDefaultHasOwnSlot(npub) ? null : storage.playlistDraft.get(null));
         guestWork.current = null;
         const own = storage.playlistDraft.get(npub);
         if (work && hasWork(work.draft)) {
@@ -604,6 +637,16 @@ export function PlaylistMaker() {
     setLabels((l) => withLabels(l, out.songs.slice(before), items));
     return out;
   };
+  // Songs taken out in Add songs, by the press that put them in. Not while a PUBLISH, SAVE
+  // or DELETE is out, as `addAlbum`.
+  const removeSongs = (out: PlaylistSong[]): boolean => {
+    if (gen !== formGen.current || closedNow.current) return false;
+    const stays = (s: PlaylistSong) => !out.some((x) => x.feedGuid === s.feedGuid && x.itemGuid === s.itemGuid);
+    songsNow.current = songsNow.current.filter(stays);
+    setDirty(true);
+    setSongs((cur) => cur.filter(stays));
+    return true;
+  };
   const remove = (i: number) => { setDirty(true); setSongs((s) => s.filter((_, k) => k !== i)); };
 
   // Every guest key this page makes goes through here, so <StartChoice> knows one exists.
@@ -681,12 +724,44 @@ export function PlaylistMaker() {
   }, [editingId, nostrEdit, checkReady, ready, songs]);
   const deadCount = songs.filter((s) => dead[s.itemGuid]).length;
 
-  // The Nostr copy of a playlist hosted as RSS, after the stored row is saved. Its
-  // own try: a copy that fails never turns a saved playlist into an error. Built
-  // from what the server STORED (masked on Buddy), so the two copies match.
-  const copyToNostr = useCallback(async (id: string, feedUrl: string) => {
-    if (!NOSTR_PLAYLISTS_ON || !identity) return;
+  // What a pointer of the stored playlist says: the text the server STORED (masked on
+  // Buddy), as the feed has it; the GUID is the stored one, never recomputed.
+  const pointerOf = useCallback(async (id: string, feedUrl: string) => {
+    if (!identity) throw new Error('not signed in');
+    const stored = await fetchPlaylist(id);
+    const feedGuid = (stored as { podcastGuid?: unknown } | null)?.podcastGuid;
+    if (!stored || stored.ownerPubkey !== identity.pubkey || typeof feedGuid !== 'string' || !feedGuid) {
+      throw new Error('could not read the stored playlist');
+    }
+    // The cover the feed names: the maker's own link when there is one (app/feeds/playlists/[file]/route.ts).
+    return {
+      stored,
+      pointer: { d: id, title: stored.title, image: stored.artUrl ?? communityCoverUrl(id, coverVersion(stored.updatedAt)), feedUrl, feedGuid },
+    };
+  }, [identity]);
+
+  // The Nostr copy of a playlist hosted as RSS, after the stored row is saved: only when the
+  // box beside PUBLISH / SAVE was ticked at the press, or by a press of UPDATE IT or RETRY.
+  // Its own try: a copy that fails never turns a saved playlist into an error.
+  const copyToNostr = useCallback(async (id: string, feedUrl: string, changed = true) => {
+    if (!NOSTR_SEND.offered || !identity) return;
     const gen = formGen.current;
+    // The pointer switch: a pointer (feed URL, GUID, title, cover; no songs, so no
+    // size limit) replaces the full copy at the same address.
+    if (NOSTR_PLAYLIST_POINTERS_ON) {
+      setMirror({ op: 'point', id, feedUrl, state: 'sending' });
+      try {
+        const m = await import('@/lib/nostr/playlists');
+        const { pointer } = await pointerOf(id, feedUrl);
+        const r: PointerResult = await m.pointPlaylist(pointer, identity, { changed }, AbortSignal.timeout(MIRROR_WAIT_MS));
+        if (gen !== formGen.current) return;
+        setEntryNow(id, 'on-nostr');
+        setMirror({ op: 'point', id, feedUrl, state: r.state === 'sent' ? 'sent' : 'none', naddr: r.naddr });
+      } catch (e) {
+        if (gen === formGen.current) setMirror({ op: 'point', id, feedUrl, state: 'failed', why: nostrWhy(e) });
+      }
+      return;
+    }
     setMirror({ op: 'copy', id, feedUrl, state: 'sending' });
     try {
       const m = await import('@/lib/nostr/playlists');
@@ -694,26 +769,67 @@ export function PlaylistMaker() {
       if (!stored || stored.ownerPubkey !== identity.pubkey) throw new Error('could not read the stored playlist');
       const r = await m.mirrorPlaylist(id, stored, feedUrl, identity, AbortSignal.timeout(MIRROR_WAIT_MS));
       if (gen !== formGen.current) return;
+      setEntryNow(id, r.state === 'sent' ? 'on-nostr' : 'not-on-nostr');
       setMirror(r.state === 'sent'
         ? { op: 'copy', id, feedUrl, state: 'sent', naddr: r.naddr }
         : { op: 'copy', id, feedUrl, state: r.removed ? 'removed' : 'too-large' });
     } catch (e) {
       if (gen === formGen.current) setMirror({ op: 'copy', id, feedUrl, state: 'failed', why: nostrWhy(e) });
     }
-  }, [identity]);
+  }, [identity, pointerOf, setEntryNow]);
 
-  // An RSS playlist's DELETE also deletes its Nostr copy, when one is on the relays.
-  const dropNostrCopy = useCallback(async (id: string) => {
-    if (!NOSTR_PLAYLISTS_ON || !identity) return;
-    setMirror({ op: 'delete', id, feedUrl: '', state: 'sending' });
+  // A SAVE with the box off changed the playlist. If its entry is on Nostr, that entry is now
+  // old: say so, with UPDATE IT and REMOVE IT FROM NOSTR, and change nothing there (Chad,
+  // 2026-12-20: no old or wrong entry left there with no word, and nothing sent by itself).
+  // A READ only. A pointer that still names this feed and title is not old: the songs come
+  // from the feed.
+  const tellKept = useCallback(async (id: string, feedUrl: string) => {
+    if (!NOSTR_SEND.offered || !identity) return;
+    const gen = formGen.current;
+    const op = NOSTR_PLAYLIST_POINTERS_ON ? 'point' : 'copy';
     try {
       const m = await import('@/lib/nostr/playlists');
-      const wrote = await m.deleteNostrAddress(id, identity, AbortSignal.timeout(MIRROR_WAIT_MS), { onlyIfPresent: true });
-      setMirror({ op: 'delete', id, feedUrl: '', state: wrote ? 'sent' : 'none' });
-    } catch (e) {
-      setMirror({ op: 'delete', id, feedUrl: '', state: 'failed', why: nostrWhy(e) });
+      const pointer = NOSTR_PLAYLIST_POINTERS_ON ? (await pointerOf(id, feedUrl)).pointer : undefined;
+      const r = await m.playlistEntry(identity.pubkey, id, pointer);
+      if (gen !== formGen.current) return;
+      setEntryNow(id, r.state);
+      if (r.state === 'unknown') setMirror({ op, id, feedUrl, state: 'unknown' });
+      else if (r.state === 'on-nostr' && !r.current) setMirror({ op, id, feedUrl, state: 'kept' });
+    } catch {
+      if (gen === formGen.current) setMirror({ op, id, feedUrl, state: 'unknown' });
     }
-  }, [identity]);
+  }, [identity, pointerOf, setEntryNow]);
+
+  // The Nostr entry of an RSS playlist goes: at its DELETE (`removeOnly` false), or by a press
+  // of REMOVE IT FROM NOSTR (the playlist stays). `unread: 'skip'` when this account never
+  // said yes for it: a read that could not finish then signs nothing and says so.
+  const dropNostrCopy = useCallback(async (id: string, opts: { removeOnly?: boolean; unread: 'delete' | 'skip' }) => {
+    if (!NOSTR_SEND.offered || !identity) return;
+    const removeOnly = !!opts.removeOnly;
+    setMirror({ op: 'delete', id, feedUrl: '', state: 'sending', removeOnly });
+    try {
+      const m = await import('@/lib/nostr/playlists');
+      const r = await m.deleteNostrAddress(id, identity, AbortSignal.timeout(MIRROR_WAIT_MS), { onlyIfPresent: true, unread: opts.unread });
+      if (r !== 'unknown') setEntryNow(id, 'not-on-nostr');
+      setMirror({ op: 'delete', id, feedUrl: '', state: r === 'sent' ? 'sent' : r === 'unknown' ? 'unknown' : 'none', removeOnly });
+    } catch (e) {
+      setMirror({ op: 'delete', id, feedUrl: '', state: 'failed', why: nostrWhy(e), removeOnly });
+    }
+  }, [identity, setEntryNow]);
+
+  // An EDIT of this account's RSS playlist: is it on Nostr already? Asked once per opened
+  // playlist, so the form can say so before a SAVE with the box off. A read: nothing signed.
+  useEffect(() => {
+    if (!NOSTR_SEND.offered || !identity || !editingId || signAs !== 'account' || published || deleted) return;
+    if (entry?.id === editingId) return;
+    const gen = ++entryGen.current;
+    setEntry({ id: editingId, state: 'checking' });
+    void import('@/lib/nostr/playlists')
+      .then((m) => m.playlistOnNostr(identity.pubkey, editingId))
+      .catch((): NostrEntry => 'unknown')
+      .then((state) => { if (gen === entryGen.current) setEntry({ id: editingId, state }); });
+  }, [identity, editingId, signAs, published, deleted, entry?.id]);
+  const entryHere = entry && entry.id === editingId ? entry.state : null;
 
   // PUBLISH or SAVE of a Nostr-only playlist. Branches BEFORE `submit()`, whose
   // path is the RSS route's. Only an account reaches it (never the guest key).
@@ -728,7 +844,7 @@ export function PlaylistMaker() {
       if (!m.nostrDraftFits(v.draft)) {
         setNote(nostrEdit
           ? 'This playlist is too large for one Nostr event (about 300 songs). Remove some songs, then SAVE.'
-          : 'This playlist is too large for one Nostr event (about 300 songs). Remove some songs, or publish it as an RSS feed and Nostr.');
+          : 'This playlist is too large for one Nostr event (about 300 songs). Remove some songs, or publish it as an RSS feed.');
         return;
       }
       const sentFrom = draftId;
@@ -748,7 +864,7 @@ export function PlaylistMaker() {
       // after the clear, the disk: they become this playlist's unsaved changes.
       const held = storage.playlistDraft.get(slot, sentFrom);
       const late = held ? songsAddedElsewhere(v.draft.songs, held.draft.songs, v.draft.songs) : [];
-      storage.playlistDraft.clear(slot, sentFrom);
+      dropLocalDraft(slot, sentFrom);
       setLocalDraft(null); setDirty(false); setUnsaved(false);
       setNostrEdit({ naddr, d });
       setExpectedUpdatedAt(baseText);
@@ -785,7 +901,10 @@ export function PlaylistMaker() {
     const v = validatePlaylistDraft(draft, textHoldsSecret);
     if (!v.ok) return;
     if (storeOff) { setNote(SAVING_OFF); return; }
-    setBusy(true); setNote(null); setRefusals([]); setLateAdds(0);
+    // The box as it was AT THE PRESS: what the person saw beside the button they pressed.
+    const toNostr = boxShown && sendOn;
+    // A new press: the Nostr line of the last one no longer describes anything.
+    setBusy(true); setNote(null); setRefusals([]); setLateAdds(0); setMirror(null);
     try {
       // Who signs: the playlist's owner when editing; a NEW playlist goes out under
       // the account, or under the guest key (made here, on first use) when signed out.
@@ -815,7 +934,7 @@ export function PlaylistMaker() {
         res = await publishPlaylist(v.draft, so);
       }
       const body = await res.json().catch(() => null) as
-        { id?: string; feedUrl?: string; error?: string; problems?: Refusal[]; playlist?: { id: string; updatedAt: string } } | null;
+        { id?: string; feedUrl?: string; error?: string; problems?: Refusal[]; playlist?: { id: string; updatedAt: string }; changed?: boolean } | null;
       if (res.ok) {
         const id = body?.id ?? body?.playlist?.id ?? editingId;
         if (!id) { setNote('Something went wrong. Try again.'); return; }
@@ -826,7 +945,7 @@ export function PlaylistMaker() {
         // playlist's unsaved changes instead, and the next screen says so.
         const held = storage.playlistDraft.get(slot, sentFrom);
         const late = held ? songsAddedElsewhere(v.draft.songs, held.draft.songs, v.draft.songs) : [];
-        storage.playlistDraft.clear(slot, sentFrom);
+        dropLocalDraft(slot, sentFrom);
         setLocalDraft(null);
         setDirty(false); setUnsaved(false);
         if (kept) { setSignAs('guest'); setGuestSlot(kept.npub); setGuestKept(kept.persisted); }
@@ -849,8 +968,16 @@ export function PlaylistMaker() {
           setLateAdds(late.length);
         }
         setPublished({ id, feedUrl: body?.feedUrl ?? communityFeedUrl(id), title: cleanText(v.draft.title), tracks: v.draft.songs.length, summary });
-        // An account's playlist also goes to Nostr (Chad, 2026-12-14); a guest key's never.
-        if (NOSTR_PLAYLISTS_ON && as === 'account') void copyToNostr(id, body?.feedUrl ?? communityFeedUrl(id));
+        // To Nostr only when the box was ticked at the press (Chad, 2026-12-20: "we shouldn't
+        // be just sending stuff to Nostr for the user"); a guest key's playlist never. With
+        // the pointer switch, a SAVE the server says changed nothing (`changed: false`)
+        // sends nothing. A SAVE with the box off that changed the playlist says so when its
+        // entry on Nostr is now old, and changes nothing there.
+        if (NOSTR_SEND.offered && as === 'account') {
+          const feedUrl = body?.feedUrl ?? communityFeedUrl(id);
+          if (toNostr) void copyToNostr(id, feedUrl, body?.changed !== false);
+          else if (editingId && body?.changed !== false && entryHere !== 'not-on-nostr') void tellKept(id, feedUrl);
+        }
         return;
       }
       if (res.status === 400 && Array.isArray(body?.problems)) setRefusals(body.problems);
@@ -878,7 +1005,7 @@ export function PlaylistMaker() {
     } finally {
       setBusy(false);
     }
-  }, [draft, labels, identity, pubkey, slot, signAs, editingId, localDraft, expectedUpdatedAt, failure, makeGuestKey, storeOff, copyToNostr]);
+  }, [draft, labels, identity, pubkey, slot, signAs, editingId, localDraft, expectedUpdatedAt, failure, makeGuestKey, storeOff, copyToNostr, tellKept, boxShown, sendOn, entryHere]);
 
   // PUBLISH is never disabled for what is missing: a disabled button answers a
   // press with nothing (Chad, 2026-11-15). A press opens the list of what is
@@ -906,13 +1033,18 @@ export function PlaylistMaker() {
       return;
     }
     if (!editingId) return;
+    setMirror(null);
     setConfirmDelete(false); setBusy(true); setNote(null);
     try {
       const res = await deleteOwnPlaylist(editingId, signAs === 'guest' ? { signer: guestSigner } : undefined);
       // 410: already deleted, which is what was asked for.
       if (res.ok || res.status === 410) {
         storage.playlistDraft.clear(slot, editingId); setDirty(false); setDeleted('deleted');
-        if (NOSTR_PLAYLISTS_ON && signAs === 'account') void dropNostrCopy(editingId);
+        // Its entry on Nostr goes too, when there is one. When this account never said yes
+        // for it (box off, and no entry seen), a read that could not finish signs nothing.
+        if (NOSTR_SEND.offered && signAs === 'account') {
+          void dropNostrCopy(editingId, { unread: entryHere === 'on-nostr' || sendOn ? 'delete' : 'skip' });
+        }
       }
       else setNote('Could not delete the playlist. Try again.');
     } catch (e) {
@@ -954,19 +1086,63 @@ export function PlaylistMaker() {
     );
   }
 
-  // One line for the Nostr copy of a playlist hosted as RSS (or its delete).
-  const mirrorLine = mirror && mirror.state !== 'none' ? (
+  // One line for the Nostr copy of a playlist hosted as RSS, its pointer (the pointer
+  // switch: "Nostr apps were told"), or its delete. A SAVE that changed nothing sends
+  // no pointer and shows no line. `kept` and `unknown` are a SAVE or DELETE with the box
+  // off: nothing was signed, and the line says what is on Nostr, with a press to change it.
+  const removeBtn = (id: string) => (
+    <button type="button" className="btn-inline" onClick={() => setConfirmRemove(id)}>REMOVE IT FROM NOSTR</button>
+  );
+  // A REMOVE IT FROM NOSTR that found nothing still answers the press.
+  const mirrorLine = mirror && (mirror.state !== 'none' || mirror.removeOnly) ? (
     <p role="status" className="mb-4 max-w-xl text-xs leading-relaxed text-bone/80" data-testid="nostr-copy" data-state={`${mirror.op}-${mirror.state}`}>
       {mirror.op === 'delete' ? (
-        mirror.state === 'sending' ? 'Deleting the Nostr copy…'
-          : mirror.state === 'sent' ? 'A delete was sent for the Nostr copy too.'
-          : <>The Nostr copy was not deleted. {mirror.why} <button type="button" className="btn-inline" onClick={() => void dropNostrCopy(mirror.id)}>RETRY</button></>
+        mirror.removeOnly ? (
+          mirror.state === 'sending' ? 'Removing it from Nostr…'
+            : mirror.state === 'sent' ? 'It was removed from Nostr. The playlist and its feed stay here.'
+            : mirror.state === 'none' ? 'It was not on Nostr, so nothing was sent.'
+            : mirror.state === 'unknown' ? <>Not every relay answered, so nothing was removed. <button type="button" className="btn-inline" onClick={() => void dropNostrCopy(mirror.id, { removeOnly: true, unread: 'delete' })}>REMOVE IT ANYWAY</button></>
+            : <>It was not removed from Nostr. {mirror.why} <button type="button" className="btn-inline" onClick={() => void dropNostrCopy(mirror.id, { removeOnly: true, unread: 'delete' })}>RETRY</button></>
+        ) : mirror.state === 'sending' ? (NOSTR_PLAYLIST_POINTERS_ON ? 'Telling Nostr apps that this playlist is deleted…' : 'Deleting the Nostr copy…')
+          : mirror.state === 'sent' ? (NOSTR_PLAYLIST_POINTERS_ON ? 'Nostr apps were told that this playlist is deleted.' : 'A delete was sent for the Nostr copy too.')
+          : mirror.state === 'unknown' ? <>Not every relay answered, so we could not check if this playlist was on Nostr. If you sent it there, <button type="button" className="btn-inline" onClick={() => void dropNostrCopy(mirror.id, { unread: 'delete' })}>REMOVE IT FROM NOSTR</button></>
+          : <>{NOSTR_PLAYLIST_POINTERS_ON ? 'Nostr apps were not told about the delete.' : 'The Nostr copy was not deleted.'} {mirror.why} <button type="button" className="btn-inline" onClick={() => void dropNostrCopy(mirror.id, { unread: 'delete' })}>RETRY</button></>
+      ) : mirror.state === 'kept' ? (
+        <>Saved here. This playlist is on Nostr too, and {mirror.op === 'point' ? 'its entry there was not changed, so it can show the old title or picture' : 'its Nostr copy was not changed, so it has the old version'}.{' '}
+          <button type="button" className="btn-inline" onClick={() => void copyToNostr(mirror.id, mirror.feedUrl)}>UPDATE IT</button>{' '}{removeBtn(mirror.id)}</>
+      ) : mirror.state === 'unknown' ? (
+        <>Saved here. Not every relay answered, so we could not check if this playlist is on Nostr too. <button type="button" className="btn-inline" onClick={() => void tellKept(mirror.id, mirror.feedUrl)}>CHECK AGAIN</button></>
+      ) : mirror.op === 'point' ? (
+        mirror.state === 'sending' ? 'Telling Nostr apps about this playlist…'
+          : mirror.state === 'sent' ? <>Nostr apps were told about this playlist.{NOSTR_PLAYLISTS_ON && mirror.naddr ? <> <Link className="btn-inline" href={`/?playlist=${mirror.naddr}`}>Open it</Link></> : null}</>
+          : <>Saved. Nostr apps were not told. {mirror.why} <button type="button" className="btn-inline" onClick={() => void copyToNostr(mirror.id, mirror.feedUrl)}>RETRY</button></>
       ) : mirror.state === 'sending' ? 'Sending the Nostr copy…'
         : mirror.state === 'sent' ? <>The Nostr copy is on the relays too. <Link className="btn-inline" href={`/?playlist=${mirror.naddr}`}>Open it</Link></>
         : mirror.state === 'too-large' ? 'This playlist is too large for one Nostr event, so it is on RSS only.'
         : mirror.state === 'removed' ? 'This playlist is now too large for one Nostr event, so its Nostr copy was deleted. The RSS feed has every song.'
         : <>Saved. The Nostr copy was not sent. {mirror.why} <button type="button" className="btn-inline" onClick={() => void copyToNostr(mirror.id, mirror.feedUrl)}>RETRY</button></>}
     </p>
+  ) : null;
+
+  // REMOVE IT FROM NOSTR asks first. The playlist and its feed stay; its entry on Nostr gets
+  // an empty version and a delete, both signed with the user's key.
+  const removeDialog = confirmRemove ? (
+    <ModalShell onClose={() => setConfirmRemove(null)} label="Remove it from Nostr" className="w-full max-w-sm" closeButton>
+      <div className="p-5">
+        <h2 className="font-display text-xl">Remove it from Nostr?</h2>
+        <p className="mt-2 text-sm text-bone/80">
+          The playlist and its feed stay here. A delete, signed with your key, goes to the relays. Most Nostr apps then stop showing it; an app that already has it can keep a copy.
+        </p>
+        <div className="mt-4 flex gap-2">
+          <button type="button" className="btn-ghost btn-compact" onClick={() => setConfirmRemove(null)}>CANCEL</button>
+          <button type="button" className="btn-bolt btn-compact" onClick={() => {
+            const id = confirmRemove;
+            setConfirmRemove(null);
+            void dropNostrCopy(id, { removeOnly: true, unread: 'delete' });
+          }}>REMOVE</button>
+        </div>
+      </div>
+    </ModalShell>
   ) : null;
 
   if (deleted) {
@@ -1019,6 +1195,7 @@ export function PlaylistMaker() {
     return (
       <>
       {mirrorLine}
+      {removeDialog}
       {lateAdd && <p role="status" className="mb-4 max-w-xl text-sm leading-relaxed text-bone/80" data-album-late>{lateAdd}</p>}
       {lateAdds > 0 && (
         <p role="status" className="mb-4 max-w-xl text-sm leading-relaxed text-bone/80" data-testid="late-adds">
@@ -1193,8 +1370,8 @@ export function PlaylistMaker() {
           <fieldset className="mb-3" data-testid="publish-as">
             <legend className="text-[11px] uppercase tracking-widest text-muted">Publish as</legend>
             {([
-              ['both', 'RSS feed and Nostr', 'Podcast apps follow the feed, and Nostr apps read the same playlist.'],
-              ['nostr', 'Nostr only', 'No feed. The playlist lives on Nostr relays, and podcast apps cannot follow it.'],
+              ['rss', 'RSS feed', 'Podcast apps follow the feed. The box below also sends it to Nostr.'],
+              ['nostr', 'Nostr only', 'No feed. The playlist lives on Nostr relays, signed with your key, and podcast apps cannot follow it.'],
             ] as const).map(([value, label, help]) => (
               <label key={value} className="mt-2 flex min-h-[24px] cursor-pointer items-start gap-2 text-sm">
                 <input type="radio" name="publish-as" value={value} checked={target === value} onChange={() => setTarget(value)} className="mt-1 h-4 w-4 accent-bolt" />
@@ -1203,11 +1380,28 @@ export function PlaylistMaker() {
             ))}
           </fieldset>
         )}
-        {NOSTR_PLAYLISTS_ON && identity && editingId && signAs === 'account' && (
-          <p className="mb-3 text-xs text-muted" data-testid="nostr-copy-note">
-            SAVE also sends this playlist&apos;s Nostr copy. A change made to that copy in another app is replaced.
+        {/* "Also send to Nostr" (Chad, 2026-12-20): off until the account ticks it, then it
+            stays ticked for every next playlist. The switch on "Posting to Nostr" is the
+            same value. The save on this site works either way. */}
+        {boxShown && (
+          <label className="mb-3 flex min-h-[24px] cursor-pointer items-start gap-2 text-sm" data-testid="nostr-send">
+            <input type="checkbox" checked={sendOn} onChange={(e) => setSendOn(e.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-nostr" />
+            <span>Also send to Nostr
+              <span className="block text-xs text-muted">
+                {sendOn ? NOSTR_SEND.sends : 'Off: it is saved on this site only.'}
+                {sendVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
+              </span>
+            </span>
+          </label>
+        )}
+        {boxShown && editingId && (entryHere === 'on-nostr' || (entryHere === 'unknown' && !sendOn)) && (
+          <p className="mb-3 text-xs text-muted" data-testid="nostr-entry" data-state={entryHere}>
+            {entryHere === 'unknown'
+              ? 'Not every relay answered, so we could not check if this playlist is on Nostr already.'
+              : <>This playlist is on Nostr already. {sendOn ? 'SAVE updates its entry there.' : 'With the box off, SAVE does not change its entry there.'} {removeBtn(editingId)}</>}
           </p>
         )}
+        {!published && !deleted && mirrorLine}
         {nostrEdit && (
           <p className="mb-3 text-xs text-muted" data-testid="nostr-only-note">This playlist is on Nostr only. It has no RSS feed.</p>
         )}
@@ -1304,6 +1498,7 @@ export function PlaylistMaker() {
           unsaved={unsaved}
           onClose={() => setAddOpen(false)}
           onAddAlbum={addAlbum}
+          onRemove={removeSongs}
           onLate={setLateAdd}
           onAdd={(song, label) => {
             setDirty(true);
@@ -1313,6 +1508,7 @@ export function PlaylistMaker() {
         />
       )}
 
+      {removeDialog}
       {confirmDelete && (
         <ModalShell onClose={() => setConfirmDelete(false)} label="Delete this playlist" className="w-full max-w-sm" closeButton>
           <div className="p-5">
@@ -1321,6 +1517,9 @@ export function PlaylistMaker() {
               {nostrEdit
                 ? 'A delete goes to the relays. Most apps then stop showing it; an app that already has it can keep a copy.'
                 : 'Its feed address stops working. This cannot be undone.'}
+              {/* Said BEFORE the press: the delete of the entry is signed with the user's key. */}
+              {!nostrEdit && NOSTR_SEND.offered && identity && signAs === 'account'
+                && ' If it is on Nostr, a delete signed with your key goes there too.'}
             </p>
             <div className="mt-4 flex gap-2">
               <button type="button" className="btn-ghost btn-compact" onClick={() => setConfirmDelete(false)}>CANCEL</button>
