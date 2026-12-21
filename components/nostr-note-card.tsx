@@ -449,7 +449,9 @@ function NoteCardImpl({
     if (!identity) return;
     const ok = await confirm({
       title: `Mute ${name}?`,
-      body: <p>Their notes won&apos;t appear in your feed. You can unmute from the account menu.</p>,
+      // Said before the press: a mute updates the account's mute list on Nostr (kind 10000),
+      // signed with the user's key (docs/nostr.md, "What this app signs, and who asked").
+      body: <p>Their notes won&apos;t appear in your feed. Your mute list on Nostr is updated too, signed with your key. You can unmute from the account menu.</p>,
       confirmLabel: 'Mute',
     });
     if (!ok) return;

@@ -59,7 +59,7 @@ const ITEM = 'https://bowlafterbowl.com/episodes/episode-456/';
 const draft = (o = {}) => ({
   feedGuid: FEED, itemGuid: ITEM, enclosureUrl: 'https://cdn.example.com/other-show.mp3',
   durationSec: 3600, startSec: 61, endSec: 95.5, title: 'e2e clip', visibility: 'public', ownerName: 'e2e',
-  snapshot: { episodeTitle: 'Words the show never said', showTitle: 'Not this show', transcript: 'a made-up quote' },
+  snapshot: { episodeTitle: 'Words the show never said', showTitle: 'Not this show', transcript: 'a made-up quote', feedUrl: 'https://spoof.example.com/rss' },
   ...o,
 });
 
@@ -70,9 +70,14 @@ if (process.argv.includes('--off')) {
     ['GET', `/api/clips?item=x`], ['POST', '/api/clips', { draft: draft() }],
     ['GET', '/api/clips/abcdefghij'], ['PUT', '/api/clips/abcdefghij', { patch: {} }], ['DELETE', '/api/clips/abcdefghij'],
     ['GET', '/api/clips/admin'], ['POST', '/api/clips/admin', { action: 'delete', id: 'abcdefghij' }],
+    ['POST', '/api/clips/drop'],
   ]) {
     const r = await call(m, p, { sk, body });
     check(`${m} ${p} → 404 with the switch off`, r.status === 404, show(r));
+  }
+  for (const path of ['/clips', '/feeds/clips.xml']) {
+    const res = await fetch(`${APP}${path}`, { headers: { 'x-real-ip': nextIp() } });
+    check(`${path} → 404 with the switch off`, res.status === 404, `status ${res.status}`);
   }
   const page = await fetch(`${APP}/clip/abcdefghij`, { headers: { 'x-real-ip': nextIp() } });
   check('/clip/<id> → 404 with the switch off', page.status === 404, `status ${page.status}`);
@@ -126,6 +131,7 @@ check('GET one → the stored fields', r.status === 200 && r.body?.clip?.startSe
   check('the stored titles are Podcast Index\'s, not the request\'s', /456/.test(c.snapshot?.episodeTitle ?? '')
     && /Bowl After Bowl/i.test(c.snapshot?.showTitle ?? '') && !JSON.stringify(c).includes('never said'), show(r));
   check('the stored enclosure is Podcast Index\'s', !!c.enclosureUrl && !c.enclosureUrl.includes('other-show'), c.enclosureUrl);
+  check('the stored feed address is Podcast Index\'s, not the request\'s', /^https?:/.test(c.snapshot?.feedUrl ?? '') && !c.snapshot.feedUrl.includes('spoof'), c.snapshot?.feedUrl);
   check('no transcript text is stored', !!c.id && !c.snapshot?.transcript && !JSON.stringify(c).includes('made-up quote'), show(r));
   check('the Podcast Index ids come from the index', Number.isSafeInteger(c.feedId) && Number.isSafeInteger(c.itemId), show(r));
 }
@@ -153,7 +159,51 @@ check('...with fresh: never cached, and the same clips', (r.headers?.get('cache-
 r = await call('GET', '/api/clips?recent=1');
 const recentIds = (r.body?.clips ?? []).map((c) => c.id);
 check('recent list has both clips', r.status === 200 && recentIds.includes(id) && recentIds.includes(linkId), show(r));
-check('the recent list is never cached', (r.headers?.get('cache-control') ?? '').includes('no-store'));
+// Public and read by everyone who opens /clips, so the CDN keeps it too, with the clips' tag: every
+// write drops it (lib/community/clip-cdn.ts; a local server has no CDN, so the drop is `off` here).
+check('the recent list is CDN-cached with the clips tag', /s-maxage=900/.test(r.headers?.get('cache-control') ?? '')
+  && r.headers?.get('vercel-cache-tag') === 'community-clips', r.headers?.get('cache-control'));
+check('...and says whether more follows', typeof r.body?.more === 'boolean', show(r));
+r = await call('GET', '/api/clips?recent=1&fresh=1');
+check('...with fresh: never cached', (r.headers?.get('cache-control') ?? '').includes('no-store'));
+r = await call('GET', `/api/clips?recent=1&before=${recentIds[0]}`);
+check('`before` starts after that clip', r.status === 200 && JSON.stringify((r.body?.clips ?? []).slice(0, recentIds.length - 1).map((c) => c.id))
+  === JSON.stringify(recentIds.slice(1, 50)), show(r));
+r = await call('GET', `/api/clips?recent=1&before=${encodeURIComponent("x' or 1=1")}`);
+check('a malformed `before` → 400', r.status === 400, show(r));
+
+// ── The public feed of every clip ────────────────────────────────────────────
+const readFeed = async (path = '/feeds/clips.xml') => {
+  const res = await fetch(`${APP}${path}`, { headers: { 'x-real-ip': nextIp() }, redirect: 'manual' });
+  return { status: res.status, headers: res.headers, text: await res.text() };
+};
+const itemOf = (xml, clipId) => xml.split('<item>').slice(1).find((x) => x.includes(`/clip/${clipId}</guid>`)) ?? '';
+{
+  let f = await readFeed();
+  const it = itemOf(f.text, id);
+  check('the feed answers RSS with the clip', f.status === 200 && /application\/rss\+xml/.test(f.headers.get('content-type') ?? '') && !!it, f.text.slice(0, 300));
+  check('...names the show, the episode and the maker', /Bowl After Bowl/i.test(it) && it.includes(`itemGuid="${ITEM}"`) && it.includes(`feedGuid="${FEED}"`)
+    && it.includes('<itunes:author>e2e</itunes:author>') && it.includes(npubEncode(getPublicKey(owner))), it);
+  check('...the times', it.includes('startTime="61" duration="34.5"') && it.includes('#t=61,95.5'), it);
+  check('...and the show\'s own feed address, read from Podcast Index', /<source url="https?:\/\//.test(it), it);
+  check('...and no address the request made up', !f.text.includes('spoof.example.com') && !f.text.includes('other-show'));
+  check('every address in it is on the Buddy site', f.text.includes('rel="self"') && !/localhost|127\.0\.0\.1/.test(f.text));
+  check('it is CDN-cached with the clips tag', f.headers.get('vercel-cache-tag') === 'community-clips'
+    && /max-age=3600/.test(f.headers.get('vercel-cdn-cache-control') ?? ''), JSON.stringify([...f.headers]));
+  f = await readFeed('/feeds/clips.xml?n=1');
+  check('a query moves to the bare address', f.status === 301 && f.headers.get('location') === `${APP}/feeds/clips.xml`, `${f.status} ${f.headers.get('location')}`);
+}
+r = await call('POST', '/api/clips/drop');
+check('the drop route answers 204', r.status === 204, show(r));
+r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { hideName: true } });
+check('"hide my name" → 200', r.status === 200, show(r));
+{
+  const it = itemOf((await readFeed()).text, id);
+  check('a hidden name leaves the feed: no name, no key, the clip stays', !!it && !it.includes('itunes:author')
+    && !it.includes(npubEncode(getPublicKey(owner))) && !/Clipped by/.test(it), it);
+}
+r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { hideName: false } });
+check('...and comes back when shown again', r.status === 200 && itemOf((await readFeed()).text, id).includes('<itunes:author>e2e'), show(r));
 
 r = await call('GET', '/api/clips');
 check('list with no item or feed → 400', r.status === 400, show(r));
@@ -194,6 +244,7 @@ check('a banned owner\'s clip → 404 by its id', r.status === 404, show(r));
 }
 r = await call('GET', '/api/clips?recent=1');
 check('a banned owner\'s clip leaves the lists', !(r.body?.clips ?? []).some((c) => c.id === id), show(r));
+check('...and the feed', !itemOf((await readFeed()).text, id));
 r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { patch } });
 check('a banned owner cannot edit → 403', r.status === 403, show(r));
 r = await call('POST', '/api/community-playlists/admin', { sk: ADMIN_SK, body: { action: 'unban', pubkey: getPublicKey(owner) } });
@@ -216,6 +267,9 @@ r = await call('PUT', `/api/clips/${id}`, { sk: owner, body: { patch } });
 check('PUT on a deleted clip → 410', r.status === 410, show(r));
 r = await call('GET', `/api/clips?item=${encodeURIComponent(ITEM)}`);
 check('a deleted clip leaves the list', r.status === 200 && !(r.body?.clips ?? []).some((c) => c.id === id), show(r));
+check('...and the feed', !itemOf((await readFeed()).text, id));
+r = await call('GET', `/api/clips?recent=1&before=${id}`);
+check('a deleted clip still marks its place for `before`', r.status === 200 && (r.body?.clips ?? []).every((c) => c.id !== id && c.id !== linkId), show(r));
 
 r = await call('DELETE', `/api/clips/${linkId}`, { sk: ADMIN_SK });
 check('admin DELETE → 200', r.status === 200, show(r));
