@@ -12,7 +12,8 @@
 //
 // Two halves, both read from the route's SOURCE, so the check needs no build:
 //
-//   1. every address written `${o}/…` or `${COMMUNITY_FEED_ORIGIN}/…` names a
+//   1. every address written `${o}/…`, `${COMMUNITY_FEED_ORIGIN}/…` or
+//      `${CLIP_LINK_ORIGIN}/…` names a
 //      page or route under app/ (scripts/nav-landing.mjs's `routeMatcher`, the
 //      one `check:landing` uses). A `<placeholder>` counts as one dynamic
 //      segment, so `/npub/<npub>` needs `app/npub/[npub]/`;
@@ -45,7 +46,7 @@ const ok = (label, cond) => {
 /** The addresses the route's text names, as paths with `<…>` turned into a hole. */
 export function namedPaths(text) {
   const out = new Set();
-  for (const m of text.matchAll(/\$\{(?:o|COMMUNITY_FEED_ORIGIN)\}(\/(?:<[^>]*>|[^\s`)'"\\<])*)/g)) {
+  for (const m of text.matchAll(/\$\{(?:o|COMMUNITY_FEED_ORIGIN|CLIP_LINK_ORIGIN)\}(\/(?:<[^>]*>|[^\s`)'"\\<])*)/g)) {
     out.add(m[1].replace(/<[^>]*>/g, HOLE));
   }
   return [...out];

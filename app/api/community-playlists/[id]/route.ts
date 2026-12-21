@@ -6,7 +6,7 @@ import { notifyPodcastIndexAfter } from '@/lib/community/pi-notify';
 import { requestPlaylistArchiveAfter } from '@/lib/community/archive-notify';
 import { dropCommunityFeedCopies } from '@/lib/community/feed-cdn';
 import {
-  cleanMakerLn, validatePlaylistDraft, withIndexFeedUrls, MAX_PLAYLIST_BODY_BYTES, type DraftProblem, type ArtRefusal, type PlaylistSong,
+  cleanMakerLn, sameFeedContent, validatePlaylistDraft, withIndexFeedUrls, MAX_PLAYLIST_BODY_BYTES, type DraftProblem, type ArtRefusal, type PlaylistSong,
 } from '@/lib/community/rules';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { cleanText } from '@/lib/community/clean-text';
@@ -127,7 +127,9 @@ export async function PUT(req: Request, ctx: Ctx) {
     // those 10 minutes its podping goes late, when they end.
     notifyPodcastIndexAfter(id, 'publish');
     requestPlaylistArchiveAfter();
-    return NextResponse.json({ playlist: out }, { headers: NO_STORE });
+    // `changed`: whether the feed now says something else (`sameFeedContent`). The
+    // maker sends a kind 32333 pointer only for a change (lib/nostr/playlists.ts).
+    return NextResponse.json({ playlist: out, changed: !sameFeedContent(cur, out) }, { headers: NO_STORE });
   }, 'could not save the playlist');
 }
 

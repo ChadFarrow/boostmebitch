@@ -293,6 +293,16 @@ body's head looks like RSS (`<rss` or `<channel`), and the GUIDs and http(s)
 addresses of a `<podcast:podroll>` block in it (`cleanPodroll`: UUIDs only, 50 at
 most). It reads at most 512 KB, stops at the first `<item`, and gives up at 8 s.
 
+**`/api/nostr/playlist-trust` (the kind 32333 pointer, 2026-12-16) is a sixth read,
+and the caller picks the URL.** Anyone can sign a pointer whose `r` names any
+address, so the route reads it like an OPML link: `safeFetch`, `https` only, 8 s,
+4 MB (`lib/playlist-trust.ts`). A redirect to plain `http` makes the feed
+unreadable, because a body that crossed in clear text can name any key. What a
+successful rebind would buy is one word: `trusted`, `refused`, `unreadable` or
+`deleted`, from the channel's `<podcast:txt>` keys, GUID and medium. No byte of
+the body comes back. A feed this app serves is read from the store, not the
+network.
+
 ## Rules CLAUDE.md states in one clause: the rest of the reasoning
 
 - **An `nsec` in a box whose text leaves the device.** The refusal is rendered, never silent, because the retype is as dangerous as the first paste. The boxes that send text to a third party are the search box (`parseNpubInput` returns `null` for a secret key and for junk, so `fetch('/api/search?q=<nsec>')` reached our server logs and then Podcast Index) and the GIF search (GIPHY, nostr.build).
