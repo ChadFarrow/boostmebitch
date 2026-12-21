@@ -36,6 +36,16 @@ export function streamHostPubkey(stream: NostrLiveStream): string {
 }
 
 /**
+ * The key that a BLOCK on this broadcast is about. The host, but only when the
+ * event speaks for them: with standing `other`, anybody can write a stranger's
+ * key in the `p` tag, and a block would put that stranger in the viewer's signed
+ * mute list and leave the author of the broadcast alone.
+ */
+export function streamBlockKey(stream: Pick<NostrLiveStream, 'pubkey' | 'hostPubkey' | 'hostStanding'>): string {
+  return stream.hostStanding === 'other' ? stream.pubkey : stream.hostPubkey;
+}
+
+/**
  * The SHARE link for a Nostr broadcast: the PERMANENT per-host `/live/<npub>`,
  * never the per-broadcast `/stream/<naddr>`, so one URL stays valid across
  * broadcasts (each gets a fresh dTag). `hostPubkey` must be the HOST's

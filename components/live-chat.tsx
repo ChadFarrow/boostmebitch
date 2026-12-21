@@ -10,6 +10,7 @@ import { useApp } from '@/lib/store';
 import { getErrorMessage } from '@/lib/util';
 import { fmtClock, mentionedPubkeys, renderNostrText } from '@/lib/format';
 import { Avatar } from './avatar';
+import { BlockButton } from './block-button';
 import { MessageInput } from './message-input';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 
@@ -90,6 +91,14 @@ const ChatRow = memo(function ChatRow({
         </span>
         {content}
       </div>
+      {/* A column of its own, so no message text runs under it. */}
+      <BlockButton
+        pubkey={pubkey}
+        name={authorName(profile, pubkey)}
+        className="shrink-0 self-start h-6 w-6 text-center text-muted hover:text-stop"
+      >
+        <span aria-hidden>⊖</span>
+      </BlockButton>
     </div>
   );
 });

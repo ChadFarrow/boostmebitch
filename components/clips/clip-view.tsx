@@ -15,6 +15,9 @@ import { openInOtherBrand } from '@/lib/clip-links';
 import type { Episode, Podcast } from '@/lib/types';
 import { ClipMaker, useClipMakers } from './clip-maker';
 import { ClipZap } from './clip-zap';
+import { BlockButton, BlockedNotice } from '@/components/block-button';
+import { makerCredit } from '@/lib/community/clip-rules';
+import { useBlocked } from '@/lib/use-blocked';
 
 /** Off by more than this, the episode's audio changed since the clip was made (an ad swap). */
 const DURATION_DRIFT_SEC = 2;
@@ -47,6 +50,12 @@ export function clipDrifted(clip: Pick<StoredClip, 'durationSec'>, episode: Epis
 }
 
 export function ClipView({ clip }: { clip: StoredClip }) {
+  const blocked = useBlocked(clip.ownerPubkey);
+  if (blocked) return <BlockedNotice pubkey={clip.ownerPubkey}>You blocked the person who made this clip.</BlockedNotice>;
+  return <ClipPage clip={clip} />;
+}
+
+function ClipPage({ clip }: { clip: StoredClip }) {
   const resolved = useClipEpisode(clip);
   const playClip = useApp((s) => s.playClip);
   const togglePlay = useApp((s) => s.togglePlay);
@@ -161,6 +170,12 @@ export function ClipView({ clip }: { clip: StoredClip }) {
           <p className="text-sm text-muted break-words" data-clip-credit>
             <ClipMaker clip={clip} profiles={makers} link />
           </p>
+          {/* Nothing for a maker who hid their name: that clip carries no key. */}
+          <BlockButton
+            pubkey={clip.ownerPubkey}
+            name={makerCredit(makers?.get(clip.ownerPubkey), clip.ownerName)?.name ?? 'this clip’s maker'}
+            className="self-start min-h-11 sm:min-h-6 text-xs text-muted hover:text-stop"
+          />
         </div>
       </div>
 
