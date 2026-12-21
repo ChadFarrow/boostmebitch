@@ -61,6 +61,9 @@
 //      list that states public: nothing goes out as a tag, and the list ends up
 //      encrypted. "Just stop syncing": the setting stays "Not on Nostr", also
 //      with an older settings backup that says Public.
+//  16. "move them into my public list" moves what its confirmation counted and
+//      nothing else: not a private favorite that only this device holds, not one
+//      that another app encrypted meanwhile, and not after a later "Not on Nostr".
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
@@ -125,6 +128,7 @@ let signFails = false; // §8: the signer denies the list
 const calls = [];
 let decryptFails = false;
 let decryptHoldMs = 0; // §11: the signer waits for its user
+let signHoldMs = 0; // §16: the same, for a signature
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
   if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
@@ -134,6 +138,7 @@ page.on(async (m) => {
   try {
     if (fn === 'getPublicKey') out = pk;
     else if (fn === 'signEvent') {
+      if (signHoldMs) await wait(signHoldMs);
       if (signFails) throw new Error('user rejected');
       out = finalizeEvent(args[0], sk);
     }
@@ -1079,6 +1084,109 @@ if (runs(15)) {
   check('...nothing goes out', published.length, before);
   check('...and the four stay on this device', await cachedFeeds(), 4);
   decryptHoldMs = 0;
+}
+
+// ---------------------------------------------------------------------------
+if (runs(16)) {
+  console.log('\n--- 16. "move them into my public list" moves what it counted ---');
+  const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length)).sort();
+  const FOUR = FEEDS.slice(0, 4);
+  const [FIFTH, OTHERS, SIXTH] = [FEEDS[4], uuid(8), uuid(9)];
+  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
+  const list = (mode, priv, at, pub = []) => seed({ tags: [['alt', LIST_ALT], ['visibility', mode], ...pub.map((f) => ['i', `podcast:guid:${f}`])], privateTags: privateList(priv), createdAt: at });
+  const TITLED = JSON.stringify(JSON.stringify({ [FIFTH]: { id: 0, podcastGuid: FIFTH, title: 'The Fifth', addedAt: 1 } }));
+  const fresh = async (extra) => {
+    for (const [id, e] of events) if (e.kind === 30078) events.delete(id);
+    await send('Page.navigate', { url: APP }); await wait(1000);
+    await js(bootstrap(extra));
+  };
+  /** The ♡ of a public show: the nearest one to its title. */
+  const FIFTH_HEART = `[...document.querySelectorAll('[aria-label^="Unfavorite"]')].map((h) => {
+    let [n, up] = [h, 0]; while (n && !n.textContent.includes('The Fifth')) { n = n.parentElement; up += 1; }
+    return [up, h]; }).sort((a, b) => a[0] - b[0])[0]?.[1]`;
+  /** Open the window, look, and stop at the confirmation. */
+  const look = async (n) => {
+    await until(`!!document.querySelector('[data-fav-settings-open]')`, 20000);
+    await js(`document.querySelector('[data-fav-settings-open]').click()`);
+    await until(`!!(${B('/check private favorites/')})`, 15000);
+    await js(`${B('/check private favorites/')}?.click()`);
+    await until(`!!(${B('/^move them into my public list$/')})`, 20000);
+    await js(`${B('/^move them into my public list$/')}?.click()`);
+    check(`the confirmation says ${n}`, await until(`/publish ${n}\\s+favorites as public tags/.test(document.body.innerText)`, 5000), true);
+  };
+
+  // Five opened from a private list. Another writer states it public, and one of
+  // the five is on neither half: the notice promises that it is not put there.
+  await fresh();
+  list('private', FEEDS, now() - 900);
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  check('the device claims five, privately', await untilAsync(async () => (await privateClaims()) === 5, 20000), true);
+  await wait(3000);
+  list('public', FOUR, now() - 890);
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  check('the notice asks about one', await untilAsync(async () => /\b1 private favorite\b/.test((await notice()) ?? ''), 25000), true);
+  let before = published.length;
+  await look(4);
+  await js(`${B('/^move$/')}.click()`);
+  check('"move": the window names the one it did not count',
+    await until(`/also holds a private favorite that is not in the\\s+list above/.test(document.body.innerText)`, 15000), true);
+  await wait(3000);
+  check('...nothing went out', published.length, before);
+  check('...the notice still asks about one', /\b1 private favorite\b/.test((await notice()) ?? ''), true);
+  check('...and all five are here', await cachedFeeds(), 5);
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  check('...after a reload too', await untilAsync(async () => /\b1 private favorite\b/.test((await notice()) ?? ''), 25000), true);
+  await wait(3000);
+  check('...and the fifth is in no tag', published.slice(before).flatMap((e) => guids(e.tags)).includes(FIFTH), false);
+
+  // Another app encrypts one more between the look and the press.
+  await fresh();
+  list('public', FOUR, now() - 600);
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  await wait(6000);
+  before = published.length;
+  await look(4);
+  list('public', [...FOUR, OTHERS], now() - 590);
+  await js(`${B('/^move$/')}.click()`);
+  check('one more is encrypted meanwhile: the move goes out', await untilAsync(async () => published.length > before, 15000), true);
+  check('...with the four it counted', guids(latest().tags), FOUR);
+  check('...the other one stays encrypted', guids(privateTagsOf(latest())), [OTHERS]);
+  check('...and the window says that the half is not empty', await until(`/the encrypted half is not empty/.test(document.body.innerText)`, 8000), true);
+
+  // "Not on Nostr" comes after "move", first while the move waits for the signer,
+  // then while it waits in the queue behind a heart that does.
+  for (const queued of [false, true]) {
+    await fresh(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${TITLED});`);
+    list('public', FOUR, now() - (queued ? 300 : 400), [FIFTH, SIXTH]);
+    await send('Page.navigate', { url: `${APP}/favorites` });
+    await wait(6000);
+    await look(6);
+    before = published.length;
+    calls.length = 0;
+    if (queued) {
+      signHoldMs = 9000;
+      await js(`${FIFTH_HEART}.click()`);
+      check('a heart waits for the signer', await untilAsync(async () => calls.includes('signEvent'), 15000), true);
+    } else {
+      list('public', FOUR, now() - 390, [FIFTH, SIXTH, OTHERS]);
+      decryptHoldMs = 9000;
+    }
+    await js(`${B('/^move$/')}.click()`);
+    if (!queued) check('the move waits for the signer', await untilAsync(async () => calls.includes('nip44.decrypt'), 15000), true);
+    const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
+    await js(`${TRIGGER}.click()`);
+    await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr').click()`);
+    await until(`document.querySelectorAll('input[name="fav-withdraw"]').length === 2`, 5000);
+    await js(`document.querySelectorAll('input[name="fav-withdraw"]')[1].click()`);
+    await js(`${B('/^Switch$/')}.click()`);
+    check('..."Not on Nostr" is the later answer', await untilAsync(async () => (await storedMode()) === 'off', 4000), true);
+    check('...given before the signer answered', published.length, before);
+    [decryptHoldMs, signHoldMs] = [0, 0];
+    check('...the window says that nothing was merged', await until(`/The merge was not published/.test(document.body.innerText)`, 20000), true);
+    await wait(3000);
+    check('...none of the four is in a tag', published.slice(before).flatMap((e) => guids(e.tags)).filter((g) => FOUR.includes(g)), []);
+    check('...and the setting is still "Not on Nostr"', await storedMode(), 'off');
+  }
 }
 
 relay.close?.();

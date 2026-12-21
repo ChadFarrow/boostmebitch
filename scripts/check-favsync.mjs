@@ -56,6 +56,7 @@ import {
   claimsHeldHere,
   privateStillHere,
   splitKnownPrivate,
+  unansweredPublic,
   withHeldPrivate,
   withReplacedPrivate,
   withdrawalClaims,
@@ -3631,6 +3632,20 @@ section('An emptied private half does not delete what this device still holds');
   check('...and nothing is, with no private claim', split(none), [5, 0]);
   const mixed = splitKnownPrivate(groupLocalFavorites([...held5, { id: showId(F_POD) }]), baseline, [['i', showId(F_POD)]]).open;
   check('...a public show keeps its group, without the private episodes', mixed.groups.map((g) => [g.feedGuid, g.favorited, g.itemGuids.length]), [[F_POD, true, 0]]);
+
+  // The last look at the tags themselves, whatever rule let them through.
+  const fiveTags = moved.filter((t) => t[0] === 'i');
+  const known5 = [...claimed.feeds, ...claimed.items];
+  const loud = (o) => unansweredPublic({ tags: fiveTags, readTags: [], known: known5, covered: [], ...o });
+  check('last check: five known as private, in the tags with no answer', loud(), 5);
+  check('...none is known as private', loud({ known: [] }), 0);
+  check('...the relay names one already', loud({ readTags: [fiveTags[0]] }), 4);
+  check('...the answer names four', loud({ covered: known5.slice(1) }), 1);
+  check('...the answer names all', loud({ covered: known5 }), 0);
+  check('...an episode in the older form, beneath its show', unansweredPublic({ tags: [['i', showId(F_POD)], ['i', itemId(I_A)]],
+    readTags: [['i', showId(F_POD)]], known: [`${showId(F_POD)}|${itemId(I_A)}`], covered: [] }), 1);
+  check('...the same item guid under another show is another entry', unansweredPublic({ tags: [['i', showId(F_NEW), itemId(I_A)]],
+    readTags: [], known: [`${showId(F_POD)}|${itemId(I_A)}`], covered: [] }), 0);
 
   // A row held with no show (`loose`): the claim, or the tag, can name one.
   const noShow = [{ id: itemId(I_A) }];

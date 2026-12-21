@@ -317,8 +317,13 @@ half was not opened, while a ♡ still publishes the public half and carries
 `content`. The planner's wipe guard counts the hidden entries, or taking off the
 last public favorite would read as an empty store. Only a press that answers
 "Public" moves a private half to public (`chosePublic`, `licensedPublic`): the
-dialog, and "move them into my public list", whose confirmation says so. **That is narrower than the
-spec, on purpose**: there, a writer that can read both halves converges toward the
+dialog, and "move them into my public list". The second answers only for the entries that its
+confirmation counted (`movePrivateToPublic`, `covers`): a private favorite that only this device
+holds is still a question, and one that another app encrypted meanwhile stays encrypted (§16).
+**The tags are read once more before the signature (`unansweredPublic`)**: a known-private entry
+that the relay did not name in public, and that no answer covers, holds the publish, whatever rule
+let it through. Each rule above closes one way in, and a new way in was found four times.
+**Moving only on a press is narrower than the spec, on purpose**: there, a writer that can read both halves converges toward the
 stated mode by itself, and this app did (a ♡ in a tab opened before another writer
 changed the tag published the whole encrypted half). Only a writer that breaks the
 spec leaves that state, an `i` tag cannot be taken back, and a move that waits for
@@ -330,6 +335,13 @@ the notice names is therefore the restore: with the old claims it was refused by
 a question that offers no restore there, or left the entries out (§8). A switch
 to Public publishes them, because that is what the dialog says. Nothing else
 does.
+
+**A later answer wins over a running cycle (`settingNow`).** A cycle reads the
+setting when it starts, and its read can wait for the signer for 30 s. "Not on
+Nostr", or Private under a public cycle, pressed in that time now stops it before
+the signature. The move into the public list published four private favorites
+after the user had stopped syncing (§16). "Also remove my entries" is the one
+cycle that this does not stop.
 
 **A press that the list overrules ends there.** `effectiveListMode` lets a stated
 mode win when the encrypted half did not open, so a press on Private over a list

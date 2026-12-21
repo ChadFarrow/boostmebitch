@@ -678,14 +678,16 @@ export function namedBy(claims: string[]): { feed: (id: string) => boolean; item
 }
 
 /** One half as claims: every entry on it, another writer's and the unplaced ones too. */
-function claimsOfTags(tags: string[][]): string[] {
-  return parseFavoritesList(tags).nodes.flatMap((node) => {
+export function claimsOfList(list: ParsedList): string[] {
+  return list.nodes.flatMap((node) => {
     if (node.t === 'loose') return entryIdentifier(node.loose.tag) ?? [];
     if (node.t === 'item') return itemClaim(itemId(node.item.itemGuid), node.item.feedGuid);
     const { feedGuid, itemGuids } = node.group;
     return [showId(feedGuid), ...itemGuids.map((g) => itemClaim(itemId(g), feedGuid))];
   });
 }
+
+const claimsOfTags = (tags: string[][]): string[] => claimsOfList(parseFavoritesList(tags));
 
 /** Everything `b` knows as private: claimed in the encrypted half, or marked. */
 export const knownPrivate = (b: FavoritesBaseline): string[] => [
@@ -767,6 +769,31 @@ export function privateStillHere(
     claimed.add(id).add(bareClaim(id));
   }
   return [...new Set(known)].filter((id) => holds(id) && !claimed.has(id));
+}
+
+/**
+ * THE LAST CHECK BEFORE A SIGNATURE: how many entries would turn up in the public
+ * half that are known as private, and that no answer covers?
+ *
+ * It looks at the tags that would be signed, not at how a cycle came to them.
+ * Each earlier rule closes one way in, and a new way in was found four times;
+ * a public tag cannot be taken back.
+ */
+export function unansweredPublic(input: {
+  tags: string[][];
+  readTags: string[][];
+  /** Claims, as in a baseline. */
+  known: string[];
+  /** The entries that the user answered "Public" for, as claims. */
+  covered: string[];
+}): number {
+  const [known, was, covered] = [input.known, claimsOfTags(input.readTags), input.covered].map(namedBy);
+  return claimsOfTags(input.tags).filter((claim) => {
+    const id = bareClaim(claim);
+    const show = id === claim ? undefined : claim.slice(SHOW_PREFIX.length, claim.length - id.length - CLAIM_SEP.length);
+    const names = (n: ReturnType<typeof namedBy>) => n.feed(claim) || n.item(id, show);
+    return names(known) && !names(was) && !names(covered);
+  }).length;
 }
 
 /**

@@ -171,6 +171,7 @@ export {
   serializeFavoritesCycle,
   storeFavoritesBaseline,
   markHeldPrivate,
+  movePrivateToPublic,
   syncFavoritesNow,
   syncFavoritesNowDetailed,
   withdrawThisDevice,

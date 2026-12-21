@@ -107,7 +107,7 @@ export function FavoritesSyncNotice() {
         busy={retrying}
         actions={[
           { label: 'keep them', run: () => keepFavoritesOnRelays(identity) },
-          { label: 'remove them', run: () => syncFavoritesNow(identity, undefined, undefined, removed) },
+          { label: 'remove them', run: () => syncFavoritesNow(identity, undefined, removed) },
         ]}
         setBusy={setRetrying}
       />

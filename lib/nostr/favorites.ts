@@ -13,6 +13,7 @@ import {
   FAVORITES_KIND,
   baselineHalf,
   claimsHeldHere,
+  claimsOfList,
   decodePrivateFavorites,
   encodePrivateFavorites,
   PRIVATE_PLAINTEXT_WARN,
@@ -23,7 +24,9 @@ import {
   nextCreatedAt,
   parseFavoritesList,
   planFavoritesPublish,
+  knownPrivate,
   splitKnownPrivate,
+  unansweredPublic,
   withdrawalClaims,
   withoutPrivateClaims,
   type FavoritesBaseline,
@@ -437,6 +440,11 @@ export interface SyncOptions {
    */
   mode?: FavoritesPrivacy;
   /**
+   * The setting as it is when it is asked. The read waits for the signer, up to
+   * 30 s on a bunker, and the user can answer again meanwhile.
+   */
+  settingNow?: () => FavoritesPrivacy | null;
+  /**
    * Is the user CHOOSING this mode right now, rather than it being the setting
    * this device happens to hold?
    *
@@ -447,6 +455,12 @@ export interface SyncOptions {
    * and a page load says nothing at all. See `effectiveListMode`.
    */
   userChose?: boolean;
+  /**
+   * The entries (as claims) that the answer "Public" covers, when a confirmation
+   * named them: "move them into my public list". Omitted, it covers everything
+   * this device holds, because that is what the privacy dialog says.
+   */
+  covers?: string[];
   /**
    * Whether the user asked for this, for the private half's decrypt. Passed
    * through to `fetchFavoritesList`; omitted, the private half is not decrypted
@@ -612,8 +626,9 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // NARROWER THAN THE SPEC, ON PURPOSE: there, a writer that can read both
   // halves converges toward the stated mode by itself. With that, a heart press
   // in a tab opened before another writer changed the tag published the whole
-  // encrypted half. A move that waits for a press loses nothing.
-  const licensedPublic = chosePublic && !read.privateUnreadable && (read.list.visibility === 'public' || stating === 'public');
+  // encrypted half. A move that waits for a press loses nothing. An answer that
+  // `covers` named entries folds nothing: what it did not name stays encrypted.
+  const licensedPublic = chosePublic && !opts.covers && !read.privateUnreadable && (read.list.visibility === 'public' || stating === 'public');
   // Every other public cycle leaves what is known as private out of the public
   // half, whether or not the encrypted one opened: see `splitKnownPrivate`.
   const split = mode === 'public' && !opts.withdraw && !chosePublic
@@ -632,7 +647,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // state the list public between the question and the press. And it is for
   // this cycle only, so a denied signature leaves the claims and the question.
   // A half that did not open keeps its claims: they may all still be in it.
-  const coversHeld = !opts.withdraw && !!(opts.userChose || (opts.restorePrivate && mode === 'private'));
+  const coversHeld = !opts.withdraw && !opts.covers && !!(opts.userChose || (opts.restorePrivate && mode === 'private'));
   const baseline = !coversHeld
     ? (opts.withdraw ? withdrawalClaims(trusted) : trusted)
     : read.privateUnreadable ? { ...trusted, privateHere: [] } : withoutPrivateClaims(trusted, all);
@@ -856,6 +871,29 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // the baseline — without it the first unfavorite on this device has nothing
     // to diff against and silently fails to propagate.
     opts.onSynced(claims);
+    return null;
+  }
+
+  // A LATER ANSWER WINS. The setting turned to "Not on Nostr", or to Private under
+  // a public cycle, while the read waited for the signer: nothing goes out.
+  const setting = opts.settingNow?.() ?? stored;
+  if (!opts.withdraw && setting !== stored && (setting === 'off' || (setting === 'private' && mode === 'public'))) {
+    console.warn(`[favorites] skipping publish — the setting changed to ${setting} while this cycle ran`);
+    return null;
+  }
+
+  // Whatever path led here: see `unansweredPublic`. When the answer names its
+  // entries, what the encrypted half of THIS read holds is private too: another
+  // device can have put one there since the confirmation counted them.
+  const unanswered = chosePublic && !opts.covers ? 0 : unansweredPublic({
+    tags: plan.tags,
+    readTags: read.tags,
+    known: [...knownPrivate(trusted), ...(opts.covers ? claimsOfList(read.privateList ?? EMPTY_PARSED) : [])],
+    covered: opts.covers ?? [],
+  });
+  if (unanswered > 0) {
+    opts.onDegraded?.('private-missing', { removed: unanswered, total: unanswered });
+    console.warn(`[favorites] HOLDING this publish — ${unanswered} private favorite(s) would become public tags with no answer for them.`);
     return null;
   }
 

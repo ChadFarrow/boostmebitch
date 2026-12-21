@@ -367,6 +367,7 @@ function cycleOptionsFor(
     // before that — so treating it as 'public' here only affects the paths that
     // have already established one.
     mode: mode ?? 'public',
+    settingNow: () => favoritesMode(identity.npub),
     // Only a real answer may state or change the list's `visibility`. Every
     // background cycle and every heart toggle leaves this false, which is what
     // stops one app's standing setting overruling the app the user last
@@ -489,11 +490,10 @@ export function requestFavoritesSync(identity: NostrIdentity | null | undefined)
 export function syncFavoritesNow(
   identity: NostrIdentity,
   purpose?: DecryptPurpose,
-  answer?: FavoritesAnswer,
   confirmRemoval?: number,
 ) {
   return serializeFavoritesCycle(() =>
-    syncFavorites(cycleOptionsFor(identity, purpose, answer, confirmRemoval)),
+    syncFavorites(cycleOptionsFor(identity, purpose, undefined, confirmRemoval)),
   );
 }
 
@@ -556,11 +556,25 @@ export function syncFavoritesNowDetailed(
   identity: NostrIdentity,
   purpose?: DecryptPurpose,
   answer?: FavoritesAnswer,
-  confirmRemoval?: number,
 ): Promise<FavoritesCycleOutcome> {
   return serializeFavoritesCycle(() =>
-    observeCycle(cycleOptionsFor(identity, purpose, answer, confirmRemoval), syncFavorites),
+    observeCycle(cycleOptionsFor(identity, purpose, answer), syncFavorites),
   );
+}
+
+/**
+ * "move them into my public list": the answer "Public" for the entries that the
+ * confirmation named, `named` as claims, and for no other.
+ *
+ * The setting must still be what it was at the press. The privacy control stays
+ * usable while this waits in the queue, and a later answer there wins.
+ */
+export function movePrivateToPublic(identity: NostrIdentity, named: string[]): Promise<FavoritesCycleOutcome> {
+  const before = favoritesMode(identity.npub);
+  return serializeFavoritesCycle(async () => {
+    if (before === 'off' || favoritesMode(identity.npub) !== before) return { kind: 'refused', reason: null };
+    return observeCycle({ ...cycleOptionsFor(identity, 'user-initiated', 'public'), covers: named }, syncFavorites);
+  });
 }
 
 /**
