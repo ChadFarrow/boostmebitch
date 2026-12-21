@@ -57,7 +57,7 @@
 // not mark one green without finding out which.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp, SEEN_WHATS_NEW, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
 const APP = process.env.BMB_APP ?? 'http://localhost:3000';
@@ -232,7 +232,7 @@ const pressPrivateTool = async () => (await openSettings(), js(`(() => {
 })()`));
 
 await send('Page.navigate', { url: APP }); await wait(2500);
-await js(`(() => { localStorage.clear();
+await js(`(() => { localStorage.clear(); ${SEEN_WHATS_NEW}
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`, `ws://127.0.0.1:${BAD_PORT}`]))});
   localStorage.setItem('bmb:fav_private_optin', '1');
   localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});

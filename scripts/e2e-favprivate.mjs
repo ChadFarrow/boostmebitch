@@ -42,7 +42,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp, SEEN_WHATS_NEW, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
@@ -137,7 +137,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 const t = checker();
 const check = (l, a, b) => t.equal(l, a, b);
 
-const bootstrap = (extra = '') => `(() => { localStorage.clear();
+const bootstrap = (extra = '') => `(() => { localStorage.clear(); ${SEEN_WHATS_NEW}
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
   localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
   localStorage.setItem('bmb:signer', 'nip07');
@@ -172,7 +172,10 @@ async function shots(name, el) {
       const fit = JSON.parse(await js(`(() => { const d = document.documentElement;
         if (${JSON.stringify(theme)} === 'light') d.setAttribute('data-theme', 'light'); else d.removeAttribute('data-theme');
         const n = ${el}; n?.scrollIntoView({ block: 'center' });
-        return JSON.stringify({ scroll: d.scrollWidth, client: d.clientWidth, buttons: [...(n?.querySelectorAll('button') ?? [])].map((b) => { const r = b.getBoundingClientRect(); return [b.textContent.trim(), Math.round(r.width), Math.round(r.height)]; }) }); })()`));
+        const r0 = n?.getBoundingClientRect();
+        const top = r0 && document.elementFromPoint(r0.left + r0.width / 2, r0.top + r0.height / 2);
+        return JSON.stringify({ seen: !!top && n.contains(top), scroll: d.scrollWidth, client: d.clientWidth, buttons: [...(n?.querySelectorAll('button') ?? [])].map((b) => { const r = b.getBoundingClientRect(); return [b.textContent.trim(), Math.round(r.width), Math.round(r.height)]; }) }); })()`));
+      check(`${name} ${size} ${theme}: nothing covers it`, fit.seen, true);
       check(`${name} ${size} ${theme}: no sideways scroll`, fit.scroll <= fit.client, true);
       check(`${name} ${size} ${theme}: buttons are at least 24x24 ${JSON.stringify(fit.buttons)}`, fit.buttons.every(([, w, h]) => w >= 24 && h >= 24), true);
       await wait(400);
