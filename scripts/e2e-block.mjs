@@ -409,6 +409,8 @@ try {
   t.ok('...and it stops', await p.until(`!(${plays})`, 5000));
   await p.go(claimed);
   t.ok('its address says that they are blocked, and carries UNBLOCK', await p.until(`!!document.querySelector('[data-blocked-notice="${MALLORY.pk}"]')`, 30000));
+  t.ok('…with the npub of the person that UNBLOCK takes off the list',
+    await p.js(`document.querySelector('[data-blocked-notice]').textContent.includes(${JSON.stringify(nip19.npubEncode(MALLORY.pk).slice(-6))})`));
   await p.go(`/live/${VICTIM.npub}`);
   await wait(9000);
   t.ok('/live/<the person they named> does not play it', !(await p.js(p.has(`claimed cast ${RUN}`))) && !(await p.js(plays)));

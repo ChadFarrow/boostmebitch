@@ -36,8 +36,7 @@ export function BlockHost() {
   const listOpen = useApp((s) => s.blockedOpen);
   const setListOpen = useApp((s) => s.setBlockedOpen);
 
-  // A broadcast of a blocked person stops: it would go on playing in the bar, and streaming
-  // sats would go on paying them. Only when the block or what plays changes, so ▶ still works.
+  // A broadcast of a blocked person stops: it would go on playing in the bar. Only when the block or what plays changes, so ▶ still works.
   const playing = useApp((s) => s.current?.episode);
   const blocked = useApp((s) => s.mutedPubkeys);
   useEffect(() => {

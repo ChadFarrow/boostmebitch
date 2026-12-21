@@ -1,5 +1,7 @@
 'use client';
 import type { ReactNode } from 'react';
+import { nip19 } from 'nostr-tools';
+import { shortNpub } from '@/lib/nostr';
 import { useApp } from '@/lib/store';
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -45,13 +47,17 @@ export function BlockButton({
 
 /**
  * What stands where a blocked person's own page, playlist, clip or stream was.
- * It says why the place is empty and carries the way back.
+ * It says why the place is empty and carries the way back. The short npub says whom
+ * UNBLOCK takes off the list: a broadcast can name a host who never confirmed it.
  */
 export function BlockedNotice({ pubkey, children }: { pubkey: string; children: ReactNode }) {
   const unmutePubkey = useApp((s) => s.unmutePubkey);
   return (
     <div className="card p-3 flex flex-wrap items-center gap-3 text-sm" data-blocked-notice={pubkey} role="status">
-      <p className="min-w-0 flex-1 basis-48 text-bone/80">{children}</p>
+      <p className="min-w-0 flex-1 basis-48 text-bone/80">
+        {children}
+        {HEX64.test(pubkey) && <span className="block mt-1 font-mono text-xs text-muted">{shortNpub(nip19.npubEncode(pubkey))}</span>}
+      </p>
       <button type="button" className="btn-ghost btn-compact" onClick={() => unmutePubkey(pubkey)}>UNBLOCK</button>
     </div>
   );
