@@ -391,7 +391,11 @@ tab still shows them, and its next ♡ would then read them as new public favori
 So a reader that asks what is PRIVATE uses `favoritesBaseline`, never
 `storage.favBaseline.get`: it adds the marks that this tab saw, for entries that it
 still holds and that no half claims. The other tab then asks its own question
-(§17). The same marks stay when `trustedBaseline` drops the claims, because the rows
+(§17). **The marks go to the disk with the rows**: a ♡ writes every row of its tab to
+the disk, so without the marks the next page load would read them as new. A store
+subscription in `favorites-sync.ts` does it for every change of the rows, the paint
+of the cached ones included, and `storeFavoritesBaseline` forgets a mark only when
+neither the tab nor the disk holds the entry. The same marks stay when `trustedBaseline` drops the claims, because the rows
 can be missing from the disk alone (a full store).
 
 **`withdrawThisDevice` answers `'nothing-there'` only with a list in hand that

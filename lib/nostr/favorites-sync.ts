@@ -196,7 +196,12 @@ export { unattendedDecryptOk, listDecryptOnLoadOk } from './signer';
  * slot for one, an `i` tag there being bare.
  */
 export function localFavoriteEntries(): FavoriteEntry[] {
-  const state = useApp.getState();
+  return entriesOf(useApp.getState());
+}
+
+type FavoriteRows = Pick<ReturnType<typeof useApp.getState>, 'favorites' | 'favoriteEpisodes'>;
+
+function entriesOf(rows: FavoriteRows): FavoriteEntry[] {
   const entries: FavoriteEntry[] = [];
   // `carried` entries are skipped, and this is the ONE place that decides it.
   // They live in the half this device does not write into and our baseline does
@@ -205,11 +210,11 @@ export function localFavoriteEntries(): FavoriteEntry[] {
   // next cycle — in public mode that is a private entry turned into a plaintext
   // `i` tag, which relays index and which cannot be taken back. See `carried`
   // in lib/types.ts.
-  for (const fav of Object.values(state.favorites)) {
+  for (const fav of Object.values(rows.favorites)) {
     if (fav.carried) continue;
     entries.push({ id: showId(fav.podcastGuid), medium: fav.medium });
   }
-  for (const ep of Object.values(state.favoriteEpisodes)) {
+  for (const ep of Object.values(rows.favoriteEpisodes)) {
     if (ep.carried) continue;
     entries.push({ id: itemId(ep.itemGuid), feedRef: ep.feedGuid, medium: ep.medium });
   }
@@ -225,8 +230,9 @@ export function localFavoriteList(): LocalList {
 const tabPrivate = new Map<string, string[]>();
 
 /**
- * The stored baseline, for every reader that asks what is PRIVATE: with the marks
- * that another tab cleared for entries that this one still holds.
+ * The stored baseline, for every reader that asks what is PRIVATE. The marks that
+ * another tab cleared for entries that this one still holds are put back, on the
+ * disk too: this tab's rows go there with its next change (see below).
  */
 export function favoritesBaseline(npub: string): FavoritesBaseline {
   const stored = storage.favBaseline.get(npub);
@@ -234,8 +240,21 @@ export function favoritesBaseline(npub: string): FavoritesBaseline {
   if (useApp.getState().identity?.npub !== npub) return stored;
   const seen = [...new Set([...(tabPrivate.get(npub) ?? []), ...knownPrivate(stored)])];
   tabPrivate.set(npub, seen);
-  return withTabMarks(stored, seen, localFavoriteList());
+  const marked = withTabMarks(stored, seen, localFavoriteList());
+  if (marked !== stored) storage.favBaseline.set(npub, marked);
+  return marked;
 }
+
+// THE MARKS GO TO THE DISK WITH THE ROWS. A change of the favorites writes all the
+// rows of this tab to the disk, where another tab can have cleared the marks; the
+// next page load would read those rows as new. Here, in one place, so that a ♡, a
+// paint, a REPLACE and an import cannot forget it. The paint of the cached rows
+// comes through here as well, so a tab knows its marks before the relays answer.
+useApp.subscribe((s, prev) => {
+  if (!s.identity) return;
+  if (s.favorites === prev.favorites && s.favoriteEpisodes === prev.favoriteEpisodes && s.identity === prev.identity) return;
+  favoritesBaseline(s.identity.npub);
+});
 
 /**
  * The stored baseline, or an empty one when it cannot be believed.
@@ -314,7 +333,13 @@ export function storeFavoritesBaseline(npub: string, next: FavoritesBaseline): v
   // so nothing is forgotten on its word.
   const ours = useApp.getState().identity?.npub === npub;
   const known = { ...previous, privateHere: [...(previous.privateHere ?? []), ...(next.privateHere ?? [])] };
-  const here = privateStillHere(known, next, ours ? localFavoriteList() : null);
+  // Held by this tab, or on the disk for the next load: another tab can have
+  // written those rows, and a removal can have failed to reach the disk.
+  const held = groupLocalFavorites([
+    ...localFavoriteEntries(),
+    ...entriesOf({ favorites: storage.favorites.get(npub), favoriteEpisodes: storage.favoriteEpisodes.get(npub) }),
+  ]);
+  const here = privateStillHere(known, next, ours ? held : null);
   const { feeds, items, privateFeeds, privateItems } = next;
   const stored = { feeds, items, privateFeeds, privateItems, ...(here.length > 0 ? { privateHere: here } : {}) };
   storage.favBaseline.set(npub, stored);
@@ -631,7 +656,11 @@ export function withdrawThisDevice(
     // nothing: `trustedBaseline` drops the claims of a device that caches no
     // favorites, and the cycle then finds nothing to remove.
     const claimed = baselineSawList(trustedBaseline(identity.npub));
-    const out = await observeCycle(cycleOptionsFor(identity, 'user-initiated'), withdrawFavorites);
+    const opts = cycleOptionsFor(identity, 'user-initiated');
+    // With the claims dropped, only the marks are left. Taking off those alone
+    // would report a part of the entries as all of them.
+    const dropped = !claimed && baselineSawList(storage.favBaseline.get(identity.npub));
+    const out = await observeCycle(dropped ? { ...opts, baseline: () => EMPTY_BASELINE } : opts, withdrawFavorites);
     // A list in hand that names none of our claims: another app took them off,
     // so the user has what the press asked for. NO list, or one relay's word
     // for it, never gets here: the planner refuses both on a device that saw

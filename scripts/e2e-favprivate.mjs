@@ -68,7 +68,9 @@
 //      two favorites, and an old row that names no show takes it from the list.
 //  17. Two tabs, and a sign-out in a running cycle. Another tab took the private
 //      entries and their marks off the disk while this tab still holds them: a ♡
-//      here asks its own question and puts none of them in a tag. And a user who
+//      here asks its own question and puts none of them in a tag, also after a
+//      reload, and in a tab that was opened with "Not on Nostr". With no rows on
+//      the disk, "Also remove my entries" removes nothing and says so. And a user who
 //      signs out while the signer holds a ♡'s read: the cycle stops there.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // The planner half of 1 is pinned in `check:favsync` too.
@@ -1259,23 +1261,59 @@ if (runs(17)) {
 
   // Another app made the list public without them. A second tab of this browser
   // read that, and "remove them here" there took them and their marks off the disk.
-  await opened(now() - 900);
-  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public'], ['i', `podcast:guid:${OTHER}`]], createdAt: now() - 800 });
-  await js(`(() => { const k = (n) => n + ':' + ${JSON.stringify(npub)};
+  const otherTab = () => js(`(() => { const k = (n) => n + ':' + ${JSON.stringify(npub)};
     localStorage.setItem(k('bmb:fav_privacy'), 'public');
     localStorage.setItem(k('bmb:favorites'), JSON.stringify({ ${JSON.stringify(OTHER)}: { id: 0, podcastGuid: ${JSON.stringify(OTHER)}, addedAt: 1 } }));
     localStorage.setItem(k('bmb:favbaseline'), JSON.stringify({ feeds: ['podcast:guid:${OTHER}'], items: [], privateFeeds: [], privateItems: [] }));
     return 1; })()`);
+  const wentPublic = (at) => seed({ tags: [['alt', LIST_ALT], ['visibility', 'public'], ['i', `podcast:guid:${OTHER}`]], createdAt: at });
+  await opened(now() - 900);
+  wentPublic(now() - 800);
+  await otherTab();
   let before = published.length;
   await js(`${HEART}.click()`);
   check('a heart in this tab: the notice asks about the other four', await untilAsync(async () => /\b4 private favorites\b/.test((await notice()) ?? ''), 20000), true);
   await wait(2000);
   const tagged = () => published.slice(before).flatMap((e) => guids(e.tags)).filter((g) => FEEDS.includes(g));
   check('...and none of the five is in a tag', tagged(), []);
+  // No answer, a reload: the rows are on the disk again, and their marks too.
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  check('a reload in place of an answer: the question comes back', await untilAsync(async () => /\b4 private favorites\b/.test((await notice()) ?? ''), 20000), true);
+  await wait(3000);
+  check('...and none of the five is in a tag', tagged(), []);
   check('"remove them here" is offered here too', await press('remove them here'), true);
   check('...it takes the four off this tab', await untilAsync(async () => (await cachedFeeds()) === 1, 15000), true);
   check('...the question is over', await untilAsync(async () => !/private favorite/.test((await notice()) ?? ''), 8000), true);
   check('...and still none of them is in a tag', tagged(), []);
+
+  // The same, in a tab that never read the list: it was opened with "Not on Nostr".
+  await opened(now() - 780);
+  await js(`localStorage.setItem('bmb:fav_privacy:' + ${JSON.stringify(npub)}, 'off')`);
+  await send('Page.navigate', { url: `${APP}/favorites` });
+  check('a tab opened with "Not on Nostr" shows the five', await until(`!!${HEART}`, 20000), true);
+  await wait(3000);
+  wentPublic(now() - 750);
+  await otherTab();
+  before = published.length;
+  await js(`${HEART}.click()`);
+  check('...a heart there asks about the other four', await untilAsync(async () => /\b4 private favorites\b/.test((await notice()) ?? ''), 20000), true);
+  await wait(2000);
+  check('...and none of the five is in a tag', tagged(), []);
+
+  // Another tab emptied the rows on the disk, so the claims cannot be trusted.
+  // "Also remove my entries" may then not take off a part and report all of them.
+  await opened(now() - 740);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private'], ['i', `podcast:guid:${OTHER}`]], privateTags: privateList(FEEDS), createdAt: now() - 730 });
+  await js(`(() => { const k = (n) => n + ':' + ${JSON.stringify(npub)};
+    const b = JSON.parse(localStorage.getItem(k('bmb:favbaseline')));
+    localStorage.setItem(k('bmb:favbaseline'), JSON.stringify({ ...b, feeds: ['podcast:guid:${OTHER}'] }));
+    localStorage.setItem(k('bmb:favorites'), '{}');
+    return 1; })()`);
+  before = published.length;
+  check('no rows on the disk: "Not on Nostr" is confirmed', await switchMode('Not on Nostr'), true);
+  check('...the dialog says that nothing was removed', await untilAsync(async () => /Could not remove your entries/.test((await js(`[...document.querySelectorAll('[role="dialog"]')].map((d) => d.textContent).join(' ')`)) ?? ''), 15000), true);
+  check('...the setting is unchanged', await js(`localStorage.getItem('bmb:fav_privacy:' + ${JSON.stringify(npub)})`), 'private');
+  check('...and nothing went out', published.length, before);
 
   // The signer holds the read of a heart's cycle, and the user signs out.
   await opened(now() - 700);
