@@ -46,6 +46,7 @@ export function MenuRowFrame({
   label,
   value,
   valueWarn = false,
+  note,
   trailing,
   muted = false,
   role,
@@ -61,6 +62,8 @@ export function MenuRowFrame({
   label: ReactNode;
   value?: ReactNode;
   valueWarn?: boolean;
+  /** One more line under the value: "Default: on" on "Nostr settings". */
+  note?: ReactNode;
   trailing?: ReactNode;
   /** The label in the secondary colour (Sign out). */
   muted?: boolean;
@@ -69,9 +72,25 @@ export function MenuRowFrame({
   checked?: boolean;
   /** Extra `data-*` attributes a caller's tests select by. */
   data?: Record<`data-${string}`, string>;
-  onClick: () => void;
+  /** Absent: a row that only says something, the same look and nothing to press. */
+  onClick?: () => void;
   rowRef?: (el: HTMLButtonElement | null) => void;
 }) {
+  const box = `w-full min-h-[52px] py-2 flex items-center gap-3 border-b border-bone/15 text-left text-sm ${muted ? 'text-muted' : ''}`;
+  const inside = (
+    <>
+      <span aria-hidden data-row-glyph className={`w-4 shrink-0 flex justify-center ${glyphClass}`}>{glyph}</span>
+      <span className="min-w-0 flex-1">
+        <span data-row-label className="block">{label}</span>
+        {value && (
+          <span data-row-value className={`block text-[11px] ${valueWarn ? 'text-nostr' : 'text-muted'}`}>{value}</span>
+        )}
+        {note && <span data-row-note className="block text-[11px] text-muted mt-0.5">{note}</span>}
+      </span>
+      {trailing}
+    </>
+  );
+  if (!onClick) return <div data-menu-row={id} {...data} className={box}>{inside}</div>;
   return (
     <button
       ref={rowRef}
@@ -81,16 +100,9 @@ export function MenuRowFrame({
       data-menu-row={id}
       onClick={onClick}
       {...data}
-      className={`w-full min-h-[52px] py-2 flex items-center gap-3 border-b border-bone/15 text-left text-sm [@media(hover:hover)]:hover:text-nostr ${muted ? 'text-muted' : ''}`}
+      className={`${box} [@media(hover:hover)]:hover:text-nostr`}
     >
-      <span aria-hidden data-row-glyph className={`w-4 shrink-0 flex justify-center ${glyphClass}`}>{glyph}</span>
-      <span className="min-w-0 flex-1">
-        <span data-row-label className="block">{label}</span>
-        {value && (
-          <span data-row-value className={`block text-[11px] ${valueWarn ? 'text-nostr' : 'text-muted'}`}>{value}</span>
-        )}
-      </span>
-      {trailing}
+      {inside}
     </button>
   );
 }

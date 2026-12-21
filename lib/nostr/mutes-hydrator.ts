@@ -8,7 +8,7 @@
 
 import { muteJob, saveMutes, useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
-import { fetchMutedPubkeys, muteSaveRunning } from './mutes';
+import { fetchMutedPubkeys, muteSaveRunning, stopMuteSave } from './mutes';
 import { applyMuteEdits, hasMuteEdits, reconcileMutes, waitsForPrivateHalf, writableMuteEdits, type MuteListState } from './mute-state';
 import { resolvePublishRelays } from './relays';
 import { isBunkerActive, listDecryptOnLoadOk, subscribeSigner, type DecryptPurpose } from './signer';
@@ -42,6 +42,8 @@ export async function hydrateMutes(
   // `storage.npub`: another tab may sign in as someone else.
   const signedIn = () => useApp.getState().identity?.pubkey === identity.pubkey;
   if (!signedIn()) return;
+  const syncOn = () => storage.nostrSync.on('mutes', identity.npub);
+  if (!syncOn()) { keepMutesHere(identity); return; }
   // NOT ON A USER-INITIATED RETRY. `<MutesSyncNotice>` renders on
   // `mutesSync === 'degraded'`, so clearing it here unmounted the notice the
   // instant its button was pressed: `loading…` never appeared, and a retry that
@@ -103,9 +105,12 @@ export async function hydrateMutes(
     alreadyOpened: (content) => storage.muted.get(identity.npub).knownPrivateContent === content,
     onSignerAbsent: () => { signerAbsent = true; },
     onWithheld: () => { withheld = true; },
+    stillOn: syncOn,
   });
 
   if (!signedIn()) return;
+  // Turned off while it read. The list on this device stays what it was.
+  if (!syncOn()) { keepMutesHere(identity); return; }
 
   // READ THE CACHE AFTER THE AWAIT, NEVER BEFORE IT. This used to be the first
   // line of the function, and the gap it left is not small: this hydration does
@@ -146,6 +151,20 @@ export async function hydrateMutes(
   else job.unsaved(waitsForPrivateHalf(next.list, next.edits) ? 'shut' : null);
 
   if (signerAbsent && useApp.getState().mutesSync === 'degraded') openWhenSignerReturns(identity);
+}
+
+/**
+ * "Mute list" is off on this device (`storage.nostrSync`): show the list it holds, stop a
+ * save that has no signature yet, and drop every line about Nostr. Nothing is lost: the
+ * changes stay in `storage.muted.edits`, and what the relays hold stays as it is.
+ */
+function keepMutesHere(identity: NostrIdentity): void {
+  signerReturnStop?.();
+  stopMuteSave(identity.pubkey);
+  const { setMutes, setMutesSync } = useApp.getState();
+  setMutes(storage.muted.shown(identity.npub));
+  setMutesSync('idle');
+  useApp.setState({ mutesUnsaved: null, mutesKeptHere: null });
 }
 
 /** A save that nobody pressed for (`muteSaveRunning` says why it may not stop another). */
