@@ -129,6 +129,10 @@ await send('Fetch.enable', { patterns: [
   { urlPattern: '*/api/lnurl*', requestStage: 'Request' },
   { urlPattern: `https://${STUB}/*`, requestStage: 'Request' },
 ] });
+let npubPages = 0; // full loads of /npub/…: each asks once for the key of the zap receipts
+page.on((m) => {
+  if (m.method === 'Page.frameNavigated' && !m.params.frame.parentId && m.params.frame.url.includes('/npub/')) npubPages += 1;
+});
 page.on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
   const { requestId, request } = m.params;
@@ -469,6 +473,10 @@ console.log('--- 7. a payment that ends after its dialog was closed ---');
   t.equal('one invoice request', callbacks.length - before, 1);
   t.equal('one payment', await js('window.__invoices.length'), 1);
 }
+
+console.log('--- the server fallback, over the whole run ---');
+t.ok('no invoice was asked through /api/lnurl', !proxyHits.some((u) => u.includes('/cb/')), JSON.stringify(proxyHits));
+t.ok('...and it got at most the one key request per /npub page', proxyHits.length <= npubPages, `${proxyHits.length} requests, ${npubPages} pages`);
 
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
 relay.close();

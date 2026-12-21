@@ -1313,7 +1313,7 @@ if (runs(17)) {
   before = published.length;
   check('no rows on the disk: "Not on Nostr" is confirmed', await switchMode('Not on Nostr'), true);
   check('...the dialog says that nothing was removed', await untilAsync(async () => /Could not remove your entries/.test((await js(`[...document.querySelectorAll('[role="dialog"]')].map((d) => d.textContent).join(' ')`)) ?? ''), 15000), true);
-  check('...and says what to do', /Reload the page, then try again/.test(await dialogAlert()), true);
+  check('...and says what to do', /Reload the page, and try again when your favorites are back/.test(await dialogAlert()), true);
   await shots('removal-no-rows', `document.querySelector('[role="dialog"] [role="alert"]')`);
   check('...the setting is unchanged', await storedMode(), 'private');
   // The answer must not cost the offer: a cycle that records its own empty claims
@@ -1323,7 +1323,7 @@ if (runs(17)) {
   await js(`${B('/^Switch$/')}.click()`);
   await until(`!(${B('/^working…$/')})`, 15000);
   await wait(1500);
-  check('a second press there: the same answer', [/Reload the page, then try again/.test(await dialogAlert()), await js(OFFER), await storedMode()], [true, 2, 'private']);
+  check('a second press there: the same answer', [/Reload the page, and try again when your favorites are back/.test(await dialogAlert()), await js(OFFER), await storedMode()], [true, 2, 'private']);
   check('...and nothing went out', published.length, before);
   await send('Page.navigate', { url: `${APP}/favorites` });
   check('after a reload the five are on this device again', await untilAsync(async () => (await cachedFeeds()) >= 5, 20000), true);
@@ -1332,6 +1332,7 @@ if (runs(17)) {
   await switchMode('Not on Nostr');
   check('...the same press takes them off Nostr', await untilAsync(async () => (await storedMode()) === 'off' && published.length > before, 20000), true);
   check('...none of the five is left there', [latest().content, guids(latest().tags).filter((g) => FEEDS.includes(g))], ['', []]);
+  check('...the public entry counts as another app\'s since the reload, and stays', guids(latest().tags), [OTHER]);
   check('...and they are still on this device', (await cachedFeeds()) >= 5, true);
 
   // The signer holds the read of a heart's cycle, and the user signs out.

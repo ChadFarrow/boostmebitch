@@ -412,8 +412,10 @@ the entries** (another tab, a full store) while the stored claims still name the
 `trustedBaseline` drops those claims, so a cycle can remove nothing, and it would
 record its own empty claims: the dialog would then have nothing to offer, and the
 next press would end the sync without the removal. So the dialog keeps the offer and
-says to reload the page: a load reads the list back onto this device, and the same
-press then takes the entries off (§17).
+says to reload the page and to wait until the favorites are back (on Amber they come
+with the "unlock" of the notice). The same press then takes the entries off (§17).
+That load claims the entries of the half that the list's mode names. An entry in the
+other half counts as another app's from then on, and stays.
 
 **A withdrawal looks for this device's entries in BOTH halves
 (`withdrawalClaims`).** Another device can have moved the list to the other half

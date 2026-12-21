@@ -361,13 +361,15 @@ export function FavoritesPrivacyModal({
         // ONLY 'published' confirms a removal, and 'nothing-there' that there was
         // none to make: another app took the entries off already. 'rows-gone' is
         // a device that caches no entries while the raw baseline (what
-        // `published` counts) still names them. Only a page load reads them back,
-        // so "try again in a moment" would send the person round in a circle.
+        // `published` counts) still names them. Only a page load reads them back
+        // (on Amber after the notice's "unlock"), so "try again in a moment" would
+        // send the person round in a circle.
         const out = await withdrawThisDevice(identity);
         if (out.kind !== 'published' && out.kind !== 'nothing-there') {
           setError(out.kind === 'rows-gone'
             ? 'Could not remove your entries from Nostr — this device lost its own copy of them, '
-              + 'so nothing was altered and your setting is unchanged. Reload the page, then try again.'
+              + 'so nothing was altered and your setting is unchanged. Reload the page, and try '
+              + 'again when your favorites are back.'
             : out.kind === 'refused' && out.reason === 'create-held'
               ? 'Could not find your list on Nostr just now, so nothing was removed and your '
                 + 'setting is unchanged. Try again in a moment, or choose "Just stop syncing '
