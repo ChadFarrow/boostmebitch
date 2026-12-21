@@ -114,7 +114,9 @@ export default function LivePage() {
         // and BOOST would sit under "Checking for a value block…" for the rest
         // of the broadcast. A settled read is worth painting whatever it says.
         const v4v = await resolveStreamV4VRetrying(stream, { cancelled: () => cancelled });
-        if (!cancelled && useApp.getState().current?.episode.guid === stream.id) {
+        // Not after a block of the publisher during that read: `play()` would start it again.
+        // (A block of the host cancels the read.)
+        if (!cancelled && useApp.getState().current?.episode.guid === stream.id && !useApp.getState().isMuted(stream.pubkey)) {
           play(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
         }
       } else {
