@@ -176,6 +176,23 @@ const BAD = finalizeEvent({
   kind: 9735, created_at: now() - 50, content: '',
   tags: [['p', subject], ['description', JSON.stringify({ kind: 9734, pubkey: 'g'.repeat(64), content: 'e2e zap bad', tags: [['p', subject], ['amount', '1000']] })]],
 }, generateSecretKey());
+/** The same, naming a real npub that signed nothing: a real request with the sender changed. */
+const FORGED = (() => {
+  const req = JSON.parse(A.tags.find((x) => x[0] === 'description')[1]);
+  return finalizeEvent({
+    kind: 9735, created_at: now() - 40, content: '',
+    tags: [['p', subject], ['description', JSON.stringify({ ...req, pubkey: getPublicKey(generateSecretKey()), content: 'e2e zap forged' })]],
+  }, generateSecretKey());
+})();
+/** A real request to somebody else, with this npub as a second payee. */
+const SECOND_PAYEE = (() => {
+  const other = getPublicKey(generateSecretKey());
+  const req = finalizeEvent({ kind: 9734, created_at: now() - 50, content: 'e2e zap second', tags: [['p', other], ['amount', '5000000']] }, generateSecretKey());
+  return finalizeEvent({
+    kind: 9735, created_at: now() - 45, content: '',
+    tags: [['p', other], ['p', subject], ['description', JSON.stringify(req)]],
+  }, generateSecretKey());
+})();
 
 // ------------------------------------------------------------------------------------
 section('1. The index holds two receipts; the relays answer none');
@@ -232,8 +249,8 @@ section('4. Phone emulation (390×844): case 2, and no sideways overflow');
 }
 
 // ------------------------------------------------------------------------------------
-section('5. One receipt whose request names no real key: it is skipped, and the others stay');
-for (const [where, index, relayEvents] of [['the index', [A, B, BAD], []], ['the relays', [], [A, B, BAD]]]) {
+section('5. Receipts whose request nobody signed (no real key; another npub\'s name), or signed for somebody else: skipped, and the others stay');
+for (const [where, index, relayEvents] of [['the index', [A, B, BAD, FORGED, SECOND_PAYEE], []], ['the relays', [], [A, B, BAD, FORGED, SECOND_PAYEE]]]) {
   indexReceipts = index;
   const sc = await startScenario({ relayEvents });
   await openPage(sc);

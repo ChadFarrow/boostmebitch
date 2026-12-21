@@ -18,7 +18,7 @@
 // Who a block is about (`--part=who`), signed out:
 //   9. The question names the person whose key it blocks: the proven host of a broadcast that a
 //      service published, and the PUBLISHER of one that names a stranger as its host.
-//  10. A zap receipt whose request nobody signed offers no BLOCK; a signed one does.
+//  10. A zap receipt whose request nobody signed has no row; a signed one has its row and a BLOCK.
 //  11. A block pauses that person's broadcast, and a broadcast that a blocked key published for
 //      somebody else does not play at its own address.
 //
@@ -357,7 +357,7 @@ try {
   const proof = Buffer.from(schnorr.sign(sha256(new TextEncoder().encode(`30311:${SVC.pk}:proven`)), HOSTED.sk)).toString('hex');
   cast(SVC, 'proven', ['p', HOSTED.pk, '', 'host', proof]);
   cast(MALLORY, 'claimed', ['p', VICTIM.pk, '', 'host']);
-  const request = (by) => finalizeEvent({ kind: 9734, created_at: now - 100, tags: [['amount', '21000'], ['a', room]], content: `zap words of ${by.name}` }, by.sk);
+  const request = (by) => finalizeEvent({ kind: 9734, created_at: now - 100, tags: [['p', GOOD.pk], ['amount', '21000'], ['a', room]], content: `zap words of ${by.name}` }, by.sk);
   const forged = { ...request(VICTIM), content: `forged words ${RUN}` };
   for (const r of [request(HOSTED), forged]) {
     put(finalizeEvent({ kind: 9735, created_at: now - 90, tags: [['p', GOOD.pk], ['a', room], ['amount', '21000'], ['description', JSON.stringify(r)]], content: '' }, MALLORY.sk));
@@ -384,8 +384,10 @@ try {
   await wait(500); // the window steps back in the history as it closes, which would cancel the load
 
   await p.go(`/stream/${naddr(GOOD)}`);
-  t.ok('the chat shows both zaps', await p.until(`${p.has(`zap words of ${HOSTED.name}`)} && ${p.has(`forged words ${RUN}`)}`, 60000));
-  t.equal('a signed zap offers BLOCK, a forged one does not', await p.js(`[${JSON.stringify(blockSel(HOSTED))}, ${JSON.stringify(blockSel(VICTIM))}].map((s) => document.querySelectorAll(s).length)`), [1, 0]);
+  t.ok('the chat shows the signed zap', await p.until(p.has(`zap words of ${HOSTED.name}`), 60000));
+  await wait(1500); // the relay sends both receipts in one answer
+  t.ok('…and no row for the one that nobody signed', !(await p.js(p.has(`forged words ${RUN}`))));
+  t.equal('the signed zap offers BLOCK, and no control names the person the other one claims', await p.js(`[${JSON.stringify(blockSel(HOSTED))}, ${JSON.stringify(blockSel(VICTIM))}].map((s) => document.querySelectorAll(s).length)`), [1, 0]);
 
   const plays = `[...document.querySelectorAll('audio, video')].some((m) => !m.paused && m.currentTime > 0)`;
   const claimed = `/stream/${nip19.naddrEncode({ kind: 30311, pubkey: MALLORY.pk, identifier: 'claimed' })}`;
