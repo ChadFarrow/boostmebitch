@@ -13,7 +13,9 @@
 //   - every relay socket the page opens is redirected to a LOCAL relay, which
 //     holds the makers' kind:0 events (the page's own dev-server socket is not);
 //   - the maker's LNURL endpoints are a `.test` host answered by interception,
-//     and `/api/lnurl` (the server fallback) is answered 502 and counted;
+//     and `/api/lnurl` is answered with a pay document and counted: no zap uses
+//     it, and the /npub page of section 6 asks there once for the key that signs
+//     the maker's zap receipts (lib/nostr/zap-signer.ts);
 //   - the wallet is a stub `window.webln` that records the invoice it is handed.
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -144,8 +146,9 @@ page.on(async (m) => {
     const h = makerHints.get(u.searchParams.get('guid'));
     if (h) body = h; else { status = 404; body = { error: 'not found' }; }
   } else if (u.pathname.startsWith('/api/lnurl')) {
-    lnurlProxyHits.push(request.url);
-    status = 502; body = { error: 'blocked by e2e' };
+    // An answer with a key, so that the page does not ask again after 15 s.
+    lnurlProxyHits.push(JSON.parse(request.postData ?? '{}').url);
+    body = { status: 200, text: JSON.stringify(payRequest('proxy', true)) };
   } else {
     const feed = u.searchParams.get('url');
     if (playlists.has(feed)) body = playlists.get(feed);
@@ -366,8 +369,8 @@ const row = await js(`(() => { const z = document.querySelector('[role=menu] .ti
 // The RSS tile is on every playlist, on beta and off it, and the address is not
 // written out under the title (Chad, 2026-11-25: one control, beside SHARE).
 const words = (row?.labels ?? []).map((l) => l.split(/\s+/).pop());
-t.equal('the menu is FAV / SHARE / RSS', words, ['FAV', 'SHARE', 'RSS']);
-t.equal('all three tiles on ONE row at 390 px', row?.tops.length, 1);
+t.equal('the menu is FAV / SHARE / RSS / BLOCK MAKER', words, ['FAV', 'SHARE', 'RSS', 'MAKER']);
+t.equal('the tiles are on two rows at 390 px', row?.tops.length, 2);
 t.ok('no RSS address written out under the title', await js(`!document.querySelector('[data-feed-address]')`));
 t.ok('the tile is at least 24 x 24', row && row.w >= 24 && row.h >= 24, JSON.stringify(row));
 t.ok('no horizontal overflow at 390 px', await overflowFree());
@@ -614,7 +617,7 @@ t.equal('no NIP-73 refs on a note zap', [...ntag('k'), ...ntag('i')].length, 0);
 t.equal('the note zap carries the same long lnurl (shared encoder)', ntag('lnurl').map((x) => x[1]), [lnurl]);
 t.ok('signed by the viewer', nz.pubkey === viewer.pk && verifyEvent(nz));
 t.equal('the stub wallet paid it', await js(`window.__paid`), ['lnbc1000n1pe2estubinvoice']);
-t.equal('the server LNURL fallback was never used', lnurlProxyHits.length, 0);
+t.equal('/api/lnurl got only the /npub page\'s one request, and none for a zap', lnurlProxyHits, [`https://${STUB}/.well-known/lnurlp/${MAKER_LN}`]);
 
 // ---- 7. a hint lights the tile; only the settled read names the payee ---------
 console.log('--- 7. the cached kind:0 lights ZAP at once; Send waits for the settled read ---');
