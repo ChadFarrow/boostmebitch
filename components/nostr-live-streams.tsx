@@ -1,6 +1,6 @@
 'use client';
 import dynamic from 'next/dynamic';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   fetchNostrLiveEvents,
@@ -31,6 +31,7 @@ const BoostModal = dynamic(
   () => import('./boost-modal').then((m) => m.BoostModal),
   { ssr: false },
 );
+import { BlockButton } from './block-button';
 import { LiveCard, LIVE_ACTION, LIVE_GRID, LIVE_PLAY } from './live-card';
 import { CopyLinkButton } from './copy-link-button';
 import { fmtLiveTime } from '@/lib/format';
@@ -62,7 +63,15 @@ function is247(stream: NostrLiveStream): boolean {
 }
 
 export function NostrLiveStreams() {
-  const [resolved, setResolved] = useState<ResolvedStream[]>([]);
+  const [allResolved, setResolved] = useState<ResolvedStream[]>([]);
+  // A blocked host's broadcast is not listed, and neither is one a blocked key
+  // published for somebody else. Filtered at render, so a block (and an unblock)
+  // shows at once, and the resolved row is still there for the unblock.
+  const blocked = useApp((s) => s.mutedPubkeys);
+  const resolved = useMemo(
+    () => allResolved.filter(({ stream }) => !blocked.has(streamHostPubkey(stream)) && !blocked.has(stream.pubkey)),
+    [allResolved, blocked],
+  );
   const [loading, setLoading] = useState(true);
   // Said out loud: a failed relay pass and "nobody is live" rendered the same
   // nothing, with no way to retry. Every peer surface offers ↻ RETRY.
@@ -569,6 +578,9 @@ function StreamCard({
             title="Copy link to this stream"
             className={LIVE_ACTION}
           />
+          <BlockButton pubkey={streamHostPubkey(stream)} name={displayName} className={LIVE_ACTION}>
+            <span aria-hidden>⊖</span>
+          </BlockButton>
         </>
       }
     />

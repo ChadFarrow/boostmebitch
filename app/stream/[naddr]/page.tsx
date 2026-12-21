@@ -10,8 +10,11 @@ import {
   fetchProfile,
   streamIdOf,
 } from '@/lib/nostr';
+import { streamHostPubkey } from '@/lib/nostr/live-streams';
 import { useApp } from '@/lib/store';
 import { NostrAuth } from '@/components/nostr-auth';
+import { BlockedNotice } from '@/components/block-button';
+import { useBlocked } from '@/lib/use-blocked';
 import { leavePlayerPage } from '@/components/player/use-player-history';
 
 // Dedicated standalone page for a single Nostr live stream. Renders ONLY a
@@ -27,6 +30,10 @@ export default function StreamPage() {
   const playerExpanded = useApp((s) => s.playerExpanded);
 
   const [status, setStatus] = useState<'loading' | 'open' | 'notfound'>('loading');
+  // The host the stream names, known once it is read. The key that PUBLISHED it can be a
+  // streaming service's own, so the block is asked about the host.
+  const [hostPk, setHostPk] = useState('');
+  const blocked = useBlocked(hostPk);
   const wasOpen = useRef(false);
   /** This page's own path, held from its first render — `leavePlayerPage` acts
    *  only while it is the address. The router's, not `window.location`: on a
@@ -66,6 +73,9 @@ export default function StreamPage() {
       }
       if (cancelled) return;
       if (!stream) { setStatus('notfound'); return; }
+      const host = streamHostPubkey(stream);
+      setHostPk(host);
+      if (useApp.getState().isMuted(host)) return;
       play(streamToEpisode(stream, null), streamToPodcast(stream, null));
       setPlayerExpanded(true);
       setStatus('open');
@@ -89,7 +99,8 @@ export default function StreamPage() {
       }
     })();
     return () => { cancelled = true; };
-  }, [naddr, play, setPlayerExpanded]);
+    // `blocked`: UNBLOCK runs the read again, and a block stops one still running.
+  }, [naddr, blocked, play, setPlayerExpanded]);
 
   // When the user collapses the fullscreen player (← back / ✕), leave this
   // standalone page and go home — the stream keeps playing in the mini-bar
@@ -119,7 +130,12 @@ export default function StreamPage() {
         className="fixed inset-0 z-40 bg-ink flex flex-col items-center justify-center gap-3 text-muted"
         style={{ paddingTop: 'env(safe-area-inset-top)' }}
       >
-      {status === 'notfound' ? (
+      {blocked ? (
+        <>
+          <BlockedNotice pubkey={hostPk}>You blocked this host, so their broadcast is hidden in this app.</BlockedNotice>
+          <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>
+        </>
+      ) : status === 'notfound' ? (
         <>
           <span className="text-sm">Stream not found or ended.</span>
           <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>

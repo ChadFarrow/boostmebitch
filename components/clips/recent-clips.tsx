@@ -5,6 +5,7 @@ import type { StoredClip } from '@/lib/community/clip-rules';
 import { CLIPS_CHANGED } from './episode-clips';
 import { useClipMakers } from './clip-maker';
 import { ClipRow, resolveClipEpisode } from './clip-row';
+import { useUnblockedClips } from '@/lib/use-blocked';
 
 /**
  * Every public clip, newest first, a page at a time: `/clips` and Podcasts › Clips. ▶ plays a
@@ -52,6 +53,8 @@ export function RecentClips({ showEpisode = false }: { showEpisode?: boolean }) 
     setMore(r.more);
   };
 
+  // At render, never at the read: SHOW MORE pages from the last clip READ.
+  const shown = useUnblockedClips(clips) ?? [];
   const makers = useClipMakers(useMemo(() => (clips ?? []).map((c) => c.ownerPubkey), [clips]));
 
   if (clips === null) {
@@ -62,8 +65,9 @@ export function RecentClips({ showEpisode = false }: { showEpisode?: boolean }) 
   if (clips.length === 0) return <p className="text-sm text-muted">No clips yet.</p>;
   return (
     <>
+      {shown.length === 0 && <p className="text-sm text-muted" data-clips-all-blocked>The clips here are from people you blocked.</p>}
       <ul className="flex flex-col divide-y divide-bone/10">
-        {clips.map((c) => (
+        {shown.map((c) => (
           <ClipRow key={c.id} clip={c} makers={makers} where="all" showEpisode={showEpisode} resolve={() => resolveClipEpisode(c)} />
         ))}
       </ul>

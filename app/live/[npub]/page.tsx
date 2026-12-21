@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, usePathname, useRouter } from 'next/navigation';
 import { nip19 } from 'nostr-tools';
 import {
@@ -15,6 +15,8 @@ import { useApp } from '@/lib/store';
 import { NostrAuth } from '@/components/nostr-auth';
 import { leavePlayerPage } from '@/components/player/use-player-history';
 import { Avatar } from '@/components/avatar';
+import { BlockedNotice } from '@/components/block-button';
+import { useBlocked } from '@/lib/use-blocked';
 import { fmtLiveTime } from '@/lib/format';
 
 // Permanent per-host live link: `/live/<npub>`. Unlike `/stream/<naddr>` (which
@@ -52,13 +54,19 @@ export default function LivePage() {
   const pathname = usePathname();
   const ownPath = useRef(pathname);
 
-  useEffect(() => {
-    let pubkey = '';
+  const pubkey = useMemo(() => {
     try {
       const decoded = nip19.decode(npub);
-      if (decoded.type === 'npub') pubkey = decoded.data;
+      if (decoded.type === 'npub') return decoded.data;
     } catch { /* malformed */ }
+    return '';
+  }, [npub]);
+  const blocked = useBlocked(pubkey);
+
+  useEffect(() => {
     if (!pubkey) { setStatus('notfound'); return; }
+    // Nothing of a blocked host is read or played, UNBLOCK runs this again.
+    if (blocked) return;
 
     setStatus('loading');
     let cancelled = false;
@@ -113,7 +121,7 @@ export default function LivePage() {
       }
     })();
     return () => { cancelled = true; };
-  }, [npub, play, setPlayerExpanded, attempt]);
+  }, [pubkey, blocked, play, setPlayerExpanded, attempt]);
 
   // When the user collapses the fullscreen player, leave this page and go home —
   // the stream keeps playing in the mini-bar (the Player lives in the layout).
@@ -141,7 +149,12 @@ export default function LivePage() {
         className="fixed inset-0 z-40 bg-ink flex flex-col items-center justify-center gap-4 text-muted px-6 text-center"
         style={{ paddingTop: 'env(safe-area-inset-top)' }}
       >
-        {status === 'notfound' ? (
+        {blocked ? (
+          <>
+            <BlockedNotice pubkey={pubkey}>You blocked this host, so their broadcast is hidden in this app.</BlockedNotice>
+            <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>
+          </>
+        ) : status === 'notfound' ? (
           <>
             <span className="text-sm">That host link isn&apos;t valid.</span>
             <button onClick={() => router.push('/')} className="btn-ghost">← Go home</button>
