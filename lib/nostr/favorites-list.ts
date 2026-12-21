@@ -2732,6 +2732,13 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
   // and whose paint takes them off this device. A withdrawal is excluded: it
   // removes this device's entries on purpose. The count travels in `removal`,
   // and an answer for at least that many lets the cycle through.
+  //
+  // IN A PUBLIC LIST ONE ENTRY IS ENOUGH, AND NO COUNT LETS IT THROUGH. There
+  // the merge does not drop these entries, it ADDS them: only the private
+  // baseline claims them, so they read as new local favorites and go out as
+  // plaintext tags that nobody can take back. The floor is for a wrong guess
+  // that costs a repaint, and `removalConfirmed` also answers 'mass-removal',
+  // whose user was never asked about these.
   if (input.exists && !input.withdraw) {
     const missing = missingPrivateEntries({
       readTags: input.readTags,
@@ -2740,8 +2747,9 @@ export function planFavoritesPublish(input: FavoritesPlanInput): FavoritesPlan {
       previousBaseline: input.previousBaseline,
       held: input.held ?? EMPTY_LOCAL,
     });
-    const answered = input.removalConfirmed !== undefined && missing <= input.removalConfirmed;
-    if (missing >= MASS_REMOVAL_MIN && !answered) {
+    const isPrivate = mode === 'private';
+    const answered = isPrivate && input.removalConfirmed !== undefined && missing <= input.removalConfirmed;
+    if (missing >= (isPrivate ? MASS_REMOVAL_MIN : 1) && !answered) {
       return { ...plan(false, 'private-missing'), removal: { removed: missing, total: missing } };
     }
   }

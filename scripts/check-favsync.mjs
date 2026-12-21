@@ -3444,6 +3444,22 @@ section('An emptied private half does not delete what this device still holds');
     cycle({ held: two, base: { feeds: [], items: [], privateFeeds: twoClaimed.feeds, privateItems: twoClaimed.items } })
       .plan.reason !== 'private-missing', true);
 
+  // IN A PUBLIC LIST THE FLOOR IS ONE. The merge does not drop these entries
+  // there, it adds them as new local favorites, so the publish below would
+  // carry a private favorite as a plaintext tag. No count lets it through:
+  // `removalConfirmed` is also the answer to 'mass-removal'.
+  const rewritten = [['alt', LIST_ALT], [VISIBILITY_TAG, 'public']];
+  const one = held5.slice(0, 1);
+  const oneClaimed = baselineFrom(groupLocalFavorites(one));
+  const oneBase = { feeds: [], items: [], privateFeeds: oneClaimed.feeds, privateItems: oneClaimed.items };
+  const p1 = cycle({ wire: rewritten, mode: 'public', held: one, base: oneBase });
+  check('rewritten as public, ONE private favorite here: held', p1.plan.reason, 'private-missing');
+  check('...naming the one, and publishing nothing', [p1.plan.removal, p1.plan.publish], [{ removed: 1, total: 1 }, false]);
+  check('...and an answer to another removal question does not let it through',
+    cycle({ wire: rewritten, mode: 'public', held: one, base: oneBase, confirm: 99 }).plan.reason, 'private-missing');
+  check('a favorite with no private claim still publishes in a public list',
+    cycle({ wire: rewritten, mode: 'public', held: one, base: EMPTY_BASELINE }).plan.reason, 'publish');
+
   // A half that still holds an entry is a list somebody edited, not one that
   // was dropped: this rule is about the EMPTY half only.
   const kept = [['alt', LIST_ALT], ['i', showId(F_MUSIC)]];

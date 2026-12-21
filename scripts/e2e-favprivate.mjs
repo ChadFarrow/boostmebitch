@@ -33,10 +33,14 @@
 //   6. A list another app rewrote as `visibility: public` with the private
 //      half gone: the question offers no "restore them" (a restore would
 //      publish the private entries as plaintext tags) and says why; nothing is
-//      published.
+//      published. "remove them here" takes them off this device, with no tag.
+//   7. The same with ONE private favorite here: still a question. A private
+//      list asks from three; here a wrong guess publishes, so one is enough.
+//   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // Not run against main here. The planner half of 1 is pinned in
 // `check:favsync`, where it fails against main's planner.
 
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
@@ -153,6 +157,33 @@ const press = (label) => js(`(() => {
 })()`);
 const cachedFeeds = () => js(`Object.keys(JSON.parse(localStorage.getItem('bmb:favorites:' + ${JSON.stringify(npub)}) || '{}')).length`);
 const privateClaims = () => js(`(JSON.parse(localStorage.getItem('bmb:favbaseline:' + ${JSON.stringify(npub)}) || '{}').privateFeeds || []).length`);
+/**
+ * E2E_SHOTS=<dir>: `selector`'s element centred, at phone and desktop width, dark
+ * and light, for the review gate. Each shot also checks for sideways scroll and
+ * 24×24 buttons (WCAG 2.5.8).
+ */
+async function shots(name, el) {
+  const dir = process.env.E2E_SHOTS;
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  for (const theme of ['dark', 'light']) {
+    for (const [size, width, height, mobile] of [['phone', 390, 844, true], ['desktop', 1280, 800, false]]) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile });
+      const fit = JSON.parse(await js(`(() => { const d = document.documentElement;
+        if (${JSON.stringify(theme)} === 'light') d.setAttribute('data-theme', 'light'); else d.removeAttribute('data-theme');
+        const n = ${el}; n?.scrollIntoView({ block: 'center' });
+        return JSON.stringify({ scroll: d.scrollWidth, client: d.clientWidth, buttons: [...(n?.querySelectorAll('button') ?? [])].map((b) => { const r = b.getBoundingClientRect(); return [b.textContent.trim(), Math.round(r.width), Math.round(r.height)]; }) }); })()`));
+      check(`${name} ${size} ${theme}: no sideways scroll`, fit.scroll <= fit.client, true);
+      check(`${name} ${size} ${theme}: buttons are at least 24x24 ${JSON.stringify(fit.buttons)}`, fit.buttons.every(([, w, h]) => w >= 24 && h >= 24), true);
+      await wait(400);
+      const s = await send('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(`${dir}/${name}-${size}${theme === 'light' ? '-light' : ''}.png`, Buffer.from((s.result ?? s).data, 'base64'));
+    }
+  }
+  await js(`(() => { document.documentElement.removeAttribute('data-theme'); return 1; })()`);
+  await send('Emulation.clearDeviceMetricsOverride');
+}
+const QUESTION = `[...document.querySelectorAll('main [role="status"]')].find((e) => /no longer in your list/.test(e.textContent || ''))`;
 async function until(expr, ms) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await js(expr)) return true; await wait(250); }
@@ -190,6 +221,7 @@ if (runs(1)) {
   check('this device still holds all five', await cachedFeeds(), 5);
   await wait(4000); // longer than the publish debounce
   check('nothing was published over the question', published.length, before);
+  await shots('question-private-list', QUESTION);
 
   // "restore them": back into the encrypted half.
   check('"restore them" is offered first', await press('restore them'), true);
@@ -254,6 +286,7 @@ if (runs(3)) {
   const text = await js(`document.querySelector('[data-private-size-warning]')?.textContent ?? ''`);
   console.log(`        warning: ${text.replace(/\s+/g, ' ').trim()}`);
   check('...with the size', text.includes(`${Math.ceil(bytes / 1024)} KB`), true);
+  await shots('size-warning', `document.querySelector('[data-private-size-warning]')`);
 }
 
 // ---------------------------------------------------------------------------
@@ -410,6 +443,8 @@ if (runs(6)) {
   await wait(4000);
   check('nothing was published', published.length, before);
 
+  await shots('question-public-list', QUESTION);
+
   // The answer: "remove them here" takes them off this device and sends
   // nothing. In public mode every entry this device holds feeds the PUBLIC
   // merge, so an answer that only lifts the question would publish the five
@@ -426,6 +461,38 @@ if (runs(6)) {
   await wait(6000);
   check('a reload asks nothing again', await notice(), null);
   check('...and publishes nothing', published.length, before);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(7)) {
+  // In a private list a hold starts at three missing entries, because one or
+  // two is what an ordinary removal elsewhere looks like and the worst a wrong
+  // guess does is take them off this device. In a public list the wrong guess
+  // publishes them as plaintext tags, so ONE is enough to ask.
+  console.log('\n--- 7. Rewritten as public with ONE private favorite here: still a question ---');
+  const T7 = now() - 2400;
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS.slice(0, 1)), createdAt: T7 });
+  await send('Page.navigate', { url: APP }); await wait(1500);
+  await js(bootstrap());
+  await send('Page.navigate', { url: APP });
+  check('the device claims the one, privately',
+    await untilAsync(async () => (await privateClaims()) === 1, 20000), true);
+  seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], createdAt: T7 + 60 });
+  const before = published.length;
+  await send('Page.navigate', { url: APP });
+  const asked = await untilAsync(async () => /no longer in your list on Nostr/.test((await notice()) ?? ''), 20000);
+  console.log(`        notice: ${await notice()}`);
+  check('the question is on screen', asked, true);
+  await wait(6000);
+  const tagged = () => published.slice(before).flatMap((e) => e.tags).filter((tg) => tg[0] === 'i' && tg[1] === `podcast:guid:${FEEDS[0]}`).length;
+  check('it did not go out as a tag', tagged(), 0);
+  check('nothing was published', published.length, before);
+  check('this device still holds it', await cachedFeeds(), 1);
+  await shots('question-public-list-one', QUESTION);
+  check('"remove it here" is pressed', await press('remove it here'), true);
+  check('...and this device lets it go', await untilAsync(async () => (await cachedFeeds()) === 0, 15000), true);
+  await wait(4000);
+  check('...with no tag for it', tagged(), 0);
 }
 
 relay.close?.();

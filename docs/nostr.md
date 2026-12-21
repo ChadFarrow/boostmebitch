@@ -294,7 +294,10 @@ list is public now and points at Private in "Your favorites";
 **"remove them here" takes the claimed entries off this device first**, with
 their private claims (`dropPrivateClaimsHere`), before the cycle runs. Pinned by
 `npm run e2e:favprivate` §6: no restore button, the removal empties the device,
-no tag for those feeds goes out, and a reload asks nothing again.
+no tag for those feeds goes out, and a reload asks nothing again. **The floor is
+ONE there, not `MASS_REMOVAL_MIN`, and no `removalConfirmed` lets it through**:
+the floor is for a wrong guess that costs a repaint, and here it costs a
+plaintext tag (§7, and the `check:favsync` vectors beside it).
 
 ### Testing it without touching a real relay
 
