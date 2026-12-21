@@ -29,7 +29,7 @@ import { bech32 } from '@scure/base';
 import { generateSecretKey, finalizeEvent, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { getToken, validateEventMethodTag } from 'nostr-tools/nip98';
 import { verifyNip98, adminPubkeys, authMessage } from '../lib/community/auth.ts';
-import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines, curatedSourceFor, feedUrlKey, groupCommunityRows, groupFound } from '../lib/util.ts';
+import { communityPlaylistToPodcast, fnvHash, playlistBoostContext, heardOnLines, curatedSourceFor, feedUrlKey, groupCommunityRows } from '../lib/util.ts';
 import { composeCover, noteSvg } from '../lib/community/cover-compose.ts';
 import sharp from 'sharp';
 import { BRANDS } from '../lib/brand.ts';
@@ -316,16 +316,6 @@ check('undefined -> null', communityIdFromFeedUrl(undefined) === null);
     curatedSourceFor(ELSEWHERE, COMMUNITY_PLAYLIST_SOURCES)?.text === 'listed on v4vmusic.com');
   // Podcast Index hands back its own spelling of a URL; the credit must survive it.
   const piSpelling = V4V.replace('https://', 'http://') + '/';
-  {
-    const row = (item, from, url, guid) => ({ item, from, url, guid });
-    const groups = groupFound(
-      [row(1, 'b.example', 'https://b.example/1.xml', 'g1'), row(2, 'a.example', 'https://a.example/2.xml', 'g2'), row(3, 'b.example', 'https://b.example/3.xml', undefined),
-        row(4, 'c.example', 'http://listed.example/f.xml/', 'g4'), row(5, 'c.example', 'https://c.example/5.xml', 'LISTED')],
-      [{ url: 'https://listed.example/f.xml', guid: undefined }, { url: undefined, guid: 'listed' }],
-    );
-    check('found: by site in name order, with no playlist that is listed by its address or its GUID (/playlists and directory.opml)',
-      JSON.stringify(groups) === JSON.stringify([{ from: 'a.example', items: [2] }, { from: 'b.example', items: [1, 3] }]), JSON.stringify(groups));
-  }
   check('credit: matched by feedUrlKey, so PI\'s spelling keeps it',
     curatedSourceFor(piSpelling, COMMUNITY_PLAYLIST_SOURCES)?.href === PAGE);
   const naive = (u, m) => (m[u] ? { href: m[u] } : null);

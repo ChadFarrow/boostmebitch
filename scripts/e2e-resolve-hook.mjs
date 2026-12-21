@@ -36,7 +36,5 @@ export async function resolve(specifier, context, next) {
     }
     return next(pathToFileURL(base).href, context);
   }
-  // Next ships this entry with no `exports` map, so Node wants the file's own name.
-  if (specifier === 'next/server') return next('next/server.js', context);
   return next(specifier, context);
 }

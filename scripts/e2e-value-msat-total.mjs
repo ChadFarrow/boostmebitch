@@ -71,6 +71,10 @@
 //      pause pays the song's two nodes. The show's sats from before the retry
 //      stay the show's: the retry landing is a track boundary, so it settles
 //      them then, as entering a window always has. ~1 min of silent play.
+//   9. PER-TRACK streaming counts time PLAYED (2026-12-20): 4 s of a song, 28 s
+//      of the player's own Pause, then 6 s more owe nothing. After 30 s of play
+//      the song earns its fixed 100 sats, once, and the pause pays them. Against
+//      a wall-clock run the amount is owed right after the pause. ~2 min.
 //
 // APP_URL may also be a deployed site (a Vercel deployment URL, or production):
 // its host is the one Chrome may resolve then, and every rule above still holds.
@@ -780,6 +784,48 @@ if (section(8, 'A failed split load is asked again: the song\'s bucket takes ove
   t.equal('the pause pays the song\'s two nodes, by keysend', keysent.map((l) => l.b?.name).sort(), Object.keys(SONG_NODES).sort());
   t.equal('...naming the song in remote_*', one(keysent.map((l) => l.b?.remote_item_guid)), [SONG_ITEM]);
   lnurlPays = false;
+}
+
+// ---------------------------------------------------------------------------
+if (section(9, 'Per-track streaming: a pause is not play time')) {
+  const credited = async () => JSON.parse(await js(`localStorage.getItem('bmb:stream_pending') || 'null'`) ?? 'null')?.creditedRun ?? null;
+  t.ok('the episode page opens with streaming on at 100 sats a track',
+    await open(EPISODE, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '100', 'e2e:unpicked': '1' }));
+  const SIGN_IN = `[...document.querySelectorAll('button')].find((b) => /^sign in/i.test(b.textContent.trim()))`;
+  const CONNECT = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /connect wallet/i.test(b.textContent))`;
+  const WEBLN_ROW = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /WebLN/.test(b.textContent) && /tap to enable/i.test(b.textContent))`;
+  await until(`!!(${SIGN_IN})`, 20000);
+  await js(`(${SIGN_IN}).click()`);
+  await until(`!!(${CONNECT})`, 10000);
+  await js(`(${CONNECT}).click()`);
+  await until(`!!(${WEBLN_ROW})`, 20000);
+  await js(`(${WEBLN_ROW}).click()`);
+  t.ok('WebLN connects', await until(`!document.querySelector('[role="dialog"]')`, 20000));
+  const shown = (label) => `[...document.querySelectorAll('button[aria-label="${label}"]')].find((b) => b.offsetParent !== null)`;
+  const playing = `(() => { const a = document.querySelector('audio'); return !!a && !a.paused; })()`;
+  const mark = await js('window.__legs.length');
+  await until(`!!(${PLAY})`, 60000);
+  await js(`(${PLAY}).click()`);
+  await until(`(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && a.duration > ${INSIDE_FIRST_WINDOW}; })()`, 30000);
+  await js(`(() => { document.querySelector('audio').currentTime = ${INSIDE_FIRST_WINDOW}; return 1; })()`);
+  await wait(4000);
+  await js(`(${shown('Pause')}).click()`);
+  t.ok('the player is paused after ~4 s of the song', await until(`!${playing}`, 5000));
+  await wait(28000);
+  await js(`(${shown('Play')}).click()`);
+  t.ok('...and plays again 28 s later', await until(playing, 10000));
+  await wait(6000);
+  const at = await js(`Math.round(document.querySelector('audio')?.currentTime ?? -1)`);
+  t.ok('still inside the song window, ~10 s of it played', at >= 50 && at < 65, `at ${at} s`);
+  t.equal('the song has earned nothing yet', await credited(), null);
+  t.equal('...and nothing was paid', (await js('window.__legs.length')) - mark, 0);
+  const earned = await until(`!!JSON.parse(localStorage.getItem('bmb:stream_pending') || 'null')?.creditedRun`, 45000, 500);
+  const earnedAt = await js(`Math.round(document.querySelector('audio')?.currentTime ?? -1)`);
+  t.ok('it earns after ~30 s of play', !!earned && earnedAt >= INSIDE_FIRST_WINDOW + 28,
+    `at ${earnedAt} s; ${await js(`JSON.stringify(Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('bmb:stream'))))`)}`);
+  await js(`(${shown('Pause')}).click()`);
+  const legs = await legsAfter(mark, 30000);
+  t.equal('the pause pays its 100 sats, once', sumMsat(legs), 100000);
 }
 
 // ---------------------------------------------------------------------------

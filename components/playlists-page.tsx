@@ -12,11 +12,9 @@ import {
   MUSICL_PUBLISHER_URL,
   COMMUNITY_COLLECTION_URL,
   COMMUNITY_COLLECTION_TITLE,
-  loadCollected,
   loadCollection,
   playlistTrackCounts,
   playlistsNotInPi,
-  type CollectedRows,
 } from '@/lib/playlist-collection';
 import {
   COMMUNITY_PLAYLISTS_ON,
@@ -29,7 +27,7 @@ import { YourPlaylists } from '@/components/community/your-playlists';
 import { NostrPlaylistRows } from '@/components/community/nostr-playlist-rows';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
 import { BRAND } from '@/lib/brand';
-import { curatedSourceFor, feedUrlKey, groupCommunityRows, groupFound, isPlaylistMedium } from '@/lib/util';
+import { curatedSourceFor, feedUrlKey, groupCommunityRows, isPlaylistMedium } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
@@ -116,11 +114,8 @@ const INITIAL: SectionState = {
  * read): loading is not empty, a failed load is not "this collection lists
  * nothing", and no count may be printed over either — "0 playlists" above a load
  * error states as fact the very thing we just said we could not determine.
- *
- * `collected`: a source of the playlist search is on here (read by the server page). Off,
- * the page asks nothing about found playlists and draws nothing for them.
  */
-export function PlaylistsPage({ collected = false }: { collected?: boolean }) {
+export function PlaylistsPage() {
   const [sections, setSections] = useState<readonly SectionState[]>(
     () => SECTIONS.map(() => INITIAL),
   );
@@ -181,27 +176,6 @@ export function PlaylistsPage({ collected = false }: { collected?: boolean }) {
 
   useEffect(() => { SECTIONS.forEach((_, i) => void load(i)); }, [load]);
 
-  /** The found playlists (docs/feeds.md, "Collected playlists"): null until they answer, `failed` when they did not. */
-  const [found, setFound] = useState<CollectedRows | 'failed' | null>(null);
-  const loadFound = useCallback(async () => {
-    setFound(null);
-    const got = await loadCollected();
-    setFound(got ?? 'failed');
-  }, []);
-  useEffect(() => { if (collected) void loadFound(); }, [collected, loadFound]);
-  /**
-   * The found rows that no section lists already, grouped by the app or site they come
-   * from. A playlist is the same one by its feed address or by its GUID.
-   */
-  const foundGroups = useMemo(() => {
-    // Not before the sections: a found row that a section lists would show, then go.
-    if (!found || found === 'failed' || sections.some((x) => x.loading)) return [];
-    return groupFound(
-      found.rows.map(({ feed, from }) => ({ item: feed, from, url: feed.url, guid: feed.podcastGuid })),
-      sections.flatMap((s) => s.playlists ?? []).map((p) => ({ url: p.url, guid: p.podcastGuid })),
-    ).map(({ from, items }) => ({ from, feeds: items }));
-  }, [found, sections]);
-
   /**
    * Track counts, AFTER the collections have painted: one `/api/playlist-counts`
    * request per section (`playlistTrackCounts`), never one per row.
@@ -236,14 +210,14 @@ export function PlaylistsPage({ collected = false }: { collected?: boolean }) {
    * "tracks" is the wrong noun for one.
    */
   const countKey = useMemo(
-    () => JSON.stringify([...sections.map((s) => s.playlists ?? []), foundGroups.flatMap((g) => g.feeds)].map((list) => [...new Set(
-      list
+    () => JSON.stringify(sections.map((s) => [...new Set(
+      (s.playlists ?? [])
         .filter((p) => p.url && isPlaylistMedium(p))
         .map((p) => p.url!),
     )])),
-    [sections, foundGroups],
+    [sections],
   );
-  const askedRef = useRef<Set<string>[]>([...SECTIONS, null].map(() => new Set()));
+  const askedRef = useRef<Set<string>[]>(SECTIONS.map(() => new Set()));
   const aliveRef = useRef(true);
   useEffect(() => {
     aliveRef.current = true;
@@ -529,24 +503,6 @@ export function PlaylistsPage({ collected = false }: { collected?: boolean }) {
             <h3 className="font-display text-base mb-2">Other music playlists</h3>
             {rowList(g.other, state, true)}
           </div>
-        )}
-
-        {/* The playlists that the search found and Chad lets show, under the app or the
-            site each one comes from: an address, never a name that its maker wrote. */}
-        {found && found !== 'failed' && foundGroups.map(({ from, feeds }) => (
-          <div key={`found-${from}`} className="mt-6" data-playlist-app="found">
-            <h3 className="font-display text-base break-words">From {from}</h3>
-            <div className="text-[11px] uppercase tracking-widest text-muted mt-3 mb-2 px-1">
-              {feeds.length} {feeds.length === 1 ? 'playlist' : 'playlists'}
-            </div>
-            {rowList(feeds, { ...INITIAL, noPi: found.couldNotAskPi }, false)}
-          </div>
-        ))}
-        {collected && (found === 'failed' || (found && found.rows.length < found.listed)) && (
-          <p className="text-xs text-muted mt-6 px-1 flex flex-wrap items-center gap-3" data-testid="found-short">
-            <span>{found === 'failed' ? 'Music playlists from other apps' : 'Some music playlists from other apps'} couldn&apos;t be loaded just now.</span>
-            <button type="button" onClick={() => void loadFound()} className="btn-ghost btn-compact">↻ RETRY</button>
-          </p>
         )}
       </>
     );
