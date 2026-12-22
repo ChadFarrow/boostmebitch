@@ -127,8 +127,8 @@ export async function encryptForOwner(
 // the wait is unbounded, as it always was; the episode like passes one so a
 // hung extension has a way out short of a reload.
 //
-// `onSigned` fires once the signer has answered and before any relay is
-// contacted, so a caller can tell "waiting on the signer" from "waiting on the
+// `onSigned` fires once the signer has answered and before any relay gets the
+// event, so a caller can tell "waiting on the signer" from "waiting on the
 // relays" — the episode like's WAITING label blamed the signer for both.
 //
 // `owner` is the hex pubkey whose event this is. The signer is whatever is

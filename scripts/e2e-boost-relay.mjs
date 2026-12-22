@@ -259,7 +259,8 @@ console.log('\n--- 5. The order, and what the screen waits for ---');
   slow = { open: {}, answer: {} };
 }
 
-// The slow relays give up (4.4 s) before the unhandled list means anything.
+// Section 5 took more than the 4.4 s after which a slow relay gives up, so by now every
+// late rejection of the run has happened.
 await wait(500);
 console.log('\n--- 6. The run itself ---');
 check('no unhandled rejection', unhandled, []);

@@ -77,7 +77,9 @@ export interface BoostSendIo {
  *
  * Returns one promise per relay of `relays`, in that order, as `SimplePool.publish` does:
  * those are the ones the screen counts. The two relays beside the list are not in it. When
- * the person lists `BOOST_NOTE_RELAY` it is first too, gets one copy, and counts.
+ * the person lists `BOOST_NOTE_RELAY` it is first too, gets one copy, and counts. One copy
+ * also when they list it in two spellings: nostr-tools keeps ONE waiting publish per event
+ * id and relay, so a second send would leave the first with no answer, for good.
  */
 export function sendBoostNote(
   relays: readonly string[],
@@ -86,11 +88,12 @@ export function sendBoostNote(
   waitMs: number = BOOST_FIRST_WAIT_MS,
 ): Promise<unknown>[] {
   if (exact) return io.publish([...relays]);
-  const listedAt = relays.findIndex((url) => bare(url) === BOOST_NOTE_RELAY);
-  const rest = relays.filter((_, i) => i !== listedAt);
+  const isFirst = (url: string) => bare(url) === BOOST_NOTE_RELAY;
+  const listed = relays.find(isFirst);
+  const rest = relays.filter((url) => !isFirst(url));
   const besideLater = boostRelaysBeside(relays, exact).filter((url) => url !== BOOST_NOTE_RELAY);
 
-  const first = io.publish([listedAt < 0 ? BOOST_NOTE_RELAY : relays[listedAt]])[0];
+  const first = io.publish([listed ?? BOOST_NOTE_RELAY])[0];
   for (const url of [...rest, ...besideLater]) io.open(url);
   const later = new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, waitMs);
@@ -98,11 +101,10 @@ export function sendBoostNote(
     first.then(answered, answered);
   }).then(() => io.publish([...rest, ...besideLater]));
 
-  if (listedAt < 0) first.catch((e) => io.besideFailed(BOOST_NOTE_RELAY, e));
+  if (!listed) first.catch((e) => io.besideFailed(BOOST_NOTE_RELAY, e));
   besideLater.forEach((url, i) => {
     later.then((sent) => sent[rest.length + i]).catch((e) => io.besideFailed(url, e));
   });
-  const counted = rest.map((_, i) => later.then((sent) => sent[i]));
-  if (listedAt >= 0) counted.splice(listedAt, 0, first);
-  return counted;
+  const others = rest.map((_, i) => later.then((sent) => sent[i]));
+  return relays.map((url) => (isFirst(url) ? first : others[rest.indexOf(url)]));
 }
