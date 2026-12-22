@@ -14,7 +14,7 @@
 //   signal came back.
 import {
   SIGNAL_WAIT_MS, SIGNAL_QUIET_MS, SIGNAL_TRY_GAP_MS, SIGNAL_RELOAD_GAP_MS,
-  afterProbe, errorMayBeSignal, holdsPosition, hintMayTry, nextTryDelayMs, playedOn, waitIsOver, wentQuiet,
+  afterProbe, continuesWait, errorMayBeSignal, holdsPosition, hintMayTry, nextTryDelayMs, playedOn, waitIsOver, wentQuiet,
 } from '../lib/signal-wait.ts';
 
 let fails = 0;
@@ -48,7 +48,7 @@ eq('a paused element waits for nobody', quiet({ paused: true }), false);
 eq('an element that holds data is not starved', quiet({ readyState: 3 }), false);
 
 console.log('\nWhat the answer of our server means');
-const P = (o) => afterProbe({ answer: 'alive', code: 4, played: false, reloaded: false, bytesRecently: false, sinceReloadMs: Infinity, ...o });
+const P = (o) => afterProbe({ answer: 'alive', code: 4, played: false, reloaded: false, lost: false, bytesRecently: false, sinceReloadMs: Infinity, ...o });
 const byOnLine = ({ onLine }) => (onLine ? 'dead' : 'wait');
 const everyError4IsDead = ({ answer }) => (answer === 'none' ? 'wait' : 'dead');
 eq('no answer: no signal, wait', P({ answer: 'none' }), 'wait');
@@ -64,10 +64,20 @@ eq('refused, but this song already played: never dead on a refusal', P({ played:
 eq('…also when our server cannot reach the host', P({ played: true, answer: 'other' }), 'reload');
 eq('a network error and the network is back: load it', P({ code: 2 }), 'reload');
 eq('a network error on a song that never played: load it', P({ code: 2, answer: 'other' }), 'reload');
-eq('starved, network fine, no bytes: load it', P({ code: null }), 'reload');
-eq('starved, and bytes arrive: leave the element alone', P({ code: null, bytesRecently: true }), 'wait');
-eq('starved right after a load: give that load its time', P({ code: null, sinceReloadMs: SIGNAL_RELOAD_GAP_MS - 1 }), 'wait');
-eq('…and then load it again', P({ code: null, sinceReloadMs: SIGNAL_RELOAD_GAP_MS }), 'reload');
+eq('starved after it played, no bytes: load it', P({ code: null, played: true }), 'reload');
+eq('never played, and every question got an answer: a slow file, a new load starts it over', P({ code: null }), 'wait');
+eq('never played, and a question got no answer: the signal was gone, load it', P({ code: null, lost: true }), 'reload');
+eq('starved, and bytes arrive: leave the element alone', P({ code: null, played: true, bytesRecently: true }), 'wait');
+eq('starved right after a load: give that load its time', P({ code: null, played: true, sinceReloadMs: SIGNAL_RELOAD_GAP_MS - 1 }), 'wait');
+eq('…and then load it again', P({ code: null, played: true, sinceReloadMs: SIGNAL_RELOAD_GAP_MS }), 'reload');
+
+eq('a second quiet load gets twice as long', P({ code: null, played: true, reloaded: true, sinceReloadMs: SIGNAL_RELOAD_GAP_MS * 2 - 1 }), 'wait');
+eq('…and then loads again', P({ code: null, played: true, reloaded: true, sinceReloadMs: SIGNAL_RELOAD_GAP_MS * 2 }), 'reload');
+
+console.log('\nA file that breaks at the same second does not get 45 s again and again');
+eq('half a second of sound, then broken again: the same wait', continuesWait({ sinceEndMs: 700, playedSec: 0.5 }), true);
+eq('a listener who heard 6 s: a new wait', continuesWait({ sinceEndMs: 6000, playedSec: 6 }), false);
+eq('back at the same place a minute later: a new wait', continuesWait({ sinceEndMs: 60_000, playedSec: 0 }), false);
 
 console.log('\nNo tight loop');
 const tries = [];

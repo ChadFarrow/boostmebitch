@@ -55,15 +55,18 @@ const bytes = (seconds, from, to) => {
   return out;
 };
 let up = true;
+let hang = false;     // section 14: the host takes the request and says nothing
+let hostDown = false; // section 15: only the audio host is away, our server answers
 const open = new Set();
 /** Every request the element made: `{ k, at, up }`. */
 const asked = [];
 const host = createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
   const k = Number(u.searchParams.get('k'));
-  asked.push({ k, at: Date.now(), up });
+  asked.push({ k, at: Date.now(), up, head: /^bytes=0-$/.test(req.headers.range ?? 'bytes=0-') });
   if (process.env.HOSTLOG) console.log('   host', k, req.method, req.headers.range, up);
-  if (!up) { req.socket.destroy(); return; }
+  if (!up || hostDown) { req.socket.destroy(); return; }
+  if (hang) { open.add(req.socket); return; }
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'range', 'access-control-expose-headers': 'content-range, content-length, accept-ranges' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
   if (u.pathname === '/gone.wav') { res.writeHead(404, cors); res.end('gone'); return; }
@@ -83,8 +86,19 @@ const host = createServer((req, res) => {
   open.add(req.socket);
   const t0 = Date.now();
   let at = from;
+  // Section 16: the first 36 KB at 1.5 KB/s, a file whose head comes in over a weak link.
+  const SLOW = 36_000;
+  const slowSec = u.pathname === '/slow.wav' ? SLOW / 1500 : 0;
+  // Section 16: 60 KB/s for a file that plays at 192 KB/s, a weak link that works.
+  const pace = u.pathname === '/weak.wav' ? 60_000 : RATE;
   const pump = () => {
-    const allowed = Math.min(to + 1, from + 44 + Math.floor(((Date.now() - t0) / 1000 + 3) * RATE));
+    const s = (Date.now() - t0) / 1000;
+    if (s < slowSec && from < SLOW) {
+      const n = Math.min(to + 1, from + Math.floor(s * 1500));
+      if (n > at) { res.write(bytes(secs, at, n)); at = n; }
+      return;
+    }
+    const allowed = Math.min(to + 1, from + 44 + Math.floor((s + (pace === RATE ? 3 : 0)) * pace));
     if (allowed > at) { res.write(bytes(secs, at, allowed)); at = allowed; }
     if (at > to) { clearInterval(timer); res.end(); }
   };
@@ -108,7 +122,7 @@ const item = (show, k, file, extra = {}) => ({
   id: 99100 + k, guid: `bada5100-0000-4000-8000-0000000001${String(k).padStart(2, '0')}`, podcastGuid: show.podcastGuid, feedId: show.id,
   title: `Signal item ${k}`, episode: k + 1, duration: SECONDS, enclosureUrl: `${HOST}/${file}?k=${k}`, enclosureType: 'audio/wav', value, ...extra,
 });
-const EPISODES = [item(SHOW, 0, 'a.wav'), item(SHOW, 1, 'a.wav'), item(SHOW, 2, 'gone.wav')];
+const EPISODES = [item(SHOW, 0, 'a.wav'), item(SHOW, 1, 'a.wav'), item(SHOW, 2, 'gone.wav'), item(SHOW, 3, 'slow.wav'), item(SHOW, 4, 'weak.wav')];
 const TRACKS = [item(ALBUM, 10, 'a.wav'), item(ALBUM, 11, 'short.wav', { duration: SHORT }), item(ALBUM, 12, 'gone.wav'), item(ALBUM, 13, 'a.wav'), item(ALBUM, 14, 'text.wav'), item(ALBUM, 15, 'a.wav')];
 const WINDOW = { startTime: 300, duration: 590, remotePercentage: 100, remoteItem: { feedGuid: ALBUM_GUID, itemGuid: TRACKS[0].guid } };
 const LIVE = item(SHOW, 30, 'live.wav', { liveStatus: 'live', duration: 0 });
@@ -132,6 +146,7 @@ on(async (m) => {
     if (u.pathname === '/api/audio-probe') {
       probes++;
       if (!up) { await send('Fetch.failRequest', { requestId, errorReason: 'ConnectionFailed' }); return; }
+      if (hostDown) { await json({ status: 503 }); return; }
       await json({ status: /gone\.wav/.test(u.searchParams.get('url') ?? '') ? 404 : 206 });
       return;
     }
@@ -181,6 +196,8 @@ await send('Emulation.setDeviceMetricsOverride', DESKTOP
 const AU = `document.querySelector('${MINI_BAR} audio')`;
 const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
 const WAITS = `/waiting for signal/i.test(${BAR})`;
+// The line on screen, not the status text for a screen reader.
+const FULL_WAITS = `[...document.querySelectorAll('[data-fullscreen-player] p')].some((p) => /waiting for signal/i.test(p.textContent))`;
 const NO_SIGNAL = `/No signal/.test(${BAR})`;
 const TOGGLE = `[...document.querySelectorAll('${MINI_BAR} button')].find((b) => /^(Play|Pause)$/.test(b.getAttribute('aria-label') ?? ''))`;
 const wantsPlay = () => js(`${TOGGLE}?.getAttribute('aria-label') === 'Pause'`);
@@ -368,13 +385,13 @@ if (section(6, 'Every page opens during the wait')) {
   t.ok('two or more pages opened', visited.length >= 2, JSON.stringify(visited));
   t.equal('…with no reload, and the bar still waits', [await js('window.__sameDocument === true'), await js(WAITS)], [true, true]);
   await js(`document.querySelector('${MINI_BAR}').click(); true`);
-  t.ok('the fullscreen player opens and says it waits', await until(`/waiting for signal/i.test(document.querySelector('[role="dialog"]')?.innerText ?? '')`, 5000));
+  t.ok('the fullscreen player opens and says it waits', await until(`${FULL_WAITS}`, 5000));
   await wait(500);
   await shot('fullscreen-waiting');
   back();
   t.ok('the episode goes on', await untilSounds(20000), await log());
   t.ok('…from its place', (await at()) >= held - 2.5, `held ${held}, now ${await at()}`);
-  t.ok('…and the fullscreen player stops saying it', await until(`!/waiting for signal/i.test(document.querySelector('[role="dialog"]')?.innerText ?? '')`, 1000));
+  t.ok('…and the fullscreen player stops saying it', await until(`!${FULL_WAITS}`, 1000));
 }
 
 // ---------------------------------------------------------------------------
@@ -542,6 +559,67 @@ if (section(12, 'A live show on a plain audio stream connects again')) {
   t.ok('it plays again by itself', await untilSounds(20000), await log());
   t.ok('…and the line is gone within a second', await until(`!${WAITS}`, 1000));
   liveItem = false;
+}
+
+// ---------------------------------------------------------------------------
+if (section(14, 'A load that fails on a PAUSED player drops nothing and starts nothing')) {
+  const QUEUE = JSON.stringify([{ episode: EPISODES[0], podcast: SHOW }, { episode: TRACKS[0], podcast: ALBUM }]);
+  const queue = async () => JSON.parse(await js(`localStorage.getItem('bmb:listen_queue:guest') ?? '[]'`)).map((i) => i.episode.title);
+  // The app opens with no signal: the head of Up Next is put in the bar, paused.
+  await openShow(SHOW_GUID, { 'bmb:listen_queue:guest': QUEUE });
+  lose();
+  await send('Page.navigate', { url: `${APP}/listen` });
+  t.ok('the head of Up Next is in the bar', (await seconds(async () => (await nowK()) === 0, 15000)) !== null, await js(BAR));
+  t.ok('…and its load failed', await until(`!!${AU}?.error`, 40000), await log());
+  await wait(8000);
+  t.equal('Up Next is whole, and nothing started', [await queue(), await nowK(), await wantsPlay()], [['Signal item 0', 'Signal item 10'], 0, false]);
+  back();
+  await press();
+  t.ok('Play plays it when the signal is back', (await untilSounds(15000)) && (await nowK()) === 0, await log());
+
+  // Pause while a load hangs, and the load fails after it.
+  await openShow(ALBUM_GUID);
+  hang = true;
+  await tapRow(13);
+  t.ok('a load that hangs waits for the signal', (await seconds(() => js(WAITS), 15000)) !== null, await log());
+  await press();
+  await wait(500);
+  hang = false;
+  lose();
+  t.ok('the load fails after the pause', await until(`!!${AU}.error`, 40000), await log());
+  await wait(4000);
+  t.equal('the same song, paused, with no error text', [await nowK(), await wantsPlay(), await js(`/⚠/.test(${BAR})`)], [13, false, false]);
+  back();
+}
+
+// ---------------------------------------------------------------------------
+if (section(15, 'The network works and the host does not: the text blames the episode, not the signal')) {
+  await openShow(SHOW_GUID);
+  await playAt(0, 300);
+  hostDown = true;
+  for (const s of open) s.destroy();
+  t.ok('it waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
+  t.ok('the wait ends', (await seconds(async () => !(await wantsPlay()), 60000)) !== null, await log());
+  t.ok('…and names the episode', await js(`/Couldn.t load this episode\\. Press play to try again/.test(${BAR})`), await js(BAR));
+  hostDown = false;
+  await press();
+  t.ok('one press goes on', await untilSounds(15000), await log());
+}
+
+// ---------------------------------------------------------------------------
+if (section(16, 'A slow file that still downloads is not loaded again')) {
+  await openShow(SHOW_GUID);
+  const from = asked.length;
+  await tapRow(3);
+  t.ok('it plays when its head is in', await untilSounds(42000), await log());
+  const heads = asked.slice(from).filter((a) => a.k === 3 && a.head).length;
+  t.equal('…from ONE load', heads, 1);
+
+  const from2 = asked.length;
+  await tapRow(4);
+  await wait(24000);
+  t.ok('a link slower than the file still plays, with gaps', (await nowK()) === 4 && (await at()) > 4, `at ${await at()}`);
+  t.equal('…and is never loaded again', asked.slice(from2).filter((a) => a.k === 4 && a.head).length, 1);
 }
 
 t.equal('no uncaught page errors', pageErrors, []);

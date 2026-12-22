@@ -17,7 +17,8 @@ export const SIGNAL_QUIET_MS = 4_000;
 /** Two tries are never closer than this, whatever asks for one. */
 export const SIGNAL_TRY_GAP_MS = 2_000;
 
-/** A load gets this long to bring bytes before the element is loaded again. */
+/** A load gets this long to bring bytes before the element is loaded again, and twice
+ *  this after the first: a slow host must not be cut off at the same second each time. */
 export const SIGNAL_RELOAD_GAP_MS = 8_000;
 
 /** The pauses between tries. A weak connection is the reason for the wait, so
@@ -43,6 +44,20 @@ export function waitIsOver(startedMs: number, nowMs: number): boolean {
  */
 export function errorMayBeSignal(code: number | undefined, src: { hls: boolean; local: boolean }): boolean {
   return (code === 2 || code === 4) && !src.hls && !src.local;
+}
+
+/** A new wait this soon after the last one ended, with this little played between them,
+ *  is the last one going on. */
+const SAME_WAIT_MS = 10_000;
+const SAME_WAIT_SEC = 5;
+
+/**
+ * Whether a wait that starts now goes on from the last one, on ITS clock. A file that
+ * breaks at the same second each time gives half a second of sound per load, which ends
+ * a wait: with a fresh 45 s each time it would never stop.
+ */
+export function continuesWait(s: { sinceEndMs: number; playedSec: number }): boolean {
+  return s.sinceEndMs < SAME_WAIT_MS && Math.abs(s.playedSec) < SAME_WAIT_SEC;
 }
 
 /** `HTMLMediaElement.HAVE_FUTURE_DATA`: below it the element cannot play on. */
@@ -82,13 +97,19 @@ export function afterProbe(s: {
   played: boolean;
   /** This wait already loaded the element again after an answer. */
   reloaded: boolean;
+  /** A question of this wait got no answer: the signal WAS gone. */
+  lost: boolean;
   /** Bytes arrived within `SIGNAL_QUIET_MS`. */
   bytesRecently: boolean;
   sinceReloadMs: number;
 }): 'wait' | 'reload' | 'dead' {
   if (s.answer === 'none') return 'wait';
   if (s.code === null) {
-    return s.bytesRecently || s.sinceReloadMs < SIGNAL_RELOAD_GAP_MS ? 'wait' : 'reload';
+    // A file whose head is still coming in shows no sign of life (Chrome reports bytes
+    // per 32 KB). With the signal there all the time, a new load only starts it over.
+    if (!s.played && !s.lost && s.answer !== 'gone') return 'wait';
+    const gapMs = SIGNAL_RELOAD_GAP_MS * (s.reloaded ? 2 : 1);
+    return s.bytesRecently || s.sinceReloadMs < gapMs ? 'wait' : 'reload';
   }
   if (s.answer === 'gone') return 'dead';
   if (s.code === 4 && !s.played && (s.answer === 'other' || s.reloaded)) return 'dead';

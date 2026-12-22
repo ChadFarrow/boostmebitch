@@ -6,7 +6,7 @@ import { epKey } from '@/lib/util';
 import { logPlayback } from '@/lib/playback-log';
 import { probeFile } from './use-next-probe';
 import {
-  SIGNAL_QUIET_MS, afterProbe, errorMayBeSignal, hintMayTry, holdsPosition, nextTryDelayMs, playedOn, waitIsOver, wentQuiet,
+  SIGNAL_QUIET_MS, afterProbe, continuesWait, errorMayBeSignal, hintMayTry, holdsPosition, nextTryDelayMs, playedOn, waitIsOver, wentQuiet,
 } from '@/lib/signal-wait';
 
 interface Args {
@@ -22,8 +22,9 @@ interface Args {
   reload: () => void;
   /** The FILE is the fault: skip it, or say so. */
   onDead: (code: number) => void;
-  /** The wait ended with no signal. The wait is already over when this runs. */
-  onGiveUp: () => void;
+  /** The 45 s are over, and the wait with them. `answered`: our server did answer, so the
+   *  signal works and the item is what cannot be loaded. */
+  onGiveUp: (answered: boolean) => void;
 }
 
 type Why = 'error' | 'quiet' | 'press';
@@ -42,6 +43,10 @@ interface Wait {
   lastTryMs: number;
   nextTryMs: number;
   inFlight: boolean;
+  /** The last question got an answer. */
+  answered: boolean;
+  /** Any question of this wait got none. */
+  lost: boolean;
   /** Seconds of sound since the element's clock last jumped, and that clock. */
   sound: number;
   clock: number;
@@ -74,7 +79,9 @@ export function useSignalWait(args: Args) {
   const loadOnPlay = useRef<string | null>(null);
   /** When the element last moved or got bytes, by the wall clock. */
   const quietSince = useRef(0);
-  const lastSeen = useRef({ t: -1, end: -1 });
+  const lastSeen = useRef(-1);
+  /** The wait that ended last: see `continuesWait`. */
+  const lastWait = useRef<{ key: string | null; startedMs: number; endedMs: number; place: number } | null>(null);
 
   const keyNow = () => { const c = useApp.getState().current; return c ? epKey(c.episode) : null; };
 
@@ -84,6 +91,9 @@ export function useSignalWait(args: Args) {
     wait.current = null;
     setShown(false);
     quietSince.current = Date.now();
+    lastWait.current = how === 'sound'
+      ? { key: keyNow(), startedMs: w.startedMs, endedMs: Date.now(), place: useApp.getState().positionSec }
+      : null;
     logPlayback('signal.end', { how, ms: Date.now() - w.startedMs, tries: w.tries });
     useApp.getState().setSignalWait(false);
   }, []);
@@ -99,6 +109,8 @@ export function useSignalWait(args: Args) {
     const answer = await probeFile(url);
     if (wait.current !== w) return; // paused, moved on or gave up while it was out
     w.inFlight = false;
+    w.answered = answer !== 'none';
+    if (!w.answered) w.lost = true;
     const now = Date.now();
     w.nextTryMs = now + nextTryDelayMs(w.tries - 1);
     const next = afterProbe({
@@ -106,6 +118,7 @@ export function useSignalWait(args: Args) {
       code: w.code,
       played: playedKey.current !== null && playedKey.current === keyNow(),
       reloaded: w.reloaded,
+      lost: w.lost,
       bytesRecently: now - quietSince.current < SIGNAL_QUIET_MS,
       sinceReloadMs: now - w.reloadedAtMs,
     });
@@ -130,12 +143,15 @@ export function useSignalWait(args: Args) {
     why.current = reason;
     // A press loads the element itself, so the first question waits its turn.
     const pressed = reason === 'press';
+    const last = lastWait.current;
+    const goesOn = !pressed && !!last && last.key === keyNow()
+      && continuesWait({ sinceEndMs: now - last.endedMs, playedSec: useApp.getState().positionSec - last.place });
     // A quiet element may be a slow host's FIRST load: it gets `SIGNAL_RELOAD_GAP_MS`
     // from its last sign of life, as every later load does.
     const loadedAtMs = pressed ? now : reason === 'quiet' ? quietSince.current : 0;
     wait.current = {
-      startedMs: now, code, reloaded: false, reloadedAtMs: loadedAtMs, tries: 0, lastTryMs: 0,
-      nextTryMs: pressed ? now + SIGNAL_QUIET_MS : now, inFlight: false, sound: 0, clock: -1,
+      startedMs: goesOn ? last.startedMs : now, code, reloaded: false, reloadedAtMs: loadedAtMs, tries: 0, lastTryMs: 0,
+      nextTryMs: pressed ? now + SIGNAL_QUIET_MS : now, inFlight: false, answered: false, lost: false, sound: 0, clock: -1,
     };
     loadOnPlay.current = null;
     setShown(SAY_AFTER_MS[reason] === 0);
@@ -144,22 +160,37 @@ export function useSignalWait(args: Args) {
     if (!pressed) void ask();
   }, [ask]);
 
-  /** The element failed. True: the wait has it, and nothing more is to be done now. */
-  const onError = useCallback((code: number | undefined): boolean => {
+  /**
+   * The element failed.
+   * - `wait`: the wait has it, and nothing more is to be done now.
+   * - `paused`: nobody is listening, so nobody is told and NOTHING is called dead. A load
+   *   can fail long after the pause that ended its wait, or before the first Play with no
+   *   signal, and a skip from there drops the item from Up Next and starts the next one.
+   *   The next Play loads it again (`onPress`), and that wait asks our server.
+   * - `mine`: not the signal's. The caller handles it.
+   */
+  const onError = useCallback((code: number | undefined): 'wait' | 'paused' | 'mine' => {
     const el = a.current.media();
     const local = !!el?.src.startsWith('blob:');
-    if (!useApp.getState().isPlaying || !errorMayBeSignal(code, { hls: a.current.isHlsRef.current, local })) {
+    if (!errorMayBeSignal(code, { hls: a.current.isHlsRef.current, local })) {
       end('error');
-      return false;
+      return 'mine';
     }
+    if (!useApp.getState().isPlaying) return 'paused';
     const w = wait.current;
-    if (!w) { begin('error', code!); return true; }
+    if (!w) { begin('error', code!); return 'wait'; }
     w.code = code!;
     // The load that an answer allowed failed: ask once more now, because a file the
     // browser refuses twice on a working network is dead. Later ones wait their turn.
     if (w.tries <= 1) void ask();
-    return true;
+    return 'wait';
   }, [ask, begin, end]);
+
+  /** The element's `progress`: bytes came in. A buffer that fills behind the last range, or
+   *  slower than it plays, is a weak connection that works, and a new load throws it away. */
+  const onBytes = useCallback((el: HTMLMediaElement) => {
+    if (el === a.current.media()) quietSince.current = Date.now();
+  }, []);
 
   /** The element's clock moved. True: do not write it, it is not the listener's place. */
   const onTime = useCallback((el: HTMLMediaElement): boolean => {
@@ -233,11 +264,9 @@ export function useSignalWait(args: Args) {
         end('source');
         return;
       }
-      // Measured on the element: its clock, and the end of what it holds.
-      const b = el.buffered;
-      const seen = { t: el.currentTime, end: b.length ? b.end(b.length - 1) : -1 };
-      if (seen.t !== lastSeen.current.t || seen.end > lastSeen.current.end) quietSince.current = now;
-      lastSeen.current = seen;
+      // Its clock here; its bytes in `onBytes`.
+      if (el.currentTime !== lastSeen.current) quietSince.current = now;
+      lastSeen.current = el.currentTime;
       const w = wait.current;
       if (!w) {
         if (!el.error && wentQuiet({ readyState: el.readyState, paused: el.paused, quietMs: now - quietSince.current })) begin('quiet', null);
@@ -245,8 +274,9 @@ export function useSignalWait(args: Args) {
       }
       if (waitIsOver(w.startedMs, now)) {
         loadOnPlay.current = keyNow();
+        const { answered } = w;
         end('over');
-        a.current.onGiveUp();
+        a.current.onGiveUp(answered);
         return;
       }
       if (now - w.startedMs >= SAY_AFTER_MS[why.current]) {
@@ -279,5 +309,5 @@ export function useSignalWait(args: Args) {
     return true;
   }, [begin]);
 
-  return { shown, onError, onTime, onPress, tryNow };
+  return { shown, onError, onBytes, onTime, onPress, tryNow };
 }

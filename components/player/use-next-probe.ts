@@ -62,6 +62,8 @@ export async function probeFile(url: string): Promise<ProbeAnswer> {
     // `no-store`: the route's answer is cacheable for a minute, and a copy from the
     // browser's own cache says nothing about the network now.
     const r = await fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    // Our own rate limit: no answer about the file, and a signal that works.
+    if (r.status === 429) return 'none';
     const j: unknown = await r.json();
     if (!j || typeof j !== 'object') return 'none';
     const status = (j as { status?: unknown }).status;

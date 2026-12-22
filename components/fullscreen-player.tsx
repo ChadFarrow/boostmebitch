@@ -1627,12 +1627,12 @@ export function FullscreenPlayer({
       <ChapterLabel chapter={activeChapter} end={activeChapterEnd} className="text-xs" />
     </div>
   );
-  // The title, the show, the author line and, unless the caller shows it
-  // elsewhere (the phone pager's bar), a playback error.
+  // The title, the show, the author line and, unless the caller shows them
+  // elsewhere (the phone pager's bar), a playback error or the wait for the signal.
   const titleBlock = (withErr = true) => (
     <div>
       <h1 className="font-display text-2xl lg:text-3xl leading-tight">{episode.title}</h1>
-      <p className="text-sm text-muted mt-1.5">{waiting ? '⋯ waiting for signal' : podcast.title}</p>
+      <p className="text-sm text-muted mt-1.5">{waiting && withErr ? '⋯ waiting for signal' : podcast.title}</p>
       {authorLine(podcast.title, podcast.author) && (
         <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
       )}
@@ -1798,6 +1798,8 @@ export function FullscreenPlayer({
       aria-label={open ? 'Now playing' : undefined}
       tabIndex={-1}
     >
+      {/* `<Player>` has one too, which `aria-modal` hides while this is open. */}
+      <span role="status" className="sr-only">{waiting ? 'Waiting for signal' : ''}</span>
       {/* MOUNT GATE. "Closed" here is a CSS transform, not an unmount, so this
           whole subtree used to be live whenever an episode was loaded — and it
           is not a passive tree. <LiveChat> opens a SECOND SimplePool (~7

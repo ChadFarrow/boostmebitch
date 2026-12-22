@@ -2071,8 +2071,10 @@ export function Player() {
   // "press play", not the old "press play to retry": the play-source mark
   // (#677) took 20 px of the line, and the long form was cut at 640 px as well
   // as at 390 (218 px of text in a 211 px box, e2e:minibar, 2026-12-10).
-  // A wait for the signal goes on by itself too, so it asks for nothing.
-  const stallLine = signal.shown ? '⋯ waiting for signal' : liveHolding ? '⋯ buffering — wait' : '⋯ buffering — press play';
+  // An episode or a song goes on by itself too (`useSignalWait`), so it asks for nothing.
+  const stallLine = signal.shown ? '⋯ waiting for signal'
+    : liveHolding ? '⋯ buffering — wait'
+    : isLive ? '⋯ buffering — press play' : '⋯ buffering';
   const miniChapter = !miniStalled ? activeChapter?.title : undefined;
   // Below `sm:` the `N s behind` of <LiveEdge> folds into this line, the way
   // the buffering line does: at 390 px the row held `● LIVE 7 s behind
@@ -2250,6 +2252,8 @@ export function Player() {
     if (code !== 4 || isHlsRef.current || isVideoRef.current) return false;
     const item = useApp.getState().current;
     if (!item || item.episode.liveStatus) return false;
+    // The step starts the next item, and a pause must stay a pause.
+    if (!useApp.getState().isPlaying) return false;
     return !(typeof navigator !== 'undefined' && navigator.onLine === false);
   }
 
@@ -2316,8 +2320,10 @@ export function Player() {
     // A file this tab already knows is gone needs no question. Every other network
     // error or refusal goes to `useSignalWait`, which asks OUR server before it calls
     // the file dead: no answer means no signal, and the item waits for it.
-    if (!isKnownGoneFile(episode.enclosureUrl) && signal.onError(code)) { setAudioErr(null); return; }
-    fileIsDead(code);
+    // On a paused player the message that is there stays, and nothing moves.
+    const held = isKnownGoneFile(episode.enclosureUrl) ? 'mine' : signal.onError(code);
+    if (held === 'wait') setAudioErr(null);
+    if (held === 'mine') fileIsDead(code);
   }
 
   /** The file is the fault, not the signal: move past it, or say so. */
@@ -2342,15 +2348,23 @@ export function Player() {
    * preview, which are one item by definition. Else the player stops here, at its
    * place, and one press on Play goes on.
    */
-  function signalGaveUp() {
+  function signalGaveUp(answered: boolean) {
     const s = useApp.getState();
     const next = s.clip || s.previewKey ? null : s.peekNextOnEnd();
     if (next && downloadManager.localKeyFor(next.episode) && s.stepKeeping()) {
       logPlayback('advance', { via: 'signal' });
       return;
     }
-    setAudioErr('No signal. Press play to try again.');
+    setAudioErr(`${answered ? `Couldn't load this ${mediaNoun()}` : 'No signal'}. Press play to try again.`);
     setPlaying(false);
+  }
+
+  /** What the playing item is called to a listener. */
+  function mediaNoun(): string {
+    return isHlsRef.current ? 'stream'
+      : isVideoRef.current ? 'video'
+      : isMusicItem(useApp.getState().current) ? 'track'
+      : 'episode';
   }
 
   function showMediaError(code: number | undefined) {
@@ -2361,10 +2375,7 @@ export function Player() {
     // WHAT failed, so the fault reads as the item's; the element's error code is
     // already in the playback log (`err=`) for a bug report. Fired by the <video> too, so the noun
     // follows the medium.
-    const what = isHlsRef.current ? 'stream'
-      : isVideoRef.current ? 'video'
-      : isMusicItem(useApp.getState().current) ? 'track'
-      : 'episode';
+    const what = mediaNoun();
     const What = what[0].toUpperCase() + what.slice(1);
     setAudioErr(
       code === 4 ? `${What} not found.`
@@ -2422,7 +2433,7 @@ export function Player() {
             // claim about the fetch, not the buffer.
             onWaiting={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); maybeHoldLive(e.currentTarget); }}
             onStalled={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
-            onProgress={(e) => sampleHeadroom(e.currentTarget)}
+            onProgress={(e) => { signal.onBytes(e.currentTarget); sampleHeadroom(e.currentTarget); }}
             onPlaying={(e) => { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); }}
             onError={(e) => onMediaError(e.currentTarget.error?.code)}
           />
@@ -2564,7 +2575,7 @@ export function Player() {
           // `playing` is the all-clear after a stall, and sampling it there
           // means resuming with a warm buffer restores the art in the same tick
           // rather than blanking it for another 20 s of `timeupdate`s.
-          onProgress={(e) => { if (!isVideoRef.current) sampleHeadroom(e.currentTarget); }}
+          onProgress={(e) => { signal.onBytes(e.currentTarget); if (!isVideoRef.current) sampleHeadroom(e.currentTarget); }}
           onPlaying={(e) => { if (!isVideoRef.current) { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); } }}
           onError={(e) => { if (!isVideoRef.current) onMediaError(e.currentTarget.error?.code); }}
         />
@@ -2781,7 +2792,8 @@ export function Player() {
         isVideo={isVideo}
         audioErr={audioErr}
         waiting={signal.shown}
-        playSource={playSourceKind ?? null}
+        // Not "ONLINE" beside "waiting for signal": the mark keeps its place, empty.
+        playSource={signal.shown ? null : playSourceKind ?? null}
         liveBehindSec={isPlaying ? liveBehindSec : 0}
         onGoLive={goLive}
         artOk={artUsable}
