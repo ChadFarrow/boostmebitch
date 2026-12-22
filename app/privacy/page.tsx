@@ -136,7 +136,8 @@ export default function PrivacyPage() {
         <p>
           Nostr settings, in the account menu, lists all of it. You can turn the mute list and the
           app settings off there: the app then neither reads nor sends them on that device, and
-          what is on Nostr already stays until you remove it.
+          what is on Nostr already stays. For the app settings, REMOVE FROM NOSTR on that screen
+          replaces the copy with an empty one.
         </p>
       </Section>
 
