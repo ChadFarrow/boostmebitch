@@ -16,6 +16,9 @@ import { storage } from '@/lib/storage';
 // modal is mounted by <WalletModalHost> in the root layout — a static import
 // put `@getalby/sdk` in every route's first load. See lib/v4v/nwc-state.ts.
 const NwcWallet = dynamic(() => import('./nwc-wallet').then((m) => m.NwcWallet), { ssr: false });
+import { useConfirm } from './confirm-dialog';
+import { sparkIsFromKey } from './nostr-auth/provision-spark';
+import { useSparkUnbacked } from './spark-backup-switch';
 import { SparkWallet } from './spark-wallet';
 import { WeblnWallet } from './webln-wallet';
 import { StreamRate, StreamedLog, useStreamedLog, useStreamingSummary } from './streaming-settings';
@@ -154,6 +157,25 @@ export function WalletModal({ onClose }: Props) {
   });
 
 
+  // Another wallet that connects closes the open one. For a Spark wallet with no known backup
+  // that is a Disconnect, so it asks what Disconnect asks.
+  const { noBackup, count } = useSparkUnbacked(identity);
+  const [confirm, confirmEl] = useConfirm();
+  async function switchWallet() {
+    if (hasSpark() && noBackup && !(await sparkIsFromKey().catch(() => false)) && !(await confirm({
+      title: 'Switch wallet?',
+      body: (
+        <p>
+          This device knows of no backup of your Spark wallet on Nostr. When another wallet connects
+          here, only its {count} words open it again. Wallet settings shows them.
+        </p>
+      ),
+      confirmLabel: 'Switch wallet',
+      danger: true,
+    }))) return;
+    setView({ kind: 'picker', switching: true });
+  }
+
   // A new wallet that replaced a connected Spark retires Spark's backup on
   // Nostr too (#736), without waiting: the new wallet is already the payer.
   function retireReplacedSpark(replaced: boolean) {
@@ -254,6 +276,10 @@ export function WalletModal({ onClose }: Props) {
       turned off, so OnlyBoosts and your other devices will{' '}
       <strong className="text-bone">not</strong> open it by themselves.
     </div>
+  ) : sparkTagNote === 'key' && activeRail === 'spark' ? (
+    <div className="text-[11px] text-muted border border-bone/15 rounded p-3" data-spark-key-note>
+      No backup was found on Nostr. This is the wallet that your Nostr key makes.
+    </div>
   ) : sparkTagNote === 'retire' && activeRail !== 'spark' ? (
     <div className="text-[11px] text-muted border border-bone/15 rounded p-3">
       Spark is turned off on this device <strong className="text-bone">only</strong>.
@@ -261,6 +287,7 @@ export function WalletModal({ onClose }: Props) {
       your other devices may still open a wallet from it.
     </div>
   ) : null;
+  const note = view.kind === 'connected' && screen !== 'main' ? null : tagNote;
 
   function renderBody() {
     if (view.kind === 'connected') {
@@ -268,8 +295,6 @@ export function WalletModal({ onClose }: Props) {
       const railValue = settingsValue && settingsValue.rail === activeRail ? settingsValue.value : null;
       return (
         <div className="p-5 space-y-4">
-          {/* The first screen carries the card's warnings; so does the #736 note. */}
-          {screen === 'main' && tagNote}
           {screen !== 'main' && (
             <div className="space-y-3">
               <button ref={backRef} onClick={() => openScreen('main')} className="btn-mini" data-wallet-back>
@@ -313,8 +338,9 @@ export function WalletModal({ onClose }: Props) {
             <>
               {!onlyRow && (
                 <div>
+                  {confirmEl}
                   <button
-                    onClick={() => setView({ kind: 'picker', switching: true })}
+                    onClick={() => void switchWallet()}
                     className="btn-mini"
                   >
                     Switch wallet →
@@ -353,7 +379,6 @@ export function WalletModal({ onClose }: Props) {
         : onlyRow ? null : { kind: 'picker', switching: false };
       return (
         <div className="p-5 space-y-4">
-          {tagNote}
           {back && (
             <button
               onClick={() => setView(back)}
@@ -397,7 +422,6 @@ export function WalletModal({ onClose }: Props) {
 
     return (
       <div className="p-5 space-y-3">
-        {tagNote}
         {/* A withholding the user cannot otherwise account for. On Amber the
             page-load restore of the Spark seed and the NWC backup is skipped on
             purpose — Amber renders decrypted plaintext in its approval sheet, so
@@ -492,6 +516,9 @@ export function WalletModal({ onClose }: Props) {
         <h3 className="font-display text-2xl leading-tight">{headerTitle}</h3>
         {headerSub && <p className="text-xs text-muted mt-1">{headerSub}</p>}
       </div>
+      {/* One place for the note, mounted before it speaks: a screen reader announces a change,
+          not a new region. A connected wallet has it on its first screen, with the card's warnings. */}
+      <div role="status" className={note ? 'px-5 pt-5 -mb-1' : undefined}>{note}</div>
       {renderBody()}
     </ModalShell>
   );

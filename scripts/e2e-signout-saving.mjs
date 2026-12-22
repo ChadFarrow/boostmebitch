@@ -30,6 +30,8 @@
 //      focus check signs out at once, with no question, also with a save
 //      pending (review gate, PR #787: "Wait" would sign A's list with the
 //      extension's new key, × would keep A signed in over it).
+//  11. With "Mute list" off on "Nostr settings" an unmute is no save: no question, and it
+//      goes out when the switch is on again.
 //  10. The now-playing screen's × under "Wait": its history step closes the
 //      card first, so the question ends as × does, and no sign-out runs later
 //      with no card and no 30 s limit. (The unmount cleanup in
@@ -344,6 +346,28 @@ if (want(2)) {
   t.ok('...before the sign-out', mine.length === 1 && mine[0].at <= out, `published ${mine[0]?.at}, signed out ${out}`);
   t.ok('Wait started the save at once, not at the end of its 1.5 s', typeof pressed === 'number' && out - pressed < 1200, `${out - pressed} ms`);
   t.equal('nothing else was published', published.length, 1);
+}
+
+if (want(11)) {
+  console.log('\n11. "Mute list" is off: an unmute waits for nothing, so sign-out asks nothing, and it goes out when the switch is on again');
+  const A = account();
+  await loadAs(A);
+  const SWITCH = `${MENU}?.querySelector('[data-nostr-sync="mutes"]')`;
+  const settings = `() => ${SWITCH} ? document.createElement('i') : (${MENU}?.querySelector('[data-menu-back]')?.click(), ${MENU}?.querySelector('[data-menu-row="posting"]'))`;
+  await press([openMenu, settings, `() => ${SWITCH}`]);
+  t.equal('it is off', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'false');
+  await press([`() => ${MENU}?.querySelector('[data-menu-back]')`]);
+  await mutedOnScreen();
+  await press([unmute(X), signOutBtn]);
+  t.ok('signed out at once', await until2(async () => !(await signedIn()), 3000));
+  t.equal('...no question was drawn, and nothing was published', [await js('window.__sawSaving'), published.length], [false, 0]);
+  await press(SIGN_IN);
+  t.ok('A signs in again', await until2(async () => (await signedIn()) === A.npub));
+  await wait(4000);
+  t.equal('the unmute is kept here, and nothing went out', [await mutedOnScreen(), published.length], [[nip19.npubEncode(W)], 0]);
+  await press([settings, `() => ${SWITCH}`]);
+  t.ok('on again: it is published', await until2(async () => lists(10000, A).length === 1, 15000));
+  t.equal('...without the unmuted account', lists(10000, A)[0]?.tags.filter((x) => x[0] === 'p').map((x) => x[1]), [W]);
 }
 
 if (want(3)) {

@@ -11,7 +11,7 @@
 // REPORTED, never gating (scripts/run-checks.mjs), and it exits 2 when the suite
 // is absent. A checkout older than PC20-Nostr#62 has the vectors at kind 30333.
 //
-// MEASURED AGAINST PC20-Nostr@08f86a5 (2026-12-20, 10 vectors): 10 pass. A red
+// MEASURED AGAINST PC20-Nostr@f41f1c4 (2026-12-21, 12 vectors): 12 pass. A red
 // against a later spec revision is the spec moving (a PR there, then a commit
 // here); a red against this one is a regression.
 

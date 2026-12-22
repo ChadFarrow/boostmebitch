@@ -474,14 +474,16 @@ interface AppState {
    * (#736, `markSparkBackup` in lib/spark-backup-tag.ts): `retire` — Spark was
    * turned off or replaced, but the backup still reads as in use, so OnlyBoosts
    * or another device may open it; `reopen` — Restore from Nostr opened a
-   * retired backup, which still reads as turned off elsewhere. The wallet
-   * window says so. Keyed by npub; null when there is nothing to say.
+   * retired backup, which still reads as turned off elsewhere. `key` — Restore
+   * from Nostr found no backup and opened the wallet that the account's own key
+   * makes. The wallet window says so. Keyed by npub; null when there is nothing
+   * to say.
    */
-  sparkTagNote: { npub: string; kind: 'retire' | 'reopen' } | null;
+  sparkTagNote: { npub: string; kind: 'retire' | 'reopen' | 'key' } | null;
   setWalletRestoring: (b: boolean) => void;
   setWalletBackupWithheld: (b: boolean) => void;
   setSparkRetiredFor: (npub: string | null) => void;
-  setSparkTagNote: (note: { npub: string; kind: 'retire' | 'reopen' } | null) => void;
+  setSparkTagNote: (note: { npub: string; kind: 'retire' | 'reopen' | 'key' } | null) => void;
 
   // The podcast currently shown in the detail view. Lifted into the store so
   // surfaces outside `app/page.tsx` (e.g. a podcast-name link in a Nostr note
@@ -1826,6 +1828,7 @@ export function muteJob(identity: NostrIdentity): MuteSaveJob {
     npub,
     pubkey,
     signedIn: () => useApp.getState().identity?.pubkey === pubkey,
+    syncOn: () => storage.nostrSync.on('mutes', npub),
     load: () => ({ saved: storage.muted.get(npub), edits: storage.muted.edits(npub), keptHere: storage.muted.keptHere(npub) }),
     store: (list, edits) => {
       // `at` says which version the saved list is, so it must not outlive a list that
@@ -1838,12 +1841,14 @@ export function muteJob(identity: NostrIdentity): MuteSaveJob {
     },
     keptHere: (kept) => {
       if (!storage.muted.setKeptHere(npub, kept)) warnMutesNotOnDisk();
+      if (!storage.nostrSync.on('mutes', npub)) return; // turned off meanwhile: no line about Nostr
       if (kept !== (useApp.getState().mutesKeptHere === pubkey)) useApp.setState({ mutesKeptHere: kept ? pubkey : null });
     },
     unsaved: (why) => {
       // A new object for each failed save, also for the same reason: the notice's
       // RETRY ends when it changes.
-      if (why) useApp.setState({ mutesUnsaved: { pubkey, why } });
+      // Nor a line about a save that the person turned off meanwhile.
+      if (why && storage.nostrSync.on('mutes', npub)) useApp.setState({ mutesUnsaved: { pubkey, why } });
       else if (useApp.getState().mutesUnsaved?.pubkey === pubkey) useApp.setState({ mutesUnsaved: null });
     },
   };
