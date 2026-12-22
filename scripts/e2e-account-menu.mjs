@@ -23,7 +23,7 @@
 //      switch shows only with receipts on. "← Account" has the focus on entry,
 //      and back puts it on the row, whose value now says what changed.
 //   3. The Favorites row names the mode in the control's words and goes to
-//      /favorites; the Wallet backup row opens the wallet.
+//      /favorites; the NWC backup row opens the wallet; Spark wallet backup is a switch.
 //   4. Muted accounts: the row counts them; its screen lists them; an unmute
 //      changes the count; the row goes when the list is empty.
 //   5. Keys & private lists: the row shows when the lists open by themselves;
@@ -175,7 +175,8 @@ async function key(k, code, vk) {
   }
 }
 const rowValue = (id) => js(`${inMenu(`[data-menu-row="${id}"] [data-row-value]`)}?.textContent ?? null`);
-const rows = async () => JSON.parse(await js(`JSON.stringify([...(${MENU}?.querySelectorAll('[data-menu-row]') ?? [])].map((b) => b.dataset.menuRow))`));
+// "My clips" is there only in a build with NEXT_PUBLIC_CLIPS=on, so the checks leave it out.
+const rows = async () => JSON.parse(await js(`JSON.stringify([...(${MENU}?.querySelectorAll('[data-menu-row]') ?? [])].map((b) => b.dataset.menuRow).filter((id) => id !== 'my-clips'))`));
 /** The computed colour of a Tailwind colour class, from a probe element. */
 const tokenColour = (cls) => js(`(() => { const d = document.createElement('span'); d.className = ${JSON.stringify(cls)};
   document.body.appendChild(d); const c = getComputedStyle(d).color; d.remove(); return c; })()`);
@@ -215,7 +216,7 @@ t.equal('its rows, in order (no mutes, no keys row)', await rows(),
   ['all-favorites', 'fav-privacy', 'fav-tools', 'posting', 'spam', 'new-badge', 'theme', 'bug', 'signout']);
 // The row names each switch the build has, so the middle part follows the server's flags.
 const posting = async () => (await rowValue('posting') ?? '').replace(/ · (playlists|clips) off/g, '');
-t.equal('Nostr settings says where boosts go, and both sync switches', await posting(), 'Boosts: my feed · mutes on · settings on');
+t.equal('Nostr settings says where boosts go, and its three switches', await posting(), 'Boosts: my feed · mutes on · settings on · wallet backup on');
 const sw = JSON.parse(await js(`JSON.stringify({
   spam: !!${inMenu('[data-spam-setting]')},
   badge: !!${inMenu('[data-new-badge-setting]')},
@@ -277,7 +278,7 @@ if (!RECEIPTS) {
   await closeMenu();
   await signedIn({ extra: { 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1' } });
   await openMenu();
-  t.equal('parked: the row says nothing of a streaming record', await posting(), 'Boosts: my feed · mutes on · settings on');
+  t.equal('parked: the row says nothing of a streaming record', await posting(), 'Boosts: my feed · mutes on · settings on · wallet backup on');
   await wait(1000);
   t.ok('parked: the stored opt-in is kept',
     await js(`localStorage.getItem('bmb:stream_receipts') === '1' && localStorage.getItem('bmb:stream_summaries') === '1'`));
@@ -335,19 +336,19 @@ if (RECEIPTS) {
 }
 t.equal('the Favorites row names the mode in the control\'s words', await rowValue('favorites'), 'Not on Nostr');
 t.equal('the two wallet backup rows say what is true with no wallet here', [await rowValue('spark-backup'), await rowValue('nwc-backup')],
-  ['No Spark wallet is open on this device. Opens the wallet.', 'No NWC wallet is connected on this device. Opens the wallet.']);
+  ['On: a Spark wallet that you open here gets an encrypted backup.', 'No NWC wallet is connected on this device. Opens the wallet.']);
 const settingRows = JSON.parse(await js(`JSON.stringify([...${MENU}.querySelectorAll('[data-menu-screen="posting"] [data-menu-row]')].map((b) => [b.dataset.menuRow, b.querySelector('[data-row-note]')?.textContent ?? null]))`));
 t.equal('every row names its default', settingRows.filter(([id]) => !id.startsWith('send-')), [
   ['favorites', 'Default: asked at your first favorite'], ['sync-mutes', 'Default: on'], ['sync-settings', 'Default: on'],
   ['spark-backup', 'Default: on'], ['nwc-backup', 'Default: off'], ['list-unlock', 'Default: on for a browser extension']]);
 t.ok('...the types this build can send too, off', settingRows.filter(([id]) => id.startsWith('send-')).every(([, n]) => n === 'Default: off'));
-t.ok('the screen says the choices are for this device', await js(`/for this device/.test(${MENU}.textContent)`));
+t.ok('the screen says the choices are for this device', await js(`/for this account on\\s+this device/.test(${MENU}.textContent)`));
 t.ok('it never says Block', !(await js(`/\\bblock/i.test(${MENU}.textContent)`)));
 const small = JSON.parse(await js(`JSON.stringify([...${MENU}.querySelectorAll('button')].map((b) => [b.textContent.trim().slice(0, 24), Math.round(b.getBoundingClientRect().width), Math.round(b.getBoundingClientRect().height)]).filter(([, w, h]) => w < 24 || h < 24))`));
 t.equal('every control is 24 x 24 or more', small, []);
 await pressAt(inMenu('[data-menu-back]'));
 t.ok('back: the first screen, focus on the Posting row', await until(`document.activeElement?.dataset?.menuRow === 'posting'`, 2000));
-t.equal('…whose value now names what changed', await posting(), `Boosts: my feed${RECEIPTS ? ' · streaming record on' : ''} · mutes on · settings on`);
+t.equal('…whose value now names what changed', await posting(), `Boosts: my feed${RECEIPTS ? ' · streaming record on' : ''} · mutes on · settings on · wallet backup on`);
 if (RECEIPTS) {
   // A row value is a claim: with Anonymous, receipts are on and none publish.
   await pressAt(inMenu('[data-menu-row="posting"]'));
@@ -356,7 +357,7 @@ if (RECEIPTS) {
   await until(`/Nothing is published while boosts are set to Anonymous/.test(${MENU}.textContent)`, 3000);
   await pressAt(inMenu('[data-menu-back]'));
   t.equal('with Anonymous, the row says the record is on and not published, as the screen does',
-    await posting(), 'Boosts: anonymous · streaming record on, not published · mutes on · settings on');
+    await posting(), 'Boosts: anonymous · streaming record on, not published · mutes on · settings on · wallet backup on');
   await pressAt(inMenu('[data-menu-row="posting"]'));
   await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
   await pressAt(pick('My feed'));
@@ -367,7 +368,7 @@ await closeMenu();
 t.ok('a closed and opened menu starts on the first screen', await openMenu() && await js(`!!${inMenu('[data-menu-screen="main"]')}`));
 
 // ---------------------------------------------------------------------------
-console.log('\n3. The Favorites and wallet backup rows leave the menu');
+console.log('\n3. The Favorites and NWC backup rows leave the menu, the Spark one is a switch');
 await pressAt(inMenu('[data-menu-row="posting"]'));
 await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
 await pressAt(inMenu('[data-menu-row="favorites"]'));
@@ -375,7 +376,16 @@ t.ok('Favorites list opens the "Your favorites" window and closes the menu',
   await until(`!!document.querySelector('[data-fav-settings]') && !${MENU}`, 5000));
 await js(`${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click()`);
 await until(NO_MODAL, 5000);
-for (const id of ['spark-backup', 'nwc-backup']) {
+await openMenu();
+await pressAt(inMenu('[data-menu-row="posting"]'));
+await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
+const sparkOn = () => js(`${inMenu('[data-menu-row="spark-backup"]')}?.getAttribute('aria-checked')`);
+await pressAt(inMenu('[data-menu-row="spark-backup"]'));
+t.ok('Spark wallet backup is a switch here: off with no wallet open, and the menu stays', await until(`${inMenu('[data-menu-row="spark-backup"]')}?.getAttribute('aria-checked') === 'false'`, 3000), await sparkOn());
+await pressAt(inMenu('[data-menu-row="spark-backup"]'));
+t.ok('...and on again', await until(`${inMenu('[data-menu-row="spark-backup"]')}?.getAttribute('aria-checked') === 'true'`, 3000), await sparkOn());
+await closeMenu();
+for (const id of ['nwc-backup']) {
   await openMenu();
   await pressAt(inMenu('[data-menu-row="posting"]'));
   await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
@@ -469,7 +479,7 @@ if (RECEIPTS) {
   t.ok('…and a press there turns it off', await until(`localStorage.getItem('bmb:stream_receipts') !== '1' && (${walletReceipts}).getAttribute('aria-checked') === 'false'`, 3000));
   await closeWallet();
   await openMenu();
-  t.equal('the Nostr settings row says so', await posting(), 'Boosts: my feed · mutes on · settings on');
+  t.equal('the Nostr settings row says so', await posting(), 'Boosts: my feed · mutes on · settings on · wallet backup on');
   await pressAt(inMenu('[data-menu-row="posting"]'));
   await until(`!!${inMenu('[data-menu-screen="posting"]')}`, 3000);
   t.ok('…and its screen shows the same switch off', await js(`${receipts}[0]?.getAttribute('aria-checked') === 'false'`));
