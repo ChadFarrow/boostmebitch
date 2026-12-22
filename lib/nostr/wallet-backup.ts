@@ -252,9 +252,9 @@ async function readSparkBackupToReplace(identity: NostrIdentity): Promise<{ even
   };
 }
 
-/** The seed in a backup, for a press: a remote signer gets the time its approval takes. */
+/** The seed in a backup, for a press: a remote signer and Amber get the time their approval takes. */
 const openForPress = (identity: NostrIdentity, event: Event) =>
-  decryptWithTimeout(identity.pubkey, event.content, 'user-initiated', { bunkerApproval: true });
+  decryptWithTimeout(identity.pubkey, event.content, 'user-initiated', { bunkerApproval: true, amberTrip: true });
 
 const sameSeed = (a: string, b: string) => a.trim().replace(/\s+/g, ' ') === b.trim().replace(/\s+/g, ' ');
 
