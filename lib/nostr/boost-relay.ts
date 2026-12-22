@@ -49,7 +49,15 @@ export function boostRelaysBeside(relays: readonly string[], exact: boolean): st
   return BESIDE.filter((url) => !listed.has(url));
 }
 
-const bare = (url: string) => url.trim().replace(/\/+$/, '').toLowerCase();
+/** One spelling per relay, as nostr-tools' `normalizeURL` sees it: no case, `:443`, `#…` or last slash. */
+const bare = (url: string) => {
+  try {
+    const u = new URL(url.trim());
+    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+  } catch {
+    return url;
+  }
+};
 
 /**
  * The longest that the other relays wait for `BOOST_NOTE_RELAY`'s answer. It is the most

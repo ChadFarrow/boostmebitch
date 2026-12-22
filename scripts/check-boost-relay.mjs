@@ -129,10 +129,10 @@ const scenarios = [
     run: { relays: FIVE, answers: { [LISTED]: [40, 'ok'], [FOUR[2]]: [5, 'full'] } },
     test: (r) => othersBetween(r, `answer ${LISTED}`, 'wait over', LISTED) && wentTo(r, [...FIVE, OWNER_RELAY])
       && String(r.counted) === String([`ok ${FOUR[0]}`, `ok ${LISTED}`, `ok ${FOUR[1]}`, 'no full', `ok ${FOUR[3]}`]) },
-  { label: 'a person who lists it in two spellings: still one copy, and no result is left open',
-    run: { relays: [...FIVE, BOOST_NOTE_RELAY], answers: { [LISTED]: [40, 'ok'] } },
+  { label: 'a person who lists it in four spellings: still one copy, and no result is left open',
+    run: { relays: [...FIVE, BOOST_NOTE_RELAY, `${BOOST_NOTE_RELAY}:443`, `${BOOST_NOTE_RELAY}/#x`], answers: { [LISTED]: [40, 'ok'] } },
     test: (r) => othersBetween(r, `answer ${LISTED}`, 'wait over', LISTED) && wentTo(r, [...FIVE, OWNER_RELAY])
-      && String(r.counted) === String([...FIVE, LISTED].map((u) => `ok ${u}`)) },
+      && String(r.counted) === String([...FIVE, LISTED, LISTED, LISTED].map((u) => `ok ${u}`)) },
   { label: 'one of the others refuses: the result is in ITS place', alsoNaive: true,
     run: { relays: FOUR, answers: { [FOUR[1]]: [5, 'full'], [OWNER_RELAY]: [5, 'not on the list'] } },
     test: (r) => String(r.counted) === String([`ok ${FOUR[0]}`, 'no full', `ok ${FOUR[2]}`, `ok ${FOUR[3]}`]) && String(r.beside) === `${OWNER_RELAY} not on the list` },
