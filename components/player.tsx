@@ -14,7 +14,7 @@ import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
 import { useClipStop } from './player/use-clip-stop';
-import { useOutsidePause } from './player/use-outside-pause';
+import { interrupted, useOutsidePause } from './player/use-outside-pause';
 import { useResumePosition } from './player/use-resume-position';
 import { armStartSeek, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
@@ -1442,7 +1442,9 @@ export function Player() {
     const el = isVideoRef.current ? video.current : audio.current;
     if (!el) return;
     if (!isPlaying) {
-      el.pause();
+      // Paused already by a call or another app: a `pause()` here would keep the phone from
+      // starting it again after a call (./player/use-outside-pause).
+      if (!interrupted()) el.pause();
       if (isLiveRef.current) pausedLive.current = true;
       return;
     }

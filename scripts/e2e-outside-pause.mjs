@@ -1,6 +1,6 @@
-// Another app takes the phone's audio, a call comes in, or the headphones come out: the
-// player goes to PAUSED, keeps its place, and stays there until the listener presses play.
-// Its own pauses never do that.
+// Another app takes the phone's audio, or the headphones come out: the player goes to
+// PAUSED, keeps its place, and stays there until the listener presses play. After a phone
+// call the sound comes back by itself (section 10). Its own pauses never do that.
 //
 // Usage:
 //   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
@@ -15,6 +15,7 @@
 // - WebKit does (`webkit`): only when the page did not call `pause()` meanwhile
 //   (`PlatformMediaSession`: `m_stateToRestore`), measured on an iPhone in issue #647;
 // - Android Chrome does (`chrome`): always, when the audio focus comes back.
+// Headphones that come out start nothing (`who: null`).
 // The real thing needs a phone.
 //
 // NO MONEY: the wallet is a WebLN stand-in that records each keysend and pays nothing.
@@ -37,6 +38,7 @@ const section = (n, name) => {
   return on;
 };
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1';
+const FIREFOX = 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0';
 const ANDROID = 'Mozilla/5.0 (Linux; Android 16; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36';
 
 // --- the audio host: silent files, one that is sent as fast as it plays, and a live one -----
@@ -246,9 +248,9 @@ async function download(k) {
 async function staysPaused(held, { hidden, who }) {
   t.equal('it is paused: ▶ on the button, paused on the lock screen, no sound', await state(), PAUSED, await log());
   if (hidden) await see(true);
-  await resumeByPhone(who);
+  if (who) await resumeByPhone(who);
   await wait(2500);
-  t.equal('back on screen, audio free again: still paused', await state(), PAUSED, await log());
+  t.equal(who ? 'back on screen, audio free again: still paused' : 'later: still paused', await state(), PAUSED, await log());
   t.ok('the place is kept', Math.abs((await place()) - held) <= 2, `${held} -> ${await place()}`);
   await press();
   t.ok('one press plays on', await untilSounds(8000), await log());
@@ -269,11 +271,11 @@ if (section(1, 'An episode: another app takes the audio, then gives it back')) {
     await wait(500);
     if (name === 'iPhone') await shot('paused');
     await staysPaused(held, { hidden: true, who });
-    console.log(`   ${name}, a pause while the app is on screen (headphones out, a call)`);
+    console.log(`   ${name}, the headphones come out while the app is on screen`);
     const held2 = await at();
     await interrupt();
     await wait(500);
-    await staysPaused(held2, { hidden: false, who });
+    await staysPaused(held2, { hidden: false, who: null });
   }
   await js(`(${TOGGLE}.click(), 1)`); await wait(60); await js(`(${TOGGLE}.click(), 1)`);
   await wait(1500);
@@ -303,10 +305,12 @@ if (section(3, 'A pause during the wait for the signal')) {
   t.ok('it waits', (await seconds(() => js(WAITS), 25000)) !== null, await log());
   t.equal('…and still means to play', (await state()).button, 'Pause');
   const failed = await js(`!!${AU}.error`);
+  await see(false);
   await interrupt();
   await wait(2500);
   t.equal('another app takes the audio: paused, and the line is gone', [(await state()).button, (await state()).lock, await js(WAITS)], ['Play', 'paused', false], `element failed before: ${failed}\n${await log()}`);
   const held = await place();
+  await see(true);
   back();
   await js(`window.dispatchEvent(new Event('online'))`);
   await resumeByPhone('webkit');
@@ -358,9 +362,11 @@ if (section(6, 'The Android keeper neither holds the audio nor starts again')) {
   await js(`(HTMLMediaElement.prototype.pause.call(${AU}), 1)`);
   await wait(500);
   t.equal('only the episode is paused from outside: the keeper stops too', await js(`${KEEPER}.paused`), true, await log());
-  await js(`(${KEEPER}.play(), 1)`);
+  await see(false);
+  await see(true);
+  await js(`(HTMLMediaElement.prototype.play.call(${KEEPER}), 1)`);
   await wait(800);
-  t.equal('Android starts the keeper alone: it stops again', await js(`${KEEPER}.paused`), true);
+  t.equal('Android starts the keeper alone after the return: it stops again', await js(`${KEEPER}.paused`), true);
   t.equal('…and the episode is paused', await state(), PAUSED);
   await press();
   t.ok('a press plays both', (await untilSounds(8000)) && await js(`!${KEEPER}.paused`), await log());
@@ -393,13 +399,19 @@ if (section(7, 'Silence costs nothing')) {
   t.equal('not one sat more in 12 s of silence', await total(), s1);
   const heard = (await place()) - 200;
   t.ok('…and what was counted is what was heard, at 10 sats a second', s1 <= (heard + 3) * 10, `${s1} sats for ${heard} s`);
+  await resumeByPhone('webkit');
+  t.ok('the call ends, the sound comes back', await untilSounds(8000), await log());
+  await wait(12000);
+  const heard2 = (await place()) - 200;
+  const s2 = await total();
+  t.ok('…and streaming counts again, only what is heard', s2 > s1 && s2 <= (heard2 + 3) * 10, `${s1} -> ${s2} sats for ${heard2} s`);
 }
 
 // ---------------------------------------------------------------------------
 if (section(8, 'A video on an iPhone')) {
   const VIDEO_BTN = `[...document.querySelectorAll('[data-video-toggle] button')].find((b) => /video/i.test(b.textContent) && b.offsetParent)`;
-  const openVideo = async () => {
-    await openShow(SHOW, { ua: IPHONE });
+  const openVideo = async (ua = IPHONE) => {
+    await openShow(SHOW, { ua });
     await playAt(2, 100);
     if (!await js(`!!${VIDEO_BTN}`)) await js(`(document.querySelector('${MINI_BAR} button[aria-label^="Open fullscreen player"]').click(), 1)`);
     await until(`!!${VIDEO_BTN}`, 8000);
@@ -420,7 +432,7 @@ if (section(8, 'A video on an iPhone')) {
   t.equal('a call while the video is on screen: paused', await state(VI), PAUSED, await log());
   await resumeByPhone('chrome');
   await wait(1500);
-  t.equal('…and still paused after it', await state(VI), PAUSED, await log());
+  t.equal('…and it plays again after it', await state(VI), PLAYING, await log());
 
   // In picture-in-picture the buttons on the picture act on the element, not on the page.
   await openVideo();
@@ -430,6 +442,15 @@ if (section(8, 'A video on an iPhone')) {
   t.equal('❚❚ on the small picture: the app says paused', await state(VI), PAUSED, await log());
   await js(`(HTMLMediaElement.prototype.play.call(${VI}), 1)`);
   t.ok('▶ on the small picture plays', await untilSounds(5000, VI), await log());
+  t.equal('…and the app says so', await state(VI), PLAYING);
+
+  // Firefox's own small window does the same, and tells the page nothing at all.
+  await openVideo(FIREFOX);
+  await js(`(HTMLMediaElement.prototype.pause.call(${VI}), 1)`);
+  await wait(500);
+  t.equal('Firefox, ❚❚ on its small window: the app says paused', await state(VI), PAUSED, await log());
+  await js(`(HTMLMediaElement.prototype.play.call(${VI}), 1)`);
+  t.ok('Firefox, ▶ there plays', await untilSounds(5000, VI), await log());
   t.equal('…and the app says so', await state(VI), PLAYING);
 }
 
@@ -457,6 +478,86 @@ if (section(9, 'A download that the browser refused while paused: play does not 
   await wait(2500);
   t.equal('play is pressed: ▶ again, for no sound can come', [(await state()).button, (await state()).lock], ['Play', 'paused'], await log());
   t.ok('…and the bar says why', await js(`/not found|can't be played|Couldn't load/.test(${BAR})`), await js(BAR));
+}
+
+// ---------------------------------------------------------------------------
+if (section(10, 'A phone call: paused during it, and the sound comes back by itself after it')) {
+  const comesBack = async (held, name) => {
+    t.ok(`${name}: the sound comes back`, await untilSounds(8000), await log());
+    t.equal('…and the button and the lock screen say so', await state(), PLAYING, await log());
+    t.ok('…from the place', (await at()) >= held - 2 && (await at()) < held + 12, `held ${held}, now ${await at()}`);
+  };
+  for (const [name, ua, who] of [['iPhone', IPHONE, 'webkit'], ['Android', ANDROID, 'chrome']]) {
+    await openShow(SHOW, { ua });
+    await playAt(0, 200);
+    await see(false);
+    await wait(500);
+    await interrupt();
+    let held = await at();
+    await wait(3000);
+    t.equal(`${name}, locked: paused during the call`, await state(), PAUSED, await log());
+    await resumeByPhone(who);
+    await comesBack(held, 'the call ends with the phone still locked');
+    await wait(1200); // under 1 s the return counts as what started it (RETURN_RACE_MS)
+    await see(true);
+    await wait(1500);
+    t.equal('…and it plays on when the app is opened', await state(), PLAYING, await log());
+
+    await interrupt();
+    held = await at();
+    await wait(1500);
+    t.equal(`${name}, the call is a banner over the app: paused`, await state(), PAUSED, await log());
+    await resumeByPhone(who);
+    await comesBack(held, 'the call ends');
+
+    await see(false);
+    await interrupt();
+    await wait(1500);
+    await resumeByPhone(who);
+    await wait(150);
+    await see(true);
+    await wait(1500);
+    t.equal(`${name}, the start and the return come together, as after another app: paused`, await state(), PAUSED, await log());
+    await resumeByPhone('chrome');
+    await wait(1500);
+    t.equal('…and once back, only the listener starts it', await state(), PAUSED, await log());
+    await press();
+    t.ok('one press plays on', await untilSounds(8000), await log());
+
+    await press();
+    await wait(300);
+    await see(false);
+    await resumeByPhone('chrome');
+    await wait(1500);
+    t.equal(`${name}, the listener paused it before: no start of the phone counts`, await state(), PAUSED, await log());
+    if (name === 'iPhone') {
+      const lines = await js(`JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').filter((l) => / (pause|play)\\.outside/.test(l)).join('\\n')`);
+      t.ok('the log says who started, hidden or not, and how long after', /play\.outside .*kind=resume/.test(lines) && /hid=1/.test(lines) && /away=\d/.test(lines), lines);
+      t.ok('…with no title and no address', !/Pause item|http/.test(lines), lines);
+    }
+  }
+
+  const KEEPER = `[...window.__els].find((e) => e.loop && !e.isConnected)`;
+  await see(true);
+  await press();
+  await untilSounds(5000);
+  await see(false);
+  await interrupt();
+  const held = await at();
+  await wait(1000);
+  await js(`(HTMLMediaElement.prototype.play.call(${KEEPER}), 1)`);
+  await comesBack(held, 'Android starts only the keeper again');
+
+  await openShow(SHOW, { ua: IPHONE });
+  await js(`(() => { const b = [...document.querySelectorAll('button')].find((x) => /play/i.test(x.getAttribute('aria-label') ?? x.textContent) && /Pause item 3/.test(x.closest('li, section, div.card, article')?.textContent ?? '')); b?.click(); return !!b; })()`);
+  t.ok('a live show plays', await untilSounds(15000), await log());
+  await see(false);
+  await interrupt();
+  await wait(2000);
+  const asked = liveAsked;
+  await resumeByPhone('webkit');
+  t.ok('it comes back after the call, at the live edge', (await untilSounds(10000)) && liveAsked > asked, `${asked} -> ${liveAsked}; ${await log()}`);
+  t.equal('…and says so', await state(), PLAYING);
 }
 
 t.equal('no exception in the page', pageErrors, []);

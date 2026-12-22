@@ -77,16 +77,30 @@ export function settledKind(p: PauseSeen): 'own' | 'outside' {
   return pauseKind(p) === 'own' ? 'own' : 'outside';
 }
 
+/** A start by the phone this close before the return to the app belongs to the return. */
+export const RETURN_RACE_MS = 1_000;
+
 /**
- * An element that starts while the store says paused was started by the browser: iOS after
- * an interruption, Android when the audio focus comes back. It is paused again, for only
- * the listener starts it. Except from buttons that are not the page's (`ownButtons`):
- * picture-in-picture, native fullscreen, AirPlay. WebKit's and Firefox's act on the
- * element, so that start IS the listener.
- * Chromium sends those buttons to the page's Media Session handlers, so its own start is
- * the system's there too.
+ * Who started an element while the store says paused. No start here is the page's own.
+ *
+ * - `press`: a button that is not the page's (`ownButtons`): picture-in-picture, native
+ *   fullscreen, AirPlay. WebKit's and Firefox's act on the element, so that start IS the
+ *   listener. Chromium sends those buttons to the page's Media Session handlers, so its
+ *   own start is the system's there too.
+ * - `resume`: the phone gives the audio back, as after a call (Chad, 2026-12-22: "sound
+ *   should come back"). It counts while `interrupted`: a pause from outside stands, and the
+ *   listener did not return to the app since.
+ * - `system`: any other. After another app iOS starts the song on the RETURN (issue #647),
+ *   and there only the listener may start it, so it is paused again.
  */
-export function startKind(s: { wantsPlay: boolean; active: boolean; paused: boolean; ownButtons: boolean; chromium: boolean }): 'own' | 'press' | 'system' {
+export function startKind(s: { wantsPlay: boolean; active: boolean; paused: boolean; ownButtons: boolean; chromium: boolean; interrupted: boolean }): 'own' | 'press' | 'resume' | 'system' {
   if (s.wantsPlay || !s.active || s.paused) return 'own';
-  return s.ownButtons && !s.chromium ? 'press' : 'system';
+  if (s.ownButtons && !s.chromium) return 'press';
+  return s.interrupted ? 'resume' : 'system';
+}
+
+/** The page may hear of the start before it hears of the return that caused it.
+ *  @param msSince since the phone's own start in a hidden page; null = there was none. */
+export function returnStartedIt(msSince: number | null): boolean {
+  return msSince !== null && msSince < RETURN_RACE_MS;
 }

@@ -1,5 +1,7 @@
 // Pins lib/outside-pause.ts: which `pause` of a media element came from outside the app
-// (another app took the audio, a call, headphones out) and which is the app's own.
+// (another app took the audio, a call, headphones out) and which is the app's own. And
+// after which start of the phone the sound may come back: a call (Chad, 2026-12-22: "sound
+// should come back"), not another app.
 //
 // WHERE THE CASES COME FROM. Chad, 2026-12-22: another app takes the audio, and the app
 // "shows as still playing" and "starts playing again when I switch back". The iPhone log
@@ -7,7 +9,7 @@
 //
 // `everyPause` is the obvious version, kept here because it looks right: it stops a list
 // at the end of every song, since a browser fires `pause` before `ended`.
-import { PAUSE_SETTLE_MS, REFUSED_START_MS, pauseKind, settledKind, startKind } from '../lib/outside-pause.ts';
+import { PAUSE_SETTLE_MS, REFUSED_START_MS, RETURN_RACE_MS, pauseKind, returnStartedIt, settledKind, startKind } from '../lib/outside-pause.ts';
 
 let fails = 0;
 let count = 0;
@@ -56,12 +58,21 @@ eq('later, it failed', settledKind(seen({ readyState: 0, failedMs: 900 })), 'own
 eq('later, the <audio> has it', settledKind(seen({ mayHandOver: true, active: false })), 'own');
 
 console.log('\nA start that the app did not ask for');
-const S = (o) => startKind({ wantsPlay: false, active: true, paused: false, ownButtons: false, chromium: false, ...o });
-eq('the phone gives the audio back: not the listener', S({}), 'system');
+const S = (o) => startKind({ wantsPlay: false, active: true, paused: false, ownButtons: false, chromium: false, interrupted: false, ...o });
+eq('the phone gives the audio back after a return to the app: not the listener', S({}), 'system');
+eq('…with no return since the pause, as after a call: the sound comes back', S({ interrupted: true }), 'resume');
+eq('…in Chrome too', S({ interrupted: true, chromium: true }), 'resume');
 eq('the store says play: the app\'s own start', S({ wantsPlay: true }), 'own');
 eq('it is paused again already', S({ paused: true }), 'own');
 eq('▶ on Safari\'s picture-in-picture is the listener', S({ ownButtons: true }), 'press');
 eq('Chrome sends that button to the page, so its own start is the system\'s', S({ ownButtons: true, chromium: true }), 'system');
+
+eq('▶ on that window during a call is the listener', S({ ownButtons: true, interrupted: true }), 'press');
+
+console.log('\nThe start and the return come together: the return started it, as after another app');
+eq('no start by the phone', returnStartedIt(null), false);
+eq('just before the page hears of the return', returnStartedIt(5), true);
+eq('a call that ended before that', returnStartedIt(RETURN_RACE_MS), false);
 
 console.log(fails ? `\n${fails} of ${count} FAILED.` : `\nAll ${count} checks passed.`);
 process.exit(fails ? 1 : 0);

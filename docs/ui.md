@@ -1365,21 +1365,32 @@ Four rules hold it in place:
 
 `npm run e2e:hiddenadvance` overrides `navigator.userAgent` and `document.visibilityState` before any app script runs and checks what the page does. What the iPhone does with its audio session is not emulated: that needs the phone.
 
-### Another app takes the audio: the app goes to paused, and stays there
+### Another app takes the audio: the app goes to paused. After a call the sound comes back
 
-**When something outside the app pauses the element, the store says paused, and only the listener starts it again** (`useOutsidePause`, `lib/outside-pause.ts`; Chad, 2026-12-22: *"When I switch back to it the app shows the app as still playing aka not paused and it starts playing again when I switch back"*). Another app, a call, headphones pulled out, ❚❚ on a picture-in-picture window: the button shows ▶, the lock screen shows paused, the place is kept. Before this nothing listened to the element's `pause`, so `isPlaying` stayed true.
+**When something outside the app pauses the element, the store says paused. After another app only the listener starts it again; after a call the phone may** (`useOutsidePause`, `lib/outside-pause.ts`; Chad, 2026-12-22: *"When I switch back to it the app shows the app as still playing aka not paused and it starts playing again when I switch back"*; the same day, asked about a phone call: *"sound should come back"*). Another app, a call, headphones pulled out, ❚❚ on a picture-in-picture window: the button shows ▶, the lock screen shows paused, the place is kept. Before this nothing listened to the element's `pause`, so `isPlaying` stayed true.
 
 **What started it again was the browser, not this app.** The iPhone log of #647 has it four times: `m.pause` while hidden with no `want` before it, then `m.play` 1 ms after `vis state=visible` with no `play.call`. In WebKit's source `PlatformMediaSession::beginInterruption` remembers "was playing" and `endInterruption` plays. On Android, Chromium's `MediaSessionImpl` does the same when the audio focus comes back after a short loss. Both are read from the source (December 2026), not measured on a phone with this change.
 
-- **`el.pause()` comes first, on an element that is paused already.** During an interruption that call is what makes WebKit forget "was playing" (`m_stateToRestore`). An element that starts all the same while the store says paused is paused again (`startKind`): Chrome tells every player in the session to play. The exception is a button that is not the page's and acts on the element (picture-in-picture, native fullscreen and AirPlay in WebKit): that start is the listener's, and the store follows it.
+**No event says "call" or "other app", so the RETURN to the app divides them** (`startKind`, `interrupted()`). The page never starts the sound itself in either case; it follows or stops what the phone starts:
+
+| What the page sees | What it is | The app |
+|---|---|---|
+| The phone starts the element while a pause from outside stands and the page was not shown again since: hidden all the time, or on screen all the time | iOS says "should resume" at the end of a call, an alarm, Siri. Android gives the focus back after a TEMPORARY loss (`AUDIOFOCUS_LOSS_TRANSIENT`) | plays on (`resume`) |
+| It starts it after the page is shown again, or less than 1 s before (`RETURN_RACE_MS`: the page may hear of the start first) | iOS after another app: the log of #647, four times of four | paused again (`system`) |
+| It starts nothing | headphones out; on Android another player (`AUDIOFOCUS_LOSS`, the focus is given up) | stays paused |
+
+- **What cannot be told apart stays paused:** a call that filled the screen and ends as the app comes back, or the app opened during the call. The other way round, an app that gives the audio back before the listener returns to this one (a short clip that ends) looks like a call, and the sound comes back then.
+- **Only a phone can show** whether iOS wakes the hidden app at the end of a call. If it does not, the start comes with the return, and the app stays paused. The log settles it: `play.outside` has `kind`, `hid`, `away` (ms since the pause) and `back` (ms since the last return).
+
+- **Nobody calls `el.pause()` while such a pause stands, and the return to the app does.** On an element that is paused already, that call is what makes WebKit forget "was playing" (`m_stateToRestore`): during a call it would keep the sound away for good, and on the return it stops the start of #647 before it sounds. The effect in `<Player>` that follows `isPlaying` skips it for that reason.
+- **A button that is not the page's is the listener's** (`press`): picture-in-picture, native fullscreen and AirPlay in WebKit, and any <video> in Firefox on a computer, whose own small window tells the page nothing.
 - **The app's own pauses never go to the store.** `pauseKind` names each one: the end of a song (a browser fires `pause`, then `ended`), a load that failed, the live rebuffer hold, the <video> that was handed over, a start that a hidden page is refused during a wait for the signal. A new source fires no `pause` at all. A list goes on with the screen locked.
 - **Three pauses are not clear when they come, so they are asked again 1.5 s later** (`PAUSE_SETTLE_MS`): in the last second of an item (`ended` may follow), with no data left (`error` may follow, and the wait for the signal takes it), and on an iPhone <video> that is still on screen (the app may be leaving, and `onHide` moves it to the <audio>).
 - **A <video> that stops because the app left the screen counts too,** where nothing takes it over: Android, or a stream with no audio route. The button must not say playing over silence, and coming back must not start sound by itself. One press on Play goes on, a live stream at the live edge.
 - **Android's keeper hears it too** (`onKeeperPlay`, `onKeeperPause`). Between two songs or in a wait for the signal the player's element has no player in Chrome's session, so only the keeper is paused; and a focus that comes back starts the keeper with the rest.
 - **Not `navigator.audioSession.state`.** It would say "interrupted", but this site sends `microphone=()`, and WebKit then always answers "inactive".
-- **A short interruption also stays paused:** Siri, an alarm, a call. That is what was asked.
 - **What it cannot see:** another app that takes the audio while an iPhone item waits for the signal with its element already paused. The phone sends no event then, and the wait can go on by itself when the signal is back.
-- **Money:** paused means the streaming engine stops. Before this, silence cost nothing either (`min(wall Δ, position Δ)`, docs/streaming.md); `e2e:outsidepause` section 7 measured both.
+- **Money:** paused means the streaming engine stops, and the sats heard so far are settled at that pause, as at a press on ❚❚. After a call it counts again from the first sound. Before this, silence cost nothing either (`min(wall Δ, position Δ)`, docs/streaming.md); `e2e:outsidepause` section 7 measures it.
 
 `npm run check:outsidepause` pins the rule and `npm run e2e:outsidepause` the wiring. The test pauses the element behind the app's back and models what WebKit and Chrome start again; a real interruption needs a phone. The playback log names each step: `pause.outside`, `play.outside`.
 

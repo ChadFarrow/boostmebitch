@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { logPlayback } from '@/lib/playback-log';
 import { useApp } from '@/lib/store';
+import { interrupted, pausedFromOutside, startedFromOutside } from './use-outside-pause';
 
 /**
  * ANDROID ONLY: a silent, looping `<audio>` that plays while the store says
@@ -76,19 +77,21 @@ function silentWav(seconds: number): Blob {
 /**
  * Android pauses and restarts EVERY player of the session, the keeper too (docs/ui.md,
  * "Another app takes the audio"):
- * - it starts the keeper while the app is paused: stop it, or it holds the audio;
+ * - it starts the keeper while the app is paused: after a call the player plays on with it,
+ *   else stop it, or it holds the audio;
  * - it pauses the keeper while the player's element has no sound yet (between two songs, a
  *   wait for the signal). That element is not in the session then and hears nothing, so
  *   this pause is the only word of it.
  */
 let playerSounds: () => boolean = () => true;
 function onKeeperPlay(): void {
+  if (useApp.getState().isPlaying) return;
+  startedFromOutside('keeper', interrupted() ? 'resume' : 'system');
   if (!useApp.getState().isPlaying) keeper?.pause();
 }
 function onKeeperPause(): void {
   if (!keeper?.paused || !useApp.getState().isPlaying || playerSounds()) return;
-  logPlayback('pause.outside', { el: 'keeper' });
-  useApp.getState().setPlaying(false);
+  pausedFromOutside('keeper', 'now');
 }
 
 function keeperElement(): HTMLAudioElement {
