@@ -14,6 +14,7 @@ import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
 import { useClipStop } from './player/use-clip-stop';
+import { useOutsidePause } from './player/use-outside-pause';
 import { useResumePosition } from './player/use-resume-position';
 import { armStartSeek, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
@@ -174,17 +175,24 @@ function playOrPark(el: HTMLMediaElement, park: () => void): void {
  *
  * - A `NotSupportedError` while the element holds an `error`: `onMediaError` has that
  *   error and always ends it (a skip, a wait for the signal, or the message), and a
- *   pause here would end the wait before it started.
+ *   pause here would end the wait before it started. **Only when the error came after the
+ *   call.** An element that held it BEFORE gets no second `error` event: a download that the
+ *   browser refused while paused drew ❚❚ over silence at the next Play. Not while the next
+ *   source is still on its way (`pendingSrc`): that error is the previous item's.
  *
  * The middle two predate the skip: a tap on another track after a dead one
  * loaded it paused. A refusal for the item and source on screen —
  * `NotAllowedError`, `NotSupportedError` — still pauses, as before.
  */
-function pauseIfStillCurrent(el: HTMLMediaElement, key: string | null): (e: unknown) => void {
+function pauseIfStillCurrent(el: HTMLMediaElement, key: string | null, pendingSrc?: { current: boolean }): (e: unknown) => void {
   const src = el.src;
+  const hadError = !!el.error;
   return (e: unknown) => {
     if (e instanceof DOMException && e.name === 'AbortError') return;
-    if ((!src || el.error) && e instanceof DOMException && e.name === 'NotSupportedError') return;
+    if (e instanceof DOMException && e.name === 'NotSupportedError') {
+      if (!src || (!hadError && el.error)) return;
+      if (hadError && pendingSrc?.current) return;
+    }
     if (el.src !== src) return;
     const now = useApp.getState().current;
     if (key && now && epKey(now.episode) !== key) return;
@@ -1475,7 +1483,7 @@ export function Player() {
     }
     primePlaybackAudioSession();
     const playingNow = useApp.getState().current;
-    el.play().catch(pauseIfStillCurrent(el, playingNow ? epKey(playingNow.episode) : null));
+    el.play().catch(pauseIfStillCurrent(el, playingNow ? epKey(playingNow.episode) : null, pendingLocalSrc));
   }, [isPlaying, signalPress]);
 
   // Honor a seek request for the current episode (from a transcript line /
@@ -1896,6 +1904,8 @@ export function Player() {
   // Saves where each episode was left, so the next play() of it resumes there.
   // See ./player/use-resume-position and lib/resume-position.ts.
   useClipStop({ audio, video, isVideoRef });
+  // Another app takes the audio, a call, headphones out: the store says paused too.
+  useOutsidePause({ audio, video, isVideoRef, isHeld: (el) => liveHold.current?.el === el });
   useResumePosition({ audio, video, isVideoRef, pendingLocalSrc });
 
   // Plays each podcast at the speed last chosen for it. Subscribes before the
@@ -1918,7 +1928,10 @@ export function Player() {
   // Android only: a silent second player while playing, so the lock-screen
   // player does not vanish at each track change. See
   // ./player/use-android-session-keeper.
-  useAndroidSessionKeeper(isPlaying);
+  useAndroidSessionKeeper(isPlaying, () => {
+    const el = isVideoRef.current ? video.current : audio.current;
+    return !!el && !el.paused && el.readyState >= HAVE_FUTURE_DATA;
+  });
 
   // The open fullscreen player is a history entry, so the browser's and
   // Android's back closes it, as its ← back does (#556). See

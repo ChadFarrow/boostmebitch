@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { logPlayback } from '@/lib/playback-log';
+import { useApp } from '@/lib/store';
 
 /**
  * ANDROID ONLY: a silent, looping `<audio>` that plays while the store says
@@ -72,11 +73,31 @@ function silentWav(seconds: number): Blob {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
+/**
+ * Android pauses and restarts EVERY player of the session, the keeper too (docs/ui.md,
+ * "Another app takes the audio"):
+ * - it starts the keeper while the app is paused: stop it, or it holds the audio;
+ * - it pauses the keeper while the player's element has no sound yet (between two songs, a
+ *   wait for the signal). That element is not in the session then and hears nothing, so
+ *   this pause is the only word of it.
+ */
+let playerSounds: () => boolean = () => true;
+function onKeeperPlay(): void {
+  if (!useApp.getState().isPlaying) keeper?.pause();
+}
+function onKeeperPause(): void {
+  if (!keeper?.paused || !useApp.getState().isPlaying || playerSounds()) return;
+  logPlayback('pause.outside', { el: 'keeper' });
+  useApp.getState().setPlaying(false);
+}
+
 function keeperElement(): HTMLAudioElement {
   if (!keeper) {
     keeper = new Audio(URL.createObjectURL(silentWav(KEEPER_SECONDS)));
     keeper.loop = true;
     keeper.preload = 'auto';
+    keeper.addEventListener('play', onKeeperPlay);
+    keeper.addEventListener('pause', onKeeperPause);
   }
   return keeper;
 }
@@ -85,7 +106,11 @@ function onAndroid(): boolean {
   return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 }
 
-export function useAndroidSessionKeeper(isPlaying: boolean): void {
+/**
+ * @param sounds whether the player's own element gives sound now (for `onKeeperPause`).
+ */
+export function useAndroidSessionKeeper(isPlaying: boolean, sounds: () => boolean): void {
+  playerSounds = sounds;
   useEffect(() => {
     if (!onAndroid()) return;
     const el = keeperElement();
@@ -104,5 +129,5 @@ export function useAndroidSessionKeeper(isPlaying: boolean): void {
 
   // `<Player>` lives in the root layout, so this runs at a page unload or a
   // dev remount; a keeper left playing would hold the session on its own.
-  useEffect(() => () => { keeper?.pause(); }, []);
+  useEffect(() => () => { playerSounds = () => true; keeper?.pause(); }, []);
 }
