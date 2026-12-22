@@ -485,7 +485,8 @@ if (section(9, 'A download that the browser refused while paused: play does not 
   await js(`(async () => {
     const db = await new Promise((r) => { const q = indexedDB.open('BmbDownloadsDB'); q.onsuccess = () => r(q.result); });
     const store = db.transaction('downloads', 'readwrite').objectStore('downloads');
-    const [rec] = await new Promise((r) => { const q = store.getAll(); q.onsuccess = () => r(q.result); });
+    const recs = await new Promise((r) => { const q = store.getAll(); q.onsuccess = () => r(q.result); });
+    const rec = recs.find((x) => JSON.stringify(x).includes('Pause item 1"')); // section 4 left one too
     delete rec.store; delete rec.partsRun;
     await new Promise((r) => { store.put(rec).onsuccess = r; });
     db.close();
