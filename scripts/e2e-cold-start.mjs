@@ -214,10 +214,11 @@ const net = (o) => send('Network.emulateNetworkConditions', o);
 async function fresh(path) {
   late = 0; liveNow = true; feedLate = 0; feedFails = false;
   await net(FAST);
-  await send('Page.navigate', { url: `${APP}/privacy` });
+  // Emptied on a text file: on any page of the app the player puts the last item back, and
+  // writes its place again as that page goes.
+  await send('Page.navigate', { url: `${APP}/llms.txt` });
   await until('document.readyState === "complete"');
-  const wipe = `(() => { const w = localStorage.getItem('bmb:whats_new'); localStorage.clear(); sessionStorage.clear(); if (w) localStorage.setItem('bmb:whats_new', w); return 1; })()`;
-  await js(wipe); await wait(500); await js(wipe);
+  await js(`(() => { const w = localStorage.getItem('bmb:whats_new'); localStorage.clear(); sessionStorage.clear(); if (w) localStorage.setItem('bmb:whats_new', w); return 1; })()`);
   await send('Page.navigate', { url: `${APP}${path}` });
   await until(`document.body.textContent.includes('Cold item')`, 20000);
   await wait(800);
