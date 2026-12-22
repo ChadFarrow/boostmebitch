@@ -9,8 +9,8 @@ import { hidesAdminRoutes } from '@/lib/demu-admin-api';
 // order, the answers and the reasons.
 
 export const runtime = 'nodejs';
-// A cold rebuild of the New music list reads ~28 MB from Podcast Index and asks
-// the value questions, as /api/new-music does.
+// With no list anywhere the request waits for a rebuild, which reads ~28 MB from Podcast
+// Index and asks the value questions, as /api/new-music does.
 export const maxDuration = 60;
 
-export const { GET, POST } = hidesAdminRoutes({ limitKey: 'new-music:admin', name: 'New music', roster: () => getNewMusicRoster() });
+export const { GET, POST } = hidesAdminRoutes({ limitKey: 'new-music:admin', name: 'New music', roster: getNewMusicRoster });
