@@ -8,7 +8,8 @@
 // It finds the SDK by `static async initialize` in a PRODUCTION chunk (`npm run build`), so a test
 // that uses it checks that a wallet did open: on a dev server the real SDK would run.
 export const SPARK_STAND_IN = `
-  if (localStorage.getItem('e2e:hold2')) Object.defineProperty(window, '__sparkHold', { get: () => (window.__sparkOpened ?? 0) >= 1 });
+  // about:blank has no storage: a read throws there.
+  if (location.protocol.startsWith('http') && localStorage.getItem('e2e:hold2')) Object.defineProperty(window, '__sparkHold', { get: () => (window.__sparkOpened ?? 0) >= 1 });
   const list = []; let real = list.push.bind(list);
   const none = async () => {};
   const wallet = { getBalance: async () => ({ balance: 0n, satsBalance: { available: 0n } }), on: () => {}, off: () => {}, cleanup: none, cleanupConnections: none,
