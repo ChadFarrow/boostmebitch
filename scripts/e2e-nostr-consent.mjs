@@ -1248,7 +1248,14 @@ const PARTS = {
     t.ok('Continue with Google, up to the last screen', await toCreate());
     t.equal('the box is there, ticked, and both answers are written under it', [await js(`${TICK}?.checked`), await js(`/^Post a starter Nostr profile/.test(${TICK}?.closest('label')?.textContent) && /On: .*Off: nothing goes out/.test(${NOTE}.textContent)`)], [true, true]);
     t.ok('...the label is a target of 24 px or more', await js(`${TICK}.closest('label').getBoundingClientRect().height >= 24`));
-    if (SHOTS) await shoot('google-create', 'The box "Post a starter Nostr profile", ticked at first, with both answers', '[data-starter-profile-note]');
+    /** A picture in each theme; the sign-up goes on where it is. */
+    const both = async (name, what) => {
+      await shoot(name, what, '[data-starter-profile-note]');
+      await js(`(() => { document.documentElement.dataset.theme = 'light'; return 1; })()`);
+      await shoot(`${name}-light`, what, '[data-starter-profile-note]');
+      await js(`(() => { delete document.documentElement.dataset.theme; return 1; })()`);
+    };
+    if (SHOTS) await both('google-create', 'The box "Post a starter Nostr profile", ticked at first, with both answers');
     t.ok('Create account, ticked', await create());
     await SPARK.opened(); await quiet(6000);
     t.equal('...the profile and the encrypted wallet backup go out', kinds(), ['0', `30078 ${SPARK_TAG}`]);
@@ -1280,7 +1287,7 @@ const PARTS = {
     t.ok('Continue with Google again, a new account', await toCreate());
     await click(TICK); await wait(300);
     t.equal('the box off', await js(`${TICK}?.checked`), false);
-    if (SHOTS) await shoot('google-create-off', 'The same box, not ticked', '[data-starter-profile-note]');
+    if (SHOTS) await both('google-create-off', 'The same box, not ticked');
     t.ok('Create account, not ticked', await create());
     await SPARK.opened(); await quiet(9000);
     t.equal('...nothing at all goes to Nostr', kinds(), []);
@@ -1365,7 +1372,12 @@ const PARTS = {
       const sfx = theme === 'light' ? '-light' : '';
       const look = theme === 'light' ? `localStorage.setItem('bmb:theme', 'light');` : '';
       newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
-      putBackup(newSeed()); await go('/listen'); await SPARK.opened(); await openPosting(); await quiet(2500);
+      putBackup(newSeed()); await go('/listen'); await SPARK.opened(); await waitFor(TRIGGER, 20000); await click(TRIGGER);
+      await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000); await quiet(2500);
+      await shoot(`menu-row${sfx}`, 'The row "Nostr settings" of the account menu also says "wallet backup on"', '[data-menu-row="posting"]');
+      await openPosting(); await wait(400);
+      await shoot(`settings-top${sfx}`, 'The first line: the choices are for this account on this device', '[data-menu-screen=posting] p');
+      await shoot(`settings-reset${sfx}`, 'The text under RESET: the backups on Nostr stay as they are', '[data-nostr-reset]');
       await shoot(`spark-on${sfx}`, 'The row "Spark wallet backup" is a switch now, on at first', ROW);
       await click(SPARK.row); await wait(400);
       await shoot(`spark-warning${sfx}`, 'A press on the switch: a warning, SHOW 12 WORDS and KEEP IT ON. The switch is still on', PANEL);
