@@ -294,7 +294,7 @@ came to sit stalled for hours in August 2026 while reporting itself healthy. It
 now carries `indexedThrough`, `secondsBehind`, `relaysConnected` /
 `relaysConfigured`, `relaysDown`, `relaysWithoutSubscriptions` and
 `subscriptionsByRelay`. `ok` is false
-when no relay is connected, or when a connected relay carries no subscriptions —
+when no relay is connected (one for boost notes only does not count), or when a connected relay carries no subscriptions —
 the shape of that stall. A relay that closed only some of its subscriptions
 reads `ok`; its count in `subscriptionsByRelay` is lower than the others'. The
 log names every subscription a relay closes, with its reason, as
@@ -356,7 +356,8 @@ tell you `purplepag.es` is broken when it is doing its job.
 | `nostr.bitcoiner.social` | — | kind:0 = 0 | serves nothing |
 | `eden.nostr.land` | — | kind:0 = 0 | times out; the source of every `NOTICE ... closed: timeout` |
 
-The deployed set is therefore four core relays and one profile relay. This is
+The deployed set is therefore four core relays and one profile relay, plus the default
+`INDEX_BOOST_RELAYS` (`relay.onlyboosts.social`, boost notes only). This is
 two environment variables and a redeploy, never a code change — re-measure
 before trusting the table, because a relay that is dead today may not be
 tomorrow, and the cost of keeping a dead one is a socket and some log noise,

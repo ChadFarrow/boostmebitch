@@ -1,9 +1,11 @@
-// `npm run check:democopy` — the saved copy of the /demu roster (lib/demu-copy.ts):
-// what a stored value must prove before a visitor sees it, and when the roster needs a
-// refresh. The REAL module, so it must stay import-free.
+// `npm run check:democopy` — the saved copy of the /demu roster and of the New music list
+// (lib/demu-copy.ts): what a stored value must prove before a visitor sees it, and when the
+// roster needs a refresh. The REAL module, so it must stay import-free.
 import {
-  DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuListChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy,
+  DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuListChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, NEW_MUSIC_COPY, parseDemuCopy,
+  rosterWithoutMemory, RUNTIME_CACHE_ITEM_MAX,
 } from '../lib/demu-copy.ts';
+import { NEW_MUSIC_MAX } from '../lib/demu.ts';
 import { demuKnownIn, demuKnownOut } from '../lib/demu-new.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
@@ -143,6 +145,28 @@ check('off Vercel there is nothing to protect', demuMaySave(undefined, undefined
 check('production and a preview never share a copy', demuCopyKey('production', 'main') !== demuCopyKey('preview', 'main'));
 check('beta and another branch never share a copy', demuCopyKey('preview', 'beta') !== demuCopyKey('preview', 'x'));
 check('no environment is its own key', demuCopyKey(undefined, undefined) === 'demu-roster:1:local:none', demuCopyKey(undefined, undefined));
+
+// ── The New music list keeps its copy with the same code ─────────────────────
+{
+  const list = rosterWithoutMemory({ albums: STATE.albums, texts: STATE.texts, builtAt: NOW - H, build: 'aaa' });
+  const saved = JSON.parse(JSON.stringify(demuCopyOf(list, demuKnownOut)));
+  const got = parse(saved);
+  check('New music: a saved list comes back whole, with the generator texts that a tag X reads', !!got
+    && same(got.albums, STATE.albums) && same([...got.texts], [...STATE.texts]) && got.builtAt === NOW - H && got.build === 'aaa', got);
+  check('New music: a copy with one album that has no text is refused', parse({ ...saved, texts: [[1, 'x']] }) === null);
+  check('New music: a copy with no albums is refused', parse({ ...saved, albums: [] }) === null);
+  const keys = [demuCopyKey('production', 'main', NEW_MUSIC_COPY), demuCopyKey('preview', 'main', NEW_MUSIC_COPY), demuCopyKey('preview', 'beta', NEW_MUSIC_COPY), demuCopyKey('production', 'main')];
+  check('New music: its key is not DeMu\'s, and production, a preview and beta each have their own', new Set(keys).size === 4, keys);
+  // The store keeps no item over 2 MB: the first visitor after each deploy would wait again.
+  // A full list with every field about twice as long as the mean of the live one (2026-12-22).
+  const long = Array.from({ length: NEW_MUSIC_MAX }, (_, i) => album(8_000_000 + i, {
+    podcastGuid: 'bde2ecb1-c5c1-56b3-a42d-a82df7eb4d87', title: 'x'.repeat(50), author: 'x'.repeat(40), image: 'x'.repeat(200), url: 'x'.repeat(200),
+    newestItemPubdate: 1797775740, episodeCount: 12, app: 'wavlake', seenAt: 1797775740, newTracks: 2,
+  }));
+  const big = rosterWithoutMemory({ albums: long, texts: new Map(long.map((a) => [a.id, 'x'.repeat(100)])), builtAt: NOW, build: 'aaa' });
+  const bytes = Buffer.byteLength(JSON.stringify(demuCopyOf(big, demuKnownOut)));
+  check(`New music: a full list of long rows is under half of the store's limit (${Math.round(bytes / 1000)} KB)`, bytes < RUNTIME_CACHE_ITEM_MAX / 2, bytes);
+}
 
 if (failures) {
   console.log(`\n${failures} check(s) failed`);

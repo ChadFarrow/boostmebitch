@@ -41,7 +41,7 @@ import { DEMU_CLOCK_FEEDS, DEMU_CLOCK_ROWS, demuClock, demuDatesInHand, demuKnow
 import type { DemuClockPoint, DemuTrackRow } from './demu-new';
 import { demuGenMark } from './demu-generators';
 import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
-import { DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuListChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy } from './demu-copy';
+import { DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuListChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, NEW_MUSIC_COPY, parseDemuCopy, rosterWithoutMemory, RUNTIME_CACHE_ITEM_MAX } from './demu-copy';
 import type { DemuRosterState } from './demu-copy';
 import type { DemuAlbum, PiMusicRow, PiNewFeed } from './demu';
 import { BUILD_ID } from './build-id';
@@ -707,25 +707,202 @@ const audioSetKey = (urls: readonly string[]) => [...new Set(urls)].sort().join(
 const DEMU_HIDDEN = new Set(DEMU_HIDE_LIST.map((h) => h.guid.toLowerCase()));
 const DEMU_HIDDEN_AUTHORS = new Set(DEMU_HIDE_AUTHORS);
 
-/**
- * The roster: its albums, their generator texts and how fresh it is. A failed refresh
- * keeps serving the last good one for as long as a saved copy may live, seven days.
- */
+/** A list: its albums, their generator texts and how fresh it is. */
 type DemuRoster = DemuRosterState<DemuAlbum>;
-const demuRoster = createBoundedCache<DemuRoster>({
-  maxAgeMs: DEMU_COPY_MAX_AGE_MS,
-  maxEntries: 1,
-});
-const DEMU_KEY = 'music';
-let demuInFlight: Promise<DemuRoster | null> | null = null;
-const demuNow = () => demuRoster.get(DEMU_KEY, Date.now())?.value ?? null;
-const demuKeep = (r: DemuRoster) => demuRoster.set(DEMU_KEY, r, r.builtAt);
 
-// The saved copy (lib/demu-copy.ts): the same roster in a store that outlives a deploy,
-// so the first visitor after one gets a list at once. Every refresh writes it.
-const DEMU_COPY_KEY = demuCopyKey(process.env.VERCEL_ENV, process.env.VERCEL_GIT_COMMIT_REF);
+/** What a list route gets. */
+interface RosterAnswer {
+  albums: DemuAlbum[];
+  /** PI id -> generator text, for every album (the tag X's). Never sent to the page. */
+  texts: ReadonlyMap<number, string>;
+  answered: boolean;
+  fetchedAt: number | null;
+  /** This deploy built the list. `false`: a copy another deploy saved, with the rebuild running behind. */
+  thisDeploy: boolean;
+}
+const ROSTER_NOT_LOADED: RosterAnswer = { albums: [], texts: new Map(), answered: false, fetchedAt: null, thisDeploy: true };
+
+/** Off every list by code: `DEMU_HIDE_LIST` and `DEMU_HIDE_AUTHORS`. */
+const hiddenByCode = (a: DemuAlbum) =>
+  DEMU_HIDDEN.has(a.podcastGuid?.toLowerCase() ?? '') || (!!a.author && DEMU_HIDDEN_AUTHORS.has(a.author.trim()));
+
+/** A refresh that never ended frees its place after a minute. */
+const ROSTER_REFRESH_STUCK_MS = 60_000;
+/** A rebuild that failed while a list is in hand waits this long: one reads up to 28 MB. */
+const ROSTER_RETRY_MS = 60_000;
+/** The answer must reach the CDN before its copy is dropped, or the old list is stored again. */
+const ROSTER_DROP_DELAY_MS = 1000;
+
+/**
+ * One list in this instance's memory and in the saved copy (lib/demu-copy.ts), a store that
+ * outlives a deploy, so the first visitor after one gets a list at once. The DeMu roster and
+ * New music are both made here. A failed refresh keeps serving the last good list for as
+ * long as a saved copy may live, seven days.
+ */
+function rosterWithCopy(o: {
+  /** The list's name in a log line. */
+  name: string;
+  copyKey: string;
+  /** The route's `Vercel-Cache-Tag`. */
+  cdnTag: string;
+  /** How long a request with no list anywhere waits for the rebuild. */
+  coldWaitMs: number;
+  /** What is due. `cur` is null with no list anywhere: `null` then refuses the request at once. */
+  step(cur: DemuRoster | null, s: { failedAt: number; inFlight: boolean }): 'rebuild' | 'check' | null;
+  /** Builds the list and `keep`s it, or resolves `null` and changes nothing. Never throws. */
+  rebuild(): Promise<DemuRoster | null>;
+  /** The new-feed check. Never throws. */
+  check?(cur: DemuRoster): Promise<void>;
+  /**
+   * The rules that need no call, run again on an album of a saved copy: a deploy is when
+   * Chad's rules change. The others wait for the rebuild that a copy from another deploy
+   * always starts.
+   */
+  keeps(a: DemuAlbum, generator: string | undefined): boolean;
+}) {
+  const cache = createBoundedCache<DemuRoster>({ maxAgeMs: DEMU_COPY_MAX_AGE_MS, maxEntries: 1 });
+  const now = () => cache.get('list', Date.now())?.value ?? null;
+  const keep = (r: DemuRoster) => cache.set('list', r, r.builtAt);
+  let inFlight: Promise<DemuRoster | null> | null = null;
+  /** When the running refresh began; 0 for none. */
+  let refreshingSince = 0;
+  let failedAt = 0;
+  /** A failed rebuild with no list anywhere. Apart, because it does not hold back a list's refresh. */
+  let coldFailedAt = 0;
+  const step = (cur: DemuRoster | null) => o.step(cur, { failedAt: Math.max(failedAt, coldFailedAt), inFlight: !!inFlight });
+
+  /** The saved copy, or `null`. */
+  async function readCopy(runtime: VercelRuntime): Promise<DemuRoster | null> {
+    const t0 = Date.now();
+    const raw = await runtime.read(o.copyKey);
+    const copy = parseDemuCopy<DemuAlbum>(raw, Date.now(), demuKnownIn);
+    if (!copy) {
+      if (raw) console.warn(`[pi] ${o.name} saved copy refused (another version, too old, or not whole); rebuilding`);
+      return null;
+    }
+    const albums = copy.albums.filter((a) => o.keeps(a, copy.texts.get(a.id)));
+    if (!albums.length) return null;
+    console.info(`[pi] ${o.name} saved copy read in ${Date.now() - t0} ms: ${albums.length} albums, ${copy.build === BUILD_ID ? 'this' : 'another'} deploy, ${o.copyKey}`);
+    return { ...copy, albums };
+  }
+
+  /** The copy becomes this instance's list when it knows more than the one in hand. */
+  async function adoptCopy(runtime: VercelRuntime): Promise<DemuRoster | null> {
+    const copy = await readCopy(runtime);
+    // Read AFTER the wait: a rebuild may have finished meanwhile.
+    if (copy && demuCopyIsBetter(copy, now(), BUILD_ID)) keep(copy);
+    return now();
+  }
+
+  async function saveCopy(runtime: VercelRuntime, r: DemuRoster): Promise<void> {
+    const copy = demuCopyOf(r, demuKnownOut);
+    const bytes = Buffer.byteLength(JSON.stringify(copy));
+    // The store drops such an item, and the next deploy's first visitor waits again.
+    if (bytes > RUNTIME_CACHE_ITEM_MAX) console.warn(`[pi] ${o.name} copy is ${bytes} bytes, over the store's limit`);
+    await runtime.write(o.copyKey, copy, Math.floor(DEMU_COPY_MAX_AGE_MS / 1000));
+  }
+
+  /** One rebuild at a time per instance, however many requests ask. */
+  function rebuild(): Promise<DemuRoster | null> {
+    inFlight ??= o.rebuild().finally(() => { inFlight = null; });
+    return inFlight;
+  }
+
+  /**
+   * Refresh AFTER the answer is sent, so no visitor waits for it. `served` is the list that
+   * answer carries. When the refresh adds, removes or re-dates an album, or replaces another
+   * deploy's list (its marks and covers may differ), the CDN's copy of that answer is dropped,
+   * so the next visitor gets the new list and not the old one first.
+   */
+  function refreshBehind(runtime: VercelRuntime, served: DemuRoster): void {
+    const began = Date.now();
+    if (began - refreshingSince < ROSTER_REFRESH_STUCK_MS) return;
+    refreshingSince = began;
+    runAfter(async () => {
+      try {
+        // Another instance may have done it: its copy costs one store read and no PI call.
+        const cur = await adoptCopy(runtime) ?? served;
+        const due = step(cur);
+        if (due === 'rebuild') {
+          if (Date.now() - failedAt < ROSTER_RETRY_MS) return;
+          failedAt = (await rebuild()) ? 0 : Date.now();
+        } else if (due === 'check') await o.check?.(cur);
+        const end = now();
+        if (!end) return;
+        // A refresh that failed changed nothing, and must not write over a newer copy.
+        if (end !== cur) await saveCopy(runtime, end);
+        if (served.build !== end.build || demuListChanged(served.albums, end.albums)) {
+          await new Promise((resolve) => setTimeout(resolve, ROSTER_DROP_DELAY_MS));
+          await runtime.dropCdn(o.cdnTag);
+        }
+      } catch (e) {
+        console.warn(`[pi] ${o.name} refresh failed; the list stays as it is:`, e instanceof Error ? e.message : e);
+      } finally {
+        refreshingSince = 0;
+      }
+    });
+  }
+
+  /**
+   * With a list in hand, or a saved copy of one, it answers AT ONCE and any refresh runs
+   * after the answer. Only with neither does a request wait for a rebuild.
+   *
+   * `answered: false` means NOT LOADED (no list, and no rebuild inside the bound), never
+   * "empty": the page must say "could not load", and the route must not let a CDN keep that
+   * answer.
+   */
+  async function get(req: Request): Promise<RosterAnswer> {
+    const runtime = vercelRuntime(demuMaySave(process.env.VERCEL_ENV, process.env.VERCEL_URL, req.headers.get('host')));
+    const cur = now() ?? await adoptCopy(runtime);
+    if (cur) {
+      if (step(cur)) refreshBehind(runtime, cur);
+      return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt, thisDeploy: cur.build === BUILD_ID };
+    }
+    if (!step(null)) return ROSTER_NOT_LOADED;
+    const first = !inFlight;
+    const running = rebuild();
+    // Past the bound the rebuild goes on, and the next load has it, from the copy too. The
+    // request that started it saves; others that wait for it do not save it again.
+    if (first) {
+      runAfter(async () => {
+        const r = await running;
+        if (r) await saveCopy(runtime, r);
+        else coldFailedAt = Date.now();
+      });
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const built = await Promise.race([
+      running,
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), o.coldWaitMs); }),
+    ]).finally(() => { if (timer) clearTimeout(timer); });
+    return built
+      ? { albums: built.albums, texts: built.texts, answered: true, fetchedAt: built.builtAt, thisDeploy: true }
+      : ROSTER_NOT_LOADED;
+  }
+
+  return { now, keep, readCopy, get };
+}
+
 /** The CDN tag of `/api/demu`: a refresh that adds, removes or re-dates an album drops the CDN's copy. */
 export const DEMU_CDN_TAG = 'demu-roster';
+const demuList = rosterWithCopy({
+  name: 'DeMu',
+  copyKey: demuCopyKey(process.env.VERCEL_ENV, process.env.VERCEL_GIT_COMMIT_REF),
+  cdnTag: DEMU_CDN_TAG,
+  coldWaitMs: DEMU_ROSTER_COLD_WAIT_MS,
+  step: (cur) => (cur ? demuRefreshDue(cur, Date.now(), BUILD_ID, DEMU_ROSTER_FRESH_MS, DEMU_DELTA_EVERY_MS) : 'rebuild'),
+  rebuild: refreshDemuRoster,
+  check: (cur) => refreshDemuDelta(cur)
+    .catch((e) => console.warn('[pi] DeMu new-feed check failed; the list stays as it is:', e instanceof Error ? e.message : e)),
+  keeps: (a, generator) => !hiddenByCode(a) && isDemuFeed({ generator, url: a.url }, closedService),
+});
+const demuNow = demuList.now;
+const demuKeep = demuList.keep;
+
+/**
+ * The DeMu roster for `/api/demu` and the DeMu half of /admin (`rosterWithCopy`).
+ */
+export const getDemuRoster = demuList.get;
 
 /** The new-feed check drops a feed PI never answers for after this many tries (`DemuRoster.tries`). */
 const DEMU_DELTA_MAX_TRIES = 12;
@@ -959,170 +1136,41 @@ async function demuDeltaLookups(start: DemuRoster, now: number, done: Map<number
   for (const r of rows) done.set(r.id, now);
 }
 
-/**
- * The saved copy, or `null`. A deploy is when Chad's rules change, so the rules that need
- * no call run again on it: the hide list, the hidden authors, the platforms, the closed
- * hosts. The value, medium and copy rules wait for the rebuild that a copy from another
- * deploy always starts.
- */
-async function readDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> {
-  const t0 = Date.now();
-  const raw = await runtime.read(DEMU_COPY_KEY);
-  const copy = parseDemuCopy<DemuAlbum>(raw, Date.now(), demuKnownIn);
-  if (!copy) {
-    if (raw) console.warn('[pi] DeMu saved copy refused (another version, too old, or not whole); rebuilding');
-    return null;
-  }
-  const albums = copy.albums.filter((a) => {
-    const guid = a.podcastGuid?.toLowerCase();
-    if (guid && DEMU_HIDDEN.has(guid)) return false;
-    if (a.author && DEMU_HIDDEN_AUTHORS.has(a.author.trim())) return false;
-    return isDemuFeed({ generator: copy.texts.get(a.id), url: a.url }, closedService);
-  });
-  if (!albums.length) return null;
-  console.info(`[pi] DeMu saved copy read in ${Date.now() - t0} ms: ${albums.length} albums, ${copy.build === BUILD_ID ? 'this' : 'another'} deploy, ${DEMU_COPY_KEY}`);
-  return { ...copy, albums };
-}
-
-/** The copy becomes this instance's roster when it knows more than the one in hand. */
-async function adoptDemuCopy(runtime: VercelRuntime): Promise<DemuRoster | null> {
-  const copy = await readDemuCopy(runtime);
-  // Read AFTER the wait: a rebuild may have finished meanwhile.
-  if (copy && demuCopyIsBetter(copy, demuNow(), BUILD_ID)) demuKeep(copy);
-  return demuNow();
-}
-
-async function saveDemuCopy(runtime: VercelRuntime, r: DemuRoster): Promise<void> {
-  await runtime.write(DEMU_COPY_KEY, demuCopyOf(r, demuKnownOut), Math.floor(DEMU_COPY_MAX_AGE_MS / 1000));
-}
-
-/** One rebuild at a time per instance, however many requests ask. */
-function rebuildDemu(): Promise<DemuRoster | null> {
-  demuInFlight ??= refreshDemuRoster().finally(() => { demuInFlight = null; });
-  return demuInFlight;
-}
-
-/** When the running refresh began; 0 for none. One that never ended frees its place after a minute. */
-let demuRefreshingSince = 0;
-const DEMU_REFRESH_STUCK_MS = 60_000;
-/** A rebuild that failed while a list is in hand waits this long: one reads up to 28 MB. */
-const DEMU_REBUILD_RETRY_MS = 60_000;
-let demuRebuildFailedAt = 0;
-/** The answer must reach the CDN before its copy is dropped, or the old list is stored again. */
-const DEMU_DROP_DELAY_MS = 1000;
-
-/**
- * Refresh AFTER the answer is sent, so no visitor waits for it. `served` is the list that
- * answer carries. When the refresh adds, removes or re-dates an album, or replaces another deploy's
- * list (its marks and covers may differ), the CDN's copy of that answer is dropped, so the
- * next visitor gets the new list and not the old one first.
- */
-function refreshDemuBehind(runtime: VercelRuntime, served: DemuRoster): void {
-  const began = Date.now();
-  if (began - demuRefreshingSince < DEMU_REFRESH_STUCK_MS) return;
-  demuRefreshingSince = began;
-  runAfter(async () => {
-    try {
-      // Another instance may have done it: its copy costs one store read and no PI call.
-      const cur = await adoptDemuCopy(runtime) ?? served;
-      const due = demuRefreshDue(cur, Date.now(), BUILD_ID, DEMU_ROSTER_FRESH_MS, DEMU_DELTA_EVERY_MS);
-      if (due === 'rebuild') {
-        if (Date.now() - demuRebuildFailedAt < DEMU_REBUILD_RETRY_MS) return;
-        demuRebuildFailedAt = (await rebuildDemu()) ? 0 : Date.now();
-      }
-      else if (due === 'check') {
-        await refreshDemuDelta(cur)
-          .catch((e) => console.warn('[pi] DeMu new-feed check failed; the list stays as it is:', e instanceof Error ? e.message : e));
-      }
-      const end = demuNow();
-      if (!end) return;
-      // A refresh that failed changed nothing, and must not write over a newer copy.
-      if (end !== cur) await saveDemuCopy(runtime, end);
-      if (served.build !== end.build || demuListChanged(served.albums, end.albums)) {
-        await new Promise((resolve) => setTimeout(resolve, DEMU_DROP_DELAY_MS));
-        await runtime.dropCdn(DEMU_CDN_TAG);
-      }
-    } catch (e) {
-      console.warn('[pi] DeMu refresh failed; the list stays as it is:', e instanceof Error ? e.message : e);
-    } finally {
-      demuRefreshingSince = 0;
-    }
-  });
-}
-
-/**
- * The DeMu roster for `/api/demu` and the DeMu half of /admin.
- *
- * With a list in hand, or a saved copy of one, it answers AT ONCE and any refresh runs
- * after the answer. Only with neither does a request wait for a rebuild.
- *
- * `answered: false` means NOT LOADED (no list, and no rebuild inside the bound), never
- * "empty": the page must say "could not load", and the route must not let a CDN keep that
- * answer.
- */
-export async function getDemuRoster(req: Request): Promise<{
-  albums: DemuAlbum[];
-  /** PI id -> generator text, for every album. Never sent to the page. */
-  texts: ReadonlyMap<number, string>;
-  answered: boolean;
-  fetchedAt: number | null;
-  /** This deploy built the list. `false`: a copy another deploy saved, with the rebuild running behind. */
-  thisDeploy: boolean;
-}> {
-  const runtime = vercelRuntime(demuMaySave(process.env.VERCEL_ENV, process.env.VERCEL_URL, req.headers.get('host')));
-  const cur = demuNow() ?? await adoptDemuCopy(runtime);
-  if (cur) {
-    if (demuRefreshDue(cur, Date.now(), BUILD_ID, DEMU_ROSTER_FRESH_MS, DEMU_DELTA_EVERY_MS)) refreshDemuBehind(runtime, cur);
-    return { albums: cur.albums, texts: cur.texts, answered: true, fetchedAt: cur.builtAt, thisDeploy: cur.build === BUILD_ID };
-  }
-  const first = !demuInFlight;
-  const rebuild = rebuildDemu();
-  // Past the bound the rebuild goes on, and the next load has it, from the copy too. The
-  // request that started it saves; others that wait for it do not save it again.
-  if (first) {
-    runAfter(async () => {
-      const r = await rebuild;
-      if (r) await saveDemuCopy(runtime, r);
-    });
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const built = await Promise.race([
-    rebuild,
-    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), DEMU_ROSTER_COLD_WAIT_MS); }),
-  ]).finally(() => { if (timer) clearTimeout(timer); });
-  return built
-    ? { albums: built.albums, texts: built.texts, answered: true, fetchedAt: built.builtAt, thisDeploy: true }
-    : { albums: [], texts: new Map(), answered: false, fetchedAt: null, thisDeploy: true };
-}
-
 // ─── The New music list (Chad, 2026-12-08) ───────────────────────────────────
 //
 // Every music feed in Podcast Index with a value block, from every host, newest
 // first, without DeMu's spam (`newMusicRows`, lib/demu.ts; the red X's are applied
 // by `/api/new-music`). The same two Podcast Index answers as the DeMu roster, in a
-// cache of its own: no saved copy and no new-feed check, so a new feed shows at the
-// next rebuild. Design: docs/superpowers/specs/2026-12-08-music-podcasts-tabs-design.md.
+// list of its own with a saved copy of its own (`rosterWithCopy`), and no new-feed check,
+// so a new feed shows at the next rebuild. Design: docs/superpowers/specs/2026-12-08-music-podcasts-tabs-design.md.
 
-type NewMusicRoster = { albums: DemuAlbum[]; texts: Map<number, string>; builtAt: number };
 /** A rebuild every 3 hours, behind the answer. */
 const NEW_MUSIC_FRESH_MS = 3 * 60 * 60_000;
-/** A list this old is not served: the page says it could not load and the next load rebuilds. */
-const NEW_MUSIC_KEEP_MS = 24 * 60 * 60_000;
-/** A cold request waits this long; past it the rebuild goes on and the next load has the list. */
+/** A request with no list anywhere waits this long; past it the rebuild goes on and the next load has the list. */
 const NEW_MUSIC_COLD_WAIT_MS = 25_000;
-/** A rebuild that failed while a list is in hand waits this long before the next try. */
-const NEW_MUSIC_RETRY_MS = 60_000;
 /** At most this many guids to the live batch call (25 per call), and feeds to the item read, per rebuild. */
 const NEW_MUSIC_MAX_BATCH = 400;
 const NEW_MUSIC_MAX_ITEM_READS = 300;
-const NEW_MUSIC_KEY = 'new-music';
-const newMusicCache = createBoundedCache<NewMusicRoster>({ maxAgeMs: NEW_MUSIC_KEEP_MS, maxEntries: 1 });
-let newMusicInFlight: Promise<NewMusicRoster | null> | null = null;
-let newMusicFailedAt = 0;
-const newMusicNow = () => newMusicCache.get(NEW_MUSIC_KEY, Date.now())?.value ?? null;
+/** The CDN tag of `/api/new-music`, as `DEMU_CDN_TAG`. */
+export const NEW_MUSIC_CDN_TAG = 'new-music';
+const newMusicList = rosterWithCopy({
+  name: 'New music',
+  copyKey: demuCopyKey(process.env.VERCEL_ENV, process.env.VERCEL_GIT_COMMIT_REF, NEW_MUSIC_COPY),
+  cdnTag: NEW_MUSIC_CDN_TAG,
+  coldWaitMs: NEW_MUSIC_COLD_WAIT_MS,
+  step: (cur, s) => {
+    const step = newMusicStep({
+      now: Date.now(), builtAt: cur?.builtAt ?? null, otherDeploy: !!cur && cur.build !== BUILD_ID, ...s,
+      freshMs: NEW_MUSIC_FRESH_MS, retryMs: ROSTER_RETRY_MS,
+    });
+    return step === 'build' || step === 'serve+rebuild' ? 'rebuild' : null;
+  },
+  rebuild: refreshNewMusic,
+  keeps: (a) => !hiddenByCode(a) && closedService(a.url ?? '') === null,
+});
 
 /** One rebuild, or `null` when Podcast Index could not be asked — never cached, as for DeMu. */
-async function refreshNewMusic(): Promise<NewMusicRoster | null> {
+async function refreshNewMusic(): Promise<DemuRoster | null> {
   try {
     const t0 = Date.now();
     const [data, valueIds] = await Promise.all([
@@ -1149,10 +1197,7 @@ async function refreshNewMusic(): Promise<NewMusicRoster | null> {
       asked = gaps.length + unproved.length;
       kept = keepForDemu(win, { valueIds, batch, items, hidden: DEMU_HIDDEN, hiddenAuthors: DEMU_HIDDEN_AUTHORS });
     } else {
-      kept = win.filter((a) => {
-        const guid = a.podcastGuid?.toLowerCase();
-        return !(guid && DEMU_HIDDEN.has(guid)) && !(a.author && DEMU_HIDDEN_AUTHORS.has(a.author.trim()));
-      });
+      kept = win.filter((a) => !hiddenByCode(a));
     }
     const albums = kept.slice(0, NEW_MUSIC_MAX);
     if (!albums.length) {
@@ -1165,8 +1210,8 @@ async function refreshNewMusic(): Promise<NewMusicRoster | null> {
       if (typeof r?.id === 'number' && ids.has(r.id)) texts.set(r.id, typeof r.generator === 'string' ? r.generator : '');
     }
     console.info(`[pi] New music rebuilt in ${Date.now() - t0} ms: ${albums.length} of ${all.length} albums, ${asked} value questions`);
-    const built: NewMusicRoster = { albums, texts, builtAt: at };
-    newMusicCache.set(NEW_MUSIC_KEY, built, at);
+    const built = rosterWithoutMemory({ albums, texts, builtAt: at, build: BUILD_ID });
+    newMusicList.keep(built);
     return built;
   } catch (e) {
     console.warn('[pi] New music refresh failed:', e instanceof Error ? e.message : e);
@@ -1177,7 +1222,8 @@ async function refreshNewMusic(): Promise<NewMusicRoster | null> {
 /** How long one instance keeps what it read of DeMu's saved copy. */
 const NEW_MUSIC_DEMU_READ_MS = 60_000;
 let newMusicDemuRead: { at: number; roster: DemuRoster | null } | null = null;
-let newMusicServedMemo: { built: NewMusicRoster; demu: DemuRoster | null; out: NewMusicRoster } | null = null;
+type NewMusicShown = Pick<RosterAnswer, 'albums' | 'texts'>;
+let newMusicServedMemo: { built: DemuAlbum[]; demu: DemuRoster | null; out: NewMusicShown } | null = null;
 
 /**
  * The DeMu roster New music folds in: this instance's, else the saved copy (read only, and
@@ -1192,7 +1238,7 @@ async function demuForNewMusic(): Promise<DemuRoster | null> {
   if (newMusicDemuRead && now - newMusicDemuRead.at < NEW_MUSIC_DEMU_READ_MS) return newMusicDemuRead.roster;
   let roster: DemuRoster | null = null;
   try {
-    roster = await readDemuCopy(vercelRuntime(false));
+    roster = await demuList.readCopy(vercelRuntime(false));
   } catch (e) {
     console.warn('[pi] New music could not read the DeMu copy:', e instanceof Error ? e.message : e);
   }
@@ -1205,67 +1251,27 @@ async function demuForNewMusic(): Promise<DemuRoster | null> {
  * (`newMusicWithDemu`, lib/demu.ts). At serve time, not at build time, so an album the
  * DeMu new-feed check found shows on New without waiting for New's 3-hour rebuild.
  */
-async function newMusicServed(built: NewMusicRoster): Promise<NewMusicRoster> {
+async function newMusicServed(built: NewMusicShown): Promise<NewMusicShown> {
   const demu = await demuForNewMusic();
   const memo = newMusicServedMemo;
-  if (memo && memo.built === built && memo.demu === demu) return memo.out;
+  if (memo && memo.built === built.albums && memo.demu === demu) return memo.out;
   if (!demu) return built;
   const { albums, added } = newMusicWithDemu(built.albums, demu.albums, Math.floor(Date.now() / 1000), NEW_MUSIC_MAX);
   const texts = new Map(built.texts);
   for (const id of added) texts.set(id, demu.texts.get(id) ?? '');
-  const out: NewMusicRoster = { albums, texts, builtAt: built.builtAt };
-  newMusicServedMemo = { built, demu, out };
+  const out = { albums, texts };
+  newMusicServedMemo = { built: built.albums, demu, out };
   return out;
 }
 
-function rebuildNewMusic(): Promise<NewMusicRoster | null> {
-  newMusicInFlight ??= refreshNewMusic().finally(() => { newMusicInFlight = null; });
-  return newMusicInFlight;
-}
-
 /**
- * The New music list for `/api/new-music`. With a list in hand it answers at once and
- * a due rebuild runs after the answer. `answered: false` means NOT LOADED, never empty.
+ * The New music list for `/api/new-music` and its half of /admin (`rosterWithCopy`), with
+ * DeMu folded in. `answered: false` means NOT LOADED, never empty.
  */
-export async function getNewMusicRoster(): Promise<{
-  albums: DemuAlbum[];
-  /** PI id -> generator text, for the tag X's. Never sent to the page. */
-  texts: ReadonlyMap<number, string>;
-  answered: boolean;
-  fetchedAt: number | null;
-}> {
-  const cur = newMusicNow();
-  const step = newMusicStep({
-    now: Date.now(),
-    builtAt: cur?.builtAt ?? null,
-    failedAt: newMusicFailedAt,
-    inFlight: !!newMusicInFlight,
-    freshMs: NEW_MUSIC_FRESH_MS,
-    retryMs: NEW_MUSIC_RETRY_MS,
-  });
-  if (cur) {
-    if (step === 'serve+rebuild') {
-      const rebuild = rebuildNewMusic();
-      runAfter(async () => { newMusicFailedAt = (await rebuild) ? 0 : Date.now(); });
-    }
-    const served = await newMusicServed(cur);
-    return { albums: served.albums, texts: served.texts, answered: true, fetchedAt: cur.builtAt };
-  }
-  // Cold, and a rebuild failed inside the retry minute: no new one (`newMusicStep`).
-  if (step === 'refuse') return { albums: [], texts: new Map(), answered: false, fetchedAt: null };
-  const first = !newMusicInFlight;
-  const rebuild = rebuildNewMusic();
-  // Keeps the function alive past the bound, so the rebuild finishes for the next
-  // load, and records a failure so the next cold request inside a minute asks nothing.
-  if (first) runAfter(async () => { newMusicFailedAt = (await rebuild) ? 0 : Date.now(); });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const built = await Promise.race([
-    rebuild,
-    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), NEW_MUSIC_COLD_WAIT_MS); }),
-  ]).finally(() => { if (timer) clearTimeout(timer); });
-  if (!built) return { albums: [], texts: new Map(), answered: false, fetchedAt: null };
-  const served = await newMusicServed(built);
-  return { albums: served.albums, texts: served.texts, answered: true, fetchedAt: built.builtAt };
+export async function getNewMusicRoster(req: Request): Promise<RosterAnswer> {
+  // Side by side: on a new instance each is a read of the store.
+  const [list] = await Promise.all([newMusicList.get(req), demuForNewMusic()]);
+  return list.answered ? { ...list, ...await newMusicServed(list) } : list;
 }
 
 export async function getPodcast(feedId: number): Promise<Podcast | null> {

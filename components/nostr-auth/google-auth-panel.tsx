@@ -35,6 +35,7 @@ import {
   whenGisReady,
 } from '@/lib/nostr/google-auth';
 import { getErrorMessage } from '@/lib/util';
+import { storage } from '@/lib/storage';
 import { buildGeneratedProfile } from '@/lib/nostr/generated-profile';
 import { provisionSparkFromKey } from './provision-spark';
 import { provisionProfileFromKey } from './provision-profile';
@@ -88,6 +89,9 @@ export function GoogleAuthPanel({
   // non-zero we can't tell "wrong PIN" from "the matching blob is one we
   // couldn't read", so it gates both the error copy and the create path.
   const [missed, setMissed] = useState(0);
+  // "Post a starter Nostr profile", ticked at first (Chad, 2026-12-21). Not ticked: the
+  // sign-up sends nothing to Nostr, the wallet backup included.
+  const [starter, setStarter] = useState(true);
 
   // Google session state for the current attempt. Held in refs, never
   // persisted: the access token is short-lived and the sub is only salt.
@@ -261,12 +265,17 @@ export function GoogleAuthPanel({
       // never from storage.profile, which only the *next* page load's mount
       // fast-path reads. Without this the header shows the bare npub for the
       // whole signup session even though the kind:0 is on its way.
-      id.profile = buildGeneratedProfile(id.pubkey);
-      // Same contract as the wallet: new-account only, best-effort, and the
-      // failure is logged as a message rather than an object.
-      provisionProfileFromKey(id).catch((e) => {
-        console.warn('[profile] generated profile publish failed:', getErrorMessage(e, 'unknown error'));
-      });
+      //
+      // Only with the box ticked: a made-up name here, and on no other app, would say
+      // that a profile went out.
+      if (starter) {
+        id.profile = buildGeneratedProfile(id.pubkey);
+        // Same contract as the wallet: new-account only, best-effort, and the
+        // failure is logged as a message rather than an object.
+        provisionProfileFromKey(id).catch((e) => {
+          console.warn('[profile] generated profile publish failed:', getErrorMessage(e, 'unknown error'));
+        });
+      }
     }
     // putKey fell back to memory-only (private mode, partitioned storage): this
     // session works, the next one doesn't. Say so before handing off rather
@@ -292,6 +301,13 @@ export function GoogleAuthPanel({
     let uploaded = false;
     try {
       const skHex = bytesToHex(generateSecretKey());
+      // Written before the upload, for this npub: a sign-in that does not finish here goes
+      // on through "enter your PIN" as a returning user, and its load would send the backup.
+      // The wallet comes from this key, so Google and the PIN bring it back without one.
+      // Not kept by this browser: stop here, with nothing made yet, and say so.
+      if (!starter && !storage.nostrSync.set('spark', nip19.npubEncode(getPublicKey(hexToBytes(skHex))), false)) {
+        throw new Error('This browser could not keep your choice, so a wallet backup could go out later. Free some space in the browser, or leave the box ticked.');
+      }
       const key = await deriveBackupKey(sub, pin);
       const payload = encryptNsec(skHex, key);
       await withDrive((t) => uploadBackup(t, payload));
@@ -548,15 +564,31 @@ export function GoogleAuthPanel({
         <>
           <h4 className="font-display text-sm">Confirm your PIN</h4>
           <p className="text-[11px] text-muted">Enter it once more to be sure.</p>
-          {/* Said before the press: Create account also publishes a starter profile
-              (provision-profile.ts), so the new npub is not nameless on Nostr. */}
-          <p className="text-[11px] text-muted" data-starter-profile-note>
-            Create account also posts a starter Nostr profile with a made-up name and picture,
-            and an encrypted backup of your new wallet. You can change the profile later with
-            edit profile.
-          </p>
           <PinField value={confirm} onChange={setConfirm} onSubmit={submitConfirmPin} autoFocus />
           {pinErr && <span className="text-[11px] text-nostr/80">{pinErr}</span>}
+          {/* Both answers are said before the press. Ticked, Create account publishes a
+              starter profile (provision-profile.ts), so the new npub is not nameless on
+              Nostr, and the backup of the new wallet (provision-spark.ts). */}
+          <div data-starter-profile-note>
+            <label className="flex items-start gap-2 min-h-6 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={starter}
+                onChange={(e) => setStarter(e.target.checked)}
+                data-starter-profile
+                className="mt-0.5 h-5 w-5 shrink-0 accent-nostr"
+              />
+              <span>Post a starter Nostr profile: a made-up name and picture. You can change it later.</span>
+            </label>
+            <p className="text-[11px] text-muted mt-1.5">
+              On: the profile goes out, and an encrypted backup of your new wallet.
+            </p>
+            <p className="text-[11px] text-muted mt-1">
+              Off: nothing goes out. Other apps show only your npub until you edit your profile.
+              Google and your PIN open your wallet again here. Its backup stays off on this
+              device until you turn it on in Nostr settings.
+            </p>
+          </div>
           <button
             onClick={submitConfirmPin}
             disabled={!isValidPin(confirm)}

@@ -13,7 +13,7 @@ Core rules live in [`../CLAUDE.md`](../CLAUDE.md); this file holds the reasoning
 - **Favorites (kind:10333, no `d` tag)** — shared cross-app list, one plain replaceable event per pubkey; see Favorites and [the spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-favorites.md). The three addresses it replaced (kind:30078 `d:podcast:favorites` and `d:podcast:favorites:items`, kind:30003 `d:boostmebitch:favorites`) are read-only, for the one-time migration.
 - **NIP-51 mutes (kind:10000)** — public p-tags, plus a private half in `content` that is **NIP-04 *or* NIP-44 *or* plaintext**, decided per event by `classifyMuteContent`. See Mutes.
 - **Spark backup (kind:30078, `d:boostmebitch:wallet:spark`)** — NIP-44 v2 encrypted-to-self mnemonic; best-effort silent restore, failures swallowed.
-- **Settings (kind:30078, `d:boostmebitch:settings`)** — NIP-44 encrypted-to-self JSON, currently just `railPref` → `storage.railPref`. `lib/nostr/settings-backup.ts`.
+- **Settings (kind:30078, `d:boostmebitch:settings`)** — NIP-44 encrypted-to-self JSON: `railPref` and `favPrivacy`. Read before each send ("Nostr settings" below). `lib/nostr/settings-backup.ts`.
 - **NWC backup (kind:30078, `d:boostmebitch:wallet:nwc`)** — NIP-44 encrypted-to-self `{ uri }`, **opt-in only**. Restored into the sealed store (`saveNwcUri`: the string in IndexedDB `bmb-keys`, its SHA-256 in `bmb:nwc_id`) when this device has none, and not while the account owes the backup's delete (`bmb:nwc_backup_owed:<npub>`, docs/wallets.md). `lib/nostr/wallet-backup.ts`.
 
 NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` and `nip44.{en,de}crypt` (private mutes use whichever the event is written in; wallet backup is always NIP-44). No DMs, no reactions. **kind:3 contacts** are read + written, but only for Follows — on demand when a follow button renders, never in `loadProfile`; `signEvent` already covers it. **Past 849 follows, no REMOTE signer can sign one at all** — a kind:3 is the user's whole list in one event, and nostr-tools hits NIP-44's 65535-byte plaintext ceiling before any relay is contacted, so the fault is on this side of the wire and no signer can change it. `sizedBy` (`lib/nostr/bunker.ts`) refuses the request up front and `<FollowButton>` says so with the count; see the follow-list section in [`signers.md`](signers.md).
@@ -34,15 +34,19 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 
 **`resolvePublishRelays(identity)`** (`lib/nostr/relays.ts`) is the single source of truth for publish targets: `bmb:relays` override, else NIP-65 write relays **unioned with `DEFAULT_RELAYS`**, capped at 20. The union (not write-relays-*instead-of*) is deliberate — a user whose write relays are all dead/AUTH-gated was getting "published to 0/N relays" on a boost that paid. A manual override is used as-is.
 
-**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1) and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts).
+**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1) and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
 
 - **Never put it in `DEFAULT_RELAYS`.** Its policy (ReedBTC/onlyboosts, `relay/policy/policy.py`) refuses ordinary notes, reposts, clips, playlists and our zap receipts, and it would take a reply to a podcast note and keep it as a boost. Favorites (10333) do not go there either, until Reed has looked at the new format.
-- **Both publish functions send the signed note there BESIDE the normal publish: not awaited, not counted.** So a dead or refusing relay costs the boost window nothing and "Published to N/M" counts the person's relays only. It is outside the cap of 20, so it takes no place from them. A refusal is one `[boost-relay]` console line; a feed with no `podcast:guid` is refused every time.
-- **A note that only this relay took is NOT published.** No follower's client and no read of this app asks it, so "posted" would be false. On the site path it would also take RETRY NOTE away, and that retry sends the same event id. A note under the person's own key says "Published to 0/N", with no retry, as before.
+- **It gets the note FIRST, and every other relay after it** (Chad, 2026-12-21: "can we send it to that relay first and then the others are sent after"; `sendBoostNote`, boost-relay.ts). "After" is: it took the note, refused it, could not be reached, or `BOOST_FIRST_WAIT_MS` (500 ms) went by. So it can delay the others and never stop them. Boost notes only: no other event has an order.
+- **What the screen waits for: the person's relays, as before, and that one answer.** Its socket opens before the signer is asked, and the others' sockets open while it is asked, so the cost is one answer (about 40 ms, measured 2026-12-22 from the sandbox; about 170 ms on a cold socket, when the signer answers with no prompt) and a dead relay of the person's costs what it did. A relay that is down costs the whole 500 ms, so do not raise that number.
+- **It is not counted**: "Published to N/M" counts the person's relays only. It is outside the cap of 20, so it takes no place from them. A person who lists it themselves gets one copy there, still first, and that one counts. A refusal is one `[boost-relay]` console line; a feed with no `podcast:guid` is refused every time.
+- **The five boost reads ask it BESIDE the default relays, never in one union with them** (`askBoostRelay`, discover.ts: global, show, episode, sent by, received by). The page takes what it has answered when the main read is done, and never waits for it. Inside the main read, a relay that takes the socket and says nothing held a show with no notes for 8 s and a show with notes for 34 s (measured in `e2e:boostreads`, 2026-12-22). It is asked for no reply, profile, quote, deletion or relay list: it does not hold them. Notes are deduped by event id, as always. The read index asks it for its core group only ([`nostr-index.md`](nostr-index.md)).
+- **What that read adds, measured 2026-12-22 with this app's own filters:** every query got its EOSE in 0.11 to 0.35 s. Of its 584 boost notes of the last ten days, 2 were on no other relay asked, and the others held 144 podcast notes that it did not have. So it makes a boost show sooner; it does not replace a default relay.
+- **A note that only this relay took is NOT published.** No follower's client asks it, so "posted" would be false, though this app's own pages show it. On the site path it would also take RETRY NOTE away, and that retry sends the same event id. A note under the person's own key says "Published to 0/N", with no retry, as before.
 - **A named relay list is the whole list**: `args.relays` and `opts.relays` (tests) never get it, and neither does a note under the person's own key with a `bmb:relays` override. The site path does not read that override: an Anonymous note goes to `DEFAULT_RELAYS` and to this relay. So the modals pass `author: identity` to `publishBoostNote`, never `relays`.
 - **The app has no way to delete a boost note**, so no kind:5 goes there. Code that adds one must send the kind:5 to this relay too.
-- **`OWNER_RELAY` (`wss://chadf.nostr1.com`) is the second one, with the same rules** (Chad, 2026-12-19: "I would like everything sent there as well", and not in the default list, "since that's a personal relay"). It takes whitelisted keys only, so a listener's own note is refused there and a one-time key's too: that is normal. A new site key goes on its whitelist, which Chad edits. The browser still connects there, and the owner runs that relay, so the privacy page names it. No zap receipt goes there.
-- Pins: `check:boostrelay`, `e2e:boostrelay`, and `e2e:sitestamp` for the two modals. **No test may reach the real relay: Reed counts what arrives.**
+- **`OWNER_RELAY` (`wss://chadf.nostr1.com`) is the second one, with the same rules** (Chad, 2026-12-19: "I would like everything sent there as well", and not in the default list, "since that's a personal relay"). It gets the note with the person's relays, and nothing waits for its answer. It takes whitelisted keys only, so a listener's own note is refused there and a one-time key's too: that is normal. A new site key goes on its whitelist, which Chad edits. The browser still connects there, and the owner runs that relay, so the privacy page names it. No zap receipt goes there.
+- Pins: `check:boostrelay`, `e2e:boostrelay`, `e2e:boostreads` for the reads, and `e2e:sitestamp` for the two modals. **No test may reach the real relay: Reed counts what arrives.**
 
 **`backupReadRelays(identity)`** (same module) is the READ-side set for an encrypted-to-self kind:30078 backup — the union of `resolvePublishRelays` *and* `DEFAULT_RELAYS`, deduped, capped at 20. The union rather than just the publish set covers a specific race: on a fresh sign-in via Amber on Android, NIP-65 hydrates *in parallel* with everything else inside `loadProfile`, so a user who taps "Restore from Nostr" before that resolves has `identity.writeRelays` still undefined and `resolvePublishRelays` falling back to `DEFAULT_RELAYS`. If the backup was originally published from a session that *did* have write relays, it may live only on the user's outbox — and a narrowed read would miss it. Querying both sides covers either case without weakening the publish path, which still targets only the user's intended write relays.
 
@@ -616,11 +620,9 @@ ordering this feature exists to get right.
   stops a laptop publishing the same list in plaintext. It is a *corroborator*,
   not the authority — the kind:10333 event itself says which half the entries are
   in. It carries the two answers the wire cannot state: `'off'`, and the choice
-  of an account whose list is still empty. **`publishSettings` sends this
-  device's whole view, never one field**: it used to write `{ railPref }`
-  wholesale, which was correct only while `railPref` was the only field there
-  could ever be — the moment a second one exists, the next boost un-sets the
-  privacy choice on every other device.
+  of an account whose list is still empty. **A send is never one field, and
+  never this device's whole view either**: it is the copy that was just read,
+  with only the fields changed here in it (`sendSettings`).
 
 **A track favorite is an ordinary item favorite, and it names the artist's
 release rather than the show that played it.** `<FavTrackHeart>` builds its
@@ -1376,7 +1378,7 @@ made by the press only (`splitKnownPrivate`).
 holds it. The hold used to be reported from an effect, which runs in the same
 commit as the mode write — and a parent's effect reads the state of its own
 render, so the prompt unmounted at the instant of Save, before the publish had
-answered. `apply` now calls `onBusyChange(true)` before `recordFavoritesPrivacy`,
+answered. `apply` now calls `onBusyChange(true)` before the mode is written,
 and the effect keeps the hold while an error is on screen.
 `npm run e2e:favrefusal` drives both (a fixture relay that answers REQs and
 refuses EVENTs); against the code before the fix, both scenarios fail.
@@ -1470,6 +1472,8 @@ sound**, so where something plays the text says who (MUTE MAKER, UNMUTE HOST, th
   zap receipt is shown at all only when the person it names signed the request inside it
   (`signedZapRequest`, behind `parseZapReceipt`): anybody can publish a receipt that names somebody
   else. The question shows the short npub under the name, because a name can be copied.
+- **With "Mute list" off on "Nostr settings" the block stays on the device too**, for that account,
+  and the question says so. It is sent when the switch is on again.
 - **A block pauses that person's broadcast** when it is what plays (`<BlockHost>`), also when the
   block arrives late from the relays.
 - **No hydration from the list.** It comes out of localStorage, so a server-rendered page asks
@@ -2480,13 +2484,14 @@ screen is the only "yes" the person sees**. The rule since then: **nothing publi
 under the person's key unless a screen said so before the press, or the person turned it on**. A
 save on this site never posts by itself: a type it could send has a box "Also send to Nostr",
 OFF until ticked, then remembered (`lib/nostr-send.ts`, `storage.nostrSend`; docs/feeds.md).
-"Posting to Nostr" in the account menu lists all of it.
+"Nostr settings" in the account menu lists all of it, and turns most of it off (below).
 
 `e2e:nostrconsent` proves the rows marked ✓ in a real browser with a fake signer that logs each
 call and can refuse one kind: the NIP-07 extension, a remote signer (a NIP-46 stub on the local
 relay) and the key this app keeps. Amber signs through the same `nostrApi` methods, one intent per
 request, so it is asked exactly where the extension is (checked by reading `lib/nostr/amber.ts`;
-no phone in the sandbox).
+no phone in the sandbox). For the app settings a stand-in answers Amber's intents
+(`ambersettings`).
 
 | What starts it | What is signed | Asked each time? | Said before? | On a refusal |
 |---|---|---|---|---|
@@ -2496,19 +2501,93 @@ no phone in the sandbox).
 | ✓ DELETE of a playlist that is on Nostr, REMOVE IT FROM NOSTR | an empty 32333 version and a kind 5, public | yes, two | the dialog names Nostr | "was not removed" with RETRY |
 | ✓ DELETE of a playlist never sent, box off, a relay silent | nothing | — | — | "could not check" with REMOVE IT FROM NOSTR |
 | PUBLISH with "Nostr only" (alpha) | the playlist, kind 32333, public | yes | the choice | nothing published |
-| A clip saved with its "Also send to Nostr" on, SEND TO NOSTR (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, public; DELETE and "Hide name" remove a copy that is out | yes | the box in the clip sheet (the switch "Clips" on "Posting to Nostr" is the same value), the button | docs/feeds.md, "Clips on Nostr" |
+| A clip saved with its "Also send to Nostr" on, SEND TO NOSTR (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, public; DELETE and "Hide name" remove a copy that is out | yes | the box in the clip sheet (the switch "Clips" on "Nostr settings" is the same value), the button | docs/feeds.md, "Clips on Nostr" |
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
-| ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later | yes | listed on "Posting to Nostr" | a console line; asked again on the next change |
-| ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; "Posting to Nostr" | nothing sent; asked again on the next load, never in a loop |
+| ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
+| ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; its switch "Mute list" on "Nostr settings" (off: nothing, and the dialog says so) | nothing sent; asked again on the next load, never in a loop |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
-| Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup | the wallet backup, kind 30078, encrypted | yes | the wallet window; "Posting to Nostr" | "no backup" and RETRY, or the next sign-in retries |
+| ✓ Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup (an empty event is no missing one); the switch "Spark wallet backup" on again, BACK UP NOW | the wallet backup, kind 30078, encrypted | yes | the wallet window; its switch on "Nostr settings" (off: nothing) | "no backup" and RETRY, or the next sign-in retries |
+| ✓ REMOVE BACKUP FROM NOSTR, offered while that switch is off and after the words were shown | an empty kind 30078 `boostmebitch:wallet:spark` over the backup, which is opened and compared first | yes: one decrypt and one signature | the button, and a second press | "Not removed"; the backup stays |
 | NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |
-| Create account (Google) | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the create screen | a console line |
-| Streaming sats with receipts on (not offered on any deploy now) | kind 3369 per payment, 33369 totals, public | yes | the switch on "Posting to Nostr" | the receipt is dropped |
+| ✓ Create account (Google) with "Post a starter Nostr profile" ticked, its default | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the box, and both answers under it | a console line |
+| ✓ The same, not ticked | nothing, then or at a later load: it also turns "Spark wallet backup" off for that account | — | the same | — |
+| Streaming sats with receipts on (not offered on any deploy now) | kind 3369 per payment, 33369 totals, public | yes | the switch on "Nostr settings" | the receipt is dropped |
 | LIKE, reply, repost, follow, ZAP, a chat message, a profile edit | kind 17 (+5 to undo), 1, 6, 3, 9734 (to the payee's server), 1311, 0 | yes | the press | nothing sent |
 | A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
+
+| ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
+
+### "Nostr settings": the switches of what goes out, and is read, by itself
+
+Chad, 2026-12-20, asked for a more granular Nostr settings menu; the screen is in docs/ui.md ("The
+account menu"). Two switches stop what the app sends AND reads by itself, each per account on one device
+(`storage.nostrSync`, unset = ON): **Mute list** (kind 10000) and **App settings** (kind 30078,
+`boostmebitch:settings`). Another device has its own, so the screen says "for this device".
+
+- **Off means no read, no request to the signer and no publish of that event.** What the relays
+  hold is left as it is. **Never "clear" the mute list there**: an empty kind 10000 wipes the
+  mutes in Damus and Primal too.
+- **The switch is asked at the moment of use, and again after every wait** (a relay read, an
+  encrypt, a signature), because it can go off while a signer holds the request: `assertMaySave`
+  and `stillOn` for mutes, `mayAsk` and `stopIfOld` for the settings. A mute that is stopped so ends as
+  `SignStoppedError`, which says nothing, because nothing went wrong.
+- **A change made while it is off waits on this device and goes out when it is on again**, after a
+  read: mutes in `storage.muted.edits` through the usual `reconcileMutes` / `saveMuteList` path, so
+  names that another app added meanwhile stay; settings in `storage.settingsWaiting`, each with its
+  time and the value before it. **`applySyncedSettings` keeps the change that waits**, or an old copy
+  turns "Private" back into "Public", **unless another device changed the same field later**: the
+  copy is newer AND no longer holds the value from before the change. The date alone does not say
+  so, because one date covers every field.
+- **Settings go out only over a copy the app KNOWS, with every signer and at every change**
+  (`hydrateSettings`): every relay it reached answered (`readSettingsToReplace`, the rule in
+  `docs/claude-reference/relay-publishing.md`), and it opened the newest copy or there is none.
+  What goes out is that copy with only the fields changed here in it (`sendSettings`). A read with
+  a silent relay is made again after 2 s and after 8 s, for a change and for the switch turned on.
+  Else the change waits. **The row says "not on Nostr yet" from the change until a relay has it**,
+  so its text must be true while a send is on its way too. A
+  load with nothing to send keeps the fast read, because a new device's favorites wait for it.
+- **A change is marked in `storage.settingsWaiting` BEFORE the publish**, always, and the mark goes
+  only when a relay took it. A publish that fails leaves it, so the next load keeps the change over
+  the older copy and sends it. One scheduler and one function serve every change, and the newest run
+  stops the ones before it (`latestRun`), so a change made while a signer holds a request is in the
+  next event. **So the newest run must always get to its send**: an older run that is faster may
+  settle the copy (the newest one then uses that), but it never starts a timer (the newest one may
+  have its next read on it). `clavesettings` has a step for each. **A run of an account that left
+  stops before it counts as the newest**, and `lastDate` is per account: "Sign out anyway" leaves the
+  timer running, so it can end under the next account on the same page (`settingsaccount`).
+- **An answer that holds neither field is not the settings** (`openSettings` gives null). Amber
+  answers through the clipboard and a decrypt has no shape to check, so digits or a signed event from
+  before can be read as the answer. The change then waits, as after a no.
+- **The signer opens each copy once** (`storage.settingsCopy`: the id, the date and the content of the
+  newest one this device sent or opened). So a wallet change costs a remote signer or Amber two
+  requests, encrypt and sign, and a third one first, the decrypt, only when another device wrote the
+  copy since. A page load still asks these two nothing (`unattendedDecryptOk`). Amber gets its own 60 s
+  for that decrypt (`amberTrip`), a remote signer 30 s (`bunkerApproval`).
+- **A favorites choice gets looser only on news** (`applySyncedSettings`): the copy says something
+  else than the last one this device knew. For Amber and a remote signer the first copy they open is
+  no news, because nothing says which of the two is older: this device keeps its stricter choice and
+  the copy keeps its own.
+- **A favorites switch that is put back is not a choice** (`tryFavoritesPrivacy`). The dialog
+  stores the new mode before the move and restores the old one when the move is refused; recorded
+  as choices, those two made an old "Public" the newest word over another device's "Not on Nostr".
+  The settings half (the mark or the publish) runs only after the list has moved.
+- **The account is asked too after every wait** (`mayAsk`). After a sign-out the active signer can be
+  the browser's extension, and it is asked nothing for the account that left; the change waits for
+  that account's next sign-in here.
+- **Nothing may wait on a switched-off read.** The favorites of a new device wait for the app
+  settings; `hydrateSettings` resolves at once when they are off.
+- **A read that is off raises no notice** (`keepMutesHere`: `mutesSync` idle, no dot).
+- **RESET TO DEFAULTS writes values and starts nothing**: what waited goes at the next load or the
+  next change. It leaves the favorites choice and the backups on Nostr alone.
+
+**A third switch, "Spark wallet backup", stops the sends only** (`docs/wallets.md`, "The backup
+switch"): the sign-in still reads the backup, because it opens the wallet. The three switches are
+per account on one device, and the screen's first line says so.
+
+"Open my private lists by themselves" on the same screen is `storage.listUnlock` (docs/signers.md),
+and "ask me again instead" under Keys & private lists is the same value.
 
 **The site key never signs in place of a refused signature** (✓ for a refused playlist entry and
 a refused boost note). A refusal is asked once: the remote signer's "approval pending" wait

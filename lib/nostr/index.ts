@@ -25,7 +25,7 @@ export {
   type ProfileMetadata,
 } from './auth';
 
-export { isAmberActive, canSignUnattended, getNip44, subscribeSigner } from './signer';
+export { isAmberActive, canSignUnattended, getNip44, listDecryptDefault, listDecryptOnLoadOk, subscribeSigner } from './signer';
 // Exported for abandonRestoredSession: dropping the polyfill without wiping
 // the stored key (which is what clearLocalSigner does).
 export { deactivateLocalSigner } from './signer';
@@ -187,6 +187,9 @@ export {
   restampSparkBackup,
   recordSparkBackup,
   forgetSparkBackup,
+  sparkBackupOn,
+  backUpSparkWallet,
+  removeSparkBackup,
   type SparkRestampOutcome,
   fetchEncryptedNwc,
   fetchEncryptedNwcDetailed,
@@ -198,10 +201,11 @@ export {
 } from './wallet-backup';
 
 export {
-  fetchSettings,
-  applySyncedSettings,
+  hydrateSettings,
+  removeSettingsFromNostr,
   recordLastRail,
   recordFavoritesPrivacy,
+  tryFavoritesPrivacy,
 } from './settings-backup';
 
 export {

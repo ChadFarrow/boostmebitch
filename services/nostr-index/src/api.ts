@@ -167,7 +167,9 @@ export function buildApi(db: Db, cfg: ApiConfig, probe?: HealthProbe): FastifyIn
       // is the exact state that stalled this service, and a connectivity-only
       // `ok` reports it as healthy — which is the mistake the static
       // `{ok:true}` made, one level less obviously.
-      const connected = (h.relaysConnected as number) > 0;
+      // A relay that holds boost notes only does not count: with that one alone
+      // the index gets no reply, profile, deletion or live event.
+      const connected = (h.relaysConnected as number) - ((h.boostOnlyConnected as number | undefined) ?? 0) > 0;
       const subless = (h.relaysWithoutSubscriptions as string[] | undefined)?.length ?? 0;
       return { ok: connected && subless === 0, ...h };
     } catch (e) {

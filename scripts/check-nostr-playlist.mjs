@@ -388,6 +388,23 @@ console.log('\n18. the pointer reader');
   equal('no d is refused', classifyPlaylist(P([['title', 'x'], ['r', R]])).form, 'refused');
   equal('a three-element i names no GUID', classifyPlaylist(P([['d', 'p1'], ['title', 'x'], ['r', R], ['i', `podcast:guid:${G}`, 'podcast:item:guid:x']])).feedGuid, null);
   equal('songs form, no r', classifyPlaylist(P(base([['i', `podcast:guid:${F}`, 'podcast:item:guid:x1']]))).form, 'songs');
+  // Both tag orders are one song (spec vector 11), and the two readers agree on each.
+  const feedFirst = (x, f = F) => ['i', `podcast:guid:${f}`, `podcast:item:guid:${x}`];
+  const itemFirst = (x, f = F, hint = '') => ['i', `podcast:item:guid:${x}`, hint, `podcast:guid:${f}`];
+  const pairs = (...tags) => classifyPlaylist(P(base(tags))).songs.map((s) => `${s.feedGuid}/${s.itemGuid}`);
+  const two = [`${F}/x1`, `${G}/x2`];
+  equal('item-first songs', pairs(itemFirst('x1'), itemFirst('x2', G, 'https://hint.example/a.mp3')), two);
+  equal('...alone they make a songs event', classifyPlaylist(P(base([itemFirst('x1')]))).form, 'songs');
+  equal('the two orders mixed keep the tag order', [pairs(itemFirst('x1'), feedFirst('x2', G)), pairs(feedFirst('x1'), itemFirst('x2', G))], [two, two]);
+  equal('one song in both orders is one song, at its first place', [pairs(itemFirst('x1'), feedFirst('x2', G), feedFirst('x1')), pairs(feedFirst('x1'), feedFirst('x2', G), itemFirst('x1'))], [two, two]);
+  const halves = [
+    ['i', 'podcast:item:guid:x1'], ['i', 'podcast:item:guid:x1', ''], ['i', 'podcast:item:guid:x1', '', ''], ['i', 'podcast:item:guid:x1', '', 'podcast:guid:'],
+    ['i', 'podcast:item:guid:', '', `podcast:guid:${F}`], ['i', 'podcast:item:guid:x1', '', 'podcast:item:guid:x2'], ['i', 'podcast:item:guid:x1', `podcast:guid:${F}`],
+    ['i', 'podcast:item:guid:x1', '', 7], ['i', `podcast:guid:${F}`], ['i', `podcast:guid:${F}`, ''], ['i', `podcast:guid:${F}`, 'podcast:item:guid:'],
+  ];
+  equal('half a song is no song, in either order', halves.map((h) => pairs(h, feedFirst('x2', G)).join()), halves.map(() => `${G}/x2`));
+  const all = [itemFirst('x1'), feedFirst('x2', G), feedFirst('x1'), itemFirst('x3', G, 'h'), ...halves];
+  equal('the wide reader reads the same songs', songsFromTags(all, () => true), classifyPlaylist(P(base(all))).songs);
   const v = (id, created_at) => P([['d', 'p1'], ['title', id], ['r', R]], { id: id.repeat(64), created_at });
   equal('newest wins, a tie to the lowest id', newestVersions([v('2', 10), v('1', 10), v('3', 5)]).map((e) => e.id[0]), ['1']);
   const k5 = (pubkey, created_at, a = `32333:${PK}:p1`) => ({ kind: 5, pubkey, created_at, tags: [['a', a], ['k', '32333']] });

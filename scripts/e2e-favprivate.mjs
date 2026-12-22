@@ -185,12 +185,16 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 const t = checker();
 const check = (l, a, b) => t.equal(l, a, b);
 
-const bootstrap = (extra = '') => `(() => { localStorage.clear(); ${SEEN_WHATS_NEW}
+/** No app-settings copy on the relay. A switch to another mode leaves one, and it sets the mode
+ *  of every browser that opens after it. */
+const dropSettings = () => { for (const [id, e] of events) if (e.kind === 30078) events.delete(id); };
+/** A browser with no history, of an account with no app-settings copy. */
+const bootstrap = (extra = '') => (dropSettings(), `(() => { localStorage.clear(); ${SEEN_WHATS_NEW}
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
   localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
   localStorage.setItem('bmb:signer', 'nip07');
   ${extra}
-  return 1; })()`;
+  return 1; })()`);
 
 /** On /favorites: "Your favorites", the mode menu, `label`, and the confirmation. */
 const switchMode = async (label = 'Private') => {
@@ -1040,7 +1044,6 @@ if (runs(15)) {
   const stated = (mode, at) => seed({ tags: [['alt', LIST_ALT], ['visibility', mode]], privateTags: privateList(PRIV), createdAt: at });
   /** The four are known as private, the list states public, and a new version of it waits for the signer. */
   const waiting = async (at) => {
-    for (const [id, e] of events) if (e.kind === 30078) events.delete(id);
     decryptHoldMs = 0;
     stated('private', at);
     await send('Page.navigate', { url: APP }); await wait(1000);
@@ -1107,7 +1110,6 @@ if (runs(16)) {
   const list = (mode, priv, at, pub = []) => seed({ tags: [['alt', LIST_ALT], ['visibility', mode], ...pub.map((f) => ['i', `podcast:guid:${f}`])], privateTags: privateList(priv), createdAt: at });
   const TITLED = JSON.stringify(JSON.stringify({ [FIFTH]: { id: 0, podcastGuid: FIFTH, title: 'The Fifth', addedAt: 1 } }));
   const fresh = async (extra) => {
-    for (const [id, e] of events) if (e.kind === 30078) events.delete(id);
     await send('Page.navigate', { url: APP }); await wait(1000);
     await js(bootstrap(extra));
   };
@@ -1252,7 +1254,6 @@ if (runs(17)) {
   const HEART = `document.querySelector('main [aria-label^="Unfavorite"]')`;
   const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   const opened = async (at) => {
-    for (const [id, e] of events) if (e.kind === 30078) events.delete(id); // §16 left a settings backup
     await send('Page.navigate', { url: APP }); await wait(1000);
     await js(bootstrap());
     seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS), createdAt: at });
