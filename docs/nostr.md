@@ -2550,7 +2550,9 @@ account menu"). Two switches stop what the app sends AND reads by itself, each p
   stops the ones before it (`latestRun`), so a change made while a signer holds a request is in the
   next event. **So the newest run must always get to its send**: an older run that is faster may
   settle the copy (the newest one then uses that), but it never starts a timer (the newest one may
-  have its next read on it). `clavesettings` has a step for each.
+  have its next read on it). `clavesettings` has a step for each. **A run of an account that left
+  stops before it counts as the newest**, and `lastDate` is per account: "Sign out anyway" leaves the
+  timer running, so it can end under the next account on the same page (`settingsaccount`).
 - **An answer that holds neither field is not the settings** (`openSettings` gives null). Amber
   answers through the clipboard and a decrypt has no shape to check, so digits or a signed event from
   before can be read as the answer. The change then waits, as after a no.
