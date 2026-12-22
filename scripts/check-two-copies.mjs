@@ -9,6 +9,7 @@
 // the artist's name (the boosts go there), or an album is in no list at all.
 //
 // The REAL modules, so both must stay import-free.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   COPY_FACTS_KEEP_MS, COPY_FACTS_MAX, copyCandidates, copyFacts, isWavlakeUrl, keepCopyFacts, oneRowPerAlbum,
@@ -37,9 +38,9 @@ const OWN = block(['artist@example.com', 100]);
 const songs = (...titles) => titles.map((title) => ({ title, audioUrl: `https://audio.example.com/${encodeURIComponent(title)}.mp3`, value: null }));
 
 /** One album: the row Podcast Index gives, and what its feed says. Ids grow with time, as PI's do. */
-const album = (id, title, { author = 'Longy', url, medium = 'music', channel = OWN, songs: list = songs('One', 'Two'), timeSplits = false } = {}) => ({
+const album = (id, title, { author = 'Longy', url, medium = 'music', channel = OWN, songs: list = songs('One', 'Two'), timeSplits = false, gone = false } = {}) => ({
   row: { id, title, author, medium, url: url ?? `https://headstarts.uk/msp/longy/${id}.xml` },
-  feed: { channel, songs: list, timeSplits },
+  feed: { channel, songs: list, timeSplits, gone },
 });
 const wavlake = (id, title, over = {}) => album(id, title, { url: `https://wavlake.com/feed/music/${id}`, channel: block(['artist@wavlake.com', 100]), ...over });
 
@@ -140,6 +141,13 @@ equal('two Wavlake copies: each is compared, one album is shown', [
 equal('two self-hosted copies: the usable one with the most songs takes the place', pairs([wavlake(W, 'Tape Up'), album(201, 'Tape Up', { channel: null, songs: songs('1', '2', '3', '4') }), album(202, 'Tape Up'), album(203, 'Tape Up', { songs: songs('1', '2', '3') })]), { [W]: 203 });
 equal('two copies on one host are not this rule', [listed([wavlake(101, 'Tape Up'), wavlake(102, 'Tape Up')]), listed([album(201, 'Tape Up'), album(202, 'Tape Up')])], [[101, 102], [201, 202]]);
 equal('a Wavlake copy that came later hides no usable copy, however many songs it has', listed([wavlake(300, 'Tape Up', { songs: songs('1', '2', '3') }), album(S, 'Tape Up')]), [300, S]);
+equal('...nor one that is not usable: anyone can publish it', listed([wavlake(300, 'Tape Up'), album(S, 'Tape Up', { channel: null })]), [300, S]);
+{
+  const three = { songs: songs('1', '2', '3'), gone: true };
+  equal('a Wavlake copy whose feed is gone gives way to a copy with as many songs', listed([wavlake(W, 'Tape Up', { gone: true }), album(S, 'Tape Up')]), [S]);
+  equal('...and with more songs it hides no copy that has songs', [listed([wavlake(W, 'Tape Up', three), album(S, 'Tape Up')]), listed([wavlake(W, 'Tape Up', three), album(S, 'Tape Up', { channel: null })])], [[W, S], [W, S]]);
+  equal('...only one that has none', listed([wavlake(W, 'Tape Up', three), album(S, 'Tape Up', { songs: [] })]), [W]);
+}
 equal('a copy that Podcast Index does not hold (id below 0) has no age, so it hides no usable copy', listed([wavlake(-5, 'Tape Up', { songs: songs('1', '2', '3') }), album(S, 'Tape Up')]), [-5, S]);
 
 // ── The hosts ────────────────────────────────────────────────────────────────
@@ -185,6 +193,7 @@ equal('a row that is not music, or has no address, is left alone', [
   equal('facts survive the store', parseCopyFacts(JSON.parse(JSON.stringify({ a: facts })), NOW), { a: facts });
   equal('a feed too large to compare has no facts', copyFacts({ channel: OWN, songs: songs(...Array.from({ length: 501 }, (_, i) => `s${i}`)), timeSplits: false }, NOW), null);
   equal('...nor one with very many different value blocks', copyFacts({ channel: OWN, songs: songs(...Array.from({ length: 60 }, (_, i) => `s${i}`)).map((s, i) => ({ ...s, value: block([`a${i}@x.com`, 100]) })), timeSplits: false }, NOW), null);
+  equal('...nor one with a payee of any length', copyFacts({ channel: block([`${'a'.repeat(300)}@x.com`, 100]), songs: songs('One'), timeSplits: false }, NOW), null);
   equal('a stored value that is not whole is dropped, and the rest stays', Object.keys(parseCopyFacts({
     good: facts, old: { ...facts, at: NOW - COPY_FACTS_KEEP_MS }, future: { ...facts, at: NOW + 120_000 }, songs: { ...facts, songs: [1] },
     payable: { ...facts, payable: 'yes' }, blocks: { ...facts, blocks: [[{ address: 1 }]] }, none: null,
@@ -200,6 +209,11 @@ equal('a row that is not music, or has no address, is left alone', [
 // ── The hand-kept list ───────────────────────────────────────────────────────
 {
   equal('13 artists, as in StableKraft', SELF_HOSTED_ARTISTS.length, 13);
+  // The one vector here that changes with the code. The list decides whose feed the lists
+  // send a listener to, and the review gate sends a change of THIS file to the security
+  // reviewer. So a changed name, place or payee must change this line, with its proof.
+  const print = createHash('sha256').update(JSON.stringify(SELF_HOSTED_ARTISTS)).digest('hex').slice(0, 16);
+  equal('no name, place or payee changed without its proof (and StableKraft\'s list with it)', print, '76393b32bcdc2001');
   const bad = SELF_HOSTED_ARTISTS.filter(({ from, pays }) => {
     const url = new URL(from);
     return url.protocol !== 'https:' || url.href !== from || !from.endsWith('/') || isWavlakeUrl(from)

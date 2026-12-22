@@ -7,7 +7,7 @@
 // read once (RSS, because only a feed names a payee) and what the rule compares is kept: in
 // memory, and in the Vercel Runtime Cache, so a new instance or a deploy does not read them
 // again. Older than an hour, it still answers and is read again behind the answer; older
-// than a day, it is not used.
+// than a day (an hour on a shared host), it is not used.
 //
 // It never throws and never holds a list back past `COPY_WAIT_MS`. A pair that is not
 // decided by then stays two rows, and `answered: false` tells the route not to cache that.
@@ -25,6 +25,12 @@ import { runAfter, vercelRuntime, type VercelRuntime } from './vercel-runtime';
 const COPY_WAIT_MS = 2500;
 /** Facts older than this are read again, behind the answer. */
 const COPY_FRESH_MS = 60 * 60_000;
+/** A shared host's feed is confirmed by whom it pays, and its owner can change that at any
+ *  time. So those facts are not used past an hour, and are read again after half of it. */
+const SHARED_KEEP_MS = 60 * 60_000;
+const onSharedHost = (row: ListedAlbum) => SELF_HOSTED_ARTISTS.some((a) => a.pays && row.url!.startsWith(a.from));
+const keepMsOf = (row: ListedAlbum) => (onSharedHost(row) ? SHARED_KEEP_MS : COPY_FACTS_KEEP_MS);
+const freshMsOf = (row: ListedAlbum) => (onSharedHost(row) ? SHARED_KEEP_MS / 2 : COPY_FRESH_MS);
 /** One list starts at most this many feed reads; the next request takes the rest. */
 const COPY_READS_MAX = 60;
 /** A feed that did not answer is not asked again before this, so a dead host does not slow each search. */
@@ -34,10 +40,12 @@ const STORE_AGAIN_MS = 60_000;
 /** Podcast Index's songs of a Wavlake album whose feed is gone. A full answer may be cut, so it counts as none. */
 const PI_SONGS_MAX = 100;
 
+/** Raise the number when `copyFacts`, or a parser it reads through, changes its answer. */
 const STORE_KEY = `album-copies:1:${process.env.VERCEL_ENV || 'local'}:${process.env.VERCEL_GIT_COMMIT_REF || 'none'}`;
 
 let known: Record<string, CopyFacts> = {};
 let storeReadAt = 0;
+let storeReading: Promise<void> | null = null;
 const failed = createBoundedCache<true>({ maxAgeMs: COPY_RETRY_MS, maxEntries: 300 });
 const reading = new Map<string, Promise<void>>();
 
@@ -50,7 +58,7 @@ async function factsOf(row: ListedAlbum): Promise<CopyFacts | null> {
   const songs = await getEpisodes(row.id, PI_SONGS_MAX);
   if (songs.length >= PI_SONGS_MAX) return null;
   return copyFacts({
-    channel: null, timeSplits: false,
+    channel: null, timeSplits: false, gone: true,
     songs: songs.map((s) => ({ title: s.title ?? '', audioUrl: s.enclosureUrl ?? '', value: null })),
   }, Date.now());
 }
@@ -71,10 +79,13 @@ function readFacts(row: ListedAlbum): Promise<void> {
   return read;
 }
 
-async function readStore(runtime: VercelRuntime): Promise<void> {
-  storeReadAt = Date.now();
-  const stored = parseCopyFacts(await runtime.read(STORE_KEY), Date.now());
-  known = keepCopyFacts([known, stored], Date.now());
+/** One read at a time: a second list on a new instance waits for it, and does not read the feeds. */
+function readStore(runtime: VercelRuntime): Promise<void> {
+  storeReading ??= runtime.read(STORE_KEY).then((raw) => {
+    known = keepCopyFacts([known, parseCopyFacts(raw, Date.now())], Date.now());
+    storeReadAt = Date.now();
+  }).finally(() => { storeReading = null; });
+  return storeReading;
 }
 
 /** Reads what the store holds first, so two instances do not write over each other's reads. */
@@ -90,7 +101,7 @@ const ageOf = (row: ListedAlbum, now: number) => {
 /** Not known, or too old to use, and not refused a moment ago. */
 const isMissing = (row: ListedAlbum) => {
   const now = Date.now();
-  return ageOf(row, now) >= COPY_FACTS_KEEP_MS && !failed.get(row.url!, now);
+  return ageOf(row, now) >= keepMsOf(row) && !failed.get(row.url!, now);
 };
 
 /** Fill `known` for these rows. Resolves when every read ended; `true` when it read a feed. */
@@ -118,14 +129,14 @@ export async function oneCopyOfEach<T extends ListedAlbum>(rows: readonly T[]): 
         .finally(() => { if (timer) clearTimeout(timer); });
     }
     const now = Date.now();
-    const stale = asked.filter((r) => { const age = ageOf(r, now); return age >= COPY_FRESH_MS && age < COPY_FACTS_KEEP_MS && !failed.get(r.url!, now); });
+    const stale = asked.filter((r) => { const age = ageOf(r, now); return age >= freshMsOf(r) && age < keepMsOf(r) && !failed.get(r.url!, now); });
     if (stale.length) {
       runAfter(async () => {
         await mapLimit(stale.slice(0, COPY_READS_MAX), FEED_FANOUT, readFacts);
         await saveFacts(runtime);
       });
     }
-    const facts = new Map(asked.flatMap((r) => (ageOf(r, now) < COPY_FACTS_KEEP_MS ? [[r.url!, known[r.url!]] as const] : [])));
+    const facts = new Map(asked.flatMap((r) => (ageOf(r, now) < keepMsOf(r) ? [[r.url!, known[r.url!]] as const] : [])));
     return { rows: oneRowPerAlbum(rows, supersededCopies(rows, facts, SELF_HOSTED_ARTISTS)), answered: !asked.some(isMissing) };
   } catch (e) {
     console.warn('[one-copy] the list shows both copies:', e instanceof Error ? e.message : e);

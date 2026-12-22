@@ -54,6 +54,8 @@ export interface CopyFeed {
   songs: readonly { title: string; audioUrl: string; value: readonly CopyPayee[] | null }[];
   /** A `<podcast:valueTimeSplit>` stands anywhere in the feed. */
   timeSplits: boolean;
+  /** The feed itself could not be read; the songs are Podcast Index's. */
+  gone?: boolean;
 }
 
 /** The part of a feed that the rule compares: small, so it can be saved. */
@@ -67,12 +69,15 @@ export interface CopyFacts {
   /** Each different value block of the feed: a boost can pay a song's own one. */
   blocks: CopyPayee[][];
   timeSplits: boolean;
+  /** `CopyFeed.gone`: this copy can give way, and never hides one that has songs. */
+  gone: boolean;
 }
 
 /** A feed with more songs, or more different blocks, than this is not compared. No album is near it. */
 const SONGS_MAX = 500;
 const BLOCKS_MAX = 50;
 const TITLE_MAX = 200;
+const PAYEE_MAX = 200;
 
 /** Facts older than this are not used: the host may be gone, and the album with it. */
 export const COPY_FACTS_KEEP_MS = 24 * 60 * 60_000;
@@ -163,13 +168,17 @@ export function copyFacts(feed: CopyFeed, at: number): CopyFacts | null {
     const rows = block.map(({ address, type, split }) => ({ address, type, split }));
     blocks.set(JSON.stringify(rows), rows);
   }
-  if (blocks.size > BLOCKS_MAX || [...blocks.values()].some((b) => b.length > BLOCKS_MAX)) return null;
+  if (blocks.size > BLOCKS_MAX) return null;
+  // The facts are kept, so nothing in them may be of any length.
+  const tooLarge = (b: CopyPayee[]) => b.length > BLOCKS_MAX || b.some((p) => p.address.length + p.type.length > PAYEE_MAX);
+  if ([...blocks.values()].some(tooLarge)) return null;
   return {
     at,
     songs: list.map((s) => s.title.slice(0, TITLE_MAX)),
     payable: canBePaid(feed.channel) || (list.length > 0 && list.every((s) => canBePaid(s.value))),
     blocks: [...blocks.values()],
     timeSplits: feed.timeSplits,
+    gone: feed.gone === true,
   };
 }
 
@@ -195,6 +204,7 @@ interface Copy {
   songCount: number;
   songKeys: Set<string>;
   usable: boolean;
+  gone: boolean;
 }
 
 function toCopy(row: ListedAlbum, facts: CopyFacts): Copy {
@@ -206,6 +216,7 @@ function toCopy(row: ListedAlbum, facts: CopyFacts): Copy {
     songCount: facts.songs.length,
     songKeys: new Set(facts.songs.map(key).filter(Boolean)),
     usable: facts.songs.length > 0 && facts.payable,
+    gone: facts.gone,
   };
 }
 
@@ -248,8 +259,9 @@ export function supersededCopies(
         hidden.set(w.row.id, shown.row.id);
       } else if (w.songCount > 0) {
         for (const s of copies) {
-          // Nothing confirms the Wavlake side, so one that came later never hides a usable copy.
-          if (!hidden.has(s.row.id) && (!s.usable || isOlder(w, s))) hidden.set(s.row.id, w.row.id);
+          // Nothing confirms the Wavlake side, so one that came later hides nothing: anyone could
+          // publish it. Nor does one whose feed is gone hide a copy with songs. Both rows stay.
+          if (!hidden.has(s.row.id) && isOlder(w, s) && !(w.gone && s.songCount > 0)) hidden.set(s.row.id, w.row.id);
         }
       }
     }
@@ -291,7 +303,7 @@ function isFacts(v: unknown, now: number): v is CopyFacts {
   return !!f && typeof f === 'object'
     && typeof f.at === 'number' && f.at <= now + 60_000 && now - f.at < COPY_FACTS_KEEP_MS
     && Array.isArray(f.songs) && f.songs.every((s) => typeof s === 'string')
-    && typeof f.payable === 'boolean' && typeof f.timeSplits === 'boolean'
+    && typeof f.payable === 'boolean' && typeof f.timeSplits === 'boolean' && typeof f.gone === 'boolean'
     && Array.isArray(f.blocks) && f.blocks.every((b) => Array.isArray(b) && b.every(isPayee));
 }
 

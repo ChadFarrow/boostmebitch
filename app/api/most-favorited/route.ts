@@ -4,6 +4,7 @@ import { demuAlbumKey } from '@/lib/demu-admin';
 import { readDemuHidesForPage } from '@/lib/demu-hides-store';
 import { mostFavoritedListed } from '@/lib/most-favorited';
 import { getMostFavorited } from '@/lib/most-favorited-server';
+import { musicMostFavorited } from '@/lib/most-favorited';
 import { oneCopyOfEach } from '@/lib/one-copy';
 import { rateLimit } from '@/lib/rate-limit';
 
@@ -32,10 +33,11 @@ export async function GET(req: Request) {
     const [copy, { hides, known }] = await Promise.all([getMostFavorited(req), readDemuHidesForPage()]);
     if (!copy) return NextResponse.json({ error: 'not counted yet' }, { status: 503, headers: NO_STORE });
     const { podcasts, music } = mostFavoritedListed(copy, (r) => hides.albums.has(demuAlbumKey({ id: r.id, podcastGuid: r.guid })));
-    // One row per album, after the X's, with the shown copy's own count. The page needs no URL.
+    // One row per album, after the X's, with the shown copy's own count: so the order is made
+    // again. The page needs no URL.
     const one = await oneCopyOfEach(music);
     return NextResponse.json(
-      { countedAt: copy.countedAt, podcasts, music: one.rows.map(({ url: _url, ...row }) => row) },
+      { countedAt: copy.countedAt, podcasts, music: musicMostFavorited(one.rows).map(({ url: _url, ...row }) => row) },
       { headers: known && one.answered ? { 'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=3600' } : NO_STORE },
     );
   }, 'most favorited failed');

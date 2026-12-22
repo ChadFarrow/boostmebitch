@@ -212,7 +212,7 @@ Everything else lives in `localStorage` and is never sent server-side.
 
 ## Background art and the canvas-bg gotcha
 
-`app/layout.tsx` renders `public/hero.jpg` as a fixed full-viewport layer with a `bg-ink/75` overlay and `<Image fill priority />`.
+`app/layout.tsx` renders `public/hero.jpg` as a fixed full-viewport layer with a `bg-ink/75` overlay and `<Image fill priority />`. Same image doubles as the OG image.
 
 - **The page background is set in CSS (`app/globals.css`, on `html, body`), never as a Tailwind class on `<body>`.** A background applied to `<body>` in the JSX propagates to the canvas and paints over the fixed image layer regardless of z-index — the hero breaks with no errors, just a flat-color page.
 - **`html, body` use `overflow-x: clip`, NOT `hidden`.** `hidden` computes `overflow-y` to `auto`, turning html/body into a scroll container that traps `position: sticky` descendants.

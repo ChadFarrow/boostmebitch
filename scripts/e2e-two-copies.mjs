@@ -220,11 +220,11 @@ try {
     const all = existsSync(file('store.json')) ? JSON.parse(readFileSync(file('store.json'), 'utf8')) : {};
     all[createHash('sha256').update('most-favorited:1:preview:e2e').digest('hex').slice(0, 32)] = {
       v: 1, countedAt: Date.now(), health: { countedAt: Date.now(), authors: 9, named: 9, eventRelays: 5, profileRelays: 3 }, podcasts: [],
-      music: [top(wavlakeTapeUp, 5), top(ownTapeUp, 3), top(feeds.find((f) => f.title === 'Gravel'), 2)],
+      music: [top(wavlakeTapeUp, 5), top(ownTapeUp, 3), top(feeds.find((f) => f.title === 'Gravel'), 4)],
     };
     put('store.json', all);
     const best = await api('/api/most-favorited');
-    t.check('Top: one row for the album, with its own count and no feed address', JSON.stringify(best.body.music?.map((r) => [r.id, r.count, 'url' in r])) === JSON.stringify([[ownTapeUp.id, 3, false], [feeds.find((f) => f.title === 'Gravel').id, 2, false]]), best.body.music);
+    t.check('Top: one row for the album, with its own count, highest first, and no feed address', JSON.stringify(best.body.music?.map((r) => [r.id, r.count, 'url' in r])) === JSON.stringify([[feeds.find((f) => f.title === 'Gravel').id, 4, false], [ownTapeUp.id, 3, false]]), best.body.music);
   }
 
   // ── Wavlake answers 404 for its copy: Podcast Index still knows its songs ──
