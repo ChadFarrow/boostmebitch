@@ -7,10 +7,10 @@ import { BRAND, clientTag, noteBrandFor, type Brand } from '../brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '../curated-playlists';
 import { storage } from '../storage';
 import { DEFAULT_RELAYS, resolvePublishRelays } from './relays';
-import { boostRelaysBeside } from './boost-relay';
+import { BOOST_NOTE_RELAY, sendBoostNote } from './boost-relay';
 import { withPool } from './pool';
 import type { NostrIdentity } from './auth';
-import { signAndPublish, publishSignedEvent, type PublishedNote } from './publish';
+import { signAndPublish, publishSignedEvent, type PublishedNote, type PublishSend } from './publish';
 import { noteMentionTags, type MentionNpub, inlineMentions, withMentionRun } from './mention-tags';
 import { signSiteNote, type SiteNoteState, type StampFailure, type NoteTemplate } from '../site-stamp';
 
@@ -828,27 +828,34 @@ function buildBoostNoteTemplate(args: PublishArgs, selfSigned: boolean): EventTe
 }
 
 /**
- * Send a signed boost note to `BOOST_NOTE_RELAY` and `OWNER_RELAY`, beside the publish to `relays`.
+ * The send of a boost note: `BOOST_NOTE_RELAY` first, then `relays` and `OWNER_RELAY`
+ * (`sendBoostNote`, boost-relay.ts).
  *
- * NOT AWAITED AND NOT COUNTED, so it can never make a boost worse: the modal waits
- * for the person's relays only, and "Published to N/M" counts those only. It never
- * rejects. A refusal is normal: the first takes no note of a feed with no
- * `podcast:guid` and none of a show it excludes, the second only whitelisted keys.
+ * THOSE TWO ARE NOT COUNTED, and the modal does not wait for their answers: "Published to
+ * N/M" and the wait are the person's relays. The first one's answer can hold the others
+ * back for `BOOST_FIRST_WAIT_MS` at most. A refusal is normal: the first takes no note of a
+ * feed with no `podcast:guid` and none of a show it excludes, the second only whitelisted keys.
  *
  * A note that ONLY these two took is therefore NOT published. The first is an index of
- * boosts and the second is Chad's: no follower's client reads it, and neither does this app, so "posted" would be
+ * boosts and the second is Chad's: no follower's client reads it, so "posted" would be
  * false. On the site path it would also take RETRY NOTE away; that retry sends the same
  * signed event (`state.signed`), so each relay gets one id and counts one boost. The
  * person's own note says "Published to 0/N" and has no retry, as before these relays.
  */
-async function sendBeside(signed: Event, relays: string[], exact: boolean): Promise<void> {
-  await Promise.all(boostRelaysBeside(relays, exact).map(async (url) => {
-    try {
-      await withPool([url], (pool) => pool.publish([url], signed)[0]);
-    } catch (e) {
-      console.info(`[boost-relay] ${url} did not take the note:`, e instanceof Error ? e.message : e);
-    }
-  }));
+function boostSend(relays: string[], exact: boolean): PublishSend {
+  return (pool, signed) => sendBoostNote(relays, exact, {
+    open: (url) => { pool.ensureRelay(url).catch(() => {}); },
+    publish: (urls) => pool.publish(urls, signed),
+    besideFailed: (url, e) => console.info(`[boost-relay] ${url} did not take the note:`, e instanceof Error ? e.message : e),
+  });
+}
+
+/**
+ * Open `BOOST_NOTE_RELAY`'s socket while the signer or the stamp works, so the other
+ * relays wait for one answer and not for a handshake too. It sends nothing.
+ */
+function openBoostRelay(exact: boolean): void {
+  if (!exact) withPool([], (pool) => pool.ensureRelay(BOOST_NOTE_RELAY)).catch(() => {});
 }
 
 export async function publishBoostNote(
@@ -860,15 +867,10 @@ export async function publishBoostNote(
 ): Promise<PublishedNote> {
   const relays = args.relays ?? resolvePublishRelays(args.author ?? null);
   const exact = !!args.relays || !!storage.relays.get();
+  openBoostRelay(exact);
   // Signed by the user's own key, so a mention they typed is attributable to
   // them and may carry a `p` tag.
-  return signAndPublish(buildBoostNoteTemplate(args, true), relays, {
-    signal: opts.signal,
-    onSigned: (signed) => {
-      opts.onSigned?.();
-      void sendBeside(signed, relays, exact);
-    },
-  });
+  return signAndPublish(buildBoostNoteTemplate(args, true), relays, { ...opts, send: boostSend(relays, exact) });
 }
 
 /**
@@ -916,6 +918,8 @@ export async function publishBoostNoteViaSite(
   },
 ): Promise<{ note: PublishedNote; signer: 'site' | 'one-time'; why?: StampFailure }> {
   const { state } = opts;
+  const relays = opts.relays ?? DEFAULT_RELAYS;
+  openBoostRelay(!!opts.relays);
   // `false`: this template goes to an UNAUTHENTICATED endpoint that signs under
   // the site's NIP-05-verified identity, so the sender's @mentions lose their
   // `p` tags here. The feed's own npubs keep theirs. A one-time-key fallback
@@ -953,9 +957,7 @@ export async function publishBoostNoteViaSite(
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     onStamp: opts.onStamp,
   });
-  const relays = opts.relays ?? DEFAULT_RELAYS;
-  void sendBeside(state.signed!, relays, !!opts.relays);
-  const note = await publishSignedEvent(state.signed!, relays);
+  const note = await publishSignedEvent(state.signed!, relays, 'all', boostSend(relays, !!opts.relays));
   if (note.acceptedRelays.length === 0) throw new Error('no relay accepted the note');
   return { note, signer: state.signer!, why: state.why };
 }
