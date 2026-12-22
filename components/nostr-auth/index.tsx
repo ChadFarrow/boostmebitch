@@ -336,6 +336,9 @@ export function NostrAuth() {
             // over it, whatever the decrypt returned.
             const mnemonic = await decryptSparkBackup(enriched, event, 'unattended');
             if (mnemonic && mnemonic !== derived) {
+              // The key's wallet runs until the backup's one is open, and it has no backup: a
+              // record left from the last visit would say on screen that it has.
+              if (derived && sparkSeedIsActive(derived)) forgetSparkBackup(id.npub);
               await sparkInitFromMnemonic({ mnemonic, ownerPubkey: id.pubkey });
             }
             // The running wallet is this backup's seed (opened from it, or the

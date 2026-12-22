@@ -1084,15 +1084,16 @@ const PARTS = {
 
     // Off, step by step.
     forget(); await click(SPARK.row); await wait(400);
-    t.equal('a press on the switch: a warning, and it is still on', [await SPARK.on(), await js(`/only your 12 words bring it back/.test(document.querySelector('[data-spark-backup]')?.textContent)`), await js(`localStorage.getItem('bmb:nostr_sync:spark:${A.npub}')`)], ['true', true, null]);
+    t.equal('a press on the switch: a warning, and it is still on', [await SPARK.on(), await js(`/only your 12 words bring it back/.test(document.querySelector('[data-spark-warning]')?.textContent)`), await js(`localStorage.getItem('bmb:nostr_sync:spark:${A.npub}')`)], ['true', true, null]);
     t.equal('...no word is on the screen, and there is no way to turn it off yet', [await js(`!!${SPARK.part('words')}`), await js(`!!${SPARK.part('off')}`)], [false, false]);
     await click(buttonWith('/^KEEP IT ON$/')); await wait(300);
     t.equal('KEEP IT ON: nothing changed', [await SPARK.on(), await js(`!!${SPARK.part('show')}`)], ['true', false]);
     await click(SPARK.row); await wait(300); await click(SPARK.part('show')); await wait(300);
     t.ok('SHOW 12 WORDS shows the words of this wallet, in order', await SPARK.shows(seed));
     t.equal('...and it is still on', await SPARK.on(), 'true');
-    await click(SPARK.part('off')); await wait(500);
+    await js(`${SPARK.part('off')}.focus(), 1`); await click(SPARK.part('off')); await wait(500);
     t.equal('TURN IT OFF: off, and the words left the screen', [await SPARK.on(), await js(`!!${SPARK.part('words')}`)], ['false', false]);
+    t.ok('...the focus is on the switch, not on the page', await js(`document.activeElement === ${SPARK.row}`));
     await quiet();
     note('Spark wallet backup off');
     t.equal('...the signer was asked for nothing, nothing was sent, and the backup is as it was', [asked(), arrived.length, sparkBackup()?.id === first.id], [[], 0, true]);
@@ -1155,8 +1156,10 @@ const PARTS = {
     t.ok('on again, and the relay does not answer: nothing is sent, and BACK UP NOW is there', await sparkSaid('/Not sent: a relay did not answer/') && asked().length === 0);
     state.silentSettings = false; forget();
     await js(`(() => { localStorage.removeItem('bmb:spark:backup:${A.npub}'); return 1; })()`);
-    t.ok('...off', await sparkOff()); forget(); await click(SPARK.row);
-    t.ok('on again: a new backup goes out', await sparkSaid('/^Backed up/'));
+    t.ok('...off', await sparkOff()); forget(); state.silentSettings = true; await click(SPARK.row); await wait(600);
+    t.ok('on again: the screen says at once that it works', await js(`/^Backing up/.test(document.querySelector('[data-spark-said]')?.textContent ?? '')`));
+    await sparkSaid('/Not sent: a relay did not answer/'); state.silentSettings = false; forget(); await click(SPARK.part('send'));
+    t.ok('...and a new backup goes out', await sparkSaid('/^Backed up/'));
     note('Spark wallet backup on again');
     t.equal('...one event with the words of this wallet, newer than the empty one', [asked(), sentBackups().length, holds(sparkBackup(), seed), sparkBackup().created_at > empty.created_at], [['nip44.encrypt', 'sign:30078'], 1, true, true]);
     await sparkOff(); forget(); await click(SPARK.row);
@@ -1165,8 +1168,39 @@ const PARTS = {
     await sparkOff(); forget(); await click(SPARK.row);
     t.ok('on again over the backup of ANOTHER wallet: it stays', await sparkSaid('/Not sent: the backup on Nostr is of another wallet/') && sparkBackup()?.id === theirs.id && signs().length === 0);
 
+    // On, and no backup of this wallet is there: the screens say so, as they do while it is off.
+    t.ok('...it says to write the words down, and SHOW 12 WORDS is there', await js(`/Write down your 12 words/.test(document.querySelector('[data-spark-said]')?.textContent) && !!${SPARK.part('show')}`));
+    const WALLET = `document.querySelector('header [aria-label*="allet"]')`;
+    const SETTINGS_ROW = `${DIALOG}?.querySelector('[data-wallet-row="settings"]')`;
+    const DISCONNECT = buttonWith('/^Disconnect$/', DIALOG);
+    const CLOSE = `${DIALOG}?.querySelector('[aria-label="Close"]')`;
+    const cardSays = async (which) => {
+      await closeMenu(); await click(WALLET); await waitFor(SETTINGS_ROW, 8000);
+      const card = await waitFor(`!!document.querySelector('[data-spark-unbacked="${which}"]')`, 6000);
+      const row = await js(`/check the backup/.test(${SETTINGS_ROW}?.textContent)`);
+      await click(SETTINGS_ROW); await waitFor(DISCONNECT, 8000); await click(DISCONNECT); await wait(600);
+      const asks = await js(`/Disconnect this wallet\\?/.test(document.body.textContent)`);
+      const open = await js(`localStorage.getItem('bmb:spark:opted_out:${A.npub}') !== '1'`);
+      if (asks) { await click(buttonWith('/^Cancel$/')); await wait(400); }
+      return [card, row, asks, open];
+    };
+    t.equal('on, with the backup of ANOTHER wallet there: the card, the settings row and Disconnect warn', await cardSays('on'), [true, true, true, true]);
+    await click(`${DIALOG}?.querySelector('[data-wallet-back]')`); await wait(300);
+    await click(buttonWith('/^Switch wallet →$/', DIALOG)); await wait(600);
+    const asksSwitch = await js(`/Switch wallet\\?/.test(${DIALOG}?.textContent ?? '')`);
+    await click(buttonWith('/^Cancel$/')); await wait(400);
+    t.ok('...and "Switch wallet" asks too', asksSwitch && await js(`!!${SETTINGS_ROW}`));
+    await click(SETTINGS_ROW); await wait(400);
+    await click(`${DIALOG}?.querySelector('[data-spark-show]')`); await wait(300);
+    const shown = await js(`!!${DIALOG}?.querySelector('[data-spark-words]')`);
+    await click(`${DIALOG}?.querySelector('[data-wallet-back]')`); await wait(300); await click(SETTINGS_ROW); await wait(400);
+    t.equal('the words in Wallet settings are gone after a visit to the first screen', [shown, await js(`!!${DIALOG}?.querySelector('[data-spark-words]')`)], [true, false]);
+    await click(CLOSE); await wait(500); await openPosting();
+
     await sparkOff(); forget(); await click(`document.querySelector('[data-nostr-reset]')`); await quiet(4000);
     t.equal('RESET TO DEFAULTS turns it on, and asks and sends nothing', [await SPARK.on(), asked(), arrived.length], ['true', [], 0]);
+    t.equal('...and the wallet window still warns', await cardSays('on'), [true, true, true, true]);
+    await click(CLOSE); await wait(500); await openPosting();
 
     // The signer takes its time, and this wallet is closed meanwhile: its words are not sent any more.
     const gone = putBackup('', 10);
@@ -1175,10 +1209,8 @@ const PARTS = {
     await js(`(() => { const n = window.nostr.nip44; const was = n.encrypt; n.encrypt = async (...a) => { await new Promise((go) => { window.__letGo = go; }); return was(...a); }; return 1; })()`);
     forget(); await click(SPARK.row);
     t.ok('on again, and the signer holds the request', await waitFor('!!window.__letGo', 15000));
-    await closeMenu(); await click(`document.querySelector('header [aria-label*="allet"]')`);
-    const SETTINGS_ROW = `${DIALOG}?.querySelector('[data-wallet-row="settings"]')`;
+    await closeMenu(); await click(WALLET);
     await waitFor(SETTINGS_ROW, 8000); await click(SETTINGS_ROW);
-    const DISCONNECT = buttonWith('/^Disconnect$/', DIALOG);
     await waitFor(DISCONNECT, 8000); await click(DISCONNECT); await wait(600);
     if (await js(`/Disconnect this wallet\\?/.test(${DIALOG}?.textContent ?? '')`)) await click(DISCONNECT);
     const closed = await waitFor(`localStorage.getItem('bmb:spark:opted_out:${A.npub}') === '1'`, 8000);
@@ -1207,6 +1239,56 @@ const PARTS = {
     t.ok('...the window says that it has no backup', await waitFor(`!!document.querySelector('[data-spark-unbacked="off"]')`, 10000));
     await quiet(4000);
     t.equal('...and no backup was sent', [sentBackups().length, sparkBackup()], [0, null]);
+
+    // A retired backup, restored while the switch is off: "on again" takes the tag off.
+    const R = newUser(); await boot({ extra: `localStorage.setItem('e2e:spark', '1');` });
+    const back = finalizeEvent({ kind: 30078, created_at: Math.floor(Date.now() / 1000) - 60, tags: [['d', SPARK_TAG], ['status', 'retired']], content: nip44.v2.encrypt(newSeed(), walletKey()) }, R.sk);
+    relay.events.set(back.id, back);
+    await go('/listen'); await openPosting(); await quiet(2500); await click(SPARK.row); await wait(300); await closeMenu();
+    await click(WALLET); await waitFor(SPARKROW, 10000); await wait(600); await click(SPARKROW); await waitFor(SEEDBOX, 8000);
+    await click(buttonWith('/^Restore from Nostr$/', DIALOG)); await SPARK.opened(); await wait(1500);
+    if (await js(`!!${DIALOG}`)) { await click(CLOSE); await wait(500); }
+    await openPosting(); forget(); await click(SPARK.row); await quiet(5000);
+    t.equal('a retired backup, restored while the switch is off: on again takes the tag off, with the same content', [await SPARK.on(), sparkBackup()?.id !== back.id, sparkBackup()?.content === back.content, tagOf(sparkBackup(), 'status') ?? null], ['true', true, true, null]);
+
+    // The switch comes on while a wallet opens. That flow read nothing first, so it sends nothing.
+    const flip = async (npub) => { await js(`(() => { localStorage.setItem('bmb:nostr_sync:spark:${npub}', '1'); return 1; })()`); };
+    const form = async () => {
+      const u = newUser(); await boot({ extra: `localStorage.setItem('e2e:spark', '1'); localStorage.setItem('bmb:spark:opted_out:${u.npub}', '1');` });
+      const there = putBackup(newSeed()); await go('/listen'); await openPosting(); await quiet(2500); await click(SPARK.row); await wait(300);
+      const off = await SPARK.on(); await closeMenu(); await click(WALLET); await waitFor(SPARKROW, 10000); await wait(600); await click(SPARKROW); await waitFor(SEEDBOX, 8000); forget();
+      return { u, there, off };
+    };
+    const p = await form();
+    await js(`(() => { window.__sparkHold = true; const el = ${SEEDBOX};
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ${JSON.stringify(newSeed())});
+      el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+    await wait(200); await click(buttonWith('/^Connect$/', DIALOG));
+    const held = await waitFor('!!window.__sparkGo', 20000);
+    await click(CLOSE); await wait(500); await openPosting(); await click(SPARK.row); await wait(600);
+    const on = await SPARK.on(); await js('window.__sparkGo(), 1'); await SPARK.opened(); await quiet(5000);
+    t.equal('Paste, and the switch comes on before the wallet is open: the backup of another wallet stays', [p.off, held, on, sentBackups().length, sparkBackup()?.id === p.there.id], ['false', true, 'true', 0, true]);
+    t.ok('...and the switch offers BACK UP NOW', await waitFor(`!!${SPARK.part('send')}`, 8000));
+    const c = await form();
+    await click(buttonWith('/^Create new$/', DIALOG));
+    const BOXED = `${DIALOG}?.querySelector('input[type=checkbox]')`; await waitFor(BOXED, 10000); await click(BOXED); await wait(300);
+    await flip(c.u.npub); await click(buttonWith('/^Open this wallet$/', DIALOG));
+    const made = await SPARK.opened(); await quiet(5000);
+    t.equal('Create, and another tab turns the switch on: the backup of another wallet stays', [c.off, made, sentBackups().length, sparkBackup()?.id === c.there.id], ['false', true, 0, true]);
+
+    // Paste with the switch on: the first send waits for the signer, is refused, and goes out later.
+    newUser(); await boot({ extra: `localStorage.setItem('e2e:spark', '1');` });
+    await go('/listen'); await waitFor(TRIGGER, 20000); await quiet(2500); await click(WALLET); await waitFor(SPARKROW, 10000); await wait(600); await click(SPARKROW); await waitFor(SEEDBOX, 8000);
+    const late = newSeed(); refuse = (e) => e.kind === 30078; forget();
+    await js(`(() => { const n = window.nostr.nip44; const was = n.encrypt; n.encrypt = async (...a) => { await new Promise((go) => { window.__letGo = go; }); return was(...a); };
+      const el = ${SEEDBOX}; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ${JSON.stringify(late)});
+      el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+    await wait(200); await click(buttonWith('/^Connect$/', DIALOG)); await waitFor('!!window.__letGo', 20000); await wait(500);
+    t.equal('Paste with the switch on, while the signer waits: the card says that it backs up, and warns of nothing yet', await js(`(() => { const x = ${DIALOG}?.textContent ?? ''; return [/Backing up this wallet to Nostr/.test(x), /no backup/.test(x)]; })()`), [true, false]);
+    await js('window.__letGo(), delete window.__letGo, 1');
+    t.ok('...the signer says no: the card says that there is no backup, once', await waitFor(`((${DIALOG}?.querySelector('[data-card-part=main]')?.textContent ?? '').match(/no backup/g) ?? []).length === 1`, 10000));
+    refuse = () => false; await click(buttonWith('/^Back up again$/', DIALOG)); await waitFor('!!window.__letGo', 8000); await js('window.__letGo(), 1');
+    t.ok('...Back up again: saved, with these words', await waitFor(`/Backed up to Nostr/.test(${DIALOG}?.textContent ?? '')`, 15000) && sentBackups().length === 1 && holds(sparkBackup(), late));
     t.equal('nothing was paid', await js('window.__paid'), 0);
   },
 
@@ -1264,7 +1346,7 @@ const PARTS = {
 
     // This wallet is made from the key. The sign-in puts a missing backup back, and only then.
     await click(SPARK.row); await wait(400);
-    t.ok('the warning says that this app can open it again from the key', await js(`/comes from your Nostr key/.test(document.querySelector('[data-spark-backup]')?.textContent)`));
+    t.ok('the warning says that this app can open it again from the key', await js(`/Your Nostr key makes this wallet/.test(document.querySelector('[data-spark-warning]')?.textContent)`));
     await click(SPARK.part('show')); await wait(300); await click(SPARK.part('off')); await wait(300);
     dropBackup();
     const reload = async () => { forget(); await go('/listen'); await SPARK.opened(); await quiet(9000); };
@@ -1284,6 +1366,13 @@ const PARTS = {
     dropBackup(); await reload();
     t.equal('no backup and no removal: a load puts it back, as before', sentBackups().length, 1);
 
+    // This browser does not keep the choice: nothing is made, and the page says so.
+    await toCreate(); await click(TICK); await wait(300);
+    await js(`(() => { const was = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('bmb:nostr_sync:spark:')) throw new DOMException('full', 'QuotaExceededError'); return was.call(this, k, v); }; return 1; })()`);
+    await pinIn(); forget(); await click(buttonWith('/^Create account$/', DIALOG));
+    t.ok('the browser cannot keep the choice: it stops and says so', await waitFor(`/could not keep your choice/.test(${DIALOG}?.textContent ?? '')`, 15000));
+    t.equal('...no account, and nothing went out', [await js(`localStorage.getItem('bmb:npub')`), arrived.length], [null, 0]);
+
     t.ok('Continue with Google again, a new account', await toCreate());
     await click(TICK); await wait(300);
     t.equal('the box off', await js(`${TICK}?.checked`), false);
@@ -1297,6 +1386,25 @@ const PARTS = {
     await reload();
     t.equal('...and a reload sends nothing either', kinds(), []);
     t.ok('...with the wallet open again from the key', await js('window.__sparkOpened > 0'));
+
+    // Disconnect, and the way back: there is no backup, and the key makes this wallet.
+    const SET = `${DIALOG}?.querySelector('[data-wallet-row="settings"]')`;
+    await closeMenu(); await click(`document.querySelector('header [aria-label*="allet"]')`); await waitFor(SET, 8000); await click(SET);
+    await waitFor(buttonWith('/^Disconnect$/', DIALOG), 8000); await click(buttonWith('/^Disconnect$/', DIALOG));
+    await waitFor(`localStorage.getItem('bmb:spark:opted_out:${user.npub}') === '1'`, 8000); await wait(800);
+    if (!(await js(`!!${DIALOG}`))) { await click(`document.querySelector('header [aria-label*="allet"]')`); await wait(800); }
+    const PICK = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /spark/i.test(b.textContent))`;
+    const RESTORE = buttonWith('/^Restore from Nostr$/', DIALOG);
+    if (!(await js(`!!${RESTORE}`))) { await waitFor(PICK, 8000); await click(PICK); await waitFor(RESTORE, 8000); }
+    t.ok('disconnected: the form says what Restore opens', await waitFor(`!!${DIALOG}?.querySelector('[data-spark-restore-note]')`, 3000));
+    if (SHOTS) await shoot('google-restore-form', 'The form of an account made here: what Restore opens when Nostr has no backup', '[data-spark-restore-note]');
+    const before = await js('window.__sparkOpened ?? 0'); await click(RESTORE);
+    t.ok('Restore with no backup on Nostr opens the wallet of the key', await waitFor(`window.__sparkOpened > ${before}`, 15000));
+    t.ok('...the window says which wallet it is', await waitFor(`!!${DIALOG}?.querySelector('[data-spark-key-note]')`, 5000));
+    if (SHOTS) await shoot('google-restored', 'After Restore with no backup: the window says that this is the wallet of the key', '[data-spark-key-note]');
+    await quiet(3000);
+    t.equal('...and nothing goes to Nostr', kinds(), []);
+    await click(`${DIALOG}?.querySelector('[aria-label="Close"]')`); await wait(500);
     await openPosting(); forget(); await click(SPARK.row);
     t.ok('the person turns the backup on: it goes out, and no profile does', await sparkSaid('/^Backed up/') && JSON.stringify(kinds()) === JSON.stringify([`30078 ${SPARK_TAG}`]));
   },
@@ -1395,6 +1503,17 @@ const PARTS = {
       await shoot(`spark-wallet${sfx}`, 'The wallet window says that this wallet has no backup', '[data-spark-unbacked]');
       await click(`[...(${DIALOG}?.querySelectorAll('[data-wallet-row]') ?? [])].find((b) => /Wallet settings/.test(b.textContent))`); await wait(600);
       await shoot(`spark-wallet-settings${sfx}`, 'The same switch in Wallet settings', '[role=dialog] [data-spark-backup]');
+      // On, and the backup on Nostr is of another wallet.
+      newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
+      putBackup(newSeed()); await go('/listen'); await SPARK.opened(); await openPosting(); await quiet(2500);
+      await sparkOff(); putBackup(newSeed(), 5); await click(SPARK.row); await sparkSaid('/of another wallet/');
+      await shoot(`spark-other${sfx}`, 'On again over the backup of another wallet: nothing is sent, and SHOW 12 WORDS is there', PANEL);
+      await click(`document.querySelector('[data-menu-row="nwc-backup"]')`);
+      await waitFor(`!!document.querySelector('[data-spark-unbacked="on"]')`, 10000); await wait(800);
+      await shoot(`spark-wallet-on${sfx}`, 'The switch is on, and no backup of this wallet is known: the card warns', '[data-spark-unbacked]');
+      await click(`${DIALOG}?.querySelector('[data-wallet-row="settings"]')`); await waitFor(buttonWith('/^Disconnect$/', DIALOG), 8000);
+      await click(buttonWith('/^Disconnect$/', DIALOG)); await wait(600);
+      await shoot(`spark-disconnect${sfx}`, 'Disconnect of a wallet with no known backup asks first', null);
       newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
       await go('/listen'); await openPosting(); await quiet(2500); await click(SPARK.row); await wait(400);
       await shoot(`spark-no-wallet${sfx}`, 'Off with no Spark wallet open on this device', ROW);

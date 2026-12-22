@@ -146,9 +146,9 @@ export function sparkOwner(): string | null {
 /**
  * True when the connected wallet is the one this seed initialized.
  *
- * Deliberately a comparison rather than a `getActiveMnemonic()` accessor — the
- * seed is spending authority, and nothing outside this module has a reason to
- * hold it. Exists so a slow background caller can confirm the wallet it
+ * Deliberately a comparison: the seed is spending authority, and a caller that
+ * only asks "is it still this one?" must not hold it. `sparkWords` below is the
+ * one accessor, for the one screen that shows the words. Exists so a slow background caller can confirm the wallet it
  * connected is still the active one before doing something destructive (see
  * provision-spark.ts, which must not overwrite a kind:30078 backup belonging
  * to a seed the user pasted mid-flight).

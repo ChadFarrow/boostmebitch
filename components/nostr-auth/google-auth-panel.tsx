@@ -304,7 +304,10 @@ export function GoogleAuthPanel({
       // Written before the upload, for this npub: a sign-in that does not finish here goes
       // on through "enter your PIN" as a returning user, and its load would send the backup.
       // The wallet comes from this key, so Google and the PIN bring it back without one.
-      if (!starter) storage.nostrSync.set('spark', nip19.npubEncode(getPublicKey(hexToBytes(skHex))), false);
+      // Not kept by this browser: stop here, with nothing made yet, and say so.
+      if (!starter && !storage.nostrSync.set('spark', nip19.npubEncode(getPublicKey(hexToBytes(skHex))), false)) {
+        throw new Error('This browser could not keep your choice, so a wallet backup could go out later. Free some space in the browser, or leave the box ticked.');
+      }
       const key = await deriveBackupKey(sub, pin);
       const payload = encryptNsec(skHex, key);
       await withDrive((t) => uploadBackup(t, payload));

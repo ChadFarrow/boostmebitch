@@ -259,14 +259,16 @@ const sameSeed = (a: string, b: string) => a.trim().replace(/\s+/g, ' ') === b.t
  * Back up the wallet that is open here, on a press ("on again", BACK UP NOW).
  *  - `sent`   a relay has a new backup.
  *  - `same`   the backup there is this wallet's already, by this device's record of it or
- *             else opened and compared. Nothing sent.
+ *             else opened and compared (a local key always compares: that asks nobody, and
+ *             its record can be of the wallet of the last visit). Nothing sent.
  *  - `other`  it holds ANOTHER wallet, maybe its only copy. Nothing sent: connecting a seed
  *             asks before it overwrites one, a switch does not.
  *  - `unread` a relay did not answer, so what is there is not known. Nothing sent.
  *  - `off`    turned off or signed out meanwhile, or this wallet is not the open one any more
  *             (`isOpen`): a phone signer can take its time, and these words would then replace
  *             the backup of the wallet that was opened since.
- * Throws when the signer or every relay refused.
+ * Throws when the signer or every relay refused. Whenever the read shows that the backup there
+ * is not this wallet's, this device's record goes: the screens read it as "backed up".
  */
 export async function backUpSparkWallet(
   identity: NostrIdentity,
@@ -279,12 +281,15 @@ export async function backUpSparkWallet(
   if (!over || over.targets.length === 0) return 'unread';
   if (over.event?.content) {
     const known = storage.sparkBackup.get(identity.npub);
-    if (known && (known.id === over.event.id || known.fp === sparkBackupFingerprint(over.event.content))) return 'same';
-    if (!sameSeed(await openForPress(identity, over.event), mnemonic)) return 'other';
+    const named = known && (known.id === over.event.id || known.fp === sparkBackupFingerprint(over.event.content));
+    if (named && storage.signer.get() !== 'local') return 'same';
+    const same = sameSeed(await openForPress(identity, over.event), mnemonic);
     if (!wanted()) return 'off';
+    if (!same) { forgetSparkBackup(identity.npub); return 'other'; }
     recordSparkBackup(identity.npub, over.event);
     return 'same';
   }
+  forgetSparkBackup(identity.npub);
   const signal = AbortSignal.timeout(PRESS_WAIT_MS);
   try {
     return (await publishEncryptedMnemonic(identity, mnemonic, { ...over, signal, wanted })) ? 'sent' : 'off';
@@ -320,8 +325,9 @@ export async function removeSparkBackup(
   }
   if (over.targets.length === 0) return 'unread';
   await beforePublish();
-  if (!shownWords.trim() || !sameSeed(await openForPress(identity, over.event), shownWords)) return 'other';
+  const same = !!shownWords.trim() && sameSeed(await openForPress(identity, over.event), shownWords);
   await beforePublish();
+  if (!same) { forgetSparkBackup(identity.npub); return 'other'; }
   assertPublished(
     await signAndPublish(
       {

@@ -38,6 +38,7 @@ import { isRetiredBackup } from '@/lib/nostr/spark-backup-state';
 import { markSparkBackup } from '@/lib/spark-backup-tag';
 import { backupOverwriteVerdict, type BackupOverwrite } from '@/lib/nostr/read-trust';
 import { getErrorMessage, sparkFailureCause } from '@/lib/util';
+import { deriveSparkFromLocalKey, sparkIsFromKey } from './nostr-auth/provision-spark';
 import { SparkBackupSwitch, useKnownBackup, useSparkUnbacked } from './spark-backup-switch';
 
 type InternalMode = 'idle' | 'creating' | 'restoring' | 'busy';
@@ -54,14 +55,14 @@ type InternalMode = 'idle' | 'creating' | 'restoring' | 'busy';
  *
  * MODULE STATE, because the form that sees the failure and the card that must
  * say it are two `<SparkWallet>` instances, and the first has unmounted. It
- * holds a retry CLOSURE, never the seed: there is no accessor that returns the
- * words, only one that publishes them to the account that pasted them, and
- * only while that seed is still the running wallet (`isActive`). It is dropped
+ * holds a retry CLOSURE, never the seed: it only publishes the words to the
+ * account that pasted them, and only while that seed is still the running
+ * wallet (`isActive`). `sending`: the first try is not over, and nothing failed. It is dropped
  * on a successful retry, on Disconnect, and on any Spark change that stops that
  * seed running — sign-out runs `sparkDisconnect()`, so that is covered too. No
  * `bmb:*` key: a seed with no backup does not outlive the tab anyway.
  */
-type UnbackedWallet = { npub: string; isActive: () => boolean; backUp: () => Promise<unknown> };
+type UnbackedWallet = { npub: string; sending?: boolean; isActive: () => boolean; backUp: () => Promise<unknown> };
 let unbacked: UnbackedWallet | null = null;
 const unbackedListeners = new Set<() => void>();
 function setUnbacked(next: UnbackedWallet | null) {
@@ -108,6 +109,8 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
   const setSparkTagNote = useApp((s) => s.setSparkTagNote);
   const [internalMode, setInternalMode] = useState<InternalMode>('idle');
   const [draftMnemonic, setDraftMnemonic] = useState<string | null>(null);
+  // Does the draft go to Nostr? Decided with the overwrite check, once (`overwriteVerdict`).
+  const [draftSends, setDraftSends] = useState(true);
   const [confirmed, setConfirmed] = useState(false);
   const [pasteSeed, setPasteSeed] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -121,10 +124,13 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
   // be the only copy of a funded seed. A read that THREW or that no relay
   // reliably answered is "unknown", never "no backup": `.catch(() => null)` here
   // used to skip the warning on a flaky connection. `backupOverwriteVerdict`.
-  async function overwriteVerdict(incoming?: string): Promise<BackupOverwrite> {
+  //
+  // `off`: "Spark wallet backup" is off, so nothing was read. **That flow then sends nothing,
+  // also when the switch comes on before it ends** (a slow SDK, another tab): its send would
+  // be the one that nothing checked. BACK UP NOW reads first, and is there afterwards.
+  async function overwriteVerdict(incoming?: string): Promise<BackupOverwrite | 'off'> {
     if (!identity) return 'warn-unknown';
-    // "Spark wallet backup" is off: nothing is published, so nothing is overwritten.
-    if (!sparkBackupOn(identity.npub)) return 'safe';
+    if (!sparkBackupOn(identity.npub)) return 'off';
     let read: Awaited<ReturnType<typeof fetchEncryptedMnemonicDetailed>> | null;
     try {
       read = await fetchEncryptedMnemonicDetailed(identity, 'user-initiated');
@@ -164,7 +170,8 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       // Force the user to acknowledge before destroying the old one, and also when
       // we could not tell whether there is one.
       const verdict = await overwriteVerdict();
-      if (verdict !== 'safe') {
+      setDraftSends(verdict !== 'off');
+      if (verdict !== 'safe' && verdict !== 'off') {
         const ok = await confirmOverwrite(verdict, 'Creating a new wallet');
         if (!ok) { setInternalMode('idle'); return; }
       }
@@ -186,14 +193,14 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       // A new seed: whatever backup this device recorded is not its own. The
       // publish records the new one once a relay holds it (#736).
       forgetSparkBackup(identity.npub);
-      await publishEncryptedMnemonic(identity, draftMnemonic);
+      const sent = draftSends ? await publishEncryptedMnemonic(identity, draftMnemonic) : null;
       await sparkInitFromMnemonic({ mnemonic: draftMnemonic, ownerPubkey: identity.pubkey });
       setDraftMnemonic(null);
       setConfirmed(false);
       setInternalMode('idle');
       setSparkRetiredFor(null);
       setSparkTagNote(null);
-      onConnected?.(sparkBackupOn(identity.npub) ? undefined : { keepOpen: true });
+      onConnected?.(sent ? undefined : { keepOpen: true });
     } catch (e) {
       // A failed init is already on screen as <SparkFailureNotice>; say it once.
       setErr(sparkFailureIs(e) ? null : getErrorMessage(e, 'failed to back up mnemonic'));
@@ -219,6 +226,15 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       const { event, trustworthy } = await readSparkBackup(identity);
       const m = await decryptSparkBackup(identity, event, 'user-initiated');
       if (!m || !event) {
+        // No backup, for sure. The wallet that this app makes from the account's own key needs
+        // none: open it, as a reload would. A Disconnect of that wallet had no way back.
+        if (trustworthy && storage.npub.get() === identity.npub && await deriveSparkFromLocalKey(identity)) {
+          setInternalMode('idle');
+          setSparkRetiredFor(null);
+          setSparkTagNote({ npub: identity.npub, kind: 'key' });
+          onConnected?.({ keepOpen: true });
+          return;
+        }
         // An empty read is "no backup" only when the relays reliably answered.
         setErr(
           trustworthy
@@ -263,7 +279,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       // wallet is already backed up, or when we could not tell. Re-pasting the
       // same seed is harmless.
       const verdict = await overwriteVerdict(trimmed);
-      if (verdict !== 'safe') {
+      if (verdict !== 'safe' && verdict !== 'off') {
         const ok = await confirmOverwrite(verdict, 'Connecting this seed');
         if (!ok) { setInternalMode('idle'); return; }
       }
@@ -286,24 +302,24 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       // stays open on it. Message only, never the seed.
       const owner = identity;
       const backUp = () => publishEncryptedMnemonic(owner, trimmed);
-      let backedUp = true;
-      await backUp().catch((e) => {
-        backedUp = false;
-        console.warn('[spark] wallet backup failed:', getErrorMessage(e, 'unknown'));
-      });
+      const mine = { npub: owner.npub, isActive: () => sparkSeedIsActive(trimmed), backUp };
+      let failed = false;
+      let sent = null;
+      if (verdict !== 'off') {
+        setUnbacked({ ...mine, sending: true });
+        sent = await backUp().catch((e) => {
+          failed = true;
+          console.warn('[spark] wallet backup failed:', getErrorMessage(e, 'unknown'));
+          return null;
+        });
+      }
+      setUnbacked(failed && mine.isActive() ? mine : null);
       setPasteSeed('');
       setInternalMode('idle');
       setSparkRetiredFor(null);
       setSparkTagNote(null);
-      if (!sparkBackupOn(owner.npub)) {
-        // Nothing was sent, as chosen: the card says what that means for this wallet.
-        onConnected?.({ keepOpen: true });
-      } else if (backedUp) {
-        onConnected?.();
-      } else {
-        setUnbacked({ npub: owner.npub, isActive: () => sparkSeedIsActive(trimmed), backUp });
-        onConnected?.({ keepOpen: true });
-      }
+      // Nothing was sent, as chosen, or it failed: the card says what that means for this wallet.
+      onConnected?.(sent ? undefined : { keepOpen: true });
     } catch (e) {
       setErr(sparkFailureIs(e) ? null : getErrorMessage(e, 'failed to connect wallet'));
       setInternalMode('idle');
@@ -334,7 +350,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
     return (
       <div className="space-y-2">
         <div className="text-[11px] uppercase tracking-widest text-bolt">
-          {backupOn
+          {draftSends
             ? <>Write this down — it&apos;s the only way to recover this wallet outside Nostr.</>
             : <>Write this down — the Nostr backup is off, so nothing else opens this wallet again.</>}
         </div>
@@ -355,7 +371,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
             disabled={!confirmed}
             className="btn-bolt disabled:opacity-30"
           >
-            {backupOn ? 'Back up to Nostr' : 'Open this wallet'}
+            {draftSends ? 'Back up to Nostr' : 'Open this wallet'}
           </button>
           <button onClick={cancelCreate} className="btn-ghost">Cancel</button>
         </div>
@@ -424,6 +440,11 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
           {internalMode === 'restoring' ? 'Restoring…' : 'Restore from Nostr'}
         </button>
       </div>
+      {identity && storage.signer.get() === 'local' && (
+        <div className="text-[11px] text-muted" data-spark-restore-note>
+          With no backup on Nostr, Restore opens the wallet that your Nostr key makes.
+        </div>
+      )}
       {!identity && (
         <div className="text-[11px] text-muted">Sign in with Nostr to connect, create, or restore.</div>
       )}
@@ -440,16 +461,19 @@ function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
   onSettingsValue?: (value: { text: string; warn: boolean } | null) => void;
 }) {
   const identity = useApp((s) => s.identity);
-  const unbackedWallet = useUnbackedWallet(identity?.npub);
-  // The other way to have no backup: the person turned it off ("Spark wallet backup").
-  const { on: backupOn, unbacked: offAndNone, count } = useSparkUnbacked(identity);
-  const unbackedNow = !!unbackedWallet || offAndNone;
+  const pasted = useUnbackedWallet(identity?.npub);
+  // Every way to have no backup: turned off, removed, reset, refused, another wallet's there.
+  const { on: backupOn, unbacked, noBackup, count } = useSparkUnbacked(identity);
+  const sending = !!pasted?.sending;
+  const unbackedWallet = sending || !backupOn ? null : pasted;
+  const none = unbacked && !unbackedWallet && !sending;
+  const unbackedNow = !!unbackedWallet || none;
   const [confirm, confirmEl] = useConfirm();
   // No backup, and not made from the key: this press would be the end of the wallet here.
   async function askDisconnect() {
-    if (offAndNone && !(await confirm({
+    if (noBackup && !(await sparkIsFromKey().catch(() => false)) && !(await confirm({
       title: 'Disconnect this wallet?',
-      body: <p>It has no backup on Nostr. Only its {count} words open it again.</p>,
+      body: <p>This device knows of no backup of it on Nostr. Only its {count} words open it again.</p>,
       confirmLabel: 'Disconnect',
       danger: true,
     }))) return;
@@ -540,9 +564,9 @@ function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
     setBackupBusy(true);
     setBackupErr(null);
     try {
-      await unbackedWallet.backUp();
+      const sent = await unbackedWallet.backUp();
       setUnbacked(null);
-      setBackupSaved(true);
+      setBackupSaved(!!sent);
     } catch (e) {
       setBackupErr(getErrorMessage(e, 'the backup failed'));
     } finally {
@@ -568,19 +592,20 @@ function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
         {/* The "no backup" warning is on the first screen, with Back up
             again. Disconnect is here, so it is said here too: a Disconnect
             now loses this wallet unless the user kept the seed. */}
-        {unbackedWallet && backupOn && (
+        {unbackedWallet && (
           <p className="text-bolt">
             This wallet has no backup on Nostr. Keep the seed phrase you pasted before you
             disconnect, or press Back up again on the first screen.
           </p>
         )}
-        {offAndNone && (
+        {none && (
           <p className="text-bolt">
-            This wallet has no backup on Nostr. Without its {count} words, a Disconnect loses it.
+            This device knows of no backup of this wallet on Nostr. Without its {count} words, a
+            Disconnect loses it.
           </p>
         )}
         {confirmEl}
-        {identity && <SparkBackupSwitch key={identity.npub} identity={identity} place="wallet" />}
+        {identity && <SparkBackupSwitch key={identity.npub} identity={identity} place="wallet" visible={part === 'settings'} />}
         {receiving ? (
           <p className="text-muted">Receive is open on the first screen. Press cancel or done there to disconnect.</p>
         ) : (
@@ -608,7 +633,12 @@ function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
 
         {/* See `UnbackedWallet`. It states the COST (this wallet is gone after
             a reload) rather than the mechanism, and never shows the seed. */}
-        {unbackedWallet && backupOn && (
+        {sending && (
+          <div role="status" className="text-muted">
+            Backing up this wallet to Nostr… Your signer may ask you to approve this.
+          </div>
+        )}
+        {unbackedWallet && (
           <div role="status" className="card border-bolt/40 p-3 space-y-2 break-words">
             <p className="text-bolt">
               This wallet has no backup on Nostr: the backup reached none of your relays.
@@ -623,12 +653,14 @@ function ReadyPanel({ owner, onDisconnect, part, onSettingsValue }: {
             {backupErr && <div className="text-nostr/80">The backup failed again: {backupErr}</div>}
           </div>
         )}
-        {offAndNone && (
-          <div role="status" className="card border-bolt/40 p-3 space-y-2 break-words" data-spark-unbacked="off">
-            <p className="text-bolt">This wallet has no backup on Nostr: its backup is off.</p>
+        {none && (
+          <div role="status" className="card border-bolt/40 p-3 space-y-2 break-words" data-spark-unbacked={backupOn ? 'on' : 'off'}>
+            <p className="text-bolt">
+              This device knows of no backup of this wallet on Nostr{backupOn ? '.' : ': its backup is off.'}
+            </p>
             <p className="text-muted">
               After a reload, only its {count} words open it again. Wallet settings shows them, and
-              turns the backup on.
+              {backupOn ? ' has BACK UP NOW.' : ' turns the backup on.'}
             </p>
           </div>
         )}
