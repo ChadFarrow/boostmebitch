@@ -10,6 +10,8 @@ The third Podcasting 2.0 payment mode, alongside the boost button and boost-all.
 
 It is a ledger and a clock on top of the existing engine, **not a new payment path**: settlement calls the same `sendBoost()`, with an unattended `action` on the boostagram (a field `lib/types.ts` and `lib/v4v/boostbox.ts` already carried). Rails, splits, TLV and the lnaddress→keysend upgrade are untouched, so all three rails work — batching at 10 minutes is what keeps Spark (BOLT11-only, an LNURL invoice per leg) affordable.
 
+**A wait for a lost signal is silence with `isPlaying` true** (`signalWait` in the store, docs/ui.md "A lost signal waits, then goes on"). `tick` counts nothing, asks for no splits and settles nothing while it is true: `playing` is `isPlaying && !signalWait` everywhere, and `maybeSettle` is not called, because a payment needs the network that is missing. `lastTrack` keeps its value through the wait, so a seek made in it still settles the song it left. The sats owed from before stay in the ledger and go out at the next edge. Pinned by `npm run e2e:signalwait` section 8, in both modes: no sat more during the wait, and a song that waits twice is paid once.
+
 ### Which `action` word a leg carries
 
 **It is decided per LEG, by `streamAction` (`lib/util.ts`): `'auto'` when the leg pays a SONG, `'stream'` when it pays the SHOW.** `'boost'` stays reserved for the button either way, so neither reaches a host's boost feed. **Confirmed against a real Helipad:** `'auto'` lands in the **Stream tab, flagged with an AutoBoost marker**.

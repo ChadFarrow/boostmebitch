@@ -641,6 +641,7 @@ export function FullscreenPlayer({
   videoRef,
   isVideo,
   audioErr,
+  waiting,
   playSource,
   liveBehindSec,
   onGoLive,
@@ -681,6 +682,9 @@ export function FullscreenPlayer({
       or a failing live stream reads as a silent black box (the mini-bar's tiny
       error line is hidden behind this overlay). */
   audioErr: string | null;
+  /** The player waits for a lost signal. Said IN PLACE of the show's title, as the
+   *  mini-bar says it: a line of its own would come out of the cover's height. */
+  waiting: boolean;
   /** Where the playing bytes come from (#669), as <Player> attached them;
    *  `null` while a download's local read is in flight. A live item has no
    *  seek row, and so no mark. */
@@ -1628,7 +1632,7 @@ export function FullscreenPlayer({
   const titleBlock = (withErr = true) => (
     <div>
       <h1 className="font-display text-2xl lg:text-3xl leading-tight">{episode.title}</h1>
-      <p className="text-sm text-muted mt-1.5">{podcast.title}</p>
+      <p className="text-sm text-muted mt-1.5">{waiting ? '⋯ waiting for signal' : podcast.title}</p>
       {authorLine(podcast.title, podcast.author) && (
         <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
       )}
@@ -2011,6 +2015,7 @@ export function FullscreenPlayer({
               {/* Here, not on the PLAYER page: a stream that died must say so
                   on whichever page the listener is on — CHAT, most of a show. */}
               {audioErr && <p className="text-xs text-nostr break-words">⚠ {audioErr}</p>}
+              {waiting && !audioErr && <p className="text-xs text-muted">⋯ waiting for signal</p>}
               {/* ▶/❚❚ IN THE MIDDLE, the LIVE state at the left, BOOST at the
                   right (Chad, 2026-11-24, on CHAT during MMO: "Move the play
                   button to the middle on the bottom"). Two `minmax(0,1fr)`

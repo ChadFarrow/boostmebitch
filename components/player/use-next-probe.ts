@@ -5,6 +5,7 @@ import { isKnownGoneFile, useApp } from '@/lib/store';
 import { epKey, isHlsUrl } from '@/lib/util';
 import { logPlayback, playbackItemId } from '@/lib/playback-log';
 import { downloadManager } from '@/lib/downloads/download-manager';
+import type { ProbeAnswer } from '@/lib/signal-wait';
 
 /** How long before the end of a track the next one's file is checked. */
 const PROBE_LEAD_SEC = 30;
@@ -53,18 +54,22 @@ const markGone = (url: string) => useApp.getState().markFileGone(url);
  * skip drained a whole Up Next queue, saved, with no undo (review of #545).
  * An answer — any status, or the route's own JSON error — proves the network
  * reaches our server, so the failure was the file's. A portal's HTML page, a
- * failed fetch or a timeout is no answer. A 404/410 also marks the file gone.
+ * failed fetch or a timeout is no answer (`none`). A 404/410 also marks the file gone.
+ * What each answer means for the player: `afterProbe`, lib/signal-wait.ts.
  */
-export async function serverAnswers(url: string): Promise<boolean> {
+export async function probeFile(url: string): Promise<ProbeAnswer> {
   try {
-    const r = await fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(6000) });
+    // `no-store`: the route's answer is cacheable for a minute, and a copy from the
+    // browser's own cache says nothing about the network now.
+    const r = await fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
     const j: unknown = await r.json();
-    if (!j || typeof j !== 'object') return false;
+    if (!j || typeof j !== 'object') return 'none';
     const status = (j as { status?: unknown }).status;
-    if (typeof status === 'number' && GONE.has(status)) markGone(url);
-    return typeof status === 'number' || typeof (j as { error?: unknown }).error === 'string';
+    if (typeof status !== 'number') return typeof (j as { error?: unknown }).error === 'string' ? 'other' : 'none';
+    if (GONE.has(status)) { markGone(url); return 'gone'; }
+    return status >= 200 && status < 300 ? 'alive' : 'other';
   } catch {
-    return false;
+    return 'none';
   }
 }
 
