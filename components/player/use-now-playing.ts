@@ -34,7 +34,9 @@ function sameStoredList(a: PlayList | null, b: PlayList | null): boolean {
  * PLACE inside the episode is `useResumePosition`'s job, not this one's.
  *
  * **A live item is not written**: a broadcast that ended is nothing to come
- * back to, and the previous record is left standing instead. A REFRESH of a
+ * back to, and the previous record is left standing instead. Its ids go to `bmb:live_last`,
+ * for a COLD START within some hours (`useColdStart`), until something else PLAYS: an item
+ * that a load only put in the bar is not the listener's choice. A REFRESH of a
  * live item is the exception, kept per tab: when the page hides, the live item's
  * feed id and guid, whether it played and whether the full-screen player was
  * open go to `bmb:live_refresh` (sessionStorage), and `<Player>` picks it back
@@ -52,7 +54,9 @@ export function useNowPlaying(): void {
       const { current, isPlaying, playerExpanded } = useApp.getState();
       const feedId = current?.podcast.id ?? current?.episode.feedId;
       if (current?.episode.liveStatus === 'live' && current.episode.guid && feedId) {
-        storage.liveRefresh.set({ feedId, guid: current.episode.guid, playing: isPlaying, expanded: playerExpanded, at: Date.now() });
+        const at = Date.now();
+        storage.liveRefresh.set({ feedId, guid: current.episode.guid, playing: isPlaying, expanded: playerExpanded, at });
+        storage.liveLast.set({ feedId, guid: current.episode.guid, at });
       } else {
         storage.liveRefresh.clear();
       }
@@ -65,6 +69,14 @@ export function useNowPlaying(): void {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
+
+  useEffect(() => useApp.subscribe((s, prev) => {
+    if (!s.current || !s.isPlaying || (prev.isPlaying && s.current === prev.current)) return;
+    const { episode, podcast } = s.current;
+    const feedId = podcast.id ?? episode.feedId;
+    if (episode.liveStatus === 'live' && episode.guid && feedId) storage.liveLast.set({ feedId, guid: episode.guid, at: Date.now() });
+    else storage.liveLast.clear();
+  }), []);
 
   useEffect(() => useApp.subscribe((s, prev) => {
     if (!s.current) return;

@@ -19,15 +19,17 @@ import { useResumePosition } from './player/use-resume-position';
 import { armStartSeek, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
+import { useColdStart } from './player/use-cold-start';
 import { useShowSpeed } from './player/use-show-speed';
 import { useMusicHold } from './player/use-music-hold';
 import { usePlayerHotkeys } from './player/use-player-hotkeys';
 import { useNextProbe } from './player/use-next-probe';
 import { useSignalWait } from './player/use-signal-wait';
+import { keepsFirstLoad } from '@/lib/signal-wait';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, isMomentLink, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -36,7 +38,7 @@ import { downloadManager } from '@/lib/downloads/download-manager';
 import { isLikelyIOS } from '@/lib/nostr';
 import type { Episode, Podcast } from '@/lib/types';
 import { logPlayback, playbackItemId, startPlaybackLog, watchMediaElement } from '@/lib/playback-log';
-import { loadEpisodeFromFeed, loadItemValue } from '@/lib/podcast-meta';
+import { loadItemValue } from '@/lib/podcast-meta';
 import { useLiveBlockImage } from './live-now-playing';
 import { useTranscript, transcriptSourceFor, transcriptIndexAt, cuesOnShowClock } from '@/lib/transcript';
 import { ChapterTicks, ChapterHoverTip, ChapterLabel } from './chapter-ui';
@@ -299,6 +301,12 @@ export function Player() {
   // saved place. So the audio element's position is ignored until the source it
   // is reporting on is the one `current` names.
   const pendingLocalSrc = useRef(false);
+  /** The item (`epKey`) whose source the active element holds, and when it was given it
+   *  (`Date.now()`). Its clock is that item's place, and nobody else's. */
+  const sourced = useRef<{ key: string; at: number } | null>(null);
+  /** The elements that gave sound since the page loaded: an iPhone lets those start again
+   *  outside a press (`reconnect`). */
+  const gaveSound = useRef(new WeakSet<HTMLMediaElement>());
 
 /**
  * The last position the element actually reported, and how many times we have
@@ -927,6 +935,10 @@ export function Player() {
       const url = videoUrl;
       if (!el || !url) return;
       logPlayback('src', { el: 'v', kind: isHlsUrl(url) ? 'hls' : 'stream', item: current ? playbackItemId(current.episode) : undefined });
+      if (current) sourced.current = { key: epKey(current.episode), at: Date.now() };
+      // A live picture that waits for ▶ shows as before; the press connects again, at the
+      // live edge, as in the audio branch below.
+      if (current?.episode.liveStatus === 'live' && !isPlayingRef.current) pausedLive.current = true;
       // The <video> never plays a download: an alternate rendition or a live
       // stream, both from the network.
       if (current) setPlaySource({ key: playSourceKey(current.episode), kind: 'network' });
@@ -1238,9 +1250,24 @@ export function Player() {
 
     let cancelled = false;
 
+    // A LIVE item that waits for ▶ opens no connection: it would bring data that nobody
+    // hears, and a press minutes later would play what was live then. The press connects,
+    // at the live edge, by the path of a resumed pause (`pausedLive`).
+    if (episode.liveStatus === 'live' && !isPlayingRef.current) {
+      pausedLive.current = true;
+      pendingLocalSrc.current = false;
+      advancedEarly.current = false;
+      sourced.current = null;
+      setPlaySource(null);
+      el.removeAttribute('src');
+      el.load();
+      return;
+    }
+
     const attach = (src: string) => {
       pendingLocalSrc.current = false;
       advancedEarly.current = false;
+      sourced.current = { key: epKey(episode), at: Date.now() };
       // A new source starts with NO baseline, and seeding it from `startAt`
       // was a real bug: a fresh source reports ~0 for a moment before
       // `loadedmetadata` seeks to `startAt`, so a seeded baseline read that
@@ -1460,9 +1487,19 @@ export function Player() {
     // source effect IS that reload, scoped to the media element: it tears down
     // hls.js, re-fetches the manifest (or reopens the stream connection) and
     // starts at the live edge, then plays because isPlayingRef is already true.
+    // **`reconnect` plays the element first, for the iPhone's rule on sound.** The source
+    // effect runs in a LATER task, outside the press, and WebKit refuses the first
+    // `play()` of an element there: the first press after a cold start then only drew ❚❚
+    // and ▶ again. A `play()` inside the press lifts that for the element's life, also
+    // when it holds no source or a failed one. Its own answer says nothing. Only for an
+    // element that never gave sound: another one would let a moment of old sound out.
+    const reconnect = () => {
+      if (!gaveSound.current.has(el)) el.play().catch(() => {});
+      setReloadNonce((n) => n + 1);
+    };
     if (pausedLive.current) {
       pausedLive.current = false;
-      setReloadNonce((n) => n + 1);
+      reconnect();
       return;
     }
     // A stalled element reads to the user exactly like the paused-live case
@@ -1479,9 +1516,17 @@ export function Player() {
     // An item whose wait for the signal ended, or whose element holds an error, loads
     // again for the same reason. `onPress` starts a wait of its own, which keeps the
     // place while the fresh element still reads 0.
-    if (signalPress() || stalledRef.current) {
+    //
+    // **Not the FIRST load of an item, while it still runs** (`keepsFirstLoad`): the app
+    // opened with it in the bar, the host is slow, and starting over makes the listener
+    // wait twice. `stalled` stays, so the bar says "buffering" until it plays, and
+    // `useSignalWait` takes a load that brings nothing.
+    const firstLoad = !isHlsRef.current && !isLiveRef.current && keepsFirstLoad({
+      played: el.played.length > 0, failed: !!el.error, sinceLoadMs: Date.now() - (sourced.current?.at ?? 0),
+    });
+    if (signalPress() || (stalledRef.current && !firstLoad)) {
       setStalled(false);
-      setReloadNonce((n) => n + 1);
+      reconnect();
       return;
     }
     primePlaybackAudioSession();
@@ -1909,7 +1954,7 @@ export function Player() {
   useClipStop({ audio, video, isVideoRef });
   // Another app takes the audio, a call, headphones out: the store says paused too.
   useOutsidePause({ audio, video, isVideoRef, isHeld: (el) => liveHold.current?.el === el });
-  useResumePosition({ audio, video, isVideoRef, pendingLocalSrc });
+  useResumePosition({ audio, video, isVideoRef, sourced });
 
   // Plays each podcast at the speed last chosen for it. Subscribes before the
   // reveal effect below sets `current`. See ./player/use-show-speed.
@@ -1941,52 +1986,11 @@ export function Player() {
   // ./player/use-player-history.
   usePlayerHistory();
 
-  // **A queue that survived a reload has to be reachable.** `current` is
-  // in-memory and the queue is not, so every page load lands with items on disk
-  // and nothing playing — and the two lines below then render nothing at all,
-  // taking Up Next with them. Effects still run for a component that returns
-  // null, which is what lets this sit above that return; doing it in the store
-  // initializer instead would paint a mini-bar on the client that the server
-  // did not, which is a hydration mismatch.
-  //
-  // The episode that was in the player comes FIRST: the queue's head is only
-  // the fallback, because it is not what somebody was listening to when they
-  // played a feed row or a later queue row. Each no-ops once `current` is set.
-  //
-  // A REFRESH OF A LIVE ITEM comes before both (docs/ui.md, "A refresh picks a
-  // live stream back up"): this tab saved the item's feed id and guid when the
-  // page hid, and the item is read from its feed again — a copy from disk names
-  // no payee, and only the feed says whether it is still live. Still live, it
-  // comes back at the live edge, playing if it played, with the full-screen
-  // player as it was. Ended, unreadable, or the listener already started
-  // something: the ordinary reveal. Nothing is revealed while the feed is
-  // asked, so no other item flashes in the mini-bar and only one stream plays.
-  //
-  // A MOMENT LINK beats it (`isMomentLink`): `?episode=…&t=90` opened in the
-  // same tab inside the window is the listener starting something else, not a
-  // refresh. <HomePage> plays the link only while nothing is current, so the
-  // live item, whose feed often answered first, used to win.
+  // What the bar holds after a load: the live show, else the last item, else the queue's
+  // head. AFTER `useNowPlaying`, whose subscription sees the reveal. See
+  // ./player/use-cold-start.
   useNowPlaying();
-  useEffect(() => {
-    const reveal = () => {
-      useApp.getState().revealNowPlaying();
-      useApp.getState().revealQueue();
-    };
-    const live = isMomentLink(LOAD_SEARCH) ? null : storage.liveRefresh.get();
-    if (!live) { reveal(); return; }
-    let cancelled = false;
-    void loadEpisodeFromFeed(live.feedId, live.guid).then((r) => {
-      if (cancelled) return;
-      const app = useApp.getState();
-      if (app.current) return;
-      if (r?.episode && r.episode.liveStatus === 'live' && r.episode.enclosureUrl) {
-        app.restoreLive(r.episode, r.podcast, { playing: live.playing, expanded: live.expanded });
-      } else {
-        reveal();
-      }
-    });
-    return () => { cancelled = true; };
-  }, []);
+  useColdStart(LOAD_SEARCH, () => (isVideoRef.current ? video.current : audio.current));
 
   if (!current) return null;
   const { episode, podcast } = current;
@@ -2450,7 +2454,7 @@ export function Player() {
             onWaiting={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); maybeHoldLive(e.currentTarget); }}
             onStalled={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
             onProgress={(e) => { signal.onBytes(e.currentTarget); sampleHeadroom(e.currentTarget); }}
-            onPlaying={(e) => { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); }}
+            onPlaying={(e) => { gaveSound.current.add(e.currentTarget); setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); }}
             onError={(e) => onMediaError(e.currentTarget.error?.code)}
           />
         </InPortal>
@@ -2592,7 +2596,7 @@ export function Player() {
           // means resuming with a warm buffer restores the art in the same tick
           // rather than blanking it for another 20 s of `timeupdate`s.
           onProgress={(e) => { signal.onBytes(e.currentTarget); if (!isVideoRef.current) sampleHeadroom(e.currentTarget); }}
-          onPlaying={(e) => { if (!isVideoRef.current) { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); } }}
+          onPlaying={(e) => { gaveSound.current.add(e.currentTarget); if (!isVideoRef.current) { setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); } }}
           onError={(e) => { if (!isVideoRef.current) onMediaError(e.currentTarget.error?.code); }}
         />
         {/* Tighter padding and gap below sm:. At 390px the row has 358px to
