@@ -541,7 +541,9 @@ faster build saves nothing. Nov 13 - Dec 12 was 2,776 builds (about $26), and
 
 - **A branch that `deploymentEnabled` turns off gets no Vercel deployment and
   no Vercel status at all**, so a PR shows only the Actions checks of
-  `.github/workflows/build.yml`: `next build` of both brands, with no secret.
+  `.github/workflows/build.yml`: `next build` of both brands, with no secret, and
+  `scripts/function-files.mjs`, because Vercel can refuse a green build: it packed
+  the build cache into `/sw.js` (4.79 GB, limit 250 MB; #1021, 2026-12-22).
   That workflow must run on every `pull_request`, to `main` and to `ui-batch`:
   the push guard keeps the box for a PR with no check while `main` has checks.
 - **The Ignored Build Step is the dearer tool, so it covers only what

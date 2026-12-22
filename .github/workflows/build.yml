@@ -58,3 +58,5 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      # A deploy that Vercel would refuse for its size (the header of the script).
+      - run: node scripts/function-files.mjs
