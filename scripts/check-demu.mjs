@@ -1562,8 +1562,8 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
   if (demuAppOf('Wavlake', 'https://wavlake.com/feed/music/x') !== 'wavlake') fail('demuAppOf: a Wavlake feed is not `wavlake`');
   else ok('demuAppOf names Wavlake');
 
-  // What one /api/new-music request does (`getNewMusicRoster`). No saved copy, so
-  // every instance starts COLD after a deploy: a cold request after a failed
+  // What one /api/new-music request does (`getNewMusicRoster`). COLD is an instance
+  // with no list and no saved copy to read: a cold request after a failed
   // rebuild must not start another one inside the retry minute, or each load and
   // each "try again" sends Podcast Index a full rebuild (the 28 MB bymedium read
   // and the value file) while it is answering 429 (final review of layout B).
@@ -1579,6 +1579,9 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
     ['warm and stale: serve, and rebuild after', { builtAt: T - 4 * H }, 'serve+rebuild'],
     ['warm and stale, a rebuild running: serve', { builtAt: T - 4 * H, inFlight: true }, 'serve'],
     ['warm and stale, failed 10 s ago: serve', { builtAt: T - 4 * H, failedAt: T - 10_000 }, 'serve'],
+    ['a fresh copy that another deploy saved: serve, and rebuild after', { builtAt: T - H, otherDeploy: true }, 'serve+rebuild'],
+    ['another deploy\'s copy, a rebuild running: serve', { builtAt: T - H, otherDeploy: true, inFlight: true }, 'serve'],
+    ['another deploy\'s copy, failed 10 s ago: serve', { builtAt: T - H, otherDeploy: true, failedAt: T - 10_000 }, 'serve'],
   ];
   for (const [name, o, want] of STEPS) {
     const got = step(o);

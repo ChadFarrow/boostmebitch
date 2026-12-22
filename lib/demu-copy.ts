@@ -1,6 +1,8 @@
 // The saved copy of the /demu roster: what it must prove before it is served, and
 // when the roster needs a refresh. lib/pi.ts does the reads and the writes
-// (lib/vercel-runtime.ts holds the store); this is the pure half.
+// (`rosterWithCopy`; lib/vercel-runtime.ts holds the store); this is the pure half.
+// The New music list keeps its copy with the same code (Chad, 2026-12-22), under a key
+// of its own (`NEW_MUSIC_COPY`) and with no new-feed memory (`rosterWithoutMemory`).
 //
 // Why there is a copy (Chad, 2026-12-02: "when i click browse demu that page take a
 // little bit to load"): a deploy empties the CDN AND every server instance, so the
@@ -19,6 +21,9 @@ const DEMU_COPY_VERSION = 1;
  * CDN show a stale list. Past it a visitor waits for a rebuild, as before the copy.
  */
 export const DEMU_COPY_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
+
+/** The largest item the Vercel Runtime Cache keeps (vercel.com/docs/runtime-cache, 2026-12-22). */
+export const RUNTIME_CACHE_ITEM_MAX = 2_000_000;
 
 /** A roster: the albums, what each one's generator says, and how fresh it is. */
 export interface DemuRosterState<A extends { id: number }> {
@@ -51,10 +56,21 @@ type DemuKnownMap = ReadonlyMap<string, { listed: number; seen: number; tracks: 
 /**
  * Where the copy lives. One per environment AND branch: every preview of a branch
  * shares one store with every other branch, and a branch may change Chad's rules, so
- * a shared key would show one branch's list on another (beta included).
+ * a shared key would show one branch's list on another (beta included). `list` keeps
+ * the two lists apart.
  */
-export function demuCopyKey(env: string | undefined, branch: string | undefined): string {
-  return `demu-roster:${DEMU_COPY_VERSION}:${env || 'local'}:${branch || 'none'}`;
+export function demuCopyKey(env: string | undefined, branch: string | undefined, list = 'demu-roster'): string {
+  return `${list}:${DEMU_COPY_VERSION}:${env || 'local'}:${branch || 'none'}`;
+}
+
+/** The New music list's name in `demuCopyKey`. */
+export const NEW_MUSIC_COPY = 'new-music';
+
+/** A list with no new-feed check (New music), as a roster: the check's memory is empty. */
+export function rosterWithoutMemory<A extends { id: number }>(
+  list: Pick<DemuRosterState<A>, 'albums' | 'texts' | 'builtAt' | 'build'>,
+): DemuRosterState<A> {
+  return { ...list, checkedAt: list.builtAt, done: new Map(), tries: new Map(), known: new Map() };
 }
 
 /**
@@ -104,7 +120,7 @@ const isCountOrNone = (v: unknown) => v === undefined || (isCount(v) && v > 0);
 /**
  * A stored value -> a roster, or `null` for anything this code did not write whole:
  * another version, too old, a date in the future, NO albums, or one row that is not an
- * album with a text. `null` is never "there is no DeMu music": the caller rebuilds. A
+ * album with a text. `null` is never "there is no music": the caller rebuilds. A
  * part of a list is refused as a whole, because a short list reads as a true one.
  */
 export function parseDemuCopy<A extends { id: number }>(
