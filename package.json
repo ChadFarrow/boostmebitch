@@ -182,6 +182,7 @@
     "e2e:playsource": "node scripts/e2e-play-source.mjs",
     "e2e:audioproxy": "node scripts/e2e-audio-proxy.mjs",
     "e2e:queue": "node scripts/e2e-queue.mjs",
+    "e2e:weakstart": "node scripts/e2e-weak-start.mjs",
     "e2e:signalwait": "node scripts/e2e-signal-wait.mjs",
     "e2e:outsidepause": "node scripts/e2e-outside-pause.mjs",
     "e2e:deadtrack": "node scripts/e2e-dead-track.mjs",
