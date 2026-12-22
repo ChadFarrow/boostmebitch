@@ -598,7 +598,7 @@ nothing, and no SAVE moves it. The spec's reasons: PC20-Nostr `pc20-playlists.md
   signed it with no popup). The box sits above the buttons wherever an account edits its own RSS
   playlist (`boxShown`), is OFF for every account until it ticks it, then stays ticked for every
   next playlist, also after a reload (`storage.nostrSend`, per account; "similar to how Fountain
-  works"), and is the same value as the Playlists switch on "Posting to Nostr" (`useNostrSend`,
+  works"), and is the same value as the Playlists switch on "Nostr settings" (`useNostrSend`,
   `lib/nostr-send.ts`, which is also where Clips is added in one line). `submit` reads it AT THE
   PRESS. The save on this site works the same either way. **An edit of a playlist that is on Nostr
   already says so** (`playlistOnNostr`, a read; `nostr-entry`) with REMOVE IT FROM NOSTR; a SAVE with
@@ -647,7 +647,7 @@ nothing, and no SAVE moves it. The spec's reasons: PC20-Nostr `pc20-playlists.md
 
 ### The pointer form (PC20-Nostr `pc20-playlists.md`, behind `NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS`)
 
-The spec is `pc20-playlists.md` on PC20-Nostr `main` (BMB built against `08f86a5`). A **pointer** names the playlist an
+The spec is `pc20-playlists.md` on PC20-Nostr `main` (BMB built against `08f86a5`; the two orders of a song tag are from `f41f1c4`). A **pointer** names the playlist an
 RSS feed IS: `d`, `title`, `image`, `['r', <https feed>]`, `['i', 'podcast:guid:<G>']` (exactly two
 elements), no song tags, so it has no size limit. **The switch is `NOSTR_PLAYLIST_POINTERS_ON`
 (`lib/nostr-playlists-flag.ts`), on for alpha only since 2026-12-20 (docs/ops.md), and independent of
@@ -655,7 +655,8 @@ elements), no song tags, so it has no size limit. **The switch is `NOSTR_PLAYLIS
 and with it off alpha sends the full copy exactly as before.
 
 - **The reader is one isomorphic import-free leaf, `lib/playlist-pointer.ts`, byte-identical on
-  `main` and `ui-batch`** (the collector on main reads pointers too): `classifyPlaylist` in the
+  `main` and `ui-batch`** (the collector on main reads pointers too; only the songs form may be a
+  batch ahead on `ui-batch`, as the file's header says): `classifyPlaylist` in the
   spec's order (tombstone, pointer, songs, refused), `newestVersions`, `playlistDeleted`,
   `pointerTrust`, `pointersForGuid`. `scripts/fixtures/playlists-adapter.mjs` runs the spec's
   vectors against it (`check:playlistconformance`, reported, never gating).

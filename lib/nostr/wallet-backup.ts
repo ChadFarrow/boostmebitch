@@ -17,7 +17,7 @@
 // boostmebitch app data, not a portable Cashu wallet.
 
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
-import { assertPublished, encryptForOwner, publishSignedEvent, signAndPublish, type PublishedNote } from './publish';
+import { assertPublished, encryptForOwner, publishSignedEvent, signAndPublish, SignStoppedError, unlessStopped, type PublishedNote } from './publish';
 import { collectEventsDetailed, fetchLatestEventDetailed } from './event-queries';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { activeNostr, requireNip44, decryptWithTimeout, type DecryptPurpose } from './signer';
@@ -140,9 +140,9 @@ export async function readSparkBackup(
  * Decrypt the seed out of an event {@link readSparkBackup} returned, or null
  * when there is no event or it is an empty tombstone.
  *
- * An event with empty content is a tombstone (the shape `deleteEncryptedNwc`
- * writes at the NWC coordinate; nothing writes one here today). It is the
- * user's own latest word on this coordinate, so it is a *reliable* absence.
+ * An event with empty content is a tombstone (`removeSparkBackup`, REMOVE BACKUP
+ * FROM NOSTR). It is the user's own latest word on this coordinate, so it is a
+ * *reliable* absence, and the sign-in's backfill publishes nothing over it.
  * A decrypt failure or timeout on an event that exists REJECTS, as the read
  * always has — see the note on {@link fetchEncryptedMnemonicDetailed}.
  * `purpose` passes straight through to `decryptWithTimeout`: never hardcode one
@@ -173,23 +173,42 @@ export async function decryptSparkBackup(
  * backfill) and four is four places to forget — the same rule the favorites
  * baseline learned the expensive way. Callers still choose what to do with the
  * throw; what they no longer get to do is not notice.
+ *
+ * **Null, and nothing asked or sent, while "Spark wallet backup" is off** for this
+ * account on this device (`sparkBackupOn`). The switch lives here for the same reason.
+ *
+ * `wanted` is asked again after each wait for the signer: is this still the wallet, and the
+ * account, that the press was for? A phone signer can take minutes, and another wallet can be
+ * open by then, with its own backup at this address. Every caller that can wait for a signer
+ * passes it (Create, Paste, Back up again, the switch).
+ * `event` and `targets`: what a read that can be trusted found there (`readSparkBackupToReplace`),
+ * so the new event goes only to the relays that answered and is newer than the one it replaces.
  */
 export async function publishEncryptedMnemonic(
   identity: NostrIdentity,
   mnemonic: string,
-): Promise<PublishedNote> {
-  const ciphertext = await encryptForOwner(identity.pubkey, requireNip44(), mnemonic);
+  over?: { wanted: () => boolean; event?: Event | null; targets?: string[]; signal?: AbortSignal },
+): Promise<PublishedNote | null> {
+  if (!sparkBackupOn(identity.npub)) return null;
+  const ciphertext = await unlessStopped(encryptForOwner(identity.pubkey, requireNip44(), mnemonic), over?.signal);
+  // Turned off while the signer was asked, or another wallet is open now: nothing goes out.
+  const beforePublish = async () => {
+    if (!sparkBackupOn(identity.npub) || (over && !over.wanted())) throw new SignStoppedError();
+  };
+  await beforePublish();
 
   const note = assertPublished(
     await signAndPublish(
       {
         kind: WALLET_BACKUP_KIND,
-        created_at: Math.floor(Date.now() / 1000),
+        created_at: over?.event
+          ? restampCreatedAt(over.event.created_at, Date.now() / 1000)
+          : Math.floor(Date.now() / 1000),
         tags: [['d', WALLET_BACKUP_D_TAG]],
         content: ciphertext,
       },
-      resolvePublishRelays(identity),
-      { owner: identity.pubkey },
+      over?.targets ?? resolvePublishRelays(identity),
+      { owner: identity.pubkey, beforePublish, signal: over?.signal },
     ),
     'spark wallet backup',
   );
@@ -198,6 +217,135 @@ export async function publishEncryptedMnemonic(
   // after the assert, for the same four-writers reason as the assert.
   recordSparkBackup(identity.npub, note.event);
   return note;
+}
+
+// ── The switch "Spark wallet backup" on "Nostr settings" ──────────────────
+// Per account on this device, on by default (Chad, 2026-12-21). Off: this device writes
+// nothing at the backup's address, whoever asks (the four writers, the retired tag). It
+// does not stop the read at sign-in: a backup that is still on Nostr opens the wallet.
+// docs/wallets.md, "The backup switch".
+
+/** May this device send the Spark backup of `npub`? */
+export const sparkBackupOn = (npub: string): boolean => storage.nostrSync.on('spark', npub);
+
+/** How long a press waits for a signer that does not answer. */
+const PRESS_WAIT_MS = 120_000;
+
+/**
+ * What the relays hold at the backup's address, for a caller that is about to replace it,
+ * or null when that is not known: a read with NO grace exit over the whole backup read set,
+ * which must be complete. `targets`: the relays of this account's publish set that answered.
+ * One that did not may hold a newer backup, and a write there would replace it.
+ */
+async function readSparkBackupToReplace(identity: NostrIdentity): Promise<{ event: Event | null; targets: string[] } | null> {
+  const read = await collectEventsDetailed(
+    backupReadRelays(identity),
+    { kinds: [WALLET_BACKUP_KIND], authors: [identity.pubkey], '#d': [WALLET_BACKUP_D_TAG] },
+    FEED_QUERY_MAX_WAIT_MS,
+    { pubkey: identity.pubkey, kinds: [WALLET_BACKUP_KIND], dTag: WALLET_BACKUP_D_TAG },
+  );
+  if (!read.complete) return null;
+  const answered = new Set(read.answeredRelays);
+  return {
+    event: newestBackup(read.events),
+    targets: resolvePublishRelays(identity).filter((r) => answered.has(r)),
+  };
+}
+
+/** The seed in a backup, for a press: a remote signer and Amber get the time their approval takes. */
+const openForPress = (identity: NostrIdentity, event: Event) =>
+  decryptWithTimeout(identity.pubkey, event.content, 'user-initiated', { bunkerApproval: true, amberTrip: true });
+
+const sameSeed = (a: string, b: string) => a.trim().replace(/\s+/g, ' ') === b.trim().replace(/\s+/g, ' ');
+
+/**
+ * Back up the wallet that is open here, on a press ("on again", BACK UP NOW).
+ *  - `sent`   a relay has a new backup.
+ *  - `same`   the backup there is this wallet's already, by this device's record of it or
+ *             else opened and compared (a local key always compares: that asks nobody, and
+ *             its record can be of the wallet of the last visit). Nothing sent.
+ *  - `other`  it holds ANOTHER wallet, maybe its only copy. Nothing sent: connecting a seed
+ *             asks before it overwrites one, a switch does not.
+ *  - `unread` a relay did not answer, so what is there is not known. Nothing sent.
+ *  - `off`    turned off or signed out meanwhile, or this wallet is not the open one any more
+ *             (`isOpen`): a phone signer can take its time, and these words would then replace
+ *             the backup of the wallet that was opened since.
+ * Throws when the signer or every relay refused. Whenever the read shows that the backup there
+ * is not this wallet's, this device's record goes: the screens read it as "backed up".
+ */
+export async function backUpSparkWallet(
+  identity: NostrIdentity,
+  mnemonic: string,
+  isOpen: () => boolean,
+): Promise<'sent' | 'same' | 'other' | 'unread' | 'off'> {
+  const wanted = () => sparkBackupOn(identity.npub) && storage.npub.get() === identity.npub && isOpen();
+  const over = await readSparkBackupToReplace(identity);
+  if (!wanted()) return 'off';
+  if (!over || over.targets.length === 0) return 'unread';
+  if (over.event?.content) {
+    const known = storage.sparkBackup.get(identity.npub);
+    const named = known && (known.id === over.event.id || known.fp === sparkBackupFingerprint(over.event.content));
+    if (named && storage.signer.get() !== 'local') return 'same';
+    const same = sameSeed(await openForPress(identity, over.event), mnemonic);
+    if (!wanted()) return 'off';
+    if (!same) { forgetSparkBackup(identity.npub); return 'other'; }
+    recordSparkBackup(identity.npub, over.event);
+    return 'same';
+  }
+  forgetSparkBackup(identity.npub);
+  const signal = AbortSignal.timeout(PRESS_WAIT_MS);
+  try {
+    return (await publishEncryptedMnemonic(identity, mnemonic, { ...over, signal, wanted })) ? 'sent' : 'off';
+  } catch (e) {
+    if (!wanted()) return 'off';
+    throw e;
+  }
+}
+
+/**
+ * REMOVE BACKUP FROM NOSTR, on a press only: replace the backup with an empty event.
+ *
+ * **The backup may be the only copy of a wallet with money in it.** So the caller passes the
+ * words this device showed the person, the backup is opened, and it goes only when it holds
+ * exactly those words. `other`: it holds another wallet, and stays. `none`: there is no
+ * backup. `unread`: a relay did not answer. Throws when the signer said no or did not
+ * answer, or when no relay took it; the backup is then as it was.
+ */
+export async function removeSparkBackup(
+  identity: NostrIdentity,
+  shownWords: string,
+): Promise<'removed' | 'none' | 'other' | 'unread'> {
+  // Turned on again meanwhile: the backup is wanted after all. Signed out: nobody is asked.
+  const beforePublish = async () => {
+    if (sparkBackupOn(identity.npub) || storage.npub.get() !== identity.npub) throw new SignStoppedError();
+  };
+  await beforePublish();
+  const over = await readSparkBackupToReplace(identity);
+  if (!over) return 'unread';
+  if (!over.event?.content) {
+    forgetSparkBackup(identity.npub);
+    return 'none';
+  }
+  if (over.targets.length === 0) return 'unread';
+  await beforePublish();
+  const same = !!shownWords.trim() && sameSeed(await openForPress(identity, over.event), shownWords);
+  await beforePublish();
+  if (!same) { forgetSparkBackup(identity.npub); return 'other'; }
+  assertPublished(
+    await signAndPublish(
+      {
+        kind: WALLET_BACKUP_KIND,
+        created_at: restampCreatedAt(over.event.created_at, Date.now() / 1000),
+        tags: [['d', WALLET_BACKUP_D_TAG]],
+        content: '',
+      },
+      over.targets,
+      { owner: identity.pubkey, signal: AbortSignal.timeout(PRESS_WAIT_MS), beforePublish },
+    ),
+    'spark wallet backup removal',
+  );
+  forgetSparkBackup(identity.npub);
+  return 'removed';
 }
 
 // ── The backup's "retired" tag (#736) ────────────────────────────────────
@@ -238,9 +386,11 @@ export function forgetSparkBackup(npub: string): void {
  *                than what it was asked (another account, kind, tag or time),
  *                or no relay took the event. Nothing of ours landed, so the
  *                wallet window says so.
+ *  - `off`     — "Spark wallet backup" is off on this device, so it writes
+ *                nothing there. The mark on this device stands.
  *  - `stamped` — the backup now says what the press meant.
  */
-export type SparkRestampOutcome = Exclude<SparkRestampVerdict, 'stamp'> | 'unread' | 'stale' | 'unsent' | 'stamped';
+export type SparkRestampOutcome = Exclude<SparkRestampVerdict, 'stamp'> | 'unread' | 'stale' | 'unsent' | 'off' | 'stamped';
 
 // One restamp at a time. Disconnect then Restore in quick succession would
 // otherwise race two publishes at one coordinate, and the later created_at
@@ -282,14 +432,10 @@ export function restampSparkBackup(identity: NostrIdentity, retired: boolean): P
 }
 
 async function restampOnce(identity: NostrIdentity, retired: boolean): Promise<SparkRestampOutcome> {
-  const read = await collectEventsDetailed(
-    backupReadRelays(identity),
-    { kinds: [WALLET_BACKUP_KIND], authors: [identity.pubkey], '#d': [WALLET_BACKUP_D_TAG] },
-    FEED_QUERY_MAX_WAIT_MS,
-    { pubkey: identity.pubkey, kinds: [WALLET_BACKUP_KIND], dTag: WALLET_BACKUP_D_TAG },
-  );
-  if (!read.complete) return 'unread';
-  const event = newestBackup(read.events);
+  if (!sparkBackupOn(identity.npub)) return 'off';
+  const read = await readSparkBackupToReplace(identity);
+  if (!read) return 'unread';
+  const { event, targets } = read;
   const verdict = sparkRestampVerdict(
     event,
     event?.content ? sparkBackupFingerprint(event.content) : null,
@@ -299,10 +445,9 @@ async function restampOnce(identity: NostrIdentity, retired: boolean): Promise<S
   if (verdict !== 'stamp' || !event) return verdict === 'stamp' ? 'absent' : verdict;
 
   const stillMeant = () =>
-    storage.npub.get() === identity.npub && !!storage.sparkOptOut.mark(identity.npub)?.out === retired;
+    storage.npub.get() === identity.npub && !!storage.sparkOptOut.mark(identity.npub)?.out === retired
+    && sparkBackupOn(identity.npub);
   if (!stillMeant()) return 'stale';
-  const answered = new Set(read.answeredRelays);
-  const targets = resolvePublishRelays(identity).filter((r) => answered.has(r));
   if (targets.length === 0) return 'unread';
 
   const nostr = activeNostr();

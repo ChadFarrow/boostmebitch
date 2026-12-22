@@ -54,6 +54,17 @@ export async function deriveSparkFromLocalKey(
 }
 
 /**
+ * Is the open wallet the one this app makes from the account's own key? Then the key brings
+ * it back in this app, with no backup at all; any other wallet has only its words. False
+ * whenever that is not known: the stronger warning is the safe one.
+ */
+export async function sparkIsFromKey(): Promise<boolean> {
+  if (storage.signer.get() !== 'local') return false;
+  const skHex = await getKey().catch(() => null);
+  return !!skHex && sparkSeedIsActive(await sparkMnemonicFromKey(skHex));
+}
+
+/**
  * Give a brand-new Google-onboarded account a working boost rail, instead of
  * landing them on an empty wallet modal. Mirrors Wisp's "derive default wallet
  * from nsec during onboarding".
@@ -137,5 +148,8 @@ export async function provisionSparkFromKey(
   // Letting it propagate is enough, because it's now recoverable both ways: the
   // caller console.warns it, and doLoadProfile's backfill republishes on the next
   // sign-in once it can confirm the backup really is missing.
+  //
+  // It sends nothing when the sign-up's box was not ticked: that turned "Spark wallet
+  // backup" off for this account before the key was used (google-auth-panel.tsx).
   await publishEncryptedMnemonic(identity, mnemonic);
 }

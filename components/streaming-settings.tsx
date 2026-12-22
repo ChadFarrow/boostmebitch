@@ -267,7 +267,7 @@ export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous'
  * two in step: a state this misses is a switch that reads ON while nothing is
  * published, which is the failure this repo keeps re-learning. One test for
  * every surface that says whether receipts publish — `<StreamReceipts>`' notice
- * and the account menu's "Posting to Nostr" row value — so a row cannot say
+ * and the account menu's "Nostr settings" row value — so a row cannot say
  * "receipts on" over a screen that says nothing is published.
  */
 export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
@@ -302,7 +302,7 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  *
  * **One control, two places** (the menu cleanup, Chad's design canvas,
  * 2026-12-05): the wallet's Streaming screen, as before, and the account
- * menu's "Posting to Nostr", beside the boost share choice it depends on
+ * menu's "Nostr settings", beside the boost share choice it depends on
  * ("Don't post" and "Anonymous" there both withhold every receipt). Both read
  * and write the same two keys, and the two are never on screen at once (the
  * wallet is a <ModalShell> over the header). The account menu passes
@@ -318,7 +318,7 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  * lookup also lists everyone who streamed to that show"): it is why totals
  * are their own switch (`storage.streamSummaries`), and the security review
  * of #827 caught a first draft that dropped it. `tone` follows the screen:
- * yellow in the wallet, magenta on "Posting to Nostr".
+ * yellow in the wallet, magenta on "Nostr settings".
  */
 export const RECEIPTS_TITLE = 'Public record of my streaming payments';
 export const TOTALS_TITLE = 'Also publish a total per show or album';
@@ -328,7 +328,7 @@ type StreamReceiptsProps = { recheck?: string; tone?: SwitchTone };
 /**
  * The receipts switches, or nothing while they are PARKED
  * (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`, Chad 2026-12-06). The gate is
- * here, not in each host, so "Posting to Nostr" and the wallet's Streaming
+ * here, not in each host, so "Nostr settings" and the wallet's Streaming
  * screen cannot disagree, and it is a wrapper because the switches hold state:
  * a return before their hooks would break the rules of hooks.
  */
