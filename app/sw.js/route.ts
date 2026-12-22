@@ -42,13 +42,16 @@ const TOO_BIG = / -> (@buildonspark\/spark-sdk|hls\.js)$/;
  */
 function readBuild(): { nextBuildId: string; parts: string[] } {
   try {
-    const dir = path.join(process.cwd(), '.next');
-    const loadable = JSON.parse(readFileSync(path.join(dir, 'react-loadable-manifest.json'), 'utf8')) as
+    // EACH FILE BY ITS FULL PATH IN ONE CALL, never a variable for the folder:
+    // the build reads this code to know what the function needs, and for the
+    // folder it packed all of `.next`, its cache too. 4.79 GB, and Vercel
+    // refused the deploy after a green build (scripts/function-files.mjs).
+    const loadable = JSON.parse(readFileSync(path.join(process.cwd(), '.next/react-loadable-manifest.json'), 'utf8')) as
       Record<string, { files: string[] }>;
     const files = Object.entries(loadable).filter(([name]) => !TOO_BIG.test(name)).flatMap(([, v]) => v.files);
     const dpl = process.env.VERCEL_DEPLOYMENT_ID ? `?dpl=${process.env.VERCEL_DEPLOYMENT_ID}` : '';
     return {
-      nextBuildId: readFileSync(path.join(dir, 'BUILD_ID'), 'utf8').trim(),
+      nextBuildId: readFileSync(path.join(process.cwd(), '.next/BUILD_ID'), 'utf8').trim(),
       parts: [...new Set(files)].map((f) => `/_next/${f}${dpl}`),
     };
   } catch {
