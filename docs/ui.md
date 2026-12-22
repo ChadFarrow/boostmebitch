@@ -1483,7 +1483,7 @@ Pinned by `npm run e2e:shuffle` section 9 (a dead middle track in a real shuffle
 
 **The line takes the place of the show's title**, on the mini-bar and in the fullscreen player, so nothing moves; a `role="status"` says it once.
 
-Pinned by `npm run e2e:signalwait` (a real audio server that is cut and restored): 10 s of no signal, no signal past the wait, a 404 and a file that is no audio, pause, another item, a seek, ⏭, three pages, a downloaded next song, Up Next, no sats, the browser's offline mode, a hidden page that is refused, and a live Icecast-style stream. Not testable there: what iOS itself does to the audio session of a hidden page.
+Pinned by `npm run e2e:signalwait` (a real audio server that is cut and restored): 10 s of no signal, no signal past the wait, a 404 and a file that is no audio, pause, another item, a seek, ⏭, three pages, a downloaded next song, Up Next, no sats for silence and one payment for a song that waits twice, the browser's offline mode, a hidden page that is refused, and a live Icecast-style stream. Not testable there: what iOS itself does to the audio session of a hidden page.
 
 ### The listen queue ("Up Next")
 

@@ -4,6 +4,7 @@
 // Usage:
 //   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
 //   APP_URL=http://127.0.0.1:4010 npm run e2e:signalwait
+//   SHOTS=<folder> saves a picture of each state that the listener sees
 //   ONLY=1,3 runs those sections; SIZE=desktop runs at 1280x800 (default: a phone, 390x844)
 //
 // Chad, 2026-12-22, on the installed app with a poor cell connection: "Wait a little but
@@ -17,6 +18,7 @@
 // what a weak cell connection looks like. Section 9 uses the browser's own offline mode.
 //
 // NO MONEY: the wallet is a WebLN stand-in that records each keysend and pays nothing.
+import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
@@ -108,6 +110,7 @@ const item = (show, k, file, extra = {}) => ({
 });
 const EPISODES = [item(SHOW, 0, 'a.wav'), item(SHOW, 1, 'a.wav'), item(SHOW, 2, 'gone.wav')];
 const TRACKS = [item(ALBUM, 10, 'a.wav'), item(ALBUM, 11, 'short.wav', { duration: SHORT }), item(ALBUM, 12, 'gone.wav'), item(ALBUM, 13, 'a.wav'), item(ALBUM, 14, 'text.wav'), item(ALBUM, 15, 'a.wav')];
+const WINDOW = { startTime: 300, duration: 590, remotePercentage: 100, remoteItem: { feedGuid: ALBUM_GUID, itemGuid: TRACKS[0].guid } };
 const LIVE = item(SHOW, 30, 'live.wav', { liveStatus: 'live', duration: 0 });
 
 const { page } = await launchChrome({ name: 'signalwait', autoplay: true, args: ['--disable-gpu'] });
@@ -115,6 +118,7 @@ const { send, js, until, on } = page;
 const pageErrors = [];
 let probes = 0;
 let liveItem = false;
+let songWindow = false; // section 13
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
 on(async (m) => {
@@ -134,7 +138,11 @@ on(async (m) => {
     if (!up) { await send('Fetch.failRequest', { requestId, errorReason: 'ConnectionFailed' }); return; }
     const album = (u.searchParams.get('guid') ?? u.searchParams.get('podcastGuid') ?? '') === ALBUM_GUID || u.searchParams.get('id') === String(ALBUM.id);
     if (u.pathname === '/api/by-guid') { await json({ podcast: album ? ALBUM : SHOW }); return; }
-    if (u.pathname === '/api/feed') { await json({ podcast: album ? ALBUM : SHOW, episodes: album ? TRACKS : liveItem ? [LIVE, ...EPISODES] : EPISODES }); return; }
+    if (u.pathname === '/api/feed') { await json({ podcast: album ? ALBUM : SHOW, episodes: album ? TRACKS : liveItem ? [LIVE, ...EPISODES] : songWindow ? [{ ...EPISODES[0], valueTimeSplits: [WINDOW] }] : EPISODES }); return; }
+    if (u.pathname === '/api/value-splits') {
+      await json({ splits: songWindow ? [{ ...WINDOW, title: 'Window song', value }] : [] });
+      return;
+    }
     if (u.pathname === '/api/item-value') { await json({ read: true, value }); return; }
     if (u.pathname === '/api/live-shows') { await json({ items: [], unverifiedFeeds: 0, truncated: false }); return; }
     if (u.pathname.startsWith('/api/nostr/') || u.pathname.startsWith('/api/lightning/')) { await json({ error: 'e2e' }, 503); return; }
@@ -190,6 +198,12 @@ const untilSounds = async (ms) => { for (let i = 0; i < ms; i += 700) if (await 
 const log = () => js(`JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').slice(-45).join('\\n         ')`);
 const seconds = async (fn, max) => { const t0 = Date.now(); while (Date.now() - t0 < max) { if (await fn()) return (Date.now() - t0) / 1000; await wait(200); } return null; };
 
+async function shot(name) {
+  if (!process.env.SHOTS) return;
+  const { result } = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(`${process.env.SHOTS}/${name}-${DESKTOP ? 'desktop' : 'phone'}.png`, Buffer.from(result.data, 'base64'));
+}
+
 async function openShow(guid, seed = {}) {
   back();
   await send('Page.navigate', { url: `${APP}/privacy` });
@@ -226,6 +240,7 @@ if (section(1, 'The signal is lost for 10 s: the episode waits, then goes on by 
   lose();
   const shown = await seconds(() => js(WAITS), 20000);
   t.ok('the bar says "waiting for signal"', shown !== null, await log());
+  await shot('bar-waiting');
   const held = await place();
   t.equal('❚❚ stays: the player still means to play', await wantsPlay(), true);
   t.equal('the line takes no row of its own: the bar keeps its height', await barHeight(), h);
@@ -237,7 +252,7 @@ if (section(1, 'The signal is lost for 10 s: the episode waits, then goes on by 
   t.ok('it plays again by itself', await untilSounds(15000), await log());
   const now = await at();
   t.ok('…from the same place', now >= held - 2.5 && now < held + 14, `waited at ${held}, now ${now}`);
-  t.equal('the line is gone', await js(WAITS), false);
+  t.ok('the line is gone within a second', await until(`!${WAITS}`, 1000));
   t.equal('no error is left on screen', await js(`/⚠/.test(${BAR})`), false);
   t.equal('the page was never loaded again', await js('window.__sameDocument === true'), true);
 }
@@ -255,6 +270,7 @@ if (section(2, 'The signal does not come back: the wait ends after 45 s, and one
   const ended = await seconds(async () => !(await wantsPlay()), 60000);
   t.ok('the wait ends, about 45 s after it started', ended !== null && ended > 36 && ended < 50, `after ${ended} s`);
   t.ok('…and says why', await js(NO_SIGNAL), await js(BAR));
+  await shot('bar-no-signal');
   t.equal('…without the waiting line', await js(WAITS), false);
   t.ok('the place is kept', Math.abs((await place()) - held) <= 1, `${held} -> ${await place()}`);
   t.ok('no tight loop: at most 10 questions and 10 loads of the file', probes - p0 <= 10 && asked.length - from <= 40, `${probes - p0} questions, ${asked.length - from} requests`);
@@ -353,10 +369,12 @@ if (section(6, 'Every page opens during the wait')) {
   t.equal('…with no reload, and the bar still waits', [await js('window.__sameDocument === true'), await js(WAITS)], [true, true]);
   await js(`document.querySelector('${MINI_BAR}').click(); true`);
   t.ok('the fullscreen player opens and says it waits', await until(`/waiting for signal/i.test(document.querySelector('[role="dialog"]')?.innerText ?? '')`, 5000));
+  await wait(500);
+  await shot('fullscreen-waiting');
   back();
   t.ok('the episode goes on', await untilSounds(20000), await log());
   t.ok('…from its place', (await at()) >= held - 2.5, `held ${held}, now ${await at()}`);
-  t.equal('…and the fullscreen player stops saying it', await js(`/waiting for signal/i.test(document.querySelector('[role="dialog"]')?.innerText ?? '')`), false);
+  t.ok('…and the fullscreen player stops saying it', await until(`!/waiting for signal/i.test(document.querySelector('[role="dialog"]')?.innerText ?? '')`, 1000));
 }
 
 // ---------------------------------------------------------------------------
@@ -417,28 +435,42 @@ if (section(8, 'No sats for silence, and no second payment for the same song')) 
   const total = (await paid()) + (await sats());
   const secondsHeard = (await place()) - 300;
   t.ok('the pause pays for the seconds heard, never for the wait', total > 0 && (await paid()) > 0 && total <= (secondsHeard + 8) * 10, `${total} sats for ${secondsHeard} s (${heard} s before the wait)`);
+}
 
-  // A fixed sum per song: 30 s of play earns it, once, and a wait in the song changes neither.
-  await openShow(ALBUM_GUID, { 'bmb:stream_on': '1', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '100', 'bmb:rail_pref': 'webln' });
-  await playAt(10, 0);
-  await wait(12000);
+// ---------------------------------------------------------------------------
+if (section(13, 'A fixed sum per song: silence does not earn it, and two waits do not pay it twice')) {
+  // A "song" here is a `valueTimeSplit` window of a show: 300 s to 890 s, all to the artist.
+  songWindow = true;
+  await openShow(SHOW_GUID, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '100', 'bmb:rail_pref': 'webln' });
+  const ledger = () => js(`(() => { const l = JSON.parse(localStorage.getItem('bmb:stream_pending') ?? 'null'); return { owed: l ? Object.values(l.buckets).reduce((a, b) => a + b, 0) / 1000 : 0, run: l?.creditedRun ?? null }; })()`);
+  const paid = () => js('window.__paid.reduce((a, p) => a + p.amount, 0)');
+  await playAt(0, 310);
+  await wait(9000);
   lose();
   t.ok('the song waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
-  await wait(18000);
-  t.equal('30 s went by, but not 30 s of music: nothing is owed or paid', [await sats(), await paid()], [0, 0]);
+  await wait(17000);
+  const place1 = await place();
+  t.ok('more than 30 s went by, and less than 25 s of them were music', place1 - 310 < 25, `${place1 - 310} s of music`);
+  t.equal('…so nothing is earned and nothing is paid', [(await ledger()).run, await paid()], [null, 0]);
   back();
   t.ok('it goes on', await untilSounds(15000), await log());
-  await wait(24000);
+  const earned = await seconds(async () => (await ledger()).run !== null, 40000);
+  t.ok('…and the song earns its sum after 30 s of music', earned !== null && (await place()) - 310 >= 28, `at ${await place()} s, ${JSON.stringify(await ledger())}`);
+  const t0 = Date.now();
   lose();
   t.ok('the same song waits a second time', (await seconds(() => js(WAITS), 20000)) !== null, await log());
+  await wait(8000);
   back();
   t.ok('…and goes on again', await untilSounds(15000), await log());
   await wait(35000);
+  // Past the 60 s in which the same song could not be paid again whatever the wait did.
+  await wait(Math.max(0, 66000 - (Date.now() - t0)));
   await press();
   await wait(4000);
-  t.equal('one song, two waits: paid once', (await paid()) + (await sats()), 100);
-  const hist = await js(`(() => { try { return JSON.parse(localStorage.getItem('bmb:play_history') ?? '[]').length; } catch { return 0; } })()`);
-  t.ok('no second play is counted', hist <= 1, `${hist}`);
+  t.equal('one song, two waits: 100 sats, once', (await paid()) + (await ledger()).owed, 100);
+  t.ok('…and they left the (stub) wallet', (await paid()) > 0, `${await paid()}`);
+  t.ok('no second play is counted', (await js(`JSON.parse(localStorage.getItem('bmb:play_history') ?? '[]').length`)) <= 1);
+  songWindow = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -508,7 +540,7 @@ if (section(12, 'A live show on a plain audio stream connects again')) {
   await wait(3000);
   back();
   t.ok('it plays again by itself', await untilSounds(20000), await log());
-  t.equal('…and the line is gone', await js(WAITS), false);
+  t.ok('…and the line is gone within a second', await until(`!${WAITS}`, 1000));
   liveItem = false;
 }
 
