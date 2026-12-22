@@ -870,14 +870,23 @@ rejection. Measured on a production build, from the open to a usable player bar:
 - **A page is saved only whole: files first, document last.** "Whole" includes the
   parts that `import()` loads later, an episode's page or the BOOST window, which
   no page names. The route reads them from `react-loadable-manifest.json` (`PARTS`,
-  42 files, 179 kB compressed; the Spark SDK and hls.js are left out). Without them
+  42 files, 179 kB compressed; the Spark SDK and hls.js are left out). A worker with no
+  `PARTS` opens a saved page only with no network. Without them
   the saved page starts well and then breaks at a tap: Vercel's skew protection
   still had a deploy's files after 9 h, and not after 16 h.
 - **A worker saves only pages of its own build** (`NEXT_BUILD`), because it knows
   only its own parts. The new build's worker saves the new pages as it installs.
-- **`activate` keeps the build before this one**: a page of it can be open, and it
-  is the way back when the new worker lost the signal during its install.
-- **After 7 days (`SAVED_MAX_AGE_MS`) a saved page opens only with no network.**
+- **File names come only from real `<script>` and `<link>` tags, and only this
+  origin's.** The server writes the query into a page's inline scripts, so a link can
+  put any text there. Read from the text, a name on another origin was fetched and
+  kept as the app's own chunk (security review of #1021). `e2e:weakstart` tries it.
+- **`activate` keeps the build before this one**, and the newest one that has a saved
+  page: a page of it can be open, and it is the way back when the new worker lost the
+  signal during its install.
+- **After 7 days (`SAVED_MAX_AGE_MS`) a saved page opens only with no network.** The
+  cost of a saved page is an older build that can pay and publish on a weak signal,
+  until the new worker's install gets through. The new worker is asked for on each
+  start, so a phone that can load it does not wait for the 7 days.
 - **Only the nine paths.** Every other page waits for the network, as before:
   `/amber-callback` must never open as the home page, or the signer's answer is lost.
 - **A file's cache key is its path, without `?dpl=`.** Vercel puts the deploy's id on
@@ -921,8 +930,8 @@ cache (`/api/*`) takes the preload too, so it is not asked for twice either.
 error screen taught, and it is worth stating separately from the fix. Rejecting
 does not hand the navigation back to the browser's own offline page — it
 REPLACES that page with a service-worker error, which is a worse screen than
-having no worker installed at all. So a navigation that misses its exact URL
-falls back to the same PATH with no query, then to the shell, and then to a
+having no worker installed at all. So a navigation with no network
+opens the saved page of its PATH, with no query, then the shell, and then to a
 minimal inline document; it never throws. The app reads its own deep-link
 parameters off `window.location` on mount, so `/?podcast=…` served from the
 shell still lands where the reader meant, and so does `/music/saved?list=music&split=feeds`

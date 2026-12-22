@@ -6,7 +6,7 @@ Core rules live in [`../CLAUDE.md`](../CLAUDE.md); this file holds the reasoning
 
 ## PWA install
 
-`public/manifest.json` + `public/sw.js` + `<ServiceWorkerRegister>` (`components/sw-register.tsx`, mounted in `app/layout.tsx`). Display mode `standalone`; icons **per brand** in `public/icons/bmb/` and `public/icons/buddy/`, chosen by `BRAND.iconDir` (sources and the Helipad / Podcast Index copies in `brand/` — see `brand/README.md`); the older brand-neutral `public/icons/*.png` and `public/icon.svg` stay only because outside URLs point at them, and the splash and maskable scripts still draw the old bolt from `public/icon.svg`; iPhone splashes in `public/splash/`. Header has `pt-[env(safe-area-inset-top)]` so the bolt + title clear the notch.
+`public/manifest.json` + `app/sw.js/route.ts` + `<ServiceWorkerRegister>` (`components/sw-register.tsx`, mounted in `app/layout.tsx`). Display mode `standalone`; icons **per brand** in `public/icons/bmb/` and `public/icons/buddy/`, chosen by `BRAND.iconDir` (sources and the Helipad / Podcast Index copies in `brand/` — see `brand/README.md`); the older brand-neutral `public/icons/*.png` and `public/icon.svg` stay only because outside URLs point at them, and the splash and maskable scripts still draw the old bolt from `public/icon.svg`; iPhone splashes in `public/splash/`. Header has `pt-[env(safe-area-inset-top)]` so the bolt + title clear the notch.
 
 **The SW is network-first, and it keeps nine pages with their files** for a start with a slow signal or none (`app/sw.js/route.ts`; `docs/downloads.md`, "The service worker is network-first" and "A slow network").
 

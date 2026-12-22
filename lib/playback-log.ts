@@ -136,6 +136,14 @@ export function watchMediaElement(el: HTMLMediaElement, tag: 'a' | 'v'): () => v
 let loadLogged = false;
 
 /**
+ * The service worker marks a page that it opened from its cache
+ * (app/sw.js/route.ts). Read as this module loads, before React draws: when
+ * React draws a page again it drops the mark, and the log then said `network`.
+ */
+const OPENED_FROM = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-saved-page')
+  ? 'saved' : 'network';
+
+/**
  * Logs the page's own lifecycle: the load (whether the browser DISCARDED the
  * page before it — Chromium's `document.wasDiscarded` — and whether this one is
  * the network's or the saved one, and after how many ms), visibility,
@@ -155,8 +163,7 @@ export function startPlaybackLog(): () => void {
       discarded: (document as Document & { wasDiscarded?: boolean }).wasDiscarded,
       vis: document.visibilityState,
       // Where the page came from, and the ms from the start to its first byte.
-      // The worker marks a page it opened from its cache (app/sw.js/route.ts).
-      from: document.documentElement.hasAttribute('data-saved-page') ? 'saved' : 'network',
+      from: OPENED_FROM,
       // WebKit gives 0 for the first byte of a page from the worker.
       ms: nav && Math.round(nav.responseStart || nav.responseEnd),
     });

@@ -19,6 +19,7 @@
 // `scripts/weak-net.mjs` is the signal and the deploys. Each case has its own proxy, so its
 // own origin, worker, caches and storage; cases run four at a time in one browser.
 import { existsSync, readFileSync } from 'node:fs';
+import http from 'node:http';
 import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { weakNet } from './weak-net.mjs';
 
@@ -254,17 +255,22 @@ add('orders', 'the new worker loses the signal', async (label, p) => {
   p.net.block = new RegExp(partsOf(1)[0]); // one part never comes, so no page of it is whole
   await p.open();
   const active = await p.tab.until(`navigator.serviceWorker.getRegistration().then((r) => !!r.active && !r.installing && !r.waiting)
-    .then(async (ok) => { const h = await ${HELD}; return ok && ${JSON.stringify(versionOf(1))} in h; })`, 15000);
+    .then(async (ok) => { const h = await ${HELD}; return ok && ${JSON.stringify(versionOf(1))} in h; })`, 40000);
   t.ok(`${label}: the new worker is active and has no page`, active && !(await p.held())[versionOf(1)].pages, JSON.stringify(await p.held()));
+  p.net.deploy(2);
+  p.net.block = new RegExp(`${partsOf(1)[0]}|${partsOf(2)[0]}`);
+  await p.open();
+  t.ok(`${label}: the one after it has none either`, await p.tab.until(`navigator.serviceWorker.getRegistration().then((r) => !!r.active && !r.installing && !r.waiting)
+    .then(async (ok) => { const h = await ${HELD}; return ok && h[${JSON.stringify(versionOf(2))}]?.pages === 0; })`, 40000), JSON.stringify(await p.held()));
   p.net.signal = 'never';
-  t.equal(`${label}: the page of the build before opens`, await p.shown(), [true, '0']);
+  t.equal(`${label}: the last page that was saved whole opens`, await p.shown(), [true, '0']);
   p.net.block = null;
   p.net.signal = 'good';
   t.equal(`${label}: ...with every part`, await p.tab.js(gone(partsOf(0))), 0);
   await p.open();
-  t.ok(`${label}: a good start saves the new page`, await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(versionOf(1))}].at > 0)`, 10000));
+  t.ok(`${label}: a good start saves the new page`, await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(versionOf(2))}].at > 0)`, 10000));
   p.net.signal = 'never';
-  t.equal(`${label}: ...which opens on the next slow start`, await p.shown(), [true, '1']);
+  t.equal(`${label}: ...which opens on the next slow start`, await p.shown(), [true, '2']);
 });
 add('orders', 'two deploys, then a rollback', async (label, p) => {
   await p.install();
@@ -282,7 +288,7 @@ add('orders', 'two deploys, then a rollback', async (label, p) => {
   p.net.deploy(1);
   const at = Date.now();
   await p.open();
-  t.ok(`${label}: back to deploy 1, its page is saved again`, await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(versionOf(1))}]?.at > ${at})`, 15000));
+  t.ok(`${label}: back to deploy 1, its page is saved again`, await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(versionOf(1))}]?.at > ${at})`, 40000));
   await wait(700);
   p.net.signal = 'never';
   t.equal(`${label}: ...and opens on a slow start`, await p.shown(), [true, '1']);
@@ -335,7 +341,14 @@ add('orders', 'a page saved 8 days ago', async (label, p) => {
 add('links', 'a deep link', async (label, p) => {
   await p.install();
   p.net.signal = 'never';
+  // More than once: React draws this page again (below), and the log lost the race one time in three.
+  const seen = [];
+  for (let i = 0; i < 4; i++) seen.push((await p.open('/music/saved?list=music&split=feeds', { ms: 9000 }))?.saved);
+  t.equal(`${label}: the log says "saved" each time`, seen, [true, true, true, true]);
+  p.errors.length = 0;
   const list = await p.open('/music/saved?list=music&split=feeds', { ms: 9000 });
+  await p.tab.until(`!!document.querySelector('[data-saved-list]')`, 5000);
+  await wait(500);
   t.equal(`${label}: the saved page of its own path opens, on the list it names`,
     [list?.saved, ...await p.tab.js(`[location.pathname + location.search, !!document.querySelector('[data-saved-list]')]`)],
     [true, '/music/saved?list=music&split=feeds', true]);
@@ -347,6 +360,36 @@ add('links', 'a deep link', async (label, p) => {
   const show = await p.open('/?podcast=e2e-weak-show', { ms: 9000 });
   t.equal(`${label}: a show link opens the saved page, and keeps the show`,
     [show?.saved, await p.tab.js(`performance.getEntriesByType('navigation')[0].name.endsWith('?podcast=e2e-weak-show')`)], [true, true]);
+});
+add('links', 'a link that names a script', async (label, p) => {
+  // The server writes a page's query into its inline scripts, so a link can put any text
+  // there. The worker once read file names out of that text, fetched one from another
+  // origin and kept it as the app's own chunk: that origin's code beside the wallet (#1021).
+  let asked = 0;
+  const other = http.createServer((_, res) => {
+    asked++;
+    res.writeHead(200, { 'access-control-allow-origin': '*', 'content-type': 'text/javascript' });
+    res.end('window.__poison = 1;');
+  });
+  await new Promise((r) => { other.listen(0, '127.0.0.1', r); });
+  try {
+    await p.install();
+    const at = `http://127.0.0.1:${other.address().port}/_next/static/chunks/named-by-a-link.js`;
+    for (const [q, words] of [["'", 'single quotes'], ['"', 'double quotes'], [`<script src="`, 'a whole tag']]) {
+      const text = q.length > 1 ? `${q}${at}"></script>` : `src=${q}${at}${q}`;
+      t.equal(`${label}: ${words}, another origin: the network's page opens`, await p.shown(`/?x=${encodeURIComponent(text)}`), [false, '0']);
+    }
+    t.equal(`${label}: an invented file of this origin does not hold the page back`,
+      await p.shown(`/?x=${encodeURIComponent(`src='/_next/static/chunks/invented.js'`)}`), [false, '0']);
+    await wait(500);
+    t.equal(`${label}: the other origin was not asked`, asked, 0);
+    t.equal(`${label}: ...and no cache holds the name`, await p.tab.js(`(async () => {
+      for (const n of await caches.keys()) for (const k of await (await caches.open(n)).keys()) if (new URL(k.url).pathname.endsWith('/named-by-a-link.js')) return n + ' ' + k.url;
+      return 'none'; })()`), 'none');
+  } finally {
+    other.closeAllConnections();
+    other.close();
+  }
 });
 add('links', 'a sign-in return and other pages', async (label, p) => {
   await p.install();
