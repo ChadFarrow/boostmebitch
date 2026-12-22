@@ -1284,7 +1284,7 @@ const PARTS = {
       const el = ${SEEDBOX}; Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ${JSON.stringify(late)});
       el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
     await wait(200); await click(buttonWith('/^Connect$/', DIALOG)); await waitFor('!!window.__letGo', 20000); await wait(500);
-    t.equal('Paste with the switch on, while the signer waits: the card says that it backs up, and warns of nothing yet', await js(`(() => { const x = ${DIALOG}?.textContent ?? ''; return [/Backing up this wallet to Nostr/.test(x), /no backup/.test(x)]; })()`), [true, false]);
+    t.equal('Paste with the switch on, while the signer waits: the card says that it backs up, and warns of nothing yet', await js(`(() => { const x = ${DIALOG}?.querySelector('[data-card-part=main]')?.textContent ?? ''; return [/Backing up this wallet to Nostr/.test(x), /no backup/.test(x)]; })()`), [true, false]);
     await js('window.__letGo(), delete window.__letGo, 1');
     t.ok('...the signer says no: the card says that there is no backup, once', await waitFor(`((${DIALOG}?.querySelector('[data-card-part=main]')?.textContent ?? '').match(/no backup/g) ?? []).length === 1`, 10000));
     refuse = () => false; await click(buttonWith('/^Back up again$/', DIALOG)); await waitFor('!!window.__letGo', 8000); await js('window.__letGo(), 1');
