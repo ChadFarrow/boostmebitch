@@ -1,11 +1,11 @@
-// Run after `next build` (.github/workflows/build.yml): no server function may
-// carry the build's own cache.
+// Run after `next build`, by hand or by `npm run e2e:weakstart`: no server
+// function may carry the build's own cache.
 //
 // `next build` reads each route's code to list the files its function needs. A
 // `readFileSync` whose folder is a variable makes it list all of `.next`, the
 // webpack cache too. The build is green, and then Vercel refuses the deploy:
 // `/sw.js` was 4.79 GB, limit 250 MB, and alpha and beta stayed on the old build
-// (#1021, 2026-12-22). A fresh checkout has only a few small files in
+// (#1021, 2026-12-22). A fresh build has only a few small files in
 // `.next/cache`, so the SIZE looks right here: this looks at the NAMES.
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
