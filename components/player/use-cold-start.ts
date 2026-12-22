@@ -37,6 +37,9 @@ const LIVE_ASK_MS = 8_000;
  *   back up"): it comes back playing if it played, with the full-screen player as it was.
  * - `bmb:live_last`, a COLD START: the phone ended the app. It comes back PAUSED, and only
  *   the listener's press starts it. An unanswered feed keeps the record.
+ *   **Not while streamed sats wait on the disk** (`streamedSatsWait`): the streaming engine
+ *   takes them over for whatever `current` names, paused or not, and a new song on air
+ *   would send them before any press.
  * Ended, unreadable, or the listener already started something: the ordinary reveal.
  *
  * A MOMENT LINK beats it (`isMomentLink`): `?episode=…&t=90` opened in the
@@ -60,7 +63,7 @@ export function useColdStart(loadSearch: string, media: () => HTMLMediaElement |
     };
     const link = isMomentLink(loadSearch);
     const refresh = link ? null : storage.liveRefresh.get();
-    const live = refresh ?? (link ? null : storage.liveLast.get());
+    const live = refresh ?? (link || streamedSatsWait() ? null : storage.liveLast.get());
     if (!live) { reveal(); return; }
     let cancelled = false;
     const timer = refresh ? undefined : setTimeout(reveal, LIVE_ASK_MS);
@@ -80,6 +83,12 @@ export function useColdStart(loadSearch: string, media: () => HTMLMediaElement |
     });
     return () => { cancelled = true; clearTimeout(timer); };
   }, [loadSearch]);
+}
+
+/** A whole sat or more in one bucket of the unsent streaming balance. Less can never be sent
+ *  (`settlePlan` asks for 10 whole sats of ONE bucket), and is what a paid pause leaves. */
+function streamedSatsWait(): boolean {
+  return Object.values(storage.streamPending.get()?.buckets ?? {}).some((msat) => msat >= 1000);
 }
 
 /** `cold`: what came back. `at` is the place in seconds, `age` the seconds since that place
@@ -113,7 +122,7 @@ function logFirstSound(media: () => HTMLMediaElement | null): () => void {
   const stop = () => { unsub(); document.removeEventListener('timeupdate', onTime, true); };
   const unsub = useApp.subscribe((s, prev) => {
     if (s.current && first === null) first = s.current.episode.id;
-    if (s.isPlaying && !prev.isPlaying) { presses++; pressedAt ??= performance.now(); }
+    if (s.isPlaying && !prev.isPlaying && !s.autoResumeKey) { presses++; pressedAt ??= performance.now(); }
   });
   function onTime(e: Event) {
     const m = e.target as HTMLMediaElement;

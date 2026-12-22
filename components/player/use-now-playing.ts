@@ -54,9 +54,8 @@ export function useNowPlaying(): void {
       const { current, isPlaying, playerExpanded } = useApp.getState();
       const feedId = current?.podcast.id ?? current?.episode.feedId;
       if (current?.episode.liveStatus === 'live' && current.episode.guid && feedId) {
-        const at = Date.now();
-        storage.liveRefresh.set({ feedId, guid: current.episode.guid, playing: isPlaying, expanded: playerExpanded, at });
-        storage.liveLast.set({ feedId, guid: current.episode.guid, at });
+        storage.liveRefresh.set({ feedId, guid: current.episode.guid, playing: isPlaying, expanded: playerExpanded, at: Date.now() });
+        if (isPlaying) storage.liveLast.set({ feedId, guid: current.episode.guid, at: Date.now() });
       } else {
         storage.liveRefresh.clear();
       }
@@ -71,7 +70,8 @@ export function useNowPlaying(): void {
   }, []);
 
   useEffect(() => useApp.subscribe((s, prev) => {
-    if (!s.current || !s.isPlaying || (prev.isPlaying && s.current === prev.current)) return;
+    // A start, a pause, or another item while it plays: `at` is the last LISTENING.
+    if (!s.current || (s.isPlaying === prev.isPlaying && (!s.isPlaying || s.current === prev.current))) return;
     const { episode, podcast } = s.current;
     const feedId = podcast.id ?? episode.feedId;
     if (episode.liveStatus === 'live' && episode.guid && feedId) storage.liveLast.set({ feedId, guid: episode.guid, at: Date.now() });

@@ -291,6 +291,8 @@ if (section(1, 'An episode: pressed as soon as the bar shows, and a few seconds 
     t.ok(`${name}: the bar shows the place before the press`, Math.abs(early - held) <= 2, `${held} -> ${early}`);
     t.ok(`${name}: it waits for ▶`, (await paused()) !== false);
     const r = await pressAndMeasure(`episode, ${name}`, { after, giveUp: 25000 });
+    // The symptom of #1022: the press threw the running request away and began again.
+    if (hostLate > after) t.equal(`${name}: the file is asked for from its start only once`, asked.filter((q) => q.from === 0).length, 1);
     t.ok(`${name}: from the place`, r.from !== null && Math.abs(r.from - held) <= 2.5, `held ${held}, sound at ${r.from}\n         ${await log()}`);
   }
 }
@@ -383,6 +385,19 @@ if (section(4, 'A live show stays in the player')) {
   await reopen();
   t.ok('…and the next open brings the show back', await liveBack(), await js(BAR));
 
+  // Streamed sats that were not sent: a paused show in the player would send them at the
+  // next song, with no press (`streamedSatsWait`). Under a whole sat nothing can be sent.
+  const owe = (msat) => js(`(() => { const now = Date.now(); localStorage.setItem('bmb:stream_pending', JSON.stringify({ key: '${SHOW.podcastGuid}::${EPISODES[3].guid}', buckets: { host: 200, 'song-a': ${msat} },
+    lastTickMs: now, lastPositionSec: 0, lastSettleMs: now, posCarryMs: 0, billedMs: 0 })); return 1; })()`);
+  await playLive();
+  await owe(25_000);
+  await reopen();
+  t.equal('streamed sats wait on the disk: the show stays out of the player', [await nowK(), await paused()], [0, true]);
+  await playLive();
+  await owe(900);
+  await reopen();
+  t.ok('…under one sat it comes back', await liveBack(), await js(BAR));
+
   await playLive();
   await tapRow(1);
   await plays();
@@ -416,17 +431,22 @@ if (section(6, 'Another app took the sound, then the app was closed')) {
 }
 
 if (section(7, 'The page slept while the sound went on: the pause saves the element\'s own clock')) {
-  for (const [name, stop] of [
+  for (const [name, stop, unclear] of [
     ['❚❚ on the lock screen', 'window.__msh.pause()'],
     ['another app', `HTMLMediaElement.prototype.pause.call(${AU})`],
+    // The store hears of this one 1.5 s later (`PAUSE_SETTLE_MS`), and the phone may put
+    // the page to sleep before that: only the element's own `pause` can save the place.
+    ['another app, with no data left', `HTMLMediaElement.prototype.pause.call(${AU})`, true],
   ]) {
     await fresh(`/?podcast=${SHOW.podcastGuid}`);
     await playAt(0, 200);
     await wait(1500);
     await js('window.__asleep = true');
     await wait(7000);
+    if (unclear) await js(`(Object.defineProperty(${AU}, 'readyState', { configurable: true, get: () => 1 }), 1)`);
     await js(`(${stop}, 1)`);
     await wait(100);
+    if (unclear) t.ok(`${name}: the store does not know yet`, await js(`!!${button('/^Pause$/')}`));
     const held = await at();
     const kept = await savedAt(0);
     t.ok(`${name}: the saved place is the newest one`, kept !== null && Math.abs(kept - held) <= 1.5, `heard to ${held}, saved ${kept}`);
