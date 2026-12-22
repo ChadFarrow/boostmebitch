@@ -1374,6 +1374,11 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   check('the Spark refusal asks needsKeysend, never the declared type',
     /rail === 'spark' && value\.recipients\.every\(needsKeysend\)/.test(engine) && !/\.type === 'node'/.test(engine), true);
   check('tick() runs a due retry', /splitRetryDue\(ctx\.splitRetry\.nextAtMs, now, st\.isPlaying, !!ctx\.splitsLoading\)/.test(engine), true);
+  // `isPlaying` stays true while the player waits for a lost signal, so an engine that
+  // reads it alone bills silence. The behaviour is `e2e:signalwait` section 8.
+  check('a wait for the signal is not playing',
+    /const playing = st\.isPlaying && !st\.signalWait;/.test(engine) && !/playing: st\.isPlaying/.test(engine), true);
+  check('…and settles nothing', /if \(!st\.signalWait\) ledger = maybeSettle\(/.test(engine), true);
 }
 
 if (failures > 0) {
