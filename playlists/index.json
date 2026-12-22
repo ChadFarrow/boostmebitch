@@ -3,6 +3,15 @@
   "count": 5,
   "playlists": [
     {
+      "id": "685b68fa-fc17-4d8d-b154-e77bd15fec8a",
+      "title": "WrathfulTs Top Tracks",
+      "podcastGuid": "8ed57dc7-24ae-5d02-9ea9-af5b639a3722",
+      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/685b68fa-fc17-4d8d-b154-e77bd15fec8a.xml",
+      "file": "685b68fa-fc17-4d8d-b154-e77bd15fec8a.xml",
+      "songs": 66,
+      "updated": "2026-12-22T16:23:22.000Z"
+    },
+    {
       "id": "edcb4e71-d79b-4771-b349-d57a8442efaf",
       "title": "I hate christmas music",
       "podcastGuid": "15d51822-b75a-580c-9983-611e5fdab207",
@@ -37,15 +46,6 @@
       "file": "d125db21-76b3-4707-9e2e-f95a845fa30d.xml",
       "songs": 10,
       "updated": "2026-11-23T14:36:10.000Z"
-    },
-    {
-      "id": "685b68fa-fc17-4d8d-b154-e77bd15fec8a",
-      "title": "WrathfulTs Top Tracks",
-      "podcastGuid": "8ed57dc7-24ae-5d02-9ea9-af5b639a3722",
-      "feedUrl": "https://www.boostmebuddy.com/feeds/playlists/685b68fa-fc17-4d8d-b154-e77bd15fec8a.xml",
-      "file": "685b68fa-fc17-4d8d-b154-e77bd15fec8a.xml",
-      "songs": 65,
-      "updated": "2026-11-22T09:46:54.000Z"
     }
   ],
   "removed": [

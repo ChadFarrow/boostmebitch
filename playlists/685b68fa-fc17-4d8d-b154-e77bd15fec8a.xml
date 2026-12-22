@@ -5,8 +5,8 @@
     <description>A playlist of v4v tracks i can vibe with</description>
     <link>https://www.boostmebuddy.com/feeds/playlists/685b68fa-fc17-4d8d-b154-e77bd15fec8a.xml</link>
     <language>en</language>
-    <pubDate>Sun, 22 Nov 2026 09:46:54 GMT</pubDate>
-    <lastBuildDate>Sun, 22 Nov 2026 09:46:54 GMT</lastBuildDate>
+    <pubDate>Tue, 22 Dec 2026 16:23:22 GMT</pubDate>
+    <lastBuildDate>Tue, 22 Dec 2026 16:23:22 GMT</lastBuildDate>
     <generator>Boost Me Buddy (https://www.boostmebuddy.com)</generator>
     <podcast:guid>8ed57dc7-24ae-5d02-9ea9-af5b639a3722</podcast:guid>
     <podcast:publisher>
@@ -15,9 +15,9 @@
     <podcast:medium>musicL</podcast:medium>
     <podcast:txt purpose="npub">npub1u6h46jatm7dwdxtef3lr6nu37wuwjhu98wazgkdv870k7rag9dnqscckn9</podcast:txt>
     <itunes:author>Sir TJ The Wrathful</itunes:author>
-    <itunes:image href="https://www.boostmebuddy.com/feeds/playlists/685b68fa-fc17-4d8d-b154-e77bd15fec8a.jpg?v=1795340814"/>
+    <itunes:image href="https://www.boostmebuddy.com/feeds/playlists/685b68fa-fc17-4d8d-b154-e77bd15fec8a.jpg?v=1797956602"/>
     <image>
-      <url>https://www.boostmebuddy.com/feeds/playlists/685b68fa-fc17-4d8d-b154-e77bd15fec8a.jpg?v=1795340814</url>
+      <url>https://www.boostmebuddy.com/feeds/playlists/685b68fa-fc17-4d8d-b154-e77bd15fec8a.jpg?v=1797956602</url>
       <title>WrathfulTs Top Tracks</title>
       <link>https://www.boostmebuddy.com/feeds/playlists/685b68fa-fc17-4d8d-b154-e77bd15fec8a.xml</link>
     </image>
@@ -86,5 +86,6 @@
     <podcast:remoteItem feedGuid="e88a4a67-877c-5e03-b8fd-a70cebc821af" itemGuid="9287595a-72b1-40ec-bded-30fe4f0fec1a" feedUrl="https://phafe.com/wp-content/uploads/rssfeed/music/matt_finlay/kulture_collection/Kulture_Collection.xml" medium="music"/>
     <podcast:remoteItem feedGuid="a2d2e313-9cbd-5169-b89c-ab07b33ecc33" itemGuid="d2346732-acc5-4256-afe5-0a0f3e670e6b" feedUrl="https://files.heycitizen.xyz/Songs/Albums/The-Heycitizen-Experience/the_heycitizen_experience.xml" medium="music"/>
     <podcast:remoteItem feedGuid="acddbb03-064b-5098-87ca-9b146beb12e8" itemGuid="0d616fe3-16ab-40be-a33c-98468f81fc11" feedUrl="https://ableandthewolf.com/static/media/feed.xml" medium="music"/>
+    <podcast:remoteItem feedGuid="ab737815-f20f-4b45-b140-1bf1f122f18e" itemGuid="2160202b-9245-4880-af31-518ca8ea40d5" feedUrl="https://headstarts.uk/msp/longy/bringing-it-all-back-to-you-now/bringing_it_all_back_home_to_you_now.xml" medium="music"/>
   </channel>
 </rss>
