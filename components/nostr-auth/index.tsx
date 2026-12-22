@@ -18,10 +18,10 @@ import {
   readSparkBackup,
   decryptSparkBackup,
   recordSparkBackup,
+  forgetSparkBackup,
   publishEncryptedMnemonic,
   fetchEncryptedNwcDetailed,
-  fetchSettings,
-  applySyncedSettings,
+  hydrateSettings,
   favoritesMode,
   hydrateFavorites,
   startFavoritesReadRetry,
@@ -255,7 +255,7 @@ export function NostrAuth() {
     // **Sequenced behind the settings read WHEN THIS DEVICE HAS NO MODE**, which
     // is the case the ordering note on `settingsPromise` is about. Started here
     // unconditionally, `runHydrate` can seed a mode off the wire and record a
-    // baseline under it before `fetchSettings` returns the phone's 'private' or
+    // baseline under it before `hydrateSettings` returns the phone's 'private' or
     // 'off' — a kind:30078 read plus a NIP-44 decrypt routinely outlasts the
     // 1500 ms debounce that was the only thing narrowing the window. When a mode
     // IS recorded locally there is nothing to race, so it keeps the parallelism.
@@ -336,6 +336,9 @@ export function NostrAuth() {
             // over it, whatever the decrypt returned.
             const mnemonic = await decryptSparkBackup(enriched, event, 'unattended');
             if (mnemonic && mnemonic !== derived) {
+              // The key's wallet runs until the backup's one is open, and it has no backup: a
+              // record left from the last visit would say on screen that it has.
+              if (derived && sparkSeedIsActive(derived)) forgetSparkBackup(id.npub);
               await sparkInitFromMnemonic({ mnemonic, ownerPubkey: id.pubkey });
             }
             // The running wallet is this backup's seed (opened from it, or the
@@ -378,7 +381,15 @@ export function NostrAuth() {
           //  - the npub re-check — a failed signer restore runs
           //    abandonRestoredSession(); don't publish under a session that has
           //    already been torn down.
-          if (!trustworthy || !derived) return;
+          //
+          // And two answers of the person. AN EMPTY EVENT is REMOVE BACKUP FROM NOSTR,
+          // pressed here or on another device: a missing backup is repaired, a removed one
+          // is not. And with "Spark wallet backup" off on this device
+          // `publishEncryptedMnemonic` sends nothing.
+          if (!trustworthy) return;
+          // Two screens read the record as "backed up", and the relays just said it is not.
+          if (!hasSpark() || (derived && sparkSeedIsActive(derived))) forgetSparkBackup(id.npub);
+          if (event || !derived) return;
           if (!sparkSeedIsActive(derived) || storage.npub.get() !== id.npub) return;
 
           // `publishEncryptedMnemonic` throws when the event reached no relay.
@@ -395,12 +406,9 @@ export function NostrAuth() {
     // favorites go. The second is why this is applied through one helper rather
     // than field by field — a privacy choice made on a phone has to reach this
     // device before it publishes the same list in plaintext.
-    const privacyBefore = favoritesMode(id.npub);
-    const settingsPromise = decryptOk
-      ? fetchSettings(enriched, 'unattended')
-          .then((s) => applySyncedSettings(id.npub, s, privacyBefore))
-          .catch(() => {})
-      : Promise.resolve();
+    // With the switch "App settings" off it resolves at once, so the favorites below
+    // hydrate without it.
+    const settingsPromise = hydrateSettings(enriched).catch(() => {});
     // NWC backup: restore the encrypted connection string if this device has
     // no NWC URI yet.
     // Not for an account whose Disconnect still owes the backup's delete

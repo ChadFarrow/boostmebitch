@@ -25,7 +25,7 @@
 //   unattendedDecryptOk()          — may we decrypt on a cycle nobody asked for
 
 import { storage } from '@/lib/storage';
-import { AmberSigner } from './amber';
+import { AMBER_TIMEOUT_MS, AmberSigner } from './amber';
 import { LocalSigner } from './local-signer';
 import {
   BUNKER_CALL_TIMEOUT_MS, closeBunkerSigner, sendBunkerLogout, subscribeBunkerRestore, type BunkerAdapter,
@@ -506,12 +506,20 @@ export function unattendedDecryptOk(): boolean {
  * **Amber over NIP-55 keeps the press.** Its decrypt leaves the page for another
  * app, and `decryptWithTimeout` refuses an `'unattended'` one outright, so a
  * default-on Amber would only trade the calm notice for a refusal.
+ *
+ * **The person's own choice wins with EVERY signer (Chad, 2026-12-21).** "Open my private
+ * lists by themselves" on "Nostr settings" is a switch, so an extension or a key this app
+ * keeps can be turned off too: before, a stored `false` did nothing there. It is still
+ * only these two lists; the wallet's gate above does not read it.
  */
 export function listDecryptOnLoadOk(npub: string | null | undefined): boolean {
-  if (unattendedDecryptOk()) return true;
-  const chosen = storage.listUnlock.chosen(npub);
-  if (chosen !== null) return chosen;
-  return storage.signer.get() === 'bunker';
+  return storage.listUnlock.chosen(npub) ?? listDecryptDefault();
+}
+
+/** What `listDecryptOnLoadOk` answers for the signer in use while nobody chose: on, but
+ *  for Amber. The switch names this as its default. */
+export function listDecryptDefault(): boolean {
+  return unattendedDecryptOk() || storage.signer.get() === 'bunker';
 }
 
 // Deliberately NO getActiveLocal() accessor, unlike getActiveBunker, which
@@ -773,10 +781,18 @@ export interface DecryptWaitOptions {
    * Every other signer keeps 10 s: a decrypt is local work there.
    */
   bunkerApproval?: boolean;
+  /**
+   * On Amber, wait as long as Amber's own request does (`AMBER_TIMEOUT_MS`). Each request is
+   * a trip to another app and back, which a person seldom makes in 10 s; the answer that came
+   * later was dropped, and the next change asked again. The app settings ask for it, and the
+   * presses of the Spark backup switch.
+   */
+  amberTrip?: boolean;
 }
 
 /** The outer cap for one decrypt — see {@link DecryptWaitOptions}. */
 export function decryptWaitMs(opts: DecryptWaitOptions = {}): number {
+  if (opts.amberTrip && isAmberActive()) return AMBER_TIMEOUT_MS;
   return opts.bunkerApproval && bunkerInstance ? BUNKER_CALL_TIMEOUT_MS : NIP44_DECRYPT_TIMEOUT_MS;
 }
 

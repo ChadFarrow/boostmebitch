@@ -370,6 +370,62 @@ if (part('k', 'a private word kept here survives a relay that refuses')) {
   t.equal('...with the word and the block', inner.map((x) => x[1]).sort(), sorted('spoiler', FRESH));
 }
 
+/** The switch "Mute list" on "Nostr settings", pressed; what it says then. Closes the menu. */
+async function pressSwitch() {
+  await js(`${TRIGGER}.click()`);
+  await until(`!!document.querySelector('[data-menu-row="posting"]')`, 5000);
+  await js(`document.querySelector('[data-menu-row="posting"]').click()`);
+  await until(`!!document.querySelector('[data-nostr-sync="mutes"]')`, 5000);
+  await js(`document.querySelector('[data-nostr-sync="mutes"]').click()`);
+  await wait(100);
+  const on = await js(`document.querySelector('[data-nostr-sync="mutes"]').getAttribute('aria-checked')`);
+  await js(`${TRIGGER}.click()`);
+  return on;
+}
+if (part('l', '"Mute list" turned off while a save is on its way, and on again')) {
+  // Off while the signer holds the signature: the list is signed, and still does not go out.
+  account();
+  put(one, list(T0, [MINE], [SECRET]));
+  await open([one.url]);
+  await until2(() => one.reads > 0);
+  await wait(3000);
+  held = [];
+  await block();
+  t.ok('the signer has the list', await until2(() => held.length > 0, 15000));
+  t.equal('the switch goes off', await pressSwitch(), 'false');
+  for (const go of held.splice(0)) go();
+  held = null;
+  await wait(3000);
+  t.equal('nothing was published', published().length, 0);
+  t.equal('...the relay has the list it had', names(newest(one)), sorted(MINE, SECRET));
+  t.equal('...and the menu says nothing about the list', await said(), null);
+  // Another app adds a name while it is off. No read here sees it.
+  put(one, list(T0 + 500, [MINE, OTHER_APP], [SECRET]));
+  one.reads = 0; signs = 0;
+  await load();
+  await wait(6000);
+  t.equal('a reload with it off: no read, no signature', [one.reads, signs], [0, 0]);
+  t.ok('the mute still works here', await js(`!!document.querySelector('[data-blocked-notice]')`));
+  // On again while the relay is silent: nothing may go out over a list that was not read.
+  one.delay = Infinity;
+  t.equal('the switch goes on', await pressSwitch(), 'true');
+  await wait(6000);
+  t.equal('on, and no relay answers: nothing is published', [published().length, signs], [0, 0]);
+  t.ok('...and the menu says so', /couldn’t be loaded/.test(await said() ?? ''), await said());
+  one.delay = 0;
+  t.ok('the relay answers: the mute goes out', await until2(() => published().length > 0, 30000));
+  t.equal('...with every name of both sides', names(newest(one)), sorted(MINE, OTHER_APP, SECRET, FRESH));
+  await wait(3000);
+  t.equal('...once', published().length, 1);
+  // Off during the load itself: a late answer changes nothing and asks nothing.
+  one.delay = 2500; signs = 0;
+  await load();
+  await pressSwitch();
+  await wait(5000);
+  t.equal('off while the list is read: no signature, no line', [signs, await said()], [0, null]);
+  one.delay = 0;
+}
+
 if (t.fails) { console.log('\n--- page log ---'); log.filter((l) => /mute/i.test(l)).slice(-25).forEach((l) => console.log('  ' + l)); }
 console.log(t.fails ? `\n${t.fails} of ${t.count} FAILED` : `\n${t.count} of ${t.count} passed`);
 await exit(t.fails ? 1 : 0);
