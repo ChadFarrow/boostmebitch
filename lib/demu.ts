@@ -650,9 +650,11 @@ export function newMusicWithDemu(
 
 /**
  * What one `/api/new-music` request does (`getNewMusicRoster` in `lib/pi.ts`).
- * `builtAt` is null while this instance holds no list: there is no saved copy,
- * so every instance is cold after a deploy. A COLD request inside `retryMs` of a
- * failed rebuild is refused at once (`answered: false`), as a warm one already
+ * `builtAt` is null while this instance holds no list and the saved copy gave none
+ * (lib/demu-copy.ts), so a deploy alone makes no instance cold. `otherDeploy`: the
+ * list came from a copy that another deploy saved. It is served, and a rebuild is due
+ * at any age, because a deploy is when Chad's rules change. A COLD request inside
+ * `retryMs` of a failed rebuild is refused at once (`answered: false`), as a warm one already
  * was: without that, each load and each "try again" started a full rebuild
  * against a Podcast Index that was answering 429, and kept the shared key
  * limited for search and feeds too. A running rebuild is always joined.
@@ -661,6 +663,7 @@ export type NewMusicStep = 'serve' | 'serve+rebuild' | 'build' | 'refuse';
 export function newMusicStep(o: {
   now: number;
   builtAt: number | null;
+  otherDeploy?: boolean;
   failedAt: number;
   inFlight: boolean;
   freshMs: number;
@@ -668,7 +671,8 @@ export function newMusicStep(o: {
 }): NewMusicStep {
   const retryDue = o.now - o.failedAt > o.retryMs;
   if (o.builtAt !== null) {
-    return o.now - o.builtAt > o.freshMs && !o.inFlight && retryDue ? 'serve+rebuild' : 'serve';
+    const due = o.otherDeploy || o.now - o.builtAt > o.freshMs;
+    return due && !o.inFlight && retryDue ? 'serve+rebuild' : 'serve';
   }
   return o.inFlight || retryDue ? 'build' : 'refuse';
 }
