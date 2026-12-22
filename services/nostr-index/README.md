@@ -56,6 +56,7 @@ DATABASE_URL=postgres://... INDEX_API_KEY=... npm start
 | `INDEX_ROLE` | no | `all` (default), `api`, or `indexer` — split into two services later without a code change. |
 | `INDEX_RELAYS` | no | Comma-separated. Defaults to the app's five. |
 | `INDEX_PROFILE_RELAYS` | no | Defaults to the app's three profile outboxes. |
+| `INDEX_BOOST_RELAYS` | no | Relays asked for boost notes only (the two core filters). Defaults to `wss://relay.onlyboosts.social`. |
 | `INDEX_BACKFILL_DAYS` | no | How far the first history sweep walks. Default 180. |
 | `INDEX_RESUBSCRIBE_MS` | no | How often tracked subscriptions are reconsidered. Default 60000. |
 | `INDEX_CONNECTIVITY_MS` | no | How often relay health is checked. Default 60000. |
@@ -104,7 +105,7 @@ that hours can pass between notes.
 
 ```json
 { "ok": true, "indexedThrough": 1787700777, "secondsBehind": 42,
-  "relaysConnected": 5, "relaysConfigured": 5,
+  "relaysConnected": 6, "relaysConfigured": 6, "boostOnlyConnected": 1,
   "relaysDown": [], "relaysWithoutSubscriptions": [], "subscriptions": 14,
   "subscriptionsByRelay": { "wss://relay.damus.io": 14, "wss://relay.primal.net": 14, "...": 14 } }
 ```
@@ -114,7 +115,8 @@ closed some of its subscriptions shows a lower count in `subscriptionsByRelay`
 (nostr-tools' own ping REQ is not counted). A down relay keeps its count, the
 subscriptions nostr-tools holds for its reconnect, so read it with `relaysDown`.
 
-`ok` is relay connectivity AND no unsubscribed relay — never freshness, for the
+`ok` is relay connectivity (`INDEX_BOOST_RELAYS` do not count: `boostOnlyConnected`)
+AND no unsubscribed relay — never freshness, for the
 reason above. It answers **HTTP 200 in every case on purpose**: Railway reads
 this route, and a 503 during a relay-side outage would restart-loop the
 container while the in-process watchdog was already recovering, throwing away

@@ -151,6 +151,14 @@ async function post(url, payload) {
   eq(bad.statusCode, 401, 'a request with the wrong key is refused');
   const health = await app.inject({ method: 'GET', url: '/health' });
   eq(health.statusCode, 200, 'health needs no key');
+  const okWith = async (h) => {
+    const probed = buildApi(db, { apiKey: API_KEY, piTtlHours: 168, piMissTtlHours: 1 }, async () => ({ relaysWithoutSubscriptions: [], ...h }));
+    const { ok } = (await probed.inject({ method: 'GET', url: '/health' })).json();
+    await probed.close();
+    return ok;
+  };
+  eq(await okWith({ relaysConnected: 2, boostOnlyConnected: 1 }), true, 'health is ok with one relay that serves every kind');
+  eq(await okWith({ relaysConnected: 1, boostOnlyConnected: 1 }), false, 'a relay that holds boost notes only does not make it ok');
 }
 
 // --- global feed bundle -----------------------------------------------------

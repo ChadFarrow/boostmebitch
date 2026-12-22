@@ -15,7 +15,7 @@
 //   import { register } from 'node:module';
 //   register('./e2e-resolve-hook.mjs', import.meta.url);
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path, { dirname } from 'node:path';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -37,4 +37,15 @@ export async function resolve(specifier, context, next) {
     return next(pathToFileURL(base).href, context);
   }
   return next(specifier, context);
+}
+
+/** Node strips types from a `.ts` file and knows no `.tsx`. `lib/nostr/discover.ts`
+ *  reaches one (`lib/format.tsx`), so TypeScript transpiles those, as Next does. */
+export async function load(url, context, next) {
+  if (!url.endsWith('.tsx')) return next(url, context);
+  const { default: ts } = await import('typescript');
+  const { outputText } = ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  });
+  return { format: 'module', source: outputText, shortCircuit: true };
 }

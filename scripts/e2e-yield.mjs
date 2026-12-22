@@ -165,9 +165,9 @@ await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` 
 
 
 // Every relay host the app can dial, from `lib/nostr/relays.ts` (DEFAULT_RELAYS,
-// PROFILE_RELAYS) and `lib/nostr/live-streams.ts` (LIVE_STREAM_RELAYS, and the
-// read-only LIVE_ANNOUNCEMENT_ONLY_RELAYS). Keep in
-// sync with those: a host missing here is a host this run is NOT hermetic
+// PROFILE_RELAYS), `lib/nostr/live-streams.ts` (LIVE_STREAM_RELAYS, and the
+// read-only LIVE_ANNOUNCEMENT_ONLY_RELAYS) and `lib/nostr/boost-relay.ts`
+// (BOOST_NOTE_RELAY, which the boost reads ask). Keep in sync with those: a host missing here is a host this run is NOT hermetic
 // against, and the symptom is a number quietly sourced from the public network.
 // The NIP-46 pair from `bunker.ts` is deliberately absent — nothing signs in.
 const RELAY_HOSTS = [
@@ -179,6 +179,7 @@ const RELAY_HOSTS = [
   'relay.zap.stream',
   'nostr.wine',
   'relay.wavlake.com',
+  'relay.onlyboosts.social',
 ];
 
 // Renderer RSS, which is the number that actually answers "how much".

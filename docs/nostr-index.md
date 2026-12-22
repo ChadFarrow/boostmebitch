@@ -87,8 +87,8 @@ relays were unreachable. That flag is read at the top of the loop on every later
 start, so the 180-day sweep never ran again and only a manual
 `delete from indexer_state` recovered it.
 
-An empty page now counts only when `connectedRelays().connected` is non-empty. A
-NON-empty page is its own evidence, which is why only the empty case is gated.
+An empty page now counts only when a relay that the page ASKED is connected (a
+boost-only relay, below, is not asked and does not count). A NON-empty page is its own evidence, which is why only the empty case is gated.
 This is the service's copy of the app's oldest rule, in
 [`nostr.md`](nostr.md): **never record an absence you did not reliably observe.**
 
@@ -365,6 +365,26 @@ tracked REQ is 100,590 bytes, under `MAX_REQ_BYTES`. So raising `PUBKEY_CHUNK`,
 axes. `check-indexer.mjs` drives a full-size index against a mock relay that
 enforces both limits (`startMockRelay(…, { maxSubsPerConnection,
 maxMessageBytes })`); the previous code fails it with 35 refusals.
+
+## One relay is asked for boost notes only
+
+`wss://relay.onlyboosts.social` (`BOOST_RELAYS`, `INDEX_BOOST_RELAYS`) gets the core
+group and nothing else (Chad, 2026-12-22; the app's half is in [`nostr.md`](nostr.md)).
+It refuses every other kind, so a tracked, reply or live REQ there could only be empty,
+and each would cost one of its subscription slots. It is one REQ on one more socket. Nearly
+all of its notes are on another relay too, so it adds next to nobody to `tracked_pubkeys`.
+
+**No backfill page goes there, on purpose.** The core REQ has no `since`, so every start
+replays its newest notes: 639 on 2026-12-22, about ten days. Of 948 of its notes sampled
+over 180 days, 4 were on no other relay. `relays` is therefore the list for every group
+and for backfill, and `allRelays` the list of sockets (`/health`, the watchdog, the core
+group). Pinned by `check-indexer.mjs`.
+
+**Its core REQ is a call of its own.** The relays of one `subscribeFilters` call share the
+ids they have seen, and nostr-tools notes an id before it checks the signature. So a broken
+copy that comes first hides every good one, and this app's boosts reach that relay first.
+`/health`'s `ok` does not count it either: with it alone the index gets no reply, profile,
+deletion or live event.
 
 ## A relay can CLOSE what it cannot afford, and it closes the same REQ again
 
