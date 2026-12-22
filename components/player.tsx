@@ -1443,8 +1443,9 @@ export function Player() {
     if (!el) return;
     if (!isPlaying) {
       // Paused already by a call or another app: a `pause()` here would keep the phone from
-      // starting it again after a call (./player/use-outside-pause).
-      if (!interrupted()) el.pause();
+      // starting it again after a call (./player/use-outside-pause). But one whose data is
+      // still to come is not paused (only Android's keeper was), and would start later.
+      if (!interrupted() || !el.paused) el.pause();
       if (isLiveRef.current) pausedLive.current = true;
       return;
     }

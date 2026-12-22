@@ -60,6 +60,9 @@ const CD_SIZE = 44 + CD * 600;
 const CD_HEAD = header(48_000, CD * 600, 2, 16);
 let up = true;
 let liveAsked = 0;
+/** The answers for this item wait until `letGo()`: a song whose data is still to come. */
+let held11 = null;
+const letGo = () => { const go = held11 ?? []; held11 = null; for (const fn of go) fn(); };
 const open = new Set();
 const host = createServer((req, res) => {
   if (!up) { req.socket.destroy(); return; }
@@ -67,6 +70,10 @@ const host = createServer((req, res) => {
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'range', 'access-control-expose-headers': 'content-range, content-length, accept-ranges' };
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
   if (path === '/text.wav') { res.writeHead(200, { ...cors, 'content-type': 'audio/mpeg' }); res.end('this is not audio '.repeat(4000)); return; }
+  if (held11 && req.url.includes('k=11')) { held11.push(() => answer(req, res, path, cors)); return; }
+  answer(req, res, path, cors);
+});
+function answer(req, res, path, cors) {
   open.add(req.socket);
   res.on('close', () => open.delete(req.socket));
   const live = path === '/live.wav';
@@ -99,7 +106,7 @@ const host = createServer((req, res) => {
   const timer = setInterval(pump, 200);
   pump();
   res.on('close', () => clearInterval(timer));
-});
+}
 await new Promise((r) => host.listen(Number(process.env.AUDIO_PORT ?? 4012), '127.0.0.1', r));
 const HOST = `http://127.0.0.1:${host.address().port}`;
 const lose = () => { up = false; for (const s of open) s.destroy(); open.clear(); };
@@ -382,6 +389,21 @@ if (section(6, 'The Android keeper neither holds the audio nor starts again')) {
   await js(`(HTMLMediaElement.prototype.pause.call(${KEEPER}), 1)`);
   await wait(800);
   t.equal('another app takes the audio from the keeper: paused', [(await state()).button, (await state()).lock, await js(WAITS)], ['Play', 'paused', false], await log());
+
+  // Between two songs the next one has no data yet: its play() waits, and only the keeper hears.
+  await openShow(ALBUM, { ua: ANDROID });
+  held11 = [];
+  await playAt(10);
+  await see(false);
+  t.ok('the next song is asked for and has no data yet', (await seconds(async () => held11.length > 0 && (await nowK()) === 11, 15000)) !== null && await js(`!${AU}.paused && ${AU}.readyState === 0`), await log());
+  await js(`(HTMLMediaElement.prototype.pause.call(${KEEPER}), 1)`);
+  await wait(500);
+  t.equal('another app takes the audio there: paused', await state(), PAUSED, await log());
+  letGo();
+  await wait(2500);
+  t.equal('…and the song does not start when its data comes', await state(), PAUSED, await log());
+  await js(`(HTMLMediaElement.prototype.play.call(${KEEPER}), 1)`);
+  t.ok('a call that ends there: the next song plays', (await untilSounds(8000)) && (await nowK()) === 11, await log());
 }
 
 // ---------------------------------------------------------------------------
