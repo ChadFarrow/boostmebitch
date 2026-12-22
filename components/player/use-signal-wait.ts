@@ -43,7 +43,7 @@ interface Wait {
   lastTryMs: number;
   nextTryMs: number;
   inFlight: boolean;
-  /** The last question got an answer. */
+  /** The last question got an answer (`continuesWait`: of the wait that goes on). */
   answered: boolean;
   /** Any question of this wait got none. */
   lost: boolean;
@@ -81,7 +81,7 @@ export function useSignalWait(args: Args) {
   const quietSince = useRef(0);
   const lastSeen = useRef(-1);
   /** The wait that ended last: see `continuesWait`. */
-  const lastWait = useRef<{ key: string | null; startedMs: number; endedMs: number; place: number } | null>(null);
+  const lastWait = useRef<{ key: string | null; startedMs: number; endedMs: number; place: number; lost: boolean } | null>(null);
 
   const keyNow = () => { const c = useApp.getState().current; return c ? epKey(c.episode) : null; };
 
@@ -92,7 +92,7 @@ export function useSignalWait(args: Args) {
     setShown(false);
     quietSince.current = Date.now();
     lastWait.current = how === 'sound'
-      ? { key: keyNow(), startedMs: w.startedMs, endedMs: Date.now(), place: useApp.getState().positionSec }
+      ? { key: keyNow(), startedMs: w.startedMs, endedMs: Date.now(), place: useApp.getState().positionSec, lost: w.lost }
       : null;
     logPlayback('signal.end', { how, ms: Date.now() - w.startedMs, tries: w.tries });
     useApp.getState().setSignalWait(false);
@@ -145,13 +145,13 @@ export function useSignalWait(args: Args) {
     const pressed = reason === 'press';
     const last = lastWait.current;
     const goesOn = !pressed && !!last && last.key === keyNow()
-      && continuesWait({ sinceEndMs: now - last.endedMs, playedSec: useApp.getState().positionSec - last.place });
+      && continuesWait({ sinceEndMs: now - last.endedMs, playedSec: useApp.getState().positionSec - last.place, lost: last.lost });
     // A quiet element may be a slow host's FIRST load: it gets `SIGNAL_RELOAD_GAP_MS`
     // from its last sign of life, as every later load does.
     const loadedAtMs = pressed ? now : reason === 'quiet' ? quietSince.current : 0;
     wait.current = {
       startedMs: goesOn ? last.startedMs : now, code, reloaded: false, reloadedAtMs: loadedAtMs, tries: 0, lastTryMs: 0,
-      nextTryMs: pressed ? now + SIGNAL_QUIET_MS : now, inFlight: false, answered: false, lost: false, sound: 0, clock: -1,
+      nextTryMs: pressed ? now + SIGNAL_QUIET_MS : now, inFlight: false, answered: goesOn, lost: false, sound: 0, clock: -1,
     };
     loadOnPlay.current = null;
     setShown(SAY_AFTER_MS[reason] === 0);

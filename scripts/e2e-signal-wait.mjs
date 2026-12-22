@@ -308,6 +308,12 @@ if (section(3, 'A dead file is handled at once: no 45 s of silence')) {
   const told = await seconds(() => js(`/Episode not found/.test(${BAR})`), 20000);
   t.ok('a 404 with nothing after it says so within 4 s', told !== null && told < 4, `${told} s; ${await js(BAR)}`);
   t.equal('…and never said it waits', await js(`(localStorage.getItem('bmb:plog:device') ?? '').includes('signal.shown')`), false);
+  t.equal('…and the button reads Play', await wantsPlay(), false);
+  // The file is known gone now: a press loads it once, and must not wait for a signal.
+  await press();
+  await wait(6000);
+  t.equal('Play on a file known gone: no wait, the same words, and Play again',
+    [await js(WAITS), await js(`/Episode not found/.test(${BAR})`), await wantsPlay()], [false, true, false], await log());
   await openShow(ALBUM_GUID);
   await tapRow(12);
   const next = await seconds(async () => (await nowK()) === 13, 20000);
@@ -620,6 +626,23 @@ if (section(16, 'A slow file that still downloads is not loaded again')) {
   await wait(24000);
   t.ok('a link slower than the file still plays, with gaps', (await nowK()) === 4 && (await at()) > 4, `at ${await at()}`);
   t.equal('…and is never loaded again', asked.slice(from2).filter((a) => a.k === 4 && a.head).length, 1);
+}
+
+// ---------------------------------------------------------------------------
+if (section(17, 'A signal that comes and goes: a second loss gets a wait of its own')) {
+  await openShow(SHOW_GUID);
+  await playAt(0, 300);
+  lose();
+  t.ok('it waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
+  await wait(28000);
+  back();
+  t.ok('the signal is back late, and it goes on', (await seconds(() => js(`!${WAITS}`), 15000)) !== null, await log());
+  lose(); // with less than 5 s played since
+  t.ok('it waits again', (await seconds(() => js(WAITS), 15000)) !== null, await log());
+  await wait(20000);
+  t.equal('…and does not give up on the clock of the first loss', [await wantsPlay(), await js(WAITS)], [true, true], await log());
+  back();
+  t.ok('it goes on once more', await untilSounds(15000), await log());
 }
 
 t.equal('no uncaught page errors', pageErrors, []);

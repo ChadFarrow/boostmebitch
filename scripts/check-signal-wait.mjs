@@ -75,9 +75,10 @@ eq('a second quiet load gets twice as long', P({ code: null, played: true, reloa
 eq('…and then loads again', P({ code: null, played: true, reloaded: true, sinceReloadMs: SIGNAL_RELOAD_GAP_MS * 2 }), 'reload');
 
 console.log('\nA file that breaks at the same second does not get 45 s again and again');
-eq('half a second of sound, then broken again: the same wait', continuesWait({ sinceEndMs: 700, playedSec: 0.5 }), true);
-eq('a listener who heard 6 s: a new wait', continuesWait({ sinceEndMs: 6000, playedSec: 6 }), false);
-eq('back at the same place a minute later: a new wait', continuesWait({ sinceEndMs: 60_000, playedSec: 0 }), false);
+eq('half a second of sound, then broken again: the same wait', continuesWait({ sinceEndMs: 700, playedSec: 0.5, lost: false }), true);
+eq('a listener who heard 6 s: a new wait', continuesWait({ sinceEndMs: 6000, playedSec: 6, lost: false }), false);
+eq('back at the same place a minute later: a new wait', continuesWait({ sinceEndMs: 60_000, playedSec: 0, lost: false }), false);
+eq('the signal was gone in the last one, and goes again: a new wait', continuesWait({ sinceEndMs: 700, playedSec: 0.5, lost: true }), false);
 
 console.log('\nNo tight loop');
 const tries = [];

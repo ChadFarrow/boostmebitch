@@ -54,10 +54,12 @@ const SAME_WAIT_SEC = 5;
 /**
  * Whether a wait that starts now goes on from the last one, on ITS clock. A file that
  * breaks at the same second each time gives half a second of sound per load, which ends
- * a wait: with a fresh 45 s each time it would never stop.
+ * a wait: with a fresh 45 s each time it would never stop. Not when a question of the
+ * last wait got no answer (`lost`): that signal comes and goes, and a second loss gets
+ * its own 45 s.
  */
-export function continuesWait(s: { sinceEndMs: number; playedSec: number }): boolean {
-  return s.sinceEndMs < SAME_WAIT_MS && Math.abs(s.playedSec) < SAME_WAIT_SEC;
+export function continuesWait(s: { sinceEndMs: number; playedSec: number; lost: boolean }): boolean {
+  return !s.lost && s.sinceEndMs < SAME_WAIT_MS && Math.abs(s.playedSec) < SAME_WAIT_SEC;
 }
 
 /** `HTMLMediaElement.HAVE_FUTURE_DATA`: below it the element cannot play on. */
