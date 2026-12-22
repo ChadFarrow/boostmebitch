@@ -1331,10 +1331,10 @@ const PARTS = {
     t.equal('the box is there, ticked, and both answers are written under it', [await js(`${TICK}?.checked`), await js(`/^Post a starter Nostr profile/.test(${TICK}?.closest('label')?.textContent) && /On: .*Off: nothing goes out/.test(${NOTE}.textContent)`)], [true, true]);
     t.ok('...the label is a target of 24 px or more', await js(`${TICK}.closest('label').getBoundingClientRect().height >= 24`));
     /** A picture in each theme; the sign-up goes on where it is. */
-    const both = async (name, what) => {
-      await shoot(name, what, '[data-starter-profile-note]');
+    const both = async (name, what, target = '[data-starter-profile-note]') => {
+      await shoot(name, what, target);
       await js(`(() => { document.documentElement.dataset.theme = 'light'; return 1; })()`);
-      await shoot(`${name}-light`, what, '[data-starter-profile-note]');
+      await shoot(`${name}-light`, what, target);
       await js(`(() => { delete document.documentElement.dataset.theme; return 1; })()`);
     };
     if (SHOTS) await both('google-create', 'The box "Post a starter Nostr profile", ticked at first, with both answers');
@@ -1397,11 +1397,11 @@ const PARTS = {
     const RESTORE = buttonWith('/^Restore from Nostr$/', DIALOG);
     if (!(await js(`!!${RESTORE}`))) { await waitFor(PICK, 8000); await click(PICK); await waitFor(RESTORE, 8000); }
     t.ok('disconnected: the form says what Restore opens', await waitFor(`!!${DIALOG}?.querySelector('[data-spark-restore-note]')`, 3000));
-    if (SHOTS) await shoot('google-restore-form', 'The form of an account made here: what Restore opens when Nostr has no backup', '[data-spark-restore-note]');
+    if (SHOTS) await both('google-restore-form', 'The form of an account made here: what Restore opens when Nostr has no backup', '[data-spark-restore-note]');
     const before = await js('window.__sparkOpened ?? 0'); await click(RESTORE);
     t.ok('Restore with no backup on Nostr opens the wallet of the key', await waitFor(`window.__sparkOpened > ${before}`, 15000));
     t.ok('...the window says which wallet it is', await waitFor(`!!${DIALOG}?.querySelector('[data-spark-key-note]')`, 5000));
-    if (SHOTS) await shoot('google-restored', 'After Restore with no backup: the window says that this is the wallet of the key', '[data-spark-key-note]');
+    if (SHOTS) await both('google-restored', 'After Restore with no backup: the window says that this is the wallet of the key', '[data-spark-key-note]');
     await quiet(3000);
     t.equal('...and nothing goes to Nostr', kinds(), []);
     await click(`${DIALOG}?.querySelector('[aria-label="Close"]')`); await wait(500);
@@ -1514,6 +1514,9 @@ const PARTS = {
       await click(`${DIALOG}?.querySelector('[data-wallet-row="settings"]')`); await waitFor(buttonWith('/^Disconnect$/', DIALOG), 8000);
       await click(buttonWith('/^Disconnect$/', DIALOG)); await wait(600);
       await shoot(`spark-disconnect${sfx}`, 'Disconnect of a wallet with no known backup asks first', null);
+      await click(buttonWith('/^Cancel$/')); await wait(400); await click(`${DIALOG}?.querySelector('[data-wallet-back]')`); await wait(400);
+      await click(buttonWith('/^Switch wallet →$/', DIALOG)); await wait(600);
+      await shoot(`spark-switch${sfx}`, '"Switch wallet" with a wallet with no known backup asks first', null);
       newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
       await go('/listen'); await openPosting(); await quiet(2500); await click(SPARK.row); await wait(400);
       await shoot(`spark-no-wallet${sfx}`, 'Off with no Spark wallet open on this device', ROW);
