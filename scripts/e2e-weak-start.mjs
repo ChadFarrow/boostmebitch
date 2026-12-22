@@ -1,0 +1,384 @@
+// Opens the app on a weak signal, in a real browser, on a production build: how long
+// until the player bar can be used, and that a page the phone saved is never broken by a
+// new deploy (app/sw.js/route.ts, `openPage`; docs/downloads.md, "A slow network").
+//
+//   npm run build && npm run e2e:server -- start -p 4310 -H 127.0.0.1
+//   APP_URL=http://127.0.0.1:4310 npm run e2e:weakstart            # add --headed to watch
+//   npm run e2e:weakstart -- --only=slow,deploy
+//   SW_FILE=<an older /sw.js> npm run e2e:weakstart -- --only=slow  # that worker's times
+//
+// WHY. Chad, 2026-12-22, on his iPhone: "I can't easily pick items back up, the app just
+// closes." A weak signal does not fail a request, it lets it hang, and the worker's saved
+// page opened only on a failure. `e2e:layout` section 8 and `e2e:downloads` section 11 cut
+// the network; nothing slowed it.
+//
+// THE HARD CASE IS THE DEPLOY, and a check of the start alone does not see it: a saved
+// page starts well and then asks for a part (an episode's page, BOOST) that the server
+// dropped with the old deploy. So the deploy cases ask for every part under the saved page.
+//
+// `scripts/weak-net.mjs` is the signal and the deploys. Each case has its own proxy, so its
+// own origin, worker, caches and storage; cases run four at a time in one browser.
+import { existsSync, readFileSync } from 'node:fs';
+import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { weakNet } from './weak-net.mjs';
+
+const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
+await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Run \`npm run build\`, then \`npm run e2e:server -- start\`.`);
+if (!existsSync(new URL('../.next/BUILD_ID', import.meta.url))) {
+  console.error('No production build in .next: the worker is not registered in dev.');
+  process.exit(1);
+}
+const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7).split(',');
+const sw = process.env.SW_FILE ? readFileSync(process.env.SW_FILE, 'utf8') : null;
+
+/** The worker's own limit, and the most a start may take: the limit and a page load. */
+const LIMIT = 3000;
+const USABLE = 5000;
+
+// ---- what the listener left behind ---------------------------------------------------
+const PODCAST = { id: 990002, podcastGuid: 'e2e-weak-show', title: 'Weak show', url: 'https://feeds.e2e.invalid/weak.xml' };
+const item = (k) => ({
+  episode: {
+    id: 990010 + k, feedId: PODCAST.id, guid: `weak-${k}`, title: `Weak episode ${k}`, duration: 20,
+    enclosureUrl: `https://media.e2e.invalid/weak-${k}.wav`, enclosureType: 'audio/wav', datePublished: 1700000000,
+  },
+  podcast: PODCAST,
+});
+const AUDIO = item(0).episode.enclosureUrl;
+const PLAY = `[...document.querySelectorAll('${MINI_BAR} button')].find((b) => /^(play|resume)/i.test(b.getAttribute('aria-label') ?? ''))`;
+/** Runs before the page's own code: the last item, Up Next, and the time the player bar can be used. */
+const SEED = `${SEEN_WHATS_NEW}
+try {
+  localStorage.setItem('bmb:now_playing', ${JSON.stringify(JSON.stringify(item(0)))});
+  localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify([item(1), item(2)]))});
+} catch {}
+window.__bar = null;
+new MutationObserver((_, o) => {
+  if (!${PLAY}) return;
+  window.__bar = Math.round(performance.now());
+  o.disconnect();
+}).observe(document, { childList: true, subtree: true, attributes: true });`;
+/** Puts the last item on the device, as a finished download: 20 s of silence. */
+const PLANT_DOWNLOAD = `(async () => {
+  const n = 8000 * 2 * 20;
+  const b = new DataView(new ArrayBuffer(44 + n));
+  const s = (o, text) => [...text].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+  s(0, 'RIFF'); b.setUint32(4, 36 + n, true); s(8, 'WAVEfmt '); b.setUint32(16, 16, true);
+  b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, 8000, true); b.setUint32(28, 16000, true);
+  b.setUint16(32, 2, true); b.setUint16(34, 16, true); s(36, 'data'); b.setUint32(40, n, true);
+  await (await caches.open('bmb-downloads-v1')).put(${JSON.stringify(AUDIO)},
+    new Response(new Blob([b], { type: 'audio/wav' }), { headers: { 'content-type': 'audio/wav' } }));
+  return new Promise((done) => {
+    const q = indexedDB.open('BmbDownloadsDB');
+    q.onerror = () => done('open failed');
+    q.onsuccess = () => {
+      const tx = q.result.transaction('downloads', 'readwrite');
+      tx.objectStore('downloads').put({ key: ${JSON.stringify(AUDIO)}, enclosureUrl: ${JSON.stringify(AUDIO)},
+        enclosureType: 'audio/wav', sizeBytes: 44 + n, createdAt: Date.now(), itemGuid: 'weak-0',
+        title: 'Weak episode 0', feedTitle: 'Weak show', feedMedium: 'podcast' });
+      tx.oncomplete = () => { q.result.close(); done('ok'); };
+    };
+  });
+})()`;
+
+// ---- the build, as its worker names it --------------------------------------------------
+const source = await (await fetch(`${APP}/sw.js`)).text();
+const VERSION = /const VERSION = "([^"]+)"/.exec(source)[1];
+const PARTS = JSON.parse(/const PARTS = (\[.*\]);/.exec(source)?.[1] ?? '[]');
+/** The addresses of the parts in deploy `n` (scripts/weak-net.mjs). */
+const partsOf = (n) => (n ? PARTS.map((p) => p.replace('/chunks/', `/chunk${n}/`).replace('/css/', `/cs${n}/`)) : PARTS);
+const versionOf = (n) => (n ? `${VERSION}-d${n}` : VERSION);
+
+/** The worker's caches: per build, its files, its saved pages (they have a stamp; an icon has none), and when '/' was saved. */
+const HELD = `(async () => {
+  const out = {};
+  for (const n of await caches.keys()) {
+    const m = /^bmb-sw-(static|pages)-(.*)$/.exec(n);
+    if (!m) continue;
+    const c = await caches.open(n);
+    const o = (out[m[2]] ??= { files: 0, pages: 0, at: 0 });
+    const keys = await c.keys();
+    if (m[1] === 'static') { o.files = keys.length; continue; }
+    for (const k of keys) {
+      const at = Number((await c.match(k)).headers.get('x-bmb-saved-at') ?? 0);
+      if (at) o.pages++;
+      if (new URL(k.url).pathname === '/') o.at = at;
+    }
+  }
+  return out;
+})()`;
+/** How many of these files does the page NOT get? */
+const gone = (files) => `Promise.all(${JSON.stringify(files)}.map((p) => fetch(p).then((r) => (r.ok ? 0 : 1), () => 1)))
+  .then((a) => a.reduce((x, y) => x + y, 0))`;
+
+// ---- one phone ---------------------------------------------------------------------------
+const t = checker();
+const chrome = await launchChrome({ name: 'weakstart', autoplay: true, args: ['--window-size=390,844', '--disable-gpu'] });
+
+async function phone() {
+  const net = await weakNet(APP, { sw });
+  const errors = [];
+  const newTab = async () => {
+    const tab = await chrome.openTab();
+    tab.on((m) => {
+      if (m.method === 'Runtime.exceptionThrown') errors.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 200));
+    });
+    await tab.send('Page.enable');
+    await tab.send('Runtime.enable');
+    await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: SEED });
+    return tab;
+  };
+  const tab = await newTab();
+  /** Opens `path` as a launch does, and answers what the listener met, or null after `ms`. */
+  const open = async (path = '/', { ms = 45000, on = tab } = {}) => {
+    // A navigation that hangs keeps the old document, whose bar is up: mark it.
+    await on.js('window.__old = true; 1');
+    const t0 = Date.now();
+    on.send('Page.navigate', { url: net.url + path }).catch(() => {});
+    while (Date.now() - t0 < ms) {
+      const got = await Promise.race([wait(1000), on.js(`window.__old || window.__bar === null ? null : {
+        bar: window.__bar,
+        first: Math.round(performance.getEntriesByType('navigation')[0].responseStart),
+        deploy: /static\\/chunk([s\\d])\\//.exec(document.documentElement.outerHTML)?.[1].replace('s', '0'),
+        log: JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').filter((l) => / load /.test(l)).at(-1) ?? '',
+      }`)]);
+      // From the log and not from the mark on <html>: React drops the mark when it draws a page again.
+      if (got) return { ...got, saved: / from=saved /.test(got.log) };
+      await wait(100);
+    }
+    return null;
+  };
+  const held = (on = tab) => on.js(HELD);
+  /** Waits until the worker of deploy `n` holds its nine pages. Chrome asks for a new worker
+   *  about 2 s after a load, but 14 s with ten origins' workers in one browser (measured). */
+  const ready = async (n = 0, on = tab) => {
+    for (let i = 0; i < 240; i++) {
+      if ((await held(on))?.[versionOf(n)]?.pages === 9) return true;
+      await wait(250);
+    }
+    return false;
+  };
+  /** A first visit, until the worker is in control and holds its pages. */
+  const install = async () => {
+    await open();
+    const ok = await tab.until('navigator.serviceWorker.ready.then(() => !!navigator.serviceWorker.controller)', 20000) && await ready();
+    if (!ok) throw new Error(`the worker did not install: ${JSON.stringify(await held())}`);
+  };
+  /** What a navigation showed, without a bar's time: [from the saved page, deploy]. */
+  const shown = async (path, opts) => { const r = await open(path, opts); return [r?.saved, r?.deploy]; };
+  return { net, tab, newTab, open, shown, held, ready, install, errors };
+}
+
+const times = [];
+const row = (label, r) => times.push(`${label.padEnd(36)}${r
+  ? `${String(r.bar).padStart(6)} ms, first byte ${String(r.first).padStart(6)} ms, ${r.saved ? 'the saved page' : 'the network'}`
+  : ' never (45 s)'}`);
+
+const cases = [];
+const add = (group, label, run) => { if (!only || only.includes(group)) cases.push({ label, run }); };
+
+// ---- the start, on each signal, with and without a new deploy ------------------------------
+const SIGNALS = [['good network', 'good'], ['3 s', 3000], ['10 s', 10000], ['30 s', 30000], ['no answer', 'never'], ['no network', 'cut']];
+for (const n of [0, 1]) for (const [name, signal] of SIGNALS) {
+  add(n ? 'deploy' : 'slow', `${name}${n ? ', new deploy' : ''}`, async (label, p) => {
+    await p.install();
+    if (!n) t.equal(`${label}: a download is on the device`, await p.tab.js(PLANT_DOWNLOAD), 'ok');
+    const before = (await p.held())[VERSION].at;
+    p.net.deploy(n);
+    p.net.signal = signal;
+    const r = await p.open();
+    row(label, r);
+    if (sw) return; // an older worker: its times only
+    const saved = signal !== 'good';
+    t.ok(`${label}: the player bar can be used in ${USABLE / 1000} s`, r && r.bar < USABLE, JSON.stringify(r));
+    t.equal(`${label}: ${saved ? 'the saved page opens' : 'the newest page opens, from the network'}`, [r?.saved, r?.deploy], [saved, saved ? '0' : String(n)]);
+    if (saved && signal !== 'cut') t.ok(`${label}: not before the limit`, r?.first >= LIMIT - 50, String(r?.first));
+    const ms = Number(new RegExp(`^\\S+ load .* from=${saved ? 'saved' : 'network'} ms=(\\d+)$`).exec(r?.log ?? '')?.[1] ?? NaN);
+    t.ok(`${label}: the log says where the page came from, and when`, Math.abs(ms - r?.first) < 3, r?.log);
+    t.ok(`${label}: the bar has the last item`, await p.tab.until(`document.querySelector('${MINI_BAR}')?.textContent.includes('Weak episode 0')`, 3000));
+
+    if (!n) {
+      // Play from the device, with the signal still as weak as it was. In front, or Chrome
+      // holds the audio of a tab nobody has looked at.
+      await p.tab.send('Page.bringToFront');
+      await p.tab.tap(PLAY);
+      t.ok(`${label}: the downloaded item plays`, await p.tab.until(`(() => { const a = document.querySelector('audio');
+        return !!a && a.src.startsWith('blob:') && !a.paused && a.currentTime > 0.2; })()`, 8000),
+      await p.tab.js(`(() => { const a = document.querySelector('audio'); return JSON.stringify({ src: a?.src, paused: a?.paused, at: a?.currentTime }); })()`));
+      await p.tab.js(`document.querySelector('audio').pause(); 1`);
+      if (typeof signal === 'number') {
+        t.ok(`${label}: the late answer refreshed the saved page`,
+          await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(VERSION)}].at > ${before})`, signal + 8000));
+      }
+      return;
+    }
+    if (!saved) return;
+    // THE CASE THIS FILE IS FOR: the server has dropped the old deploy's files.
+    p.net.signal = 'good';
+    t.equal(`${label}: the server has no file of the old deploy`, (await fetch(p.net.url + PARTS[0])).status, 404);
+    t.equal(`${label}: every part of the saved page is still here`, await p.tab.js(gone(partsOf(0))), 0);
+    t.equal(`${label}: the next good start opens the new deploy`, await p.shown(), [false, '1']);
+    t.ok(`${label}: ...and its worker saves the new pages`, await p.ready(1));
+    p.net.signal = 'never';
+    t.equal(`${label}: ...which open on the next slow start`, await p.shown(), [true, '1']);
+    p.net.signal = 'good';
+    t.equal(`${label}: ...with every part`, await p.tab.js(gone(partsOf(1))), 0);
+  });
+}
+
+// ---- the orders that could break it ---------------------------------------------------------
+add('orders', 'a page in time, its new files not', async (label, p) => {
+  await p.install();
+  p.net.deploy(1);
+  p.net.signal = 2000; // the page at 2 s, its files at 4 s or later
+  const r = await p.open();
+  row(label, r);
+  t.equal(`${label}: the saved page opens at the limit`, [r?.saved, r?.deploy, r?.bar < USABLE], [true, '0', true]);
+});
+add('orders', 'a deploy that keeps its file names', async (label, p) => {
+  await p.install();
+  p.net.deploy(1, { dpl: true });
+  const from = p.net.log.length;
+  await p.open();
+  t.ok(`${label}: its worker saves its pages`, await p.ready(1));
+  t.equal(`${label}: no file is downloaded again`, p.net.log.slice(from).filter((l) => /_next\/static\/(chunks|css)/.test(l.path)).length, 0);
+});
+add('orders', 'the new worker loses the signal', async (label, p) => {
+  await p.install();
+  p.net.deploy(1);
+  p.net.block = new RegExp(partsOf(1)[0]); // one part never comes, so no page of it is whole
+  await p.open();
+  const active = await p.tab.until(`navigator.serviceWorker.getRegistration().then((r) => !!r.active && !r.installing && !r.waiting)
+    .then(async (ok) => { const h = await ${HELD}; return ok && ${JSON.stringify(versionOf(1))} in h; })`, 15000);
+  t.ok(`${label}: the new worker is active and has no page`, active && !(await p.held())[versionOf(1)].pages, JSON.stringify(await p.held()));
+  p.net.signal = 'never';
+  t.equal(`${label}: the page of the build before opens`, await p.shown(), [true, '0']);
+  p.net.block = null;
+  p.net.signal = 'good';
+  t.equal(`${label}: ...with every part`, await p.tab.js(gone(partsOf(0))), 0);
+  await p.open();
+  t.ok(`${label}: a good start saves the new page`, await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(versionOf(1))}].at > 0)`, 10000));
+  p.net.signal = 'never';
+  t.equal(`${label}: ...which opens on the next slow start`, await p.shown(), [true, '1']);
+});
+add('orders', 'two deploys, then a rollback', async (label, p) => {
+  await p.install();
+  for (const n of [1, 2]) {
+    p.net.deploy(n);
+    await p.open();
+    t.ok(`${label}: deploy ${n} is saved`, await p.ready(n));
+    await wait(700);
+  }
+  await p.tab.until(`${HELD}.then((h) => Object.keys(h).length === 2)`, 10000); // the sweep is the activation's
+  t.equal(`${label}: this build and the one before are kept, no more`, Object.keys(await p.held()).sort(), [versionOf(1), versionOf(2)]);
+  p.net.signal = 'cut';
+  t.equal(`${label}: with no network the newest opens`, await p.shown(), [true, '2']);
+  p.net.signal = 'good';
+  p.net.deploy(1);
+  const at = Date.now();
+  await p.open();
+  t.ok(`${label}: back to deploy 1, its page is saved again`, await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(versionOf(1))}]?.at > ${at})`, 15000));
+  await wait(700);
+  p.net.signal = 'never';
+  t.equal(`${label}: ...and opens on a slow start`, await p.shown(), [true, '1']);
+});
+add('orders', 'two tabs', async (label, p) => {
+  await p.install();
+  await p.open();
+  const two = await p.newTab();
+  await two.send('Page.navigate', { url: `${p.net.url}/privacy` });
+  p.net.deploy(1);
+  p.net.signal = 3500;
+  t.equal(`${label}: the second one opens the saved page`, await p.shown('/', { on: two }), [true, '0']);
+  p.net.signal = 'good';
+  t.equal(`${label}: ...then the new deploy`, await p.shown('/', { on: two }), [false, '1']);
+  t.ok(`${label}: the new worker takes both`, await p.ready(1, two));
+  await wait(700);
+  t.equal(`${label}: the first one, still on the old deploy, has every part`, await p.tab.js(gone(partsOf(0))), 0);
+});
+add('orders', 'no saved page', async (label, p) => {
+  p.net.signal = 1000;
+  t.equal(`${label}: a first visit waits for the network`, (await p.open())?.saved, false);
+  p.net.signal = 'good';
+  await p.install();
+  await p.tab.js(`(async () => { for (const n of await caches.keys()) if (n.startsWith('bmb-sw-')) await caches.delete(n); return 1; })()`);
+  p.net.signal = 4000;
+  const r = await p.open();
+  t.equal(`${label}: with the caches gone, a start waits for the network, as before`, [r?.saved, r?.first >= 4000], [false, true]);
+});
+add('orders', 'a page saved 8 days ago', async (label, p) => {
+  await p.install();
+  await p.tab.js(`(async () => {
+    for (const n of await caches.keys()) {
+      if (!n.startsWith('bmb-sw-pages-')) continue;
+      const c = await caches.open(n);
+      for (const k of await c.keys()) {
+        const r = await c.match(k);
+        const h = new Headers(r.headers);
+        h.set('x-bmb-saved-at', String(Date.now() - 8 * 864e5));
+        await c.put(k, new Response(await r.text(), { headers: h }));
+      }
+    }
+    return 1; })()`);
+  p.net.signal = 4500;
+  // With a query, so that the answer does not save the page again.
+  const r = await p.open('/?podcast=e2e-weak-none');
+  t.equal(`${label}: too old for a slow network`, [r?.saved, r?.first >= 4500], [false, true]);
+  p.net.signal = 'cut';
+  t.equal(`${label}: ...but it opens with no network`, (await p.open())?.saved, true);
+});
+add('links', 'a deep link', async (label, p) => {
+  await p.install();
+  p.net.signal = 'never';
+  const list = await p.open('/music/saved?list=music&split=feeds', { ms: 9000 });
+  t.equal(`${label}: the saved page of its own path opens, on the list it names`,
+    [list?.saved, ...await p.tab.js(`[location.pathname + location.search, !!document.querySelector('[data-saved-list]')]`)],
+    [true, '/music/saved?list=music&split=feeds', true]);
+  // The saved copy is of the bare path, so React finds another list than the server drew
+  // (#418) and draws the page again. As with no network before this file existed.
+  t.ok(`${label}: ...drawn again by React, once`, p.errors.length <= 1 && p.errors.every((e) => e.includes('#418')), JSON.stringify(p.errors));
+  p.errors.length = 0;
+  // Read from the navigation: the app itself may move the address after the start.
+  const show = await p.open('/?podcast=e2e-weak-show', { ms: 9000 });
+  t.equal(`${label}: a show link opens the saved page, and keeps the show`,
+    [show?.saved, await p.tab.js(`performance.getEntriesByType('navigation')[0].name.endsWith('?podcast=e2e-weak-show')`)], [true, true]);
+});
+add('links', 'a sign-in return and other pages', async (label, p) => {
+  await p.install();
+  p.net.signal = 4500;
+  for (const path of ['/amber-callback#r=0123456789abcdef0123456789abcdef;event=%7B%7D', '/privacy', '/listen']) {
+    const name = path.split('#')[0];
+    await p.tab.js('window.__old = true; 1');
+    p.tab.send('Page.navigate', { url: p.net.url + path }).catch(() => {});
+    await wait(3700);
+    const waits = await Promise.race([p.tab.js('window.__old === true'), wait(400).then(() => true)]);
+    const came = await p.tab.until(`!window.__old && location.pathname === ${JSON.stringify(name)} && !document.documentElement.hasAttribute('data-saved-page')`, 8000);
+    t.equal(`${label}: ${name} waits for its own page, never the home page`, [waits, came], [true, true]);
+  }
+  t.equal(`${label}: none of them is saved`, await p.tab.js(`(async () => {
+    for (const n of await caches.keys()) {
+      if (!n.startsWith('bmb-sw-pages-')) continue;
+      for (const k of await (await caches.open(n)).keys()) if (/amber|privacy|listen/.test(k.url)) return k.url;
+    }
+    return 'none'; })()`), 'none');
+});
+
+// ---- run ----------------------------------------------------------------------------------------
+if (!sw && !only) {
+  t.ok('the worker names its build and the parts that load later', PARTS.length > 20 && /const NEXT_BUILD = "[^"]+"/.test(source), `${PARTS.length} parts`);
+  const sizes = await Promise.all(PARTS.map(async (u) => (await (await fetch(APP + u)).arrayBuffer()).byteLength));
+  const total = sizes.reduce((a, b) => a + b, 0);
+  t.ok('...and they are small: 700 kB before compression', total < 700_000, `${total} bytes. Add what grew to TOO_BIG in app/sw.js/route.ts.`);
+}
+const queue = cases[Symbol.iterator]();
+await Promise.all(Array.from({ length: 4 }, async () => {
+  for (const c of queue) {
+    const p = await phone();
+    await c.run(c.label, p).catch((e) => t.fail(`${c.label}: the case ran to its end`, String(e?.stack ?? e).slice(0, 400)));
+    if (!sw) t.equal(`${c.label}: no error in the page`, p.errors, []);
+    p.net.close();
+  }
+}));
+if (times.length) console.log(`\nFrom open to a usable player bar:\n  ${times.join('\n  ')}`);
+console.log(t.fails ? `\n${t.fails} of ${t.count} weak-start check(s) FAILED.` : `\nAll ${t.count} weak-start checks passed.`);
+await exit(t.fails ? 1 : 0);

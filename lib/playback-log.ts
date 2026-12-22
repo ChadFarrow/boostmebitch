@@ -136,8 +136,9 @@ export function watchMediaElement(el: HTMLMediaElement, tag: 'a' | 'v'): () => v
 let loadLogged = false;
 
 /**
- * Logs the page's own lifecycle: the load (and whether the browser DISCARDED
- * the page before it — Chromium's `document.wasDiscarded`), visibility,
+ * Logs the page's own lifecycle: the load (whether the browser DISCARDED the
+ * page before it — Chromium's `document.wasDiscarded` — and whether this one is
+ * the network's or the saved one, and after how many ms), visibility,
  * `pagehide`, `freeze`/`resume`, and the network. Returns the cleanup.
  *
  * The `load` line is written once per document, so a Fast Refresh re-running
@@ -153,6 +154,10 @@ export function startPlaybackLog(): () => void {
       nav: nav?.type,
       discarded: (document as Document & { wasDiscarded?: boolean }).wasDiscarded,
       vis: document.visibilityState,
+      // Where the page came from, and the ms from the start to its first byte.
+      // The worker marks a page it opened from its cache (app/sw.js/route.ts).
+      from: document.documentElement.hasAttribute('data-saved-page') ? 'saved' : 'network',
+      ms: nav && Math.round(nav.responseStart),
     });
   }
   const onVis = () => logPlayback('vis', { state: document.visibilityState });

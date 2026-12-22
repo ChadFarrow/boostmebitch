@@ -770,17 +770,17 @@ reason: Next emits hashed bundle URLs that change every build, so a stale cache
 would silently break the app for installed users. **That argument is against
 precaching.** Three rules make the failure it describes impossible:
 
-1. **A document is network-first.** Fetch it; on success serve it and keep a
-   copy; use the cache **only when the fetch rejects**. A reader with a
-   connection is never served a stale document, so a stale document can never
-   reference dead chunk hashes while online.
+1. **A document is network-first.** Fetch it and serve it; use the cache only
+   when the fetch rejects, or, for the nine saved pages alone, when the network
+   is too slow ("A slow network" below). A page enters the cache only WITH every
+   file it needs, so a saved page can never ask for a dead chunk.
 2. **`/_next/static/*` is cache-first, and that is safe by construction.** Those
    URLs are content-hashed — a given URL's bytes never change — so a cached copy
    cannot go stale. This is what makes rule 1 work offline: the last document's
    chunks are still there.
 3. **The cache names carry the build id** (`bmb-sw-static-<id>`,
-   `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache that is
-   not the current build's.
+   `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache but those
+   of the current build and of the one before it.
 
 **NINE documents are precached, and the exception is what makes rule 1 usable.**
 `install` precaches `/`, `/downloads`, (since layout E) `/favorites`, (since
@@ -834,10 +834,59 @@ a request the worker never cached. **`e2e:downloads` §11 still emulates on the
 page only**, so its offline checks may be answered by the live server; it was
 not changed here.
 
-It does not weaken network-first. Both are still fetched fresh on every load
-that has a connection, and the precached copy is only ever reached when the
-fetch rejects. It cannot go stale across a deploy either, because `PAGES` carries the
-build id: a new worker precaches its own `/` and `activate` deletes the old one.
+It does not weaken network-first. Each is still fetched fresh on every load, and
+the saved copy opens only when that fetch rejects or is too slow.
+
+### A slow network: 3 s, then the saved page (2026-12-22)
+
+Chad, on his iPhone: *"I can't easily pick items back up, the app just closes"*,
+*"Or having a poor cell connection?"*, *"With the pwa mainly"*. A weak signal does
+not reject a request, it lets it hang, and the saved page opened only on a
+rejection. Measured on a production build, from the open to a usable player bar:
+
+| First byte after | Before | After | Before, new deploy | After, new deploy |
+| --- | --- | --- | --- | --- |
+| good network | 0.1 s | 0.1 s | 0.2 s | 0.2 s |
+| 3 s | 3.1 s | 3.1 s | 42 s | 3.1 s |
+| 10 s | 10.1 s | 3.1 s | not in 75 s | 3.1 s |
+| 30 s | 30.1 s | 3.1 s | not measured | 3.1 s |
+| no answer | not in 75 s | 3.1 s | not in 75 s | 3.1 s |
+| no network | 0.1 s | 0.1 s | 0.1 s | 0.1 s |
+
+`openPage` in `app/sw.js/route.ts` is the whole of it:
+
+- **One clock of 3 s (`LIMIT_MS`) runs from the start and covers the page AND its
+  files.** On a good network the live sites answer in 0.16–0.27 s, in 0.9–1.8 s
+  when the server function is cold (which the first start after a deploy meets),
+  and the files take 0.3 s more. 3 s is above the slowest sum, so a good network
+  always wins and the newest version opens, as before.
+- **The answer that comes too late is saved** for the next start, for up to 60 s
+  (`LATE_MS`). The end is needed: a `waitUntil` that never settles holds back the
+  next worker's activation in Chromium.
+- **A page is saved only whole: files first, document last.** "Whole" includes the
+  parts that `import()` loads later, an episode's page or the BOOST window, which
+  no page names. The route reads them from `react-loadable-manifest.json` (`PARTS`,
+  42 files, 179 kB compressed; the Spark SDK and hls.js are left out). Without them
+  the saved page starts well and then breaks at a tap: Vercel's skew protection
+  still had a deploy's files after 9 h, and not after 16 h.
+- **A worker saves only pages of its own build** (`NEXT_BUILD`), because it knows
+  only its own parts. The new build's worker saves the new pages as it installs.
+- **`activate` keeps the build before this one**: a page of it can be open, and it
+  is the way back when the new worker lost the signal during its install.
+- **After 7 days (`SAVED_MAX_AGE_MS`) a saved page opens only with no network.**
+- **Only the nine paths.** Every other page waits for the network, as before:
+  `/amber-callback` must never open as the home page, or the signer's answer is lost.
+- **A file's cache key is its path, without `?dpl=`.** Vercel puts the deploy's id on
+  every file, so each deploy downloaded all 37 files again and not the 8 that changed.
+
+The page's `load` line in the playback log says `from=saved|network` and `ms=`, the
+time to the first byte; the worker marks a saved page with `data-saved-page` on
+`<html>`. A tap on a tab in a saved page still waits for the network's answer to
+that tap, as before. A saved Saved page with `?list=` is the bare page's copy, so
+React draws it again (#418), as it did with no network before.
+
+`npm run e2e:weakstart` drives all of it through a slow proxy
+(`scripts/weak-net.mjs`), with a new deploy in each case.
 
 **A document takes the NAVIGATION PRELOAD, and no cache write sits in front of a
 response** (2026-12-13, a slow launch of the installed app on alpha and beta).
@@ -918,15 +967,10 @@ two halves so the worker and its caches persisted as an installed app's would:
 the build id changed, **every cache from the old build was gone, the new one was
 present, React still mounted and nothing threw.** That is the regression the old
 comment warned about, and it is the check to repeat — an offline launch that
-works proves nothing about whether a deploy is taken.
-
-**One honest limitation.** Immediately after a deploy the static cache is empty:
-the old worker was still controlling while the page's chunks were fetched, and
-`activate` then deleted its caches. So a listener who goes offline between the
-deploy and their next load gets the document but not its chunks. It fills on the
-following load and needs no intervention — but it is why the offline launch is
-"reliable once you have opened the app since the last deploy" rather than
-unconditional.
+works proves nothing about whether a deploy is taken. `e2e:weakstart` now does it
+in every run. (Until 2026-12-22 the static cache was empty after a deploy, so an
+offline start before the next load got the document and not its chunks. The
+install saves the files too now.)
 
 ## Running the e2e
 
@@ -1911,5 +1955,5 @@ nothing. **Not measured on iOS** (Chad could not connect the iPhone on 2026-12-0
 - **A precaching service worker.** The section above is the argument: a
   network-first worker is not precaching. The nine exceptions are the documents at
   `/`, `/downloads`, `/favorites`, `/music`, `/podcasts`, `/music/saved`,
-  `/podcasts/saved`, `/music/view` and `/podcasts/view`, precached because a first visit otherwise leaves nothing
-  to open offline with — and still only ever served when a fetch rejects.
+  `/podcasts/saved`, `/music/view` and `/podcasts/view`, saved with their files because a first visit otherwise leaves nothing
+  to open offline with — and served only when the network fails or is too slow.
