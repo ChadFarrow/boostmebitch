@@ -654,6 +654,16 @@ await relay.close();
   wide.push(pushed);
   boosts.push(pushed);
   await waitFor(async () => (await stored(pushed)) === 1, 'a new boost sent by both relays is stored');
+  // The boost relay has this app's boosts first. A copy there that somebody broke
+  // must not hide the good one: nostr-tools notes the id before it checks it. After
+  // the backfill, which would bring the good copy in by another way.
+  await waitFor(async () => (await count('select count(*)::int as n from indexer_state where backfill_done')) === 2, 'the backfill of both filters is done');
+  const good = boost('good on the wide relay', 0);
+  boosts.push({ ...good, content: 'broken on the boost relay' });
+  await sleep(300);
+  ok((await stored(good)) === 0, 'a broken copy from the boost relay is not stored');
+  wide.push(good);
+  await waitFor(async () => (await stored(good)) === 1, 'and it does not hide the good copy of another relay');
 
   // The other groups are open on the wide relay by now, so their absence on the
   // boost relay is a choice and not a race.
@@ -669,9 +679,9 @@ await relay.close();
      `the boost relay got ONE REQ, the core group (${JSON.stringify(reqs.map((r) => r.filters))})`);
   ok(asks(wide, (f) => f.until !== undefined), 'backfill pages the wide relay');
   const n = await count('select count(*)::int as n from events where kind = 1');
-  ok(n === 3, `three notes in five copies are three rows (${n})`);
+  ok(n === 4, `four notes in seven copies are four rows (${n})`);
   const h = await beside.health();
-  ok(h.relaysConfigured === 2 && h.relaysConnected === 2 && h.subscriptionsByRelay[boosts.url()] === 1,
+  ok(h.relaysConfigured === 2 && h.relaysConnected === 2 && h.boostOnlyConnected === 1 && h.subscriptionsByRelay[boosts.url()] === 1,
      `/health counts the boost relay, and a relay named in both lists once (${JSON.stringify(h.subscriptionsByRelay)})`);
   beside.stop();
 

@@ -380,6 +380,12 @@ over 180 days, 4 were on no other relay. `relays` is therefore the list for ever
 and for backfill, and `allRelays` the list of sockets (`/health`, the watchdog, the core
 group). Pinned by `check-indexer.mjs`.
 
+**Its core REQ is a call of its own.** The relays of one `subscribeFilters` call share the
+ids they have seen, and nostr-tools notes an id before it checks the signature. So a broken
+copy that comes first hides every good one, and this app's boosts reach that relay first.
+`/health`'s `ok` does not count it either: with it alone the index gets no reply, profile,
+deletion or live event.
+
 ## A relay can CLOSE what it cannot afford, and it closes the same REQ again
 
 relay.damus.io meters the bytes it DELIVERS per client IP (damus-io/noteguard

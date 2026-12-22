@@ -302,10 +302,14 @@ export class Indexer {
    * relays held all but 4.
    */
   private get allRelays(): string[] {
-    const urls = new Map(this.relays.map((u) => [normalizeURL(u), u]));
+    return [...this.relays, ...this.boostOnlyRelays];
+  }
+
+  /** The boost relays that no other list names. */
+  private get boostOnlyRelays(): string[] {
+    const wide = new Set(this.relays.map((u) => normalizeURL(u)));
     // `?? []`: a config literal in a check may not name it.
-    for (const u of this.cfg.boostRelays ?? []) if (!urls.has(normalizeURL(u))) urls.set(normalizeURL(u), u);
-    return Array.from(urls.values());
+    return Array.from(new Set(this.cfg.boostRelays ?? [])).filter((u) => !wide.has(normalizeURL(u)));
   }
 
   async start(): Promise<void> {
@@ -549,12 +553,20 @@ export class Indexer {
     return n;
   }
 
-  /** Live subscriptions for the two core filters, in one REQ per relay, the
-   *  boost-only relays included. */
+  /**
+   * Live subscriptions for the two core filters, in one REQ per relay, the
+   * boost-only relays included.
+   *
+   * Those are a call of their own. The relays of one call share the ids they have
+   * seen, and nostr-tools notes an id BEFORE it checks the signature, so a relay
+   * that sends a broken copy first makes the call skip everyone's good one. This
+   * app's boosts reach the boost relay first (`sendBoostNote`), so it would be the
+   * one to do that to all of them. `take` still stores a note once.
+   */
   private async subscribeCore(): Promise<void> {
-    await this.replaceSubs('core', () => [
-      this.subscribeFilters('core', CORE_FILTERS.map(({ filter }) => filter), (e) => void this.take(e, 'core'), this.allRelays),
-    ]);
+    const core = (relays: string[]) =>
+      this.subscribeFilters('core', CORE_FILTERS.map(({ filter }) => filter), (e) => void this.take(e, 'core'), relays);
+    await this.replaceSubs('core', () => [this.relays, this.boostOnlyRelays].filter((r) => r.length).map(core));
   }
 
   /**
@@ -736,6 +748,7 @@ export class Indexer {
     secondsBehind: number;
     relaysConnected: number;
     relaysConfigured: number;
+    boostOnlyConnected: number;
     relaysDown: string[];
     relaysWithoutSubscriptions: string[];
     subscriptions: number;
@@ -748,6 +761,7 @@ export class Indexer {
       secondsBehind: through ? Math.max(0, Math.floor(Date.now() / 1000) - through) : -1,
       relaysConnected: connected.length,
       relaysConfigured: this.allRelays.length,
+      boostOnlyConnected: connected.filter((u) => this.boostOnlyRelays.includes(u)).length,
       relaysDown: down,
       relaysWithoutSubscriptions: subless,
       subscriptions: this.subCount(),
