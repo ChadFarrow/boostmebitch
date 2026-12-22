@@ -116,6 +116,14 @@ interface AppState {
   noteAutoplayRefused: (key: string) => void;
   /** The element plays: the page's own start is over, refused or not. */
   clearAutoResume: () => void;
+  /**
+   * The player waits for a lost signal (`useSignalWait`, its only writer).
+   * `isPlaying` stays TRUE through it, because the listener still means to play, so
+   * anything that must not run over silence reads this too: the streaming engine
+   * counts and sends nothing while it is true.
+   */
+  signalWait: boolean;
+  setSignalWait: (b: boolean) => void;
   togglePlay: () => void;
   setPlaying: (b: boolean) => void;
   setPosition: (s: number) => void;
@@ -213,6 +221,11 @@ interface AppState {
    * step does. For the beta-only early fetch (`use-next-prefetch.ts`).
    */
   peekNextOnEnd: () => { episode: Episode; podcast: Podcast } | null;
+  /**
+   * Go on to `peekNextOnEnd` and KEEP the item that played in Up Next: a wait for the
+   * signal gave up on it, so it was not heard to its end. True when it moved.
+   */
+  stepKeeping: () => boolean;
 
   /**
    * The "Up Next" listen queue — a SECOND queue, and deliberately not a
@@ -1229,6 +1242,8 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => (s.autoResumeKey === key ? { autoResumeKey: null, liveResumeBlocked: key } : {})),
   clearAutoResume: () =>
     set((s) => (s.autoResumeKey || s.liveResumeBlocked ? { autoResumeKey: null, liveResumeBlocked: null } : {})),
+  signalWait: false,
+  setSignalWait: (b) => set((s) => (s.signalWait === b ? {} : { signalWait: b })),
   togglePlay: () => set((s) => ({ isPlaying: !s.isPlaying })),
   setPlaying: (b) => set({ isPlaying: b }),
   setPosition: (s) => set({ positionSec: s }),
@@ -1299,6 +1314,13 @@ export const useApp = create<AppState>((set, get) => ({
     if (!s.current) return null;
     if (queueIndexOf(s) < 0 && !playsAsTracks(s.current.podcast)) return null;
     return stepTo(s, 1)?.current ?? null;
+  },
+  stepKeeping: () => {
+    if (!get().peekNextOnEnd()) return false;
+    const patch = stepTo(get(), 1);
+    if (!patch) return false;
+    delete patch.listenQueue;
+    return applyStep(patch, set, get);
   },
 
   listenQueue: storage.listenQueue.get(null),
