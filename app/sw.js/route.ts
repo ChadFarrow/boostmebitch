@@ -459,22 +459,25 @@ self.addEventListener('fetch', (event) => {
  * /npub or /amber-callback would be a wrong page, not a fast one.
  */
 async function openPage(event, url, net) {
+  const page = net.then(async (res) => ({ res, html: res.ok ? await res.clone().text() : '' }));
   // The page reads its query in the browser, but the server writes the query
   // into the document too: only the bare address gives a page worth saving.
-  const page = net.then(async (res) => ({ res, html: !url.search && res.ok ? await res.clone().text() : null }));
-  event.waitUntil(Promise.race([
-    sleep(LATE_MS),
-    page.then(({ res, html }) => html && savePage(url.pathname, res, html)).catch(() => {}),
-  ]));
+  if (!url.search) {
+    event.waitUntil(Promise.race([
+      sleep(LATE_MS),
+      page.then(({ res, html }) => savePage(url.pathname, res, html)).catch(() => {}),
+    ]));
+  }
 
   const limit = sleep(LIMIT_MS);
   const inTime = await Promise.race([page, limit]);
   // After a deploy the document is 8 kB and comes at once; its files are 400 kB
   // and do not. A page without them is as blank as no page.
-  const missing = inTime && inTime.html ? await missingFiles(filesOf(inTime.html)) : [];
+  // (A cache that cannot be read has nothing to offer: the network's page then.)
+  const missing = inTime ? await missingFiles(filesOf(inTime.html)).catch(() => []) : [];
   if (inTime && !missing.length) return inTime.res;
 
-  const saved = await savedPage(url.pathname, { maxAge: SAVED_MAX_AGE_MS });
+  const saved = await savedPage(url.pathname, { maxAge: SAVED_MAX_AGE_MS }).catch(() => undefined);
   if (!saved) return net;
   if (!inTime) return saved;
   const files = Promise.all(missing.map(loadFile)).then(() => true, () => false);

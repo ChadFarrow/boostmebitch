@@ -234,6 +234,8 @@ add('orders', 'a page in time, its new files not', async (label, p) => {
   const r = await p.open();
   row(label, r);
   t.equal(`${label}: the saved page opens at the limit`, [r?.saved, r?.deploy, r?.bar < USABLE], [true, '0', true]);
+  p.net.deploy(2); // files that nothing has loaded yet
+  t.equal(`${label}: ...and for an address with a query`, await p.shown('/?podcast=e2e-weak-none'), [true, '0']);
 });
 add('orders', 'a deploy that keeps its file names', async (label, p) => {
   await p.install();
