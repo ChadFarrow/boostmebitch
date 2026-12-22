@@ -169,6 +169,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   const allowed = new WeakSet();
   const { play } = HTMLMediaElement.prototype;
   HTMLMediaElement.prototype.play = function () {
+    (window.__plays ??= []).push(inPress ? 'press' : 'later');
     if (inPress) allowed.add(this);
     return allowed.has(this) ? play.call(this) : Promise.reject(new DOMException('e2e: not inside a press', 'NotAllowedError'));
   };
@@ -242,8 +243,10 @@ async function reopen({ link = SLOW, hostLate = 900, hidden = true } = {}) {
     await wait(300);
   }
   await Promise.race([send('Page.crash').catch(() => {}), wait(1000)]);
-  // sessionStorage goes with a home-screen app that was ended; a crashed tab keeps it.
-  await send('Page.navigate', { url: `${APP}/privacy` });
+  // sessionStorage goes with a home-screen app that was ended; a crashed tab keeps it. The
+  // page that empties it is a text file: any page of the app runs the player, which would
+  // put the item back and write its records again.
+  await send('Page.navigate', { url: `${APP}/llms.txt` });
   await domains();
   await until('document.readyState === "complete"');
   await js('sessionStorage.clear()');
@@ -270,6 +273,7 @@ async function pressAndMeasure(name, { after = 0, giveUp = 12000 } = {}) {
   const row = { name, bar: c.bar, src: c.src, presses: c.presses.length, press: c.presses[0], sound: c.sound, from: c.from, requests: asked.length };
   table.push(row);
   console.log(`   open → bar ${secs(row.bar)} s, → source ${secs(row.src)} s · presses ${row.presses} · press → sound ${secs(row.sound === null ? null : row.sound - row.press)} s · from ${row.from?.toFixed(1)} s · host asked ${row.requests}×`);
+  if (process.env.PROBE) console.log(`   play() calls: ${await js(`(window.__plays ?? []).join(' ')`)}`);
   t.ok(`${name}: ONE press brings the sound`, row.presses === 1 && row.sound !== null, `${row.presses} presses\n         ${await log()}`);
   return row;
 }

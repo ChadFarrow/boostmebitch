@@ -1487,11 +1487,12 @@ export function Player() {
     // source effect IS that reload, scoped to the media element: it tears down
     // hls.js, re-fetches the manifest (or reopens the stream connection) and
     // starts at the live edge, then plays because isPlayingRef is already true.
-    // **`reconnect` plays the element first, for the iPhone's rule on sound.** The source
-    // effect runs in a LATER task, outside the press, and WebKit refuses the first
-    // `play()` of an element there: the first press after a cold start then only drew ❚❚
-    // and ▶ again. A `play()` inside the press lifts that for the element's life, also
-    // when it holds no source or a failed one. Its own answer says nothing. Only for an
+    // **`reconnect` plays the element first, for the iPhone's rule on sound.** WebKit
+    // refuses the first `play()` of an element outside the press, and the source effect
+    // can run in a LATER task: measured, it does for a live show that waited for ▶, and
+    // not after a failed load, where React renders `useSignalWait`'s store write at once.
+    // A `play()` inside the press lifts the rule for the element's life, also when it
+    // holds no source or a failed one. Its own answer says nothing. Only for an
     // element that never gave sound: another one would let a moment of old sound out.
     const reconnect = () => {
       if (!gaveSound.current.has(el)) el.play().catch(() => {});
