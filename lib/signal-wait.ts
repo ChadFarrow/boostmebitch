@@ -21,6 +21,18 @@ export const SIGNAL_TRY_GAP_MS = 2_000;
  *  this after the first: a slow host must not be cut off at the same second each time. */
 export const SIGNAL_RELOAD_GAP_MS = 8_000;
 
+/**
+ * Whether ▶ goes on with the load that runs already, instead of starting it over. The app
+ * opens with its last item in the bar and the browser asks the host for it at once; on a
+ * weak signal the answer takes seconds, the element says `stalled`, and a press then threw
+ * that request away (measured: 13 s to the sound in place of 9). Only the first load of a
+ * source, and only as long as any load gets (`SIGNAL_RELOAD_GAP_MS`): an older one may
+ * hang on a connection that is gone.
+ */
+export function keepsFirstLoad(s: { played: boolean; failed: boolean; sinceLoadMs: number }): boolean {
+  return !s.played && !s.failed && s.sinceLoadMs >= 0 && s.sinceLoadMs < SIGNAL_RELOAD_GAP_MS;
+}
+
 /** The pauses between tries. A weak connection is the reason for the wait, so
  *  asking it for more, faster, is the one thing that must not happen. */
 const TRY_DELAYS_MS = [2_000, 3_000, 5_000, 7_000, 9_000];
