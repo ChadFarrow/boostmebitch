@@ -4,7 +4,8 @@
  * `relay.onlyboosts.social` is Reed's: a central store of podcast boosts that
  * feeds onlyboosts.social, so a note sent there shows on that site at once
  * instead of when its collector finds it on another relay (Chad, 2026-12-19). It gets
- * the note before every other relay (`sendBoostNote`).
+ * the note before every other relay (`sendBoostNote`). The boost reads ask it too, beside
+ * the default relays (`askBoostRelay`, discover.ts).
  *
  * NEVER put it in `DEFAULT_RELAYS`. Its write policy (github.com/ReedBTC/onlyboosts,
  * relay/policy/policy.py) refuses ordinary notes, reposts, clips, playlists (32333)

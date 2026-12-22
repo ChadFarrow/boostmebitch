@@ -173,5 +173,12 @@ for (const file of ['components/boost-modal/index.tsx', 'components/boost-all-mo
   ok(`${file}: ...and no relay list, which would be the whole list`, !!call && !/\brelays\b/.test(call));
 }
 
+// ── The boost reads ask it beside the main read, in one place ────────────────
+const reads = src('lib/nostr/discover.ts').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ''); // no comments
+const ask = /function askBoostRelay\([\s\S]*?\n}\n/.exec(reads)?.[0] ?? '';
+ok('askBoostRelay asks it by itself, in no union', /collectEventsByAuthors\(pool, \[BOOST_NOTE_RELAY\], filter,/.test(ask));
+ok('...and no other code of the reads names it', reads.replace(ask, '').match(/BOOST_NOTE_RELAY/g)?.length === 1);
+ok('e2e:yield maps it, so that run does not dial the real one', src('scripts/e2e-yield.mjs').includes("'relay.onlyboosts.social'"));
+
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');
 process.exit(failures ? 1 : 0);

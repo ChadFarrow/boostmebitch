@@ -56,6 +56,7 @@ DATABASE_URL=postgres://... INDEX_API_KEY=... npm start
 | `INDEX_ROLE` | no | `all` (default), `api`, or `indexer` — split into two services later without a code change. |
 | `INDEX_RELAYS` | no | Comma-separated. Defaults to the app's five. |
 | `INDEX_PROFILE_RELAYS` | no | Defaults to the app's three profile outboxes. |
+| `INDEX_BOOST_RELAYS` | no | Relays asked for boost notes only (the two core filters). Defaults to `wss://relay.onlyboosts.social`. |
 | `INDEX_BACKFILL_DAYS` | no | How far the first history sweep walks. Default 180. |
 | `INDEX_RESUBSCRIBE_MS` | no | How often tracked subscriptions are reconsidered. Default 60000. |
 | `INDEX_CONNECTIVITY_MS` | no | How often relay health is checked. Default 60000. |
