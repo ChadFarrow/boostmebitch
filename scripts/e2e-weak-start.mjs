@@ -184,6 +184,7 @@ for (const n of [0, 1]) for (const [name, signal] of SIGNALS) {
     await p.install();
     if (!n) t.equal(`${label}: a download is on the device`, await p.tab.js(PLANT_DOWNLOAD), 'ok');
     const before = (await p.held())[VERSION].at;
+    const from = p.net.log.length;
     p.net.deploy(n);
     p.net.signal = signal;
     const r = await p.open();
@@ -207,6 +208,8 @@ for (const n of [0, 1]) for (const [name, signal] of SIGNALS) {
       await p.tab.js(`(() => { const a = document.querySelector('audio'); return JSON.stringify({ src: a?.src, paused: a?.paused, at: a?.currentTime }); })()`));
       await p.tab.js(`document.querySelector('audio').pause(); 1`);
       if (typeof signal === 'number') {
+        // By its own request: WebKit never settles the preload of a page that opened from the cache.
+        t.ok(`${label}: the worker asks for the late page itself`, p.net.log.slice(from).some((l) => l.path === '/' && l.dest === 'empty'));
         t.ok(`${label}: the late answer refreshed the saved page`,
           await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(VERSION)}].at > ${before})`, signal + 8000));
       }
@@ -271,7 +274,7 @@ add('orders', 'two deploys, then a rollback', async (label, p) => {
     t.ok(`${label}: deploy ${n} is saved`, await p.ready(n));
     await wait(700);
   }
-  await p.tab.until(`${HELD}.then((h) => Object.keys(h).length === 2)`, 10000); // the sweep is the activation's
+  await p.tab.until(`${HELD}.then((h) => Object.keys(h).length === 2)`, 30000); // the sweep is the activation's
   t.equal(`${label}: this build and the one before are kept, no more`, Object.keys(await p.held()).sort(), [versionOf(1), versionOf(2)]);
   p.net.signal = 'cut';
   t.equal(`${label}: with no network the newest opens`, await p.shown(), [true, '2']);

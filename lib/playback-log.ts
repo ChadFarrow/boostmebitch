@@ -157,7 +157,8 @@ export function startPlaybackLog(): () => void {
       // Where the page came from, and the ms from the start to its first byte.
       // The worker marks a page it opened from its cache (app/sw.js/route.ts).
       from: document.documentElement.hasAttribute('data-saved-page') ? 'saved' : 'network',
-      ms: nav && Math.round(nav.responseStart),
+      // WebKit gives 0 for the first byte of a page from the worker.
+      ms: nav && Math.round(nav.responseStart || nav.responseEnd),
     });
   }
   const onVis = () => logPlayback('vis', { state: document.visibilityState });

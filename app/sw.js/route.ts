@@ -73,7 +73,7 @@ const PARTS = ${JSON.stringify(parts)};
 // trips, so a good network never loses to it.
 const LIMIT_MS = 3000;
 // The most a late answer may keep this worker alive. Without an end, a request
-// that never answers holds back the next worker's activation in Chromium.
+// that never answers holds back the next worker's activation.
 const LATE_MS = 60000;
 // A page saved longer ago than this opens only with no network at all. A slow
 // network can still pay and publish, and an old build must not do that with
@@ -459,29 +459,43 @@ self.addEventListener('fetch', (event) => {
  * /npub or /amber-callback would be a wrong page, not a fast one.
  */
 async function openPage(event, url, net) {
-  const page = net.then(async (res) => ({ res, html: res.ok ? await res.clone().text() : '' }));
+  const read = async (answer) => {
+    const res = await answer;
+    return { res, html: res.ok ? await res.clone().text() : '' };
+  };
+  const page = read(net);
+  const opened = pageInTime(url.pathname, page);
   // The page reads its query in the browser, but the server writes the query
   // into the document too: only the bare address gives a page worth saving.
   if (!url.search) {
-    event.waitUntil(Promise.race([
-      sleep(LATE_MS),
-      page.then(({ res, html }) => savePage(url.pathname, res, html)).catch(() => {}),
-    ]));
+    event.waitUntil(Promise.race([sleep(LATE_MS), (async () => {
+      // TOO LATE, SO ASK AGAIN. WebKit drops the preload when a saved page has
+      // opened, and its promise then never settles: nothing was saved, and the
+      // wait held the next build's worker back for all of LATE_MS (measured in
+      // Playwright's WebKit, 2026-12-22; Chrome keeps the preload).
+      const { late } = await opened;
+      const { res, html } = await (late ? read(fetch(url.pathname)) : page);
+      await savePage(url.pathname, res, html);
+    })().catch(() => {})]));
   }
+  return (await opened).res;
+}
 
+/** The answer of openPage, and whether the network's page came too 'late' for it. */
+async function pageInTime(path, page) {
   const limit = sleep(LIMIT_MS);
   const inTime = await Promise.race([page, limit]);
   // After a deploy the document is 8 kB and comes at once; its files are 400 kB
   // and do not. A page without them is as blank as no page.
   // (A cache that cannot be read has nothing to offer: the network's page then.)
   const missing = inTime ? await missingFiles(filesOf(inTime.html)).catch(() => []) : [];
-  if (inTime && !missing.length) return inTime.res;
+  if (inTime && !missing.length) return inTime;
 
-  const saved = await savedPage(url.pathname, { maxAge: SAVED_MAX_AGE_MS }).catch(() => undefined);
-  if (!saved) return net;
-  if (!inTime) return saved;
+  const saved = await savedPage(path, { maxAge: SAVED_MAX_AGE_MS }).catch(() => undefined);
+  if (!saved) return page;
+  if (!inTime) return { res: saved, late: true };
   const files = Promise.all(missing.map(loadFile)).then(() => true, () => false);
-  return (await Promise.race([files, limit])) ? inTime.res : saved;
+  return (await Promise.race([files, limit])) ? inTime : { res: saved };
 }
 
 // A NAVIGATION MUST NEVER REJECT. Rejecting inside respondWith does not fall

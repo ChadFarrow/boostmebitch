@@ -862,7 +862,11 @@ rejection. Measured on a production build, from the open to a usable player bar:
   always wins and the newest version opens, as before.
 - **The answer that comes too late is saved** for the next start, for up to 60 s
   (`LATE_MS`). The end is needed: a `waitUntil` that never settles holds back the
-  next worker's activation in Chromium.
+  next worker's activation. **The worker asks again for it, and does not wait for the
+  navigation preload:** once a saved page has opened, WebKit drops the preload and
+  its promise never settles, so nothing was saved and an update waited 60 s. Chrome
+  keeps the preload and shows none of this: test a change here in Playwright's
+  WebKit too.
 - **A page is saved only whole: files first, document last.** "Whole" includes the
   parts that `import()` loads later, an episode's page or the BOOST window, which
   no page names. The route reads them from `react-loadable-manifest.json` (`PARTS`,
