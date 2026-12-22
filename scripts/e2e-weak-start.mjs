@@ -18,6 +18,7 @@
 //
 // `scripts/weak-net.mjs` is the signal and the deploys. Each case has its own proxy, so its
 // own origin, worker, caches and storage; cases run four at a time in one browser.
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -412,6 +413,8 @@ add('links', 'a sign-in return and other pages', async (label, p) => {
 
 // ---- run ----------------------------------------------------------------------------------------
 if (!sw && !only) {
+  const files = spawnSync(process.execPath, ['scripts/function-files.mjs'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
+  t.ok('no server function carries the build cache, or Vercel refuses the deploy', files.status === 0, files.stderr);
   t.ok('the worker names its build and the parts that load later', PARTS.length > 20 && /const NEXT_BUILD = "[^"]+"/.test(source), `${PARTS.length} parts`);
   const sizes = await Promise.all(PARTS.map(async (u) => (await (await fetch(APP + u)).arrayBuffer()).byteLength));
   const total = sizes.reduce((a, b) => a + b, 0);
