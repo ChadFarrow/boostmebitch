@@ -1398,12 +1398,14 @@ const PARTS = {
     if (!(await js(`!!${RESTORE}`))) { await waitFor(PICK, 8000); await click(PICK); await waitFor(RESTORE, 8000); }
     t.ok('disconnected: the form says what Restore opens', await waitFor(`!!${DIALOG}?.querySelector('[data-spark-restore-note]')`, 3000));
     if (SHOTS) await both('google-restore-form', 'The form of an account made here: what Restore opens when Nostr has no backup', '[data-spark-restore-note]');
+    await js(`(() => { localStorage.setItem('bmb:spark:backup:${user.npub}', '${'a'.repeat(64)}:${'b'.repeat(64)}'); return 1; })()`);
     const before = await js('window.__sparkOpened ?? 0'); await click(RESTORE);
     t.ok('Restore with no backup on Nostr opens the wallet of the key', await waitFor(`window.__sparkOpened > ${before}`, 15000));
     t.ok('...the window says which wallet it is', await waitFor(`!!${DIALOG}?.querySelector('[data-spark-key-note]')`, 5000));
     if (SHOTS) await both('google-restored', 'After Restore with no backup: the window says that this is the wallet of the key', '[data-spark-key-note]');
     await quiet(3000);
     t.equal('...and nothing goes to Nostr', kinds(), []);
+    t.equal('...and an old record of a backup is gone', await js(`localStorage.getItem('bmb:spark:backup:${user.npub}')`), null);
     await click(`${DIALOG}?.querySelector('[aria-label="Close"]')`); await wait(500);
     await openPosting(); forget(); await click(SPARK.row);
     t.ok('the person turns the backup on: it goes out, and no profile does', await sparkSaid('/^Backed up/') && JSON.stringify(kinds()) === JSON.stringify([`30078 ${SPARK_TAG}`]));

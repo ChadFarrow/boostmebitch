@@ -226,6 +226,8 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       const { event, trustworthy } = await readSparkBackup(identity);
       const m = await decryptSparkBackup(identity, event, 'user-initiated');
       if (!m || !event) {
+        // The relays just said so: a record of this device that says "backed up" is old.
+        if (trustworthy) forgetSparkBackup(identity.npub);
         // No backup, for sure. The wallet that this app makes from the account's own key needs
         // none: open it, as a reload would. A Disconnect of that wallet had no way back.
         if (trustworthy && storage.npub.get() === identity.npub && await deriveSparkFromLocalKey(identity)) {
