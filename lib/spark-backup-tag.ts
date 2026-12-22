@@ -17,6 +17,7 @@
 
 import { restampSparkBackup, type SparkRestampOutcome } from './nostr';
 import type { NostrIdentity } from './nostr/auth';
+import { storage } from './storage';
 import { useApp } from './store';
 
 export async function markSparkBackup(
@@ -51,6 +52,11 @@ export async function markSparkBackup(
     // of its own to report.
     case 'not-ours':
       if (retired) say(); else clear();
+      break;
+    // "Spark wallet backup" is off here, so nothing was read or written. Said while this
+    // device knows of a backup: that one still says what it said.
+    case 'off':
+      if (storage.sparkBackup.get(identity.npub)) say(); else clear();
       break;
     // A later press overtook this one; that press speaks for itself.
     case 'stale':

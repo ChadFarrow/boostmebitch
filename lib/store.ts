@@ -474,14 +474,16 @@ interface AppState {
    * (#736, `markSparkBackup` in lib/spark-backup-tag.ts): `retire` — Spark was
    * turned off or replaced, but the backup still reads as in use, so OnlyBoosts
    * or another device may open it; `reopen` — Restore from Nostr opened a
-   * retired backup, which still reads as turned off elsewhere. The wallet
-   * window says so. Keyed by npub; null when there is nothing to say.
+   * retired backup, which still reads as turned off elsewhere. `key` — Restore
+   * from Nostr found no backup and opened the wallet that the account's own key
+   * makes. The wallet window says so. Keyed by npub; null when there is nothing
+   * to say.
    */
-  sparkTagNote: { npub: string; kind: 'retire' | 'reopen' } | null;
+  sparkTagNote: { npub: string; kind: 'retire' | 'reopen' | 'key' } | null;
   setWalletRestoring: (b: boolean) => void;
   setWalletBackupWithheld: (b: boolean) => void;
   setSparkRetiredFor: (npub: string | null) => void;
-  setSparkTagNote: (note: { npub: string; kind: 'retire' | 'reopen' } | null) => void;
+  setSparkTagNote: (note: { npub: string; kind: 'retire' | 'reopen' | 'key' } | null) => void;
 
   // The podcast currently shown in the detail view. Lifted into the store so
   // surfaces outside `app/page.tsx` (e.g. a podcast-name link in a Nostr note
