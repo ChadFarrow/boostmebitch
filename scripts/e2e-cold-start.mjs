@@ -387,17 +387,22 @@ if (section(4, 'A live show stays in the player')) {
   t.ok('…and the next open brings the show back', await liveBack(), await js(BAR));
 
   // Streamed sats that were not sent: a paused show in the player would send them at the
-  // next song, with no press (`streamedSatsWait`). Under a whole sat nothing can be sent.
-  const owe = (msat) => js(`(() => { const now = Date.now(); localStorage.setItem('bmb:stream_pending', JSON.stringify({ key: '${SHOW.podcastGuid}::${EPISODES[3].guid}', buckets: { host: 200, 'song-a': ${msat} },
-    lastTickMs: now, lastPositionSec: 0, lastSettleMs: now, posCarryMs: 0, billedMs: 0 })); return 1; })()`);
-  await playLive();
-  await owe(25_000);
-  await reopen();
-  t.equal('streamed sats wait on the disk: the show stays out of the player', [await nowK(), await paused()], [0, true]);
-  await playLive();
-  await owe(900);
-  await reopen();
-  t.ok('…under one sat it comes back', await liveBack(), await js(BAR));
+  // next song, with no press. Only a balance that the engine can send holds the show back
+  // (`streamedSatsWait`): this item's, under a day old, 10 sats or more in one bucket.
+  const HOUR = 3_600_000;
+  for (const [name, msat, k, age, back] of [
+    ['25 streamed sats wait for the show', 25_000, 3, 0, false],
+    ['9 sats, which are never sent', 9_900, 3, 0, true],
+    ['25 sats of another item', 25_000, 1, 0, true],
+    ['25 sats of yesterday', 25_000, 3, 25 * HOUR, true],
+  ]) {
+    await playLive();
+    await js(`localStorage.setItem('bmb:stream_pending', JSON.stringify({ key: '${SHOW.podcastGuid}::${EPISODES[k].guid}', buckets: { '': 200, 'song-a': ${msat} },
+      lastTickMs: Date.now() - ${age}, lastPositionSec: 0, lastSettleMs: Date.now() - ${age}, posCarryMs: 0, billedMs: 0 }))`);
+    await reopen();
+    if (back) t.ok(`${name}: the show comes back`, await liveBack(), await js(BAR));
+    else t.equal(`${name}: it stays out of the player, and the log says so`, [await nowK(), await paused(), / held=1/.test(await line('cold'))], [0, true, true]);
+  }
 
   await playLive();
   await tapRow(1);

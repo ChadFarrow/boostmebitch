@@ -7,6 +7,7 @@ import { savedEntry } from '@/lib/resume-position';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import { isMomentLink } from '@/lib/util';
 import { logPlayback } from '@/lib/playback-log';
+import { STREAM_MIN_SETTLE_SATS, accruedSats, isStaleLedger } from '@/lib/v4v/stream-ledger';
 
 /** How long a cold start asks the feed about the live show before it shows the item from
  *  before the show. The bar is empty meanwhile, so not long; the show comes back at the
@@ -55,18 +56,20 @@ export function useColdStart(loadSearch: string, media: () => HTMLMediaElement |
 
   useEffect(() => {
     let logged = false;
-    const log = () => { if (!logged) logColdStart(); logged = true; };
-    const reveal = () => {
+    const log = (held = false) => { if (!logged) logColdStart(held); logged = true; };
+    const reveal = (held = false) => {
       useApp.getState().revealNowPlaying();
       useApp.getState().revealQueue();
-      log();
+      log(held);
     };
     const link = isMomentLink(loadSearch);
     const refresh = link ? null : storage.liveRefresh.get();
-    const live = refresh ?? (link || streamedSatsWait() ? null : storage.liveLast.get());
-    if (!live) { reveal(); return; }
+    const last = refresh || link ? null : storage.liveLast.get();
+    const held = !!last && streamedSatsWait(last.guid);
+    const live = refresh ?? (held ? null : last);
+    if (!live) { reveal(held); return; }
     let cancelled = false;
-    const timer = refresh ? undefined : setTimeout(reveal, LIVE_ASK_MS);
+    const timer = refresh ? undefined : setTimeout(() => reveal(), LIVE_ASK_MS);
     void loadEpisodeFromFeed(live.feedId, live.guid).then((r) => {
       if (cancelled) return;
       clearTimeout(timer);
@@ -74,6 +77,8 @@ export function useColdStart(loadSearch: string, media: () => HTMLMediaElement |
       const onAir = r?.episode?.liveStatus === 'live' && !!r.episode.enclosureUrl;
       if (r && !onAir) storage.liveLast.clear();
       if (app.current) return;
+      // Asked again: another tab can have streamed the show while the feed was read.
+      if (!refresh && streamedSatsWait(live.guid)) { reveal(true); return; }
       if (r?.episode && onAir) {
         app.restoreLive(r.episode, r.podcast, { playing: live.playing, expanded: live.expanded });
         log();
@@ -85,17 +90,21 @@ export function useColdStart(loadSearch: string, media: () => HTMLMediaElement |
   }, [loadSearch]);
 }
 
-/** A whole sat or more in one bucket of the unsent streaming balance. Less can never be sent
- *  (`settlePlan` asks for 10 whole sats of ONE bucket), and is what a paid pause leaves. */
-function streamedSatsWait(): boolean {
-  return Object.values(storage.streamPending.get()?.buckets ?? {}).some((msat) => msat >= 1000);
+/** Whether the streaming engine could send its unsent balance for this item with no press:
+ *  the balance is the item's own and under a day old (else `openContext` drops it), and one
+ *  bucket holds the least that `settlePlan` sends. A paused item earns nothing more. */
+function streamedSatsWait(guid: string): boolean {
+  const l = storage.streamPending.get();
+  return !!l && l.key.endsWith(`::${guid}`) && !isStaleLedger(l, Date.now())
+    && Object.keys(l.buckets).some((b) => accruedSats(l, b) >= STREAM_MIN_SETTLE_SATS);
 }
 
 /** `cold`: what came back. `at` is the place in seconds, `age` the seconds since that place
- *  was written: a large one after a long listen says that the page slept. */
-function logColdStart(): void {
+ *  was written: a large one after a long listen says that the page slept. `held=1`: a live show
+ *  stayed out, because streamed sats wait for it. */
+function logColdStart(held: boolean): void {
   const s = useApp.getState();
-  if (!s.current) { logPlayback('cold', { kind: 'none' }); return; }
+  if (!s.current) { logPlayback('cold', { kind: 'none', held: held ? 1 : undefined }); return; }
   const { episode, podcast } = s.current;
   const saved = savedEntry(episode, podcast);
   logPlayback('cold', {
@@ -103,6 +112,7 @@ function logColdStart(): void {
     at: Math.floor(s.positionSec),
     age: saved ? Math.round((Date.now() - saved.at) / 1000) : undefined,
     list: s.shuffle ? 'shuffle' : s.episodeQueue.length || s.keptQueue ? 'tracks' : s.listenQueue.length ? 'queue' : 'none',
+    held: held ? 1 : undefined,
   });
 }
 
