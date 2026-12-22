@@ -1162,7 +1162,8 @@ const PARTS = {
       return { A, B };
     };
 
-    // The timer of the first one's next read runs out while the second one's send is on its way.
+    // The timer of the first one's next read runs out while the second one reads: a relay without
+    // an answer is given up after 8 s, and the third read comes 8 s later.
     const one = await start();
     await go('/listen'); await openPosting(); await quiet(2500);
     state.silentSettings = true; forget(); settingsReadAt.length = 0;
@@ -1171,15 +1172,14 @@ const PARTS = {
     const readsAt = () => settingsReadAt.filter((at, i) => !i || at - settingsReadAt[i - 1] > 1500);
     for (let i = 0; i < 100 && readsAt().length < 2; i++) await wait(250);
     await wait(Math.max(0, readsAt()[1] + 8800 - Date.now()));
-    const left = await signOut(); const timerBy = Date.now() + 8500;
+    const timerBy = readsAt()[1] + 16_600; const left = await signOut();
     t.equal('it signs out while the change waits for its third read', [readsAt().length, left], [2, { asks: true, out: true }]);
-    state.silentSettings = false; forget();
-    await js(`(() => { const n = window.nostr.nip44; const real = n.encrypt; n.encrypt = (p, x) => new Promise((r) => { window.__encrypt = () => r(real(p, x)); }); return 1; })()`);
+    state.silentSettings = false; forget(); settingsReadAt.length = 0;
+    state.settingsDelay = Math.max(0, timerBy - Date.now());
     t.ok('the second account signs in, on the same page', await signIn(one.B));
-    const held = await waitFor('!!window.__encrypt', 8000); const inTime = Date.now() < timerBy - 1500;
-    await wait(Math.max(0, timerBy - Date.now()));
-    await js('window.__encrypt?.(), 1'); await anySent();
-    t.equal('its signer takes its time, the timer of the first one runs out: the change of the second one goes out', [held, inTime, sentSettings().map((s) => s.favPrivacy), await here('settings_waiting')], [true, true, ['private'], null]);
+    await wait(Math.max(0, timerBy - Date.now())); const inTime = settingsReadAt[0] < timerBy - 1500;
+    await wait(1500); state.settingsDelay = 0; await anySent();
+    t.equal('the timer of the first one runs out while the second one reads: the change of the second one goes out', [inTime, sentSettings().map((s) => s.favPrivacy), await here('settings_waiting')], [true, ['private'], null]);
     t.ok('...and the wallet of the first one still waits for its next sign-in', !!(await js(`localStorage.getItem('bmb:settings_waiting:${one.A.npub}')`)));
 
     // A copy of the first one from a device whose clock is an hour ahead.
@@ -1908,6 +1908,11 @@ const PARTS = {
       newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
       await go('/listen'); await openPosting(); await quiet(2500); await click(SPARK.row); await wait(400);
       await shoot(`spark-no-wallet${sfx}`, 'Off with no Spark wallet open on this device', ROW);
+      newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
+      putBackup(newSeed()); await go('/listen'); await SPARK.opened(); await openPosting(); await quiet(2500);
+      await click(`document.querySelector('[data-menu-row="nwc-backup"]')`); await wait(800);
+      await click(`${DIALOG}?.querySelector('[data-wallet-row="settings"]')`); await waitFor(buttonWith('/^Disconnect$/', DIALOG), 8000); await wait(400);
+      await shoot(`spark-wallet-settings-on${sfx}`, 'Wallet settings with a known backup: the switch is on, and nothing is open under it', '[role=dialog] [data-nostr-sync="spark"]');
     }
   },
 };
