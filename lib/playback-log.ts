@@ -140,7 +140,7 @@ let loadLogged = false;
  * (app/sw.js/route.ts). Read as this module loads, before React draws: when
  * React draws a page again it drops the mark, and the log then said `network`.
  */
-const OPENED_FROM = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-saved-page')
+const OPENED_FROM = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-from-cache')
   ? 'saved' : 'network';
 
 /**

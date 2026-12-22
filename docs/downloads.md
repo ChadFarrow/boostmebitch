@@ -893,7 +893,7 @@ rejection. Measured on a production build, from the open to a usable player bar:
   every file, so each deploy downloaded all 37 files again and not the 8 that changed.
 
 The page's `load` line in the playback log says `from=saved|network` and `ms=`, the
-time to the first byte; the worker marks a saved page with `data-saved-page` on
+time to the first byte; the worker marks a saved page with `data-from-cache` on
 `<html>`. A tap on a tab in a saved page still waits for the network's answer to
 that tap, as before. A saved Saved page with `?list=` is the bare page's copy, so
 React draws it again (#418), as it did with no network before.

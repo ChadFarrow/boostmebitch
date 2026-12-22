@@ -329,7 +329,7 @@ async function savedPage(path, { whole = true, maxAge = Infinity } = {}) {
     const html = await hit.text();
     if (whole && (await missingFiles(filesOf(html))).length) continue;
     // The mark is for the playback log (lib/playback-log.ts), nothing on screen.
-    return new Response(html.replace('<html', '<html data-saved-page'), { headers: hit.headers });
+    return new Response(html.replace('<html', '<html data-from-cache'), { headers: hit.headers });
   }
   return undefined;
 }

@@ -345,7 +345,6 @@ add('links', 'a deep link', async (label, p) => {
   const seen = [];
   for (let i = 0; i < 4; i++) seen.push((await p.open('/music/saved?list=music&split=feeds', { ms: 9000 }))?.saved);
   t.equal(`${label}: the log says "saved" each time`, seen, [true, true, true, true]);
-  p.errors.length = 0;
   const list = await p.open('/music/saved?list=music&split=feeds', { ms: 9000 });
   await p.tab.until(`!!document.querySelector('[data-saved-list]')`, 5000);
   await wait(500);
@@ -354,7 +353,7 @@ add('links', 'a deep link', async (label, p) => {
     [true, '/music/saved?list=music&split=feeds', true]);
   // The saved copy is of the bare path, so React finds another list than the server drew
   // (#418) and draws the page again. As with no network before this file existed.
-  t.ok(`${label}: ...drawn again by React, once`, p.errors.length <= 1 && p.errors.every((e) => e.includes('#418')), JSON.stringify(p.errors));
+  t.ok(`${label}: ...drawn again by React, once each time, and no other error`, p.errors.length <= 5 && p.errors.every((e) => e.includes('#418')), JSON.stringify(p.errors));
   p.errors.length = 0;
   // Read from the navigation: the app itself may move the address after the start.
   const show = await p.open('/?podcast=e2e-weak-show', { ms: 9000 });
@@ -400,7 +399,7 @@ add('links', 'a sign-in return and other pages', async (label, p) => {
     p.tab.send('Page.navigate', { url: p.net.url + path }).catch(() => {});
     await wait(3700);
     const waits = await Promise.race([p.tab.js('window.__old === true'), wait(400).then(() => true)]);
-    const came = await p.tab.until(`!window.__old && location.pathname === ${JSON.stringify(name)} && !document.documentElement.hasAttribute('data-saved-page')`, 8000);
+    const came = await p.tab.until(`!window.__old && location.pathname === ${JSON.stringify(name)} && !document.documentElement.hasAttribute('data-from-cache')`, 8000);
     t.equal(`${label}: ${name} waits for its own page, never the home page`, [waits, came], [true, true]);
   }
   t.equal(`${label}: none of them is saved`, await p.tab.js(`(async () => {
