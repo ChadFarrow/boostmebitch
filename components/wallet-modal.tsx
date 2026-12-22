@@ -287,6 +287,7 @@ export function WalletModal({ onClose }: Props) {
       your other devices may still open a wallet from it.
     </div>
   ) : null;
+  const note = view.kind === 'connected' && screen !== 'main' ? null : tagNote;
 
   function renderBody() {
     if (view.kind === 'connected') {
@@ -294,8 +295,6 @@ export function WalletModal({ onClose }: Props) {
       const railValue = settingsValue && settingsValue.rail === activeRail ? settingsValue.value : null;
       return (
         <div className="p-5 space-y-4">
-          {/* The first screen carries the card's warnings; so does the #736 note. */}
-          {screen === 'main' && tagNote}
           {screen !== 'main' && (
             <div className="space-y-3">
               <button ref={backRef} onClick={() => openScreen('main')} className="btn-mini" data-wallet-back>
@@ -380,7 +379,6 @@ export function WalletModal({ onClose }: Props) {
         : onlyRow ? null : { kind: 'picker', switching: false };
       return (
         <div className="p-5 space-y-4">
-          {tagNote}
           {back && (
             <button
               onClick={() => setView(back)}
@@ -424,7 +422,6 @@ export function WalletModal({ onClose }: Props) {
 
     return (
       <div className="p-5 space-y-3">
-        {tagNote}
         {/* A withholding the user cannot otherwise account for. On Amber the
             page-load restore of the Spark seed and the NWC backup is skipped on
             purpose — Amber renders decrypted plaintext in its approval sheet, so
@@ -519,6 +516,9 @@ export function WalletModal({ onClose }: Props) {
         <h3 className="font-display text-2xl leading-tight">{headerTitle}</h3>
         {headerSub && <p className="text-xs text-muted mt-1">{headerSub}</p>}
       </div>
+      {/* One place for the note, mounted before it speaks: a screen reader announces a change,
+          not a new region. A connected wallet has it on its first screen, with the card's warnings. */}
+      <div role="status" className={note ? 'px-5 pt-5 -mb-1' : undefined}>{note}</div>
       {renderBody()}
     </ModalShell>
   );

@@ -38,6 +38,8 @@
 //                 switch that is put back is no choice
 //   settingswait  a choice whose send is refused waits on disk, survives a reload and another
 //                 account, and goes out; so does a change while a relay does not answer
+//   settingsaccount  another account signs in, with no load of the page, while a change of the
+//                 first one waits: its own change goes out, with its own date
 //   clavesettings, ambersettings  a wallet change with a remote signer (NIP-46) and with Amber:
 //                 the copy on Nostr is read before the send, how many requests that costs, and
 //                 what a "no" or a slow approval does
@@ -322,6 +324,25 @@ async function openPosting() {
   }
   return waitFor(POSTING, 5000);
 }
+/** Text against what is painted behind it (WCAG 1.4.3), in both themes. The theme is put back. */
+const contrastOf = (el) => js(`(async () => {
+  const rgba = (c) => { const n = c.match(/[\\d.]+/g).map(Number); return [n[0], n[1], n[2], n[3] ?? 1]; };
+  const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3]));
+  const light = (c) => { const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const root = document.documentElement; const was = root.dataset.theme; const out = [];
+  for (const theme of ['dark', 'light']) {
+    if (theme === 'light') root.dataset.theme = 'light'; else delete root.dataset.theme;
+    await new Promise((r) => setTimeout(r, 400));
+    const el = ${el}; if (!el) return null;
+    const layers = [];
+    for (let x = el; x; x = x.parentElement) { const c = rgba(getComputedStyle(x).backgroundColor); layers.push(c); if (c[3] === 1) break; }
+    const back = layers.reverse().reduce((under, top) => over(top, under), [0, 0, 0]);
+    const [a, b] = [light(over(rgba(getComputedStyle(el).color), back)), light(back)].sort((p, q) => q - p);
+    out.push(Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100);
+  }
+  if (was) root.dataset.theme = was; else delete root.dataset.theme;
+  return out;
+})()`);
 const closeMenu = () => js(`(() => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return 1; })()`);
 const pointers = (pk = user.pk) => onRelay(PLAYLIST, pk);
 
@@ -1114,6 +1135,67 @@ const PARTS = {
     t.equal('...it answers again: the app reads once more by itself, and sends the change in the copy', [asked(), sentSettings(), await here('settings_waiting')], [['nip44.encrypt', 'sign:30078'], [{ railPref: 'webln', favPrivacy: 'private' }], null]);
   },
 
+  // One page, two accounts: the first one signs out while its change waits, the next one signs in.
+  async settingsaccount() {
+    const now = () => Math.floor(Date.now() / 1000);
+    // With a wallet connected the header has one button for it, and no menu.
+    const SIGNIN = `[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === '◆Sign in')`;
+    const signOut = async () => {
+      if (await js(`!!${DIALOG}`)) { await click(`${DIALOG}?.querySelector('[aria-label="Close"]')`); await wait(400); }
+      await openPosting(); await click(`document.querySelector('[data-menu-back]')`);
+      await waitFor(`document.querySelector('[data-menu-row="signout"]')`, 5000); await click(`document.querySelector('[data-menu-row="signout"]')`); await wait(600);
+      const asks = await js(`!!${buttonWith('/^Sign out anyway$/', DIALOG)}`);
+      if (asks) await click(buttonWith('/^Sign out anyway$/', DIALOG));
+      return { asks, out: await waitFor(`!localStorage.getItem('bmb:npub')`, 5000) };
+    };
+    const signIn = async (who) => {
+      user = who;
+      await waitFor(SIGNIN, 8000); await click(SIGNIN);
+      await waitFor(buttonWith('/^Browser Extension/', DIALOG), 8000); await click(buttonWith('/^Browser Extension/', DIALOG));
+      return waitFor(`localStorage.getItem('bmb:npub') === ${JSON.stringify(who.npub)}`, 10000);
+    };
+    // Two accounts of this browser. The second one has a favorites choice that still waits.
+    const start = async () => {
+      const B = newUser(); const A = newUser();
+      await boot({ extra: `localStorage.setItem('e2e:webln', '1'); localStorage.setItem('bmb:fav_privacy:${A.npub}', 'public'); localStorage.setItem('bmb:fav_privacy:${B.npub}', 'private');
+        localStorage.setItem('bmb:settings_waiting:${B.npub}', ${JSON.stringify(JSON.stringify({ favPrivacy: { at: now() - 600, was: 'public' } }))});` });
+      return { A, B };
+    };
+
+    // The timer of the first one's next read runs out while the second one reads: a relay without
+    // an answer is given up after 8 s, and the third read comes 8 s later.
+    const one = await start();
+    await go('/listen'); await openPosting(); await quiet(2500);
+    state.silentSettings = true; forget(); settingsReadAt.length = 0;
+    t.ok('the first account takes another wallet, and the relay does not answer', await newWallet());
+    // One read asks more than one relay at the same moment.
+    const readsAt = () => settingsReadAt.filter((at, i) => !i || at - settingsReadAt[i - 1] > 1500);
+    for (let i = 0; i < 100 && readsAt().length < 2; i++) await wait(250);
+    await wait(Math.max(0, readsAt()[1] + 8800 - Date.now()));
+    const timerBy = readsAt()[1] + 16_600; const left = await signOut();
+    t.equal('it signs out while the change waits for its third read', [readsAt().length, left], [2, { asks: true, out: true }]);
+    state.silentSettings = false; forget(); settingsReadAt.length = 0;
+    state.settingsDelay = Math.max(0, timerBy - Date.now());
+    t.ok('the second account signs in, on the same page', await signIn(one.B));
+    await wait(Math.max(0, timerBy - Date.now())); const inTime = settingsReadAt[0] < timerBy - 1500;
+    await wait(1500); state.settingsDelay = 0; await anySent();
+    t.equal('the timer of the first one runs out while the second one reads: the change of the second one goes out', [inTime, sentSettings().map((s) => s.favPrivacy), await here('settings_waiting')], [true, ['private'], null]);
+    t.ok('...and the wallet of the first one still waits for its next sign-in', !!(await js(`localStorage.getItem('bmb:settings_waiting:${one.A.npub}')`)));
+
+    // A copy of the first one from a device whose clock is an hour ahead.
+    const two = await start();
+    otherDevice({ railPref: 'nwc', favPrivacy: 'public' }, 3600);
+    await go('/listen'); await openPosting(); await quiet(2500); forget();
+    t.ok('the first account takes another wallet, over a copy with a date in the future', await newWallet());
+    await anySent();
+    t.ok('...its own copy goes out with a later date than that one', arrived.length === 1 && arrived[0].created_at > now() + 3000);
+    t.equal('it signs out', await signOut(), { asks: false, out: true }); forget();
+    t.ok('the second account signs in, on the same page', await signIn(two.B));
+    await anySent();
+    const dates = arrived.filter((e) => e.pubkey === two.B.pk && tagOf(e, 'd') === SETTINGS_TAG).map((e) => Math.abs(e.created_at - now()) < 60);
+    t.equal('...its change goes out with the date of now', dates, [true]);
+  },
+
   async reading() {
     newUser();
     const SECRET = getPublicKey(generateSecretKey());
@@ -1272,6 +1354,7 @@ const PARTS = {
     t.ok('a backup on Nostr opens the wallet at a load', await ready());
     t.equal('the switch is there, on, with its default', [await SPARK.on(), await js(`${SPARK.row}?.querySelector('[data-row-note]')?.textContent`)], ['true', 'Default: on']);
     t.equal('...and the load sent nothing', arrived.length, 0);
+    t.equal('...the status line of the switch is there before it has something to say', await js(`(() => { const p = document.querySelector('[data-spark-said]'); return [p?.getAttribute('role'), p?.textContent, p?.offsetHeight]; })()`), ['status', '', 0]);
 
     // Off, step by step.
     forget(); await click(SPARK.row); await wait(400);
@@ -1373,10 +1456,12 @@ const PARTS = {
       await click(SETTINGS_ROW); await waitFor(DISCONNECT, 8000); await click(DISCONNECT); await wait(600);
       const asks = await js(`/Disconnect this wallet\\?/.test(document.body.textContent)`);
       const open = await js(`localStorage.getItem('bmb:spark:opted_out:${A.npub}') !== '1'`);
-      if (asks) { await click(buttonWith('/^Cancel$/')); await wait(400); }
+      if (asks) { ratios = await contrastOf(DISCONNECT); await click(buttonWith('/^Cancel$/')); await wait(400); }
       return [card, row, asks, open];
     };
+    let ratios = null;
     t.equal('on, with the backup of ANOTHER wallet there: the card, the settings row and Disconnect warn', await cardSays('on'), [true, true, true, true]);
+    t.ok('...the magenta button of that question has a contrast of 4.5 or more, dark and light', ratios?.length === 2 && ratios.every((r) => r >= 4.5), JSON.stringify(ratios));
     await click(`${DIALOG}?.querySelector('[data-wallet-back]')`); await wait(300);
     await click(buttonWith('/^Switch wallet →$/', DIALOG)); await wait(600);
     const asksSwitch = await js(`/Switch wallet\\?/.test(${DIALOG}?.textContent ?? '')`);
@@ -1622,9 +1707,10 @@ const PARTS = {
     t.ok('disconnected: the form says what Restore opens', await waitFor(`!!${DIALOG}?.querySelector('[data-spark-restore-note]')`, 3000));
     if (SHOTS) await both('google-restore-form', 'The form of an account made here: what Restore opens when Nostr has no backup', '[data-spark-restore-note]');
     await js(`(() => { localStorage.setItem('bmb:spark:backup:${user.npub}', '${'a'.repeat(64)}:${'b'.repeat(64)}'); return 1; })()`);
-    const before = await js('window.__sparkOpened ?? 0'); await click(RESTORE);
+    const before = await js(`(() => { window.__regions = [...(${DIALOG}?.querySelectorAll('[role=status]') ?? [])]; return window.__sparkOpened ?? 0; })()`); await click(RESTORE);
     t.ok('Restore with no backup on Nostr opens the wallet of the key', await waitFor(`window.__sparkOpened > ${before}`, 15000));
     t.ok('...the window says which wallet it is', await waitFor(`!!${DIALOG}?.querySelector('[data-spark-key-note]')`, 5000));
+    t.ok('...in a status region that was there before', await js(`window.__regions.includes(${DIALOG}.querySelector('[data-spark-key-note]').closest('[role=status]'))`));
     if (SHOTS) await both('google-restored', 'After Restore with no backup: the window says that this is the wallet of the key', '[data-spark-key-note]');
     await quiet(3000);
     t.equal('...and nothing goes to Nostr', kinds(), []);
@@ -1822,6 +1908,11 @@ const PARTS = {
       newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
       await go('/listen'); await openPosting(); await quiet(2500); await click(SPARK.row); await wait(400);
       await shoot(`spark-no-wallet${sfx}`, 'Off with no Spark wallet open on this device', ROW);
+      newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
+      putBackup(newSeed()); await go('/listen'); await SPARK.opened(); await openPosting(); await quiet(2500);
+      await click(`document.querySelector('[data-menu-row="nwc-backup"]')`); await wait(800);
+      await click(`${DIALOG}?.querySelector('[data-wallet-row="settings"]')`); await waitFor(buttonWith('/^Disconnect$/', DIALOG), 8000); await wait(400);
+      await shoot(`spark-wallet-settings-on${sfx}`, 'Wallet settings with a known backup: the switch is on, and nothing is open under it', '[role=dialog] [data-nostr-sync="spark"]');
     }
   },
 };

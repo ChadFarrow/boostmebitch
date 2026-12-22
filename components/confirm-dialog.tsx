@@ -55,7 +55,8 @@ export function ConfirmDialog({
           // The affirmative is NOT the default-focused control: the focus trap
           // lands on the first focusable, which is Cancel, so a stray Enter
           // cannot confirm an erase. `danger` names the colour, not the order.
-          className={danger ? 'btn border-nostr text-nostr hover:bg-nostr/10' : 'btn'}
+          // On the card's own background: magenta on `.btn`'s light fill is about 3.3:1.
+          className={danger ? 'btn-ghost border-nostr text-nostr hover:border-nostr hover:bg-nostr/10' : 'btn'}
         >
           {confirmLabel}
         </button>
