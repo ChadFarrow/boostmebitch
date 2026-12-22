@@ -763,8 +763,10 @@ so the race no longer outruns a request that is still waiting for its user's
 tap, and nothing re-issues (`DecryptWaitOptions`). Clave set to approve each
 request holds the decrypt and answers on the same id after the tap, which the
 10 s race had been dropping under "couldn't open". The private favorites half
-and the private mute half pass it; "Restore from Nostr" and the cold-start
-settings, Spark and NWC reads do not, and keep 10 s. `npm run e2e:favprivate` §4
+and the private mute half pass it, and so do the app settings after a change;
+"Restore from Nostr" and the cold-start settings, Spark and NWC reads do not, and
+keep 10 s. The app settings also pass `{ amberTrip: true }`: on Amber that is
+`AMBER_TIMEOUT_MS` (60 s), the bound of Amber's own request. `npm run e2e:favprivate` §4
 holds a bunker's decrypt answer for 15 s and asserts both lists open.
 
 **THE RISK THIS ACCEPTS, stated so it is not rediscovered as a bug.** NIP-46
