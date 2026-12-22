@@ -67,8 +67,9 @@ export function MenuRowFrame({
   trailing?: ReactNode;
   /** The label in the secondary colour (Sign out). */
   muted?: boolean;
-  role?: 'menuitem' | 'menuitemcheckbox';
-  /** `aria-checked`, for a `menuitemcheckbox`. */
+  /** `switch`: the same row outside a menu (the wallet's Spark backup). */
+  role?: 'menuitem' | 'menuitemcheckbox' | 'switch';
+  /** `aria-checked`, for a `menuitemcheckbox` and a `switch`. */
   checked?: boolean;
   /** Extra `data-*` attributes a caller's tests select by. */
   data?: Record<`data-${string}`, string>;
@@ -96,7 +97,7 @@ export function MenuRowFrame({
       ref={rowRef}
       type="button"
       role={role}
-      aria-checked={role === 'menuitemcheckbox' ? checked : undefined}
+      aria-checked={role === 'menuitemcheckbox' || role === 'switch' ? checked : undefined}
       data-menu-row={id}
       onClick={onClick}
       {...data}

@@ -784,7 +784,8 @@ export interface DecryptWaitOptions {
   /**
    * On Amber, wait as long as Amber's own request does (`AMBER_TIMEOUT_MS`). Each request is
    * a trip to another app and back, which a person seldom makes in 10 s; the answer that came
-   * later was dropped, and the next change asked again. The app settings ask for it.
+   * later was dropped, and the next change asked again. The app settings ask for it, and the
+   * presses of the Spark backup switch.
    */
   amberTrip?: boolean;
 }
