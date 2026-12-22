@@ -2504,9 +2504,11 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
 | ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; its switch "Mute list" on "Nostr settings" (off: nothing, and the dialog says so) | nothing sent; asked again on the next load, never in a loop |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
-| Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup | the wallet backup, kind 30078, encrypted | yes | the wallet window; "Nostr settings" | "no backup" and RETRY, or the next sign-in retries |
+| ✓ Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup (an empty event is no missing one); the switch "Spark wallet backup" on again, BACK UP NOW | the wallet backup, kind 30078, encrypted | yes | the wallet window; its switch on "Nostr settings" (off: nothing) | "no backup" and RETRY, or the next sign-in retries |
+| ✓ REMOVE BACKUP FROM NOSTR, offered while that switch is off and after the words were shown | an empty kind 30078 `boostmebitch:wallet:spark` over the backup, which is opened and compared first | yes: one decrypt and one signature | the button, and a second press | "Not removed"; the backup stays |
 | NWC "back up" switch | the NWC backup, kind 30078, encrypted | yes | the switch | the wallet window says so |
-| Create account (Google) | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the create screen | a console line |
+| ✓ Create account (Google) with "Post a starter Nostr profile" ticked, its default | a starter profile, kind 0, public, and the wallet backup | no popup: the key is new and this app keeps it | the box, and both answers under it | a console line |
+| ✓ The same, not ticked | nothing, then or at a later load: it also turns "Spark wallet backup" off for that account | — | the same | — |
 | Streaming sats with receipts on (not offered on any deploy now) | kind 3369 per payment, 33369 totals, public | yes | the switch on "Nostr settings" | the receipt is dropped |
 | LIKE, reply, repost, follow, ZAP, a chat message, a profile edit | kind 17 (+5 to undo), 1, 6, 3, 9734 (to the payee's server), 1311, 0 | yes | the press | nothing sent |
 | A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
@@ -2516,7 +2518,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 ### "Nostr settings": the switches of what goes out, and is read, by itself
 
 Chad, 2026-12-20, asked for a more granular Nostr settings menu; the screen is in docs/ui.md ("The
-account menu"). Two switches stop what the app does BY ITSELF, each per account on one device
+account menu"). Two switches stop what the app sends AND reads by itself, each per account on one device
 (`storage.nostrSync`, unset = ON): **Mute list** (kind 10000) and **App settings** (kind 30078,
 `boostmebitch:settings`). Another device has its own, so the screen says "for this device".
 
@@ -2572,7 +2574,11 @@ account menu"). Two switches stop what the app does BY ITSELF, each per account 
   settings; `hydrateSettings` resolves at once when they are off.
 - **A read that is off raises no notice** (`keepMutesHere`: `mutesSync` idle, no dot).
 - **RESET TO DEFAULTS writes values and starts nothing**: what waited goes at the next load or the
-  next change. It leaves the favorites choice and the wallet backups alone.
+  next change. It leaves the favorites choice and the backups on Nostr alone.
+
+**A third switch, "Spark wallet backup", stops the sends only** (`docs/wallets.md`, "The backup
+switch"): the sign-in still reads the backup, because it opens the wallet. The three switches are
+per account on one device, and the screen's first line says so.
 
 "Open my private lists by themselves" on the same screen is `storage.listUnlock` (docs/signers.md),
 and "ask me again instead" under Keys & private lists is the same value.

@@ -14,12 +14,14 @@
 // THE SAME FILE IS ON `main` AND ON `ui-batch`, byte for byte (plan "playlist
 // directory and the Nostr update signal", PRs 4 and 6): the collector on main and
 // the pointer writer on ui-batch both read pointers, and a second copy of the
-// trust rule would drift. Change both, or neither.
+// trust rule would drift. Change the pointer or the trust part on both, or not at
+// all. The songs form may go to ui-batch first, and reaches main with the batch, as
+// both tag orders did (2026-12-21): nothing on main reads `songs`.
 //
 // BMB's Nostr-only playlists keep their own, wider reader
-// (`parsePlaylistEvent`, lib/nostr/playlist-event.ts on ui-batch): it also reads
-// the episode-first song form and applies BMB's text caps. This module decides
-// only the FORM, and a pointer's trust; it never shows a songs event.
+// (`parsePlaylistEvent`, lib/nostr/playlist-event.ts): it applies BMB's text caps.
+// This module decides only the FORM, and a pointer's trust; it never shows a songs
+// event. Both read a song in either tag order (spec, "Songs", vector 11).
 // ---------------------------------------------------------------------------
 
 export const PLAYLIST_KIND = 32333;
@@ -76,15 +78,18 @@ function isHttps(u: string): boolean {
   }
 }
 
-/** The one song a spec `i` tag names: feed at position 1, item at position 2, nothing else read. */
+/**
+ * The one song a spec `i` tag names, in either order; position 1 says which:
+ *   feed-first ['i', 'podcast:guid:F', 'podcast:item:guid:X']
+ *   item-first ['i', 'podcast:item:guid:X', <URL hint, not read>, 'podcast:guid:F']
+ * Nothing after the last of those positions is read.
+ */
 function songOf(tag: string[]): { feedGuid: string; itemGuid: string } | null {
-  if (tag[0] !== 'i' || tag.length < 3) return null;
-  const one = tag[1];
-  const two = tag[2];
-  if (typeof one !== 'string' || typeof two !== 'string') return null;
-  if (!one.startsWith(SHOW) || !two.startsWith(ITEM)) return null;
-  const feedGuid = one.slice(SHOW.length);
-  const itemGuid = two.slice(ITEM.length);
+  if (tag[0] !== 'i' || typeof tag[1] !== 'string') return null;
+  const [feed, item] = tag[1].startsWith(ITEM) ? [tag[3], tag[1]] : [tag[1], tag[2]];
+  if (typeof feed !== 'string' || typeof item !== 'string' || !feed.startsWith(SHOW) || !item.startsWith(ITEM)) return null;
+  const feedGuid = feed.slice(SHOW.length);
+  const itemGuid = item.slice(ITEM.length);
   return feedGuid && itemGuid ? { feedGuid, itemGuid } : null;
 }
 

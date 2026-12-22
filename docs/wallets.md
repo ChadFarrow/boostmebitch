@@ -190,7 +190,7 @@ Two consequences for anything new here:
 
 **Login-time backfill, and why a bare null can't drive it.** A local signer's wallet is derived from the key (`deriveSparkFromLocalKey`), so it works whether or not a kind:30078 exists — which is exactly how an account ends up with no backup and no symptom. `provisionSparkFromKey` publishes one on the **new-account** branch only, so anyone whose signup publish failed, or who predates that publish, kept a working wallet whose only copy lived behind *our* `bmb-spark-wallet` derivation label. No other client reproduces that label, and "Restore from Nostr" on a second device found nothing. `doLoadProfile`'s `sparkPromise` now republishes the derived seed when it can confirm the backup is genuinely absent, retrying on each sign-in.
 
-That confirmation is the whole design, because **kind:30078 is replaceable and a wrong publish destroys a funded user's real backup permanently.** A null from the relay query means "nobody had it" *or* "nothing answered" — the general never-record-an-unobserved-absence rule, here with money attached. So the backfill reads through **`fetchEncryptedMnemonicDetailed`**, which surfaces `fetchLatestEventDetailed`'s `trustworthy` flag, and fires only on all four of: `trustworthy`, a non-null `derived` (we derived this seed ourselves this session — never republish a seed we merely read, and null for every non-local signer), `sparkSeedIsActive(derived)` (the 8 s query window is long enough for the user to paste their own seed into the modal, and theirs must not be overwritten by the derived default), and `storage.npub.get() === id.npub` (don't publish under a session `abandonRestoredSession` already tore down). A decrypt failure on an event that *does* exist propagates as a rejection rather than reading as absence — a backup demonstrably present and unread is the worst possible input to a replaceable write.
+That confirmation is the whole design, because **kind:30078 is replaceable and a wrong publish destroys a funded user's real backup permanently.** A null from the relay query means "nobody had it" *or* "nothing answered" — the general never-record-an-unobserved-absence rule, here with money attached. So the backfill reads through **`fetchEncryptedMnemonicDetailed`**, which surfaces `fetchLatestEventDetailed`'s `trustworthy` flag, and fires only on all of: `trustworthy`, **no event at all at the address** (an empty one is REMOVE BACKUP FROM NOSTR: the person's answer, never repaired), the switch "Spark wallet backup" on (below), a non-null `derived` (we derived this seed ourselves this session — never republish a seed we merely read, and null for every non-local signer), `sparkSeedIsActive(derived)` (the 8 s query window is long enough for the user to paste their own seed into the modal, and theirs must not be overwritten by the derived default), and `storage.npub.get() === id.npub` (don't publish under a session `abandonRestoredSession` already tore down). A decrypt failure on an event that *does* exist propagates as a rejection rather than reading as absence — a backup demonstrably present and unread is the worst possible input to a replaceable write.
 
 **That read passes an `expect` predicate, and this is the path that most needs one.** This app writes three kind:30078 coordinates — `boostmebitch:wallet:spark`, `boostmebitch:wallet:nwc`, and the settings d-tag. `acceptsEvent`'s own note is that the moment two `d` tags share one subscription, which the spec permits as the efficient implementation, `matchFilters` accepts both and only a predicate can separate them. Reading the NWC connection string as the seed backup would make the backfill see a backup that is "present", skip forever, and leave the account in exactly the state this whole path exists to repair — silently, since the wallet works either way. `{ pubkey, kinds: [WALLET_BACKUP_KIND], dTag: WALLET_BACKUP_D_TAG }`.
 
@@ -202,6 +202,59 @@ The paste path deserves its own note: it warns rather than failing the connect, 
 
 **Post-restore balance race.** `<ReadyPanel>` attaches the SDK event listener BEFORE the first balance call, then re-polls at 2s/5s/12s — otherwise the initial sync can complete between init resolving and the listener attaching, leaving the panel stuck at a cached 0.
 
+### The backup switch: "Spark wallet backup" (Chad, 2026-12-21)
+
+A person may turn the backup off. **The backup can be the only copy of a wallet with money in it, so
+no single press loses it.** `<SparkBackupSwitch>` (`components/spark-backup-switch.tsx`) is the one
+control, in "Nostr settings" and in Wallet settings; `storage.nostrSync` `'spark'` is the value, per
+account on one device, on when unset.
+
+- **Off stops the sends of this device and nothing else.** The gate is in `publishEncryptedMnemonic`
+  (it returns null, and asks again before the publish), so Create, Paste, the Google sign-up and the
+  sign-in's repair all obey it, and `restampSparkBackup` answers `off`. A backup that is on Nostr
+  stays there and still opens the wallet at sign-in.
+- **With a wallet open, the switch goes off only after its words were on the screen.** The first press
+  opens a warning, and the switch is still on. With no wallet open nothing is at risk, so it goes off
+  at once.
+- **The warning depends on where the wallet came from** (`sparkIsFromKey`). A wallet made from the
+  account's own key opens again from that key in this app; any other wallet has only the backup and its
+  words. Not known: the stronger warning.
+- **REMOVE BACKUP FROM NOSTR (`removeSparkBackup`) runs only** while the switch is off, a wallet is open
+  here, its words were shown since the screen opened, and a second press said yes. Then it reads with
+  no grace exit, **opens the backup and compares it with those words**: another wallet's backup stays.
+  The empty event is newer than the backup and goes to the relays that answered.
+- **An empty event is an answer, not a missing backup.** The sign-in's repair publishes nothing
+  over it, on any device. BACK UP NOW and the switch do write over it.
+- **Create and Paste decide ONCE whether they send**, with the overwrite check (`overwriteVerdict`).
+  With the switch off they read nothing, so that flow never sends, also when the switch comes on
+  before it ends: a slow SDK, or another tab, would else publish a seed over a backup that nothing
+  checked.
+- **On again (`backUpSparkWallet`) never overwrites another wallet's backup.** Create and Paste ask
+  before they do; a switch has no such question, so it says "of another wallet" and stops.
+- **A press belongs to the wallet that was open at that press, and the open wallet can change by
+  itself**: at a load the key's wallet opens first, then the backup's one, with no disconnect between.
+  So "the words were shown" was once true for a wallet whose words nobody saw. Every state of a press
+  on the switch holds the `sparkTurn()` (`lib/v4v/spark.ts`) it was made in and counts only in that
+  turn; a boolean that an effect resets comes late. "Shown" counts when the list was in the output.
+- **Every send that can wait for a signer passes `wanted`** (Create, Paste, Back up again, on again): a
+  phone signer can answer after a Disconnect and a Restore, and the backup at this address is then
+  another wallet's. `publishEncryptedMnemonic` asks it after each wait, and a "no" sends nothing.
+- **`sparkWords` (`lib/v4v/spark.ts`) is the only accessor that hands the words out.** The component
+  renders them and passes them to the two calls above. Never log them, store them, or let a test print
+  or photograph them (`e2e:nostrconsent` compares them and says yes or no).
+- **Every element that shows wallet words has `translate="no"`** (the switch's list and the Create
+  screen): they are exact text.
+- **A wallet with no backup says so, whatever the switch says** (`useSparkUnbacked`): on its card, in
+  the Wallet settings row, and in a question before Disconnect and "Switch wallet". The switch can be on with no backup
+  there: RESET sends nothing, a signer can refuse, and another wallet's backup stays. "No backup" is
+  this device's record, so every read that shows another state there drops the record.
+- **Restore from Nostr opens the key's wallet when there is no backup** (a local key only, after a
+  read that can be trusted), and the window says which wallet it is. That wallet needs no backup, so
+  its Disconnect asks nothing, and this is its way back.
+
+`npm run e2e:nostrconsent -- --only=sparkbackup,googlesignup` drives all of it with a stand-in for the
+Spark SDK, so it opens no wallet on Spark's network.
+
 ### The backup's "retired" tag: the sign-in reads it, a press writes it (#736)
 
 **OnlyBoosts opens the SAME Spark wallet** — the same derivation and the same kind:30078 backup (d `boostmebitch:wallet:spark`, the bare words NIP-44'd to self), so a wallet made here opens there and back. It writes `["status","retired"]` on that backup when the user replaces or disconnects the wallet there, republishing the same content (ReedBTC/onlyboosts `docs/onboarding.md`, "Replacing It Without It Coming Back"). This app kept its "do not restore" mark in ONE browser (`bmb:spark:opted_out:<npub>`), so a wallet the user turned off came back at sign-in on any other device, a cleared browser or the other app — and with no other wallet there, it paid.
@@ -210,7 +263,7 @@ The paste path deserves its own note: it warns rather than failing the connect, 
 
 **`doLoadProfile` reads the head (`readSparkBackup`) and decides BEFORE any decrypt.** A retired backup's seed is never put in front of a signer, and the same event goes to `decryptSparkBackup`. Three things in that wiring are not derivable from the rule and each one, broken, loses money or a backup:
 
-- **A "no" never falls through to the login backfill.** With an event in hand `trustworthy` is true and the local fast path's `derived` is the running wallet, so every backfill guard passes and the publish would REPLACE the retired backup, which may hold a pasted, funded seed. The backfill runs only when the read returned no event or an empty tombstone.
+- **A "no" never falls through to the login backfill.** With an event in hand `trustworthy` is true and the local fast path's `derived` is the running wallet, so every backfill guard passes and the publish would REPLACE the retired backup, which may hold a pasted, funded seed. The backfill runs only when the read returned no event at all. An empty event is REMOVE BACKUP FROM NOSTR, and nothing is published over it ("The backup switch").
 - **The local fast path's derived wallet comes DOWN on a "no"** — only while `sparkSeedIsActive(derived)`, so a seed pasted during the read survives. **It is live until the read lands**, a few seconds on a first sign-in; OnlyBoosts holds payments for that read and this app does not yet (a separate change: a pay hold in `sparkPayInvoice` is a money-path change).
 - **The mark is read at the verdict, not at the top**: a "Restore from Nostr" or Disconnect pressed during the read wrote a newer word, and it wins.
 
@@ -230,4 +283,4 @@ The coordinate is REPLACEABLE and the backup may be the only copy of a funded se
 
 **Known limits, accepted:** a relay that never connects, or answers CLOSED, is not counted by the read (the read-trust rule), so a newer backup of another seed held ONLY there is not overwritten but loses the next cross-relay "newest" read to the restamp — the device that wrote it still holds that seed. A device whose clock runs ahead can date the restamp past a backup another device writes in the moment between the read and the signature. And picking NWC under "Switch wallet" counts as the press: the NWC form's restore on mount takes Spark down and retires it with no Connect tap, as it took Spark down before.
 
-**A mark that did not land is said on screen** (`sparkTagNote`, `<WalletModal>`): after a retire, wherever Spark is not running — "Spark is turned off on this device only…"; after a reopen, over the Spark card — "…its backup on Nostr still says it is turned off". Shown for `unread`, `unsent`, `unknown` and a throw, and for a retire that found `not-ours`; **not** for `absent` (no backup can open anything), a reopen's `not-ours`, or `stale` (a later press speaks). **`not-ours` is not "another wallet"**: NIP-44 ciphertext is random, so the same seed backed up again (a re-paste, the other app) has a new id AND a new fingerprint, and the retire note's words — the backup "was not marked", others "may still open a wallet from it" — are chosen to be true either way. There is no retry button: the next press of the same kind retries.
+**A mark that did not land is said on screen** (`sparkTagNote`, `<WalletModal>`): after a retire, wherever Spark is not running — "Spark is turned off on this device only…"; after a reopen, over the Spark card — "…its backup on Nostr still says it is turned off". Shown for `unread`, `unsent`, `unknown` and a throw, for a retire that found `not-ours`, and for `off` while this device knows of a backup; **not** for `absent` (no backup can open anything), a reopen's `not-ours`, or `stale` (a later press speaks). **`not-ours` is not "another wallet"**: NIP-44 ciphertext is random, so the same seed backed up again (a re-paste, the other app) has a new id AND a new fingerprint, and the retire note's words — the backup "was not marked", others "may still open a wallet from it" — are chosen to be true either way. There is no retry button: the next press of the same kind retries.
