@@ -82,7 +82,7 @@
 // APP_URL may also be a deployed site (a Vercel deployment URL, or production):
 // its host is the one Chrome may resolve then, and every rule above still holds.
 
-import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const SHOW = 'fafd2bfc-98ac-5010-9fcb-7403abfd420a'; // Two For Tunestr
@@ -626,7 +626,7 @@ if (section(6, 'A streaming settle in the same song window: its BoostBox record 
   t.ok('the player sits inside the song window', parked.at >= 7520 && parked.at < 7733, `at ${parked.at} s`);
   const mark = await js('window.__legs.length');
   const boxMark = boostbox.length;
-  await js(`document.querySelector('audio').play().then(() => 1)`);
+  await js(`(document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 1)`);
   await wait(35000);
   const at = await js(`Math.round(document.querySelector('audio')?.currentTime ?? -1)`);
   t.ok('~35 s played, still inside the window', at > 7550 && at < 7733, `at ${at} s`);
@@ -756,7 +756,7 @@ if (section(8, 'A failed split load is asked again: the song\'s bucket takes ove
   t.ok('the context\'s split load was answered 503', !!firstFail, JSON.stringify(splitsAsked.slice(askedMark)));
   const legMark = await js('window.__legs.length');
   const paidMark = await js('window.__paid.length');
-  await js(`document.querySelector('audio').play().then(() => 1)`);
+  await js(`(document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 1)`);
   // 12 s of play (the ledger persists every 10 s): all of it is the show's.
   await wait(12000);
   const early = await bucketsNow();
