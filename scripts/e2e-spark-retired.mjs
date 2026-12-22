@@ -77,7 +77,7 @@
 // light theme and adds `-light` to the names.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, pageRefusals, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, pageRefusals, requireApp, wait } from './cdp.mjs';
 import { SPARK_STAND_IN } from './spark-stand-in.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -233,6 +233,7 @@ page.on(async (m) => {
 });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
+    ${SEEN_WHATS_NEW}
     ${standIn ? `{ ${SPARK_STAND_IN} }` : ''}
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
