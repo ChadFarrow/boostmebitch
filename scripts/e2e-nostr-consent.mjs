@@ -1281,6 +1281,7 @@ const PARTS = {
     t.equal('KEEP IT ON: nothing changed', [await SPARK.on(), await js(`!!${SPARK.part('show')}`)], ['true', false]);
     await click(SPARK.row); await wait(300); await click(SPARK.part('show')); await wait(300);
     t.ok('SHOW 12 WORDS shows the words of this wallet, in order', await SPARK.shows(seed));
+    t.equal('...and each of them is marked as exact text', await js(`(() => { const li = [...document.querySelectorAll('[data-spark-words] li')]; return [li.length, li.some((x) => x.translate)]; })()`), [12, false]);
     t.equal('...and it is still on', await SPARK.on(), 'true');
     await js(`${SPARK.part('off')}.focus(), 1`); await click(SPARK.part('off')); await wait(500);
     t.equal('TURN IT OFF: off, and the words left the screen', [await SPARK.on(), await js(`!!${SPARK.part('words')}`)], ['false', false]);
@@ -1508,6 +1509,7 @@ const PARTS = {
     }), [true, true, 0, true, 1, true]);
     t.equal('Create, Restore of another wallet, and then the signer answers the Create: that backup and that wallet stay', await lateOver(async () => {
       await click(buttonWith('/^Create new$/', DIALOG)); await waitFor(BOXED, 10000); await click(BOXED); await wait(300);
+      t.equal('the words on the Create screen are marked as exact text too', await js(`(() => { const c = [...(${DIALOG}?.querySelectorAll('code') ?? [])].filter((x) => x.textContent.trim().split(/\\s+/).length === 12); return [c.length, c.some((x) => x.translate)]; })()`), [1, false]);
       await click(buttonWith('/^Back up to Nostr$/', DIALOG));
     }), [true, true, 0, true, 1, true]);
     t.equal('nothing was paid', await js('window.__paid ?? 0'), 0);

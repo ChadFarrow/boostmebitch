@@ -242,6 +242,8 @@ account on one device, on when unset.
 - **`sparkWords` (`lib/v4v/spark.ts`) is the only accessor that hands the words out.** The component
   renders them and passes them to the two calls above. Never log them, store them, or let a test print
   or photograph them (`e2e:nostrconsent` compares them and says yes or no).
+- **Every element that shows wallet words has `translate="no"`** (the switch's list and the Create
+  screen): they are exact text.
 - **A wallet with no backup says so, whatever the switch says** (`useSparkUnbacked`): on its card, in
   the Wallet settings row, and in a question before Disconnect and "Switch wallet". The switch can be on with no backup
   there: RESET sends nothing, a signer can refuse, and another wallet's backup stays. "No backup" is

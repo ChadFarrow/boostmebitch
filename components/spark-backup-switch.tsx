@@ -243,7 +243,7 @@ export function SparkBackupSwitch({ identity, place, visible = true }: { identit
               </div>
               {listed && (
                 <div className="space-y-2">
-                  <ol data-spark-words aria-label={`Your ${n}, in order`} className="card p-3 grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-sm text-bone">
+                  <ol data-spark-words translate="no" aria-label={`Your ${n}, in order`} className="card p-3 grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-sm text-bone">
                     {words.split(' ').map((w, i) => (
                       <li key={i}><span className="text-muted select-none">{i + 1}. </span>{w}</li>
                     ))}

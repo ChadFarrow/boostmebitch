@@ -367,7 +367,7 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
             ? <>Write this down — it&apos;s the only way to recover this wallet outside Nostr.</>
             : <>Write this down — the Nostr backup is off, so nothing else opens this wallet again.</>}
         </div>
-        <code className="block card p-3 text-xs leading-relaxed break-words select-all">
+        <code translate="no" className="block card p-3 text-xs leading-relaxed break-words select-all">
           {draftMnemonic}
         </code>
         <label className="flex items-center gap-2 text-[11px] text-muted">
