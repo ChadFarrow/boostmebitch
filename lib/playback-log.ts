@@ -25,6 +25,10 @@ import type { Episode } from './types';
 // characters most of them need (`lib/playback-log-line.ts`), and the route
 // re-checks every line.
 //
+// COLD START LINES: `cold` and `cold.sound` (`components/player/use-cold-start.ts`): the kind
+// of item and of list, whole seconds (its place, the age of that place), seconds from the
+// load and from the press, the number of presses, and `held` (a live show stayed out).
+//
 // PAYMENT LINES share the ring (Chad, 2026-11-20: two reports of failed boosts
 // that carried no payment trace, when the cause was a node that had stopped
 // answering). `pay.run` per `sendBoost` run, `pay.leg` per leg that did NOT

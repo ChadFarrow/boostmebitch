@@ -14,7 +14,7 @@
 //   signal came back.
 import {
   SIGNAL_WAIT_MS, SIGNAL_QUIET_MS, SIGNAL_TRY_GAP_MS, SIGNAL_RELOAD_GAP_MS,
-  afterProbe, continuesWait, errorMayBeSignal, holdsPosition, hintMayTry, nextTryDelayMs, playedOn, waitIsOver, wentQuiet,
+  afterProbe, continuesWait, errorMayBeSignal, holdsPosition, hintMayTry, keepsFirstLoad, nextTryDelayMs, playedOn, waitIsOver, wentQuiet,
 } from '../lib/signal-wait.ts';
 
 let fails = 0;
@@ -103,6 +103,16 @@ eq('at the place, no sound yet', playedOn(0, 754, 754, false), false);
 eq('at 0:00 for a moment before the seek lands', playedOn(0.5, 0.5, 754, false), false);
 eq('a host that refuses ranges plays from 0:00: that is sound too, do not stop it', playedOn(4, 4, 754, false), true);
 eq('a live stream starts its clock again', playedOn(0.5, 0.5, 754, true), true);
+
+console.log('\nA press on ▶ while the first load still runs goes on with it');
+// The naive version is the code before: every `stalled` starts the load over.
+const first = (o) => keepsFirstLoad({ played: false, failed: false, sinceLoadMs: 4000, ...o });
+eq('4 s after the app opened, no answer yet: keep the load', first({}), true);
+eq('it failed: load again', first({ failed: true }), false);
+eq('it played before, and starved: load again, as before', first({ played: true }), false);
+eq('just inside the time any load gets', first({ sinceLoadMs: SIGNAL_RELOAD_GAP_MS - 1 }), true);
+eq('older than that, the connection may be gone: load again', first({ sinceLoadMs: SIGNAL_RELOAD_GAP_MS }), false);
+eq('the clock was set back: load again', first({ sinceLoadMs: -1 }), false);
 
 console.log(`\n${count - fails} of ${count} passed`);
 process.exit(fails ? 1 : 0);
