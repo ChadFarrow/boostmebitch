@@ -32,7 +32,7 @@ import { fmt } from '@/lib/format';
 import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
-import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
+import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { isLikelyIOS } from '@/lib/nostr';
@@ -2182,6 +2182,7 @@ export function Player() {
     if (current && useApp.getState().previewKey === epKey(current.episode)) {
       if (early) return;
       logPlayback('advance', { via: 'preview' });
+      settlePlayedOut();
       setPlaying(false);
       return;
     }
@@ -2201,6 +2202,8 @@ export function Player() {
     if (early && via && after && (after.id !== before?.id || after.enclosureUrl !== before?.enclosureUrl)) {
       advancedEarly.current = true;
     }
+    // The end of a list is no pause of the listener: its streamed sats go out now.
+    if (!early && !useApp.getState().isPlaying) settlePlayedOut();
     if (via === 'queue') {
       logPlayback('advance', { via: 'queue', early: early || undefined, playing: useApp.getState().isPlaying });
       return;
@@ -2211,6 +2214,7 @@ export function Player() {
     }
     if (early) return;
     logPlayback('advance', { via: 'none' });
+    settlePlayedOut();
     // Nothing plays next, so the fullscreen player is a screen over a
     // finished episode: collapse it to the mini-bar, which still carries
     // BOOST. Only here — an advance above keeps it open on the next item.
@@ -2442,7 +2446,7 @@ export function Player() {
             // Progressive video (a podcast video rendition) just stops at the end;
             // live HLS never fires this. Music auto-advance stays on the <audio>.
             // Collapse too, as the <audio> below does when nothing plays next.
-            onEnded={() => { forgetRestoreBaseline(); setPlaying(false); setPlayerExpanded(false); }}
+            onEnded={() => { forgetRestoreBaseline(); settlePlayedOut(); setPlaying(false); setPlayerExpanded(false); }}
             // THIS IS WHERE A LIVE-STREAM RECONNECT BECOMES VISIBLE, and the
             // ordinary rebuffer must stay distinguishable from it. `stalled`
             // alone is the mini-bar's "⋯ buffering — press play"; only

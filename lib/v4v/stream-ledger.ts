@@ -865,6 +865,190 @@ export function failedRunIsRefundable(indeterminate: boolean): boolean {
   return !indeterminate;
 }
 
+// ---------------------------------------------------------------------------
+// The balance that waits while the player is paused.
+//
+// Nothing is sent while something is paused; the unsent sats go out once, at the
+// listener's press on play (Chad, 2026-12-22). So they wait on the DISK, and the disk is
+// the truth: a page that pauses, closes or is ended leaves its record, and the page where
+// play is pressed TAKES the record (removes it) before it pays. That is what makes the
+// same sats go out once with two tabs open. docs/streaming.md, "Nothing is sent while the
+// player is paused".
+// ---------------------------------------------------------------------------
+
+/** Who a bucket's sats belong to. The shapes of `lib/types.ts`, written out here because
+ *  this module imports nothing, not even a type. */
+export interface BalancePayee {
+  value: {
+    type: string;
+    method: string;
+    suggested?: string;
+    recipients: Array<{ name?: string; type: string; address: string; customKey?: string; customValue?: string; split: number; fee?: boolean }>;
+  };
+  /** A song's own fields, for a bucket that a song earned (`ValueTimeSplit`). */
+  title?: string;
+  feedTitle?: string;
+  parentFeedGuid?: string | null;
+  remoteItem?: { feedGuid: string; itemGuid?: string; medium?: string };
+  event?: { eventGuid?: string; blockGuid?: string; eventAPI?: string };
+  blockType?: string;
+}
+
+/** The item that earned a balance: what a payment says about it, and nothing more. */
+export interface BalanceItem {
+  episode: { id: number; guid?: string; feedId?: number; podcastGuid?: string; title: string };
+  podcast: { id: number; podcastGuid?: string; title: string; url?: string; medium?: string };
+}
+
+/** One record under `bmb:stream_pending:<id>`: the unsent sats of one item. */
+export interface StreamBalance extends StreamLedger {
+  /** A page is PLAYING this item and still adds to the record. Absent = it waits. */
+  open?: boolean;
+  /** The page load that wrote it. */
+  tab?: string;
+  /** When it was last written. */
+  savedMs: number;
+  /** The account that heard it; absent = nobody was signed in. */
+  npub?: string;
+  /**
+   * Only the item itself takes it up, when it plays again: no press on another item sends it.
+   * Every balance was like this before 2026-12-22, and one that no wallet could pay still is,
+   * or a dead wallet would build up a debt from item to item.
+   */
+  itemOnly?: boolean;
+  /** Absent only in a record of a version before 2026-12-22, which can pay no other item. */
+  item?: BalanceItem;
+  payees?: Record<string, BalancePayee>;
+}
+
+/**
+ * How long a record that a page is adding to may go unwritten before that page counts as
+ * gone (the phone ended the app). A page that plays writes every 10 s, and a browser runs
+ * the timers of a background page at least once a minute.
+ */
+export const STREAM_OWNER_SILENT_MS = 90_000;
+
+/**
+ * May this page take the balance, at a press? Not while another page still adds to it: that
+ * page will send it. Not when another ACCOUNT heard it: the wallet here is not theirs. The
+ * age rule is `isStaleLedger`, but not for a balance of this same page load, which never
+ * left memory before and did not age either.
+ */
+export function balanceWaits(b: StreamBalance, who: { tab: string; npub: string | null; nowMs: number }): boolean {
+  if (b.npub && b.npub !== who.npub) return false;
+  if (b.open && who.nowMs - b.savedMs <= STREAM_OWNER_SILENT_MS) return false;
+  return b.tab === who.tab || !isStaleLedger(b, who.nowMs);
+}
+
+/** The balances of ONE item as one: two tabs, or a refused payment beside what waits. The
+ *  newest record names the item, the show's receivers and the song paid last. */
+export function mergeBalances(list: StreamBalance[]): StreamBalance {
+  const [newest, ...older] = [...list].sort((a, b) => b.savedMs - a.savedMs);
+  return older.reduce((m, b) => {
+    const buckets = { ...m.buckets };
+    for (const [k, msat] of Object.entries(b.buckets)) buckets[k] = (buckets[k] ?? 0) + msat;
+    const creditedAt = { ...m.creditedAt };
+    for (const [k, ms] of Object.entries(b.creditedAt ?? {})) creditedAt[k] = Math.max(creditedAt[k] ?? 0, ms);
+    return {
+      ...m, buckets, creditedAt,
+      billedMs: Math.max(m.billedMs, b.billedMs),
+      item: m.item ?? b.item,
+      payees: { ...b.payees, ...m.payees },
+    };
+  }, newest);
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string';
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+/** The named fields of `o` that are text. A field that is there and is no text fails the read; `null` is not there. */
+function texts(o: Record<string, unknown>, fields: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of fields) {
+    if (o[f] === undefined || o[f] === null) continue;
+    if (!isText(o[f])) throw new Error(f);
+    out[f] = o[f] as string;
+  }
+  return out;
+}
+function requireNumber(v: unknown, min = -Infinity): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < min) throw new Error('number');
+  return v;
+}
+
+function readPayee(raw: unknown): BalancePayee {
+  if (!isObject(raw) || !isObject(raw.value) || !Array.isArray(raw.value.recipients) || !raw.value.recipients.length) throw new Error('payee');
+  const recipients = raw.value.recipients.map((r: unknown) => {
+    if (!isObject(r) || !isText(r.address) || !r.address || !isText(r.type)) throw new Error('recipient');
+    return {
+      ...texts(r, ['name', 'customKey', 'customValue']),
+      type: r.type, address: r.address, split: requireNumber(r.split),
+      ...(r.fee === true ? { fee: true } : {}),
+    };
+  });
+  const { type, method, suggested } = texts(raw.value, ['type', 'method', 'suggested']);
+  const remote = isObject(raw.remoteItem) ? texts(raw.remoteItem, ['feedGuid', 'itemGuid', 'medium']) : null;
+  return {
+    value: { type: type ?? 'lightning', method: method ?? 'keysend', ...(suggested ? { suggested } : {}), recipients },
+    ...texts(raw, ['title', 'feedTitle', 'blockType']),
+    ...(raw.parentFeedGuid === null ? { parentFeedGuid: null } : texts(raw, ['parentFeedGuid'])),
+    ...(remote?.feedGuid ? { remoteItem: { ...remote, feedGuid: remote.feedGuid } } : {}),
+    ...(isObject(raw.event) ? { event: texts(raw.event, ['eventGuid', 'blockGuid', 'eventAPI']) } : {}),
+  };
+}
+
+function readItem(raw: unknown): BalanceItem {
+  if (!isObject(raw) || !isObject(raw.episode) || !isObject(raw.podcast)) throw new Error('item');
+  const { episode: e, podcast: p } = raw;
+  return {
+    episode: {
+      id: requireNumber(e.id), title: '', ...texts(e, ['guid', 'podcastGuid', 'title']),
+      ...(e.feedId === undefined ? {} : { feedId: requireNumber(e.feedId) }),
+    },
+    podcast: { id: requireNumber(p.id), title: '', ...texts(p, ['podcastGuid', 'title', 'url', 'medium']) },
+  };
+}
+
+/**
+ * A record from the disk, or null. It becomes a PAYMENT, so half a record is none: a
+ * balance, a receiver or an item that is not whole reads as nothing pending, never as a
+ * partial one with a plausible amount. Only the fields named here come back.
+ */
+export function parseStreamBalance(raw: string | null): StreamBalance | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    if (!isObject(v) || !isText(v.key) || !v.key || !isObject(v.buckets)) return null;
+    // Every balance is checked: one NaN or negative entry would poison the total or read
+    // as a credit.
+    const buckets: Record<string, number> = {};
+    for (const [bucket, msat] of Object.entries(v.buckets)) buckets[bucket] = requireNumber(msat, 0);
+    // The clocks and the per-track double-pay guards are put right rather than refused: a
+    // record from before a field existed must not lose the sats in `buckets`.
+    const orZero = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0);
+    const creditedAt: Record<string, number> = {};
+    if (isObject(v.creditedAt)) {
+      for (const [bucket, ms] of Object.entries(v.creditedAt)) if (typeof ms === 'number' && Number.isFinite(ms)) creditedAt[bucket] = ms;
+    }
+    const lastTickMs = requireNumber(v.lastTickMs);
+    const payees = v.item === undefined ? undefined
+      : Object.fromEntries(Object.entries(isObject(v.payees) ? v.payees : {}).map(([bucket, p]) => [bucket, readPayee(p)]));
+    if (payees && !payees[HOST_BUCKET]) return null;
+    return {
+      key: v.key, buckets, lastTickMs,
+      lastPositionSec: requireNumber(v.lastPositionSec), lastSettleMs: requireNumber(v.lastSettleMs),
+      posCarryMs: orZero(v.posCarryMs), billedMs: orZero(v.billedMs),
+      ...(isText(v.creditedRun) ? { creditedRun: v.creditedRun } : {}), creditedAt,
+      ...(v.open === true ? { open: true } : {}),
+      ...(v.itemOnly === true ? { itemOnly: true } : {}),
+      ...texts(v, ['tab', 'npub']),
+      savedMs: typeof v.savedMs === 'number' && Number.isFinite(v.savedMs) ? v.savedMs : lastTickMs,
+      ...(payees ? { item: readItem(v.item), payees } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 // ── Retrying a failed split load ────────────────────────────────────────────
 
 /**

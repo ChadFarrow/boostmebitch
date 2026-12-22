@@ -1,0 +1,721 @@
+// While something is paused, no streamed sats get sent; they go out once, to the right
+// receivers, when the listener presses play (docs/streaming.md, "Nothing is sent while the
+// player is paused").
+//
+// Usage:
+//   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
+//   APP_URL=http://127.0.0.1:4010 npm run e2e:heldsats
+//   ONLY=1,3 runs those sections; AUDIO_PORT=4014 moves the audio host
+//   SIDE=1 runs them one after the other (default: 4 at a time, in ONE browser, each with
+//   its own storage, wallet and answers)
+//
+// Chad, 2026-12-22. bob asked: "Should an agent change it so that nothing is sent while the
+// player is paused?" Chad: "Yes".
+//
+// NO MONEY: the wallet is a WebLN stand-in. It hands each keysend to this script (amount,
+// receiver, boostagram) and pays nothing. It can refuse, lose its answer or be slow
+// (`e2e:wallet` in localStorage). Every `/api/*` is answered here and the audio is silence
+// from a host on this machine, so no payment, note or feed read leaves it.
+//
+// `Page.crash` ends a page with no `pagehide`, as a phone does with a closed app.
+import { createServer } from 'node:http';
+import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
+
+const APP = localAppUrl('http://127.0.0.1:4010');
+await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
+const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
+const SIDE = Number(process.env.SIDE ?? 4);
+const sections = [];
+const section = (n, name, run) => { if (!ONLY.length || ONLY.includes(String(n))) sections.push({ n, name, run }); };
+
+// --- the audio host: 8 kHz silence ----------------------------------------------------------
+const wav = (seconds, rate = 8000, bits = 8) => {
+  const n = (rate * seconds * bits) / 8;
+  const b = Buffer.alloc(44 + n, bits === 8 ? 128 : 0);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n, 4); b.write('WAVE', 8);
+  b.write('fmt ', 12); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24); b.writeUInt32LE((rate * bits) / 8, 28); b.writeUInt16LE(bits / 8, 32); b.writeUInt16LE(bits, 34);
+  b.write('data', 36); b.writeUInt32LE(n, 40);
+  return b;
+};
+const LONG = wav(1800);
+const SHORT = wav(6);
+// 48 KB/s, because Chrome reads blocks of 32 KB and a paced 8 KB/s never starts.
+const LIVE_BYTES = 48_000;
+const LIVE = wav(600, LIVE_BYTES / 2, 16);
+const host = createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'range', 'access-control-expose-headers': 'content-range, content-length, accept-ranges' };
+  if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+  if (u.pathname === '/live.wav') {
+    res.writeHead(200, { ...cors, 'content-type': 'audio/wav' });
+    let at = 0;
+    const t0 = Date.now();
+    const pump = () => {
+      const next = Math.min(LIVE.length, Math.floor(((Date.now() - t0) / 1000 + 5) * LIVE_BYTES));
+      if (next > at) { res.write(LIVE.subarray(at, next)); at = next; }
+    };
+    const timer = setInterval(pump, 200);
+    pump();
+    res.on('close', () => clearInterval(timer));
+    return;
+  }
+  const whole = u.pathname === '/short.wav' ? SHORT : LONG;
+  const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
+  const from = m ? Number(m[1]) : 0;
+  const to = m && m[2] ? Math.min(Number(m[2]), whole.length - 1) : whole.length - 1;
+  res.writeHead(m ? 206 : 200, {
+    ...cors, 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-length': to - from + 1,
+    ...(m ? { 'content-range': `bytes ${from}-${to}/${whole.length}` } : {}),
+  });
+  res.end(whole.subarray(from, to + 1));
+});
+await new Promise((r) => host.listen(Number(process.env.AUDIO_PORT ?? 4014), '127.0.0.1', r));
+const HOST = `http://127.0.0.1:${host.address().port}`;
+
+// --- the show, its episodes, its songs, and who each of them pays ----------------------------
+const node = (n) => `02${String(n).padStart(64, '0')}`;
+/** 9 parts to `<who>`, 1 part to `<who> helper`. */
+const pays = (who, n) => ({
+  type: 'lightning', method: 'keysend',
+  recipients: [
+    { name: who, type: 'node', address: node(n * 10 + 1), split: 90 },
+    { name: `${who} helper`, type: 'node', address: node(n * 10 + 2), split: 10 },
+  ],
+});
+const guid = (k) => `bada5400-0000-4000-8000-0000000001${String(k).padStart(2, '0')}`;
+const SHOW = { id: 900940, podcastGuid: 'bada5400-0000-4000-8000-000000000001', title: 'E2E Held Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/h1.xml', value: pays('Show', 90) };
+const song = (n) => ({
+  startTime: 0, duration: 0, remotePercentage: 100, title: `Song ${n}`, feedTitle: `Album ${n}`,
+  remoteItem: { feedGuid: `bada5400-0000-4000-8000-00000000020${n}`, itemGuid: guid(70 + n) }, value: pays(`Artist ${n}`, 30 + n),
+});
+const songBucket = (n) => `t:${song(n).remoteItem.feedGuid}:${song(n).remoteItem.itemGuid}`;
+const WINDOWS = [{ ...song(1), startTime: 0, duration: 60 }, { ...song(2), startTime: 60, duration: 1200 }];
+const item = (k, file, extra = {}) => ({
+  id: 99500 + k, guid: guid(k), podcastGuid: SHOW.podcastGuid, feedId: SHOW.id, title: `Held item ${k}`, episode: k + 1,
+  duration: 1800, enclosureUrl: `${HOST}/${file}?k=${k}`, enclosureType: 'audio/wav', value: pays(`Host ${k}`, k + 1), ...extra,
+});
+const EPISODES = [
+  item(0, 'long.wav'), item(1, 'long.wav'), item(2, 'short.wav', { duration: 6 }),
+  item(3, 'live.wav', { liveStatus: 'live', duration: 0 }),
+  item(4, 'long.wav', { valueTimeSplits: WINDOWS.map(({ value: _, ...w }) => w) }),
+];
+
+const AU = `document.querySelector('${MINI_BAR} audio')`;
+const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
+const button = (re) => `[...document.querySelectorAll('${MINI_BAR} button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? ''))`;
+
+// --- the pages --------------------------------------------------------------------------------
+const chrome = await launchChrome({
+  name: 'heldsats', autoplay: true,
+  args: ['--disable-gpu', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
+});
+const pageErrors = [];
+
+/** One listener: a storage, a wallet, the answers of the server, and the checks of one section. */
+async function listener(t) {
+  const space = await chrome.openSpace();
+  /** The song that the live show's feed names now, and how late the songs of item 4 answer. */
+  let onAir = 1;
+  let splitsLate = 0;
+  /** Every keysend that a page asked its wallet for, on any tab. */
+  const legs = [];
+
+  async function prepare(tab, name) {
+    const { send, on } = tab;
+    on(async (m) => {
+      if (m.method === 'Runtime.bindingCalled' && m.params.name === '__leg') { legs.push({ tab: name, at: Date.now(), ...JSON.parse(m.params.payload) }); return; }
+      if (m.method === 'Runtime.exceptionThrown') { pageErrors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
+      if (m.method !== 'Fetch.requestPaused') return;
+      const { requestId, request } = m.params;
+      const u = new URL(request.url);
+      const json = (o, code = 200) => send('Fetch.fulfillRequest', {
+        requestId, responseCode: code, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(o)).toString('base64'),
+      });
+      try {
+        const asked = [...u.searchParams.values()];
+        const ep = EPISODES.find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
+        if (u.pathname === '/api/value-splits' && splitsLate) await wait(splitsLate);
+        const answers = {
+          '/api/by-guid': { podcast: SHOW },
+          '/api/feed': { podcast: SHOW, episodes: EPISODES },
+          '/api/audio-probe': { status: 206 },
+          '/api/value-splits': { splits: ep?.valueTimeSplits ? WINDOWS : [] },
+          '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
+          '/api/live-value': { split: song(onAir), signal: 'remote-item', value: EPISODES[3].value, liveStatus: 'live' },
+          '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
+          '/api/live-status': { ok: true, items: [{ guid: EPISODES[3].guid, status: 'live' }] },
+        };
+        if (/^\/api\/(nostr|lightning)\//.test(u.pathname)) { await json({ error: 'e2e' }, 503); return; }
+        await json(answers[u.pathname] ?? {});
+      } catch { /* the page went away under a paused request */ }
+    });
+    // The wallet. `gone` = no wallet in the page yet (a wallet that is still coming back); `none` = none at all.
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+      ${SEEN_WHATS_NEW}
+      ${PICK_WEBLN}
+      const mode = () => { try { return localStorage.getItem('e2e:wallet') ?? 'ok'; } catch { return 'ok'; } };
+      const webln = {
+        enabled: true, enable: async () => {}, getInfo: async () => ({ node: { alias: 'e2e', pubkey: '${node(1)}' }, methods: ['keysend', 'getBalance'] }),
+        getBalance: async () => ({ balance: 1000000, currency: 'sats' }),
+        sendPayment: async () => { throw new Error('e2e: no invoice is paid here'); },
+        keysend: async (a) => {
+          const m = mode();
+          window.__leg(JSON.stringify({ to: a.destination, sats: Number(a.amount), b: JSON.parse(a.customRecords?.['7629169'] ?? 'null'), m }));
+          if (m === 'slow') await new Promise((r) => setTimeout(r, 2500));
+          if (m === 'refuse') throw new Error('insufficient balance');
+          if (m === 'lost') throw new Error('Payment timed out');
+          return { preimage: '00'.repeat(32) };
+        },
+      };
+      window.__webln = webln;
+      if (mode() === 'gone') setTimeout(() => { window.webln = webln; }, 9000); else if (mode() !== 'none') window.webln = webln;
+    })();` });
+    await domains(tab);
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+    return tab;
+  }
+  async function domains({ send }) {
+    await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
+    await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
+    await send('Runtime.addBinding', { name: '__leg' });
+  }
+  const one = await prepare(await space.openTab(), 'one');
+
+  // --- what a page says and does -----------------------------------------------------------------
+  const nowK = (tab = one) => tab.js(`Number((/Held item (\\d+)/.exec(${BAR}) ?? [])[1] ?? -1)`);
+  const plays = (tab = one) => tab.until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.2; })()`, 15000, 50);
+  const press = async (tab = one) => { await tab.tap(button('/^Play$/')); return plays(tab); };
+  const pause = async (tab = one) => {
+    await tab.tap(button('/^Pause$/'));
+    await tab.until(`${AU}?.paused === true`, 5000, 50);
+    await wait(1300); // the engine's next tick puts the balance on hold
+  };
+  const tapRow = (k, tab = one) => tab.tap(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Held item ${k}(\\\\D|$)').test(x.textContent));
+    return li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; })()`);
+  const tapLive = () => one.tap(`[...document.querySelectorAll('button')].find((x) => /play/i.test(x.getAttribute('aria-label') ?? x.textContent) && /Held item 3/.test(x.closest('li, section, div.card, article')?.textContent ?? ''))`);
+  /** Every unsent balance on the disk: one record per item and page (an older build has one key). */
+  const records = (tab = one) => tab.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).map((k) => ({ k, ...JSON.parse(localStorage.getItem(k)) }))`);
+  /** Whole sats on the disk that wait for item `k`, in one bucket ('' = the item's own block,
+   *  which is rounded down; a song is rounded up). */
+  const owed = async (k, bucket = '', tab = one) => (bucket ? Math.ceil : Math.floor)((await records(tab)).filter((r) => r.key.endsWith(guid(k))).reduce((n, r) => n + (r.buckets[bucket] ?? 0), 0) / 1000 + (bucket ? -1e-6 : 1e-6));
+  const editRecords = (fn, tab = one) => tab.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).forEach((k) => { const r = JSON.parse(localStorage.getItem(k)); (${fn})(r); localStorage.setItem(k, JSON.stringify(r)); })`);
+  const wallet = (mode, tab = one) => tab.js(`localStorage.setItem('e2e:wallet', '${mode}')`);
+
+  async function fresh({ rate = 600, seed = {} } = {}) {
+    onAir = 1; splitsLate = 0;
+    // Emptied on a text file: any page of the app runs the player, which writes as it goes.
+    await one.send('Page.navigate', { url: `${APP}/llms.txt` });
+    await one.until('document.readyState === "complete"');
+    await one.js(`(() => { localStorage.clear(); sessionStorage.clear();
+      for (const [k, v] of Object.entries(${JSON.stringify({ 'bmb:stream_on': '1', 'bmb:stream_rate': String(rate), 'bmb:rail_pref': 'webln', ...seed })})) localStorage.setItem(k, v); return 1; })()`);
+    await openShow();
+  }
+  async function openShow(tab = one) {
+    await tab.send('Page.navigate', { url: `${APP}/?podcast=${SHOW.podcastGuid}` });
+    await tab.until(`location.pathname === '/' && document.body.textContent.includes('Held item 1')`, 20000);
+    await wait(800);
+  }
+  /** The phone ends the page (no event reaches it), or the listener closes it (`closed`: it
+   *  gets its `pagehide`), and the listener opens the app again. */
+  async function reopen({ edit = null, closed = false } = {}) {
+    if (!closed) await Promise.race([one.send('Page.crash').catch(() => {}), wait(1000)]);
+    await one.send('Page.navigate', { url: `${APP}/llms.txt` });
+    await domains(one);
+    await one.until('document.readyState === "complete"');
+    await one.js('sessionStorage.clear()');
+    if (edit) await editRecords(edit);
+    await one.send('Page.navigate', { url: `${APP}/` });
+    await one.until(`location.pathname === '/' && !!document.querySelector('${MINI_BAR}')`, 30000, 50);
+    await wait(1500); // the payee is read, and the engine opens the item
+  }
+  /** Item `k` plays for ~4 s from its start: 20 to 40 sats wait. */
+  async function hear(k) {
+    await tapRow(k);
+    t.ok(`item ${k} plays`, await plays());
+    await wait(4300);
+  }
+  const hearAndPause = async (k) => { await hear(k); await pause(); };
+  /** What a listener does with a phone that must not start a payment. */
+  const comeToFront = (tab = one) => tab.js(`(() => { for (const s of ['hidden', 'visible']) { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => s }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => s === 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange')); } window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('pageshow')); return 1; })()`);
+
+  // --- what the wallet was asked for ---------------------------------------------------------------
+  const names = new Map([...EPISODES.map((e) => e.value), SHOW.value, ...[1, 2, 3].map((n) => song(n).value)].flatMap((v) => v.recipients.map((r) => [r.address, r.name])));
+  /** The keysends since `mark`, one entry per payment: total sats, each receiver, and the item named. */
+  function payments(mark) {
+    const by = new Map();
+    for (const l of legs.slice(mark)) {
+      const p = by.get(l.b?.uuid) ?? { sats: 0, to: {}, item: EPISODES.findIndex((e) => e.guid === l.b?.episode_guid), said: l.b?.value_msat_total / 1000, remote: l.b?.remote_item_guid, action: l.b?.action };
+      p.sats += l.sats;
+      const who = names.get(l.to) ?? l.to;
+      p.to[who] = (p.to[who] ?? 0) + l.sats;
+      by.set(l.b?.uuid, p);
+    }
+    return [...by.values()];
+  }
+  const settle = () => wait(2600);
+  /** `sats` went out once: 9 parts to `who`, 1 to the helper, named as item `k`. */
+  function paidOnce(name, got, { sats, who, k, remote = guid(k) }) {
+    const p = got.find((x) => x.to[who]);
+    t.equal(`${name}: ${who} is paid once`, got.filter((x) => x.to[who]).length, 1);
+    if (!p) return;
+    t.equal(`${name}: the amount that waited`, [p.sats, p.said], [sats, sats]);
+    t.ok(`${name}: split 90/10, in whole sats`, Math.abs(p.to[`${who} helper`] - sats / 10) < 1, JSON.stringify(p.to));
+    t.equal(`${name}: the payment names its own item`, [p.item, p.remote], [k, remote]);
+  }
+
+  return {
+    one, legs, nowK, plays, press, pause, tapRow, tapLive, records, owed, editRecords, wallet, fresh, openShow, reopen, hear, hearAndPause, comeToFront, payments, settle, paidOnce,
+    secondTab: async () => prepare(await space.openTab(), 'two'),
+    setOnAir: (n) => { onAir = n; }, setSplitsLate: (ms) => { splitsLate = ms; },
+    close: () => space.close(),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+section(1, 'A pause in the middle of listening sends nothing; the press sends it once', async (t, { legs, press, pause, owed, fresh, hearAndPause, payments, settle, paidOnce }) => {
+  await fresh();
+  const mark = legs.length;
+  await hearAndPause(0);
+  await wait(2500);
+  t.equal('paused: no payment', payments(mark), []);
+  const waits = await owed(0);
+  t.ok('…and at least 20 sats wait on the disk', waits >= 20, `${waits}`);
+  await press();
+  await settle();
+  paidOnce('the press', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+  await pause();
+  const again = legs.length;
+  const second = await owed(0);
+  await wait(1500);
+  t.equal('the next pause: nothing again', payments(again), []);
+  await press();
+  await settle();
+  paidOnce('the next press: only what was heard since', payments(again), { sats: second, who: 'Host 0', k: 0 });
+});
+
+section(2, 'After a cold start, paused: not by the timer, not when the page comes to the front', async (t, { one, legs, nowK, press, owed, fresh, reopen, hear, comeToFront, payments, settle, paidOnce }) => {
+  await fresh();
+  await hear(0);
+  const mark = legs.length;
+  // Closed while it played, and ten minutes were heard: the payout clock is due.
+  await reopen({ closed: true, edit: '(r) => { r.billedMs = 600000; }' });
+  const waits = await owed(0);
+  t.equal('the item is in the player, paused', [await nowK(), await one.js(`${AU}?.paused ?? null`)], [0, true]);
+  await wait(2500);
+  await comeToFront();
+  await wait(2000);
+  t.equal('no payment before a press', payments(mark), []);
+  t.ok('…the sats wait', waits >= 20 && (await owed(0)) === waits, `${waits} -> ${await owed(0)}`);
+  await press();
+  await settle();
+  paidOnce('the press', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+});
+
+section(3, 'A show with songs, after a cold start: the songs load late, and each artist gets their own', async (t, { legs, press, records, owed, fresh, reopen, hear, payments, paidOnce, setSplitsLate }) => {
+  await fresh();
+  await hear(4);
+  const mark = legs.length;
+  setSplitsLate(2500);
+  await reopen({ closed: true });
+  const waits = await owed(4, songBucket(1));
+  t.ok('song 1 has sats that wait', waits >= 20, JSON.stringify(await records()));
+  await wait(4500); // the songs answer, and the player's place is now in song 1
+  t.equal('the song list arrives while paused: no payment', payments(mark), []);
+  // The app is closed again and pressed before the songs answer.
+  await reopen();
+  await press();
+  await wait(5000);
+  const got = payments(mark);
+  // When the song list lands after the sound, that is a song change, which pays the second
+  // just heard too (10 sats at this rate, the floor). So: what waited, once, and first.
+  const artist = got.filter((p) => p.to['Artist 1']);
+  console.log(`         (to artist 1: ${artist.map((p) => p.sats).join(' + ')} sats; ${waits} waited)`);
+  paidOnce('the press', artist.slice(0, 1), { sats: waits, who: 'Artist 1', k: 4, remote: song(1).remoteItem.itemGuid });
+  t.ok('…and no more than the seconds heard since', artist.slice(1).every((p) => p.sats !== waits) && artist.slice(1).reduce((n, p) => n + p.sats, 0) <= 60, `${artist.map((p) => p.sats)}`);
+  t.equal('…and none of it went to the show', got.filter((p) => p.sats >= waits && p.to['Host 4']).length, 0);
+});
+
+section(4, 'A live show, paused: it comes back into the player, and the next song sends nothing', async (t, { one, legs, nowK, plays, press, pause, tapLive, records, owed, fresh, reopen, payments, settle, paidOnce, setOnAir }) => {
+  await fresh();
+  await tapLive();
+  t.ok('the live show plays', await plays());
+  await one.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && /"t:/.test(localStorage.getItem(k)))`, 15000);
+  await wait(3000);
+  await pause();
+  const mark = legs.length;
+  const waits = await owed(3, songBucket(1));
+  t.ok('song 1 has at least 10 sats that wait', waits >= 10, JSON.stringify(await records()));
+  setOnAir(2);
+  await wait(21500);
+  t.equal('song 2 comes on air while paused: no payment', payments(mark), []);
+  await reopen();
+  await one.until(`/Held item 3/.test(${BAR})`, 10000);
+  t.equal('after a cold start the paused show is in the player', [await nowK(), await one.js(`${AU}?.paused ?? null`)], [3, true]);
+  setOnAir(3);
+  await wait(21500);
+  t.equal('song 3 comes on air: no payment', payments(mark), []);
+  await press();
+  await settle();
+  const got = payments(mark);
+  paidOnce('the press', got, { sats: waits, who: 'Artist 1', k: 3, remote: song(1).remoteItem.itemGuid });
+  t.equal('…and nobody else got them', got.filter((p) => !p.to['Artist 1'] && p.sats >= waits).length, 0);
+});
+
+section(5, 'The app closes again before the press', async (t, { legs, press, pause, owed, fresh, reopen, hear, payments, settle, paidOnce }) => {
+  await fresh();
+  await hear(0);
+  const mark = legs.length;
+  await reopen({ closed: true });
+  const waits = await owed(0);
+  await wait(1500);
+  await reopen();
+  await wait(1500);
+  t.equal('two cold starts: no payment', payments(mark), []);
+  t.equal('…and the balance is whole', await owed(0), waits);
+  await press();
+  await settle();
+  paidOnce('the press', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+  await pause();
+  const after = legs.length;
+  await reopen();
+  await wait(1500);
+  t.equal('…and one more cold start sends nothing', payments(after), []);
+});
+
+section(6, 'The user plays something else: the first item\'s sats go to the first item\'s receivers', async (t, { one, legs, plays, press, pause, tapRow, owed, fresh, openShow, reopen, hearAndPause, payments, settle, paidOnce }) => {
+  for (const cold of [false, true]) {
+    const name = cold ? 'after a cold start' : 'in the same visit';
+    await fresh();
+    await hearAndPause(0);
+    const mark = legs.length;
+    const waits = await owed(0);
+    if (cold) { await reopen(); await openShow(); }
+    t.equal(`${name}: nothing before the press`, payments(mark), []);
+    await tapRow(1);
+    t.ok(`${name}: item 1 plays`, (await one.until(`/Held item 1/.test(${BAR})`, 8000)) && (await plays()));
+    await settle();
+    paidOnce(name, payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+    t.equal(`${name}: item 0 has nothing left`, await owed(0) >= 10, false);
+    await pause();
+    await press();
+    await settle();
+    t.equal(`${name}: the next press does not send them again`, payments(mark).filter((p) => p.to['Host 0']).length, 1);
+  }
+});
+
+section(7, 'A balance of more than a day ago is dropped, as before; a younger one is not', async (t, { legs, press, owed, fresh, reopen, hearAndPause, payments, settle, paidOnce }) => {
+  const HOUR = 3_600_000;
+  for (const [age, kept] of [[25, false], [23, true]]) {
+    await fresh();
+    await hearAndPause(0);
+    const mark = legs.length;
+    const waits = await owed(0);
+    await reopen({ edit: `(r) => { for (const f of ['lastTickMs', 'lastSettleMs', 'savedMs']) if (r[f]) r[f] -= ${age * HOUR}; }` });
+    await press();
+    await settle();
+    if (kept) paidOnce(`${age} hours`, payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+    else t.equal(`${age} hours: not sent`, payments(mark), []);
+  }
+});
+
+section(8, 'Two tabs: the same sats go out once', async (t, { one, legs, nowK, press, pause, owed, fresh, openShow, hearAndPause, payments, settle, paidOnce, secondTab }) => {
+  await fresh();
+  await hearAndPause(0);
+  const mark = legs.length;
+  const waits = await owed(0);
+  const two = await secondTab();
+  await openShow(two);
+  await two.until(`!!document.querySelector('${MINI_BAR}')`, 10000);
+  await wait(1500);
+  t.equal('the second tab has the item, paused, and sends nothing', [await nowK(two), payments(mark)], [0, []]);
+  await press(two);
+  await settle();
+  paidOnce('the press in tab two', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+  await pause(two);
+  const mid = legs.length;
+  // Tab one still remembers its own figure. What waits now is tab two's.
+  const second = await owed(0);
+  await press(one);
+  await settle();
+  paidOnce('then the press in tab one: only what tab two left', payments(mid), { sats: second, who: 'Host 0', k: 0 });
+  // Tab one PLAYS on. Its unsent sats are its own: a press in tab two leaves them alone.
+  const own = legs.length;
+  await press(two);
+  await settle();
+  t.equal('a press in tab two sends none of what tab one still collects', payments(own), []);
+  await pause(two);
+  const twoOwes = await owed(0);
+  await pause(one);
+  await press(one);
+  await settle();
+  const total = payments(own).reduce((n, p) => n + p.sats, 0);
+  const left = await owed(0);
+  t.ok('…and in the end both tabs\' sats went out once', total > twoOwes && left < 10 + 60, `${total} sent, ${twoOwes} waited in tab two, ${left} left`);
+  await two.close();
+});
+
+section(9, 'A payment whose answer never came is not sent again; a refused one waits for the next press', async (t, { legs, plays, press, pause, tapRow, owed, wallet, fresh, reopen, hearAndPause, payments, settle, paidOnce }) => {
+  for (const [mode, back] of [['lost', false], ['refuse', true]]) {
+    await fresh();
+    await hearAndPause(0);
+    const mark = legs.length;
+    const waits = await owed(0);
+    await wallet(mode);
+    await press();
+    // The engine looks once a second, so the question comes 1 to 3 s after the press.
+    for (let n = 0; n < 60 && legs.length === mark; n++) await wait(100);
+    await wait(300);
+    await pause();
+    t.equal(`${mode}: the press asked the wallet once`, payments(mark).map((p) => p.sats), [waits]);
+    const still = await owed(0);
+    t.ok(back ? `${mode}: the sats wait again` : `${mode}: they are not owed again`, back ? still >= waits : still < waits, `${waits} asked, ${still} wait`);
+    await wallet('ok');
+    const next = legs.length;
+    await reopen();
+    await wait(1500);
+    t.equal(`${mode}: no payment while paused`, payments(next), []);
+    await press();
+    await settle();
+    if (still >= 10) paidOnce(`${mode}: the next press sends what waits`, payments(next), { sats: still, who: 'Host 0', k: 0 });
+    else t.equal(`${mode}: ${still} sats wait, under the floor: the next press sends nothing`, payments(next), []);
+  }
+  // The same for a balance of ANOTHER item, whose receivers only its own record names.
+  await fresh();
+  await hearAndPause(0);
+  const mark = legs.length;
+  const waits = await owed(0);
+  await wallet('refuse');
+  await tapRow(1);
+  await plays();
+  await settle();
+  t.equal('refused, another item plays: asked once', payments(mark).filter((p) => p.to['Host 0']).length, 1);
+  t.equal('…and they wait under their own item', await owed(0), waits);
+  await wallet('ok');
+  const next = legs.length;
+  await wait(12000); // the engine writes and looks every 10 s
+  t.equal('…with no second try while item 1 plays on', payments(next).filter((p) => p.to['Host 0']).length, 0);
+  await pause();
+  await press();
+  await settle();
+  paidOnce('the next press', payments(next), { sats: waits, who: 'Host 0', k: 0 });
+});
+
+section(10, 'A payment that is on its way is not stopped by a pause', async (t, { one, legs, press, pause, owed, wallet, fresh, hearAndPause, payments, settle, paidOnce }) => {
+  await fresh();
+  await hearAndPause(0);
+  const mark = legs.length;
+  const waits = await owed(0);
+  await wallet('slow');
+  await press();
+  await one.until('true', 100);
+  for (let i = 0; i < 100 && legs.length === mark; i++) await wait(50);
+  await pause();
+  await wait(6500); // two receivers, 2.5 s each
+  paidOnce('paused under way', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+  await wallet('ok');
+  const next = legs.length;
+  const second = await owed(0);
+  await press();
+  await settle();
+  t.equal('…and the next press does not send it again', payments(next).map((p) => p.sats), second >= 10 ? [second] : []);
+});
+
+section(17, 'Two payments in line: a pause stops the one that is not on its way yet', async (t, { legs, press, pause, owed, editRecords, wallet, fresh, hearAndPause, payments, settle }) => {
+  await fresh();
+  await hearAndPause(4);
+  // The second song earned 40 sats too, so the press has two artists to pay.
+  await editRecords(`(r) => { r.buckets['${songBucket(2)}'] = 40000; }`);
+  const mark = legs.length;
+  const first = await owed(4, songBucket(1));
+  await wallet('slow');
+  await press();
+  for (let i = 0; i < 100 && legs.length === mark; i++) await wait(50);
+  await pause();
+  await wait(7000);
+  const got = payments(mark);
+  t.equal('one artist was on their way: paid in full; the other one waits', got.map((p) => p.sats), [got[0]?.to['Artist 1'] ? first : 40]);
+  const other = got[0]?.to['Artist 1'] ? 2 : 1;
+  t.ok('…on the disk', (await owed(4, songBucket(other))) >= (other === 2 ? 40 : first), JSON.stringify([other, await owed(4, songBucket(other))]));
+  await wallet('ok');
+  const next = legs.length;
+  await press();
+  await settle();
+  t.equal('the next press pays that one, once', payments(next).filter((p) => p.to[`Artist ${other}`]).length, 1);
+});
+
+section(11, 'The last item plays to its end: paid at the end, not at a press that may never come', async (t, { one, legs, plays, press, tapRow, fresh, reopen, payments, settle }) => {
+  await fresh();
+  const mark = legs.length;
+  await tapRow(2);
+  await plays();
+  t.ok('it ends', await one.until(`${AU}.ended`, 12000));
+  await settle();
+  const got = payments(mark);
+  t.equal('one payment, to the item\'s receivers', got.map((p) => Object.keys(p.to)), [['Host 2', 'Host 2 helper']]);
+  t.ok('…for what was heard', got[0]?.sats >= 40, `${got[0]?.sats}`);
+  const after = legs.length;
+  await reopen();
+  await press();
+  await settle();
+  t.equal('…and not again at the next press', payments(after).filter((p) => p.sats >= 40), []);
+});
+
+section(12, 'Streaming is turned off while paused: the sats for the time heard wait for the press too', async (t, { one, legs, plays, tapRow, owed, wallet, fresh, openShow, reopen, hear, hearAndPause, payments, settle, paidOnce }) => {
+  await fresh();
+  await hearAndPause(0);
+  const mark = legs.length;
+  const waits = await owed(0);
+  await reopen();
+  await one.js(`localStorage.setItem('bmb:stream_on', '0')`);
+  await openShow();
+  await wait(2500);
+  t.equal('paused, streaming off: no payment', payments(mark), []);
+  await tapRow(1);
+  await plays();
+  await settle();
+  paidOnce('the press', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+  t.equal('…and nothing for the item that plays', payments(mark).filter((p) => p.to['Host 1']).length, 0);
+  // Turned off WHILE it plays, and the wallet refuses. The screen then says "nothing further
+  // will be tried" (<StreamMeter>), so no later press may try.
+  await fresh();
+  await hear(0);
+  await wallet('refuse');
+  const off = legs.length;
+  const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1)`;
+  await one.tap(`document.querySelector('button[aria-label="More for this show"]')`);
+  const TILE = `[...document.querySelectorAll('button[aria-haspopup="dialog"]')].find((b) => /STREAM/.test(b.textContent))`;
+  await one.until(`!!${TILE}`, 8000);
+  await one.tap(TILE);
+  await one.until(`!!${DIALOG}?.querySelector('button[role="switch"]')`, 8000);
+  await one.tap(`${DIALOG}.querySelector('button[role="switch"][aria-checked="true"]')`);
+  await settle();
+  t.equal('turned off while it plays, and refused: asked once', payments(off).filter((p) => p.to['Host 0']).length, 1);
+  await wallet('ok');
+  await one.js(`(${DIALOG}?.querySelector('button[aria-label^="Close"]')?.click(), 1)`);
+  await wait(500);
+  const later = legs.length;
+  await one.tap(button('/^Pause$/'));
+  await wait(1500);
+  await tapRow(1);
+  await plays();
+  await settle();
+  t.equal('…and no later press tries again, as the screen says', payments(later), []);
+});
+
+section(13, 'The wallet is not back yet at the press: the sats go when it is', async (t, { one, legs, press, owed, wallet, fresh, reopen, hearAndPause, payments, settle }) => {
+  await fresh();
+  await hearAndPause(0);
+  const mark = legs.length;
+  const waits = await owed(0);
+  await wallet('gone');
+  await reopen();
+  await press();
+  await wait(1500);
+  t.equal('no wallet yet: no payment', payments(mark), []);
+  await one.until('!!window.webln', 12000);
+  await settle();
+  const p = payments(mark);
+  t.equal('the wallet is back: one payment, to the item\'s receivers', p.map((x) => Object.keys(x.to)), [['Host 0', 'Host 0 helper']]);
+  t.ok('…with all that waited', p[0]?.sats >= waits, `${p[0]?.sats} of ${waits}`);
+});
+
+section(14, 'The app was killed while it played: its sats go out once, when nobody else can be playing them', async (t, { legs, plays, press, tapRow, owed, fresh, reopen, payments, settle, paidOnce }) => {
+  await fresh();
+  await tapRow(0);
+  await plays();
+  await wait(5000);
+  t.ok('the first seconds heard are on the disk at once', (await owed(0)) > 0, `${await owed(0)}`);
+  await wait(8000); // one more write of the running balance (every 10 s)
+  const mark = legs.length;
+  // Two minutes later: a page that plays writes at least once a minute.
+  await reopen({ edit: `(r) => { for (const f of ['lastTickMs', 'savedMs']) if (r[f]) r[f] -= 120000; }` });
+  const waits = await owed(0);
+  t.ok('the running balance was on the disk', waits >= 50, `${waits}`);
+  await wait(1500);
+  t.equal('paused: no payment', payments(mark), []);
+  await press();
+  await settle();
+  paidOnce('the press', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+});
+
+section(18, 'No debt builds up against a wallet that cannot pay', async (t, { one, legs, plays, press, pause, tapRow, wallet, fresh, hear, payments, settle }) => {
+  await fresh();
+  await hear(0);
+  await wallet('refuse');
+  const mark = legs.length;
+  await tapRow(1); // from one item to the next, with no pause between
+  await plays();
+  await settle();
+  t.equal('refused as its item left the player: asked once', payments(mark).filter((p) => p.to['Host 0']).length, 1);
+  await wallet('ok');
+  const next = legs.length;
+  await pause();
+  await press();
+  await settle();
+  t.equal('…and no press on another item tries it again, as before', payments(next).filter((p) => p.to['Host 0']), []);
+  await fresh({ seed: { 'e2e:wallet': 'none' } });
+  await hear(0);
+  await wait(8000); // the 10 s that a press waits for a wallet are over
+  await pause();
+  const none = legs.length;
+  await one.js('(window.webln = window.__webln, 1)');
+  await tapRow(1);
+  await plays();
+  await settle();
+  t.equal('heard with no wallet connected: a wallet that comes later does not pay it at the next press', payments(none).filter((p) => p.to['Host 0']), []);
+});
+
+section(15, 'Another account\'s sats stay with that account', async (t, { legs, press, records, owed, fresh, reopen, hearAndPause, payments, settle }) => {
+  await fresh();
+  await hearAndPause(0);
+  const mark = legs.length;
+  const waits = await owed(0);
+  await reopen({ edit: `(r) => { r.npub = 'npub1someoneelse'; }` });
+  await press();
+  await settle();
+  t.equal('nobody is signed in: the other account\'s balance is not paid from this wallet', payments(mark), []);
+  t.ok('…and it is still there for them', (await records()).some((r) => r.npub === 'npub1someoneelse' && Math.floor(r.buckets[''] / 1000) === waits), JSON.stringify(await records()));
+});
+
+section(16, 'A balance that an older version saved: it is kept, and sent only for its own item', async (t, { legs, plays, tapRow, fresh, payments, settle, paidOnce }) => {
+  const legacy = (k) => ({ 'bmb:stream_pending': JSON.stringify({ key: `${SHOW.podcastGuid}::${guid(k)}`, buckets: { '': 25_000 }, lastTickMs: Date.now(), lastPositionSec: 3, lastSettleMs: Date.now(), posCarryMs: 0, billedMs: 100_000 }) });
+  await fresh({ seed: legacy(0) });
+  const mark = legs.length;
+  await tapRow(0);
+  await plays();
+  await settle();
+  paidOnce('its own item', payments(mark), { sats: 25, who: 'Host 0', k: 0 });
+  await fresh({ seed: legacy(0) });
+  const other = legs.length;
+  await tapRow(1);
+  await plays();
+  await settle();
+  t.equal('another item: not sent to that item\'s receivers', payments(other), []);
+});
+
+// ---------------------------------------------------------------------------------------------
+const all = checker();
+let fails = 0;
+await Promise.all(Array.from({ length: Math.max(1, SIDE) }, async () => {
+  for (let s = sections.shift(); s; s = sections.shift()) {
+    const lines = [];
+    const t = checker((l) => lines.push(l));
+    const from = Date.now();
+    try {
+      const L = await listener(t);
+      await s.run(t, L);
+      await L.close();
+    } catch (e) { t.fail('the section ran to its end', e.stack); }
+    fails += t.fails;
+    console.log(`\n${s.n}. ${s.name} (${Math.round((Date.now() - from) / 1000)} s)\n${lines.join('\n')}`);
+  }
+}));
+all.equal('no exception in the page', pageErrors, []);
+fails += all.fails;
+console.log(fails ? `\n${fails} held-sats check(s) FAILED.` : '\nAll held-sats checks passed.');
+host.closeAllConnections();
+host.close();
+await exit(fails ? 1 : 0);

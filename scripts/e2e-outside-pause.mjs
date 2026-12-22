@@ -21,7 +21,7 @@
 // NO MONEY: the wallet is a WebLN stand-in that records each keysend and pays nothing.
 import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, STREAM_PENDING, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:4010');
@@ -409,7 +409,7 @@ if (section(6, 'The Android keeper neither holds the audio nor starts again')) {
 // ---------------------------------------------------------------------------
 if (section(7, 'Silence costs nothing')) {
   await openShow(SHOW, { ua: IPHONE, seed: { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln' } });
-  const total = () => js(`(() => { const l = JSON.parse(localStorage.getItem('bmb:stream_pending') ?? 'null'); return window.__paid.reduce((a, b) => a + b, 0) + (l ? Object.values(l.buckets).reduce((a, b) => a + b, 0) / 1000 : 0); })()`);
+  const total = () => js(`(() => { const l = ${STREAM_PENDING}; return window.__paid.reduce((a, b) => a + b, 0) + (l ? Object.values(l.buckets).reduce((a, b) => a + b, 0) / 1000 : 0); })()`);
   await playAt(0, 200);
   await wait(11000); // the ledger goes to disk every 10 s
   t.ok('streaming counts while it plays', (await total()) > 0, `${await total()} sats`);
