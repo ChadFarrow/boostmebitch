@@ -20,8 +20,7 @@ import {
   recordSparkBackup,
   publishEncryptedMnemonic,
   fetchEncryptedNwcDetailed,
-  fetchSettings,
-  applySyncedSettings,
+  hydrateSettings,
   favoritesMode,
   hydrateFavorites,
   startFavoritesReadRetry,
@@ -255,7 +254,7 @@ export function NostrAuth() {
     // **Sequenced behind the settings read WHEN THIS DEVICE HAS NO MODE**, which
     // is the case the ordering note on `settingsPromise` is about. Started here
     // unconditionally, `runHydrate` can seed a mode off the wire and record a
-    // baseline under it before `fetchSettings` returns the phone's 'private' or
+    // baseline under it before `hydrateSettings` returns the phone's 'private' or
     // 'off' — a kind:30078 read plus a NIP-44 decrypt routinely outlasts the
     // 1500 ms debounce that was the only thing narrowing the window. When a mode
     // IS recorded locally there is nothing to race, so it keeps the parallelism.
@@ -395,12 +394,9 @@ export function NostrAuth() {
     // favorites go. The second is why this is applied through one helper rather
     // than field by field — a privacy choice made on a phone has to reach this
     // device before it publishes the same list in plaintext.
-    const privacyBefore = favoritesMode(id.npub);
-    const settingsPromise = decryptOk
-      ? fetchSettings(enriched, 'unattended')
-          .then((s) => applySyncedSettings(id.npub, s, privacyBefore))
-          .catch(() => {})
-      : Promise.resolve();
+    // With the switch "App settings" off it resolves at once, so the favorites below
+    // hydrate without it.
+    const settingsPromise = hydrateSettings(enriched).catch(() => {});
     // NWC backup: restore the encrypted connection string if this device has
     // no NWC URI yet.
     // Not for an account whose Disconnect still owes the backup's delete

@@ -6,7 +6,7 @@ import { maySendToNostr, type NostrSendTypeId } from './nostr-send';
 
 /**
  * "Also send to Nostr" for one type and one account, live: the box in a form and the switch
- * on "Posting to Nostr" are the same value, and a change in one shows in the other at once
+ * on "Nostr settings" are the same value, and a change in one shows in the other at once
  * (both can be on screen: the account menu opens over the form). Another tab's change shows
  * at its next render. `false` on the server, signed out, and where the type is not offered.
  *

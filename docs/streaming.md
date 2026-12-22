@@ -314,7 +314,7 @@ second one in its first draft; the security review of #827 caught it.
 `e2e:accountmenu` section 2 now fails when either sentence goes.
 
 **It is in two places since 2026-12-05: the wallet's Streaming screen and the
-account menu's "Posting to Nostr"**, beside the boost note choice (My feed /
+account menu's "Nostr settings"**, beside the boost note choice (My feed /
 Anonymous / Don't post) that decides whether it may publish. One component,
 the same two keys. In the wallet it re-reads on `walletOpen` (the modal stays
 mounted across a sign-in and a trip to the boost share picker); in the menu the

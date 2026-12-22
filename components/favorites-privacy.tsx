@@ -29,6 +29,7 @@ import {
   privateFavoritesEnabled,
   PRIVATE_PLAINTEXT_WARN,
   recordFavoritesPrivacy,
+  tryFavoritesPrivacy,
   syncFavoritesNowDetailed,
   withdrawThisDevice,
   type FavoritesCycleOutcome,
@@ -42,7 +43,7 @@ import { useReportFavoritesBusy } from './favorites-busy';
 
 const MODES: FavoritesPrivacy[] = ['public', 'private', 'off'];
 
-// Exported for the account menu's "Posting to Nostr" screen, whose Favorites
+// Exported for the account menu's "Nostr settings" screen, whose Favorites
 // row shows the current mode in the same words as the control.
 export const LABEL: Record<FavoritesPrivacy, string> = {
   public: 'Public',
@@ -389,7 +390,12 @@ export function FavoritesPrivacyModal({
       // may not be able to say. Closing the dialog on that is the app telling
       // the user their privacy choice is recorded when it is not.
       const previous = storage.favPrivacy.get(identity.npub);
-      if (!recordFavoritesPrivacy(identity.npub, choice, identity)) {
+      // A SWITCH that a refusal puts back is a choice only once the list has moved
+      // (`tryFavoritesPrivacy`). A first answer and "Not on Nostr" are never put back.
+      const settle = !asking && previous && previous !== choice && choice !== 'off'
+        ? tryFavoritesPrivacy(identity, choice)
+        : recordFavoritesPrivacy(identity.npub, choice, identity) && (() => null);
+      if (!settle) {
         setError(
           'Could not save that choice on this device — storage is full or blocked. '
           + 'Nothing was changed. Free up space, or allow site data, and try again.',
@@ -424,24 +430,20 @@ export function FavoritesPrivacyModal({
         // plaintext. `syncFavoritesNowDetailed` tells a refusal from "the relay
         // already holds this"; only the first keeps the dialog up.
         const button = asking ? 'Save' : 'Switch';
-        // Put a switch back (see `moveRefused`); keep a first answer.
-        const putBack = () => (
-          !asking && previous && previous !== choice && recordFavoritesPrivacy(identity.npub, previous, identity)
-            ? previous : null
-        );
         let out: FavoritesCycleOutcome;
         try {
           out = await syncFavoritesNowDetailed(identity, 'user-initiated', choice);
         } catch (e) {
           // A throw (the signer said no, or something unexpected) published
           // nothing either, so it leaves the same state as a refusal.
-          setError(moveRefused(getErrorMessage(e, 'something went wrong'), button, putBack()));
+          setError(moveRefused(getErrorMessage(e, 'something went wrong'), button, settle(false)));
           return;
         }
         if (out.kind === 'refused') {
-          setError(moveRefused(refusalReason(out.reason), button, putBack()));
+          setError(moveRefused(refusalReason(out.reason), button, settle(false)));
           return;
         }
+        settle(true);
         await hydrateFavorites(identity);
       }
       onClose();
