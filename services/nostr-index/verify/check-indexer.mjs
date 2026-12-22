@@ -626,6 +626,80 @@ await relay.close();
   await closer.close();
 }
 
+// --- a relay that holds boost notes only --------------------------------------
+//
+// relay.onlyboosts.social takes boosts and refuses every other kind, so it is
+// asked for the core group and for nothing else: no tracked, reply or live REQ,
+// and no backfill page. A note that both relays send is stored once.
+{
+  process.env.INDEX_API_KEY ??= 'check'; // config.ts does not load without one
+  const { BOOST_RELAYS, DEFAULT_RELAYS, config } = await import('../src/config.ts');
+  ok(BOOST_RELAYS.join() === 'wss://relay.onlyboosts.social' && config.boostRelays.join() === BOOST_RELAYS.join(),
+     'relay.onlyboosts.social is the boost relay when INDEX_BOOST_RELAYS is unset');
+  ok(!DEFAULT_RELAYS.some((r) => BOOST_RELAYS.includes(r)), 'and it is not one of the relays asked for every kind');
+
+  await db.query('truncate events, event_tags, profiles, tracked_pubkeys, pi_queue, indexer_state, live_heads cascade');
+  const boost = (content, at) => sign({
+    kind: 1, created_at: NOW - at, content, tags: [['k', 'podcast:guid'], ['i', `podcast:guid:${FEED}`], ['t', 'boostagram']],
+  });
+  const onBoth = boost('on both relays', 300), onlyThere = boost('only on the boost relay', 200);
+  const wide = await startMockRelay([onBoth]);
+  const boosts = await startMockRelay([onBoth, onlyThere]);
+  const beside = new Indexer(db, { ...cfg, relays: [wide.url()], boostRelays: [boosts.url(), `${wide.url()}/`], liveResubscribeMs: 300 });
+  await beside.start();
+  const stored = (e) => count('select count(*)::int as n from events where id = $1', [e.id]);
+  await waitFor(async () => (await stored(onlyThere)) === 1, 'a boost that only the boost relay holds is stored');
+  await waitFor(async () => (await stored(onBoth)) === 1, 'a boost that both relays hold is stored');
+  const pushed = boost('pushed to both', 0);
+  wide.push(pushed);
+  boosts.push(pushed);
+  await waitFor(async () => (await stored(pushed)) === 1, 'a new boost sent by both relays is stored');
+  // The boost relay has this app's boosts first. A copy there that somebody broke
+  // must not hide the good one: nostr-tools notes the id before it checks it. After
+  // the backfill, which would bring the good copy in by another way.
+  await waitFor(async () => (await count('select count(*)::int as n from indexer_state where backfill_done')) === 2, 'the backfill of both filters is done');
+  const good = boost('good on the wide relay', 0);
+  boosts.push({ ...good, content: 'broken on the boost relay' });
+  await sleep(300);
+  ok((await stored(good)) === 0, 'a broken copy from the boost relay is not stored');
+  wide.push(good);
+  await waitFor(async () => (await stored(good)) === 1, 'and it does not hide the good copy of another relay');
+
+  // The other groups are open on the wide relay by now, so their absence on the
+  // boost relay is a choice and not a race.
+  const asks = (relay, test) => relay.reqLog().some((r) => r.filters.some(test));
+  await waitFor(
+    async () => asks(wide, (f) => f.authors) && asks(wide, (f) => f['#e']) && asks(wide, (f) => f.kinds?.includes(30311)),
+    'the wide relay was asked for the tracked, reply and live groups',
+  );
+  await sleep(700);
+  const reqs = boosts.reqLog().filter((r) => !r.subId.startsWith('forced-ping'));
+  ok(reqs.length === 1 && JSON.stringify(reqs[0].filters.map((f) => Object.keys(f).sort().join())) === '["#k,kinds","#t,kinds"]'
+     && reqs[0].filters.every((f) => f.kinds.join() === '1'),
+     `the boost relay got ONE REQ, the core group (${JSON.stringify(reqs.map((r) => r.filters))})`);
+  ok(asks(wide, (f) => f.until !== undefined), 'backfill pages the wide relay');
+  const n = await count('select count(*)::int as n from events where kind = 1');
+  ok(n === 4, `four notes in seven copies are four rows (${n})`);
+  const h = await beside.health();
+  ok(h.relaysConfigured === 2 && h.relaysConnected === 2 && h.boostOnlyConnected === 1 && h.subscriptionsByRelay[boosts.url()] === 1,
+     `/health counts the boost relay, and a relay named in both lists once (${JSON.stringify(h.subscriptionsByRelay)})`);
+  beside.stop();
+
+  // The boost relay alone is up: an empty backfill page still proves nothing.
+  await db.query('truncate indexer_state');
+  wide.refuse(true);
+  wide.dropConnections();
+  const alone = new Indexer(db, { ...cfg, relays: [wide.url()], boostRelays: [boosts.url()] });
+  await alone.start();
+  await waitFor(async () => (await alone.health()).relaysConnected === 1, 'only the boost relay is connected');
+  await sleep(1500);
+  ok((await count(`select count(*)::int as n from indexer_state where backfill_done`)) === 0,
+     'a connected boost relay does not make an unanswered backfill "complete"');
+  alone.stop();
+  await wide.close();
+  await boosts.close();
+}
+
 await closePool();
 
 // ---------------------------------------------------------------------------

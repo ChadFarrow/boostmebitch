@@ -86,6 +86,16 @@ export const PROFILE_RELAYS = [
   'wss://purplepag.es',
 ];
 
+// Asked for boost notes (CORE_FILTERS, src/indexer.ts) and for nothing else: this
+// relay takes boosts only, so it holds no profile, repost, zap or live activity to
+// ask for. Not part of DEFAULT_RELAYS for that reason, in the app too, where the
+// same address is `BOOST_NOTE_RELAY` (lib/nostr/boost-relay.ts). Measured
+// 2026-12-22 with this service's own filters: every REQ got its EOSE in 0.11 to
+// 0.35 s.
+export const BOOST_RELAYS = [
+  'wss://relay.onlyboosts.social',
+];
+
 export const config = {
   databaseUrl: req('DATABASE_URL'),
   // The shared secret every read request must carry. Required even though the
@@ -99,6 +109,7 @@ export const config = {
 
   relays: list('INDEX_RELAYS', DEFAULT_RELAYS),
   profileRelays: list('INDEX_PROFILE_RELAYS', PROFILE_RELAYS),
+  boostRelays: list('INDEX_BOOST_RELAYS', BOOST_RELAYS),
 
   // How far back the first backfill walks. Older notes still arrive if a
   // relay serves them; this only bounds the initial history sweep.
