@@ -129,10 +129,10 @@ const scenarios = [
     run: { relays: FIVE, answers: { [LISTED]: [40, 'ok'], [FOUR[2]]: [5, 'full'] } },
     test: (r) => othersBetween(r, `answer ${LISTED}`, 'wait over', LISTED) && wentTo(r, [...FIVE, OWNER_RELAY])
       && String(r.counted) === String([`ok ${FOUR[0]}`, `ok ${LISTED}`, `ok ${FOUR[1]}`, 'no full', `ok ${FOUR[3]}`]) },
-  { label: 'a person who lists it in two spellings: still one copy, and no result is left open',
-    run: { relays: [...FIVE, BOOST_NOTE_RELAY], answers: { [LISTED]: [40, 'ok'] } },
+  { label: 'a person who lists it in four spellings: still one copy, and no result is left open',
+    run: { relays: [...FIVE, BOOST_NOTE_RELAY, `${BOOST_NOTE_RELAY}:443`, `${BOOST_NOTE_RELAY}/#x`], answers: { [LISTED]: [40, 'ok'] } },
     test: (r) => othersBetween(r, `answer ${LISTED}`, 'wait over', LISTED) && wentTo(r, [...FIVE, OWNER_RELAY])
-      && String(r.counted) === String([...FIVE, LISTED].map((u) => `ok ${u}`)) },
+      && String(r.counted) === String([...FIVE, LISTED, LISTED, LISTED].map((u) => `ok ${u}`)) },
   { label: 'one of the others refuses: the result is in ITS place', alsoNaive: true,
     run: { relays: FOUR, answers: { [FOUR[1]]: [5, 'full'], [OWNER_RELAY]: [5, 'not on the list'] } },
     test: (r) => String(r.counted) === String([`ok ${FOUR[0]}`, 'no full', `ok ${FOUR[2]}`, `ok ${FOUR[3]}`]) && String(r.beside) === `${OWNER_RELAY} not on the list` },
@@ -172,6 +172,13 @@ for (const file of ['components/boost-modal/index.tsx', 'components/boost-all-mo
   ok(`${file}: the self-signed note names its author`, /author: identity/.test(call));
   ok(`${file}: ...and no relay list, which would be the whole list`, !!call && !/\brelays\b/.test(call));
 }
+
+// ── The boost reads ask it beside the main read, in one place ────────────────
+const reads = src('lib/nostr/discover.ts').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ''); // no comments
+const ask = /function askBoostRelay\([\s\S]*?\n}\n/.exec(reads)?.[0] ?? '';
+ok('askBoostRelay asks it by itself, in no union', /collectEventsByAuthors\(pool, \[BOOST_NOTE_RELAY\], filter,/.test(ask));
+ok('...and no other code of the reads names it', reads.replace(ask, '').match(/BOOST_NOTE_RELAY/g)?.length === 1);
+ok('e2e:yield maps it, so that run does not dial the real one', src('scripts/e2e-yield.mjs').includes("'relay.onlyboosts.social'"));
 
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');
 process.exit(failures ? 1 : 0);

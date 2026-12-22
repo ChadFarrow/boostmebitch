@@ -22,7 +22,8 @@ import type { NostrIdentity } from './auth';
 // one is a socket, while the cost of carrying a dead one is five seconds a stage.
 //
 // NOT `relay.onlyboosts.social` or `chadf.nostr1.com`: they get boost notes only
-// (boost-relay.ts, pinned by `check:boostrelay`).
+// (boost-relay.ts, pinned by `check:boostrelay`), and the boost reads ask the first one
+// by themselves (`askBoostRelay`, discover.ts).
 export const DEFAULT_RELAYS = [
   'wss://relay.damus.io',
   'wss://relay.primal.net',

@@ -1,6 +1,7 @@
-import { nip19, type Event } from 'nostr-tools';
+import { nip19, type Event, type Filter, type SimplePool } from 'nostr-tools';
 import { withPool, withExtraRelays, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS, QUERY_MAX_WAIT_MS } from './pool';
 import { DEFAULT_RELAYS, PROFILE_RELAYS, sanitizeRelays } from './relays';
+import { BOOST_NOTE_RELAY } from './boost-relay';
 import { storage } from '../storage';
 import { parseProfileContent, type ProfileMetadata } from './auth';
 import { collectEventsByAuthors } from './event-queries';
@@ -296,6 +297,31 @@ export function isPodcastComment(note: DiscoveredNote): boolean {
 }
 
 /**
+ * Ask `BOOST_NOTE_RELAY` for the same boost notes, BESIDE the main read. Returns what
+ * it has answered when you call the result.
+ *
+ * The five boost reads below and nothing else: that relay holds boost notes only, so
+ * `assembleNotes` asks it for no reply, profile, quote or deletion.
+ *
+ * Its own read, never one more relay in the main one, for the reason at
+ * `LIVE_ANNOUNCEMENT_ONLY_RELAYS` (live-streams.ts): a relay that takes the socket and
+ * says nothing holds the whole read, 8 s on a page with no notes. The main read never
+ * waits for this one. It starts first and needs about 0.6 s on a new socket (measured
+ * 2026-12-22), where the main read opens four sockets before it asks.
+ *
+ * `opts.relays`: a caller that names its relays gets exactly those.
+ */
+function askBoostRelay(pool: SimplePool, filter: Filter, opts: FetchOpts): () => Event[] {
+  let events: Event[] = [];
+  if (!opts.relays) {
+    void collectEventsByAuthors(pool, [BOOST_NOTE_RELAY], filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS)
+      .then((r) => { events = r.events; })
+      .catch(() => { /* the main read stands alone */ });
+  }
+  return () => events;
+}
+
+/**
  * Cap on the track guids folded into one `#i` filter.
  *
  * The caller hands over one guid per item in the feed, and `/api/feed` now
@@ -307,6 +333,24 @@ export function isPodcastComment(note: DiscoveredNote): boolean {
  * track guids alone.
  */
 const MAX_ITEM_GUIDS = 200;
+
+/** One scan of root notes for a feed, then `assembleNotes`: the three feed fetchers below. */
+function fetchBoostFeed(relays: string[], filter: Filter, opts: FetchOpts): Promise<DiscoveredNote[]> {
+  return withPool(relays, async (pool) => {
+    const beside = askBoostRelay(pool, filter, opts);
+    // Drop dead/penalty-boxed relays so the scan isn't pinned by one of them,
+    // then race the live set with a quiet-period early resolve.
+    const live = await warmRelays(pool, relays);
+    let events: Event[] = [];
+    try {
+      ({ events } = await collectEventsByAuthors(pool, live, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
+    } catch {
+      return [];
+    }
+    // assembleNotes dedupes by id, so a note both reads hold is one note.
+    return await assembleNotes(pool, live, [...events, ...beside()], opts.onRoots, opts.onDeleted);
+  });
+}
 
 /**
  * Fetch every kind:1 note tagged with NIP-73 `podcast:guid:<podcastGuid>` from
@@ -332,23 +376,12 @@ export async function fetchPodcastNotes(
     ...episodeGuids.slice(0, MAX_ITEM_GUIDS).map((g) => `podcast:item:guid:${g}`),
   ];
 
-  return withPool(relays, async (pool) => {
-    // Drop dead/penalty-boxed relays so the scan isn't pinned by one of them,
-    // then race the live set with a quiet-period early resolve.
-    const live = await warmRelays(pool, relays);
-    let events: Event[] = [];
-    try {
-      ({ events } = await collectEventsByAuthors(pool, live, {
-        kinds: [1],
-        '#i': iTags,
-        limit,
-        ...(opts.since !== undefined ? { since: opts.since } : {}),
-      }, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
-    } catch {
-      return [];
-    }
-    return await assembleNotes(pool, live, events, opts.onRoots, opts.onDeleted);
-  });
+  return fetchBoostFeed(relays, {
+    kinds: [1],
+    '#i': iTags,
+    limit,
+    ...(opts.since !== undefined ? { since: opts.since } : {}),
+  }, opts);
 }
 
 /**
@@ -362,21 +395,12 @@ export async function fetchEpisodeNotes(
   const relays = opts.relays ?? DEFAULT_RELAYS;
   const limit = opts.limit ?? 100;
 
-  return withPool(relays, async (pool) => {
-    const live = await warmRelays(pool, relays);
-    let events: Event[] = [];
-    try {
-      ({ events } = await collectEventsByAuthors(pool, live, {
-        kinds: [1],
-        '#i': [`podcast:item:guid:${episodeGuid}`],
-        limit,
-        ...(opts.since !== undefined ? { since: opts.since } : {}),
-      }, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
-    } catch {
-      return [];
-    }
-    return await assembleNotes(pool, live, events, opts.onRoots, opts.onDeleted);
-  });
+  return fetchBoostFeed(relays, {
+    kinds: [1],
+    '#i': [`podcast:item:guid:${episodeGuid}`],
+    limit,
+    ...(opts.since !== undefined ? { since: opts.since } : {}),
+  }, opts);
 }
 
 /**
@@ -466,21 +490,12 @@ export async function fetchAllPodcastNotes(
   const relays = opts.relays ?? DEFAULT_RELAYS;
   const limit = opts.limit ?? 100;
 
-  return withPool(relays, async (pool) => {
-    const live = await warmRelays(pool, relays);
-    let events: Event[] = [];
-    try {
-      ({ events } = await collectEventsByAuthors(pool, live, {
-        kinds: [1],
-        '#k': ['podcast:guid', 'podcast:item:guid'],
-        limit,
-        ...(opts.since !== undefined ? { since: opts.since } : {}),
-      }, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS));
-    } catch {
-      return [];
-    }
-    return await assembleNotes(pool, live, events, opts.onRoots, opts.onDeleted);
-  });
+  return fetchBoostFeed(relays, {
+    kinds: [1],
+    '#k': ['podcast:guid', 'podcast:item:guid'],
+    limit,
+    ...(opts.since !== undefined ? { since: opts.since } : {}),
+  }, opts);
 }
 
 /**
@@ -522,7 +537,7 @@ const MAX_AUTHOR_RELAYS = 6;
  * would silently drop any client whose boost tags we haven't thought of.
  * `eventLooksLikeBoost` then trims it before the reply-tree walk.
  *
- * Queries DEFAULT_RELAYS unioned with the author's own NIP-65 write relays —
+ * Queries DEFAULT_RELAYS (and BOOST_NOTE_RELAY) unioned with the author's own NIP-65 write relays —
  * an artist who publishes to their own relay is exactly the person whose page
  * this is, and their notes may reach none of the defaults.
  */
@@ -533,7 +548,15 @@ export async function fetchBoostsSentBy(
   const relays = opts.relays ?? DEFAULT_RELAYS;
   const limit = opts.limit ?? 100;
 
+  const filter: Filter = {
+    kinds: [1],
+    authors: [pubkey],
+    limit,
+    ...(opts.since !== undefined ? { since: opts.since } : {}),
+  };
+
   return withPool(relays, async (pool) => {
+    const beside = askBoostRelay(pool, filter, opts);
     const live = await warmRelays(pool, relays);
     // QUERY_MAX_WAIT_MS, not the 8 s feed window: this is a single-author
     // replaceable-event lookup, which is exactly what lib/nostr/pool.ts
@@ -545,16 +568,11 @@ export async function fetchBoostsSentBy(
     let events: Event[] = [];
     try {
       ({ events } = await withExtraRelays(pool, live, extras, (queryRelays) =>
-        collectEventsByAuthors(pool, queryRelays, {
-          kinds: [1],
-          authors: [pubkey],
-          limit,
-          ...(opts.since !== undefined ? { since: opts.since } : {}),
-        }, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS)));
+        collectEventsByAuthors(pool, queryRelays, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS)));
     } catch {
       return [];
     }
-    const notes = await assembleNotes(pool, live, events.filter(eventLooksLikeBoost), undefined, opts.onDeleted);
+    const notes = await assembleNotes(pool, live, [...events, ...beside()].filter(eventLooksLikeBoost), undefined, opts.onDeleted);
     return notes.filter((n) => n.isBoost);
   });
 }
@@ -574,8 +592,8 @@ export async function fetchBoostsSentBy(
  * catches a Helipad-style aggregator that tagged the boost but no podcast.
  * They run in parallel, so this costs one query window, not two.
  *
- * DEFAULT_RELAYS only: these notes are written by OTHER people, so the target's
- * own write relays are the wrong hint set.
+ * DEFAULT_RELAYS and BOOST_NOTE_RELAY only: these notes are written by OTHER people,
+ * so the target's own write relays are the wrong hint set.
  */
 export async function fetchBoostsReceivedBy(
   pubkey: string,
@@ -584,28 +602,19 @@ export async function fetchBoostsReceivedBy(
   const relays = opts.relays ?? DEFAULT_RELAYS;
   const limit = opts.limit ?? 100;
   const since = opts.since !== undefined ? { since: opts.since } : {};
+  const filters: Filter[] = [
+    { kinds: [1], '#p': [pubkey], '#k': ['podcast:guid', 'podcast:item:guid'], limit, ...since },
+    { kinds: [1], '#p': [pubkey], '#t': ['boostagram', 'value4value'], limit, ...since },
+  ];
 
   return withPool(relays, async (pool) => {
+    const beside = filters.map((filter) => askBoostRelay(pool, filter, opts));
     const live = await warmRelays(pool, relays);
     let events: Event[] = [];
     try {
-      const [tagged, boosted] = await Promise.all([
-        collectEventsByAuthors(pool, live, {
-          kinds: [1],
-          '#p': [pubkey],
-          '#k': ['podcast:guid', 'podcast:item:guid'],
-          limit,
-          ...since,
-        }, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS),
-        collectEventsByAuthors(pool, live, {
-          kinds: [1],
-          '#p': [pubkey],
-          '#t': ['boostagram', 'value4value'],
-          limit,
-          ...since,
-        }, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS),
-      ]);
-      events = [...tagged.events, ...boosted.events];
+      const reads = await Promise.all(filters.map((filter) =>
+        collectEventsByAuthors(pool, live, filter, [], FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS)));
+      events = [...reads.flatMap((r) => r.events), ...beside.flatMap((held) => held())];
     } catch {
       return [];
     }

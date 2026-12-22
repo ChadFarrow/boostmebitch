@@ -286,8 +286,30 @@ export class Indexer {
     this.cfg = cfg;
   }
 
+  /** The relays asked for every group. */
   private get relays(): string[] {
     return Array.from(new Set([...this.cfg.relays, ...this.cfg.profileRelays]));
+  }
+
+  /**
+   * Every relay with a connection: `relays`, plus the ones that hold boost notes
+   * only (`BOOST_RELAYS`, config.ts). The core group is asked of all of these and
+   * is the ONLY group that is: the other kinds are not there.
+   *
+   * No backfill page goes to a boost relay. The core REQ has no `since`, so it
+   * replays that relay's newest notes at every start (639 of them, about ten
+   * days, on 2026-12-22), and of 948 notes sampled there over 180 days the other
+   * relays held all but 4.
+   */
+  private get allRelays(): string[] {
+    return [...this.relays, ...this.boostOnlyRelays];
+  }
+
+  /** The boost relays that no other list names. */
+  private get boostOnlyRelays(): string[] {
+    const wide = new Set(this.relays.map((u) => normalizeURL(u)));
+    // `?? []`: a config literal in a check may not name it.
+    return Array.from(new Set(this.cfg.boostRelays ?? [])).filter((u) => !wide.has(normalizeURL(u)));
   }
 
   async start(): Promise<void> {
@@ -377,7 +399,7 @@ export class Indexer {
     for (const t of this.retrying.values()) clearTimeout(t);
     this.retrying.clear();
     void this.closeAllSubs();
-    try { this.pool.close(this.relays); } catch { /* already gone */ }
+    try { this.pool.close(this.allRelays); } catch { /* already gone */ }
   }
 
   /**
@@ -398,8 +420,13 @@ export class Indexer {
    * of one call share `alreadyHaveEvent`, as `subscribeMap`'s own dedupe did, so
    * an event every relay sends is still parsed and verified once.
    */
-  private subscribeFilters(group: string, filters: Filter[], onevent: (e: Event) => void): SubCloser {
-    const urls = Array.from(new Set(this.relays.map((u) => normalizeURL(u))));
+  private subscribeFilters(
+    group: string,
+    filters: Filter[],
+    onevent: (e: Event) => void,
+    relays: string[] = this.relays,
+  ): SubCloser {
+    const urls = Array.from(new Set(relays.map((u) => normalizeURL(u))));
     const known = new Set<string>();
     const alreadyHaveEvent = (id: string): boolean => {
       if (known.has(id)) return true;
@@ -526,11 +553,20 @@ export class Indexer {
     return n;
   }
 
-  /** Live subscriptions for the two core filters, in one REQ per relay. */
+  /**
+   * Live subscriptions for the two core filters, in one REQ per relay, the
+   * boost-only relays included.
+   *
+   * Those are a call of their own. The relays of one call share the ids they have
+   * seen, and nostr-tools notes an id BEFORE it checks the signature, so a relay
+   * that sends a broken copy first makes the call skip everyone's good one. This
+   * app's boosts reach the boost relay first (`sendBoostNote`), so it would be the
+   * one to do that to all of them. `take` still stores a note once.
+   */
   private async subscribeCore(): Promise<void> {
-    await this.replaceSubs('core', () => [
-      this.subscribeFilters('core', CORE_FILTERS.map(({ filter }) => filter), (e) => void this.take(e, 'core')),
-    ]);
+    const core = (relays: string[]) =>
+      this.subscribeFilters('core', CORE_FILTERS.map(({ filter }) => filter), (e) => void this.take(e, 'core'), relays);
+    await this.replaceSubs('core', () => [this.relays, this.boostOnlyRelays].filter((r) => r.length).map(core));
   }
 
   /**
@@ -621,7 +657,7 @@ export class Indexer {
     const down: string[] = [];
     const subless: string[] = [];
     const open: Record<string, number> = {};
-    for (const url of this.relays) {
+    for (const url of this.allRelays) {
       const relay = this.pool.relayFor(url);
       let n = 0;
       for (const id of relay?.openSubs.keys() ?? []) if (!id.startsWith('forced-ping:')) n++;
@@ -678,7 +714,7 @@ export class Indexer {
     for (const url of down) {
       try { await this.pool.ensureRelay(url, { connectionTimeout: 5_000 }); } catch { /* still down */ }
     }
-    if (down.length) console.warn(`[indexer] ${down.length}/${this.relays.length} relay(s) down: ${down.join(', ')}`);
+    if (down.length) console.warn(`[indexer] ${down.length}/${this.allRelays.length} relay(s) down: ${down.join(', ')}`);
 
     if (!subless.length) { this.deadChecks = 0; return; }
 
@@ -712,6 +748,7 @@ export class Indexer {
     secondsBehind: number;
     relaysConnected: number;
     relaysConfigured: number;
+    boostOnlyConnected: number;
     relaysDown: string[];
     relaysWithoutSubscriptions: string[];
     subscriptions: number;
@@ -723,7 +760,8 @@ export class Indexer {
       indexedThrough: through,
       secondsBehind: through ? Math.max(0, Math.floor(Date.now() / 1000) - through) : -1,
       relaysConnected: connected.length,
-      relaysConfigured: this.relays.length,
+      relaysConfigured: this.allRelays.length,
+      boostOnlyConnected: connected.filter((u) => this.boostOnlyRelays.includes(u)).length,
       relaysDown: down,
       relaysWithoutSubscriptions: subless,
       subscriptions: this.subCount(),
@@ -831,7 +869,10 @@ export class Indexer {
         // This is the service's copy of the app's oldest rule: never record an
         // absence you did not reliably observe. A page that came back NON-empty
         // is its own evidence, which is why only the empty case is gated.
-        if (!page.length && !this.connectedRelays().connected.length) {
+        //
+        // Only the relays this page ASKED count: a boost-only relay is connected
+        // beside them (`allRelays`) and says nothing about their history.
+        if (!page.length && !this.connectedRelays().connected.some((u) => this.relays.includes(u))) {
           console.warn(`[indexer] backfill ${name}: no relay connected — not recording "complete"`);
           await sleep(30_000);
           continue;
@@ -946,7 +987,7 @@ export class Indexer {
       const { connected, subless } = this.connectedRelays();
       console.log(
         `[indexer] idle: nothing ingested this minute, ` +
-        `${connected.length}/${this.relays.length} relays connected` +
+        `${connected.length}/${this.allRelays.length} relays connected` +
         (subless.length ? `, ${subless.length} WITHOUT SUBSCRIPTIONS` : '') +
         ` ${this.memoryLine()}`,
       );
@@ -1027,7 +1068,7 @@ export class Indexer {
     // The most on any ONE relay — the number RELAY_SUB_CAP bounds, and the one
     // that says from the log alone whether nos.lol and primal are refusing.
     let max = 0;
-    for (const url of this.relays) {
+    for (const url of this.allRelays) {
       const open = this.pool.relayFor(url)?.openSubs;
       if (!open) continue;
       total += open.size;

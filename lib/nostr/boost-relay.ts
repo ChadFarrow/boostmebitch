@@ -4,7 +4,8 @@
  * `relay.onlyboosts.social` is Reed's: a central store of podcast boosts that
  * feeds onlyboosts.social, so a note sent there shows on that site at once
  * instead of when its collector finds it on another relay (Chad, 2026-12-19). It gets
- * the note before every other relay (`sendBoostNote`).
+ * the note before every other relay (`sendBoostNote`). The boost reads ask it too, beside
+ * the default relays (`askBoostRelay`, discover.ts).
  *
  * NEVER put it in `DEFAULT_RELAYS`. Its write policy (github.com/ReedBTC/onlyboosts,
  * relay/policy/policy.py) refuses ordinary notes, reposts, clips, playlists (32333)
@@ -48,7 +49,15 @@ export function boostRelaysBeside(relays: readonly string[], exact: boolean): st
   return BESIDE.filter((url) => !listed.has(url));
 }
 
-const bare = (url: string) => url.trim().replace(/\/+$/, '').toLowerCase();
+/** One spelling per relay, as nostr-tools' `normalizeURL` sees it: no case, `:443`, `#…` or last slash. */
+const bare = (url: string) => {
+  try {
+    const u = new URL(url.trim());
+    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+  } catch {
+    return url;
+  }
+};
 
 /**
  * The longest that the other relays wait for `BOOST_NOTE_RELAY`'s answer. It is the most

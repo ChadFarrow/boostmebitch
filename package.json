@@ -169,6 +169,7 @@
     "e2e:twosigners": "node scripts/e2e-two-signers.mjs",
     "e2e:mentions": "node --experimental-strip-types scripts/e2e-mentions.mjs",
     "e2e:boostrelay": "node --experimental-strip-types scripts/e2e-boost-relay.mjs",
+    "e2e:boostreads": "node --experimental-strip-types scripts/e2e-boost-reads.mjs",
     "e2e:readtrust": "node --experimental-strip-types scripts/e2e-read-trust.mjs",
     "e2e:vpsummary": "node --experimental-strip-types scripts/e2e-vp-summary.mjs",
     "e2e:receiptspaused": "node scripts/e2e-receipts-paused.mjs",
