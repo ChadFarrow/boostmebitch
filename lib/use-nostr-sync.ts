@@ -22,7 +22,7 @@ export function useNostrSync(id: NostrSyncId, identity: NostrIdentity):
   const set = useCallback((v: boolean) => {
     setLost(storage.nostrSync.set(id, npub, v) ? null : npub);
     // Each reports its own state (the notices); a failure here is not the switch's.
-    void (id === 'mutes' ? hydrateMutes(identity) : hydrateSettings(identity, v)).catch(() => {});
+    void (id === 'mutes' ? hydrateMutes(identity) : hydrateSettings(identity, v ? 'on' : 'load')).catch(() => {});
   }, [id, npub, identity]);
   return [on, set, lost !== null && lost === npub];
 }

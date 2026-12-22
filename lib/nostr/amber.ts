@@ -90,7 +90,7 @@ export { looksLikeAmberResult } from './amber-callback-url';
 
 // 60s — long enough for the Amber approve flow on a slow phone, short enough
 // that a forgotten request doesn't pin the busy state forever.
-const AMBER_TIMEOUT_MS = 60_000;
+export const AMBER_TIMEOUT_MS = 60_000;
 
 type InvokeOptions = AmberUrlOptions;
 

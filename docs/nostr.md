@@ -13,7 +13,7 @@ Core rules live in [`../CLAUDE.md`](../CLAUDE.md); this file holds the reasoning
 - **Favorites (kind:10333, no `d` tag)** — shared cross-app list, one plain replaceable event per pubkey; see Favorites and [the spec](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-favorites.md). The three addresses it replaced (kind:30078 `d:podcast:favorites` and `d:podcast:favorites:items`, kind:30003 `d:boostmebitch:favorites`) are read-only, for the one-time migration.
 - **NIP-51 mutes (kind:10000)** — public p-tags, plus a private half in `content` that is **NIP-04 *or* NIP-44 *or* plaintext**, decided per event by `classifyMuteContent`. See Mutes.
 - **Spark backup (kind:30078, `d:boostmebitch:wallet:spark`)** — NIP-44 v2 encrypted-to-self mnemonic; best-effort silent restore, failures swallowed.
-- **Settings (kind:30078, `d:boostmebitch:settings`)** — NIP-44 encrypted-to-self JSON, currently just `railPref` → `storage.railPref`. `lib/nostr/settings-backup.ts`.
+- **Settings (kind:30078, `d:boostmebitch:settings`)** — NIP-44 encrypted-to-self JSON: `railPref` and `favPrivacy`. Read before each send ("Nostr settings" below). `lib/nostr/settings-backup.ts`.
 - **NWC backup (kind:30078, `d:boostmebitch:wallet:nwc`)** — NIP-44 encrypted-to-self `{ uri }`, **opt-in only**. Restored into the sealed store (`saveNwcUri`: the string in IndexedDB `bmb-keys`, its SHA-256 in `bmb:nwc_id`) when this device has none, and not while the account owes the backup's delete (`bmb:nwc_backup_owed:<npub>`, docs/wallets.md). `lib/nostr/wallet-backup.ts`.
 
 NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` and `nip44.{en,de}crypt` (private mutes use whichever the event is written in; wallet backup is always NIP-44). No DMs, no reactions. **kind:3 contacts** are read + written, but only for Follows — on demand when a follow button renders, never in `loadProfile`; `signEvent` already covers it. **Past 849 follows, no REMOTE signer can sign one at all** — a kind:3 is the user's whole list in one event, and nostr-tools hits NIP-44's 65535-byte plaintext ceiling before any relay is contacted, so the fault is on this side of the wire and no signer can change it. `sizedBy` (`lib/nostr/bunker.ts`) refuses the request up front and `<FollowButton>` says so with the count; see the follow-list section in [`signers.md`](signers.md).
@@ -616,11 +616,9 @@ ordering this feature exists to get right.
   stops a laptop publishing the same list in plaintext. It is a *corroborator*,
   not the authority — the kind:10333 event itself says which half the entries are
   in. It carries the two answers the wire cannot state: `'off'`, and the choice
-  of an account whose list is still empty. **`publishSettings` sends this
-  device's whole view, never one field**: it used to write `{ railPref }`
-  wholesale, which was correct only while `railPref` was the only field there
-  could ever be — the moment a second one exists, the next boost un-sets the
-  privacy choice on every other device.
+  of an account whose list is still empty. **A send is never one field, and
+  never this device's whole view either**: it is the copy that was just read,
+  with only the fields changed here in it (`sendSettings`).
 
 **A track favorite is an ordinary item favorite, and it names the artist's
 release rather than the show that played it.** `<FavTrackHeart>` builds its
@@ -2488,7 +2486,8 @@ OFF until ticked, then remembered (`lib/nostr-send.ts`, `storage.nostrSend`; doc
 call and can refuse one kind: the NIP-07 extension, a remote signer (a NIP-46 stub on the local
 relay) and the key this app keeps. Amber signs through the same `nostrApi` methods, one intent per
 request, so it is asked exactly where the extension is (checked by reading `lib/nostr/amber.ts`;
-no phone in the sandbox).
+no phone in the sandbox). For the app settings a stand-in answers Amber's intents
+(`ambersettings`).
 
 | What starts it | What is signed | Asked each time? | Said before? | On a refusal |
 |---|---|---|---|---|
@@ -2502,7 +2501,7 @@ no phone in the sandbox).
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
-| ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later | yes | its switch "App settings" on "Nostr settings" (off: nothing) | a console line; asked again on the next change |
+| ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
 | ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; its switch "Mute list" on "Nostr settings" (off: nothing, and the dialog says so) | nothing sent; asked again on the next load, never in a loop |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
 | Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup | the wallet backup, kind 30078, encrypted | yes | the wallet window; "Nostr settings" | "no backup" and RETRY, or the next sign-in retries |
@@ -2526,7 +2525,7 @@ account menu"). Two switches stop what the app does BY ITSELF, each per account 
   mutes in Damus and Primal too.
 - **The switch is asked at the moment of use, and again after every wait** (a relay read, an
   encrypt, a signature), because it can go off while a signer holds the request: `assertMaySave`
-  and `stillOn` for mutes, `stopped` in `publishSettings`. A mute that is stopped so ends as
+  and `stillOn` for mutes, `mayAsk` and `stopIfOld` for the settings. A mute that is stopped so ends as
   `SignStoppedError`, which says nothing, because nothing went wrong.
 - **A change made while it is off waits on this device and goes out when it is on again**, after a
   read: mutes in `storage.muted.edits` through the usual `reconcileMutes` / `saveMuteList` path, so
@@ -2535,16 +2534,33 @@ account menu"). Two switches stop what the app does BY ITSELF, each per account 
   turns "Private" back into "Public", **unless another device changed the same field later**: the
   copy is newer AND no longer holds the value from before the change. The date alone does not say
   so, because one date covers every field.
-- **Settings go out only over a copy the app KNOWS** (`hydrateSettings`): every relay it reached
-  answered, and it opened the newest copy or there is none. The read has no grace exit and only the
-  relays that answered are written to (`readSettingsToReplace`, the rule in
-  `docs/claude-reference/relay-publishing.md`). A publish is this device's whole view, and after a
-  time with the switch off that view is old, so sent over a copy it did not see it would undo another
-  device's "Private". Until then the change waits, the row says so, and a new change waits with it.
-  **The switch remembers that it was off** (`'unread'`, `storage.nostrSync.settingsUnread`) until
-  such a read was made: RESET reads nothing, so the next change reads first, also when none waited.
-  A load with nothing to send keeps the fast read, because a new device's favorites wait for it. A
-  remote signer and Amber read only at the press on the switch.
+- **Settings go out only over a copy the app KNOWS, with every signer and at every change**
+  (`hydrateSettings`): every relay it reached answered (`readSettingsToReplace`, the rule in
+  `docs/claude-reference/relay-publishing.md`), and it opened the newest copy or there is none.
+  What goes out is that copy with only the fields changed here in it (`sendSettings`). A read with
+  a silent relay is made again after 2 s and after 8 s, for a change and for the switch turned on.
+  Else the change waits. **The row says "not on Nostr yet" from the change until a relay has it**,
+  so its text must be true while a send is on its way too. A
+  load with nothing to send keeps the fast read, because a new device's favorites wait for it.
+- **A change is marked in `storage.settingsWaiting` BEFORE the publish**, always, and the mark goes
+  only when a relay took it. A publish that fails leaves it, so the next load keeps the change over
+  the older copy and sends it. One scheduler and one function serve every change, and the newest run
+  stops the ones before it (`latestRun`), so a change made while a signer holds a request is in the
+  next event. **So the newest run must always get to its send**: an older run that is faster may
+  settle the copy (the newest one then uses that), but it never starts a timer (the newest one may
+  have its next read on it). `clavesettings` has a step for each.
+- **An answer that holds neither field is not the settings** (`openSettings` gives null). Amber
+  answers through the clipboard and a decrypt has no shape to check, so digits or a signed event from
+  before can be read as the answer. The change then waits, as after a no.
+- **The signer opens each copy once** (`storage.settingsCopy`: the id, the date and the content of the
+  newest one this device sent or opened). So a wallet change costs a remote signer or Amber two
+  requests, encrypt and sign, and a third one first, the decrypt, only when another device wrote the
+  copy since. A page load still asks these two nothing (`unattendedDecryptOk`). Amber gets its own 60 s
+  for that decrypt (`amberTrip`), a remote signer 30 s (`bunkerApproval`).
+- **A favorites choice gets looser only on news** (`applySyncedSettings`): the copy says something
+  else than the last one this device knew. For Amber and a remote signer the first copy they open is
+  no news, because nothing says which of the two is older: this device keeps its stricter choice and
+  the copy keeps its own.
 - **A favorites switch that is put back is not a choice** (`tryFavoritesPrivacy`). The dialog
   stores the new mode before the move and restores the old one when the move is refused; recorded
   as choices, those two made an old "Public" the newest word over another device's "Not on Nostr".
