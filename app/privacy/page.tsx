@@ -19,7 +19,7 @@ export const metadata: Metadata = {
     `What ${BRAND.displayName} stores, what it sends, and what it deliberately never receives.`,
 };
 
-const UPDATED = '19 December 2026';
+const UPDATED = '21 December 2026';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -123,6 +123,34 @@ export default function PrivacyPage() {
           and — if you used Google sign-in — your encrypted Nostr key all live in your
           browser&apos;s local storage and IndexedDB. None of it is sent to us. Clearing your
           browser data for this site removes it.
+        </p>
+      </Section>
+
+      <Section title="What goes to Nostr by itself">
+        <p>
+          While you are signed in with Nostr, some of it is also saved to your Nostr relays, a
+          moment after you change it and signed with your key: your mute list, which your other
+          Nostr apps use too; your favorites, public or private as you choose; and, encrypted so
+          that only you can read them, your app settings and your wallet backups.
+        </p>
+        <p>
+          Nostr settings, in the account menu, lists all of it. You can turn the mute list and the
+          app settings off there: the app then neither reads nor sends them on that device, and
+          what is on Nostr already stays. For the app settings, REMOVE FROM NOSTR on that screen
+          replaces the copy with an empty one.
+        </p>
+        <p>
+          The Spark wallet backup has a switch there too. Off: this device sends no backup. A
+          backup that is on Nostr already stays, and still opens your wallet. After the app has
+          shown you the words of the wallet, REMOVE BACKUP FROM NOSTR replaces it with an empty
+          one. A relay that does not take the change can keep the old one, which only your key
+          opens. Each of these switches is for one account on one device.
+        </p>
+        <p>
+          When you create an account with Google, the last screen has a box, ticked at first. With
+          it, a starter profile (a made-up name and picture) and the encrypted backup of your new
+          wallet go to Nostr. Without it, nothing goes out, and this device sends no wallet backup
+          until you turn it on.
         </p>
       </Section>
 

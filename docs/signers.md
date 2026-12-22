@@ -43,9 +43,13 @@ Two consequences to keep in mind, because neither is free:
 ### The lists opt out of it; the mnemonic never does
 
 `listDecryptOnLoadOk(npub)` widens `unattendedDecryptOk()` for **the private half
-of favorites and mutes, and nothing else**. It is `unattendedDecryptOk()`, else
-the user's choice (`storage.listUnlock.chosen`: `true` / `false`), else — never
-chosen — `signer === 'bunker'`.
+of favorites and mutes, and nothing else**. It is the user's choice
+(`storage.listUnlock.chosen`: `true` / `false`), else — never chosen — the signer's
+default (`listDecryptDefault`): on for an extension, a key this app keeps and a
+bunker, off for Amber. **The choice wins with every signer since 2026-12-21**: "Open
+my private lists by themselves" on "Nostr settings" is a switch, and a stored `'0'`
+used to do nothing for an extension. Amber gets a line there and no switch, because an
+unattended decrypt is refused for it whatever is stored.
 
 **A NIP-46 bunker opens both lists on load by default (Chad, 2026-12-06).**
 Asked whether apps decrypt a private mute list at all (Jumble does, on load, and
@@ -81,7 +85,8 @@ not a one-time consent but a permanent tax.
 
 `storage.listUnlock` is written **only** from a control the user pressed — the
 `unlock` on `<FavoritesSyncNotice>` and the `load` on `<MutesSyncNotice>` write
-`'1'`, "ask me again instead" writes `'0'` — and never inferred. `'0'` is
+`'1'`, "ask me again instead" and the switch on "Nostr settings" write `'0'` — and never
+inferred. The switch put back at the signer's own default removes the key. `'0'` is
 explicit rather than a removed key because an absent key now means "let the
 signer kind decide", which is ON for a bunker. Both write it BEFORE the pass that spends it, because a success
 flips the sync status and unmounts the notice mid-await.
@@ -758,8 +763,10 @@ so the race no longer outruns a request that is still waiting for its user's
 tap, and nothing re-issues (`DecryptWaitOptions`). Clave set to approve each
 request holds the decrypt and answers on the same id after the tap, which the
 10 s race had been dropping under "couldn't open". The private favorites half
-and the private mute half pass it; "Restore from Nostr" and the cold-start
-settings, Spark and NWC reads do not, and keep 10 s. `npm run e2e:favprivate` §4
+and the private mute half pass it, and so do the app settings after a change;
+"Restore from Nostr" and the cold-start settings, Spark and NWC reads do not, and
+keep 10 s. The app settings also pass `{ amberTrip: true }`: on Amber that is
+`AMBER_TIMEOUT_MS` (60 s), the bound of Amber's own request. `npm run e2e:favprivate` §4
 holds a bunker's decrypt answer for 15 s and asserts both lists open.
 
 **THE RISK THIS ACCEPTS, stated so it is not rediscovered as a bug.** NIP-46
@@ -1919,7 +1926,7 @@ Two guards, both needed: `hasSpark()` before the SDK init, and **`sparkSeedIsAct
 
 **`provisionSparkFromKey` doesn't consult `bmb:spark:opted_out`, and writes its `'0'` before its first `await`.** A key generated seconds ago has no opinion recorded, so there's nothing to honor — that's what scoping the flag per-npub bought. The write ordering is the load-bearing half: provisioning runs fire-and-forget while the caller races to `completeSignIn` → `loadProfile` → `deriveSparkFromLocalKey`, which *does* read the flag. Historically `storage.sparkOptOut.get` fell back to the legacy global key when an npub had no scoped value, so on any device where an earlier identity turned Spark off, a brand-new account inherited that opt-out; **that fallback has since been removed** (`lib/storage.ts` reads the scoped key only, and the bare key is dead — see [`storage.md`](storage.md)). Writing `'0'` first therefore now earns its keep on the second half alone: it makes a failed init retryable next login instead of permanent. *(The same stale legacy-fallback claim is repeated in the comment at `components/nostr-auth/provision-spark.ts`.)* The **restore** path does honor the flag (gated on `storage.sparkOptOut.get(identity.npub)`) — there the npub has a history. See [`storage.md`](storage.md) for the tri-state and the dead global key. **Spark is the user's wallet until they connect a different one.**
 
-**A new account also gets a generated kind:0.** `lib/nostr/generated-profile.ts` derives a display name (adjective + noun word lists) and a 5×5 mirrored identicon from the **pubkey** — never from the Google account, which would need the `profile` scope and would publicly link the npub to a real-world identity. The avatar is an inline `data:image/svg+xml;base64` URI, so it depends on no hosting. Published by `provision-profile.ts` to `resolvePublishRelays(identity) ∪ PROFILE_RELAYS` — **the union matters**: purplepag.es is the profile outbox Damus and Amethyst read. **New-account branch only** (kind:0 is replaceable; publishing on restore would overwrite a profile set in another client).
+**A new account also gets a generated kind:0, when the box "Post a starter Nostr profile" is ticked** (it is at first; Chad, 2026-12-21). Not ticked: nothing goes to Nostr at the sign-up, and "Spark wallet backup" is off for that account on that device, written before the key upload ([`wallets.md`](wallets.md), "The backup switch"). `lib/nostr/generated-profile.ts` derives a display name (adjective + noun word lists) and a 5×5 mirrored identicon from the **pubkey** — never from the Google account, which would need the `profile` scope and would publicly link the npub to a real-world identity. The avatar is an inline `data:image/svg+xml;base64` URI, so it depends on no hosting. Published by `provision-profile.ts` to `resolvePublishRelays(identity) ∪ PROFILE_RELAYS` — **the union matters**: purplepag.es is the profile outbox Damus and Amethyst read. **New-account branch only** (kind:0 is replaceable; publishing on restore would overwrite a profile set in another client).
 
 **Two callers write a user's kind:0, and both go through `publishProfile` (`lib/nostr/profile.ts`)** — this one, and `<ProfileEditor>` (`components/profile-editor.tsx`). They share that function so the relay union and the post-publish cache reseed can't drift apart; what they must NOT share is the merge. Onboarding publishes a generated profile outright, which is safe by construction — a key generated seconds ago can't already have a kind:0 to preserve. The editor is the opposite case and carries the two rules below.
 

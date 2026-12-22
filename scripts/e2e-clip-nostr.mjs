@@ -24,7 +24,7 @@
 //      is signed (a delete would name the maker's key beside the clip's id). A clip hidden in
 //      another tab is not sent by a press in this one, also when it is hidden while the signer is
 //      open; a DELETE meanwhile waits for that send and then removes its own clip.
-//   9. "Posting to Nostr" has a Clips switch: the same value as the sheet's box, both ways; a
+//   9. "Nostr settings" has a Clips switch: the same value as the sheet's box, both ways; a
 //      choice saved under the old key `bmb:clip_nostr:<npub>` shows as on, and the first change
 //      moves it to `bmb:nostr_send:clips:<npub>`.
 //   6. DELETE: the same two events. A signer that says no leaves the clip under "Deleted here,
@@ -202,7 +202,7 @@ if (OFF) {
   await page.js(`${trigger}?.click(), 1`);
   await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000);
   await page.js(`document.querySelector('[data-menu-row="posting"]')?.click(), 1`);
-  t.ok('off: "Posting to Nostr" has no Clips switch', await waitFor(`document.querySelector('[data-menu-screen=posting]')`, 5000) && await page.js(`!document.querySelector('[data-nostr-send="clips"]')`));
+  t.ok('off: "Nostr settings" has no Clips switch', await waitFor(`document.querySelector('[data-menu-screen=posting]')`, 5000) && await page.js(`!document.querySelector('[data-nostr-send="clips"]')`));
   await call(A, 'DELETE', `/api/clips/${c}`);
   good.kill(); picky.kill();
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
@@ -412,7 +412,7 @@ await page.js(`${box}.click(), 1`);
 await openSheet();
 t.equal('unchecked, it stays unchecked', await page.js(`${box}.checked`), false);
 
-console.log('--- 9. "Posting to Nostr" ---');
+console.log('--- 9. "Nostr settings" ---');
 const NEW_KEY = JSON.stringify(`bmb:nostr_send:clips:${aNpub}`);
 const OLD_KEY = JSON.stringify(`bmb:clip_nostr:${aNpub}`);
 const SWITCH = `document.querySelector('[data-menu-screen=posting] [data-nostr-send="clips"]')`;
@@ -425,7 +425,7 @@ const openPosting = async () => {
   await page.js(`document.querySelector('[data-menu-row="posting"]').click(), 1`);
   return waitFor(SWITCH, 5000);
 };
-// A choice saved under the clips' own key before they joined "Posting to Nostr" (#987).
+// A choice saved under the clips' own key before they joined "Nostr settings" (#987).
 await page.js(`(() => { localStorage.removeItem(${NEW_KEY}); localStorage.setItem(${OLD_KEY}, '1'); return 1; })()`);
 t.ok('the menu has a Clips switch', await openPosting());
 t.equal('...on, from the choice saved before the move', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'true');

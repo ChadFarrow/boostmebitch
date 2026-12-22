@@ -66,7 +66,8 @@
 // a fresh wallet has no sats, and nothing is sent. No seed or key is printed.
 //
 // Needs the app running (`npm run dev`, or `npm run build && npm start`) and
-// network access to Spark's operators.
+// network access to Spark's operators. `SPARK_STAND_IN=1`, on a production build only, opens
+// a stand-in wallet instead (scripts/spark-stand-in.mjs): no request leaves for Spark.
 //
 // `E2E_SHOTS=<folder>` saves the review gate's screenshots, at 1280 x 800 and
 // at 390 x 844 (CDP emulation): `spark-form-*` (phase 1, the retired note),
@@ -76,7 +77,8 @@
 // light theme and adds `-light` to the names.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, pageRefusals, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, pageRefusals, requireApp, wait } from './cdp.mjs';
+import { SPARK_STAND_IN } from './spark-stand-in.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -181,7 +183,9 @@ page.on((m) => {
 // --- Requests to Spark (a wallet started) --------------------------------------
 const SPARK_HOST = /(^|\.)(lightspark\.com|breez\.technology|flashnet\.xyz)$/;
 let sparkRequests = 0;
+const standIn = !!process.env.SPARK_STAND_IN;
 page.on((m) => {
+  if (standIn && m.method === 'Runtime.consoleAPICalled' && m.params.args?.[0]?.value === '[e2e] spark opened') sparkRequests++;
   if (m.method !== 'Network.requestWillBeSent') return;
   try { if (SPARK_HOST.test(new URL(m.params.request.url).hostname)) sparkRequests++; } catch { /* not a URL */ }
 });
@@ -229,6 +233,8 @@ page.on(async (m) => {
 });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
+    ${SEEN_WHATS_NEW}
+    ${standIn ? `{ ${SPARK_STAND_IN} }` : ''}
     const waiting = new Map(); let n = 0;
     window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
     const call = (fn, ...args) => new Promise((resolve, reject) => {
