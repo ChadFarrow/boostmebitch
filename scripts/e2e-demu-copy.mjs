@@ -8,127 +8,18 @@
  * runs after the answer. `check:democopy` pins the rules; this drives the wiring.
  *
  * It starts the REAL production build (`npm run build` first), one server per step, with a
- * preload that replaces three things only:
- * - Podcast Index: a small fake with a slow music list (3 s), which logs every call, so the
- *   request budget is counted and not guessed. No other host is reached;
- * - the Vercel request context: a store in a file, so it outlives a server as the Runtime
- *   Cache outlives a deploy, and a log of CDN drops;
- * - Postgres, in step L only: `pg` answers Chad's X's from a file. No database is reached.
- * The PI key and secret are made up here. Nothing is published, and no browser starts.
+ * fake Podcast Index, a fake store and, in step L, a fake `pg` (scripts/roster-server.mjs).
+ * Nothing is published, and no browser starts.
  *
  *   npm run build && npm run e2e:democopy
  */
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, rmSync } from 'node:fs';
 import { checker, wait } from './cdp.mjs';
-import { testServerEnv } from './test-server.mjs';
+import { APP, calls, file, json, lines, PORT, put, row, SLOW_MS, start, stop, until } from './roster-server.mjs';
 import { DEMU_HIDE_LIST } from '../lib/demu-hide-list.ts';
 import { demuTagGroup } from '../lib/demu-admin.ts';
 import { DEMU_PLATFORM_GENERATORS, DEMU_TOOL_GENERATORS, generatorMatches } from '../lib/demu-generators.ts';
 
-if (!existsSync('.next/BUILD_ID')) {
-  console.error('No build. Run npm run build first.');
-  process.exit(1);
-}
-const PORT = Number(process.env.E2E_PORT ?? 5188);
-const APP = `http://127.0.0.1:${PORT}`;
-const SLOW_MS = 3000;
-const dir = mkdtempSync(join(tmpdir(), 'bmb-e2e-democopy-'));
-const file = (n) => join(dir, n);
-const json = (n) => JSON.parse(readFileSync(file(n), 'utf8'));
-const put = (n, v) => writeFileSync(file(n), JSON.stringify(v));
-
-const row = (id, extra = {}) => ({
-  id, podcastGuid: `guid-${id}`, title: `Album ${id}`, author: `Artist ${id}`, image: `https://art.example/${id}.jpg`,
-  artwork: `https://art.example/${id}.jpg`, url: `https://music.example/${id}.xml`, generator: 'Sovereign Feeds',
-  dead: 0, newestItemPubdate: 1_760_000_000 + id, episodeCount: id, medium: 'music', lastParseTime: 1, ...extra,
-});
-
-/** The fake Podcast Index and the fake store, run inside the server process. */
-const PRELOAD = `
-const fs = require('node:fs');
-const read = (n) => JSON.parse(fs.readFileSync(${JSON.stringify(dir)} + '/' + n, 'utf8'));
-const log = (n, line) => fs.appendFileSync(${JSON.stringify(dir)} + '/' + n, line + '\\n');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const answer = (v) => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } });
-globalThis.fetch = async (input, init) => {
-  const url = new URL(typeof input === 'string' ? input : input.url ?? String(input));
-  if (url.hostname === '127.0.0.1') return new Response('', { status: 404 });
-  const pi = read('pi.json');
-  const at = url.pathname.replace('/api/1.0', '');
-  log('calls.log', at);
-  if (pi.down) return new Response('{}', { status: 503 });
-  if (url.hostname === 'tracking.podcastindex.org') return answer(pi.music.map((f) => ({ id: f.id })));
-  if (url.hostname !== 'api.podcastindex.org') throw new Error('no network in this test: ' + url.hostname);
-  if (at === '/podcasts/bymedium') { await sleep(${SLOW_MS}); return answer({ feeds: pi.music }); }
-  if (at === '/podcasts/batch/byguid') return answer({ feeds: [...pi.music, ...pi.fresh].map((f) => ({ podcastGuid: f.podcastGuid, valueBlock: '{"model":{"type":"lightning"},"destinations":[{"name":"a"}]}' })) });
-  if (at === '/episodes/byfeedid') {
-    const ids = url.searchParams.get('id').split(',').map(Number);
-    if (ids.includes(743229)) return pi.noClock ? new Response('{}', { status: 503 }) : answer({ items: pi.clock ?? [] });
-    if (pi.noTracks) return new Response('{}', { status: 503 });
-    if (ids.includes(pi.flood)) return answer({ items: Array.from({ length: 1000 }, (_, i) => ({ id: i + 1, feedId: pi.flood })) });
-    return answer({ items: (pi.items ?? []).filter((i) => ids.includes(i.feedId)) });
-  }
-  if (at === '/recent/newfeeds') return answer({ feeds: pi.fresh.map((f) => ({ id: f.id, url: f.url, dead: 0, timeAdded: Math.floor(Date.now() / 1000) })) });
-  if (at === '/podcasts/byfeedid') return answer({ feed: pi.fresh.find((f) => String(f.id) === url.searchParams.get('id')) ?? null });
-  return answer({});
-};
-// Chad's red X's live in Postgres. With E2E_HIDES=1 the one query the page makes answers the
-// rows of hides.json, so a tag X can be tested with no database. The route loads pg with
-// import(), which shares the CJS module cache, so patching the Pool class here reaches it.
-if (process.env.E2E_HIDES === '1') {
-  const pg = require(require.resolve('pg', { paths: [process.cwd()] }));
-  pg.Pool.prototype.query = async () => ({ rows: read('hides.json') });
-}
-if (process.env.E2E_STORE === '1') {
-  globalThis[Symbol.for('@vercel/request-context')] = { get: () => ({
-    cache: {
-      get: async (k) => (fs.existsSync(${JSON.stringify(dir)} + '/store.json') ? read('store.json')[k] : undefined),
-      set: async (k, v, o) => {
-        const all = fs.existsSync(${JSON.stringify(dir)} + '/store.json') ? read('store.json') : {};
-        all[k] = JSON.parse(JSON.stringify(v));
-        fs.writeFileSync(${JSON.stringify(dir)} + '/store.json', JSON.stringify(all));
-        log('writes.log', o.name + ' ttl=' + o.ttl);
-      },
-    },
-    purge: { dangerouslyDeleteByTag: async (t) => log('drops.log', String(t)) },
-  }) };
-}
-`;
-writeFileSync(file('preload.cjs'), PRELOAD);
-
-let server = null;
-async function start({ store = true, env = {} } = {}) {
-  for (const n of ['calls.log', 'drops.log', 'writes.log']) writeFileSync(file(n), '');
-  server = spawn('node_modules/.bin/next', ['start', '-p', String(PORT), '-H', '127.0.0.1'], {
-    env: testServerEnv({
-      ...process.env, NODE_OPTIONS: `--require ${file('preload.cjs')}`, E2E_STORE: store ? '1' : '0',
-      PODCAST_INDEX_KEY: 'E2E', PODCAST_INDEX_SECRET: 'E2E', COMMUNITY_DB_URL: '', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'e2e', VERCEL_URL: '', ...env,
-    }),
-    stdio: 'ignore',
-  });
-  for (let i = 0; i < 100; i++) {
-    const up = await fetch(`${APP}/robots.txt`).then(() => true).catch(() => false);
-    if (up) return;
-    await wait(100);
-  }
-  throw new Error('next start did not come up');
-}
-async function stop() {
-  if (!server) return;
-  const s = server;
-  server = null;
-  const gone = new Promise((r) => s.once('exit', r));
-  s.kill('SIGTERM');
-  await gone;
-}
-process.on('exit', () => { server?.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(1));
-
-const lines = (n) => readFileSync(file(n), 'utf8').split('\n').filter(Boolean);
-const calls = (path) => lines('calls.log').filter((c) => !path || c === path).length;
 async function ask() {
   const t0 = performance.now();
   const r = await fetch(`${APP}/api/demu`);
@@ -137,7 +28,6 @@ async function ask() {
 }
 const copy = () => Object.values(json('store.json'))[0];
 const editCopy = (fn) => { const all = json('store.json'); const k = Object.keys(all)[0]; fn(all[k]); put('store.json', all); };
-const until = async (f, ms = 12_000) => { for (let t = 0; t < ms; t += 100) { if (f()) return true; await wait(100); } return false; };
 
 const t = checker();
 const HIDDEN = DEMU_HIDE_LIST[0].guid;
@@ -300,10 +190,13 @@ try {
   t.ok('and no copy is saved', !existsSync(file('store.json')));
   await stop();
   console.log('M. what is new in an album (lib/demu-new.ts)');
-  // The row id is the clock: two million an hour. `clock` is three weeks of a daily podcast.
+  // The row id is the clock: two million an hour, from the last point of `CLOCK_TABLE`
+  // (lib/demu-new.ts). With a base of its own the rows fell out of order with that table as
+  // the days passed, and three checks here went red (2026-12-22). `clock` is three weeks of a
+  // daily podcast.
   const NOW = Math.floor(Date.now() / 1000);
   const HOUR = 3600;
-  const idAt = (sec) => 64_117_000_000 + Math.round(((sec - NOW) / HOUR) * 2_000_000);
+  const idAt = (sec) => 63_998_120_133 + Math.round(((sec - 1_796_125_020) / HOUR) * 2_000_000);
   const clock = Array.from({ length: 21 }, (_, i) => NOW - 4 * HOUR - i * 24 * HOUR)
     .map((sec) => ({ id: idAt(sec), feedId: 743229, datePublished: sec - 300, dateCrawled: sec }));
   const song = (feedId, k, stored, extra = {}) => ({
