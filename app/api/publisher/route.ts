@@ -3,6 +3,7 @@ import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { getPublisherAlbumUrls } from '@/lib/musicl-resolver';
 import { resolveFeedUrls } from '@/lib/feed-resolve';
+import { oneCopyOfEach } from '@/lib/one-copy';
 import type { Podcast } from '@/lib/types';
 
 // Publisher feeds are effectively static — new albums appear rarely — and this
@@ -96,15 +97,18 @@ export async function GET(req: Request) {
         { status: 502, headers: NO_STORE },
       );
     }
+    // One row per album. A hidden copy was resolved, so it is not "missing": it leaves
+    // `listed` too, or the page would say that it could not load it.
+    const one = await oneCopyOfEach(feeds);
     return NextResponse.json(
-      { feeds, listed: albumUrls.length, couldNotAskPi },
+      { feeds: one.rows, listed: albumUrls.length - (feeds.length - one.rows.length), couldNotAskPi },
       // A SHORT collection is not cacheable either, for the same reason the
       // unasked one is not: `feeds.length < listed` means children dropped out,
       // and freezing the survivors into a shared cache for five minutes (and
       // fifteen with stale-while-revalidate) serves that shortfall to everyone
       // long after the transient host failure that caused it. /api/playlist
       // applies the same rule with `couldNotAsk > 0`.
-      { headers: couldNotAskPi || feeds.length < albumUrls.length ? NO_STORE : PUBLISHER_CACHE },
+      { headers: couldNotAskPi || !one.answered || feeds.length < albumUrls.length ? NO_STORE : PUBLISHER_CACHE },
     );
   }, 'publisher resolution failed');
 }

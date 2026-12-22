@@ -162,6 +162,8 @@ export interface MostFavoritedRow {
   image?: string;
   artwork?: string;
   medium?: string;
+  /** Albums only: the feed, for the rule that lists one copy of an album (lib/one-copy.ts). Not served. */
+  url?: string;
   /** How many named people favorite it. */
   count: number;
 }
@@ -263,7 +265,7 @@ function rowOf(v: unknown): MostFavoritedRow | null {
   if (!Number.isInteger(o.id) || (o.id as number) <= 0) return null;
   if (!Number.isInteger(o.count) || (o.count as number) < MOST_FAVORITED_MIN_PEOPLE) return null;
   const row: MostFavoritedRow = { guid: o.guid, id: o.id as number, title: o.title, count: o.count as number };
-  for (const k of ['author', 'image', 'artwork', 'medium'] as const) {
+  for (const k of ['author', 'image', 'artwork', 'medium', 'url'] as const) {
     const x = o[k];
     if (typeof x === 'string' && x.length <= TEXT_MAX) row[k] = x;
   }

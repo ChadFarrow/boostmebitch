@@ -11,6 +11,7 @@ import type { Podcast } from '@/lib/types';
 import { getPublisherMediums } from '@/lib/musicl-resolver';
 import { isDemuFeed } from '@/lib/demu';
 import { closedService } from '@/lib/moved-feeds';
+import { oneCopyOfEach } from '@/lib/one-copy';
 import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 
@@ -64,9 +65,10 @@ const MAX_TYPED_HITS = 50;
  * albums match, 23 results across all types" is a different sentence from "no
  * results". It costs nothing — every typed lane runs byterm anyway.
  *
- * `cacheable: false` answers `no-store`. Two reads set it: the curated lane, when
- * its roster was cold and did not resolve in time (`CuratedHits.answered`), and
- * a publisher feed still unread at its deadline (`withPublisherMediums`). The
+ * `cacheable: false` answers `no-store`. Three reads set it: the curated lane, when
+ * its roster was cold and did not resolve in time (`CuratedHits.answered`), a
+ * publisher feed still unread at its deadline (`withPublisherMediums`), and an
+ * album's two copies not compared in time (`oneCopyOfEach`). The
  * rows are then missing because nobody asked, and a 60-second CDN copy would
  * serve "0 playlists" for an exact title long after the roster had loaded.
  */
@@ -257,12 +259,13 @@ export async function GET(req: Request) {
         searchMusicPodcasts(query, MAX_TYPED_HITS).catch(() => [] as Awaited<ReturnType<typeof searchMusicPodcasts>>),
         searchPodcasts(query, 50).then(withPublisherMediums),
       ]);
-      const merged = mergeSearchLanes(music, feeds, 'music', Infinity);
+      // One row per album, before the cap: the self-hosted copy may be past row 50.
+      const one = await oneCopyOfEach(mergeSearchLanes(music, feeds, 'music', Infinity));
       return answer(
-        rankPublishersFirst(merged, query, MAX_PUBLISHER_HITS).slice(0, MAX_TYPED_HITS),
+        rankPublishersFirst(one.rows, query, MAX_PUBLISHER_HITS).slice(0, MAX_TYPED_HITS),
         feeds.length,
         type,
-        answered,
+        answered && one.answered,
       );
     }, 'search failed');
   }
@@ -381,8 +384,13 @@ export async function GET(req: Request) {
     // including ones PI has not indexed yet, which no PI lane can return (#529).
     // Same accelerator contract: `[]` on every failure. It joins the roster
     // lane's hits, after them, minus anything a PI lane already returned.
-    const [feeds, rosterHits, curatedHits] = await Promise.all([
-      searchPodcasts(query, 50),
+    //
+    // PI's lane then lists one row per album: the self-hosted copy in place of Wavlake's,
+    // for the artists on the hand-kept list. Inside the lane, because the other two hold
+    // playlists only and its cold wait then runs beside theirs. PLAYLIST and PODCAST list no
+    // albums, and DEMU no Wavlake feed, so only this branch and MUSIC ask.
+    const [one, rosterHits, curatedHits] = await Promise.all([
+      searchPodcasts(query, 50).then(oneCopyOfEach),
       searchPlaylistFeeds(query, MAX_TYPED_HITS).catch(() => [] as Awaited<ReturnType<typeof searchPlaylistFeeds>>),
       searchCuratedPlaylists(query, MAX_TYPED_HITS).catch(() => CURATED_UNANSWERED),
     ]);
@@ -397,10 +405,10 @@ export async function GET(req: Request) {
     // included: it is the artist's whole catalogue, and PI ranks it under every
     // album it lists (`longy`: row 37 of 40).
     const listed = rankPublishersFirst(
-      rankPlaylistSearch(feeds, lanes, query, MAX_PLAYLIST_HITS),
+      rankPlaylistSearch([...one.rows], lanes, query, MAX_PLAYLIST_HITS),
       query,
       MAX_PUBLISHER_HITS,
     );
-    return answer(listed, listed.length, 'all', curatedHits.answered);
+    return answer(listed, listed.length, 'all', curatedHits.answered && one.answered);
   }, 'search failed');
 }

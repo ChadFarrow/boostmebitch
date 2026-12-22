@@ -11,6 +11,7 @@ import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
 import { applyDemuHides } from '@/lib/demu-admin';
 import { demuTagGroupOf, readDemuHidesForPage } from '@/lib/demu-hides-store';
+import { oneCopyOfEach } from '@/lib/one-copy';
 
 // Five minutes at the CDN and in the browser, as /api/demu; a day of stale while
 // a rebuild runs (the server keeps a list for a day, `NEW_MUSIC_KEEP_MS`).
@@ -36,6 +37,8 @@ export async function GET(req: Request) {
       if (key === undefined) tagOf.set(text, (key = demuTagGroupOf(text).key));
       return key;
     });
-    return NextResponse.json({ ...roster, albums }, { headers: known ? NEW_MUSIC_CACHE : NO_STORE });
+    // After the X's: an X'd copy must not take the place of the one that is left.
+    const one = await oneCopyOfEach(albums);
+    return NextResponse.json({ ...roster, albums: one.rows }, { headers: known && one.answered ? NEW_MUSIC_CACHE : NO_STORE });
   }, 'new music failed');
 }

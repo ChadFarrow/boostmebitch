@@ -111,6 +111,7 @@ async function countOnce(): Promise<MostFavoritedCopy> {
       ...(p.image ? { image: p.image } : {}),
       ...(p.artwork ? { artwork: p.artwork } : {}),
       ...(p.medium ? { medium: p.medium } : {}),
+      ...(p.url && mostFavoritedSide(p.medium) === 'music' ? { url: p.url } : {}),
     });
   }
   const strip = ({ side: _side, ...r }: MostFavoritedRow & { side: unknown }): MostFavoritedRow => r;

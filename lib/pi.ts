@@ -44,6 +44,7 @@ import { DEMU_HIDE_AUTHORS, DEMU_HIDE_LIST } from './demu-hide-list';
 import { DEMU_COPY_MAX_AGE_MS, demuCopyIsBetter, demuCopyKey, demuCopyOf, demuListChanged, demuMaySave, demuMemoryAfterRebuild, demuRefreshDue, parseDemuCopy } from './demu-copy';
 import type { DemuRosterState } from './demu-copy';
 import type { DemuAlbum, PiMusicRow, PiNewFeed } from './demu';
+import type { CopyFeed } from './self-hosted-first';
 import { BUILD_ID } from './build-id';
 import { runAfter, vercelRuntime } from './vercel-runtime';
 import type { VercelRuntime } from './vercel-runtime';
@@ -3205,6 +3206,26 @@ export async function getItemPaymentFromRss(rssUrl: string, itemGuid: string): P
     };
   }
   return { read: true, value: channel, valueTimeSplits: [] };
+}
+
+/**
+ * What an album's feed says of its songs and its value blocks, for the lists that show
+ * one copy of an album (lib/one-copy.ts). `null`: the document never arrived, which is not
+ * "no songs". A document that is not a feed (a host that answers a web page) has none.
+ * Nothing pays from this: a boost reads the feed again (`getItemPaymentFromRss`).
+ */
+export async function getAlbumCopyFeed(rssUrl: string): Promise<CopyFeed | null> {
+  const xml = await fetchFeedXml(rssUrl).catch(() => null);
+  if (xml == null) return null;
+  return {
+    channel: parseValueBlock(channelSlice(xml))?.recipients ?? null,
+    songs: findBlocks(xml, 'item', { max: MAX_RSS_ITEMS }).map(({ inner }) => ({
+      title: extractText(inner, 'title') ?? '',
+      audioUrl: parseItemEnclosure(inner).enclosureUrl ?? '',
+      value: parseValueBlock(inner)?.recipients ?? null,
+    })),
+    timeSplits: findTags(xml, VALUE_TIME_SPLIT_TAG, { max: 1 }).length > 0,
+  };
 }
 
 /** A `musicL` playlist's channel metadata and its track references. */
