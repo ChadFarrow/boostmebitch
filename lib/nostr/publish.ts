@@ -1,4 +1,4 @@
-import { nip19, type Event, type EventTemplate } from 'nostr-tools';
+import { nip19, type Event, type EventTemplate, type SimplePool } from 'nostr-tools';
 import { withPool } from './pool';
 import { activeNostr, isExtensionSigner, type Nip44Api } from './signer';
 import { trackPending } from './debounced-publish';
@@ -129,8 +129,7 @@ export async function encryptForOwner(
 //
 // `onSigned` fires once the signer has answered and before any relay is
 // contacted, so a caller can tell "waiting on the signer" from "waiting on the
-// relays" — the episode like's WAITING label blamed the signer for both. It gets
-// the signed event: a boost note also goes to `boostRelaysBeside` from there.
+// relays" — the episode like's WAITING label blamed the signer for both.
 //
 // `owner` is the hex pubkey whose event this is. The signer is whatever is
 // active when it answers, and an extension or a remote signer can change
@@ -142,11 +141,13 @@ export async function encryptForOwner(
 //
 // `settle: 'first'` resolves on the FIRST relay that accepts — see
 // `publishSignedEvent`. Opt-in; every other caller waits for all relays.
+//
+// `send` replaces the send itself — see `PublishSend`. Boost notes only.
 export async function signAndPublish(
   template: EventTemplate,
   relays: string[],
   opts: {
-    signal?: AbortSignal; onSigned?: (signed: Event) => void; settle?: PublishSettle; owner?: string;
+    signal?: AbortSignal; onSigned?: () => void; settle?: PublishSettle; owner?: string; send?: PublishSend;
     /** Asked after the signature and before any relay: a throw publishes nothing. For a fact that
      *  can change while a person looks at their signer (a clip whose name was hidden meanwhile). */
     beforePublish?: (signed: Event) => Promise<void>;
@@ -161,8 +162,8 @@ export async function signAndPublish(
   if (opts.signal?.aborted) throw new SignStoppedError();
   if (opts.owner && signed.pubkey !== opts.owner) throw new WrongSignerError();
   if (opts.beforePublish) await opts.beforePublish(signed);
-  opts.onSigned?.(signed);
-  return publishSignedEvent(signed, relays, opts.settle);
+  opts.onSigned?.();
+  return publishSignedEvent(signed, relays, opts.settle, opts.send);
 }
 
 /**
@@ -171,6 +172,13 @@ export async function signAndPublish(
  * relay has settled when none accepts.
  */
 export type PublishSettle = 'all' | 'first';
+
+/**
+ * How an event goes out: one promise per relay of `relays`, IN THAT ORDER, because
+ * `publishSignedEvent` names each result by its place. The default sends to all at once;
+ * a boost note has an order (`sendBoostNote`, boost-relay.ts).
+ */
+export type PublishSend = (pool: SimplePool, signed: Event) => Promise<unknown>[];
 
 // Publish an already-signed event across the given relays. Split out of
 // signAndPublish so callers that obtain a signature elsewhere — e.g. the
@@ -190,6 +198,7 @@ export async function publishSignedEvent(
   signed: Event,
   relays: string[],
   settle: PublishSettle = 'all',
+  send: PublishSend = (pool) => pool.publish(relays, signed),
 ): Promise<PublishedNote> {
   // Before and after: a feed opened while the note is still on its way must read,
   // and what that read found may not hold the note yet.
@@ -204,7 +213,7 @@ export async function publishSignedEvent(
     // after the push, so the snapshot below always holds the relay that ended it.
     let firstAccepted!: () => void;
     const first = new Promise<void>((resolve) => { firstAccepted = resolve; });
-    const publishes = pool.publish(relays, signed);
+    const publishes = send(pool, signed);
     const all = Promise.allSettled(
       publishes.map((p, i) =>
         p

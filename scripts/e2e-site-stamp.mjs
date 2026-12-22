@@ -12,6 +12,7 @@
 //   APP_URL=http://127.0.0.1:3417 E2E_SITE_SK=$E2E_SITE_SK E2E_REQUIRE_STAMP=on npm run e2e:sitestamp
 // Phase 1 (the switch off): start the server WITHOUT SITE_SIGN_REQUIRE_STAMP and run
 //   E2E_REQUIRE_STAMP= ONLY=1 npm run e2e:sitestamp
+// `E2E_LOCAL_SHOW=1`: the show is made up here, so the server needs no Podcast Index key.
 // `ONLY=1,3` runs those sections alone; `--headed` to watch, `--keep` to leave it open.
 //
 // NOTHING LEAVES THE MACHINE. Chrome resolves no host but this one
@@ -56,8 +57,9 @@
 //      500); section 2 checks that the real flow quotes the site's receipt.
 //
 //  16. BOOST ALL, signed in, My feed: the person's note is on the two extra relays too.
-//  17. The two extra relays never answer: "Published to 4/4", and the modal closes, in the
-//      usual time, on both signing paths.
+//  17. The two extra relays never answer: "Published to 4/4" within two seconds, and the
+//      modal closes, on both signing paths.
+//  Last: every boost note of the run went to relay.onlyboosts.social before any other relay.
 //
 // The page talks to the public relays through a WebSocket stand-in installed
 // before any script runs: it answers the four DEFAULT_RELAYS,
@@ -135,8 +137,36 @@ const stampPays = []; // every invoice the WebLN stand-in was asked to pay
 const signerKinds = []; // every kind the user's NIP-07 signer was asked to sign
 let payMode = 'ok'; // 'ok' | 'refuse' | 'slow'
 
+// E2E_LOCAL_SHOW: the same guids, two payees each (section 14 fails one), three songs for BOOST ALL.
+const LOCAL_SHOW = process.env.E2E_LOCAL_SHOW === '1';
+const SECOND_PAYEE = `03${getPublicKey(generateSecretKey())}`;
+const VALUE = {
+  ...ITEM_VALUE.value,
+  recipients: [{ name: 'e2e payee', type: 'node', address: PAYEE, split: 60 }, { name: 'e2e second', type: 'node', address: SECOND_PAYEE, split: 40 }],
+};
+const localShow = {
+  id: 900802, podcastGuid: SHOW, title: 'E2E Stamp Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.e2e.invalid/stamp.xml', value: VALUE,
+};
+const localEpisode = {
+  id: 8950, guid: ITEM, podcastGuid: SHOW, feedId: localShow.id, title: 'E2E Stamp Episode', description: 'e2e', duration: 600, datePublished: 1763800000,
+  enclosureUrl: 'https://img.e2e.invalid/a.mp3', enclosureType: 'audio/mpeg', value: VALUE,
+  valueTimeSplits: [0, 1, 2].map((i) => ({
+    startTime: i * 100, duration: 100, remotePercentage: 90, title: `Song ${i + 1}`,
+    remoteItem: { feedGuid: `c0de5000-0000-4000-8000-00000000040${i}`, itemGuid: `song-${i + 1}` }, value: VALUE,
+  })),
+};
+const LOCAL_ANSWERS = {
+  '/api/item-value': ITEM_VALUE,
+  ...(LOCAL_SHOW && {
+    '/api/by-guid': { podcast: localShow },
+    '/api/feed': { podcast: localShow, episodes: [localEpisode] },
+    '/api/episode-by-guid': { episode: localEpisode },
+    '/api/value-splits': { splits: localEpisode.valueTimeSplits },
+    '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
+  }),
+};
 await send('Fetch.enable', { patterns: [
-  { urlPattern: '*/api/item-value*', requestStage: 'Request' },
+  ...Object.keys(LOCAL_ANSWERS).map((path) => ({ urlPattern: `*${path}*`, requestStage: 'Request' })),
   { urlPattern: '*/api/nostr/site-stamp*', requestStage: 'Request' },
 ] });
 page.on(async (m) => {
@@ -150,7 +180,7 @@ page.on(async (m) => {
   await send('Fetch.fulfillRequest', {
     requestId, responseCode: 200,
     responseHeaders: [{ name: 'content-type', value: 'application/json' }],
-    body: Buffer.from(JSON.stringify(ITEM_VALUE)).toString('base64'),
+    body: Buffer.from(JSON.stringify(LOCAL_ANSWERS[new URL(request.url).pathname] ?? {})).toString('base64'),
   }).catch(() => {});
 });
 
@@ -921,6 +951,11 @@ if (runs(12)) {
 }
 
 // =============================================================================
+// `sentAll` is in the order of the sends, and a RETRY sends the same id again: read the first.
+const boostIds = [...new Set(sentAll.filter((e) => e.boost).map((e) => e.id))];
+t.ok(`the run sent boost notes (${boostIds.length})`, ONLY.length > 0 || boostIds.length > 10);
+t.equal('every boost note went to relay.onlyboosts.social before any other relay',
+  boostIds.filter((id) => !sentAll.find((e) => e.id === id).url.includes('onlyboosts')), []);
 for (const host of ['onlyboosts', 'chadf']) {
   const there = sentAll.filter((e) => e.url.includes(host));
   const notBoosts = there.filter((e) => e.kind !== 1 || !e.boost);
