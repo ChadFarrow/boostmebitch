@@ -443,8 +443,8 @@ if (section(7, 'The page slept while the sound went on: the pause saves the elem
     await wait(1500);
     await js('window.__asleep = true');
     await wait(7000);
-    if (unclear) await js(`(Object.defineProperty(${AU}, 'readyState', { configurable: true, get: () => 1 }), 1)`);
-    await js(`(${stop}, 1)`);
+    // In one step: between two, the wait for the signal can see the empty element and save.
+    await js(`(${unclear ? `Object.defineProperty(${AU}, 'readyState', { configurable: true, get: () => 1 }), ` : ''}${stop}, 1)`);
     await wait(100);
     if (unclear) t.ok(`${name}: the store does not know yet`, await js(`!!${button('/^Pause$/')}`));
     const held = await at();
