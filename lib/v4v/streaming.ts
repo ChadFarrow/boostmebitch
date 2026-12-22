@@ -1546,9 +1546,13 @@ function tick() {
   adoptLiveTarget(ctx, liveTarget);
 
   const now = Date.now();
+  // A WAIT FOR THE SIGNAL IS SILENCE UNDER `isPlaying` (`useSignalWait`): nothing is
+  // counted and nothing is sent. Its start is no settle edge either, because a payment
+  // needs the same network; the pause or the sound that ends it is.
+  const playing = st.isPlaying && !st.signalWait;
   // A split load that failed or came back incomplete is asked again while the
   // item plays (finding 8). Sats accrued before it lands stay with the host.
-  if (ctx.splitRetry && splitRetryDue(ctx.splitRetry.nextAtMs, now, st.isPlaying, !!ctx.splitsLoading)) {
+  if (playing && ctx.splitRetry && splitRetryDue(ctx.splitRetry.nextAtMs, now, st.isPlaying, !!ctx.splitsLoading)) {
     startSplitLoad(ctx, ctx.splitRetry.retries + 1);
   }
   const allocation = allocationAt(ctx, st.positionSec);
@@ -1561,7 +1565,7 @@ function tick() {
   ledger = accrue(ledger, {
     nowMs: now,
     positionSec: st.positionSec,
-    playing: st.isPlaying,
+    playing,
     ratePerMin: ctx.mode === 'track' ? 0 : ctx.ratePerMin,
     allocation,
   });
@@ -1578,10 +1582,11 @@ function tick() {
     track,
     allocation,
     nowMs: now,
-    playing: st.isPlaying,
+    playing,
     elapsedMs: ledger.billedMs - billedBeforeMs,
   });
-  ctx.lastTrack = track;
+  // Kept through a wait, so a seek made in it still settles the song it left.
+  if (!st.signalWait) ctx.lastTrack = track;
 
   // Pause is a settle edge: the listener has stopped, so pay for what they
   // heard instead of holding it until they come back. Below the minimum this
@@ -1589,7 +1594,7 @@ function tick() {
   const pausedNow = lastPlaying && !st.isPlaying;
   lastPlaying = st.isPlaying;
 
-  ledger = maybeSettle(ctx, ledger, pausedNow || trackChanged);
+  if (!st.signalWait) ledger = maybeSettle(ctx, ledger, pausedNow || trackChanged);
 
   if (pausedNow || now - lastPersistMs >= PERSIST_EVERY_MS) persist(ledger);
   notifyIfChanged();
