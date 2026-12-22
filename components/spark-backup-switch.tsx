@@ -221,65 +221,67 @@ export function SparkBackupSwitch({ identity, place, visible = true }: { identit
           </div>
         )}
       </div>
-      {panel && (
-        <div className="pl-7 py-2 space-y-2 border-b border-bone/15 text-[11px]" data-spark-backup={asking ? 'asking' : on ? 'on' : 'off'}>
-          {words && tools && (
-            <>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => setShowing(!showing)} aria-expanded={showing} data-spark-show className={button}>
-                  {showing ? `HIDE ${n}` : `SHOW ${n}`}
-                </button>
-                {asking && (
-                  <button type="button" onClick={() => { setAsking(false); setShowing(false); keepFocus(); }} className={button}>KEEP IT ON</button>
-                )}
-                {on && !asking && (
-                  <button type="button" onClick={() => void backUp()} data-spark-send className={button}>BACK UP NOW</button>
-                )}
-                {!on && !sure && (
-                  <button type="button" onClick={() => setSure(true)} disabled={!saw} data-spark-remove className={`${button} disabled:opacity-40`}>
-                    REMOVE BACKUP FROM NOSTR
-                  </button>
-                )}
-              </div>
-              {listed && (
-                <div className="space-y-2">
-                  <ol data-spark-words translate="no" aria-label={`Your ${n}, in order`} className="card p-3 grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-sm text-bone">
-                    {words.split(' ').map((w, i) => (
-                      <li key={i}><span className="text-muted select-none">{i + 1}. </span>{w}</li>
-                    ))}
-                  </ol>
-                  <p className="text-muted">Whoever has these words has the money. Write them on paper, in this order.</p>
-                </div>
+      {/* The same for the status line at its end, so this box stays when it is empty. */}
+      <div
+        className={panel ? 'pl-7 py-2 space-y-2 border-b border-bone/15 text-[11px]' : '!m-0'}
+        data-spark-backup={!panel ? undefined : asking ? 'asking' : on ? 'on' : 'off'}
+      >
+        {words && tools && (
+          <>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => setShowing(!showing)} aria-expanded={showing} data-spark-show className={button}>
+                {showing ? `HIDE ${n}` : `SHOW ${n}`}
+              </button>
+              {asking && (
+                <button type="button" onClick={() => { setAsking(false); setShowing(false); keepFocus(); }} className={button}>KEEP IT ON</button>
               )}
-              {asking && saw && (
-                <button type="button" onClick={turnOff} data-spark-off className={button}>
-                  I WROTE THEM DOWN: TURN IT OFF
+              {on && !asking && (
+                <button type="button" onClick={() => void backUp()} data-spark-send className={button}>BACK UP NOW</button>
+              )}
+              {!on && !sure && (
+                <button type="button" onClick={() => setSure(true)} disabled={!saw} data-spark-remove className={`${button} disabled:opacity-40`}>
+                  REMOVE BACKUP FROM NOSTR
                 </button>
               )}
-              {!on && !saw && <p className="text-muted">To remove the backup, first press SHOW {n.toUpperCase()}.</p>}
-            </>
-          )}
-          {!on && sure && (
-            <div className="border border-nostr/60 p-2 space-y-2 text-xs leading-relaxed" role="group" aria-labelledby={ask}>
-              <p id={ask} className="text-bone">
-                {fromKey
-                  ? `Remove the backup? Your Nostr key still opens this wallet in this app. Other apps need your ${n}.`
-                  : `Remove the backup? Then only your ${n} open this wallet again: here after a reload, on your other devices and in other apps.`}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" ref={keep} onClick={() => { setSure(false); keepFocus(); }} disabled={!!busy} className={button}>KEEP THE BACKUP</button>
-                <button type="button" onClick={() => void remove()} disabled={!!busy || !saw} data-spark-remove-yes className={`${button} border-nostr text-nostr disabled:opacity-40`}>
-                  {busy === 'remove' ? 'REMOVING…' : 'YES, REMOVE IT'}
-                </button>
-              </div>
             </div>
-          )}
-          <p role="status" className={said?.bad ? 'text-nostr' : 'text-muted'} data-spark-said>
-            {busy === 'send' ? 'Backing up: the app reads your relays first. Your signer may ask you to approve this.'
-              : busy ? 'Your signer may ask you to approve this.' : said?.text}
-          </p>
-        </div>
-      )}
+            {listed && (
+              <div className="space-y-2">
+                <ol data-spark-words translate="no" aria-label={`Your ${n}, in order`} className="card p-3 grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-sm text-bone">
+                  {words.split(' ').map((w, i) => (
+                    <li key={i}><span className="text-muted select-none">{i + 1}. </span>{w}</li>
+                  ))}
+                </ol>
+                <p className="text-muted">Whoever has these words has the money. Write them on paper, in this order.</p>
+              </div>
+            )}
+            {asking && saw && (
+              <button type="button" onClick={turnOff} data-spark-off className={button}>
+                I WROTE THEM DOWN: TURN IT OFF
+              </button>
+            )}
+            {!on && !saw && <p className="text-muted">To remove the backup, first press SHOW {n.toUpperCase()}.</p>}
+          </>
+        )}
+        {words && !on && sure && (
+          <div className="border border-nostr/60 p-2 space-y-2 text-xs leading-relaxed" role="group" aria-labelledby={ask}>
+            <p id={ask} className="text-bone">
+              {fromKey
+                ? `Remove the backup? Your Nostr key still opens this wallet in this app. Other apps need your ${n}.`
+                : `Remove the backup? Then only your ${n} open this wallet again: here after a reload, on your other devices and in other apps.`}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" ref={keep} onClick={() => { setSure(false); keepFocus(); }} disabled={!!busy} className={button}>KEEP THE BACKUP</button>
+              <button type="button" onClick={() => void remove()} disabled={!!busy || !saw} data-spark-remove-yes className={`${button} border-nostr text-nostr disabled:opacity-40`}>
+                {busy === 'remove' ? 'REMOVING…' : 'YES, REMOVE IT'}
+              </button>
+            </div>
+          </div>
+        )}
+        <p role="status" className={said?.bad ? 'text-nostr' : 'text-muted'} data-spark-said>
+          {busy === 'send' ? 'Backing up: the app reads your relays first. Your signer may ask you to approve this.'
+            : busy ? 'Your signer may ask you to approve this.' : said?.text}
+        </p>
+      </div>
     </>
   );
 }
