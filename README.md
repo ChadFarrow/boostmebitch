@@ -453,7 +453,7 @@ The header's combined **"Sign in ▾"** control opens a modal with **Continue wi
 
 ## PWA + themes
 
-Installable (`public/manifest.json` — or `manifest-buddy.json` — plus `public/sw.js` and `<SwRegister>`); the service worker has **no precaching** (hashed bundle URLs would go stale) — its empty `fetch` handler just enables the install prompt. Light/dark via role-based CSS tokens (`--ink`, `--bone`, `--bolt`, …) flipped on `:root[data-theme='light']`; a FOUC blocker sets the theme before first paint.
+Installable (`public/manifest.json` — or `manifest-buddy.json` — plus the worker at `/sw.js`, `app/sw.js/route.ts`, and `<ServiceWorkerRegister>`); the service worker is **network-first**, and it keeps nine pages with their files for a start with a slow signal or none (`docs/downloads.md`). Light/dark via role-based CSS tokens (`--ink`, `--bone`, `--bolt`, …) flipped on `:root[data-theme='light']`; a FOUC blocker sets the theme before first paint.
 
 ---
 

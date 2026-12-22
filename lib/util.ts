@@ -569,6 +569,14 @@ export function ownShowOf(episode: Episode, podcast: Podcast): Podcast {
 export const LIVE_REFRESH_WINDOW_MS = 300_000;
 
 /**
+ * How long a COLD START may bring the live show back (`bmb:live_last`, docs/ui.md "A cold
+ * start: the first press"): the phone closed the app, and the listener opens it again the
+ * same evening. The feed says whether it is still live; this only spares a feed read for
+ * a show of yesterday.
+ */
+export const LIVE_LAST_WINDOW_MS = 6 * 3_600_000;
+
+/**
  * What a tab keeps of its live item across a refresh (`bmb:live_refresh`,
  * sessionStorage; docs/ui.md "A refresh picks a live stream back up"). The
  * feed id and the item guid ONLY: the reload reads the item from its feed
@@ -588,18 +596,18 @@ export interface LiveRefresh {
 /**
  * A saved live record read back, or null. Storage is input: a field of the
  * wrong shape refuses it, `playing`/`expanded` are true only when they are
- * `true`, and a record older than {@link LIVE_REFRESH_WINDOW_MS} (or from the
+ * `true`, and a record older than `windowMs` (or from the
  * future) is nothing, so a tab refreshed a day later does not reopen a
  * broadcast long over. Pinned by `check:queue`.
  */
-export function readLiveRefresh(raw: unknown, now: number): LiveRefresh | null {
+export function readLiveRefresh(raw: unknown, now: number, windowMs = LIVE_REFRESH_WINDOW_MS): LiveRefresh | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const v = raw as Record<string, unknown>;
   if (typeof v.feedId !== 'number' || !Number.isInteger(v.feedId) || v.feedId <= 0) return null;
   if (typeof v.guid !== 'string' || !v.guid || v.guid.length > 2048) return null;
   if (typeof v.at !== 'number' || !Number.isFinite(v.at)) return null;
   const age = now - v.at;
-  if (age < 0 || age > LIVE_REFRESH_WINDOW_MS) return null;
+  if (age < 0 || age > windowMs) return null;
   return { feedId: v.feedId, guid: v.guid, playing: v.playing === true, expanded: v.expanded === true, at: v.at };
 }
 
