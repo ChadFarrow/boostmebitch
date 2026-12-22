@@ -177,14 +177,17 @@ export async function decryptSparkBackup(
  * **Null, and nothing asked or sent, while "Spark wallet backup" is off** for this
  * account on this device (`sparkBackupOn`). The switch lives here for the same reason.
  *
- * `over`: what a read that can be trusted found there (`readSparkBackupToReplace`), so the
- * event goes only to the relays that answered and is newer than the one it replaces.
- * `wanted` is asked again after each wait for the signer.
+ * `wanted` is asked again after each wait for the signer: is this still the wallet, and the
+ * account, that the press was for? A phone signer can take minutes, and another wallet can be
+ * open by then, with its own backup at this address. Every caller that can wait for a signer
+ * passes it (Create, Paste, Back up again, the switch).
+ * `event` and `targets`: what a read that can be trusted found there (`readSparkBackupToReplace`),
+ * so the new event goes only to the relays that answered and is newer than the one it replaces.
  */
 export async function publishEncryptedMnemonic(
   identity: NostrIdentity,
   mnemonic: string,
-  over?: { event: Event | null; targets: string[]; signal: AbortSignal; wanted: () => boolean },
+  over?: { wanted: () => boolean; event?: Event | null; targets?: string[]; signal?: AbortSignal },
 ): Promise<PublishedNote | null> {
   if (!sparkBackupOn(identity.npub)) return null;
   const ciphertext = await unlessStopped(encryptForOwner(identity.pubkey, requireNip44(), mnemonic), over?.signal);

@@ -18,6 +18,7 @@ import {
   sparkGetInfo,
   sparkReceiveInvoice,
   sparkSeedIsActive,
+  sparkTurn,
   subscribeSpark,
   subscribeSparkEvents,
   sparkFailureIs,
@@ -193,7 +194,11 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       // A new seed: whatever backup this device recorded is not its own. The
       // publish records the new one once a relay holds it (#736).
       forgetSparkBackup(identity.npub);
-      const sent = draftSends ? await publishEncryptedMnemonic(identity, draftMnemonic) : null;
+      // The signer can take its time. When another wallet opened or closed here meanwhile, this
+      // draft must not replace that wallet's backup, nor open over it: the send then throws.
+      const turn = sparkTurn();
+      const wanted = () => sparkTurn() === turn && storage.npub.get() === identity.npub;
+      const sent = draftSends ? await publishEncryptedMnemonic(identity, draftMnemonic, { wanted }) : null;
       await sparkInitFromMnemonic({ mnemonic: draftMnemonic, ownerPubkey: identity.pubkey });
       setDraftMnemonic(null);
       setConfirmed(false);
@@ -303,8 +308,12 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       // card says it and offers the retry (`UnbackedWallet`), and the window
       // stays open on it. Message only, never the seed.
       const owner = identity;
-      const backUp = () => publishEncryptedMnemonic(owner, trimmed);
-      const mine = { npub: owner.npub, isActive: () => sparkSeedIsActive(trimmed), backUp };
+      // Both sends, this one and Back up again, are for the pasted wallet while it is the open one.
+      // The signer can answer after a Disconnect and a Restore: the backup there is then another's.
+      const isActive = () => sparkSeedIsActive(trimmed);
+      const wanted = () => isActive() && storage.npub.get() === owner.npub;
+      const backUp = () => publishEncryptedMnemonic(owner, trimmed, { wanted });
+      const mine = { npub: owner.npub, isActive, backUp };
       let failed = false;
       let sent = null;
       if (verdict !== 'off') {
@@ -318,6 +327,8 @@ export function SparkWallet({ mode, onConnected, onDisconnected, part = 'main', 
       setUnbacked(failed && mine.isActive() ? mine : null);
       setPasteSeed('');
       setInternalMode('idle');
+      // Closed or replaced while the signer was asked: this flow has no more to say.
+      if (!isActive()) return;
       setSparkRetiredFor(null);
       setSparkTagNote(null);
       // Nothing was sent, as chosen, or it failed: the card says what that means for this wallet.

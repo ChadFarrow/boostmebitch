@@ -167,6 +167,15 @@ export function sparkWords(pubkey: string): string | null {
   return sdk !== null && activePubkey === pubkey ? activeMnemonic : null;
 }
 
+/**
+ * A number that goes up each time another wallet opens and each time the open one closes.
+ * A press belongs to the wallet that was open at that press: keep this number with it, and
+ * ask again after every wait. The open wallet can change with no disconnect between (the
+ * page-load restore opens the key's wallet, then the backup's one).
+ */
+let walletTurn = 0;
+export const sparkTurn = (): number => walletTurn;
+
 // Bound how long callers wait on SparkWallet.initialize(). The SDK's operator
 // handshake retries challenge-based auth internally and can stay pending for
 // minutes on a degraded connection — without a cap, the wallet modal's
@@ -278,6 +287,7 @@ async function doInitFromMnemonic(args: {
   sdk = wallet as unknown as SparkSdk;
   activePubkey = args.ownerPubkey;
   activeMnemonic = normalizeSeed(args.mnemonic);
+  walletTurn += 1;
   // Also after a timeout the wrapper recorded: the init went on and opened.
   clearSparkFailure();
   notify();
@@ -323,6 +333,7 @@ export async function sparkDisconnect(): Promise<void> {
   sdk = null;
   activePubkey = null;
   activeMnemonic = null;
+  walletTurn += 1;
   clearSparkFailure();
   notify();
 }

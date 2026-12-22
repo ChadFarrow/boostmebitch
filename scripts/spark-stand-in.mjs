@@ -2,11 +2,13 @@
 // a wallet and must not reach Spark's mainnet. The webpack chunk that holds the SDK is patched as
 // webpack takes it, so the app's own code (lib/v4v/spark.ts) runs whole. The wallet is empty and
 // pays nothing. Each open adds one to `window.__sparkOpened` and logs `[e2e] spark opened`. With
-// `window.__sparkHold` set, an open waits until the test calls `window.__sparkGo()`.
+// `window.__sparkHold` set, an open waits until the test calls `window.__sparkGo()`. With
+// `e2e:hold2` in localStorage every open after the first one of a load waits like that.
 //
 // It finds the SDK by `static async initialize` in a PRODUCTION chunk (`npm run build`), so a test
 // that uses it checks that a wallet did open: on a dev server the real SDK would run.
 export const SPARK_STAND_IN = `
+  if (localStorage.getItem('e2e:hold2')) Object.defineProperty(window, '__sparkHold', { get: () => (window.__sparkOpened ?? 0) >= 1 });
   const list = []; let real = list.push.bind(list);
   const none = async () => {};
   const wallet = { getBalance: async () => ({ balance: 0n, satsBalance: { available: 0n } }), on: () => {}, off: () => {}, cleanup: none, cleanupConnections: none,

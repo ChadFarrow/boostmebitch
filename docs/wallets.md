@@ -230,8 +230,15 @@ account on one device, on when unset.
   before it ends: a slow SDK, or another tab, would else publish a seed over a backup that nothing
   checked.
 - **On again (`backUpSparkWallet`) never overwrites another wallet's backup.** Create and Paste ask
-  before they do; a switch has no such question, so it says "of another wallet" and stops. It asks
-  again after each wait for the signer that the same wallet is still the open one (`isOpen`).
+  before they do; a switch has no such question, so it says "of another wallet" and stops.
+- **A press belongs to the wallet that was open at that press, and the open wallet can change by
+  itself**: at a load the key's wallet opens first, then the backup's one, with no disconnect between.
+  So "the words were shown" was once true for a wallet whose words nobody saw. Every state of a press
+  on the switch holds the `sparkTurn()` (`lib/v4v/spark.ts`) it was made in and counts only in that
+  turn; a boolean that an effect resets comes late. "Shown" counts when the list was in the output.
+- **Every send that can wait for a signer passes `wanted`** (Create, Paste, Back up again, on again): a
+  phone signer can answer after a Disconnect and a Restore, and the backup at this address is then
+  another wallet's. `publishEncryptedMnemonic` asks it after each wait, and a "no" sends nothing.
 - **`sparkWords` (`lib/v4v/spark.ts`) is the only accessor that hands the words out.** The component
   renders them and passes them to the two calls above. Never log them, store them, or let a test print
   or photograph them (`e2e:nostrconsent` compares them and says yes or no).
