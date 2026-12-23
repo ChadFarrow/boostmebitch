@@ -1163,6 +1163,7 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
     { name: 'a hosted database with NO CA is checked, never clear text', args: ['postgresql://u:p@x.proxy.rlwy.net:1/db'], want: 'public CAs' },
     { name: 'an empty CA is no CA', args: ['postgresql://u:p@x.proxy.rlwy.net:1/db', ' '], want: 'public CAs' },
     { name: 'a name that starts with localhost is hosted', args: ['postgresql://u:p@localhost.example.com/db'], want: 'public CAs' },
+    { name: 'a host parameter decides, not the name in the address', args: ['postgresql://u:p@localhost/db?host=x.proxy.rlwy.net'], want: 'public CAs' },
     { name: 'an address that does not parse is hosted', args: ['nonsense'], want: 'public CAs' },
   ];
   for (const v of vectors) {

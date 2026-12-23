@@ -50,6 +50,8 @@ const RAILWAY = TEST ? process.env.BMB_MOVE_RAILWAY : 'railway';
 export const VERCEL = TEST ? process.env.BMB_MOVE_VERCEL : 'vercel';
 const ENV_FILE = TEST ? process.env.BMB_MOVE_ENV_FILE : join(homedir(), 'Vibe/boostmebitch/.env.local');
 export const STATE_DIR = TEST ? process.env.BMB_MOVE_STATE : join(homedir(), '.local/state/boostmebitch');
+/** Which sites the switch script moved, and when. Without it, that script sends every address again. */
+export const SWITCH_STATE = join(STATE_DIR ?? '', 'community-db-switch.json');
 
 export class Stop extends Error {}
 export const say = (s = '') => process.stdout.write(`${s}\n`);
@@ -66,6 +68,15 @@ export function main(fn) {
   process.on('uncaughtException', (e) => { say(`STOPPED: ${why(e)}`); process.exit(1); });
   process.on('unhandledRejection', (e) => { say(`STOPPED: ${why(e)}`); process.exit(1); });
   fn().then((code) => process.exit(code ?? 0), (e) => { say(`STOPPED: ${why(e)}`); process.exit(1); });
+}
+
+/** Chad's show: no change to a live site from Wednesday 15:00 (16:00 less the run) to Thursday 01:00. */
+export function refuseShowTime() {
+  const now = TEST && process.env.BMB_MOVE_NOW ? new Date(process.env.BMB_MOVE_NOW) : new Date();
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', hourCycle: 'h23' }).formatToParts(now).map((x) => [x.type, x.value]));
+  if ((p.weekday === 'Wed' && Number(p.hour) >= 15) || (p.weekday === 'Thu' && Number(p.hour) < 1)) {
+    throw new Stop('it is show time (Wednesday 15:00 to Thursday 01:00). Nothing changed. Run this on Thursday.');
+  }
 }
 
 // --- input -----------------------------------------------------------------------------
@@ -131,7 +142,7 @@ export function urlIn(text) {
 
 // --- connections -------------------------------------------------------------------------
 
-function fields(url) {
+export function fields(url) {
   if (TEST && localTarget(url, 'db') === null) throw new Stop('a test may only use a database on this machine');
   let u;
   try { u = new URL(url); } catch { throw new Stop('that is not a Postgres address'); }
@@ -217,13 +228,19 @@ export function urlFor(adminUrl, password) {
   return `postgresql://${ROLE}:${password}@${u.host}/${DB}`;
 }
 
-/** Makes the role and the database, or finishes a half-made pair. Touches no other database. */
-export async function makeDatabase(admin, verifier) {
+/**
+ * Makes the role and the database, or finishes a half-made pair. Touches no other database.
+ * An existing role gets a new password only with `replace`: the live sites may be using it.
+ */
+export async function makeDatabase(admin, verifier, replace) {
   // The StableKraft server, and no other one, has the read-only role of lib/playlist-db.ts.
   const known = await admin.query(`select 1 from pg_roles where rolname = 'boostmebitch_ro'`);
   if (!known.rowCount) throw new Stop('this is not the StableKraft server (no role boostmebitch_ro). Nothing changed.');
   const role = await admin.query('select rolsuper from pg_roles where rolname = $1', [ROLE]);
   if (role.rows[0]?.rolsuper) throw new Stop(`the role ${ROLE} is a superuser. Nothing changed.`);
+  if (role.rowCount && !replace) {
+    throw new Stop(`the role ${ROLE} exists already, and its address is not in the Keychain. Nothing changed. A new password (--new-password) cuts off every site that uses the role, until community-db-switch.mjs has run. Tell the agent.`);
+  }
   const attrs = `login nosuperuser nocreatedb nocreaterole noreplication nobypassrls connection limit ${CONNECTION_LIMIT} password '${verifier}'`;
   await admin.query(`${role.rowCount ? 'alter' : 'create'} role ${ROLE} ${attrs}`);
   const db = await admin.query('select pg_get_userbyid(datdba) as owner from pg_database where datname = $1', [DB]);
@@ -256,6 +273,7 @@ export async function reachElsewhere(newUrl, tls) {
       const r = await c.query(`
         select count(*) filter (where has_table_privilege(k.oid, 'select') or has_any_column_privilege(k.oid, 'select'))::int as reads,
                count(*) filter (where has_table_privilege(k.oid, 'insert,update,delete,truncate') or has_any_column_privilege(k.oid, 'insert,update'))::int as writes,
+               array_agg(k.relname::text order by k.relname) filter (where has_table_privilege(k.oid, 'select') or has_any_column_privilege(k.oid, 'select')) as names,
                (select bool_or(has_schema_privilege(oid, 'create')) from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema') as creates
           from pg_class k join pg_namespace n on n.oid = k.relnamespace
          where k.relkind in ('r', 'p', 'v', 'm', 'f') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'`);

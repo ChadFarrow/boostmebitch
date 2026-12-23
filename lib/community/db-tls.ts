@@ -16,7 +16,9 @@ export function communityDbSsl(url: string, caEnv: string | undefined): true | {
   const ca = caEnv?.replace(/\\n/g, '\n').trim();
   if (ca) return { ca, checkServerIdentity: () => undefined };
   try {
-    return LOCAL.has(new URL(url).hostname) ? undefined : true;
+    const u = new URL(url);
+    // `pg` connects to a `host` parameter in place of the host the URL names.
+    return LOCAL.has(u.hostname) && !u.searchParams.has('host') && !u.searchParams.has('hostaddr') ? undefined : true;
   } catch {
     return true;
   }

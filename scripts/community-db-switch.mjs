@@ -16,12 +16,12 @@
 // Both addresses come from the Keychain and go to Vercel on stdin. Nothing here prints one.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import {
-  KEY_NEW, KEY_OLD, STATE_DIR, Stop, TEST, VERCEL, ask, connect, keychainGet, main, printReport, railwayCa,
-  railwayTls, readSource, say, sync,
+  KEY_NEW, KEY_OLD, SWITCH_STATE, Stop, TEST, VERCEL, ask, connect, keychainGet, main, printReport, railwayCa,
+  railwayTls, readSource, refuseShowTime, say, sync,
 } from './community-db-move-lib.mjs';
+import { BRANDS } from '../lib/brand.ts';
 
 const BACK = process.argv.includes('--back');
 /** Rows saved on Neon after step A then wait there: run community-db-copy.mjs when it answers again. */
@@ -33,9 +33,6 @@ const SITES = [
   { name: 'www', host: 'www.boostmebitch.com', project: 'boostmebitch', env: ['-e', 'production'], where: 'boostmebitch, Production' },
   { name: 'Buddy', host: 'www.boostmebuddy.com', project: 'boostmebuddy', env: ['-e', 'production'], where: 'boostmebuddy, Production' },
 ];
-const STATE = join(STATE_DIR, 'community-db-switch.json');
-const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-const USER_AGENT = `BoostMeBitch/${VERSION} (+https://www.boostmebitch.com)`;
 const SETTLE_MS = TEST ? 0 : 60_000;
 /** In the site's address, so `pg_stat_activity` names the site behind each connection. */
 const appName = (s) => `bmb-${s.name.toLowerCase()}`;
@@ -47,15 +44,9 @@ function neonValue(url) {
 }
 const siteUrl = (s) => (TEST ? `${process.env.BMB_MOVE_SITES}/${s.name}` : `https://${s.host}`);
 
-/** Chad's show: no change to a live site from Wednesday 15:00 (16:00 less the run) to Thursday 01:00. */
-function showTime(now) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', hourCycle: 'h23' }).formatToParts(now).map((x) => [x.type, x.value]));
-  return (p.weekday === 'Wed' && Number(p.hour) >= 15) || (p.weekday === 'Thu' && Number(p.hour) < 1);
-}
-
 // The direction is part of the state: a run back must not take the way out for its own.
 const state = () => {
-  const s = existsSync(STATE) ? JSON.parse(readFileSync(STATE, 'utf8')) : {};
+  const s = existsSync(SWITCH_STATE) ? JSON.parse(readFileSync(SWITCH_STATE, 'utf8')) : {};
   return s.to === (BACK ? 'neon' : 'railway') ? s : { to: BACK ? 'neon' : 'railway', setAt: {} };
 };
 
@@ -98,7 +89,7 @@ async function redeploy(site) {
 async function listed(site) {
   for (let i = 0; i < 5; i++) {
     try {
-      const res = await fetch(`${siteUrl(site)}/api/community-playlists`, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(20_000) });
+      const res = await fetch(`${siteUrl(site)}/api/community-playlists`, { headers: { 'user-agent': BRANDS.bmb.userAgent }, signal: AbortSignal.timeout(20_000) });
       if (res.ok) {
         const j = await res.json();
         if (Array.isArray(j.playlists) && j.configured !== false) return j.playlists.length;
@@ -110,16 +101,14 @@ async function listed(site) {
 }
 
 main(async () => {
-  if (showTime(TEST && process.env.BMB_MOVE_NOW ? new Date(process.env.BMB_MOVE_NOW) : new Date())) {
-    throw new Stop('it is show time (Wednesday 15:00 to Thursday 01:00). Nothing changed. Run this on Thursday.');
-  }
+  refuseShowTime();
   const ca = railwayCa();
   const tls = railwayTls(ca);
   const target = keychainGet(KEY_NEW);
   const neon = keychainGet(KEY_OLD);
   if (!target || !neon) throw new Stop('step A did not run on this Mac (scripts/community-db-copy.mjs). Nothing changed.');
   const st = state();
-  const save = () => writeFileSync(STATE, JSON.stringify(st), { mode: 0o600 });
+  const save = () => writeFileSync(SWITCH_STATE, JSON.stringify(st), { mode: 0o600 });
 
   say(BACK ? 'PLAN (all four sites back to Neon)' : 'PLAN (step B: the four sites move to the Railway database)');
   say(`  For each site, set COMMUNITY_DB_URL${BACK ? '' : ' and COMMUNITY_DB_CA'} in Vercel (type sensitive), then deploy its live version again:`);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // npm run e2e:dbmove: the move of the community database (scripts/community-db-copy.mjs and
-// community-db-switch.mjs) end to end, against TWO Postgres 17 servers it starts itself on
+// community-db-switch.mjs) and community-db-tool.mjs end to end, against TWO Postgres 17 servers it starts itself on
 // this machine, with password logins and, on the "Railway" one, TLS under its own root CA.
 // The Keychain, the Railway CLI and the Vercel CLI are fakes in the same temporary folder;
 // BMB_MOVE_TEST=1 also holds every address to loopback. Needs `initdb` 17 and `openssl`.
@@ -124,7 +124,7 @@ const ENV = {
   PATH: process.env.PATH, HOME: DIR, NODE_OPTIONS: process.env.NODE_OPTIONS ?? '', BMB_MOVE_TEST: '1',
   BMB_MOVE_SECURITY: join(DIR, 'security'), BMB_MOVE_RAILWAY: join(DIR, 'railway-cli'),
   BMB_MOVE_ENV_FILE: join(DIR, 'envfile'), BMB_MOVE_STATE: join(DIR, 'state'),
-  BMB_MOVE_VERCEL: join(DIR, 'vercel'), BMB_MOVE_SITES: `http://127.0.0.1:${SITES_PORT}`, BMB_MOVE_NOW: '2026-12-23T15:00:00Z',
+  BMB_MOVE_VERCEL: join(DIR, 'vercel'), BMB_MOVE_SITES: `http://127.0.0.1:${SITES_PORT}`, BMB_MOVE_NOW: '2026-12-23T15:00:00Z', PG_BIN: BIN,
 };
 const outputs = [];
 function run(script, input, env = {}, args = []) {
@@ -163,6 +163,7 @@ async function seed(u) {
 
 const COPY = 'community-db-copy.mjs';
 const SWITCH = 'community-db-switch.mjs';
+const TOOL = 'community-db-tool.mjs';
 let sites = null;
 try {
   startServer('neon');
@@ -171,7 +172,8 @@ try {
   await rows(url('neon', 'postgres'), 'create database neondb');
   await seed(url('neon', 'neondb'));
   await rows(url('railway', 'postgres'), 'create database railway');
-  await rows(url('railway', 'railway'), `create role boostmebitch_ro login; create table "Track" (id text primary key); insert into "Track" values ('t1')`);
+  await rows(url('railway', 'railway'), `create role boostmebitch_ro login; create table "Track" (id text primary key); insert into "Track" values ('t1');
+    create extension pg_stat_statements`); // as on the real server: it opens its two views to PUBLIC
   const neon = url('neon', 'neondb');
   const PASTE = `psql '${neon}?sslmode=require&channel_binding=require'\n`;
   const newDb = () => key('db');
@@ -221,7 +223,7 @@ try {
   const role = (await rows(url('railway', 'postgres'), `select rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolconnlimit from pg_roles where rolname = 'bmb_community'`))[0];
   check('the role has no power and 100 connections', JSON.stringify(role) === '{"rolsuper":false,"rolcreatedb":false,"rolcreaterole":false,"rolreplication":false,"rolbypassrls":false,"rolconnlimit":100}', JSON.stringify(role));
   check('its tables are its own', (await rows(newDb(), `select distinct tableowner from pg_tables where schemaname in ('public', 'bmb_move')`)).map((x) => x.tableowner).join() === 'bmb_community');
-  check('the report says what it reaches elsewhere', /railway: it can connect\. Tables it can read: 0, write: 0\. Can make tables: no\./.test(r.out), r.out);
+  check('the report says what it reaches elsewhere', /railway: it can connect\. Tables it can read: 2 \(pg_stat_statements, pg_stat_statements_info\), write: 0\. Can make tables: no\./.test(r.out), r.out);
   const refused = await rows(newDb().replace(/bmb_community$/, 'railway'), 'select * from "Track"').then(() => null, (e) => e.code);
   check('it cannot read a StableKraft table', refused === '42501', String(refused));
   await rows(url('railway', 'postgres'), `alter role boostmebitch_ro password 'ropass'`);
@@ -234,9 +236,28 @@ try {
   // --- again
   r = run(COPY, 'y\n');
   check('a second run changes nothing', r.code === 0 && /0 rows added, 0 changed, 0 removed/.test(r.out) && (await all(newDb())) === before, r.out);
+  await rows(newDb(), `insert into community_bans values ('only-railway', now(), 'admin')`);
+  r = run(COPY, 'y\n');
+  check('newer rows on Railway are normal, not a fault', r.code === 0 && /COPY OK: Railway has everything from Neon/.test(r.out), r.out);
+  await rows(newDb(), `delete from community_bans where pubkey = 'only-railway'`);
+
+  // --- the password that the live sites use never changes by accident
+  const stored = async () => (await rows(url('railway', 'postgres'), `select rolpassword as p from pg_authid where rolname = 'bmb_community'`))[0].p;
+  const held = [await stored(), newDb()];
+  const kept = async () => (await stored()) === held[0] && (newDb() ?? held[1]) === held[1];
+  await rows(url('railway', 'postgres'), 'alter role bmb_community connection limit 0');
+  r = run(COPY, 'y\n');
+  check('the role at its connection limit: the run stops, the password stays', r.code === 1 && /did not answer: 53300/.test(r.out) && (await kept()), r.out);
+  await rows(url('railway', 'postgres'), 'alter role bmb_community connection limit 100');
   rmSync(keyFile('db'));
   r = run(COPY, 'y\n');
-  check('a lost new address: a new password, the same data', r.code === 0 && /STEP A OK/.test(r.out) && new URL(newDb()).password !== pw && (await all(newDb())) === before, r.out);
+  check('a lost new address: the run stops, the password stays', r.code === 1 && /exists already/.test(r.out) && newDb() === null && (await kept()), r.out);
+  r = run(COPY, 'y\n', { BMB_MOVE_NOW: '2026-12-23T20:00:00Z' }, ['--new-password']);
+  check('--new-password is refused at show time', r.code === 1 && /show time/.test(r.out) && (await kept()), r.out);
+  r = run(COPY, 'n\n', {}, ['--new-password']);
+  check('--new-password says what it costs, and asks', r.code === 1 && /All four sites lose the database/.test(r.out) && (await kept()), r.out);
+  r = run(COPY, 'y\n', {}, ['--new-password']);
+  check('--new-password: a new password, the same data', r.code === 0 && /STEP A OK/.test(r.out) && new URL(newDb()).password !== pw && (await all(newDb())) === before, r.out);
 
   // --- writes on both sides
   const P = (i) => `00000000-0000-4000-8000-00000000000${i}`;
@@ -325,6 +346,25 @@ try {
   check('--back leaves Railway as it is', (await rows(newDb(), `select 1 from community_playlists where podcast_guid = 'guid-aa'`)).length === 1);
   r = run(SWITCH, 'y\n');
   check('and forward again', onRailway().length === 4, r.out);
+  const oldUrl = newDb();
+  r = run(COPY, 'y\n', {}, ['--new-password']);
+  check('a new password after the move says to run the switch', /NOW RUN: node scripts\/community-db-switch\.mjs/.test(r.out) && newDb() !== oldUrl, r.out);
+  r = run(SWITCH, 'y\n');
+  check('and the switch sends it to all four', all4.every((n) => vstate().live[n].env.COMMUNITY_DB_URL.startsWith(newDb())) && !/already moved/.test(r.out) && all4.every((n) => new RegExp(`${n}: OK`).test(r.out)), r.out);
+
+  // --- psql and pg_dump on the live database
+  r = run(TOOL, 'n\n', {}, ['schema']);
+  check('schema: any answer but y changes nothing', r.code === 1 && /Nothing changed/.test(r.out), r.out);
+  await rows(newDb(), 'alter table community_playlists drop column maker_ln');
+  r = run(TOOL, 'y\n', {}, ['schema']);
+  check('schema: applied, over checked TLS', r.code === 0 && (await rows(newDb(), `select 1 from information_schema.columns where table_name = 'community_playlists' and column_name = 'maker_ln'`)).length === 1, r.out);
+  r = run(TOOL, '', {}, ['backup']);
+  const dumps = readdirSync(join(DIR, 'state/backup')).map((f) => join(DIR, 'state/backup', f));
+  check('backup: one file, mode 600, with the tables', r.code === 0 && dumps.length === 1 && (statSync(dumps[0]).mode & 0o777) === 0o600 && /TABLE DATA public community_playlists/.test(sh(join(BIN, 'pg_restore'), ['-l', dumps[0]])), r.out);
+  envFile('other.crt');
+  r = run(TOOL, '', {}, ['backup']);
+  check('backup: a server with another root CA gets no password', r.code === 1 && /pg_dump failed/.test(r.out) && readdirSync(join(DIR, 'state/backup')).length === 1, r.out);
+  envFile('ca.crt');
   run(SWITCH, 'y\n', {}, ['--back']);
   spawnSync(join(BIN, 'pg_ctl'), ['-D', join(DIR, 'neon'), '-m', 'immediate', 'stop'], { stdio: 'ignore' });
   r = run(SWITCH, 'y\n');
@@ -334,7 +374,7 @@ try {
 
   // --- nothing secret, and no row, was ever shown
   const shown = outputs.join('\n');
-  const secrets = [PW.neon, PW.railway, pw, new URL(newDb()).password, 'postgresql://', 'pk1', 'guid-1', 'bad1'];
+  const secrets = [PW.neon, PW.railway, pw, new URL(oldUrl).password, new URL(newDb()).password, 'postgresql://', 'pk1', 'guid-1', 'bad1'];
   check('no secret and no row value in any output', secrets.every((s) => !shown.includes(s)), String(secrets.filter((s) => shown.includes(s)).length));
   if (process.argv.includes('--show')) console.log(copyOut + switchOut);
 } catch (e) {
