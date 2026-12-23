@@ -30,7 +30,8 @@ export interface OwnStation {
 
 /**
  * The entries the list starts with, in his order (2026-12-22, "1,2,3,4,5" and Voidzero
- * first). THE ONE PLACE they are written.
+ * first). THE ONE PLACE they are written. /admin saves its changes over them
+ * (`stationsFromRows`), so a new entry here shows on every site at the next deploy.
  */
 export const START_STATIONS: readonly OwnStation[] = [
   {
@@ -132,6 +133,146 @@ export function hiddenAtStart(s: Pick<LiveShow, 'feedId' | 'enclosureUrl' | 'tit
   return HIDDEN_AT_START[feedStationKey(s)] ?? null;
 }
 
+/** The most entries his list holds: each show in it is one feed read for its payee. */
+export const MAX_OWN_STATIONS = 24;
+
+/** What he chose for one station of a feed, in place of `hiddenAtStart`. */
+export interface StationDecision {
+  hidden: boolean;
+  /** The station's title at that time, for a day no feed lists it. */
+  title: string;
+}
+
+/** His list and his choices, as `/admin` saved them over the start entries. */
+export interface SavedStations {
+  own: OwnStation[];
+  /** By `feedStationKey`. */
+  decisions: ReadonlyMap<string, StationDecision>;
+}
+
+/**
+ * One saved row (`live_stations`, lib/live-stations-store.ts). `own`: an entry of the list,
+ * or `{ removed: true }` for a start entry he took out. `feed`: a `StationDecision`.
+ */
+export interface StationRow {
+  id: string;
+  kind: string;
+  body: unknown;
+}
+
+const record = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {});
+const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+/** An http(s) address, else undefined. */
+const address = (v: unknown) => (typeof v === 'string' && streamKey(v) ? v : undefined);
+
+/** A saved body as an entry; null when it is not one. An entry whose show is damaged is not one: it would lose its payee unsaid. */
+function savedStation(id: string, body: unknown): OwnStation | null {
+  const b = record(body);
+  const name = text(b.name);
+  const url = address(b.url);
+  if (!name || !url) return null;
+  const s: OwnStation = { id, name, url, image: address(b.image), pinned: b.pinned === true || undefined };
+  if (b.feed === undefined || b.feed === null) return s;
+  const f = record(b.feed);
+  const feedUrl = address(f.url);
+  if (typeof f.id !== 'number' || !Number.isInteger(f.id) || f.id <= 0 || !feedUrl) return null;
+  return { ...s, feed: { id: f.id, url: feedUrl, guid: text(f.guid), title: text(f.title), image: address(f.image) } };
+}
+
+/**
+ * The saved rows over the start entries: a row with a start entry's id changes it or takes it
+ * out, every other row is an entry he added, after them, in the order of the rows. A row this
+ * cannot read changes nothing.
+ */
+export function stationsFromRows(rows: readonly StationRow[]): SavedStations {
+  const list = new Map<string, OwnStation | null>(START_STATIONS.map((s) => [s.id, s]));
+  const decisions = new Map<string, StationDecision>();
+  for (const { id, kind, body } of rows) {
+    const b = record(body);
+    if (kind === 'feed') {
+      if (typeof b.hidden === 'boolean') decisions.set(id, { hidden: b.hidden, title: text(b.title) ?? '' });
+    } else if (kind === 'own') {
+      const s = b.removed === true ? null : savedStation(id, body);
+      if (s || b.removed === true) list.set(id, s);
+    }
+  }
+  return { own: [...list.values()].filter((s) => s !== null).slice(0, MAX_OWN_STATIONS), decisions };
+}
+
+/** What `/admin` sends for one entry, checked. */
+export interface StationInput {
+  name?: string;
+  url: string;
+  image?: string;
+  pinned: boolean;
+  feedId?: number;
+}
+
+const NAME_MAX = 100;
+const ADDRESS_MAX = 500;
+// Control characters, and the marks that turn text around: a name is one plain line.
+const NOT_PLAIN = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
+
+/** The name of an entry that has a show and no name of its own, held to the same limits. */
+export const stationNameOf = (showTitle: string): string =>
+  `${[...showTitle].filter((c) => !NOT_PLAIN.test(c)).join('').trim().slice(0, NAME_MAX - 5)} 24/7`;
+
+/**
+ * Checks one entry from the form: the value, or the reason in words that the page shows.
+ * `assertPublic` is `assertSafeFetchUrl` (lib/safe-fetch.ts), handed in because this file
+ * imports nothing; the route also looks the host up.
+ */
+export function readStationInput(body: unknown, assertPublic: (url: string) => void): StationInput | { error: string } {
+  const b = record(body);
+  const checked = (v: unknown, what: string): { url?: string; error?: string } => {
+    const raw = text(v);
+    if (!raw) return {};
+    if (raw.length > ADDRESS_MAX) return { error: `The ${what} is longer than ${ADDRESS_MAX} characters.` };
+    let u: URL;
+    try { u = new URL(raw); } catch { return { error: `The ${what} is not a web address.` }; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: `The ${what} must start with https:// or http://.` };
+    if (u.username || u.password) return { error: `The ${what} holds a user name or a password. Everybody can read this address.` };
+    try {
+      assertPublic(u.href);
+      if (!u.hostname.includes('.') && !u.hostname.includes(':')) throw new Error('one word is a name on a home network');
+    } catch { return { error: `The ${what} is on a private network. Visitors cannot reach it.` }; }
+    return { url: u.href };
+  };
+  const url = checked(b.url, 'stream address');
+  if (url.error) return { error: url.error };
+  if (!url.url) return { error: 'Give the stream address.' };
+  const image = checked(b.image, 'picture address');
+  if (image.error) return { error: image.error };
+  const name = text(b.name);
+  if (name && name.length > NAME_MAX) return { error: `The name is longer than ${NAME_MAX} characters.` };
+  if (name && NOT_PLAIN.test(name)) return { error: 'The name holds a character that is not plain text.' };
+  const feedId = b.feedId ?? undefined;
+  if (feedId !== undefined && (typeof feedId !== 'number' || !Number.isInteger(feedId) || feedId <= 0)) return { error: 'That show is not valid.' };
+  if (!name && feedId === undefined) return { error: 'Give a name, or pick a show.' };
+  return { name, url: url.url, image: image.url, pinned: b.pinned === true, feedId };
+}
+
+/** One station of a feed as `/admin` lists it. */
+export interface FeedStation {
+  key: string;
+  title: string;
+  feedId: number;
+  feedTitle?: string;
+  /** Why the code hides it, before his choice. null: it shows. */
+  reason: string | null;
+}
+
+/** Every station the feeds gave, one row for each key: hidden ones too. */
+export function feedStations(rows: readonly LiveShow[]): FeedStation[] {
+  const byKey = new Map<string, FeedStation>();
+  for (const r of rows) {
+    const key = feedStationKey(r);
+    if (!r.alwaysOn || byKey.has(key)) continue;
+    byKey.set(key, { key, title: r.title, feedId: r.feedId, feedTitle: r.feedTitle, reason: hiddenAtStart(r) });
+  }
+  return [...byKey.values()];
+}
+
 /** What one read of a show's own feed found, for an entry that names the show. */
 export interface OwnStationFeed {
   /** Podcast Index's current title and picture, when it answered. */
@@ -162,8 +303,9 @@ export function withStations(
   rows: readonly LiveShow[],
   own: readonly OwnStation[],
   feeds: ReadonlyMap<number, OwnStationFeed>,
+  decisions: SavedStations['decisions'],
 ): LiveShow[] {
-  const out = rows.filter((r) => !r.alwaysOn || !hiddenAtStart(r));
+  const out = rows.filter((r) => !r.alwaysOn || !(decisions.get(feedStationKey(r))?.hidden ?? hiddenAtStart(r) !== null));
   own.forEach((o, i) => {
     const mark = { ownRank: i, ...(o.pinned ? { pinned: true as const } : {}) };
     const key = streamKey(o.url);

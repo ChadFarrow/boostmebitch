@@ -5,6 +5,7 @@
 // npm run check:livestations
 import * as lib from '../lib/live-stations.ts';
 import { boostGate, isFeedlessStation, liveShowToEpisode, liveShowToPodcast, showLine } from '../lib/util.ts';
+import { assertSafeFetchUrl } from '../lib/safe-fetch.ts';
 import { readFile } from 'node:fs/promises';
 
 let failures = 0;
@@ -14,7 +15,8 @@ const is = (name, got, want) => {
   const [a, b] = [JSON.stringify(got), JSON.stringify(want)];
   if (a === b) ok(name); else fail(`${name}\n          got  ${a}\n          want ${b}`);
 };
-const { START_STATIONS, streamKey, feedStationKey, hiddenAtStart, withStations, orderStations } = lib;
+const { START_STATIONS, MAX_OWN_STATIONS, streamKey, feedStationKey, hiddenAtStart, orderStations, stationsFromRows, readStationInput, feedStations, stationNameOf } = lib;
+const withStations = (rows, own, feeds, decisions = new Map()) => lib.withStations(rows, own, feeds, decisions);
 
 console.log('\nThe same address, in two spellings');
 const BTS = 'https://scream.behindthesch3m3s.com/radio/8000/.mp3';
@@ -99,6 +101,50 @@ is('BOOST is not drawn for a station with no feed, and only for that', [
 ].map(isFeedlessStation), [true, true, false, false, false, false]);
 is('the line under its name says what it is, not the name again', [showLine({ liveStatus: 'live', feedId: 0 }, { title: 'V' }), showLine({ liveStatus: 'live', feedId: 5 }, { title: 'V' })], ['24-hour station', 'V']);
 
+console.log('\nWhat /admin saved');
+{
+  const own = (id, body) => ({ id, kind: 'own', body });
+  const names = (rows) => stationsFromRows(rows).own.map((s) => s.name);
+  const START = START_STATIONS.map((s) => s.name);
+  const added = { name: 'Added', url: 'https://a.example/s' };
+  is('nothing saved: the start entries', stationsFromRows([]).own, [...START_STATIONS]);
+  is('an added one comes after them, in the order of the rows', names([own('x', added), own('y', { ...added, name: 'Second' })]), [...START, 'Added', 'Second']);
+  is('a changed start entry keeps its place', names([own('voidzero-v4v-music', { name: 'New name', url: RADIO })])[1], 'New name');
+  is('a removed start entry is out', names([own('oo-stream', { removed: true })]), START.filter((n) => n !== '#OO Stream'));
+  is('a row nobody can read changes nothing', names([own('oo-stream', { name: 5 }), own('z', null), own('w', { name: 'x', url: 'javascript:alert(1)' }), { id: 'q', kind: 'other', body: added }]), START);
+  is('an entry whose show is damaged is left out: without its show it would pay nobody, unsaid', names([own('x', { ...added, feed: { id: 'no' } })]), START);
+  is('the show of an entry comes back whole', stationsFromRows([own('x', { ...added, feed: bab.feed })]).own.at(-1).feed, bab.feed);
+  is(`never more than ${MAX_OWN_STATIONS}`, names(Array.from({ length: 40 }, (_, i) => own(`n${i}`, { ...added, name: `n${i}` }))).length, MAX_OWN_STATIONS);
+
+  const demo = row(8161277, 'Hello Fred DEMO - LIVE', 'https://x.example');
+  const keep = row(2, 'Keep', 'https://y.example');
+  const choose = (r, hidden) => stationsFromRows([{ id: feedStationKey(r), kind: 'feed', body: { hidden, title: r.title } }]).decisions;
+  is('he shows a demo again', short(withStations([demo, keep], [], reads, choose(demo, false))), ['station:Hello Fred DEMO - LIVE', 'station:Keep']);
+  is('he hides another one, and the demo stays hidden', short(withStations([demo, keep], [], reads, choose(keep, true))), []);
+  is('a hidden station whose show goes ON AIR on that stream is on the Live tab', short(withStations([{ ...keep, alwaysOn: undefined }], [], reads, choose(keep, true))), ['live:Keep']);
+  is('/admin lists each station once, hidden ones with the reason, and no show on air', feedStations([demo, keep, { ...keep, guid: 'again' }, { ...keep, feedId: 9, alwaysOn: undefined }]).map((s) => [s.title, s.reason]), [['Hello Fred DEMO - LIVE', 'The title says "demo"'], ['Keep', null]]);
+}
+
+console.log('\nThe address check');
+{
+  const read = (b) => readStationInput({ name: 'N', url: 'https://a.example/s', ...b }, assertSafeFetchUrl);
+  is('a name from the show keeps the limits of a typed one', [stationNameOf('Show'), read({ name: stationNameOf(`\u202e${'x'.repeat(300)}`) }).error, stationNameOf('x'.repeat(300)).length], ['Show 24/7', undefined, 100]);
+  is('a good one', read({ url: '  https://a.example:8444/s?x=1 ', image: '', pinned: 'yes', feedId: null }), { name: 'N', url: 'https://a.example:8444/s?x=1', pinned: false });
+  is('http, a public IP address, and a picture', [read({ url: 'http://a.example/s' }), read({ url: 'http://93.184.216.34/s' }), read({ image: 'https://p.example/i.png' })].map((r) => r.error), [undefined, undefined, undefined]);
+  is('a show and no name', read({ name: '', feedId: 5 }), { url: 'https://a.example/s', pinned: false, feedId: 5 });
+  const bad = (part, list) => { for (const b of list) { const e = read(b).error ?? 'taken'; if (e.includes(part)) ok(`${JSON.stringify(b).slice(0, 70)}: ${e}`); else fail(`${JSON.stringify(b).slice(0, 70)}: ${e}`); } };
+  bad('must start with', [{ url: 'javascript:alert(1)' }, { url: 'file:///etc/passwd' }, { url: 'data:audio/wav,x' }, { image: 'javascript:alert(1)' }]);
+  bad('is not a web address', [{ url: 'a.example/s' }, { url: 'https://' }]);
+  bad('private network', ['http://localhost/s', 'http://127.0.0.1/s', 'http://2130706433/s', 'http://192.168.0.243:8000/s', 'http://10.0.0.1/', 'http://169.254.169.254/', 'http://[::1]/s', 'http://nas.local/s', 'http://localhost./s', 'http://umbrel/s'].map((url) => ({ url })));
+  bad('private network', [{ image: 'http://192.168.0.1/i.png' }]);
+  bad('user name or a password', [{ url: 'https://u:p@a.example/s' }]);
+  bad('longer than', [{ url: `https://a.example/${'x'.repeat(500)}` }, { name: 'x'.repeat(101) }, { image: `https://a.example/${'x'.repeat(500)}` }]);
+  bad('Give the stream address', [{ url: '' }, { url: 5 }]);
+  bad('Give a name', [{ name: '' }, { name: { a: 1 } }]);
+  bad('not plain text', [{ name: 'a\u202eb' }, { name: 'a\nb' }]);
+  bad('not valid', [{ feedId: '5' }, { feedId: -1 }, { feedId: 1.5 }]);
+}
+
 console.log('\nThe order of the tab');
 const st = (title, o = {}) => ({ ...row(o.feedId ?? 1, title, `https://x.example/${title}`), ...o });
 const order = (list, favs = []) => orderStations(list, (s) => favs.includes(s.title)).map((s) => s.title);
@@ -129,6 +175,12 @@ console.log('\nThe wiring');
   ].map((f) => readFile(f, 'utf8')));
   const has = (name, src, re) => (re.test(src) ? ok(name) : fail(name));
   has('the route answers through withStations, also with no feed on air', route, /items: withStations\(\[\][\s\S]*items: withStations\(items/);
+  has('a signed admin only, before any feed is read', route, /if \(forAdmin\) \{\s*const admin = await requireAdmin\(req, null\);\s*if \(!admin\.ok\) return admin\.response;\s*\}[\s\S]*getGlobalLiveItemsDetailed\(\)/);
+  const post = await readFile('app/api/live-shows/admin/route.ts', 'utf8');
+  has('a change is checked for the admin before the database is asked', post, /requireAdmin\(req, parsed\.body\);\s*if \(!admin\.ok\) return admin\.response;[\s\S]*await readStationsNow\(\)/);
+  const ddl = /LIVE_STATIONS_SCHEMA = `([\s\S]*?)`;/.exec(await readFile('lib/live-stations-store.ts', 'utf8'))?.[1];
+  const norm = (x) => x.replace(/\s+/g, ' ').trim();
+  if (ddl && norm(await readFile('scripts/community-schema.sql', 'utf8')).includes(norm(ddl))) ok('LIVE_STATIONS_SCHEMA and scripts/community-schema.sql are the same text'); else fail('scripts/community-schema.sql does not carry LIVE_STATIONS_SCHEMA word for word');
   has('the route pays a station what the SHOW\'s feed says', route, /getShowValueFromRss\(/);
   has('no start date on a station card', page, /liveStartTime != null && !show\.alwaysOn/);
   has('no start date on a station\'s row on the show page', episodes, /liveItemIsAlwaysOn\(e\) \? null/);

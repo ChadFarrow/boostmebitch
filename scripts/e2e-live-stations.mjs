@@ -59,8 +59,10 @@ const LISTED = [
 const pending = Array.from({ length: 12 }, (_, i) => liveItem(`next-${i}`, `Next show ${i + 1}`, 'https://next.e2e.example/s', now + (i + 1) * DAY, now + (i + 1) * DAY + 3600).replace('status="live"', 'status="pending"')).join('');
 const UNLISTED = station(990006, 'Thrashing Radio', 'thrash', 200);
 UNLISTED.live += pending;
+// Hand-listed (HAND_LIVE_FEEDS, Lightning Thrashes), and the shared list does not hold it yet.
+const HAND = station(6602332, 'Hand Radio', 'hand', 300);
 const SHOWS = START_STATIONS.filter((s) => s.feed).map((s, i) => ({ id: s.feed.id, title: s.feed.title, url: s.feed.url, guid: s.feed.guid, channel: valueBlock(s.feed.title, node(String(i + 1))) }));
-const FEEDS = [...LISTED, UNLISTED, ...SHOWS].map((f) => ({ guid: guidOf(f.id), ...f }));
+const FEEDS = [...LISTED, UNLISTED, HAND, ...SHOWS].map((f) => ({ guid: guidOf(f.id), ...f }));
 const world = {
   docs: Object.fromEntries(FEEDS.map((f) => [f.url, rss(f)])),
   piFeeds: FEEDS.map((f) => ({ id: f.id, podcastGuid: f.guid, title: f.title, author: 'E2E', medium: 'podcast', url: f.url, image: '', artwork: '', dead: 0, lastHttpStatus: 200, episodeCount: 1 })),
@@ -115,7 +117,8 @@ for (let i = 0; ; i++) {
 }
 
 const OWN_NAMES = START_STATIONS.map((s) => s.name);
-const REST = ['New Radio', 'DeMu Radio', 'Old Radio', 'Thrashing Radio']; // newest start first
+const REST = ['New Radio', 'DeMu Radio', 'Old Radio', 'Thrashing Radio', 'Hand Radio']; // newest start first
+const ALL = OWN_NAMES.length + REST.length;
 
 // ---- 1. the route -----------------------------------------------------------------
 if (runs('api')) {
@@ -127,6 +130,7 @@ if (runs('api')) {
   t.equal('his six entries, in his order', stations.filter((s) => s.ownRank !== undefined).map((s) => s.title), OWN_NAMES);
   t.equal('the feeds\' stations, with no demo', stations.filter((s) => s.ownRank === undefined).map((s) => s.feedTitle).sort(), [...REST].sort());
   t.ok('a station that Podcast Index does not list is there for a visitor with no favorites', stations.some((s) => s.feedId === UNLISTED.id && s.verified), JSON.stringify({ known, knownFeeds }));
+  t.ok('...and so is a hand-listed one that the shared list does not hold yet', stations.some((s) => s.feedId === HAND.id && s.verified && s.feedTitle === HAND.title));
   const pays = (id) => stations.find((s) => s.feedId === id && s.ownRank !== undefined)?.value?.recipients?.map((x) => x.address) ?? null;
   t.equal('each show\'s station pays that show, from its feed', SHOWS.map((s) => pays(s.id)), [[node('1')], [node('2')], null]);
   t.equal('...and only the one whose feed did not answer is marked as not read', items.filter((s) => s.valueUnread).map((s) => s.feedId), [DOWN.feed.id]);
@@ -203,7 +207,7 @@ async function page(size, metrics) {
   t.equal('pinned, his list, then the newest start', await names(), [...headings, ...REST]);
   t.equal('the tabs show their numbers in brackets', await js(`['Live', '24/7'].map((l) => (${chip('24/7')}.parentElement.innerText.match(new RegExp(l.replace('/', '\\\\/') + '\\\\s*\\\\((\\\\d+)\\\\)', 'i')) ?? [])[1])`), ['1', String(headings.length + REST.length)]);
   const ax = (await send('Accessibility.getFullAXTree')).result.nodes.filter((n) => n.role?.value === 'button').map((n) => n.name?.value ?? '');
-  t.ok('a screen reader hears "10 stations" and "1 show"', ax.some((n) => /24\/7\s*, 10 stations$/i.test(n)) && ax.some((n) => /Live\s*, 1 show$/i.test(n)), ax.filter((n) => /24\/7|Live/i.test(n)).join(' | '));
+  t.ok('a screen reader hears the number of stations, and "1 show"', ax.some((n) => /24\/7\s*, /i.test(n) && n.endsWith(`, ${ALL} stations`)) && ax.some((n) => /Live\s*, 1 show$/i.test(n)), ax.filter((n) => /24\/7|Live/i.test(n)).join(' | '));
   t.equal('no start date on a station', await js(`${cards}.filter((a) => /started/i.test(a.innerText)).length`), 0);
   t.ok('no sideways scroll', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), await js('document.documentElement.scrollWidth + " / " + document.documentElement.clientWidth'));
   // WCAG 2.5.8: 24 x 24, or a 24px circle on its centre that meets no other control (the
@@ -253,7 +257,7 @@ async function page(size, metrics) {
   // A dead stream breaks nothing.
   t.ok('▶ PLAY on a stream that answers 404', await press('#OO Stream', 'PLAY'));
   await wait(2500);
-  t.ok('...it was asked, and the tab still stands with every card', played.includes(DEAD) && (await names()).length === 10);
+  t.ok('...it was asked, and the tab still stands with every card', played.includes(DEAD) && (await names()).length === ALL);
   t.ok('...and the next station plays', (await press('Voidzero V4V Music', 'PLAY')) && await until(playing('vz4vmusic'), 15000));
 
   // A station whose show's feed did not answer: the player says that, not "nobody to pay".
