@@ -71,11 +71,11 @@ export function main(fn) {
 }
 
 /** Chad's show: no change to a live site from Wednesday 15:00 (16:00 less the run) to Thursday 01:00. */
-export function refuseShowTime() {
+export function refuseShowTime(from = 15) {
   const now = TEST && process.env.BMB_MOVE_NOW ? new Date(process.env.BMB_MOVE_NOW) : new Date();
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', hourCycle: 'h23' }).formatToParts(now).map((x) => [x.type, x.value]));
-  if ((p.weekday === 'Wed' && Number(p.hour) >= 15) || (p.weekday === 'Thu' && Number(p.hour) < 1)) {
-    throw new Stop('it is show time (Wednesday 15:00 to Thursday 01:00). Nothing changed. Run this on Thursday.');
+  if ((p.weekday === 'Wed' && Number(p.hour) >= from) || (p.weekday === 'Thu' && Number(p.hour) < 1)) {
+    throw new Stop(`it is show time (Wednesday ${from}:00 to Thursday 01:00). Nothing changed. Run this on Thursday.`);
   }
 }
 
@@ -194,6 +194,10 @@ export function keychainPut(service, comment, value) {
     input: `add-generic-password -U -a "shared" -s "${service}" -l "${service}" -j "${comment}" -X ${hex}\n`,
   });
   if (r.status !== 0 || keychainGet(service) !== value) throw new Stop(`the Keychain did not keep ${service}`);
+}
+
+export function keychainRemove(service) {
+  spawnSync(SECURITY, ['delete-generic-password', '-a', 'shared', '-s', service], { stdio: 'ignore' });
 }
 
 /** The server's admin address, from Railway to this process and nowhere else. */

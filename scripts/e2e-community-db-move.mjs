@@ -63,6 +63,7 @@ function fakes() {
 const fs = require('fs'); const a = process.argv.slice(2);
 const f = (s) => ${JSON.stringify(join(DIR, 'keys'))} + '/' + s.replace(/\\//g, '_');
 if (a[0] === '-i') { const m = fs.readFileSync(0, 'utf8').match(/-s "([^"]+)".* -X ([0-9a-f]+)\\n$/); fs.writeFileSync(f(m[1]), Buffer.from(m[2], 'hex')); }
+else if (a[0] === 'delete-generic-password') fs.rmSync(f(a[a.indexOf('-s') + 1]));
 else { const s = f(a[a.indexOf('-s') + 1]); if (!fs.existsSync(s)) process.exit(44); console.log(fs.readFileSync(s, 'utf8')); }
 `, { mode: 0o755 });
   writeFileSync(join(DIR, 'railway-cli'), `#!${process.execPath}
@@ -253,7 +254,7 @@ try {
   r = run(COPY, 'y\n');
   check('a lost new address: the run stops, the password stays', r.code === 1 && /exists already/.test(r.out) && newDb() === null && (await kept()), r.out);
   writeFileSync(keyFile('db'), held[1]);
-  r = run(TOOL, 'y\n', { BMB_MOVE_NOW: '2026-12-23T20:00:00Z' }, ['password']);
+  r = run(TOOL, 'y\n', { BMB_MOVE_NOW: '2026-12-23T19:00:00Z' }, ['password']); // 14:00: the switch is refused from 15:00
   check('password: refused at show time', r.code === 1 && /show time/.test(r.out) && (await kept()), r.out);
   r = run(TOOL, 'n\n', {}, ['password']);
   check('password: it says what it costs, and asks', r.code === 1 && /All four sites lose the database/.test(r.out) && (await kept()), r.out);
@@ -261,8 +262,16 @@ try {
   r = run(TOOL, 'y\n', {}, ['password']);
   check('password: a refusal by the server puts the old address back', r.code === 1 && /The sites keep working/.test(r.out) && newDb() === held[1] && (await kept()), r.out);
   await rows(url('railway', 'postgres'), 'alter role ro_gone rename to boostmebitch_ro');
+  // A step after the change fails, and the server lets nobody in: the script cannot know the result.
+  await rows(url('railway', 'postgres'), 'alter database bmb_community owner to postgres');
+  await rows(url('railway', 'postgres'), 'alter database bmb_community allow_connections false');
   r = run(TOOL, 'y\n', {}, ['password']);
-  check('password: a new one, the same data', r.code === 0 && new URL(newDb()).password !== pw && (await all(newDb())) === before, r.out);
+  check('password: an unknown result is said, and the new address is kept', r.code === 1 && /NOT KNOWN if the password changed/.test(r.out) && !/keep working/.test(r.out) && newDb() !== held[1] && (await stored()) !== held[0], r.out);
+  await rows(url('railway', 'postgres'), 'alter database bmb_community allow_connections true');
+  await rows(url('railway', 'postgres'), 'alter database bmb_community owner to bmb_community');
+  rmSync(keyFile('db'));
+  r = run(TOOL, 'y\n', {}, ['password']);
+  check('password: a new one with no Keychain item, the same data', r.code === 0 && new URL(newDb()).password !== pw && (await all(newDb())) === before, r.out);
 
   // --- writes on both sides
   const P = (i) => `00000000-0000-4000-8000-00000000000${i}`;

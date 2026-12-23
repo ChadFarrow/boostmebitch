@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { localDbUrl } from './local-target.mjs';
 import {
-  KEY_NEW, STATE_DIR, SWITCH_STATE, Stop, ask, connect, fields, keychainGet, keychainPut, main, makeDatabase,
+  KEY_NEW, STATE_DIR, SWITCH_STATE, Stop, ask, connect, fields, keychainGet, keychainPut, keychainRemove, main, makeDatabase,
   railwayAdminUrl, railwayCa, railwayTls, refuseShowTime, say, scramVerifier, urlFor, why,
 } from './community-db-move-lib.mjs';
 
@@ -55,8 +55,8 @@ function liveUrl() {
 }
 
 async function newPassword() {
-  refuseShowTime();
-  const old = liveUrl();
+  refuseShowTime(14); // an hour early: the switch run after it must still be allowed
+  const old = keychainGet(KEY_NEW); // may be gone: this command is then the way to a new one
   const tls = railwayTls(railwayCa());
   say('PLAN (a new password for the live community database)');
   say('  All four sites lose the database until community-db-switch.mjs has run (about 6 minutes).');
@@ -73,12 +73,18 @@ async function newPassword() {
   try {
     await makeDatabase(admin, scramVerifier(password), true);
   } catch (e) {
-    // The server may have taken it before the connection broke: ask it.
-    const took = await connect(next, tls).then((c) => c.end().then(() => true), () => false);
-    if (!took) {
-      keychainPut(KEY_NEW, 'Boost Me Bitch community database (Railway, role bmb_community)', old);
+    // The server may have taken it before the connection broke: ask it. 28P01 says that the
+    // new password is not in use. No other answer says so.
+    const login = await connect(next, tls).then((c) => c.end().then(() => 'in'), (x) => x.code);
+    if (login === '28P01') {
+      if (old) keychainPut(KEY_NEW, 'Boost Me Bitch community database (Railway, role bmb_community)', old);
+      else keychainRemove(KEY_NEW);
       throw new Stop(`the password did not change: ${why(e)}. The sites keep working. Tell the agent.`);
     }
+    if (login !== 'in') {
+      throw new Stop(`the connection broke (${why(e)}), so it is NOT KNOWN if the password changed. The sites may have no database. Run this same line again now, then the switch line that it prints. Tell the agent.`);
+    }
+    say(`  The password changed, but a later step failed: ${why(e)}. Tell the agent.`);
   } finally { await admin.end().catch(() => {}); }
   say('OK: the role has a new password, and it is in the Keychain.');
   say('NOW RUN: node scripts/community-db-switch.mjs --neon-stopped');

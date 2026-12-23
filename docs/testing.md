@@ -153,7 +153,7 @@ a real account.
 
 ### The community-playlist e2e scripts
 
-All three need the local Postgres on port 54329 (`bmb-community-pg`, schema from `npm run community:schema`)
+All three need the local Postgres on port 54329 (`bmb-community-pg`, schema from `COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres npm run community:schema`: with the variable unset, that command is for the LIVE database)
 and a dev server started with its env on the command line, never in `.env.local`:
 
     COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres ADMIN_NPUBS=<any npub> \
