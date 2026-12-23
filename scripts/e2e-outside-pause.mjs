@@ -423,7 +423,9 @@ if (section(7, 'Silence costs nothing')) {
   t.ok('…and what was counted is what was heard, at 10 sats a second', s1 <= (heard + 3) * 10, `${s1} sats for ${heard} s`);
   await resumeByPhone('webkit');
   t.ok('the call ends, the sound comes back', await untilSounds(8000), await log());
-  await wait(12000);
+  // The press sent what waited, and the next write comes 10 s after it.
+  await wait(6000);
+  await seconds(async () => (await total()) > s1, 12000);
   const heard2 = (await place()) - 200;
   const s2 = await total();
   t.ok('…and streaming counts again, only what is heard', s2 > s1 && s2 <= (heard2 + 3) * 10, `${s1} -> ${s2} sats for ${heard2} s`);

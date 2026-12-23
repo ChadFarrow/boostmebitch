@@ -1330,7 +1330,7 @@ console.log('\nbalanceWaits — which saved balance a page may take');
 {
   const NOW = T0 + 48 * 3_600_000;
   const DAY = STREAM_PENDING_MAX_AGE_MS;
-  const me = { tab: 'me', npub: 'npub1a', nowMs: NOW };
+  const me = { tab: 'me', npub: 'npub1a', nowMs: NOW, playerKey: 'show::ep' };
   const rec = (o) => ({ ...createLedger('show::ep', NOW - 1000), buckets: { [HOST_BUCKET]: 25_000 }, tab: 'other', savedMs: NOW - 1000, ...o });
   const naive = (b, who) => !isStaleLedger(b, who.nowMs);
   const VECTORS = [
@@ -1344,7 +1344,8 @@ console.log('\nbalanceWaits — which saved balance a page may take');
     { why: 'heard by an account, and nobody is signed in now', b: rec({ npub: 'npub1a' }), who: { ...me, npub: null }, want: false },
     { why: 'more than a day old: dropped, as before', b: rec({ lastTickMs: NOW - DAY - 1, savedMs: NOW - DAY - 1 }), want: false, alsoNaive: true },
     { why: 'exactly a day old: still paid', b: rec({ lastTickMs: NOW - DAY, savedMs: NOW - DAY }), want: true, alsoNaive: true },
-    { why: 'paused in THIS page more than a day ago and never closed: still ours, as before', b: rec({ tab: 'me', lastTickMs: NOW - DAY - 1, savedMs: NOW - DAY - 1 }), want: true },
+    { why: 'paused in THIS page more than a day ago, never closed, and still in its player: still ours, as before', b: rec({ tab: 'me', lastTickMs: NOW - DAY - 1, savedMs: NOW - DAY - 1 }), want: true },
+    { why: '…but ANOTHER item is in the player: a day old is a day old', b: rec({ tab: 'me', lastTickMs: NOW - DAY - 1, savedMs: NOW - DAY - 1 }), who: { ...me, playerKey: 'show::other' }, want: false, alsoNaive: true },
   ];
   for (const v of VECTORS) {
     const who = v.who ?? me;
@@ -1482,6 +1483,21 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
     /if \(pressDue && maySend\(now\) && !ctx\.splitsLoading\) \{\s*pressDue = false;\s*ledger = maybeSettle\(ctx, ledger, true\);/.test(engine)
       && /if \(now >= sweepAtMs && maySend\(now\) && pickRail\(\)\) \{[^}]*sweep\(unread, now\);/.test(engine)
       && engine.match(/\bsweep\(/g).length === 2, true);
+  // A page that slept while another page took its record drops those sats. `claim` writes the
+  // record again, so the question must come first, or the same sats go out twice (review of
+  // #1024). Behaviour: `e2e:heldsats` section 20.
+  const tickBody = engine.slice(engine.indexOf('\nfunction tick('));
+  const asked = tickBody.indexOf('ledger = stillOurs(ledger)');
+  check('a tick asks "is the record still ours" before it takes or sends anything',
+    asked > 0 && asked < tickBody.indexOf('claim(') && asked < tickBody.indexOf('sweep(') && asked < tickBody.indexOf('maybeSettle('), true);
+  // A start that a LINK made is no press: a press lets out the waiting sats of every item.
+  check('a start by a link or by a refresh is not a press',
+    /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);
+  for (const [page, starts] of [['app/stream/[naddr]/page.tsx', 3], ['app/live/[npub]/page.tsx', 2]]) {
+    const src = readFileSync(new URL(`../${page}`, import.meta.url), 'utf8');
+    check(`${page}: each start is the link's`, [src.match(/\bplayFromLink\(/g)?.length ?? 0, /\bs\.play\b|[^\w.]play\(/.test(src)].join(), `${starts},false`);
+  }
+  check('the ?t= link too', /else useApp\.getState\(\)\.playFromLink\(ep, pod, startSec\);/.test(readFileSync(new URL('../components/home-page.tsx', import.meta.url), 'utf8')), true);
 }
 
 if (failures > 0) {

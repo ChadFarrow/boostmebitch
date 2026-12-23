@@ -272,7 +272,7 @@ components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPuls
 | --- | --- |
 | elapsed | `min(wall-clock Δ, playback-position Δ)`, capped at 5 min — wall alone bills a sleeping laptop, position alone bills a forward seek |
 | accrual | unrounded msat into **per-target buckets**, so a batch spanning three tracks pays three artists |
-| settle | every **10 minutes**, plus forced at pause / item change / episode end / **valueTimeSplit boundary** |
+| settle | every **10 minutes**, plus forced at the press on play after a pause / item change / episode end / **valueTimeSplit boundary**; nothing is sent while the player is paused |
 | floor | `max(10, recipientCount)` sats per bucket — a smaller balance carries rather than paying dust |
 | give-up | two consecutive failures stop that item and say so; a rate change or a wallet connecting re-arms it |
 | per-track | a target must be current for **30 continuous seconds** to earn, once per run |

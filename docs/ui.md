@@ -1390,7 +1390,7 @@ Four rules hold it in place:
 - **Android's keeper hears it too** (`onKeeperPlay`, `onKeeperPause`). Between two songs or in a wait for the signal the player's element has no player in Chrome's session, so only the keeper is paused; and a focus that comes back starts the keeper with the rest.
 - **Not `navigator.audioSession.state`.** It would say "interrupted", but this site sends `microphone=()`, and WebKit then always answers "inactive".
 - **What it cannot see:** another app that takes the audio while an iPhone item waits for the signal with its element already paused. The phone sends no event then, and the wait can go on by itself when the signal is back.
-- **Money:** paused means the streaming engine stops, and the sats heard so far are settled at that pause, as at a press on ❚❚. After a call it counts again from the first sound. Before this, silence cost nothing either (`min(wall Δ, position Δ)`, docs/streaming.md); `e2e:outsidepause` section 7 measures it.
+- **Money:** paused means the streaming engine stops, and the sats heard so far wait for the next start, as after a press on ❚❚ (docs/streaming.md, "Nothing is sent while the player is paused"). After a call it counts again from the first sound. Before this, silence cost nothing either (`min(wall Δ, position Δ)`, docs/streaming.md); `e2e:outsidepause` section 7 measures it.
 
 `npm run check:outsidepause` pins the rule and `npm run e2e:outsidepause` the wiring. The test pauses the element behind the app's back and models what WebKit and Chrome start again; a real interruption needs a phone. The playback log names each step: `pause.outside`, `play.outside`.
 

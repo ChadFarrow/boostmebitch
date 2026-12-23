@@ -605,7 +605,7 @@ if (section(5, 'Chad and Reeds 014 at 7525 s, 100 sats: every field on every leg
 }
 
 /** The player's own Pause and Play, not the element's: a pause holds the streamed sats back,
- *  and the press on play sends them (`e2e:heldsats`). */
+ *  and the press on play sends them (`e2e:heldsats`). Answers the place it paused at. */
 async function pauseThenPlay() {
   const shown = (label) => `[...document.querySelectorAll('button[aria-label="${label}"]')].find((b) => b.offsetParent !== null)`;
   t.ok('the player\'s Pause control is there', await until(`!!(${shown('Pause')})`, 10000));
@@ -614,7 +614,9 @@ async function pauseThenPlay() {
   await js(`(${shown('Pause')}).click()`);
   await wait(2500);
   t.equal('the pause pays nobody', (await js(paidFor)) - mark, 0);
+  const place = await js(`document.querySelector('audio').currentTime`);
   await js(`(${shown('Play')}).click()`);
+  return place;
 }
 
 // ---------------------------------------------------------------------------
@@ -854,15 +856,13 @@ if (section(10, 'A streaming settle that lost its answer is not sent again')) {
     await until(`(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && a.duration > ${INSIDE_FIRST_WINDOW}; })()`, 30000);
     await js(`(() => { document.querySelector('audio').currentTime = ${INSIDE_FIRST_WINDOW}; return 1; })()`);
     await wait(7000);
-    await pauseThenPlay();
+    const from = await pauseThenPlay();
     // The press pays and the song plays on, so what is owed at the end holds the seconds
     // heard since the press too, at 10 sats each. `again` is what is owed beside those.
-    const place = () => js(`document.querySelector('audio').currentTime`);
-    const from = await place();
     const legs = await legsAfter(mark, 15000);
     await js(`(${shown('Pause')}).click()`);
     await wait(2000);
-    return { asked: sumMsat(legs), again: (await owedMsat()) - Math.round((await place()) - from) * 10000 };
+    return { asked: sumMsat(legs), again: (await owedMsat()) - Math.round(((await js(`document.querySelector('audio').currentTime`)) - from) * 10000) };
   };
   const lost = await lose('Payment timed out');
   t.ok('the press asked the wallet to pay at least 30 sats', lost.asked >= 30000, `${lost.asked} msat`);

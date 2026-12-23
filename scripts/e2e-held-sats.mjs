@@ -102,7 +102,15 @@ const EPISODES = [
   item(4, 'long.wav', { valueTimeSplits: WINDOWS.map(({ value: _, ...w }) => w) }),
 ];
 
+/** Another show, for which streaming is off (`bmb:stream_on:<guid>` in `fresh`). */
+const OFF_SHOW = { ...SHOW, id: 900941, podcastGuid: 'bada5400-0000-4000-8000-000000000002', title: 'E2E Free Show', url: 'https://feeds.example.invalid/h2.xml', value: pays('Free', 80) };
+/** An item of the held show that names nobody: it plays, and the engine opens nothing for it. */
+const NOBODY = item(5, 'long.wav', { value: { type: 'lightning', method: 'keysend', recipients: [] } });
+const OFF_EPISODES = [{ ...item(9, 'long.wav'), podcastGuid: OFF_SHOW.podcastGuid, feedId: OFF_SHOW.id }];
+
 const AU = `document.querySelector('${MINI_BAR} audio')`;
+/** The streaming line of the fullscreen player. */
+const METER = `([...document.querySelectorAll('[data-fullscreen-player] *')].map((e) => e.textContent).filter((x) => /^≋ streaming/.test(x)).sort((a, b) => b.length - a.length)[0] ?? '')`;
 const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
 const button = (re) => `[...document.querySelectorAll('${MINI_BAR} button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? ''))`;
 
@@ -119,6 +127,7 @@ async function listener(t) {
   /** The song that the live show's feed names now, and how late the songs of item 4 answer. */
   let onAir = 1;
   let splitsLate = 0;
+  let more = [];
   /** Every keysend that a page asked its wallet for, on any tab. */
   const legs = [];
 
@@ -135,11 +144,13 @@ async function listener(t) {
       });
       try {
         const asked = [...u.searchParams.values()];
-        const ep = EPISODES.find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
+        const ep = [...EPISODES, NOBODY, ...OFF_EPISODES].find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
+        const off = [OFF_SHOW.podcastGuid, String(OFF_SHOW.id)].some((id) => asked.includes(id)) || OFF_EPISODES.includes(ep);
+        const feed = off ? { podcast: OFF_SHOW, episodes: OFF_EPISODES } : { podcast: SHOW, episodes: [...EPISODES, ...more] };
         if (u.pathname === '/api/value-splits' && splitsLate) await wait(splitsLate);
         const answers = {
-          '/api/by-guid': { podcast: SHOW },
-          '/api/feed': { podcast: SHOW, episodes: EPISODES },
+          '/api/by-guid': { podcast: feed.podcast },
+          '/api/feed': feed,
           '/api/audio-probe': { status: 206 },
           '/api/value-splits': { splits: ep?.valueTimeSplits ? WINDOWS : [] },
           '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
@@ -203,13 +214,13 @@ async function listener(t) {
   const editRecords = (fn, tab = one) => tab.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).forEach((k) => { const r = JSON.parse(localStorage.getItem(k)); (${fn})(r); localStorage.setItem(k, JSON.stringify(r)); })`);
   const wallet = (mode, tab = one) => tab.js(`localStorage.setItem('e2e:wallet', '${mode}')`);
 
-  async function fresh({ rate = 600, seed = {} } = {}) {
-    onAir = 1; splitsLate = 0;
+  async function fresh({ rate = 600, seed = {}, extra = [] } = {}) {
+    onAir = 1; splitsLate = 0; more = extra;
     // Emptied on a text file: any page of the app runs the player, which writes as it goes.
     await one.send('Page.navigate', { url: `${APP}/llms.txt` });
     await one.until('document.readyState === "complete"');
     await one.js(`(() => { localStorage.clear(); sessionStorage.clear();
-      for (const [k, v] of Object.entries(${JSON.stringify({ 'bmb:stream_on': '1', 'bmb:stream_rate': String(rate), 'bmb:rail_pref': 'webln', ...seed })})) localStorage.setItem(k, v); return 1; })()`);
+      for (const [k, v] of Object.entries(${JSON.stringify({ 'bmb:stream_on': '1', [`bmb:stream_on:${OFF_SHOW.podcastGuid}`]: '0', 'bmb:stream_rate': String(rate), 'bmb:rail_pref': 'webln', ...seed })})) localStorage.setItem(k, v); return 1; })()`);
     await openShow();
   }
   async function openShow(tab = one) {
@@ -275,7 +286,7 @@ async function listener(t) {
 }
 
 // ---------------------------------------------------------------------------------------------
-section(1, 'A pause in the middle of listening sends nothing; the press sends it once', async (t, { legs, press, pause, owed, fresh, hearAndPause, payments, settle, paidOnce }) => {
+section(1, 'A pause in the middle of listening sends nothing; the press sends it once', async (t, { one, legs, press, pause, owed, fresh, hearAndPause, payments, settle, paidOnce }) => {
   await fresh();
   const mark = legs.length;
   await hearAndPause(0);
@@ -283,6 +294,12 @@ section(1, 'A pause in the middle of listening sends nothing; the press sends it
   t.equal('paused: no payment', payments(mark), []);
   const waits = await owed(0);
   t.ok('…and at least 20 sats wait on the disk', waits >= 20, `${waits}`);
+  // The press sends them at once, so a countdown to the next payout would be a wrong time.
+  await one.js(`(document.querySelector('${MINI_BAR}').click(), 1)`);
+  await one.until(`/sats accrued/.test(${METER})`, 5000);
+  t.ok('…and the player says that they are due', new RegExp(`· ${waits} sats accrued · due$`).test(await one.js(METER)), await one.js(METER));
+  for (const type of ['keyDown', 'keyUp']) await one.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await wait(600);
   await press();
   await settle();
   paidOnce('the press', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
@@ -457,7 +474,7 @@ section(8, 'Two tabs: the same sats go out once', async (t, { one, legs, nowK, p
   await two.close();
 });
 
-section(9, 'A payment whose answer never came is not sent again; a refused one waits for the next press', async (t, { legs, plays, press, pause, tapRow, owed, wallet, fresh, reopen, hearAndPause, payments, settle, paidOnce }) => {
+section(9, 'A payment whose answer never came is not sent again; a refused one waits for the next press on its item', async (t, { legs, plays, press, pause, tapRow, owed, wallet, fresh, reopen, hearAndPause, payments, settle, paidOnce }) => {
   for (const [mode, back] of [['lost', false], ['refuse', true]]) {
     await fresh();
     await hearAndPause(0);
@@ -497,10 +514,18 @@ section(9, 'A payment whose answer never came is not sent again; a refused one w
   const next = legs.length;
   await wait(12000); // the engine writes and looks every 10 s
   t.equal('…with no second try while item 1 plays on', payments(next).filter((p) => p.to['Host 0']).length, 0);
+  // A wallet that cannot pay would build up a debt from item to item, and a wallet that is
+  // topped up in the evening would pay a day of listening at one press.
   await pause();
   await press();
   await settle();
-  paidOnce('the next press', payments(next), { sats: waits, who: 'Host 0', k: 0 });
+  t.equal('…nor at the next press on item 1', payments(next).filter((p) => p.to['Host 0']).length, 0);
+  const own = legs.length;
+  await pause();
+  await tapRow(0);
+  await plays();
+  await settle();
+  paidOnce('item 0 plays again', payments(own), { sats: waits, who: 'Host 0', k: 0 });
 });
 
 section(10, 'A payment that is on its way is not stopped by a pause', async (t, { one, legs, press, pause, owed, wallet, fresh, hearAndPause, payments, settle, paidOnce }) => {
@@ -641,7 +666,7 @@ section(14, 'The app was killed while it played: its sats go out once, when nobo
   paidOnce('the press', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
 });
 
-section(18, 'No debt builds up against a wallet that cannot pay', async (t, { one, legs, plays, press, pause, tapRow, wallet, fresh, hear, payments, settle }) => {
+section(18, 'No debt builds up against a wallet that cannot pay', async (t, { one, legs, plays, press, pause, tapRow, wallet, fresh, hear, hearAndPause, payments, settle }) => {
   await fresh();
   await hear(0);
   await wallet('refuse');
@@ -656,6 +681,29 @@ section(18, 'No debt builds up against a wallet that cannot pay', async (t, { on
   await press();
   await settle();
   t.equal('…and no press on another item tries it again, as before', payments(next).filter((p) => p.to['Host 0']), []);
+  // Refused while its item is IN the player, and only then paused: the sats are part of the
+  // balance that the item goes on collecting, so the next press tries them once more, as the
+  // pause did before. Refused again, they stay with their item.
+  await fresh();
+  await hearAndPause(0);
+  await wallet('refuse');
+  const asked = legs.length;
+  const tries = (from) => payments(from).filter((p) => p.to['Host 0']).length;
+  await press();
+  for (let n = 0; n < 60 && legs.length === asked; n++) await wait(100);
+  await wait(300);
+  await pause();
+  t.equal('refused at the press on its own item: asked once', tries(asked), 1);
+  await tapRow(1);
+  await plays();
+  await settle();
+  t.equal('…the next press, on another item, tries once more', tries(asked), 2);
+  await wallet('ok');
+  const later = legs.length;
+  await pause();
+  await press();
+  await settle();
+  t.equal('…and no press after that one does, also when the wallet can pay again', tries(later), 0);
   await fresh({ seed: { 'e2e:wallet': 'none' } });
   await hear(0);
   await wait(8000); // the 10 s that a press waits for a wallet are over
@@ -666,6 +714,76 @@ section(18, 'No debt builds up against a wallet that cannot pay', async (t, { on
   await plays();
   await settle();
   t.equal('heard with no wallet connected: a wallet that comes later does not pay it at the next press', payments(none).filter((p) => p.to['Host 0']), []);
+});
+
+section(19, 'A link that plays another show is no press: the first show\'s sats wait for the listener', async (t, { one, legs, nowK, plays, press, pause, tapRow, owed, editRecords, fresh, hearAndPause, payments, settle, paidOnce }) => {
+  await fresh();
+  await hearAndPause(0);
+  const waits = await owed(0);
+  const mark = legs.length;
+  // This browser lets a page start sound by itself, so the link plays.
+  await one.send('Page.navigate', { url: `${APP}/?podcast=${OFF_SHOW.podcastGuid}&episode=${OFF_EPISODES[0].guid}&t=30` });
+  await one.until('document.readyState === "complete"');
+  t.ok('the link plays the other show', await plays() && await nowK() === 9, `${await nowK()}`);
+  await wait(4000);
+  t.equal('…and sends nothing', payments(mark), []);
+  await pause();
+  await press();
+  await settle();
+  paidOnce('the listener\'s own press', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+  // The same page a day later, and the item that is pressed names nobody, so no new item
+  // opens in the engine that would clean the old balance up.
+  await fresh({ extra: [NOBODY] });
+  await hearAndPause(0);
+  const old = legs.length;
+  await editRecords(`(r) => { for (const f of ['lastTickMs', 'savedMs']) r[f] -= 25 * 3600000; }`);
+  await tapRow(5);
+  t.ok('an item that names nobody plays', await plays() && await nowK() === 5, `${await nowK()}`);
+  await settle();
+  t.equal('…and the balance of more than a day ago is not sent', payments(old), []);
+});
+
+section(20, 'A page that slept while another page sent its sats does not send them again', async (t, { one, legs, plays, press, pause, owed, records, editRecords, fresh, openShow, hearAndPause, payments, settle, paidOnce, secondTab }) => {
+  // A computer that sleeps: no timer of the page runs, and then the clock is minutes later.
+  // (Chrome's own `frozen` state is no use here: it pauses the sound too.)
+  await one.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    const [every, now] = [window.setInterval.bind(window), Date.now.bind(Date)];
+    window.__asleep = false; window.__skew = 0;
+    window.setInterval = (f, ms, ...a) => every((...x) => { if (!window.__asleep) f(...x); }, ms, ...a);
+    Date.now = () => now() + window.__skew;
+  })()` });
+  await fresh();
+  await hearAndPause(0);
+  await press(); // the second look of this press is due 91 s from now
+  const two = await secondTab();
+  for (let n = 0; n < 80 && await owed(0) < 60; n++) await wait(250); // the engine writes every 10 s
+  const place = () => one.js(`${AU}.currentTime`);
+  const from = await place();
+  await one.js('(window.__asleep = true, 1)');
+  await openShow(two);
+  const written = (await records(two))[0]?.savedMs;
+  await wait(2500);
+  t.equal('tab one sleeps: it writes nothing', (await records(two)).map((r) => r.savedMs), [written]);
+  await editRecords(`(r) => { r.savedMs -= 120000; r.lastTickMs -= 120000; }`, two); // two minutes later
+  const mark = legs.length;
+  const waits = await owed(0, '', two);
+  t.ok('its running balance is on the disk', waits >= 60, `${waits}`);
+  await press(two);
+  await settle();
+  paidOnce('the press in tab two', payments(mark), { sats: waits, who: 'Host 0', k: 0 });
+  await pause(two);
+  const left = await owed(0, '', two);
+  // Tab one wakes, two minutes later, with ▶ still on.
+  const woke = legs.length;
+  await one.js('(window.__skew = 120000, window.__asleep = false, 1)');
+  t.ok('tab one wakes and still plays', await plays());
+  await wait(3500);
+  await pause();
+  await press();
+  await settle();
+  const sent = payments(woke).reduce((n, p) => n + p.sats, 0);
+  const heard = Math.ceil((await place()) - from) * 10;
+  t.ok('…it sends the seconds heard since, never the ones that tab two sent', sent <= heard + left + 30, `${sent} sent, ${heard} heard since, ${left} left by tab two, ${waits} already sent`);
 });
 
 section(15, 'Another account\'s sats stay with that account', async (t, { legs, press, records, owed, fresh, reopen, hearAndPause, payments, settle }) => {

@@ -531,7 +531,7 @@ export function clearCreditedRun(ledger: StreamLedger, currentBucket: string | n
  * clock reset — the caller must adopt it before awaiting the payment, or a
  * second tick spends the same sats again.
  *
- * `force` (pause, item change, tab close) skips the interval wait but NOT the
+ * `force` (the press on play, a song boundary, an item change) skips the interval wait but NOT the
  * minimum: forcing a 2-sat run across five recipients is strictly worse than
  * carrying it to the next session, which `bmb:stream_pending` exists to allow.
  */
@@ -931,13 +931,13 @@ export const STREAM_OWNER_SILENT_MS = 90_000;
 /**
  * May this page take the balance, at a press? Not while another page still adds to it: that
  * page will send it. Not when another ACCOUNT heard it: the wallet here is not theirs. The
- * age rule is `isStaleLedger`, but not for a balance of this same page load, which never
- * left memory before and did not age either.
+ * age rule is `isStaleLedger`, but not for the item in this page's player (`playerKey`) that
+ * this same page load heard: that one never left memory before, and did not age either.
  */
-export function balanceWaits(b: StreamBalance, who: { tab: string; npub: string | null; nowMs: number }): boolean {
+export function balanceWaits(b: StreamBalance, who: { tab: string; npub: string | null; nowMs: number; playerKey: string | null }): boolean {
   if (b.npub && b.npub !== who.npub) return false;
   if (b.open && who.nowMs - b.savedMs <= STREAM_OWNER_SILENT_MS) return false;
-  return b.tab === who.tab || !isStaleLedger(b, who.nowMs);
+  return (b.tab === who.tab && b.key === who.playerKey) || !isStaleLedger(b, who.nowMs);
 }
 
 /** The balances of ONE item as one: two tabs, or a refused payment beside what waits. The
