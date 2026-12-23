@@ -4,6 +4,7 @@ import { useEffect, type RefObject } from 'react';
 import { useApp, clipHolds, type ClipPlay } from '@/lib/store';
 import { forgetPosition, recordPosition } from '@/lib/resume-position';
 import type { Episode, Podcast } from '@/lib/types';
+import { epKey } from '@/lib/util';
 
 /** While playing, write again once the position has moved this far. */
 const WRITE_EVERY_SEC = 10;
@@ -13,9 +14,9 @@ interface Args {
   video: RefObject<HTMLVideoElement | null>;
   /** Whether the video element is the active one. */
   isVideoRef: RefObject<boolean>;
-  /** True while a downloaded source is resolving — the element's clock is
-   *  the PREVIOUS episode's, so no position may be written. */
-  pendingLocalSrc: RefObject<boolean>;
+  /** The item whose source the element holds. While the next one's is on its way (a
+   *  download being read, a list that just moved on) its clock is not `current`'s place. */
+  sourced: RefObject<{ key: string } | null>;
 }
 
 type Item = { episode: Episode; podcast: Podcast };
@@ -39,11 +40,17 @@ type Item = { episode: Episode; podcast: Podcast };
  *
  * Writes happen on: an episode change, a pause (which includes `ended` — the
  * element's `ended` flag then deletes the entry), every
- * WRITE_EVERY_SEC of movement (a scrub included), and the page going hidden.
+ * WRITE_EVERY_SEC of movement (a scrub included), the element's own `pause`, and the page
+ * going hidden.
  * `visibilitychange` as well as `pagehide`, because iOS kills a backgrounded
  * home-screen app without firing `pagehide`.
+ *
+ * **The place at a pause is the ELEMENT's clock, when it is ahead of the store's**
+ * (`newest`). Sound can go on while the page's JavaScript sleeps, and then the first thing
+ * the page does is that pause, with a store that stopped minutes ago. Only ahead: an
+ * element that loads again, or lost its buffer, reads less than the place.
  */
-export function useResumePosition({ audio, video, isVideoRef, pendingLocalSrc }: Args): void {
+export function useResumePosition({ audio, video, isVideoRef, sourced }: Args): void {
   useEffect(() => {
     const media = () => (isVideoRef.current ? video.current : audio.current);
     let lastWritten = NaN;
@@ -60,16 +67,20 @@ export function useResumePosition({ audio, video, isVideoRef, pendingLocalSrc }:
       lastWritten = t;
     };
 
+    /** The element's clock when it plays THIS item, else NaN. */
+    const clockOf = (item: Item) => (sourced.current?.key === epKey(item.episode) ? media()?.currentTime ?? NaN : NaN);
+    const newest = (item: Item, t: number) => { const c = clockOf(item); return c > t ? c : t; };
+
     const unsubscribe = useApp.subscribe((s, prev) => {
       if (s.current?.episode.id !== prev.current?.episode.id) {
-        if (prev.current) write(prev.current, prev.positionSec, prev.clip);
+        if (prev.current) write(prev.current, newest(prev.current, prev.positionSec), prev.clip);
         // The new episode's start IS its saved point; nothing to write yet.
         lastWritten = s.positionSec;
         return;
       }
       if (!s.current) return;
       if (prev.isPlaying && !s.isPlaying) {
-        write(s.current, s.positionSec);
+        write(s.current, newest(s.current, s.positionSec));
         return;
       }
       if (s.positionSec !== prev.positionSec
@@ -82,19 +93,29 @@ export function useResumePosition({ audio, video, isVideoRef, pendingLocalSrc }:
     // while a new source loads, which the 15 s floor ignores; fall back to the
     // store's value then.
     const flushNow = () => {
-      if (pendingLocalSrc.current) return;
       const s = useApp.getState();
-      if (!s.current) return;
-      const t = media()?.currentTime;
-      write(s.current, t !== undefined && Number.isFinite(t) && t > 0 ? t : s.positionSec);
+      if (!s.current || sourced.current?.key !== epKey(s.current.episode)) return;
+      const t = clockOf(s.current);
+      write(s.current, t > 0 ? t : s.positionSec);
+    };
+    // The element's own pause, because the store may hear of it 1.5 s later
+    // (`useOutsidePause`) and a phone puts the page to sleep once the sound stops. An end
+    // is not a pause: the store's path above records it.
+    const onPause = (e: Event) => {
+      const el = e.target as HTMLMediaElement;
+      const s = useApp.getState();
+      if (el !== media() || el.ended || !s.current || !(clockOf(s.current) > 0)) return;
+      write(s.current, newest(s.current, s.positionSec));
     };
     const onVisibility = () => { if (document.visibilityState === 'hidden') flushNow(); };
     window.addEventListener('pagehide', flushNow);
+    document.addEventListener('pause', onPause, true);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       unsubscribe();
       window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('pause', onPause, true);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [audio, video, isVideoRef, pendingLocalSrc]);
+  }, [audio, video, isVideoRef, sourced]);
 }
