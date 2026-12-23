@@ -10,13 +10,16 @@ import {
 } from '@/lib/pi';
 import { createBoundedCache } from '@/lib/bounded-cache';
 import { fetchPodpingLiveFeeds, podpingConfigured } from '@/lib/podping-live';
-import { readKnownLiveFeeds } from '@/lib/live-feeds';
+import { HAND_LIVE_FEEDS, readKnownLiveFeeds } from '@/lib/live-feeds';
 import { piCouldNotAskStatus } from '@/lib/pi-error';
 import {
   compareLiveShows, liveItemIsAlwaysOn, liveRosterFeedOrder, mapLimit, mergeLiveOverPi,
   planKnownLiveReads, planLiveRosterReads, FEED_FANOUT, PI_FANOUT,
 } from '@/lib/util';
-import { START_STATIONS, withStations, type OwnStationFeed } from '@/lib/live-stations';
+import { feedStations, MAX_OWN_STATIONS, withStations, type OwnStationFeed } from '@/lib/live-stations';
+import { readStationsForPage, readStationsNow } from '@/lib/live-stations-store';
+import { requireAdmin } from '@/lib/admin-request';
+import { communityStoreConfigured } from '@/lib/community/store';
 import type { Episode, LiveShow, Podcast } from '@/lib/types';
 
 /**
@@ -182,9 +185,6 @@ const MAX_KNOWN_FEEDS = 24;
  */
 const MAX_UNLISTED_STATIONS = 12;
 
-/** How many shows of Chad's own stations (lib/live-stations.ts) one request reads, for their payee. */
-const MAX_OWN_FEEDS = 24;
-
 /** What is known about a show's payee when its feed did not answer. */
 const NOT_READ = { read: false, value: null };
 
@@ -269,8 +269,15 @@ export async function GET(req: Request) {
   const limited = rateLimit(req, 'live-shows', 60);
   if (limited) return limited;
   const { searchParams } = new URL(req.url);
+  // /admin's Stations section: every station the feeds gave, hidden ones too, with his saved
+  // list. For a signed admin only, checked before any feed is read, and never cached.
+  const forAdmin = searchParams.get('stations') === 'all';
 
   return withErrorHandling(async () => {
+    if (forAdmin) {
+      const admin = await requireAdmin(req, null);
+      if (!admin.ok) return admin.response;
+    }
     // The probe, deliberately uncaught. If PI itself is unreachable or rate
     // limiting, `withErrorHandling` turns that into 429/408/500 — never an
     // empty 200, which would tell the page nobody is broadcasting. An empty
@@ -287,7 +294,16 @@ export async function GET(req: Request) {
       },
       podpingLive,
       knownList,
-    ] = await Promise.all([getGlobalLiveItemsDetailed(), fetchPodpingLiveFeeds(), readKnownLiveFeeds()]);
+      saved,
+    ] = await Promise.all([
+      getGlobalLiveItemsDetailed(), fetchPodpingLiveFeeds(), readKnownLiveFeeds(),
+      forAdmin ? readStationsNow() : readStationsForPage(),
+    ]);
+    // `unread`: how many feeds gave no answer, so /admin can say that a station may be missing.
+    const adminAnswer = (rows: LiveShow[], unread = 0) => NextResponse.json(
+      { own: saved.own, decisions: [...saved.decisions], stations: feedStations(rows), unread, store: communityStoreConfigured() },
+      { headers: NO_STORE },
+    );
     // The known-live list never throws either. 'off' is no list on this deploy
     // (no database, or the table not made yet), 'failed' is a list that did not
     // answer in 2 s: either way the answer is exactly what it was before the
@@ -447,21 +463,26 @@ export async function GET(req: Request) {
     );
     const fromKnown = knownAsSeen.filter((f) => fromKnownIds.has(f.id));
     for (const f of fromKnown) seen.add(f.id);
+    const handUrl = new Map(HAND_LIVE_FEEDS.map((f) => [f.id, f.url]));
     const unlistedStations = knownAsSeen
       .filter((f) => f.alwaysOn && !seen.has(f.id))
+      .sort((a, b) => Number(handUrl.has(b.id)) - Number(handUrl.has(a.id)))
       .slice(0, MAX_UNLISTED_STATIONS);
     for (const f of unlistedStations) seen.add(f.id);
+    // A hand-listed show that the list does not hold yet: only the check on www adds it.
+    const fromHand = [...handUrl.keys()].filter((id) => !seen.has(id) && !knownAsSeen.some((f) => f.id === id));
+    for (const id of fromHand) seen.add(id);
     // The shows of Chad's own stations, for their payee. They go through the Podcast Index
     // stage for today's picture, with the saved address behind it, and most are read anyway.
-    const own = START_STATIONS;
+    const { own, decisions } = saved;
     const ownFeeds = new Map(own.flatMap((o) => (o.feed ? [[o.feed.id, o.feed] as const] : [])));
-    const fromOwn = [...ownFeeds.keys()].filter((id) => !seen.has(id)).slice(0, MAX_OWN_FEEDS);
+    const fromOwn = [...ownFeeds.keys()].filter((id) => !seen.has(id)).slice(0, MAX_OWN_STATIONS);
 
     const knownUrl = new Map([...fromAlwaysOn, ...remembered, ...fromKnown, ...unlistedStations].map((f) => [f.id, f]));
     const feedIds = [
       ...fromRoster, ...fromAlwaysOn.map((f) => f.id), ...fromPodping, ...fromFavorites,
       ...remembered.map((f) => f.id), ...fromKnown.map((f) => f.id),
-      ...unlistedStations.map((f) => f.id), ...fromOwn,
+      ...unlistedStations.map((f) => f.id), ...fromHand, ...fromOwn,
     ];
     // Personal the moment one favorited feed was read — see PERSONAL_CACHE.
     // The remembered set is server state, identical for every caller, so it
@@ -469,11 +490,12 @@ export async function GET(req: Request) {
     const personal = fromFavorites.length > 0;
 
     if (!feedIds.length) {
+      if (forAdmin) return adminAnswer([]);
       // PI answered, it genuinely holds nothing live, and the caller named no
       // feeds of their own. That IS an answer, so it is cacheable — unlike
       // every branch where we could not ask.
       return NextResponse.json(
-        { items: withStations([], own, new Map()), unverifiedFeeds: 0, truncated: false, rosterRows, rosterStatus, rosterKept: roster.length, rosterFeeds: 0, podping, podpingFeeds: 0, known, knownFeeds: 0 },
+        { items: withStations([], own, new Map(), decisions), unverifiedFeeds: 0, truncated: false, rosterRows, rosterStatus, rosterKept: roster.length, rosterFeeds: 0, podping, podpingFeeds: 0, known, knownFeeds: 0 },
         { headers: podping === 'failed' ? NO_STORE : LIVE_SHOWS_CACHE },
       );
     }
@@ -508,7 +530,7 @@ export async function GET(req: Request) {
       .map((id) => {
         const known = knownUrl.get(id);
         const pi = piByFeed.get(id);
-        const url = known?.url ?? pi?.url ?? ownFeeds.get(id)?.url ?? podpingUrl.get(id);
+        const url = known?.url ?? pi?.url ?? ownFeeds.get(id)?.url ?? handUrl.get(id) ?? podpingUrl.get(id);
         return url ? { id, url, podcastGuid: known?.podcastGuid ?? pi?.podcastGuid } : null;
       })
       .filter((f): f is { id: number; url: string; podcastGuid: string | undefined } => f !== null);
@@ -605,6 +627,7 @@ export async function GET(req: Request) {
     });
 
     items.sort(compareLiveShows);
+    if (forAdmin) return adminAnswer(items, reads.filter((r) => !r.ok).length);
     // From the copies the reads above just cached. A stale copy (a publisher that is down)
     // is asked again here, so the reads run side by side.
     const ownRead = new Map<number, OwnStationFeed>();
@@ -624,7 +647,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json(
       {
-        items: withStations(items, own, ownRead), unverifiedFeeds, truncated, rosterRows, rosterStatus, rosterKept: roster.length,
+        items: withStations(items, own, ownRead, decisions), unverifiedFeeds, truncated, rosterRows, rosterStatus, rosterKept: roster.length,
         rosterFeeds: rosterIds.length, podping, podpingFeeds: fromPodping.length,
         known, knownFeeds: fromKnown.length, unlistedStations: unlistedStations.length,
       },
