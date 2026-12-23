@@ -29,7 +29,7 @@ import { keepsFirstLoad } from '@/lib/signal-wait';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, isFeedlessStation, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -2792,7 +2792,7 @@ export function Player() {
                 read still in flight stays disabled: it answers within seconds.
                 `openBoost` is never reached without a payee — the modal
                 asserts `value!`. */}
-            <button
+            {!isFeedlessStation(episode) && <button
               onClick={boostShut ? () => setPlayerExpanded(true) : openBoost}
               disabled={!hasValue && !boostShut}
               data-boost-shut={boostShut ? boost.reason : undefined}
@@ -2802,7 +2802,7 @@ export function Player() {
             >
               <BoltIcon />
               <span className="hidden sm:inline">BOOST</span>
-            </button>
+            </button>}
           </div>
         </div>
       </div>

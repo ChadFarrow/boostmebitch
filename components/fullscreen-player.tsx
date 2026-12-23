@@ -75,6 +75,7 @@ import {
   boostGate,
   boostButtonTitle,
   boostClosedLine,
+  isFeedlessStation,
   playsAsTracks,
   transcriptWord,
   showShareUrl,
@@ -1632,7 +1633,10 @@ export function FullscreenPlayer({
   const titleBlock = (withErr = true) => (
     <div>
       <h1 className="font-display text-2xl lg:text-3xl leading-tight">{episode.title}</h1>
-      <p className="text-sm text-muted mt-1.5">{waiting && withErr ? '⋯ waiting for signal' : podcast.title}</p>
+      {/* A station with no feed has one name, not a show and an episode of it. */}
+      {!(isFeedlessStation(episode) && !(waiting && withErr)) && (
+        <p className="text-sm text-muted mt-1.5">{waiting && withErr ? '⋯ waiting for signal' : podcast.title}</p>
+      )}
       {authorLine(podcast.title, podcast.author) && (
         <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
       )}
@@ -1695,7 +1699,8 @@ export function FullscreenPlayer({
     </>
   );
   // BOOST. `layout` is the flex sizing the row it sits in needs.
-  const boostButton = (layout: string) => (
+  const feedless = isFeedlessStation(episode);
+  const boostButton = (layout: string) => feedless ? null : (
     <button
       onClick={onBoost}
       disabled={!hasValue}
@@ -1718,7 +1723,7 @@ export function FullscreenPlayer({
   // cover gives up its height, which is the trade docs/ui.md makes for BOOST.
   const boostReason = (noun: 'Episode' | 'Stream', layout: string) => {
     const line = boostClosedLine(boost, noun);
-    if (!line) return null;
+    if (!line || feedless) return null;
     return (
       <p id={boostReasonId} data-boost-closed={boost.reason} className={`text-xs text-muted leading-snug ${layout}`}>
         {line}

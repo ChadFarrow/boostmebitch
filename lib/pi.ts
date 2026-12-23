@@ -2119,6 +2119,21 @@ export async function getLiveItemsFromRssDetailed(
   return { ok: true, items };
 }
 
+/**
+ * Who a SHOW pays: the channel's own `<podcast:value>`, for a 24-hour station that is no
+ * item of the feed (lib/live-stations.ts). Never a live item's block: a broadcast on the
+ * same stream may pay its guests. Reads the copy the live read just cached. `null` when the
+ * feed names nobody, was not read, or lists other people's items.
+ */
+export async function getShowValueFromRss(rssUrl: string): Promise<ValueBlock | null> {
+  const xml = await fetchLiveFeedXml(rssUrl);
+  if (xml == null) return null;
+  const channelXml = channelSlice(xml);
+  const medium = extractText(channelXml, 'podcast:medium');
+  if (isPlaylistMedium({ medium }) || medium?.toLowerCase() === 'publisher') return null;
+  return parseValueBlock(channelXml);
+}
+
 export async function getLiveItemsFromRss(
   rssUrl: string,
   feedId: number,

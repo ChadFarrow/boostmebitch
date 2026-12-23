@@ -833,6 +833,11 @@ export interface LiveShow {
    * every other row.
    */
   alwaysOn?: boolean;
+  /** Its place in Chad's own list of stations (`OwnStation`, lib/live-stations.ts). Absent
+   *  on a row that only a feed gave. */
+  ownRank?: number;
+  /** An entry of that list he pinned: first on the 24/7 tab, for every visitor. */
+  pinned?: true;
 }
 
 /**
