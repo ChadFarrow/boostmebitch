@@ -3,7 +3,7 @@
 // Railway database that scripts/community-db-copy.mjs made, then copy what came in between.
 //
 //   node scripts/community-db-switch.mjs           alpha first, then beta, www and Buddy
-//   node scripts/community-db-switch.mjs --neon-stopped   the same, when Neon answers no more: no merge
+//   node scripts/community-db-switch.mjs --neon-stopped   the same with no merge: Neon answers no more, or after a new password
 //   node scripts/community-db-switch.mjs --back    all four back to Neon (docs/ops.md says what that loses)
 //
 // ORDER, and why it loses no write. Alpha goes first and is checked; only then the other
@@ -106,7 +106,7 @@ main(async () => {
   const tls = railwayTls(ca);
   const target = keychainGet(KEY_NEW);
   const neon = keychainGet(KEY_OLD);
-  if (!target || !neon) throw new Stop('step A did not run on this Mac (scripts/community-db-copy.mjs). Nothing changed.');
+  if (!target || (!neon && (MERGE || BACK))) throw new Stop('step A did not run on this Mac (scripts/community-db-copy.mjs). Nothing changed.');
   const st = state();
   const save = () => writeFileSync(SWITCH_STATE, JSON.stringify(st), { mode: 0o600 });
 
@@ -116,7 +116,7 @@ main(async () => {
   if (BACK) say('  Playlists, clips, bans and hides that were saved after the move are NOT on Neon. They stay on Railway.');
   else {
     say('  Alpha goes first. The other three go only when alpha answers from Railway.');
-    say(MERGE ? '  After each step, copy the rows that came in on Neon in the meantime. Nothing changes on Neon.' : '  Neon is not read. What was saved there after step A comes later, with step A again.');
+    say(MERGE ? '  After each step, copy the rows that came in on Neon in the meantime. Nothing changes on Neon.' : '  Neon is not read. What was saved there after step A comes later, with step A again (never, when Neon is deleted).');
   }
   say('  It takes about 6 minutes. Do not save a playlist or a clip in that time.');
   say();

@@ -731,7 +731,7 @@ Chad, 2026-12-12: a Podverse-style clipper. The design is `docs/superpowers/spec
   - **The maker**: `<itunes:author>` and `<dc:creator>` are the typed name, the description ends "Clipped by <name>.", and `<podcast:txt purpose="npub">` is the key that signed the save. Not `<podcast:person>`: with no role it means "host". **Every row goes through `publicClip` first**, so "hide my name" leaves no name and no key.
   - **Every typed text goes through `inertText`**: RSS apps read `<description>` as HTML after one decode (so does `sanitizeShowNotes` here), so the XML escape alone let a typed name add a live link and hide the text after it behind an open `<!--` (PR #971).
   - **No `<podcast:value>`, ever**: the feed would name a payee for somebody else's episode.
-- **Tests run on a LOCAL Postgres only** (`docs/testing.md`): the community DB is the one real database that www and beta read. On the real one the table needs `node scripts/community-db-tool.mjs schema`, which only Chad runs (docs/ops.md).
+- **Tests run on a LOCAL Postgres only** (`docs/testing.md`): the community DB is the one real database that www and beta read. On the real one the table needs `npm run community:schema`, which only Chad runs (docs/ops.md).
 
 ### Clips on Nostr (kind 35333, alpha only)
 

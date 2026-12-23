@@ -46,7 +46,7 @@
     "check:feedxml": "node --experimental-strip-types scripts/check-feedxml.mjs",
     "check:feedscan": "node --experimental-strip-types scripts/check-feedscan.mjs",
     "check:cappedbody": "node --experimental-strip-types scripts/check-capped-body.mjs",
-    "community:schema": "psql \"$COMMUNITY_DB_URL\" -f scripts/community-schema.sql",
+    "community:schema": "node scripts/community-db-tool.mjs schema",
     "e2e:communityapi": "node scripts/e2e-community-api.mjs",
     "e2e:clipsapi": "node scripts/e2e-clips-api.mjs",
     "e2e:clips": "node scripts/e2e-clips.mjs",

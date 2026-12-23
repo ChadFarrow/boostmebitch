@@ -252,12 +252,17 @@ try {
   rmSync(keyFile('db'));
   r = run(COPY, 'y\n');
   check('a lost new address: the run stops, the password stays', r.code === 1 && /exists already/.test(r.out) && newDb() === null && (await kept()), r.out);
-  r = run(COPY, 'y\n', { BMB_MOVE_NOW: '2026-12-23T20:00:00Z' }, ['--new-password']);
-  check('--new-password is refused at show time', r.code === 1 && /show time/.test(r.out) && (await kept()), r.out);
-  r = run(COPY, 'n\n', {}, ['--new-password']);
-  check('--new-password says what it costs, and asks', r.code === 1 && /All four sites lose the database/.test(r.out) && (await kept()), r.out);
-  r = run(COPY, 'y\n', {}, ['--new-password']);
-  check('--new-password: a new password, the same data', r.code === 0 && /STEP A OK/.test(r.out) && new URL(newDb()).password !== pw && (await all(newDb())) === before, r.out);
+  writeFileSync(keyFile('db'), held[1]);
+  r = run(TOOL, 'y\n', { BMB_MOVE_NOW: '2026-12-23T20:00:00Z' }, ['password']);
+  check('password: refused at show time', r.code === 1 && /show time/.test(r.out) && (await kept()), r.out);
+  r = run(TOOL, 'n\n', {}, ['password']);
+  check('password: it says what it costs, and asks', r.code === 1 && /All four sites lose the database/.test(r.out) && (await kept()), r.out);
+  await rows(url('railway', 'postgres'), 'alter role boostmebitch_ro rename to ro_gone');
+  r = run(TOOL, 'y\n', {}, ['password']);
+  check('password: a refusal by the server puts the old address back', r.code === 1 && /The sites keep working/.test(r.out) && newDb() === held[1] && (await kept()), r.out);
+  await rows(url('railway', 'postgres'), 'alter role ro_gone rename to boostmebitch_ro');
+  r = run(TOOL, 'y\n', {}, ['password']);
+  check('password: a new one, the same data', r.code === 0 && new URL(newDb()).password !== pw && (await all(newDb())) === before, r.out);
 
   // --- writes on both sides
   const P = (i) => `00000000-0000-4000-8000-00000000000${i}`;
@@ -347,10 +352,15 @@ try {
   r = run(SWITCH, 'y\n');
   check('and forward again', onRailway().length === 4, r.out);
   const oldUrl = newDb();
-  r = run(COPY, 'y\n', {}, ['--new-password']);
-  check('a new password after the move says to run the switch', /NOW RUN: node scripts\/community-db-switch\.mjs/.test(r.out) && newDb() !== oldUrl, r.out);
+  rmSync(keyFile('neon')); // as after the end of the Neon project
+  r = run(TOOL, 'y\n', {}, ['password']);
+  check('a new password after the move says to run the switch', r.code === 0 && /NOW RUN: node scripts\/community-db-switch\.mjs --neon-stopped/.test(r.out) && newDb() !== oldUrl, r.out);
   r = run(SWITCH, 'y\n');
+  check('with no Neon address, a plain switch stops before any site', r.code === 1 && /Nothing changed/.test(r.out), r.out);
+  r = run(SWITCH, 'y\n', {}, ['--neon-stopped']);
   check('and the switch sends it to all four', all4.every((n) => vstate().live[n].env.COMMUNITY_DB_URL.startsWith(newDb())) && !/already moved/.test(r.out) && all4.every((n) => new RegExp(`${n}: OK`).test(r.out)), r.out);
+
+  writeFileSync(keyFile('neon'), `${neon}?sslmode=disable`);
 
   // --- psql and pg_dump on the live database
   r = run(TOOL, 'n\n', {}, ['schema']);
@@ -358,6 +368,15 @@ try {
   await rows(newDb(), 'alter table community_playlists drop column maker_ln');
   r = run(TOOL, 'y\n', {}, ['schema']);
   check('schema: applied, over checked TLS', r.code === 0 && (await rows(newDb(), `select 1 from information_schema.columns where table_name = 'community_playlists' and column_name = 'maker_ln'`)).length === 1, r.out);
+  await rows(url('neon', 'postgres'), 'create database fresh');
+  await rows(url('neon', 'fresh'), 'create view community_playlists as select 1 as x');
+  r = run(TOOL, '', { COMMUNITY_DB_URL: url('neon', 'fresh') }, ['schema']);
+  check('schema: a failure names the line and the code only', r.code === 1 && /psql failed \(exit 3, line \d+: \w{5}\)/.test(r.out), r.out);
+  await rows(url('neon', 'fresh'), 'drop view community_playlists');
+  r = run(TOOL, '', { COMMUNITY_DB_URL: url('neon', 'fresh') }, ['schema']);
+  check('schema: a local database, with no question', r.code === 0 && /the local database/.test(r.out) && (await rows(url('neon', 'fresh'), `select to_regclass('community_playlists') as t`))[0].t !== null, r.out);
+  r = run(TOOL, 'y\n', { COMMUNITY_DB_URL: 'postgresql://u:secretpw@db.example.com/x' }, ['schema']);
+  check('schema: any other address is refused', r.code === 2 && !r.out.includes('secretpw'), r.out);
   r = run(TOOL, '', {}, ['backup']);
   const dumps = readdirSync(join(DIR, 'state/backup')).map((f) => join(DIR, 'state/backup', f));
   check('backup: one file, mode 600, with the tables', r.code === 0 && dumps.length === 1 && (statSync(dumps[0]).mode & 0o777) === 0o600 && /TABLE DATA public community_playlists/.test(sh(join(BIN, 'pg_restore'), ['-l', dumps[0]])), r.out);

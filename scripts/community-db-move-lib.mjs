@@ -197,7 +197,16 @@ export function keychainPut(service, comment, value) {
 }
 
 /** The server's admin address, from Railway to this process and nowhere else. */
-export function railwayAdminUrl() {
+export async function railwayAdminUrl() {
+  const url = fromRailway();
+  if (url) return url;
+  say('  The railway command gave no address (is it logged in?).');
+  const typed = urlIn(await askHidden('Paste DATABASE_PUBLIC_URL (Railway > project Postgres > Postgres > Variables). It does not show: '));
+  if (!typed) throw new Stop('no Railway address. Nothing changed on Railway. Run this again.');
+  return typed;
+}
+
+function fromRailway() {
   const cwd = mkdtempSync(join(tmpdir(), 'bmb-move-'));
   try {
     const r = spawnSync(RAILWAY, ['variable', 'list', '-p', RAILWAY_PROJECT, '-s', RAILWAY_SERVICE, '-e', 'production', '--json'], { cwd, encoding: 'utf8', maxBuffer: 1 << 24 });
@@ -230,16 +239,17 @@ export function urlFor(adminUrl, password) {
 
 /**
  * Makes the role and the database, or finishes a half-made pair. Touches no other database.
- * An existing role gets a new password only with `replace`: the live sites may be using it.
+ * An existing role gets a new password only with `replace` (community-db-tool.mjs password):
+ * the live sites may be using it.
  */
-export async function makeDatabase(admin, verifier, replace) {
+export async function makeDatabase(admin, verifier, replace = false) {
   // The StableKraft server, and no other one, has the read-only role of lib/playlist-db.ts.
   const known = await admin.query(`select 1 from pg_roles where rolname = 'boostmebitch_ro'`);
   if (!known.rowCount) throw new Stop('this is not the StableKraft server (no role boostmebitch_ro). Nothing changed.');
   const role = await admin.query('select rolsuper from pg_roles where rolname = $1', [ROLE]);
   if (role.rows[0]?.rolsuper) throw new Stop(`the role ${ROLE} is a superuser. Nothing changed.`);
   if (role.rowCount && !replace) {
-    throw new Stop(`the role ${ROLE} exists already, and its address is not in the Keychain. Nothing changed. A new password (--new-password) cuts off every site that uses the role, until community-db-switch.mjs has run. Tell the agent.`);
+    throw new Stop(`the role ${ROLE} exists already, and its address is not in the Keychain. Nothing changed. Tell the agent (a new password cuts off the live sites: community-db-tool.mjs password).`);
   }
   const attrs = `login nosuperuser nocreatedb nocreaterole noreplication nobypassrls connection limit ${CONNECTION_LIMIT} password '${verifier}'`;
   await admin.query(`${role.rowCount ? 'alter' : 'create'} role ${ROLE} ${attrs}`);
