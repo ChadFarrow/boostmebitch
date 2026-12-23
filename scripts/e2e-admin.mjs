@@ -34,7 +34,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { STREAM_PENDING, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { LOCAL_SOCKETS } from './local-sockets.mjs';
 
@@ -283,9 +283,11 @@ t.ok('and the player plays on from there', await moves());
 
 // A payment that fails. The saved ledger is moved to one second before its next payout;
 // with no wallet that payout fails, and the engine keeps the failure.
-const pending = await js(`localStorage.getItem('bmb:stream_pending')`);
+const pending = await js(`JSON.stringify(${STREAM_PENDING})`);
 await go('/privacy');
-await js(`(() => { const l = JSON.parse(${JSON.stringify(pending)}); l.billedMs = 599000; localStorage.setItem('bmb:stream_pending', JSON.stringify(l)); return 1; })()`);
+await js(`(() => { const l = JSON.parse(${JSON.stringify(pending)}); l.billedMs = 599000; delete l.open;
+  Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).forEach((k) => localStorage.removeItem(k));
+  localStorage.setItem('bmb:stream_pending:e2e', JSON.stringify(l)); return 1; })()`);
 await go('/');
 await until(seen('[data-mini-player]'), 20000);
 await js(`[...document.querySelectorAll('[data-mini-player] button')].find((x) => /^play/i.test(x.getAttribute('aria-label') ?? ''))?.click(); 1`);
