@@ -5,8 +5,9 @@ import { COMMUNITY_FEED_ORIGIN } from '../curated-playlists';
 // /feeds/publishers/<npub>.xml), and the drop that every write runs BEFORE it announces
 // itself (docs/feeds.md, "The CDN copy of a feed").
 //
-// WHY THERE IS A COPY. Every feed read used to be a database read, and the database is a
-// Neon compute that sleeps 5 minutes after its last query. Two podcast-app pollers read
+// WHY THERE IS A COPY. Every feed read used to be a database read, and the database was a
+// Neon compute that slept 5 minutes after its last query (until December 2026; now it is on
+// Railway, where the copy keeps feeds fast, and up while the database is not). Two podcast-app pollers read
 // one playlist feed every 15 minutes, about 3 minutes apart, so the compute almost never
 // slept: 2026-12-16, 83% awake, and the free month's 100 CU-hours 81% used by the 16th.
 // With this copy a feed read reaches the function (and the database) only after a write,
@@ -21,8 +22,7 @@ import { COMMUNITY_FEED_ORIGIN } from '../curated-playlists';
 //
 // ONE TAG FOR EVERY FEED. Writes are a few a day, and one tag cannot miss a feed a write
 // changed: the owner's publisher feed, a ban that deleted several playlists. The cost of a
-// drop is one cold read per feed that is read again, most of them while the write itself
-// still keeps the compute awake.
+// drop is one cold read per feed that is read again.
 
 /** The `Vercel-Cache-Tag` on every community feed answer. */
 export const COMMUNITY_FEEDS_CDN_TAG = 'community-feeds';

@@ -1,9 +1,9 @@
 // check:feeddrop — every community-playlist write drops the feeds' CDN copy BEFORE it
 // announces itself (lib/community/feed-cdn.ts; docs/feeds.md, "The CDN copy of a feed").
 //
-// WHY. Since 2026-12-16 Vercel's CDN keeps each community feed for a day, so the Neon
-// compute can sleep (every feed read used to be a database read; it was awake 83% of the
-// time). That copy is safe only because each write awaits `dropCommunityFeedCopies()`
+// WHY. Since 2026-12-16 Vercel's CDN keeps each community feed for a day, so a feed
+// read is no database read (on Neon, until December 2026, those reads kept the compute
+// awake 83% of the time). That copy is safe only because each write awaits `dropCommunityFeedCopies()`
 // after its database write and before `notifyPodcastIndexAfter` / `requestPlaylistArchiveAfter`:
 // those pings wake Podcast Index, podping readers and the GitHub copy, and they must read
 // the feed the write made. Before 2026-11-19 the feeds were CDN-cached with no drop, and a

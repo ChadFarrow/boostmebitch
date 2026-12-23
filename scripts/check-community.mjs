@@ -20,6 +20,7 @@ import {
 import { readFileSync } from 'node:fs';
 import { textHoldsSecret, looksLikeSecretKey } from '../lib/nostr/npub-input.ts';
 import { cleanText } from '../lib/community/clean-text.ts';
+import { communityDbSsl } from '../lib/community/db-tls.ts';
 import {
   escapeXml, communityFeedGuid, buildPlaylistFeedXml, FEED_TEMPLATE_UPDATED_AT, buildPublisherFeedXml, PLAYLIST_MAKER_REL,
 } from '../lib/community/feed-doc.ts';
@@ -45,6 +46,7 @@ for (const [f, opts] of [
   ['lib/curated-playlists.ts', undefined],
   ['lib/community/rules.ts', undefined],
   ['lib/community/clean-text.ts', { allowBare: true }],
+  ['lib/community/db-tls.ts', undefined],
   ['lib/community/cover-compose.ts', { allowBare: true }],
 ]) {
   const p = importFreeProblems(f, opts);
@@ -1145,6 +1147,32 @@ check('escapeXml', escapeXml(`&<>"'`) === '&amp;&lt;&gt;&quot;&apos;');
     if (v.alsoNaive) check('local target: ' + v.kind + ' (naive agrees)', n === v.want);
     else check('local target: ' + v.kind + ' fails against naive (can fail)', n !== v.want);
   }
+}
+
+// communityDbSsl: a hosted database is never reached without checked TLS (lib/community/db-tls.ts).
+// Replayed against naive(), what the store shipped: no CA, no TLS, whatever the host.
+{
+  console.log('\ncommunityDbSsl');
+  const naive = (_url, ca) => (ca ? { ca } : undefined);
+  const kind = (s) => (s === undefined ? 'none' : s === true ? 'public CAs' : `ca:${s.ca}`);
+  const vectors = [
+    { name: 'the local test store needs no TLS', args: ['postgres://postgres:test@localhost:54329/postgres'], want: 'none', alsoNaive: true },
+    { name: '127.0.0.1 needs no TLS', args: ['postgresql://u:p@127.0.0.1:5432/db'], want: 'none', alsoNaive: true },
+    { name: '[::1] needs no TLS', args: ['postgresql://u:p@[::1]:5432/db'], want: 'none', alsoNaive: true },
+    { name: 'a hosted database with its CA', args: ['postgresql://u:p@x.proxy.rlwy.net:1/db', ' a\\nb '], want: 'ca:a\nb' },
+    { name: 'a hosted database with NO CA is checked, never clear text', args: ['postgresql://u:p@x.proxy.rlwy.net:1/db'], want: 'public CAs' },
+    { name: 'an empty CA is no CA', args: ['postgresql://u:p@x.proxy.rlwy.net:1/db', ' '], want: 'public CAs' },
+    { name: 'a name that starts with localhost is hosted', args: ['postgresql://u:p@localhost.example.com/db'], want: 'public CAs' },
+    { name: 'an address that does not parse is hosted', args: ['nonsense'], want: 'public CAs' },
+  ];
+  for (const v of vectors) {
+    check('db tls: ' + v.name, kind(communityDbSsl(...v.args)) === v.want);
+    const n = kind(naive(...v.args));
+    if (v.alsoNaive) check('db tls: ' + v.name + ' (naive agrees)', n === v.want);
+    else check('db tls: ' + v.name + ' fails against naive (can fail)', n !== v.want);
+  }
+  const store = readFileSync(new URL('../lib/community/store.ts', import.meta.url), 'utf8');
+  check('db tls: the store uses it', /ssl: communityDbSsl\(connectionString, process\.env\.COMMUNITY_DB_CA\)/.test(store));
 }
 
 // addSong: the player's "+ PLAYLIST" collects into a local draft. A duplicate pair or a

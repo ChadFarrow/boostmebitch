@@ -6,7 +6,7 @@ import { runLiveFeedsCheck } from '@/lib/live-feeds';
 
 // The 2-hourly check of the known-live list (lib/live-feeds.ts), called by
 // Vercel Cron (vercel.json, `0 */2 * * *`; every 15 minutes until 2026-12-16, when
-// it alone kept the Neon compute awake a third of the time). Both Vercel projects build from
+// it alone kept the database, then on Neon, awake a third of the time). Both Vercel projects build from
 // this repo, so both fire it; the run's atomic claim in the database makes the
 // two one run, and a stranger's GET can at most move a run up — it changes no
 // answer, because the check only reads public feeds and writes bookkeeping. The
@@ -16,7 +16,7 @@ import { runLiveFeedsCheck } from '@/lib/live-feeds';
 // nothing else may run the check.
 //
 // It also sends the late podpings of community playlists that no request sent
-// (`sendOwedPodpings`), here because this run wakes the database anyway.
+// (`sendOwedPodpings`), here because this run uses the database anyway.
 
 export const dynamic = 'force-dynamic';
 // One run reads at most NEW_PER_RUN + CHECK_PER_RUN feeds (lib/live-feeds.ts,

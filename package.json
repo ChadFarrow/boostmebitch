@@ -315,6 +315,7 @@
     "e2e:topblur": "node scripts/e2e-top-blur.mjs",
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",
     "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs",
+    "e2e:dbmove": "node scripts/e2e-community-db-move.mjs",
     "e2e:liveurl": "node scripts/e2e-live-show-url.mjs"
   },
   "dependencies": {

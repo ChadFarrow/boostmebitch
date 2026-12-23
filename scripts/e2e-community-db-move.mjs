@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { relayGuard } from './no-public-relays.mjs';
 import pg from 'pg';
 
 const BIN = process.env.PG_BIN || '/opt/homebrew/opt/postgresql@17/bin';
@@ -22,6 +23,7 @@ const PW = { neon: 'npg_TestNeonSecret1', railway: 'TestRailwaySecret2' };
 const SITES_PORT = 54373;
 const VSTATE = join(DIR, 'vercel.json');
 let failed = 0;
+void relayGuard; // the fence every e2e script loads (check:testfence)
 const check = (name, ok, extra = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ` ${extra}`}`); if (!ok) failed++; };
 const sh = (cmd, args, o = {}) => execFileSync(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], encoding: 'utf8', ...o });
 
@@ -98,15 +100,15 @@ try {
 } finally { fs.rmdirSync(lock); }
 process.exit(code);
 `, { mode: 0o755 });
-  // The four sites: each reads its database with the `pg` settings of lib/community/store.ts.
+  // The four sites: each reads its database with the `pg` settings of lib/community/store.ts, TLS from the real module.
   writeFileSync(join(DIR, 'sites.mjs'), `
 import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { createRequire } from 'node:module';
+import { communityDbSsl } from ${JSON.stringify(join(ROOT, 'lib/community/db-tls.ts'))};
 const { Pool } = createRequire(${JSON.stringify(join(ROOT, 'package.json'))})('pg'); const pools = {};
 createServer(async (req, res) => {
   const n = req.url.split('/')[1]; const l = JSON.parse(readFileSync(${JSON.stringify(VSTATE)}, 'utf8')).live[n];
   try {
-    const ca = l.env.COMMUNITY_DB_CA?.replace(/\\\\n/g, '\\n').trim();
-    pools[l.id] ??= new Pool({ connectionString: l.env.COMMUNITY_DB_URL, max: 3, idleTimeoutMillis: 10000, ...(ca ? { ssl: { ca, checkServerIdentity: () => undefined } } : {}) });
+    pools[l.id] ??= new Pool({ connectionString: l.env.COMMUNITY_DB_URL, max: 3, idleTimeoutMillis: 10000, ssl: communityDbSsl(l.env.COMMUNITY_DB_URL, l.env.COMMUNITY_DB_CA) });
     pools[l.id].on('error', () => {});
     const r = await pools[l.id].query('select id from community_playlists where deleted_at is null');
     res.end(JSON.stringify({ playlists: r.rows }));
@@ -313,7 +315,9 @@ try {
   check('the one clash from above is still named', r.code === 4 && /changed on both sides/.test(r.out), r.out);
   check('no address in a Vercel command line', !vstate().log.some((l) => /postgres|CERTIFICATE/.test(l)));
   check('each site has its own application_name', all4.every((n) => new URL(vstate().live[n].env.COMMUNITY_DB_URL).searchParams.get('application_name') === `bmb-${n.toLowerCase()}`));
-  check('an app with no certificate setting does not connect by accident under a wrong one', await on(`${newDb()}?sslmode=verify-full`, () => 'in').catch(() => 'refused') === 'refused');
+  const noCa = new pg.Client({ connectionString: newDb(), ssl: true }); // what db-tls.ts gives a hosted database with no CA
+  check('a deploy that lost its certificate setting is refused, not in clear text', /^(UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN)$/.test(await noCa.connect().then(() => 'in', (e) => e.code)));
+  await noCa.end().catch(() => {});
   // The way back. The local source has no TLS, so its sites need sslmode=disable in the address.
   writeFileSync(keyFile('neon'), `${neon}?sslmode=disable`);
   r = run(SWITCH, 'y\n', {}, ['--back']);
