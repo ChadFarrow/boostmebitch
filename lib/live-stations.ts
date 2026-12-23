@@ -168,13 +168,15 @@ export function withStations(
     const mark = { ownRank: i, ...(o.pinned ? { pinned: true as const } : {}) };
     const key = streamKey(o.url);
     const read = o.feed && feeds.get(o.feed.id);
+    // "Nobody to pay" is a claim about the show's feed, so it needs a read of that feed.
+    const unread = o.feed && !read?.read ? { valueUnread: true as const } : {};
     const same = o.feed
       ? out.filter((r) => r.liveStatus === 'live' && r.feedId === o.feed!.id && streamKey(r.enclosureUrl) === key)
       : [];
     if (same.length) {
       // A 24-hour item with no value block of its own pays the show, as the entry would have.
       const twin = same.find((r) => r.alwaysOn);
-      if (twin) out[out.indexOf(twin)] = { ...twin, ...mark, value: twin.value ?? read?.value ?? null };
+      if (twin) out[out.indexOf(twin)] = { ...twin, ...mark, ...(twin.value ? {} : { value: read?.value ?? null, ...unread }) };
       return;
     }
     const showImage = read?.image ?? o.feed?.image;
@@ -184,7 +186,7 @@ export function withStations(
       enclosureUrl: o.url,
       liveStatus: 'live',
       value: read?.value ?? null,
-      ...(o.feed && !read?.read ? { valueUnread: true as const } : {}),
+      ...unread,
       feedId: o.feed?.id ?? 0,
       feedTitle: read?.title ?? o.feed?.title,
       feedImage: showImage,

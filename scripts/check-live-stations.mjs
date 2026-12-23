@@ -86,6 +86,7 @@ is('the show on air on ANOTHER stream: both', withStations([row(946122, 'Video',
   is('that station with no value block of its own pays the show', withStations([st0], [bab], reads)[0].value, value);
   const own = { recipients: [{ address: 'item' }] };
   is('...and with one, its own', withStations([{ ...st0, value: own }], [bab], reads)[0].value, own);
+  is('...and with none and a feed that did not answer: not read', [st0, { ...st0, value: own }].map((r) => withStations([r], [bab], new Map())[0].valueUnread), [true, undefined]);
   const both = withStations([row(946122, 'LIVE! 473', BAB, { alwaysOn: undefined }), st0], [{ ...bab, pinned: true }], reads);
   is('the show on air AND its station on one stream: the station takes the place', both.map((r) => [r.title, r.ownRank, r.pinned]), [['LIVE! 473', undefined, undefined], ['BAB around the clock', 0, true]]);
 }
