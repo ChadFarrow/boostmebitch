@@ -90,7 +90,7 @@ The app runs in the browser. A plain HTTP GET of a page returns the app shell, n
 ## Pages
 
 - [Home and search](${o}/): search Podcast Index, open a show, play.
-- [Live](${o}/live): shows that are live now (\`<podcast:liveItem>\`) and Nostr live streams (kind:30311).
+- [Live](${o}/live): shows that are live now (\`<podcast:liveItem>\`), 24-hour stations (from feeds, and a few the site picked), and Nostr live streams (kind:30311).
 - [Playlists](${o}/playlists): curated and community musicL playlists.
 - [DeMu](${o}/demu): self-hosted music albums, newest first.
 - [Favorites](${o}/favorites): the signed-in person's saved shows and tracks.

@@ -82,7 +82,7 @@
 // APP_URL may also be a deployed site (a Vercel deployment URL, or production):
 // its host is the one Chrome may resolve then, and every rule above still holds.
 
-import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, SEEN_WHATS_NEW, STREAM_PENDING, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const SHOW = 'fafd2bfc-98ac-5010-9fcb-7403abfd420a'; // Two For Tunestr
@@ -604,6 +604,21 @@ if (section(5, 'Chad and Reeds 014 at 7525 s, 100 sats: every field on every leg
       records.filter((r) => groupOf(r) === 'show').reduce((s, r) => s + r.value_msat, 0)], [97000, 3000]);
 }
 
+/** The player's own Pause and Play, not the element's: a pause holds the streamed sats back,
+ *  and the press on play sends them (`e2e:heldsats`). Answers the place it paused at. */
+async function pauseThenPlay() {
+  const shown = (label) => `[...document.querySelectorAll('button[aria-label="${label}"]')].find((b) => b.offsetParent !== null)`;
+  t.ok('the player\'s Pause control is there', await until(`!!(${shown('Pause')})`, 10000));
+  const paidFor = `window.__legs.length + window.__paid.length`;
+  const mark = await js(paidFor);
+  await js(`(${shown('Pause')}).click()`);
+  await wait(2500);
+  t.equal('the pause pays nobody', (await js(paidFor)) - mark, 0);
+  const place = await js(`document.querySelector('audio').currentTime`);
+  await js(`(${shown('Play')}).click()`);
+  return place;
+}
+
 // ---------------------------------------------------------------------------
 if (section(6, 'A streaming settle in the same song window: its BoostBox record names the show\'s feed')) {
   t.ok('the episode page opens with streaming on at 60 sats a minute',
@@ -626,16 +641,12 @@ if (section(6, 'A streaming settle in the same song window: its BoostBox record 
   t.ok('the player sits inside the song window', parked.at >= 7520 && parked.at < 7733, `at ${parked.at} s`);
   const mark = await js('window.__legs.length');
   const boxMark = boostbox.length;
-  await js(`document.querySelector('audio').play().then(() => 1)`);
+  await js(`(document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 1)`);
   await wait(35000);
   const at = await js(`Math.round(document.querySelector('audio')?.currentTime ?? -1)`);
   t.ok('~35 s played, still inside the window', at > 7550 && at < 7733, `at ${at} s`);
-  // The player's own Pause, not the element's: <Player> takes isPlaying from
-  // its controls, and the settle edge is that store value going false.
-  const PAUSE = `[...document.querySelectorAll('button[aria-label="Pause"]')].find((b) => b.offsetParent !== null)`;
-  t.ok('the player\'s Pause control is there', await until(`!!(${PAUSE})`, 10000));
-  await js(`(${PAUSE}).click()`);
-  // The pause is a settle edge: the song's bucket goes out as one sendBoost.
+  await pauseThenPlay();
+  // The press on play is a settle edge: the song's bucket goes out as one sendBoost.
   const end = Date.now() + 60000;
   while (Date.now() < end && boostbox.length === boxMark) await wait(250);
   const keysent = await legsAfter(mark, 20000);
@@ -735,7 +746,7 @@ if (section(8, 'A failed split load is asked again: the song\'s bucket takes ove
   lnurlPays = true; // the show's Lightning-address legs settle against minted invoices
   splitsFailUntil = Date.now() + 10 * 60_000;
   const songBucket = `t:${SONG_FEED}:${SONG_ITEM}`;
-  const pending = async () => JSON.parse(await js(`localStorage.getItem('bmb:stream_pending') || 'null'`) ?? 'null');
+  const pending = () => js(STREAM_PENDING);
   const bucketsNow = async () => Object.fromEntries(Object.entries((await pending())?.buckets ?? {}).filter(([, v]) => v > 0));
   t.ok('the episode page opens with streaming on at 60 sats a minute',
     await open(`${APP}/?podcast=${CANDR}&episode=${encodeURIComponent(CANDR_014)}`, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60', 'e2e:pays_invoices': '1', 'e2e:unpicked': '1' }));
@@ -756,7 +767,7 @@ if (section(8, 'A failed split load is asked again: the song\'s bucket takes ove
   t.ok('the context\'s split load was answered 503', !!firstFail, JSON.stringify(splitsAsked.slice(askedMark)));
   const legMark = await js('window.__legs.length');
   const paidMark = await js('window.__paid.length');
-  await js(`document.querySelector('audio').play().then(() => 1)`);
+  await js(`(document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 1)`);
   // 12 s of play (the ledger persists every 10 s): all of it is the show's.
   await wait(12000);
   const early = await bucketsNow();
@@ -764,7 +775,7 @@ if (section(8, 'A failed split load is asked again: the song\'s bucket takes ove
   // The route comes back. The first retry is 30 s after the failed load.
   splitsFailUntil = 0;
   const backAt = Date.now();
-  const landed = await until(`(() => { const p = JSON.parse(localStorage.getItem('bmb:stream_pending') || 'null'); return !!p && (p.buckets[${JSON.stringify(songBucket)}] ?? 0) > 0; })()`, 50000, 500);
+  const landed = await until(`(() => { const p = ${STREAM_PENDING}; return !!p && (p.buckets[${JSON.stringify(songBucket)}] ?? 0) > 0; })()`, 50000, 500);
   const retried = splitsAsked.filter((a) => a.at >= backAt && !a.failed).length;
   t.ok('the split load is asked again, and answered', retried > 0, JSON.stringify(splitsAsked.slice(askedMark).map((a) => [Math.round((a.at - firstFail.at) / 1000), a.failed])));
   t.ok('...the song\'s bucket accrues from then on', !!landed, JSON.stringify(await bucketsNow()));
@@ -772,7 +783,7 @@ if (section(8, 'A failed split load is asked again: the song\'s bucket takes ove
   t.ok('...about 30 s after the failed load, not before', retryAt - firstFail.at >= 29000 && retryAt - firstFail.at < 45000,
     `${Math.round((retryAt - firstFail.at) / 1000)} s`);
   // Past the song bucket's 10-sat floor, or the pause carries it unpaid.
-  const funded = await until(`(() => { const p = JSON.parse(localStorage.getItem('bmb:stream_pending') || 'null'); return (p?.buckets[${JSON.stringify(songBucket)}] ?? 0) >= 15000; })()`, 45000, 500);
+  const funded = await until(`(() => { const p = ${STREAM_PENDING}; return (p?.buckets[${JSON.stringify(songBucket)}] ?? 0) >= 15000; })()`, 45000, 500);
   t.ok('...and passes its 10-sat floor', !!funded, JSON.stringify(await bucketsNow()));
   const before = await legsAfter(legMark, 1500);
   t.equal('no song leg was paid before its settle edge', before.filter((l) => SONG_NODES[l.b?.name] !== undefined).length, 0);
@@ -783,18 +794,16 @@ if (section(8, 'A failed split load is asked again: the song\'s bucket takes ove
   t.ok('...the show\'s bucket settled at that boundary, to the show\'s Lightning addresses', showPaidAtRetry >= 1,
     `${showPaidAtRetry} invoices paid, ${before.length} keysend legs; buckets ${JSON.stringify(await bucketsNow())}`);
   t.equal('...and nothing of the show\'s is left owed', Math.floor(((await bucketsNow())[''] ?? 0) / 1000) < 10, true);
-  const PAUSE = `[...document.querySelectorAll('button[aria-label="Pause"]')].find((b) => b.offsetParent !== null)`;
-  t.ok('the player\'s Pause control is there', await until(`!!(${PAUSE})`, 10000));
-  await js(`(${PAUSE}).click()`);
+  await pauseThenPlay();
   const keysent = await legsAfter(legMark, 30000);
-  t.equal('the pause pays the song\'s two nodes, by keysend', keysent.map((l) => l.b?.name).sort(), Object.keys(SONG_NODES).sort());
+  t.equal('the press after a pause pays the song\'s two nodes, by keysend', keysent.map((l) => l.b?.name).sort(), Object.keys(SONG_NODES).sort());
   t.equal('...naming the song in remote_*', one(keysent.map((l) => l.b?.remote_item_guid)), [SONG_ITEM]);
   lnurlPays = false;
 }
 
 // ---------------------------------------------------------------------------
 if (section(9, 'Per-track streaming: a pause is not play time')) {
-  const credited = async () => JSON.parse(await js(`localStorage.getItem('bmb:stream_pending') || 'null'`) ?? 'null')?.creditedRun ?? null;
+  const credited = async () => (await js(STREAM_PENDING))?.creditedRun ?? null;
   t.ok('the episode page opens with streaming on at 100 sats a track',
     await open(EPISODE, { 'bmb:stream_on': '1', 'bmb:stream_rate': '60', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '100', 'e2e:unpicked': '1' }));
   const SIGN_IN = `[...document.querySelectorAll('button')].find((b) => /^sign in/i.test(b.textContent.trim()))`;
@@ -825,19 +834,19 @@ if (section(9, 'Per-track streaming: a pause is not play time')) {
   t.ok('still inside the song window, ~10 s of it played', at >= 50 && at < 65, `at ${at} s`);
   t.equal('the song has earned nothing yet', await credited(), null);
   t.equal('...and nothing was paid', (await js('window.__legs.length')) - mark, 0);
-  const earned = await until(`!!JSON.parse(localStorage.getItem('bmb:stream_pending') || 'null')?.creditedRun`, 45000, 500);
+  const earned = await until(`!!${STREAM_PENDING}?.creditedRun`, 45000, 500);
   const earnedAt = await js(`Math.round(document.querySelector('audio')?.currentTime ?? -1)`);
   t.ok('it earns after ~30 s of play', !!earned && earnedAt >= INSIDE_FIRST_WINDOW + 28,
     `at ${earnedAt} s; ${await js(`JSON.stringify(Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('bmb:stream'))))`)}`);
-  await js(`(${shown('Pause')}).click()`);
+  await pauseThenPlay();
   const legs = await legsAfter(mark, 30000);
-  t.equal('the pause pays its 100 sats, once', sumMsat(legs), 100000);
+  t.equal('the press after a pause pays its 100 sats, once', sumMsat(legs), 100000);
 }
 
 // ---------------------------------------------------------------------------
 if (section(10, 'A streaming settle that lost its answer is not sent again')) {
   const shown = (label) => `[...document.querySelectorAll('button[aria-label="${label}"]')].find((b) => b.offsetParent !== null)`;
-  const owedMsat = async () => Object.values(JSON.parse(await js(`localStorage.getItem('bmb:stream_pending') || 'null'`) ?? 'null')?.buckets ?? {}).reduce((n, v) => n + v, 0);
+  const owedMsat = async () => Object.values((await js(STREAM_PENDING))?.buckets ?? {}).reduce((n, v) => n + v, 0);
   const lose = async (error) => {
     t.ok(`streaming at 600 sats a minute, a wallet that answers "${error}"`,
       await open(EPISODE, { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'e2e:keysend_error': error }));
@@ -847,17 +856,21 @@ if (section(10, 'A streaming settle that lost its answer is not sent again')) {
     await until(`(() => { const a = document.querySelector('audio'); return !!a && a.readyState >= 1 && a.duration > ${INSIDE_FIRST_WINDOW}; })()`, 30000);
     await js(`(() => { document.querySelector('audio').currentTime = ${INSIDE_FIRST_WINDOW}; return 1; })()`);
     await wait(7000);
-    await js(`(${shown('Pause')}).click()`);
+    const from = await pauseThenPlay();
+    // The press pays and the song plays on, so what is owed at the end holds the seconds
+    // heard since the press too, at 10 sats each. `again` is what is owed beside those.
     const legs = await legsAfter(mark, 15000);
-    await wait(1000);
-    return { asked: sumMsat(legs), owed: await owedMsat() };
+    await js(`(${shown('Pause')}).click()`);
+    await wait(2000);
+    return { asked: sumMsat(legs), again: (await owedMsat()) - Math.round(((await js(`document.querySelector('audio').currentTime`)) - from) * 10000) };
   };
   const lost = await lose('Payment timed out');
-  t.ok('the pause asked the wallet to pay at least 30 sats', lost.asked >= 30000, `${lost.asked} msat`);
-  t.ok('...and they are not owed again: the wallet may have paid', lost.owed < 10000, `${lost.owed} msat owed`);
+  t.ok('the press asked the wallet to pay at least 30 sats', lost.asked >= 30000, `${lost.asked} msat`);
+  t.ok('...and they are not owed again: the wallet may have paid', lost.again < 15000, `${JSON.stringify(lost)}`);
   const refused = await lose('insufficient balance');
   t.ok('the control: a refusal, for at least 30 sats', refused.asked >= 30000, `${refused.asked} msat`);
-  t.ok('...is owed again: nothing left the wallet', refused.owed >= 30000, `${refused.owed} msat owed`);
+  t.ok('...is owed again: nothing left the wallet', refused.again >= refused.asked - 15000, `${JSON.stringify(refused)}`);
+  console.log(`         (lost ${JSON.stringify(lost)}, refused ${JSON.stringify(refused)})`);
 }
 
 // ---------------------------------------------------------------------------
