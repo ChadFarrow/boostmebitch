@@ -76,20 +76,34 @@ function pipedLine() {
   return piped.next().then((r) => (r.done ? '' : r.value));
 }
 
+/**
+ * `y` or `n`. In a terminal it asks again after anything else: a copied address often ends
+ * in a line break, so the Enter typed after the paste arrives here as an empty answer.
+ */
 export async function ask(question) {
-  process.stdout.write(question);
-  if (!process.stdin.isTTY) { const l = await pipedLine(); say(); return l.trim().toLowerCase(); }
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try { return (await new Promise((r) => { rl.question('', r); })).trim().toLowerCase(); } finally { rl.close(); }
+  if (!process.stdin.isTTY) { process.stdout.write(question); const l = await pipedLine(); say(); return l.trim().toLowerCase(); }
+  for (let q = question; ; q = 'Type y to start, or n to stop: ') {
+    const a = (await rawLine(q, true)).toLowerCase();
+    if (a === 'y' || a === 'yes') return 'y';
+    if (a === 'n' || a === 'no') return 'n';
+  }
 }
 
 /** A line that never shows on the screen. */
 export async function askHidden(question) {
+  if (process.stdin.isTTY) return rawLine(question, false);
+  process.stdout.write(question);
+  const l = await pipedLine();
+  say();
+  return l.trim();
+}
+
+/** A line from the terminal. With `echo`, a typed key shows; a paste (many at once) never does. */
+async function rawLine(question, echo) {
   const { stdin } = process;
   // The echo goes off BEFORE the prompt shows, so a fast paste cannot land in front of it.
-  if (stdin.isTTY) stdin.setRawMode(true);
+  stdin.setRawMode(true);
   process.stdout.write(question);
-  if (!stdin.isTTY) { const l = await pipedLine(); say(); return l.trim(); }
   stdin.resume();
   stdin.setEncoding('utf8');
   try {
@@ -97,9 +111,9 @@ export async function askHidden(question) {
       let buf = '';
       const on = (chunk) => {
         for (const ch of chunk.replace(/\x1b\[20[01]~/g, '')) {
-          if (ch === '\r' || ch === '\n') { stdin.off('data', on); say(); resolve(buf.trim()); return; }
+          if (ch === '\r' || ch === '\n') { if (!buf.trim() && !echo) continue; stdin.off('data', on); say(); resolve(buf.trim()); return; }
           if (ch === '\x03') { stdin.off('data', on); say(); reject(new Stop('you pressed Ctrl-C. Nothing changed.')); return; }
-          if (ch === '\x7f') buf = buf.slice(0, -1); else buf += ch;
+          if (ch === '\x7f') { if (echo && buf) process.stdout.write('\b \b'); buf = buf.slice(0, -1); } else { buf += ch; if (echo && chunk.length === 1) process.stdout.write(ch); }
         }
       };
       stdin.on('data', on);

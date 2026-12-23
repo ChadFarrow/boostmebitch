@@ -31,6 +31,7 @@ main(async () => {
   if (!neon) {
     neon = urlIn(await askHidden('Paste the Neon address (Neon > bmb-community-test > Connect > Copy). It does not show. Then Enter: '));
     if (!neon || !isNeon(neon)) throw new Stop('that is not a Neon address. Nothing changed.');
+    say('  Got the Neon address.');
   }
   if ((await ask('Type y to start: ')) !== 'y') { say('Nothing changed.'); return 1; }
 
