@@ -254,7 +254,7 @@ if (want(4)) {
     t.equal('and it is still paused', await js(`${A}.paused`), true);
     await scrub(SONG);
     t.ok('a seek in while paused reaches 1×', await rateBecomes(1), String(await rate()));
-    await js(`${A}.play()`);
+    await js(`(document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 1)`);
     await wait(800);
     t.equal('it plays on at 1×', await rate(), 1);
   }
