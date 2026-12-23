@@ -10,7 +10,7 @@ import {
 } from '@/lib/pi';
 import { createBoundedCache } from '@/lib/bounded-cache';
 import { fetchPodpingLiveFeeds, podpingConfigured } from '@/lib/podping-live';
-import { readKnownLiveFeeds } from '@/lib/live-feeds';
+import { HAND_LIVE_FEEDS, readKnownLiveFeeds } from '@/lib/live-feeds';
 import { piCouldNotAskStatus } from '@/lib/pi-error';
 import {
   compareLiveShows, liveItemIsAlwaysOn, liveRosterFeedOrder, mapLimit, mergeLiveOverPi,
@@ -462,10 +462,15 @@ export async function GET(req: Request) {
     );
     const fromKnown = knownAsSeen.filter((f) => fromKnownIds.has(f.id));
     for (const f of fromKnown) seen.add(f.id);
+    const handUrl = new Map(HAND_LIVE_FEEDS.map((f) => [f.id, f.url]));
     const unlistedStations = knownAsSeen
       .filter((f) => f.alwaysOn && !seen.has(f.id))
+      .sort((a, b) => Number(handUrl.has(b.id)) - Number(handUrl.has(a.id)))
       .slice(0, MAX_UNLISTED_STATIONS);
     for (const f of unlistedStations) seen.add(f.id);
+    // A hand-listed show that the list does not hold yet: only the check on www adds it.
+    const fromHand = [...handUrl.keys()].filter((id) => !seen.has(id) && !knownAsSeen.some((f) => f.id === id));
+    for (const id of fromHand) seen.add(id);
     // The shows of Chad's own stations, for their payee. They go through the Podcast Index
     // stage for today's picture, with the saved address behind it, and most are read anyway.
     const { own, decisions } = saved;
@@ -476,7 +481,7 @@ export async function GET(req: Request) {
     const feedIds = [
       ...fromRoster, ...fromAlwaysOn.map((f) => f.id), ...fromPodping, ...fromFavorites,
       ...remembered.map((f) => f.id), ...fromKnown.map((f) => f.id),
-      ...unlistedStations.map((f) => f.id), ...fromOwn,
+      ...unlistedStations.map((f) => f.id), ...fromHand, ...fromOwn,
     ];
     // Personal the moment one favorited feed was read — see PERSONAL_CACHE.
     // The remembered set is server state, identical for every caller, so it
@@ -524,7 +529,7 @@ export async function GET(req: Request) {
       .map((id) => {
         const known = knownUrl.get(id);
         const pi = piByFeed.get(id);
-        const url = known?.url ?? pi?.url ?? ownFeeds.get(id)?.url ?? podpingUrl.get(id);
+        const url = known?.url ?? pi?.url ?? ownFeeds.get(id)?.url ?? handUrl.get(id) ?? podpingUrl.get(id);
         return url ? { id, url, podcastGuid: known?.podcastGuid ?? pi?.podcastGuid } : null;
       })
       .filter((f): f is { id: number; url: string; podcastGuid: string | undefined } => f !== null);
