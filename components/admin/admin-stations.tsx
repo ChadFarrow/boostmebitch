@@ -6,8 +6,8 @@ import { useApp } from '@/lib/store';
 import { signedFetch } from '@/lib/community/client';
 import { adminHref } from '@/lib/admin-sections';
 import { canPlayNativeHlsAudio, carriesV4V, httpUrl, isHlsUrl, isPlaylistMedium } from '@/lib/util';
-import { looksLikeSecretKey } from '@/lib/nostr/npub-input';
-import { MAX_OWN_STATIONS, type FeedStation, type OwnStation, type StationDecision } from '@/lib/live-stations';
+import { textHoldsSecret } from '@/lib/nostr/npub-input';
+import { MAX_OWN_STATIONS, stationNameOf, streamKey, type FeedStation, type OwnStation, type StationDecision } from '@/lib/live-stations';
 import type { Podcast } from '@/lib/types';
 import { ModalShell } from '@/components/modal-shell';
 import { XBox, signError } from '@/components/admin-demu-generators';
@@ -23,10 +23,15 @@ interface Saved {
 }
 interface List extends Saved {
   stations: FeedStation[];
+  /** Feeds that did not answer this read. */
+  unread: number;
   /** A database is set: a change can be saved. */
   store: boolean;
 }
 type Load = { s: 'loading' } | { s: 'forbidden' } | { s: 'error'; why: string } | { s: 'ok'; list: List };
+
+/** The button that opens the form for an entry, or for a new one. */
+const opens = (id: string) => `[data-opens-form="${CSS.escape(id)}"]`;
 
 function readSaved(j: unknown): Saved | null {
   const a = j as { own?: unknown; decisions?: unknown } | null;
@@ -52,6 +57,7 @@ export function AdminStations() {
   const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<OwnStation | null>(null);
   const test = useStreamTest();
+  const stopTest = test.stop;
   // A ref, so the dev build's second effect run (StrictMode) does not sign twice.
   const started = useRef<string | null>(null);
 
@@ -59,19 +65,20 @@ export function AdminStations() {
     setLoaded({ pubkey: pk, load: { s: 'loading' } });
     setNote(null);
     setEditing(null);
+    stopTest(); // its STOP button goes with the form or the list
     let next: Load;
     try {
       const r = await signedFetch('/api/live-shows', 'GET', undefined, { query: '?stations=all' });
-      const j = r.ok ? ((await r.json()) as { stations?: FeedStation[]; store?: boolean }) : null;
+      const j = r.ok ? ((await r.json()) as { stations?: FeedStation[]; unread?: number; store?: boolean }) : null;
       const saved = readSaved(j);
       next = r.status === 403 ? { s: 'forbidden' }
-        : j && saved && Array.isArray(j.stations) ? { s: 'ok', list: { ...saved, stations: j.stations, store: j.store === true } }
+        : j && saved && Array.isArray(j.stations) ? { s: 'ok', list: { ...saved, stations: j.stations, unread: Number(j.unread) || 0, store: j.store === true } }
         : { s: 'error', why: 'Could not load the stations.' };
     } catch (e) {
       next = { s: 'error', why: signError(e, 'Could not load the stations.') };
     }
     setLoaded({ pubkey: pk, load: next });
-  }, []);
+  }, [stopTest]);
 
   useEffect(() => {
     if (!pubkey || started.current === pubkey) return;
@@ -79,12 +86,14 @@ export function AdminStations() {
     void show(pubkey);
   }, [pubkey, show]);
 
-  // The form's opener, once it is drawn again and can take the focus.
-  const opener = useRef<string | null>(null);
+  // Where the keyboard goes back to, once a change has drawn the list again: the form's
+  // opener, or the X box, which moved to the other list. A removed row leaves ADD A STATION.
+  const focusNext = useRef<string | null>(null);
   useEffect(() => {
-    if (!opener.current || editing || saving) return;
-    document.querySelector<HTMLElement>(`[data-opens-form="${CSS.escape(opener.current)}"]`)?.focus();
-    opener.current = null;
+    if (!focusNext.current || editing || saving) return;
+    const el = document.querySelector<HTMLElement>(focusNext.current) ?? document.querySelector<HTMLElement>(opens('new'));
+    el?.focus({ preventScroll: true });
+    focusNext.current = null;
   }, [editing, saving]);
 
   if (!pubkey) return null;
@@ -114,13 +123,13 @@ export function AdminStations() {
       setSaving(null);
     }
   }
-  // The form replaced the button that opened it, so the keyboard goes back there.
   const closeForm = () => {
-    opener.current = editing;
+    focusNext.current = editing && opens(editing);
     test.stop();
     setEditing(null);
   };
-  const press = async (what: string, body: object, done: string) => {
+  const press = async (what: string, body: object, done: string, focus: string) => {
+    focusNext.current = focus;
     const why = await change(what, body, done);
     if (why) setNote({ text: why, bad: true });
   };
@@ -130,7 +139,7 @@ export function AdminStations() {
       <h2 id="admin-stations-head" className="sr-only">Stations</h2>
       <p className="max-w-xl text-sm leading-relaxed text-bone/80">
         The 24/7 tab of /live. Each change saves at once, and your signer asks each time. The tab
-        follows within about two minutes; Boost Me Buddy can need two hours.
+        of this site follows within about two minutes. Our other sites can need two hours.
       </p>
 
       {load.s === 'loading' && <p className="mt-3 text-sm text-muted" role="status">Loading…</p>}
@@ -150,6 +159,7 @@ export function AdminStations() {
             station={s}
             test={test}
             busy={saving === 'form'}
+            wait={saving !== null}
             onCancel={closeForm}
             onSave={async (body) => {
               const why = await change('form', { action: 'save', id: s?.id, ...body }, s ? 'Changed.' : 'Added.');
@@ -180,12 +190,12 @@ export function AdminStations() {
                         {s.name}
                         {s.pinned && <span className="stamp ml-2 text-bolt">PINNED</span>}
                       </p>
-                      <p className="break-words text-xs text-muted">{s.feed ? `Show: ${s.feed.title ?? `feed ${s.feed.id}`}. A boost goes to it.` : 'No show, so no BOOST.'}</p>
+                      <p className="break-words text-xs text-muted">{s.feed ? `Show: ${s.feed.title ?? `feed ${s.feed.id}`}. BOOST pays who its feed names, if anyone.` : 'No show, so no BOOST.'}</p>
                       <p className="break-all font-mono text-[11px] text-muted">{s.url}</p>
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <TestButton test={test} url={s.url} name={s.name} />
-                        <button type="button" className="btn-mini min-h-9" disabled={off} data-opens-form={s.id} aria-label={`Change ${s.name}`} onClick={() => { test.stop(); setNote(null); setEditing(s.id); }}>CHANGE</button>
-                        <button type="button" className="btn-mini min-h-9" disabled={off} aria-label={`Remove ${s.name}`} onClick={() => setRemoving(s)}>REMOVE</button>
+                        <button type="button" className="btn-mini min-h-9" disabled={off || editing !== null} data-opens-form={s.id} aria-label={`Change ${s.name}`} onClick={() => { test.stop(); setNote(null); setEditing(s.id); }}>CHANGE</button>
+                        <button type="button" className="btn-mini min-h-9" disabled={off} data-remove="" aria-label={`Remove ${s.name}`} onClick={() => setRemoving(s)}>REMOVE</button>
                       </div>
                       <TestLine test={test} url={s.url} />
                     </>
@@ -210,7 +220,7 @@ export function AdminStations() {
               list={list}
               saving={saving}
               off={off}
-              onToggle={(key, title, hidden) => void press(key, { action: 'feed', key, title, hidden }, hidden ? 'Hidden.' : 'Shown.')}
+              onToggle={(key, title, hidden) => void press(key, { action: 'feed', key, title, hidden }, hidden ? 'Hidden.' : 'Shown.', `[data-feed-station="${CSS.escape(key)}"] [role=checkbox]`)}
             />
           </>
         );
@@ -225,7 +235,7 @@ export function AdminStations() {
               <button
                 type="button"
                 className="btn-bolt btn-compact"
-                onClick={() => { setRemoving(null); test.stop(); void press(removing.id, { action: 'remove', id: removing.id }, 'Removed.'); }}
+                onClick={() => { setRemoving(null); test.stop(); void press(removing.id, { action: 'remove', id: removing.id }, 'Removed.', `[data-station="${CSS.escape(removing.id)}"] [data-remove]`); }}
               >
                 REMOVE
               </button>
@@ -244,10 +254,14 @@ function FeedStations({ list, saving, off, onToggle }: {
   off: boolean;
   onToggle: (key: string, title: string, hidden: boolean) => void;
 }) {
+  const ownKeys = new Set(list.own.map((s) => `${s.feed?.id}|${streamKey(s.url)}`));
   const rows = list.stations.map((s) => {
     const choice = list.decisions.get(s.key);
     const hidden = choice?.hidden ?? s.reason !== null;
-    return { ...s, hidden, why: choice ? (hidden ? 'You hid it' : 'You show it') : s.reason };
+    return { ...s, hidden, why: [
+      choice ? (hidden ? 'You hid it' : 'You show it') : s.reason,
+      hidden && ownKeys.has(s.key) && 'still on the tab, because it is in your list',
+    ].filter(Boolean).join(', ') };
   });
   const listed = new Set(rows.map((r) => r.key));
   const gone = [...list.decisions].filter(([key]) => !listed.has(key));
@@ -278,6 +292,7 @@ function FeedStations({ list, saving, off, onToggle }: {
       <p className="mt-1 max-w-xl text-sm text-muted">
         What the feeds list now. A red X hides a station from {TAB}. A show that is on air is never hidden.
       </p>
+      {list.unread > 0 && <p className="mt-1 text-sm text-muted">{list.unread} {list.unread === 1 ? 'feed' : 'feeds'} did not answer now, so a station can be missing here.</p>}
       {rows.length === 0 && <p className="mt-2 text-sm text-muted">No feed lists a station now.</p>}
       {part('Hidden', draw(true))}
       {part('Shown', draw(false))}
@@ -290,10 +305,12 @@ function FeedStations({ list, saving, off, onToggle }: {
 
 interface Pick { id: number; title: string; author?: string; pays: boolean | null }
 
-function StationForm({ station, test, busy, onSave, onCancel }: {
+function StationForm({ station, test, busy, wait, onSave, onCancel }: {
   station?: OwnStation;
   test: StreamTest;
   busy: boolean;
+  /** Another change is on its way. */
+  wait: boolean;
   onSave: (body: { name: string; url: string; image: string; pinned: boolean; feedId: number | null }) => Promise<string | null>;
   onCancel: () => void;
 }) {
@@ -306,11 +323,11 @@ function StationForm({ station, test, busy, onSave, onCancel }: {
   const [error, setError] = useState<string | null>(null);
 
   // A key pasted here would go to the server and onto a public page.
-  const secret = [url, name, image].some(looksLikeSecretKey);
+  const secret = [url, name, image].some(textHoldsSecret);
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (busy || secret) return;
+    if (wait || secret) return;
     setError(await onSave({ url: url.trim(), name: name.trim(), image: image.trim(), pinned, feedId: pick?.id ?? null }));
   }
 
@@ -339,12 +356,12 @@ function StationForm({ station, test, busy, onSave, onCancel }: {
       <h3 className="text-sm font-semibold text-bone">{station ? `Change ${station.name}` : 'Add a station'}</h3>
       <form className="mt-3 flex flex-col gap-4" onSubmit={(e) => void save(e)}>
         <div>
-          {field('url', 'Stream address', 'The address of the sound itself, not of a web page.', url, (v) => { test.stop(); setUrl(v); }, { inputMode: 'url', maxLength: 600, required: true, placeholder: 'https://', autoFocus: true })}
+          {field('url', 'Stream address', /^http:/i.test(url.trim()) ? 'Many browsers do not play http:// here. Try https://, and press PLAY.' : 'The address of the sound itself, not of a web page.', url, (v) => { test.stop(); setUrl(v); }, { inputMode: 'url', maxLength: 600, required: true, placeholder: 'https://', autoFocus: true })}
           <div className="mt-2"><TestButton test={test} url={secret ? '' : url.trim()} name="this address" /></div>
           <TestLine test={test} url={url.trim()} />
         </div>
         <ShowPicker pick={pick} onPick={(p) => { setPick(p); setError(null); }} />
-        {field('name', 'Name', pick ? `Empty: "${pick.title} 24/7".` : 'What the card says.', name, setName, { maxLength: 100, autoCapitalize: 'words' })}
+        {field('name', 'Name', pick ? `Empty: "${stationNameOf(pick.title)}".` : 'What the card says.', name, setName, { maxLength: 100, autoCapitalize: 'words' })}
         {field('image', 'Picture address', pick ? 'Empty: the picture of the show.' : 'Empty: a plain letter.', image, setImage, { inputMode: 'url', maxLength: 600, placeholder: 'https://' })}
         <label className="flex min-h-11 cursor-pointer items-center gap-2 self-start text-sm sm:min-h-6">
           <input type="checkbox" className="h-4 w-4 accent-bolt" checked={pinned} onChange={(e) => setPinned(e.target.checked)} />
@@ -352,11 +369,11 @@ function StationForm({ station, test, busy, onSave, onCancel }: {
         </label>
         {(secret || error) && (
           <p className="text-sm text-stop" role="alert">
-            {secret ? 'That is a secret key (nsec). Take it out. Nothing was sent.' : error}
+            {secret ? 'That is a secret key. Take it out. Nothing was sent.' : error}
           </p>
         )}
         <div className="flex gap-2">
-          <button type="submit" className="btn-bolt btn-compact" disabled={busy || secret}>{busy ? 'SAVING…' : 'SAVE'}</button>
+          <button type="submit" className="btn-bolt btn-compact" disabled={wait || secret}>{busy ? 'SAVING…' : 'SAVE'}</button>
           <button type="button" className="btn-ghost btn-compact" disabled={busy} onClick={onCancel}>CANCEL</button>
         </div>
       </form>
@@ -370,7 +387,10 @@ function ShowPicker({ pick, onPick }: { pick: Pick | null; onPick: (p: Pick | nu
   const [q, setQ] = useState('');
   const [found, setFound] = useState<Pick[] | 'asking' | 'failed' | null>(null);
   const asked = useRef(0);
-  const secret = looksLikeSecretKey(q);
+  const secret = textHoldsSecret(q);
+  // A pick or NO SHOW takes its own button away: the keyboard goes to what replaced it.
+  const [moved, setMoved] = useState(false);
+  const choose = (p: Pick | null) => { setMoved(true); onPick(p); };
 
   async function find() {
     if (!q.trim() || secret) return;
@@ -393,8 +413,8 @@ function ShowPicker({ pick, onPick }: { pick: Pick | null; onPick: (p: Pick | nu
       <div data-testid="station-show">
         <p className="text-sm">Show</p>
         <p className="mt-1 break-words text-sm text-bone/80">{pick.title}</p>
-        <p className="text-xs text-muted">{pick.pays === false ? 'Podcast Index lists no value block for it, so BOOST will probably be closed.' : 'A boost goes to this show, as its feed says.'}</p>
-        <button type="button" className="btn-mini mt-2 min-h-9" onClick={() => onPick(null)}>NO SHOW</button>
+        <p className="text-xs text-muted">{pick.pays === false ? 'Podcast Index lists no value block for it, so BOOST will probably be closed.' : 'BOOST pays who its feed names, if anyone.'}</p>
+        <button type="button" className="btn-mini mt-2 min-h-9" autoFocus={moved} onClick={() => choose(null)}>NO SHOW</button>
       </div>
     );
   }
@@ -410,6 +430,7 @@ function ShowPicker({ pick, onPick }: { pick: Pick | null; onPick: (p: Pick | nu
           autoComplete="off"
           placeholder="find a show by name"
           data-field="show"
+          autoFocus={moved}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void find(); } }}
@@ -418,16 +439,17 @@ function ShowPicker({ pick, onPick }: { pick: Pick | null; onPick: (p: Pick | nu
       </div>
       <p className="mt-1 text-xs text-muted">Leave it empty for a station with no show. It then has no BOOST.</p>
       <div role="status" className="text-sm">
-        {secret ? <p className="mt-2 text-stop">That is a secret key (nsec). Take it out. Nothing was sent.</p>
+        {secret ? <p className="mt-2 text-stop">That is a secret key. Take it out. Nothing was sent.</p>
           : found === 'asking' ? <p className="mt-2 text-muted">Searching…</p>
           : found === 'failed' ? <p className="mt-2 text-stop">The search did not answer. Try again.</p>
-          : found?.length === 0 ? <p className="mt-2 text-muted">No show was found.</p> : null}
+          : found?.length === 0 ? <p className="mt-2 text-muted">No show was found.</p>
+          : found ? <p className="mt-2 text-muted">{found.length === 1 ? '1 show' : `${found.length} shows`}. Pick one.</p> : null}
       </div>
       {Array.isArray(found) && found.length > 0 && (
         <ul className="mt-2 divide-y divide-line border-y border-line">
           {found.map((f) => (
             <li key={f.id}>
-              <button type="button" className="min-h-11 w-full break-words py-2 text-left text-sm hover:bg-bone/5 md:min-h-9" onClick={() => { setFound(null); setQ(''); onPick(f); }}>{f.title}{f.author && <span className="text-muted"> · {f.author}</span>}</button>
+              <button type="button" className="min-h-11 w-full break-words py-2 text-left text-sm hover:bg-bone/5 md:min-h-9" onClick={() => { setFound(null); setQ(''); choose(f); }}>{f.title}{f.author && <span className="text-muted"> · {f.author}</span>}</button>
             </li>
           ))}
         </ul>

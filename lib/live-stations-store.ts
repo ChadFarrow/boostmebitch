@@ -114,9 +114,16 @@ const isRow = (r: unknown): r is StationRow =>
   typeof r === 'object' && r !== null && typeof (r as StationRow).id === 'string' && typeof (r as StationRow).kind === 'string';
 
 async function readShared(pool: Pool, rt: VercelRuntime): Promise<StationRow[]> {
-  const shared = await rt.read(SHARED_KEY);
-  if (Array.isArray(shared) && shared.every(isRow)) return shared;
+  const held = async () => {
+    const shared = await rt.read(SHARED_KEY);
+    return Array.isArray(shared) && shared.every(isRow) ? shared : null;
+  };
+  const shared = await held();
+  if (shared) return shared;
   const rows = await queryRows(pool);
+  // A save may have written the copy during that query, and its rows are newer.
+  const saved = await held();
+  if (saved) return saved;
   await rt.write(SHARED_KEY, rows, SHARED_TTL_S);
   return rows;
 }

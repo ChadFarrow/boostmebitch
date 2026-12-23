@@ -213,6 +213,10 @@ const ADDRESS_MAX = 500;
 // Control characters, and the marks that turn text around: a name is one plain line.
 const NOT_PLAIN = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
 
+/** The name of an entry that has a show and no name of its own, held to the same limits. */
+export const stationNameOf = (showTitle: string): string =>
+  `${[...showTitle].filter((c) => !NOT_PLAIN.test(c)).join('').trim().slice(0, NAME_MAX - 5)} 24/7`;
+
 /**
  * Checks one entry from the form: the value, or the reason in words that the page shows.
  * `assertPublic` is `assertSafeFetchUrl` (lib/safe-fetch.ts), handed in because this file

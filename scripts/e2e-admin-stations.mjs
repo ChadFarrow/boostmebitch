@@ -48,7 +48,9 @@ const feed = (id, title, host, live) => ({
   xml: `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>${title}</title><podcast:guid>${guidOf(id)}</podcast:guid><podcast:medium>podcast</podcast:medium>${value(title, node('c'))}${live ? `<podcast:liveItem status="live" start="${new Date((now - live * DAY) * 1000).toISOString()}" end="${new Date((now + 400 * DAY) * 1000).toISOString()}"><title>${title} live</title><guid isPermaLink="false">st-${id}</guid><enclosure url="https://${host}.e2e.example/stream" type="audio/mpeg" length="1"/></podcast:liveItem>` : ''}<item><guid isPermaLink="false">${id}-1</guid><title>One</title><enclosure url="https://m.e2e.example/1.mp3" type="audio/mpeg" length="1"/></item></channel></rss>`,
   live,
 });
-const FEEDS = [feed(990001, 'Hello Fred DEMO', 'demo', 1), feed(990002, 'Old Radio', 'old', 100), feed(990003, 'New Radio', 'new', 2), feed(990010, 'Picked Show', 'picked', 0)];
+const FEEDS = [feed(990001, 'Hello Fred DEMO', 'demo', 1), feed(990002, 'Old Radio', 'old', 100), feed(990003, 'New Radio', 'new', 2), feed(990010, 'Picked Show', 'picked', 0), feed(990011, 'Big Show', 'big', 0)];
+// Over the 8 MB that a live read keeps whole: only its live items are kept, so its payee is not read.
+FEEDS.at(-1).xml = FEEDS.at(-1).xml.replace('<item>', `<podcast:liveItem status="ended" start="2026-01-01T00:00:00Z" end="2026-01-01T01:00:00Z"><title>Over</title><guid>big-1</guid></podcast:liveItem>${`<item><title>${'x'.repeat(1000)}</title></item>`.repeat(8700)}<item>`);
 const world = {
   docs: Object.fromEntries(FEEDS.map((f) => [f.url, f.xml])),
   piFeeds: FEEDS.map((f) => ({ id: f.id, podcastGuid: guidOf(f.id), title: f.title, author: 'E2E', medium: 'podcast', url: f.url, image: '', artwork: '', dead: 0, lastHttpStatus: 200, episodeCount: 1 })),
@@ -168,6 +170,8 @@ if (runs('api')) {
   await refuse('a name with no server', { url: 'https://nobody.e2e.example/s' }, 400, 'No server was found');
   await refuse('a name that is too long', { url: 'https://radio.e2e.example/x', name: 'x'.repeat(101) }, 400, 'longer than 100');
   await refuse('an address that is in the list, in another spelling', { url: 'http://Listen.voidzero.stream/radio/' }, 409, 'Voidzero Community Radio');
+  await refuse('a picture address that points inside', { url: 'https://radio.e2e.example/x', image: 'https://inside.e2e.example/p.png' }, 400, 'picture address is on a private network');
+  await refuse('a secret key behind other text', { url: 'https://radio.e2e.example/x', name: `my key ${nip19.nsecEncode(OTHER)}` }, 400, 'secret key');
   await refuse('a show Podcast Index does not have', { url: 'https://radio.e2e.example/x', feedId: 12345 }, 400, 'no feed');
   t.equal('an entry that is not there, an action that is not one, a key that is not one',
     [(await send({ action: 'remove', id: 'nope' })).status, (await send({ action: 'save', id: 'nope', name: 'X', url: 'https://radio.e2e.example/x' })).status, (await send({ action: 'drop' })).status, (await send({ action: 'feed', key: 'x y', hidden: true })).status], [404, 404, 400, 400]);
@@ -187,6 +191,10 @@ if (runs('api')) {
   await send({ action: 'remove', id: 'voidzero-v4v-music' });
   await send({ action: 'remove', id });
   t.equal('a start entry can be changed and removed, and an added one removed', (await split())[0], [START[0], 'OO', ...START.slice(3), 'Second']);
+  await send({ action: 'save', name: 'Big', url: 'https://radio.e2e.example/big', feedId: 990011 });
+  const big = (await tab()).find((x) => x.title === 'Big');
+  t.equal('a show feed over 8 MB: its payee is "not read", never "nobody to pay"', [big?.value, big?.valueUnread], [null, true]);
+  await send({ action: 'remove', id: (await list()).body.own.at(-1).id });
   const key = (f) => `${f.id}|${new URL(f.url).hostname}/stream`;
   await send({ action: 'feed', key: key(FEEDS[0]), hidden: false, title: 'Hello Fred DEMO live' });
   await send({ action: 'feed', key: key(FEEDS[1]), hidden: true, title: 'Old Radio live' });
@@ -283,6 +291,13 @@ async function section(size, metrics) {
   t.ok('another section: the sound stops', await until(`location.pathname === '/admin/top' && !document.querySelector('[data-station-test]')`, 10000));
   await js(`document.querySelector('#admin-menu a[href="/admin/stations"]').click(); 1`);
   await until(`location.pathname === '/admin/stations'`, 10000);
+  await press('ADD A STATION');
+  await until(`!!${root}.querySelector('[data-testid=station-form]')`, 3000);
+  await type('url', 'https://radio.e2e.example/new');
+  await press('Play this address');
+  const played = await until(`${line} === 'It plays.'`, 10000);
+  await press('LOAD AGAIN');
+  t.ok('LOAD AGAIN with the form open and a sound: the sound stops', played && await until(`!!${root}.querySelector('[data-station]') && !${root}.querySelector('[data-testid=station-form]') && !document.querySelector('[data-station-test]')`, 10000));
   const before = signs;
 
   // Add one, with its mistakes.
@@ -308,6 +323,7 @@ async function section(size, metrics) {
   await press('FIND');
   t.ok('FIND lists the show', await until(`!!${button('Picked Show · E2E')}`, 10000));
   await press('Picked Show · E2E');
+  t.ok('...and a pick keeps the keyboard in the form', await until(`document.activeElement.textContent === 'NO SHOW'`, 2000));
   await type('url', 'https://radio.e2e.example/new');
   await type('name', '');
   await press('Play this address');
@@ -334,6 +350,7 @@ async function section(size, metrics) {
   await js(`${box(990001)}.scrollIntoView({ block: 'end' }); 1`);
   const noteBox = `${root}.querySelector('[data-testid=admin-stations-note]').getBoundingClientRect()`;
   t.ok('a click on the demo\'s X shows it', await until(`${said} === 'Shown.' && ${box(990001)}.getAttribute('aria-checked') === 'false'`, 10000), await js(said));
+  t.ok('...the keyboard stays on its box, in the other list', await until(`document.activeElement === ${box(990001)}`, 2000));
   t.ok('...and the line that says so is on the screen', await js(`(() => { const r = ${noteBox}; return r.top >= 0 && r.bottom <= innerHeight; })()`));
   await shot('admin-stations-feeds');
   await js(`${box(990002)}.click(); 1`);

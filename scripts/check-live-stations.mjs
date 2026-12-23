@@ -15,7 +15,7 @@ const is = (name, got, want) => {
   const [a, b] = [JSON.stringify(got), JSON.stringify(want)];
   if (a === b) ok(name); else fail(`${name}\n          got  ${a}\n          want ${b}`);
 };
-const { START_STATIONS, MAX_OWN_STATIONS, streamKey, feedStationKey, hiddenAtStart, orderStations, stationsFromRows, readStationInput, feedStations } = lib;
+const { START_STATIONS, MAX_OWN_STATIONS, streamKey, feedStationKey, hiddenAtStart, orderStations, stationsFromRows, readStationInput, feedStations, stationNameOf } = lib;
 const withStations = (rows, own, feeds, decisions = new Map()) => lib.withStations(rows, own, feeds, decisions);
 
 console.log('\nThe same address, in two spellings');
@@ -128,6 +128,7 @@ console.log('\nWhat /admin saved');
 console.log('\nThe address check');
 {
   const read = (b) => readStationInput({ name: 'N', url: 'https://a.example/s', ...b }, assertSafeFetchUrl);
+  is('a name from the show keeps the limits of a typed one', [stationNameOf('Show'), read({ name: stationNameOf(`\u202e${'x'.repeat(300)}`) }).error, stationNameOf('x'.repeat(300)).length], ['Show 24/7', undefined, 100]);
   is('a good one', read({ url: '  https://a.example:8444/s?x=1 ', image: '', pinned: 'yes', feedId: null }), { name: 'N', url: 'https://a.example:8444/s?x=1', pinned: false });
   is('http, a public IP address, and a picture', [read({ url: 'http://a.example/s' }), read({ url: 'http://93.184.216.34/s' }), read({ image: 'https://p.example/i.png' })].map((r) => r.error), [undefined, undefined, undefined]);
   is('a show and no name', read({ name: '', feedId: 5 }), { url: 'https://a.example/s', pinned: false, feedId: 5 });

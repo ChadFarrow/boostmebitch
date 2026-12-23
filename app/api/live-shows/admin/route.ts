@@ -4,8 +4,9 @@ import { withErrorHandling, readCappedRequestJson, requireJsonBody, NO_STORE } f
 import { requireAdmin } from '@/lib/admin-request';
 import { NOT_CONFIGURED } from '@/lib/community/http';
 import { communityStoreConfigured } from '@/lib/community/store';
-import { MAX_OWN_STATIONS, readStationInput, START_STATIONS, streamKey, type OwnStation } from '@/lib/live-stations';
+import { MAX_OWN_STATIONS, readStationInput, START_STATIONS, stationNameOf, streamKey, type OwnStation } from '@/lib/live-stations';
 import { publishStations, readStationsNow, removeOwnStation, saveOwnStation, saveStationDecision } from '@/lib/live-stations-store';
+import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { getPodcast } from '@/lib/pi';
 import { rateLimit } from '@/lib/rate-limit';
 import { assertResolvedHostSafe, assertSafeFetchUrl } from '@/lib/safe-fetch';
@@ -36,14 +37,15 @@ async function showOf(feedId: number): Promise<OwnStation['feed'] | null> {
 }
 
 /** Why a visitor could not reach this address, or null. */
-async function hostProblem(url: string): Promise<string | null> {
+async function hostProblem(url: string, what: string): Promise<string | null> {
   try {
     await assertResolvedHostSafe(new URL(url).hostname);
     return null;
   } catch (e) {
-    return e instanceof Error && /private/.test(e.message)
-      ? 'The stream address is on a private network. Visitors cannot reach it.'
-      : 'No server was found for the stream address. Look for a typing error.';
+    // A failed lookup carries its DNS error; a private address has none (lib/safe-fetch.ts).
+    return e instanceof Error && e.cause === undefined
+      ? `The ${what} is on a private network. Visitors cannot reach it.`
+      : `No server was found for the ${what}. Look for a typing error.`;
   }
 }
 
@@ -70,17 +72,20 @@ export async function POST(req: Request) {
       if (b.action === 'remove') {
         await removeOwnStation(before!.id, START_STATIONS.some((s) => s.id === before!.id), admin.pubkey);
       } else {
+        // These go onto a public page.
+        if ([b.name, b.url, b.image].some((v) => typeof v === 'string' && textHoldsSecret(v))) return no('A box holds a secret key. Nothing was saved.');
         const input = readStationInput(b, assertSafeFetchUrl);
         if ('error' in input) return no(input.error);
         const twin = own.find((s) => s !== before && streamKey(s.url) === streamKey(input.url));
         if (twin) return no(`"${twin.name}" has this stream address already.`, 409);
         if (!before && own.length >= MAX_OWN_STATIONS) return no(`The list is full: ${MAX_OWN_STATIONS} stations.`);
-        const problem = input.url === before?.url ? null : await hostProblem(input.url);
+        const problem = (input.url === before?.url ? null : await hostProblem(input.url, 'stream address'))
+          ?? (!input.image || input.image === before?.image ? null : await hostProblem(input.image, 'picture address'));
         if (problem) return no(problem);
         const feed = input.feedId === undefined ? undefined : before?.feed?.id === input.feedId ? before.feed : await showOf(input.feedId);
         if (feed === null) return no('Podcast Index has no feed for that show.');
         await saveOwnStation({
-          id: before?.id ?? randomUUID(), name: input.name ?? `${feed!.title} 24/7`, url: input.url,
+          id: before?.id ?? randomUUID(), name: input.name ?? stationNameOf(feed?.title ?? 'Station'), url: input.url,
           image: input.image, pinned: input.pinned || undefined, feed,
         }, admin.pubkey);
       }

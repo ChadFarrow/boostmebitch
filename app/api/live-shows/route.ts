@@ -299,8 +299,9 @@ export async function GET(req: Request) {
       getGlobalLiveItemsDetailed(), fetchPodpingLiveFeeds(), readKnownLiveFeeds(),
       forAdmin ? readStationsNow() : readStationsForPage(),
     ]);
-    const adminAnswer = (rows: LiveShow[]) => NextResponse.json(
-      { own: saved.own, decisions: [...saved.decisions], stations: feedStations(rows), store: communityStoreConfigured() },
+    // `unread`: how many feeds gave no answer, so /admin can say that a station may be missing.
+    const adminAnswer = (rows: LiveShow[], unread = 0) => NextResponse.json(
+      { own: saved.own, decisions: [...saved.decisions], stations: feedStations(rows), unread, store: communityStoreConfigured() },
       { headers: NO_STORE },
     );
     // The known-live list never throws either. 'off' is no list on this deploy
@@ -626,7 +627,7 @@ export async function GET(req: Request) {
     });
 
     items.sort(compareLiveShows);
-    if (forAdmin) return adminAnswer(items);
+    if (forAdmin) return adminAnswer(items, reads.filter((r) => !r.ok).length);
     // From the copies the reads above just cached. A stale copy (a publisher that is down)
     // is asked again here, so the reads run side by side.
     const ownRead = new Map<number, OwnStationFeed>();
