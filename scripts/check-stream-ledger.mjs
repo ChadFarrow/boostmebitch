@@ -55,6 +55,10 @@ import {
   accrue,
   accruedSats,
   advanceTrackRun,
+  balanceWaits,
+  mergeBalances,
+  parseStreamBalance,
+  STREAM_OWNER_SILENT_MS,
   allocationTrackBucket,
   clearCreditedRun,
   creditFixed,
@@ -1315,6 +1319,93 @@ console.log('\nfailedRunIsRefundable — a refund after an unanswered wallet is 
 }
 
 // ---------------------------------------------------------------------------
+// The balance that waits on the disk while the player is paused (Chad, 2026-12-22:
+// nothing is sent while something is paused; it goes out once at the press).
+//
+// `naive()` is the read before that change: any record under a day old is this page's.
+// With it a second tab, or another account's wallet, pays the same sats.
+// ---------------------------------------------------------------------------
+
+console.log('\nbalanceWaits — which saved balance a page may take');
+{
+  const NOW = T0 + 48 * 3_600_000;
+  const DAY = STREAM_PENDING_MAX_AGE_MS;
+  const me = { tab: 'me', npub: 'npub1a', nowMs: NOW, playerKey: 'show::ep' };
+  const rec = (o) => ({ ...createLedger('show::ep', NOW - 1000), buckets: { [HOST_BUCKET]: 25_000 }, tab: 'other', savedMs: NOW - 1000, ...o });
+  const naive = (b, who) => !isStaleLedger(b, who.nowMs);
+  const VECTORS = [
+    { why: 'a page paused, or closed: its balance waits for whoever presses play', b: rec({}), want: true, alsoNaive: true },
+    { why: 'another tab PLAYS it now and still adds to it: not ours', b: rec({ open: true }), want: false },
+    { why: '…also when that tab\'s timer runs once a minute, in the background', b: rec({ open: true, savedMs: NOW - 65_000 }), want: false },
+    { why: 'the page that played it said nothing for 90 s: it is gone, so the sats wait', b: rec({ open: true, savedMs: NOW - STREAM_OWNER_SILENT_MS - 1 }), want: true, alsoNaive: true },
+    { why: 'another account heard it: not paid from this wallet', b: rec({ npub: 'npub1b' }), want: false },
+    { why: 'this account heard it', b: rec({ npub: 'npub1a' }), want: true, alsoNaive: true },
+    { why: 'heard signed out, and the listener signed in since', b: rec({}), want: true, alsoNaive: true },
+    { why: 'heard by an account, and nobody is signed in now', b: rec({ npub: 'npub1a' }), who: { ...me, npub: null }, want: false },
+    { why: 'more than a day old: dropped, as before', b: rec({ lastTickMs: NOW - DAY - 1, savedMs: NOW - DAY - 1 }), want: false, alsoNaive: true },
+    { why: 'exactly a day old: still paid', b: rec({ lastTickMs: NOW - DAY, savedMs: NOW - DAY }), want: true, alsoNaive: true },
+    { why: 'paused in THIS page more than a day ago, never closed, and still in its player: still ours, as before', b: rec({ tab: 'me', lastTickMs: NOW - DAY - 1, savedMs: NOW - DAY - 1 }), want: true },
+    { why: '…but ANOTHER item is in the player: a day old is a day old', b: rec({ tab: 'me', lastTickMs: NOW - DAY - 1, savedMs: NOW - DAY - 1 }), who: { ...me, playerKey: 'show::other' }, want: false, alsoNaive: true },
+  ];
+  for (const v of VECTORS) {
+    const who = v.who ?? me;
+    check(v.why, balanceWaits(v.b, who), v.want);
+    if ((naive(v.b, who) === v.want) !== !!v.alsoNaive) { console.error(`  FAIL the naive read and this vector disagree about what it proves: ${v.why}`); failures++; }
+  }
+  check('a page that plays writes at least once a minute, so 90 s of silence is a page that is gone', STREAM_OWNER_SILENT_MS, 90_000);
+}
+
+console.log('\nmergeBalances — one item, two records (two tabs, or a refused payment)');
+{
+  const pay = (address) => ({ value: { type: 'lightning', method: 'keysend', recipients: [{ type: 'node', address, split: 1 }] } });
+  const a = { ...createLedger('k', T0), buckets: { [HOST_BUCKET]: 7_400, 't:1': 9_000 }, billedMs: 40_000, tab: 'a', savedMs: T0 + 1, creditedRun: 't:1', creditedAt: { 't:1': 5, 't:2': 9 }, payees: { [HOST_BUCKET]: pay('old'), 't:1': pay('one') } };
+  const b = { ...createLedger('k', T0 + 50), buckets: { [HOST_BUCKET]: 4_600, 't:2': 12_000 }, billedMs: 20_000, tab: 'b', savedMs: T0 + 60, creditedRun: 't:2', creditedAt: { 't:2': 7 }, payees: { [HOST_BUCKET]: pay('new'), 't:2': pay('two') } };
+  for (const [name, m] of [['older first', mergeBalances([a, b])], ['newer first', mergeBalances([b, a])]]) {
+    check(`${name}: every bucket is the sum, to the millisat`, JSON.stringify([m.buckets[''], m.buckets['t:1'], m.buckets['t:2']]), '[12000,9000,12000]');
+    check(`${name}: each bucket keeps its receivers, and the newest record names the show's`, JSON.stringify([m.payees[''], m.payees['t:1'], m.payees['t:2']].map((p) => p.value.recipients[0].address)), '["new","one","two"]');
+    check(`${name}: the song paid last is the newest record's, and no paid song is forgotten`, JSON.stringify([m.creditedRun, m.creditedAt['t:1'], m.creditedAt['t:2']]), '["t:2",5,9]');
+    check(`${name}: the payout clock is the longer one, not the sum`, m.billedMs, 40_000);
+    check(`${name}: two balances under the floor make one that can be paid`, settleBatch(m, { nowMs: T0, force: true, recipientCountFor: () => 2 }).runs.map((r) => `${r.bucket}=${r.sats}`).join(), '=12,t:2=12');
+  }
+  check('one record is itself', JSON.stringify(mergeBalances([a])), JSON.stringify(a));
+  check('neither record is changed', JSON.stringify([a.buckets[''], b.buckets['']]), '[7400,4600]');
+}
+
+console.log('\nparseStreamBalance — a record from the disk becomes a payment, so half a record is none');
+{
+  const good = {
+    ...createLedger('show::ep', T0), buckets: { [HOST_BUCKET]: 25_000, 't:1': 11_000 }, creditedRun: 't:1', creditedAt: { 't:1': 5 }, tab: 'x', savedMs: T0 + 5, npub: 'npub1a',
+    item: { episode: { id: 5, guid: 'g', feedId: 9, podcastGuid: 'pg', title: 'Ep' }, podcast: { id: 9, podcastGuid: 'pg', title: 'Show', url: 'https://x.example/f.xml', medium: 'podcast' } },
+    payees: {
+      [HOST_BUCKET]: { value: { type: 'lightning', method: 'keysend', recipients: [{ name: 'H', type: 'node', address: '02ab', split: 90, customKey: '1', customValue: 'v' }] } },
+      't:1': { value: { type: 'lightning', method: 'lnaddress', recipients: [{ type: 'lnaddress', address: 'a@b.example', split: 1, fee: true }] }, title: 'Song', feedTitle: 'Album', parentFeedGuid: null, remoteItem: { feedGuid: 'f', itemGuid: 'i', medium: 'music' }, event: { eventGuid: 'e', blockGuid: 'b', eventAPI: 'u' }, blockType: 'music' },
+    },
+  };
+  const read = (o) => parseStreamBalance(JSON.stringify(o));
+  const sorted = (o) => JSON.stringify(o, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v));
+  check('a whole record reads back as it was written', sorted(read(good)), sorted(good));
+  check('"known to have no album" stays apart from "not known"', read(good)?.payees['t:1'].parentFeedGuid, null);
+  const bare = { ...good, posCarryMs: undefined, billedMs: undefined };
+  check('no clock fields: the sats are kept and the clock starts at 0', JSON.stringify([read(bare)?.buckets[''], read(bare)?.billedMs, read(bare)?.posCarryMs]), '[25000,0,0]');
+  check('"only the item itself" and "a page plays it" survive the disk, and only as true', JSON.stringify([read({ ...good, itemOnly: true, open: true }), read({ ...good, itemOnly: 1, open: 'x' })].map((b) => [b?.itemOnly, b?.open])), '[[true,true],[null,null]]');
+  const legacy = { ...createLedger('show::ep', T0), buckets: { [HOST_BUCKET]: 25_000 } };
+  check('an older version\'s record (no item, no receivers) keeps its sats', JSON.stringify([read(legacy)?.buckets[''], read(legacy)?.item ?? null, read(legacy)?.savedMs]), JSON.stringify([25_000, null, T0]));
+  const host = good.payees[HOST_BUCKET];
+  const withHost = (value) => ({ ...good, payees: { ...good.payees, [HOST_BUCKET]: { ...host, value } } });
+  const withRecipient = (r) => withHost({ ...host.value, recipients: [{ ...host.value.recipients[0], ...r }] });
+  for (const [why, o] of [
+    ['nothing', null], ['a text', 'x'], ['no key', { ...good, key: '' }], ['a negative balance', { ...good, buckets: { [HOST_BUCKET]: -1 } }],
+    ['a balance that is text', { ...good, buckets: { [HOST_BUCKET]: '25000' } }], ['no time', { ...good, lastTickMs: undefined }],
+    ['an item with no episode', { ...good, item: { podcast: good.item.podcast } }], ['an episode id that is text', { ...good, item: { ...good.item, episode: { ...good.item.episode, id: '5' } } }],
+    ['receivers that are no list', withHost({ ...host.value, recipients: 'x' })], ['no receiver at all', withHost({ ...host.value, recipients: [] })],
+    ['a receiver with no address', withRecipient({ address: '' })], ['a share that is text', withRecipient({ split: '90' })],
+    ['a receiver name that is no text', withRecipient({ name: { a: 1 } })], ['an item, but no receivers for its own bucket', { ...good, payees: { 't:1': good.payees['t:1'] } }],
+  ]) check(`${why}: no balance`, read(o), null);
+  check('text that is not JSON: no balance', parseStreamBalance('{'), null);
+  check('no record: no balance', parseStreamBalance(null), null);
+}
+
+// ---------------------------------------------------------------------------
 // splitRetryDelayMs / splitRetryDue — asking for the splits again.
 //
 // Full-code review 2026-11-19, finding 8 (Chad: option A, 2026-11-26). The
@@ -1378,7 +1469,35 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // reads it alone bills silence. The behaviour is `e2e:signalwait` section 8.
   check('a wait for the signal is not playing',
     /const playing = st\.isPlaying && !st\.signalWait;/.test(engine) && !/playing: st\.isPlaying/.test(engine), true);
-  check('…and settles nothing', /if \(!st\.signalWait\) ledger = maybeSettle\(/.test(engine), true);
+  // Every path to a payment stands behind ONE gate: sound plays, there is a signal, there is
+  // a wallet. A call without it is a payment while the player is paused. `sweep` is the call
+  // that carries no gate of its own, so its one caller has it. Behaviour: `e2e:heldsats`.
+  const gate = /function maySend\(now: number\): boolean \{\s*return ([^;]*);/.exec(engine)?.[1] ?? '';
+  check('the gate asks for sound, for a signal and for a wallet',
+    /^sounding && /.test(gate) && /!useApp\.getState\(\)\.signalWait/.test(gate) && /!walletIsLate\(now\)/.test(gate), true);
+  const calls = engine.split('\n').filter((l) => /\bmaybeSettle\(/.test(l) && !/^function |^ \*|`maybeSettle/.test(l));
+  check('the calls that queue a payment: the press, the tick, the end of an item, the last item, another item', calls.length, 5);
+  check('…each behind the gate', calls.filter((l) => !/maySend\(/.test(l)).map((l) => l.trim()).sort().join('\n'),
+    'ledger = maybeSettle(ctx, ledger, true);\nmaybeSettle(c, ledgerOf(b), true);');
+  check('…the press one line above, and the other items where `sweep` is called',
+    /if \(pressDue && maySend\(now\) && !ctx\.splitsLoading\) \{\s*pressDue = false;\s*ledger = maybeSettle\(ctx, ledger, true\);/.test(engine)
+      && /if \(now >= sweepAtMs && maySend\(now\) && pickRail\(\)\) \{[^}]*sweep\(unread, now\);/.test(engine)
+      && engine.match(/\bsweep\(/g).length === 2, true);
+  // A page that slept while another page took its record drops those sats. `claim` writes the
+  // record again, so the question must come first, or the same sats go out twice (review of
+  // #1024). Behaviour: `e2e:heldsats` section 20.
+  const tickBody = engine.slice(engine.indexOf('\nfunction tick('));
+  const asked = tickBody.indexOf('ledger = stillOurs(ledger)');
+  check('a tick asks "is the record still ours" before it takes or sends anything',
+    asked > 0 && asked < tickBody.indexOf('claim(') && asked < tickBody.indexOf('sweep(') && asked < tickBody.indexOf('maybeSettle('), true);
+  // A start that a LINK made is no press: a press lets out the waiting sats of every item.
+  check('a start by a link or by a refresh is not a press',
+    /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);
+  for (const [page, starts] of [['app/stream/[naddr]/page.tsx', 3], ['app/live/[npub]/page.tsx', 2]]) {
+    const src = readFileSync(new URL(`../${page}`, import.meta.url), 'utf8');
+    check(`${page}: each start is the link's`, [src.match(/\bplayFromLink\(/g)?.length ?? 0, /\bs\.play\b|[^\w.]play\(/.test(src)].join(), `${starts},false`);
+  }
+  check('the ?t= link too', /else useApp\.getState\(\)\.playFromLink\(ep, pod, startSec\);/.test(readFileSync(new URL('../components/home-page.tsx', import.meta.url), 'utf8')), true);
 }
 
 if (failures > 0) {

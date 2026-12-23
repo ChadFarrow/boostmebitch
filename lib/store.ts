@@ -76,6 +76,13 @@ interface AppState {
    *  included, always wins: a chapter tap or a `?t=` link names its second. */
   play: (episode: Episode, podcast: Podcast, startSec?: number) => void;
   /**
+   * `play`, for a start that a LINK makes (`?t=`, `/stream/…`, `/live/…`), with no press by
+   * the listener. `linkStarts` counts them: the streaming engine lets waiting sats out at a
+   * press only, and anyone can post a link (docs/streaming.md).
+   */
+  playFromLink: (episode: Episode, podcast: Podcast, startSec?: number) => void;
+  linkStarts: number;
+  /**
    * Play ONE song from its start and stop at its end — the playlist maker's
    * preview. `previewKey` is that song's `epKey`; `<Player>`'s `ended` handler
    * stops instead of advancing when it names the item that ended, so the
@@ -1151,6 +1158,17 @@ function applyStep(
   return !!patch.current;
 }
 
+/** The player's state when `play` or `playFromLink` starts an item. */
+const started = (episode: Episode, podcast: Podcast, startSec?: number) => ({
+  current: { episode, podcast },
+  isPlaying: true,
+  positionSec: startSec ?? savedStartSec(episode, podcast),
+  videoMode: false,
+  shuffle: null,
+  previewKey: null,
+  clip: null,
+});
+
 export const useApp = create<AppState>((set, get) => ({
   identity: null,
   setIdentity: (i) => {
@@ -1191,16 +1209,10 @@ export const useApp = create<AppState>((set, get) => ({
   // `play` and `cue` END a shuffle: they are how the listener picks something
   // else, and a list left behind would wake up the day one of its tracks plays
   // again. The shuffle's own moves set `current` directly and never call these.
-  play: (episode, podcast, startSec) =>
-    set({
-      current: { episode, podcast },
-      isPlaying: true,
-      positionSec: startSec ?? savedStartSec(episode, podcast),
-      videoMode: false,
-      shuffle: null,
-      previewKey: null,
-      clip: null,
-    }),
+  play: (episode, podcast, startSec) => set(started(episode, podcast, startSec)),
+  // One `set`, so a subscriber sees the start and its mark together.
+  playFromLink: (episode, podcast, startSec) => set((s) => ({ ...started(episode, podcast, startSec), linkStarts: s.linkStarts + 1 })),
+  linkStarts: 0,
   // A preview is a choice made outside the shuffle, so it ends it, as `play` does.
   playPreview: (episode, podcast) =>
     set({
