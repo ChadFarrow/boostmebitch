@@ -7,7 +7,7 @@
 //
 //   PG_BIN=/opt/homebrew/opt/postgresql@17/bin \
 //     ~/Vibe/vibe-kit/test-net/local-only.sh --test node scripts/e2e-community-db-move.mjs
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
@@ -19,6 +19,8 @@ const ROOT = resolve(import.meta.dirname, '..');
 const DIR = mkdtempSync(join(tmpdir(), 'bmb-dbmove-'));
 const PORT = { neon: 54371, railway: 54372 };
 const PW = { neon: 'npg_TestNeonSecret1', railway: 'TestRailwaySecret2' };
+const SITES_PORT = 54373;
+const VSTATE = join(DIR, 'vercel.json');
 let failed = 0;
 const check = (name, ok, extra = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ` ${extra}`}`); if (!ok) failed++; };
 const sh = (cmd, args, o = {}) => execFileSync(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], encoding: 'utf8', ...o });
@@ -64,17 +66,67 @@ else { const s = f(a[a.indexOf('-s') + 1]); if (!fs.existsSync(s)) process.exit(
   writeFileSync(join(DIR, 'railway-cli'), `#!${process.execPath}
 console.log(JSON.stringify({ PGUSER: 'postgres', DATABASE_PUBLIC_URL: ${JSON.stringify(url('railway', 'railway'))} }));
 `, { mode: 0o755 });
+  // `vercel`: settings and live deploys in one JSON file. A deploy freezes the settings it finds,
+  // as Vercel does; a name in `failing` fails to build. `db0` is the Neon address of day one.
+  const hosts = { 'alpha.boostmebitch.com': 'alpha', 'beta.boostmebitch.com': 'beta', 'www.boostmebitch.com': 'www', 'www.boostmebuddy.com': 'Buddy' };
+  const first = { env: {}, live: {}, failing: [], log: [] };
+  for (const n of Object.values(hosts)) {
+    first.env[n] = { COMMUNITY_DB_URL: `${url('neon', 'neondb')}?sslmode=disable` };
+    first.live[n] = { id: `${n}-0`, url: `${n}-0.vercel.app`, createdAt: 1000, env: first.env[n] };
+  }
+  writeFileSync(VSTATE, JSON.stringify(first));
+  writeFileSync(join(DIR, 'vercel'), `#!${process.execPath}
+const fs = require('fs'); const a = process.argv.slice(2); const F = ${JSON.stringify(VSTATE)};
+const hosts = ${JSON.stringify(hosts)}; const at = (f) => a[a.indexOf(f) + 1];
+const lock = F + '.lock'; for (;;) { try { fs.mkdirSync(lock); break; } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); } }
+let code = 0;
+try {
+  const s = JSON.parse(fs.readFileSync(F, 'utf8'));
+  s.log.push(a.join(' '));
+  if (at('--scope') !== 'chadfs-projects') code = 9;
+  else if (a[0] === 'inspect') { const l = s.live[hosts[a[1]]]; console.log(JSON.stringify({ id: l.id, url: l.url, createdAt: l.createdAt })); }
+  else if (a[0] === 'env') {
+    const n = at('-e') === 'preview' ? at('--git-branch') : at('-p') === 'boostmebuddy' ? 'Buddy' : 'www';
+    if (!a.includes('--sensitive') || !a.includes('--force')) code = 9;
+    s.env[n] = { ...s.env[n], [a[2]]: fs.readFileSync(0, 'utf8') };
+  } else if (a[0] === 'redeploy') {
+    const n = Object.keys(s.live).find((k) => s.live[k].url === a[1]);
+    if (s.failing.includes(n)) code = 1;
+    else { const id = n + '-' + (Number(s.live[n].id.split('-')[1]) + 1); s.live[n] = { id, url: id + '.vercel.app', createdAt: Date.now() + 1, env: s.env[n] }; }
+  }
+  fs.writeFileSync(F, JSON.stringify(s));
+} finally { fs.rmdirSync(lock); }
+process.exit(code);
+`, { mode: 0o755 });
+  // The four sites: each reads its database with the `pg` settings of lib/community/store.ts.
+  writeFileSync(join(DIR, 'sites.mjs'), `
+import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { createRequire } from 'node:module';
+const { Pool } = createRequire(${JSON.stringify(join(ROOT, 'package.json'))})('pg'); const pools = {};
+createServer(async (req, res) => {
+  const n = req.url.split('/')[1]; const l = JSON.parse(readFileSync(${JSON.stringify(VSTATE)}, 'utf8')).live[n];
+  try {
+    const ca = l.env.COMMUNITY_DB_CA?.replace(/\\\\n/g, '\\n').trim();
+    pools[l.id] ??= new Pool({ connectionString: l.env.COMMUNITY_DB_URL, max: 3, idleTimeoutMillis: 10000, ...(ca ? { ssl: { ca, checkServerIdentity: () => undefined } } : {}) });
+    pools[l.id].on('error', () => {});
+    const r = await pools[l.id].query('select id from community_playlists where deleted_at is null');
+    res.end(JSON.stringify({ playlists: r.rows }));
+  } catch (e) { console.error('fake site', n, e.code, e.message); res.statusCode = 500; res.end('{"error":"x"}'); }
+}).listen(${SITES_PORT}, '127.0.0.1');
+`);
   envFile('ca.crt');
 }
+const vstate = () => JSON.parse(readFileSync(VSTATE, 'utf8'));
+const setFailing = (failing) => writeFileSync(VSTATE, JSON.stringify({ ...vstate(), failing, log: [] }));
 
 const ENV = {
   PATH: process.env.PATH, HOME: DIR, NODE_OPTIONS: process.env.NODE_OPTIONS ?? '', BMB_MOVE_TEST: '1',
   BMB_MOVE_SECURITY: join(DIR, 'security'), BMB_MOVE_RAILWAY: join(DIR, 'railway-cli'),
   BMB_MOVE_ENV_FILE: join(DIR, 'envfile'), BMB_MOVE_STATE: join(DIR, 'state'),
+  BMB_MOVE_VERCEL: join(DIR, 'vercel'), BMB_MOVE_SITES: `http://127.0.0.1:${SITES_PORT}`, BMB_MOVE_NOW: '2026-12-23T15:00:00Z',
 };
 const outputs = [];
-function run(script, input, env = {}) {
-  const r = spawnSync(process.execPath, [join(ROOT, 'scripts', script)], { input, encoding: 'utf8', env: { ...ENV, ...env } });
+function run(script, input, env = {}, args = []) {
+  const r = spawnSync(process.execPath, [join(ROOT, 'scripts', script), ...args], { input, encoding: 'utf8', env: { ...ENV, ...env } });
   outputs.push(r.stdout + r.stderr);
   return { code: r.status, out: r.stdout + r.stderr };
 }
@@ -108,6 +160,8 @@ async function seed(u) {
 }
 
 const COPY = 'community-db-copy.mjs';
+const SWITCH = 'community-db-switch.mjs';
+let sites = null;
 try {
   startServer('neon');
   startServer('railway');
@@ -224,14 +278,65 @@ try {
   r = run(COPY, 'y\n');
   check('an error in the middle leaves Railway as it was', r.code === 1 && /STOPPED: 23505 \(community_playlists, community_playlists_podcast_guid_key\)/.test(r.out) && (await all(newDb())) === merged, r.out);
 
+  // --- step B
+  await rows(neon, `delete from community_playlists where podcast_guid = 'guid-aa'`);
+  const all4 = ['alpha', 'beta', 'www', 'Buddy'];
+  const onRailway = () => all4.filter((n) => vstate().live[n].env.COMMUNITY_DB_URL.includes('bmb_community'));
+  for (const [when, at] of [['Wednesday 15:00', '2026-12-23T20:00:00Z'], ['Thursday 00:59', '2026-12-24T05:59:00Z']]) {
+    r = run(SWITCH, 'y\n', { BMB_MOVE_NOW: at });
+    check(`${when}: refused, no call to Vercel`, r.code === 1 && /show time/.test(r.out) && vstate().log.length === 0, r.out);
+  }
+  r = run(SWITCH, 'n\n');
+  check('step B: any answer but y changes nothing', r.code === 1 && vstate().log.length === 0, r.out);
+  setFailing(['alpha']);
+  r = run(SWITCH, 'y\n');
+  check('alpha fails: the other three are not touched', r.code === 1 && /beta, www and Buddy were not touched/.test(r.out) && onRailway().length === 0 && !vstate().log.some((l) => /beta|production/.test(l)), r.out);
+  setFailing([]);
+  for (const time of ['first', 'second']) { // the second run finds alpha "already moved"
+    r = run(SWITCH, 'y\n');
+    check(`alpha deploys but does not answer (${time} run): the others are not touched`, r.code === 1 && /alpha: it is deployed, but the list of playlists does not answer/.test(r.out) && onRailway().join() === 'alpha' && !vstate().log.some((l) => /--git-branch beta|-e production/.test(l)), r.out);
+  }
+  sites = spawn(process.execPath, [join(DIR, 'sites.mjs')], { stdio: 'inherit', env: { ...ENV } });
+  setFailing(['beta']);
+  await rows(neon, `insert into community_playlists (id, owner_pubkey, title, songs, podcast_guid) values ('00000000-0000-4000-8000-0000000000cc', 'late', 'made between A and B', '[]', 'guid-cc')`);
+  r = run(SWITCH, 'y\n');
+  check('beta fails: the others move, and the run says how to go on', r.code === 1 && /NOT DONE: beta/.test(r.out) && onRailway().join() === 'alpha,www,Buddy', r.out);
+  check('each moved site answers from Railway, with TLS', ['alpha', 'www', 'Buddy'].every((n) => new RegExp(`${n}: OK, \\d+ playlists from Railway, with TLS`).test(r.out)), r.out);
+  check('a playlist made between A and B is on Railway', (await rows(newDb(), `select 1 from community_playlists where podcast_guid = 'guid-cc'`)).length === 1);
+  setFailing([]);
+  await rows(neon, `insert into community_playlists (id, owner_pubkey, title, songs, podcast_guid) values ('00000000-0000-4000-8000-0000000000dd', 'late', 'beta still wrote Neon', '[]', 'guid-dd')`);
+  const wwwDeploy = vstate().live.www.id;
+  r = run(SWITCH, 'y\n');
+  const switchOut = r.out;
+  check('the next run does beta only', onRailway().length === 4 && vstate().live.www.id === wwwDeploy && /www: already moved/.test(r.out), r.out);
+  check('and brings what beta wrote on Neon', (await rows(newDb(), `select 1 from community_playlists where podcast_guid = 'guid-dd'`)).length === 1);
+  check('the one clash from above is still named', r.code === 4 && /changed on both sides/.test(r.out), r.out);
+  check('no address in a Vercel command line', !vstate().log.some((l) => /postgres|CERTIFICATE/.test(l)));
+  check('each site has its own application_name', all4.every((n) => new URL(vstate().live[n].env.COMMUNITY_DB_URL).searchParams.get('application_name') === `bmb-${n.toLowerCase()}`));
+  check('an app with no certificate setting does not connect by accident under a wrong one', await on(`${newDb()}?sslmode=verify-full`, () => 'in').catch(() => 'refused') === 'refused');
+  // The way back. The local source has no TLS, so its sites need sslmode=disable in the address.
+  writeFileSync(keyFile('neon'), `${neon}?sslmode=disable`);
+  r = run(SWITCH, 'y\n', {}, ['--back']);
+  check('--back: all four on Neon again', r.code === 0 && /BACK ON NEON/.test(r.out) && onRailway().length === 0 && /NOT on Neon/.test(r.out), r.out);
+  check('--back leaves Railway as it is', (await rows(newDb(), `select 1 from community_playlists where podcast_guid = 'guid-aa'`)).length === 1);
+  r = run(SWITCH, 'y\n');
+  check('and forward again', onRailway().length === 4, r.out);
+  run(SWITCH, 'y\n', {}, ['--back']);
+  spawnSync(join(BIN, 'pg_ctl'), ['-D', join(DIR, 'neon'), '-m', 'immediate', 'stop'], { stdio: 'ignore' });
+  r = run(SWITCH, 'y\n');
+  check('Neon stopped: the plain run stops before any site', r.code === 1 && /STOPPED/.test(r.out) && onRailway().length === 0, r.out);
+  r = run(SWITCH, 'y\n', {}, ['--neon-stopped']);
+  check('Neon stopped: --neon-stopped moves all four', r.code === 0 && onRailway().length === 4, r.out);
+
   // --- nothing secret, and no row, was ever shown
   const shown = outputs.join('\n');
   const secrets = [PW.neon, PW.railway, pw, new URL(newDb()).password, 'postgresql://', 'pk1', 'guid-1', 'bad1'];
   check('no secret and no row value in any output', secrets.every((s) => !shown.includes(s)), String(secrets.filter((s) => shown.includes(s)).length));
-  if (process.argv.includes('--show')) console.log(copyOut);
+  if (process.argv.includes('--show')) console.log(copyOut + switchOut);
 } catch (e) {
   check('the test itself ran', false, e.stack);
 } finally {
+  sites?.kill();
   for (const d of started) spawnSync(join(BIN, 'pg_ctl'), ['-D', d, '-m', 'immediate', 'stop'], { stdio: 'ignore' });
   rmSync(DIR, { recursive: true, force: true });
 }

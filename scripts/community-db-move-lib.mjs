@@ -468,10 +468,10 @@ export async function sync(newUrl, tls, src) {
 }
 
 /** The tables of a run. `true` when every table holds exactly Neon's rows. */
-export function printReport(report) {
+export function printReport(report, full = true) {
   const w = Math.max(...report.map((r) => r.name.length));
-  say(`  ${'table'.padEnd(w)}  Neon  Railway  checksum Neon     checksum Railway`);
-  for (const r of report) {
+  if (full) say(`  ${'table'.padEnd(w)}  Neon  Railway  checksum Neon     checksum Railway`);
+  for (const r of full ? report : []) {
     const verdict = r.neonSum === r.railwaySum ? 'SAME' : 'Railway has newer rows';
     say(`  ${r.name.padEnd(w)}  ${String(r.neon).padStart(4)}  ${String(r.railway).padStart(7)}  ${r.neonSum}  ${r.railwaySum}  ${verdict}`);
   }
