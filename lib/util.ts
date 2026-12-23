@@ -2173,6 +2173,7 @@ export function liveShowToEpisode(s: LiveShow): Episode {
     liveStartTime: s.liveStartTime,
     datePublished: s.liveStartTime,
     value: s.value ?? null,
+    liveValueState: s.valueUnread ? 'unread' : undefined,
     // The watcher opens the Split Kit socket from this field alone.
     liveValue: s.liveValue,
     // <VideoToggle> offers 📺 Video from this field alone.
@@ -2657,11 +2658,19 @@ export function favoritesFirst<T extends { podcastGuid?: string; feedId?: number
   favGuids: ReadonlySet<string>,
   favIds: ReadonlySet<number>,
 ): T[] {
+  const isFav = favoriteShowTest(favGuids, favIds);
+  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
+}
+
+/** The match `favoritesFirst` sorts by, for the 24/7 tab, which has an order of its own (`orderStations`). */
+export function favoriteShowTest(
+  favGuids: ReadonlySet<string>,
+  favIds: ReadonlySet<number>,
+): (s: { podcastGuid?: string; feedId?: number }) => boolean {
   const guids = new Set([...favGuids].map((g) => g.toLowerCase()));
-  const isFav = (s: T) =>
+  return (s) =>
     (!!s.podcastGuid && guids.has(s.podcastGuid.toLowerCase()))
     || (typeof s.feedId === 'number' && s.feedId > 0 && favIds.has(s.feedId));
-  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
 }
 
 export function compareLiveShows(a: LiveShow, b: LiveShow): number {
@@ -3644,6 +3653,24 @@ export function boostGate(
   if (hasValueRecipients(value)) return { value, hasValue: true, reason: 'ok' };
   const reason = episode?.liveValueState ?? (episode && valueNotRead(episode) ? 'pending' : 'none');
   return { value, hasValue: false, reason };
+}
+
+/**
+ * A 24-hour station with no feed at all (an entry of lib/live-stations.ts with no show).
+ * BOOST is not drawn for it: there is no feed that could ever name a payee, so a closed
+ * button would only say "no value block in this feed" about a feed that does not exist.
+ * A Nostr stream has a guid, and a show's station has its feed id.
+ */
+export function isFeedlessStation(e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'> | null | undefined): boolean {
+  return !!e && e.liveStatus === 'live' && !e.guid && !((e.feedId ?? 0) > 0);
+}
+
+/** The line under a title in either player: the show, or what a station with no show is. */
+export function showLine(
+  e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'>,
+  p: Pick<Podcast, 'title'>,
+): string {
+  return isFeedlessStation(e) ? '24-hour station' : p.title;
 }
 
 /** The BOOST button's title for a gate. `noun` names what has no value block —

@@ -5,6 +5,7 @@ import {
   getGlobalLiveItemsDetailed,
   getLiveItemsFromRssDetailed,
   getPodcast,
+  getShowValueFromRss,
   LIVE_XML_MAX_AGE_MS,
 } from '@/lib/pi';
 import { createBoundedCache } from '@/lib/bounded-cache';
@@ -15,6 +16,7 @@ import {
   compareLiveShows, liveItemIsAlwaysOn, liveRosterFeedOrder, mapLimit, mergeLiveOverPi,
   planKnownLiveReads, planLiveRosterReads, FEED_FANOUT, PI_FANOUT,
 } from '@/lib/util';
+import { START_STATIONS, withStations, type OwnStationFeed } from '@/lib/live-stations';
 import type { Episode, LiveShow, Podcast } from '@/lib/types';
 
 /**
@@ -170,6 +172,21 @@ const SEEN_MAX = 60;
  * about 15 show feeds carried a live item and most were on the roster already.
  */
 const MAX_KNOWN_FEEDS = 24;
+
+/**
+ * How many 24/7 stations of the known-live list this reads that Podcast Index does not
+ * list. Without them such a station reached only the visitors who had favorited or boosted
+ * its show (`?feeds=`): measured 2026-12-23 on Lightning Thrashes, whose item runs from
+ * 2026-05 to 2040. Its host was off Podcast Index's roster, so Chad saw it and nobody else did.
+ * The feed's own RSS still decides whether the row is there.
+ */
+const MAX_UNLISTED_STATIONS = 12;
+
+/** How many shows of Chad's own stations (lib/live-stations.ts) one request reads, for their payee. */
+const MAX_OWN_FEEDS = 24;
+
+/** What is known about a show's payee when its feed did not answer. */
+const NOT_READ = { read: false, value: null };
 
 interface SeenFeed {
   id: number;
@@ -345,7 +362,8 @@ export async function GET(req: Request) {
     const memory = rememberedFeeds(now);
     // The known-live list's stations join this instance's own memory, so a
     // cold instance plans stations into their allowance exactly as a warm one
-    // does. Still only while Podcast Index lists them (`planLiveRosterReads`).
+    // does. Only while Podcast Index lists them
+    // (`planLiveRosterReads`); the others are `unlistedStations` below.
     const knownAsSeen: SeenFeed[] = knownList.feeds.map((f) => ({
       id: f.id, url: f.url, podcastGuid: f.podcastGuid, lastSeen: 0,
       alwaysOn: f.alwaysOn || undefined, feedTitle: f.title, feedImage: f.image,
@@ -429,11 +447,21 @@ export async function GET(req: Request) {
     );
     const fromKnown = knownAsSeen.filter((f) => fromKnownIds.has(f.id));
     for (const f of fromKnown) seen.add(f.id);
+    const unlistedStations = knownAsSeen
+      .filter((f) => f.alwaysOn && !seen.has(f.id))
+      .slice(0, MAX_UNLISTED_STATIONS);
+    for (const f of unlistedStations) seen.add(f.id);
+    // The shows of Chad's own stations, for their payee. They go through the Podcast Index
+    // stage for today's picture, with the saved address behind it, and most are read anyway.
+    const own = START_STATIONS;
+    const ownFeeds = new Map(own.flatMap((o) => (o.feed ? [[o.feed.id, o.feed] as const] : [])));
+    const fromOwn = [...ownFeeds.keys()].filter((id) => !seen.has(id)).slice(0, MAX_OWN_FEEDS);
 
-    const knownUrl = new Map([...fromAlwaysOn, ...remembered, ...fromKnown].map((f) => [f.id, f]));
+    const knownUrl = new Map([...fromAlwaysOn, ...remembered, ...fromKnown, ...unlistedStations].map((f) => [f.id, f]));
     const feedIds = [
       ...fromRoster, ...fromAlwaysOn.map((f) => f.id), ...fromPodping, ...fromFavorites,
       ...remembered.map((f) => f.id), ...fromKnown.map((f) => f.id),
+      ...unlistedStations.map((f) => f.id), ...fromOwn,
     ];
     // Personal the moment one favorited feed was read — see PERSONAL_CACHE.
     // The remembered set is server state, identical for every caller, so it
@@ -445,7 +473,7 @@ export async function GET(req: Request) {
       // feeds of their own. That IS an answer, so it is cacheable — unlike
       // every branch where we could not ask.
       return NextResponse.json(
-        { items: [], unverifiedFeeds: 0, truncated: false, rosterRows, rosterStatus, rosterKept: roster.length, rosterFeeds: 0, podping, podpingFeeds: 0, known, knownFeeds: 0 },
+        { items: withStations([], own, new Map()), unverifiedFeeds: 0, truncated: false, rosterRows, rosterStatus, rosterKept: roster.length, rosterFeeds: 0, podping, podpingFeeds: 0, known, knownFeeds: 0 },
         { headers: podping === 'failed' ? NO_STORE : LIVE_SHOWS_CACHE },
       );
     }
@@ -480,7 +508,7 @@ export async function GET(req: Request) {
       .map((id) => {
         const known = knownUrl.get(id);
         const pi = piByFeed.get(id);
-        const url = known?.url ?? pi?.url ?? podpingUrl.get(id);
+        const url = known?.url ?? pi?.url ?? ownFeeds.get(id)?.url ?? podpingUrl.get(id);
         return url ? { id, url, podcastGuid: known?.podcastGuid ?? pi?.podcastGuid } : null;
       })
       .filter((f): f is { id: number; url: string; podcastGuid: string | undefined } => f !== null);
@@ -577,13 +605,28 @@ export async function GET(req: Request) {
     });
 
     items.sort(compareLiveShows);
+    // From the copies the reads above just cached. A stale copy (a publisher that is down)
+    // is asked again here, so the reads run side by side.
+    const ownRead = new Map<number, OwnStationFeed>();
+    await mapLimit([...ownFeeds.keys()], FEED_FANOUT, async (id) => {
+      const url = readByFeed.get(id)?.ok ? urlByFeed.get(id) : undefined;
+      const podcast = piByFeed.get(id);
+      const known = knownUrl.get(id);
+      ownRead.set(id, {
+        title: podcast?.title ?? known?.feedTitle,
+        image: podcast?.image ?? podcast?.artwork ?? known?.feedImage,
+        // A read that threw is one that did not answer: it costs this station its payee
+        // for now, never the page.
+        ...(url ? await getShowValueFromRss(url).catch(() => NOT_READ) : NOT_READ),
+      });
+    });
     rememberLiveFeeds(wentLive, now);
 
     return NextResponse.json(
       {
-        items, unverifiedFeeds, truncated, rosterRows, rosterStatus, rosterKept: roster.length,
+        items: withStations(items, own, ownRead), unverifiedFeeds, truncated, rosterRows, rosterStatus, rosterKept: roster.length,
         rosterFeeds: rosterIds.length, podping, podpingFeeds: fromPodping.length,
-        known, knownFeeds: fromKnown.length,
+        known, knownFeeds: fromKnown.length, unlistedStations: unlistedStations.length,
       },
       // A podping list that was configured and did not answer is a thinner
       // answer than the next request may get — never cached, like a PI 429.
