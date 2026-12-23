@@ -257,21 +257,13 @@ const CREATED = new Date('2026-12-16T12:00:00Z');
     check("directory route: the store half is list A's full read", body.includes('listPlaylistFeedRows(') && !/listPlaylists\(/.test(src));
     check('directory route: the hosted group comes first, then the outside groups',
       at('madeOnGroupTitle(BRANDS.buddy.displayName)') > 0 && at('madeOnGroupTitle(BRANDS.buddy.displayName)') < at('...outside.groups'));
-    check('directory route: a 200 carries communityDirectoryHeaders, of the outside half and the found half',
-      body.includes('headers: communityDirectoryHeaders(outside.degraded, found.keepSeconds)'));
-    check('directory route: the found playlists go between the apps and the curated group, by the rule of /playlists',
-      body.includes('groupFound(') && body.includes('[hosted, ...outside.groups.slice(0, -1), ...foundGroups, ...outside.groups.slice(-1)]')
-      && readFileSync('components/playlists-page.tsx', 'utf8').includes('groupFound('));
-    check('directory route: the found half is asked before the store is read', at('foundDirectory()') > 0 && at('await finding') < at('await listPlaylistFeedRows('));
+    check('directory route: a 200 carries communityDirectoryHeaders(outside.degraded)',
+      body.includes('headers: communityDirectoryHeaders(outside.degraded)'));
   }
   const dir = readFileSync('lib/community/directory.ts', 'utf8');
   check('outside: one group per COMMUNITY_PLAYLIST_APPS entry, then the curated group',
     /for \(const app of COMMUNITY_PLAYLIST_APPS\)/.test(dir) && dir.includes('madeOnGroupTitle(app.name)')
     && dir.indexOf('COMMUNITY_PLAYLIST_APPS)') < dir.indexOf('title: CURATED_GROUP_TITLE'));
-  const foundFn = dir.slice(dir.indexOf('export async function foundDirectory'));
-  check('found: with every switch off it answers before it asks anything',
-    /^export async function foundDirectory\(\): Promise<FoundDirectory> \{\n  if \(!anyCollectOn\(collectSwitches\(process\.env\)\)\) return \{ rows: \[\], keepSeconds: null \};/.test(foundFn));
-  check('found: it reads publicCollection, never the collector itself', foundFn.includes('publicCollection()') && !/collectedPlaylists|collectAdminList|from '\.\/collect'/.test(dir));
   check('outside: every read goes through safeFetch, never a bare fetch', /safeFetch\(/.test(dir) && !/(^|[^.\w])fetch\(/m.test(dir));
   check('outside: every body is read capped (a feed by its head only)',
     /readBytesUpTo\(res, FEED_HEAD_BYTES\)/.test(dir) && /readCappedText\(res, PUBLISHER_MAX_BYTES\)/.test(dir)

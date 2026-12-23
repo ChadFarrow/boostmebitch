@@ -14,18 +14,18 @@ const eq = (name, got, want) => {
 };
 eq('the leaf imports nothing', importFreeProblems('lib/admin-sections.ts'), []);
 
-const all = adminSections({ playlists: true, nostr: true, found: true, clips: true });
+const all = adminSections({ playlists: true, nostr: true, clips: true });
 const ids = (f) => adminSections(f).map((s) => s.id);
-eq('every switch on: every section', ids({ playlists: true, nostr: true, found: true, clips: true }), ['playlists', 'found', 'not-in-pi', 'nostr', 'banned', 'demu', 'new-music', 'top', 'clips']);
-eq('the playlists switch off: the hide lists alone', ids({ playlists: false, nostr: true, found: false, clips: false }), ['demu', 'new-music', 'top']);
-eq('www: no Nostr playlists, no clips', ids({ playlists: true, nostr: false, found: false, clips: false }), ['playlists', 'not-in-pi', 'banned', 'demu', 'new-music', 'top']);
+eq('every switch on: every section', ids({ playlists: true, nostr: true, clips: true }), ['playlists', 'not-in-pi', 'nostr', 'banned', 'demu', 'new-music', 'top', 'clips', 'stations']);
+eq('the playlists switch off: the hide lists and the stations alone', ids({ playlists: false, nostr: true, clips: false }), ['demu', 'new-music', 'top', 'stations']);
+eq('www: no Nostr playlists, no clips', ids({ playlists: true, nostr: false, clips: false }), ['playlists', 'not-in-pi', 'banned', 'demu', 'new-music', 'top', 'stations']);
 
 // Every hash of the old one-page admin finds its section.
-for (const h of ['playlists', 'demu', 'new-music', 'top', 'banned', 'not-in-pi', 'clips', 'nostr', 'found']) {
+for (const h of ['playlists', 'demu', 'new-music', 'top', 'banned', 'not-in-pi', 'clips', 'nostr', 'stations']) {
   eq(`old link /admin#${h}`, sectionOfHash(`#${h}`, all)?.id, h);
   eq(`/admin/${h}`, sectionOfPath(adminHref(h), all)?.id, h);
 }
-eq('no hash, an unknown one, and one this deploy lacks: the overview', [sectionOfHash('', all), sectionOfHash('#x', all), sectionOfHash('#clips', adminSections({ playlists: true, nostr: false, found: false, clips: false }))], [null, null, null]);
+eq('no hash, an unknown one, and one this deploy lacks: the overview', [sectionOfHash('', all), sectionOfHash('#x', all), sectionOfHash('#clips', adminSections({ playlists: true, nostr: false, clips: false }))], [null, null, null]);
 eq('an address past a section is none', [sectionOfPath('/admin', all), sectionOfPath('/admin/demu/x', all), sectionOfPath('/demu', all), sectionOfPath(null, all)], [null, null, null, null]);
 eq('a trailing slash is the same section', sectionOfPath('/admin/demu/', all)?.id, 'demu');
 
