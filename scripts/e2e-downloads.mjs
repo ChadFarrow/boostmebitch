@@ -844,16 +844,21 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
     { hasDock: true, reactMounted: true });
   await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
-  // A deploy's cleanup, without needing a second deploy: plant a cache named
-  // like an older build plus one of the DOWNLOAD buckets, then make the worker
-  // install again. `activate` must take the first and leave the second — the
-  // prefix test is narrow on purpose, because those are the user's own files.
+  // A deploy's cleanup, without needing a second deploy: plant the caches of two
+  // older builds plus one of the DOWNLOAD buckets, then make the worker install
+  // again. `activate` must take the older one, keep the newer one (a page of the
+  // build before this one can still be open), and leave the bucket — the prefix
+  // test is narrow on purpose, because those are the user's own files.
   await send('Page.navigate', { url: `${APP}/` });
   await wait(6000);
   await js(`
     (async () => {
-      const stale = await caches.open('bmb-sw-static-anolderbuild');
-      await stale.put('/planted', new Response('x'));
+      // caches.keys() answers in the order they were made: this build's go
+      // first, or the worker would read it as the oldest.
+      for (const n of await caches.keys()) if (n.startsWith('bmb-sw-')) await caches.delete(n);
+      for (const build of ['anolderbuild', 'thebuildbefore']) {
+        await (await caches.open('bmb-sw-static-' + build)).put('/planted', new Response('x'));
+      }
       const mine = await caches.open('bmb-downloads-v1');
       await mine.put('https://example.invalid/keep.mp3', new Response('keep'));
       for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
@@ -870,13 +875,14 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
       const downloads = await caches.open('bmb-downloads-v1');
       return {
         staleGone: !names.includes('bmb-sw-static-anolderbuild'),
-        currentKept: names.some(n => n.startsWith('bmb-sw-static-')),
+        previousKept: names.includes('bmb-sw-static-thebuildbefore'),
+        currentKept: names.some(n => /^bmb-sw-static-(?!thebuildbefore)/.test(n)),
         downloadsUntouched: !!(await downloads.match('https://example.invalid/keep.mp3')),
       };
     })()
   `);
-  check('the older build is swept, the current one kept, downloads untouched',
-    swept, { staleGone: true, currentKept: true, downloadsUntouched: true });
+  check('the older build is swept, the one before this and the current one kept, downloads untouched',
+    swept, { staleGone: true, previousKept: true, currentKept: true, downloadsUntouched: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -1541,7 +1547,9 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
     const a = document.querySelector('audio');
     if (!a.src.startsWith('blob:')) return 'no blob';
     a.currentTime = 0;
-    try { await a.play(); } catch (e) { return 'play: ' + e.name; }
+    const play = document.querySelector('${MINI_BAR} button[aria-label="Play"]');
+    if (!play) return 'no Play button';
+    play.click();
     await new Promise((r) => setTimeout(r, 2500));
     return a.currentTime > 1 && !a.error ? 'replays' : 'stuck at ' + a.currentTime + ' err ' + (a.error && a.error.code);
   })()`);
