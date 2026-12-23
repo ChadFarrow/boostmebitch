@@ -2173,6 +2173,7 @@ export function liveShowToEpisode(s: LiveShow): Episode {
     liveStartTime: s.liveStartTime,
     datePublished: s.liveStartTime,
     value: s.value ?? null,
+    liveValueState: s.valueUnread ? 'unread' : undefined,
     // The watcher opens the Split Kit socket from this field alone.
     liveValue: s.liveValue,
     // <VideoToggle> offers 📺 Video from this field alone.
@@ -3662,6 +3663,14 @@ export function boostGate(
  */
 export function isFeedlessStation(e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'> | null | undefined): boolean {
   return !!e && e.liveStatus === 'live' && !e.guid && !((e.feedId ?? 0) > 0);
+}
+
+/** The line under a title in either player: the show, or what a station with no show is. */
+export function showLine(
+  e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'>,
+  p: Pick<Podcast, 'title'>,
+): string {
+  return isFeedlessStation(e) ? '24-hour station' : p.title;
 }
 
 /** The BOOST button's title for a gate. `noun` names what has no value block —

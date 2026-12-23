@@ -2,7 +2,7 @@
 // feed are hidden, and the order of the tab.
 //
 // IMPORT-FREE LEAF (types only): `check:livestations` loads it under plain Node, and the
-// route, the page and the admin section share it.
+// route and the page share it.
 //
 // Chad, 2026-12-22: "on Boost Me Bitch in the Live tab. Could I add known 24-hour streams
 // from the internet?" A station of a FEED is a `<podcast:liveItem>` that spans a day or
@@ -113,7 +113,7 @@ export function feedStationKey(s: Pick<LiveShow, 'feedId' | 'enclosureUrl'>): st
   return `${s.feedId}|${streamKey(s.enclosureUrl)}`;
 }
 
-/** Test copies whose title does not say "demo", with the reason /admin shows. */
+/** Test copies whose title does not say "demo", each with its reason. */
 const HIDDEN_AT_START: Readonly<Record<string, string>> = {
   // "Beta - Upliftd Christmas KHCB" in Adam Curry's Podcasts. The real one is KHCB On Demand's.
   '7226671|khcb.streamguys1.com/upliftd-christmas': 'A test copy of Upliftd Christmas (KHCB On Demand)',
@@ -139,6 +139,8 @@ export interface OwnStationFeed {
   image?: string;
   /** The show's own `<podcast:value>`. null when the feed names nobody or was not read. */
   value: ValueBlock | null;
+  /** False: the feed did not answer, so nothing is known about who it pays. */
+  read: boolean;
 }
 
 /**
@@ -165,14 +167,16 @@ export function withStations(
   own.forEach((o, i) => {
     const mark = { ownRank: i, ...(o.pinned ? { pinned: true as const } : {}) };
     const key = streamKey(o.url);
-    const twin = o.feed
-      ? out.findIndex((r) => r.liveStatus === 'live' && r.feedId === o.feed!.id && streamKey(r.enclosureUrl) === key)
-      : -1;
-    if (twin >= 0) {
-      if (out[twin].alwaysOn) out[twin] = { ...out[twin], ...mark };
+    const read = o.feed && feeds.get(o.feed.id);
+    const same = o.feed
+      ? out.filter((r) => r.liveStatus === 'live' && r.feedId === o.feed!.id && streamKey(r.enclosureUrl) === key)
+      : [];
+    if (same.length) {
+      // A 24-hour item with no value block of its own pays the show, as the entry would have.
+      const twin = same.find((r) => r.alwaysOn);
+      if (twin) out[out.indexOf(twin)] = { ...twin, ...mark, value: twin.value ?? read?.value ?? null };
       return;
     }
-    const read = o.feed && feeds.get(o.feed.id);
     const showImage = read?.image ?? o.feed?.image;
     out.push({
       title: o.name,
@@ -180,6 +184,7 @@ export function withStations(
       enclosureUrl: o.url,
       liveStatus: 'live',
       value: read?.value ?? null,
+      ...(o.feed && !read?.read ? { valueUnread: true as const } : {}),
       feedId: o.feed?.id ?? 0,
       feedTitle: read?.title ?? o.feed?.title,
       feedImage: showImage,

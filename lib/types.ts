@@ -836,6 +836,8 @@ export interface LiveShow {
   /** Its place in Chad's own list of stations (`OwnStation`, lib/live-stations.ts). Absent
    *  on a row that only a feed gave. */
   ownRank?: number;
+  /** The show's feed did not answer, so `value: null` is no claim that it names nobody. */
+  valueUnread?: true;
   /** An entry of that list he pinned: first on the 24/7 tab, for every visitor. */
   pinned?: true;
 }

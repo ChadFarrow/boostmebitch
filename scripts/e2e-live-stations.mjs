@@ -20,6 +20,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, pageRefusals, wait } from './cdp.mjs';
+import { createRelay } from './local-relay.mjs';
+import { finalizeEvent, generateSecretKey } from 'nostr-tools';
 import { testServerEnv } from './test-server.mjs';
 import { START_STATIONS } from '../lib/live-stations.ts';
 
@@ -66,6 +68,9 @@ const world = {
   known: [{ id: UNLISTED.id, url: UNLISTED.url, podcastGuid: guidOf(UNLISTED.id), title: UNLISTED.title, alwaysOn: true, hasLive: true, hasPending: false }],
   knownKey: createHash('sha256').update('live-feeds:known:v1').digest('hex').slice(0, 32),
 };
+// Accidentally Interesting's host is DOWN all day: its station plays, and its payee is not known.
+const DOWN = own('accidentally-interesting');
+delete world.docs[DOWN.feed.url];
 writeFileSync(join(dir, 'world.json'), JSON.stringify(world));
 writeFileSync(join(dir, 'preload.cjs'), `
 const world = JSON.parse(require('node:fs').readFileSync(${JSON.stringify(join(dir, 'world.json'))}, 'utf8'));
@@ -123,7 +128,8 @@ if (runs('api')) {
   t.equal('the feeds\' stations, with no demo', stations.filter((s) => s.ownRank === undefined).map((s) => s.feedTitle).sort(), [...REST].sort());
   t.ok('a station that Podcast Index does not list is there for a visitor with no favorites', stations.some((s) => s.feedId === UNLISTED.id && s.verified), JSON.stringify({ known, knownFeeds }));
   const pays = (id) => stations.find((s) => s.feedId === id && s.ownRank !== undefined)?.value?.recipients?.map((x) => x.address) ?? null;
-  t.equal('each show\'s station pays that show, from its feed', SHOWS.map((s) => pays(s.id)), [[node('1')], [node('2')], [node('3')]]);
+  t.equal('each show\'s station pays that show, from its feed', SHOWS.map((s) => pays(s.id)), [[node('1')], [node('2')], null]);
+  t.equal('...and only the one whose feed did not answer is marked as not read', items.filter((s) => s.valueUnread).map((s) => s.feedId), [DOWN.feed.id]);
   t.equal('a station with no show pays nobody', stations.filter((s) => s.feedId === 0).map((s) => s.value), [null, null, null]);
   const hgh = items.find((s) => s.feedId === 990005);
   t.equal('another show on air on the same stream keeps its own row and its own payee', [hgh?.liveStatus, hgh?.alwaysOn ?? null, hgh?.value?.recipients?.[0]?.address], ['live', null, node('b')]);
@@ -140,8 +146,10 @@ const DEAD = own('oo-stream').url;
 
 async function page(size, metrics) {
   console.log(`\n2. the page, ${size}`);
+  const relay = createRelay({ port: 0, log: null });
+  const relayUrl = `ws://127.0.0.1:${await relay.ready}`;
   const { page: tab } = await launchChrome({
-    name: `livestations-${size}`, autoplay: true,
+    name: `livestations-${size}`, autoplay: true, outsideRelay: relayUrl,
     args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
   });
   const { send, js, until } = tab;
@@ -229,12 +237,14 @@ async function page(size, metrics) {
   const bar = `document.querySelector(${JSON.stringify(MINI_BAR)})`;
   t.ok('the mini player names it', await until(`${bar}?.textContent.includes(${JSON.stringify(VZ)})`, 5000));
   t.equal('...with no BOOST', await js(`[...${bar}.querySelectorAll('button')].filter((b) => /boost|value block/i.test(b.title + b.textContent)).length`), 0);
+  t.ok('...and says what it is, not its name twice', await js(`${bar}.textContent.includes('24-hour station')`), await js(`${bar}.textContent`));
   await js(`${bar}.click(); 1`);
   const fs = `document.querySelector('[aria-label="Close fullscreen player"]')`;
   const fsUp = `!!${fs} && getComputedStyle(${fs}).visibility !== 'hidden'`;
   t.ok('the big player opens', await until(fsUp, 10000));
   await wait(600);
   t.equal('...with no BOOST and no line about a feed', await js(`(() => { const up = [...document.querySelectorAll('button, p')].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'); return [up.filter((e) => e.tagName === 'BUTTON' && /BOOST/.test(e.textContent)).length, up.filter((e) => /nobody to pay/.test(e.textContent)).length]; })()`), [0, 0]);
+  t.equal('...and no ⋯ menu, which would be empty', await js(`document.querySelectorAll('[aria-label="More actions for this episode"]').length`), 0);
   t.ok('...no sideways scroll', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
   await shot('player');
   await js(`${fs}.click(); 1`);
@@ -245,6 +255,13 @@ async function page(size, metrics) {
   await wait(2500);
   t.ok('...it was asked, and the tab still stands with every card', played.includes(DEAD) && (await names()).length === 10);
   t.ok('...and the next station plays', (await press('Voidzero V4V Music', 'PLAY')) && await until(playing('vz4vmusic'), 15000));
+
+  // A station whose show's feed did not answer: the player says that, not "nobody to pay".
+  t.ok('▶ PLAY on the station whose feed is down', await press('Accidentally Interesting', 'PLAY'));
+  t.ok('...plays its stream', await until(playing('accidentallyinteresting.com'), 15000));
+  await until(`!!${bar}?.querySelector('[data-boost-shut]')`, 5000);
+  t.equal('...with BOOST closed because the feed was not read', await js(`${bar}.querySelector('[data-boost-shut]')?.dataset.boostShut ?? null`), 'unread');
+  await openStations();
 
   // A station with a show: the show pays, whoever else is on that stream.
   t.ok('▶ PLAY on Bowl After Bowl', await press('Bowl After Bowl', 'PLAY'));
@@ -261,11 +278,29 @@ async function page(size, metrics) {
   await open(`/?podcast=${guidOf(990002)}`);
   t.ok('the show page of a station lists it live', await until(`/Old Radio live/.test(document.querySelector('main')?.innerText ?? '')`, 30000));
   t.ok('...with no "started"', !(await js(`/started/i.test(document.querySelector('main').innerText)`)));
+  await shot('show-page');
 
   // The visitor's favorites come right after the pinned one.
   await js(`localStorage.setItem('bmb:favorites:guest', JSON.stringify({ [${JSON.stringify(guidOf(990002))}]: { id: 990002, podcastGuid: ${JSON.stringify(guidOf(990002))}, title: 'Old Radio', addedAt: 1 } })); 1`);
   await openStations();
   t.ok('a favorite station is second, after the pinned one', await until(`${cards}[1]?.textContent.includes('Old Radio') && ${cards}[0].textContent.includes(${JSON.stringify(VZ)})`, 10000), JSON.stringify(await names()));
+  // The Nostr strip: the same numbers, from one show and one station on this machine's relay.
+  const seeder = new WebSocket(relayUrl);
+  await new Promise((r, j) => { seeder.onopen = r; seeder.onerror = j; });
+  for (const [d, title] of [['one', 'E2E Nostr Show'], ['two', '24/7 E2E Chiptune']]) {
+    const at = Math.floor(Date.now() / 1000);
+    seeder.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 30311, created_at: at, content: '', tags: [['d', d], ['title', title], ['status', 'live'], ['starts', String(at - 600)], ['streaming', `https://s.e2e.invalid/${d}.m3u8`]] }, generateSecretKey())]));
+  }
+  await wait(300);
+  await open('/live');
+  const nostr = `[...document.querySelectorAll('main h3')].find((h) => /Live on Nostr/i.test(h.textContent))`;
+  t.ok('the Nostr strip counts in brackets too', await until(`(() => { const x = ${nostr}?.parentElement?.innerText ?? ''; return /live\\s*\\(1\\)/i.test(x) && /24\\/7\\s*\\(1\\)/.test(x); })()`, 30000), await js(`${nostr}?.parentElement?.innerText ?? 'no Nostr heading'`));
+  await js(`${nostr}?.scrollIntoView(); 1`);
+  await shot('nostr-strip');
+  // The light theme, for the reviewers' eyes.
+  if (process.env.SHOT_DIR) { await js(`localStorage.setItem('bmb:theme', 'light'); 1`); await openStations(); await shot('stations-light'); }
+  seeder.close();
+  await relay.close();
   t.equal('the page asked for no socket and sent nothing off this machine', pageRefusals.filter((x) => !/^socket/.test(x)), []);
   await tab.send('Browser.close').catch(() => {});
 }

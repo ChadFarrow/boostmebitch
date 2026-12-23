@@ -4,7 +4,7 @@
 //
 // npm run check:livestations
 import * as lib from '../lib/live-stations.ts';
-import { isFeedlessStation } from '../lib/util.ts';
+import { boostGate, isFeedlessStation, liveShowToEpisode, liveShowToPodcast, showLine } from '../lib/util.ts';
 import { readFile } from 'node:fs/promises';
 
 let failures = 0;
@@ -59,7 +59,7 @@ const RADIO = 'https://listen.voidzero.stream/radio';
 const BAB = 'https://stream.bowlafterbowl.com/listen/bowlafterbowl/stream.mp3';
 const radio = { id: 'r', name: 'Voidzero', url: RADIO, pinned: true };
 const bab = { id: 'b', name: 'BAB 24/7', url: BAB, feed: { id: 946122, url: 'https://feed.example/bab.xml', guid: 'bab-guid', title: 'Bowl After Bowl', image: 'https://feed.example/saved.jpg' } };
-const reads = new Map([[946122, { title: 'Bowl After Bowl', image: 'https://feed.example/today.jpg', value }]]);
+const reads = new Map([[946122, { title: 'Bowl After Bowl', image: 'https://feed.example/today.jpg', value, read: true }]]);
 const short = (rows) => rows.map((r) => `${r.alwaysOn ? 'station' : r.liveStatus}:${r.title}`);
 {
   const [r, b] = withStations([], [radio, bab], reads);
@@ -67,7 +67,10 @@ const short = (rows) => rows.map((r) => `${r.alwaysOn ? 'station' : r.liveStatus
   is('an entry with a show pays what the show\'s feed says', [b.value, b.feedId, b.podcastGuid, b.feedImage], [value, 946122, 'bab-guid', 'https://feed.example/today.jpg']);
   is('an entry has no guid and no start (the watcher would call it ended)', ['guid' in b, 'liveStartTime' in b], [false, false]);
   const [u] = withStations([], [bab], new Map());
-  is('a feed nobody could read: the saved picture, and nobody to pay', [u.value, u.feedImage], [null, 'https://feed.example/saved.jpg']);
+  is('a feed nobody could read: the saved picture, nobody to pay, and marked as not read', [u.value, u.feedImage, u.valueUnread], [null, 'https://feed.example/saved.jpg', true]);
+  const none = withStations([], [bab], new Map([[946122, { value: null, read: true }]]))[0];
+  is('a feed that was read and names nobody is no failed read, and neither is an entry with no show', [none.valueUnread, r.valueUnread, b.valueUnread], [undefined, undefined, undefined]);
+  is('the player says which of the two it is', [u, none, b].map((x) => boostGate(liveShowToEpisode(x), liveShowToPodcast(x)).reason), ['unread', 'none', 'ok']);
 }
 is('Homegrown Hits on air on BAB\'s stream: both cards', short(withStations([row(6611624, 'HGH 164', BAB, { alwaysOn: undefined })], [bab], reads)), ['live:HGH 164', 'station:BAB 24/7']);
 is('...and the station still pays Bowl After Bowl', withStations([row(6611624, 'HGH 164', BAB, { alwaysOn: undefined, value: { recipients: [{ address: 'hgh' }] } })], [bab], reads)[1].value, value);
@@ -78,6 +81,14 @@ is('the show on air on ANOTHER stream: both', withStations([row(946122, 'Video',
   const twin = withStations([row(946122, 'BAB around the clock', `https://op3.dev/e/${BAB}`)], [{ ...bab, pinned: true }], reads);
   is('the feed lists the same station: one card, the feed\'s, in the entry\'s place', [short(twin), twin[0].guid, twin[0].ownRank, twin[0].pinned], [['station:BAB around the clock'], 'g-946122-BAB around the clock', 0, true]);
 }
+{
+  const st0 = row(946122, 'BAB around the clock', BAB);
+  is('that station with no value block of its own pays the show', withStations([st0], [bab], reads)[0].value, value);
+  const own = { recipients: [{ address: 'item' }] };
+  is('...and with one, its own', withStations([{ ...st0, value: own }], [bab], reads)[0].value, own);
+  const both = withStations([row(946122, 'LIVE! 473', BAB, { alwaysOn: undefined }), st0], [{ ...bab, pinned: true }], reads);
+  is('the show on air AND its station on one stream: the station takes the place', both.map((r) => [r.title, r.ownRank, r.pinned]), [['LIVE! 473', undefined, undefined], ['BAB around the clock', 0, true]]);
+}
 is('an entry with no show never swallows a feed\'s station on the same stream', withStations([row(7, 'Other', RADIO)], [radio], reads).length, 2);
 is('a hidden station is not in the answer', short(withStations([row(8161277, 'Hello Fred DEMO - LIVE', 'https://x.example'), row(2, 'Keep', 'https://y.example')], [], reads)), ['station:Keep']);
 
@@ -85,6 +96,7 @@ is('BOOST is not drawn for a station with no feed, and only for that', [
   { liveStatus: 'live', feedId: 0 }, { liveStatus: 'live' }, { liveStatus: 'live', feedId: 946122 },
   { liveStatus: 'live', guid: 'naddr' }, { feedId: 0 }, null,
 ].map(isFeedlessStation), [true, true, false, false, false, false]);
+is('the line under its name says what it is, not the name again', [showLine({ liveStatus: 'live', feedId: 0 }, { title: 'V' }), showLine({ liveStatus: 'live', feedId: 5 }, { title: 'V' })], ['24-hour station', 'V']);
 
 console.log('\nThe order of the tab');
 const st = (title, o = {}) => ({ ...row(o.feedId ?? 1, title, `https://x.example/${title}`), ...o });

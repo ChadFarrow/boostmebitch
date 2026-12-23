@@ -185,6 +185,9 @@ const MAX_UNLISTED_STATIONS = 12;
 /** How many shows of Chad's own stations (lib/live-stations.ts) one request reads, for their payee. */
 const MAX_OWN_FEEDS = 24;
 
+/** What is known about a show's payee when its feed did not answer. */
+const NOT_READ = { read: false, value: null };
+
 interface SeenFeed {
   id: number;
   url: string;
@@ -359,7 +362,8 @@ export async function GET(req: Request) {
     const memory = rememberedFeeds(now);
     // The known-live list's stations join this instance's own memory, so a
     // cold instance plans stations into their allowance exactly as a warm one
-    // does. Still only while Podcast Index lists them (`planLiveRosterReads`).
+    // does. Only while Podcast Index lists them
+    // (`planLiveRosterReads`); the others are `unlistedStations` below.
     const knownAsSeen: SeenFeed[] = knownList.feeds.map((f) => ({
       id: f.id, url: f.url, podcastGuid: f.podcastGuid, lastSeen: 0,
       alwaysOn: f.alwaysOn || undefined, feedTitle: f.title, feedImage: f.image,
@@ -504,7 +508,7 @@ export async function GET(req: Request) {
       .map((id) => {
         const known = knownUrl.get(id);
         const pi = piByFeed.get(id);
-        const url = known?.url ?? pi?.url ?? podpingUrl.get(id) ?? ownFeeds.get(id)?.url;
+        const url = known?.url ?? pi?.url ?? ownFeeds.get(id)?.url ?? podpingUrl.get(id);
         return url ? { id, url, podcastGuid: known?.podcastGuid ?? pi?.podcastGuid } : null;
       })
       .filter((f): f is { id: number; url: string; podcastGuid: string | undefined } => f !== null);
@@ -601,25 +605,28 @@ export async function GET(req: Request) {
     });
 
     items.sort(compareLiveShows);
-    // From the copies the reads above just cached, so this costs no fetch.
+    // From the copies the reads above just cached. A stale copy (a publisher that is down)
+    // is asked again here, so the reads run side by side.
     const ownRead = new Map<number, OwnStationFeed>();
-    for (const id of ownFeeds.keys()) {
+    await mapLimit([...ownFeeds.keys()], FEED_FANOUT, async (id) => {
       const url = readByFeed.get(id)?.ok ? urlByFeed.get(id) : undefined;
       const podcast = piByFeed.get(id);
       const known = knownUrl.get(id);
       ownRead.set(id, {
         title: podcast?.title ?? known?.feedTitle,
         image: podcast?.image ?? podcast?.artwork ?? known?.feedImage,
-        value: url ? await getShowValueFromRss(url) : null,
+        // A read that threw is one that did not answer: it costs this station its payee
+        // for now, never the page.
+        ...(url ? await getShowValueFromRss(url).catch(() => NOT_READ) : NOT_READ),
       });
-    }
+    });
     rememberLiveFeeds(wentLive, now);
 
     return NextResponse.json(
       {
         items: withStations(items, own, ownRead), unverifiedFeeds, truncated, rosterRows, rosterStatus, rosterKept: roster.length,
         rosterFeeds: rosterIds.length, podping, podpingFeeds: fromPodping.length,
-        known, knownFeeds: fromKnown.length,
+        known, knownFeeds: fromKnown.length, unlistedStations: unlistedStations.length,
       },
       // A podping list that was configured and did not answer is a thinner
       // answer than the next request may get — never cached, like a PI 429.

@@ -323,9 +323,10 @@ export function LivePage() {
       // row — gets its upcoming list REPLACED, including with nothing. An
       // append here added a roster show again on every poll (3, 6, 9 on
       // production, 2026-11-14). See `mergeUpcomingSeen`.
-      // Chad's own stations are left out: such a row is not something its feed said,
-      // so it neither replaces that feed's schedule nor pins the feed below.
-      const said = json.items.filter((s) => s.ownRank === undefined);
+      // An entry of Chad's list (no guid) is left out: its feed did not say that row, so it
+      // neither replaces the feed's schedule nor pins the feed below. A feed's own station
+      // that stands in an entry's place (`ownRank` and a guid) counts.
+      const said = json.items.filter((s) => s.ownRank === undefined || !!s.guid);
       setUpcomingSeen((prev) => mergeUpcomingSeen(prev, askedIds, said));
       // Re-pin from what this response said about the feeds it was asked.
       const liveNow = new Set(

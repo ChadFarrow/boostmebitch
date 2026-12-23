@@ -29,7 +29,7 @@ import { keepsFirstLoad } from '@/lib/signal-wait';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, isFeedlessStation, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -2107,7 +2107,7 @@ export function Player() {
     ? stallLine
     : miniBehind > 0
       ? `${miniBehind} s behind live`
-      : miniChapter || podcast.title;
+      : miniChapter || showLine(episode, podcast);
 
   // The element ran dry. If a live-stream reconnect is armed, this is the moment
   // its sentence becomes true, so paint it; otherwise there is nothing to add to
@@ -2681,7 +2681,7 @@ export function Player() {
               {/* From `sm:` the chapter keeps its own line below the seek row,
                   so this line's ladder is only stall → show title. */}
               <span className="hidden sm:inline text-muted truncate">
-                {miniStalled ? stallLine : podcast.title}
+                {miniStalled ? stallLine : showLine(episode, podcast)}
               </span>
               <StreamPulse />
             </div>
