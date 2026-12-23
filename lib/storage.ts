@@ -16,7 +16,8 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 // value import from it here cannot close a cycle.
 import { capDismissed, FAV_NEW_CAP, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
-import type { StreamLedger } from './v4v/stream-ledger';
+// An import-free leaf (`check:stream` runs it under plain Node).
+import { parseStreamBalance, type StreamBalance } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
 // cannot close a cycle.
 import {
@@ -215,7 +216,7 @@ const KEYS = {
   volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   streamOn: 'bmb:stream_on',          // '1' on | '0' off | absent = no opinion. Absent at global scope means OFF (streaming is opt-in); absent at show scope means "follow the global rate", while an explicit '0' means "never stream this show" and outranks a global rate raised later.
-  streamPending: 'bmb:stream_pending', // unsent StreamLedger, so closing the tab mid-accrual doesn't silently discard sats the user already owes
+  streamPending: 'bmb:stream_pending', // + ':<id>' — one StreamBalance per item and page: the unsent streamed sats, with the item and the receivers they belong to. They wait here while the player is paused, for a press on play. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamedPrefix: 'bmb:streamed',     // + ':<npub>' — settled-stream log. Deliberately NOT bmb:boosts (see the accessor note).
   // The amount each boost surface OPENS with, saved by its SET AS DEFAULT control. Three keys, never one: boost-all multiplies its number by the track count, so a single-boost default read there is an album spend N times larger. Digits only; absent = the surface's own start (blank for the single boost, 100 for the other two). Device settings, not caches — deliberately absent from EVICTABLE_PREFIXES.
   boostDefault: 'bmb:boost_default',        // the single boost modal
@@ -963,6 +964,8 @@ function collapsedKeys(key: string) {
  * clean-up"). A build that offers the feature again reads them back as stored.
  */
 export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
+
+const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);
 
 export const storage = {
   npub: {
@@ -2496,70 +2499,34 @@ export const storage = {
   },
 
   /**
-   * The unsent accrual, mirrored to disk every tick.
+   * The unsent streamed sats: one record per item and page, `bmb:stream_pending:<id>`.
    *
-   * Without it, closing the tab nine minutes into a ten-minute settle window
-   * silently discards sats the listener already earned the host — invisible to
-   * both sides. The engine restores this on the next play of the same item and
-   * either settles or keeps accruing. Reads reject a ledger that isn't
-   * structurally intact: this value is turned into a payment, so a half-written
-   * or foreign-shaped record must read as "nothing pending", never as a partial
-   * ledger with a plausible-looking balance.
+   * While the player plays, its record is a mirror of the ledger in memory (every ~10 s and
+   * on every edge). While it is paused, closed or ended, the record IS the balance, and it
+   * waits for a press on play. **Take a record before you pay it** (`take`): whoever removes
+   * it owns the sats, so two tabs can never send the same ones.
+   *
+   * A key per record and not one list: two tabs write at the same time, and a list read and
+   * written back would lose the other's entry. The bare key is the record of a version
+   * before 2026-12-22. `parseStreamBalance` refuses a record that is not whole: this value
+   * becomes a payment.
    */
   streamPending: {
-    get: (): StreamLedger | null => {
-      const raw = safeGet(KEYS.streamPending);
-      if (!raw) return null;
-      try {
-        const v = JSON.parse(raw);
-        if (!v || typeof v !== 'object') return null;
-        const nums = ['lastTickMs', 'lastPositionSec', 'lastSettleMs'] as const;
-        if (typeof v.key !== 'string' || !v.key) return null;
-        if (nums.some((f) => typeof v[f] !== 'number' || !Number.isFinite(v[f]))) return null;
-        if (!v.buckets || typeof v.buckets !== 'object' || Array.isArray(v.buckets)) return null;
-        // Every balance is validated, not just the shape: each one becomes a
-        // payment amount, and a single NaN or negative entry would either
-        // poison the total or read as a credit.
-        const buckets: Record<string, number> = {};
-        for (const [bucket, msat] of Object.entries(v.buckets)) {
-          if (typeof msat !== 'number' || !Number.isFinite(msat) || msat < 0) return null;
-          buckets[bucket] = msat;
-        }
-        // posCarryMs is normalized rather than rejected: it's sub-second
-        // billing dust, not a balance, so a record written before the field
-        // existed (or with junk in it) should start fresh rather than throw
-        // away real accrued sats sitting in `buckets`.
-        const posCarryMs =
-          typeof v.posCarryMs === 'number' && Number.isFinite(v.posCarryMs) && v.posCarryMs >= 0
-            ? v.posCarryMs
-            : 0;
-        // billedMs — the payout clock — is normalized on exactly the same terms
-        // and for the same reason. Every ledger written before it existed lacks
-        // the field, and rejecting those would discard real accrued sats in
-        // `buckets` on the first load after the update. Starting the clock at 0
-        // costs at most one deferred payout; dropping the ledger costs money.
-        const billedMs =
-          typeof v.billedMs === 'number' && Number.isFinite(v.billedMs) && v.billedMs >= 0
-            ? v.billedMs
-            : 0;
-        // The per-track double-pay guards. Normalized like posCarryMs rather
-        // than rejected — a record predating them must not throw away real sats
-        // in `buckets`. Losing them errs toward paying a track twice, so they
-        // are read defensively but never treated as a reason to drop the ledger.
-        const creditedRun = typeof v.creditedRun === 'string' ? v.creditedRun : undefined;
-        const creditedAt: Record<string, number> = {};
-        if (v.creditedAt && typeof v.creditedAt === 'object' && !Array.isArray(v.creditedAt)) {
-          for (const [bucket, ms] of Object.entries(v.creditedAt)) {
-            if (typeof ms === 'number' && Number.isFinite(ms)) creditedAt[bucket] = ms;
-          }
-        }
-        return { ...v, buckets, posCarryMs, billedMs, creditedRun, creditedAt } as StreamLedger;
-      } catch {
-        return null;
-      }
+    list: (): Array<{ id: string; balance: StreamBalance }> => safeKeys()
+      .filter((k) => k === KEYS.streamPending || k.startsWith(`${KEYS.streamPending}:`))
+      .flatMap((k) => {
+        const balance = parseStreamBalance(safeGet(k));
+        return balance ? [{ id: k.slice(KEYS.streamPending.length + 1), balance }] : [];
+      }),
+    has: (id: string): boolean => safeGet(streamPendingKey(id)) !== null,
+    set: (id: string, b: StreamBalance) => safeSet(streamPendingKey(id), JSON.stringify(b)),
+    /** Remove it, and say whether it was there and is gone. On false, pay nothing. */
+    take: (id: string): boolean => {
+      const key = streamPendingKey(id);
+      if (safeGet(key) === null) return false;
+      safeRemove(key);
+      return safeGet(key) === null;
     },
-    set: (v: StreamLedger) => safeSet(KEYS.streamPending, JSON.stringify(v)),
-    clear: () => safeRemove(KEYS.streamPending),
   },
 
   /**

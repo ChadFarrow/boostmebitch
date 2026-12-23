@@ -272,12 +272,12 @@ components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPuls
 | --- | --- |
 | elapsed | `min(wall-clock Δ, playback-position Δ)`, capped at 5 min — wall alone bills a sleeping laptop, position alone bills a forward seek |
 | accrual | unrounded msat into **per-target buckets**, so a batch spanning three tracks pays three artists |
-| settle | every **10 minutes**, plus forced at pause / item change / episode end / **valueTimeSplit boundary** |
+| settle | every **10 minutes**, plus forced at the press on play after a pause / item change / episode end / **valueTimeSplit boundary**; nothing is sent while the player is paused |
 | floor | `max(10, recipientCount)` sats per bucket — a smaller balance carries rather than paying dust |
 | give-up | two consecutive failures stop that item and say so; a rate change or a wallet connecting re-arms it |
 | per-track | a target must be current for **30 continuous seconds** to earn, once per run |
 
-Sats are **debited before the payment is awaited** (crediting after is a real double-spend), refunded on failure, and mirrored to `bmb:stream_pending` so closing the tab mid-window doesn't discard them. Streaming is ambient: no Nostr note, no confetti, no sound, and its history goes to `bmb:streamed:*` — never the boost log, which the global feed renders.
+Sats are **debited before the payment is awaited** (crediting after is a real double-spend), refunded on failure, and mirrored to `bmb:stream_pending:<id>` so closing the tab mid-window doesn't discard them. **Nothing is sent while the player is paused**: the unsent sats wait there, with their item and its receivers, and go out once at the next press on play. Streaming is ambient: no Nostr note, no confetti, no sound, and its history goes to `bmb:streamed:*` — never the boost log, which the global feed renders.
 
 **`action` is per leg — `'auto'` when it pays a song, `'stream'` when it pays the show** (`streamAction`, `lib/util.ts`). `'boost'` stays reserved for the button, so neither reaches a host's boost feed; confirmed against a real Helipad, `'auto'` lands in the Stream tab flagged as an AutoBoost. Finding a music show is the hard half: every V4V one declares `<podcast:medium>podcast</podcast:medium>`, and an open `<podcast:valueTimeSplit>` is not a song either, so the live signal is Split Kit's block stamp `'music'`. One exception — BoostBox validates `action` against a strict `"boost" | "stream"` enum, so `lib/v4v/boostbox.ts` downgrades `'auto'` → `'stream'` on that (LNURL-metadata) surface only.
 
