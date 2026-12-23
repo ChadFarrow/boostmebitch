@@ -16,7 +16,10 @@ import {
   compareLiveShows, liveItemIsAlwaysOn, liveRosterFeedOrder, mapLimit, mergeLiveOverPi,
   planKnownLiveReads, planLiveRosterReads, FEED_FANOUT, PI_FANOUT,
 } from '@/lib/util';
-import { START_STATIONS, withStations, type OwnStationFeed } from '@/lib/live-stations';
+import { feedStations, MAX_OWN_STATIONS, withStations, type OwnStationFeed } from '@/lib/live-stations';
+import { readStationsForPage, readStationsNow } from '@/lib/live-stations-store';
+import { requireAdmin } from '@/lib/admin-request';
+import { communityStoreConfigured } from '@/lib/community/store';
 import type { Episode, LiveShow, Podcast } from '@/lib/types';
 
 /**
@@ -182,9 +185,6 @@ const MAX_KNOWN_FEEDS = 24;
  */
 const MAX_UNLISTED_STATIONS = 12;
 
-/** How many shows of Chad's own stations (lib/live-stations.ts) one request reads, for their payee. */
-const MAX_OWN_FEEDS = 24;
-
 /** What is known about a show's payee when its feed did not answer. */
 const NOT_READ = { read: false, value: null };
 
@@ -269,8 +269,15 @@ export async function GET(req: Request) {
   const limited = rateLimit(req, 'live-shows', 60);
   if (limited) return limited;
   const { searchParams } = new URL(req.url);
+  // /admin's Stations section: every station the feeds gave, hidden ones too, with his saved
+  // list. For a signed admin only, checked before any feed is read, and never cached.
+  const forAdmin = searchParams.get('stations') === 'all';
 
   return withErrorHandling(async () => {
+    if (forAdmin) {
+      const admin = await requireAdmin(req, null);
+      if (!admin.ok) return admin.response;
+    }
     // The probe, deliberately uncaught. If PI itself is unreachable or rate
     // limiting, `withErrorHandling` turns that into 429/408/500 — never an
     // empty 200, which would tell the page nobody is broadcasting. An empty
@@ -287,7 +294,15 @@ export async function GET(req: Request) {
       },
       podpingLive,
       knownList,
-    ] = await Promise.all([getGlobalLiveItemsDetailed(), fetchPodpingLiveFeeds(), readKnownLiveFeeds()]);
+      saved,
+    ] = await Promise.all([
+      getGlobalLiveItemsDetailed(), fetchPodpingLiveFeeds(), readKnownLiveFeeds(),
+      forAdmin ? readStationsNow() : readStationsForPage(),
+    ]);
+    const adminAnswer = (rows: LiveShow[]) => NextResponse.json(
+      { own: saved.own, decisions: [...saved.decisions], stations: feedStations(rows), store: communityStoreConfigured() },
+      { headers: NO_STORE },
+    );
     // The known-live list never throws either. 'off' is no list on this deploy
     // (no database, or the table not made yet), 'failed' is a list that did not
     // answer in 2 s: either way the answer is exactly what it was before the
@@ -453,9 +468,9 @@ export async function GET(req: Request) {
     for (const f of unlistedStations) seen.add(f.id);
     // The shows of Chad's own stations, for their payee. They go through the Podcast Index
     // stage for today's picture, with the saved address behind it, and most are read anyway.
-    const own = START_STATIONS;
+    const { own, decisions } = saved;
     const ownFeeds = new Map(own.flatMap((o) => (o.feed ? [[o.feed.id, o.feed] as const] : [])));
-    const fromOwn = [...ownFeeds.keys()].filter((id) => !seen.has(id)).slice(0, MAX_OWN_FEEDS);
+    const fromOwn = [...ownFeeds.keys()].filter((id) => !seen.has(id)).slice(0, MAX_OWN_STATIONS);
 
     const knownUrl = new Map([...fromAlwaysOn, ...remembered, ...fromKnown, ...unlistedStations].map((f) => [f.id, f]));
     const feedIds = [
@@ -469,11 +484,12 @@ export async function GET(req: Request) {
     const personal = fromFavorites.length > 0;
 
     if (!feedIds.length) {
+      if (forAdmin) return adminAnswer([]);
       // PI answered, it genuinely holds nothing live, and the caller named no
       // feeds of their own. That IS an answer, so it is cacheable — unlike
       // every branch where we could not ask.
       return NextResponse.json(
-        { items: withStations([], own, new Map()), unverifiedFeeds: 0, truncated: false, rosterRows, rosterStatus, rosterKept: roster.length, rosterFeeds: 0, podping, podpingFeeds: 0, known, knownFeeds: 0 },
+        { items: withStations([], own, new Map(), decisions), unverifiedFeeds: 0, truncated: false, rosterRows, rosterStatus, rosterKept: roster.length, rosterFeeds: 0, podping, podpingFeeds: 0, known, knownFeeds: 0 },
         { headers: podping === 'failed' ? NO_STORE : LIVE_SHOWS_CACHE },
       );
     }
@@ -605,6 +621,7 @@ export async function GET(req: Request) {
     });
 
     items.sort(compareLiveShows);
+    if (forAdmin) return adminAnswer(items);
     // From the copies the reads above just cached. A stale copy (a publisher that is down)
     // is asked again here, so the reads run side by side.
     const ownRead = new Map<number, OwnStationFeed>();
@@ -624,7 +641,7 @@ export async function GET(req: Request) {
 
     return NextResponse.json(
       {
-        items: withStations(items, own, ownRead), unverifiedFeeds, truncated, rosterRows, rosterStatus, rosterKept: roster.length,
+        items: withStations(items, own, ownRead, decisions), unverifiedFeeds, truncated, rosterRows, rosterStatus, rosterKept: roster.length,
         rosterFeeds: rosterIds.length, podping, podpingFeeds: fromPodping.length,
         known, knownFeeds: fromKnown.length, unlistedStations: unlistedStations.length,
       },

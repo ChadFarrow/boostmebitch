@@ -324,6 +324,7 @@
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",
     "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs",
     "e2e:livestations": "node --experimental-strip-types scripts/e2e-live-stations.mjs",
+    "e2e:adminstations": "node --experimental-strip-types scripts/e2e-admin-stations.mjs",
     "e2e:liveurl": "node scripts/e2e-live-show-url.mjs"
   },
   "dependencies": {
