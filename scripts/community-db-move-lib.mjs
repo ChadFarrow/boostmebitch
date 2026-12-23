@@ -78,9 +78,9 @@ function pipedLine() {
 
 export async function ask(question) {
   process.stdout.write(question);
-  if (!process.stdin.isTTY) { const l = await pipedLine(); say(); return l.trim(); }
+  if (!process.stdin.isTTY) { const l = await pipedLine(); say(); return l.trim().toLowerCase(); }
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try { return (await new Promise((r) => { rl.question('', r); })).trim(); } finally { rl.close(); }
+  try { return (await new Promise((r) => { rl.question('', r); })).trim().toLowerCase(); } finally { rl.close(); }
 }
 
 /** A line that never shows on the screen. */
