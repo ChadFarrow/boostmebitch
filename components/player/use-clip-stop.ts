@@ -42,6 +42,9 @@ export function useClipStop({
       const key = `${clip.id}:${clip.key}:${clip.startSec}:${clip.endSec}`;
       const t = el.currentTime;
       const inside = t >= clip.startSec - SLACK && t <= clip.endSec + SLACK;
+      // An element that loads again after a lost signal reads 0 until it is back at its
+      // place (`holdsPosition`, lib/signal-wait.ts): the listener did not leave the clip.
+      if (!inside && s.signalWait) return;
       if (!inside) {
         if (armedKey === key) { s.setClip(null); return; }
         if (waitingKey !== key) { waitingKey = key; waitingSince = Date.now(); }
