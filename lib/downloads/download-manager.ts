@@ -1,7 +1,9 @@
-import { artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, ownFeedId } from '../util';
+import {
+  artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, episodeSound, mainFileIsVideo, ownFeedId, soundAlternates, valueNotRead,
+} from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
-import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, playlistPlan, partialEndVerdict, transcriptRequestUrl } from './download-rules';
+import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, isVideoEnclosure, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, playlistPlan, partialEndVerdict, transcriptRequestUrl } from './download-rules';
 import type { AlbumPlan, AlbumTrackState, BatchPlan, PartialEnd, PlaylistPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import { endOf } from './downloads-cache';
@@ -9,7 +11,7 @@ import * as db from './downloads-db';
 import * as parts from './downloads-parts';
 import type { DownloadRecord } from './downloads-db';
 import type { PartialRow, RecordBase } from './downloads-parts';
-import { resolveEpisodeByGuid, warmEpisodeCache } from '../podcast-meta';
+import { loadItemValue, resolveEpisodeByGuid, warmEpisodeCache } from '../podcast-meta';
 
 /**
  * The downloads engine: one module singleton, read through
@@ -163,6 +165,9 @@ const PARTS_SWEEP_DELAY_MS = 15_000;
  */
 const READ_RETRY_MS = [2_000, 10_000, 30_000] as const;
 
+/** How long one feed read before a download may hold back the next one. */
+const ASK_TURN_MS = 10_000;
+
 export class DownloadManager {
   private backend: DownloadsBackend;
   private records = new Map<string, DownloadRecord>();
@@ -212,6 +217,11 @@ export class DownloadManager {
    * finished" on `/downloads`, the saved bytes, and what a press continues from.
    */
   private partials = new Map<string, PartialRow>();
+  /** Item guid -> what was queued for it in this tab: see `unfinishedKey`. */
+  private queuedFor = new Map<string, RecordBase>();
+  /** Feeds being asked for the audio file of a video, by the pressed episode's key. */
+  private asks = new Map<string, Promise<Episode | null>>();
+  private askTurn: Promise<unknown> = Promise.resolve();
   private reopened = false;
 
   constructor(backend: DownloadsBackend = realBackend) {
@@ -399,6 +409,7 @@ export class DownloadManager {
     }
     for (const row of kept) {
       this.partials.set(row.key, row);
+      if (row.record.itemGuid) this.queuedFor.set(row.record.itemGuid, row.record);
       const verdict = openVerdict(row, now, locks);
       if (verdict === 'failed') {
         this.states.set(row.key, {
@@ -480,8 +491,29 @@ export class DownloadManager {
 
   // --- reading ---------------------------------------------------------------
 
+  /** The FILE a download of this episode is: `episodeSound`, so an item whose main file is a
+   *  video is saved as its audio file when it has one (Homegrown Hits 164: 235 MB, not
+   *  7.5 GB). With none, the video itself, and then its picture plays from the device. */
   keyFor(episode: Episode | null | undefined): string | null {
-    return downloadKey(episode?.enclosureUrl);
+    return episode ? downloadKey(episodeSound(episode).source) : null;
+  }
+
+  /** The feed's stated size of that file: what a press on DOWNLOAD costs. */
+  sizeHint(episode: Episode): number | undefined {
+    return episodeSound(episode).length || undefined;
+  }
+
+  /** Would a press save the audio file of a video? */
+  takesSound(episode: Episode): boolean {
+    return episodeSound(episode).source !== episode.enclosureUrl;
+  }
+
+  /** Is this a video item whose copy on the device is its SOUND? False until hydrated, and
+   *  for a video that was downloaded before its audio file was taken. */
+  holdsSound(episode: Episode): boolean {
+    if (!mainFileIsVideo(episode)) return false;
+    const r = this.recordFor(episode);
+    return !!r && !isVideoEnclosure(r.enclosureUrl, r.enclosureType);
   }
 
   canDownload(episode: Episode | null | undefined): boolean {
@@ -525,7 +557,45 @@ export class DownloadManager {
    */
   storedKeyFor(episode: Episode | null | undefined): string | null {
     if (!episode) return null;
-    return this.recordFor(episode)?.key ?? this.keyFor(episode);
+    return this.recordFor(episode)?.key ?? this.unfinishedKey(episode) ?? this.keyFor(episode);
+  }
+
+  /**
+   * The key of a download of this item that waits, runs, failed or is paused. The derived
+   * key alone misses a video's: a surface can hold Podcast Index's episode, which names no
+   * audio file, while the press downloads the MP3 that the feed names — and its button then
+   * showed no percent, no cancel and no error (review of #1034). So: what was queued last
+   * for the item guid, the sound file's key, then the video's own (a download from before
+   * its audio file was taken). One that runs goes before one that stopped, and of those
+   * only one that a press goes on with (`goesOnWith`): the button, STOP and the cost all
+   * read this key, and it must be the one that `download` works on.
+   */
+  private unfinishedKey(episode: Episode): string | null {
+    const queued = episode.guid ? this.queuedFor.get(episode.guid) : undefined;
+    const own = this.keyFor(episode);
+    const found = [queued && sameFeed(queued, episode) ? queued.key : null, own, downloadKey(episode.enclosureUrl)]
+      .filter((key): key is string => !!key && (this.states.has(key) || this.partials.has(key)));
+    return found.find((key) => this.inflight.has(key) || this.asks.has(key))
+      ?? found.find((key) => key === own || this.goesOnWith(key, episode)) ?? null;
+  }
+
+  /**
+   * The record of a stopped download of ANOTHER file of the item, when a press goes on with
+   * it: the item's video, with saved bytes; or the audio file of this video, while the
+   * episode's feed is not read. Else null, and the press takes the file that the episode
+   * names NOW: a feed that moved its file would otherwise be asked for the old, dead address
+   * at every press (review of #1034).
+   */
+  private goesOnWith(key: string, episode: Episode): RecordBase | null {
+    const queued = episode.guid ? this.queuedFor.get(episode.guid) : undefined;
+    const row = this.partials.get(key);
+    const record = row?.record ?? (queued?.key === key ? queued : undefined);
+    // Two feeds can list one file: the row of the other feed names ITS show, and who is paid.
+    if (!record || !sameFeed(record, episode)) return null;
+    const video = downloadKey(episode.enclosureUrl);
+    if (key === video) return canContinue(row) ? record : null;
+    const unread = episode.alternateEnclosures === undefined && valueNotRead(episode);
+    return unread && !!record.mainFile && downloadKey(record.mainFile.url) === video ? record : null;
   }
 
   getEpisodeState(episode: Episode | null | undefined): DownloadState {
@@ -575,8 +645,8 @@ export class DownloadManager {
 
   // --- writing ---------------------------------------------------------------
 
-  async download(episode: Episode, podcast?: Podcast | null): Promise<boolean> {
-    if (!this.canDownload(episode)) return false;
+  async download(pressed: Episode, podcast?: Podcast | null): Promise<boolean> {
+    if (!this.canDownload(pressed)) return false;
     // Hydrate FIRST, and unlike the play path this one may wait. `subscribe`
     // kicks hydration when the button mounts, but a press landing before that
     // read returns sees an empty `records` and starts fetching a file already
@@ -584,13 +654,96 @@ export class DownloadManager {
     // has to stay synchronous, and that is `localKeyFor`'s job, not this one.
     await this.hydrate();
 
+    const episode = await this.withSoundFile(pressed, podcast);
+    if (!episode) return false; // cancelled meanwhile
+
     // `storedKeyFor`, not `keyFor` — see the note on it. An episode whose
     // enclosure URL moved is already downloaded under the old key, and asking
     // the URL alone would fetch the whole file again.
-    const key = this.storedKeyFor(episode);
-    if (!key) return false;
+    let key = this.storedKeyFor(episode);
+    const own = this.keyFor(episode);
+    if (!key || !own) return false;
     if (this.records.has(key)) return true;
+    if (key !== own && !this.inflight.has(key)) {
+      const other = this.goesOnWith(key, episode);
+      if (other) return this.enqueue(key, other, false);
+      key = own;
+    }
+    this.dropReplaced(own, episode);
     return this.enqueue(key, recordBase(key, episode, podcast ?? null), false);
+  }
+
+  /**
+   * The stopped rows of the item that this press replaces: another file of it, with no saved
+   * bytes to go on with. A row that stays starts again at the next open (`openVerdict`), so
+   * the big video came after all, beside its MP3 (review of #1034).
+   */
+  private dropReplaced(own: string, episode: Episode) {
+    const video = downloadKey(episode.enclosureUrl);
+    for (const row of [...this.partials.values()]) {
+      const { key, record } = row;
+      if (key === own || (key !== video && (!episode.guid || record.itemGuid !== episode.guid))) continue;
+      if (this.inflight.has(key) || this.records.has(key) || canContinue(row) || !sameFeed(record, episode)) continue;
+      void this.dropRow(row).catch(() => {}); // it stays then, under "Not finished"
+    }
+  }
+
+  /**
+   * One stopped row away, and never a file. This tab's memory does not see another tab, which
+   * can have started the row again, or finished it: so the disk is asked inside the file's
+   * lock, and only the row as this tab knows it goes. Nobody pressed DELETE here (`remove`).
+   */
+  private async dropRow({ key, updatedAt }: PartialRow): Promise<void> {
+    await this.underLock(key, async () => {
+      const [record, row] = await Promise.all([this.backend.getRecord(key), this.backend.getPartial(key)]);
+      if (record || this.inflight.has(key) || (row && row.updatedAt !== updatedAt)) return;
+      await this.backend.deleteParts(key);
+      this.partials.delete(key);
+      this.setState(key, null);
+    });
+  }
+
+  /**
+   * The episode with its audio file, for a video whose alternates nobody read: Podcast Index
+   * does not index them. Its feed is asked first; no answer leaves the file that the button
+   * named. It reads as queued meanwhile, and a cancel is honoured (null). ONE feed at a time:
+   * DOWNLOAD ALBUM presses every row at once. A cancelled or slow read does not hold the next.
+   */
+  private withSoundFile(pressed: Episode, podcast?: Podcast | null): Promise<Episode | null> {
+    const key = this.keyFor(pressed);
+    if (!key || !mainFileIsVideo(pressed) || pressed.alternateEnclosures !== undefined || !valueNotRead(pressed)
+      || this.recordFor(pressed)) return Promise.resolve(pressed);
+    const running = this.asks.get(key);
+    if (running) return running;
+    // Under way. After a failure the feed is asked again: a retry that did not ask would
+    // take the video, or the old address of a file that moved.
+    const known = this.unfinishedKey(pressed);
+    if (known && this.inflight.has(known)) return Promise.resolve(pressed);
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.controllers.set(key, controller);
+    const before = this.states.get(key) ?? null;
+    this.setState(key, { status: 'queued', fraction: null });
+    let next = () => {};
+    const freed = new Promise<void>((resolve) => { next = resolve; });
+    const ask = this.askTurn.then(async () => {
+      setTimeout(next, ASK_TURN_MS);
+      const r = signal.aborted ? null : await loadItemValue(pressed, podcast);
+      if (signal.aborted) return null;
+      done();
+      // An empty list is an answer too: this feed names no audio file (any more).
+      return r?.read ? { ...pressed, alternateEnclosures: soundAlternates(r.alternateEnclosures) } : pressed;
+    });
+    const done = () => {
+      if (this.asks.get(key) !== ask) return;
+      this.asks.delete(key);
+      this.controllers.delete(key);
+      this.setState(key, signal.aborted ? before : null);
+    };
+    signal.addEventListener('abort', () => { done(); next(); });
+    this.askTurn = Promise.race([ask, freed]).catch(() => {});
+    this.asks.set(key, ask);
+    return ask;
   }
 
   /**
@@ -619,6 +772,7 @@ export class DownloadManager {
   private enqueue(key: string, base: RecordBase, restart: boolean): Promise<boolean> {
     const pending = this.inflight.get(key);
     if (pending) return pending;
+    if (base.itemGuid) this.queuedFor.set(base.itemGuid, base);
     const run = this.fetchInto(key, base, restart);
     this.inflight.set(key, run);
     const done = () => { if (this.inflight.get(key) === run) this.inflight.delete(key); };
@@ -960,8 +1114,11 @@ export class DownloadManager {
   private refuseWaiting(failedKey: string) {
     for (const [k, controller] of this.controllers) {
       if (k === failedKey || this.states.get(k)?.status !== 'queued') continue;
-      this.refusedForSpace.add(k);
+      // One that still waits for its feed (`withSoundFile`) has no run that would say it.
+      const asking = this.asks.has(k);
+      if (!asking) this.refusedForSpace.add(k);
       controller.abort();
+      if (asking) this.setState(k, { status: 'error', fraction: null, error: NOT_STARTED_NO_SPACE, reason: 'no-space' });
     }
   }
 
@@ -986,7 +1143,7 @@ export class DownloadManager {
    */
   planAlbum(episodes: Episode[]): AlbumPlan {
     return albumPlan(episodes.map((e) => ({
-      url: e.enclosureUrl,
+      url: episodeSound(e).source,
       liveStatus: e.liveStatus,
       ...this.trackCost(e),
       state: this.albumTrackState(e),
@@ -1001,8 +1158,8 @@ export class DownloadManager {
   private trackCost(e: Episode): { bytes: number | undefined; held: number } {
     const key = this.storedKeyFor(e);
     const row = key ? this.partials.get(key) : undefined;
-    if (row && canContinue(row)) return { bytes: row.total ?? e.enclosureLength, held: row.heldBytes };
-    return { bytes: e.enclosureLength, held: 0 };
+    if (row && canContinue(row)) return { bytes: row.total ?? this.sizeHint(e), held: row.heldBytes };
+    return { bytes: this.sizeHint(e), held: 0 };
   }
 
   /**
@@ -1018,7 +1175,7 @@ export class DownloadManager {
   ): BatchPlan {
     return newEpisodesBatchPlan(episodes.map((e) => ({
       guid: e.guid,
-      url: e.enclosureUrl,
+      url: episodeSound(e).source,
       liveStatus: e.liveStatus,
       ...this.trackCost(e),
       state: this.albumTrackState(e),
@@ -1080,8 +1237,8 @@ export class DownloadManager {
    */
   planPlaylist(episodes: Episode[]): PlaylistPlan {
     return playlistPlan(episodes.map((e) => ({
-      url: e.enclosureUrl,
-      type: e.enclosureType,
+      url: episodeSound(e).source,
+      type: episodeSound(e).type,
       unresolved: e.unresolved,
       liveStatus: e.liveStatus,
       // `planAlbum`'s cost: the rest of a file whose saved parts a press
@@ -1267,23 +1424,17 @@ export class DownloadManager {
    * download the listener already has.
    */
   private recordFor(episode: Episode): DownloadRecord | null {
-    const key = this.keyFor(episode);
-    if (key) {
-      const byKey = this.records.get(key);
+    // The video's own key too: it was downloaded before its audio file was taken, and an
+    // item with no guid has no other way to it.
+    for (const key of [this.keyFor(episode), downloadKey(episode.enclosureUrl)]) {
+      const byKey = key ? this.records.get(key) : undefined;
       if (byKey) return byKey;
     }
     if (!episode.guid) return null;
     const viaGuid = this.byItemGuid.get(episode.guid);
     if (!viaGuid) return null;
     const rec = this.records.get(viaGuid);
-    if (!rec) return null;
-    // Both sides through the own-feed rule: a row or a record from before
-    // 2026-12-10 can carry the PLAYLIST's id, which says nothing about the item.
-    const epFeed = ownFeedId(episode);
-    const recFeed = downloadFeedId(rec);
-    if (epFeed && recFeed && recFeed !== epFeed) return null;
-    if (episode.podcastGuid && rec.feedGuid && rec.feedGuid !== episode.podcastGuid) return null;
-    return rec;
+    return rec && sameFeed(rec, episode) ? rec : null;
   }
 
   /**
@@ -1501,16 +1652,30 @@ function parentFeed(
   return downloadParentFeed(episode, podcast);
 }
 
+/** An item guid is not unique across feeds: does this record's feed agree with the episode's?
+ *  Both sides through the own-feed rule: a row or a record from before 2026-12-10 can carry
+ *  the PLAYLIST's id, which says nothing about the item. */
+function sameFeed(rec: RecordBase, episode: Episode): boolean {
+  const epFeed = ownFeedId(episode);
+  const recFeed = downloadFeedId(rec);
+  if (epFeed && recFeed && recFeed !== epFeed) return false;
+  return !(episode.podcastGuid && rec.feedGuid && rec.feedGuid !== episode.podcastGuid);
+}
+
 /**
  * What the record of this download will say, decided at the press (`RecordBase`):
  * a restart on open writes exactly this, with no episode and no container.
  */
 function recordBase(key: string, episode: Episode, podcast: Podcast | null): RecordBase {
   const { feedGuid, containerIsParent } = parentFeed(episode, podcast);
+  const file = episodeSound(episode);
   return {
     key,
-    enclosureUrl: episode.enclosureUrl,
-    enclosureType: episode.enclosureType,
+    enclosureUrl: file.source,
+    enclosureType: file.type,
+    ...(file.source !== episode.enclosureUrl
+      ? { mainFile: { url: episode.enclosureUrl, type: episode.enclosureType, length: episode.enclosureLength } }
+      : {}),
     itemGuid: episode.guid,
     feedGuid,
     // The item's OWN feed id, never the playlist's: a list feed's id is never
@@ -1531,7 +1696,7 @@ function recordBase(key: string, episode: Episode, podcast: Podcast | null): Rec
     feedMedium: containerIsParent && podcast ? podcast.medium ?? '' : undefined,
     duration: episode.duration,
     datePublished: episode.datePublished,
-    enclosureLength: episode.enclosureLength,
+    enclosureLength: file.length || undefined,
     chaptersUrl: episode.chaptersUrl,
     transcriptUrl: episode.transcriptUrl,
     transcriptType: episode.transcriptType,

@@ -20,8 +20,8 @@ interface Args {
   pendingLocalSrc: RefObject<boolean>;
   /** Run the source effect again: the same item, from the store's position. */
   reload: () => void;
-  /** The FILE is the fault: skip it, or say so. */
-  onDead: (code: number) => void;
+  /** The FILE is the fault: skip it, or say so. `url` is the file our server was asked about. */
+  onDead: (code: number, url: string) => void;
   /** The 45 s are over, and the wait with them. `answered`: our server did answer, so the
    *  signal works and the item is what cannot be loaded. */
   onGiveUp: (answered: boolean) => void;
@@ -126,7 +126,7 @@ export function useSignalWait(args: Args) {
     if (next === 'dead') {
       const code = w.code ?? 4;
       end('dead');
-      a.current.onDead(code);
+      a.current.onDead(code, url);
     } else if (next === 'reload') {
       w.reloaded = true;
       w.reloadedAtMs = now;
