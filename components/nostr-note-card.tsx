@@ -6,6 +6,7 @@ import {
   LocalNoteSink,
   mutedWordHit,
   noteFromEvent,
+  notePerson,
   resolvePublishRelays,
   shortNpub,
   SpamReplies,
@@ -16,6 +17,7 @@ import { publishQuoteRepost, publishReply, publishRepost } from '@/lib/nostr/int
 import { MessageInput } from './message-input';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
 import { threadRootId } from '@/lib/nostr/thread-tags';
+import { offersZap } from '@/lib/nostr/zap-request';
 import { ZapDialog } from './zap-dialog';
 import { useApp } from '@/lib/store';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
@@ -109,6 +111,12 @@ function NoteCardImpl({
   threadAbove?: string | null;
 }) {
   const identity = useApp((s) => s.identity);
+  // Everything on this card that means a PERSON reads this, never `note.pubkey` or
+  // `rawEvent.pubkey`: a zap receipt is signed by a Lightning server, and ⚡ zap paid that
+  // server until 2026-12-24. Null: a receipt that names nobody.
+  const person = useMemo(() => notePerson(note), [note]);
+  const personKey = person?.pubkey ?? note.pubkey;
+  const zappable = offersZap(note.rawEvent, person);
   // BOOLEANS, not the Set. This card is `memo`'d and a feed renders hundreds of
   // them, but selecting `mutedPubkeys` itself handed every card a new reference
   // on every hydrate and every mute toggle — so the memo was defeated by the one
@@ -119,7 +127,7 @@ function NoteCardImpl({
   //
   // `<FavHeart>` is the reference for this: it selects booleans at all five
   // variants for the same reason.
-  const authorMuted = useApp((s) => s.mutedPubkeys.has(note.pubkey));
+  const authorMuted = useApp((s) => s.mutedPubkeys.has(personKey));
   // The viewer's NIP-51 `word` mutes. The ARRAY is selected, not a per-note
   // answer: `setMutes` keeps its reference until the words change, so this is
   // one re-render per real change, and the text scan runs in the memo below
@@ -157,10 +165,9 @@ function NoteCardImpl({
   const selectPodcast = useApp((s) => s.selectPodcast);
   const openEpisode = useApp((s) => s.openEpisode);
   const syncSelectedPodcast = useApp((s) => s.syncSelectedPodcast);
-  const name =
-    note.author?.display_name?.trim() ||
-    note.author?.name?.trim() ||
-    shortNpub(note.npub);
+  const name = person
+    ? person.profile?.display_name?.trim() || person.profile?.name?.trim() || shortNpub(person.npub)
+    : 'Unknown sender';
   // Memoised: this card is `memo`'d, but `mutedPubkeys` changes identity on
   // every hydrate and there is one of these per note in a feed.
   // A muted author or a muted word takes a reply out altogether, as before; a
@@ -458,7 +465,7 @@ function NoteCardImpl({
   const episodeGuid = episode?.guid;
 
   const blockControl = (
-    <BlockButton pubkey={note.pubkey} name={name} className="text-muted hover:text-stop">
+    <BlockButton pubkey={person?.pubkey} name={name} className="text-muted hover:text-stop">
       ⊖ mute
     </BlockButton>
   );
@@ -467,24 +474,30 @@ function NoteCardImpl({
     <div>
     <article data-note-id={note.id} className="card p-3 flex gap-3">
       <Avatar
-        pubkey={note.pubkey}
-        picture={note.author?.picture}
-        name={note.author?.display_name || note.author?.name}
+        pubkey={personKey}
+        picture={person?.profile?.picture}
+        name={person ? person.profile?.display_name || person.profile?.name : name}
         className="w-9 h-9 rounded-full border border-bone/20 flex-shrink-0 text-sm"
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 flex-wrap text-xs">
-          <a
-            href={`https://njump.me/${encodeURIComponent(note.npub)}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            // `py-0.5`: a 24px target (WCAG 2.5.8), it was 20 (UI review, 2026-12-08).
-            className="font-display text-sm text-bone hover:text-bolt truncate py-0.5"
-            title={note.npub}
-          >
-            {name}
-          </a>
-          <FollowButton pubkey={note.pubkey} />
+          {person ? (
+            <>
+              <a
+                href={`https://njump.me/${encodeURIComponent(person.npub)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                // `py-0.5`: a 24px target (WCAG 2.5.8), it was 20 (UI review, 2026-12-08).
+                className="font-display text-sm text-bone hover:text-bolt truncate py-0.5"
+                title={person.npub}
+              >
+                {name}
+              </a>
+              <FollowButton pubkey={person.pubkey} />
+            </>
+          ) : (
+            <span className="font-display text-sm text-bone py-0.5" data-unknown-sender>{name}</span>
+          )}
           <span className="text-muted">· {timeAgo(note.createdAt)}</span>
           {note.isBoost && sats !== null && (
             <span className="stamp text-bolt border-bolt/60">⚡ {sats} sats</span>
@@ -693,18 +706,20 @@ function NoteCardImpl({
                 ↗ quote
               </button>
               {blockControl}
-              <button
-                onClick={() => setZapOpen(true)}
-                className="text-muted hover:text-bolt"
-                aria-label="Zap"
-                title="Zap (NIP-57)"
-              >
-                ⚡ zap
-              </button>
+              {zappable && (
+                <button
+                  onClick={() => setZapOpen(true)}
+                  className="text-muted hover:text-bolt"
+                  aria-label="Zap"
+                  title="Zap (NIP-57)"
+                >
+                  ⚡ zap
+                </button>
+              )}
             </>
           ) : (
             <>
-              <span className="text-muted">sign in to reply / repost / quote / zap</span>
+              <span className="text-muted">sign in to reply / repost / quote{zappable && ' / zap'}</span>
               {/* With no account too: the block is kept on this device. */}
               {blockControl}
             </>
@@ -768,14 +783,14 @@ function NoteCardImpl({
           </div>
         )}
 
-        {zapOpen && identity && (
+        {zapOpen && identity && person && (
           <ZapDialog
             recipient={{
-              pubkey: note.pubkey,
-              npub: note.npub,
-              name: note.author?.display_name || note.author?.name,
-              lud16: note.author?.lud16,
-              lud06: note.author?.lud06,
+              pubkey: person.pubkey,
+              npub: person.npub,
+              name: person.profile?.display_name || person.profile?.name,
+              lud16: person.profile?.lud16,
+              lud06: person.profile?.lud06,
             }}
             eventId={note.id}
             identity={identity}
