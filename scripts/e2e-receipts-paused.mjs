@@ -32,15 +32,15 @@
 //      receipt switches stored as '1', streaming on at 100 sats a minute,
 //      WebLN connected.
 //   2. ~25 s of the episode's opening (the show's own value block, before the
-//      first song window at 33 s), then the player's Pause — the settle edge.
-//      The stand-in wallet is paid by keysend, every leg's boostagram says
+//      first song window at 33 s), then the player's Pause, which pays nobody,
+//      and Play — the settle edge (Chad, 2026-12-22). The stand-in wallet is paid by keysend, every leg's boostagram says
 //      action `stream`, and `value_msat_total` is the settle's own sats.
 //   3. No kind:3369 is signed or reaches the relay [one, for the settle's
 //      msat and action, is signed and stored].
 //   4. The wallet's streaming settings: on `main` the receipts switch still
 //      shows and reads OFF [ON] (ui-batch hides it, #829, and this check then
-//      reports it absent). Streaming is switched OFF there: a PAUSE settles but
-//      keeps the listen open, and only its release queues the kind:33369.
+//      reports it absent). Streaming is switched OFF there: a pause keeps the
+//      listen open, and only its release queues the kind:33369.
 //   5. After the summary flush (~30 s) has had its time, still no kind:3369
 //      and no kind:33369 is signed or stored [a kind:33369 is], and nothing
 //      more was paid.
@@ -247,7 +247,7 @@ await js(`(${WEBLN_ROW}).click()`);
 t.ok('WebLN connects and the wallet modal closes', await until(`!document.querySelector('[role="dialog"]')`, 20000));
 
 // ---------------------------------------------------------------------------
-section(`2. ~${PLAY_MS / 1000} s of the show's opening, then Pause: the settle pays as before`);
+section(`2. ~${PLAY_MS / 1000} s of the show's opening, then Pause and Play: the press pays`);
 const PLAY = `[...document.querySelectorAll('button')].find((b) => /^▶ (PLAY|RESUME)/.test(b.textContent.trim()))`;
 t.ok('the episode has a PLAY button', await until(`!!(${PLAY})`, 20000));
 const signMark = signed.length;
@@ -259,6 +259,9 @@ t.ok('still before the first song window (33 s)', at > 10 && at < 33, `at ${at} 
 const PAUSE = `[...document.querySelectorAll('button[aria-label="Pause"]')].find((b) => b.offsetParent !== null)`;
 t.ok('the player\'s Pause control is there', await until(`!!(${PAUSE})`, 10000));
 await js(`(${PAUSE}).click()`);
+await wait(2500);
+t.equal('the pause pays nobody', await js('window.__legs.length'), 0);
+await js(`([...document.querySelectorAll('button[aria-label="Play"]')].find((b) => b.offsetParent !== null)).click()`);
 const legsEnd = Date.now() + 30000;
 let legs = [];
 while (Date.now() < legsEnd) {
@@ -268,6 +271,8 @@ while (Date.now() < legsEnd) {
 }
 const parsed = legs.map((l) => ({ ...l, b: boostagram(l.tlv) }));
 const paidSats = parsed.reduce((n, l) => n + l.amount, 0);
+// Before the first song window, or its boundary would be a second settle.
+await js(`(${PAUSE}).click()`);
 t.ok('the stand-in wallet was paid by keysend', parsed.length > 0 && paidSats > 0, `${parsed.length} legs, ${paidSats} sats`);
 t.equal('every leg\'s boostagram says action stream (the show\'s own block)', [...new Set(parsed.map((l) => l.b?.action))], ['stream']);
 t.ok('every leg\'s value_msat_total is the settle\'s own sats',

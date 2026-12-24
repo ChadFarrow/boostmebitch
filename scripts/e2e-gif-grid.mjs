@@ -25,7 +25,7 @@
 
 import { register } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 register('./e2e-resolve-hook.mjs', import.meta.url);
 
@@ -903,7 +903,7 @@ if (!REAL_NB) {
     JSON.stringify((await js('window.__msLog')).slice(-4)));
 
   await closePicker();
-  await js(`(() => { const a = document.querySelector('audio'); a.pause(); setTimeout(() => a.play(), 300); })()`);
+  await js(`(() => { document.querySelector('${MINI_BAR} button[aria-label="Pause"]').click(); setTimeout(() => document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 300); })()`);
   t.ok("the player's own playing still logs ms.reg", await until(`(JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]')).filter((l) => / ms\\.reg/.test(l)).length > ${regBefore}`, 8000));
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: recorder.identifier });
 }
