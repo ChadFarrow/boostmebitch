@@ -14,6 +14,8 @@ interface Args {
   itemKey: string | null;
   /** That audio file. */
   soundUrl: string | undefined;
+  /** No signal just now (`useSignalWait`). */
+  lost: () => boolean;
   onSlow: (why: string) => void;
 }
 
@@ -26,9 +28,10 @@ const TICK_MS = 500;
  * (docs/ui.md, "A video that is too slow"). The numbers and the rule are in
  * lib/slow-video.ts; this is their clock.
  *
- * **It asks our server first.** With no answer there is no signal, and then the wait of
- * `useSignalWait` holds: another file would not load either. The count starts again, so
- * a signal that comes back gives the picture its full time.
+ * **No signal is not slowness.** While `useSignalWait` gets no answer (`lost`) nothing
+ * counts, and our server is asked once more before the change: another file would not load
+ * either. The count then starts again, so a signal that comes back gives the picture its
+ * full time (without `lost` it got 1.5 s: `e2e:mainvideo` section 17).
  */
 export function useSlowVideo(args: Args) {
   const a = useRef(args);
@@ -49,6 +52,7 @@ export function useSlowVideo(args: Args) {
       const ms = Math.min(now - last, 2 * TICK_MS);
       last = now;
       if (!el || asking || navigator.onLine === false) return;
+      if (a.current.lost()) { picture = new SlowPicture(); return; }
       const tick: Tick = { ms, nowMs: now, clock: el.currentTime, ready: el.readyState, seeking: el.seeking };
       const why = picture.tick(tick);
       const url = a.current.soundUrl;

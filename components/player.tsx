@@ -1657,6 +1657,7 @@ export function Player() {
     media: () => video.current,
     itemKey: mayGoToSound ? itemKey : null,
     soundUrl,
+    lost: signal.lost,
     onSlow: (why) => {
       logPlayback('video.sound', { why: `slow-${why}` });
       setAudioErr(null);
