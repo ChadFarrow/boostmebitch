@@ -544,6 +544,29 @@ section(16, 'The boost window: Anonymous says that streamed sats have their own 
   await L.shot('phone-boost-anonymous');
   t.equal('the streaming choice did not move', await L.get('bmb:stream_name'), 'name');
   t.equal("Don't post: no line", await press("Don't post"), null);
+  await L.escape();
+
+  // The same picker in its two other places.
+  const seen = (inside) => L.js(`(() => { const l = ${inside}?.querySelector('[data-streamed-sats-note]'); if (!l) return null; l.scrollIntoView({ block: 'center' }); const de = document.documentElement;
+    return [l.innerText, de.scrollWidth - de.clientWidth + l.scrollWidth - l.clientWidth]; })()`);
+  const SETTINGS = `document.querySelector('[data-menu-screen="posting"]')`;
+  await L.openNostrSettings();
+  await L.tap(pick('My feed', SETTINGS)); await wait(150);
+  t.equal('Nostr settings, My feed: no line', await seen(SETTINGS), null);
+  await L.tap(pick('Anonymous', SETTINGS)); await wait(150);
+  t.equal('Nostr settings, Anonymous: the line is there, with no overflow', await seen(SETTINGS), [SAYS, 0]);
+  await L.shot('phone-settings-anonymous');
+  await L.escape();
+  await L.send('Page.navigate', { url: `${APP}/?podcast=${SHOW.podcastGuid}&episode=${encodeURIComponent(EPISODES[1].guid)}` });
+  await L.until(`!!document.querySelector('button[aria-label="More actions"]')`, 15000);
+  await L.tap(`document.querySelector('button[aria-label="More actions"]')`);
+  const ALL = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /boost all \\d+ track/i.test(b.textContent))`;
+  await L.until(`!!(${ALL})`, 10000);
+  await L.tap(ALL);
+  t.ok('BOOST ALL opens', await L.until(`!!(${pick('Anonymous', DIALOG)})`, 20000));
+  t.equal('BOOST ALL, Anonymous: the line is there, with no overflow', await seen(DIALOG), [SAYS, 0]);
+  await L.shot('phone-boostall-anonymous');
+  t.equal('BOOST ALL, My feed: no line', await press('My feed'), null);
 
   await L.open({ ...SIGNED_IN, ...OLD.anonymous, 'bmb:stream_on': '0' });
   await openBoost();
