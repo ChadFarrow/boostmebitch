@@ -15,7 +15,7 @@ import { mutedWordsOf } from './nostr/reply-spam';
 import {
   addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
   nextPlayableIndexBy, nextPlayableIndexRepeating,
-  playingRowIndex, playingShowList, playsAsTracks, episodeVideo, mainFileIsVideo, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
+  playingRowIndex, playingShowList, playsAsTracks, episodeIsGone, episodeVideo, mainFileIsVideo, soundAlternates, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
   withAlternatesIfAbsent, type ShowList,
 } from './util';
 import { savedStartSec } from './resume-position';
@@ -926,9 +926,11 @@ const queuedEpisode = (i: QueueItem) => i.episode;
 
 /** The start value of `videoMode`, for every place that sets `current`: does this item
  *  start with the picture? Its main file is a video, and not one this tab played and
- *  found to hold only sound. */
+ *  found to hold only sound. Not when its download is the SOUND: the listener put that on
+ *  the device to play it with no network, and the picture would stream over it. */
 export function startsWithPicture(episode: Episode): boolean {
-  return mainFileIsVideo(episode) && !useApp.getState().soundOnlyFiles.has(episodeVideo(episode)!.source);
+  return mainFileIsVideo(episode) && !useApp.getState().soundOnlyFiles.has(episodeVideo(episode)!.source)
+    && !downloadManager.holdsSound(episode);
 }
 
 /** Where `current` sits in the shuffle, or -1 — with no shuffle, -1 before
@@ -973,8 +975,7 @@ function shuffleRow(item: QueueItem): Partial<AppState> {
  * download index not read yet) is "maybe", so that row is landed on too.
  */
 export function listenerPassesOver(gone: ReadonlySet<string>, episode: Episode): boolean {
-  const url = episode.enclosureUrl;
-  if (!url || !gone.has(url)) return false;
+  if (!episodeIsGone(gone, episode)) return false;
   return downloadManager.localKeyFor(episode) === null;
 }
 
@@ -1298,9 +1299,9 @@ export const useApp = create<AppState>((set, get) => ({
   refreshCurrentAlternates: (guid, alts) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
-      // Its picture plays already: another file under it would change what plays.
-      if (mainFileIsVideo(s.current.episode)) return {};
-      const ep = withAlternatesIfAbsent(s.current.episode, alts);
+      // A main file that is a video plays its picture already: another video under it would
+      // change what plays. Its audio file is wanted (`episodeSound`).
+      const ep = withAlternatesIfAbsent(s.current.episode, mainFileIsVideo(s.current.episode) ? soundAlternates(alts) : alts);
       return ep === s.current.episode ? {} : { current: { ...s.current, episode: ep } };
     }),
   // The feed did not answer, so BOOST says that rather than "no value block".
@@ -1995,4 +1996,8 @@ export function dropRefusedPlaybackRate(refused: number): void {
  *  early check, which read it outside a render. */
 export function isKnownGoneFile(url: string | undefined): boolean {
   return !!url && useApp.getState().goneFiles.has(url);
+}
+/** …and is there no file of this episode left to play? */
+export function isKnownGoneEpisode(episode: Episode): boolean {
+  return episodeIsGone(useApp.getState().goneFiles, episode);
 }

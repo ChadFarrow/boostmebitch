@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { isKnownGoneFile, useApp } from '@/lib/store';
-import { epKey, isHlsUrl } from '@/lib/util';
+import { epKey, episodeSound, isHlsUrl } from '@/lib/util';
 import { logPlayback, playbackItemId } from '@/lib/playback-log';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import type { ProbeAnswer } from '@/lib/signal-wait';
@@ -46,6 +46,10 @@ const markGone = (url: string) => useApp.getState().markFileGone(url);
  * being passed over while online (review of #545). `localKeyFor` answering
  * `undefined` (not hydrated yet) is not "no", so that is skipped too. Each
  * answer writes `probe item=… status=…` to the playback log.
+ *
+ * The file asked about is the one a hidden page plays, the item's SOUND (`episodeSound`).
+ * When that one is gone the next is asked too: a video and its MP3 are often on one host,
+ * and both go with it.
  */
 /**
  * Did OUR server answer about this file? A load error (error 4) may skip only
@@ -90,18 +94,21 @@ export function useNextProbe(duration: number, live: boolean): void {
     doneFor.current = key;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const next = useApp.getState().peekNextOnEnd();
-    const url = next?.episode.enclosureUrl;
-    if (!next || !url || !/^https?:\/\//i.test(url) || isHlsUrl(url) || next.episode.liveStatus) return;
-    if (isKnownGoneFile(url)) return;
+    if (!next || next.episode.liveStatus) return;
+    const soundOf = () => episodeSound(next.episode, useApp.getState().goneFiles).source;
+    const askable = (url: string) => /^https?:\/\//i.test(url) && !isHlsUrl(url) && !isKnownGoneFile(url);
+    if (!askable(soundOf())) return;
     if (downloadManager.localKeyFor(next.episode) !== null) return;
     const item = playbackItemId(next.episode);
-    fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`)
+    const ask = (url: string): Promise<void> => fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((j: { status?: unknown } | null) => {
         const status = typeof j?.status === 'number' ? j.status : null;
-        if (status !== null && GONE.has(status)) markGone(url);
         logPlayback('probe', { item, status: status ?? 'none' });
-      })
-      .catch(() => logPlayback('probe', { item, status: 'err' }));
+        if (status === null || !GONE.has(status)) return;
+        markGone(url);
+        if (askable(soundOf())) return ask(soundOf());
+      });
+    ask(soundOf()).catch(() => logPlayback('probe', { item, status: 'err' }));
   }, [due, key]);
 }

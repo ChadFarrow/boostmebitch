@@ -9,7 +9,7 @@ import {
   type HtmlPortalNode,
 } from 'react-reverse-portal';
 import type Hls from 'hls.js';
-import { dropRefusedPlaybackRate, isKnownGoneFile, isMusicItem, resolvePlaybackRate, useApp } from '@/lib/store';
+import { dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, resolvePlaybackRate, useApp } from '@/lib/store';
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
@@ -29,7 +29,7 @@ import { keepsFirstLoad } from '@/lib/signal-wait';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, episodeVideo, hiddenVideoStops, mainFileIsVideo, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, episodeSound, episodeVideo, hiddenVideoStops, mainFileIsVideo, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -482,6 +482,16 @@ export function Player() {
       ? itemVideo?.source
       : undefined;
   const isVideo = !!videoUrl;
+  // The URL the <audio> plays when it is the one that plays: the enclosure, but for an item
+  // whose main file is a VIDEO its audio file when the feed has one (`episodeSound`). So 🎧
+  // Audio, a hidden phone page and a video that fails all get the MP3, not the sound of the
+  // big file. A dead one (`goneFiles`) gives way to the next, and at the end to the video's own.
+  const goneFiles = useApp((s) => s.goneFiles);
+  const soundUrl = current ? episodeSound(current.episode, goneFiles).source : undefined;
+  /** What the <audio> was given last: the item, and its file (null for a download). */
+  const audioHolds = useRef<{ key: string; url: string | null } | null>(null);
+  /** For `armStartSeek`: the two files of a video item can differ in length. */
+  const onShorter = current && soundUrl !== current.episode.enclosureUrl ? (t: number) => setPosition(t) : undefined;
   /**
    * What the <video> shows, for a FILE (an HLS stream keeps the box it always had):
    * - `wait`: no frame yet. The surfaces draw the cover over it, never a black box.
@@ -1009,7 +1019,7 @@ export function Player() {
       // resume, so it never seeked and the picture started at 0:00 (#485).
       // Why the seek waits for the element to play, and is checked more than
       // once: `armStartSeek`. The audio branch below arms the same helper.
-      const doneSeeking = armStartSeek(el, startAt, 'v');
+      const doneSeeking = armStartSeek(el, startAt, 'v', onShorter);
       startSeekV.current = doneSeeking;
 
       // A plain progressive video (mp4/webm) — an alternateEnclosure rendition —
@@ -1046,10 +1056,11 @@ export function Player() {
         // A DOWNLOADED main file IS the picture, so 📺 Video keeps its promise offline.
         // It goes before an extra video too: that one needs the network. The same rules
         // as the audio branch below, where each is explained: no wait when nothing is
-        // downloaded, and a parts file that the element refused streams once.
+        // downloaded, and a parts file that the element refused streams once. A download
+        // that is the item's SOUND (`holdsSound`) has no picture: a press on Video streams it.
         const localFailed = !!ep && localFailedKey.current === epKey(ep);
         if (!localFailed) localFailedKey.current = null;
-        const localKey = !ep || localFailed || !mainFileIsVideo(ep) ? null : downloadManager.localKeyFor(ep);
+        const localKey = !ep || localFailed || !mainFileIsVideo(ep) || downloadManager.holdsSound(ep) ? null : downloadManager.localKeyFor(ep);
         if (!ep || localKey === null) attach(url);
         else {
           pendingLocalSrc.current = true;
@@ -1058,6 +1069,13 @@ export function Player() {
           void (localKey === undefined ? downloadManager.resolveSource(ep) : downloadManager.objectUrlFor(localKey)).then((localSrc) => {
             if (gone || video.current !== el) {
               if (localSrc) URL.revokeObjectURL(localSrc);
+              return;
+            }
+            // The app opened with this item before it knew its downloads
+            // (`startsWithPicture` had no answer): the copy here is the sound, so play that.
+            if (localKey === undefined && downloadManager.holdsSound(ep)) {
+              if (localSrc) URL.revokeObjectURL(localSrc);
+              useApp.getState().setVideoMode(false);
               return;
             }
             attach(localSrc ?? url);
@@ -1371,6 +1389,7 @@ export function Player() {
       pendingLocalSrc.current = false;
       advancedEarly.current = false;
       sourced.current = { key: epKey(episode), at: Date.now() };
+      audioHolds.current = { key: epKey(episode), url: src.startsWith('blob:') ? null : src };
       // A new source starts with NO baseline, and seeding it from `startAt`
       // was a real bug: a fresh source reports ~0 for a moment before
       // `loadedmetadata` seeks to `startAt`, so a seeded baseline read that
@@ -1382,12 +1401,12 @@ export function Player() {
       restoreTries.current = 0;
       revokeLocalSrc();
       if (src.startsWith('blob:')) localSrcRef.current = src;
-      logPlayback('src', { el: 'a', kind: src.startsWith('blob:') ? 'local' : isHlsUrl(src) ? 'hls' : 'stream', item: playbackItemId(episode) });
+      logPlayback('src', { el: 'a', kind: src.startsWith('blob:') ? 'local' : isHlsUrl(src) ? 'hls' : 'stream', alt: src === episode.enclosureUrl || src.startsWith('blob:') ? undefined : 1, item: playbackItemId(episode) });
       // The same `blob:` test as the log line above: a blob URL here is only
       // ever a download's bytes (`localSrcRef`).
       setPlaySource({ key: playSourceKey(episode), kind: src.startsWith('blob:') ? 'local' : 'network' });
       el.src = src;
-      const armed = armStartSeek(el, startAt, 'a');
+      const armed = armStartSeek(el, startAt, 'a', onShorter);
       startSeekA.current = armed;
       doneSeeking = armed;
       if (isPlayingRef.current) {
@@ -1425,8 +1444,9 @@ export function Player() {
     const localFailed = localFailedKey.current === epKey(episode);
     if (!localFailed) localFailedKey.current = null;
     const localKey = isHlsUrl(episode.enclosureUrl) || localFailed ? null : downloadManager.localKeyFor(episode);
+    const url = soundUrl ?? episode.enclosureUrl;
     if (localKey === null) {
-      attach(episode.enclosureUrl);
+      attach(url);
     } else {
       pendingLocalSrc.current = true;
       // Undecided until the read lands: the record may have lost its bytes.
@@ -1444,7 +1464,7 @@ export function Player() {
         }
         // `null` here is an evicted download, which the manager has already
         // forgotten. Streaming is what the listener had before they pressed it.
-        attach(localSrc ?? episode.enclosureUrl);
+        attach(localSrc ?? url);
       });
     }
     // The start seek's listeners go when this effect is torn down, not only
@@ -1476,6 +1496,19 @@ export function Player() {
   // in place (`syncSelectedPodcast`, the /api/feed backfill) and a NEW url on
   // the same id must re-attach the source; an identical url never re-runs.
   }, [current?.episode.id, current?.episode.enclosureUrl, wantVideo, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /**
+   * ANOTHER SOUND FILE FOR THE ITEM THAT PLAYS AS SOUND: load it at the same place. Its
+   * audio file was read after it started (`refreshCurrentAlternates`: Podcast Index does
+   * not index the tag), or the one that played is dead. Compared with what the <audio> was
+   * GIVEN, so a switch that loaded the new one already is left alone, and never over a
+   * download.
+   */
+  useEffect(() => {
+    const held = audioHolds.current;
+    if (isVideo || !soundUrl || !held?.url || held.key !== itemKey || held.url === soundUrl) return;
+    setReloadNonce((n) => n + 1);
+  }, [isVideo, itemKey, soundUrl]);
 
   /**
    * THE OTHER ELEMENT IS UNLOCKED IN THE SAME PRESS, ON WEBKIT ONLY. WebKit lets an
@@ -1579,7 +1612,7 @@ export function Player() {
   // Function declarations below, so each call reads this render's own.
   const signal = useSignalWait({
     media: () => (isVideoRef.current ? video.current : audio.current),
-    url: videoUrl ?? current?.episode.enclosureUrl,
+    url: videoUrl ?? soundUrl,
     isHlsRef, isLiveRef, pendingLocalSrc,
     reload: () => setReloadNonce((n) => n + 1),
     onDead: fileIsDead,
@@ -2268,7 +2301,7 @@ export function Player() {
     // - a step that did not MOVE (the queue's last item answers by stopping).
     for (let i = 0; via && i < 100; i++) {
       const now = useApp.getState().current;
-      if (!now || !isKnownGoneFile(now.episode.enclosureUrl)) break;
+      if (!now || !isKnownGoneEpisode(now.episode)) break;
       if (downloadManager.localKeyFor(now.episode) !== null) break;
       if (!useApp.getState().peekNextOnEnd()) break;
       logPlayback('skip_dead', { via: 'probe', item: playbackItemId(now.episode) });
@@ -2474,22 +2507,43 @@ export function Player() {
     // error or refusal goes to `useSignalWait`, which asks OUR server before it calls
     // the file dead: no answer means no signal, and the item waits for it.
     // On a paused player the message that is there stays, and nothing moves.
-    const held = isKnownGoneFile(episode.enclosureUrl) ? 'mine' : signal.onError(code);
+    // A picture that lost the network, over sound that is on the device: no wait at all.
+    if (soundOnDevice() && (code === 2 || code === 4)) { toSound('signal', code); return; }
+    const failed = videoUrl ?? audioHolds.current?.url ?? soundUrl ?? episode.enclosureUrl;
+    const held = isKnownGoneFile(failed) ? 'mine' : signal.onError(code);
     if (held === 'wait') setAudioErr(null);
-    if (held === 'mine') fileIsDead(code);
+    if (held === 'mine') fileIsDead(code, failed);
   }
 
-  /** The file is the fault, not the signal: move past it, or say so. */
-  function fileIsDead(code: number | undefined) {
+  /** The picture plays, and the item's sound is a download. */
+  function soundOnDevice(): boolean {
+    return isVideoRef.current && downloadManager.holdsSound(episode);
+  }
+
+  /** From the picture to the sound, at the same place; the switch then says Audio. */
+  function toSound(why: string, code?: number) {
+    logPlayback('video.sound', { why, err: code });
+    setAudioErr(null);
+    useApp.getState().setVideoMode(false);
+  }
+
+  /** The file is the fault, not the signal: move past it, or say so. `url` is that file. */
+  function fileIsDead(code: number | undefined, url: string) {
     // An item that starts with its picture never asked for it: before it is called dead,
-    // its SOUND is tried, as the app played every such file until 2026-12-24. The <audio>
-    // answers for itself, by the rules below. Not a file that our server says is gone.
-    if (isVideoRef.current && mainFileIsVideo(episode) && !isKnownGoneFile(episode.enclosureUrl)) {
-      logPlayback('video.sound', { why: 'error', err: code ?? 0 });
-      setAudioErr(null);
+    // its SOUND is tried, its audio file first (`soundUrl`). The <audio> answers for itself,
+    // by the rules below. Not when our server says that no file of it is left.
+    if (isVideoRef.current && mainFileIsVideo(episode) && !isKnownGoneEpisode(episode)) {
       // The switch goes with it: a press on it could only come back here, with no word.
       if (videoUrl) useApp.getState().markSoundOnly(videoUrl);
-      useApp.getState().setVideoMode(false);
+      toSound('error', code ?? 0);
+      return;
+    }
+    // The audio file of a video item: the next sound is tried, and at the end the video's
+    // own (`episodeSound`). The effect on `soundUrl` loads it.
+    if (!isVideoRef.current && mainFileIsVideo(episode) && url !== episode.enclosureUrl) {
+      logPlayback('sound.next', { err: code ?? 0 });
+      setAudioErr(null);
+      useApp.getState().markFileGone(url);
       return;
     }
     if (deadSkipAllowed(code)) {
@@ -2513,6 +2567,7 @@ export function Player() {
    * place, and one press on Play goes on.
    */
   function signalGaveUp(answered: boolean) {
+    if (soundOnDevice()) { toSound('signal'); return; }
     const s = useApp.getState();
     const next = s.clip || s.previewKey ? null : s.peekNextOnEnd();
     if (next && downloadManager.localKeyFor(next.episode) && s.stepKeeping()) {

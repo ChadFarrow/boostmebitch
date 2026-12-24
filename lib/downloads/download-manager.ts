@@ -1,7 +1,10 @@
-import { artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, ownFeedId } from '../util';
+import {
+  artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, episodeSound, mainFileIsVideo, ownFeedId, soundAlternates, valueNotRead,
+  withAlternatesIfAbsent,
+} from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
-import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, playlistPlan, partialEndVerdict, transcriptRequestUrl } from './download-rules';
+import { DOWNLOAD_GATE_TICK_MS, DownloadSlots, NOT_STARTED_NO_SPACE, albumPlan, blobMediaType, canContinue, dueOnOpen, isVideoEnclosure, openVerdict, orphanRuns, chaptersRequestUrl, downloadKey, isDownloadable, isQuotaError, newEpisodesBatchPlan, noSpaceMessage, playlistPlan, partialEndVerdict, transcriptRequestUrl } from './download-rules';
 import type { AlbumPlan, AlbumTrackState, BatchPlan, PartialEnd, PlaylistPlan } from './download-rules';
 import * as cache from './downloads-cache';
 import { endOf } from './downloads-cache';
@@ -9,7 +12,7 @@ import * as db from './downloads-db';
 import * as parts from './downloads-parts';
 import type { DownloadRecord } from './downloads-db';
 import type { PartialRow, RecordBase } from './downloads-parts';
-import { resolveEpisodeByGuid, warmEpisodeCache } from '../podcast-meta';
+import { loadItemValue, resolveEpisodeByGuid, warmEpisodeCache } from '../podcast-meta';
 
 /**
  * The downloads engine: one module singleton, read through
@@ -480,8 +483,24 @@ export class DownloadManager {
 
   // --- reading ---------------------------------------------------------------
 
+  /** The FILE a download of this episode is: `episodeSound`, so an item whose main file is a
+   *  video is saved as its audio file when it has one (Homegrown Hits 164: 235 MB, not
+   *  7.5 GB). With none, the video itself, and then its picture plays from the device. */
   keyFor(episode: Episode | null | undefined): string | null {
-    return downloadKey(episode?.enclosureUrl);
+    return episode ? downloadKey(episodeSound(episode).source) : null;
+  }
+
+  /** The feed's stated size of that file: what a press on DOWNLOAD costs. */
+  sizeHint(episode: Episode): number | undefined {
+    return episodeSound(episode).length || undefined;
+  }
+
+  /** Is this a video item whose copy on the device is its SOUND? False until hydrated, and
+   *  for a video that was downloaded before its audio file was taken. */
+  holdsSound(episode: Episode): boolean {
+    if (!mainFileIsVideo(episode)) return false;
+    const r = this.recordFor(episode);
+    return !!r && !isVideoEnclosure(r.enclosureUrl, r.enclosureType);
   }
 
   canDownload(episode: Episode | null | undefined): boolean {
@@ -575,14 +594,22 @@ export class DownloadManager {
 
   // --- writing ---------------------------------------------------------------
 
-  async download(episode: Episode, podcast?: Podcast | null): Promise<boolean> {
-    if (!this.canDownload(episode)) return false;
+  async download(pressed: Episode, podcast?: Podcast | null): Promise<boolean> {
+    if (!this.canDownload(pressed)) return false;
     // Hydrate FIRST, and unlike the play path this one may wait. `subscribe`
     // kicks hydration when the button mounts, but a press landing before that
     // read returns sees an empty `records` and starts fetching a file already
     // on disk. Nothing here is on a user-gesture deadline — `el.src` is what
     // has to stay synchronous, and that is `localKeyFor`'s job, not this one.
     await this.hydrate();
+
+    // Podcast Index does not index the alternates, so an episode it built says only "video".
+    // Its feed is asked for the audio file first. No answer: the file the button named.
+    let episode = pressed;
+    if (mainFileIsVideo(pressed) && pressed.alternateEnclosures === undefined && valueNotRead(pressed) && !this.recordFor(pressed)) {
+      const r = await loadItemValue(pressed, podcast);
+      if (r.read) episode = withAlternatesIfAbsent(pressed, soundAlternates(r.alternateEnclosures));
+    }
 
     // `storedKeyFor`, not `keyFor` — see the note on it. An episode whose
     // enclosure URL moved is already downloaded under the old key, and asking
@@ -986,7 +1013,7 @@ export class DownloadManager {
    */
   planAlbum(episodes: Episode[]): AlbumPlan {
     return albumPlan(episodes.map((e) => ({
-      url: e.enclosureUrl,
+      url: episodeSound(e).source,
       liveStatus: e.liveStatus,
       ...this.trackCost(e),
       state: this.albumTrackState(e),
@@ -1001,8 +1028,8 @@ export class DownloadManager {
   private trackCost(e: Episode): { bytes: number | undefined; held: number } {
     const key = this.storedKeyFor(e);
     const row = key ? this.partials.get(key) : undefined;
-    if (row && canContinue(row)) return { bytes: row.total ?? e.enclosureLength, held: row.heldBytes };
-    return { bytes: e.enclosureLength, held: 0 };
+    if (row && canContinue(row)) return { bytes: row.total ?? this.sizeHint(e), held: row.heldBytes };
+    return { bytes: this.sizeHint(e), held: 0 };
   }
 
   /**
@@ -1018,7 +1045,7 @@ export class DownloadManager {
   ): BatchPlan {
     return newEpisodesBatchPlan(episodes.map((e) => ({
       guid: e.guid,
-      url: e.enclosureUrl,
+      url: episodeSound(e).source,
       liveStatus: e.liveStatus,
       ...this.trackCost(e),
       state: this.albumTrackState(e),
@@ -1080,8 +1107,8 @@ export class DownloadManager {
    */
   planPlaylist(episodes: Episode[]): PlaylistPlan {
     return playlistPlan(episodes.map((e) => ({
-      url: e.enclosureUrl,
-      type: e.enclosureType,
+      url: episodeSound(e).source,
+      type: episodeSound(e).type,
       unresolved: e.unresolved,
       liveStatus: e.liveStatus,
       // `planAlbum`'s cost: the rest of a file whose saved parts a press
@@ -1507,10 +1534,14 @@ function parentFeed(
  */
 function recordBase(key: string, episode: Episode, podcast: Podcast | null): RecordBase {
   const { feedGuid, containerIsParent } = parentFeed(episode, podcast);
+  const file = episodeSound(episode);
   return {
     key,
-    enclosureUrl: episode.enclosureUrl,
-    enclosureType: episode.enclosureType,
+    enclosureUrl: file.source,
+    enclosureType: file.type,
+    ...(file.source !== episode.enclosureUrl
+      ? { mainFile: { url: episode.enclosureUrl, type: episode.enclosureType, length: episode.enclosureLength } }
+      : {}),
     itemGuid: episode.guid,
     feedGuid,
     // The item's OWN feed id, never the playlist's: a list feed's id is never
@@ -1531,7 +1562,7 @@ function recordBase(key: string, episode: Episode, podcast: Podcast | null): Rec
     feedMedium: containerIsParent && podcast ? podcast.medium ?? '' : undefined,
     duration: episode.duration,
     datePublished: episode.datePublished,
-    enclosureLength: episode.enclosureLength,
+    enclosureLength: file.length || undefined,
     chaptersUrl: episode.chaptersUrl,
     transcriptUrl: episode.transcriptUrl,
     transcriptType: episode.transcriptType,

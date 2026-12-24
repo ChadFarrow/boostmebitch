@@ -127,7 +127,7 @@ export function DownloadButton({
   // `sizeText`, not `size` — the prop is called `size` and shadowing it here
   // silently turned every `size === 'sm'` test below into a string comparison.
   const stored = key ? downloadManager.recordSize(key) : null;
-  const sizeText = fmtBytes(stored ?? episode.enclosureLength);
+  const sizeText = fmtBytes(stored ?? downloadManager.sizeHint(episode));
   const saved = state.saved ? savedWords(state.saved.bytes, state.saved.total) : null;
   const { glyph, label, tone } = present(state.status, state.fraction, episode.title, sizeText, saved);
   const pct = state.fraction === null ? null : Math.round(state.fraction * 100);

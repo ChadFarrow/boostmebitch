@@ -2748,7 +2748,10 @@ function parseAlternateEnclosures(inner: string): AlternateEnclosure[] | undefin
       const uri = readAttr(src.attrs, 'uri');
       if (uri) sources.push({ uri, contentType: readAttr(src.attrs, 'contentType') });
     }
-    const chosen = sources.find((s) => /^https:/i.test(s.uri)) ?? sources[0];
+    // Not a torrent: the tag's own examples list `file-0.torrent` as one more https source of
+    // an `audio/mpeg` block, and it is no file that plays.
+    const files = sources.filter((s) => !/bittorrent/i.test(s.contentType ?? '') && !/\.torrent([?#]|$)/i.test(s.uri));
+    const chosen = files.find((s) => /^https:/i.test(s.uri)) ?? files[0] ?? sources[0];
     if (!chosen) continue;
     const num = (name: string): number | undefined => {
       const raw = readAttr(attrs, name);
@@ -2766,6 +2769,7 @@ function parseAlternateEnclosures(inner: string): AlternateEnclosure[] | undefin
       bitrate: num('bitrate'),
       height: num('height'),
       default: readAttr(attrs, 'default')?.toLowerCase() === 'true',
+      rel: readAttr(attrs, 'rel') || undefined,
     });
   }
   return out.length ? out : undefined;
