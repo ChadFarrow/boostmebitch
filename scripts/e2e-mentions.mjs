@@ -306,6 +306,21 @@ console.log('\n--- 4b. A REPLY carries the sender\'s mentions too ---');
   // The parent starts the thread, so NIP-10 wants one `e` tag, marked `root`.
   check('it marks the parent as the NIP-10 root, once',
     e?.tags.filter((t) => t[0] === 'e').map((t) => `${t[1]}:${t[3]}`).join(), `${parent.id}:root`);
+  // A parent that is an OLD reply of this app: a lone `reply`, so it does not say
+  // which note started its thread. With no tree above it the answer must not say so
+  // either; with one, the root goes first (`threadAbove`, lib/nostr/thread-tags.ts).
+  {
+    const old = finalizeEvent({
+      kind: 1, created_at: Math.floor(Date.now() / 1000) - 50, content: 'an old reply',
+      tags: [['e', 'ab'.repeat(32), '', 'reply']],
+    }, otherSk);
+    const marks = (id) => received.find((x) => x.id === id)?.tags.filter((t) => t[0] === 'e').map((t) => `${t[1]}:${t[3]}`);
+    const blind = await publishReply({ parent: old, content: 'a', relays: [RELAY] });
+    const seen = await publishReply({ parent: old, content: 'b', relays: [RELAY], threadAbove: parent.id });
+    await wait(400);
+    check('a parent whose root is not known: the parent as `reply`, no root', marks(blind.id), [`${old.id}:reply`]);
+    check('the same parent under a known thread: the root, then the parent', marks(seen.id), [`${parent.id}:root`, `${old.id}:reply`]);
+  }
   check('the parent author is p-tagged', pTags(e).includes(parent.pubkey), true);
   // THE WIRING ASSERTION: publishReply actually reaches noteMentionTags.
   check('the sender mention is p-tagged', pTags(e).includes(mentionA.pubkey), true);

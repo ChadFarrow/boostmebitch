@@ -153,6 +153,7 @@
     "e2e:accountswitch": "node scripts/e2e-account-switch.mjs",
     "e2e:signoutsaving": "node scripts/e2e-signout-saving.mjs",
     "e2e:replyspam": "node scripts/e2e-reply-spam.mjs",
+    "e2e:replyroot": "node scripts/e2e-reply-root.mjs",
     "e2e:bunkerrestore": "node scripts/e2e-bunker-restore.mjs",
     "e2e:bunkeroneanswer": "node scripts/e2e-bunker-one-answer.mjs",
     "e2e:extrecheck": "node scripts/e2e-extension-recheck.mjs",
