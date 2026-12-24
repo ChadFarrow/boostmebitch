@@ -5,6 +5,7 @@
 //   npm run build && npm run e2e:server -- start -p 4031 -H 127.0.0.1
 //   APP_URL=http://127.0.0.1:4031 npm run e2e:replyroot
 // `ONLY=thread|old|episode` runs one part (1, 2 and 5 are the thread); runs side by side are safe.
+// `SHOTS=<dir>` saves the thread of each part, phone and desktop, for the review gate.
 //
 // WHY. Every reply used to name its parent alone (`['e', parent, relay, 'reply']`). This
 // app threads by the parent, so its own pages looked right, and Hopp and other clients
@@ -31,6 +32,8 @@
 // page goes to a relay in this process, Chrome resolves no host but this one, and the
 // signer is a key made for the run.
 
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, verifyEvent } from 'nostr-tools';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
@@ -116,7 +119,8 @@ page.on(async (m) => {
 await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
 await send('Network.setBypassServiceWorker', { bypass: true });
 await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern: 'https://*.e2e.invalid/*' }] });
-await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
+await send('Emulation.setDeviceMetricsOverride', PHONE);
 
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
@@ -191,6 +195,21 @@ const need = async (label, expr) => {
   console.log(await js('document.body.innerText.slice(0, 1500)'));
   await exit(1);
 };
+/** The thread with `id` in view, at both widths, and the sideways overflow at each. */
+const shoot = async (name, id) => {
+  if (!process.env.SHOTS) return;
+  mkdirSync(process.env.SHOTS, { recursive: true });
+  for (const [size, metrics] of [['phone', PHONE], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+    await send('Emulation.setDeviceMetricsOverride', metrics);
+    await wait(400);
+    await js(`${card(id)}.scrollIntoView({ block: 'center' })`);
+    await wait(300);
+    const { data } = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(process.env.SHOTS, `${name}-${size}.png`), Buffer.from(data, 'base64'));
+    console.log(`       ${name}-${size}.png: scrollWidth ${await js('document.documentElement.scrollWidth')}, clientWidth ${await js('document.documentElement.clientWidth')}`);
+  }
+  await send('Emulation.setDeviceMetricsOverride', PHONE);
+};
 const eTags = (e) => e.tags.filter((x) => x[0] === 'e');
 const others = (e) => e.tags.filter((x) => ['p', 'i', 'k'].includes(x[0]));
 const dropFeedCache = () => js(`Object.keys(localStorage).filter((k) => /^bmb:(feed|social)/.test(k)).map((k) => (localStorage.removeItem(k), k))`);
@@ -233,6 +252,7 @@ t.equal('nested 1 > 2 > 3 at once', await nested(), [one.id, two.id, three.id]);
 await dropFeedCache();
 await openComments();
 t.equal('...and after a reload, read from the relay', await nested(), [one.id, two.id, three.id]);
+await shoot('thread', two.id);
 t.equal('each note shows once', await js(`${JSON.stringify([one.id, two.id, three.id])}.map((id) => document.querySelectorAll('article[data-note-id="' + id + '"]').length)`), [1, 1, 1]);
 
 // ---- 5 -----------------------------------------------------------------------------
@@ -252,6 +272,7 @@ console.log('--- 3. Old notes, with a lone `reply` ---');
 await go(`/npub/${artist.npub}`);
 await need('the old thread shows', card(old2.id));
 t.equal('the old thread is nested as it was', await pathOf(old2.id), [oldRoot.id, old1.id, old2.id]);
+await shoot('old-notes', old1.id);
 const fresh = await replyTo(old2, 'an answer to an old reply');
 if (t.ok('the answer was sent', fresh)) {
   show('answer', fresh);
@@ -276,6 +297,7 @@ await js(`${DISCUSS}.click()`);
 await need('the thread shows', card(deep.id));
 t.equal('nested as it was', await pathOf(deep.id), [anchor.id, under.id, deep.id]);
 t.ok('it counts two comments', await js(`/Episode thread\\s*\\(2\\)/i.test(document.body.innerText)`));
+await shoot('episode-thread', under.id);
 const inThread = await replyTo(deep, 'an answer in the episode thread');
 if (t.ok('the answer was sent', inThread)) {
   show('answer', inThread);
