@@ -7,6 +7,7 @@
 //   APP_URL=http://127.0.0.1:4010 npm run e2e:streamname
 //   ONLY=1,3 runs those sections; SIDE=1 runs them one after the other (default: 6 at a time,
 //   in ONE browser, each with its own storage and wallet); SHOTS=<dir> saves pictures
+//   RECEIPTS=1 for a build with NEXT_PUBLIC_STREAM_RECEIPTS=1, BRAND=boostmebuddy for a Buddy build
 //   (`-- --shots-only` takes the pictures and checks nothing, also of a build without the choice)
 //
 // Chad, 2026-12-23: "in bmb this setting is also applied to your streaming sats which is nice
@@ -104,6 +105,8 @@ async function listener(t) {
   const space = await chrome.openSpace();
   /** Every keysend that the page asked its wallet for. */
   const legs = [];
+  /** The kinds that the page asked its signer for. */
+  const signed = [];
   const tab = await space.openTab();
   const { send, js, until, tap, on } = tab;
   on(async (m) => {
@@ -112,6 +115,7 @@ async function listener(t) {
     if (m.method === 'Runtime.bindingCalled' && m.params.name === '__signer') {
       const { rid, fn, args } = JSON.parse(m.params.payload);
       let out = null, err = null;
+      if (fn === 'signEvent') signed.push(args[0]?.kind);
       try {
         out = fn === 'getPublicKey' ? pk : fn === 'signEvent' ? finalizeEvent(args[0], sk)
           : fn === 'encrypt' ? nip44.v2.encrypt(args[1], self) : nip44.v2.decrypt(args[1], self);
@@ -282,7 +286,7 @@ async function listener(t) {
     writeFileSync(join(SHOTS, `${name}.png`), Buffer.from((r.result ?? r).data, 'base64'));
   }
   return {
-    t, legs, send, js, until, tap, get, open, load, hear, press, heardAndSent, nameComesBack, pause, plays, row, owed, sent, chosen, says, choose, setBoosts,
+    t, legs, signed, send, js, until, tap, get, open, load, hear, press, heardAndSent, nameComesBack, pause, plays, row, owed, sent, chosen, says, choose, setBoosts,
     openShowDialog, openWallet, openNostrSettings, escape, shot, width, close: () => space.close(),
   };
 }
@@ -456,6 +460,30 @@ section(12, 'A boost, while streamed payments are anonymous, still says who sent
   t.equal('a boost has the name and the key: the streaming choice does not reach it', [...new Set(L.sent(mark))], ['Chad Test, key, boost']);
 });
 
+// The parked receipts (kind:3369), on a build with NEXT_PUBLIC_STREAM_RECEIPTS=1 only: a receipt
+// is signed by the listener's key, so a payment without a name must not have one.
+if (process.env.RECEIPTS === '1') section(13, 'A receipt is signed for a payment with a name, and for no other', async (t, L) => {
+  const receipts = async (doing) => { const mark = L.signed.length; const got = await doing(); return [...got, `${L.signed.slice(mark).filter((k) => k === 3369).length} receipt`]; };
+  const notice = async () => {
+    await L.openWallet();
+    const said = await L.js(`/Nothing is published while streamed payments are set to Anonymous/.test(${DIALOG}?.innerText.replace(/\\s+/g, ' ') ?? '')`);
+    await L.escape();
+    return said;
+  };
+  await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:stream_receipts': '1' });
+  t.equal('My name: a name, and a receipt', await receipts(L.heardAndSent), [MINE, '1 receipt']);
+  t.equal('…and the screen has nothing to say', await notice(), false);
+  await L.choose('Anonymous');
+  t.equal('Anonymous: neither', await receipts(L.heardAndSent), [HIDDEN, '0 receipt']);
+  t.equal('…and the screen says so', await notice(), true);
+  await L.hear();
+  await L.choose('My name');
+  t.equal('My name again, for sats heard as Anonymous: neither', await receipts(L.press), [HIDDEN, '0 receipt']);
+  await L.nameComesBack();
+  await L.setBoosts("Don't post");
+  t.equal('"Don\'t post" for boosts: the name stays on the payment, and no receipt', await receipts(L.heardAndSent), [MINE, '0 receipt']);
+});
+
 async function pictures(L) {
   for (const [w, h, name] of [[390, 844, 'phone'], [1280, 800, 'desktop']]) {
     await L.width(w, h);
@@ -472,7 +500,7 @@ async function pictures(L) {
   }
 }
 if (SHOTS_ONLY) { sections.length = 0; }
-if (SHOTS) sections.push({ n: 13, name: 'Pictures', run: (_t, L) => pictures(L) });
+if (SHOTS) sections.push({ n: 14, name: 'Pictures', run: (_t, L) => pictures(L) });
 
 // The two long ones first, so that the last minute is not one section alone.
 sections.sort((a, b) => [9, 4].indexOf(b.n) - [9, 4].indexOf(a.n));
