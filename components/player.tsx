@@ -499,22 +499,15 @@ export function Player() {
   // big file. A dead one (`goneFiles`) gives way to the next, and at the end to the video's own.
   const goneFiles = useApp((s) => s.goneFiles);
   const soundUrl = current ? episodeSound(current.episode, goneFiles).source : undefined;
-<<<<<<< video-slow
-  /** A press on 📺 Video that ended on the download's sound: the item, and a count,
-   *  so that a second press says it again. */
   // Both are read by `soundInstead` too, below.
   const pictureAsked = useApp((s) => s.pictureAsked);
   useApp((s) => s.slowPictures);
-  const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
-  const soundWhy: keyof typeof SOUND_NOTES | null = !current || videoMode ? null
-    : noPicture?.key === itemKey ? 'failed' : soundInstead(current.episode);
-=======
   /** A press on 📺 Video that ended on the download's sound: the item, and the number of that
    *  failure, which is never used again: the next one is said again, also after another item. */
   const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
   const pictureFailures = useRef(0);
-  const soundWhy: keyof typeof SOUND_NOTES | null = !videoMode && noPicture?.key === itemKey ? 'failed' : null;
->>>>>>> origin/ui-batch
+  const soundWhy: keyof typeof SOUND_NOTES | null = !current || videoMode ? null
+    : noPicture?.key === itemKey ? 'failed' : soundInstead(current.episode);
   const soundNote = soundWhy && SOUND_NOTES[soundWhy];
   // It belongs to that press: coming back to the item later, nobody pressed Video.
   useEffect(() => setNoPicture(null), [itemKey]);
