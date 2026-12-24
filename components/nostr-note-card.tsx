@@ -15,6 +15,7 @@ import {
 import { publishQuoteRepost, publishReply, publishRepost } from '@/lib/nostr/interactions';
 import { MessageInput } from './message-input';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
+import { threadRootId } from '@/lib/nostr/thread-tags';
 import { ZapDialog } from './zap-dialog';
 import { useApp } from '@/lib/store';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
@@ -87,6 +88,9 @@ function isBoostBanner(raw: string): boolean {
  * `repostedIds` is the set of note ids the signed-in viewer has previously
  * reposted (kind:6 events) — used to seed the repost button into its "done"
  * state across reloads. The same set is threaded down through nested replies.
+ *
+ * `threadAbove` is the id of the note that started the thread this card is
+ * nested in, from the card it is nested under. A top-level card has none.
  */
 function NoteCardImpl({
   note,
@@ -94,12 +98,14 @@ function NoteCardImpl({
   episode,
   repostedIds,
   depth = 0,
+  threadAbove = null,
 }: {
   note: DiscoveredNote;
   podcast?: Podcast | null;
   episode?: Episode | null;
   repostedIds?: Set<string>;
   depth?: number;
+  threadAbove?: string | null;
 }) {
   const identity = useApp((s) => s.identity);
   // BOOLEANS, not the Set. This card is `memo`'d and a feed renders hundreds of
@@ -270,6 +276,12 @@ function NoteCardImpl({
    */
   const images = unfurl ? contentImages.filter((u) => !isBoostBanner(u)) : contentImages;
 
+  // A STRING, so a nested card's memo holds. Handed to the replies below: a
+  // reply this app wrote before 2026-12-24 names its parent only, and the tree
+  // on the screen is what knows its root. `rawEvent` is missing on a note from a
+  // cache older than the field.
+  const threadRoot = note.rawEvent ? threadRootId(note.rawEvent, threadAbove) : null;
+
   const [composerMode, setComposerMode] = useState<'reply' | 'quote' | null>(null);
   const [composerDraft, setComposerDraft] = useState('');
   // Identity lives HERE, not in the text. What the user sees is `@name`;
@@ -395,6 +407,7 @@ function NoteCardImpl({
           content: composerDraft.trim(),
           relays,
           mentions: composerMentions,
+          threadAbove,
         });
         addLocal?.(noteFromEvent(event, relays, identity.profile ?? null), note.id);
       } else {
@@ -776,7 +789,7 @@ function NoteCardImpl({
       <SpamReplies.Provider value={spamIds}>
       <div className={`mt-3 border-l-2 border-nostr/30 space-y-3 ${depth < 2 ? 'ml-4 pl-2 sm:ml-6 sm:pl-3' : 'ml-2 pl-2'}`}>
         {visibleReplies.map((r) => (
-          <NoteCard key={r.id} note={r} repostedIds={repostedIds} depth={depth + 1} />
+          <NoteCard key={r.id} note={r} repostedIds={repostedIds} depth={depth + 1} threadAbove={threadRoot} />
         ))}
         {!hideSpam && spamReplies.length > 0 && (
           <div data-spam-fold={spamReplies.length} className="space-y-3">
@@ -790,7 +803,7 @@ function NoteCardImpl({
             </button>
             {showSpam && spamReplies.map((r) => (
               <div key={r.id} data-spam-reply className="opacity-60">
-                <NoteCard note={r} repostedIds={repostedIds} depth={depth + 1} />
+                <NoteCard note={r} repostedIds={repostedIds} depth={depth + 1} threadAbove={threadRoot} />
               </div>
             ))}
           </div>
