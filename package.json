@@ -307,6 +307,8 @@
     "check:trackorder": "node --experimental-strip-types scripts/check-track-order.mjs",
     "check:playlistarchive": "node scripts/check-playlist-archive.mjs",
     "check:playlistrss": "node --experimental-strip-types scripts/check-playlist-rss.mjs",
+    "check:collect": "node --experimental-strip-types scripts/check-collect.mjs",
+    "e2e:collect": "node scripts/e2e-collect.mjs",
     "e2e:moved": "node scripts/e2e-moved.mjs",
     "e2e:renumbered": "node --experimental-strip-types scripts/e2e-renumbered-albums.mjs",
     "e2e:mentionlinks": "node scripts/e2e-mention-links.mjs",
