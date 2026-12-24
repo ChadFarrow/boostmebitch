@@ -475,9 +475,9 @@ section(15, 'Per track: Anonymous pressed after the song earned its sum hides it
   t.ok('the song plays', await L.plays());
   t.ok('…its fixed sum is earned after 30 s', await L.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).buckets).includes(100000))`, 45000));
   await L.choose('Anonymous');
-  await wait(1200);
-  // The mirror to the disk runs every 10 s. An app that is killed before it must not leave the sats without their mark.
-  t.ok('…and the mark is on the disk with them, at the next tick', await L.js(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).anonMsat ?? {}).includes(100000))`));
+  // The mirror to the disk runs 10 s after the last write, and that was the credit. An app that is killed
+  // before it must not leave the sats without their mark. Measured: 0.6 to 0.95 s after the press.
+  t.ok('…and the mark is on the disk with them, long before the 10 s mirror', await L.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).anonMsat ?? {}).includes(100000))`, 4000));
   await wait(1000);
   await L.choose('My name');
   await L.pause();
