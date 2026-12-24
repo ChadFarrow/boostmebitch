@@ -539,6 +539,16 @@ async function pictures(L) {
       if (SHOTS_ONLY) break; // a build without the choice looks the same in both states
     }
   }
+  if (SHOTS_ONLY) return;
+  await L.width(390);
+  await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:theme': 'light', 'bmb:stream_rate': '10' });
+  await L.openShowDialog(); await wait(600);
+  await L.shot('phone-show-light');
+  await L.escape();
+  await L.open({ 'bmb:sender_name:guest': 'Guest Test', 'bmb:stream_rate': '10' });
+  await L.openShowDialog(); await wait(600);
+  await L.shot('phone-show-signedout');
+  await L.escape();
 }
 if (SHOTS_ONLY) { sections.length = 0; }
 if (SHOTS) sections.push({ n: 14, name: 'Pictures', run: (_t, L) => pictures(L) });
