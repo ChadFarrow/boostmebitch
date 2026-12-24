@@ -128,7 +128,7 @@ const PAIR_ALBUM = { id: 900924, podcastGuid: 'bada5300-0000-4000-8000-000000000
 // Podcast Index built these: the feed's alternates come at play time, or at a press on DOWNLOAD.
 const LATE = [pair(PAIRS, 24, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 26, 'silent.mp4', 'gone.mp3', 240)];
 const PAIR_ITEMS = [pair(PAIRS, 20, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 21, 'broken.mp4', 'full.mp3', 240), pair(PAIRS, 22, 'silent.mp4', 'gone.mp3', 240), pair(PAIRS, 23, 'gone.mp4', 'full.mp3', 240),
-  pair(PAIRS, 25, 'gone.mp4', 'gone.mp3', 240), item(PAIRS, 27, 'cut.mp3', 240), ...LATE.map((e) => ({ ...e, alternateEnclosures: undefined, value: undefined }))];
+  pair(PAIRS, 25, 'gone.mp4', 'gone.mp3', 240), item(PAIRS, 27, 'cut.mp3', 240), pair(PAIRS, 33, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 34, 'silent.mp4', 'full.mp3', 240), ...LATE.map((e) => ({ ...e, alternateEnclosures: undefined, value: undefined }))];
 const PAIR_TRACKS = [item(PAIR_ALBUM, 30, 'short.mp3', SHORT_SEC), pair(PAIR_ALBUM, 31, 'gone.mp4', 'short.mp3', SHORT_SEC), item(PAIR_ALBUM, 32, 'long.mp3', 240)];
 
 const { page } = await launchChrome({ name: 'mainvideo', autoplay: true, args: ['--disable-gpu'] });
@@ -791,9 +791,12 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   const note = () => js(DESKTOP ? `/video didn't load/.test(${BAR})` : `[...document.querySelectorAll('[data-fullscreen-player] p')].some((p) => p.offsetParent && p.textContent === ${JSON.stringify(DIDNT)})`);
   t.ok('…and one line says why', await note());
   await shot('video-didnt-load');
+  if (DESKTOP) await wait(12500); // the small player takes its line away by itself
   await tapRow(24); await untilPlays(AU, 'blob');
   await tapRow(20); await seconds(async () => (await nowK()) === 20 && (await plays(AU)) === 'blob', 8000);
   t.equal('…and it does not come back with the item, when nobody pressed Video', await note(), false);
+  await choose('Video');
+  t.ok('…a new press that fails says it again, also after the first line went away', (await seconds(async () => (await plays(AU)) === 'blob' && (await which()) === 'audio', 15000)) !== null && await note(), await js(BAR));
   await seek(100); await seconds(async () => (await at(AU)) >= 101, 6000);
   back();
   await choose('Video');
@@ -809,6 +812,7 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   await js(`[...document.querySelectorAll('main button[aria-expanded="false"]')].forEach((x) => x.click())`); await wait(500);
   t.equal('/downloads says "audio only", and cuts no length and no age', await js(`(() => { const s = [...document.querySelectorAll('main li button[aria-label^="Play "] span.font-mono')];
     return [s.some((x) => x.textContent === 'audio only'), s.filter((x) => x.scrollWidth > x.clientWidth && getComputedStyle(x).display === 'block').map((x) => x.textContent)]; })()`), [true, []]);
+  t.equal('…and keeps no row of the address that the press replaced', await js(`/not finished/i.test(document.querySelector('main').textContent)`), false);
   await shot('downloads-page-no-signal');
   back();
   await tapDownload(24);
@@ -816,6 +820,27 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   await choose('Video');
   t.ok('…and Video still shows the picture', await untilPlays(VI, 'silent.mp4'), await log());
   await shot('downloads');
+  console.log('   a copy from before parts downloads that the element refuses');
+  await js(`(async () => {
+    const cache = await caches.open('bmb-downloads-v1');
+    const db = await new Promise((ok, no) => { const q = indexedDB.open('BmbDownloadsDB'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+    const store = db.transaction('downloads', 'readwrite').objectStore('downloads');
+    const rows = ${JSON.stringify([[33, 'full.mp3', 'audio/mpeg'], [34, 'silent.mp4', 'video/mp4']].map(([k, file, type]) => ({
+      key: `${HOST}/${file}?k=${k}`, enclosureUrl: `${HOST}/${file}?k=${k}`, enclosureType: type, sizeBytes: 4096, createdAt: k, itemGuid: item(PAIRS, k, file, 240).guid,
+      feedGuid: PAIRS.podcastGuid, feedId: PAIRS.id, episodeId: 99300 + k, title: `Video item ${k}`, feedTitle: PAIRS.title, duration: 240, feedMedium: 'podcast',
+      ...(file === 'full.mp3' ? { mainFile: { url: `${HOST}/silent.mp4?k=${k}`, type: 'video/mp4' } } : {}) })))};
+    const saved = new Promise((ok) => { store.transaction.oncomplete = ok; });
+    for (const r of rows) store.put(r);
+    await saved; db.close();
+    for (const r of rows) await cache.put(r.key, new Response(new Uint8Array(4096).fill(7), { headers: { 'content-type': r.enclosureType } }));
+  })()`);
+  await openShow(PAIRS);
+  await tapRow(33);
+  t.ok('its MP3: the one of the host plays', await untilPlays(AU, 'full.mp3'), await log());
+  await tapRow(34);
+  t.ok('its video: the picture of the host plays', await untilPlays(VI, 'silent.mp4'), await log());
+  await choose('Audio');
+  t.ok('…and Audio plays the MP3', await untilPlays(AU, 'full.mp3'), await log());
 }
 
 t.equal('no exception in the page', pageErrors.filter((e) => !/AbortError|NotAllowedError/.test(e)), []);

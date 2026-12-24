@@ -138,6 +138,8 @@ const block = (attrs, ...src) => `<podcast:alternateEnclosure ${attrs}>${src.map
 t.equal('the feed of the report: the MP3', of(parse(block('type="audio/mpeg" length="235000000" title="Audio"', `uri="${MP3}"`))), MP3);
 t.equal('a torrent listed first is not the file', parse(block('type="audio/mpeg"', 'uri="https://x.example/a.torrent" contentType="application/x-bittorrent"', `uri="${MP3}"`))[0].source, MP3);
 t.equal('…and a block of torrents only is no file', parse(block('type="audio/mpeg"', 'uri="https://x.example/a.torrent"')), undefined);
+t.equal('a feed cannot make the list long', parse(block('type="audio/mpeg"', `uri="${MP3}"`).repeat(300)).length, 20);
+t.equal('a length below 0 is no length', parse(block('type="audio/mpeg" length="-5"', `uri="${MP3}"`))[0].length, undefined);
 t.equal('rel is read', parse(block('type="audio/mpeg" rel="Behind the Scenes"', `uri="${MP3}"`))[0].rel, 'Behind the Scenes');
 
 console.log('\n5. One rule, by source');

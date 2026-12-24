@@ -496,9 +496,10 @@ export function Player() {
   // big file. A dead one (`goneFiles`) gives way to the next, and at the end to the video's own.
   const goneFiles = useApp((s) => s.goneFiles);
   const soundUrl = current ? episodeSound(current.episode, goneFiles).source : undefined;
-  /** A press on 📺 Video that ended on the download's sound: the item, and a count,
-   *  so that a second press says it again. */
+  /** A press on 📺 Video that ended on the download's sound: the item, and the number of that
+   *  failure, which is never used again: the next one is said again, also after another item. */
   const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
+  const pictureFailures = useRef(0);
   const soundWhy: keyof typeof SOUND_NOTES | null = !videoMode && noPicture?.key === itemKey ? 'failed' : null;
   const soundNote = soundWhy && SOUND_NOTES[soundWhy];
   // It belongs to that press: coming back to the item later, nobody pressed Video.
@@ -2483,11 +2484,13 @@ export function Player() {
     // A downloaded file stored as PARTS that the element refused: stream the
     // episode instead, once (`localFailedKey`). Parked inside the error event
     // for the reason the HLS hand-off below gives. Before the dead-item skip:
-    // a refused LOCAL file says nothing about the host's file.
+    // a refused LOCAL file says nothing about the host's file. A video item does so from
+    // any store: its two files make `fileIsDead` ask for "the next one", and with a `blob:`
+    // in the element that was never the file it named (review of #1034: silence, no message).
     const el = isVideoRef.current ? video.current : audio.current;
     if (
       el && localSrcRef.current && el.src === localSrcRef.current
-      && localFailedKey.current !== epKey(episode) && downloadManager.storedAsParts(episode)
+      && localFailedKey.current !== epKey(episode) && (downloadManager.storedAsParts(episode) || mainFileIsVideo(episode))
     ) {
       localFailedKey.current = epKey(episode);
       logPlayback('src.localfail', { el: isVideoRef.current ? 'v' : 'a', err: code ?? 0, item: playbackItemId(episode) });
@@ -2553,7 +2556,7 @@ export function Player() {
 
   /** …to the download, because the picture did not load. Said, or the press looks broken. */
   function toDownload(code?: number) {
-    setNoPicture((p) => ({ key: epKey(episode), n: (p?.n ?? 0) + 1 }));
+    setNoPicture({ key: epKey(episode), n: ++pictureFailures.current });
     toSound('signal', code);
   }
 
@@ -2569,8 +2572,9 @@ export function Player() {
       return;
     }
     // The audio file of a video item: the next sound is tried, and at the end the video's
-    // own (`episodeSound`). The effect on `soundUrl` loads it.
-    if (!isVideoRef.current && mainFileIsVideo(episode) && url !== episode.enclosureUrl) {
+    // own (`episodeSound`). The effect on `soundUrl` loads it, and only over a file that the
+    // <audio> was given from the network: without that, nothing would load.
+    if (!isVideoRef.current && mainFileIsVideo(episode) && url !== episode.enclosureUrl && audioHolds.current?.url === url) {
       logPlayback('sound.next', { err: code ?? 0 });
       setAudioErr(null);
       useApp.getState().markFileGone(url);

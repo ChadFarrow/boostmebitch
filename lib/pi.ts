@@ -2731,12 +2731,15 @@ function parseTranscripts(inner: string): { transcriptUrl?: string; transcriptTy
 
 // Parse an item's <podcast:alternateEnclosure> blocks. Each block wraps one or
 // more <podcast:source uri> mirrors; we keep the first usable https(-ish) source
-// per block. PI doesn't index the tag, so this is RSS-only. The URLs are played
-// directly by the browser <audio>/<video> (like the standard enclosure), so no
-// server-side fetch / SSRF surface here.
+// per block. PI doesn't index the tag, so this is RSS-only. The browser plays the
+// URLs directly (like the standard enclosure), and a download or a question about a
+// dead file sends one to `/api/audio` or `/api/audio-probe`, which use `safeFetch`.
 function parseAlternateEnclosures(inner: string): AlternateEnclosure[] | undefined {
   const out: AlternateEnclosure[] = [];
+  // The player and every download button go through this list, and a feed sets its length.
+  const max = 20;
   for (const hit of findBlocks(inner, 'podcast:alternateEnclosure')) {
+    if (out.length >= max) break;
     // A self-closing block lists no <podcast:source>, so there is nothing to play.
     if (hit.selfClosing) continue;
     const attrs = hit.attrs;
@@ -2757,7 +2760,7 @@ function parseAlternateEnclosures(inner: string): AlternateEnclosure[] | undefin
       const raw = readAttr(attrs, name);
       if (raw == null || raw === '') return undefined;
       const n = Number(raw);
-      return Number.isFinite(n) ? n : undefined;
+      return Number.isFinite(n) && n >= 0 ? n : undefined;
     };
     out.push({
       // `type` is required on the block per spec, but fall back to the chosen
