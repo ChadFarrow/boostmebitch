@@ -1,4 +1,5 @@
 import { Pool, type QueryResult, type QueryResultRow } from 'pg';
+import { communityDbSsl } from './db-tls';
 import { communityFeedGuid } from './feed-doc';
 import { communityFeedUrl } from '../curated-playlists';
 import type { PlaylistDraft, PlaylistSong, StoredPlaylist } from './rules';
@@ -13,10 +14,6 @@ function getPool(): Pool | null {
   if (pool) return pool;
   const connectionString = process.env.COMMUNITY_DB_URL;
   if (!connectionString) return null;
-  // Same CA handling as lib/playlist-db.ts: a real PEM (Vercel) or one with
-  // escaped newlines. With no CA the connection string decides (a local,
-  // non-TLS database, or `sslmode=` in the URL).
-  const ca = process.env.COMMUNITY_DB_CA?.replace(/\\n/g, '\n').trim();
   pool = new Pool({
     connectionString,
     max: 3,
@@ -29,7 +26,7 @@ function getPool(): Pool | null {
     connectionTimeoutMillis: 5_000,
     query_timeout: 5_000,
     statement_timeout: 5_000,
-    ...(ca ? { ssl: { ca, checkServerIdentity: () => undefined } } : {}),
+    ssl: communityDbSsl(connectionString, process.env.COMMUNITY_DB_CA),
   });
   pool.on('error', (e) => console.error('[community-store] idle client error:', e.message));
   return pool;

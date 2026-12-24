@@ -2,15 +2,15 @@
 // `<podcast:liveItem>`, kept in the `live_feeds` table of the community
 // database (scripts/community-schema.sql) and checked every 2 hours by
 // `/api/cron/live-feeds` (vercel.json). Every 2 hours, not every 15 minutes, since
-// 2026-12-16: the database is a Neon compute that sleeps 5 minutes after its last
-// query, and a 15-minute check alone kept it awake a third of the time (each wake
-// costs ~5.4 minutes of compute; the free month is 100 CU-hours).
+// 2026-12-16: the database was then a Neon compute that slept 5 minutes after its last
+// query, and a 15-minute check alone kept it awake a third of the time. It is on Railway
+// since December 2026 and does not sleep (docs/ops.md, "Community playlists database").
 //
-// HOW THE PAGE READS IT WITHOUT WAKING THE DATABASE. The list changes only when the
+// HOW THE PAGE READS IT WITHOUT A DATABASE READ. The list changes only when the
 // check runs, so the check writes it into the Vercel Runtime Cache, shared by every
 // instance of the project in a region (`KNOWN_SHARED_KEY`, `KNOWN_SHARED_TTL_S`), and
 // the route reads that copy. Both projects' crons write it (the one that loses the
-// run's claim writes while the winner keeps the compute awake), so the database is
+// run's claim writes too), so the database is
 // read only when no copy is there: another region, a failed write, an expired copy.
 //
 // WHY IT EXISTS. Chad, 2026-11-25: "can we check for known rss live shows on a
