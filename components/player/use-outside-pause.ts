@@ -3,7 +3,7 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { useApp } from '@/lib/store';
 import { logPlayback } from '@/lib/playback-log';
-import { backgroundPausesVideo, epKey, inPictureInPicture } from '@/lib/util';
+import { hiddenVideoStops, epKey, inPictureInPicture } from '@/lib/util';
 import { PAUSE_SETTLE_MS, pauseKind, returnStartedIt, settledKind, startKind, type PauseSeen } from '@/lib/outside-pause';
 
 interface Args {
@@ -44,9 +44,9 @@ export function startedFromOutside(el: 'a' | 'v' | 'keeper', kind: 'press' | 're
   useApp.getState().setPlaying(true);
 }
 
-/** Buttons on the element that are not this page's: they start and stop it directly.
+/** Buttons on the element that are not this page's: they start, stop and seek it directly.
  *  Firefox on a computer puts its own on any <video>, and does not tell the page. */
-function hasOwnButtons(el: HTMLMediaElement): boolean {
+export function hasOwnButtons(el: HTMLMediaElement): boolean {
   const w = el as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean; webkitCurrentPlaybackTargetIsWireless?: boolean };
   if (el instanceof HTMLVideoElement && /Firefox\/\d/.test(navigator.userAgent) && !/Android|Mobile/.test(navigator.userAgent)) return true;
   return inPictureInPicture(w) || !!w.webkitDisplayingFullscreen || !!w.webkitCurrentPlaybackTargetIsWireless;
@@ -99,7 +99,7 @@ export function useOutsidePause(args: Args): void {
         startingMs: startedAt === null ? null : now - startedAt,
         readyState: el.readyState,
         leftSec: el.duration - el.currentTime,
-        mayHandOver: el === a.current.video.current && !hidden && backgroundPausesVideo() && !hasOwnButtons(el),
+        mayHandOver: el === a.current.video.current && !hidden && hiddenVideoStops() && !hasOwnButtons(el),
       };
     };
 
