@@ -569,6 +569,14 @@ export function ownShowOf(episode: Episode, podcast: Podcast): Podcast {
 export const LIVE_REFRESH_WINDOW_MS = 300_000;
 
 /**
+ * How long a COLD START may bring the live show back (`bmb:live_last`, docs/ui.md "A cold
+ * start: the first press"): the phone closed the app, and the listener opens it again the
+ * same evening. The feed says whether it is still live; this only spares a feed read for
+ * a show of yesterday.
+ */
+export const LIVE_LAST_WINDOW_MS = 6 * 3_600_000;
+
+/**
  * What a tab keeps of its live item across a refresh (`bmb:live_refresh`,
  * sessionStorage; docs/ui.md "A refresh picks a live stream back up"). The
  * feed id and the item guid ONLY: the reload reads the item from its feed
@@ -588,18 +596,18 @@ export interface LiveRefresh {
 /**
  * A saved live record read back, or null. Storage is input: a field of the
  * wrong shape refuses it, `playing`/`expanded` are true only when they are
- * `true`, and a record older than {@link LIVE_REFRESH_WINDOW_MS} (or from the
+ * `true`, and a record older than `windowMs` (or from the
  * future) is nothing, so a tab refreshed a day later does not reopen a
  * broadcast long over. Pinned by `check:queue`.
  */
-export function readLiveRefresh(raw: unknown, now: number): LiveRefresh | null {
+export function readLiveRefresh(raw: unknown, now: number, windowMs = LIVE_REFRESH_WINDOW_MS): LiveRefresh | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const v = raw as Record<string, unknown>;
   if (typeof v.feedId !== 'number' || !Number.isInteger(v.feedId) || v.feedId <= 0) return null;
   if (typeof v.guid !== 'string' || !v.guid || v.guid.length > 2048) return null;
   if (typeof v.at !== 'number' || !Number.isFinite(v.at)) return null;
   const age = now - v.at;
-  if (age < 0 || age > LIVE_REFRESH_WINDOW_MS) return null;
+  if (age < 0 || age > windowMs) return null;
   return { feedId: v.feedId, guid: v.guid, playing: v.playing === true, expanded: v.expanded === true, at: v.at };
 }
 
@@ -2165,6 +2173,7 @@ export function liveShowToEpisode(s: LiveShow): Episode {
     liveStartTime: s.liveStartTime,
     datePublished: s.liveStartTime,
     value: s.value ?? null,
+    liveValueState: s.valueUnread ? 'unread' : undefined,
     // The watcher opens the Split Kit socket from this field alone.
     liveValue: s.liveValue,
     // <VideoToggle> offers 📺 Video from this field alone.
@@ -2649,11 +2658,19 @@ export function favoritesFirst<T extends { podcastGuid?: string; feedId?: number
   favGuids: ReadonlySet<string>,
   favIds: ReadonlySet<number>,
 ): T[] {
+  const isFav = favoriteShowTest(favGuids, favIds);
+  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
+}
+
+/** The match `favoritesFirst` sorts by, for the 24/7 tab, which has an order of its own (`orderStations`). */
+export function favoriteShowTest(
+  favGuids: ReadonlySet<string>,
+  favIds: ReadonlySet<number>,
+): (s: { podcastGuid?: string; feedId?: number }) => boolean {
   const guids = new Set([...favGuids].map((g) => g.toLowerCase()));
-  const isFav = (s: T) =>
+  return (s) =>
     (!!s.podcastGuid && guids.has(s.podcastGuid.toLowerCase()))
     || (typeof s.feedId === 'number' && s.feedId > 0 && favIds.has(s.feedId));
-  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
 }
 
 export function compareLiveShows(a: LiveShow, b: LiveShow): number {
@@ -3636,6 +3653,24 @@ export function boostGate(
   if (hasValueRecipients(value)) return { value, hasValue: true, reason: 'ok' };
   const reason = episode?.liveValueState ?? (episode && valueNotRead(episode) ? 'pending' : 'none');
   return { value, hasValue: false, reason };
+}
+
+/**
+ * A 24-hour station with no feed at all (an entry of lib/live-stations.ts with no show).
+ * BOOST is not drawn for it: there is no feed that could ever name a payee, so a closed
+ * button would only say "no value block in this feed" about a feed that does not exist.
+ * A Nostr stream has a guid, and a show's station has its feed id.
+ */
+export function isFeedlessStation(e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'> | null | undefined): boolean {
+  return !!e && e.liveStatus === 'live' && !e.guid && !((e.feedId ?? 0) > 0);
+}
+
+/** The line under a title in either player: the show, or what a station with no show is. */
+export function showLine(
+  e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'>,
+  p: Pick<Podcast, 'title'>,
+): string {
+  return isFeedlessStation(e) ? '24-hour station' : p.title;
 }
 
 /** The BOOST button's title for a gate. `noun` names what has no value block —
@@ -6646,7 +6681,7 @@ export function speedShowKey(
  * background-playback restriction and an `<audio>` none, so a show on the
  * `<video>` stops on an app switch or a screen lock while the same show on the
  * `<audio>` plays on. `<Player>` hands a playing `<video>` to the audio route
- * on hide only where this is true: a desktop tab and Android keep a hidden
+ * on hide here and on Android (`hiddenVideoStops`, below): a desktop tab keeps a hidden
  * `<video>` playing, and a hand-off there would only add two gaps. iPadOS
  * reports a Mac user agent, so a Mac with touch points counts too.
  */
@@ -6679,6 +6714,36 @@ export function canPlayNativeHlsAudio(): boolean {
   return nativeHlsAudio;
 }
 
+/**
+ * Is a hidden `<video>` stopped here: iOS and iPadOS (`backgroundPausesVideo`), and
+ * Android, where Chromium suspends a hidden `<video>` with sound until the listener
+ * starts it from the notification (docs/ui.md, "Start depth and the rebuffer hold").
+ * `<Player>` moves the item to the `<audio>` there when the app leaves the screen, and
+ * starts nothing on a hidden `<video>`. Not a desktop browser: it plays on.
+ */
+export function hiddenVideoStops(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return backgroundPausesVideo() || /\bAndroid\b/.test(navigator.userAgent ?? '');
+}
+
+/**
+ * Is this file a video? An `audio/…` or `video/…` type decides; with no type, or an
+ * unhelpful one, the file name does. `isVideoEnclosure` (lib/downloads/download-rules.ts)
+ * is the same rule in a file that may import nothing: `check:mainvideo` holds the two
+ * together. An HLS manifest is not answered here (`isHlsUrl`).
+ */
+export function isVideoFile(url: string | null | undefined, type?: string | null): boolean {
+  const t = (type ?? '').trim().toLowerCase();
+  if (t.startsWith('audio/')) return false;
+  if (t.startsWith('video/')) return true;
+  if (!url) return false;
+  try {
+    return /\.(mp4|m4v|mov|webm|mkv|ogv)$/i.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 // Whether an alternate enclosure is a video rendition. Covers progressive video
 // (`video/mp4`, `video/webm`), HLS delivered with an mpegurl content type
 // (`application/x-mpegurl` / `application/vnd.apple.mpegurl` — Fountain uses this
@@ -6686,22 +6751,15 @@ export function canPlayNativeHlsAudio(): boolean {
 // explicitly tagged `audio/…`.
 function isVideoAlternate(a: AlternateEnclosure): boolean {
   if (!a.source) return false;
-  const t = a.type?.toLowerCase() ?? '';
-  if (t.startsWith('audio/')) return false;
-  if (t.startsWith('video/') || t.includes('mpegurl')) return true;
-  // No (or an unhelpful) type — infer from the source URL: an HLS playlist or a
-  // known video container extension. Guards feeds that under-tag their <source>.
-  if (!t.startsWith('image/') && !t.startsWith('text/')) {
-    return isHlsUrl(a.source) || /\.(mp4|m4v|mov|webm|mkv|ogv)(\?|#|$)/i.test(a.source);
-  }
-  return false;
+  const t = a.type?.trim().toLowerCase() ?? '';
+  if (/^(audio|image|text)\//.test(t)) return false;
+  return t.includes('mpegurl') || isHlsUrl(a.source) || isVideoFile(a.source, t);
 }
 
 // The best video <podcast:alternateEnclosure> for an episode, or undefined when
 // there's no video rendition. Prefers the publisher's `default`, then the
-// highest-resolution variant, then the first listed. Drives the "Video" toggle
-// in the player — a video rendition plays through the shared <video> element the
-// HLS path already uses (progressive video plays natively; HLS via hls.js).
+// highest-resolution variant, then the first listed. Half of `episodeVideo`
+// below, which is what everybody else asks.
 export function pickVideoAlternate(ep: Pick<Episode, 'alternateEnclosures'>): AlternateEnclosure | undefined {
   const videos = ep.alternateEnclosures?.filter(isVideoAlternate);
   if (!videos?.length) return undefined;
@@ -6709,6 +6767,35 @@ export function pickVideoAlternate(ep: Pick<Episode, 'alternateEnclosures'>): Al
     videos.find((a) => a.default) ??
     [...videos].sort((a, b) => (b.height ?? 0) - (a.height ?? 0))[0]
   );
+}
+
+/**
+ * Is the MAIN file of this episode a video? Such an item starts with the picture (Chad,
+ * 2026-12-24: "If that's video first should we show video first?"); an audio episode
+ * with an extra video still starts with the sound. Never an HLS enclosure or a live item:
+ * `<Player>` routes those by itself (`hlsOnAudio`).
+ */
+export function mainFileIsVideo(ep: Pick<Episode, 'enclosureUrl' | 'enclosureType' | 'liveStatus'>): boolean {
+  if (ep.liveStatus === 'live' || ep.liveStatus === 'pending') return false;
+  return !isHlsUrl(ep.enclosureUrl) && isVideoFile(ep.enclosureUrl, ep.enclosureType);
+}
+
+/**
+ * THE video of an episode, or undefined: a video `<podcast:alternateEnclosure>`, else the
+ * main file when that is a video (which also goes before an HLS alternate). The one answer behind the 🎧 Audio | 📺 Video switch,
+ * the room a surface keeps for it, and what `<Player>` puts on the `<video>`. The app
+ * read the alternates alone until 2026-12-24, so a feed whose one file is an mp4 played
+ * as sound with no switch (HeyCitizen, "It's Christmastime Again! (video)").
+ */
+export function episodeVideo(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+): AlternateEnclosure | undefined {
+  const alt = pickVideoAlternate(ep);
+  if (!mainFileIsVideo(ep)) return alt;
+  // Not an HLS alternate over a main file that is a video: this item starts with its
+  // picture, and only a FILE can come from a download, or fall back to its sound.
+  if (alt && !isHlsUrl(alt.source) && !/mpegurl/i.test(alt.type ?? '')) return alt;
+  return { source: ep.enclosureUrl, type: ep.enclosureType };
 }
 
 // Picture-in-Picture across the two web APIs: the standard `requestPictureInPicture`

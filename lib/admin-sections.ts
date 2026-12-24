@@ -10,12 +10,13 @@
 export type AdminSectionId =
   | 'playlists' | 'not-in-pi' | 'nostr' | 'banned'
   | 'demu' | 'new-music' | 'top'
-  | 'clips';
+  | 'clips'
+  | 'stations';
 
 export interface AdminSection {
   id: AdminSectionId;
   label: string;
-  group: 'Playlists' | 'Hide lists' | 'Clips';
+  group: 'Playlists' | 'Hide lists' | 'Clips' | 'Live';
 }
 
 /** What this deploy has (read on the server: `adminSectionsHere`, lib/admin-gate.ts). */
@@ -35,6 +36,7 @@ const SECTIONS: readonly (AdminSection & { on: (f: AdminFlags) => boolean })[] =
   { id: 'new-music', label: 'New music', group: 'Hide lists', on: () => true },
   { id: 'top', label: 'Top', group: 'Hide lists', on: () => true },
   { id: 'clips', label: 'Clips', group: 'Clips', on: (f) => f.clips },
+  { id: 'stations', label: 'Stations', group: 'Live', on: () => true },
 ];
 
 /** The sections a deploy has, in menu order. */
