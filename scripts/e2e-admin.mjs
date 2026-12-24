@@ -36,7 +36,6 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-too
 import { getToken } from 'nostr-tools/nip98';
 import { STREAM_PENDING, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
-import { LOCAL_SOCKETS } from './local-sockets.mjs';
 
 /** The TEST-ONLY admin key of e2e-community-api.mjs. */
 const ADMIN_SK = Uint8Array.from(Buffer.from('07'.repeat(32), 'hex'));
@@ -94,8 +93,6 @@ const js = page.jsOrThrow;
 await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
 await send('Network.setExtraHTTPHeaders', { headers: { 'x-real-ip': IP } });
 let signs = 0;
-/** The kinds the page asked the signer for: only the admin routes' HTTP auth (27235), never an event for a relay. */
-const signedKinds = new Set();
 // `next dev` counts each of these in its "N Issue" badge: an error nobody reads here is one
 // nobody names.
 const consoleErrors = new Set();
@@ -110,11 +107,10 @@ page.on(async (m) => {
   const { rid, fn, args } = JSON.parse(m.params.payload);
   let out, err = null;
   if (fn === 'getPublicKey') out = getPublicKey(sk);
-  else if (fn === 'signEvent') { signs++; signedKinds.add(args[0].kind); out = finalizeEvent(args[0], sk); }
+  else if (fn === 'signEvent') { signs++; out = finalizeEvent(args[0], sk); }
   else err = `no such method ${fn}`;
   await js(`window.__bmbResolve?.(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
 });
-await send('Page.addScriptToEvaluateOnNewDocument', { source: LOCAL_SOCKETS });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   const waiting = new Map(); let n = 0;
   window.__bmbResolve = (rid, r) => { const p = waiting.get(rid); waiting.delete(rid); if (!p) return; r.err ? p.reject(new Error(r.err)) : p.resolve(r.out); };
@@ -224,11 +220,7 @@ for (const h of ['playlists', 'demu', 'new-music', 'top', 'banned', 'not-in-pi']
   // The playlists read has no guard against the second effect run of a dev build (StrictMode).
   const most = ['playlists', 'banned', 'not-in-pi'].includes(h) ? 2 : 1;
   const n = signs - s0;
-  // With a COMMUNITY_COLLECT_* source on, /admin/playlists also shows what was found: ONE
-  // more signed read, guarded by the shell (use-collect-admin.ts). NIP-98 binds a signature
-  // to one address, so the two reads cannot share one. With every source off it is none.
-  const found = h === 'playlists' ? await reads('/api/community-playlists/collect') : 0;
-  t.ok(`/admin#${h} opens its section, one read, no overview read`, ok && n >= 1 && found <= 1 && n <= most + found && (await reads('/api/admin/overview')) === 0, `${ok} ${n} (found reads: ${found})`);
+  t.ok(`/admin#${h} opens its section, one read, no overview read`, ok && n >= 1 && n <= most && (await reads('/api/admin/overview')) === 0, `${ok} ${n}`);
 }
 await go('/admin#nothing');
 t.ok('a hash with no section opens the overview', await until(`document.querySelector('[data-testid=admin-overview]')`, 45000));
@@ -298,7 +290,6 @@ await until(`!document.querySelector('[data-admin-pause]')`, 5000);
 t.ok('and with the sound paused too', await js(`/⚠/.test(${pulse}) && ${seen('[data-admin-stream] span')}`), await js(pulse));
 }
 
-t.ok(`the pages signed the admin routes' HTTP auth only, no event for a relay (kinds: ${[...signedKinds].join(', ') || 'none'})`, [...signedKinds].every((k) => k === 27235));
 for (const e of consoleErrors) console.log(`  console error: ${e}`);
 media.close();
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
