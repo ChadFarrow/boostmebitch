@@ -9,7 +9,7 @@ import {
   type HtmlPortalNode,
 } from 'react-reverse-portal';
 import type Hls from 'hls.js';
-import { dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, resolvePlaybackRate, useApp } from '@/lib/store';
+import { dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, resolvePlaybackRate, soundInstead, useApp } from '@/lib/store';
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
@@ -23,6 +23,7 @@ import { useColdStart } from './player/use-cold-start';
 import { useShowSpeed } from './player/use-show-speed';
 import { useMusicHold } from './player/use-music-hold';
 import { usePlayerHotkeys } from './player/use-player-hotkeys';
+import { useSlowVideo } from './player/use-slow-video';
 import { useNextProbe } from './player/use-next-probe';
 import { useSignalWait } from './player/use-signal-wait';
 import { keepsFirstLoad } from '@/lib/signal-wait';
@@ -252,6 +253,8 @@ const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
  *  about 23 characters on a phone; the bar shows it for a while, because that line belongs
  *  to the chapter and the show. */
 const SOUND_NOTES = {
+  slow: { mini: 'slow connection: audio', full: 'Slow connection: playing the audio' },
+  saver: { mini: 'data saver: audio', full: 'Data saver is on: playing the audio' },
   failed: { mini: "video didn't load", full: "Video didn't load: playing the downloaded audio" },
 };
 const NOTE_MS = 12_000;
@@ -498,8 +501,12 @@ export function Player() {
   const soundUrl = current ? episodeSound(current.episode, goneFiles).source : undefined;
   /** A press on 📺 Video that ended on the download's sound: the item, and a count,
    *  so that a second press says it again. */
+  // Both are read by `soundInstead` too, below.
+  const pictureAsked = useApp((s) => s.pictureAsked);
+  useApp((s) => s.slowPictures);
   const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
-  const soundWhy: keyof typeof SOUND_NOTES | null = !videoMode && noPicture?.key === itemKey ? 'failed' : null;
+  const soundWhy: keyof typeof SOUND_NOTES | null = !current || videoMode ? null
+    : noPicture?.key === itemKey ? 'failed' : soundInstead(current.episode);
   const soundNote = soundWhy && SOUND_NOTES[soundWhy];
   // It belongs to that press: coming back to the item later, nobody pressed Video.
   useEffect(() => setNoPicture(null), [itemKey]);
@@ -1641,6 +1648,21 @@ export function Player() {
     onGiveUp: signalGaveUp,
   });
   const signalPress = signal.onPress;
+
+  // A picture that the connection cannot carry goes to the item's audio file, unless the
+  // listener asked for the picture (./player/use-slow-video, lib/slow-video.ts).
+  const mayGoToSound = !!current && isVideo && mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl
+    && !pictureAsked.has(epKey(current.episode)) && !downloadManager.holdsSound(current.episode);
+  useSlowVideo({
+    media: () => video.current,
+    itemKey: mayGoToSound ? itemKey : null,
+    soundUrl,
+    onSlow: (why) => {
+      logPlayback('video.sound', { why: `slow-${why}` });
+      setAudioErr(null);
+      useApp.getState().pictureTooSlow();
+    },
+  });
 
   // Play/pause the active element on store toggles. Reads isVideo from a ref so
   // an episode switch (which doesn't change isPlaying) can't re-run this and call
