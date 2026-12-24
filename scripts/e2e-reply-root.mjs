@@ -204,7 +204,7 @@ const shoot = async (name, id) => {
     await wait(400);
     await js(`${card(id)}.scrollIntoView({ block: 'center' })`);
     await wait(300);
-    const { data } = await send('Page.captureScreenshot', { format: 'png' });
+    const { result: { data } } = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(process.env.SHOTS, `${name}-${size}.png`), Buffer.from(data, 'base64'));
     console.log(`       ${name}-${size}.png: scrollWidth ${await js('document.documentElement.scrollWidth')}, clientWidth ${await js('document.documentElement.clientWidth')}`);
   }
