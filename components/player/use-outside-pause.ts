@@ -3,7 +3,7 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { useApp } from '@/lib/store';
 import { logPlayback } from '@/lib/playback-log';
-import { backgroundPausesVideo, epKey, inPictureInPicture } from '@/lib/util';
+import { hiddenVideoStops, epKey, inPictureInPicture } from '@/lib/util';
 import { PAUSE_SETTLE_MS, pauseKind, returnStartedIt, settledKind, startKind, type PauseSeen } from '@/lib/outside-pause';
 
 interface Args {
@@ -99,7 +99,7 @@ export function useOutsidePause(args: Args): void {
         startingMs: startedAt === null ? null : now - startedAt,
         readyState: el.readyState,
         leftSec: el.duration - el.currentTime,
-        mayHandOver: el === a.current.video.current && !hidden && backgroundPausesVideo() && !hasOwnButtons(el),
+        mayHandOver: el === a.current.video.current && !hidden && hiddenVideoStops() && !hasOwnButtons(el),
       };
     };
 

@@ -1,0 +1,98 @@
+// Which video an episode has, and whether it starts with the picture.
+// `npm run check:mainvideo`
+//
+// Chad, 2026-12-24, about HeyCitizen's "It's Christmastime Again! (video)": "does this
+// have a video with it?" It did: the MAIN enclosure is `video/mp4` and the feed has no
+// <podcast:alternateEnclosure>, and the app looked for a video in the alternates only.
+// So no Video button, and only the sound. His rule, the same day: "If that's video first
+// should we show video first?" Yes. An audio episode with an extra video still starts
+// with the sound.
+//
+// Pinned here:
+//   1. `isVideoFile`: the type wins, then the file name. `lib/downloads/download-rules.ts`
+//      is import-free and holds the same rule as `isVideoEnclosure`; the two must agree.
+//   2. `episodeVideo`: the alternate as before, else the main file. Never an HLS stream or
+//      a live item: they have their own path in <Player>.
+//   3. `mainFileIsVideo`: starts with the picture.
+//   4. By source: the store asks ONE function for the start value at every place that sets
+//      `current`, and nobody outside lib/util.ts asks `pickVideoAlternate`.
+import { readFileSync, readdirSync } from 'node:fs';
+import { checker } from './cdp.mjs';
+import * as util from '../lib/util.ts';
+import { isVideoEnclosure } from '../lib/downloads/download-rules.ts';
+
+const t = checker();
+const { episodeVideo, isVideoFile, mainFileIsVideo } = util;
+for (const [name, fn] of Object.entries({ episodeVideo, isVideoFile, mainFileIsVideo })) {
+  if (typeof fn !== 'function') { t.fail(`lib/util.ts exports ${name}`); }
+}
+if (t.fails) { console.log(`\n${t.fails} main-video check(s) FAILED.`); process.exit(1); }
+
+const MP4 = 'https://feed.bowlafterbowl.com/demu/videos/heycitizen/its-christmastime-again/video.mp4';
+const MP3 = 'https://media.example/a.mp3';
+
+console.log('\n1. Is this file a video?');
+const FILES = [
+  // [url, type, video?, why]
+  [MP4, 'video/mp4', true, 'the feed of the report'],
+  ['https://media.example/play/12345', 'video/mp4', true, 'the type decides with no file name'],
+  ['https://media.example/play/12345', 'VIDEO/MP4; codecs="avc1"', true, 'capitals and a parameter'],
+  [MP4, undefined, true, 'no type: the file name'],
+  [MP4, '', true, 'an empty type: the file name'],
+  [MP4, 'application/octet-stream', true, 'an unhelpful type: the file name'],
+  [`${MP4}?token=1`, undefined, true, 'a query after the file name'],
+  ['https://media.example/a.WEBM#t=3', undefined, true, 'capitals and a fragment'],
+  [MP4, 'audio/mp4', false, 'an audio type wins over the file name'],
+  [MP3, 'audio/mpeg', false, 'an ordinary episode'],
+  [MP3, undefined, false, 'an ordinary episode with no type'],
+  ['https://media.example/a.m4a', undefined, false, 'm4a is sound'],
+  ['https://media.example/a.mp3?next=b.mp4', undefined, false, 'a video name inside the query'],
+  ['https://media.example/mp4/a', undefined, false, 'mp4 as a folder'],
+  ['', undefined, false, 'no URL'],
+  [undefined, undefined, false, 'no URL at all'],
+];
+for (const [url, type, want, why] of FILES) {
+  t.equal(`${why}: ${want ? 'video' : 'not a video'}`, isVideoFile(url, type), want);
+  t.equal('  …and lib/downloads agrees', isVideoEnclosure(url, type), want);
+}
+
+console.log('\n2. The video of an episode');
+const alt = { type: 'video/mp4', source: 'https://media.example/extra.mp4', height: 720 };
+const ep = (o) => ({ enclosureUrl: MP3, enclosureType: 'audio/mpeg', ...o });
+t.equal('an audio episode has none', episodeVideo(ep({})), undefined);
+t.equal('an extra video is the video, as before', episodeVideo(ep({ alternateEnclosures: [alt] })), alt);
+t.equal('a main file that is a video is the video', episodeVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4' }))?.source, MP4);
+t.equal('…also with an empty list of extras', episodeVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4', alternateEnclosures: [] }))?.source, MP4);
+t.equal('…and with only an extra AUDIO file', episodeVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4', alternateEnclosures: [{ type: 'audio/mpeg', source: MP3 }] }))?.source, MP4);
+t.equal('an extra video goes before the main one', episodeVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4', alternateEnclosures: [alt] })), alt);
+const HLS = 'https://media.example/live.m3u8';
+t.equal('an HLS stream keeps its own path', episodeVideo(ep({ enclosureUrl: HLS, enclosureType: 'video/mp4' })), undefined);
+t.equal('an HLS stream with an HLS type too', episodeVideo(ep({ enclosureUrl: HLS, enclosureType: 'application/x-mpegURL' })), undefined);
+for (const liveStatus of ['live', 'pending']) {
+  t.equal(`a ${liveStatus} item is not one`, episodeVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4', liveStatus })), undefined);
+}
+t.equal('a live item keeps its extra video', episodeVideo(ep({ liveStatus: 'live', alternateEnclosures: [alt] })), alt);
+
+console.log('\n3. Does it start with the picture?');
+t.equal('the main file is a video: yes', mainFileIsVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4' })), true);
+t.equal('an extra video over an audio file: no', mainFileIsVideo(ep({ alternateEnclosures: [alt] })), false);
+t.equal('an audio episode: no', mainFileIsVideo(ep({})), false);
+t.equal('an HLS stream: no', mainFileIsVideo(ep({ enclosureUrl: HLS, enclosureType: 'video/mp4' })), false);
+t.equal('a live item: no', mainFileIsVideo(ep({ enclosureUrl: MP4, liveStatus: 'live' })), false);
+
+console.log('\n4. One rule, by source');
+const store = readFileSync('lib/store.ts', 'utf8');
+const literal = store.split('\n').filter((l) => /videoMode:\s*(true|false)/.test(l));
+t.equal('the store writes a literal videoMode once: with nothing in the player', literal.length, 1);
+// Every object that sets `current` to an item also sets where it starts.
+const sites = [...store.matchAll(/current: \{ episode[^}]*\},?[\s\S]{0,700}?(videoMode:[^\n]*)/g)];
+t.ok('every start asks startsWithPicture()', sites.length >= 9 && sites.every((m) => /startsWithPicture\(/.test(m[1])),
+  sites.map((m) => m[1]).join(' | '));
+const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+  e.isDirectory() ? walk(`${d}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${d}/${e.name}`] : []);
+const others = ['lib', 'components', 'app'].flatMap(walk)
+  .filter((f) => f !== 'lib/util.ts' && /\bpickVideoAlternate\b/.test(readFileSync(f, 'utf8')));
+t.equal('nobody outside lib/util.ts asks pickVideoAlternate', others, []);
+
+console.log(t.fails ? `\n${t.fails} main-video check(s) FAILED.` : '\nAll main-video checks passed.');
+process.exit(t.fails ? 1 : 0);

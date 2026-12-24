@@ -642,6 +642,7 @@ export function FullscreenPlayer({
   videoNode,
   videoRef,
   isVideo,
+  coverOverVideo,
   audioErr,
   waiting,
   playSource,
@@ -679,7 +680,11 @@ export function FullscreenPlayer({
    *  fullscreen fallback (`webkitEnterFullscreen`), which takes the element
    *  itself — everything else fullscreens the stage div around it. */
   videoRef: RefObject<HTMLVideoElement | null>;
+  /** The stage shows the <video>. False for a file with no picture, which plays on the
+      <video> under the ordinary cover. */
   isVideo: boolean;
+  /** No frame of this file yet: the cover stands over the stage, never a black box. */
+  coverOverVideo: boolean;
   /** Playback error from <Player> — the fullscreen surface must show it too,
       or a failing live stream reads as a silent black box (the mini-bar's tiny
       error line is hidden behind this overlay). */
@@ -973,7 +978,7 @@ export function FullscreenPlayer({
   //
   // From sm: up it clears the inline value and the class takes over, because
   // there the panes sit side by side and the cover competes with nothing.
-  const switchShown = videoToggleShows(current?.episode);
+  const switchShown = videoToggleShows(current?.episode, useApp((s) => s.soundOnlyFiles));
   useLayoutEffect(() => {
     const box = coverBoxRef.current;
     const controls = controlsRef.current;
@@ -1370,7 +1375,97 @@ export function FullscreenPlayer({
   // below sm: with the IRC chat, the phone pager (<LiveChatPager>). One copy of
   // each, so the two cannot drift apart.
   //
-  // The cover or the live video, and the video toggle under it.
+  // The big cover: on its own for an item that plays as sound, and over the video stage
+  // until the file has a picture.
+  //
+  // Whatever is playing at this second, via `nowPlayingArt`: the
+  // LIVE BLOCK's art first — on a Split Kit show that's the cover
+  // of the record actually playing, and it's the one thing on
+  // screen that makes a redirected payment self-evident — then the
+  // track a <podcast:valueTimeSplit> redirects to (the same thing,
+  // one episode later: BOOST pressed here pays that artist), then
+  // the chapter picture (Podcasting 2.0 chapters `img`).
+  // PodcastCover falls back image→artwork→initial-tile, so a
+  // broken/missing image degrades to the episode/podcast art.
+  // lowPriority is not cosmetic here. This pane is ALWAYS MOUNTED —
+  // the fullscreen player is translated off-screen when collapsed,
+  // not unmounted — so without lazy loading a collapsed player
+  // downloads the art for every chapter the listener passes, at
+  // 20–36 MB apiece on a real music feed, over the same connection
+  // the audio is streaming on. See PodcastCover's own note.
+  const bigCover = (className: string) => (
+    <PodcastCover
+      image={
+        nowPlayingArt({
+          liveBlockImage,
+          splitImage: splitArt,
+          chapterImage,
+          artOk,
+        }) || episode.image || podcast.image
+      }
+      // `|| podcast.image`: `buildPodcast` drops an `artwork` equal to
+      // `image`, and without a second small copy `smallFirst` below has
+      // nothing to fall to: a track's 10 MB original, with the gate shut.
+      artwork={podcast.artwork || podcast.image}
+      // The downloaded cover, and it is the LAST rung — see
+      // <PodcastCover>'s `localSrc` and `nowPlayingCover` in the
+      // store. Chapter and track art still win whenever the network
+      // answers; this is what stops an offline launch painting a
+      // coloured initial tile over an episode whose cover is sitting
+      // on the device.
+      localSrc={nowPlayingCover}
+      title={podcast.title}
+      seed={podcast.id?.toString()}
+      lowPriority
+      // While the art gate is shut (`preferOriginal` below is off): no
+      // full-size original on a starved connection.
+      smallFirst
+      // The one surface that paints a cover large. Every other
+      // caller takes the 320 default, which is a list tile at 2x.
+      w={640}
+      // ANIMATION, and the two conditions are both load-bearing.
+      //
+      // `/api/art` takes frame one — a chapter whose `img` is an
+      // animated GIF is still under it — so the picture moved in the
+      // 48px now-playing tile, which used to render the raw URL, and
+      // stood still here where it is 400px across. Reported from an
+      // iPhone: *"This is a GIF but it only plays in the now playing
+      // bar at the bottom."*
+      //
+      // `open`: this pane is always mounted, merely translated
+      // off-screen, so without it a collapsed player downloads the
+      // original of every chapter it passes. Measured on Mutton, Mead
+      // & Music: 4,472,805 bytes against 5,502 proxied at w=160, on
+      // the connection the audio is streaming over, 9 chapters deep.
+      //
+      // `artOk`: the same verdict every other art decision here
+      // takes. It is not belt-and-braces — `nowPlayingArt` only
+      // suppresses CHAPTER and TRACK art when the gate shuts, so
+      // without this an episode cover that is itself a huge GIF would
+      // still be fetched whole while the buffer is in trouble.
+      preferOriginal={open && artOk}
+      // The cover changes IN PLACE — per track, per chapter, and twice
+      // more per track as the art gate shuts and reopens — so it holds
+      // the painted picture until the next one has loaded. Without it
+      // every change is an empty box until the file arrives: the
+      // "flashes just once" reported from beta (e2e:coverhold).
+      hold
+      // The whole picture, letterboxed — never a crop. Episode art
+      // is not reliably square: a show that reuses its video
+      // thumbnail publishes 16:9, and `object-cover` in a square box
+      // took a 16:9 episode cover's title off both edges. Cropping
+      // is right for a tile, where the row's geometry matters more
+      // than the edges of the art; here the picture IS the content.
+      // The box stays square so nothing below it moves when the art
+      // changes shape mid-episode (chapter art, a live block's
+      // cover, a valueTimeSplit's track), and `bg-bone/5` makes the
+      // letterbox read as a canvas rather than a gap in the layout.
+      fit="contain"
+      className={className}
+    />
+  );
+
+  // The cover or the video, and the video toggle under it.
   const mediaBody = (
     <>
       {isVideo ? (
@@ -1386,9 +1481,13 @@ export function FullscreenPlayer({
         <div
           key="video-stage"
           ref={stageRef}
-          className="video-stage relative w-full max-w-md sm:max-w-lg lg:max-w-[min(64rem,calc((100dvh-13rem)*16/9))] aspect-video rounded-xl border border-bone/10 shadow-2xl overflow-hidden bg-black"
+          className={`video-stage relative w-full max-w-md sm:max-w-lg lg:max-w-[min(64rem,calc((100dvh-13rem)*16/9))] aspect-video rounded-xl border border-bone/10 shadow-2xl overflow-hidden ${isHlsUrl(episode.enclosureUrl) ? 'bg-black' : 'bg-bone/5'}`}
         >
+          {/* A file's bars, beside a picture that is not 16:9, are the same canvas as the
+              cover's (`bg-bone/5`). A stream keeps black, as does the browser's own full
+              screen (`.video-stage:fullscreen`). */}
           {open && videoNode && <OutPortal node={videoNode} />}
+          {coverOverVideo && <div className="absolute inset-0">{bigCover('w-full h-full text-5xl')}</div>}
           {/* Play/pause lives on the video itself (tap anywhere to toggle).
               The glyph is prominent while paused and fades out while playing
               — reappearing on tap — so it doesn't cover the stream. */}
@@ -1507,90 +1606,7 @@ export function FullscreenPlayer({
         // page scrolls past that. From sm: up the chat is the right-hand
         // pane and the cover is unchanged (docs/irc.md).
         <div key="cover" ref={coverBoxRef} className={`w-full ${pagerLayout ? 'max-w-[min(28rem,max(11rem,calc(100dvh_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)_-_22rem)))]' : 'max-w-[min(28rem,max(11rem,calc(100dvh_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)_-_30rem)))]'} sm:max-w-lg lg:max-w-xl aspect-square`}>
-          {/* Whatever is playing at this second, via `nowPlayingArt`: the
-              LIVE BLOCK's art first — on a Split Kit show that's the cover
-              of the record actually playing, and it's the one thing on
-              screen that makes a redirected payment self-evident — then the
-              track a <podcast:valueTimeSplit> redirects to (the same thing,
-              one episode later: BOOST pressed here pays that artist), then
-              the chapter picture (Podcasting 2.0 chapters `img`).
-              PodcastCover falls back image→artwork→initial-tile, so a
-              broken/missing image degrades to the episode/podcast art. */}
-          {/* lowPriority is not cosmetic here. This pane is ALWAYS MOUNTED —
-              the fullscreen player is translated off-screen when collapsed,
-              not unmounted — so without lazy loading a collapsed player
-              downloads the art for every chapter the listener passes, at
-              20–36 MB apiece on a real music feed, over the same connection
-              the audio is streaming on. See PodcastCover's own note. */}
-          <PodcastCover
-            image={
-              nowPlayingArt({
-                liveBlockImage,
-                splitImage: splitArt,
-                chapterImage,
-                artOk,
-              }) || episode.image || podcast.image
-            }
-            // `|| podcast.image`: `buildPodcast` drops an `artwork` equal to
-            // `image`, and without a second small copy `smallFirst` below has
-            // nothing to fall to: a track's 10 MB original, with the gate shut.
-            artwork={podcast.artwork || podcast.image}
-            // The downloaded cover, and it is the LAST rung — see
-            // <PodcastCover>'s `localSrc` and `nowPlayingCover` in the
-            // store. Chapter and track art still win whenever the network
-            // answers; this is what stops an offline launch painting a
-            // coloured initial tile over an episode whose cover is sitting
-            // on the device.
-            localSrc={nowPlayingCover}
-            title={podcast.title}
-            seed={podcast.id?.toString()}
-            lowPriority
-            // While the art gate is shut (`preferOriginal` below is off): no
-            // full-size original on a starved connection.
-            smallFirst
-            // The one surface that paints a cover large. Every other
-            // caller takes the 320 default, which is a list tile at 2x.
-            w={640}
-            // ANIMATION, and the two conditions are both load-bearing.
-            //
-            // `/api/art` takes frame one — a chapter whose `img` is an
-            // animated GIF is still under it — so the picture moved in the
-            // 48px now-playing tile, which used to render the raw URL, and
-            // stood still here where it is 400px across. Reported from an
-            // iPhone: *"This is a GIF but it only plays in the now playing
-            // bar at the bottom."*
-            //
-            // `open`: this pane is always mounted, merely translated
-            // off-screen, so without it a collapsed player downloads the
-            // original of every chapter it passes. Measured on Mutton, Mead
-            // & Music: 4,472,805 bytes against 5,502 proxied at w=160, on
-            // the connection the audio is streaming over, 9 chapters deep.
-            //
-            // `artOk`: the same verdict every other art decision here
-            // takes. It is not belt-and-braces — `nowPlayingArt` only
-            // suppresses CHAPTER and TRACK art when the gate shuts, so
-            // without this an episode cover that is itself a huge GIF would
-            // still be fetched whole while the buffer is in trouble.
-            preferOriginal={open && artOk}
-            // The cover changes IN PLACE — per track, per chapter, and twice
-            // more per track as the art gate shuts and reopens — so it holds
-            // the painted picture until the next one has loaded. Without it
-            // every change is an empty box until the file arrives: the
-            // "flashes just once" reported from beta (e2e:coverhold).
-            hold
-            // The whole picture, letterboxed — never a crop. Episode art
-            // is not reliably square: a show that reuses its video
-            // thumbnail publishes 16:9, and `object-cover` in a square box
-            // took a 16:9 episode cover's title off both edges. Cropping
-            // is right for a tile, where the row's geometry matters more
-            // than the edges of the art; here the picture IS the content.
-            // The box stays square so nothing below it moves when the art
-            // changes shape mid-episode (chapter art, a live block's
-            // cover, a valueTimeSplit's track), and `bg-bone/5` makes the
-            // letterbox read as a canvas rather than a gap in the layout.
-            fit="contain"
-            className="w-full h-full rounded-xl border border-bone/10 bg-bone/5 shadow-2xl text-5xl"
-          />
+          {bigCover('w-full h-full rounded-xl border border-bone/10 bg-bone/5 shadow-2xl text-5xl')}
         </div>
       )}
       {/* Audio/Video picker sits directly UNDER the art/video (centered), so
