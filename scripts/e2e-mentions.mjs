@@ -303,8 +303,9 @@ console.log('\n--- 4b. A REPLY carries the sender\'s mentions too ---');
   const e = received.find((x) => x.id === note.id);
   check('the reply reached the relay', !!e, true);
   check('it is signed by the USER', e?.pubkey, pk);
-  check('it marks the parent as a NIP-10 reply',
-    e?.tags.some((t) => t[0] === 'e' && t[1] === parent.id && t[3] === 'reply'), true);
+  // The parent starts the thread, so NIP-10 wants one `e` tag, marked `root`.
+  check('it marks the parent as the NIP-10 root, once',
+    e?.tags.filter((t) => t[0] === 'e').map((t) => `${t[1]}:${t[3]}`).join(), `${parent.id}:root`);
   check('the parent author is p-tagged', pTags(e).includes(parent.pubkey), true);
   // THE WIRING ASSERTION: publishReply actually reaches noteMentionTags.
   check('the sender mention is p-tagged', pTags(e).includes(mentionA.pubkey), true);

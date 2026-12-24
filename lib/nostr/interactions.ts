@@ -3,6 +3,7 @@ import { signAndPublish, type PublishedNote } from './publish';
 import { mentionParts, type MentionNpub } from './mention-tags';
 import { clientTag } from '../brand';
 import { siteLandingUrl } from './boost-notes';
+import { replyThreadTags } from './thread-tags';
 
 /**
  * NIP-89 attribution, the same tag a boost note and a live chat message carry.
@@ -48,8 +49,8 @@ function inheritPodcastTags(parent: Event): string[][] {
 /**
  * Publish a NIP-10 reply to `parent`. The reply inherits the parent's NIP-73
  * `i`/`k` podcast tags so the same `podcast:guid:` discovery query surfaces
- * both the original note and its replies. Marks the parent with the modern
- * `reply` marker per NIP-10's "marked tags" recommendation.
+ * both the original note and its replies. The `e` tags (the thread's `root`,
+ * and the parent as `reply` when it is not the root) are `replyThreadTags`'.
  */
 export async function publishReply(args: {
   parent: Event;
@@ -57,13 +58,17 @@ export async function publishReply(args: {
   relays: string[];
   /** People the sender picked with `@`. See `mentionParts`. */
   mentions?: readonly MentionNpub[];
+  /** The root of the thread `parent` stands in, when the screen it was read on
+   *  knows it. Only a parent that does not name its root needs this; left out,
+   *  a reply to such a parent names the parent alone. See `threadRootId`. */
+  threadAbove?: string | null;
 }): Promise<PublishedNote> {
-  const { parent, content, relays, mentions } = args;
+  const { parent, content, relays, mentions, threadAbove } = args;
   const relayHint = relays[0] ?? '';
   const { content: body, pTags } = mentionParts(content, mentions, true, parent.pubkey);
 
   const tags: string[][] = [
-    ['e', parent.id, relayHint, 'reply'],
+    ...replyThreadTags(parent, relayHint, threadAbove),
     ['p', parent.pubkey],
     ...pTags,
     ...inheritPodcastTags(parent),

@@ -81,6 +81,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:deletions` | `deletedNoteIds` — feed NIP-09 | strangers hide boosts |
 | `check:testnotes` | `isTestBoostNote` — leaked test notes | a real boost hidden |
 | `check:replyspam` | `spamReplyIds`, `mutedWordHit` | spam shown, or real replies folded |
+| `check:replytags` | `replyThreadTags`, `threadRootId`, `getParentEventId` (`lib/nostr/thread-tags.ts`, import-free) — the `root` and `reply` tags of a reply, read back with `scripts/nip10.mjs`, a reader written from the spec; a scan that each nested card hands the root down | a reply outside its thread in other apps, or signed into a stranger's thread for good |
 | `check:newmusic` | `new-music.ts`, `parsePublisherRef` | old albums called new, new ones missed |
 | `check:opml` | `parseOpml`, `planOpmlImport` (what leaves the device) | a paid feed's key sent to Podcast Index |
 | `check:playlistopml` | `buildPlaylistsOpml`, `buildDirectoryOpml`, `directoryEntry` and the two OPML routes (lists A and B) — read back by `parseOpml`; a source scan of the routes, the outside reads and the headers (full read, 301, the CDN tag); each file's `<docs>` and comment; that the routes under `app/feeds/`, `PUBLIC_OPML_LISTS` and `/llms.txt` name the same files | a list that drops the oldest playlists, outlives a delete, drops a curated feed for one bad minute, or no app can parse |

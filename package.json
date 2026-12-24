@@ -291,6 +291,7 @@
     "check:deletions": "node --experimental-strip-types scripts/check-note-deletions.mjs",
     "check:testnotes": "node --experimental-strip-types scripts/check-test-boost-notes.mjs",
     "check:replyspam": "node --experimental-strip-types scripts/check-reply-spam.mjs",
+    "check:replytags": "node --experimental-strip-types scripts/check-reply-tags.mjs",
     "check:opml": "node --experimental-strip-types scripts/check-opml.mjs",
     "check:playlistopml": "node --experimental-strip-types scripts/check-playlist-opml.mjs",
     "check:moved": "node --experimental-strip-types scripts/check-moved.mjs",
