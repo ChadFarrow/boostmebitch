@@ -6701,7 +6701,7 @@ export function speedShowKey(
  * background-playback restriction and an `<audio>` none, so a show on the
  * `<video>` stops on an app switch or a screen lock while the same show on the
  * `<audio>` plays on. `<Player>` hands a playing `<video>` to the audio route
- * on hide only where this is true: a desktop tab and Android keep a hidden
+ * on hide here and on Android (`hiddenVideoStops`, below): a desktop tab keeps a hidden
  * `<video>` playing, and a hand-off there would only add two gaps. iPadOS
  * reports a Mac user agent, so a Mac with touch points counts too.
  */
@@ -6734,6 +6734,36 @@ export function canPlayNativeHlsAudio(): boolean {
   return nativeHlsAudio;
 }
 
+/**
+ * Is a hidden `<video>` stopped here: iOS and iPadOS (`backgroundPausesVideo`), and
+ * Android, where Chromium suspends a hidden `<video>` with sound until the listener
+ * starts it from the notification (docs/ui.md, "Start depth and the rebuffer hold").
+ * `<Player>` moves the item to the `<audio>` there when the app leaves the screen, and
+ * starts nothing on a hidden `<video>`. Not a desktop browser: it plays on.
+ */
+export function hiddenVideoStops(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return backgroundPausesVideo() || /\bAndroid\b/.test(navigator.userAgent ?? '');
+}
+
+/**
+ * Is this file a video? An `audio/…` or `video/…` type decides; with no type, or an
+ * unhelpful one, the file name does. `isVideoEnclosure` (lib/downloads/download-rules.ts)
+ * is the same rule in a file that may import nothing: `check:mainvideo` holds the two
+ * together. An HLS manifest is not answered here (`isHlsUrl`).
+ */
+export function isVideoFile(url: string | null | undefined, type?: string | null): boolean {
+  const t = (type ?? '').trim().toLowerCase();
+  if (t.startsWith('audio/')) return false;
+  if (t.startsWith('video/')) return true;
+  if (!url) return false;
+  try {
+    return /\.(mp4|m4v|mov|webm|mkv|ogv)$/i.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 // Whether an alternate enclosure is a video rendition. Covers progressive video
 // (`video/mp4`, `video/webm`), HLS delivered with an mpegurl content type
 // (`application/x-mpegurl` / `application/vnd.apple.mpegurl` — Fountain uses this
@@ -6741,22 +6771,15 @@ export function canPlayNativeHlsAudio(): boolean {
 // explicitly tagged `audio/…`.
 function isVideoAlternate(a: AlternateEnclosure): boolean {
   if (!a.source) return false;
-  const t = a.type?.toLowerCase() ?? '';
-  if (t.startsWith('audio/')) return false;
-  if (t.startsWith('video/') || t.includes('mpegurl')) return true;
-  // No (or an unhelpful) type — infer from the source URL: an HLS playlist or a
-  // known video container extension. Guards feeds that under-tag their <source>.
-  if (!t.startsWith('image/') && !t.startsWith('text/')) {
-    return isHlsUrl(a.source) || /\.(mp4|m4v|mov|webm|mkv|ogv)(\?|#|$)/i.test(a.source);
-  }
-  return false;
+  const t = a.type?.trim().toLowerCase() ?? '';
+  if (/^(audio|image|text)\//.test(t)) return false;
+  return t.includes('mpegurl') || isHlsUrl(a.source) || isVideoFile(a.source, t);
 }
 
 // The best video <podcast:alternateEnclosure> for an episode, or undefined when
 // there's no video rendition. Prefers the publisher's `default`, then the
-// highest-resolution variant, then the first listed. Drives the "Video" toggle
-// in the player — a video rendition plays through the shared <video> element the
-// HLS path already uses (progressive video plays natively; HLS via hls.js).
+// highest-resolution variant, then the first listed. Half of `episodeVideo`
+// below, which is what everybody else asks.
 export function pickVideoAlternate(ep: Pick<Episode, 'alternateEnclosures'>): AlternateEnclosure | undefined {
   const videos = ep.alternateEnclosures?.filter(isVideoAlternate);
   if (!videos?.length) return undefined;
@@ -6764,6 +6787,35 @@ export function pickVideoAlternate(ep: Pick<Episode, 'alternateEnclosures'>): Al
     videos.find((a) => a.default) ??
     [...videos].sort((a, b) => (b.height ?? 0) - (a.height ?? 0))[0]
   );
+}
+
+/**
+ * Is the MAIN file of this episode a video? Such an item starts with the picture (Chad,
+ * 2026-12-24: "If that's video first should we show video first?"); an audio episode
+ * with an extra video still starts with the sound. Never an HLS enclosure or a live item:
+ * `<Player>` routes those by itself (`hlsOnAudio`).
+ */
+export function mainFileIsVideo(ep: Pick<Episode, 'enclosureUrl' | 'enclosureType' | 'liveStatus'>): boolean {
+  if (ep.liveStatus === 'live' || ep.liveStatus === 'pending') return false;
+  return !isHlsUrl(ep.enclosureUrl) && isVideoFile(ep.enclosureUrl, ep.enclosureType);
+}
+
+/**
+ * THE video of an episode, or undefined: a video `<podcast:alternateEnclosure>`, else the
+ * main file when that is a video (which also goes before an HLS alternate). The one answer behind the 🎧 Audio | 📺 Video switch,
+ * the room a surface keeps for it, and what `<Player>` puts on the `<video>`. The app
+ * read the alternates alone until 2026-12-24, so a feed whose one file is an mp4 played
+ * as sound with no switch (HeyCitizen, "It's Christmastime Again! (video)").
+ */
+export function episodeVideo(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+): AlternateEnclosure | undefined {
+  const alt = pickVideoAlternate(ep);
+  if (!mainFileIsVideo(ep)) return alt;
+  // Not an HLS alternate over a main file that is a video: this item starts with its
+  // picture, and only a FILE can come from a download, or fall back to its sound.
+  if (alt && !isHlsUrl(alt.source) && !/mpegurl/i.test(alt.type ?? '')) return alt;
+  return { source: ep.enclosureUrl, type: ep.enclosureType };
 }
 
 // Picture-in-Picture across the two web APIs: the standard `requestPictureInPicture`
