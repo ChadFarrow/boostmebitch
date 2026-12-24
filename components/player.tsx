@@ -441,10 +441,13 @@ export function Player() {
   // the next one in an album or a queue can start with the phone locked: it plays on the
   // <audio>, and `handBackVideo` shows the picture on return. Derived during the render,
   // not in an effect, so the source effect never sees the wrong element.
-  const [route, setRoute] = useState<{ key: string | null; video: boolean }>({ key: null, video: false });
-  if (route.key !== itemKey || route.video !== wantVideo) {
-    if (wantVideo && document.visibilityState === 'hidden' && hiddenVideoStops()) setBgAudioKey(itemKey);
-    else setRoute({ key: itemKey, video: wantVideo });
+  // A PRESS ON PLAY ON THE LOCK SCREEN IS SUCH A START TOO (`playing`): `onHide` moves
+  // only an item that plays, so one paused on screen is still on the <video> then. Not in
+  // picture-in-picture, where the <video> is on screen and plays.
+  const [route, setRoute] = useState({ key: null as string | null, video: false, playing: false });
+  if (route.key !== itemKey || route.video !== wantVideo || route.playing !== isPlaying) {
+    if (wantVideo && isPlaying && document.visibilityState === 'hidden' && hiddenVideoStops() && !(video.current && inPictureInPicture(video.current))) setBgAudioKey(itemKey);
+    else setRoute({ key: itemKey, video: wantVideo, playing: isPlaying });
   }
   const isHls = isHlsUrl(current?.episode.enclosureUrl);
   const itemVideo = current ? episodeVideo(current.episode) : undefined;
@@ -493,13 +496,19 @@ export function Player() {
   const coverOverVideo = isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on';
   const showsVideo = isVideo && !(coverOverVideo && picture === 'none');
   const notePicture = (el: HTMLVideoElement) => {
-    if (!isVideoRef.current || isHlsRef.current || !videoUrl) return;
+    if (!isVideoRef.current || isHlsRef.current || !videoUrl || pendingLocalSrc.current) return;
     const { played } = el;
-    if (!played.length || el.readyState < HAVE_CURRENT_DATA) return;
+    if (el.readyState < HAVE_CURRENT_DATA) return;
+    // Paused at its place, the frame there is the picture. Paused at 0:00 it is often
+    // black, so the cover stays until it plays.
+    if (!played.length && !(el.currentTime > 0)) return;
     if (el.videoWidth > 0) { setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' })); return; }
-    if (played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
+    if (!played.length || played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
     setPicture({ of: pictureOf, is: 'none' });
     useApp.getState().markSoundOnly(videoUrl);
+    // An EXTRA video goes back to the episode's own file: with the switch gone, nothing
+    // else would.
+    if (videoUrl !== current?.episode.enclosureUrl) useApp.getState().setVideoMode(false);
   };
   // A live item has no meaningful resume position: pausing doesn't hold the
   // broadcast, it just falls behind a window that keeps rolling. Covers both
@@ -1030,6 +1039,7 @@ export function Player() {
         const attach = (src: string) => {
           pendingLocalSrc.current = false;
           advancedEarly.current = false;
+          forgetRestoreBaseline();
           revokeLocalSrc();
           const local = src.startsWith('blob:');
           if (local) localSrcRef.current = src;
@@ -2479,6 +2489,8 @@ export function Player() {
     if (isVideoRef.current && mainFileIsVideo(episode) && !isKnownGoneFile(episode.enclosureUrl)) {
       logPlayback('video.sound', { why: 'error', err: code ?? 0 });
       setAudioErr(null);
+      // The switch goes with it: a press on it could only come back here, with no word.
+      if (videoUrl) useApp.getState().markSoundOnly(videoUrl);
       useApp.getState().setVideoMode(false);
       return;
     }
@@ -2540,6 +2552,56 @@ export function Player() {
   }
 
   /**
+   * ONE `timeupdate` FOR BOTH ELEMENTS. An item whose main file is a video plays on the
+   * <video> by default, and that handler had none of the guards below.
+   */
+  function onMediaTime(el: HTMLMediaElement): void {
+    // ONLY THE ELEMENT THAT PLAYS NOW MAY SAY WHERE THE ITEM IS. The other one, emptied by
+    // a hand-over, reports 0 once: written to the store, that moved the per-song streaming
+    // (`applyTrackCredit`) out of its song and back, and the song could be paid twice
+    // (review of #1030). A <video> with no metadata has no place either.
+    if (el !== (isVideoRef.current ? video.current : audio.current)) return;
+    if (isVideoRef.current && el.readyState === 0) return;
+    // The previous episode, still playing while a download resolves.
+    if (pendingLocalSrc.current) return;
+    // The previous item, still playing after an early move: see
+    // `advancedEarly`. Its position must not land on the next item.
+    if (advancedEarly.current) return;
+    const t = el.currentTime;
+    // An element that loads again after a lost signal is not at its place yet.
+    if (signal.onTime(el)) return;
+    // PUT IT BACK. A large jump BACKWARDS that no control asked for is
+    // the element having lost its buffer — see `lastGoodPos`. The same
+    // numbers just after a seek are the listener's instruction, which
+    // `seekedRecently` is what tells them apart; one timestamp answers
+    // that for the writer and for here, so the two cannot disagree. Not for HLS on the
+    // <video>, whose window hls.js moves.
+    if (
+      !(isVideoRef.current && isHlsUrl(videoUrl))
+      && lastGoodPos.current - t > RESTORE_JUMP_SEC
+      && restoreTries.current < RESTORE_MAX_TRIES
+      && !seekedRecently()
+    ) {
+      restoreTries.current += 1;
+      el.currentTime = lastGoodPos.current;
+      return;
+    }
+    // A hidden iPhone page moves on before the end, while it can still
+    // start audio (`advanceBeforeEnd`, #647). It returns at once: this
+    // file's time is not the next item's. An extra video does not move on at all.
+    if ((!isVideoRef.current || mainFileIsVideo(episode)) && earlyMoveDue(el)) { moveOnFromEnd(true); return; }
+    if (t > 0) lastGoodPos.current = t;
+    syncMusicHold(t);
+    const tick = Math.floor(t);
+    if (tick !== lastTick.current) {
+      lastTick.current = tick;
+      setPosition(t);
+      sampleHeadroom(el);
+      sampleLiveLag(el);
+    }
+  }
+
+  /**
    * The mini-bar's cover: the tile of an item that plays as sound, and what stands over
    * the <video> until it has a picture.
    *
@@ -2592,20 +2654,9 @@ export function Player() {
             playsInline
             // A file's bars (a picture that is not 16:9) are the cover's canvas, not black.
             className={`w-full h-full object-contain ${isVideo && !isHlsUrl(videoUrl) ? '' : 'bg-black'}`}
-            onTimeUpdate={(e) => {
-              const t = e.currentTarget.currentTime;
-              notePicture(e.currentTarget);
-              if (signal.onTime(e.currentTarget)) return;
-              syncMusicHold(t);
-              const tick = Math.floor(t);
-              if (tick !== lastTick.current) {
-                lastTick.current = tick;
-                setPosition(t);
-                sampleHeadroom(e.currentTarget);
-                sampleLiveLag(e.currentTarget);
-              }
-            }}
-            onSeeked={(e) => syncMusicHold(e.currentTarget.currentTime)}
+            onTimeUpdate={(e) => { notePicture(e.currentTarget); onMediaTime(e.currentTarget); }}
+            onLoadedData={(e) => notePicture(e.currentTarget)}
+            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; notePicture(e.currentTarget); syncMusicHold(e.currentTarget.currentTime); }}
             // A video alternateEnclosure has a finite duration (unlike a live HLS
             // stream, whose duration is Infinity) — feed the seek bar. Guard on
             // isFinite so a live stream doesn't set a bogus duration.
@@ -2674,46 +2725,10 @@ export function Player() {
       >
         <audio
           ref={audio}
-          onTimeUpdate={(e) => {
-            // The previous episode, still playing while a download resolves.
-            if (pendingLocalSrc.current) return;
-            // The previous item, still playing after an early move: see
-            // `advancedEarly`. Its position must not land on the next item.
-            if (advancedEarly.current) return;
-            const t = e.currentTarget.currentTime;
-            // An element that loads again after a lost signal is not at its place yet.
-            if (!isVideoRef.current && signal.onTime(e.currentTarget)) return;
-            // PUT IT BACK. A large jump BACKWARDS that no control asked for is
-            // the element having lost its buffer — see `lastGoodPos`. The same
-            // numbers just after a seek are the listener's instruction, which
-            // `seekedRecently` is what tells them apart; one timestamp answers
-            // that for the writer and for here, so the two cannot disagree.
-            if (
-              lastGoodPos.current - t > RESTORE_JUMP_SEC
-              && restoreTries.current < RESTORE_MAX_TRIES
-              && !seekedRecently()
-            ) {
-              restoreTries.current += 1;
-              e.currentTarget.currentTime = lastGoodPos.current;
-              return;
-            }
-            // A hidden iPhone page moves on before the end, while it can still
-            // start audio (`advanceBeforeEnd`, #647). It returns at once: this
-            // file's time is not the next item's.
-            if (earlyMoveDue(e.currentTarget)) { moveOnFromEnd(true); return; }
-            if (t > 0) lastGoodPos.current = t;
-            syncMusicHold(t);
-            const tick = Math.floor(t);
-            if (tick !== lastTick.current) {
-              lastTick.current = tick;
-              setPosition(t);
-              sampleHeadroom(e.currentTarget);
-              if (!isVideoRef.current) sampleLiveLag(e.currentTarget);
-            }
-          }}
+          onTimeUpdate={(e) => onMediaTime(e.currentTarget)}
           onSeeked={(e) => {
             // The previous episode, as in `onTimeUpdate` above.
-            if (!pendingLocalSrc.current) syncMusicHold(e.currentTarget.currentTime);
+            if (!isVideoRef.current && !pendingLocalSrc.current) syncMusicHold(e.currentTarget.currentTime);
           }}
           onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration); setAudioErr(null); }}
           // **`playsAsTracks`, not `isMusicMedium` — an ALBUM is not the only

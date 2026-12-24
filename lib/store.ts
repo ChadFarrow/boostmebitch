@@ -15,7 +15,7 @@ import { mutedWordsOf } from './nostr/reply-spam';
 import {
   addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
   nextPlayableIndexBy, nextPlayableIndexRepeating,
-  playingRowIndex, playingShowList, playsAsTracks, mainFileIsVideo, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
+  playingRowIndex, playingShowList, playsAsTracks, episodeVideo, mainFileIsVideo, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
   withAlternatesIfAbsent, type ShowList,
 } from './util';
 import { savedStartSec } from './resume-position';
@@ -928,7 +928,7 @@ const queuedEpisode = (i: QueueItem) => i.episode;
  *  start with the picture? Its main file is a video, and not one this tab played and
  *  found to hold only sound. */
 export function startsWithPicture(episode: Episode): boolean {
-  return mainFileIsVideo(episode) && !useApp.getState().soundOnlyFiles.has(episode.enclosureUrl);
+  return mainFileIsVideo(episode) && !useApp.getState().soundOnlyFiles.has(episodeVideo(episode)!.source);
 }
 
 /** Where `current` sits in the shuffle, or -1 — with no shuffle, -1 before

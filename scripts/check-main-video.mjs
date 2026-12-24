@@ -73,6 +73,10 @@ for (const liveStatus of ['live', 'pending']) {
 }
 t.equal('a live item keeps its extra video', episodeVideo(ep({ liveStatus: 'live', alternateEnclosures: [alt] })), alt);
 
+const hls = { type: 'application/x-mpegURL', source: 'https://media.example/extra.m3u8' };
+t.equal('an HLS extra goes behind a main file that is a video', episodeVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4', alternateEnclosures: [hls] }))?.source, MP4);
+t.equal('…and is the video of an audio episode, as before', episodeVideo(ep({ alternateEnclosures: [hls] })), hls);
+
 console.log('\n3. Does it start with the picture?');
 t.equal('the main file is a video: yes', mainFileIsVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4' })), true);
 t.equal('an extra video over an audio file: no', mainFileIsVideo(ep({ alternateEnclosures: [alt] })), false);
@@ -84,10 +88,15 @@ console.log('\n4. One rule, by source');
 const store = readFileSync('lib/store.ts', 'utf8');
 const literal = store.split('\n').filter((l) => /videoMode:\s*(true|false)/.test(l));
 t.equal('the store writes a literal videoMode once: with nothing in the player', literal.length, 1);
-// Every object that sets `current` to an item also sets where it starts.
-const sites = [...store.matchAll(/current: \{ episode[^}]*\},?[\s\S]{0,700}?(videoMode:[^\n]*)/g)];
-t.ok('every start asks startsWithPicture()', sites.length >= 9 && sites.every((m) => /startsWithPicture\(/.test(m[1])),
-  sites.map((m) => m[1]).join(' | '));
+// Each object that puts an ITEM in `current` (not a spread of the one there) is cut out at
+// its own closing brace, and must hold a start value of its own.
+const sites = [...store.matchAll(/^( +)current: \{ episode(?!: Episode).*$/gm)].map((m) => {
+  const rest = store.slice(m.index);
+  const end = rest.search(new RegExp(`\\n {0,${m[1].length - 1}}\\S`));
+  return rest.slice(0, end);
+});
+t.equal('the places that start an item', sites.length, 11);
+t.equal('…each asks startsWithPicture()', sites.filter((x) => !/videoMode: startsWithPicture\(/.test(x)), []);
 const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? walk(`${d}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${d}/${e.name}`] : []);
 const others = ['lib', 'components', 'app'].flatMap(walk)

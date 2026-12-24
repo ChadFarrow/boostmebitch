@@ -102,6 +102,7 @@ const EPISODES = [
   item(SHOW, 0, 'long.mp4', 240), item(SHOW, 1, 'long.mp3', 240),
   item(SHOW, 2, 'long.mp3', 240, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/long.mp4?k=2&video`, height: 180 }] }),
   item(SHOW, 3, 'square.mp4', 60), item(SHOW, 4, 'sound.mp4', 60), item(SHOW, 5, 'broken.mp4', 60), item(SHOW, 6, 'long.mp4', 240),
+  item(SHOW, 7, 'long.mp4', 240, { alternateEnclosures: [{ type: 'application/x-mpegURL', title: 'HLS', source: `${HOST}/gone.m3u8`, height: 720 }] }),
 ];
 const TRACKS = [item(ALBUM, 10, 'short.mp3', SHORT_SEC), item(ALBUM, 11, 'short.mp4', SHORT_SEC), item(ALBUM, 12, 'short.mp3', SHORT_SEC), item(ALBUM, 13, 'long.mp4', 240)];
 
@@ -256,6 +257,10 @@ if (section(1, 'The main file is a video: it starts with the picture, and the sw
   t.ok('no sideways scroll', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
   await shot('full');
 
+  await openShow(SHOW);
+  await tapRow(7);
+  t.ok('with a (dead) HLS extra beside it, the main file still plays, as a picture', await untilSounds(VI) && await js(`${VI}.currentSrc.includes('long.mp4?k=7')`), await log());
+
   console.log('   an ordinary episode, and one with an extra video, as before');
   await openShow(SHOW);
   await tapRow(1);
@@ -359,6 +364,7 @@ if (section(4, 'A square picture, a "video" with only sound, a broken file')) {
   await tapRow(5);
   t.ok('a file that is no video at all: an error in words, and paused', (await seconds(() => js(`/⚠/.test(${BAR}) || /couldn.t|could not|can.t|failed|unavailable|error/i.test(${BAR})`), 20000)) !== null, `${await js(BAR)}\n${await log()}`);
   t.equal('…nothing plays', await which(), 'none');
+  t.equal('…and there is no switch to a picture that cannot play', await js(`!!${SWITCH('Video')}`), false);
 }
 
 // ---------------------------------------------------------------------------
@@ -435,6 +441,45 @@ if (section(7, 'The app goes to the background and comes back')) {
     await see(true);
     t.ok('…back: the picture plays at its place', await untilSounds(VI, 6000) && (await which()) === 'video' && Math.abs((await at(VI)) - p0) < 12, `${p0} -> ${await at(VI)}; ${await log()}`);
   }
+}
+
+// ---------------------------------------------------------------------------
+if (section(11, 'Paused, locked, and Play on the lock screen; the place never falls to 0')) {
+  /** Every place the store says, as the seek bar shows it: also one that stands for a moment. */
+  const watchPlace = () => js(`(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); window.__places = [];
+    window.__mo?.disconnect(); window.__mo = new MutationObserver(() => window.__places.push(Number(i.value))); window.__mo.observe(i, { attributes: true }); return 1; })()`);
+  const lowest = () => js(`Math.min(...window.__places)`);
+  for (const [name, ua] of [['iPhone', IPHONE], ['Android', ANDROID]]) {
+    await openShow(SHOW, { ua });
+    await tapRow(0);
+    await untilSounds(VI);
+    await seek(150);
+    await seconds(async () => (await at(VI)) >= 151, 6000);
+    await wait(1500);
+    await watchPlace();
+    for (const v of [false, true, false, true]) { await see(v); await untilSounds(v ? VI : AU, 6000); }
+    t.ok(`${name}: locked and back twice, and the place never falls back`, (await lowest()) >= 149, `lowest ${await lowest()}; ${JSON.stringify(await js('window.__places'))}`);
+    await js(`window.__msh.pause?.()`);
+    await wait(700);
+    const held = await place();
+    await see(false);
+    await wait(500);
+    t.equal(`${name}: paused, then locked: silent`, await which(), 'none');
+    await js(`window.__msh.play?.()`);
+    t.ok('…Play on the lock screen plays the sound, on the <audio>', await untilSounds(AU, 6000) && (await which()) === 'audio', await log());
+    t.ok('…from its place', Math.abs((await at(AU)) - held) < 6, `${held} -> ${await at(AU)}`);
+    await see(true);
+    t.ok('…and the picture is back with the app', await untilSounds(VI, 6000) && (await which()) === 'video', await log());
+  }
+  console.log('   the phone drops the buffer of a paused video');
+  await openShow(SHOW);
+  await tapRow(0);
+  await untilSounds(VI);
+  // The element, not the seek bar: 15 s after a control a jump still counts as the listener's.
+  await js(`(${VI}.currentTime = 180, 1)`);
+  await seconds(async () => (await place()) >= 181, 6000);
+  await js(`(${VI}.currentTime = 0, 1)`);
+  t.ok('a jump to 0 that nobody asked for is put back', (await seconds(async () => (await at(VI)) >= 180, 6000)) !== null, `${await at(VI)}`);
 }
 
 // ---------------------------------------------------------------------------

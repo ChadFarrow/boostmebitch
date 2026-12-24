@@ -6681,7 +6681,7 @@ export function speedShowKey(
  * background-playback restriction and an `<audio>` none, so a show on the
  * `<video>` stops on an app switch or a screen lock while the same show on the
  * `<audio>` plays on. `<Player>` hands a playing `<video>` to the audio route
- * on hide only where this is true: a desktop tab and Android keep a hidden
+ * on hide here and on Android (`hiddenVideoStops`, below): a desktop tab keeps a hidden
  * `<video>` playing, and a hand-off there would only add two gaps. iPadOS
  * reports a Mac user agent, so a Mac with touch points counts too.
  */
@@ -6782,7 +6782,7 @@ export function mainFileIsVideo(ep: Pick<Episode, 'enclosureUrl' | 'enclosureTyp
 
 /**
  * THE video of an episode, or undefined: a video `<podcast:alternateEnclosure>`, else the
- * main file when that is a video. The one answer behind the 🎧 Audio | 📺 Video switch,
+ * main file when that is a video (which also goes before an HLS alternate). The one answer behind the 🎧 Audio | 📺 Video switch,
  * the room a surface keeps for it, and what `<Player>` puts on the `<video>`. The app
  * read the alternates alone until 2026-12-24, so a feed whose one file is an mp4 played
  * as sound with no switch (HeyCitizen, "It's Christmastime Again! (video)").
@@ -6790,8 +6790,12 @@ export function mainFileIsVideo(ep: Pick<Episode, 'enclosureUrl' | 'enclosureTyp
 export function episodeVideo(
   ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
 ): AlternateEnclosure | undefined {
-  return pickVideoAlternate(ep)
-    ?? (mainFileIsVideo(ep) ? { source: ep.enclosureUrl, type: ep.enclosureType } : undefined);
+  const alt = pickVideoAlternate(ep);
+  if (!mainFileIsVideo(ep)) return alt;
+  // Not an HLS alternate over a main file that is a video: this item starts with its
+  // picture, and only a FILE can come from a download, or fall back to its sound.
+  if (alt && !isHlsUrl(alt.source) && !/mpegurl/i.test(alt.type ?? '')) return alt;
+  return { source: ep.enclosureUrl, type: ep.enclosureType };
 }
 
 // Picture-in-Picture across the two web APIs: the standard `requestPictureInPicture`
