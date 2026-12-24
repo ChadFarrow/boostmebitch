@@ -590,7 +590,8 @@ export class DownloadManager {
     const queued = episode.guid ? this.queuedFor.get(episode.guid) : undefined;
     const row = this.partials.get(key);
     const record = row?.record ?? (queued?.key === key ? queued : undefined);
-    if (!record) return null;
+    // Two feeds can list one file: the row of the other feed names ITS show, and who is paid.
+    if (!record || !sameFeed(record, episode)) return null;
     const video = downloadKey(episode.enclosureUrl);
     if (key === video) return canContinue(row) ? record : null;
     const unread = episode.alternateEnclosures === undefined && valueNotRead(episode);
@@ -668,7 +669,38 @@ export class DownloadManager {
       if (other) return this.enqueue(key, other, false);
       key = own;
     }
+    this.dropReplaced(own, episode);
     return this.enqueue(key, recordBase(key, episode, podcast ?? null), false);
+  }
+
+  /**
+   * The stopped rows of the item that this press replaces: another file of it, with no saved
+   * bytes to go on with. A row that stays starts again at the next open (`openVerdict`), so
+   * the big video came after all, beside its MP3 (review of #1034).
+   */
+  private dropReplaced(own: string, episode: Episode) {
+    const video = downloadKey(episode.enclosureUrl);
+    for (const row of [...this.partials.values()]) {
+      const { key, record } = row;
+      if (key === own || (key !== video && (!episode.guid || record.itemGuid !== episode.guid))) continue;
+      if (this.inflight.has(key) || this.records.has(key) || canContinue(row) || !sameFeed(record, episode)) continue;
+      void this.dropRow(row).catch(() => {}); // it stays then, under "Not finished"
+    }
+  }
+
+  /**
+   * One stopped row away, and never a file. This tab's memory does not see another tab, which
+   * can have started the row again, or finished it: so the disk is asked inside the file's
+   * lock, and only the row as this tab knows it goes. Nobody pressed DELETE here (`remove`).
+   */
+  private async dropRow({ key, updatedAt }: PartialRow): Promise<void> {
+    await this.underLock(key, async () => {
+      const [record, row] = await Promise.all([this.backend.getRecord(key), this.backend.getPartial(key)]);
+      if (record || this.inflight.has(key) || (row && row.updatedAt !== updatedAt)) return;
+      await this.backend.deleteParts(key);
+      this.partials.delete(key);
+      this.setState(key, null);
+    });
   }
 
   /**
