@@ -7,7 +7,7 @@
 // what pop-ups I'm getting for signing stuff because everything's automatic."
 //
 // Server (env on the command line, never in .env.local; a throwaway Postgres on this machine
-// with `npm run community:schema`; no Podcast Index key is needed, the songs are made up):
+// with `COMMUNITY_DB_URL=… npm run community:schema`; no Podcast Index key is needed, the songs are made up):
 //   COMMUNITY_DB_URL=postgres://postgres@127.0.0.1:4041/postgres NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on \
 //   NEXT_PUBLIC_NOSTR_PLAYLISTS=on NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on NEXT_PUBLIC_CLIPS=on \
 //   ~/Vibe/vibe-kit/test-net/local-only.sh --read npm run e2e:server -- dev -p 4040

@@ -1,6 +1,6 @@
 'use client';
 import { useApp } from '@/lib/store';
-import { backgroundPausesVideo, canPlayNativeHlsAudio, isHlsUrl, pickVideoAlternate } from '@/lib/util';
+import { backgroundPausesVideo, canPlayNativeHlsAudio, episodeVideo, isHlsUrl } from '@/lib/util';
 import { liveHlsPrefersHlsJs } from '@/lib/live-start';
 import type { Episode } from '@/lib/types';
 
@@ -22,19 +22,22 @@ export function hlsJsFirstHere(): boolean {
  * ROOM for it (the fullscreen cover, docs/ui.md) asks this, so the two cannot
  * disagree about when the switch is on screen.
  */
-export function videoToggleShows(episode: Episode | null | undefined): boolean {
+export function videoToggleShows(episode: Episode | null | undefined, soundOnly: ReadonlySet<string>): boolean {
   if (!episode) return false;
   if (isHlsUrl(episode.enclosureUrl)) return canPlayNativeHlsAudio() && !hlsJsFirstHere();
-  return !!pickVideoAlternate(episode);
+  const video = episodeVideo(episode);
+  // `soundOnly` is the store's `soundOnlyFiles`: a file that has no picture offers none.
+  return !!video && !soundOnly.has(video.source);
 }
 
-// Segmented Audio | Video control, shown when the current item carries a video
-// <podcast:alternateEnclosure>, or is an HLS live stream on a browser that
+// Segmented Audio | Video control, shown when the current item has a video
+// (`episodeVideo`: an extra one, or its main file), or is an HLS live stream on a browser that
 // plays HLS on the <audio> (Safari — see `canPlayNativeHlsAudio`) and does not
 // take hls.js first (desktop Chromium does: `hlsJsFirstHere`). Store-driven
 // (videoMode), so every surface renders the same state and stays in sync.
-// Defaults to Audio (videoMode starts false and resets on every play), which
-// for a live stream is what keeps it playing with the screen off. Elsewhere an
+// Defaults to Audio, except for an item whose MAIN file is a video, which starts
+// on Video (`startsWithPicture`; every play sets it again). For a live stream
+// Audio is what keeps it playing with the screen off. Elsewhere an
 // HLS stream can only play on the <video>, so there is nothing to toggle.
 // Switching preserves the current playback position (<Player> re-sources the
 // media element and seeks back to positionSec); a live stream rejoins at the
@@ -48,7 +51,9 @@ export function VideoToggle({ className = 'inline-flex' }: { className?: string 
   const videoMode = useApp((s) => s.videoMode);
   const setVideoMode = useApp((s) => s.setVideoMode);
 
-  if (!current || !videoToggleShows(current.episode)) return null;
+  const soundOnly = useApp((s) => s.soundOnlyFiles);
+
+  if (!current || !videoToggleShows(current.episode, soundOnly)) return null;
 
   const seg = (on: boolean) =>
     `px-3 py-1.5 text-xs font-semibold uppercase tracking-widest rounded-full transition ${
