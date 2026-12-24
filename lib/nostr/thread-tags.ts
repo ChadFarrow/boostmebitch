@@ -47,6 +47,34 @@ export function getParentEventId(e: { tags: string[][] }): string | null {
   return eTags[eTags.length - 1][1];
 }
 
+/**
+ * Split events into the notes that stand by themselves on a page, newest first, and the
+ * replies that go under them. Each id counts once (relays return overlapping copies).
+ * `publishReply` inherits the parent's NIP-73 i/k tags, so a reply authored by this app
+ * arrives on the same tag query as its parent boost and must be pulled out of the
+ * top-level list or it renders twice.
+ *
+ * `anchorId` is the note a THREAD was asked for by id. It stands at the top whatever its own
+ * tags say: a feed may name a reply, or a zap receipt (which names the note it paid in an
+ * `e` tag), as the first note of an episode's thread. Taken for a reply it had no parent in
+ * hand, so the whole thread was dropped and the page said "no comments yet" (2026-12-24).
+ */
+export function splitTopLevel<T extends ThreadNote & { created_at: number }>(
+  events: readonly T[],
+  anchorId?: string,
+): { topLevel: T[]; replies: T[] } {
+  const byId = new Map<string, T>();
+  for (const e of events) byId.set(e.id, e);
+  const topLevel: T[] = [];
+  const replies: T[] = [];
+  for (const e of byId.values()) {
+    if (e.id === anchorId || getParentEventId(e) === null) topLevel.push(e);
+    else replies.push(e);
+  }
+  topLevel.sort((a, b) => b.created_at - a.created_at);
+  return { topLevel, replies };
+}
+
 /** `id` if it can be an event id, else null. The reader above takes any 64
  *  characters, as it always has; what goes into an event the user SIGNS is
  *  copied out of a stranger's note, so it is held to the real form. */
@@ -61,7 +89,8 @@ function eventId(id: string | null | undefined): string | null {
  * `above` is the answer for the note that `note` replies to, when that one is
  * on the screen: `<NoteCard>` hands it down the tree it draws. It also finds
  * the root for the replies this app published before 2026-12-24, which name
- * their parent and nothing else.
+ * their parent and nothing else. **`undefined` and `null` are two answers:** no
+ * card stands above `note`, or one does and it does not know its own root.
  *
  * In order:
  *  1. No thread tag: `note` starts the thread.
@@ -69,9 +98,12 @@ function eventId(id: string | null | undefined): string | null {
  *     The chain on the screen was walked parent by parent to a note that starts
  *     a thread; a `root` tag is one claim by whoever wrote the note. A stranger
  *     can answer a note with `reply` and put any id in `root`: another thread,
- *     or a kind:9735, whose amount `buildNote` adopts from an `e` tag, so the
- *     user's own reply would be drawn as a paid boost.
- *  3. Its own `root` tag, when nothing above it is on the screen.
+ *     or a kind:9735, which another app may read as the reply's own payment
+ *     (this one did until 2026-12-24, `./note-payment.ts`).
+ *     A card above that does not know its root (null) settles it too: the
+ *     thread's own page has no better answer, so a stranger's claim is no
+ *     answer. An episode thread that opens on a reply is such a page.
+ *  3. Its own `root` tag, when nothing above it is on the screen (undefined).
  *  4. Two or more `e` tags and no marker at all: the first (NIP-10's deprecated
  *     positional form).
  *  5. Null. **A lone `reply`, or one unmarked tag, names the note's PARENT, and
@@ -81,8 +113,9 @@ function eventId(id: string | null | undefined): string | null {
 export function threadRootId(note: ThreadNote, above?: string | null): string | null {
   const tags = threadTags(note);
   if (tags.length === 0) return note.id;
-  const known = eventId(above) ?? eventId(tags.find((t) => t[3] === 'root')?.[1]);
-  if (known) return known;
+  if (above !== undefined) return eventId(above);
+  const named = eventId(tags.find((t) => t[3] === 'root')?.[1]);
+  if (named) return named;
   const positional = tags.length > 1 && !tags.some((t) => t[3] === 'root' || t[3] === 'reply');
   return positional ? eventId(tags[0][1]) : null;
 }
