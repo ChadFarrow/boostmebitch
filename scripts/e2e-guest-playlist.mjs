@@ -3,7 +3,7 @@
 //
 // Needs a dev server started with, on the command line (never in .env.local):
 //   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres
-//   (the local Postgres with the schema applied: `npm run community:schema`)
+//   (the local Postgres with the schema applied: `COMMUNITY_DB_URL=… npm run community:schema`)
 //   NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 \
 //   npm run dev -- -p 3123 > /path/to/server.log 2>&1
 // APP_URL overrides the server (this machine only: scripts/local-target.mjs); SERVER_LOG=/path/to/server.log adds the server's own
