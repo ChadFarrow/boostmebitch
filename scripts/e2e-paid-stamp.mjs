@@ -16,8 +16,10 @@
 //      must have, from the relays.
 //   2. /npub/<npub>: a zap that a stranger's note names in a tag stays in "Zaps received",
 //      and that note is not in the list of boosts.
-//   3. An episode thread that opens on a zap receipt: the comment and the answer under it
-//      stand there with no stamp.
+//      Both pages once more with a false stamp in the saved copy of the feed, as a browser
+//      may still hold one from before that day: the stamp goes with the first read.
+//   3. An episode thread that opens on a zap receipt (its figure in the invoice only, as most
+//      Lightning servers write it): the comment and the answer under it have no stamp.
 //   4. An episode thread that opens on a reply: its comments, their number, and neither
 //      "no comments yet" nor "isn't on relays yet".
 //   5. The control: a thread whose first note no relay holds still says both.
@@ -59,7 +61,7 @@ const thread = (first) => {
   return { first, one, two };
 };
 const post = put(note(artist, 'the post above'));
-const onZap = thread(put(zapReceipt(artist, friend, 900, { of: post })));
+const onZap = thread(put(zapReceipt(artist, friend, 900, { of: post, amount: 'bolt11' })));
 const onReply = thread(put(note(artist, 'the episode thread, opened in a reply', [['e', post.id, '', 'root'], ['p', artist.pk]])));
 
 // ---- the show -------------------------------------------------------------------------
@@ -138,6 +140,15 @@ async function run(size, signedIn) {
   const text = ({ boost, sats }) => (boost ? (sats === null ? '⚡ boost' : `⚡ ${sats} sats`) : null);
   const says = (words) => js(`document.body.innerText.toLowerCase().includes(${JSON.stringify(words)})`);
 
+  /** Puts `e` into a saved feed as a boost of `sats`, the way the reader before 2026-12-24 saved it. */
+  const poison = (key, e, sats) => js(`(() => {
+    const k = ${JSON.stringify(`bmb:feed:${key}`)}, e = ${JSON.stringify(e)};
+    const list = JSON.parse(localStorage.getItem(k) ?? '[]');
+    if (!list.length || !list[0].rawEvent) return false;
+    const old = list.find((n) => n.id === e.id) ?? { ...list[0], id: e.id, pubkey: e.pubkey, content: e.content, createdAt: e.created_at, replies: [], rawEvent: e };
+    localStorage.setItem(k, JSON.stringify([...list.filter((n) => n.id !== e.id), { ...old, isBoost: true, amountMsat: ${sats * 1000}, quotesResolved: true }]));
+    return true; })()`);
+
   await go('/privacy');
   await js(`(() => { localStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify({
     'bmb:relays': JSON.stringify([LIVE]),
@@ -149,7 +160,7 @@ async function run(size, signedIn) {
 
   lines.push(`\n--- 1. The show page (${size}, signed ${signedIn ? 'in' : 'out'}) ---`);
   // A receipt is no kind:1, so the form that opens a thread, and what stands under it, is part 3.
-  const shown = forms.filter((f) => f.note.kind === 1 && f.receipt?.id !== forms.find((x) => x.note.kind === 9735).note.id);
+  const shown = forms.filter((f) => f.note.kind === 1 && !forms.some((x) => x.note.id === f.receipt?.id));
   await go(`/?podcast=${SHOW_GUID}`);
   await until(`${JSON.stringify(shown.map((f) => f.note.id))}.every((id) => document.querySelector('article[data-note-id="' + id + '"]'))`, 20000);
   // The figure of a quoted receipt comes with the last read: the sign that all of it is in.
@@ -157,6 +168,11 @@ async function run(size, signedIn) {
   await until(`/⚡/.test(${card(last.note.id)}?.innerText ?? '')`, 15000);
   for (const f of shown) mine.equal(f.label, await stampOf(f.note.id), text(f.expect));
   await shoot('show', shown.find((f) => f.naive).note.id);
+  const mention = shown.find((f) => f.naive && !f.under);
+  mine.ok('(a false stamp is put into the saved copy)', await poison(`podcast:${SHOW_GUID}`, mention.note, 5002));
+  await go(`/?podcast=${SHOW_GUID}`);
+  await until(`!!${card(mention.note.id)} && !/⚡\\s*5,?002/.test(${card(mention.note.id)}.innerText)`, 8000);
+  mine.equal('a false stamp from the saved copy goes away', await stampOf(mention.note.id), null);
 
   lines.push(`\n--- 2. The page of a person (${size}) ---`);
   await go(`/npub/${nip19.npubEncode(artist.pk)}`);
@@ -165,6 +181,10 @@ async function run(size, signedIn) {
   mine.equal('the note that only names a zap is not in the list of boosts', await stampOf(claims.id), 'no card');
   mine.ok('the zap itself is under "Zaps received"', await js(`/⚡?\\s*700\\s*sats/i.test(document.body.innerText)`));
   await shoot('npub');
+  mine.ok('(the note is put into the saved list of boosts)', await poison(`npub:${artist.pk}:recv`, claims, 700));
+  await go(`/npub/${nip19.npubEncode(artist.pk)}`);
+  await until(`!!${card(boosted.id)} && !${card(claims.id)} && /700/.test(document.body.innerText)`, 8000);
+  mine.equal('...and it leaves the list again', await stampOf(claims.id), 'no card');
 
   const openThread = async (n) => {
     await go(`/?podcast=${SHOW_GUID}&episode=${EPISODES[n].guid}`);

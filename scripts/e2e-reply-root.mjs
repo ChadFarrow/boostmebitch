@@ -26,8 +26,10 @@
 //      root on the screen. Neither note is drawn as a boost (`e2e:paidstamp` has every form).
 //   4. An episode's own thread (`podcast:socialInteract`) of old replies: the count and the
 //      nesting are what they were, a reply there finds the root, and a comment from the
-//      thread's own box names it once. A root that is NOT known has no page to stand on
-//      (a card with no card above it starts its thread): `e2e:mentions` 4b has that one.
+//      thread's own box names it once.
+//      Then a thread whose first note is an old reply itself, so nobody knows its root: an
+//      answer to a stranger's comment there names no root, and never the one the stranger
+//      wrote. A box with no card at all is `e2e:mentions` 4b.
 //   5. The author deletes the reply (kind:5): it leaves the page with the reply under it.
 //
 // NOTHING LEAVES THE MACHINE. Every /api answer is written here, every relay socket of the
@@ -76,6 +78,11 @@ const quoter = put(artist, 570, 'a real quote of that zap', [['q', receipt.id, '
 const anchor = put(artist, 500, 'the episode thread opens here');
 const under = oldReply(friend, 400, 'an old comment under it', anchor);
 const deep = oldReply(artist, 300, 'an old answer to that', under);
+// Section 4, last part: the thread opens on `anchor2`, a lone `reply` to a note that is not on
+// the page, and a stranger's comment under it names the same zap receipt as its root.
+const anchor2 = oldReply(artist, 290, 'this thread opens on a reply', oldRoot);
+const trap2 = put(friend, 280, 'a comment with a false root', [['e', receipt.id, '', 'root'], ['e', anchor2.id, '', 'reply'], ['p', artist.pk]]);
+const below2 = put(artist, 270, 'an answer under it', [['e', receipt.id, '', 'root'], ['e', trap2.id, '', 'reply'], ['p', friend.pk]]);
 
 // ---- the show ---------------------------------------------------------------------
 const GUID = 'c0de5000-0000-4000-8000-0000000c4b31';
@@ -92,6 +99,7 @@ const ep = (n, title, extra) => ({
 const EPISODES = [
   ep(1, 'Comment here'),
   ep(2, 'A thread', { socialInteract: [{ protocol: 'nostr', uri: `nostr:${nip19.noteEncode(anchor.id)}` }] }),
+  ep(3, 'A thread on a reply', { socialInteract: [{ protocol: 'nostr', uri: `nostr:${nip19.noteEncode(anchor2.id)}` }] }),
 ];
 const api = (u) => {
   if (u.pathname === '/api/by-guid') return { podcast: SHOW };
@@ -307,13 +315,16 @@ if (t.ok('the answer to it was sent', safe)) {
 if (part('episode')) {
 // ---- 4 -----------------------------------------------------------------------------
 console.log('--- 4. An episode thread of old replies ---');
-await go(`/?podcast=${GUID}&episode=${EPISODES[1].guid}`);
 const DISCUSS = `document.querySelector('button[aria-label="Open episode discussion"]')`;
-await need('the episode page has its actions menu', `document.querySelector('button[aria-label="More actions"]')`);
-await js(`document.querySelector('button[aria-label="More actions"]').click()`);
-await need('the menu has DISCUSS', DISCUSS);
-await js(`${DISCUSS}.click()`);
-await need('the thread shows', card(deep.id));
+const openThread = async (episode, last) => {
+  await go(`/?podcast=${GUID}&episode=${episode.guid}`);
+  await need('the episode page has its actions menu', `document.querySelector('button[aria-label="More actions"]')`);
+  await js(`document.querySelector('button[aria-label="More actions"]').click()`);
+  await need('the menu has DISCUSS', DISCUSS);
+  await js(`${DISCUSS}.click()`);
+  await need('the thread shows', card(last.id));
+};
+await openThread(EPISODES[1], deep);
 t.equal('nested as it was', await pathOf(deep.id), [anchor.id, under.id, deep.id]);
 t.ok('it counts two comments', await js(`/Episode thread\\s*\\(2\\)/i.test(document.body.innerText)`));
 await shoot('episode-thread', under.id);
@@ -332,6 +343,14 @@ const onThread = await published(() => js(`${POST_THREAD}.click()`));
 if (t.ok('the comment was sent', onThread)) {
   t.equal('it names the note that starts the thread, once', [readNip10(onThread), eTags(onThread).length],
     [{ scheme: 'marked', root: anchor.id, replyTo: anchor.id, problems: [] }, 1]);
+}
+await openThread(EPISODES[2], below2);
+t.equal('a thread that opens on a reply: nested', await pathOf(below2.id), [anchor2.id, trap2.id, below2.id]);
+for (const [who, parent] of [['the first note', anchor2], ["the stranger's comment", trap2], ['the answer under it', below2]]) {
+  const sent = await replyTo(parent, `an answer to ${who}`);
+  if (!t.ok(`an answer to ${who} was sent`, sent)) continue;
+  show('answer', sent);
+  t.equal('...it names that note as `reply`, and no root', eTags(sent).map((x) => [x[1], x[3]]), [[parent.id, 'reply']]);
 }
 }
 

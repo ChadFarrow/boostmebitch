@@ -2,7 +2,8 @@
  * Which payment a kind:1 may show as its own: the sats stamp on a card.
  *
  * Two sources, and nothing else:
- *  1. the note's own boost data (an `amount` tag, a boost `t` tag);
+ *  1. the note's own boost data (an `amount` tag, a boost `t` tag). A kind:9735 that opens
+ *     an episode thread is a payment itself, so it shows its own figure;
  *  2. a kind:9735 receipt that the note QUOTES: a `q` tag, or its address in the text.
  *
  * **An `e` tag is never a quote here, with any marker.** Until 2026-12-24 each one was, so
@@ -62,6 +63,9 @@ export function notePayment(
   const amountTag = e.tags.find((t) => t[0] === 'amount')?.[1];
   let amountMsat: number | null = amountTag ? Number(amountTag) : null;
   if (!Number.isFinite(amountMsat) || (amountMsat ?? 0) <= 0) amountMsat = null;
+  // Most Lightning servers write the figure of a receipt in the invoice only.
+  const isReceipt = e.kind === 9735;
+  if (isReceipt) amountMsat ??= receiptMsat(e);
 
   // Fountain et al. publish the payment as a kind:9735 zap receipt and post
   // a separate kind:1 narrative note that quote-references the receipt. The
@@ -96,7 +100,18 @@ export function notePayment(
   const isBoost =
     e.tags.some((t) => t[0] === 't' && (t[1] === 'boostagram' || t[1] === 'value4value')) ||
     (amountMsat !== null && amountMsat > 0) ||
-    viaZapReceipt;
+    isReceipt || viaZapReceipt;
 
   return { amountMsat, isBoost, quotesResolved: quotedIds.every((id) => quoted.has(id)) };
+}
+
+/**
+ * False for a saved copy of a note whose boost stamp is not its own: no boost data, and it
+ * quotes nothing. The reader before 2026-12-24 saved such stamps, and the feed cache keeps
+ * what it has (`richer`, ./use-feed.ts). So that copy is not painted, and the next read
+ * brings the note back as it is.
+ */
+export function savedStampHolds(note: { isBoost: boolean; rawEvent?: Event }): boolean {
+  if (!note.isBoost || !note.rawEvent) return true;
+  return parseQuoteRefs(note.rawEvent).ids.length > 0 || notePayment(note.rawEvent, new Map(), () => null).isBoost;
 }

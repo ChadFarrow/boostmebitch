@@ -89,7 +89,8 @@ function eventId(id: string | null | undefined): string | null {
  * `above` is the answer for the note that `note` replies to, when that one is
  * on the screen: `<NoteCard>` hands it down the tree it draws. It also finds
  * the root for the replies this app published before 2026-12-24, which name
- * their parent and nothing else.
+ * their parent and nothing else. **`undefined` and `null` are two answers:** no
+ * card stands above `note`, or one does and it does not know its own root.
  *
  * In order:
  *  1. No thread tag: `note` starts the thread.
@@ -99,7 +100,10 @@ function eventId(id: string | null | undefined): string | null {
  *     can answer a note with `reply` and put any id in `root`: another thread,
  *     or a kind:9735, which another app may read as the reply's own payment
  *     (this one did until 2026-12-24, `./note-payment.ts`).
- *  3. Its own `root` tag, when nothing above it is on the screen.
+ *     A card above that does not know its root (null) settles it too: the
+ *     thread's own page has no better answer, so a stranger's claim is no
+ *     answer. An episode thread that opens on a reply is such a page.
+ *  3. Its own `root` tag, when nothing above it is on the screen (undefined).
  *  4. Two or more `e` tags and no marker at all: the first (NIP-10's deprecated
  *     positional form).
  *  5. Null. **A lone `reply`, or one unmarked tag, names the note's PARENT, and
@@ -109,8 +113,9 @@ function eventId(id: string | null | undefined): string | null {
 export function threadRootId(note: ThreadNote, above?: string | null): string | null {
   const tags = threadTags(note);
   if (tags.length === 0) return note.id;
-  const known = eventId(above) ?? eventId(tags.find((t) => t[3] === 'root')?.[1]);
-  if (known) return known;
+  if (above !== undefined) return eventId(above);
+  const named = eventId(tags.find((t) => t[3] === 'root')?.[1]);
+  if (named) return named;
   const positional = tags.length > 1 && !tags.some((t) => t[3] === 'root' || t[3] === 'reply');
   return positional ? eventId(tags[0][1]) : null;
 }

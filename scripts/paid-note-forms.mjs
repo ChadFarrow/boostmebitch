@@ -112,6 +112,9 @@ export function paidForms() {
   add('a quoted receipt that states no amount', note(friend, `and this ${nevent(blank)}`, SHOW), paid(null), { receipt: blank, quotes: true });
   const opens = add('a zap receipt that opens a thread, by its own `amount` tag', zapReceipt(artist, friend, 500), paid(500));
 
+  add('a zap receipt that opens a thread, its figure in the invoice only', zapReceipt(artist, friend, 501, { amount: 'bolt11' }), paid(501), { naive: NONE });
+  add('a zap receipt that opens a thread and states no amount', zapReceipt(artist, friend, 1, { amount: 'none' }), paid(null), { naive: NONE });
+
   // ── an answer, or a false tag: never a stamp ──
   add('an answer to a boost', note(stranger, 'nice', [['e', start.id, '', 'root'], ['p', friend.pk]]), NONE, { under: true });
   const thread = [['e', start.id, '', 'reply'], ['p', friend.pk]];

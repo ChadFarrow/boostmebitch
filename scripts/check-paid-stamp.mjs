@@ -13,7 +13,7 @@
 // every false one. `e2e:paidnotes` and `e2e:paidstamp` hold the wiring and the cards.
 
 import { readFileSync } from 'node:fs';
-import { notePayment, parseQuoteRefs } from '../lib/nostr/note-payment.ts';
+import { notePayment, parseQuoteRefs, savedStampHolds } from '../lib/nostr/note-payment.ts';
 import { bolt11AmountMsat } from '../lib/v4v/bolt11.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { paidForms } from './paid-note-forms.mjs';
@@ -34,8 +34,9 @@ const receiptMsat = (e) => {
 const { forms, events } = paidForms();
 const inHand = new Map(events.map((e) => [e.id, e]));
 
-// The reader before 2026-12-24: the same, with every `e` tag read as a `q` tag.
-const asQuotes = (e) => ({ ...e, tags: e.tags.map((t) => (t[0] === 'e' ? ['q', ...t.slice(1)] : t)) });
+// The reader before 2026-12-24: the same, with every `e` tag read as a `q` tag, and no look
+// at the kind of the note.
+const asQuotes = (e) => ({ ...e, kind: 1, tags: e.tags.map((t) => (t[0] === 'e' ? ['q', ...t.slice(1)] : t)) });
 const stamp = (e) => {
   const p = notePayment(e, inHand, receiptMsat);
   return { boost: p.isBoost, sats: p.amountMsat === null ? null : p.amountMsat / 1000 };
@@ -69,8 +70,9 @@ for (const v of vectors) {
 }
 {
   const honest = forms.filter((f) => !f.naive).length;
-  const wrong = forms.length - honest;
-  (honest >= 18 && wrong >= 5 ? ok : fail)(`${honest} forms read as before, ${wrong} lose a stamp that was not theirs`);
+  const wrong = forms.filter((f) => f.naive?.boost).length;
+  const gained = forms.filter((f) => f.naive && !f.naive.boost).length;
+  (honest >= 18 && wrong >= 5 && gained >= 2 ? ok : fail)(`${honest} forms read as before, ${wrong} lose a stamp that was not theirs, ${gained} receipts get their own`);
 }
 
 console.log('\nA quote that is not in hand yet (`quotesResolved`, the 💬 COMMENT stamp waits on it):');
@@ -83,12 +85,24 @@ console.log('\nA quote that is not in hand yet (`quotesResolved`, the 💬 COMME
   (resolved(answer) === true ? ok : fail)('an answer waits for nothing');
 }
 
+console.log('\nA copy that the feed cache kept (`savedStampHolds`): out only when the note cannot have its stamp:');
+{
+  const saved = (f) => savedStampHolds({ isBoost: true, rawEvent: f.note });
+  const lost = forms.filter((f) => f.expect.boost && !saved(f)).map((f) => f.label);
+  (lost.length ? fail : ok)(`every real boost stays${lost.length ? `, but not: ${lost.join('; ')}` : ''}`);
+  const kept = forms.filter((f) => !f.expect.boost && saved(f)).map((f) => f.label);
+  (kept.length ? fail : ok)(`a note saved with a stamp that is not its own goes${kept.length ? `, but not: ${kept.join('; ')}` : ''}`);
+  const plain = forms.find((f) => !f.expect.boost).note;
+  (savedStampHolds({ isBoost: false, rawEvent: plain }) && savedStampHolds({ isBoost: true }) ? ok : fail)('a comment, and a copy older than `rawEvent`, stay');
+}
+
 console.log('\nThe wiring (source scan):');
 {
   const discover = readFileSync(new URL('../lib/nostr/discover.ts', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
   const wired = [
     ['buildNote takes the stamp from notePayment', /\{ amountMsat, isBoost, quotesResolved \} = notePayment\(e, quoted, zapReceiptAmountMsat\)/.test(discover)],
     ['nothing else in discover.ts reads a receipt\'s amount', (discover.match(/zapReceiptAmountMsat\b/g) ?? []).length === 2],
+    ['the feed cache is painted through savedStampHolds', /cached\.filter\(savedStampHolds\)/.test(readFileSync(new URL('../lib/nostr/use-feed.ts', import.meta.url), 'utf8'))],
     ['no second reader of quotes in discover.ts', !/t\[0\] === '[qe]'/.test(discover)],
   ];
   for (const [label, good] of wired) (good ? ok : fail)(label);

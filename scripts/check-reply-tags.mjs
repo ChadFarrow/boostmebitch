@@ -55,7 +55,8 @@ const both = (root, parent = PARENT) => [['e', root, HINT, 'root'], ['e', parent
 const replyOnly = (parent = PARENT) => [['e', parent, HINT, 'reply']];
 
 // `above` is the root of the thread the parent stands in, handed down by the card the
-// parent is drawn under; null when nothing on the screen says.
+// parent is drawn under. Left out: there is no card above it. Null: there is one, and it
+// does not know its own root.
 const vectors = [
   // ── the parent starts the thread: one tag, `root` ──
   { label: 'the parent has no `e` tag: it is the root', kind: 'write', args: [note([['p', OTHER], ['i', 'podcast:guid:x']])], expect: rootOnly(PARENT) },
@@ -73,6 +74,13 @@ const vectors = [
   // until 2026-12-24 (`check:paidstamp`). Found by the security review of #1029.
   { label: 'a false `root` in the parent loses to the thread on the screen', kind: 'write', args: [note([['e', OTHER, '', 'root'], ['e', MID, '', 'reply']]), ROOT], expect: both(ROOT) },
   { label: 'a client that marks its PARENT `root`: the thread on the screen again', kind: 'write', args: [note([['e', OTHER, '', 'root']]), ROOT], expect: both(ROOT) },
+  // The same stranger in an episode thread that opens on a reply: the first card does not know
+  // its root, so there is no better answer on the screen, and still theirs is not copied.
+  // Found by the security review of #1032, which made these threads visible.
+  { label: 'a false `root` under a card that does not know its root: NO root', kind: 'write', args: [note([['e', OTHER, '', 'root'], ['e', MID, '', 'reply']]), null], expect: replyOnly(), alsoNaive: true },
+  { label: '...the same with a lone `root`', kind: 'write', args: [note([['e', OTHER, '', 'root']]), null], expect: replyOnly(), alsoNaive: true },
+  { label: '...and by place, with no markers', kind: 'write', args: [note([['e', OTHER], ['e', MID]]), null], expect: replyOnly(), alsoNaive: true },
+  { label: '...and a handed-down value that is no event id counts as not known', kind: 'write', args: [note([['e', OTHER, '', 'root'], ['e', MID, '', 'reply']]), 'null'], expect: replyOnly(), alsoNaive: true },
   // ── an old note of this app: a lone `reply` ──
   { label: 'a lone `reply` under a known thread: the root on the screen', kind: 'write', args: [note([['e', MID, '', 'reply']]), ROOT], expect: both(ROOT) },
   { label: 'a lone `reply` to the root itself', kind: 'write', args: [note([['e', ROOT, '', 'reply']]), ROOT], expect: both(ROOT) },
@@ -102,7 +110,9 @@ const vectors = [
   { label: 'a top-level card hands down its own id', kind: 'root', args: [note([]), null], expect: PARENT },
   { label: 'an old reply hands on what it was given', kind: 'root', args: [note([['e', MID, '', 'reply']]), ROOT], expect: ROOT },
   { label: 'a card with a false `root` hands down the real one', kind: 'root', args: [note([['e', OTHER, '', 'root'], ['e', MID, '', 'reply']]), ROOT], expect: ROOT },
-  { label: 'an old reply with nothing above it hands down "not known"', kind: 'root', args: [note([['e', MID, '', 'reply']]), null], expect: null, alsoNaive: true },
+  { label: 'an old reply with nothing above it hands down "not known"', kind: 'root', args: [note([['e', MID, '', 'reply']])], expect: null, alsoNaive: true },
+  { label: 'a reply with nothing above it hands down the root it names', kind: 'root', args: [note([['e', ROOT, '', 'root'], ['e', MID, '', 'reply']])], expect: ROOT },
+  { label: '"not known" goes on down, past a false `root`', kind: 'root', args: [note([['e', OTHER, '', 'root'], ['e', MID, '', 'reply']]), null], expect: null, alsoNaive: true },
   // ── which notes stand at the top of the page: [top, replies], by id ──
   { label: 'split: a post at the top, its reply under it', kind: 'split', args: [[at(1, [], ROOT), at(2, [['e', ROOT, '', 'root']], MID)]], expect: [[ROOT], [MID]], alsoNaive: true },
   { label: 'split: the newest first, and each id once', kind: 'split', args: [[at(1, [], ROOT), at(3, [], MID), at(1, [], ROOT)]], expect: [[MID, ROOT], []], alsoNaive: true },
@@ -159,7 +169,7 @@ console.log('\nA thread of old notes, five deep:');
 {
   const chain = [note([], id('1'))];
   for (const c of '2345') chain.push(note([['e', chain[chain.length - 1].id, '', 'reply']], id(c)));
-  let above = null;
+  let above;
   const before = failures;
   for (const n of chain) {
     const spec = readNip10({ tags: replyThreadTags(n, HINT, above) });
@@ -180,6 +190,7 @@ console.log('\nThe wiring (source scan):');
     ['no `e` tag in interactions.ts carries a marker of its own', !/\['e',[^\]]*'(?:reply|root)'\]/.test(pub)],
     ['discover.ts holds no second getParentEventId or splitTopLevel', !/function (?:getParentEventId|splitTopLevel)/.test(src('lib/nostr/discover.ts'))],
     ['an episode thread names its first note to assembleNotes', /assembleNotes\(pool, allRelays, rootEvents, undefined, opts\.onDeleted, eventId\)/.test(src('lib/nostr/discover.ts'))],
+    ['a card with no card above it leaves `threadAbove` out, and does not say null', /^  threadAbove,$/m.test(card) && !/threadAbove = /.test(card)],
     ['the card passes `threadAbove` to publishReply', /publishReply\(\{[^}]*\bthreadAbove\b/.test(card)],
     [`every nested card gets threadAbove={threadRoot} (${cards.length})`, cards.length >= 2 && cards.every((c) => c.includes('threadAbove={threadRoot}'))],
   ];
