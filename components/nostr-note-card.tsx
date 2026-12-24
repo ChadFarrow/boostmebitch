@@ -90,7 +90,8 @@ function isBoostBanner(raw: string): boolean {
  * state across reloads. The same set is threaded down through nested replies.
  *
  * `threadAbove` is the id of the note that started the thread this card is
- * nested in, from the card it is nested under. A top-level card has none.
+ * nested in, from the card it is nested under: null when that card does not know
+ * it. A top-level card leaves it out, and that is not the same (`threadRootId`).
  */
 function NoteCardImpl({
   note,
@@ -98,7 +99,7 @@ function NoteCardImpl({
   episode,
   repostedIds,
   depth = 0,
-  threadAbove = null,
+  threadAbove,
 }: {
   note: DiscoveredNote;
   podcast?: Podcast | null;
