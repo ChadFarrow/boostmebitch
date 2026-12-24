@@ -133,9 +133,9 @@ const pair = (show, k, main, sound, duration, extra = {}) => item(show, k, main,
 const PAIRS = { id: 900923, podcastGuid: 'bada5300-0000-4000-8000-000000000003', title: 'E2E Pair Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/pairs.xml', image, value };
 const PAIR_ALBUM = { id: 900924, podcastGuid: 'bada5300-0000-4000-8000-000000000004', title: 'E2E Pair Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/palbum.xml', image, value };
 // Podcast Index built these: the feed's alternates come at play time, or at a press on DOWNLOAD.
-const LATE = [pair(PAIRS, 24, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 26, 'silent.mp4', 'gone.mp3', 240)];
+const LATE = [pair(PAIRS, 24, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 26, 'silent.mp4', 'gone.mp3', 240), pair(PAIRS, 29, 'silent.mp4', 'full.mp3', 240)];
 const PAIR_ITEMS = [pair(PAIRS, 20, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 21, 'broken.mp4', 'full.mp3', 240), pair(PAIRS, 22, 'silent.mp4', 'gone.mp3', 240), pair(PAIRS, 23, 'gone.mp4', 'full.mp3', 240),
-  pair(PAIRS, 25, 'gone.mp4', 'gone.mp3', 240), item(PAIRS, 27, 'cut.mp3', 240), ...LATE.map((e) => ({ ...e, alternateEnclosures: undefined, value: undefined }))];
+  pair(PAIRS, 25, 'gone.mp4', 'gone.mp3', 240), item(PAIRS, 27, 'cut.mp3', 240), pair(PAIRS, 28, 'silent.mp4', 'full.mp3', 240), ...LATE.map((e) => ({ ...e, alternateEnclosures: undefined, value: undefined }))];
 const PAIR_TRACKS = [item(PAIR_ALBUM, 30, 'short.mp3', SHORT_SEC), pair(PAIR_ALBUM, 31, 'gone.mp4', 'short.mp3', SHORT_SEC), item(PAIR_ALBUM, 32, 'long.mp3', 240)];
 
 const YOUTUBE = 'https://www.youtube.com/watch?v=e2e';
@@ -905,9 +905,10 @@ if (section(17, 'Stops again and again; and what is not slowness')) {
 // ---------------------------------------------------------------------------
 if (section(18, 'The data saver of the browser')) {
   const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'connection', { configurable: true, value: { saveData: true, addEventListener() {}, removeEventListener() {} } })` })).result;
+  // Items of their own: section 15 downloads 20 and 24.
   await openShow(PAIRS);
   asked = [];
-  await tapRow(20);
+  await tapRow(28);
   t.ok('it starts with the MP3', await untilPlays(AU, 'full.mp3') && (await which()) === 'audio', await log());
   t.ok('…and nothing of the video is loaded', !asked.some((a) => a.startsWith('silent.mp4')), asked.join());
   t.equal('…the switch says Audio', await switchSays(), 'Audio');
@@ -918,7 +919,7 @@ if (section(18, 'The data saver of the browser')) {
   await choose('Audio'); await untilPlays(AU, 'full.mp3');
   t.equal('Audio by a press: no line either', await js(NOTE(SAVER)), false);
   await openShow(PAIRS);
-  await tapRow(24);
+  await tapRow(29);
   t.ok('an episode that Podcast Index built: the MP3 as soon as it is known', await untilPlays(AU, 'full.mp3'), await log());
   await openShow(SHOW);
   await tapRow(0);
