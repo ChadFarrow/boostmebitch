@@ -4,7 +4,7 @@
 //   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres
 //   ADMIN_NPUBS=<ADMIN_NPUB below> NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
 //   NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 npm run dev -- -p 3123
-// and the schema applied (`npm run community:schema`). APP_URL overrides the server,
+// and the schema applied (`COMMUNITY_DB_URL=… npm run community:schema`). APP_URL overrides the server,
 // on this machine only, like --feeds' COMMUNITY_DB_URL (scripts/local-target.mjs).
 // It signs NIP-98 headers the way the browser will, so it needs only nostr-tools.
 // Prints `ok`/`FAIL` lines; exits non-zero on any FAIL. It deletes what it makes.
