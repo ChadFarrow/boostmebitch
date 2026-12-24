@@ -312,8 +312,9 @@ audio file the video itself is saved, as before, and its picture plays from the 
   `recordFor`). The first version looked by the file only, and the button of a 235 MB download stayed
   idle: no percent, no cancel, no error (review of #1034).
 - **A press goes on with another file's unfinished row in two cases only:** the video's own saved bytes,
-  or the MP3 of that video when its feed gave no answer just now. Else it takes the file that the
-  episode names now. Going on with any row that the guid found asked a feed that had moved its file for
+  or the MP3 of that video while its feed is not read. Else it takes the file that the episode names
+  now. `goesOnWith` is the one answer, for the press, the button, the cost and STOP: with the rule in
+  `download()` alone, STOP of DOWNLOAD + QUEUE ALL stopped the old row and the new download went on. Going on with any row that the guid found asked a feed that had moved its file for
   the old, dead address at every press (same review; `e2e:mainvideo` section 15).
 - **The record keeps the episode's own enclosure in `mainFile`** (a new optional field, so no
   `DB_VERSION`), and `dbRowToEpisode` puts it back with the MP3 as its audio alternate. Without it a

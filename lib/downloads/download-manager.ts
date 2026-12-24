@@ -1,6 +1,5 @@
 import {
   artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, episodeSound, mainFileIsVideo, ownFeedId, soundAlternates, valueNotRead,
-  withAlternatesIfAbsent,
 } from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
@@ -567,13 +566,35 @@ export class DownloadManager {
    * audio file, while the press downloads the MP3 that the feed names — and its button then
    * showed no percent, no cancel and no error (review of #1034). So: what was queued last
    * for the item guid, the sound file's key, then the video's own (a download from before
-   * its audio file was taken). One that runs goes before one that stopped.
+   * its audio file was taken). One that runs goes before one that stopped, and of those
+   * only one that a press goes on with (`goesOnWith`): the button, STOP and the cost all
+   * read this key, and it must be the one that `download` works on.
    */
   private unfinishedKey(episode: Episode): string | null {
     const queued = episode.guid ? this.queuedFor.get(episode.guid) : undefined;
-    const found = [queued && sameFeed(queued, episode) ? queued.key : null, this.keyFor(episode), downloadKey(episode.enclosureUrl)]
+    const own = this.keyFor(episode);
+    const found = [queued && sameFeed(queued, episode) ? queued.key : null, own, downloadKey(episode.enclosureUrl)]
       .filter((key): key is string => !!key && (this.states.has(key) || this.partials.has(key)));
-    return found.find((key) => this.inflight.has(key) || this.asks.has(key)) ?? found[0] ?? null;
+    return found.find((key) => this.inflight.has(key) || this.asks.has(key))
+      ?? found.find((key) => key === own || this.goesOnWith(key, episode)) ?? null;
+  }
+
+  /**
+   * The record of a stopped download of ANOTHER file of the item, when a press goes on with
+   * it: the item's video, with saved bytes; or the audio file of this video, while the
+   * episode's feed is not read. Else null, and the press takes the file that the episode
+   * names NOW: a feed that moved its file would otherwise be asked for the old, dead address
+   * at every press (review of #1034).
+   */
+  private goesOnWith(key: string, episode: Episode): RecordBase | null {
+    const queued = episode.guid ? this.queuedFor.get(episode.guid) : undefined;
+    const row = this.partials.get(key);
+    const record = row?.record ?? (queued?.key === key ? queued : undefined);
+    if (!record) return null;
+    const video = downloadKey(episode.enclosureUrl);
+    if (key === video) return canContinue(row) ? record : null;
+    const unread = episode.alternateEnclosures === undefined && valueNotRead(episode);
+    return unread && !!record.mainFile && downloadKey(record.mainFile.url) === video ? record : null;
   }
 
   getEpisodeState(episode: Episode | null | undefined): DownloadState {
@@ -642,15 +663,9 @@ export class DownloadManager {
     const own = this.keyFor(episode);
     if (!key || !own) return false;
     if (this.records.has(key)) return true;
-    // ANOTHER file of the item was begun. Go on with it in two cases: it is the video, with
-    // saved bytes; or it is the audio file of this video, and the feed gave no answer just
-    // now. Else take the file that the episode names NOW: a feed that moved its file would
-    // otherwise be asked for the old, dead address at every press (review of #1034).
     if (key !== own && !this.inflight.has(key)) {
-      const row = this.partials.get(key);
-      const video = downloadKey(episode.enclosureUrl);
-      const main = row?.record.mainFile ? downloadKey(row.record.mainFile.url) : null;
-      if (row && (key === video ? canContinue(row) : own === video && main === video)) return this.enqueue(key, row.record, false);
+      const other = this.goesOnWith(key, episode);
+      if (other) return this.enqueue(key, other, false);
       key = own;
     }
     return this.enqueue(key, recordBase(key, episode, podcast ?? null), false);
@@ -684,7 +699,8 @@ export class DownloadManager {
       const r = signal.aborted ? null : await loadItemValue(pressed, podcast);
       if (signal.aborted) return null;
       done();
-      return r?.read ? withAlternatesIfAbsent(pressed, soundAlternates(r.alternateEnclosures)) : pressed;
+      // An empty list is an answer too: this feed names no audio file (any more).
+      return r?.read ? { ...pressed, alternateEnclosures: soundAlternates(r.alternateEnclosures) } : pressed;
     });
     const done = () => {
       if (this.asks.get(key) !== ask) return;

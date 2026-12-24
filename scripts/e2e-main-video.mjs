@@ -776,7 +776,8 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   const moved = PAIR_ITEMS.find((e) => e.title === 'Video item 27');
   moved.enclosureUrl = moved.enclosureUrl.replace('cut.mp3', 'full.mp3');
   await openShow(PAIRS);
-  const [, done3] = await load(27);
+  const [label3, done3] = await load(27);
+  t.ok('…its button, and so STOP and the cost, follows the file named now', /^Download /.test(label3) && !/failed/.test(label3), label3);
   t.ok('…its feed then names another address: a press takes that one', done3 && asked.includes('full.mp3?27'), asked.filter((a) => a.endsWith('?27')).join());
   lose();
   await tapRow(20);
