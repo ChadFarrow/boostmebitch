@@ -23,7 +23,7 @@
 //   3. A thread of OLD notes (a lone `reply` on each, what this app wrote before) looks as
 //      it did on /npub/<npub>, and a reply to the deepest one finds the root on the screen.
 //      An answer to a stranger's note that names a FALSE root (a zap receipt) names the
-//      root on the screen, and is not drawn as a boost.
+//      root on the screen. Neither note is drawn as a boost (`e2e:paidstamp` has every form).
 //   4. An episode's own thread (`podcast:socialInteract`) of old replies: the count and the
 //      nesting are what they were, a reply there finds the root, and a comment from the
 //      thread's own box names it once. A root that is NOT known has no page to stand on
@@ -69,9 +69,10 @@ const oldRoot = put(artist, 800, 'old boost note', [['t', 'boostagram'], ['amoun
 const old1 = oldReply(friend, 700, 'old reply one', oldRoot);
 const old2 = oldReply(artist, 600, 'old reply two', old1);
 // Section 3, last part: a stranger's note stands under `old1` and names a zap receipt as
-// its root. A card adopts the amount of a receipt that an `e` tag names.
+// its root. `quoter` really quotes that receipt: its stamp is the sign that it was read.
 const receipt = put(friend, 590, '', [['p', artist.pk], ['amount', '5000000']], 9735);
 const trap = put(friend, 580, 'a reply with a false root', [['e', receipt.id, '', 'root'], ['e', old1.id, '', 'reply'], ['p', friend.pk]]);
+const quoter = put(artist, 570, 'a real quote of that zap', [['q', receipt.id, '', receipt.pubkey], ['i', 'podcast:guid:c0de5000-0000-4000-8000-0000000c4b31'], ['k', 'podcast:guid']]);
 const anchor = put(artist, 500, 'the episode thread opens here');
 const under = oldReply(friend, 400, 'an old comment under it', anchor);
 const deep = oldReply(artist, 300, 'an old answer to that', under);
@@ -296,9 +297,8 @@ if (t.ok('the answer to it was sent', safe)) {
   await dropFeedCache();
   await go(`/npub/${artist.npub}`);
   await need('it is on the page after a reload', card(safe.id));
-  // The stranger's own card takes the amount, once the receipt is read; that is the
-  // sign that the receipt was there to take.
-  await need("the receipt was read (the stranger's own card shows its amount)", `/5,?000 SATS/i.test(${card(trap.id)}.innerText)`);
+  await need('the receipt was read (the note that quotes it shows its amount)', `/5,?000 SATS/i.test(${card(quoter.id)}?.innerText)`);
+  t.ok("the stranger's note shows no sats", !(await js(`/SATS|⚡\\s*boost/i.test(${card(trap.id)}.innerText)`)));
   t.ok('the answer shows no sats', !(await js(`/SATS|⚡\\s*boost/i.test(${card(safe.id)}.innerText)`)));
 }
 

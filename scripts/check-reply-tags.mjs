@@ -14,11 +14,15 @@
 // Every tag list written here is read back with scripts/nip10.mjs, a reader made from
 // the spec text and not from this app's code.
 //
+// It also pins `splitTopLevel`: which notes of a read stand at the top of the page. The note
+// a thread was ASKED FOR stands there also when it is a reply itself; until 2026-12-24 it
+// did not, and an episode thread that opens on a reply said "no comments yet".
+//
 // The two PARENTS below with a `sig` in their comment are real events, already used
 // by check:replyspam: L_GERMAN (Amethyst: root, one unmarked, reply) and L_DIETBOT
 // (a lone `reply`, the shape this app wrote too).
 
-import { getParentEventId, replyThreadTags, threadRootId } from '../lib/nostr/thread-tags.ts';
+import { getParentEventId, replyThreadTags, splitTopLevel, threadRootId } from '../lib/nostr/thread-tags.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
 import { readNip10 } from './nip10.mjs';
@@ -35,6 +39,7 @@ const PARENT = id('c');
 const OTHER = id('d');
 const HINT = 'wss://relay.example/';
 const note = (tags, noteId = PARENT) => ({ id: noteId, tags });
+const at = (created_at, tags, noteId) => ({ ...note(tags, noteId), created_at });
 
 const GERMAN = note([
   ['e', '9cb9576b38b2fac0a1d24859183cf304d02b26ad477da9d45ff8839e84d8c6e5', 'wss://relay.primal.net/', 'root', 'e6871cca1f2e3b45d49c8a3aa0fb5d8b3dd777a040195fb0b71cb4248bbb7dcd'],
@@ -64,9 +69,8 @@ const vectors = [
   { label: 'a real Amethyst reply: root, an unmarked one, reply', kind: 'write', args: [GERMAN], expect: both(GERMAN.tags[0][1], GERMAN.id) },
   // ── the parent names ANOTHER root than the thread it stands in ──
   // A stranger answers a note with `reply` (so it is drawn here) and any id they like as
-  // `root`: another thread, or a kind:9735, whose amount `buildNote` adopts from an `e`
-  // tag, so the user's own reply would be stamped as a paid boost. Found by the security
-  // review of #1029.
+  // `root`: another thread, or a kind:9735, which this app read as the reply's own payment
+  // until 2026-12-24 (`check:paidstamp`). Found by the security review of #1029.
   { label: 'a false `root` in the parent loses to the thread on the screen', kind: 'write', args: [note([['e', OTHER, '', 'root'], ['e', MID, '', 'reply']]), ROOT], expect: both(ROOT) },
   { label: 'a client that marks its PARENT `root`: the thread on the screen again', kind: 'write', args: [note([['e', OTHER, '', 'root']]), ROOT], expect: both(ROOT) },
   // ── an old note of this app: a lone `reply` ──
@@ -99,18 +103,30 @@ const vectors = [
   { label: 'an old reply hands on what it was given', kind: 'root', args: [note([['e', MID, '', 'reply']]), ROOT], expect: ROOT },
   { label: 'a card with a false `root` hands down the real one', kind: 'root', args: [note([['e', OTHER, '', 'root'], ['e', MID, '', 'reply']]), ROOT], expect: ROOT },
   { label: 'an old reply with nothing above it hands down "not known"', kind: 'root', args: [note([['e', MID, '', 'reply']]), null], expect: null, alsoNaive: true },
+  // ── which notes stand at the top of the page: [top, replies], by id ──
+  { label: 'split: a post at the top, its reply under it', kind: 'split', args: [[at(1, [], ROOT), at(2, [['e', ROOT, '', 'root']], MID)]], expect: [[ROOT], [MID]], alsoNaive: true },
+  { label: 'split: the newest first, and each id once', kind: 'split', args: [[at(1, [], ROOT), at(3, [], MID), at(1, [], ROOT)]], expect: [[MID, ROOT], []], alsoNaive: true },
+  { label: 'split: the first note of a thread is a reply (`root`)', kind: 'split', args: [[at(1, [['e', OTHER, '', 'root']], ROOT)], ROOT], expect: [[ROOT], []] },
+  { label: 'split: ...a lone `reply`', kind: 'split', args: [[at(1, [['e', OTHER, '', 'reply']], ROOT)], ROOT], expect: [[ROOT], []] },
+  { label: 'split: ...no marker, as a zap receipt names what it paid', kind: 'split', args: [[at(1, [['e', OTHER]], ROOT)], ROOT], expect: [[ROOT], []] },
+  { label: 'split: only the note asked for; another reply is still a reply', kind: 'split', args: [[at(1, [['e', OTHER]], ROOT), at(2, [['e', ROOT]], MID)], ROOT], expect: [[ROOT], [MID]] },
+  { label: 'split: a feed asks for no note, so no reply stands at the top', kind: 'split', args: [[at(1, [['e', OTHER]], ROOT)], undefined], expect: [[], [ROOT]], alsoNaive: true },
 ];
+
+const ids = ({ topLevel, replies }) => [topLevel.map((e) => e.id), replies.map((e) => e.id)];
 
 // The code before 2026-12-24: the parent, marked `reply`, whatever the parent is.
 const naive = {
   write: (parent) => [['e', parent.id, HINT, 'reply']],
   parent: (e) => e.tags.find((t) => t[0] === 'e' && t[3] === 'reply')?.[1] ?? null,
   root: () => null,
+  split: (events) => ids(splitTopLevel(events)), // no word for the note that was asked for
 };
 const real = {
   write: (parent, above) => replyThreadTags(parent, HINT, above),
   parent: getParentEventId,
   root: threadRootId,
+  split: (events, anchor) => ids(splitTopLevel(events, anchor)),
 };
 const call = (which, v) => {
   try { return JSON.stringify((which === 'real' ? real : naive)[v.kind](...v.args)); } catch (e) { return `threw ${(e && e.message) || e}`; }
@@ -162,7 +178,8 @@ console.log('\nThe wiring (source scan):');
   const wired = [
     ['publishReply builds its `e` tags with replyThreadTags', /\.\.\.replyThreadTags\(parent, relayHint, threadAbove\)/.test(pub)],
     ['no `e` tag in interactions.ts carries a marker of its own', !/\['e',[^\]]*'(?:reply|root)'\]/.test(pub)],
-    ['discover.ts holds no second getParentEventId', !/function getParentEventId/.test(src('lib/nostr/discover.ts'))],
+    ['discover.ts holds no second getParentEventId or splitTopLevel', !/function (?:getParentEventId|splitTopLevel)/.test(src('lib/nostr/discover.ts'))],
+    ['an episode thread names its first note to assembleNotes', /assembleNotes\(pool, allRelays, rootEvents, undefined, opts\.onDeleted, eventId\)/.test(src('lib/nostr/discover.ts'))],
     ['the card passes `threadAbove` to publishReply', /publishReply\(\{[^}]*\bthreadAbove\b/.test(card)],
     [`every nested card gets threadAbove={threadRoot} (${cards.length})`, cards.length >= 2 && cards.every((c) => c.includes('threadAbove={threadRoot}'))],
   ];
