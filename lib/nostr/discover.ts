@@ -10,6 +10,7 @@ import { parseZapReceipts, zapReceiptAmountMsat, type ZapReceipt } from './zap-r
 import { nip73GuidsFromTags } from './zap-request';
 import { stripNostrUris, extractImages, mentionedPubkeys } from '../format';
 import { deletedNoteIds, withoutDeleted, NOTE_DELETION_KIND } from './note-deletions';
+import { getParentEventId } from './thread-tags';
 
 export interface DiscoveredNote {
   id: string;
@@ -52,30 +53,6 @@ export interface DiscoveredNote {
 const MAX_THREAD_DEPTH = 6;
 const MAX_REPLIES_PER_THREAD = 200;
 const REPLY_QUERY_LIMIT = 500;
-
-/**
- * Resolve the direct parent event id for a kind:1 reply per NIP-10:
- *  - `mention` markers are ignored.
- *  - If any e-tag has marker `reply`, that's the parent.
- *  - Else if any e-tag has marker `root`, that's the parent (direct reply to root).
- *  - Else (legacy positional), the last unmarked e-tag is the parent.
- *  - Returns null when the event has no e-tag — i.e. it's top-level.
- */
-function getParentEventId(e: Event): string | null {
-  const eTags = e.tags.filter(
-    (t) =>
-      t[0] === 'e' &&
-      typeof t[1] === 'string' &&
-      t[1].length === 64 &&
-      t[3] !== 'mention',
-  );
-  if (eTags.length === 0) return null;
-  const replyTag = eTags.find((t) => t[3] === 'reply');
-  if (replyTag) return replyTag[1];
-  const rootTag = eTags.find((t) => t[3] === 'root');
-  if (rootTag) return rootTag[1];
-  return eTags[eTags.length - 1][1];
-}
 
 interface FetchOpts {
   relays?: string[];
