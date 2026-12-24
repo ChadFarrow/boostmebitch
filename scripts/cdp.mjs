@@ -54,6 +54,10 @@ export const MINI_BAR = '[data-mini-player]';
  *  puts this beside it. A script that tests the pick itself does not. */
 export const PICK_WEBLN = `try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}`;
 
+/** The unsent streamed sats on the disk, as page code: the newest record under
+ *  `bmb:stream_pending`, or null. */
+export const STREAM_PENDING = `(Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).map((k) => JSON.parse(localStorage.getItem(k))).sort((a, b) => b.savedMs - a.savedMs)[0] ?? null)`;
+
 /** Init-script code that marks the newest "What's new" card (`lib/whats-new.ts`)
  *  as seen. Unmarked, the card opens 1.5 s after a load, over the page, and IS
  *  the first `[role="dialog"]`: two boost scripts looked for the boost sheet,
