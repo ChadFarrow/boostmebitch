@@ -73,6 +73,7 @@ export {
   fetchProfilesFor,
   quotedEventIds,
   noteFromEvent,
+  notePerson,
   isPodcastComment,
   type DiscoveredNote,
   type ReceivedZap,
