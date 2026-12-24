@@ -44,9 +44,9 @@ export function startedFromOutside(el: 'a' | 'v' | 'keeper', kind: 'press' | 're
   useApp.getState().setPlaying(true);
 }
 
-/** Buttons on the element that are not this page's: they start and stop it directly.
+/** Buttons on the element that are not this page's: they start, stop and seek it directly.
  *  Firefox on a computer puts its own on any <video>, and does not tell the page. */
-function hasOwnButtons(el: HTMLMediaElement): boolean {
+export function hasOwnButtons(el: HTMLMediaElement): boolean {
   const w = el as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean; webkitCurrentPlaybackTargetIsWireless?: boolean };
   if (el instanceof HTMLVideoElement && /Firefox\/\d/.test(navigator.userAgent) && !/Android|Mobile/.test(navigator.userAgent)) return true;
   return inPictureInPicture(w) || !!w.webkitDisplayingFullscreen || !!w.webkitCurrentPlaybackTargetIsWireless;

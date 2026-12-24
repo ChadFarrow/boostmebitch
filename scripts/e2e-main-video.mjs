@@ -490,6 +490,11 @@ if (section(11, 'Paused, locked, and Play on the lock screen; the place never fa
   await seconds(async () => (await place()) >= 181, 6000);
   await js(`(${VI}.currentTime = 0, 1)`);
   t.ok('a jump to 0 that nobody asked for is put back', (await seconds(async () => (await at(VI)) >= 180, 6000)) !== null, `${await at(VI)}`);
+  console.log('   the iPhone\'s own full screen: its seek bar moves the element, and says nothing to the page');
+  await js(`(Object.defineProperty(${VI}, 'webkitDisplayingFullscreen', { value: true, configurable: true }), ${VI}.currentTime = 0, 1)`);
+  await wait(3000);
+  const back = await at(VI);
+  t.ok('a drag back to the start stays', back > 0 && back < 10 && (await place()) < 10, `${back}, bar ${await place()}`);
 }
 
 // ---------------------------------------------------------------------------

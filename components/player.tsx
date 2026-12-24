@@ -14,7 +14,7 @@ import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
 import { useClipStop } from './player/use-clip-stop';
-import { interrupted, useOutsidePause } from './player/use-outside-pause';
+import { hasOwnButtons, interrupted, useOutsidePause } from './player/use-outside-pause';
 import { useResumePosition } from './player/use-resume-position';
 import { armStartSeek, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
@@ -498,12 +498,9 @@ export function Player() {
   const notePicture = (el: HTMLVideoElement) => {
     if (!isVideoRef.current || isHlsRef.current || !videoUrl || pendingLocalSrc.current) return;
     const { played } = el;
-    if (el.readyState < HAVE_CURRENT_DATA) return;
-    // Paused at its place, the frame there is the picture. Paused at 0:00 it is often
-    // black, so the cover stays until it plays.
-    if (!played.length && !(el.currentTime > 0)) return;
+    if (!played.length || el.readyState < HAVE_CURRENT_DATA) return;
     if (el.videoWidth > 0) { setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' })); return; }
-    if (!played.length || played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
+    if (played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
     setPicture({ of: pictureOf, is: 'none' });
     // Not for an EXTRA video: the switch is the listener's only way back to the episode's
     // own file.
@@ -1077,6 +1074,8 @@ export function Player() {
       }
 
       let cancelled = false;
+      // As in both `attach`es: left set, `onMediaTime` would drop every tick of this item.
+      advancedEarly.current = false;
       const nativeHls =
         el.canPlayType('application/vnd.apple.mpegurl') !== '' &&
         nativeHlsFailedUrl.current !== url &&
@@ -2654,8 +2653,18 @@ export function Player() {
             // A file's bars (a picture that is not 16:9) are the cover's canvas, not black.
             className={`w-full h-full object-contain ${isVideo && !isHlsUrl(videoUrl) ? '' : 'bg-black'}`}
             onTimeUpdate={(e) => { notePicture(e.currentTarget); onMediaTime(e.currentTarget); }}
-            onLoadedData={(e) => notePicture(e.currentTarget)}
-            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; notePicture(e.currentTarget); syncMusicHold(e.currentTarget.currentTime); }}
+            // A SEEK MADE ON CONTROLS THAT ARE NOT THIS PAGE'S (the iPhone's own full screen,
+            // picture-in-picture) is the listener's, as one on our seek bar is: without this
+            // the lost-buffer restore put a drag back of more than 2 minutes forward again. A
+            // lost buffer brings no `seeking`.
+            onSeeking={(e) => {
+              const el = e.currentTarget;
+              if (!isVideoRef.current || pendingLocalSrc.current || !hasOwnButtons(el)) return;
+              markDeliberateSeek();
+              lastGoodPos.current = el.currentTime;
+              restoreTries.current = 0;
+            }}
+            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; syncMusicHold(e.currentTarget.currentTime); }}
             // A video alternateEnclosure has a finite duration (unlike a live HLS
             // stream, whose duration is Infinity) — feed the seek bar. Guard on
             // isFinite so a live stream doesn't set a bogus duration.
