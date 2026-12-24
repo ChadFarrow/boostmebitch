@@ -60,7 +60,7 @@ Three rules fall out of that, and each has already been proposed and rejected �
 - **`lastError` and `consecutiveFailures` are scoped to the item.** `lastError` carries a `lastErrorKey` checked against the item now playing, exactly like `stopped` — without it one failure painted its ⚠ on every later episode for the rest of the page session. `consecutiveFailures` resets in `releaseContext`, or one failure on item A plus one on item B gives up on B after a single try.
 - **A failed run's sats go back — EXCEPT when a wallet never answered (`failedRunIsRefundable`).** A reply timeout means the wallet may have paid, and refunding it makes the next window send the same sats to the same recipients again: a double pay from an unattended timer, found by code review 2026-11-19. Those sats stay debited, the run still counts as a failure, and the status line says the payment may have gone through. Pinned by `check:stream`. **The error text is read too, on every rail (`settleMayHavePaid`, `lib/util.ts`, pinned by `check:lnurl`)**: Spark and WebLN have no unanswered state, Spark's SDK throws "Failed to contact SSP" or "Failed to authenticate after unauthorized response" after the sats went to its service, and an NWC publish timeout, or a relay socket that drops in that wait, says only that the relay sent no `OK`. A refusal, a relay's own `OK false`, a relay that could not be dialled, a fee over the cap and a failed LNURL read are proof enough, and those go back. Otherwise a failed run's sats go back, to the live ledger when the item is still playing, otherwise to a record of that item's own, which waits for the next press — a settle can still be in flight when the context is torn down, and crediting only the live ledger dropped those. A refund never lands in a *different* item's accrual, and never goes to another item's receivers.
 - **Failures are logged to `bmb:streamed` once per item, not per attempt**, so "why is nothing being sent?" is answerable without a dead wallet filling a capped-100 log with the same line.
-- **`sender_id` honors the same anonymity signal as the boost modal** (`shareNostr` + `shareNostrAs === 'site'`). A user told their pubkey doesn't ride along with their payments must not have it leak out of the background path.
+- **The name and `sender_id` follow streaming's OWN choice (`bmb:stream_name`), never the boost modal's.** "Whose name a streamed payment carries", below. A user told their pubkey doesn't ride along with their payments must not have it leak out of the background path.
 - **No Nostr note, no confetti, no `playBoostSound`.** Streaming is ambient.
 - **`bmb:streamed:<npub>`, never `bmb:boosts:*`.** That log is capped at 200 *and* rendered into the global feed as the user's own sends; six settlements an hour would evict real boosts within a day and bury the feed.
 - **`bmb:stream_pending:<id>`** holds the unsent accrual, one record per item and page, with the item and its receivers ("Nothing is sent while the player is paused", below), and is dropped after 24 h. `pagehide` **persists but does not settle**: a payment started there can't be observed, and one sent without its deduction recorded is the double-spend above.
@@ -121,6 +121,20 @@ Chad, 2026-12-22, to the question "Should an agent change it so that nothing is 
 - **What ends a balance**: a day without listening to the item (`isStaleLedger`, as before; not for the item that is still in the player of the page that heard it), and a remainder under the floor when the next item opens. **Another account's balance is not paid from this wallet**: it stays for that account until it is a day old.
 - **The receivers on the disk are the ONE exception to "a copy from disk names no payee"** (`withoutStoredValue`). It is narrow on purpose: the app read them from the feed or the live socket within the day before, they pay only sats that were already counted for them, and nothing else reads them. `parseStreamBalance` refuses a record that is not whole.
 - **What an artist notices**: a paused item's last minutes arrive at the next press instead of at the pause, and not at all when nothing is pressed for a day. The listener keeps those sats.
+
+### Whose name a streamed payment carries
+
+Chad, 2026-12-23, about "Share on Nostr: MY FEED / ANONYMOUS / DON'T POST" in the boost modal: *"in bmb this setting is also applied to your streaming sats which is nice but I think that setting should be set in the streaming section and not rely on the setting in the Boostagram section"*. So streaming has one choice of its own, **"Name on streamed payments": My name / Anonymous** (`<StreamNameChoice>`, in the wallet's Streaming screen and in each show's STREAM dialog; `bmb:stream_name`). It is about the PAYMENT and not about a Nostr post. It holds for every show on the device, and neither choice touches the other. Pinned by `check:stream` (`readStreamName`, `anonMsat`), driven by `npm run e2e:streamname`, which reads the boostagram of each payment.
+
+- **Nobody became less private by the update** (`readStreamName`). Until then streaming read the two boost keys at each payment. While `bmb:stream_name` is absent, the answer is what those keys made streaming do: Anonymous stays Anonymous; My feed sent the name; **"Don't post" sent the name too**, also over an earlier Anonymous, because it is an answer about the note only. A stored value that no build wrote reads as Anonymous.
+- **The derived answer is written down, so the boost choice cannot move it later.** The engine's start and the control write it (`storage.streamName.get`), and `shareNostr.set` and `shareNostrAs.set` write it BEFORE they change their own key (`keepStreamName`): a listener who opens the updated app and first changes the boost choice would else change both. A device with neither boost key stores nothing, because a stored key makes `hasPastUse()` greet a first visit with "What's new".
+- **The choice is read when the payment goes out**, so a press counts for the next payment, also for sats that waited from before: a change TO Anonymous covers them all.
+- **A change to "My name" does not cover time that was heard as Anonymous.** `StreamLedger.anonMsat` says how much of each bucket that is. It travels with the sats: into the waiting record, through a merge, back with a refused payment. A payment with any of it carries no name (`runSettle`). `drain` takes those sats out FIRST, so one payment without a name clears them. What is under one sat stays behind with its mark, so at the most one payment more goes out without a name.
+- **Per track, one second as Anonymous hides the song.** The amount is for the whole song (`TrackRun.anonymous`), also when the change comes after the song was credited (`hideWaiting`).
+- **A waiting record from before the update has no `anonMsat`, so all of it counts as Anonymous** (`parseStreamBalance`). Nobody can tell how it was heard: the old keys say what the choice is now. The price is one payment without a name, for a listener who had sats waiting at the update.
+- **The tick that sees the change belongs to Anonymous** in both directions (`wasHidden` in `tick`): the second before it was heard under the old choice.
+- **It is a device setting.** The settings backup on Nostr (`boostmebitch:settings`) holds the rail and the favorites privacy only, so no backup, old or new, can change it, and "Reset to defaults" leaves it alone, as it does the other streaming keys.
+- **Signed out there is no key to send**; "My name" is then the name last typed for boosts, as before.
 
 ### Live value switching — following the artist during a live show
 
@@ -276,12 +290,13 @@ mostly refusals. Each one is a way to ship this broken:
   partly-failed batch in exactly this way. That is pre-existing, it only affects
   a session meter rather than a published record, and it was left alone rather
   than folded into an unrelated change.
-- **Anonymous publishes nothing at all.** `streamingIsAnonymous()` is the same
-  signal `senderFields()` reads, and a listener who set it has been told their
-  pubkey does not ride along with their payments. A receipt with no `name` tag
-  would honour the letter and break the promise, because the event is **signed**
-  and the signature is the pubkey. There is no quieter version to send, so the
-  answer is no event.
+- **Anonymous publishes nothing at all**, whichever of the two choices says it:
+  streaming's own ("Whose name a streamed payment carries", above) or the boost
+  modal's. A listener who set it has been told their pubkey does not ride along.
+  A receipt with no `name` tag would honour the letter and break the promise,
+  because the event is **signed** and the signature is the pubkey. There is no
+  quieter version to send, so the answer is no event. A payment that goes out
+  without a name because its sats were heard as Anonymous gets no receipt either.
 - **Nothing publishes under a signer that would prompt or hang**
   (`canSignUnattended`, `lib/nostr/signer.ts`). Amber dispatches a
   `nostrsigner:` intent for every signature and puts an approval sheet in front
@@ -320,8 +335,8 @@ before `settleBatch` stamps the new `lastSettleMs` — read inside `runSettle`
 instead and the ledger has already moved on, yielding a zero-length interval.
 
 **`<StreamReceipts>` says when it is withholding.** The switch reads ON while
-Anonymous is set, or under Amber, and publishes nothing in either case; both
-states are spelled out on screen. A silent correct decision is indistinguishable
+Anonymous is set for boosts or for streamed payments, or under Amber, and
+publishes nothing in any of them; each state is spelled out on screen. A silent correct decision is indistinguishable
 from a broken one.
 
 **Its words name both disclosures, and a plainer rewrite must keep both.** The
@@ -338,8 +353,9 @@ Anonymous / Don't post) that decides whether it may publish. One component,
 the same two keys. In the wallet it re-reads on `walletOpen` (the modal stays
 mounted across a sign-in and a trip to the boost share picker); in the menu the
 choice is on the same screen, so the menu passes `recheck` (the two share keys)
-and the withheld line follows a press at once. `receiptsWithheld` is the one
-test, and the menu's row value uses it too. It is still off by default.
+and the withheld line follows a press at once. Streaming's own choice reaches it
+through `subscribeStreamName`. `receiptsWithheld` is the one test, in step with
+`streamingMayPublish()`, and the menu's row value uses it too. It is still off by default.
 
 ### Running totals (kind:33369)
 

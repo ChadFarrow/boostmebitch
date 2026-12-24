@@ -1,0 +1,501 @@
+// The name on a streamed payment is the streaming section's own choice (docs/streaming.md,
+// "Whose name a streamed payment carries"). Every check reads the boostagram that the wallet
+// was asked to send.
+//
+// Usage:
+//   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
+//   APP_URL=http://127.0.0.1:4010 npm run e2e:streamname
+//   ONLY=1,3 runs those sections; SIDE=1 runs them one after the other (default: 6 at a time,
+//   in ONE browser, each with its own storage and wallet); SHOTS=<dir> saves pictures
+//   (`-- --shots-only` takes the pictures and checks nothing, also of a build without the choice)
+//
+// Chad, 2026-12-23: "in bmb this setting is also applied to your streaming sats which is nice
+// but I think that setting should be set in the streaming section and not rely on the setting
+// in the Boostagram section".
+//
+// NO MONEY: the wallet is a WebLN stand-in that hands each keysend to this script and pays
+// nothing. Every `/api/*` is answered here, the audio is silence from this machine, and the
+// one relay is `local-relay.mjs`, so no payment, note or feed read leaves the machine.
+import { createServer } from 'node:http';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { createRelay } from './local-relay.mjs';
+import { localAppUrl } from './local-target.mjs';
+
+const APP = localAppUrl('http://127.0.0.1:4010');
+await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
+const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
+const SIDE = Number(process.env.SIDE ?? 6);
+const SHOTS = process.env.SHOTS ?? '';
+const SHOTS_ONLY = process.argv.includes('--shots-only');
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+const sections = [];
+const section = (n, name, run) => { if (!ONLY.length || ONLY.includes(String(n))) sections.push({ n, name, run }); };
+
+// --- a listener with a key, and their relay ---------------------------------------------------
+const sk = generateSecretKey();
+const pk = getPublicKey(sk);
+const npub = nip19.npubEncode(pk);
+const self = nip44.v2.utils.getConversationKey(sk, pk);
+const relay = createRelay({ port: 0, log: null });
+const RELAY = `ws://127.0.0.1:${await relay.ready}`;
+const ANON = { boostmebitch: 'boostmebitch.com user', boostmebuddy: 'boostmebuddy.com user' }[process.env.BRAND ?? 'boostmebitch'];
+
+// --- the audio host: 30 minutes of 8 kHz silence -----------------------------------------------
+const AUDIO = Buffer.alloc(44 + 8000 * 1800, 128);
+AUDIO.write('RIFF', 0); AUDIO.writeUInt32LE(AUDIO.length - 8, 4); AUDIO.write('WAVEfmt ', 8);
+AUDIO.writeUInt32LE(16, 16); AUDIO.writeUInt16LE(1, 20); AUDIO.writeUInt16LE(1, 22);
+AUDIO.writeUInt32LE(8000, 24); AUDIO.writeUInt32LE(8000, 28); AUDIO.writeUInt16LE(1, 32); AUDIO.writeUInt16LE(8, 34);
+AUDIO.write('data', 36); AUDIO.writeUInt32LE(AUDIO.length - 44, 40);
+const host = createServer((req, res) => {
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'range', 'access-control-expose-headers': 'content-range, content-length, accept-ranges' };
+  if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+  const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
+  const from = m ? Number(m[1]) : 0;
+  const to = m && m[2] ? Math.min(Number(m[2]), AUDIO.length - 1) : AUDIO.length - 1;
+  res.writeHead(m ? 206 : 200, {
+    ...cors, 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'content-length': to - from + 1,
+    ...(m ? { 'content-range': `bytes ${from}-${to}/${AUDIO.length}` } : {}),
+  });
+  res.end(AUDIO.subarray(from, to + 1));
+});
+await new Promise((r) => host.listen(0, '127.0.0.1', r));
+const HOST = `http://127.0.0.1:${host.address().port}`;
+
+// --- the show, and an album song in its second episode ------------------------------------------
+const node = (n) => `02${String(n).padStart(64, '0')}`;
+const pays = (name, n) => ({ type: 'lightning', method: 'keysend', recipients: [{ name, type: 'node', address: node(n), split: 100 }] });
+const guid = (k) => `bada5500-0000-4000-8000-0000000001${String(k).padStart(2, '0')}`;
+const SHOW = { id: 900950, podcastGuid: 'bada5500-0000-4000-8000-000000000001', title: 'E2E Name Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/n1.xml', value: pays('Show', 90) };
+const SONG = { startTime: 0, duration: 1200, remotePercentage: 100, title: 'Song', feedTitle: 'Album', remoteItem: { feedGuid: 'bada5500-0000-4000-8000-000000000201', itemGuid: guid(71) }, value: pays('Artist', 31) };
+const item = (k, extra = {}) => ({
+  id: 99600 + k, guid: guid(k), podcastGuid: SHOW.podcastGuid, feedId: SHOW.id, title: `Name item ${k}`, episode: k + 1,
+  duration: 1800, enclosureUrl: `${HOST}/long.wav?k=${k}`, enclosureType: 'audio/wav', value: pays(`Host ${k}`, k + 1), ...extra,
+});
+// As the feed says it: the window names the song, and `/api/value-splits` finds the receiver.
+const EPISODES = [item(0), item(1, { valueTimeSplits: [{ ...SONG, value: undefined }] })];
+
+const AU = `document.querySelector('${MINI_BAR} audio')`;
+const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1)`;
+const button = (re) => `[...document.querySelectorAll('${MINI_BAR} button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? ''))`;
+const CHOICE = `${DIALOG}?.querySelector('[data-stream-name]')`;
+const pick = (label, inside = CHOICE) => `[...(${inside}?.querySelectorAll('button[aria-pressed]') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
+
+const chrome = await launchChrome({
+  name: 'streamname', autoplay: true,
+  args: ['--disable-gpu', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
+});
+const pageErrors = [];
+
+/** The keys that a build before 2026-12-24 has for each of the three boost choices. */
+const OLD = {
+  mine: { 'bmb:share_nostr': '1', 'bmb:share_nostr_as': 'self' },
+  anonymous: { 'bmb:share_nostr': '1', 'bmb:share_nostr_as': 'site' },
+  off: { 'bmb:share_nostr': '0', 'bmb:share_nostr_as': 'self' },
+};
+const SIGNED_IN = { 'bmb:npub': npub, 'bmb:signer': 'nip07', 'bmb:relays': JSON.stringify([RELAY]), [`bmb:sender_name:${npub}`]: 'Chad Test' };
+
+const MINE = 'Chad Test, key, stream';
+const HIDDEN = `${ANON}, no key, stream`;
+
+async function listener(t) {
+  const space = await chrome.openSpace();
+  /** Every keysend that the page asked its wallet for. */
+  const legs = [];
+  const tab = await space.openTab();
+  const { send, js, until, tap, on } = tab;
+  on(async (m) => {
+    if (m.method === 'Runtime.exceptionThrown') { pageErrors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
+    if (m.method === 'Runtime.bindingCalled' && m.params.name === '__leg') { legs.push(JSON.parse(m.params.payload)); return; }
+    if (m.method === 'Runtime.bindingCalled' && m.params.name === '__signer') {
+      const { rid, fn, args } = JSON.parse(m.params.payload);
+      let out = null, err = null;
+      try {
+        out = fn === 'getPublicKey' ? pk : fn === 'signEvent' ? finalizeEvent(args[0], sk)
+          : fn === 'encrypt' ? nip44.v2.encrypt(args[1], self) : nip44.v2.decrypt(args[1], self);
+      } catch (e) { err = String(e?.message ?? e); }
+      await js(`window.__signed?.(${JSON.stringify(rid)}, ${JSON.stringify(out)}, ${JSON.stringify(err)})`);
+      return;
+    }
+    if (m.method !== 'Fetch.requestPaused') return;
+    const { requestId, request } = m.params;
+    const u = new URL(request.url);
+    const asked = [...u.searchParams.values()];
+    const ep = EPISODES.find((e) => asked.includes(e.guid) || asked.includes(String(e.id)));
+    const signs = /^\/api\/(nostr|lightning)\//.test(u.pathname);
+    const answer = signs ? { error: 'e2e' } : {
+      '/api/by-guid': { podcast: SHOW }, '/api/feed': { podcast: SHOW, episodes: EPISODES }, '/api/audio-probe': { status: 206 },
+      '/api/value-splits': { splits: ep?.valueTimeSplits ? [SONG] : [] },
+      '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
+      '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
+    }[u.pathname] ?? {};
+    await send('Fetch.fulfillRequest', {
+      requestId, responseCode: signs ? 503 : 200, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(answer)).toString('base64'),
+    }).catch(() => {});
+  });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    ${PICK_WEBLN}
+    const waiting = new Map(); let n = 0;
+    window.__signed = (rid, out, err) => { const p = waiting.get(rid); waiting.delete(rid); err ? p?.reject(new Error(err)) : p?.resolve(out); };
+    const call = (fn, ...args) => new Promise((resolve, reject) => { const rid = 'r' + (++n); waiting.set(rid, { resolve, reject }); window.__signer(JSON.stringify({ rid, fn, args })); });
+    window.nostr = { getPublicKey: () => call('getPublicKey'), signEvent: (e) => call('signEvent', e), nip44: { encrypt: (p, x) => call('encrypt', p, x), decrypt: (p, x) => call('decrypt', p, x) } };
+    window.webln = {
+      enabled: true, enable: async () => {}, isEnabled: async () => true, getInfo: async () => ({ node: { alias: 'e2e', pubkey: '${node(1)}' }, methods: ['keysend', 'getBalance'] }),
+      getBalance: async () => ({ balance: 1000000, currency: 'sats' }),
+      sendPayment: async () => { throw new Error('e2e: no invoice is paid here'); },
+      keysend: async (a) => {
+        const refused = window.__refuse;
+        window.__leg(JSON.stringify({ sats: Number(a.amount), refused: !!refused, b: JSON.parse(a.customRecords?.['7629169'] ?? 'null') }));
+        if (refused) throw new Error('insufficient balance');
+        return { preimage: '00'.repeat(32) };
+      },
+    };
+  })();` });
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
+  await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
+  await send('Network.setBypassServiceWorker', { bypass: true });
+  for (const name of ['__leg', '__signer']) await send('Runtime.addBinding', { name });
+  const width = (w, h = 844) => send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: w < 700 ? 3 : 1, mobile: w < 700 });
+  await width(390);
+
+  const get = (k) => js(`localStorage.getItem(${JSON.stringify(k)})`);
+  /** The app opens on this storage, as it was left by whatever build. */
+  async function open(stored, { streaming = true } = {}) {
+    await send('Page.navigate', { url: `${APP}/llms.txt` });
+    await until('document.readyState === "complete"');
+    const all = { ...(streaming ? { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln' } : {}), ...stored };
+    await js(`(() => { localStorage.clear(); sessionStorage.clear(); ${SEEN_WHATS_NEW}
+      for (const [k, v] of Object.entries(${JSON.stringify(all)})) localStorage.setItem(k, v); return 1; })()`);
+    await load();
+  }
+  async function load() {
+    await send('Page.navigate', { url: `${APP}/?podcast=${SHOW.podcastGuid}` });
+    await until(`location.pathname.endsWith('/view') && !!document.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]')`, 20000);
+    await until(`!localStorage.getItem('bmb:npub') || !!document.querySelector('button[aria-label^="Account"], button[aria-haspopup="menu"]')`, 10000);
+    await wait(900);
+  }
+  const row = (k) => tap(`[...document.querySelectorAll('ul > li')].find((x) => /Name item ${k}(\\D|$)/.test(x.textContent))?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]')`);
+  const plays = () => until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.2; })()`, 15000, 50);
+  const owed = () => js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).buckets)).reduce((a, b) => a + b, 0) / 1000`);
+  const pause = async () => {
+    await tap(button('/^Pause$/'));
+    await until(`${AU}?.paused === true`, 5000, 50);
+    await wait(1300); // the engine's next tick puts the balance on hold
+  };
+  /** Item `k` plays for `ms` at 10 sats a second, then a pause: over 20 sats wait. */
+  async function hear(k = 0, ms = 3200) {
+    if (!(await js(`/Name item ${k}(\\D|$)/.test(document.querySelector('${MINI_BAR}')?.innerText ?? '')`))) await row(k);
+    else await tap(button('/^Play$/'));
+    t.ok(`item ${k} plays`, await plays());
+    await wait(ms);
+    await pause();
+  }
+  /** What the wallet was asked for since `mark`: each payment's sender, once. */
+  const sent = (mark) => {
+    const by = new Map();
+    for (const { b } of legs.slice(mark)) by.set(b?.uuid, [b?.sender_name, b?.sender_id === undefined ? 'no key' : b.sender_id === pk ? 'key' : 'another key', b?.action]);
+    return [...by.values()].map((p) => p.join(', '));
+  };
+  /** A press on play sends what waits. The answer is who it says it is from. */
+  async function press() {
+    const mark = legs.length;
+    await tap(button('/^Play$/'));
+    await plays();
+    for (let i = 0; i < 24 && legs.length === mark; i++) await wait(250);
+    await wait(500);
+    const got = sent(mark);
+    await pause();
+    return got;
+  }
+  /** Both at once: listen, and read the payment of the next press. */
+  const heardAndSent = async (k = 0) => { await hear(k); return press(); };
+  /** After sats heard as Anonymous went out: what is under one sat stayed behind and hides one
+   *  payment more at the most (`drain`), and then the name is back. */
+  async function nameComesBack() {
+    const got = [await heardAndSent()];
+    if (got[0].join() === HIDDEN) got.push(await heardAndSent());
+    t.equal('…and the name and the key are back by the second payment', got.at(-1), [MINE]);
+  }
+
+  const escape = async () => {
+    for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await until(`!document.querySelector('[role="dialog"]') && !(history.state?.bmbModals ?? []).length`, 4000);
+    await wait(200);
+  };
+  const FIELD = `${DIALOG}?.querySelector('input[aria-label^="Sats per"]')`;
+  /** The per-show dialog: "≋ STREAM" in the show's menu. */
+  async function openShowDialog() {
+    await tap(`document.querySelector('button[aria-label="More for this show"]')`);
+    const TILE = `[...document.querySelectorAll('button[aria-haspopup="dialog"]')].find((b) => /STREAM/.test(b.textContent))`;
+    await until(`!!(${TILE})`, 8000);
+    await tap(TILE);
+    return until(`!!(${FIELD})`, 8000);
+  }
+  /** The wallet's Streaming screen. */
+  async function openWallet() {
+    await js('scrollTo(0, 0)');
+    const WALLET = `document.querySelector('button[aria-label="Manage Lightning wallet"], button[aria-label="Connect Lightning wallet"], button[aria-label="Wallet connecting"]')`;
+    if (!(await tap(WALLET))) {
+      await tap(`[...document.querySelectorAll('button')].find((b) => /^Sign in/.test(b.textContent.trim()))`);
+      const ROW = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /Connect wallet/.test(b.textContent))`;
+      await until(`!!(${ROW})`, 5000);
+      await tap(ROW);
+    }
+    const STREAMING = `${DIALOG}?.querySelector('[data-wallet-row="streaming"]')`;
+    const WEBLN = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
+    await until(`!!(${STREAMING}) || !!(${WEBLN})`, 8000);
+    if (!(await js(`!!(${STREAMING})`))) { await tap(WEBLN); await wait(1500); if (!(await js(`!!(${DIALOG})`))) return openWallet(); }
+    await until(`!!(${STREAMING})`, 8000);
+    await tap(STREAMING);
+    return until(`!!(${FIELD})`, 8000);
+  }
+  const chosen = () => js(`${CHOICE}?.getAttribute('data-stream-name') ?? null`);
+  const says = () => js(`(${CHOICE}?.innerText ?? '').replace(/\\s+/g, ' ')`);
+  /** The listener opens the show's dialog and presses one of the two. */
+  async function choose(label) {
+    await openShowDialog();
+    await tap(pick(label));
+    const now = await chosen();
+    await escape();
+    return now;
+  }
+  /** The boost choice, on "Nostr settings" (the same keys as the boost window). */
+  async function openNostrSettings() {
+    await js('scrollTo(0, 0)');
+    const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.getBoundingClientRect().top < 80 && b.offsetParent)`;
+    if (!(await js(`!!document.querySelector('[data-menu-row="posting"]')`))) await tap(TRIGGER);
+    await until(`!!document.querySelector('[data-menu-row="posting"]')`, 5000);
+    await tap(`document.querySelector('[data-menu-row="posting"]')`);
+    return until(`!!document.querySelector('[data-menu-screen="posting"]')`, 5000);
+  }
+  async function setBoosts(label) {
+    t.ok(`Nostr settings opens, for "${label}"`, await openNostrSettings());
+    await tap(pick(label, `document.querySelector('[data-menu-screen="posting"]')`));
+    await wait(200);
+    await escape();
+  }
+  async function shot(name) {
+    if (!SHOTS) return;
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(SHOTS, `${name}.png`), Buffer.from((r.result ?? r).data, 'base64'));
+  }
+  return {
+    t, legs, send, js, until, tap, get, open, load, hear, press, heardAndSent, nameComesBack, pause, plays, row, owed, sent, chosen, says, choose, setBoosts,
+    openShowDialog, openWallet, openNostrSettings, escape, shot, width, close: () => space.close(),
+  };
+}
+
+// -----------------------------------------------------------------------------------------------
+section(1, 'Update from "My feed": the name and the key still go out, whatever the boost choice is later', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  t.equal('the update keeps the choice, on its own key', await L.get('bmb:stream_name'), 'name');
+  t.equal('name and key', await L.heardAndSent(), [MINE]);
+  await L.setBoosts('Anonymous');
+  t.equal('the boost choice is Anonymous now', await L.get('bmb:share_nostr_as'), 'site');
+  t.equal('…and a streamed payment still has the name and the key', await L.heardAndSent(), [MINE]);
+  await L.load();
+  t.equal('…after a reload too', await L.heardAndSent(), [MINE]);
+});
+
+section(2, 'Update from "Anonymous": streamed payments stay anonymous, whatever the boost choice is later', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.anonymous });
+  t.equal('the update keeps the choice, on its own key', await L.get('bmb:stream_name'), 'anonymous');
+  t.equal('no name and no key', await L.heardAndSent(), [HIDDEN]);
+  await L.setBoosts('My feed');
+  t.equal('the boost choice is My feed now', await L.get('bmb:share_nostr_as'), 'self');
+  t.equal('…and a streamed payment is still anonymous', await L.heardAndSent(), [HIDDEN]);
+  await L.load();
+  t.equal('…after a reload too', await L.heardAndSent(), [HIDDEN]);
+});
+
+section(3, 'Update from "Don\'t post": it sent the name, and keeps it. A stored text nobody wrote: anonymous', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.off });
+  t.equal("Don't post: name and key, as before", await L.heardAndSent(), [MINE]);
+  await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:stream_name': 'x' });
+  t.equal('a choice that cannot be read: no name and no key', await L.heardAndSent(), [HIDDEN]);
+});
+
+section(4, 'The choice in the streaming section counts from the next payment, and never for a boost', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  await L.hear();
+  t.equal('Anonymous pressed, with sats that wait', await L.choose('Anonymous'), 'anonymous');
+  t.equal('the boost keys did not move', [await L.get('bmb:share_nostr'), await L.get('bmb:share_nostr_as')], ['1', 'self']);
+  t.equal('the sats that waited go out without a name', await L.press(), [HIDDEN]);
+  await L.hear();
+  t.equal('My name pressed, with sats heard as Anonymous that wait', await L.choose('My name'), 'name');
+  t.equal('those go out without a name', await L.press(), [HIDDEN]);
+  await L.nameComesBack();
+});
+
+section(5, 'Sats that wait: an old build\'s record, and a payment that the wallet refused', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  await L.hear();
+  await L.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).forEach((k) => { const r = JSON.parse(localStorage.getItem(k)); delete r.anonMsat; localStorage.setItem(k, JSON.stringify(r)); })`);
+  t.equal('a record that does not say how it was heard: no name', await L.press(), [HIDDEN]);
+  await L.nameComesBack();
+
+  await L.choose('Anonymous');
+  await L.hear();
+  await L.js('window.__refuse = true');
+  t.equal('heard as Anonymous, and refused by the wallet', await L.press(), [HIDDEN]);
+  await L.js('window.__refuse = false');
+  await L.choose('My name');
+  const again = await L.press();
+  t.ok('My name pressed before the retry: it still goes out without a name', again.length > 0 && again.every((p) => p === HIDDEN), JSON.stringify(again));
+});
+
+section(6, 'Another tab changes the choice while this one plays', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  await L.row(0);
+  await L.plays();
+  await wait(2200);
+  await L.js(`localStorage.setItem('bmb:stream_name', 'anonymous')`);
+  await wait(1300);
+  await L.js(`localStorage.setItem('bmb:stream_name', 'name')`);
+  await wait(1300);
+  await L.pause();
+  t.equal('a second of Anonymous in the middle: the whole payment has no name', await L.press(), [HIDDEN]);
+  t.equal('…and the next one has it', await L.heardAndSent(), [MINE]);
+});
+
+section(7, 'An old settings backup, and "Reset to defaults": neither touches it', async (t, L) => {
+  const backup = finalizeEvent({
+    kind: 30078, created_at: Math.floor(Date.now() / 1000) - 3600, tags: [['d', 'boostmebitch:settings']],
+    content: nip44.v2.encrypt(JSON.stringify({ railPref: 'webln', favPrivacy: 'private' }), self),
+  }, sk);
+  relay.events.set(backup.id, backup);
+  await L.open({ ...SIGNED_IN, ...OLD.anonymous, 'bmb:rail_pref': 'nwc' });
+  t.ok('the backup is restored here', await L.until(`localStorage.getItem('bmb:fav_privacy:${npub}') === 'private'`, 15000), String(await L.get(`bmb:fav_privacy:${npub}`)));
+  t.equal('…and the choice stays', await L.get('bmb:stream_name'), 'anonymous');
+  await L.openNostrSettings();
+  const RESET = `[...(document.querySelector('[data-menu-screen="posting"]')?.querySelectorAll('button') ?? [])].find((b) => /reset/i.test(b.textContent))`;
+  t.ok('Reset is there', await L.js(`!!(${RESET})`));
+  await L.tap(RESET);
+  await wait(400);
+  // It may ask first.
+  await L.tap(`[...(document.querySelector('[data-menu-screen="posting"]')?.querySelectorAll('button') ?? [])].find((b) => /^(yes|reset now|confirm)/i.test(b.textContent.trim()))`);
+  t.ok('boosts are back on My feed', await L.until(`localStorage.getItem('bmb:share_nostr_as') === 'self'`, 3000), String(await L.get('bmb:share_nostr_as')));
+  t.equal('…and streamed payments stay Anonymous', await L.get('bmb:stream_name'), 'anonymous');
+  await L.escape();
+  t.equal('a payment says so', await L.heardAndSent(), [HIDDEN]);
+});
+
+section(8, 'Signed out: never a key', async (t, L) => {
+  await L.open({ 'bmb:sender_name:guest': 'Guest Test' });
+  t.equal('the name from the boost window', await L.heardAndSent(), ['Guest Test, no key, stream']);
+  t.equal('nobody made a choice, so none is stored', await L.get('bmb:stream_name'), null);
+  await L.openShowDialog();
+  t.ok('the words say that there is no key', /signed out, so no Nostr key/.test(await L.says()), await L.says());
+  await L.escape();
+  await L.choose('Anonymous');
+  t.equal('Anonymous: no name either', await L.heardAndSent(), [HIDDEN]);
+  await L.open({ 'bmb:sender_name:guest': 'Guest Test', ...OLD.anonymous });
+  t.equal('Anonymous from an old build, signed out: it stays', await L.heardAndSent(), [HIDDEN]);
+});
+
+section(9, 'Per track: one second of the song as Anonymous hides its payment', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:stream_mode': 'track', 'bmb:stream_amount': '100', 'bmb:stream_name': 'anonymous' });
+  await L.row(1);
+  t.ok('the song plays', await L.plays());
+  await wait(3000);
+  await L.choose('My name');
+  t.ok('…its fixed sum is earned after 30 s', await L.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).buckets).includes(100000))`, 45000));
+  await L.pause();
+  t.equal('100 sats for the song, without a name', [await L.owed(), await L.press()], [100, [HIDDEN]]);
+});
+
+section(10, 'The control: both places, both states, at 390 px', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  const measure = () => L.js(`(() => { const d = ${DIALOG}, c = ${CHOICE}; if (!c) return null; const de = document.documentElement;
+    return { page: de.scrollWidth - de.clientWidth, card: d.scrollWidth - d.clientWidth,
+      small: [...c.querySelectorAll('button')].filter((b) => { const r = b.getBoundingClientRect(); return r.height < 44 || r.width < 44; }).map((b) => b.textContent) }; })()`);
+  for (const [where, open] of [['the show\'s dialog', L.openShowDialog], ['the wallet\'s Streaming screen', L.openWallet]]) {
+    t.ok(`${where} opens`, await open());
+    await L.js(`${CHOICE}?.scrollIntoView({ block: 'center' })`);
+    t.equal(`${where}: My name is pressed`, await L.js(`[...${CHOICE}.querySelectorAll('button')].map((b) => b.textContent + ':' + b.getAttribute('aria-pressed'))`), ['My name:true', 'Anonymous:false']);
+    t.ok('…the words are about the payment, the name and the key', /Name on streamed payments/i.test(await L.says()) && /Each payment shows your name and Nostr key, except for time heard as Anonymous/.test(await L.says()), await L.says());
+    t.equal('…no overflow, and each button is 44 px or more', await measure(), { page: 0, card: 0, small: [] });
+    await L.tap(pick('Anonymous'));
+    await wait(200);
+    t.ok('Anonymous: the words name what the payment says', (await L.says()).includes(`Each payment says “${ANON}”: no name, no Nostr key.`), await L.says());
+    t.equal('…no overflow either', await measure(), { page: 0, card: 0, small: [] });
+    t.ok('…and they never speak of a post or a feed', !/\b(post|posted|posts|feed)\b/i.test(await L.says()), await L.says());
+    await L.tap(pick('My name'));
+    await L.escape();
+  }
+  // Streaming off: the choice shows, as the rate does.
+  await L.js(`localStorage.setItem('bmb:stream_on', '0')`);
+  await L.load();
+  await L.openWallet();
+  t.equal('streaming off: the choice shows, like the rate', await L.chosen(), 'name');
+});
+
+section(11, 'A first visit stores no choice, or "What\'s new" would greet it (`hasPastUse`)', async (t, L) => {
+  await L.open({}, { streaming: false });
+  await wait(3000);
+  const kept = await L.js(`Object.keys(localStorage).filter((k) => /^bmb:(stream|share)/.test(k))`);
+  t.equal('nothing about streaming or sharing is stored', kept, []);
+});
+
+section(12, 'A boost, while streamed payments are anonymous, still says who sent it', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  await L.choose('Anonymous');
+  await L.setBoosts("Don't post");
+  await L.tap(`document.querySelector('button[aria-label^="Boost this episode"]')`);
+  const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send [\\d,]+ sats?$/i.test(b.textContent.trim()))`;
+  t.ok('the boost window opens', await L.until(`!!(${SEND})`, 15000));
+  await L.js(`(() => { const f = ${DIALOG}.querySelector('input[inputmode="numeric"]'); f.focus(); f.select(); })()`);
+  await L.send('Input.insertText', { text: '100' });
+  t.ok('SEND 100 SATS is ready', await L.until(`/100/.test(${SEND}?.textContent ?? '') && !(${SEND}).disabled`, 15000), await L.js(`(${DIALOG}?.innerText ?? 'no dialog').replace(/\\s+/g, ' ')`));
+  const mark = L.legs.length;
+  await L.tap(SEND);
+  for (let i = 0; i < 40 && L.legs.length === mark; i++) await wait(250);
+  await wait(600);
+  t.equal('a boost has the name and the key: the streaming choice does not reach it', [...new Set(L.sent(mark))], ['Chad Test, key, boost']);
+});
+
+async function pictures(L) {
+  for (const [w, h, name] of [[390, 844, 'phone'], [1280, 800, 'desktop']]) {
+    await L.width(w, h);
+    for (const [state, stored] of [['name', { ...OLD.mine, 'bmb:stream_name': 'name' }], ['anonymous', { ...OLD.mine, 'bmb:stream_name': 'anonymous' }]]) {
+      await L.open({ ...SIGNED_IN, ...stored, 'bmb:stream_rate': '10' });
+      await L.openWallet(); await wait(600);
+      await L.shot(`${name}-wallet-${state}`);
+      await L.escape(); await L.escape();
+      await L.openShowDialog(); await wait(600);
+      await L.shot(`${name}-show-${state}`);
+      await L.escape();
+      if (SHOTS_ONLY) break; // a build without the choice looks the same in both states
+    }
+  }
+}
+if (SHOTS_ONLY) { sections.length = 0; }
+if (SHOTS) sections.push({ n: 13, name: 'Pictures', run: (_t, L) => pictures(L) });
+
+// The two long ones first, so that the last minute is not one section alone.
+sections.sort((a, b) => [9, 4].indexOf(b.n) - [9, 4].indexOf(a.n));
+// -----------------------------------------------------------------------------------------------
+const all = checker();
+let fails = 0;
+await Promise.all(Array.from({ length: Math.max(1, SIDE) }, async () => {
+  for (let s = sections.shift(); s; s = sections.shift()) {
+    const lines = [];
+    const t = checker((l) => lines.push(l));
+    const from = Date.now();
+    try {
+      const L = await listener(t);
+      await s.run(t, L);
+      await L.close();
+    } catch (e) { t.fail('the section ran to its end', e.stack); }
+    fails += t.fails;
+    console.log(`\n${s.n}. ${s.name} (${Math.round((Date.now() - from) / 1000)} s)\n${lines.join('\n')}`);
+  }
+}));
+all.equal('no exception in the page', pageErrors, []);
+fails += all.fails;
+console.log(fails ? `\n${fails} stream-name check(s) FAILED.` : '\nAll stream-name checks passed.');
+host.closeAllConnections();
+host.close();
+await exit(fails ? 1 : 0);

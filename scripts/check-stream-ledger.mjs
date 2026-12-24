@@ -58,6 +58,8 @@ import {
   balanceWaits,
   mergeBalances,
   parseStreamBalance,
+  hideWaiting,
+  readStreamName,
   STREAM_OWNER_SILENT_MS,
   allocationTrackBucket,
   clearCreditedRun,
@@ -1403,6 +1405,95 @@ console.log('\nparseStreamBalance — a record from the disk becomes a payment, 
   ]) check(`${why}: no balance`, read(o), null);
   check('text that is not JSON: no balance', parseStreamBalance('{'), null);
   check('no record: no balance', parseStreamBalance(null), null);
+}
+
+// ---------------------------------------------------------------------------
+// The name on a streamed payment (`bmb:stream_name`, Chad, 2026-12-23): the streaming
+// section's own choice, and never a name for time that was heard as Anonymous.
+//
+// `before()` is the code before it: the boost choice of NOW decides, for all the sats.
+// ---------------------------------------------------------------------------
+
+console.log('\nreadStreamName — each device keeps what its payments did; after that the boost choice does nothing');
+{
+  /** The old `streamingIsAnonymous()`, on the raw keys. */
+  const before = (share, as) => share !== '0' && as === 'site';
+  const VECTORS = [
+    { why: 'nothing stored = My feed: the name', raw: [null, null], want: 'name' },
+    { why: 'My feed: the name', raw: ['1', 'self'], want: 'name' },
+    { why: 'Anonymous: Anonymous', raw: ['1', 'site'], want: 'anonymous' },
+    { why: 'Anonymous, and the share key was never written', raw: [null, 'site'], want: 'anonymous' },
+    { why: "Don't post sent the name, and keeps it", raw: ['0', null], want: 'name' },
+    { why: '…also over an earlier Anonymous: the name is what went out', raw: ['0', 'site'], want: 'name' },
+    { why: 'a text that no build wrote is not clear: Anonymous', raw: ['1', 'x'], want: 'anonymous', unclear: true },
+  ];
+  for (const v of VECTORS) {
+    check(v.why, readStreamName(null, ...v.raw), v.want);
+    if ((before(...v.raw) === (v.want === 'anonymous')) !== !v.unclear) { console.error(`  FAIL the old rule and this vector disagree about what it proves: ${v.why}`); failures++; }
+  }
+  for (const { raw } of VECTORS) {
+    check(`stored, the boost choice (${raw.join()}) changes neither`, [readStreamName('name', ...raw), readStreamName('anonymous', ...raw)].join(), 'name,anonymous');
+  }
+  check('a stored text that no build wrote: Anonymous', ['', 'self', 'NAME'].map((s) => readStreamName(s, '1', 'self')).join(), 'anonymous,anonymous,anonymous');
+}
+
+console.log('\nanonMsat — time heard as Anonymous never carries a name');
+{
+  const hear = (l, { from, seconds, anonymous, ratePerMin = 60, allocation }) => {
+    for (let s = from + 1; s <= from + seconds; s++) l = accrue(l, { nowMs: T0 + s * 1000, positionSec: s, playing: true, ratePerMin, allocation, anonymous });
+    return l;
+  };
+  const force = (l, n = 1) => settleBatch(l, { nowMs: T0, force: true, recipientCountFor: () => n });
+  const hidden = ({ runs }) => runs.map((r) => `${r.bucket}=${r.sats}:${r.anonMsat > 0}`).join();
+
+  // 60 sats a minute = 1 sat a second.
+  const named = hear(createLedger('k', T0), { from: 0, seconds: 30, anonymous: false });
+  check('heard with the name: nothing is marked', hidden(force(named)), '=30:false');
+  const mixed = hear(hear(createLedger('k', T0), { from: 0, seconds: 20, anonymous: true }), { from: 20, seconds: 30, anonymous: false });
+  check('20 s as Anonymous, then 30 s with the name: one payment, marked', hidden(force(mixed)), '=50:true');
+  checkClose('…and it knows how much of it', force(mixed).runs[0].anonMsat, 20_000);
+  const after = hear(force(mixed).nextLedger, { from: 50, seconds: 20, anonymous: false });
+  check('the payment after that one is not marked', hidden(force(after)), '=20:false');
+  const other = hear(hear(createLedger('k', T0), { from: 0, seconds: 30, anonymous: false }), { from: 30, seconds: 5, anonymous: true });
+  check('the name first, then Anonymous: marked too', hidden(force(other)), '=35:true');
+
+  // The host bucket keeps what is under one sat. Heard as Anonymous, it stays marked.
+  const dust = { ...createLedger('k', T0), buckets: { [HOST_BUCKET]: 20_400 }, anonMsat: { [HOST_BUCKET]: 20_400 } };
+  checkClose('0.4 sat stays behind, and it stays marked', force(dust).nextLedger.anonMsat[HOST_BUCKET], 400);
+  const mostlyNamed = { ...createLedger('k', T0), buckets: { [HOST_BUCKET]: 20_400 }, anonMsat: { [HOST_BUCKET]: 5_000 } };
+  check('…but the marked part leaves FIRST, so what stays of a mixed bucket is the named part', force(mostlyNamed).nextLedger.anonMsat[HOST_BUCKET], undefined);
+  const small = { ...createLedger('k', T0), buckets: { [HOST_BUCKET]: 5_000 }, anonMsat: { [HOST_BUCKET]: 5_000 } };
+  check('under the floor nothing goes out, and nothing loses its mark', JSON.stringify([force(small).runs, force(small).nextLedger.anonMsat]), '[[],{"":5000}]');
+
+  // A song and the show each keep their own mark.
+  const split = [{ bucket: 't:1', fraction: 0.5 }, { bucket: HOST_BUCKET, fraction: 0.5 }];
+  const show = hear(hear(createLedger('k', T0), { from: 0, seconds: 40, anonymous: true, allocation: split }), { from: 40, seconds: 40, anonymous: false, allocation: [{ bucket: 't:2', fraction: 1 }] });
+  check('a song heard with the name is not marked by the song before it', hidden(force(show)), '=20:true,t:1=20:true,t:2=40:false');
+
+  // Per-track: one fixed sum for 30 s, so one second of them as Anonymous marks it.
+  const credit = (anonymous) => creditFixed(createLedger('k', T0), { msat: 100_000, allocation: [{ bucket: 't:1', fraction: 0.9 }, { bucket: HOST_BUCKET, fraction: 0.1 }], bucket: 't:1', nowMs: T0, anonymous });
+  check('per track, Anonymous: the song and the show\'s part are marked', hidden(force(credit(true))), '=10:true,t:1=90:true');
+  check('per track, with the name: neither is', hidden(force(credit(false))), '=10:false,t:1=90:false');
+  check('per track, Anonymous pressed after the credit: the song that waits is marked, another one is not',
+    hidden(force(hideWaiting({ ...credit(false), buckets: { ...credit(false).buckets, 't:2': 50_000 } }, [{ bucket: 't:1', fraction: 0.9 }, { bucket: HOST_BUCKET, fraction: 0.1 }]))), '=10:true,t:1=90:true,t:2=50:false');
+  check('…and a song that has nothing waiting gets no mark for later', JSON.stringify(hideWaiting(createLedger('k', T0), [{ bucket: 't:1', fraction: 1 }]).anonMsat), '{}');
+  let run = advanceTrackRun(undefined, 't:1', 1000, true);
+  run = advanceTrackRun(run, 't:1', 1000, true);
+  run = advanceTrackRun(run, 't:1', 29_000, false);
+  check('a run that began as Anonymous stays so', [run.playedMs, run.anonymous].join(), '30000,true');
+  check('…and the next song starts clean', advanceTrackRun(run, 't:2', 1000, false).anonymous, undefined);
+  check('a paused second marks nothing', advanceTrackRun(advanceTrackRun(undefined, 't:1', 0, false), 't:1', 0, true).anonymous, undefined);
+
+  const rec = (o, savedMs) => ({ ...createLedger('k', T0), savedMs, ...o });
+  const both = mergeBalances([rec({ buckets: { [HOST_BUCKET]: 9_000 }, anonMsat: { [HOST_BUCKET]: 9_000 } }, 1), rec({ buckets: { [HOST_BUCKET]: 8_000 } }, 2)]);
+  check('two records as one: the mark comes along, whichever is newer', hidden(force(both)), '=17:true');
+
+  const read = (o) => parseStreamBalance(JSON.stringify({ ...createLedger('k', T0), buckets: { [HOST_BUCKET]: 25_000, 't:1': 11_000 }, ...o }))?.anonMsat;
+  check('the disk keeps it', JSON.stringify(read({ anonMsat: { 't:1': 4_000 } })), '{"t:1":4000}');
+  check('…also that none of it was', JSON.stringify(read({ anonMsat: {} })), '{}');
+  for (const [why, anonMsat] of [['a record of an older build, which did not keep it', undefined], ['a text', 'x'], ['a negative part', { '': -1 }], ['a part that is text', { '': '5' }], ['null', null]]) {
+    check(`${why}: not clear, so all of it is Anonymous, and no sat is lost`, JSON.stringify(read({ anonMsat })), '{"":25000,"t:1":11000}');
+  }
 }
 
 // ---------------------------------------------------------------------------
