@@ -1581,6 +1581,19 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   const asked = tickBody.indexOf('ledger = stillOurs(ledger)');
   check('a tick asks "is the record still ours" before it takes or sends anything',
     asked > 0 && asked < tickBody.indexOf('claim(') && asked < tickBody.indexOf('sweep(') && asked < tickBody.indexOf('maybeSettle('), true);
+  // Whose name a payment carries. The ledger marks the sats (pinned above); these are the lines
+  // that read the mark. Lose one and a name goes out in silence. Behaviour: `e2e:streamname`.
+  check('a payment has no name if the choice is Anonymous OR any of its sats were heard so',
+    /const anonymous = streamingIsAnonymous\(\) \|\| run\.anonMsat > 0;/.test(engine)
+      && /boostagram: buildBoostagram\(c, bucket, sats, atPositionSec, anonymous\),/.test(engine), true);
+  check('…and a payment without a name gets no receipt, which its key would sign',
+    [engine.match(/if \(!anonymous\) maybePublishReceipt\(/g)?.length, engine.match(/^(?!function).*\bmaybePublishReceipt\(/gm)?.length].join(), '1,1');
+  check('the choice is streaming\'s own, never the boost modal\'s',
+    /function streamingIsAnonymous\(\): boolean \{\s*return storage\.streamName\.get\(\) === 'anonymous';\s*\}/.test(engine), true);
+  // Three refusals, none of which repeats another: "Don't post", boost "Anonymous", and
+  // streaming "Anonymous".
+  check('a receipt asks both choices: all three terms stay',
+    /function streamingMayPublish\(\): boolean \{\s*return storage\.shareNostr\.get\(\) && storage\.shareNostrAs\.get\(\) !== 'site' && !streamingIsAnonymous\(\);\s*\}/.test(engine), true);
   // A start that a LINK made is no press: a press lets out the waiting sats of every item.
   check('a start by a link or by a refresh is not a press',
     /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);

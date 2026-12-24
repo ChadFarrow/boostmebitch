@@ -287,7 +287,7 @@ async function listener(t, n) {
     writeFileSync(join(SHOTS, `${name}.png`), Buffer.from((r.result ?? r).data, 'base64'));
   }
   return {
-    t, legs, signed, send, js, until, tap, get, open, load, hear, press, heardAndSent, nameComesBack, pause, plays, row, owed, sent, chosen, says, choose, setBoosts,
+    t, space, legs, signed, send, js, until, tap, get, open, load, hear, press, heardAndSent, nameComesBack, pause, plays, row, owed, sent, chosen, says, choose, setBoosts,
     openShowDialog, openWallet, openNostrSettings, escape, shot, width, close: () => space.close(),
   };
 }
@@ -313,6 +313,19 @@ section(2, 'Update from "Anonymous": streamed payments stay anonymous, whatever 
   t.equal('…and a streamed payment is still anonymous', await L.heardAndSent(), [HIDDEN]);
   await L.load();
   t.equal('…after a reload too', await L.heardAndSent(), [HIDDEN]);
+
+  // A store too full for the new key. The boost choice must not reach the disk alone: at the
+  // next load the old pair of keys is all that says Anonymous.
+  await L.open({ ...SIGNED_IN, ...OLD.anonymous });
+  await L.js(`(() => { localStorage.removeItem('bmb:stream_name'); const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) { if (k === 'bmb:stream_name') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()`);
+  await L.setBoosts('My feed');
+  t.equal('full store: the choice is not on the disk, and the boost keys there did not move', [await L.get('bmb:stream_name'), await L.get('bmb:share_nostr'), await L.get('bmb:share_nostr_as')], [null, '1', 'site']);
+  await L.openNostrSettings();
+  t.equal('…the boost choice counts until the reload', await L.js(`${pick('My feed', `document.querySelector('[data-menu-screen="posting"]')`)}?.getAttribute('aria-pressed') ?? null`), 'true');
+  await L.escape();
+  await L.load();
+  t.equal('…and after it a streamed payment is still anonymous', await L.heardAndSent(), [HIDDEN]);
 });
 
 section(3, 'Update from "Don\'t post": it sent the name, and keeps it. A stored text nobody wrote: anonymous', async (t, L) => {
@@ -363,6 +376,14 @@ section(6, 'Another tab changes the choice while this one plays', async (t, L) =
   await L.pause();
   t.equal('a second of Anonymous in the middle: the whole payment has no name', await L.press(), [HIDDEN]);
   t.equal('…and the next one has it', await L.heardAndSent(), [MINE]);
+  // The engine reads the disk, so an open screen must not go on saying the old choice.
+  await L.openShowDialog();
+  t.equal('the open dialog says My name', await L.chosen(), 'name');
+  const other = await L.space.openTab();
+  await other.send('Page.navigate', { url: `${APP}/llms.txt` });
+  await other.until(`document.readyState === 'complete' && location.pathname === '/llms.txt'`);
+  await other.js(`localStorage.setItem('bmb:stream_name', 'anonymous')`);
+  t.ok('…and follows another tab', await L.until(`${CHOICE}?.getAttribute('data-stream-name') === 'anonymous'`, 3000), String(await L.chosen()));
 });
 
 section(7, 'An old settings backup, and "Reset to defaults": neither touches it', async (t, L) => {
@@ -392,12 +413,17 @@ section(8, 'Signed out: never a key', async (t, L) => {
   t.equal('the name from the boost window', await L.heardAndSent(), ['Guest Test, no key, stream']);
   t.equal('nobody made a choice, so none is stored', await L.get('bmb:stream_name'), null);
   await L.openShowDialog();
-  t.ok('the words say that there is no key', /signed out, so no Nostr key/.test(await L.says()), await L.says());
+  t.ok('the words say that there is no key, and which name', (await L.says()).includes('signed out, so each payment shows no Nostr key, only the name from your boosts: “Guest Test”'), await L.says());
   await L.escape();
   await L.choose('Anonymous');
   t.equal('Anonymous: no name either', await L.heardAndSent(), [HIDDEN]);
   await L.open({ 'bmb:sender_name:guest': 'Guest Test', ...OLD.anonymous });
   t.equal('Anonymous from an old build, signed out: it stays', await L.heardAndSent(), [HIDDEN]);
+  await L.open({});
+  await L.openShowDialog();
+  t.ok('no name typed yet: the words give the name that goes out', (await L.says()).includes(`only the name from your boosts: “${ANON}”`), await L.says());
+  await L.escape();
+  t.equal('…and it is that one', await L.heardAndSent(), [HIDDEN]);
 });
 
 section(9, 'Per track: one second of the song as Anonymous hides its payment', async (t, L) => {
@@ -411,6 +437,18 @@ section(9, 'Per track: one second of the song as Anonymous hides its payment', a
   t.equal('100 sats for the song, without a name', [await L.owed(), await L.press()], [100, [HIDDEN]]);
 });
 
+section(15, 'Per track: Anonymous pressed after the song earned its sum hides it too', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:stream_mode': 'track', 'bmb:stream_amount': '100' });
+  await L.row(1);
+  t.ok('the song plays', await L.plays());
+  t.ok('…its fixed sum is earned after 30 s', await L.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).buckets).includes(100000))`, 45000));
+  await L.choose('Anonymous');
+  await wait(2200);
+  await L.choose('My name');
+  await L.pause();
+  t.equal('100 sats for the song, without a name', [await L.owed(), await L.press()], [100, [HIDDEN]]);
+});
+
 section(10, 'The control: both places, both states, at 390 px', async (t, L) => {
   await L.open({ ...SIGNED_IN, ...OLD.mine });
   const measure = () => L.js(`(() => { const d = ${DIALOG}, c = ${CHOICE}; if (!c) return null; const de = document.documentElement;
@@ -420,7 +458,7 @@ section(10, 'The control: both places, both states, at 390 px', async (t, L) => 
     t.ok(`${where} opens`, await open());
     await L.js(`${CHOICE}?.scrollIntoView({ block: 'center' })`);
     t.equal(`${where}: My name is pressed`, await L.js(`[...${CHOICE}.querySelectorAll('button')].map((b) => b.textContent + ':' + b.getAttribute('aria-pressed'))`), ['My name:true', 'Anonymous:false']);
-    t.ok('…the words are about the payment, the name and the key', /Name on streamed payments/i.test(await L.says()) && /Each payment shows your name and Nostr key, except for time heard as Anonymous/.test(await L.says()), await L.says());
+    t.ok('…the words are about the payment, the name and the key', /Name on streamed payments/i.test(await L.says()) && (await L.says()).includes('Each payment shows your name and Nostr key. If part of it is for time on Anonymous, it shows neither.'), await L.says());
     t.equal('…no overflow, and each button is 44 px or more', await measure(), { page: 0, card: 0, small: [] });
     await L.tap(pick('Anonymous'));
     await wait(200);
@@ -483,6 +521,8 @@ if (process.env.RECEIPTS === '1') section(13, 'A receipt is signed for a payment
   await L.nameComesBack();
   await L.setBoosts("Don't post");
   t.equal('"Don\'t post" for boosts: the name stays on the payment, and no receipt', await receipts(L.heardAndSent), [MINE, '0 receipt']);
+  await L.setBoosts('Anonymous');
+  t.equal('Anonymous for boosts: the same', await receipts(L.heardAndSent), [MINE, '0 receipt']);
 });
 
 async function pictures(L) {
@@ -503,8 +543,9 @@ async function pictures(L) {
 if (SHOTS_ONLY) { sections.length = 0; }
 if (SHOTS) sections.push({ n: 14, name: 'Pictures', run: (_t, L) => pictures(L) });
 
-// The two long ones first, so that the last minute is not one section alone.
-sections.sort((a, b) => [9, 4].indexOf(b.n) - [9, 4].indexOf(a.n));
+// The long ones first, so that the last minute is not one section alone.
+const LONG = [4, 15, 9];
+sections.sort((a, b) => LONG.indexOf(b.n) - LONG.indexOf(a.n));
 // -----------------------------------------------------------------------------------------------
 const all = checker();
 let fails = 0;

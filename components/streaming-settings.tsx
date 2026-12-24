@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import type { Podcast } from '@/lib/types';
-import { BRAND } from '@/lib/brand';
+import { BRAND, resolveSenderName } from '@/lib/brand';
 import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
 import {
@@ -430,7 +430,8 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
         <p className="text-[11px] text-nostr mt-2">
           Nothing is published while streamed payments are set to Anonymous. The
           receipt is signed by your key, so there is no anonymous version of it
-          to send.
+          to send. To change it, open your wallet’s Streaming screen: “Name on
+          streamed payments”.
         </p>
       )}
       {!landed && (
@@ -469,8 +470,8 @@ function StreamNameChoice() {
   const says = name === 'anonymous'
     ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.`
     : signedIn
-      ? 'Each payment shows your name and Nostr key, except for time heard as Anonymous.'
-      : 'Each payment shows the name from your boosts, except for time heard as Anonymous. You are signed out, so no Nostr key.';
+      ? 'Each payment shows your name and Nostr key. If part of it is for time on Anonymous, it shows neither.'
+      : `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${resolveSenderName(storage.senderName.get(null) ?? '', false)}”. If part of it is for time on Anonymous, it shows no name.`;
   return (
     <div className="mt-4" data-stream-name={name}>
       <p id="stream-name-label" className="text-[11px] uppercase tracking-widest text-muted mb-2">Name on streamed payments</p>
@@ -489,7 +490,7 @@ function StreamNameChoice() {
           </button>
         ))}
       </div>
-      <p className="text-[11px] text-muted mt-2">
+      <p className="text-[11px] text-muted mt-2 break-words">
         {says} For every show. Boosts have their own choice.
       </p>
       {ephemeral && (

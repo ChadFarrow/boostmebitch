@@ -1036,21 +1036,20 @@ function streamingIsAnonymous(): boolean {
 /**
  * May a playback receipt or summary be published under the user's own key?
  *
- * **This is NOT `!streamingIsAnonymous()`, and reusing that predicate here is a
- * privacy inversion.** `streamingIsAnonymous` answers a question about
- * ATTRIBUTION — does `sender_id` ride along — and it is written the way
- * `useSharePicker` writes it, so it is true only for the specific pair
- * (`shareNostr` on, posting as the site). "Don't post" writes `shareNostr =
- * false` and leaves `shareNostrAs` alone, which makes `streamingIsAnonymous`
- * FALSE — so gating a publish on its negation starts publishing signed, public,
- * timestamped records for the user who just chose to publish less, and takes the
- * on-screen notice explaining the suppression away at the same moment.
+ * **This is NOT `!streamingIsAnonymous()`: all three terms are needed, and none repeats
+ * another.** `streamingIsAnonymous` answers a question about ATTRIBUTION — does `sender_id`
+ * ride along on the payment — and it reads streaming's own choice and nothing else. The
+ * publish question is wider: the user must be posting to Nostr at all, and AS THEMSELVES.
  *
- * The publish question is its own: the user must be posting to Nostr at all, and
- * posting AS THEMSELVES. Both other choices refuse.
+ *  - `shareNostr`: "Don't post", in the boost modal. Without this term, signed, public,
+ *    timestamped records go out for the user who chose to publish less, and the on-screen
+ *    notice explaining the suppression goes away at the same moment.
+ *  - `shareNostrAs !== 'site'`: "Anonymous", in the boost modal. That listener can have "My
+ *    name" on streamed payments, so `streamingIsAnonymous` says nothing about them.
+ *  - `!streamingIsAnonymous()`: "Anonymous", in the streaming section. A receipt is signed,
+ *    so the signature is the name that such a payment does not carry.
  *
- * And it asks the streaming choice TOO: a receipt is signed, so the signature is the name
- * that an Anonymous payment does not carry. `receiptsWithheld` mirrors this.
+ * `receiptsWithheld` mirrors this.
  */
 function streamingMayPublish(): boolean {
   return storage.shareNostr.get() && storage.shareNostrAs.get() !== 'site' && !streamingIsAnonymous();

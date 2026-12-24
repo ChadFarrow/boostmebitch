@@ -69,7 +69,15 @@ export const subscribeStreamRate = streamRateObservable.subscribe;
 // Not `streamRateObservable`: a rate change is the user's "try again", so the engine drops
 // its give-up state on it (`onRateChange`). A choice about the name must not start a payment.
 const streamNameObservable = createObservable();
-export const subscribeStreamName = streamNameObservable.subscribe;
+/** This tab, and another tab (the `storage` event): the engine reads the disk, so a screen that
+ *  stays open must not say Anonymous while the payments carry the name. */
+export const subscribeStreamName = (fn: () => void): (() => void) => {
+  const off = streamNameObservable.subscribe(fn);
+  if (typeof window === 'undefined') return off;
+  const onStorage = (e: StorageEvent) => { if (e.key === KEYS.streamName || e.key === null) fn(); };
+  window.addEventListener('storage', onStorage);
+  return () => { off(); window.removeEventListener('storage', onStorage); };
+};
 
 /** The community-playlist maker's saved draft (`storage.playlistDraft`). */
 export interface PlaylistDraftCache {
@@ -977,6 +985,23 @@ function keepStreamName() {
   if (safeGet(KEYS.streamName) === null) safeSet(KEYS.streamName, streamNameNow());
 }
 
+/**
+ * The one way to write a boost share key.
+ *
+ * On a store too full for `bmb:stream_name`, a kept "Anonymous" lives in memory only, and the
+ * two boost keys on disk are all that says so after a reload. The new boost choice then stays
+ * in memory with it: on disk alone it would put the name back on streamed payments.
+ */
+function setBoostShare(key: string, value: string): boolean {
+  keepStreamName();
+  const kept = streamNameNow();
+  if (kept === 'anonymous' && isMemoryOnly(KEYS.streamName) && !safeSet(KEYS.streamName, kept)) {
+    memoryMirror.set(key, value);
+    return false;
+  }
+  return safeSet(key, value);
+}
+
 const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);
 
 export const storage = {
@@ -1857,10 +1882,7 @@ export const storage = {
    */
   shareNostr: {
     get: (): boolean => safeGet(KEYS.shareNostr) !== '0',
-    set: (v: boolean) => {
-      keepStreamName();
-      return safeSet(KEYS.shareNostr, v ? '1' : '0');
-    },
+    set: (v: boolean) => setBoostShare(KEYS.shareNostr, v ? '1' : '0'),
   },
 
   /**
@@ -1871,10 +1893,7 @@ export const storage = {
    */
   shareNostrAs: {
     get: (): ShareNostrAs => (safeGet(KEYS.shareNostrAs) === 'site' ? 'site' : 'self'),
-    set: (v: ShareNostrAs) => {
-      keepStreamName();
-      return safeSet(KEYS.shareNostrAs, v);
-    },
+    set: (v: ShareNostrAs) => setBoostShare(KEYS.shareNostrAs, v),
   },
 
   /**
