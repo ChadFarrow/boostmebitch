@@ -25,6 +25,10 @@ import type { Episode } from './types';
 // characters most of them need (`lib/playback-log-line.ts`), and the route
 // re-checks every line.
 //
+// COLD START LINES: `cold` and `cold.sound` (`components/player/use-cold-start.ts`): the kind
+// of item and of list, whole seconds (its place, the age of that place), seconds from the
+// load and from the press, the number of presses, and `held` (a live show stayed out).
+//
 // PAYMENT LINES share the ring (Chad, 2026-11-20: two reports of failed boosts
 // that carried no payment trace, when the cause was a node that had stopped
 // answering). `pay.run` per `sendBoost` run, `pay.leg` per leg that did NOT
@@ -136,8 +140,17 @@ export function watchMediaElement(el: HTMLMediaElement, tag: 'a' | 'v'): () => v
 let loadLogged = false;
 
 /**
- * Logs the page's own lifecycle: the load (and whether the browser DISCARDED
- * the page before it — Chromium's `document.wasDiscarded`), visibility,
+ * The service worker marks a page that it opened from its cache
+ * (app/sw.js/route.ts). Read as this module loads, before React draws: when
+ * React draws a page again it drops the mark, and the log then said `network`.
+ */
+const OPENED_FROM = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-from-cache')
+  ? 'saved' : 'network';
+
+/**
+ * Logs the page's own lifecycle: the load (whether the browser DISCARDED the
+ * page before it — Chromium's `document.wasDiscarded` — and whether this one is
+ * the network's or the saved one, and after how many ms), visibility,
  * `pagehide`, `freeze`/`resume`, and the network. Returns the cleanup.
  *
  * The `load` line is written once per document, so a Fast Refresh re-running
@@ -153,6 +166,10 @@ export function startPlaybackLog(): () => void {
       nav: nav?.type,
       discarded: (document as Document & { wasDiscarded?: boolean }).wasDiscarded,
       vis: document.visibilityState,
+      // Where the page came from, and the ms from the start to its first byte.
+      from: OPENED_FROM,
+      // WebKit gives 0 for the first byte of a page from the worker.
+      ms: nav && Math.round(nav.responseStart || nav.responseEnd),
     });
   }
   const onVis = () => logPlayback('vis', { state: document.visibilityState });

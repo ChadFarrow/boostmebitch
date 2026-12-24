@@ -125,6 +125,7 @@ import {
   trimForQueue,
   readLiveRefresh,
   LIVE_REFRESH_WINDOW_MS,
+  LIVE_LAST_WINDOW_MS,
   linkStartSec,
   isMomentLink,
   packPlayList,
@@ -1188,6 +1189,12 @@ section('A refresh brings back the LIVE item in this tab (readLiveRefresh)');
   v('null: nothing', [null, NOW], null, { alsoNaive: true });
   v('an array: nothing', [[rec()], NOW], null);
   compare('the window is the chat hold: 5 minutes', LIVE_REFRESH_WINDOW_MS, 300_000);
+  // A COLD START reads the same record with its own window (`bmb:live_last`).
+  const last = (at) => !!readLiveRefresh(rec({ at }), NOW, LIVE_LAST_WINDOW_MS);
+  compare('a cold start two hours later: the live show is asked for', last(NOW - 2 * 3_600_000), true);
+  compare('...and a refresh of a tab two hours later is not', real(rec({ at: NOW - 2 * 3_600_000 }), NOW), null);
+  compare('a cold start the next day: nothing', last(NOW - 24 * 3_600_000), false);
+  compare('a cold start with a time in the future: nothing', last(NOW + 60_000), false);
 
   for (const x of vv) compare(x.label, real(...x.args), x.expect);
   const invoke = (impl, x) => {
