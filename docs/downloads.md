@@ -304,8 +304,13 @@ Hits 164 is a 7.5 GB mp4 beside a 235 MB MP3, and nobody presses DOWNLOAD for th
 audio file the video itself is saved, as before, and its picture plays from the device.
 
 - **The key, the size on the button, the room check and the request are all of that one file**
-  (`keyFor`, `sizeHint`, `recordBase`). `check:mainvideo` refuses a new `downloadKey(e.enclosureUrl)`
-  in the manager.
+  (`keyFor`, `sizeHint`, `recordBase`), pinned by `check:mainvideo`. The button's name says "the audio
+  of", and the row on `/downloads` "audio only": the picture is not on the device.
+- **A button can hold an episode that names another file than its download.** Podcast Index's episode
+  says "video", and the press saves the MP3 that the feed names. `storedKeyFor` therefore also finds a
+  download that waits, runs or failed by the item guid (`unfinishedKey`, with the feed check of
+  `recordFor`). The first version looked by the file only, and the button of a 235 MB download stayed
+  idle: no percent, no cancel, no error (review of #1034).
 - **The record keeps the episode's own enclosure in `mainFile`** (a new optional field, so no
   `DB_VERSION`), and `dbRowToEpisode` puts it back with the MP3 as its audio alternate. Without it a
   row on `/downloads` came back as another item: no 📺 Video, and a clip made there would name the MP3.
@@ -313,7 +318,8 @@ audio file the video itself is saved, as before, and its picture plays from the 
   the picture, which would stream gigabytes over a download made to avoid that. A video downloaded
   BEFORE this rule is still a video: it starts with its picture, and 🎧 Audio plays its own sound.
 - **An episode that Podcast Index built says only "video"**, so `download()` asks its feed first
-  (`loadItemValue`, the read the player makes). Until then its button names the size of the video.
+  (`withSoundFile`, the read the player makes), one feed at a time, and reads as queued meanwhile.
+  Before the press its button names the size of the video.
   DOWNLOAD + QUEUE ALL adds up the same sizes before it starts, so it can say "no room" for such a row.
 
 ---

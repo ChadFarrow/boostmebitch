@@ -100,6 +100,8 @@ export function useNextProbe(duration: number, live: boolean): void {
     if (!askable(soundOf())) return;
     if (downloadManager.localKeyFor(next.episode) !== null) return;
     const item = playbackItemId(next.episode);
+    // The feed decides how many files an item has, so not all of them are asked about.
+    let left = 3;
     const ask = (url: string): Promise<void> => fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((j: { status?: unknown } | null) => {
@@ -107,7 +109,7 @@ export function useNextProbe(duration: number, live: boolean): void {
         logPlayback('probe', { item, status: status ?? 'none' });
         if (status === null || !GONE.has(status)) return;
         markGone(url);
-        if (askable(soundOf())) return ask(soundOf());
+        if (--left > 0 && askable(soundOf())) return ask(soundOf());
       });
     ask(soundOf()).catch(() => logPlayback('probe', { item, status: 'err' }));
   }, [due, key]);

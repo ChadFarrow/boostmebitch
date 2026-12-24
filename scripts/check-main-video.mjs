@@ -121,6 +121,7 @@ t.equal('of several: the best one that is not lossless', of(several), 'https://m
 t.equal('…but the publisher\'s default first', of([...several.slice(1), { ...several[0], default: true }]), 'https://media.example/low.mp3');
 t.equal('…a lossless one when it is all there is', of([several[2]]), 'https://media.example/flac');
 t.equal('…and the first listed when no bitrate is stated', of([file('one.mp3'), file('two.mp3')]), 'https://media.example/one.mp3');
+t.equal('an https file goes before an http one, also before its default', of([{ ...mp3, source: 'http://media.example/a.mp3', default: true }, mp3]), MP3);
 t.equal('a dead one gives way to the next', of(several, ['https://media.example/std.mp3']), 'https://media.example/low.mp3');
 t.equal('…and all dead: the video\'s own sound', of([mp3], [MP3]), MP4);
 const both = ep({ ...main, alternateEnclosures: [mp3] });
@@ -136,6 +137,7 @@ const parse = new Function('findBlocks', 'findTags', 'readAttr', `${stripTypeScr
 const block = (attrs, ...src) => `<podcast:alternateEnclosure ${attrs}>${src.map((s) => `<podcast:source ${s} />`).join('')}</podcast:alternateEnclosure>`;
 t.equal('the feed of the report: the MP3', of(parse(block('type="audio/mpeg" length="235000000" title="Audio"', `uri="${MP3}"`))), MP3);
 t.equal('a torrent listed first is not the file', parse(block('type="audio/mpeg"', 'uri="https://x.example/a.torrent" contentType="application/x-bittorrent"', `uri="${MP3}"`))[0].source, MP3);
+t.equal('…and a block of torrents only is no file', parse(block('type="audio/mpeg"', 'uri="https://x.example/a.torrent"')), undefined);
 t.equal('rel is read', parse(block('type="audio/mpeg" rel="Behind the Scenes"', `uri="${MP3}"`))[0].rel, 'Behind the Scenes');
 
 console.log('\n5. One rule, by source');
@@ -158,7 +160,8 @@ const others = ['lib', 'components', 'app'].flatMap(walk)
 t.equal('nobody outside lib/util.ts asks pickVideoAlternate', others, []);
 // A download is one FILE, and its key, its size and its record must be of the same one.
 const manager = readFileSync('lib/downloads/download-manager.ts', 'utf8');
-t.equal('the download manager keys no file by the enclosure', /downloadKey\(\w+\??\.enclosureUrl|url: e\.enclosureUrl/.test(manager), false);
+t.ok('the download manager files a download under the key of its sound file', /return episode \? downloadKey\(episodeSound\(episode\)\.source\) : null;/.test(manager));
+t.ok('…and records that file', /const file = episodeSound\(episode\);[\s\S]{0,80}enclosureUrl: file\.source,/.test(manager));
 
 console.log(t.fails ? `\n${t.fails} main-video check(s) FAILED.` : '\nAll main-video checks passed.');
 process.exit(t.fails ? 1 : 0);

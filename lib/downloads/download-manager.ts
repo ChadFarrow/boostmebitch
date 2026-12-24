@@ -215,6 +215,11 @@ export class DownloadManager {
    * finished" on `/downloads`, the saved bytes, and what a press continues from.
    */
   private partials = new Map<string, PartialRow>();
+  /** Item guid -> what was queued for it in this tab: see `unfinishedKey`. */
+  private queuedFor = new Map<string, RecordBase>();
+  /** Feeds being asked for the audio file of a video, by the pressed episode's key. */
+  private asks = new Map<string, Promise<Episode | null>>();
+  private askTurn: Promise<unknown> = Promise.resolve();
   private reopened = false;
 
   constructor(backend: DownloadsBackend = realBackend) {
@@ -402,6 +407,7 @@ export class DownloadManager {
     }
     for (const row of kept) {
       this.partials.set(row.key, row);
+      if (row.record.itemGuid) this.queuedFor.set(row.record.itemGuid, row.record);
       const verdict = openVerdict(row, now, locks);
       if (verdict === 'failed') {
         this.states.set(row.key, {
@@ -495,6 +501,11 @@ export class DownloadManager {
     return episodeSound(episode).length || undefined;
   }
 
+  /** Would a press save the audio file of a video? */
+  takesSound(episode: Episode): boolean {
+    return episodeSound(episode).source !== episode.enclosureUrl;
+  }
+
   /** Is this a video item whose copy on the device is its SOUND? False until hydrated, and
    *  for a video that was downloaded before its audio file was taken. */
   holdsSound(episode: Episode): boolean {
@@ -544,7 +555,21 @@ export class DownloadManager {
    */
   storedKeyFor(episode: Episode | null | undefined): string | null {
     if (!episode) return null;
-    return this.recordFor(episode)?.key ?? this.keyFor(episode);
+    return this.recordFor(episode)?.key ?? this.unfinishedKey(episode) ?? this.keyFor(episode);
+  }
+
+  /**
+   * The key of a download of this item that waits, runs, failed or is paused. The derived
+   * key alone misses a video's: a surface can hold Podcast Index's episode, which names no
+   * audio file, while the press downloads the MP3 that the feed names — and its button then
+   * showed no percent, no cancel and no error (review of #1034). So: the audio file's key,
+   * the video's own (a download from before its audio file was taken), then the item guid.
+   */
+  private unfinishedKey(episode: Episode): string | null {
+    const has = (key: string | null): key is string => !!key && (this.states.has(key) || this.partials.has(key));
+    for (const key of [this.keyFor(episode), downloadKey(episode.enclosureUrl)]) if (has(key)) return key;
+    const queued = episode.guid ? this.queuedFor.get(episode.guid) : undefined;
+    return queued && has(queued.key) && sameFeed(queued, episode) ? queued.key : null;
   }
 
   getEpisodeState(episode: Episode | null | undefined): DownloadState {
@@ -603,21 +628,63 @@ export class DownloadManager {
     // has to stay synchronous, and that is `localKeyFor`'s job, not this one.
     await this.hydrate();
 
-    // Podcast Index does not index the alternates, so an episode it built says only "video".
-    // Its feed is asked for the audio file first. No answer: the file the button named.
-    let episode = pressed;
-    if (mainFileIsVideo(pressed) && pressed.alternateEnclosures === undefined && valueNotRead(pressed) && !this.recordFor(pressed)) {
-      const r = await loadItemValue(pressed, podcast);
-      if (r.read) episode = withAlternatesIfAbsent(pressed, soundAlternates(r.alternateEnclosures));
-    }
+    const episode = await this.withSoundFile(pressed, podcast);
+    if (!episode) return false; // cancelled meanwhile
 
     // `storedKeyFor`, not `keyFor` — see the note on it. An episode whose
     // enclosure URL moved is already downloaded under the old key, and asking
     // the URL alone would fetch the whole file again.
-    const key = this.storedKeyFor(episode);
-    if (!key) return false;
+    let key = this.storedKeyFor(episode);
+    const own = this.keyFor(episode);
+    if (!key || !own) return false;
     if (this.records.has(key)) return true;
+    // An unfinished download of ANOTHER file of the item: go on with that one, from its
+    // saved bytes. With nothing saved there is nothing to go on with.
+    if (key !== own && !this.inflight.has(key)) {
+      const row = this.partials.get(key);
+      if (row) return this.enqueue(key, row.record, false);
+      this.setState(key, null);
+      key = own;
+    }
     return this.enqueue(key, recordBase(key, episode, podcast ?? null), false);
+  }
+
+  /**
+   * The episode with its audio file, for a video whose alternates nobody read: Podcast Index
+   * does not index them. Its feed is asked first; no answer leaves the file that the button
+   * named. It reads as queued meanwhile, and a cancel is honoured (null). ONE feed at a time:
+   * DOWNLOAD ALBUM presses every row at once.
+   */
+  private withSoundFile(pressed: Episode, podcast?: Podcast | null): Promise<Episode | null> {
+    const key = this.keyFor(pressed);
+    if (!key || !mainFileIsVideo(pressed) || pressed.alternateEnclosures !== undefined || !valueNotRead(pressed)
+      || this.recordFor(pressed)) return Promise.resolve(pressed);
+    const running = this.asks.get(key);
+    if (running) return running;
+    // Under way, or with saved bytes to go on from. Not a mere failure: a retry that did not
+    // ask would take the video.
+    const known = this.unfinishedKey(pressed);
+    if (known && (this.inflight.has(known) || this.partials.has(known))) return Promise.resolve(pressed);
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.controllers.set(key, controller);
+    this.setState(key, { status: 'queued', fraction: null });
+    const ask = this.askTurn.then(async () => {
+      const r = signal.aborted ? null : await loadItemValue(pressed, podcast);
+      if (signal.aborted) return null;
+      done();
+      return r?.read ? withAlternatesIfAbsent(pressed, soundAlternates(r.alternateEnclosures)) : pressed;
+    });
+    const done = () => {
+      if (this.asks.get(key) !== ask) return;
+      this.asks.delete(key);
+      this.controllers.delete(key);
+      this.setState(key, null);
+    };
+    signal.addEventListener('abort', done);
+    this.askTurn = ask;
+    this.asks.set(key, ask);
+    return ask;
   }
 
   /**
@@ -646,6 +713,7 @@ export class DownloadManager {
   private enqueue(key: string, base: RecordBase, restart: boolean): Promise<boolean> {
     const pending = this.inflight.get(key);
     if (pending) return pending;
+    if (base.itemGuid) this.queuedFor.set(base.itemGuid, base);
     const run = this.fetchInto(key, base, restart);
     this.inflight.set(key, run);
     const done = () => { if (this.inflight.get(key) === run) this.inflight.delete(key); };
@@ -1294,23 +1362,17 @@ export class DownloadManager {
    * download the listener already has.
    */
   private recordFor(episode: Episode): DownloadRecord | null {
-    const key = this.keyFor(episode);
-    if (key) {
-      const byKey = this.records.get(key);
+    // The video's own key too: it was downloaded before its audio file was taken, and an
+    // item with no guid has no other way to it.
+    for (const key of [this.keyFor(episode), downloadKey(episode.enclosureUrl)]) {
+      const byKey = key ? this.records.get(key) : undefined;
       if (byKey) return byKey;
     }
     if (!episode.guid) return null;
     const viaGuid = this.byItemGuid.get(episode.guid);
     if (!viaGuid) return null;
     const rec = this.records.get(viaGuid);
-    if (!rec) return null;
-    // Both sides through the own-feed rule: a row or a record from before
-    // 2026-12-10 can carry the PLAYLIST's id, which says nothing about the item.
-    const epFeed = ownFeedId(episode);
-    const recFeed = downloadFeedId(rec);
-    if (epFeed && recFeed && recFeed !== epFeed) return null;
-    if (episode.podcastGuid && rec.feedGuid && rec.feedGuid !== episode.podcastGuid) return null;
-    return rec;
+    return rec && sameFeed(rec, episode) ? rec : null;
   }
 
   /**
@@ -1526,6 +1588,16 @@ function parentFeed(
   podcast: Podcast | null,
 ): { feedGuid: string | undefined; containerIsParent: boolean } {
   return downloadParentFeed(episode, podcast);
+}
+
+/** An item guid is not unique across feeds: does this record's feed agree with the episode's?
+ *  Both sides through the own-feed rule: a row or a record from before 2026-12-10 can carry
+ *  the PLAYLIST's id, which says nothing about the item. */
+function sameFeed(rec: RecordBase, episode: Episode): boolean {
+  const epFeed = ownFeedId(episode);
+  const recFeed = downloadFeedId(rec);
+  if (epFeed && recFeed && recFeed !== epFeed) return false;
+  return !(episode.podcastGuid && rec.feedGuid && rec.feedGuid !== episode.podcastGuid);
 }
 
 /**

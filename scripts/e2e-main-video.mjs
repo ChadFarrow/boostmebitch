@@ -67,8 +67,9 @@ rmSync(dir, { recursive: true, force: true });
 const COVER = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#0a7"/><circle cx="5" cy="5" r="3" fill="#fc0"/></svg>');
 
 let up = true;
-/** Answers for `k=6` wait here until `letGo()`: a file whose first byte is late. */
+/** Answers for item `lateK` wait here until `letGo()`: a file whose first byte is late. */
 let late = null;
+let lateK = '6';
 const letGo = () => { const go = late ?? []; late = null; for (const fn of go) fn(); };
 const sockets = new Set();
 /** The media files that were asked for, by name and item. */
@@ -91,7 +92,7 @@ const host = createServer((req, res) => {
       ...(m ? { 'content-range': `bytes ${from}-${to}/${body.length}` } : {}) });
     res.end(body.subarray(from, to + 1));
   };
-  if (late && u.searchParams.get('k') === '6') { late.push(answer); return; }
+  if (late && u.searchParams.get('k') === lateK) { late.push(answer); return; }
   answer();
 });
 await new Promise((r) => host.listen(Number(process.env.MEDIA_PORT ?? 4012), '127.0.0.1', r));
@@ -122,9 +123,10 @@ const pair = (show, k, main, sound, duration, extra = {}) => item(show, k, main,
   enclosureLength: 7_500_000_000, alternateEnclosures: [{ type: 'audio/mpeg', title: 'Audio', source: `${HOST}/${sound}?k=${k}`, length: 235_000_000 }], ...extra });
 const PAIRS = { id: 900923, podcastGuid: 'bada5300-0000-4000-8000-000000000003', title: 'E2E Pair Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/pairs.xml', image, value };
 const PAIR_ALBUM = { id: 900924, podcastGuid: 'bada5300-0000-4000-8000-000000000004', title: 'E2E Pair Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/palbum.xml', image, value };
-const LATE = pair(PAIRS, 24, 'silent.mp4', 'full.mp3', 240); // Podcast Index built it: the feed's alternates come at play time
+// Podcast Index built these: the feed's alternates come at play time, or at a press on DOWNLOAD.
+const LATE = [pair(PAIRS, 24, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 26, 'silent.mp4', 'gone.mp3', 240)];
 const PAIR_ITEMS = [pair(PAIRS, 20, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 21, 'broken.mp4', 'full.mp3', 240), pair(PAIRS, 22, 'silent.mp4', 'gone.mp3', 240), pair(PAIRS, 23, 'gone.mp4', 'full.mp3', 240),
-  { ...LATE, alternateEnclosures: undefined, value: undefined }, pair(PAIRS, 25, 'gone.mp4', 'gone.mp3', 240)];
+  pair(PAIRS, 25, 'gone.mp4', 'gone.mp3', 240), ...LATE.map((e) => ({ ...e, alternateEnclosures: undefined, value: undefined }))];
 const PAIR_TRACKS = [item(PAIR_ALBUM, 30, 'short.mp3', SHORT_SEC), pair(PAIR_ALBUM, 31, 'gone.mp4', 'short.mp3', SHORT_SEC), item(PAIR_ALBUM, 32, 'long.mp3', 240)];
 
 const { page } = await launchChrome({ name: 'mainvideo', autoplay: true, args: ['--disable-gpu'] });
@@ -149,7 +151,7 @@ on(async (m) => {
       '/api/feed': { podcast, episodes },
       '/api/audio-probe': { status: /\/gone\./.test(u.searchParams.get('url') ?? '') ? 404 : 206 },
       '/api/value-splits': { splits: [] },
-      '/api/item-value': { read: true, value, alternateEnclosures: q.includes(LATE.guid) ? LATE.alternateEnclosures : undefined },
+      '/api/item-value': { read: true, value, alternateEnclosures: LATE.find((e) => q.includes(e.guid))?.alternateEnclosures },
       '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
     };
     await json(answers[u.pathname] ?? {});
@@ -722,11 +724,19 @@ if (section(14, 'An episode that Podcast Index built: its MP3 is known only afte
 // ---------------------------------------------------------------------------
 if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
-  const load = async (k) => {
+  const BUTTON = `[...document.querySelectorAll('[role="menu"] button')].find((b) => /DOWNLOAD/.test(b.textContent))`;
+  const says = () => js(`${BUTTON}?.getAttribute('aria-label') ?? ''`);
+  // A press closes the menu.
+  const untilSays = async (k, re) => { await openMenu(k); return seconds(async () => re.test(await says()), 8000); };
+  const openMenu = async (k) => {
+    if (await js(`!!document.querySelector('[role="menu"]')`)) return;
     await js(`${ROW(k)}.querySelector('button[aria-label^="More actions for "]').click()`);
     await until(`!!document.querySelector('[role="menu"]')`, 5000);
-    const label = await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.getAttribute('aria-label')`);
-    await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
+  };
+  const load = async (k) => {
+    await openMenu(k);
+    const label = await says();
+    await js(`${BUTTON}?.click()`);
     return [label, await until(`/✓ downloaded/.test(${ROW(k)}?.textContent ?? '')`, 30000)];
   };
   await openShow(PAIRS);
@@ -734,7 +744,26 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   const [label, done] = await load(20);
   t.ok('it is downloaded', done, await js(`${ROW(20)}?.textContent`));
   t.ok('…the button named the size of the MP3, not of the video', /235 MB|224 MB/.test(label) && !/GB/.test(label), label);
+  t.ok('…and that it is the audio', /the audio of Video item 20/.test(label), label);
   t.equal('…and only the MP3 was fetched', [...new Set(asked)], ['full.mp3?20']);
+  console.log('   the button of an episode that Podcast Index built follows its download');
+  lateK = '24'; late = [];
+  await openMenu(24);
+  await js(`${BUTTON}?.click()`);
+  t.ok('it waits, or loads', (await untilSays(24, /^(Cancel the queued|Downloading)/)) !== null, await says());
+  await seconds(async () => late?.length > 0, 8000);
+  t.ok('…also when the MP3 is asked for', /^(Cancel the queued|Downloading)/.test(await says()), await says());
+  await js(`${BUTTON}?.click()`);
+  t.ok('…a second press cancels it', (await untilSays(24, /^Download /)) !== null, await says());
+  letGo(); lateK = '6';
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape' }); await wait(400);
+  await openMenu(26);
+  await js(`${BUTTON}?.click()`);
+  t.ok('an MP3 that is gone: the button says that it failed', (await untilSays(26, /failed/)) !== null, await says());
+  await js(`${BUTTON}?.click()`);
+  await wait(1500);
+  t.ok('…and a new try asks for the MP3 again, never for the video', (await untilSays(26, /failed/)) !== null && !asked.some((a) => a.startsWith('silent.mp4')), asked.join());
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape' }); await wait(400);
   const [, done2] = await load(24);
   t.ok('an episode that Podcast Index built: also the MP3', done2 && asked.includes('full.mp3?24') && !asked.some((a) => a.startsWith('silent.mp4')), asked.join());
   lose();
@@ -744,9 +773,15 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   await seek(100); await seconds(async () => (await at(AU)) >= 101, 6000);
   await choose('Video');
   t.ok('…Video with no signal: the sound goes on by itself, at the place', (await seconds(async () => (await plays(AU)) === 'blob' && (await which()) === 'audio', 15000)) !== null && (await at(AU)) > 98, `${await at(AU)}; ${await log()}`);
+  const DIDNT = "Video didn't load: playing the downloaded audio";
+  // On desktop the switch is in the small player, and nothing opened the other one.
+  const note = () => js(DESKTOP ? `/video didn't load/.test(${BAR})` : `[...document.querySelectorAll('[data-fullscreen-player] p')].some((p) => p.offsetParent && p.textContent === ${JSON.stringify(DIDNT)})`);
+  t.ok('…and one line says why', await note());
+  await shot('video-didnt-load');
   back();
   await choose('Video');
   t.ok('with a signal: Video streams the picture', await untilPlays(VI, 'silent.mp4') && (await at(VI)) > 98, await log());
+  t.equal('…and the line is gone', await note(), false);
   await js(`window.__msh.pause?.()`); await wait(800);
   lose();
   await send('Page.navigate', { url: `${APP}/downloads` });

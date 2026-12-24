@@ -248,6 +248,14 @@ function positionIsReal(el: HTMLMediaElement): boolean {
 // and mounts once per load, so the load's query is the one it must judge.
 const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
 
+/** Why the sound of a video item plays when nobody asked for that. `mini` has the room of
+ *  about 23 characters on a phone; the bar shows it for a while, because that line belongs
+ *  to the chapter and the show. */
+const SOUND_NOTES = {
+  failed: { mini: "video didn't load", full: "Video didn't load: playing the downloaded audio" },
+};
+const NOTE_MS = 12_000;
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -488,6 +496,18 @@ export function Player() {
   // big file. A dead one (`goneFiles`) gives way to the next, and at the end to the video's own.
   const goneFiles = useApp((s) => s.goneFiles);
   const soundUrl = current ? episodeSound(current.episode, goneFiles).source : undefined;
+  /** A press on 📺 Video that ended on the download's sound: the item, and a count,
+   *  so that a second press says it again. */
+  const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
+  const soundWhy: keyof typeof SOUND_NOTES | null = !videoMode && noPicture?.key === itemKey ? 'failed' : null;
+  const soundNote = soundWhy && SOUND_NOTES[soundWhy];
+  const [noteSaid, setNoteSaid] = useState<string | null>(null);
+  const noteKey = soundWhy && `${itemKey} ${soundWhy} ${noPicture?.n}`;
+  useEffect(() => {
+    if (!noteKey) return;
+    const timer = setTimeout(() => setNoteSaid(noteKey), NOTE_MS);
+    return () => clearTimeout(timer);
+  }, [noteKey]);
   /** What the <audio> was given last: the item, and its file (null for a download). */
   const audioHolds = useRef<{ key: string; url: string | null } | null>(null);
   /** For `armStartSeek`: the two files of a video item can differ in length. */
@@ -509,7 +529,7 @@ export function Player() {
     if (!isVideoRef.current || isHlsRef.current || !videoUrl || pendingLocalSrc.current) return;
     const { played } = el;
     if (!played.length || el.readyState < HAVE_CURRENT_DATA) return;
-    if (el.videoWidth > 0) { setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' })); return; }
+    if (el.videoWidth > 0) { setNoPicture(null); setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' })); return; }
     if (played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
     setPicture({ of: pictureOf, is: 'none' });
     // Not for an EXTRA video: the switch is the listener's only way back to the episode's
@@ -2255,7 +2275,8 @@ export function Player() {
   const stallLine = signal.shown ? '⋯ waiting for signal'
     : liveHolding ? '⋯ buffering — wait'
     : isLive ? '⋯ buffering — press play' : '⋯ buffering';
-  const miniChapter = !miniStalled ? activeChapter?.title : undefined;
+  const miniNote = !miniStalled && soundNote && noteKey !== noteSaid ? soundNote.mini : undefined;
+  const miniChapter = !miniStalled && !miniNote ? activeChapter?.title : undefined;
   // Below `sm:` the `N s behind` of <LiveEdge> folds into this line, the way
   // the buffering line does: at 390 px the row held `● LIVE 7 s behind
   // ⏭ GO LIVE` and the play/pause button covered the end of GO LIVE.
@@ -2264,6 +2285,7 @@ export function Player() {
   const resumeBlocked = isLive && !isPlaying && liveResumeBlocked === epKey(episode);
   const miniSecondary = miniStalled
     ? stallLine
+    : miniNote ? miniNote
     : miniBehind > 0
       ? `${miniBehind} s behind live`
       : miniChapter || showLine(episode, podcast);
@@ -2504,7 +2526,7 @@ export function Player() {
       return;
     }
     // A picture that lost the network, over sound that is on the device: no wait at all.
-    if (soundOnDevice() && (code === 2 || code === 4)) { toSound('signal', code); return; }
+    if (soundOnDevice() && (code === 2 || code === 4)) { toDownload(code); return; }
     // A file this tab already knows is gone needs no question. Every other network
     // error or refusal goes to `useSignalWait`, which asks OUR server before it calls
     // the file dead: no answer means no signal, and the item waits for it.
@@ -2525,6 +2547,12 @@ export function Player() {
     logPlayback('video.sound', { why, err: code });
     setAudioErr(null);
     useApp.getState().setVideoMode(false);
+  }
+
+  /** …to the download, because the picture did not load. Said, or the press looks broken. */
+  function toDownload(code?: number) {
+    setNoPicture((p) => ({ key: epKey(episode), n: (p?.n ?? 0) + 1 }));
+    toSound('signal', code);
   }
 
   /** The file is the fault, not the signal: move past it, or say so. `url` is that file. */
@@ -2567,7 +2595,7 @@ export function Player() {
    * place, and one press on Play goes on.
    */
   function signalGaveUp(answered: boolean) {
-    if (soundOnDevice()) { toSound('signal'); return; }
+    if (soundOnDevice()) { toDownload(); return; }
     const s = useApp.getState();
     const next = s.clip || s.previewKey ? null : s.peekNextOnEnd();
     if (next && downloadManager.localKeyFor(next.episode) && s.stepKeeping()) {
@@ -2697,7 +2725,7 @@ export function Player() {
   return (
     <>
       {/* Said once to a screen reader: the visible line replaces the show's title. */}
-      <span role="status" className="sr-only">{signal.shown ? 'Waiting for signal' : ''}</span>
+      <span role="status" className="sr-only">{signal.shown ? 'Waiting for signal' : soundNote?.full ?? ''}</span>
       {/* The single <video> instance — rendered once, displayed via an OutPortal
           in either the mini-bar or the fullscreen art pane. */}
       {videoNode && (
@@ -2902,7 +2930,7 @@ export function Player() {
               {/* From `sm:` the chapter keeps its own line below the seek row,
                   so this line's ladder is only stall → show title. */}
               <span className="hidden sm:inline text-muted truncate">
-                {miniStalled ? stallLine : showLine(episode, podcast)}
+                {miniStalled ? stallLine : miniNote ?? showLine(episode, podcast)}
               </span>
               <StreamPulse />
             </div>
@@ -3039,6 +3067,7 @@ export function Player() {
         coverOverVideo={coverOverVideo}
         audioErr={audioErr}
         waiting={signal.shown}
+        soundNote={soundNote?.full}
         // Not "ONLINE" beside "waiting for signal": the mark keeps its place, empty.
         playSource={signal.shown ? null : playSourceKind ?? null}
         liveBehindSec={isPlaying ? liveBehindSec : 0}
