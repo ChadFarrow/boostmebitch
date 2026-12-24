@@ -103,6 +103,7 @@ const EPISODES = [
   item(SHOW, 2, 'long.mp3', 240, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/long.mp4?k=2&video`, height: 180 }] }),
   item(SHOW, 3, 'square.mp4', 60), item(SHOW, 4, 'sound.mp4', 60), item(SHOW, 5, 'broken.mp4', 60), item(SHOW, 6, 'long.mp4', 240),
   item(SHOW, 7, 'long.mp4', 240, { alternateEnclosures: [{ type: 'application/x-mpegURL', title: 'HLS', source: `${HOST}/gone.m3u8`, height: 720 }] }),
+  item(SHOW, 8, 'long.mp3', 240, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/sound.mp4?k=8&video`, height: 180 }] }),
 ];
 const TRACKS = [item(ALBUM, 10, 'short.mp3', SHORT_SEC), item(ALBUM, 11, 'short.mp4', SHORT_SEC), item(ALBUM, 12, 'short.mp3', SHORT_SEC), item(ALBUM, 13, 'long.mp4', 240)];
 
@@ -221,8 +222,6 @@ const tapRow = (k, press = false) => (press ? pressed : js)(`(() => { const li =
 const pressed = (expression) => send('Runtime.evaluate', { expression, userGesture: true, returnByValue: true });
 const seek = (sec) => js(`(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${sec});
   i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
-const isOpen = () => js(`(() => { const s = [...document.querySelectorAll('[data-video-toggle]')].find((x) => !x.closest('${MINI_BAR}')) ?? document.querySelector('[aria-label="Close fullscreen player"], [aria-label^="Collapse"]'); if (!s) return false;
-  const r = s.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; })()`);
 async function openFull() {
   await js(`(document.querySelector('${MINI_BAR} button[aria-label^="Open fullscreen player"]').click(), 1)`);
   await wait(900);
@@ -359,6 +358,17 @@ if (section(4, 'A square picture, a "video" with only sound, a broken file')) {
   await js(`window.__msh.pause?.()`); await wait(400);
   await js(`window.__msh.play?.()`);
   t.ok('…pause and play work', (await seconds(async () => (await which()) !== 'none', 5000)) !== null);
+
+  console.log('   an EXTRA video with only sound');
+  await openShow(SHOW);
+  await tapRow(8);
+  await untilSounds(AU);
+  await choose('Video');
+  await seconds(async () => (await which()) === 'video', 6000);
+  await wait(2500);
+  t.equal('it plays on where it is, and the way back to Audio stays', [await which(), await js(`!!${SWITCH('Audio')}`)], ['video', true]);
+  await choose('Audio');
+  t.ok('…Audio plays the episode', await untilSounds(AU) && (await which()) === 'audio', await log());
 
   await openShow(SHOW);
   await tapRow(5);

@@ -487,8 +487,8 @@ export function Player() {
    * - `wait`: no frame yet. The surfaces draw the cover over it, never a black box.
    * - `on`: it played with a picture.
    * - `none`: a second of sound and still no picture: the file holds only sound. The
-   *   cover comes back and the switch goes (`soundOnlyFiles`); the sound plays on where
-   *   it is, because moving it to the <audio> would only add a gap.
+   *   cover comes back and, for a main file, the switch goes (`soundOnlyFiles`); the sound
+   *   plays on where it is, because moving it to the <audio> would only add a gap.
    */
   const [seen, setPicture] = useState<{ of: string | null; is: 'on' | 'none' } | null>(null);
   const pictureOf = `${itemKey} ${videoUrl}`;
@@ -505,10 +505,9 @@ export function Player() {
     if (el.videoWidth > 0) { setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' })); return; }
     if (!played.length || played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
     setPicture({ of: pictureOf, is: 'none' });
-    useApp.getState().markSoundOnly(videoUrl);
-    // An EXTRA video goes back to the episode's own file: with the switch gone, nothing
-    // else would.
-    if (videoUrl !== current?.episode.enclosureUrl) useApp.getState().setVideoMode(false);
+    // Not for an EXTRA video: the switch is the listener's only way back to the episode's
+    // own file.
+    if (videoUrl === current?.episode.enclosureUrl) useApp.getState().markSoundOnly(videoUrl);
   };
   // A live item has no meaningful resume position: pausing doesn't hold the
   // broadcast, it just falls behind a window that keeps rolling. Covers both
