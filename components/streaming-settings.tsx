@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import type { Podcast } from '@/lib/types';
-import { BRAND, resolveSenderName } from '@/lib/brand';
+import { BRAND } from '@/lib/brand';
 import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
 import {
@@ -467,11 +467,14 @@ function StreamNameChoice() {
     { value: 'name', label: 'My name' },
     { value: 'anonymous', label: 'Anonymous' },
   ];
+  const typed = storage.senderName.get(null)?.trim();
   const says = name === 'anonymous'
     ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.`
     : signedIn
       ? 'Each payment shows your name and Nostr key. If part of it is for time on Anonymous, it shows neither.'
-      : `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${resolveSenderName(storage.senderName.get(null) ?? '', false)}”. If part of it is for time on Anonymous, it shows no name.`;
+      : typed
+        ? `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${typed}”. If part of it is for time on Anonymous, it shows no name.`
+        : `You are signed out and typed no name in a boost, so each payment says “${BRAND.senderName}” and shows no Nostr key.`;
   return (
     <div className="mt-4" data-stream-name={name}>
       <p id="stream-name-label" className="text-[11px] uppercase tracking-widest text-muted mb-2">Name on streamed payments</p>

@@ -601,6 +601,11 @@ function safeGet(key: string): string | null {
   // data on disk.
   const held = memoryMirror.get(key);
   if (held !== undefined) return held;
+  return onDisk(key);
+}
+
+/** What a reload finds: the disk alone, without `memoryMirror`. */
+function onDisk(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
@@ -989,13 +994,17 @@ function keepStreamName() {
  * The one way to write a boost share key.
  *
  * On a store too full for `bmb:stream_name`, a kept "Anonymous" lives in memory only, and the
- * two boost keys on disk are all that says so after a reload. The new boost choice then stays
- * in memory with it: on disk alone it would put the name back on streamed payments.
+ * two boost keys on disk can be all that says so after a reload. A boost choice that would undo
+ * that stays in memory with it: on disk alone it would put the name back on streamed payments.
+ * **Only that one.** Any other boost choice goes to the disk as ever, or a listener on a full
+ * store who picks "Don't post" is back on "My feed" after a reload.
  */
 function setBoostShare(key: string, value: string): boolean {
   keepStreamName();
   const kept = streamNameNow();
-  if (kept === 'anonymous' && isMemoryOnly(KEYS.streamName) && !safeSet(KEYS.streamName, kept)) {
+  if (isMemoryOnly(KEYS.streamName)) safeSet(KEYS.streamName, kept); // there may be room by now
+  const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
+  if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
     memoryMirror.set(key, value);
     return false;
   }

@@ -317,8 +317,10 @@ section(2, 'Update from "Anonymous": streamed payments stay anonymous, whatever 
   // A store too full for the new key. The boost choice must not reach the disk alone: at the
   // next load the old pair of keys is all that says Anonymous.
   await L.open({ ...SIGNED_IN, ...OLD.anonymous });
-  await L.js(`(() => { localStorage.removeItem('bmb:stream_name'); const set = Storage.prototype.setItem;
+  const noRoom = () => L.js(`(() => { const set = Storage.prototype.setItem;
     Storage.prototype.setItem = function (k, v) { if (k === 'bmb:stream_name') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()`);
+  await L.js(`localStorage.removeItem('bmb:stream_name')`);
+  await noRoom();
   await L.setBoosts('My feed');
   t.equal('full store: the choice is not on the disk, and the boost keys there did not move', [await L.get('bmb:stream_name'), await L.get('bmb:share_nostr'), await L.get('bmb:share_nostr_as')], [null, '1', 'site']);
   await L.openNostrSettings();
@@ -326,6 +328,14 @@ section(2, 'Update from "Anonymous": streamed payments stay anonymous, whatever 
   await L.escape();
   await L.load();
   t.equal('…and after it a streamed payment is still anonymous', await L.heardAndSent(), [HIDDEN]);
+  // …and only that choice is held back: here the boost keys do not say Anonymous.
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  await noRoom();
+  t.equal('full store, My feed on the disk: Anonymous for streaming is in memory only', [await L.choose('Anonymous'), await L.get('bmb:stream_name')], ['anonymous', 'name']);
+  await L.setBoosts("Don't post");
+  t.equal('…and "Don\'t post" for boosts reaches the disk', await L.get('bmb:share_nostr'), '0');
+  await L.setBoosts('Anonymous');
+  t.equal('…Anonymous for boosts too', [await L.get('bmb:share_nostr'), await L.get('bmb:share_nostr_as')], ['1', 'site']);
 });
 
 section(3, 'Update from "Don\'t post": it sent the name, and keeps it. A stored text nobody wrote: anonymous', async (t, L) => {
@@ -421,7 +431,7 @@ section(8, 'Signed out: never a key', async (t, L) => {
   t.equal('Anonymous from an old build, signed out: it stays', await L.heardAndSent(), [HIDDEN]);
   await L.open({});
   await L.openShowDialog();
-  t.ok('no name typed yet: the words give the name that goes out', (await L.says()).includes(`only the name from your boosts: “${ANON}”`), await L.says());
+  t.ok('no name typed yet: the words give the name that goes out', (await L.says()).includes(`signed out and typed no name in a boost, so each payment says “${ANON}” and shows no Nostr key.`), await L.says());
   await L.escape();
   t.equal('…and it is that one', await L.heardAndSent(), [HIDDEN]);
 });
@@ -549,6 +559,10 @@ async function pictures(L) {
   await L.openShowDialog(); await wait(600);
   await L.shot('phone-show-signedout');
   await L.escape();
+  await L.open({ 'bmb:stream_rate': '10' });
+  await L.openShowDialog(); await wait(600);
+  await L.shot('phone-show-signedout-noname');
+  await L.escape();
 }
 if (SHOTS_ONLY) { sections.length = 0; }
 if (SHOTS) sections.push({ n: 14, name: 'Pictures', run: (_t, L) => pictures(L) });
@@ -574,7 +588,8 @@ await Promise.all(Array.from({ length: Math.max(1, SIDE) }, async () => {
   }
 }));
 // React #418 at the FIRST load of a fresh profile is older than this test: 3 of 78 such loads on
-// ui-batch at 52ff1fb4, 5 of 108 with the choice (2026-12-24). Said here, and not counted.
+// ui-batch at 52ff1fb4, 5 of 108 with the choice (2026-12-24). Said here, and not counted. The
+// filter takes every #418, also of a later load: read the line that it prints.
 const known = pageErrors.filter((e) => /React error #418;/.test(e));
 if (known.length) console.log(`\n${known.length} hydration mismatch(es) (React #418), not from this choice: ${known.map((e) => e.split(':')[0]).join('; ')}`);
 all.equal('no other exception in the page', pageErrors.filter((e) => !known.includes(e)), []);
