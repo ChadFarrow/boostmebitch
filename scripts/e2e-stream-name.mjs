@@ -519,6 +519,46 @@ section(12, 'A boost, while streamed payments are anonymous, still says who sent
   t.equal('a boost has the name and the key: the streaming choice does not reach it', [...new Set(L.sent(mark))], ['Chad Test, key, boost']);
 });
 
+section(16, 'The boost window: Anonymous says that streamed sats have their own choice', async (t, L) => {
+  const LINE = `${DIALOG}?.querySelector('[data-streamed-sats-note]')`;
+  const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send\\b/i.test(b.textContent.trim()))`;
+  const openBoost = async () => {
+    await L.tap(`document.querySelector('button[aria-label^="Boost this episode"]')`);
+    return L.until(`!!(${pick('Anonymous', DIALOG)})`, 15000);
+  };
+  const press = async (label) => { await L.tap(pick(label, DIALOG)); await wait(150); return L.js(`${LINE}?.innerText ?? null`); };
+  const where = () => L.js(`(() => { const r = ${SEND}.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.left)]; })()`);
+  const SAYS = "Streamed sats have their own choice, on your wallet's Streaming screen.";
+
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  t.ok('the boost window opens', await openBoost());
+  t.equal('My feed: no line', await press('My feed'), null);
+  const before = await where();
+  t.equal('Anonymous: the line is there', await press('Anonymous'), SAYS);
+  t.equal('…and SEND did not move under the finger', await where(), before);
+  await L.js(`${LINE}.scrollIntoView({ block: 'center' })`);
+  t.equal('…it is whole at 390 px: no overflow, two lines at the most, and nothing over it', await L.js(`(() => { const d = ${DIALOG}, l = ${LINE}, r = l.getBoundingClientRect(), de = document.documentElement;
+    const range = document.createRange(); range.selectNodeContents(l);
+    return { page: de.scrollWidth - de.clientWidth, card: d.scrollWidth - d.clientWidth, line: l.scrollWidth - l.clientWidth,
+      short: new Set([...range.getClientRects()].map((x) => Math.round(x.top))).size <= 2, seen: l.contains(document.elementFromPoint(r.left + 8, r.top + 8)) }; })()`), { page: 0, card: 0, line: 0, short: true, seen: true });
+  await L.shot('phone-boost-anonymous');
+  t.equal('the streaming choice did not move', await L.get('bmb:stream_name'), 'name');
+  t.equal("Don't post: no line", await press("Don't post"), null);
+
+  await L.open({ ...SIGNED_IN, ...OLD.anonymous, 'bmb:stream_on': '0' });
+  await openBoost();
+  t.equal('streaming off: no line', await press('Anonymous'), null);
+  await L.escape();
+  await L.js(`localStorage.setItem('bmb:stream_on:${SHOW.podcastGuid}', '1')`);
+  await openBoost();
+  t.equal('off, but on for one show: the line is there', await press('Anonymous'), SAYS);
+  await L.escape();
+  await L.js(`localStorage.removeItem('bmb:webln_picked')`);
+  await openBoost();
+  t.equal('no wallet, so nothing can stream: no line', await press('Anonymous'), null);
+  await L.escape();
+});
+
 // The parked receipts (kind:3369), on a build with NEXT_PUBLIC_STREAM_RECEIPTS=1 only: a receipt
 // is signed by the listener's key, so a payment without a name must not have one.
 if (process.env.RECEIPTS === '1') section(13, 'A receipt is signed for a payment with a name, and for no other', async (t, L) => {
