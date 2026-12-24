@@ -14,7 +14,7 @@ import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
 import { useClipStop } from './player/use-clip-stop';
-import { interrupted, useOutsidePause } from './player/use-outside-pause';
+import { hasOwnButtons, interrupted, useOutsidePause } from './player/use-outside-pause';
 import { useResumePosition } from './player/use-resume-position';
 import { armStartSeek, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
@@ -29,7 +29,7 @@ import { keepsFirstLoad } from '@/lib/signal-wait';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, pickVideoAlternate, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, backgroundPausesVideo, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, episodeVideo, hiddenVideoStops, mainFileIsVideo, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -129,6 +129,14 @@ function primePlaybackAudioSession(): void {
  * in that comparison reads as a tuning knob somebody may nudge.
  */
 const HAVE_FUTURE_DATA = 3;
+/** `HTMLMediaElement.HAVE_CURRENT_DATA`: from here the element holds the frame to show. */
+const HAVE_CURRENT_DATA = 2;
+
+/** Safari's engine, which is every browser on an iPhone. */
+function isWebKit(): boolean {
+  const ua = navigator.userAgent;
+  return /AppleWebKit/.test(ua) && !/Chrome\/|Chromium\//.test(ua);
+}
 
 function playOrPark(el: HTMLMediaElement, park: () => void): void {
   primePlaybackAudioSession();
@@ -307,6 +315,8 @@ export function Player() {
   /** The elements that gave sound since the page loaded: an iPhone lets those start again
    *  outside a press (`reconnect`). */
   const gaveSound = useRef(new WeakSet<HTMLMediaElement>());
+  /** The idle elements that a press unlocked (the effect after the source effect). */
+  const unlocked = useRef(new WeakSet<HTMLMediaElement>());
 
 /**
  * The last position the element actually reported, and how many times we have
@@ -418,14 +428,29 @@ export function Player() {
    * comes back on return, and it is keyed to the ITEM, so an item that changes
    * while the phone is in a pocket can never inherit it (a stale `videoMode`
    * on an item with no video alternate is a black box with no audio).
-   * Set by the hide handler below, cleared by `handBackVideo` on return.
+   * Set by the hide handler below, and by an item that STARTS with its picture on a
+   * hidden page; cleared by `handBackVideo` on return.
    */
   const [bgAudioKey, setBgAudioKey] = useState<string | null>(null);
   const bgAudioKeyRef = useRef(bgAudioKey);
   bgAudioKeyRef.current = bgAudioKey;
-  const wantVideo = videoMode && !(current && bgAudioKey === epKey(current.episode));
+  const itemKey = current ? epKey(current.episode) : null;
+  const wantVideo = videoMode && !(itemKey && bgAudioKey === itemKey);
+  // NOTHING MOVES TO THE <video> WHILE THE PAGE IS HIDDEN, where a hidden one stops
+  // (`hiddenVideoStops`). An item whose main file is a video starts with the picture, and
+  // the next one in an album or a queue can start with the phone locked: it plays on the
+  // <audio>, and `handBackVideo` shows the picture on return. Derived during the render,
+  // not in an effect, so the source effect never sees the wrong element.
+  // A PRESS ON PLAY ON THE LOCK SCREEN IS SUCH A START TOO (`playing`): `onHide` moves
+  // only an item that plays, so one paused on screen is still on the <video> then. Not in
+  // picture-in-picture, where the <video> is on screen and plays.
+  const [route, setRoute] = useState({ key: null as string | null, video: false, playing: false });
+  if (route.key !== itemKey || route.video !== wantVideo || route.playing !== isPlaying) {
+    if (wantVideo && isPlaying && document.visibilityState === 'hidden' && hiddenVideoStops() && !(video.current && inPictureInPicture(video.current))) setBgAudioKey(itemKey);
+    else setRoute({ key: itemKey, video: wantVideo, playing: isPlaying });
+  }
   const isHls = isHlsUrl(current?.episode.enclosureUrl);
-  const videoAlt = current ? pickVideoAlternate(current.episode) : undefined;
+  const itemVideo = current ? episodeVideo(current.episode) : undefined;
   // A LIVE STREAM PLAYS ON THE <audio> WHERE THE BROWSER CAN, UNTIL THE
   // LISTENER ASKS FOR THE PICTURE. iOS pauses a backgrounded <video> that has a
   // video track — a zap.stream broadcast has two — so a live show stopped when
@@ -450,13 +475,37 @@ export function Player() {
     && canPlayNativeHlsAudio()
     && nativeHlsFailedUrl.current !== current?.episode.enclosureUrl;
   // The URL that should play through the <video>, if any. Live HLS wins; else
-  // the chosen video alternate when the user toggled video on.
+  // the item's own video (`episodeVideo`) while the switch says Video.
   const videoUrl = isHls
     ? (hlsOnAudio ? undefined : current?.episode.enclosureUrl)
-    : wantVideo && videoAlt
-      ? videoAlt.source
+    : wantVideo
+      ? itemVideo?.source
       : undefined;
   const isVideo = !!videoUrl;
+  /**
+   * What the <video> shows, for a FILE (an HLS stream keeps the box it always had):
+   * - `wait`: no frame yet. The surfaces draw the cover over it, never a black box.
+   * - `on`: it played with a picture.
+   * - `none`: a second of sound and still no picture: the file holds only sound. The
+   *   cover comes back and, for a main file, the switch goes (`soundOnlyFiles`); the sound
+   *   plays on where it is, because moving it to the <audio> would only add a gap.
+   */
+  const [seen, setPicture] = useState<{ of: string | null; is: 'on' | 'none' } | null>(null);
+  const pictureOf = `${itemKey} ${videoUrl}`;
+  const picture = seen?.of === pictureOf ? seen.is : 'wait';
+  const coverOverVideo = isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on';
+  const showsVideo = isVideo && !(coverOverVideo && picture === 'none');
+  const notePicture = (el: HTMLVideoElement) => {
+    if (!isVideoRef.current || isHlsRef.current || !videoUrl || pendingLocalSrc.current) return;
+    const { played } = el;
+    if (!played.length || el.readyState < HAVE_CURRENT_DATA) return;
+    if (el.videoWidth > 0) { setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' })); return; }
+    if (played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
+    setPicture({ of: pictureOf, is: 'none' });
+    // Not for an EXTRA video: the switch is the listener's only way back to the episode's
+    // own file.
+    if (videoUrl === current?.episode.enclosureUrl) useApp.getState().markSoundOnly(videoUrl);
+  };
   // A live item has no meaningful resume position: pausing doesn't hold the
   // broadcast, it just falls behind a window that keeps rolling. Covers both
   // live shapes — a Nostr/HLS stream, and an RSS <podcast:liveItem> whose
@@ -924,6 +973,7 @@ export function Player() {
     // (this effect re-runs on the reload nonce that recovery itself bumps) can't
     // keep reporting the starvation it was just rescued from.
     setStalled(false);
+    setPicture(null);
 
     if (isVideo) {
       // Park the audio element so it doesn't error on the video URL.
@@ -939,9 +989,11 @@ export function Player() {
       // A live picture that waits for ▶ shows as before; the press connects again, at the
       // live edge, as in the audio branch below.
       if (current?.episode.liveStatus === 'live' && !isPlayingRef.current) pausedLive.current = true;
-      // The <video> never plays a download: an alternate rendition or a live
-      // stream, both from the network.
-      if (current) setPlaySource({ key: playSourceKey(current.episode), kind: 'network' });
+      // An alternate rendition or a live stream comes from the network. A main file that
+      // is a video can be a download, and says so when it is attached (`attach`, below).
+      const show = (kind: PlaySourceKind | null) =>
+        setPlaySource(current && kind ? { key: playSourceKey(current.episode), kind } : null);
+      show('network');
 
       // Start position: preserved when toggling audio→video mid-play (positionSec
       // holds the live position), and set by play(ep, pod, startSec). Applied on
@@ -963,16 +1015,67 @@ export function Player() {
       // A plain progressive video (mp4/webm) — an alternateEnclosure rendition —
       // plays natively; only HLS needs hls.js. isHlsUrl(url) distinguishes them.
       if (!isHlsUrl(url)) {
-        el.src = url;
-        if (isPlayingRef.current) playOrPark(el, () => setPlaying(false));
+        const ep = current?.episode;
+        let gone = false;
+        /**
+         * The browser refused to start the picture by itself: an iPhone, or its Low Power
+         * Mode, on an element that no press ever started. The SOUND goes on where the
+         * <audio> may start, and the switch then says Audio, one press from the picture.
+         * Where the <audio> was never started either, it would be refused too: the item
+         * waits for ▶, as an audio item does.
+         */
+        const refused = () => {
+          if (gone) return;
+          const a = audio.current;
+          if (a && (gaveSound.current.has(a) || unlocked.current.has(a))) {
+            logPlayback('video.sound', { why: 'refused' });
+            useApp.getState().setVideoMode(false);
+          } else setPlaying(false);
+        };
+        const attach = (src: string) => {
+          pendingLocalSrc.current = false;
+          advancedEarly.current = false;
+          forgetRestoreBaseline();
+          revokeLocalSrc();
+          const local = src.startsWith('blob:');
+          if (local) localSrcRef.current = src;
+          show(local ? 'local' : 'network');
+          el.src = src;
+          if (isPlayingRef.current) playOrPark(el, refused);
+        };
+        // A DOWNLOADED main file IS the picture, so 📺 Video keeps its promise offline.
+        // It goes before an extra video too: that one needs the network. The same rules
+        // as the audio branch below, where each is explained: no wait when nothing is
+        // downloaded, and a parts file that the element refused streams once.
+        const localFailed = !!ep && localFailedKey.current === epKey(ep);
+        if (!localFailed) localFailedKey.current = null;
+        const localKey = !ep || localFailed || !mainFileIsVideo(ep) ? null : downloadManager.localKeyFor(ep);
+        if (!ep || localKey === null) attach(url);
+        else {
+          pendingLocalSrc.current = true;
+          show(null);
+          logPlayback('src.wait', { el: 'v', why: localKey === undefined ? 'hydrating' : 'local', item: playbackItemId(ep) });
+          void (localKey === undefined ? downloadManager.resolveSource(ep) : downloadManager.objectUrlFor(localKey)).then((localSrc) => {
+            if (gone || video.current !== el) {
+              if (localSrc) URL.revokeObjectURL(localSrc);
+              return;
+            }
+            attach(localSrc ?? url);
+          });
+        }
         return () => {
+          gone = true;
+          pendingLocalSrc.current = false;
           doneSeeking();
           el.removeAttribute('src');
           el.load();
+          revokeLocalSrc();
         };
       }
 
       let cancelled = false;
+      // As in both `attach`es: left set, `onMediaTime` would drop every tick of this item.
+      advancedEarly.current = false;
       const nativeHls =
         el.canPlayType('application/vnd.apple.mpegurl') !== '' &&
         nativeHlsFailedUrl.current !== url &&
@@ -1374,6 +1477,29 @@ export function Player() {
   // the same id must re-attach the source; an identical url never re-runs.
   }, [current?.episode.id, current?.episode.enclosureUrl, wantVideo, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /**
+   * THE OTHER ELEMENT IS UNLOCKED IN THE SAME PRESS, ON WEBKIT ONLY. WebKit lets an
+   * element start by itself only after a press started THAT element once. An item that
+   * starts with its picture is started on the <video>, so the <audio> that has to take
+   * over (the app left, the next song) would be refused, and the music would stop. The
+   * other way round, the <video> of a list that holds one. `play()` on an element with no
+   * source inside a press lifts the rule for its life (`reconnect`, below); the `pause()`
+   * keeps it from starting what it is given later. Not proven on an iPhone.
+   */
+  useEffect(() => {
+    if (!isPlaying || !isWebKit() || navigator.userActivation?.isActive === false) return;
+    const other = isVideoRef.current ? audio.current : video.current;
+    if (!other || other.hasAttribute('src') || gaveSound.current.has(other) || unlocked.current.has(other)) return;
+    if (other === video.current) {
+      const s = useApp.getState();
+      const lists = [...s.episodeQueue, ...[...s.listenQueue, ...(s.shuffle?.items ?? [])].map((i) => i.episode)];
+      if (!lists.some(mainFileIsVideo)) return;
+    }
+    unlocked.current.add(other);
+    other.play().catch(() => {});
+    other.pause();
+  }, [isPlaying, itemKey, wantVideo]);
+
   // Playback speed. Hydrated here rather than at store creation, which also
   // runs on the server. The show's own speed when it has one, else the global
   // one; `useShowSpeed` re-resolves it each time `current` moves to another show.
@@ -1570,9 +1696,9 @@ export function Player() {
   // Each hand-off writes `bg.audio` / `bg.video` to the playback log, so a bug
   // report from the phone shows which it was.
   //
-  // ONLY WHERE THE BROWSER PAUSES THE <video> (`backgroundPausesVideo`: iOS and
-  // iPadOS). A desktop tab and Android keep a hidden <video> playing, and a
-  // hand-off there would only add two gaps. Not when there is no audio route:
+  // ONLY WHERE THE BROWSER STOPS A HIDDEN <video> (`hiddenVideoStops`: iOS, iPadOS
+  // and Android). A desktop tab keeps it playing, and a hand-off there would
+  // only add two gaps. Not when there is no audio route:
   // a stream whose native HLS was refused (`nativeHlsFailedUrl`) plays only
   // through hls.js, which is the <video>. Not in picture-in-picture, which
   // already keeps playing.
@@ -1582,7 +1708,7 @@ export function Player() {
       const st = useApp.getState();
       const cur = st.current;
       if (!cur || !st.videoMode || !isVideoRef.current || !isPlayingRef.current) return;
-      if (!backgroundPausesVideo()) return;
+      if (!hiddenVideoStops()) return;
       const v = video.current;
       if (!v || inPictureInPicture(v)) return;
       const ep = cur.episode;
@@ -1611,9 +1737,9 @@ export function Player() {
     const same = !!cur && epKey(cur.episode) === key;
     logPlayback('bg.video', { same });
     setBgAudioKey(null);
-    // An item that changed while hidden routes as it would anyway (its
-    // `videoMode` was reset on play): nothing is re-sourced, so the return is
-    // an ordinary one and the nudge below must still see it.
+    // An item that changed while hidden routes as it would anyway (one that starts
+    // with its picture set this key again, for itself): nothing is re-sourced, so the
+    // return is an ordinary one and the nudge below must still see it.
     if (!same) return false;
     // The <video> starts where the <audio> got to.
     if (!isLiveRef.current && audio.current && positionIsReal(audio.current)) setPosition(audio.current.currentTime);
@@ -1687,9 +1813,9 @@ export function Player() {
   // recompute when the item OR the audio/video mode changes. The <video> is
   // always mounted (in the portal) so video.current is live here.
   useEffect(() => {
-    setPipOk(isVideo && pipSupported(video.current));
-    setStagePipOk(isVideo && pipNeedsOwnButton(video.current));
-  }, [isVideo, current?.episode.id]);
+    setPipOk(showsVideo && pipSupported(video.current));
+    setStagePipOk(showsVideo && pipNeedsOwnButton(video.current));
+  }, [showsVideo, current?.episode.id]);
 
   function requestPip() {
     void togglePip(video.current);
@@ -2274,9 +2400,11 @@ export function Player() {
    * A file the early check already found gone skips at once.
    */
   function deadSkipAllowed(code: number | undefined): boolean {
-    if (code !== 4 || isHlsRef.current || isVideoRef.current) return false;
+    if (code !== 4 || isHlsRef.current) return false;
     const item = useApp.getState().current;
     if (!item || item.episode.liveStatus) return false;
+    // An extra video that is dead says nothing about the episode's own file.
+    if (isVideoRef.current && !mainFileIsVideo(item.episode)) return false;
     // The step starts the next item, and a pause must stay a pause.
     if (!useApp.getState().isPlaying) return false;
     return !(typeof navigator !== 'undefined' && navigator.onLine === false);
@@ -2299,13 +2427,13 @@ export function Player() {
     // episode instead, once (`localFailedKey`). Parked inside the error event
     // for the reason the HLS hand-off below gives. Before the dead-item skip:
     // a refused LOCAL file says nothing about the host's file.
-    const el = audio.current;
+    const el = isVideoRef.current ? video.current : audio.current;
     if (
-      !isVideoRef.current && el && localSrcRef.current && el.src === localSrcRef.current
+      el && localSrcRef.current && el.src === localSrcRef.current
       && localFailedKey.current !== epKey(episode) && downloadManager.storedAsParts(episode)
     ) {
       localFailedKey.current = epKey(episode);
-      logPlayback('src.localfail', { el: 'a', err: code ?? 0, item: playbackItemId(episode) });
+      logPlayback('src.localfail', { el: isVideoRef.current ? 'v' : 'a', err: code ?? 0, item: playbackItemId(episode) });
       el.removeAttribute('src');
       el.load();
       setAudioErr(null);
@@ -2353,6 +2481,17 @@ export function Player() {
 
   /** The file is the fault, not the signal: move past it, or say so. */
   function fileIsDead(code: number | undefined) {
+    // An item that starts with its picture never asked for it: before it is called dead,
+    // its SOUND is tried, as the app played every such file until 2026-12-24. The <audio>
+    // answers for itself, by the rules below. Not a file that our server says is gone.
+    if (isVideoRef.current && mainFileIsVideo(episode) && !isKnownGoneFile(episode.enclosureUrl)) {
+      logPlayback('video.sound', { why: 'error', err: code ?? 0 });
+      setAudioErr(null);
+      // The switch goes with it: a press on it could only come back here, with no word.
+      if (videoUrl) useApp.getState().markSoundOnly(videoUrl);
+      useApp.getState().setVideoMode(false);
+      return;
+    }
     if (deadSkipAllowed(code)) {
       const item = useApp.getState().current!;
       // The element refused the file while the network reaches us, so it is dead for this
@@ -2410,6 +2549,96 @@ export function Player() {
     setPlaying(false);
   }
 
+  /**
+   * ONE `timeupdate` FOR BOTH ELEMENTS. An item whose main file is a video plays on the
+   * <video> by default, and that handler had none of the guards below.
+   */
+  function onMediaTime(el: HTMLMediaElement): void {
+    // ONLY THE ELEMENT THAT PLAYS NOW MAY SAY WHERE THE ITEM IS. The other one, emptied by
+    // a hand-over, reports 0 once: written to the store, that moved the per-song streaming
+    // (`applyTrackCredit`) out of its song and back, and the song could be paid twice
+    // (review of #1030). A <video> with no metadata has no place either.
+    if (el !== (isVideoRef.current ? video.current : audio.current)) return;
+    if (isVideoRef.current && el.readyState === 0) return;
+    // The previous episode, still playing while a download resolves.
+    if (pendingLocalSrc.current) return;
+    // The previous item, still playing after an early move: see
+    // `advancedEarly`. Its position must not land on the next item.
+    if (advancedEarly.current) return;
+    const t = el.currentTime;
+    // An element that loads again after a lost signal is not at its place yet.
+    if (signal.onTime(el)) return;
+    // PUT IT BACK. A large jump BACKWARDS that no control asked for is
+    // the element having lost its buffer — see `lastGoodPos`. The same
+    // numbers just after a seek are the listener's instruction, which
+    // `seekedRecently` is what tells them apart; one timestamp answers
+    // that for the writer and for here, so the two cannot disagree. Not for HLS on the
+    // <video>, whose window hls.js moves.
+    if (
+      !(isVideoRef.current && isHlsUrl(videoUrl))
+      && lastGoodPos.current - t > RESTORE_JUMP_SEC
+      && restoreTries.current < RESTORE_MAX_TRIES
+      && !seekedRecently()
+    ) {
+      restoreTries.current += 1;
+      el.currentTime = lastGoodPos.current;
+      return;
+    }
+    // A hidden iPhone page moves on before the end, while it can still
+    // start audio (`advanceBeforeEnd`, #647). It returns at once: this
+    // file's time is not the next item's. An extra video does not move on at all.
+    if ((!isVideoRef.current || mainFileIsVideo(episode)) && earlyMoveDue(el)) { moveOnFromEnd(true); return; }
+    if (t > 0) lastGoodPos.current = t;
+    syncMusicHold(t);
+    const tick = Math.floor(t);
+    if (tick !== lastTick.current) {
+      lastTick.current = tick;
+      setPosition(t);
+      sampleHeadroom(el);
+      sampleLiveLag(el);
+    }
+  }
+
+  /**
+   * The mini-bar's cover: the tile of an item that plays as sound, and what stands over
+   * the <video> until it has a picture.
+   *
+   * `nowPlayingArt` picks the record a live Split Kit show is playing, then the track a
+   * <podcast:valueTimeSplit> redirects to, then the active chapter's artwork (Podcasting
+   * 2.0 chapters `img`), falling back to the episode cover on a missing/broken image. The
+   * downloaded cover is LAST — see `nowPlayingCover` above.
+   *
+   * THIS USED TO BE A HAND-ROLLED <img> ON THE RAW URL, and the two faults it had are both
+   * the reason <PodcastCover> exists. It paid the feed's full-size file for a 48px tile:
+   * measured on Mutton, Mead & Music, one chapter's animated cover is 4,472,805 bytes
+   * against 5,502 proxied at w=160, on the connection the audio is streaming over. And its
+   * ladder ended on a broken-image glyph where this one ends on the initial tile.
+   *
+   * `w={160}` is the smallest allowlisted width and the right one: 48 CSS px at a phone's
+   * 3x device pixel ratio is 144. It is also why the big cover in <FullscreenPlayer> asks
+   * for `preferOriginal` — the proxy takes frame one, so the animation the artist
+   * published belongs on the surface that paints it 400px across, not behind a thumbnail.
+   */
+  const miniCover = (className: string) => (nowArt || episode.image || nowPlayingCover) ? (
+    <PodcastCover
+      image={nowArt || episode.image}
+      artwork={episode.image}
+      localSrc={nowPlayingCover}
+      title={podcast.title}
+      seed={podcast.id?.toString()}
+      // Nothing about a 48px thumbnail is worth a frame of audio.
+      lowPriority
+      // Nor a 10 MB original, when the proxy cannot shrink the track's art.
+      smallFirst
+      w={160}
+      // The tile changes IN PLACE on every track, so it holds the old picture until the
+      // new one has loaded. Without it ⏭ left it empty for ~170 ms in WebKit — the flicker
+      // reported from beta while shuffling (e2e:coverhold section 2).
+      hold
+      className={className}
+    />
+  ) : null;
+
   return (
     <>
       {/* Said once to a screen reader: the visible line replaces the show's title. */}
@@ -2421,20 +2650,21 @@ export function Player() {
           <video
             ref={video}
             playsInline
-            className="w-full h-full object-contain bg-black"
-            onTimeUpdate={(e) => {
-              const t = e.currentTarget.currentTime;
-              if (signal.onTime(e.currentTarget)) return;
-              syncMusicHold(t);
-              const tick = Math.floor(t);
-              if (tick !== lastTick.current) {
-                lastTick.current = tick;
-                setPosition(t);
-                sampleHeadroom(e.currentTarget);
-                sampleLiveLag(e.currentTarget);
-              }
+            // A file's bars (a picture that is not 16:9) are the cover's canvas, not black.
+            className={`w-full h-full object-contain ${isVideo && !isHlsUrl(videoUrl) ? '' : 'bg-black'}`}
+            onTimeUpdate={(e) => { notePicture(e.currentTarget); onMediaTime(e.currentTarget); }}
+            // A SEEK MADE ON CONTROLS THAT ARE NOT THIS PAGE'S (the iPhone's own full screen,
+            // picture-in-picture) is the listener's, as one on our seek bar is: without this
+            // the lost-buffer restore put a drag back of more than 2 minutes forward again. A
+            // lost buffer brings no `seeking`.
+            onSeeking={(e) => {
+              const el = e.currentTarget;
+              if (!isVideoRef.current || pendingLocalSrc.current || !hasOwnButtons(el)) return;
+              markDeliberateSeek();
+              lastGoodPos.current = el.currentTime;
+              restoreTries.current = 0;
             }}
-            onSeeked={(e) => syncMusicHold(e.currentTarget.currentTime)}
+            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; syncMusicHold(e.currentTarget.currentTime); }}
             // A video alternateEnclosure has a finite duration (unlike a live HLS
             // stream, whose duration is Infinity) — feed the seek bar. Guard on
             // isFinite so a live stream doesn't set a bogus duration.
@@ -2443,10 +2673,15 @@ export function Player() {
               if (isFinite(d)) setDuration(d);
               setAudioErr(null);
             }}
-            // Progressive video (a podcast video rendition) just stops at the end;
-            // live HLS never fires this. Music auto-advance stays on the <audio>.
-            // Collapse too, as the <audio> below does when nothing plays next.
-            onEnded={() => { forgetRestoreBaseline(); settlePlayedOut(); setPlaying(false); setPlayerExpanded(false); }}
+            // The picture can arrive after the sound: a track that starts late.
+            onResize={(e) => notePicture(e.currentTarget)}
+            // An item whose MAIN file is a video ends as every item does: the album, the
+            // queue or the shuffle goes on. An extra video that the listener switched on
+            // just stops (docs/ui.md, "The listen queue"). Live HLS never fires this.
+            onEnded={() => {
+              if (mainFileIsVideo(episode)) { moveOnFromEnd(false); return; }
+              forgetRestoreBaseline(); settlePlayedOut(); setPlaying(false); setPlayerExpanded(false);
+            }}
             // THIS IS WHERE A LIVE-STREAM RECONNECT BECOMES VISIBLE, and the
             // ordinary rebuffer must stay distinguishable from it. `stalled`
             // alone is the mini-bar's "⋯ buffering — press play"; only
@@ -2456,10 +2691,10 @@ export function Player() {
             // B: a live stream on hls.js that ran dry holds for its rebuffer
             // goal (`maybeHoldLive`); `waiting` only, because `stalled` is a
             // claim about the fetch, not the buffer.
-            onWaiting={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); maybeHoldLive(e.currentTarget); }}
-            onStalled={(e) => { if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
+            onWaiting={(e) => { if (!isVideoRef.current) return; if (noteStarvation(e.currentTarget)) noteLiveGap(); maybeHoldLive(e.currentTarget); }}
+            onStalled={(e) => { if (!isVideoRef.current) return; if (noteStarvation(e.currentTarget)) noteLiveGap(); }}
             onProgress={(e) => { signal.onBytes(e.currentTarget); sampleHeadroom(e.currentTarget); }}
-            onPlaying={(e) => { gaveSound.current.add(e.currentTarget); setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); }}
+            onPlaying={(e) => { gaveSound.current.add(e.currentTarget); notePicture(e.currentTarget); setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); }}
             onError={(e) => onMediaError(e.currentTarget.error?.code)}
           />
         </InPortal>
@@ -2498,46 +2733,10 @@ export function Player() {
       >
         <audio
           ref={audio}
-          onTimeUpdate={(e) => {
-            // The previous episode, still playing while a download resolves.
-            if (pendingLocalSrc.current) return;
-            // The previous item, still playing after an early move: see
-            // `advancedEarly`. Its position must not land on the next item.
-            if (advancedEarly.current) return;
-            const t = e.currentTarget.currentTime;
-            // An element that loads again after a lost signal is not at its place yet.
-            if (!isVideoRef.current && signal.onTime(e.currentTarget)) return;
-            // PUT IT BACK. A large jump BACKWARDS that no control asked for is
-            // the element having lost its buffer — see `lastGoodPos`. The same
-            // numbers just after a seek are the listener's instruction, which
-            // `seekedRecently` is what tells them apart; one timestamp answers
-            // that for the writer and for here, so the two cannot disagree.
-            if (
-              lastGoodPos.current - t > RESTORE_JUMP_SEC
-              && restoreTries.current < RESTORE_MAX_TRIES
-              && !seekedRecently()
-            ) {
-              restoreTries.current += 1;
-              e.currentTarget.currentTime = lastGoodPos.current;
-              return;
-            }
-            // A hidden iPhone page moves on before the end, while it can still
-            // start audio (`advanceBeforeEnd`, #647). It returns at once: this
-            // file's time is not the next item's.
-            if (earlyMoveDue(e.currentTarget)) { moveOnFromEnd(true); return; }
-            if (t > 0) lastGoodPos.current = t;
-            syncMusicHold(t);
-            const tick = Math.floor(t);
-            if (tick !== lastTick.current) {
-              lastTick.current = tick;
-              setPosition(t);
-              sampleHeadroom(e.currentTarget);
-              if (!isVideoRef.current) sampleLiveLag(e.currentTarget);
-            }
-          }}
+          onTimeUpdate={(e) => onMediaTime(e.currentTarget)}
           onSeeked={(e) => {
             // The previous episode, as in `onTimeUpdate` above.
-            if (!pendingLocalSrc.current) syncMusicHold(e.currentTarget.currentTime);
+            if (!isVideoRef.current && !pendingLocalSrc.current) syncMusicHold(e.currentTarget.currentTime);
           }}
           onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration); setAudioErr(null); }}
           // **`playsAsTracks`, not `isMusicMedium` — an ALBUM is not the only
@@ -2608,51 +2807,18 @@ export function Player() {
             divide and every px of it is contested — art, title, seek bar and
             controls. gap-4 twice plus px-4 spent 64px of that on nothing. */}
         <div className="max-w-7xl mx-auto px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem] py-3 flex items-center gap-3 sm:gap-4">
-          {isVideo ? (
-            <div className="w-12 h-12 flex-shrink-0 bg-black overflow-hidden border border-bone/20">
-              {videoNode && !playerExpanded && <OutPortal node={videoNode} />}
+          {isVideo && (
+            // The node stays in the page while it plays, also under the cover and also
+            // with no picture (`none`): a browser pauses an element that is taken out.
+            <div className={showsVideo
+              ? `relative w-12 h-12 flex-shrink-0 overflow-hidden border border-bone/20 ${coverOverVideo || !isHlsUrl(videoUrl) ? 'bg-bone/5' : 'bg-black'}`
+              : 'absolute w-px h-px overflow-hidden opacity-0 pointer-events-none'}
+            >
+              {videoNode && !(playerExpanded && showsVideo) && <OutPortal node={videoNode} />}
+              {showsVideo && coverOverVideo && <div className="absolute inset-0">{miniCover('w-full h-full')}</div>}
             </div>
-          ) : (nowArt || episode.image || nowPlayingCover) ? (
-            // `nowPlayingArt` picks the record a live Split Kit show is playing,
-            // then the track a <podcast:valueTimeSplit> redirects to, then the
-            // active chapter's artwork (Podcasting 2.0 chapters `img`), falling
-            // back to the episode cover on a missing/broken image. The
-            // downloaded cover is LAST — see `nowPlayingCover` above.
-            //
-            // THIS USED TO BE A HAND-ROLLED <img> ON THE RAW URL, and the two
-            // faults it had are both the reason <PodcastCover> exists. It paid
-            // the feed's full-size file for a 48px tile: measured on Mutton,
-            // Mead & Music, one chapter's animated cover is 4,472,805 bytes
-            // against 5,502 proxied at w=160, on the connection the audio is
-            // streaming over. And its ladder ended on a broken-image glyph
-            // where this one ends on the initial tile.
-            //
-            // `w={160}` is the smallest allowlisted width and the right one:
-            // 48 CSS px at a phone's 3x device pixel ratio is 144.
-            //
-            // It is also why the big cover in <FullscreenPlayer> now asks for
-            // `preferOriginal` — the proxy takes frame one, so the animation
-            // the artist published belongs on the surface that paints it 400px
-            // across, not behind a thumbnail.
-            <PodcastCover
-              image={nowArt || episode.image}
-              artwork={episode.image}
-              localSrc={nowPlayingCover}
-              title={podcast.title}
-              seed={podcast.id?.toString()}
-              // Nothing about a 48px thumbnail is worth a frame of audio.
-              lowPriority
-              // Nor a 10 MB original, when the proxy cannot shrink the track's art.
-              smallFirst
-              w={160}
-              // The tile changes IN PLACE on every track, so it holds the old
-              // picture until the new one has loaded. Without it ⏭ left it
-              // empty for ~170 ms in WebKit — the flicker reported from beta
-              // while shuffling (e2e:coverhold section 2).
-              hold
-              className="w-12 h-12 border border-bone/20 flex-shrink-0"
-            />
-          ) : null}
+          )}
+          {!showsVideo && miniCover('w-12 h-12 border border-bone/20 flex-shrink-0')}
           <div className="min-w-0 flex-1">
             {/* `-my-1 py-1` grows the target past 24px (WCAG 2.5.8) without
                 moving the row: the margin gives back what the padding takes. */}
@@ -2814,7 +2980,8 @@ export function Player() {
         onSkip={skipBy}
         videoNode={videoNode}
         videoRef={video}
-        isVideo={isVideo}
+        isVideo={showsVideo}
+        coverOverVideo={coverOverVideo}
         audioErr={audioErr}
         waiting={signal.shown}
         // Not "ONLINE" beside "waiting for signal": the mark keeps its place, empty.
