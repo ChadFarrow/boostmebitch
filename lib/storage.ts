@@ -1002,7 +1002,8 @@ function keepStreamName() {
 function setBoostShare(key: string, value: string): boolean {
   keepStreamName();
   const kept = streamNameNow();
-  if (isMemoryOnly(KEYS.streamName)) safeSet(KEYS.streamName, kept); // there may be room by now
+  // There may be room by now. Never for a "name": another tab can have stored "Anonymous" since.
+  if (kept === 'anonymous' && isMemoryOnly(KEYS.streamName)) safeSet(KEYS.streamName, kept);
   const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
   if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
     memoryMirror.set(key, value);

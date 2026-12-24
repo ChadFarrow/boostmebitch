@@ -318,7 +318,8 @@ section(2, 'Update from "Anonymous": streamed payments stay anonymous, whatever 
   // next load the old pair of keys is all that says Anonymous.
   await L.open({ ...SIGNED_IN, ...OLD.anonymous });
   const noRoom = () => L.js(`(() => { const set = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (k, v) { if (k === 'bmb:stream_name') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()`);
+    window.__full = true;
+    Storage.prototype.setItem = function (k, v) { if (window.__full && k === 'bmb:stream_name') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()`);
   await L.js(`localStorage.removeItem('bmb:stream_name')`);
   await noRoom();
   await L.setBoosts('My feed');
@@ -336,6 +337,15 @@ section(2, 'Update from "Anonymous": streamed payments stay anonymous, whatever 
   t.equal('…and "Don\'t post" for boosts reaches the disk', await L.get('bmb:share_nostr'), '0');
   await L.setBoosts('Anonymous');
   t.equal('…Anonymous for boosts too', [await L.get('bmb:share_nostr'), await L.get('bmb:share_nostr_as')], ['1', 'site']);
+  // A "My name" that only this tab holds must not replace an Anonymous that another tab stored.
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  await noRoom();
+  await L.choose('My name');
+  await L.js(`window.__full = false; localStorage.setItem('bmb:stream_name', 'anonymous')`);
+  await L.setBoosts("Don't post");
+  t.equal('room again, and Anonymous from another tab: a boost choice here leaves it', [await L.get('bmb:share_nostr'), await L.get('bmb:stream_name')], ['0', 'anonymous']);
+  await L.load();
+  t.equal('…and after a reload the payment has no name', await L.heardAndSent(), [HIDDEN]);
 });
 
 section(3, 'Update from "Don\'t post": it sent the name, and keeps it. A stored text nobody wrote: anonymous', async (t, L) => {
