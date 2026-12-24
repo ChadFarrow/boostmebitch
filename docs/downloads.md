@@ -319,6 +319,7 @@ audio file the video itself is saved, as before, and its picture plays from the 
   review; `e2e:mainvideo` section 15). The row must be of the same feed: two feeds can list one video.
 - **A press that takes another file removes the item's stopped rows with no bytes to go on with**
   (`dropReplaced`). Such a row starts again at the next open, and the 7.5 GB video came after its MP3.
+  It asks the disk inside the file's lock first: another tab may have finished that file, and nobody pressed DELETE.
 - **A copy of a video item that the element refuses streams once, from any store** (`localFailedKey`),
   as a parts download does. Before that a broken copy marked the MP3 on the host as gone and played nothing.
 - **The record keeps the episode's own enclosure in `mainFile`** (a new optional field, so no

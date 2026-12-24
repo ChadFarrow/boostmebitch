@@ -684,8 +684,23 @@ export class DownloadManager {
       const { key, record } = row;
       if (key === own || (key !== video && (!episode.guid || record.itemGuid !== episode.guid))) continue;
       if (this.inflight.has(key) || this.records.has(key) || canContinue(row) || !sameFeed(record, episode)) continue;
-      void this.remove(key);
+      void this.dropRow(row).catch(() => {}); // it stays then, under "Not finished"
     }
+  }
+
+  /**
+   * One stopped row away, and never a file. This tab's memory does not see another tab, which
+   * can have started the row again, or finished it: so the disk is asked inside the file's
+   * lock, and only the row as this tab knows it goes. Nobody pressed DELETE here (`remove`).
+   */
+  private async dropRow({ key, updatedAt }: PartialRow): Promise<void> {
+    await this.underLock(key, async () => {
+      const [record, row] = await Promise.all([this.backend.getRecord(key), this.backend.getPartial(key)]);
+      if (record || this.inflight.has(key) || (row && row.updatedAt !== updatedAt)) return;
+      await this.backend.deleteParts(key);
+      this.partials.delete(key);
+      this.setState(key, null);
+    });
   }
 
   /**

@@ -129,7 +129,7 @@ const PAIR_ALBUM = { id: 900924, podcastGuid: 'bada5300-0000-4000-8000-000000000
 const LATE = [pair(PAIRS, 24, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 26, 'silent.mp4', 'gone.mp3', 240)];
 const PAIR_ITEMS = [pair(PAIRS, 20, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 21, 'broken.mp4', 'full.mp3', 240), pair(PAIRS, 22, 'silent.mp4', 'gone.mp3', 240), pair(PAIRS, 23, 'gone.mp4', 'full.mp3', 240),
   pair(PAIRS, 25, 'gone.mp4', 'gone.mp3', 240), item(PAIRS, 27, 'cut.mp3', 240), pair(PAIRS, 33, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 34, 'silent.mp4', 'full.mp3', 240), ...LATE.map((e) => ({ ...e, alternateEnclosures: undefined, value: undefined }))];
-const PAIR_TRACKS = [item(PAIR_ALBUM, 30, 'short.mp3', SHORT_SEC), pair(PAIR_ALBUM, 31, 'gone.mp4', 'short.mp3', SHORT_SEC), item(PAIR_ALBUM, 32, 'long.mp3', 240)];
+const PAIR_TRACKS = [item(PAIR_ALBUM, 35, 'cut.mp3', 240), item(PAIR_ALBUM, 30, 'short.mp3', SHORT_SEC), pair(PAIR_ALBUM, 31, 'gone.mp4', 'short.mp3', SHORT_SEC), item(PAIR_ALBUM, 32, 'long.mp3', 240)];
 
 const { page } = await launchChrome({ name: 'mainvideo', autoplay: true, args: ['--disable-gpu'] });
 const { send, js, until, on } = page;
@@ -773,8 +773,8 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   await openMenu(27);
   await js(`${BUTTON}?.click()`);
   t.ok('a file whose host is down: the button says that it failed', (await untilSays(27, /failed/)) !== null, await says());
-  const moved = PAIR_ITEMS.find((e) => e.title === 'Video item 27');
-  moved.enclosureUrl = moved.enclosureUrl.replace('cut.mp3', 'full.mp3');
+  const move = (k) => { const e = [...PAIR_ITEMS, ...PAIR_TRACKS].find((x) => x.title === `Video item ${k}`); e.enclosureUrl = e.enclosureUrl.replace('cut.mp3', 'full.mp3'); };
+  move(27);
   await openShow(PAIRS);
   const [label3, done3] = await load(27);
   t.ok('…its button, and so STOP and the cost, follows the file named now', /^Download /.test(label3) && !/failed/.test(label3), label3);
@@ -841,6 +841,37 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   t.ok('its video: the picture of the host plays', await untilPlays(VI, 'silent.mp4'), await log());
   await choose('Audio');
   t.ok('…and Audio plays the MP3', await untilPlays(AU, 'full.mp3'), await log());
+  console.log('   another tab finished the file that this tab saw fail');
+  await openShow(PAIR_ALBUM);
+  await openMenu(35);
+  await js(`${BUTTON}?.click()`);
+  t.ok('its first try fails', (await untilSays(35, /failed/)) !== null, await says());
+  move(35);
+  // At the restart limit, so the next open does not start it: a row that runs is never dropped.
+  await js(`(async () => {
+    const db = await new Promise((ok, no) => { const q = indexedDB.open('BmbDownloadPartsDB'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+    const tx = db.transaction('partials', 'readwrite'), store = tx.objectStore('partials');
+    const all = store.getAll();
+    all.onsuccess = () => { for (const row of all.result) store.put({ ...row, restarts: 3 }); };
+    await new Promise((ok) => { tx.oncomplete = ok; });
+    db.close();
+  })()`);
+  await openShow(PAIR_ALBUM);
+  const OLD = `${HOST}/cut.mp3?k=35`.replace('http:', 'https:'); // the key of its row
+  const inDb = (body) => js(`(async () => {
+    const db = await new Promise((ok, no) => { const q = indexedDB.open('BmbDownloadsDB'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+    const tx = db.transaction('downloads', 'readwrite'), store = tx.objectStore('downloads');
+    const q = ${body};
+    await new Promise((ok) => { tx.oncomplete = ok; });
+    db.close();
+    return !!q.result;
+  })()`);
+  await inDb(`store.put(${JSON.stringify({ key: OLD, enclosureUrl: OLD, enclosureType: 'audio/mpeg', sizeBytes: 4096, createdAt: 35, itemGuid: item(PAIR_ALBUM, 35, 'cut.mp3', 240).guid,
+    feedGuid: PAIR_ALBUM.podcastGuid, feedId: PAIR_ALBUM.id, episodeId: 99335, title: 'Video item 35', feedTitle: PAIR_ALBUM.title, duration: 240, feedMedium: 'music' })})`);
+  const [, done35] = await load(35);
+  await wait(1000);
+  t.ok('a press takes the new address', done35 && asked.includes('full.mp3?35'), asked.filter((a) => a.endsWith('?35')).join());
+  t.equal('…and the finished file of the other tab stays', await inDb(`store.get(${JSON.stringify(OLD)})`), true);
 }
 
 t.equal('no exception in the page', pageErrors.filter((e) => !/AbortError|NotAllowedError/.test(e)), []);
