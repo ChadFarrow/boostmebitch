@@ -36,6 +36,8 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 
 **Anonymity applies to the payment, not just the Nostr note — and to EVERY identity field.** With the share picker's **"Anonymous"** active (`anonymous = !!identity && shareNostr && shareAs === 'site'`), every boostagram **omits** `sender_id` (the pubkey, which aggregators resolve to a profile) and `reply_address`, and **replaces** `sender_name` (recipients display it verbatim and `formatContent` prints it into the note; omitting it would leave presentation to each aggregator).
 
+**This flag is for boosts. Streamed sats have their own choice, `bmb:stream_name`** (`docs/claude-reference/streaming-invariants.md`): neither reads the other, and a write to the two share keys first stores what streaming does (`keepStreamName`).
+
 **`DEFAULT_SENDER_NAME` (`BRAND.senderName`, in `lib/brand.ts`) is a real default, not the input's ghost text.** Both modals call `resolveSenderName(typed, anonymous)` for an anonymous boost and for an empty "From"; one const feeds every wire site (the boostagram legs, the local `StoredBoost`, `BoostAllModal`'s summary), so **don't reintroduce a bare `name` at one**. The typed value stays in parent state and `storage.senderName` persists the **typed** name only.
 
 **`anonymous` is gated on `identity`**, because `bmb:share_nostr_as` is a single global key and an ungated flag would silently replace a signed-out user's name with the default. **There is ONE definition of it, in `useSharePicker` (`components/boost-modal/use-share-picker.ts`); a new boost surface uses that hook** — both modals carried their own copy, which is how this promise was broken twice. `senderName` is deliberately not centralized (it needs each modal's own "From" state).
