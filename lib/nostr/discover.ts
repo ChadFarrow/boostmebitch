@@ -6,7 +6,7 @@ import { storage } from '../storage';
 import { parseProfileContent, type ProfileMetadata } from './auth';
 import { collectEventsByAuthors } from './event-queries';
 import { warmRelays } from './relay-health';
-import { parseZapReceipts, zapReceiptAmountMsat, type ZapReceipt } from './zap-receipt';
+import { eventPerson, parseZapReceipts, zapReceiptAmountMsat, type ZapReceipt } from './zap-receipt';
 import { nip73GuidsFromTags } from './zap-request';
 import { stripNostrUris, extractImages, mentionedPubkeys } from '../format';
 import { deletedNoteIds, withoutDeleted, NOTE_DELETION_KIND } from './note-deletions';
@@ -15,6 +15,9 @@ import { notePayment, parseQuoteRefs } from './note-payment';
 
 export interface DiscoveredNote {
   id: string;
+  /** The PERSON (`eventPerson`): the author, or on a zap receipt who sent the zap. `npub`
+   *  and `author` are theirs. The key that signed the event is `rawEvent.pubkey`; it stands
+   *  here only when a receipt names nobody, with no `author`. A card reads `notePerson`. */
   pubkey: string;
   npub: string;
   nevent: string;          // bech32-encoded for client deep-links (njump.me/<nevent>)
@@ -102,7 +105,24 @@ export function noteFromEvent(
   relays: string[],
   profile: ProfileMetadata | null,
 ): DiscoveredNote {
-  return buildNote(event, relays, profile, new Map(), []);
+  return buildNote(event, relays, () => profile, new Map(), []);
+}
+
+/**
+ * Whom a card names, follows, mutes and pays, or null when nobody can be named.
+ *
+ * Asked of the event itself. A thread that an older version saved in the browser holds the
+ * Lightning server's key AND its Lightning address on a zap receipt: there the sender is
+ * named by their key, and with no profile, until the next read brings theirs.
+ */
+export function notePerson(
+  note: DiscoveredNote,
+): { pubkey: string; npub: string; profile: ProfileMetadata | null } | null {
+  const pubkey = note.rawEvent ? eventPerson(note.rawEvent) : note.pubkey;
+  if (pubkey === null) return null;
+  return pubkey === note.pubkey
+    ? { pubkey, npub: note.npub, profile: note.author }
+    : { pubkey, npub: nip19.npubEncode(pubkey), profile: null };
 }
 
 /**
@@ -128,18 +148,21 @@ function mentionedFrom(
 function buildNote(
   e: Event,
   relays: string[],
-  profile: ProfileMetadata | null,
+  // Asked by key and not handed over, so that no caller can put the profile of a receipt's
+  // server, with its Lightning address, beside the key of the sender.
+  profileOf: (pubkey: string) => ProfileMetadata | null | undefined,
   quoted: Map<string, Event>,
   replies: DiscoveredNote[] = [],
   profiles?: Map<string, ProfileMetadata>,
 ): DiscoveredNote {
+  const person = eventPerson(e);
   const { amountMsat, isBoost, quotesResolved } = notePayment(e, quoted, zapReceiptAmountMsat);
   const client = e.tags.find((t) => t[0] === 'client')?.[1] ?? null;
   const { podcastGuid, episodeGuids } = nip73GuidsFromTags(e.tags);
   return {
     id: e.id,
-    pubkey: e.pubkey,
-    npub: nip19.npubEncode(e.pubkey),
+    pubkey: person ?? e.pubkey,
+    npub: nip19.npubEncode(person ?? e.pubkey),
     nevent: nip19.neventEncode({
       id: e.id,
       relays: relays.slice(0, 3),
@@ -153,7 +176,7 @@ function buildNote(
     quotesResolved,
     podcastGuid,
     episodeGuids,
-    author: profile,
+    author: (person !== null && profileOf(person)) || null,
     mentioned: mentionedFrom(e.content, profiles),
     rawEvent: e,
     replies,
@@ -380,7 +403,7 @@ export async function fetchSocialInteractThread(
       // resolution below is the slow part and streams in afterward.
       if (opts.onRoot) {
         const r = rootEvents[0];
-        opts.onRoot(noteFromEvent(r, allRelays, storage.profile.get(r.pubkey) ?? null));
+        opts.onRoot(buildNote(r, allRelays, storage.profile.get, new Map()));
       }
       // The anchor by its id: the note a feed names may be a reply itself.
       return assembleNotes(pool, allRelays, rootEvents, undefined, opts.onDeleted, eventId);
@@ -669,8 +692,8 @@ async function assembleNotes(
   let paintedAuthors = -1;
   const paintRoots = (profiles: Map<string, ProfileMetadata>): void => {
     if (!onRoots || !topLevelEvents.length) return;
-    const roots = topLevelEvents.map((e) => noteFromEvent(
-      e, relays, profiles.get(e.pubkey) ?? storage.profile.get(e.pubkey) ?? null,
+    const roots = topLevelEvents.map((e) => buildNote(
+      e, relays, (pubkey) => profiles.get(pubkey) ?? storage.profile.get(pubkey), new Map(),
     ));
     const named = roots.reduce((n, r) => n + (r.author ? 1 : 0), 0);
     if (named <= paintedAuthors) return;
@@ -700,7 +723,8 @@ async function assembleNotes(
   // until the tree resolves, and the batch below picks them up. It re-reads the
   // per-pubkey cache first, so awaiting this prefetch before it runs is what
   // keeps the two from querying the same author twice.
-  const rootAuthors = Array.from(new Set(topLevelEvents.map((e) => e.pubkey)));
+  const people = (events: Event[]) => events.flatMap((e) => eventPerson(e) ?? []);
+  const rootAuthors = Array.from(new Set(people(topLevelEvents)));
   const rootProfiles = fetchProfiles(pool, relays, rootAuthors, paintRoots)
     .then((profiles) => { paintRoots(profiles); return profiles; })
     // A profile lookup is never a reason to fail a feed, and this promise is
@@ -739,7 +763,7 @@ async function assembleNotes(
   // the overflow in silence. fetchProfiles reads the per-pubkey cache first, so
   // a mention of somebody already on screen costs nothing.
   const authors = Array.from(new Set([
-    ...allTreeEvents.map((e) => e.pubkey),
+    ...people(allTreeEvents),
     ...allTreeEvents.flatMap((e) => mentionedPubkeys(e.content)),
   ]));
   // The kind:5 read rides the last stage BESIDE the profile and quote reads, so
@@ -822,7 +846,7 @@ function buildTree(
     const replies = [...children]
       .sort((a, b) => a.created_at - b.created_at)
       .map(build);
-    return buildNote(e, relays, profiles.get(e.pubkey) ?? null, quoted, replies, profiles);
+    return buildNote(e, relays, (pubkey) => profiles.get(pubkey), quoted, replies, profiles);
   }
   return topLevelEvents.map(build);
 }
