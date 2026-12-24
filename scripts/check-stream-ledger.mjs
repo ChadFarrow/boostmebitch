@@ -1477,6 +1477,8 @@ console.log('\nanonMsat — time heard as Anonymous never carries a name');
   check('per track, Anonymous pressed after the credit: the song that waits is marked, another one is not',
     hidden(force(hideWaiting({ ...credit(false), buckets: { ...credit(false).buckets, 't:2': 50_000 } }, [{ bucket: 't:1', fraction: 0.9 }, { bucket: HOST_BUCKET, fraction: 0.1 }]))), '=10:true,t:1=90:true,t:2=50:false');
   check('…and a song that has nothing waiting gets no mark for later', JSON.stringify(hideWaiting(createLedger('k', T0), [{ bucket: 't:1', fraction: 1 }]).anonMsat), '{}');
+  const marked = hideWaiting(credit(false), [{ bucket: 't:1', fraction: 1 }]);
+  check('…and a second call changes nothing, so the engine writes the disk once and not each second', hideWaiting(marked, [{ bucket: 't:1', fraction: 1 }]) === marked, true);
   let run = advanceTrackRun(undefined, 't:1', 1000, true);
   run = advanceTrackRun(run, 't:1', 1000, true);
   run = advanceTrackRun(run, 't:1', 29_000, false);

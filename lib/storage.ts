@@ -984,7 +984,15 @@ function collapsedKeys(key: string) {
  */
 export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
 
-const streamNameNow = () => readStreamName(safeGet(KEYS.streamName), safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
+/**
+ * A "name" that only memory holds (a store too full for it) gives way to whatever the disk has:
+ * another tab stored that later. This tab's own "name" is the shorter text, so over a stored
+ * "anonymous" it always fits. An "anonymous" in memory gives way to nothing.
+ */
+const streamNameNow = () => {
+  const held = safeGet(KEYS.streamName);
+  return readStreamName(held === 'name' ? onDisk(KEYS.streamName) ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
+};
 /** Before a boost choice changes: what streamed payments do now stays, whatever it becomes. */
 function keepStreamName() {
   if (safeGet(KEYS.streamName) === null) safeSet(KEYS.streamName, streamNameNow());
@@ -1002,8 +1010,8 @@ function keepStreamName() {
 function setBoostShare(key: string, value: string): boolean {
   keepStreamName();
   const kept = streamNameNow();
-  // There may be room by now. Never for a "name": another tab can have stored "Anonymous" since.
-  if (kept === 'anonymous' && isMemoryOnly(KEYS.streamName)) safeSet(KEYS.streamName, kept);
+  // There may be room by now. `kept` is never less private than what another tab stored.
+  if (isMemoryOnly(KEYS.streamName)) safeSet(KEYS.streamName, kept);
   const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
   if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
     memoryMirror.set(key, value);
@@ -2564,7 +2572,7 @@ export const storage = {
       streamNameObservable.notify();
     },
     /** Held in memory only, so a reload loses it — as `streaming.isEphemeral`. */
-    isEphemeral: (): boolean => isMemoryOnly(KEYS.streamName),
+    isEphemeral: (): boolean => isMemoryOnly(KEYS.streamName) && onDisk(KEYS.streamName) !== streamNameNow(),
   },
 
   /**

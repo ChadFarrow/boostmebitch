@@ -332,7 +332,7 @@ section(2, 'Update from "Anonymous": streamed payments stay anonymous, whatever 
   // …and only that choice is held back: here the boost keys do not say Anonymous.
   await L.open({ ...SIGNED_IN, ...OLD.mine });
   await noRoom();
-  t.equal('full store, My feed on the disk: Anonymous for streaming is in memory only', [await L.choose('Anonymous'), await L.get('bmb:stream_name')], ['anonymous', 'name']);
+  t.equal('full store, My feed on the disk: Anonymous for streaming is in memory only, and counts', [await L.choose('Anonymous'), await L.get('bmb:stream_name')], ['anonymous', 'name']);
   await L.setBoosts("Don't post");
   t.equal('…and "Don\'t post" for boosts reaches the disk', await L.get('bmb:share_nostr'), '0');
   await L.setBoosts('Anonymous');
@@ -342,10 +342,22 @@ section(2, 'Update from "Anonymous": streamed payments stay anonymous, whatever 
   await noRoom();
   await L.choose('My name');
   await L.js(`window.__full = false; localStorage.setItem('bmb:stream_name', 'anonymous')`);
+  t.equal('room again, and Anonymous from another tab: the next payment here has no name, with no reload', await L.heardAndSent(), [HIDDEN]);
+  await L.openShowDialog();
+  t.equal('…and the screen says so, with no warning about a reload', [await L.chosen(), /survive a reload/.test(await L.says())], ['anonymous', false]);
+  await L.escape();
   await L.setBoosts("Don't post");
-  t.equal('room again, and Anonymous from another tab: a boost choice here leaves it', [await L.get('bmb:share_nostr'), await L.get('bmb:stream_name')], ['0', 'anonymous']);
+  t.equal('…a boost choice here leaves it', [await L.get('bmb:share_nostr'), await L.get('bmb:stream_name')], ['0', 'anonymous']);
   await L.load();
   t.equal('…and after a reload the payment has no name', await L.heardAndSent(), [HIDDEN]);
+  // With nothing on the disk, no other tab chose: the kept "My name" gets there once there is room.
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  await L.js(`localStorage.removeItem('bmb:stream_name')`);
+  await noRoom();
+  await L.setBoosts("Don't post");
+  await L.js(`window.__full = false`);
+  await L.setBoosts('Anonymous');
+  t.equal('room again: Anonymous for boosts does not hide a streamed name that was kept', [await L.get('bmb:share_nostr_as'), await L.get('bmb:stream_name')], ['site', 'name']);
 });
 
 section(3, 'Update from "Don\'t post": it sent the name, and keeps it. A stored text nobody wrote: anonymous', async (t, L) => {
@@ -463,7 +475,10 @@ section(15, 'Per track: Anonymous pressed after the song earned its sum hides it
   t.ok('the song plays', await L.plays());
   t.ok('…its fixed sum is earned after 30 s', await L.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).buckets).includes(100000))`, 45000));
   await L.choose('Anonymous');
-  await wait(2200);
+  await wait(1200);
+  // The mirror to the disk runs every 10 s. An app that is killed before it must not leave the sats without their mark.
+  t.ok('…and the mark is on the disk with them, at the next tick', await L.js(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).anonMsat ?? {}).includes(100000))`));
+  await wait(1000);
   await L.choose('My name');
   await L.pause();
   t.equal('100 sats for the song, without a name', [await L.owed(), await L.press()], [100, [HIDDEN]]);
@@ -528,7 +543,7 @@ section(16, 'The boost window: Anonymous says that streamed sats have their own 
   };
   const press = async (label) => { await L.tap(pick(label, DIALOG)); await wait(150); return L.js(`${LINE}?.innerText ?? null`); };
   const where = () => L.js(`(() => { const r = ${SEND}.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.left)]; })()`);
-  const SAYS = "Streamed sats have their own choice, on your wallet's Streaming screen.";
+  const SAYS = 'Streamed sats have their own choice, on your wallet’s Streaming screen.';
 
   await L.open({ ...SIGNED_IN, ...OLD.mine });
   t.ok('the boost window opens', await openBoost());

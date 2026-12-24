@@ -531,10 +531,13 @@ export function creditFixed(
   return next;
 }
 
-/** All that waits in the buckets of this allocation now counts as heard as Anonymous. */
+/** All that waits in the buckets of this allocation now counts as heard as Anonymous. The same
+ *  ledger comes back when it does already: the caller writes a new one to the disk. */
 export function hideWaiting(ledger: StreamLedger, allocation: StreamAllocation[]): StreamLedger {
+  const shown = allocation.filter(({ bucket }) => ledger.buckets[bucket] > 0 && ledger.anonMsat[bucket] !== ledger.buckets[bucket]);
+  if (!shown.length) return ledger;
   const anonMsat = { ...ledger.anonMsat };
-  for (const { bucket } of allocation) if (ledger.buckets[bucket] > 0) anonMsat[bucket] = ledger.buckets[bucket];
+  for (const { bucket } of shown) anonMsat[bucket] = ledger.buckets[bucket];
   return { ...ledger, anonMsat };
 }
 

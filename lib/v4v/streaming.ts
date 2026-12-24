@@ -432,7 +432,13 @@ function applyTrackCredit(
   c.run = run;
   // The sum is for the whole song, so a second of it heard as Anonymous hides all of it, also
   // after the credit, while its payment waits for the song to end.
-  if (anonymous && elapsedMs > 0 && ledgerNext.creditedRun === track) ledgerNext = hideWaiting(ledgerNext, allocation);
+  if (anonymous && elapsedMs > 0 && ledgerNext.creditedRun === track) {
+    const hidden = hideWaiting(ledgerNext, allocation);
+    // The disk has those sats since the credit. Without the mark, an app that is killed now
+    // leaves them to go out with the name.
+    if (hidden !== ledgerNext) persist(c, hidden);
+    ledgerNext = hidden;
+  }
   const lastPaidMs = ledgerNext.creditedAt?.[track] ?? -Infinity;
   const due =
     !run.credited

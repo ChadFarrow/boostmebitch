@@ -137,7 +137,7 @@ export function ShareNostrPicker({
       <div className="text-[11px] text-muted leading-relaxed">{selected.desc}</div>
       {streams && (
         <div className="text-[11px] text-muted leading-relaxed" data-streamed-sats-note>
-          Streamed sats have their own choice, on your wallet&apos;s Streaming screen.
+          Streamed sats have their own choice, on your wallet’s Streaming screen.
         </div>
       )}
     </div>
