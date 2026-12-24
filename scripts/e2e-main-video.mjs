@@ -215,8 +215,9 @@ async function openShow(show, { ua = chromeUA, seed = {} } = {}) {
   await until(`[...document.querySelectorAll('ul > li')].some((li) => li.textContent.includes('Video item'))`, 20000);
   await wait(600);
 }
-const tapRow = (k) => js(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Video item ${k}(\\\\D|$)').test(x.textContent));
+const tapRow = (k, press = false) => (press ? pressed : js)(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Video item ${k}(\\\\D|$)').test(x.textContent));
   const b = li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; b?.click(); return !!b; })()`);
+const pressed = (expression) => send('Runtime.evaluate', { expression, userGesture: true, returnByValue: true });
 const seek = (sec) => js(`(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${sec});
   i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
 const isOpen = () => js(`(() => { const s = [...document.querySelectorAll('[data-video-toggle]')].find((x) => !x.closest('${MINI_BAR}')) ?? document.querySelector('[aria-label="Close fullscreen player"], [aria-label^="Collapse"]'); if (!s) return false;
@@ -251,6 +252,7 @@ if (section(1, 'The main file is a video: it starts with the picture, and the sw
   t.ok('…both halves are 24 px or more', await js(`[${SWITCH('Audio')}, ${SWITCH('Video')}].every((b) => { const r = b?.getBoundingClientRect(); return r && r.width >= 24 && r.height >= 24; })`));
   t.equal('…the stage is the picture, 16:9, no cover', await stage(), { cover: false, video: true, ratio: 1.78, black: false, inView: true });
   t.ok('…and it plays on in there', await untilSounds(VI), await log());
+  t.ok('…with the browser\'s full-screen button on it', await js(`!!${STAGE}?.querySelector('button[aria-label="Full screen"]')`));
   t.ok('no sideways scroll', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'));
   await shot('full');
 
@@ -401,7 +403,7 @@ if (section(6, 'A phone that will not start a <video> by itself')) {
   console.log('   a press starts the picture: the <audio> is unlocked in the same press');
   await openShow(SHOW, { ua: IPHONE });
   await js(`(window.__plays.length = 0, 1)`);
-  await tapRow(0);
+  await tapRow(0, true); // the unlock asks the browser whether a press is on
   t.ok('it plays', await untilSounds(VI), await log());
   t.ok('…and the empty <audio> got its play() too', (await js('window.__plays')).includes('audio empty'), JSON.stringify(await js('window.__plays')));
   t.equal('…and makes no sound', await which(), 'video');
@@ -476,6 +478,47 @@ if (section(9, 'A reload, and a clip of the time')) {
   await tapRow(1); await untilSounds(AU);
   await tapRow(0);
   t.ok('another item and back: the resume place', await untilSounds(VI) && (await at(VI)) > 85, `${await at(VI)}`);
+}
+
+// ---------------------------------------------------------------------------
+if (section(10, 'A boost and a clip on the picture')) {
+  await openShow(SHOW, { seed: { 'bmb:rail_pref': 'webln' } });
+  await tapRow(0);
+  await untilSounds(VI);
+  await seek(100);
+  await seconds(async () => (await at(VI)) >= 101, 6000);
+  await js(`([...document.querySelectorAll('${MINI_BAR} button')].find((b) => /boost/i.test(b.getAttribute('aria-label') ?? b.title ?? b.textContent))?.click(), 1)`);
+  const SEND = `[...(document.querySelector('[role="dialog"]')?.querySelectorAll('button') ?? [])].find((b) => /^send [\\d,]+ sats?$/i.test(b.textContent.trim()))`;
+  t.ok('BOOST opens over the picture', await until(`!!document.querySelector('[role="dialog"] input')`, 8000));
+  await js(`(document.querySelector('[role="dialog"] input[type="number"], [role="dialog"] input[inputmode="numeric"]')?.focus(), document.activeElement?.select?.(), 1)`);
+  await send('Input.insertText', { text: '100' });
+  await until(`!!(${SEND}) && !(${SEND}).disabled`, 8000);
+  await wait(900); // SEND's tap guard
+  const p1 = await at(VI);
+  await js(`(${SEND}.click(), 1)`);
+  await seconds(async () => (await js('window.__paid.length')) > 0, 10000);
+  const sent = await js(`window.__paid.map((x) => { const v = x.customRecords?.['7629169']; try { return { sats: Number(x.amount), ...JSON.parse(v.trim().startsWith('{') ? v : new TextDecoder().decode(Uint8Array.from(v.match(/../g), (h) => parseInt(h, 16)))) }; } catch { return { raw: String(v).slice(0, 80) }; } })`);
+  t.equal('one boost of 100 sats goes to the stand-in wallet', sent.map((x) => [x.sats, x.action]), [[100, 'boost']], JSON.stringify(sent));
+  t.ok('…at the second the picture is at', Math.abs(Number(sent[0]?.ts) - p1) < 25, `ts ${sent[0]?.ts}, picture ${p1}`);
+  t.equal('…and the picture plays on', await which(), 'video', await log());
+
+  // Clips are behind a switch: build with NEXT_PUBLIC_CLIPS=on for this half.
+  await openShow(SHOW);
+  await tapRow(0);
+  await untilSounds(VI);
+  await seek(100);
+  await seconds(async () => (await at(VI)) >= 101, 6000);
+  await openFull();
+  await js(`(document.querySelector('button[aria-label="More actions for this episode"]').click(), 1)`);
+  if (!await until(`!!document.querySelector('[data-clip-tile]')`, 3000)) console.log('  --   not tested: a clip (this build has no NEXT_PUBLIC_CLIPS=on)');
+  else {
+    await js(`(document.querySelector('[data-clip-tile]').click(), 1)`);
+    await until(`!!document.querySelector('[data-clip-preview="end"]')`, 5000);
+    await js(`(document.querySelector('[data-clip-preview="end"]').click(), 1)`);
+    const played = await seconds(async () => (await which()) === 'video', 6000);
+    const stopped = await seconds(async () => (await which()) === 'none', 12000);
+    t.ok('a clip plays on the picture and stops at its end', played !== null && stopped !== null, await log());
+  }
 }
 
 t.equal('no exception in the page', pageErrors.filter((e) => !/AbortError|NotAllowedError/.test(e)), []);

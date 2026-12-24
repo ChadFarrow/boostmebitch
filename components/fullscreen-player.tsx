@@ -837,10 +837,6 @@ export function FullscreenPlayer({
   const [fsOk, setFsOk] = useState(false);
   const [fsOn, setFsOn] = useState(false);
 
-  useEffect(() => {
-    setFsOk(isVideo && fullscreenSupported(stageRef.current, videoRef.current));
-  }, [isVideo, current?.episode.id, videoRef]);
-
   // Keep the button's label honest. The iPhone path (webkitEnterFullscreen) fires
   // neither event and never sets document.fullscreenElement, so there the label
   // stays "Full screen" — iOS draws its own player chrome and owns the exit.
@@ -874,6 +870,12 @@ export function FullscreenPlayer({
   // below for why the subtree is gated on this rather than on `open`.
   const [everOpened, setEverOpened] = useState(false);
   useEffect(() => { if (open) setEverOpened(true); }, [open]);
+
+  useEffect(() => {
+    setFsOk(isVideo && fullscreenSupported(stageRef.current, videoRef.current));
+    // `everOpened`: an item that starts with its picture is a video before the first open
+    // mounts the stage, and nothing else here changes at that open.
+  }, [isVideo, everOpened, current?.episode.id, videoRef]);
 
   // A modal dialog while open: role, name, the page behind it inert, focus in
   // and back out, Escape. See the hook.
