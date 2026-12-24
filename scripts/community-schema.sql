@@ -84,6 +84,26 @@ create table if not exists live_feeds_runs (
 );
 insert into live_feeds_runs (id, last_run) values (1, 'epoch') on conflict (id) do nothing;
 
+-- The admin words on found playlists (lib/community/collect.ts, /admin's Found tab):
+-- a yes shows a podping find, a no hides a find of any source. The first word makes
+-- this itself (COLLECT_DECISIONS_SCHEMA in lib/community/collect-rules.ts, the same text,
+-- pinned by check:collect); this copy is for a manual run.
+create table if not exists playlist_collect_decisions (
+  feed_url text primary key check (char_length(feed_url) between 1 and 2048),
+  decision text not null check (decision in ('yes', 'no')),
+  source text not null check (source in ('list', 'pointer', 'podping')),
+  title text not null default '',
+  found_at timestamptz,
+  decided_by text not null,
+  decided_at timestamptz not null default now()
+);
+alter table playlist_collect_decisions add column if not exists feed_guid text
+  check (feed_guid is null or char_length(feed_guid) between 1 and 200);
+alter table playlist_collect_decisions add column if not exists pointer_address text
+  check (pointer_address is null or char_length(pointer_address) between 1 and 600);
+alter table playlist_collect_decisions add column if not exists pointer_at bigint;
+alter table playlist_collect_decisions add column if not exists pointer_deleted_at bigint;
+
 -- Chad's red X's on /admin: the tags and albums hidden from /demu (lib/demu-hides-store.ts,
 -- docs/ui.md "Admin dashboard"). The first X makes this itself (DEMU_HIDES_SCHEMA, the same
 -- text, pinned by check:demuadmin); this copy is for a manual run. Until it exists, /demu
@@ -95,6 +115,19 @@ create table if not exists demu_hides (
   hidden_by text not null,
   hidden_at timestamptz not null default now(),
   primary key (kind, key)
+);
+
+-- Chad's changes to the 24/7 tab of /live (lib/live-stations-store.ts, docs/feeds.md
+-- "24-hour stations"). The first save on /admin makes this itself (LIVE_STATIONS_SCHEMA, the
+-- same text, pinned by check:livestations); this copy is for a manual run.
+create table if not exists live_stations (
+  kind text not null check (kind in ('own', 'feed')),
+  id text not null check (char_length(id) between 1 and 600),
+  body jsonb not null,
+  saved_by text not null,
+  saved_at timestamptz not null default now(),
+  added_at timestamptz not null default now(),
+  primary key (kind, id)
 );
 
 -- Listener clips (lib/community/clip-store.ts, docs/feeds.md "Clips"). A clip is a REFERENCE:
@@ -131,3 +164,44 @@ create index if not exists community_clips_feed_idx
   on community_clips (feed_guid, created_at desc) where deleted_at is null and visibility = 'public';
 create index if not exists community_clips_owner_idx
   on community_clips (owner_pubkey, created_at desc) where deleted_at is null;
+
+-- The allowed sites for found playlists (/admin, Found playlists): a find on one shows with
+-- no yes. Additive: no other table or column changes. The first entry that Chad adds makes
+-- it (COLLECT_SITES_SCHEMA in lib/community/collect-rules.ts, the same text).
+create table if not exists playlist_collect_sites (
+  host text not null check (char_length(host) between 1 and 253),
+  path text not null default '' check (char_length(path) <= 512),
+  added_by text not null,
+  added_at timestamptz not null default now(),
+  primary key (host, path)
+);
+
+-- What the lists of other sites name, and when each site was read (/admin, Found playlists).
+-- Additive. The first check that Chad starts makes it (COLLECT_LISTS_SCHEMA in
+-- lib/community/collect-list-rules.ts, the same text).
+create table if not exists playlist_collect_lists (
+  app text primary key check (char_length(app) between 1 and 100),
+  tried_at timestamptz,
+  ok_at timestamptz,
+  fails integer not null default 0,
+  etag text,
+  last_modified text,
+  listed integer,
+  no_feed integer not null default 0,
+  finds jsonb not null default '[]'
+);
+
+-- The feeds of the found playlists that show, read from their sites at most once an hour.
+-- Additive. The first one that shows makes it (FOUND_FEEDS_SCHEMA in
+-- lib/community/collect-list-rules.ts, the same text).
+create table if not exists playlist_feed_copies (
+  url text primary key check (char_length(url) between 1 and 2048),
+  tried_at timestamptz,
+  ok_at timestamptz,
+  fails integer not null default 0,
+  status integer,
+  final_url text,
+  etag text,
+  last_modified text,
+  body text
+);
