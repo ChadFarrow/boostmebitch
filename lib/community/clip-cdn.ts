@@ -8,8 +8,8 @@ import { askDrop, COMMUNITY_FEED_HEADERS } from './feed-cdn';
 // hidden name or a new clip reaches every reader at the next request (docs/feeds.md, "Clips").
 //
 // WHY A COPY: these lists open with every episode page, show page, Home and `/clips`, and an
-// uncached reader per request keeps the community database awake (docs/ops.md, "The compute's
-// monthly allowance").
+// uncached reader per request takes a connection of the community database, which has a limit
+// (docs/ops.md, "Where the database is").
 //
 // NOT THE PLAYLISTS' DROP. A cache tag can be dropped only from inside the project that cached
 // it, and these lists are kept by EVERY deploy that serves them, not by the feed origin alone.
