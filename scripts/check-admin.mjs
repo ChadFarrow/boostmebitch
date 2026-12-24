@@ -16,12 +16,12 @@ eq('the leaf imports nothing', importFreeProblems('lib/admin-sections.ts'), []);
 
 const all = adminSections({ playlists: true, nostr: true, clips: true });
 const ids = (f) => adminSections(f).map((s) => s.id);
-eq('every switch on: every section', ids({ playlists: true, nostr: true, clips: true }), ['playlists', 'not-in-pi', 'nostr', 'banned', 'demu', 'new-music', 'top', 'clips']);
-eq('the playlists switch off: the hide lists alone', ids({ playlists: false, nostr: true, clips: false }), ['demu', 'new-music', 'top']);
-eq('www: no Nostr playlists, no clips', ids({ playlists: true, nostr: false, clips: false }), ['playlists', 'not-in-pi', 'banned', 'demu', 'new-music', 'top']);
+eq('every switch on: every section', ids({ playlists: true, nostr: true, clips: true }), ['playlists', 'not-in-pi', 'nostr', 'banned', 'demu', 'new-music', 'top', 'clips', 'stations']);
+eq('the playlists switch off: the hide lists and the stations alone', ids({ playlists: false, nostr: true, clips: false }), ['demu', 'new-music', 'top', 'stations']);
+eq('www: no Nostr playlists, no clips', ids({ playlists: true, nostr: false, clips: false }), ['playlists', 'not-in-pi', 'banned', 'demu', 'new-music', 'top', 'stations']);
 
 // Every hash of the old one-page admin finds its section.
-for (const h of ['playlists', 'demu', 'new-music', 'top', 'banned', 'not-in-pi', 'clips', 'nostr']) {
+for (const h of ['playlists', 'demu', 'new-music', 'top', 'banned', 'not-in-pi', 'clips', 'nostr', 'stations']) {
   eq(`old link /admin#${h}`, sectionOfHash(`#${h}`, all)?.id, h);
   eq(`/admin/${h}`, sectionOfPath(adminHref(h), all)?.id, h);
 }
