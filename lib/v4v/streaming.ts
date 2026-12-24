@@ -68,6 +68,7 @@ import {
   balanceWaits,
   createLedger,
   failedRunIsRefundable,
+  hideWaiting,
   HOST_BUCKET,
   isStaleLedger,
   mergeBalances,
@@ -411,9 +412,9 @@ function adoptLiveTarget(c: StreamContext, t: LiveTarget | null) {
 function applyTrackCredit(
   c: StreamContext,
   l: StreamLedger,
-  args: { track: string | null; allocation: StreamAllocation[]; nowMs: number; playing: boolean; elapsedMs: number },
+  args: { track: string | null; allocation: StreamAllocation[]; nowMs: number; playing: boolean; elapsedMs: number; anonymous: boolean },
 ): StreamLedger {
-  const { track, allocation, nowMs, playing, elapsedMs } = args;
+  const { track, allocation, nowMs, playing, elapsedMs, anonymous } = args;
   if (c.mode !== 'track') return l;
 
   // Drop the credited marker as soon as a different target is current.
@@ -427,8 +428,17 @@ function applyTrackCredit(
   }
   if (!playing) return ledgerNext;
 
-  const run = advanceTrackRun(c.run, track, elapsedMs);
+  const run = advanceTrackRun(c.run, track, elapsedMs, anonymous);
   c.run = run;
+  // The sum is for the whole song, so a second of it heard as Anonymous hides all of it, also
+  // after the credit, while its payment waits for the song to end.
+  if (anonymous && elapsedMs > 0 && ledgerNext.creditedRun === track) {
+    const hidden = hideWaiting(ledgerNext, allocation);
+    // The disk has those sats since the credit. Without the mark, an app that is killed now
+    // leaves them to go out with the name.
+    if (hidden !== ledgerNext) persist(c, hidden);
+    ledgerNext = hidden;
+  }
   const lastPaidMs = ledgerNext.creditedAt?.[track] ?? -Infinity;
   const due =
     !run.credited
@@ -446,6 +456,7 @@ function applyTrackCredit(
     allocation,
     bucket: track,
     nowMs,
+    anonymous: !!run.anonymous,
   });
   // The credit is money; don't wait for the 10 s persist cadence to record that
   // it happened, or a reload inside that gap pays it twice.
@@ -531,6 +542,8 @@ let pressDue = false;
 /** When `sweep` runs next. Twice per press: at once, and when a page that was ended while it
  *  played has been silent for long enough (`STREAM_OWNER_SILENT_MS`). */
 let sweepAtMs = Infinity;
+/** The choice was Anonymous at the last tick. */
+let wasHidden = false;
 /** `ledger` is this page's own, with an `open` record on the disk. False = it is only a view,
  *  for the meter, of what waits there. */
 let owned = false;
@@ -891,12 +904,15 @@ function leave(c: StreamContext, l: StreamLedger, itemOnly = false) {
   if (accruedSats(l) > 0) storage.streamPending.set(randomId(), balanceOf(c, l, { itemOnly }));
 }
 
+/** A ledger's money, gone: every field that says how much, for how long, and heard how. */
+const NO_SATS: Pick<StreamLedger, 'buckets' | 'anonMsat' | 'billedMs'> = { buckets: {}, anonMsat: {}, billedMs: 0 };
+
 /** This page's own ledger, unless another page took its record (this one was silent for so
  *  long that it read as gone). Then those sats are that page's to send. */
 function stillOurs(l: StreamLedger): StreamLedger {
   if (!recordId || storage.streamPending.has(recordId)) return l;
   recordId = null;
-  return { ...l, buckets: {}, billedMs: 0 };
+  return { ...l, ...NO_SATS };
 }
 
 /** The records that this page may take now, its own open one left out. */
@@ -944,7 +960,7 @@ function claim(c: StreamContext, now: number, start: boolean) {
   const taken = waitingRecords(now)
     .filter((r) => r.balance.key === c.key && (start || r.balance.savedMs < pressAt) && storage.streamPending.take(r.id))
     .map((r) => r.balance);
-  const mine = { ...ledger, ...(start ? { buckets: {}, billedMs: 0 } : {}), savedMs: now };
+  const mine = { ...ledger, ...(start ? NO_SATS : {}), savedMs: now };
   const whole = mergeBalances([mine, ...taken]);
   owe(c, whole.payees);
   owned = true;
@@ -1011,40 +1027,43 @@ function maySend(now: number): boolean {
 }
 
 /**
- * Who the payment says it's from. Reads the SAME anonymity signal as the boost
- * modal (`shareNostr` + `shareNostrAs === 'site'`), because a user who chose
- * Anonymous there has been told their pubkey doesn't go out with their
- * payments — and a background payment that leaks `sender_id` anyway is the
- * exact failure the boost-flow notes in CLAUDE.md describe, just without a
- * screen in front of it to notice on.
+ * The choice of the streaming section ("Name on streamed payments"), read from the disk each
+ * time: another tab can change it. **Never the boost share choice**, which decided this until
+ * 2026-12-24 (Chad, 2026-12-23: "that setting should be set in the streaming section and not
+ * rely on the setting in the Boostagram section").
+ *
+ * It is one of two reasons for a payment without a name. The other is on the sats: time heard
+ * as Anonymous stays so (`StreamLedger.anonMsat`), whatever the choice is when they go out.
  */
 function streamingIsAnonymous(): boolean {
-  return storage.shareNostr.get() && storage.shareNostrAs.get() === 'site';
+  return storage.streamName.get() === 'anonymous';
 }
 
 /**
  * May a playback receipt or summary be published under the user's own key?
  *
- * **This is NOT `!streamingIsAnonymous()`, and reusing that predicate here is a
- * privacy inversion.** `streamingIsAnonymous` answers a question about
- * ATTRIBUTION — does `sender_id` ride along — and it is written the way
- * `useSharePicker` writes it, so it is true only for the specific pair
- * (`shareNostr` on, posting as the site). "Don't post" writes `shareNostr =
- * false` and leaves `shareNostrAs` alone, which makes `streamingIsAnonymous`
- * FALSE — so gating a publish on its negation starts publishing signed, public,
- * timestamped records for the user who just chose to publish less, and takes the
- * on-screen notice explaining the suppression away at the same moment.
+ * **This is NOT `!streamingIsAnonymous()`: all three terms are needed, and none repeats
+ * another.** `streamingIsAnonymous` answers a question about ATTRIBUTION — does `sender_id`
+ * ride along on the payment — and it reads streaming's own choice and nothing else. The
+ * publish question is wider: the user must be posting to Nostr at all, and AS THEMSELVES.
  *
- * The publish question is its own: the user must be posting to Nostr at all, and
- * posting AS THEMSELVES. Both other choices refuse.
+ *  - `shareNostr`: "Don't post", in the boost modal. Without this term, signed, public,
+ *    timestamped records go out for the user who chose to publish less, and the on-screen
+ *    notice explaining the suppression goes away at the same moment.
+ *  - `shareNostrAs !== 'site'`: "Anonymous", in the boost modal. That listener can have "My
+ *    name" on streamed payments, so `streamingIsAnonymous` says nothing about them.
+ *  - `!streamingIsAnonymous()`: "Anonymous", in the streaming section. A receipt is signed,
+ *    so the signature is the name that such a payment does not carry.
+ *
+ * `receiptsWithheld` mirrors this.
  */
 function streamingMayPublish(): boolean {
-  return storage.shareNostr.get() && storage.shareNostrAs.get() !== 'site';
+  return storage.shareNostr.get() && storage.shareNostrAs.get() !== 'site' && !streamingIsAnonymous();
 }
 
-function senderFields(): { sender_name: string; sender_id: string | undefined } {
+/** Who the payment says it's from: name and key, or neither. */
+function senderFields(anonymous: boolean): { sender_name: string; sender_id: string | undefined } {
   const identity = useApp.getState().identity;
-  const anonymous = streamingIsAnonymous();
   const typed =
     storage.senderName.get(identity?.npub)
     || identity?.profile?.display_name
@@ -1154,6 +1173,7 @@ function buildBoostagram(
   bucket: string,
   sats: number,
   atPositionSec: number,
+  anonymous: boolean,
 ): Boostagram {
   const { episode, podcast } = c;
   const { feedGuid, itemGuid } = paymentIds(c, bucket);
@@ -1177,7 +1197,7 @@ function buildBoostagram(
     // usually moved on. Absent for every other kind of payment, and
     // JSON.stringify drops undefined keys, so those stay byte-identical.
     ...(bucket !== HOST_BUCKET ? c.liveEvents?.get(bucket) ?? {} : {}),
-    ...senderFields(),
+    ...senderFields(anonymous),
   };
 }
 
@@ -1214,6 +1234,8 @@ function actionFor(c: StreamContext, bucket: string): 'stream' | 'auto' {
 interface SettleRun {
   bucket: string;
   sats: number;
+  /** The part of `sats` that was heard as Anonymous, msat. */
+  anonMsat: number;
   atPositionSec: number;
   /** Wall-clock ms this billing window opened — the receipt's `start`. */
   windowStartMs: number;
@@ -1237,16 +1259,20 @@ interface SettleRun {
  * that is topped up in the evening does not pay a day of listening at once.
  */
 function refund(c: StreamContext, run: SettleRun, tried = true) {
-  const { bucket, sats } = run;
+  const { bucket, sats, anonMsat } = run;
   if (ctx?.key === c.key && owned && ledger) {
     const split = splitOf(c, bucket);
     if (split && !splitOf(ctx, bucket)) (ctx.owedTo ??= new Map()).set(bucket, split);
     const l = stillOurs(ledger);
-    ledger = { ...l, buckets: { ...l.buckets, [bucket]: (l.buckets[bucket] ?? 0) + sats * 1000 } };
+    ledger = {
+      ...l,
+      buckets: { ...l.buckets, [bucket]: (l.buckets[bucket] ?? 0) + sats * 1000 },
+      anonMsat: { ...l.anonMsat, [bucket]: (l.anonMsat[bucket] ?? 0) + anonMsat },
+    };
     persist(ctx, ledger);
     return;
   }
-  const back = { ...createLedger(c.key, run.heardMs), lastPositionSec: run.atPositionSec, lastSettleMs: run.windowStartMs, buckets: { [bucket]: sats * 1000 } };
+  const back = { ...createLedger(c.key, run.heardMs), lastPositionSec: run.atPositionSec, lastSettleMs: run.windowStartMs, buckets: { [bucket]: sats * 1000 }, anonMsat: { [bucket]: anonMsat } };
   leave(c, back, tried);
   if (ctx?.key === c.key) ledger = viewOf(ctx, Date.now());
 }
@@ -1322,7 +1348,8 @@ function noteFailure(
  *     deliberately not folded into `bmb:share_nostr`: that one consented to a
  *     note per button press, and this is a continuous timestamped record of
  *     what was played and when.
- *  2. **Anonymous is set.** A listener who chose it has been told their pubkey
+ *  2. **Anonymous is set**, for boosts or for streamed sats, or the sats of this
+ *     payment were heard so. A listener who chose it has been told their pubkey
  *     does not ride along with their payments. Publishing a receipt with no
  *     `name` would honour the letter and break the promise, because the
  *     SIGNATURE is the pubkey — so the answer is no event at all, not a
@@ -1450,11 +1477,15 @@ async function runSettle(c: StreamContext, run: SettleRun) {
   // one that never answered. It can't be recovered from the Error — the two
   // arrive as the same string — and `results` is out of scope by then.
   let indeterminate = false;
+  // Decided here, at the moment it goes out, so a press on Anonymous counts for a payment that
+  // stands in line or that waited since yesterday. The other way round it does not: sats that
+  // were heard as Anonymous go out without a name after a press on "My name" too.
+  const anonymous = streamingIsAnonymous() || run.anonMsat > 0;
   try {
     const results = await sendBoost({
       value,
       totalSats: sats,
-      boostagram: buildBoostagram(c, bucket, sats, atPositionSec),
+      boostagram: buildBoostagram(c, bucket, sats, atPositionSec, anonymous),
       // The feed that holds `episode_guid`, for an LNURL leg's BoostBox
       // record — never a track bucket's feed, which rides in remote_*.
       feedGuid: c.episode.podcastGuid ?? c.podcast.podcastGuid,
@@ -1482,7 +1513,7 @@ async function runSettle(c: StreamContext, run: SettleRun) {
     // swallows everything precisely because this sits inside a try whose catch
     // refunds the bucket. Last in the branch so the local log is already
     // written whatever happens here.
-    maybePublishReceipt(c, bucket, results, windowStartMs, atPositionSec);
+    if (!anonymous) maybePublishReceipt(c, bucket, results, windowStartMs, atPositionSec);
   } catch (e) {
     // A partial failure never lands here — paidAny() means money moved, and
     // re-sending the whole batch to recover one failed leg would pay the
@@ -1546,10 +1577,10 @@ function maybeSettle(c: StreamContext, l: StreamLedger, force: boolean, atEnd = 
   chain = chain.then(() => {
     batchSentSats = 0;
   });
-  for (const { bucket, sats } of runs) {
+  for (const { bucket, sats, anonMsat } of runs) {
     pendingSettles++;
     chain = chain
-      .then(() => runSettle(c, { bucket, sats, atPositionSec, windowStartMs, heardMs, atEnd }))
+      .then(() => runSettle(c, { bucket, sats, anonMsat, atPositionSec, windowStartMs, heardMs, atEnd }))
       .finally(() => {
         pendingSettles--;
         notifyIfChanged();
@@ -1713,6 +1744,10 @@ function tick() {
   const key = cur ? itemKey(cur.episode, cur.podcast) : null;
   const now = Date.now();
   noteSound(st, key, now);
+  // The second before a press was heard under the choice before it, so both ticks count.
+  const hidden = streamingIsAnonymous();
+  const anonymous = hidden || wasHidden;
+  wasHidden = hidden;
 
   // Whatever the current item is, decide whether it's streamable at all.
   let next: StreamContext | null = null;
@@ -1835,6 +1870,7 @@ function tick() {
     playing,
     ratePerMin: ctx.mode === 'track' ? 0 : ctx.ratePerMin,
     allocation,
+    anonymous,
   });
 
   // A valueTimeSplit boundary is a settle edge too: the track the money was
@@ -1851,6 +1887,7 @@ function tick() {
     nowMs: now,
     playing,
     elapsedMs: ledger.billedMs - billedBeforeMs,
+    anonymous,
   });
   // Kept through a wait, so a seek made in it still settles the song it left.
   if (!st.signalWait) ctx.lastTrack = track;
@@ -1940,6 +1977,8 @@ export function startStreamingEngine() {
     if (s.isPlaying !== prev.isPlaying) pressed = s.isPlaying && !s.autoResumeKey && s.linkStarts === prev.linkStarts;
   });
   rateCache = null;
+  // Before the listener can reach the boost choice, in this tab or in a tab with an old build.
+  storage.streamName.get();
   timer = setInterval(tick, TICK_MS);
   // A live switch repaints the meter's track line on the watcher's schedule
   // rather than waiting up to a second for the next tick. The tick is still
