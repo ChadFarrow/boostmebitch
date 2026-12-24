@@ -2503,12 +2503,12 @@ export function Player() {
       setReloadNonce((n) => n + 1);
       return;
     }
+    // A picture that lost the network, over sound that is on the device: no wait at all.
+    if (soundOnDevice() && (code === 2 || code === 4)) { toSound('signal', code); return; }
     // A file this tab already knows is gone needs no question. Every other network
     // error or refusal goes to `useSignalWait`, which asks OUR server before it calls
     // the file dead: no answer means no signal, and the item waits for it.
     // On a paused player the message that is there stays, and nothing moves.
-    // A picture that lost the network, over sound that is on the device: no wait at all.
-    if (soundOnDevice() && (code === 2 || code === 4)) { toSound('signal', code); return; }
     const failed = videoUrl ?? audioHolds.current?.url ?? soundUrl ?? episode.enclosureUrl;
     const held = isKnownGoneFile(failed) ? 'mine' : signal.onError(code);
     if (held === 'wait') setAudioErr(null);

@@ -1296,12 +1296,13 @@ export const useApp = create<AppState>((set, get) => ({
       if (vts !== undefined && ep.valueTimeSplits !== vts) { ep.valueTimeSplits = vts; changed = true; }
       return changed ? { current: { ...s.current, episode: ep } } : {};
     }),
-  refreshCurrentAlternates: (guid, alts) =>
+  refreshCurrentAlternates: (guid, read) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
       // A main file that is a video plays its picture already: another video under it would
       // change what plays. Its audio file is wanted (`episodeSound`).
-      const ep = withAlternatesIfAbsent(s.current.episode, mainFileIsVideo(s.current.episode) ? soundAlternates(alts) : alts);
+      const alts = mainFileIsVideo(s.current.episode) ? soundAlternates(read) : read;
+      const ep = withAlternatesIfAbsent(s.current.episode, alts);
       return ep === s.current.episode ? {} : { current: { ...s.current, episode: ep } };
     }),
   // The feed did not answer, so BOOST says that rather than "no value block".

@@ -296,6 +296,28 @@ under, for the same reason.
 
 ---
 
+## A video is downloaded as its audio file
+
+An item whose main file is a VIDEO is saved as its audio `<podcast:alternateEnclosure>` when it has
+one (`episodeSound`, `lib/util.ts`; docs/ui.md, "An item whose MAIN file is a video"). Homegrown
+Hits 164 is a 7.5 GB mp4 beside a 235 MB MP3, and nobody presses DOWNLOAD for the first. With no
+audio file the video itself is saved, as before, and its picture plays from the device.
+
+- **The key, the size on the button, the room check and the request are all of that one file**
+  (`keyFor`, `sizeHint`, `recordBase`). `check:mainvideo` refuses a new `downloadKey(e.enclosureUrl)`
+  in the manager.
+- **The record keeps the episode's own enclosure in `mainFile`** (a new optional field, so no
+  `DB_VERSION`), and `dbRowToEpisode` puts it back with the MP3 as its audio alternate. Without it a
+  row on `/downloads` came back as another item: no 📺 Video, and a clip made there would name the MP3.
+- **`holdsSound` says that the copy here is the sound.** The item then starts with the sound, not with
+  the picture, which would stream gigabytes over a download made to avoid that. A video downloaded
+  BEFORE this rule is still a video: it starts with its picture, and 🎧 Audio plays its own sound.
+- **An episode that Podcast Index built says only "video"**, so `download()` asks its feed first
+  (`loadItemValue`, the read the player makes). Until then its button names the size of the video.
+  DOWNLOAD + QUEUE ALL adds up the same sizes before it starts, so it can say "no room" for such a row.
+
+---
+
 ## A live item is never downloadable, whatever its status
 
 `isDownloadable` refuses **every** `<podcast:liveItem>`, not just `status="live"`,
@@ -1260,7 +1282,8 @@ says what the press will not get:
 | fetches and charges a video track | a video file is many times the song's size, and this feature stores audio for listening |
 
 A video track is told by the type Podcast Index states (`audio/…` or
-`video/…`); with no type, by the file name (`isVideoEnclosure`). A live item or
+`video/…`); with no type, by the file name (`isVideoEnclosure`). One whose audio
+file is known is that file, and is fetched ("A video is downloaded as its audio file"). A live item or
 an HLS stream is left out by `isDownloadable`, as everywhere, and counted too.
 The question reads, for example: *"Download 152 tracks (480 MB+)? Podcast Index
 gives no size for 3 tracks. 8 tracks are left out: 5 not in Podcast Index, 3 video. Keep the app open
