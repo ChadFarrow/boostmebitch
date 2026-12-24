@@ -162,6 +162,7 @@ t.equal('nobody outside lib/util.ts asks pickVideoAlternate', others, []);
 const manager = readFileSync('lib/downloads/download-manager.ts', 'utf8');
 t.ok('the download manager files a download under the key of its sound file', /return episode \? downloadKey\(episodeSound\(episode\)\.source\) : null;/.test(manager));
 t.ok('…and records that file', /const file = episodeSound\(episode\);[\s\S]{0,80}enclosureUrl: file\.source,/.test(manager));
+t.ok('…also when an album, a playlist or NEW EPISODES plans its rows', (manager.match(/url: episodeSound\(e\)\.source,/g) ?? []).length === 3 && !/url: e\.enclosureUrl/.test(manager));
 
 console.log(t.fails ? `\n${t.fails} main-video check(s) FAILED.` : '\nAll main-video checks passed.');
 process.exit(t.fails ? 1 : 0);

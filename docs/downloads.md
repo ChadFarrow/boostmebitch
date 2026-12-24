@@ -311,6 +311,10 @@ audio file the video itself is saved, as before, and its picture plays from the 
   download that waits, runs or failed by the item guid (`unfinishedKey`, with the feed check of
   `recordFor`). The first version looked by the file only, and the button of a 235 MB download stayed
   idle: no percent, no cancel, no error (review of #1034).
+- **A press goes on with another file's unfinished row in two cases only:** the video's own saved bytes,
+  or the MP3 of that video when its feed gave no answer just now. Else it takes the file that the
+  episode names now. Going on with any row that the guid found asked a feed that had moved its file for
+  the old, dead address at every press (same review; `e2e:mainvideo` section 15).
 - **The record keeps the episode's own enclosure in `mainFile`** (a new optional field, so no
   `DB_VERSION`), and `dbRowToEpisode` puts it back with the MP3 as its audio alternate. Without it a
   row on `/downloads` came back as another item: no 📺 Video, and a clip made there would name the MP3.
@@ -319,6 +323,7 @@ audio file the video itself is saved, as before, and its picture plays from the 
   BEFORE this rule is still a video: it starts with its picture, and 🎧 Audio plays its own sound.
 - **An episode that Podcast Index built says only "video"**, so `download()` asks its feed first
   (`withSoundFile`, the read the player makes), one feed at a time, and reads as queued meanwhile.
+  A read that is cancelled, or takes over 10 s, does not hold back the next one (`ASK_TURN_MS`).
   Before the press its button names the size of the video.
   DOWNLOAD + QUEUE ALL adds up the same sizes before it starts, so it can say "no room" for such a row.
 

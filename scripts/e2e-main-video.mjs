@@ -92,6 +92,8 @@ const host = createServer((req, res) => {
       ...(m ? { 'content-range': `bytes ${from}-${to}/${body.length}` } : {}) });
     res.end(body.subarray(from, to + 1));
   };
+  // A host that is down: the connection ends with no answer.
+  if (u.pathname === '/cut.mp3') { req.socket.destroy(); return; }
   if (late && u.searchParams.get('k') === lateK) { late.push(answer); return; }
   answer();
 });
@@ -126,7 +128,7 @@ const PAIR_ALBUM = { id: 900924, podcastGuid: 'bada5300-0000-4000-8000-000000000
 // Podcast Index built these: the feed's alternates come at play time, or at a press on DOWNLOAD.
 const LATE = [pair(PAIRS, 24, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 26, 'silent.mp4', 'gone.mp3', 240)];
 const PAIR_ITEMS = [pair(PAIRS, 20, 'silent.mp4', 'full.mp3', 240), pair(PAIRS, 21, 'broken.mp4', 'full.mp3', 240), pair(PAIRS, 22, 'silent.mp4', 'gone.mp3', 240), pair(PAIRS, 23, 'gone.mp4', 'full.mp3', 240),
-  pair(PAIRS, 25, 'gone.mp4', 'gone.mp3', 240), ...LATE.map((e) => ({ ...e, alternateEnclosures: undefined, value: undefined }))];
+  pair(PAIRS, 25, 'gone.mp4', 'gone.mp3', 240), item(PAIRS, 27, 'cut.mp3', 240), ...LATE.map((e) => ({ ...e, alternateEnclosures: undefined, value: undefined }))];
 const PAIR_TRACKS = [item(PAIR_ALBUM, 30, 'short.mp3', SHORT_SEC), pair(PAIR_ALBUM, 31, 'gone.mp4', 'short.mp3', SHORT_SEC), item(PAIR_ALBUM, 32, 'long.mp3', 240)];
 
 const { page } = await launchChrome({ name: 'mainvideo', autoplay: true, args: ['--disable-gpu'] });
@@ -144,6 +146,8 @@ on(async (m) => {
     if (!up) { await send('Fetch.failRequest', { requestId, errorReason: 'ConnectionFailed' }); return; }
     if (u.pathname === '/api/art' || u.host === 'covers.example.invalid') { await send200('image/svg+xml', COVER); return; }
     if (/^\/api\/(nostr|lightning)\//.test(u.pathname)) { await json({ error: 'e2e' }, 503); return; }
+    // The way around a host that does not answer, busy: that download may be tried again.
+    if (u.pathname === '/api/audio') { await json({ error: 'e2e' }, 429); return; }
     const q = [...u.searchParams.values()];
     const [podcast, episodes] = [[ALBUM, TRACKS], [PAIRS, PAIR_ITEMS], [PAIR_ALBUM, PAIR_TRACKS]].find(([s]) => q.includes(s.podcastGuid) || q.includes(String(s.id))) ?? [SHOW, EPISODES];
     const answers = {
@@ -766,6 +770,14 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape' }); await wait(400);
   const [, done2] = await load(24);
   t.ok('an episode that Podcast Index built: also the MP3', done2 && asked.includes('full.mp3?24') && !asked.some((a) => a.startsWith('silent.mp4')), asked.join());
+  await openMenu(27);
+  await js(`${BUTTON}?.click()`);
+  t.ok('a file whose host is down: the button says that it failed', (await untilSays(27, /failed/)) !== null, await says());
+  const moved = PAIR_ITEMS.find((e) => e.title === 'Video item 27');
+  moved.enclosureUrl = moved.enclosureUrl.replace('cut.mp3', 'full.mp3');
+  await openShow(PAIRS);
+  const [, done3] = await load(27);
+  t.ok('…its feed then names another address: a press takes that one', done3 && asked.includes('full.mp3?27'), asked.filter((a) => a.endsWith('?27')).join());
   lose();
   await tapRow(20);
   t.ok('no signal: the sound plays, from the download', await untilPlays(AU, 'blob') && (await which()) === 'audio', await log());
@@ -778,6 +790,10 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   const note = () => js(DESKTOP ? `/video didn't load/.test(${BAR})` : `[...document.querySelectorAll('[data-fullscreen-player] p')].some((p) => p.offsetParent && p.textContent === ${JSON.stringify(DIDNT)})`);
   t.ok('…and one line says why', await note());
   await shot('video-didnt-load');
+  await tapRow(24); await untilPlays(AU, 'blob');
+  await tapRow(20); await seconds(async () => (await nowK()) === 20 && (await plays(AU)) === 'blob', 8000);
+  t.equal('…and it does not come back with the item, when nobody pressed Video', await note(), false);
+  await seek(100); await seconds(async () => (await at(AU)) >= 101, 6000);
   back();
   await choose('Video');
   t.ok('with a signal: Video streams the picture', await untilPlays(VI, 'silent.mp4') && (await at(VI)) > 98, await log());
@@ -789,6 +805,10 @@ if (section(15, 'A download takes the MP3, and plays it with no signal')) {
   await wait(800);
   await press();
   t.ok('after a reload with no signal: ▶ plays the download, at its place', await untilPlays(AU, 'blob') && (await at(AU)) > 95, `${await at(AU)}; ${await log()}`);
+  await js(`[...document.querySelectorAll('main button[aria-expanded="false"]')].forEach((x) => x.click())`); await wait(500);
+  t.equal('/downloads says "audio only", and cuts no length and no age', await js(`(() => { const s = [...document.querySelectorAll('main li button[aria-label^="Play "] span.font-mono')];
+    return [s.some((x) => x.textContent === 'audio only'), s.filter((x) => x.scrollWidth > x.clientWidth && getComputedStyle(x).display === 'block').map((x) => x.textContent)]; })()`), [true, []]);
+  await shot('downloads-page-no-signal');
   back();
   await tapDownload(24);
   t.ok('from /downloads: the sound', await untilPlays(AU, 'blob') && (await nowK()) === 24, await log());

@@ -501,6 +501,8 @@ export function Player() {
   const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
   const soundWhy: keyof typeof SOUND_NOTES | null = !videoMode && noPicture?.key === itemKey ? 'failed' : null;
   const soundNote = soundWhy && SOUND_NOTES[soundWhy];
+  // It belongs to that press: coming back to the item later, nobody pressed Video.
+  useEffect(() => setNoPicture(null), [itemKey]);
   const [noteSaid, setNoteSaid] = useState<string | null>(null);
   const noteKey = soundWhy && `${itemKey} ${soundWhy} ${noPicture?.n}`;
   useEffect(() => {

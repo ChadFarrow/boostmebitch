@@ -546,10 +546,12 @@ export function DownloadRow({
         <span className="min-w-0">
           <span className="block truncate text-sm sm:text-base">{r.title}</span>
           <span className="block truncate font-mono text-[11px] sm:text-xs text-muted">
-            {[nested ? null : r.feedTitle, r.mainFile ? 'audio only' : null, fmtBytes(r.sizeBytes), r.duration ? fmt(r.duration) : null, timeAgo(r.createdAt / 1000)]
+            {[nested ? null : r.feedTitle, fmtBytes(r.sizeBytes), r.duration ? fmt(r.duration) : null, timeAgo(r.createdAt / 1000)]
               .filter(Boolean)
               .join(' · ')}
           </span>
+          {/* A line of its own: on a phone it pushed the length and the age off the one above. */}
+          {r.mainFile && <span className="block font-mono text-[11px] sm:text-xs text-muted">audio only</span>}
         </span>
       </button>
       <div className="flex flex-shrink-0 items-center gap-2">

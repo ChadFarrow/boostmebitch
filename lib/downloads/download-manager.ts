@@ -166,6 +166,9 @@ const PARTS_SWEEP_DELAY_MS = 15_000;
  */
 const READ_RETRY_MS = [2_000, 10_000, 30_000] as const;
 
+/** How long one feed read before a download may hold back the next one. */
+const ASK_TURN_MS = 10_000;
+
 export class DownloadManager {
   private backend: DownloadsBackend;
   private records = new Map<string, DownloadRecord>();
@@ -562,14 +565,15 @@ export class DownloadManager {
    * The key of a download of this item that waits, runs, failed or is paused. The derived
    * key alone misses a video's: a surface can hold Podcast Index's episode, which names no
    * audio file, while the press downloads the MP3 that the feed names — and its button then
-   * showed no percent, no cancel and no error (review of #1034). So: the audio file's key,
-   * the video's own (a download from before its audio file was taken), then the item guid.
+   * showed no percent, no cancel and no error (review of #1034). So: what was queued last
+   * for the item guid, the sound file's key, then the video's own (a download from before
+   * its audio file was taken). One that runs goes before one that stopped.
    */
   private unfinishedKey(episode: Episode): string | null {
-    const has = (key: string | null): key is string => !!key && (this.states.has(key) || this.partials.has(key));
-    for (const key of [this.keyFor(episode), downloadKey(episode.enclosureUrl)]) if (has(key)) return key;
     const queued = episode.guid ? this.queuedFor.get(episode.guid) : undefined;
-    return queued && has(queued.key) && sameFeed(queued, episode) ? queued.key : null;
+    const found = [queued && sameFeed(queued, episode) ? queued.key : null, this.keyFor(episode), downloadKey(episode.enclosureUrl)]
+      .filter((key): key is string => !!key && (this.states.has(key) || this.partials.has(key)));
+    return found.find((key) => this.inflight.has(key) || this.asks.has(key)) ?? found[0] ?? null;
   }
 
   getEpisodeState(episode: Episode | null | undefined): DownloadState {
@@ -638,12 +642,15 @@ export class DownloadManager {
     const own = this.keyFor(episode);
     if (!key || !own) return false;
     if (this.records.has(key)) return true;
-    // An unfinished download of ANOTHER file of the item: go on with that one, from its
-    // saved bytes. With nothing saved there is nothing to go on with.
+    // ANOTHER file of the item was begun. Go on with it in two cases: it is the video, with
+    // saved bytes; or it is the audio file of this video, and the feed gave no answer just
+    // now. Else take the file that the episode names NOW: a feed that moved its file would
+    // otherwise be asked for the old, dead address at every press (review of #1034).
     if (key !== own && !this.inflight.has(key)) {
       const row = this.partials.get(key);
-      if (row) return this.enqueue(key, row.record, false);
-      this.setState(key, null);
+      const video = downloadKey(episode.enclosureUrl);
+      const main = row?.record.mainFile ? downloadKey(row.record.mainFile.url) : null;
+      if (row && (key === video ? canContinue(row) : own === video && main === video)) return this.enqueue(key, row.record, false);
       key = own;
     }
     return this.enqueue(key, recordBase(key, episode, podcast ?? null), false);
@@ -653,7 +660,7 @@ export class DownloadManager {
    * The episode with its audio file, for a video whose alternates nobody read: Podcast Index
    * does not index them. Its feed is asked first; no answer leaves the file that the button
    * named. It reads as queued meanwhile, and a cancel is honoured (null). ONE feed at a time:
-   * DOWNLOAD ALBUM presses every row at once.
+   * DOWNLOAD ALBUM presses every row at once. A cancelled or slow read does not hold the next.
    */
   private withSoundFile(pressed: Episode, podcast?: Podcast | null): Promise<Episode | null> {
     const key = this.keyFor(pressed);
@@ -661,15 +668,19 @@ export class DownloadManager {
       || this.recordFor(pressed)) return Promise.resolve(pressed);
     const running = this.asks.get(key);
     if (running) return running;
-    // Under way, or with saved bytes to go on from. Not a mere failure: a retry that did not
-    // ask would take the video.
+    // Under way. After a failure the feed is asked again: a retry that did not ask would
+    // take the video, or the old address of a file that moved.
     const known = this.unfinishedKey(pressed);
-    if (known && (this.inflight.has(known) || this.partials.has(known))) return Promise.resolve(pressed);
+    if (known && this.inflight.has(known)) return Promise.resolve(pressed);
     const controller = new AbortController();
     const { signal } = controller;
     this.controllers.set(key, controller);
+    const before = this.states.get(key) ?? null;
     this.setState(key, { status: 'queued', fraction: null });
+    let next = () => {};
+    const freed = new Promise<void>((resolve) => { next = resolve; });
     const ask = this.askTurn.then(async () => {
+      setTimeout(next, ASK_TURN_MS);
       const r = signal.aborted ? null : await loadItemValue(pressed, podcast);
       if (signal.aborted) return null;
       done();
@@ -679,10 +690,10 @@ export class DownloadManager {
       if (this.asks.get(key) !== ask) return;
       this.asks.delete(key);
       this.controllers.delete(key);
-      this.setState(key, null);
+      this.setState(key, signal.aborted ? before : null);
     };
-    signal.addEventListener('abort', done);
-    this.askTurn = ask;
+    signal.addEventListener('abort', () => { done(); next(); });
+    this.askTurn = Promise.race([ask, freed]).catch(() => {});
     this.asks.set(key, ask);
     return ask;
   }
@@ -1055,8 +1066,11 @@ export class DownloadManager {
   private refuseWaiting(failedKey: string) {
     for (const [k, controller] of this.controllers) {
       if (k === failedKey || this.states.get(k)?.status !== 'queued') continue;
-      this.refusedForSpace.add(k);
+      // One that still waits for its feed (`withSoundFile`) has no run that would say it.
+      const asking = this.asks.has(k);
+      if (!asking) this.refusedForSpace.add(k);
       controller.abort();
+      if (asking) this.setState(k, { status: 'error', fraction: null, error: NOT_STARTED_NO_SPACE, reason: 'no-space' });
     }
   }
 
