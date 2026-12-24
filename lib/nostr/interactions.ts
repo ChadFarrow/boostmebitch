@@ -59,8 +59,8 @@ export async function publishReply(args: {
   /** People the sender picked with `@`. See `mentionParts`. */
   mentions?: readonly MentionNpub[];
   /** The root of the thread `parent` stands in, when the screen it was read on
-   *  knows it. Only a parent that does not name its root needs this; left out,
-   *  a reply to such a parent names the parent alone. See `threadRootId`. */
+   *  knows it. It wins over the `root` tag in `parent`, which anyone can write;
+   *  left out, that tag is all there is. See `threadRootId`. */
   threadAbove?: string | null;
 }): Promise<PublishedNote> {
   const { parent, content, relays, mentions, threadAbove } = args;

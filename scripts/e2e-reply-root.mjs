@@ -22,6 +22,8 @@
 //      local relay (the page's feed cache is emptied first).
 //   3. A thread of OLD notes (a lone `reply` on each, what this app wrote before) looks as
 //      it did on /npub/<npub>, and a reply to the deepest one finds the root on the screen.
+//      An answer to a stranger's note that names a FALSE root (a zap receipt) names the
+//      root on the screen, and is not drawn as a boost.
 //   4. An episode's own thread (`podcast:socialInteract`) of old replies: the count and the
 //      nesting are what they were, a reply there finds the root, and a comment from the
 //      thread's own box names it once. A root that is NOT known has no page to stand on
@@ -66,6 +68,10 @@ const oldReply = (who, ago, content, parent) => put(who, ago, content, [['e', pa
 const oldRoot = put(artist, 800, 'old boost note', [['t', 'boostagram'], ['amount', '100000']]);
 const old1 = oldReply(friend, 700, 'old reply one', oldRoot);
 const old2 = oldReply(artist, 600, 'old reply two', old1);
+// Section 3, last part: a stranger's note stands under `old1` and names a zap receipt as
+// its root. A card adopts the amount of a receipt that an `e` tag names.
+const receipt = put(friend, 590, '', [['p', artist.pk], ['amount', '5000000']], 9735);
+const trap = put(friend, 580, 'a reply with a false root', [['e', receipt.id, '', 'root'], ['e', old1.id, '', 'reply'], ['p', friend.pk]]);
 const anchor = put(artist, 500, 'the episode thread opens here');
 const under = oldReply(friend, 400, 'an old comment under it', anchor);
 const deep = oldReply(artist, 300, 'an old answer to that', under);
@@ -281,6 +287,19 @@ if (t.ok('the answer was sent', fresh)) {
   await go(`/npub/${artist.npub}`);
   await need('the answer is on the page after a reload', card(fresh.id));
   t.equal('...and stands under the old reply after a reload', await pathOf(fresh.id), [oldRoot.id, old1.id, old2.id, fresh.id]);
+}
+await need("the stranger's note shows", card(trap.id));
+const safe = await replyTo(trap, 'an answer to the false root');
+if (t.ok('the answer to it was sent', safe)) {
+  show('answer', safe);
+  t.equal('it names the root on the screen, not the one in the note', readNip10(safe), { scheme: 'marked', root: oldRoot.id, replyTo: trap.id, problems: [] });
+  await dropFeedCache();
+  await go(`/npub/${artist.npub}`);
+  await need('it is on the page after a reload', card(safe.id));
+  // The stranger's own card takes the amount, once the receipt is read; that is the
+  // sign that the receipt was there to take.
+  await need("the receipt was read (the stranger's own card shows its amount)", `/5,?000 SATS/i.test(${card(trap.id)}.innerText)`);
+  t.ok('the answer shows no sats', !(await js(`/SATS|⚡\\s*boost/i.test(${card(safe.id)}.innerText)`)));
 }
 
 }

@@ -62,7 +62,13 @@ const vectors = [
   { label: 'the parent carries `root` and `reply`', kind: 'write', args: [note([['e', ROOT, '', 'root'], ['e', MID, '', 'reply']])], expect: both(ROOT) },
   { label: '`reply` before `root`: the marker counts, not the place', kind: 'write', args: [note([['e', MID, '', 'reply'], ['e', ROOT, '', 'root']])], expect: both(ROOT) },
   { label: 'a real Amethyst reply: root, an unmarked one, reply', kind: 'write', args: [GERMAN], expect: both(GERMAN.tags[0][1], GERMAN.id) },
-  { label: "the parent's own `root` tag wins over what was handed down", kind: 'write', args: [note([['e', ROOT, '', 'root'], ['e', MID, '', 'reply']]), OTHER], expect: both(ROOT) },
+  // ── the parent names ANOTHER root than the thread it stands in ──
+  // A stranger answers a note with `reply` (so it is drawn here) and any id they like as
+  // `root`: another thread, or a kind:9735, whose amount `buildNote` adopts from an `e`
+  // tag, so the user's own reply would be stamped as a paid boost. Found by the security
+  // review of #1029.
+  { label: 'a false `root` in the parent loses to the thread on the screen', kind: 'write', args: [note([['e', OTHER, '', 'root'], ['e', MID, '', 'reply']]), ROOT], expect: both(ROOT) },
+  { label: 'a client that marks its PARENT `root`: the thread on the screen again', kind: 'write', args: [note([['e', OTHER, '', 'root']]), ROOT], expect: both(ROOT) },
   // ── an old note of this app: a lone `reply` ──
   { label: 'a lone `reply` under a known thread: the root on the screen', kind: 'write', args: [note([['e', MID, '', 'reply']]), ROOT], expect: both(ROOT) },
   { label: 'a lone `reply` to the root itself', kind: 'write', args: [note([['e', ROOT, '', 'reply']]), ROOT], expect: both(ROOT) },
@@ -91,6 +97,7 @@ const vectors = [
   // ── what a card hands down to the replies under it ──
   { label: 'a top-level card hands down its own id', kind: 'root', args: [note([]), null], expect: PARENT },
   { label: 'an old reply hands on what it was given', kind: 'root', args: [note([['e', MID, '', 'reply']]), ROOT], expect: ROOT },
+  { label: 'a card with a false `root` hands down the real one', kind: 'root', args: [note([['e', OTHER, '', 'root'], ['e', MID, '', 'reply']]), ROOT], expect: ROOT },
   { label: 'an old reply with nothing above it hands down "not known"', kind: 'root', args: [note([['e', MID, '', 'reply']]), null], expect: null, alsoNaive: true },
 ];
 

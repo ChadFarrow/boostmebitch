@@ -59,17 +59,21 @@ function eventId(id: string | null | undefined): string | null {
  * that is not known.
  *
  * `above` is the answer for the note that `note` replies to, when that one is
- * on the screen: `<NoteCard>` hands it down the tree it draws. It is what finds
+ * on the screen: `<NoteCard>` hands it down the tree it draws. It also finds
  * the root for the replies this app published before 2026-12-24, which name
  * their parent and nothing else.
  *
  * In order:
  *  1. No thread tag: `note` starts the thread.
- *  2. Its own `root` tag.
- *  3. `above`.
+ *  2. `above`. **Before the note's own `root` tag, and that order is a guard.**
+ *     The chain on the screen was walked parent by parent to a note that starts
+ *     a thread; a `root` tag is one claim by whoever wrote the note. A stranger
+ *     can answer a note with `reply` and put any id in `root`: another thread,
+ *     or a kind:9735, whose amount `buildNote` adopts from an `e` tag, so the
+ *     user's own reply would be drawn as a paid boost.
+ *  3. Its own `root` tag, when nothing above it is on the screen.
  *  4. Two or more `e` tags and no marker at all: the first (NIP-10's deprecated
- *     positional form). After `above`, because old clients also wrote a mention
- *     that way, and a thread in hand is better evidence than a place in a list.
+ *     positional form).
  *  5. Null. **A lone `reply`, or one unmarked tag, names the note's PARENT, and
  *     whether that parent is the root is exactly what it does not say.** Taking
  *     it for the root would sign a wrong fact into a kind:1 nobody can edit.
@@ -77,10 +81,8 @@ function eventId(id: string | null | undefined): string | null {
 export function threadRootId(note: ThreadNote, above?: string | null): string | null {
   const tags = threadTags(note);
   if (tags.length === 0) return note.id;
-  const marked = eventId(tags.find((t) => t[3] === 'root')?.[1]);
-  if (marked) return marked;
-  const handedDown = eventId(above);
-  if (handedDown) return handedDown;
+  const known = eventId(above) ?? eventId(tags.find((t) => t[3] === 'root')?.[1]);
+  if (known) return known;
   const positional = tags.length > 1 && !tags.some((t) => t[3] === 'root' || t[3] === 'reply');
   return positional ? eventId(tags[0][1]) : null;
 }
