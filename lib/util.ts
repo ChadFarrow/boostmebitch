@@ -569,6 +569,14 @@ export function ownShowOf(episode: Episode, podcast: Podcast): Podcast {
 export const LIVE_REFRESH_WINDOW_MS = 300_000;
 
 /**
+ * How long a COLD START may bring the live show back (`bmb:live_last`, docs/ui.md "A cold
+ * start: the first press"): the phone closed the app, and the listener opens it again the
+ * same evening. The feed says whether it is still live; this only spares a feed read for
+ * a show of yesterday.
+ */
+export const LIVE_LAST_WINDOW_MS = 6 * 3_600_000;
+
+/**
  * What a tab keeps of its live item across a refresh (`bmb:live_refresh`,
  * sessionStorage; docs/ui.md "A refresh picks a live stream back up"). The
  * feed id and the item guid ONLY: the reload reads the item from its feed
@@ -588,18 +596,18 @@ export interface LiveRefresh {
 /**
  * A saved live record read back, or null. Storage is input: a field of the
  * wrong shape refuses it, `playing`/`expanded` are true only when they are
- * `true`, and a record older than {@link LIVE_REFRESH_WINDOW_MS} (or from the
+ * `true`, and a record older than `windowMs` (or from the
  * future) is nothing, so a tab refreshed a day later does not reopen a
  * broadcast long over. Pinned by `check:queue`.
  */
-export function readLiveRefresh(raw: unknown, now: number): LiveRefresh | null {
+export function readLiveRefresh(raw: unknown, now: number, windowMs = LIVE_REFRESH_WINDOW_MS): LiveRefresh | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const v = raw as Record<string, unknown>;
   if (typeof v.feedId !== 'number' || !Number.isInteger(v.feedId) || v.feedId <= 0) return null;
   if (typeof v.guid !== 'string' || !v.guid || v.guid.length > 2048) return null;
   if (typeof v.at !== 'number' || !Number.isFinite(v.at)) return null;
   const age = now - v.at;
-  if (age < 0 || age > LIVE_REFRESH_WINDOW_MS) return null;
+  if (age < 0 || age > windowMs) return null;
   return { feedId: v.feedId, guid: v.guid, playing: v.playing === true, expanded: v.expanded === true, at: v.at };
 }
 
@@ -2165,6 +2173,7 @@ export function liveShowToEpisode(s: LiveShow): Episode {
     liveStartTime: s.liveStartTime,
     datePublished: s.liveStartTime,
     value: s.value ?? null,
+    liveValueState: s.valueUnread ? 'unread' : undefined,
     // The watcher opens the Split Kit socket from this field alone.
     liveValue: s.liveValue,
     // <VideoToggle> offers 📺 Video from this field alone.
@@ -2649,11 +2658,19 @@ export function favoritesFirst<T extends { podcastGuid?: string; feedId?: number
   favGuids: ReadonlySet<string>,
   favIds: ReadonlySet<number>,
 ): T[] {
+  const isFav = favoriteShowTest(favGuids, favIds);
+  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
+}
+
+/** The match `favoritesFirst` sorts by, for the 24/7 tab, which has an order of its own (`orderStations`). */
+export function favoriteShowTest(
+  favGuids: ReadonlySet<string>,
+  favIds: ReadonlySet<number>,
+): (s: { podcastGuid?: string; feedId?: number }) => boolean {
   const guids = new Set([...favGuids].map((g) => g.toLowerCase()));
-  const isFav = (s: T) =>
+  return (s) =>
     (!!s.podcastGuid && guids.has(s.podcastGuid.toLowerCase()))
     || (typeof s.feedId === 'number' && s.feedId > 0 && favIds.has(s.feedId));
-  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
 }
 
 export function compareLiveShows(a: LiveShow, b: LiveShow): number {
@@ -3229,6 +3246,26 @@ export function feedUrlKey(url: string | undefined): string {
 }
 
 /**
+ * The found playlists that nothing in `listed` names already, grouped by the app or site
+ * they come from, groups in name order. A playlist is the same one by its feed address or
+ * by its GUID. ONE rule for `/playlists` and `/feeds/directory.opml`, so the page and the
+ * file for other apps list the same found playlists (Chad, 2026-12-18).
+ */
+export function groupFound<T>(
+  rows: readonly { item: T; from: string; url: string | undefined; guid: string | undefined }[],
+  listed: readonly { url: string | undefined; guid: string | undefined }[],
+): { from: string; items: T[] }[] {
+  const urls = new Set(listed.map((p) => feedUrlKey(p.url)).filter(Boolean));
+  const guids = new Set(listed.map((p) => p.guid?.toLowerCase()).filter(Boolean));
+  const groups = new Map<string, T[]>();
+  for (const { item, from, url, guid } of rows) {
+    if (urls.has(feedUrlKey(url)) || (guid && guids.has(guid.toLowerCase()))) continue;
+    groups.set(from, [...(groups.get(from) ?? []), item]);
+  }
+  return [...groups].map(([from, items]) => ({ from, items })).sort((a, b) => a.from.localeCompare(b.from));
+}
+
+/**
  * The credit line of a curated Community playlist: where it was made, and the
  * link to that page. Null for a row with no recorded source.
  *
@@ -3636,6 +3673,24 @@ export function boostGate(
   if (hasValueRecipients(value)) return { value, hasValue: true, reason: 'ok' };
   const reason = episode?.liveValueState ?? (episode && valueNotRead(episode) ? 'pending' : 'none');
   return { value, hasValue: false, reason };
+}
+
+/**
+ * A 24-hour station with no feed at all (an entry of lib/live-stations.ts with no show).
+ * BOOST is not drawn for it: there is no feed that could ever name a payee, so a closed
+ * button would only say "no value block in this feed" about a feed that does not exist.
+ * A Nostr stream has a guid, and a show's station has its feed id.
+ */
+export function isFeedlessStation(e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'> | null | undefined): boolean {
+  return !!e && e.liveStatus === 'live' && !e.guid && !((e.feedId ?? 0) > 0);
+}
+
+/** The line under a title in either player: the show, or what a station with no show is. */
+export function showLine(
+  e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'>,
+  p: Pick<Podcast, 'title'>,
+): string {
+  return isFeedlessStation(e) ? '24-hour station' : p.title;
 }
 
 /** The BOOST button's title for a gate. `noun` names what has no value block —

@@ -8,14 +8,15 @@
 // (`sectionOfHash`).
 
 export type AdminSectionId =
-  | 'playlists' | 'not-in-pi' | 'nostr' | 'banned'
+  | 'playlists' | 'found' | 'not-in-pi' | 'nostr' | 'banned'
   | 'demu' | 'new-music' | 'top'
-  | 'clips';
+  | 'clips'
+  | 'stations';
 
 export interface AdminSection {
   id: AdminSectionId;
   label: string;
-  group: 'Playlists' | 'Hide lists' | 'Clips';
+  group: 'Playlists' | 'Hide lists' | 'Clips' | 'Live';
 }
 
 /** What this deploy has (read on the server: `adminSectionsHere`, lib/admin-gate.ts). */
@@ -23,11 +24,14 @@ export interface AdminFlags {
   /** The playlists switch. Off with an admin named: the hide lists alone. */
   playlists: boolean;
   nostr: boolean;
+  /** The collector's finds (`foundTabOn`, lib/community/collect-rules.ts). */
+  found: boolean;
   clips: boolean;
 }
 
 const SECTIONS: readonly (AdminSection & { on: (f: AdminFlags) => boolean })[] = [
   { id: 'playlists', label: 'Playlists', group: 'Playlists', on: (f) => f.playlists },
+  { id: 'found', label: 'Found playlists', group: 'Playlists', on: (f) => f.found },
   { id: 'not-in-pi', label: 'Not in Podcast Index', group: 'Playlists', on: (f) => f.playlists },
   { id: 'nostr', label: 'Nostr playlists', group: 'Playlists', on: (f) => f.playlists && f.nostr },
   { id: 'banned', label: 'Banned', group: 'Playlists', on: (f) => f.playlists },
@@ -35,6 +39,7 @@ const SECTIONS: readonly (AdminSection & { on: (f: AdminFlags) => boolean })[] =
   { id: 'new-music', label: 'New music', group: 'Hide lists', on: () => true },
   { id: 'top', label: 'Top', group: 'Hide lists', on: () => true },
   { id: 'clips', label: 'Clips', group: 'Clips', on: (f) => f.clips },
+  { id: 'stations', label: 'Stations', group: 'Live', on: () => true },
 ];
 
 /** The sections a deploy has, in menu order. */
