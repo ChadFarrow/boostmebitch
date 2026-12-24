@@ -550,6 +550,8 @@ export function DownloadRow({
               .filter(Boolean)
               .join(' · ')}
           </span>
+          {/* A line of its own: on a phone it pushed the length and the age off the one above. */}
+          {r.mainFile && <span className="block font-mono text-[11px] sm:text-xs text-muted">audio only</span>}
         </span>
       </button>
       <div className="flex flex-shrink-0 items-center gap-2">

@@ -6771,6 +6771,74 @@ export function episodeVideo(
   return { source: ep.enclosureUrl, type: ep.enclosureType };
 }
 
+/** Above this a file is lossless or nearly so: many times the data, no gain on a phone. */
+const SOUND_BITRATE_MAX = 320_000;
+
+let soundTypes: Map<string, boolean> | null = null;
+/** Does this browser say it can play this `audio/…` type? Asked once per type. */
+function canPlaySound(type: string): boolean {
+  if (typeof document === 'undefined') return true;
+  soundTypes ??= new Map();
+  let can = soundTypes.get(type);
+  if (can === undefined) {
+    if (soundTypes.size >= 50) soundTypes.clear(); // the feed writes the type
+    can = document.createElement('audio').canPlayType(type) !== '';
+    soundTypes.set(type, can);
+  }
+  return can;
+}
+
+/**
+ * The alternates that are the episode's SOUND as a file. A stated `audio/…` type only: an
+ * unknown type is no promise of sound, and an HLS manifest (`audio/mpegurl` is one) is a
+ * stream. http(s) only, because the tag also lists ipfs and torrents. Not another `rel`:
+ * the tag's proposal gives it to other content, such as "Behind the Scenes".
+ */
+export function soundAlternates(alternates: readonly AlternateEnclosure[] | undefined): AlternateEnclosure[] {
+  return (alternates ?? []).filter((a) => {
+    const type = a.type?.trim().toLowerCase() ?? '';
+    const rel = a.rel?.trim().toLowerCase();
+    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source)
+      && /^https?:\/\//i.test(a.source) && (!rel || rel === 'default');
+  });
+}
+
+/**
+ * THE file an episode plays, and downloads, as SOUND. Its main file, but for an item whose
+ * main file is a VIDEO (`mainFileIsVideo`): there an audio `<podcast:alternateEnclosure>`,
+ * when the feed has one that this browser plays. Homegrown Hits 164 (Chad, 2026-12-24:
+ * "I'm not getting any audio playback on this"): a 7.5 GB mp4 whose sound track is silent
+ * for 4:20, beside a 235 MB MP3 with sound from 0:00.
+ *
+ * Of several: the publisher's `default`; else the highest stated bitrate up to 320 kbit/s,
+ * because feeds add a "low bandwidth" file for bad lines and a lossless one for archives,
+ * and neither is what a listener means by Audio; else the first listed. An https file
+ * before any http one, which this https page can be refused (`feedEnclosure` too).
+ *
+ * `gone` holds files this tab knows are dead (`goneFiles`): the next one is taken, and at
+ * the end the main file, whose own sound is better than none.
+ */
+export function episodeSound(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'enclosureLength' | 'liveStatus'>,
+  gone?: ReadonlySet<string>,
+  canPlay: (type: string) => boolean = canPlaySound,
+): AlternateEnclosure {
+  const main = { source: ep.enclosureUrl, type: ep.enclosureType, length: ep.enclosureLength };
+  if (!ep.alternateEnclosures?.length || !mainFileIsVideo(ep)) return main;
+  const files = soundAlternates(ep.alternateEnclosures).filter((a) => !gone?.has(a.source) && canPlay(a.type!));
+  const rank = (a: AlternateEnclosure) => (!a.bitrate ? 0 : a.bitrate > SOUND_BITRATE_MAX ? -1 : a.bitrate);
+  const best = (list: AlternateEnclosure[]) => list.find((a) => a.default) ?? [...list].sort((a, b) => rank(b) - rank(a))[0];
+  return best(files.filter((a) => /^https:/i.test(a.source))) ?? best(files) ?? main;
+}
+
+/** Is every file of this episode dead? A dead video with a live audio file still plays. */
+export function episodeIsGone(
+  gone: ReadonlySet<string>,
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+): boolean {
+  return gone.has(ep.enclosureUrl) && episodeSound(ep, gone).source === ep.enclosureUrl;
+}
+
 // Picture-in-Picture across the two web APIs: the standard `requestPictureInPicture`
 // (Android Chrome, desktop Chrome/Edge/Firefox/Safari) and WebKit's
 // `webkitSetPresentationMode` (iOS Safari, which doesn't implement the standard

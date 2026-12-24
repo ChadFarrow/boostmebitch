@@ -642,6 +642,7 @@ export function FullscreenPlayer({
   isVideo,
   coverOverVideo,
   audioErr,
+  soundNote,
   waiting,
   playSource,
   liveBehindSec,
@@ -687,6 +688,8 @@ export function FullscreenPlayer({
       or a failing live stream reads as a silent black box (the mini-bar's tiny
       error line is hidden behind this overlay). */
   audioErr: string | null;
+  /** Why the sound plays and not the picture, when the listener did not choose that. */
+  soundNote?: string;
   /** The player waits for a lost signal. Said IN PLACE of the show's title, as the
    *  mini-bar says it: a line of its own would come out of the cover's height. */
   waiting: boolean;
@@ -1654,6 +1657,7 @@ export function FullscreenPlayer({
       {authorLine(podcast.title, podcast.author) && (
         <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
       )}
+      {soundNote && !audioErr && <p className="text-xs text-muted mt-2">{soundNote}</p>}
       {withErr && audioErr && (
         <p className="text-xs text-nostr mt-2 break-words">⚠ {audioErr}</p>
       )}
@@ -1817,7 +1821,7 @@ export function FullscreenPlayer({
       tabIndex={-1}
     >
       {/* `<Player>` has one too, which `aria-modal` hides while this is open. */}
-      <span role="status" className="sr-only">{waiting ? 'Waiting for signal' : ''}</span>
+      <span role="status" className="sr-only">{waiting ? 'Waiting for signal' : soundNote ?? ''}</span>
       {/* MOUNT GATE. "Closed" here is a CSS transform, not an unmount, so this
           whole subtree used to be live whenever an episode was loaded — and it
           is not a passive tree. <LiveChat> opens a SECOND SimplePool (~7

@@ -33,7 +33,7 @@
 //   npm run dev                                         # in another terminal
 //   npm run e2e:newbatch                                # add --headed to watch
 //   APP_URL=http://127.0.0.1:3793 npm run e2e:newbatch
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { RESET_DOWNLOADS, storedFiles } from './dl-storage.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
@@ -74,7 +74,9 @@ const row = (L, i, { guid = `e2e-batch-ep-${L}` } = {}) => ({
     : { enclosureUrl: media(L), enclosureType: 'audio/wav', enclosureLength: 4096 }),
 });
 /** The FEED's episode for the same item: same guid and file, a different `id`. */
-const feedEpisode = (L) => ({ ...row(L, 0), id: 1880000 + ids.indexOf(L) });
+const feedEpisode = (L) => ({ ...row(L, 0), id: 1880000 + ids.indexOf(L), ...(moved.has(L) ? { enclosureUrl: `https://media.e2e.invalid/ep-${L}/moved.wav` } : {}) });
+/** Letters whose feed names a NEW file, which the row does not know yet (section 12b). */
+const moved = new Set();
 const FAIL = new Set(['D']);
 
 // ---- the browser ----------------------------------------------------------
@@ -187,6 +189,8 @@ on(async (m) => {
 });
 
 await send('Page.enable');
+// The "What's new" card opens 1.5 s after a load, over the button that `press` clicks.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
 await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 await send('Fetch.enable', { patterns: [
@@ -615,6 +619,34 @@ await open(['W', 'G']);
   t.equal('W\'s own download finished: STOP did not cancel it', (await stored()).includes('W'), true);
   t.equal('G was never requested, and nothing was queued', { requests, queue: await js(queueOnDisk) }, { requests: ['W'], queue: [] });
   t.equal('both rows stay on the list', await js(visibleRows), ['W', 'G']);
+}
+
+// ---------------------------------------------------------------------------
+section('12b. STOP after the feed moved the file: it stops the NEW download, not the failed old one');
+// ---------------------------------------------------------------------------
+// The row's own ↓ fails at the old address. The run then loads the feed, which names
+// the new file. The run and STOP must hold the key of THAT download: the third review of
+// #1034 found that they held the failed one, and the new file went on after STOP.
+await open(['T', 'U'], { freshDownloads: true });
+{
+  const reach = async (L) => { const end = Date.now() + 10000; while (!held.has(L) && Date.now() < end) await wait(100); return held.has(L); };
+  FAIL.add('T');
+  t.ok('T\'s own DOWNLOAD was pressed', await press('/^Download Episode T/'));
+  t.ok('...and failed at the old address', !!(await until(`/answered 404/.test(document.querySelector('#fav-new-list')?.textContent ?? '')`, 10000)));
+  FAIL.delete('T');
+  moved.add('T');
+  holdNext.add('T');
+  await startRun();
+  t.ok('the run asks for the new file', await reach('T'));
+  await press('/^STOP$/');
+  t.ok('STOP ends the run', !!(await until(`!!document.querySelector('[data-batch="done"]')`, 3000)));
+  held.get('T')?.();
+  held.delete('T');
+  await wait(1500);
+  t.equal('the new download did not go on: nothing is on the device', await stored(), []);
+  t.equal('...and no part of it is left behind', await leftovers(), []);
+  t.equal('both rows stay on the list, and nothing is queued', [await js(visibleRows), await js(queueOnDisk)], [['T', 'U'], []]);
+  moved.delete('T');
 }
 
 // ---------------------------------------------------------------------------

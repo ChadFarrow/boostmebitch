@@ -226,6 +226,9 @@ export interface AlternateEnclosure {
   height?: number;
   /** `default="true"` — the publisher's preferred rendition. */
   default?: boolean;
+  /** The `rel` attr. Absent or `default`: the same programme as the enclosure. Another word
+   *  ("Behind the Scenes") names other content, which must never play as the episode. */
+  rel?: string;
 }
 
 export interface Episode {
