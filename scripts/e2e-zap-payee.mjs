@@ -223,6 +223,7 @@ async function run(size) {
   mine.equal('the card names the sender, and FOLLOW and MUTE mean them', await read(normal),
     { name: sender.name, npub: sender.npub, follow: true, mute: sender.pk, zap: true });
   await shoot('receipt');
+  lines.push(`  (sizes, CSS px: ${await js(`[...${card(normal)}.querySelectorAll('a, button')].map((x) => { const r = x.getBoundingClientRect(); return x.textContent.trim() + ' ' + Math.round(r.width) + 'x' + Math.round(r.height); }).join(', ')`)})`);
   const paid = await zap(normal, 'dialog');
   lines.push(`  (the invoice request went to ${paid?.host}; its kind:9734 says p=${tag(paid?.request, 'p')} e=${tag(paid?.request, 'e')})`);
   mine.equal('the dialog names the sender', paid?.title, `⚡ Zap ${sender.name}`);
@@ -291,6 +292,17 @@ async function run(size) {
   const plain = await zap(control);
   mine.equal('⚡ zap asks the author\'s address', plain?.host, artist.host);
   mine.equal('...for the author and the note', [tag(plain?.request, 'p'), tag(plain?.request, 'e')], [[artist.pk], [control.receipt.id]]);
+
+  lines.push(`\n--- 6. Signed out (${size}) ---`);
+  await go('/privacy');
+  await js(`(() => { for (const k of ['bmb:npub', 'bmb:signer']) localStorage.removeItem(k); return 1; })()`);
+  errors.length = 0;
+  for (const [f, words, mute] of [[normal, 'sign in to reply / repost / quote / zap', sender.pk], [cards.find((f) => f.id === 'anon'), 'sign in to reply / repost / quote', null]]) {
+    await openThread(f);
+    const line = await js(`[...${card(f)}.querySelectorAll('span')].map((x) => x.textContent.trim()).find((x) => x.startsWith('sign in to')) ?? null`);
+    mine.equal(`${f.label}: what an account is for, and whom MUTE means`, [line, (await read(f)).mute], [words, mute]);
+    await shoot(`signedout-${f.id}`);
+  }
 
   mine.equal(`no page error (${size})`, errors, []);
   console.log(lines.join('\n'));
