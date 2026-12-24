@@ -182,6 +182,8 @@ Priming routes through the same plan (`'skip'` primes nothing, `'transient'` pri
 
 The picker state both modals run on — whether to post a Nostr note, whose identity signs it, and the `anonymous` flag derived from those two — lives in `useSharePicker` (`components/boost-modal/use-share-picker.ts`). **A new boost surface uses that hook rather than re-deriving the flag.**
 
+**It is a choice about boosts, and streamed sats do not read it** (since 2026-12-24). They have one of their own, `bmb:stream_name` ([`streaming.md`](streaming.md), "Whose name a streamed payment carries"). The one tie left is a write: `shareNostr.set` and `shareNostrAs.set` first store what streaming does today (`keepStreamName`, `lib/storage.ts`), so a press here never changes a streamed payment. Keep that call in front of any new writer of the two keys.
+
 It used to be a verbatim copy in each modal: the same two `useState`s seeded from the same two storage keys, the same two write-through handlers, the same expression. That is not a cosmetic duplication, because `anonymous` is a promise made to the user *on screen* that has to hold across four separate wire sites — the boostagram's `sender_id`, its `sender_name`, its `reply_address`, and the note body `formatContent` builds. The app has shipped that promise broken twice, and each time the cause was one surface learning a rule the other didn't:
 
 - **`sender_id`** — the user's pubkey, which recipient aggregators resolve to a profile picture and name. It rode along on an "anonymous" boost while the note itself was correctly site-signed, so the PFP leaked despite the promise.

@@ -17,7 +17,7 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 import { capDismissed, FAV_NEW_CAP, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
 // An import-free leaf (`check:stream` runs it under plain Node).
-import { parseStreamBalance, type StreamBalance } from './v4v/stream-ledger';
+import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
 // cannot close a cycle.
 import {
@@ -65,6 +65,19 @@ export const subscribeFavPrivacy = favPrivacyObservable.subscribe;
 // reasoning as railPrefObservable — notify from the setter, not the callers.
 const streamRateObservable = createObservable();
 export const subscribeStreamRate = streamRateObservable.subscribe;
+
+// Not `streamRateObservable`: a rate change is the user's "try again", so the engine drops
+// its give-up state on it (`onRateChange`). A choice about the name must not start a payment.
+const streamNameObservable = createObservable();
+/** This tab, and another tab (the `storage` event): the engine reads the disk, so a screen that
+ *  stays open must not say Anonymous while the payments carry the name. */
+export const subscribeStreamName = (fn: () => void): (() => void) => {
+  const off = streamNameObservable.subscribe(fn);
+  if (typeof window === 'undefined') return off;
+  const onStorage = (e: StorageEvent) => { if (e.key === KEYS.streamName || e.key === null) fn(); };
+  window.addEventListener('storage', onStorage);
+  return () => { off(); window.removeEventListener('storage', onStorage); };
+};
 
 /** The community-playlist maker's saved draft (`storage.playlistDraft`). */
 export interface PlaylistDraftCache {
@@ -212,6 +225,7 @@ const KEYS = {
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
   streamMode: 'bmb:stream_mode',      // 'track' when the unit picker is on "per track"; absent/'rate' = per minute. Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
+  streamName: 'bmb:stream_name',      // 'name' | 'anonymous': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -587,6 +601,11 @@ function safeGet(key: string): string | null {
   // data on disk.
   const held = memoryMirror.get(key);
   if (held !== undefined) return held;
+  return onDisk(key);
+}
+
+/** What a reload finds: the disk alone, without `memoryMirror`. */
+function onDisk(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
@@ -964,6 +983,42 @@ function collapsedKeys(key: string) {
  * clean-up"). A build that offers the feature again reads them back as stored.
  */
 export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
+
+/**
+ * A "name" that only memory holds (a store too full for it) gives way to whatever the disk has:
+ * another tab stored that later. This tab's own "name" is the shorter text, so over a stored
+ * "anonymous" it always fits. An "anonymous" in memory gives way to nothing.
+ */
+const streamNameNow = () => {
+  const held = safeGet(KEYS.streamName);
+  return readStreamName(held === 'name' ? onDisk(KEYS.streamName) ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
+};
+/** Before a boost choice changes: what streamed payments do now stays, whatever it becomes. */
+function keepStreamName() {
+  if (safeGet(KEYS.streamName) === null) safeSet(KEYS.streamName, streamNameNow());
+}
+
+/**
+ * The one way to write a boost share key.
+ *
+ * On a store too full for `bmb:stream_name`, a kept "Anonymous" lives in memory only, and the
+ * two boost keys on disk can be all that says so after a reload. A boost choice that would undo
+ * that stays in memory with it: on disk alone it would put the name back on streamed payments.
+ * **Only that one.** Any other boost choice goes to the disk as ever, or a listener on a full
+ * store who picks "Don't post" is back on "My feed" after a reload.
+ */
+function setBoostShare(key: string, value: string): boolean {
+  keepStreamName();
+  const kept = streamNameNow();
+  // There may be room by now. `kept` is never less private than what another tab stored.
+  if (isMemoryOnly(KEYS.streamName)) safeSet(KEYS.streamName, kept);
+  const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
+  if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
+    memoryMirror.set(key, value);
+    return false;
+  }
+  return safeSet(key, value);
+}
 
 const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);
 
@@ -1845,7 +1900,7 @@ export const storage = {
    */
   shareNostr: {
     get: (): boolean => safeGet(KEYS.shareNostr) !== '0',
-    set: (v: boolean) => safeSet(KEYS.shareNostr, v ? '1' : '0'),
+    set: (v: boolean) => setBoostShare(KEYS.shareNostr, v ? '1' : '0'),
   },
 
   /**
@@ -1856,7 +1911,7 @@ export const storage = {
    */
   shareNostrAs: {
     get: (): ShareNostrAs => (safeGet(KEYS.shareNostrAs) === 'site' ? 'site' : 'self'),
-    set: (v: ShareNostrAs) => safeSet(KEYS.shareNostrAs, v),
+    set: (v: ShareNostrAs) => setBoostShare(KEYS.shareNostrAs, v),
   },
 
   /**
@@ -2496,6 +2551,28 @@ export const storage = {
       safeSet(`${KEYS.streamAmount}:${showKey}`, String(n));
       streamRateObservable.notify();
     },
+  },
+
+  /**
+   * Do streamed payments carry the listener's name and Nostr key, or neither? One choice for
+   * the device, as the streaming default is, and for every show. It is about the PAYMENT; the
+   * boost share choice (`shareNostr`, `shareNostrAs`) is about boosts and decided this too
+   * until 2026-12-24 (`readStreamName` has what each device kept).
+   *
+   * `get` stores the kept value only where a boost choice is stored: on a new device it would
+   * be a setting that nobody made, and `hasPastUse` would greet a first visit.
+   */
+  streamName: {
+    get: (): StreamName => {
+      if (safeGet(KEYS.shareNostr) !== null || safeGet(KEYS.shareNostrAs) !== null) keepStreamName();
+      return streamNameNow();
+    },
+    set: (v: StreamName) => {
+      safeSet(KEYS.streamName, v);
+      streamNameObservable.notify();
+    },
+    /** Held in memory only, so a reload loses it — as `streaming.isEphemeral`. */
+    isEphemeral: (): boolean => isMemoryOnly(KEYS.streamName) && onDisk(KEYS.streamName) !== streamNameNow(),
   },
 
   /**
