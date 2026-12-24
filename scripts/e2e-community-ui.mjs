@@ -2,7 +2,7 @@
 //
 // Needs a dev server started with, on the command line (never in .env.local):
 //   COMMUNITY_DB_URL=postgres://postgres:test@localhost:54329/postgres
-//   (the local Postgres, with the schema applied: `npm run community:schema`)
+//   (the local Postgres, with the schema applied: `COMMUNITY_DB_URL=… npm run community:schema`)
 //   ADMIN_NPUBS=npub1nzwqkakt2cuhrlwfhme3asrvx4s0xfyadm57tkpu2a39t9hqtahs7fsn89 (the test-only admin key of
 //   e2e-community-api.mjs; section 11 signs in with it) NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on
 //   NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=http://localhost:3123 npm run dev -- -p 3123
