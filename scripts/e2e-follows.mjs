@@ -72,7 +72,7 @@ async function remoteSigner(relayUrl, who, onSign) {
 /** One case's world: an account, two relays it writes to, and a page of its own. */
 async function world() {
   const me = key();
-  const signer = { deny: false, held: null, signs: 0 };
+  const signer = { who: me, deny: false, held: null, signs: 0 };
   const makeRelay = async () => {
     const r = { delay: 0, reads: 0, published: [] };
     r.relay = createRelay({
@@ -93,11 +93,11 @@ async function world() {
     if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
     const { rid, fn, args } = JSON.parse(m.params.payload);
     let out = null; let err = null;
-    if (fn === 'getPublicKey') out = me.pk;
+    if (fn === 'getPublicKey') out = signer.who.pk;
     else {
       if (args[0].kind === 3) signer.signs += 1;
       if (signer.deny) err = 'user denied';
-      else { out = finalizeEvent(args[0], me.sk); if (signer.held && args[0].kind === 3) await new Promise((go) => signer.held.push(go)); }
+      else { out = finalizeEvent(args[0], signer.who.sk); if (signer.held && args[0].kind === 3) await new Promise((go) => signer.held.push(go)); }
     }
     await page.js(`window.__done?.(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
   });
@@ -141,14 +141,14 @@ async function world() {
     },
     /** `pks`' list as another app publishes it, on each relay of `rs`. */
     put(rs, at, pks, content = '') {
-      const e = finalizeEvent({ kind: 3, created_at: at, tags: [...pks.map((p) => ['p', p]), ['x-other', 'kept']], content }, me.sk);
+      const e = finalizeEvent({ kind: 3, created_at: at, tags: [...pks.map((p) => ['p', p]), ['x-other', 'kept']], content }, signer.who.sk);
       for (const r of [rs].flat()) {
         for (const [id, old] of r.relay.events) if (old.kind === 3) r.relay.events.delete(id);
         r.relay.events.set(e.id, e);
       }
       return e;
     },
-    on: (r) => [...r.relay.events.values()].find((e) => e.kind === 3 && e.pubkey === me.pk),
+    on: (r) => [...r.relay.events.values()].find((e) => e.kind === 3 && e.pubkey === signer.who.pk),
     published: () => [...one.published, ...two.published],
     /** Sign in and open the page. `extra` runs in it before the app does. */
     async open(relays, extra = '') {
@@ -176,6 +176,11 @@ async function world() {
       return w.label();
     },
     press: () => js(`(() => { const b = ${BTN}; if (!b || b.disabled) return false; b.click(); return true; })()`),
+    /** Press these one after the other: each is the page's code for one element. */
+    async tap(...finds) {
+      for (const find of finds) if (!await until(`(() => { const el = ${find}; if (!el) return false; el.click(); return true; })()`, 8000)) throw new Error(`nothing to press: ${find}`);
+    },
+    signedIn: () => js(`localStorage.getItem('bmb:npub')`),
     /** The line under the button, or null. */
     said: () => js(`${BTN}?.nextElementSibling?.matches('span.basis-full') ? ${BTN}.nextElementSibling.textContent : null`),
     /** SHOTS_DIR=<dir>: the note with its button, at both widths. */
@@ -202,6 +207,11 @@ const names = (e) => (e ? sorted(e.tags.filter((x) => x[0] === 'p').map((x) => x
 const FOLLOW = '+ Follow';
 const FOLLOWING = '✓ Following';
 const RETRY = '↻ retry';
+const byText = (sel, text) => `[...document.querySelectorAll('${sel}')].find((b) => b.textContent.trim().startsWith('${text}'))`;
+const SIGN_OUT = [`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || ''))`,
+  `[...document.querySelectorAll('[role="menu"] button')].find((b) => /^sign out$/i.test(b.textContent.trim()))`];
+const SIGN_IN = [byText('button[aria-haspopup="menu"]', 'Sign in'), byText('[role="menuitem"]', 'Sign in with Nostr'), `[...document.querySelectorAll('button')].find((b) => b.textContent.includes('Browser Extension'))`];
+const SAVING = `[...document.querySelectorAll('[role="dialog"]')].find((d) => d.textContent.includes('Still saving'))`;
 
 const cases = {
   a: ['another app made the list shorter: Follow adds one to THAT list', async (t, w) => {
@@ -365,6 +375,28 @@ const cases = {
     t.equal('retry of a Follow never unfollows', [await w.settled(), w.published().length], [FOLLOWING, 0]);
     await w.press();
     t.equal('the next press unfollows, from the list of now', [await w.settled(), names(w.on(w.one))], [FOLLOW, sorted(people(2))]);
+  }],
+  l: ['signing out: no retry for the next account, and a press on its way is asked about', async (t, w) => {
+    w.put(w.one, T0, [...people(4), S.pk]);
+    await w.open([w.one]);
+    w.signer.deny = true;
+    await w.press();
+    t.equal('the signer says no to an Unfollow: retry', await w.settled(), RETRY);
+    await w.tap(...SIGN_OUT);
+    t.ok('signed out', await until2(async () => !await w.signedIn(), 8000));
+    w.signer.who = key();
+    w.signer.deny = false;
+    w.put(w.one, T0, [...people(2), S.pk]);
+    await w.tap(...SIGN_IN);
+    t.ok('the next account sees its own button', await until2(async () => await w.label() === FOLLOWING, 20000), await w.label());
+    w.one.delay = 2500;
+    await w.press();
+    await w.tap(...SIGN_OUT);
+    t.ok('the list is still being read: sign-out asks', await until2(() => w.js(`!!${SAVING}`), 2000));
+    t.equal('...before anything was signed', w.published().length, 0);
+    await w.tap(`[...${SAVING}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Wait')`);
+    t.ok('"Wait" signs out', await until2(async () => !await w.signedIn(), 15000));
+    t.equal('...after the Unfollow is on the relay', names(w.on(w.one)), sorted(people(2)));
   }],
 };
 

@@ -4,6 +4,7 @@ import type { NostrIdentity } from './auth';
 import { DEFAULT_RELAYS, PROFILE_RELAYS, resolvePublishRelays, sanitizeRelays } from './relays';
 import { collectEventsByAuthors, collectEventsDetailed } from './event-queries';
 import { withPool, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS, QUERY_MAX_WAIT_MS } from './pool';
+import { trackPending } from './debounced-publish';
 import { signAndPublish, assertPublished } from './publish';
 import { mayWriteMutes } from './mute-state';
 import { supersedes } from './read-trust';
@@ -251,7 +252,9 @@ export function setFollow(identity: NostrIdentity, hex: string, follow: boolean)
     show(await publishFollow(identity, read, hex, follow));
   });
   chain = run.catch(() => {}); // keep the chain alive after a failed press
-  return run;
+  // Counted from the press, not from the signature: the read before it can take 20 s, and a
+  // sign-out in that time would drop the press with nothing said ("Still saving").
+  return trackPending(run);
 }
 
 /** Clear on sign-out / account switch so a new account never sees the old set. */

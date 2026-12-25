@@ -1598,7 +1598,8 @@ pending it asks nothing, and sign-out stays one press.
   favorites privacy choice — and counts from the moment it is scheduled until
   its publish settles. A signature `signAndPublish` waits for counts too, but
   **only until the signer answers**: the relays' half cannot go out under another
-  account, and a slow relay must not stand in front of every sign-out. **A new
+  account, and a slow relay must not stand in front of every sign-out. A follow
+  counts from the press (`setFollow`), because it reads the list first. **A new
   delayed publish uses `createScheduledPublish`, never a bare `setTimeout`**, or
   sign-out cannot see it.
 - **Wait** starts every waiting save at once (`flushScheduledSaves`), then signs

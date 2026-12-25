@@ -39,9 +39,13 @@ export function FollowButton({ pubkey, className = '' }: { pubkey: string; class
   // signed by a remote signer, so the button does not say `↻ retry` for it. It stays
   // pressable, because each press reads the list again and another app may have made it
   // shorter. The signer is not asked for one that does not fit. See lib/nostr/nip46-errors.ts.
-  const [failure, setFailure] = useState<{ text: string; follow: boolean; tooLarge: boolean } | null>(null);
+  // `account` is who pressed: the next account to sign in gets no retry of that press.
+  const [failed, setFailed] = useState<{ account: string; text: string; follow: boolean; tooLarge: boolean } | null>(null);
 
   if (!identity || identity.pubkey === pubkey) return null;
+
+  const account = identity.pubkey;
+  const failure = failed?.account === account ? failed : null;
 
   const on = following.has(pubkey);
   // The list fetch itself failed (degraded relays) — distinct from a failed
@@ -62,13 +66,14 @@ export function FollowButton({ pubkey, className = '' }: { pubkey: string; class
     if (!ok) return;
     const follow = failure && !failure.tooLarge ? failure.follow : !on;
     setBusy(true);
-    setFailure(null);
+    setFailed(null);
     try {
       await setFollow(identity!, pubkey, follow);
     } catch (e2) {
-      setFailure(
+      setFailed(
         bunkerRequestTooLarge(e2)
           ? {
+            account,
             // THE COUNT IS IN IT because the limit is a count, and the number
             // the user can see elsewhere is the only way to tell this apart
             // from the vague failures that do deserve a retry. It is the count of
@@ -80,7 +85,7 @@ export function FollowButton({ pubkey, className = '' }: { pubkey: string; class
             follow,
             tooLarge: true,
           }
-          : { text: 'Follow failed — tap to retry.', follow, tooLarge: false },
+          : { account, text: 'Follow failed — tap to retry.', follow, tooLarge: false },
       );
     } finally {
       setBusy(false);
