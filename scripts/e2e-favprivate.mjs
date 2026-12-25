@@ -72,6 +72,18 @@
 //      reload, and in a tab that was opened with "Not on Nostr". With no rows on
 //      the disk, "Also remove my entries" removes nothing and says so. And a user who
 //      signs out while the signer holds a ♡'s read: the cycle stops there.
+//  18. An entry that ANOTHER APP keeps private never gets a tag from here: its heart
+//      is a mark with no control on the album page, in a track's row menu and on the
+//      track's page. Also when that app adds it while the page is open, and when this
+//      browser held it before it saw the list. A new favorite still goes out.
+//  19. The encrypted half does not open (denied, no answer): a favorite known as
+//      another app's keeps its mark, and a new one waits behind a notice. "unlock"
+//      sorts it with one request; "add it as public" sends that one and no other.
+//  20. No answer of the user: with "Open my private lists by themselves" off, a heart
+//      and a page load send no request; a list with no stated mode gets nothing before
+//      "public or private?", also after "unlock"; a browser that holds only another
+//      app's entries paints them.
+//  21. A bunker that comes back late: the favorites that waited are settled by themselves.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // The planner half of 1 is pinned in `check:favsync` too.
 
@@ -375,27 +387,22 @@ if (runs(3)) {
   await shots('size-warning', `document.querySelector('[data-private-size-warning]')`);
 }
 
-// ---------------------------------------------------------------------------
-if (runs(4)) {
-  console.log('\n--- 4. A bunker that answers a decrypt 15 s late still opens the half ---');
-  // A minimal NIP-46 signer on the same relay (the shape scripts/e2e-mutes.mjs
-  // uses). It holds every nip44_decrypt for HOLD_MS: a phone signer waiting for
-  // its user to tap approve.
-  const HOLD_MS = 15_000;
-  const bunkerSk = generateSecretKey();
+/**
+ * A minimal NIP-46 signer on the same relay (the shape scripts/e2e-mutes.mjs uses).
+ * `holdMs` holds every nip44_decrypt, as a phone signer that waits for its user. While
+ * `silent` it answers nothing, as one whose phone sleeps, and `wake()` answers it all.
+ * `signIn` is the script that makes it this browser's signer.
+ */
+async function localBunker({ holdMs = 0, silent = false } = {}) {
+  const [bunkerSk, clientSk] = [generateSecretKey(), generateSecretKey()];
   const bunkerPk = getPublicKey(bunkerSk);
-  const clientSk = generateSecretKey();
   const rpcKey = nip44.v2.utils.getConversationKey(bunkerSk, getPublicKey(clientSk));
   const seen = [];
+  const late = [];
   const relayWs = new WebSocket(`ws://127.0.0.1:${PORT}`);
   await new Promise((r) => relayWs.addEventListener('open', r));
   relayWs.send(JSON.stringify(['REQ', 'bunker', { kinds: [24133], '#p': [bunkerPk] }]));
-  relayWs.addEventListener('message', (m) => {
-    const msg = JSON.parse(m.data);
-    if (msg[0] !== 'EVENT' || msg[1] !== 'bunker') return;
-    let req;
-    try { req = JSON.parse(nip44.v2.decrypt(msg[2].content, rpcKey)); } catch { return; }
-    seen.push(req.method);
+  const answer = (req) => {
     let reply;
     if (req.method === 'connect') reply = { id: req.id, result: 'ack' };
     else if (req.method === 'get_public_key') reply = { id: req.id, result: pk };
@@ -409,8 +416,30 @@ if (runs(4)) {
       content: nip44.v2.encrypt(JSON.stringify(reply), rpcKey),
     }, bunkerSk);
     const emit = () => relayWs.send(JSON.stringify(['EVENT', out]));
-    if (req.method === 'nip44_decrypt') setTimeout(emit, HOLD_MS); else emit();
+    if (req.method === 'nip44_decrypt' && holdMs) setTimeout(emit, holdMs); else emit();
+  };
+  relayWs.addEventListener('message', (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg[0] !== 'EVENT' || msg[1] !== 'bunker') return;
+    let req;
+    try { req = JSON.parse(nip44.v2.decrypt(msg[2].content, rpcKey)); } catch { return; }
+    seen.push(req.method);
+    if (silent) late.push(req); else answer(req);
   });
+  return {
+    seen,
+    wake: () => { silent = false; late.splice(0).forEach(answer); },
+    close: () => relayWs.close(),
+    signIn: `localStorage.setItem('bmb:signer', 'bunker');
+      localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=ws://127.0.0.1:${PORT}`, clientSk: hex(clientSk) }))});`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+if (runs(4)) {
+  console.log('\n--- 4. A bunker that answers a decrypt 15 s late still opens the half ---');
+  const bunker = await localBunker({ holdMs: 15_000 });
+  const { seen } = bunker;
 
   seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS.slice(0, 4)), createdAt: now() - 600 });
   // The private MUTE list loads the same way, through the same late signer.
@@ -426,8 +455,7 @@ if (runs(4)) {
     localStorage.setItem('e2e:no-ext', '1');
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
-    localStorage.setItem('bmb:signer', 'bunker');
-    localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=ws://127.0.0.1:${PORT}`, clientSk: hex(clientSk) }))});
+    ${bunker.signIn}
     return 1; })()`);
   pageLog.length = 0;
   await send('Page.navigate', { url: APP });
@@ -441,7 +469,7 @@ if (runs(4)) {
     await untilAsync(async () => (await mutedPrivate()).includes(PRIVATE_MUTE), 20000), true);
   check('...with no mute decrypt failure in the console', pageLog.some((l) => /\[mutes\] nip44 decrypt failed/.test(l)), false);
   check('two decrypts in all, one per list', seen.filter((m) => m === 'nip44_decrypt').length, 2);
-  relayWs.close();
+  bunker.close();
 }
 
 // The mute notice lives in the account menu, so it is read there.
@@ -665,7 +693,9 @@ if (runs(9)) {
       ? { tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(ids) }
       : { tags: [...privateList(ids), ['visibility', 'public']] });
     seed({ ...list(FEEDS.slice(0, 4)), createdAt: T9 + (mode === 'private' ? 0 : 300) });
-    await send('Page.navigate', { url: APP }); await wait(1000);
+    // Off the app first: its page sends the setting of the step before to the relay half a second
+    // after it starts, and on a busy machine that landed after `bootstrap` had cleared it.
+    await send('Page.navigate', { url: `${APP}/llms.txt` }); await wait(300);
     await js(bootstrap());
     await send('Page.navigate', { url: `${APP}/favorites` });
     check(`${mode}: the page shows the four`, await untilAsync(async () => (await js(`${HEARTS}.length`)) === 4, 25000), true);
@@ -1046,7 +1076,9 @@ if (runs(15)) {
   const waiting = async (at) => {
     decryptHoldMs = 0;
     stated('private', at);
-    await send('Page.navigate', { url: APP }); await wait(1000);
+    // Off the app first: its page sends the setting of the step before to the relay half a second
+    // after it starts, and on a busy machine that landed after `bootstrap` had cleared it.
+    await send('Page.navigate', { url: `${APP}/llms.txt` }); await wait(300);
     await js(bootstrap());
     await send('Page.navigate', { url: `${APP}/favorites` });
     const ok = await untilAsync(async () => (await privateClaims()) === 4, 20000);
@@ -1254,7 +1286,9 @@ if (runs(17)) {
   const HEART = `document.querySelector('main [aria-label^="Unfavorite"]')`;
   const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   const opened = async (at) => {
-    await send('Page.navigate', { url: APP }); await wait(1000);
+    // Off the app first: its page sends the setting of the step before to the relay half a second
+    // after it starts, and on a busy machine that landed after `bootstrap` had cleared it.
+    await send('Page.navigate', { url: `${APP}/llms.txt` }); await wait(300);
     await js(bootstrap());
     seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS), createdAt: at });
     await send('Page.navigate', { url: `${APP}/favorites` });
@@ -1359,6 +1393,303 @@ if (runs(17)) {
   check('...nothing goes out', published.length, before);
   check('...and the cycle reports nothing about the guest\'s list', pageLog.slice(logged).filter((l) => /^\[favorites\]/.test(l)), []);
   decryptHoldMs = 0;
+}
+
+// ---------------------------------------------------------------------------
+// 18 and 19: a public list whose encrypted half ANOTHER APP wrote, seen from the
+// pages that have a heart. `/api` is answered here, so the pages need no network.
+async function albumPages() {
+  const album = (n, title) => ({
+    id: 990000 + n, podcastGuid: uuid(n), title, author: 'e2e', url: `https://feeds.e2e.invalid/${n}.xml`, medium: 'music',
+  });
+  const track = (a, k) => ({
+    id: a.id * 10 + k, guid: `e2e-track-${a.id}-${k}`, title: `${a.title} Track ${k}`, podcastGuid: a.podcastGuid, feedId: a.id,
+    enclosureUrl: `https://media.e2e.invalid/${a.id}-${k}.mp3`, enclosureType: 'audio/mpeg', duration: 30, datePublished: 1700000000 + k,
+  });
+  const HELD = album(21, 'Held Album'); // private, from the other app
+  const HOME = album(22, 'Home Album'); // on no list; its track 1 is private, from the other app
+  const FRESH = album(23, 'Fresh Album'); // on no list
+  const SEEN = album(24, 'Seen Album'); // public
+  const ALBUMS = [HELD, HOME, FRESH, SEEN];
+  const T1 = track(HOME, 1);
+  const show = (a) => ['i', `podcast:guid:${a.podcastGuid}`];
+  const theirs = [['alt', LIST_ALT], show(HELD), [...show(HOME), `podcast:item:guid:${T1.guid}`]];
+  const tagged = (ev, guid) => (ev?.tags ?? []).some((x) => x[0] === 'i' && x.slice(1).some((v) => v.endsWith(`:${guid}`)));
+
+  const answer = (u) => {
+    const q = u.searchParams;
+    const a = ALBUMS.find((x) => x.podcastGuid === q.get('guid') || String(x.id) === q.get('id') || x.url === q.get('url'));
+    if (u.pathname === '/api/feed') return a && { podcast: { ...a, description: '' }, episodes: [track(a, 1), track(a, 2)] };
+    if (u.pathname === '/api/by-guid') return a && { podcast: a };
+    if (u.pathname === '/api/by-guid/batch') {
+      return { podcasts: Object.fromEntries((q.get('guids') ?? '').split(',').map((g) => [g, ALBUMS.find((x) => x.podcastGuid === g) ?? null])) };
+    }
+    return undefined;
+  };
+  page.on(async (m) => {
+    if (m.method !== 'Fetch.requestPaused') return;
+    const body = answer(new URL(m.params.request.url));
+    try {
+      await send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: body ? 200 : 404, responseHeaders: [{ name: 'content-type', value: 'application/json' }],
+        body: Buffer.from(JSON.stringify(body ?? { error: 'not found' })).toString('base64') });
+    } catch { /* the page navigated away */ }
+  });
+  await send('Fetch.enable', { patterns: ['feed', 'by-guid', 'episode-by-guid', 'item-value', 'live-shows', 'value-splits', 'art'].map((p) => ({ urlPattern: `*/api/${p}*`, requestStage: 'Request' })) });
+
+  let at = now() - 4000;
+  /** The public list on the relay, with `half` as the other app wrote it. Newer on every call.
+   *  In the form this app writes: a list without its `medium` or `k` line is published once to add them. */
+  const list = (half = theirs) => seed({ tags: [['alt', LIST_ALT], ['visibility', 'public'], ['medium', 'music'], show(SEEN), ['k', 'podcast:guid']], privateTags: half, createdAt: at += 10 });
+  /** A browser with no history, and that list. */
+  const start = async (extra = '') => {
+    decryptFails = false; decryptHoldMs = 0;
+    await send('Page.navigate', { url: `${APP}/privacy` }); await wait(800);
+    // `sessionStorage` too: an earlier section, with no Podcast Index, can have left the app's breaker open.
+    await js(`sessionStorage.clear(); ${bootstrap(extra)}`);
+    list();
+  };
+  const open = async (path) => { await send('Page.navigate', { url: `${APP}${path}` }); await until('document.readyState === "complete"', 15000); };
+  const saved = (a) => js(`(JSON.parse(localStorage.getItem('bmb:${a.guid ? 'favepisodes' : 'favorites'}:' + ${JSON.stringify(npub)}) || '{}'))[${JSON.stringify(a.guid ?? a.podcastGuid)}] ?? null`);
+  const HEART = `[...document.querySelectorAll('button[aria-pressed]')].find((b) => /^(Un)?favorite (?!track)/i.test(b.getAttribute('aria-label') ?? '') && b.offsetParent !== null)`;
+  const MARK = `[...document.querySelectorAll('[data-fav-elsewhere]')].find((e) => e.offsetParent !== null)`;
+  /** Open the ⋯ menu `label` of this page, and say what stands where the heart is. */
+  const heartIn = async (label) => {
+    const DOTS = `[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(label)} && b.offsetParent !== null)`;
+    if (!await until(`!!(${DOTS})`, 20000)) return 'no menu';
+    if (!await js(`!!(${HEART}) || !!(${MARK})`)) await js(`${DOTS}.click()`);
+    await until(`!!(${HEART}) || !!(${MARK})`, 5000);
+    return js(`(${HEART})?.getAttribute('aria-label') ?? (${MARK} ? 'in favorites, no control' : 'nothing')`);
+  };
+  const CYCLE = 5500; // the publish debounce, the read, the signer
+  const MORE = 'More for this show';
+  return { HELD, HOME, FRESH, SEEN, T1, theirs, show, tagged, list, start, open, saved, HEART, MARK, heartIn, CYCLE, MORE,
+    page: (a) => `/?podcast=${a.podcastGuid}` };
+}
+const ELSEWHERE = 'in favorites, no control';
+
+if (runs(18)) {
+  console.log('\n--- 18. A private favorite that another app saved stays private, at every heart ---');
+  const { HELD, HOME, FRESH, SEEN, T1, theirs, show, tagged, list, start, open, saved, HEART, MARK, heartIn, CYCLE, MORE, page: at } = await albumPages();
+  for (const [name, path, label, entry, shot] of [
+    ['the album page', at(HELD), MORE, HELD, 'album'],
+    ['a track in an album\'s list', at(HOME), `More actions for ${T1.title}`, T1, 'row-menu'],
+    ['a track\'s own page', `${at(HOME)}&episode=${encodeURIComponent(T1.guid)}`, 'More actions', T1, 'track'],
+  ]) {
+    await start();
+    const [before, content] = [published.length, latest().content];
+    await open(path);
+    await untilAsync(async () => (await saved(entry))?.carried === true, 20000);
+    const says = await heartIn(label);
+    check(`${name}: a favorite, and no control on it`, says, ELSEWHERE);
+    if (says === ELSEWHERE) await shots(`elsewhere-${shot}`, MARK);
+    // Where there is a control, use it: whatever it does, the entry stays private.
+    for (let i = 0; i < 2 && /avorite/.test(says) && says !== ELSEWHERE; i += 1) { await js(`(${HEART})?.click()`); await wait(400); }
+    await wait(says === ELSEWHERE ? 1000 : CYCLE);
+    check('...no tag names it', published.slice(before).filter((e) => tagged(e, entry.guid ?? entry.podcastGuid)).length, 0);
+    check('...the encrypted half is as the other app wrote it', latest().content === content, true);
+    check('...and it is still on this device', !!await saved(entry), true);
+  }
+
+  // The player has two hearts in its ⋯ menu, each with the name of what it is for.
+  await start();
+  await open(at(HOME));
+  await untilAsync(async () => (await saved(T1))?.carried === true, 20000);
+  const ROW = `document.querySelector('li button[data-row-play][aria-label=${JSON.stringify(`Play ${T1.title}`)}]')`;
+  await until(`!!${ROW}`, 20000);
+  await js(`${ROW}?.click()`);
+  await until(`!!document.querySelector('[aria-label^="Open fullscreen player"]')`, 10000);
+  await js(`document.querySelector('[aria-label^="Open fullscreen player"]')?.click()`);
+  const IN_PLAYER = `document.querySelector('[data-fullscreen-player]')`;
+  await until(`(() => { const x = ${IN_PLAYER}?.querySelector('[aria-label="Close fullscreen player"]'); return !!x && getComputedStyle(x).visibility !== 'hidden'; })()`, 10000);
+  await js(`${IN_PLAYER}?.querySelector('button[aria-label="More actions for this episode"]')?.click()`);
+  const marks = `[...document.querySelectorAll('[data-fav-elsewhere]')].filter((e) => e.offsetParent !== null).map((e) => e.getAttribute('aria-label'))`;
+  await until(`${marks}.length > 0`, 5000);
+  check('the player: the track has the mark, and the album its heart', [await js(marks), await js(`(${HEART})?.getAttribute('aria-label') ?? null`)],
+    [['track in favorites, saved in another app'], 'Favorite album']);
+  await shots('elsewhere-player', MARK);
+
+  // Must still work: a new favorite of this device goes out as before.
+  await start();
+  await open(at(FRESH));
+  await untilAsync(async () => (await saved(HELD))?.carried === true, 20000);
+  calls.length = 0;
+  const content = latest().content;
+  check('an album on no list has its heart', await heartIn(MORE), 'Favorite album');
+  await js(`(${HEART}).click()`);
+  check('...it goes into the public list', await untilAsync(async () => tagged(latest(), FRESH.podcastGuid), 12000), true);
+  check('...the encrypted half is carried byte for byte', latest().content === content, true);
+  check('...with one signature, and no request to open what this device opened before', calls, ['signEvent']);
+  check('...and the heart is still a control', await js(`(${HEART})?.getAttribute('aria-label') ?? null`), 'Unfavorite album');
+
+  // Another app saves an album in private while its page is open here.
+  await start();
+  await open(at(FRESH));
+  await untilAsync(async () => (await saved(HELD))?.carried === true, 20000);
+  check('a page that opened earlier', await heartIn(MORE), 'Favorite album');
+  const before = published.length;
+  list([...theirs, show(FRESH)]);
+  await js(`(${HEART}).click()`);
+  check('...another app saved the album in private since: the heart turns into the mark, with no reload', await until(`!!(${MARK}) && !(${HEART})`, 12000), true);
+  await wait(1500);
+  check('...nothing went out', published.length, before);
+
+  // Favorites that this browser held before it saw the list (made signed out).
+  await start(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify({ [HELD.podcastGuid]: { ...HELD, addedAt: 5 }, [FRESH.podcastGuid]: { ...FRESH, addedAt: 6 } }))});`);
+  await open('/favorites');
+  check('held before the first read: the new one goes out', await untilAsync(async () => tagged(latest(), FRESH.podcastGuid), 20000), true);
+  check('...the private one does not', tagged(latest(), HELD.podcastGuid), false);
+  check('...it has the mark of another app\'s', (await saved(HELD))?.carried, true);
+  check('...and /favorites says so, with no heart', await until(`/saved in another app/i.test(document.querySelector('main')?.innerText ?? '')`, 8000), true);
+  check('...the public one of the list is untouched', tagged(latest(), SEEN.podcastGuid), true);
+}
+
+// ---------------------------------------------------------------------------
+if (runs(19)) {
+  console.log('\n--- 19. The encrypted half does not open: nothing is taken for public ---');
+  const { HELD, FRESH, SEEN, tagged, list, start, open, saved, HEART, heartIn, CYCLE, MORE, page: at } = await albumPages();
+  const seen = async () => (await notice()) ?? '';
+  const WAITS = /1 new favorite is on this device only/;
+
+  // This device opened the half before; the list is newer now, and the signer says no.
+  await start();
+  await open(at(HELD));
+  await untilAsync(async () => (await saved(HELD))?.carried === true, 20000);
+  decryptFails = true;
+  list();
+  let before = published.length;
+  await open(at(HELD));
+  await wait(CYCLE);
+  let says = await heartIn(MORE);
+  check('the signer says no: a favorite of another app keeps its mark', says, ELSEWHERE);
+  if (says !== ELSEWHERE) await js(`(${HEART})?.click()`);
+  await wait(says === ELSEWHERE ? 1000 : CYCLE);
+  check('...and no tag names it', published.slice(before).filter((e) => tagged(e, HELD.podcastGuid)).length, 0);
+
+  // A browser that never opened it. The app cannot know what is in there.
+  for (const [name, hold] of [['the signer says no', 0], ['the signer does not answer', 25_000]]) {
+    await start();
+    decryptFails = !hold; decryptHoldMs = hold;
+    before = published.length;
+    await open(at(HELD));
+    await wait(hold ? 13_000 : 3000);
+    check(`${name}, on a new browser: the album has a heart`, await heartIn(MORE), 'Favorite album');
+    await js(`(${HEART}).click()`);
+    await wait(hold ? CYCLE + 11_000 : CYCLE);
+    check('...it is a favorite here, and nothing went out', [!!await saved(HELD), published.length], [true, before]);
+    if (hold) continue;
+    calls.length = 0;
+    await open('/favorites');
+    check('...the notice says that it waits', await untilAsync(async () => WAITS.test(await seen()), 15000), true);
+    console.log(`        notice: ${await seen()}`);
+    await wait(CYCLE);
+    check('...a page load asks the signer once', calls, ['nip44.decrypt']);
+    calls.length = 0;
+    check('...unlock is offered', await press('unlock'), true);
+    await wait(CYCLE);
+    check('...a no there: one request, the notice is back, nothing went out', [calls.length, WAITS.test(await seen()), published.length], [1, true, before]);
+    await shots('private-unknown', `document.querySelector('[data-favorites-question]')`);
+    decryptFails = false;
+    await press('unlock');
+    check('...a yes: it is private there, and gets the mark', await untilAsync(async () => (await saved(HELD))?.carried === true, 15000), true);
+    await wait(CYCLE);
+    check('...the notice is gone, and nothing went out', [await notice(), published.length], [null, before]);
+  }
+
+  // The user can answer for the entry that waits, and for no other.
+  await start();
+  decryptFails = true;
+  const content = latest().content;
+  await open(at(FRESH));
+  await wait(3000);
+  await heartIn(MORE);
+  await js(`(${HEART}).click()`);
+  await wait(CYCLE);
+  await open('/favorites');
+  check('another album waits the same way', await untilAsync(async () => WAITS.test(await seen()), 15000), true);
+  calls.length = 0;
+  check('..."add it as public" is offered', await press('add it as public'), true);
+  check('...it goes out', await untilAsync(async () => tagged(latest(), FRESH.podcastGuid), 12000), true);
+  check('...with one signature and no other request', calls, ['signEvent']);
+  check('...the encrypted half is carried byte for byte, and the rest of the list is there', [latest().content === content, tagged(latest(), SEEN.podcastGuid), tagged(latest(), HELD.podcastGuid)], [true, true, false]);
+  check('...the notice is gone', await untilAsync(async () => (await notice()) === null, 8000), true);
+  decryptFails = false;
+}
+
+// ---------------------------------------------------------------------------
+if (runs(20)) {
+  console.log('\n--- 20. No answer of the user: no request they turned off, and no public tag ---');
+  const { HELD, FRESH, SEEN, tagged, start, open, saved, HEART, heartIn, CYCLE, MORE, theirs, show, page: at } = await albumPages();
+  const seen = async () => (await notice()) ?? '';
+  const WAITS = /1 new favorite is on this device only/;
+  const heart = async (a) => { await open(at(a)); await wait(3000); await heartIn(MORE); await js(`(${HEART})?.click()`); await wait(CYCLE); };
+
+  // "Open my private lists by themselves" is off: this browser asks for nothing alone.
+  await start(`localStorage.setItem('bmb:list_unlock:' + ${JSON.stringify(npub)}, '0');`);
+  calls.length = 0;
+  let before = published.length;
+  await heart(HELD);
+  check('the list may not open by itself: a heart sends no request, and waits', [calls, !!await saved(HELD), published.length], [[], true, before]);
+  await open('/favorites');
+  check('...the notice says so', await untilAsync(async () => WAITS.test(await seen()), 15000), true);
+  await wait(CYCLE);
+  check('...and a page load sends no request either', calls, []);
+  await press('unlock');
+  check('..."unlock" opens it: the entry gets the mark', await untilAsync(async () => (await saved(HELD))?.carried === true, 15000), true);
+  await wait(CYCLE);
+  check('...with one request, and nothing went out', [calls, published.length], [['nip44.decrypt'], before]);
+
+  // Both halves hold entries, the list states no mode and this browser has none. The
+  // favorite was made signed out. The signer says no, then yes.
+  await start(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify({ [FRESH.podcastGuid]: { ...FRESH, addedAt: 6 } }))});`);
+  seed({ tags: [['alt', LIST_ALT], ['medium', 'music'], show(SEEN), ['k', 'podcast:guid']], privateTags: theirs, createdAt: now() - 60 });
+  decryptFails = true;
+  before = published.length;
+  await open('/favorites');
+  await wait(3000 + CYCLE);
+  check('no mode is known: nothing goes out on the load', [await storedMode(), published.length], [null, before]);
+  console.log(`        notice: ${await seen()}`);
+  decryptFails = false;
+  await press('unlock');
+  await wait(3000 + CYCLE);
+  check('...nor after "unlock"', published.slice(before).filter((e) => tagged(e, FRESH.podcastGuid)).length, 0);
+  check('..."public or private?" is asked', await until(`[...document.querySelectorAll('[role="dialog"]')].some((d) => /public/i.test(d.innerText) && /private/i.test(d.innerText))`, 8000), true);
+  check('...and the favorite is still here', !!await saved(FRESH), true);
+
+  // The public half is empty, and this browser holds only what another app keeps private:
+  // an album, an artist that the other app wrote as `podcast:publisher:guid:`, and a show
+  // that it wrote in capitals.
+  const ARTIST = { ...HELD, id: 0, podcastGuid: uuid(25), title: 'Held Artist', medium: 'publisher' };
+  const LOUD = { ...HELD, podcastGuid: 'abcdef00-0000-4000-8000-000000000026', title: 'Loud Show' };
+  await start(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify({ [HELD.podcastGuid]: { ...HELD, addedAt: 5 }, [ARTIST.podcastGuid]: { ...ARTIST, addedAt: 6 }, [LOUD.podcastGuid]: { ...LOUD, addedAt: 7 } }))});`);
+  const rows = () => js(`Object.keys(JSON.parse(localStorage.getItem('bmb:favorites:' + ${JSON.stringify(npub)}) || '{}')).length`);
+  for (const name of ['with an empty public half', '...and on the next load']) {
+    seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: [['alt', LIST_ALT], show(HELD), ['i', `podcast:publisher:guid:${ARTIST.podcastGuid}`], ['i', `podcast:guid:${LOUD.podcastGuid.toUpperCase()}`]], createdAt: now() - 50 });
+    before = published.length;
+    await open('/favorites');
+    await untilAsync(async () => (await saved(HELD))?.carried === true, 15000);
+    await wait(CYCLE);
+    check(`${name}: each row has the mark, one row for each, with no warning, and nothing went out`,
+      [(await saved(HELD))?.carried, (await saved(ARTIST))?.carried, (await saved(LOUD))?.carried, await rows(), await notice(), published.length], [true, true, true, 3, null, before]);
+  }
+}
+
+// ---------------------------------------------------------------------------
+if (runs(21)) {
+  console.log('\n--- 21. The bunker comes back late: what waited is settled with no press ---');
+  const { HELD, FRESH, tagged, start, open, saved } = await albumPages();
+  const bunker = await localBunker({ silent: true });
+  const held = { [HELD.podcastGuid]: { ...HELD, addedAt: 5 }, [FRESH.podcastGuid]: { ...FRESH, addedAt: 6 } };
+  await start(`localStorage.setItem('e2e:no-ext', '1'); ${bunker.signIn}
+    localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify(held))});`);
+  const before = published.length;
+  await open('/favorites');
+  check('the bunker is silent: two new favorites wait', await untilAsync(async () => /2 new favorites are on this device only/.test((await notice()) ?? ''), 60000), true);
+  check('...nothing went out', published.length, before);
+  bunker.wake();
+  check('it answers: the new one goes out', await untilAsync(async () => tagged(latest(), FRESH.podcastGuid), 30000), true);
+  check('...the private one does not, and has the mark', [tagged(latest(), HELD.podcastGuid), (await saved(HELD))?.carried], [false, true]);
+  check('...the notice is gone', await untilAsync(async () => (await notice()) === null, 8000), true);
+  bunker.close();
 }
 
 relay.close?.();

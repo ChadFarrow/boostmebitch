@@ -757,7 +757,7 @@ await open(['P', 'Q'], { freshDownloads: true });
 section('13c. A saved album\'s new track is For you\'s: QUEUE ALL on Podcasts leaves it, and its run stays on Podcasts');
 // ---------------------------------------------------------------------------
 // PR 3b: one list on disk, two pages. The press takes the rows ITS page paints,
-// and a run started on Podcasts never paints itself in For you's section. Last,
+// and a run started on Podcasts never paints itself on For you. Last,
 // because every letter is used above and X is off the device only after 13.
 await open(['X', 'Y', 'Z'], { albums: ['Z'] });
 {
@@ -773,17 +773,16 @@ await open(['X', 'Y', 'Z'], { albums: ['Z'] });
   await js(`document.querySelector('nav[aria-label="Main"] a[href="/music"]').click()`);
   await until(`location.pathname === '/music' && !!document.querySelector('nav[aria-label="Music"] a[href="/music/for-you"]')`, 15000);
   await js(`document.querySelector('nav[aria-label="Music"] a[href="/music/for-you"]').click()`);
-  t.ok('For you lists the track under NEW TRACKS', !!(await until(`location.pathname === '/music/for-you' && !!document.querySelector('#fav-new-tracks li')`, 20000)));
+  const FOLLOWING = `document.querySelectorAll('[data-following-group] li').length`;
+  t.ok('For you lists the track', !!(await until(`location.pathname === '/music/for-you' && ${FOLLOWING} === 1`, 20000)));
   t.equal('...with no reload', await js('performance.getEntriesByType("navigation").length'), 1);
   await wait(500);
-  t.equal('...and does not paint the Podcasts run as its own', await js(`!!document.querySelector('#fav-new-tracks [data-batch="running"]')`), false);
-  const own = await js(`document.querySelector('#fav-new-tracks [data-batch="button"]')?.getAttribute('aria-label') ?? null`);
-  t.ok('...its own button counts 1 track', /: 1 track(,|$)/.test(own ?? ''), own);
+  t.equal('...and shows nothing of the Podcasts run', await js(`!!document.querySelector('[data-batch]')`), false);
   held.get('X')?.();
   held.delete('X');
   t.ok('the run goes on and queues X and Y', !!(await until(`${queueOnDisk}.length === 2`, 20000)));
   t.equal('...and the track is still on the list on disk', await diskRows(), ['Z']);
-  t.equal('...and still on For you', await js(`document.querySelectorAll('#fav-new-tracks li').length`), 1);
+  t.equal('...and still on For you', await js(FOLLOWING), 1);
 }
 
 section('14. No page errors');

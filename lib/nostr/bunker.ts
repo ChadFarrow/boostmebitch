@@ -70,10 +70,13 @@ import {
   heldReplyNeedsLine,
   signerLineFits,
   signerNotYetLine,
+  signerPairLine,
   signerReplyLine,
   signerTimeoutLine,
   type SignerLogLine,
+  type SignerPairVia,
 } from './signer-log';
+import { noRelayText, relaysThatAnswer } from './relay-reach';
 
 /**
  * Write one signer line into the bug report's log (`lib/playback-log.ts`, the
@@ -214,6 +217,8 @@ function safeAuthUrl(cb?: (url: string) => void): ((url: string) => void) | unde
 // (packages/core/src/protocol/remote-signer.ts) REJECTS a pairing with fewer
 // than 2 or more than 3 relays. Two to three is the interoperable window; do not
 // grow this list back without measuring what the extra relay answers on a phone.
+// (That is a rule of Conduit's own client. A URI of ours names ONE relay when the
+// other is down, below: a signer that waits for a dead relay is the worse case.)
 //
 // AND THIS IS NOT the "adding a relay is a latency decision" rule from
 // docs/nostr.md. That rule is about broad scans, which resolve at AGGREGATE
@@ -224,6 +229,66 @@ const NOSTRCONNECT_RELAYS = [
   'wss://offchain.pub',
   CLAVE_RELAY,
 ];
+
+// ---- a pairing relay that is down stays out of the URI ----------------------
+//
+// The comment above says why a dead relay in the URI hangs a Clave sign-in, and
+// the list was changed twice for it. offchain.pub was away on 2026-12-24 too
+// (#1042). So the page connects FIRST and names only the relays that answered
+// (`relaysThatAnswer`; Clave's own relay always stays).
+//
+// THE CONNECTS ARE MADE ON THE PAIRING'S OWN POOL, handed over by
+// `takePairingPool`, never on a pool of their own: a probe beside the pairing is
+// the SECOND socket to each host, the one WebKit 302561 can refuse. Nobody may
+// take it (the sheet closed, another screen opened), so it closes with the
+// sheet, before a pasted link connects, and after a minute.
+type PairingWarmup = { pool: SimplePool; relays: string[] | null; settled: Promise<void>; timer: ReturnType<typeof setTimeout> };
+const PAIRING_WARMUP_TTL_MS = 60_000;
+let pairingWarmup: PairingWarmup | null = null;
+
+function warmPairingRelays(): Promise<void> {
+  if (!pairingWarmup) {
+    const pool = newPool();
+    // The connect limit is the pairing's own, as `fromURI` sets it on a new pool:
+    // the library's 4.4 s would end the listener on a relay that is only slow.
+    const connects = new Map(NOSTRCONNECT_RELAYS.map((url) => [url, pool.ensureRelay(url, { connectionTimeout: NOSTRCONNECT_TIMEOUT_MS })]));
+    const warmup: PairingWarmup = {
+      pool,
+      relays: null,
+      settled: relaysThatAnswer(connects, CLAVE_RELAY).then((relays) => { warmup.relays = relays; }),
+      timer: setTimeout(dropPairingWarmup, PAIRING_WARMUP_TTL_MS),
+    };
+    pairingWarmup = warmup;
+  }
+  return pairingWarmup.settled;
+}
+
+function dropPairingWarmup(): void {
+  if (!pairingWarmup) return;
+  clearTimeout(pairingWarmup.timer);
+  try { pairingWarmup.pool.destroy(); } catch { /* ignore */ }
+  pairingWarmup = null;
+}
+
+/** The pool for a listener on `relays`: the warmed one, without the sockets of
+ *  the relays that were left out, or a new one. */
+function takePairingPool(relays: string[]): SimplePool {
+  if (!pairingWarmup) return newPool();
+  const { pool, timer } = pairingWarmup;
+  clearTimeout(timer);
+  pairingWarmup = null;
+  pool.close(NOSTRCONNECT_RELAYS.filter((url) => !relays.includes(url)));
+  return pool;
+}
+
+/** How many relays of a sign-in are connected now, for its log line. */
+function relaysUp(pool: SimplePool): number {
+  return [...pool.listConnectionStatus().values()].filter(Boolean).length;
+}
+
+function logPair(via: SignerPairVia, failure: unknown, relays: number, up: number, startedAt: number): void {
+  logSigner(signerPairLine({ via, failure, relays, up, ms: Date.now() - startedAt }));
+}
 
 /**
  * The NIP-46 methods the pairing URI ASKS FOR, granted once on the signer's
@@ -1411,6 +1476,10 @@ export async function connectBunkerFromUri(
   // capture explicit consts here that the `attempt` function can safely use.
   const sk = clientSk;
   const bp = pointer;
+  // The link can name a relay that the warmed pairing holds a socket to.
+  dropPairingWarmup();
+  const startedAt = Date.now();
+  let up = 0;
 
   // Try to connect. If the relay subscription closes immediately (iOS
   // suspended the WebSocket while the user switched to Primal), wait 1s
@@ -1440,8 +1509,10 @@ export async function connectBunkerFromUri(
       // transport still propagates on the first answer.
       await withApprovalWait(() => withTimeout(s.connect(), timeoutMs, 'connect'), 'connect', { handshake: true });
       const pk = await withApprovalWait(() => s.getPublicKey(), 'get_public_key', { handshake: true });
+      up = relaysUp(pool);
       return { inner: s, pubkey: pk, pool };
     } catch (e) {
+      up = relaysUp(pool);
       // Both halves, in that order, and neither may throw over the real error:
       // `close()` ends the subscription, `destroy()` closes the sockets.
       try { await s.close(); } catch { /* ignore */ }
@@ -1452,12 +1523,19 @@ export async function connectBunkerFromUri(
 
   let conn: { inner: BunkerSigner; pubkey: string; pool: SimplePool };
   try {
-    conn = await attempt(BUNKER_CONNECT_TIMEOUT_MS);
+    conn = await attempt(BUNKER_CONNECT_TIMEOUT_MS).catch(async (e: unknown) => {
+      if (!isSubscriptionClosed(e)) throw e;
+      await new Promise<void>(r => setTimeout(r, 1_000));
+      return attempt(BUNKER_RECONNECT_TIMEOUT_MS);
+    });
   } catch (e) {
-    if (!isSubscriptionClosed(e)) throw e;
-    await new Promise<void>(r => setTimeout(r, 1_000));
-    conn = await attempt(BUNKER_RECONNECT_TIMEOUT_MS);
+    logPair('link', e, bp.relays.length, up, startedAt);
+    // No relay took the request: say WHICH (#1042). The error itself has no
+    // message in WebKit, and the sheet showed "bunker connect failed".
+    const text = noRelayText(e, bp.relays);
+    throw text ? new Error(text) : e;
   }
+  logPair('link', undefined, bp.relays.length, up, startedAt);
 
   pendingClientSks.delete(cleaned);
   return {
@@ -1490,6 +1568,7 @@ export async function connectBunkerFromUri(
  *  (`discardPendingNostrConnect`). The in-memory state still goes: the listener
  *  is the modal's to abandon, and the paste flow's memos are per attempt. */
 export function clearPendingBunkerAttempts(): void {
+  dropPairingWarmup();
   pendingClientSks.clear();
   nostrconnectMemo = null;
   const saved = sweepExpiredNostrConnect();
@@ -1505,6 +1584,7 @@ export function clearPendingBunkerAttempts(): void {
  *  sign-in of any kind succeeds and on sign-out: the pairing was for a sign-in
  *  that is now done, or a session the user has ended. */
 export function discardPendingNostrConnect(): void {
+  dropPairingWarmup();
   nostrconnectMemo = null;
   clearPendingPairing();
 }
@@ -1650,18 +1730,24 @@ const NC_KEY_WAIT_MS = 8_000;
  * opened first — an app reopened after the user approved in Clave — minted a
  * new pairing, so Clave's approval was for a key the page had already dropped.
  *
- * Immediate when there is nothing to resume. Never rejects; time-limited.
- * Only for a prepare that does not navigate: a tap that launches a signer app
- * must keep its user activation and does not wait.
+ * With nothing to resume, it waits until the page knows which pairing relays
+ * answer (`warmPairingRelays`), so the new URI names no dead one. A pairing that
+ * exists keeps its URI: the signer may hold it.
+ *
+ * Never rejects; time-limited. Only for a prepare that does not navigate: a tap
+ * that launches a signer app must keep its user activation and does not wait.
  */
-export function nostrConnectReady(): Promise<void> {
-  if (typeof window === 'undefined' || nostrconnectMemo || !storage.ncPending.get() || pendingClientSk()) {
-    return Promise.resolve();
+export async function nostrConnectReady(): Promise<void> {
+  if (typeof window === 'undefined' || nostrconnectMemo) return;
+  if (sweepExpiredNostrConnect() && !pendingClientSk()) {
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, NC_KEY_WAIT_MS);
+      void bunkerKeysReady().then(() => { clearTimeout(t); resolve(); });
+    });
   }
-  return new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, NC_KEY_WAIT_MS);
-    void bunkerKeysReady().then(() => { clearTimeout(t); resolve(); });
-  });
+  // Asked again: another screen can have made the pairing during that wait.
+  if (nostrconnectMemo || (storage.ncPending.get() && pendingClientSk())) return;
+  await warmPairingRelays();
 }
 
 function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: string } {
@@ -1714,7 +1800,7 @@ function ensureNostrConnectMemo(): { uri: string; clientSk: Uint8Array; secret: 
   const origin = typeof window !== 'undefined' ? window.location.origin : BRAND.origin;
   const uri = createNostrConnectURI({
     clientPubkey,
-    relays: NOSTRCONNECT_RELAYS,
+    relays: pairingWarmup?.relays ?? NOSTRCONNECT_RELAYS,
     secret,
     // WHAT THE SIGNER IS BEING ASKED TO GRANT, once, on its approval screen.
     // See NOSTRCONNECT_PERMS: leaving this off makes a signer that prompts per
@@ -1783,7 +1869,10 @@ export function startNostrConnect(
   // pinned nostr-tools, without which a failed connect leaks a CONNECTING
   // socket. That matters most HERE — this is the flow that opens a pool per
   // pairing attempt and abandons the ones a foreground return replaces.
-  const pool = newPool();
+  const relays = new URL(memoUri).searchParams.getAll('relay');
+  const pool = takePairingPool(relays);
+  const startedAt = Date.now();
+  let up = 0;
   let listener: BunkerSigner | null = null;
   let abandoned = false;
   // "This attempt WON." The transport it returned is the app's live signer from
@@ -1799,6 +1888,7 @@ export function startNostrConnect(
         NOSTRCONNECT_TIMEOUT_MS,
       );
     } catch (e) {
+      up = relaysUp(pool);
       try { pool.destroy(); } catch { /* ignore */ }
       throw e;
     }
@@ -1829,7 +1919,9 @@ export function startNostrConnect(
       // only behaviour added is the re-issue, and only on an approval-pending
       // answer. A terminal refusal still throws on the first response.
       pubkey = await withApprovalWait(() => signer.getPublicKey(), 'get_public_key', { handshake: true });
+      up = relaysUp(pool);
     } catch (e) {
+      up = relaysUp(pool);
       try { await signer.close(); } catch { /* ignore */ }
       try { pool.destroy(); } catch { /* ignore */ }
       throw e;
@@ -1870,8 +1962,12 @@ export function startNostrConnect(
     try { pool.destroy(); } catch { /* ignore */ }
   };
   // `ready` rejects when the attempt is abandoned, and nothing may be left
-  // holding that rejection: an abandoned attempt is routine, not a fault.
-  ready.catch(() => { /* the caller's own handler reports what matters */ });
+  // holding that rejection: an abandoned attempt is routine, not a fault, and
+  // gets no log line. The caller's own handler reports what matters.
+  ready.then(
+    () => logPair('code', undefined, relays.length, up, startedAt),
+    (e: unknown) => { if (!abandoned) logPair('code', e, relays.length, up, startedAt); },
+  );
   return { uri, ready, abandon };
 }
 

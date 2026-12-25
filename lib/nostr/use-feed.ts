@@ -5,6 +5,7 @@ import { noteHasSubstance, type DiscoveredNote } from './discover';
 import { dropBoostEchoes } from './boost-echo';
 import { withoutDeleted } from './note-deletions';
 import { feedPaused, noteFeedRead } from './feed-pause';
+import { savedStampHolds } from './note-payment';
 import { isTestBoostNote } from './test-boost-notes';
 import { mutedWordHit, spamReplyIds } from './reply-spam';
 import { BRANDS } from '../brand';
@@ -177,7 +178,7 @@ export function useNostrFeed({
     pendingReplies.current = [];
     const cached = storage.feedNotes.get(cacheKey);
     if (cached) {
-      shown.current = withoutDeleted(cached, deleted.current);
+      shown.current = withoutDeleted(cached.filter(savedStampHolds), deleted.current);
       setNotes(shown.current);
     }
     if (cached?.length && feedPaused(cacheKey, revisitPauseMs)) {

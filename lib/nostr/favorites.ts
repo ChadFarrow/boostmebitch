@@ -26,6 +26,9 @@ import {
   planFavoritesPublish,
   knownPrivate,
   splitKnownPrivate,
+  tagsFromList,
+  splitTheirs,
+  newlyPublic,
   unansweredPublic,
   withdrawalClaims,
   withoutPrivateClaims,
@@ -423,7 +426,24 @@ export interface SyncOptions {
    * `onSynced` rather than reaching for the store here, which keeps this module
    * free of React and browser globals.
    */
-  onDegraded?: (reason: PublishReason | 'private-withheld', removal?: RemovalCount) => void;
+  onDegraded?: (reason: PublishReason | 'private-withheld', removal?: RemovalCount & { named?: string[] }) => void;
+  /**
+   * Entries of this device that another writer keeps in the encrypted half: the
+   * rows are marked `carried`, and no cycle publishes them. See `splitTheirs`.
+   */
+  onTheirs?: (theirs: LocalList) => void;
+  /**
+   * "add as public", the answer to `'private-unknown'`: the entries it named, as
+   * claims, and no other.
+   */
+  answeredPublic?: string[];
+  /**
+   * May a cycle nobody pressed for ask the signer to open the half
+   * (`listDecryptOnLoadOk`)? The person can have turned that off. Omitted: no.
+   */
+  mayAskAlone?: () => boolean;
+  /** An entry is held only because the bunker is not back yet: read again when it is. */
+  onSignerAbsent?: () => void;
   // -- the private half -----------------------------------------------------
 
   /**
@@ -630,8 +650,43 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   // ONE local list, split by the mode. Withdrawal empties both, which is what
   // makes it a removal of exactly this device's baseline rather than of the
   // event: `mergeFavoritesList` only drops what the baseline claims.
-  const all = opts.local();
-  const trusted = opts.baseline();
+  let all = opts.local();
+  let trusted = opts.baseline();
+  // WHAT ANOTHER WRITER KEEPS PRIVATE STAYS THAT WRITER'S, and only the encrypted
+  // half can say what that is. So a public cycle that would add something reads it
+  // first: from this device's copy when the bytes are the same (no signer needed,
+  // because nothing is written there), else with one request, if the person lets the
+  // app ask by itself. `purpose` set means it was asked for above: one press, one ask.
+  // The half is used to SORT only. `read` still says unreadable, so `content` goes
+  // back byte for byte. Still shut: `unsure`, held below.
+  let half = read.privateList;
+  let unsure: string[] = [];
+  if (mode === 'public' && !opts.withdraw && !chosePublic) {
+    const adds = () => newlyPublic(tagsFromList(mergeFavoritesList({
+      read: read.list,
+      local: splitKnownPrivate(all, trusted, read.tags).open,
+      baseline: baselineHalf(trusted, 'public'),
+    })), read.tags, opts.answeredPublic);
+    if (read.privateUnreadable && adds().length > 0) {
+      const copy = opts.plainCache?.get(read.content);
+      const copied = copy == null ? null : decodePrivateFavorites(copy);
+      if (copied) half = parseFavoritesList(copied);
+      else if (!opts.purpose && opts.mayAskAlone?.()) {
+        const opened = await readPrivateHalf(opts.pubkey, read.content, {
+          decryptPrivate: true, purpose: 'unattended', plainCache: opts.plainCache,
+          onSignerAbsent: () => { signerAbsent = true; },
+        });
+        if (opts.stillOurs && !opts.stillOurs()) return null;
+        half = opened.privateList;
+        all = opts.local(); // the signer can hold it for a while
+        trusted = opts.baseline();
+      }
+      if (!half) unsure = adds();
+    }
+    const { ours, theirs } = splitTheirs(all, half, trusted, read.tags);
+    if (theirs !== EMPTY_LOCAL) opts.onTheirs?.(theirs);
+    all = ours;
+  }
   // GOING PUBLIC FOLDS THE WHOLE LIST TOO, AND ONLY A PRESS DOES IT.
   //
   // private → public is a disclosure: it publishes `i` tags relays index and
@@ -889,6 +944,17 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     return null;
   }
 
+  // THE ENCRYPTED HALF DID NOT OPEN, AND THIS WOULD ADD TO THE PUBLIC ONE. Nobody
+  // can say here whether an added entry is private in there, and a public tag
+  // cannot be taken back: held for the user, who can open the half or answer for
+  // the entries named (`answeredPublic`).
+  if (unsure.length > 0) {
+    opts.onDegraded?.('private-unknown', { removed: unsure.length, total: unsure.length, named: unsure });
+    console.warn(`[favorites] HOLDING this publish — the encrypted half did not open, so ${unsure.length} new favorite(s) could be private in it.`);
+    if (signerAbsent) opts.onSignerAbsent?.();
+    return null;
+  }
+
   // A LATER ANSWER WINS. The setting turned to "Not on Nostr", or to Private under
   // a public cycle, while the signer held the read, the encryption or the
   // signature: nothing goes out.
@@ -900,13 +966,13 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   };
   if (overruled()) return null;
 
-  // Whatever path led here: see `unansweredPublic`. When the answer names its
-  // entries, what the encrypted half of THIS read holds is private too: another
+  // Whatever path led here: see `unansweredPublic`. What the encrypted half of THIS
+  // read holds is private too, also when an answer names its entries: another
   // device can have put one there since the confirmation counted them.
   const unanswered = chosePublic && !opts.covers ? 0 : unansweredPublic({
     tags: plan.tags,
     readTags: read.tags,
-    known: [...knownPrivate(trusted), ...(opts.covers ? claimsOfList(read.privateList ?? EMPTY_PARSED) : [])],
+    known: [...knownPrivate(trusted), ...claimsOfList(half ?? EMPTY_PARSED)],
     covered: opts.covers ?? [],
   });
   if (unanswered > 0) {
