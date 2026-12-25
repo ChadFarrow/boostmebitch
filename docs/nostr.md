@@ -2561,6 +2561,8 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
+| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 10334, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
+| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 10334, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
 
@@ -2718,6 +2720,78 @@ reload does, and the payment code is not touched (`check:nowsync` refuses an imp
 **Sign-out and another account** (`forgetSyncedItem`, beside `forgetPlayList`): the records go, and with
 the switch on the item leaves the player and the disk too. An item that still plays goes on, but its
 listening is written for nobody (`heardForeign`).
+
+### The queue on your other devices (ALPHA ONLY)
+
+Chad, 2026-12-25, to the plan of #523: *"yes to that plan"*, and to its order (own devices first, add
+notes from other apps last, alpha only): *"yes, send that order to bob"*. The switch is "Sync my queue"
+on "Nostr settings", per account and per device, **off until it is turned on**, behind `IS_ALPHA`: on beta
+and the main site nothing shows, reads, writes or signs. The queue screen did not change: add, move up
+and down, delete, clear.
+
+**The format is not ours.** One private list per person, kind 10334, that every queue app of theirs reads
+and writes: PC20-Nostr `pc20-queue.md`. A change of the format or of its cycle is a PR there first.
+
+| File | What it holds |
+|---|---|
+| `lib/queue-sync.ts` | the rules, pure and import-free: `plan`, `mayPublish`, `settle` of the spec (`check:queuevectors` runs its 52 vectors on this file), and this app's half: a change on screen as a line of the log (`logChange`), a list as rows again (`joinRows`). `check:queuesync` |
+| `lib/queue-log.ts` | the store's hook: `persistQueue` logs the change in the same step that writes the queue |
+| `lib/nostr/queue-list.ts` | the event, the relays and the signer |
+| `lib/queue-sync-run.ts` | the cycle, its timers, the rows that load, the switch |
+| `lib/nostr/quiet-signer.ts` | asking a signer with nobody there, shared with the now-playing note |
+
+**A device sends its CHANGES, never its list.** Each add, move and delete is a line in `bmb:queue_log`. A
+cycle reads the newest list from the relays, puts the lines on top, shows the result and sends it. So an
+old copy on one device cannot bring back what was played on another, and two changes at the same moment
+both hold. A line goes only when the relays have shown it back for 30 seconds. **The first time is the one
+exception**: when the switch comes on, each row of the device is an add under the list that is there. An
+old queue can bring back finished episodes then, once, and Up Next says how many came.
+
+**In doubt, the row stays and nothing is written:**
+- "None" is believed only from at least two relays that answered (one, when there is only one), and every
+  relay it reached. Else the queue stays, and the page says "No good answer from your relays".
+- A list older than the newest one this device knows (`bmb:queue_mark`) is no news. When a minute of reads
+  shows only that, the known one goes out again as its own signed bytes, with no request to the signer.
+- A list that does not open, or with a date in the future, is never written over.
+- **What the queue holds is never cut.** `LISTEN_QUEUE_CAP` (50) refuses an add by hand. A join can be longer.
+- `bmb:listen_queue` on disk, not the store, is what a cycle joins with: another tab may have added a row
+  that is on this device only (`rowsNow`).
+
+**An item is its show guid and its item guid.** Two shows can use the same item guid, so the queue finds its
+rows with `queuePlace` (`lib/util.ts`). `epKey` itself did not change: marks on disk are made of it.
+Titles, art, audio address and **the value block come from the feed on each device, never from the event**
+(`loadRow`). An item that does not load keeps its row, with "Could not load.", RETRY and ✕, and no walk of
+the queue plays it.
+
+**What stays on its device**, with "this device only": a live show, an item with no guids, a feed opened
+by its address (`syncPairOf`), and a show that Podcast Index does not know by its guid, which can be a
+private feed. The last is asked before the first send. No answer is no yes: the item waits.
+
+**It never touches the sound.** What plays goes on, also when another device deleted it. A list starts
+nothing and changes no payment (`check:queuesync` refuses both by source).
+
+**When.** 3 seconds after a change (several go out as one list), at the start, when the app comes to the
+front, and when the relay subscription tells of a newer list. After a send it reads again at 5 and 34
+seconds, with no signer. One cycle at a time in all tabs (`navigator.locks`), 60 lists an hour at most.
+
+**Which signer.** `testQueueSigner` runs at the press on the switch, as for the now-playing note, with an
+event of THIS kind: an "always" in a signer can be for one kind. A signer that answers by itself: `on`. One
+that asks, and Amber: `press`, where only SYNC QUEUE asks and one press reads, joins and sends everything.
+Two failures in a row: `stopped`. Changes are still logged then, and the button works.
+
+A day of 5 finished episodes, 3 adds and 2 changes by hand is 20 requests on the device that changed, and
+one on the other device for each time it looks (`e2e:queuesync`, `day`).
+
+**Off** for one device: nothing is read or sent, and its queue stays. **REMOVE FROM NOSTR** writes a closed
+list: each other device stops, keeps its queue and says why. **Sign-out and another account:** the log, the
+mark, the switch and the queue are all by npub, so nothing goes to the next person. A guest's queue goes
+under the account's own at sign-in while the switch is on; without it, only an empty account takes it.
+
+**Relays:** the person's publish relays, with nos.lol, relay.primal.net and relay.ditto.pub, which every queue
+app shares. Never relay.onlyboosts.social (boost notes only) and never a relay of coinos.io.
+
+**Not built yet:** add notes from another app (kind 8334). `plan` takes them already, and the `taken` tags
+of the list are kept and carried.
 
 ## Site Nostr identity (boost notes for signed-out users)
 

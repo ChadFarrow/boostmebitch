@@ -12,64 +12,26 @@
 // It counts what each device asks of the signer: a page that finds nothing new asks nothing.
 //
 // NOT HERE: what an iPhone does to the page after a pause on its lock screen.
-import { createServer } from 'node:http';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
-import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
-import { localAppUrl } from './local-target.mjs';
-import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { MINI_BAR, PICK_WEBLN, checker, exit, launchChrome, wait } from './cdp.mjs';
+import { AU, BAR, HOST, SEC, closeHost, item, now, openDevice, own, payee, person, runWorlds, show, till } from './two-devices.mjs';
+import { finalizeEvent, nip44 } from 'nostr-tools';
 
-const APP = localAppUrl('http://127.0.0.1:4010');
-await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
-const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
-const SHOTS = process.env.SHOTS;
-if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const print = (l) => console.log(l);
 const browser = await launchChrome({ name: 'nowsync', args: ['--disable-gpu'], autoplay: true });
-const hex = (b) => Buffer.from(b).toString('hex');
-const now = () => Math.floor(Date.now() / 1000);
-const till = async (f, ms = 12000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(100)) if (await f()) return true; return !!(await f()); };
-
-// --- the audio host: 30 minutes of silence ---------------------------------------------------
-const SEC = 1800; const RATE = 8000;
-const wav = Buffer.alloc(44 + RATE * SEC, 128);
-wav.write('RIFF', 0); wav.writeUInt32LE(36 + RATE * SEC, 4); wav.write('WAVEfmt ', 8);
-wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(RATE, 24);
-wav.writeUInt32LE(RATE, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36); wav.writeUInt32LE(RATE * SEC, 40);
-const host = createServer((req, res) => {
-  const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
-  const from = m ? Number(m[1]) : 0; const to = m?.[2] ? Math.min(Number(m[2]), wav.length - 1) : wav.length - 1;
-  res.writeHead(m ? 206 : 200, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'access-control-allow-origin': '*', 'content-length': to - from + 1, ...(m ? { 'content-range': `bytes ${from}-${to}/${wav.length}` } : {}) });
-  res.end(wav.subarray(from, to + 1));
-});
-await new Promise((r) => host.listen(0, '127.0.0.1', r));
-const HOST = `http://127.0.0.1:${host.address().port}`;
 
 // --- the shows -------------------------------------------------------------------------------
-const show = (n, medium, title) => ({ id: 900940 + n, podcastGuid: `bada5400-0000-4000-8000-00000000000${n}`, title, author: 'e2e', medium, url: `https://feeds.example.invalid/n${n}.xml` });
 const SHOW = show(1, 'podcast', 'E2E Sync Show');
 const ALBUM = show(2, 'music', 'E2E Sync Album');
 const LIVE = show(4, 'podcast', 'E2E Live Show');
 const LOST = show(3, 'podcast', 'E2E Lost Show');
-/** The payee of item `k`: a node that no wallet here can reach. */
-const payee = (k) => `02${String(k).padStart(64, '0')}`;
-const item = (s, k) => ({
-  id: 99600 + k, guid: `sync-item-${k}`, podcastGuid: s.podcastGuid, feedId: s.id, title: `Sync item ${k}`, episode: k + 1,
-  duration: SEC, enclosureUrl: `${HOST}/a.wav?k=${k}`, enclosureType: 'audio/wav',
-  value: { type: 'lightning', method: 'keysend', recipients: [{ name: `Host ${k}`, type: 'node', address: payee(k), split: 100 }] },
-});
 const FEEDS = [{ show: SHOW, rows: [0, 1, 2].map((k) => item(SHOW, k)) }, { show: ALBUM, rows: [10, 11, 12].map((k) => item(ALBUM, k)) },
   { show: LIVE, rows: [{ ...item(LIVE, 20), liveStatus: 'live', duration: 0 }] }];
 
 // --- one section: its own relay, and two devices with a storage of their own ------------------
 const D = 'boostmebitch:now-playing';
 const isNote = (e) => e.kind === 30078 && e.tags.some((x) => x[0] === 'd' && x[1] === D);
-const person = () => { const sk = generateSecretKey(); const pk = getPublicKey(sk); return { sk, pk, npub: nip19.npubEncode(pk) }; };
-const own = (p) => nip44.v2.utils.getConversationKey(p.sk, p.pk);
 const read = (p, e) => JSON.parse(nip44.v2.decrypt(e.content, own(p)));
-const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
-const AU = `document.querySelector('${MINI_BAR} audio')`;
-const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 const ROW = `document.querySelector('[data-now-sync]')`;
 /** Two devices beside other sections in one browser. Lines are printed at its end, together. */
 async function world(section) {
@@ -93,61 +55,19 @@ async function world(section) {
     return e;
   };
 
-  /** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending. */
-  async function signer(p) {
-    const sk = generateSecretKey(); const pk = getPublicKey(sk);
-    const clientSk = generateSecretKey(); const client = getPublicKey(clientSk);
-    const rpc = nip44.v2.utils.getConversationKey(sk, client);
-    const s = { mode: 'ok', delay: 0, calls: [], kinds: [], session: JSON.stringify({ uri: `bunker://${pk}?relay=${RELAY}`, clientSk: hex(clientSk) }) };
-    const ws = new WebSocket(RELAY);
-    await new Promise((r) => ws.addEventListener('open', r));
-    ws.send(JSON.stringify(['REQ', 'b', { kinds: [24133], '#p': [pk] }]));
-    ws.addEventListener('message', async (m) => {
-      const msg = JSON.parse(m.data);
-      if (msg[0] !== 'EVENT') return;
-      let q; try { q = JSON.parse(nip44.v2.decrypt(msg[2].content, rpc)); } catch { return; }
-      const work = /^(sign_event|nip44_)/.test(q.method);
-      if (work) s.calls.push(q.method);
-      if (s.mode === 'dead' || (work && s.mode === 'silent')) return;
-      const a = { id: q.id };
-      if (work && s.mode === 'no') a.error = 'user rejected';
-      else if (work && s.mode === 'pending') a.error = 'permission denied';
-      else if (q.method === 'sign_event') { const e = finalizeEvent(JSON.parse(q.params[0]), p.sk); s.kinds.push(e.kind); a.result = JSON.stringify(e); }
-      else if (q.method === 'connect') a.result = 'ack';
-      else if (q.method === 'get_public_key') a.result = p.pk;
-      else if (q.method === 'ping') a.result = 'pong';
-      else if (q.method === 'nip44_encrypt') a.result = nip44.v2.encrypt(q.params[1], own(p));
-      else if (q.method === 'nip44_decrypt') a.result = nip44.v2.decrypt(q.params[1], own(p));
-      else a.error = `unsupported: ${q.method}`;
-      if (work && s.delay) await wait(s.delay);
-      ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: now(), tags: [['p', client]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, sk)]));
-    });
-    return s;
+  /** The answers of this script, and the wallet, the player and the switch of its sections. */
+  function answer(path, q, d) {
+    const of = FEEDS.find((f) => q.includes(f.show.podcastGuid) || q.includes(String(f.show.id)));
+    if (/^\/api\/(by-guid|feed)$/.test(path)) d.feedAsked.push(path);
+    const answers = {
+      '/api/by-guid': of ? { podcast: of.show } : null, '/api/feed': of ? { podcast: of.show, episodes: of.rows } : null,
+      '/api/audio-probe': { status: 206 }, '/api/value-splits': { splits: [] }, '/api/item-value': { read: true, value: FEEDS.flatMap((f) => f.rows).find((e) => q.includes(e.guid) || q.includes(String(e.id)))?.value ?? null },
+      '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
+    };
+    return answers[path];
   }
-
   async function device(name, width) {
-    const space = await browser.openSpace();
-    const page = await space.openTab();
-    const { send, js, until, on, tap } = page;
-    const d = { name, js, until, tap, errors: [], feedAsked: [], legs: [], close: () => space.close() };
-    on(async (m) => {
-      if (m.method === 'Runtime.exceptionThrown') { d.errors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
-      if (m.method === 'Runtime.bindingCalled' && m.params.name === '__leg') { d.legs.push(JSON.parse(m.params.payload)); return; }
-      if (m.method !== 'Fetch.requestPaused') return;
-      const { requestId, request } = m.params;
-      const u = new URL(request.url); const q = [...u.searchParams.values()];
-      const of = FEEDS.find((f) => q.includes(f.show.podcastGuid) || q.includes(String(f.show.id)));
-      const answers = {
-        '/api/by-guid': of ? { podcast: of.show } : null, '/api/feed': of ? { podcast: of.show, episodes: of.rows } : null,
-        '/api/audio-probe': { status: 206 }, '/api/value-splits': { splits: [] }, '/api/item-value': { read: true, value: FEEDS.flatMap((f) => f.rows).find((e) => q.includes(e.guid) || q.includes(String(e.id)))?.value ?? null },
-        '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
-      };
-      if (/^\/api\/(by-guid|feed)$/.test(u.pathname)) d.feedAsked.push(u.pathname);
-      const a = u.pathname in answers ? answers[u.pathname] : {};
-      const code = /^\/api\/(nostr|lightning)\//.test(u.pathname) ? 503 : a === null ? 404 : 200;
-      await send('Fetch.fulfillRequest', { requestId, responseCode: code, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(a ?? { error: 'not found' })).toString('base64') }).catch(() => {});
-    });
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: `${SEEN_WHATS_NEW}
+    const d = await openDevice(browser, { name, width, signerRelay: RELAY, answer, source: `
       window.__played = 0; window.__bars = [];
       // A wallet that pays nobody, on a page whose section asks for one.
       if (localStorage.getItem('e2e:wallet')) {
@@ -157,26 +77,13 @@ async function world(section) {
       }
       { const { play } = HTMLMediaElement.prototype; HTMLMediaElement.prototype.play = function () { window.__played += 1; return play.call(this); }; }
       setInterval(() => { const m = /Sync item \\d+/.exec(${BAR})?.[0]; if (m && window.__bars.at(-1) !== m) window.__bars.push(m); }, 20);` });
-    await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
-    await send('Runtime.addBinding', { name: '__leg' }); await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
-    await send('Emulation.setDeviceMetricsOverride', { width, height: width < 500 ? 844 : 800, deviceScaleFactor: 1, mobile: width < 500 });
-
+    const { send, js, until, tap, setup } = d;
+    Object.assign(d, { feedAsked: [], legs: [] });
+    d.on((m) => { if (m.method === 'Runtime.bindingCalled' && m.params.name === '__leg') d.legs.push(JSON.parse(m.params.payload)); });
+    await send('Runtime.addBinding', { name: '__leg' });
     Object.assign(d, {
-      /** A device that `p` is signed in on. */
-      async setup(p, { on: syncOn = true, kind = 'bunker', extra = {} } = {}) {
-        d.p = p; d.s = await signer(p); d.errors.length = 0;
-        await send('Page.navigate', { url: `${APP}/llms.txt` });
-        await until(`location.pathname === '/llms.txt' && document.readyState === 'complete'`);
-        const set = {
-          'bmb:relays': JSON.stringify([RELAY]), 'bmb:npub': p.npub, 'bmb:signer': kind, 'bmb:bunker': d.s.session,
-          ...(syncOn ? { [`bmb:now_sync:${p.npub}`]: kind } : {}), [`bmb:nostr_sync:settings:${p.npub}`]: '0', [`bmb:nostr_sync:mutes:${p.npub}`]: '0', ...extra,
-        };
-        await js(`(async () => { localStorage.clear(); sessionStorage.clear();
-          await new Promise((r) => { const q = indexedDB.deleteDatabase('bmb-keys'); q.onsuccess = q.onerror = q.onblocked = () => r(); });
-          for (const [k, v] of Object.entries(${JSON.stringify(set)})) localStorage.setItem(k, v); return 1; })()`);
-        return d;
-      },
-      async open(path = '/') { if (d.s) d.s.calls.length = 0; await send('Page.navigate', { url: `${APP}${path}` }); await until(`document.readyState === 'complete' && location.pathname !== '/llms.txt'`, 20000); },
+      setup: (p, { on: syncOn = true, kind = 'bunker', extra = {} } = {}) =>
+        setup(p, { kind, extra: { ...(syncOn ? { [`bmb:now_sync:${p.npub}`]: kind } : {}), ...extra } }),
       k: () => js(`Number((/Sync item (\\d+)/.exec(${BAR}) ?? [])[1] ?? -1)`),
       /** The place the bar says, in seconds. */
       place: async () => ((await js(BAR)).match(/\b\d+(?::\d\d){1,2}\b/)?.[0] ?? '-1').split(':').reduce((a, n) => a * 60 + Number(n), 0),
@@ -200,16 +107,6 @@ async function world(section) {
       /** Real listening, long enough to count. */
       listen: (ms = 7000) => wait(ms),
       pause: () => d.press('/^Pause$/'),
-      hide: (hidden) => js(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => '${hidden ? 'hidden' : 'visible'}' }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${hidden} }); document.dispatchEvent(new Event('visibilitychange')); return 1; })()`),
-      /** The app was behind another one, and comes back. */
-      async front() { await d.hide(true); await wait(5200); d.s.calls.length = 0; await d.hide(false); },
-      async shot(file) { if (!SHOTS) return; await send('Page.bringToFront'); writeFileSync(`${SHOTS}/${file}-${width}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result?.data ?? '', 'base64')); },
-      async settings() {
-        await tap(TRIGGER);
-        await until(`!!document.querySelector('[data-menu-row="posting"]')`, 8000);
-        await tap(`document.querySelector('[data-menu-row="posting"]')`);
-        return until(`!!document.querySelector('[data-menu-screen="posting"]')`, 5000);
-      },
       row: () => js(`${ROW}?.getAttribute('data-now-sync') ?? null`),
       rowText: () => js(`${ROW}?.textContent ?? ''`),
       async pressRow() { await js(`${ROW}.scrollIntoView({ block: 'center' })`); await tap(ROW); },
@@ -487,11 +384,7 @@ async function world(section) {
 }
 
 const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts'];
-const waiting = ONLY.length ? ONLY : ALL;
-let fails = 0;
-// Three at a time: more pages than that make a small machine slow. With pictures one at a
-// time, because a page that is not in front gives none and holds the others up.
-await Promise.all((SHOTS ? [0] : [0, 1, 2]).map(async () => { while (waiting.length) fails += await world(waiting.shift()); }));
+const fails = await runWorlds(ALL, world);
 print(fails ? `\n${fails} now-playing check(s) FAILED.` : '\nAll now-playing checks passed.');
-host.closeAllConnections(); host.close();
+closeHost();
 await exit(fails ? 1 : 0);

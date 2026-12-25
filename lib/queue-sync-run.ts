@@ -17,7 +17,7 @@ import { storage, subscribeNostrSettings, type QueueLog } from './storage';
 import { createObservable } from './pubsub';
 import { subscribeQueueLog } from './queue-log';
 import { guidAnsweredMissing, loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from './podcast-meta';
-import { isPlayableRow, mapLimit, queueShowFor, randomId, syncPairOf, trimForQueue } from './util';
+import { isPlayableRow, mapLimit, queueRowKey, queueShowFor, randomId, syncPairOf, trimForQueue } from './util';
 import { addedTo, entriesOf, firstLog, joinRows, newer, pairKey, plan, settle, type Change, type Pair, type PlanStatus } from './queue-sync';
 import {
   openQueueList, queueStrike, queueSyncState, QueueMovedError, queueRelays, readQueueList, resendQueueList, sendQueueList, watchQueueList,
@@ -302,9 +302,20 @@ const blank = ({ feedGuid, itemGuid }: Pair): QueueItem => ({
   podcast: { id: 0, podcastGuid: feedGuid, title: '' },
 });
 
+/** Up Next as it is on disk: another tab may have changed it, and a row that is on this device
+ *  only stands nowhere else. The rows this tab holds keep what a copy from disk leaves out. */
+function rowsNow(): QueueItem[] {
+  const { identity, listenQueue, listenQueueSaved } = useApp.getState();
+  if (!listenQueueSaved) return listenQueue;
+  const held = new Map(listenQueue.map((i) => [queueRowKey(i), i]));
+  return storage.listenQueue.get(identity?.npub).map((i) => {
+    const mine = held.get(queueRowKey(i));
+    return mine && !mine.episode.unresolved === !i.episode.unresolved ? mine : i;
+  });
+}
+
 function show(entries: Parameters<typeof joinRows>[1]): void {
-  const { listenQueue, setSyncedQueue } = useApp.getState();
-  setSyncedQueue(joinRows(listenQueue.map((row) => ({ row, pair: rowPair(row) })), entries, blank));
+  useApp.getState().setSyncedQueue(joinRows(rowsNow().map((row) => ({ row, pair: rowPair(row) })), entries, blank));
   void loadQueueRows();
 }
 
@@ -338,8 +349,7 @@ export async function loadQueueRows(all = false): Promise<void> {
     const got = await loadRow(pair).catch(() => 'could-not-ask' as const);
     if (!signedIn(npub)) return;
     say({ loading: new Set([...status.loading].filter((k) => k !== key)) });
-    const { listenQueue: rows, setSyncedQueue } = useApp.getState();
-    setSyncedQueue(rows.map((i) => (!i.episode.unresolved || !sameItem(i, key) ? i
+    useApp.getState().setSyncedQueue(rowsNow().map((i) => (!i.episode.unresolved || !sameItem(i, key) ? i
       : typeof got !== 'string' ? got
         : i.episode.unresolved === got ? i : { ...i, episode: { ...i.episode, unresolved: got } })));
   });

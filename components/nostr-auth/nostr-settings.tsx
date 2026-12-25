@@ -301,7 +301,7 @@ function QueueSyncRow({ identity }: { identity: NostrIdentity }) {
         </div>
       )}
       {state === 'off' && said !== 'testing' && (
-        <RemoveCopy id="queue" remove={() => removeQueueFromNostr(identity)} after="Your queue stays on each device. Turning this on again makes a new list." />
+        <RemoveCopy id="queue" remove={() => removeQueueFromNostr(identity)} after="Your other devices stop syncing, and each keeps its queue. Turning this on again makes a new list." />
       )}
     </>
   );
