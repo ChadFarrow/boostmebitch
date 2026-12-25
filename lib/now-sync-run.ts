@@ -16,13 +16,13 @@ import type { Place } from '@/components/player/use-resume-position';
 import { IS_ALPHA } from './beta';
 import { useApp } from './store';
 import { storage, subscribeNostrSettings } from './storage';
-import { canResume, savedEntry, takePosition } from './resume-position';
+import { canResume, deliberateSeekAt, savedEntry, takePosition } from './resume-position';
 import { loadEpisodeFromFeed, resolvePodcastByGuid } from './podcast-meta';
 import { epKey, favoriteIdsFor, isMomentLink, isPlayableRow, playsAsTracks } from './util';
 import {
   HEARD_MIN_SEC, TAIL_SEC, decide, heardNow, maySend, sendDue, startOf, worthOpening, type Heard,
 } from './now-sync';
-import { nowSyncOn, openNowPlaying, readNowPlaying, sendNowPlaying, signerIsThere, SignerQuietError, strike } from './nostr/now-playing';
+import { nowSyncOn, openNowPlaying, readNowPlaying, sendNowPlaying, signerIsThere, signerReady, SignerQuietError, strike } from './nostr/now-playing';
 import type { Episode, Podcast } from './types';
 
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -36,6 +36,10 @@ let touches = 0;
 let lastTry = 0;
 /** The signer did not answer the last request: playback alone waits longer (`REST_SEC`). */
 let resting = false;
+/** When it last failed, unix seconds. One pause can ask for two sends 1.5 s apart (the
+ *  element's own pause, then the store's): the second is no second question. */
+let failedAt = 0;
+const justFailed = () => nowSec() - failedAt < 5;
 /** A relay answered since the app came to the front: only then may a note be replaced. */
 let hasRead = false;
 /** The date of the newest event seen, by account: a send must be later. */
@@ -88,8 +92,10 @@ function due(npub: string, stopped: boolean): boolean {
 /** `late`: a send that failed before, from `look`, which has just read every relay. */
 async function send(npub: string, stopped: boolean, late: boolean, relays?: string[]): Promise<void> {
   const { identity } = useApp.getState();
-  if (identity?.npub !== npub || !nowSyncOn(npub) || (!late && !due(npub, stopped))) return;
+  if (identity?.npub !== npub || !nowSyncOn(npub) || justFailed() || (!late && !due(npub, stopped))) return;
   lastTry = nowSec();
+  // A remote signer that is not connected yet, or not at all, was not asked: no strike.
+  if (!(await signerReady())) return;
   let to = relays;
   if (!hasRead) {
     const r = await readNowPlaying(identity, true);
@@ -112,7 +118,7 @@ async function send(npub: string, stopped: boolean, late: boolean, relays?: stri
     await failed(npub, e);
   }
   // Paused, or moved on, while the signer was busy.
-  if (!useApp.getState().isPlaying && due(npub, true) && storage.heard.get()!.at > mine.at) inLine(() => send(npub, true, false));
+  if (!justFailed() && !useApp.getState().isPlaying && due(npub, true) && storage.heard.get()!.at > mine.at) inLine(() => send(npub, true, false));
 }
 
 /** A refusal or a silence counts against the signer only when the network is there, and the
@@ -121,16 +127,18 @@ async function failed(npub: string, e: unknown): Promise<void> {
   hasRead = false;
   if (!(e instanceof SignerQuietError)) throw e;
   resting = true;
+  failedAt = nowSec();
   const { identity } = useApp.getState();
   if (e.slept || identity?.npub !== npub) return;
   if ((await readNowPlaying(identity, false)).ok && (await signerIsThere())) strike(npub);
 }
 
-/**
- * Is there something newer on another device? `since`: the `touches` from before the read; a
- * person who did something since then keeps what is on the screen.
- */
-async function look(since: number, tries = 0): Promise<void> {
+/** What the person had done with the player when a read began: `touches`, and the time, for
+ *  a move of the playhead. Someone who did more since then keeps what is on the screen. */
+interface Since { touches: number; at: number }
+
+/** Is there something newer on another device? */
+async function look(since: Since, tries = 0): Promise<void> {
   const { identity, isPlaying } = useApp.getState();
   if (!identity || !nowSyncOn(identity.npub) || isPlaying) return;
   const { npub } = identity;
@@ -166,12 +174,13 @@ async function look(since: number, tries = 0): Promise<void> {
 }
 
 /** Put `h` in the player, or only its place when the item is there already. */
-async function take(npub: string, h: Heard, since: number): Promise<void> {
+async function take(npub: string, h: Heard, since: Since): Promise<void> {
   const free = () => {
     const s = useApp.getState();
-    return !s.isPlaying && !s.clip && touches === since && nowSyncOn(npub)
-      // Not under an open window: a boost, say, that names the item on the screen.
-      && !document.querySelector('[role="dialog"][aria-modal="true"]');
+    return !s.isPlaying && !s.clip && touches === since.touches && deliberateSeekAt() <= since.at && nowSyncOn(npub)
+      // Not under an open window: a boost, say, that names the item on the screen. The
+      // full-screen player is no such window, it IS the player.
+      && !document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])');
   };
   if (!free()) return;
   const now = useApp.getState();
@@ -192,6 +201,8 @@ async function take(npub: string, h: Heard, since: number): Promise<void> {
     now.revealTaken({ episode, podcast: loaded.podcast });
     storage.liveLast.clear();
   }
+  // What was heard here before says nothing about a ▶ that comes now.
+  played = { key: '', sec: 0 };
   // Its time, not ours: this device has heard nothing, so it has nothing to send.
   storage.heard.set({ feed: h.feed, item: h.item, t: h.t, d: h.d, at: h.at, by: npub, ...(h.end ? { end: true } : {}) });
 }
@@ -200,7 +211,11 @@ async function take(npub: string, h: Heard, since: number): Promise<void> {
 export function startNowSync(loadSearch: string): (() => void) | undefined {
   if (!IS_ALPHA) return;
   let lookedAt = 0;
-  const lookAgain = (since = touches) => { lookedAt = Date.now(); inLine(() => look(since)); };
+  const lookAgain = (n = touches) => {
+    lookedAt = Date.now();
+    const since = { touches: n, at: lookedAt };
+    inLine(() => look(since));
+  };
   const unsubscribe = useApp.subscribe((s, prev) => {
     const key = s.current ? epKey(s.current.episode) : '';
     const before = prev.current ? epKey(prev.current.episode) : '';

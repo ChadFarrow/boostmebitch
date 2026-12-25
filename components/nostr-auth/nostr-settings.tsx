@@ -7,7 +7,7 @@ import { sparkAvailable } from '@/lib/v4v/spark';
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
 import { useNostrSend } from '@/lib/use-nostr-send';
-import { useListUnlock, useNostrSync, useNowSync } from '@/lib/use-nostr-sync';
+import { stopNowSyncTest, useListUnlock, useNostrSync, useNowSync } from '@/lib/use-nostr-sync';
 import { IS_ALPHA } from '@/lib/beta';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
@@ -216,7 +216,7 @@ function RemoveCopy({ id, remove: removeIt, after }: { id: 'settings' | 'now'; r
   return (
     <div className="pl-7 py-2 border-b border-bone/15" {...{ [`data-${id}-remove`]: state }}>
       {state !== 'removed' && state !== 'none' && (
-        <button type="button" onClick={() => void remove()} disabled={state === 'busy'} className="btn-ghost text-[11px] py-1 px-2 min-h-6">
+        <button type="button" onClick={() => void remove()} disabled={state === 'busy'} aria-label={state === 'busy' ? undefined : `Remove from Nostr: ${id === 'now' ? 'my place' : 'app settings'}`} className="btn-ghost text-[11px] py-1 px-2 min-h-6">
           {state === 'busy' ? 'REMOVING…' : 'REMOVE FROM NOSTR'}
         </button>
       )}
@@ -244,9 +244,9 @@ function NowSyncRow({ identity }: { identity: NostrIdentity }) {
   const on = state === 'on';
   const why = said === 'testing' ? 'Testing your signer. If it asks, approve it, and choose “always” if you can.'
     : said === 'asks' ? 'Still off: your signer asks you each time. This works only with a signer that answers by itself.'
-      : said === 'no' ? 'Still off: your signer said no, or did not answer.'
+      : said === 'no' ? 'Still off: your signer said no, did not answer, or cannot encrypt.'
         : state === 'stopped' ? 'Stopped: your signer no longer answers by itself. Turn this on to test it again.' : null;
-  const what = 'a private note says what you are listening to and where you are in it. Only you can read it.';
+  const what = 'a private note says what you are listening to and where you are in it. Only you can read it, but others can see when you listen.';
   return (
     <>
       <SwitchRow
@@ -339,7 +339,7 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
       ...sendTypes.filter((x) => maySendToNostr(x.id, npub)).map((x) => storage.nostrSend.set(x.id, npub, false)),
       ...(['mutes', 'settings', 'spark'] as const).filter((id) => !storage.nostrSync.on(id, npub)).map((id) => storage.nostrSync.set(id, npub, true)),
     ];
-    if (IS_ALPHA) setNowSync(npub, false);
+    if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); }
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the App settings row says what to do instead.

@@ -62,10 +62,13 @@ const answered = (npub: string) => {
   if (nowSyncOn(npub) && strikes(npub)) storage.nowSync.set(npub, signerKind());
 };
 
+/** Is there a signer to ask? Waits for a remote one that the page load still connects. */
+export const signerReady = async () => (await waitForListSigner()) && !!getNip44();
+
 /** A remote signer that is there answers a `ping` with nobody asked. */
 export async function signerIsThere(): Promise<boolean> {
   const link = getActiveBunker();
-  return !link || pingBunkerAdapter(link);
+  return link ? pingBunkerAdapter(link) : signerKind() !== 'bunker';
 }
 
 /** The signer said no, or nothing. Never a relay's fault or the network's. */
@@ -102,7 +105,7 @@ const template = (content: string, created_at: number) => ({ kind: KIND, created
 export async function testSigner({ pubkey }: NostrIdentity): Promise<'ok' | 'asks' | 'no'> {
   const kind = signerKind();
   if (kind === 'local') return 'ok';
-  if (kind === 'amber' || !(await waitForListSigner()) || !getNip44()) return 'no';
+  if (kind === 'amber' || !(await signerReady())) return 'no';
   const round = async (ask: typeof askPerson) => {
     const content = await ask(() => encryptForOwner(pubkey, requireNip44(), '{"v":1}'));
     if ((await ask(() => requireNip44().decrypt(pubkey, content))) !== '{"v":1}') throw new Error('not the same text');
@@ -146,7 +149,7 @@ export async function readNowPlaying(identity: NostrIdentity, all: boolean): Pro
 export async function openNowPlaying({ npub, pubkey }: NostrIdentity, event: Event): Promise<Heard | null> {
   let text = '';
   if (event.content) {
-    if (!(await waitForListSigner()) || !getNip44() || !nowSyncOn(npub)) return null;
+    if (!(await signerReady()) || !nowSyncOn(npub)) return null;
     text = await askQuietly(() => decryptWithTimeout(pubkey, event.content, 'unattended'));
     answered(npub);
   }
@@ -176,7 +179,7 @@ export async function sendNowPlaying(identity: NostrIdentity, heard: Heard, afte
     throw signed ? e : new SignerQuietError(Date.now() - from > ms * 2 + 5_000);
   }), 'now playing');
   answered(npub);
-  storage.nowCopy.set(npub, { ...readNote(text, event.created_at), id: event.id, created_at: event.created_at });
+  if (storage.npub.get() === npub) storage.nowCopy.set(npub, { ...readNote(text, event.created_at), id: event.id, created_at: event.created_at });
 }
 
 /** REMOVE FROM NOSTR, on a press, with the switch off: an empty event over the note. Null

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useState, useSyncExternalStore } from 'react';
 import { hydrateMutes, hydrateSettings, listDecryptDefault, listDecryptOnLoadOk, nowSyncState, setNowSync, testSigner, type NostrIdentity, type NowSyncState } from './nostr';
 import { storage, subscribeNostrSettings, type NostrSyncId } from './storage';
 
@@ -45,6 +45,10 @@ export function useListUnlock(npub: string):
   return { on, asked, set, thisVisitOnly: lost !== null && lost === npub };
 }
 
+/** Counts the signer tests, for every mount of the row: RESET TO DEFAULTS draws a new one. */
+let nowSyncTest = 0;
+export const stopNowSyncTest = () => { nowSyncTest += 1; };
+
 /**
  * "Keep my place on my other devices" (alpha only). It comes on only after the signer
  * answered by itself (`testSigner`): `said` is what that test found. A press during the test
@@ -56,13 +60,12 @@ export function useNowSync(identity: NostrIdentity):
   const state = useSyncExternalStore(subscribeNostrSettings, () => nowSyncState(npub), () => 'off' as const);
   const [said, setSaid] = useState<'testing' | 'asks' | 'no' | null>(null);
   const [lost, setLost] = useState(false);
-  const test = useRef(0);
   const press = () => {
-    const id = ++test.current;
+    const id = ++nowSyncTest;
     if (said === 'testing' || state === 'on') { setSaid(null); setNowSync(npub, false); return; }
     setSaid('testing');
     void testSigner(identity).then((r) => {
-      if (id !== test.current || storage.npub.get() !== npub) return;
+      if (id !== nowSyncTest || storage.npub.get() !== npub) return;
       setSaid(r === 'ok' ? null : r);
       if (r === 'ok') setLost(!setNowSync(npub, true));
     });

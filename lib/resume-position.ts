@@ -125,6 +125,9 @@ export function markDeliberateSeek(): void {
   lastDeliberateSeekAt = Date.now();
 }
 
+/** When that was, in `Date.now()` time; 0 = never on this page. */
+export const deliberateSeekAt = () => lastDeliberateSeekAt;
+
 /**
  * Did the listener move the playhead in the last {@link DELIBERATE_SEEK_WINDOW_MS}?
  *

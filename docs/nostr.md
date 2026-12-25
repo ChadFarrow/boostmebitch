@@ -2654,7 +2654,8 @@ signer, `lib/now-sync-run.ts` the part beside the player. `e2e:nowsync` runs two
 settings backup), content NIP-44 to the person's own key:
 `{ v: 1, feed, item, t, d, at, app, end? }`: the feed guid, the item guid, the place and the length in
 seconds, when it was listened to (unix seconds), the app, and `end` for an item that played to its end
-with nothing after it. **The two guids name the item and nothing else does**: title, art, audio address
+with nothing after it. **Others cannot read it, but they can see WHEN the person listens**: the `d` tag
+names the app and the date is public. The row says so. **The two guids name the item and nothing else does**: title, art, audio address
 and value block come from the feed on the device that reads, never from the note. NIP-78 kinds are not
 for exchange between apps, so this one stays ours for the test. The fields are ones every Podcasting 2.0
 app knows, so they can move to a shared kind once PC20-Nostr has a spec for it.
@@ -2681,7 +2682,9 @@ is in front again, if nothing newer is there.
 
 **When it reads.** At the start, after the device's own item is on screen, and when the app comes to
 the front. It takes the item over only while nothing plays, no window is open, and the person has not
-touched the player since the read began. The same item on both devices moves only its place. The old
+moved the playhead or picked something since the read began. **The full-screen player is not a window
+here**: it is the player, and while it blocked the take-over, a ▶ there made the old place the newest
+one. A window over it (a boost) still blocks, until the next return to the front. The same item on both devices moves only its place. The old
 item keeps its own place in `bmb:resume`. A note that this device sent or opened (`bmb:now_copy`), or that is
 older than its own listening, is not opened: a return with nothing new costs the signer nothing.
 
@@ -2690,7 +2693,9 @@ pressed: the three requests two times, the first with time for a person to appro
 than a person can. Nothing is published. A signer that passes may work with nobody there; afterwards each request goes out
 ONCE (`askSignerOnce`: no re-issue on "not yet", no approval banner) with a limit of 10 s for a remote
 signer. Two failures in a row stop the switch and its row says so. A failure counts only when a relay
-answers and a remote signer still answers a `ping`: no network is not a no.
+answers and a remote signer still answers a `ping`: no network is not a no. **Nor is a remote signer
+that is not connected yet**: the item is on screen before the page load has connected it, so a send
+waits for it (`signerReady`), and gives up with no strike when it does not come.
 
 | Signer | What it gets |
 |---|---|
@@ -2703,7 +2708,8 @@ answers and a remote signer still answers a `ping`: no network is not a no.
 **What is not synced:** a live show, and a feed that Podcast Index does not know by its guid, whose address can be
 private. Such an item still counts as this device's listening, so an older note does not push it out. A
 song comes back alone and at 0:00 (docs/ui.md, "A resume keeps the list"), and this device's own list
-for it stays.
+for it stays. A list that does not hold the taken item goes, as when a person picks another item: a
+shuffle that waited here is lost when the other device listened to something else later.
 
 **Streaming sats stay on the device where the listening was.** A take-over changes a paused item, as a
 reload does, and the payment code is not touched (`check:nowsync` refuses an import of it here).

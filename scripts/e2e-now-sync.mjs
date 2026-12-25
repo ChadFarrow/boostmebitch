@@ -270,6 +270,17 @@ async function world(section) {
       t.ok('another item: the phone takes it, at its place', await till(async () => (await phone.k()) === 2 && near(await phone.place(), 507, 6)), await phone.log());
       t.ok('...and keeps its own place in the old one', near(await phone.js(`Object.entries(JSON.parse(localStorage.getItem('bmb:resume'))).find(([k]) => k.endsWith('sync-item-1'))?.[1].t ?? -1`), 310, 20));
       await phone.shot('player-after');
+      // The full-screen player is the player, not a window over it.
+      await phone.js(`document.querySelector('${MINI_BAR}').click(); 1`);
+      t.ok('the full-screen player opens', await phone.until(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`, 5000));
+      await mac.play(1, 800); await mac.listen(); arrived = []; await mac.pause(); await till(() => arrived.length > 0);
+      await phone.front();
+      t.ok('with the full-screen player open: the phone takes the item too', await till(async () => (await phone.k()) === 1 && near(await phone.place(), 807, 6)), await phone.log());
+      // A move of the playhead after the app came to the front is the person's own.
+      plant(me, 1, 400, now() + 5); phone.s.delay = 2500; await phone.front(); await wait(900);
+      await phone.seek(1200); await wait(4500); phone.s.delay = 0;
+      t.ok('a move of the playhead during the read stays', near(await phone.place(), 1200, 3), String(await phone.place()));
+      await phone.front(); await till(async () => near(await phone.place(), 400, 3));
       await phone.front(); await wait(3000);
       t.equal('to the front again with nothing new: no request', phone.s.calls, []);
     },
@@ -313,6 +324,14 @@ async function world(section) {
       t.equal('a signer that is not there is no strike', await phone.state(), 'bunker');
       phone.s.mode = 'ok'; arrived = []; await phone.front();
       t.ok('and the place goes out when it is back', await till(() => arrived.length > 0, 40000), await phone.log());
+    },
+    async gone() {
+      console.log('\ngone: the signer is out of reach before the page loads');
+      const me = person(); await phone.setup(me); phone.s.mode = 'dead';
+      await phone.play(1, 700);
+      for (let n = 0; n < 2; n++) { if (n) { await phone.press('/^Play$/'); await phone.until(`!${AU}.paused`, 9000); } await phone.listen(); await phone.pause(); await wait(8000); }
+      await wait(16000);
+      t.equal('two pauses, and no strike', await phone.state(), 'bunker');
     },
     async offline() {
       console.log('\noffline: no relay answers, then they do');
@@ -449,7 +468,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['misfits', 'offline', 'no', 'back', 'sats', 'dead', 'slow', 'off', 'song', 'playing', 'pause', 'accounts'];
+const ALL = ['misfits', 'offline', 'no', 'back', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts'];
 const waiting = ONLY.length ? ONLY : ALL;
 let fails = 0;
 // Three at a time: more pages than that make a small machine slow. With pictures one at a
