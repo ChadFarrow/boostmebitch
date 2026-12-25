@@ -693,7 +693,9 @@ if (runs(9)) {
       ? { tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(ids) }
       : { tags: [...privateList(ids), ['visibility', 'public']] });
     seed({ ...list(FEEDS.slice(0, 4)), createdAt: T9 + (mode === 'private' ? 0 : 300) });
-    await send('Page.navigate', { url: APP }); await wait(1000);
+    // Off the app first: its page sends the setting of the step before to the relay half a second
+    // after it starts, and on a busy machine that landed after `bootstrap` had cleared it.
+    await send('Page.navigate', { url: `${APP}/llms.txt` }); await wait(300);
     await js(bootstrap());
     await send('Page.navigate', { url: `${APP}/favorites` });
     check(`${mode}: the page shows the four`, await untilAsync(async () => (await js(`${HEARTS}.length`)) === 4, 25000), true);
@@ -1074,7 +1076,9 @@ if (runs(15)) {
   const waiting = async (at) => {
     decryptHoldMs = 0;
     stated('private', at);
-    await send('Page.navigate', { url: APP }); await wait(1000);
+    // Off the app first: its page sends the setting of the step before to the relay half a second
+    // after it starts, and on a busy machine that landed after `bootstrap` had cleared it.
+    await send('Page.navigate', { url: `${APP}/llms.txt` }); await wait(300);
     await js(bootstrap());
     await send('Page.navigate', { url: `${APP}/favorites` });
     const ok = await untilAsync(async () => (await privateClaims()) === 4, 20000);
@@ -1282,7 +1286,9 @@ if (runs(17)) {
   const HEART = `document.querySelector('main [aria-label^="Unfavorite"]')`;
   const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   const opened = async (at) => {
-    await send('Page.navigate', { url: APP }); await wait(1000);
+    // Off the app first: its page sends the setting of the step before to the relay half a second
+    // after it starts, and on a busy machine that landed after `bootstrap` had cleared it.
+    await send('Page.navigate', { url: `${APP}/llms.txt` }); await wait(300);
     await js(bootstrap());
     seed({ tags: [['alt', LIST_ALT], ['visibility', 'private']], privateTags: privateList(FEEDS), createdAt: at });
     await send('Page.navigate', { url: `${APP}/favorites` });
@@ -1650,17 +1656,20 @@ if (runs(20)) {
   check('...and the favorite is still here', !!await saved(FRESH), true);
 
   // The public half is empty, and this browser holds only what another app keeps private:
-  // an album, and an artist that the other app wrote as `podcast:publisher:guid:`.
+  // an album, an artist that the other app wrote as `podcast:publisher:guid:`, and a show
+  // that it wrote in capitals.
   const ARTIST = { ...HELD, id: 0, podcastGuid: uuid(25), title: 'Held Artist', medium: 'publisher' };
-  await start(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify({ [HELD.podcastGuid]: { ...HELD, addedAt: 5 }, [ARTIST.podcastGuid]: { ...ARTIST, addedAt: 6 } }))});`);
+  const LOUD = { ...HELD, podcastGuid: 'abcdef00-0000-4000-8000-000000000026', title: 'Loud Show' };
+  await start(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify({ [HELD.podcastGuid]: { ...HELD, addedAt: 5 }, [ARTIST.podcastGuid]: { ...ARTIST, addedAt: 6 }, [LOUD.podcastGuid]: { ...LOUD, addedAt: 7 } }))});`);
+  const rows = () => js(`Object.keys(JSON.parse(localStorage.getItem('bmb:favorites:' + ${JSON.stringify(npub)}) || '{}')).length`);
   for (const name of ['with an empty public half', '...and on the next load']) {
-    seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: [['alt', LIST_ALT], show(HELD), ['i', `podcast:publisher:guid:${ARTIST.podcastGuid}`]], createdAt: now() - 50 });
+    seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: [['alt', LIST_ALT], show(HELD), ['i', `podcast:publisher:guid:${ARTIST.podcastGuid}`], ['i', `podcast:guid:${LOUD.podcastGuid.toUpperCase()}`]], createdAt: now() - 50 });
     before = published.length;
     await open('/favorites');
     await untilAsync(async () => (await saved(HELD))?.carried === true, 15000);
     await wait(CYCLE);
-    check(`${name}: both rows have the mark, with no warning, and nothing went out`,
-      [(await saved(HELD))?.carried, (await saved(ARTIST))?.carried, await notice(), published.length], [true, true, null, before]);
+    check(`${name}: each row has the mark, one row for each, with no warning, and nothing went out`,
+      [(await saved(HELD))?.carried, (await saved(ARTIST))?.carried, (await saved(LOUD))?.carried, await rows(), await notice(), published.length], [true, true, true, 3, null, before]);
   }
 }
 

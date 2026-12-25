@@ -3665,6 +3665,7 @@ section('An emptied private half does not delete what this device still holds');
     check('...the same item guid under another show is another entry', theirs5([['i', showId(F_NEW), itemId(I_A)]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [1, 0]);
     check('...an artist that the other app wrote as `podcast:publisher:guid:`', theirs5([['i', `podcast:publisher:guid:${F_NEW}`]], none, [], [{ id: showId(F_NEW), medium: 'publisher' }]), [0, 1]);
     check('...a show whose guid it wrote in capitals', theirs5([['i', showId(F_NEW.toUpperCase())]], none, [], [{ id: showId(F_NEW) }]), [0, 1]);
+    check('...a show whose guid is no UUID, spelled the same with a capital', theirs5([['i', showId('Not-A-Uuid')]], none, [], [{ id: showId('Not-A-Uuid') }]), [0, 1]);
     check('...an episode under a show guid in capitals', theirs5([['i', showId(F_POD.toUpperCase()), itemId(I_A)]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [0, 1]);
     check('...but an item guid keeps its case: that is another episode', theirs5([['i', showId(F_POD), itemId(I_A.toUpperCase())]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [1, 0]);
     // Two cycles: what the first one marked must not go out in the second.

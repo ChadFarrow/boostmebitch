@@ -31,6 +31,8 @@ if (!existsSync(new URL('../.next/BUILD_ID', import.meta.url))) {
   process.exit(1);
 }
 const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7).split(',');
+// The worker's own list: a number written here stopped this whole script when two pages joined it.
+const SAVED_PAGES = [.../const SAVED_PATHS = \[([^\]]+)\]/.exec(readFileSync(new URL('../app/sw.js/route.ts', import.meta.url), 'utf8'))[1].matchAll(/'[^']+'/g)].length;
 const sw = process.env.SW_FILE ? readFileSync(process.env.SW_FILE, 'utf8') : null;
 
 /** The worker's own limit, and the most a start may take: the limit and a page load. */
@@ -151,11 +153,11 @@ async function phone() {
     return null;
   };
   const held = (on = tab) => on.js(HELD);
-  /** Waits until the worker of deploy `n` holds its nine pages. Chrome asks for a new worker
+  /** Waits until the worker of deploy `n` holds every page of its list. Chrome asks for a new worker
    *  about 2 s after a load, but 14 s with ten origins' workers in one browser (measured). */
   const ready = async (n = 0, on = tab) => {
     for (let i = 0; i < 240; i++) {
-      if ((await held(on))?.[versionOf(n)]?.pages === 9) return true;
+      if ((await held(on))?.[versionOf(n)]?.pages === SAVED_PAGES) return true;
       await wait(250);
     }
     return false;
