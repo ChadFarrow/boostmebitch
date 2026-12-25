@@ -55,7 +55,7 @@ const LISTENER = byId('4ea59135').pubkey;
 // The second show: here many boosts have notes of bots only, or of a website for a visitor with no account.
 const REEDS = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
 const REEDS_EPISODE = 'fa6bff58-a21d-46d2-b8a2-1e949901eab0';
-const THREE = byId('fefcd203'); // a listener's note, which stands for two bots'
+const TWO = byId('6d4acb31'); // Boostr_Bot's note, which stands for another bot's
 const REEDS_LISTENER = byId('fec1ae10').pubkey;
 const PAGES = [
   ['home', '/', top.filter((e) => e.tags.some((x) => x[0] === 'i'))],
@@ -181,7 +181,7 @@ async function run(size, signedIn) {
         const box = ${card(ANSWER.id)}?.parentElement.parentElement.closest('div[class*="border-l-2"]');
         return box?.parentElement.querySelector(':scope > article[data-note-id]')?.dataset.noteId ?? null; })()`), OWN.id);
     }
-    await shoot(name, [OWN, THREE].find((e) => stay.includes(e.id))?.id ?? stay[0]);
+    await shoot(name, [OWN, TWO].find((e) => stay.includes(e.id))?.id ?? stay[0]);
   }
 
   if (signedIn) {

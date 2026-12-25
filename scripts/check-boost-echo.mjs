@@ -551,9 +551,18 @@ pinned('songs in one live show: a bot’s note about another song is another boo
   ['fc14a97f', 'f5a6da9e', 'a4a2398c'].map((id) => r(id)), []);
 pinned('…and the note about the same song is the one that goes, not a nearer one',
   [r('fc14a97f'), r('b266bbf0'), again('a4a2398c', 0, at('fc14a97f', 1))], [r('b266bbf0')]);
-pinned('a bot that names no key goes to the listener’s note by way of one that does',
-  [r('fefcd203'), r('28fbf127'), r('d6e4d4c0')], [r('28fbf127'), r('d6e4d4c0')], MUST_WORK);
-pinned('…alone beside that note it stays: words are no proof', [r('fefcd203'), r('d6e4d4c0')], []);
+pinned('a bot that names no key goes under a listener’s note only by its own proof: alone…', [r('fefcd203'), r('d6e4d4c0')], []);
+pinned('…and beside a bot that names the key: its `sender` is what the payer’s app sent', [r('fefcd203'), r('28fbf127'), r('d6e4d4c0')], [r('28fbf127')]);
+// For 1 sat a stranger gets their own key and somebody else's words into a listed bot's note.
+const planted = (id, from, dt) => r(id, { ...at(id, dt), pubkey: real(from).pubkey, tags: [...real(id).tags.filter((t) => t[0] !== 'sender'), ['sender', STRANGER]] });
+const PLANTED = planted('54a11461', '54a11461', 5);
+pinned('…so a stranger’s note takes no bot’s card by way of a planted one', [r('0b000cef'), PLANTED,
+  r('0b000cef', { ...at('0b000cef', 9), pubkey: STRANGER, content: 'Buy here https://example.com', tags: real('0b000cef').tags.filter((t) => t[0] === 'i') })], [PLANTED]);
+pinned('…and a planted note that is nearer takes it from no listener with a receipt', [r('8ae62ee9'), r('9fd56868'), planted('9fd56868', '120cab4e', 1)], [r('9fd56868')]);
+pinned('a long message that no bot cut, with more words after it, is another message', ((words) => [
+  r('d1a6dbb7', { content: real('d1a6dbb7').content.replace(announcedBoost(r('d1a6dbb7')).message, words) }),
+  r('6d4acb31', { content: real('6d4acb31').content.replace(announcedBoost(r('6d4acb31')).message, `${words} Buy here https://example.com`) }),
+])('A whole message of more than a hundred characters. '.repeat(4).trim()), []);
 pinned('one bot between two payers joins them never', [r('5aa93e51'), r('243dad59'),
   r('54a11461', { ...at('5aa93e51', 5), msat: 1111000, content: `⚡ Boost ⚡\n\n${announcedBoost(r('243dad59')).message}\n\nBoosted 1111 sats → Homegrown Hits`,
     tags: [...real('243dad59').tags.filter((t) => 'ik'.includes(t[0])), ['app', 'Fountain'], ['amount', '1111000'], ['sender', STRANGER]] })],

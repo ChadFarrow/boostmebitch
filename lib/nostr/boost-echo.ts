@@ -343,15 +343,17 @@ function paidBefore(bot: EchoNote, other: EchoNote, app: string): boolean {
     && (!bot.episodeGuids.length || bot.episodeGuids.some((g) => r.about.includes(`podcast:item:guid:${g}`)));
 }
 
-/** From this length on, a bot's message may be the START of the listener's: Boostr_Bot cuts at 500, candr_boost_bot at 400 with a "…". */
-const CUT_MESSAGE_MIN = 100;
 /** The bots write a line break as a break, as a space or as nothing at all. */
 const squash = (text: string): string => text.replace(/[\s\u200b]+/g, '');
-const startOf = (message: string): string | null => (message.length >= CUT_MESSAGE_MIN ? message.replace(/…$/, '') : null);
-const startsLike = (whole: string, message: string): boolean => {
-  const start = startOf(message);
-  return whole === message || (start !== null && whole.startsWith(start));
-};
+/**
+ * The start of a message that a bot cut, or null: candr_boost_bot cuts at 400 with a "…", and
+ * Boostr_Bot and V4V_music_app at 500 with no mark (a space at the end is gone: 498). Any other
+ * message is whole, so the same words with more after them are another message.
+ */
+function startOf(message: string): string | null {
+  if (message.length >= 100 && message.endsWith('…')) return squash(message.slice(0, -1));
+  return message.length >= 490 && message.length <= 500 ? squash(message) : null;
+}
 
 /** Does a listener's note hold `message` as whole paragraphs? "Test" is not in "Test 2". */
 function holdsMessage(text: string, message: string): boolean {
@@ -366,26 +368,28 @@ function holdsMessage(text: string, message: string): boolean {
     ends.add(whole.length);
   }
   const want = squash(message);
-  const start = startOf(want);
+  const start = startOf(message);
   return starts.some((at) => ['', '"'].some((quote) => (start !== null && whole.startsWith(quote + start, at))
     || (whole.startsWith(quote + want + quote, at) && ends.has(at + want.length + 2 * quote.length))));
 }
 
 /** Names an app gives everybody who typed none ("boostmebitch.com user"): no fact about a person. */
 const NO_NAME = /^(?:\S+\.\S+ user|a yata listener|anonymous)$/i;
+/** The longest name of 62 days has 96 characters, and `NO_NAME` reads a huge one slowly. */
+const NAME_MAX = 200;
 /** A name as every bot writes it: one leaves out the "++" of "Thissong++". */
 const nameKey = (name: string): string => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '') || name;
 
 /** The name of a person that an account states, or null. */
-const personOf = (said: AnnouncedBoost | null): string | null => (said?.name && !NO_NAME.test(said.name) ? nameKey(said.name) : null);
+const personOf = (said: AnnouncedBoost | null): string | null => (said?.name && said.name.length <= NAME_MAX && !NO_NAME.test(said.name) ? nameKey(said.name) : null);
 const otherName = (a: AnnouncedBoost | null, b: AnnouncedBoost | null): boolean => {
   const [x, y] = [personOf(a), personOf(b)];
   return x !== null && y !== null && x !== y;
 };
 /** Two accounts' texts of one message: equal, or one the cut start of the other. */
 const sameWords = (a: string, b: string): boolean => {
-  const [x, y] = [squash(a), squash(b)];
-  return startsLike(x, y) || startsLike(y, x);
+  const [x, y, startX, startY] = [squash(a), squash(b), startOf(a), startOf(b)];
+  return x === y || (startX !== null && y.startsWith(startX)) || (startY !== null && x.startsWith(startY));
 };
 
 /** The bots state some boosts with a fee on top or taken off: 420 sats are 429 at Boostr_Bot. */
@@ -468,11 +472,14 @@ function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs:
  * `sameBoost` is a second way to match, and they also
  * match each other: then the one that stands higher in that list is the card.
  *
- * Every match joins two notes into one boost, the best match first: by words, then the
- * nearest in time. ONE BOOST has at most one listener's note, at most one note from each
+ * Every match joins two notes into one boost, the best match first: with a listener's own
+ * note, then by words, then the nearest in time. ONE BOOST has at most one listener's note, at most one note from each
  * account, one payer, and no two notes that contradict each other (`contradict`); a match
- * that would break that joins nothing. Somebody who
- * boosts one track twice in ten minutes from an app that posts no note for the second gets
+ * that would break that joins nothing. And a note with words or a name but no key goes under a listener's
+ * own note only by its own match with it, never by way of another account's: the `sender` a
+ * bot writes is what the payer's app sent, so anybody can put their key there for 1 sat.
+ *
+ * Somebody who boosts one track twice in ten minutes from an app that posts no note for the second gets
  * two announcements and one note; hiding both would lose a payment from the feed. Two
  * different bots announcing the one boost are both absorbed.
  *
@@ -489,9 +496,9 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
     else own.push(a);
   }
 
-  const pairs: { echo: Announcement; to: Announcement; words: boolean; gap: number }[] = [];
+  const pairs: { echo: Announcement; to: Announcement; words: boolean; gap: number; mine: boolean }[] = [];
   const pair = (echo: Announcement, to: Announcement, by: 'words' | 'facts' | boolean | null) => {
-    if (by) pairs.push({ echo, to, words: by === 'words', gap: Math.abs(echo.note.createdAt - to.note.createdAt) });
+    if (by) pairs.push({ echo, to, words: by === 'words', gap: Math.abs(echo.note.createdAt - to.note.createdAt), mine: !to.said && !to.sender });
   };
   for (const echo of echoes) {
     const { note, said, sender } = echo;
@@ -499,19 +506,24 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
     if (!said) continue;
     for (const c of echoes) if (c.said && rankOf(c.note) < rankOf(note)) pair(echo, c, sameBoost(note, said, c.note, c.said));
   }
-  // By words first, then the nearest, then by id, so the answer never depends on list order.
-  pairs.sort((a, b) => Number(b.words) - Number(a.words) || a.gap - b.gap
+  // The listeners' own notes first, then by words, then the nearest, then by id, so the answer
+  // never depends on list order.
+  pairs.sort((a, b) => Number(b.mine) - Number(a.mine) || Number(b.words) - Number(a.words) || a.gap - b.gap
     || cmp(a.echo.note.id, b.echo.note.id) || cmp(a.to.note.id, b.to.note.id));
 
   // Each note starts as a boost of its own: its notes by author, a listener's under ''.
   const boosts = new Map<string, Boost>();
   for (const a of own) boosts.set(a.note.id, { by: new Map([['', a]]), payer: a.note.pubkey });
   for (const a of echoes) boosts.set(a.note.id, { by: new Map([[a.note.pubkey, a]]), payer: a.said?.sender ?? a.sender });
-  for (const { echo, to } of pairs) {
+  // Boostr_Bot's empty card for a boost from YATA's own site holds nobody's words, and may follow.
+  const unproved = (x: Announcement): boolean => !(x.said?.sender ?? x.sender) && !!(x.said?.message || personOf(x.said));
+  for (const { echo, to, mine } of pairs) {
     const [a, b] = [boosts.get(echo.note.id)!, boosts.get(to.note.id)!];
     if (a === b) continue;
     if (a.payer && b.payer && a.payer !== b.payer) continue;
     const members = [...b.by.values()];
+    // `mine` is a direct match, and those are all done before the first of the others.
+    if (!mine && (a.by.has('') ? members : b.by.has('') ? [...a.by.values()] : []).some(unproved)) continue;
     if ([...a.by].some(([author, x]) => b.by.has(author) || members.some((y) => contradict(x, y)))) continue;
     b.payer ??= a.payer;
     for (const [author, x] of a.by) { b.by.set(author, x); boosts.set(x.note.id, b); }
@@ -558,7 +570,7 @@ export function boostEchoIds(notes: readonly EchoNote[]): Set<string> {
 
 /**
  * `notes` without the announcements `boostEchoes` names, order kept. The answers
- * under a hidden card of an account in `ACCOUNTS` move to the note that stays, oldest first:
+ * under a hidden card of an account in `ACCOUNTS` whose text is read move to the note that stays, oldest first:
  * they are about the same boost, and with the card gone nothing else on the page would
  * lead to them. For another bot they go with the card, as ever: anybody can write free
  * text with a listener's key in `sender`, and answers to that are not about the boost.
