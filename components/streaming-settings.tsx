@@ -954,7 +954,7 @@ export function StreamMeter({ className = '' }: { className?: string }) {
  * user who never opens the fullscreen player has no signal at all that money is
  * leaving their wallet.
  */
-export function StreamPulse() {
+export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) {
   const [s, setS] = useState(streamingStatus);
   useEffect(() => subscribeStreaming(() => setS(streamingStatus())), []);
   const live = s.active && s.ratePerMin > 0;
@@ -987,7 +987,7 @@ export function StreamPulse() {
   }
   return (
     <span
-      className={`text-[11px] text-bolt shrink-0 tabular-nums ${s.settling ? 'animate-bolt' : ''}`}
+      className={`text-[11px] text-bolt shrink-0 tabular-nums ${roomForNote ? 'hidden sm:inline' : ''} ${s.settling ? 'animate-bolt' : ''}`}
       title={
         (s.mode === 'track'
           ? `Streaming ${s.amountPerTrack.toLocaleString()} sats/track`
