@@ -192,7 +192,8 @@ console.log('\nThe wiring (source scan):');
     ['an episode thread names its first note to assembleNotes', /assembleNotes\(pool, allRelays, rootEvents, undefined, opts\.onDeleted, eventId\)/.test(src('lib/nostr/discover.ts'))],
     ['a card with no card above it leaves `threadAbove` out, and does not say null', /^  threadAbove,$/m.test(card) && !/threadAbove = /.test(card)],
     ['the card passes `threadAbove` to publishReply', /publishReply\(\{[^}]*\bthreadAbove\b/.test(card)],
-    [`every nested card gets threadAbove={threadRoot} (${cards.length})`, cards.length >= 2 && cards.every((c) => c.includes('threadAbove={threadRoot}'))],
+    [`every nested card gets threadAbove={aboveOf(r)} (${cards.length})`, cards.length >= 2 && cards.every((c) => c.includes('threadAbove={aboveOf(r)}'))],
+    ['aboveOf is the root of this card, but for an answer moved off a hidden card', /aboveOf = \(r: DiscoveredNote\) => \(r\.movedFrom === undefined \? threadRoot : r\.movedFrom\);/.test(card)],
   ];
   for (const [label, good] of wired) (good ? ok : fail)(label);
 }
