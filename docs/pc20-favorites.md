@@ -29,7 +29,7 @@ version is wrong.
 |---|---|
 | [`pc20-favorites.md`](https://github.com/ChadFarrow/PC20-Nostr/blob/main/pc20-favorites.md) | **normative.** The event, the entries, `medium`, tag order and bands, the five merge rules, public/private, and what a read-only consumer owes |
 | [`notes/pc20-favorites-rationale.md`](https://github.com/ChadFarrow/PC20-Nostr/blob/main/notes/pc20-favorites-rationale.md) | the measurements and the history behind each rule — not normative, and the half that says why |
-| [`conformance/vectors.md`](https://github.com/ChadFarrow/PC20-Nostr/blob/main/conformance/vectors.md) | the 32 vectors in prose, beside the `vectors.test.mjs` that `npm run check:conformance` runs |
+| [`conformance/vectors.md`](https://github.com/ChadFarrow/PC20-Nostr/blob/main/conformance/vectors.md) | the 35 vectors in prose, beside the `vectors.test.mjs` that `npm run check:conformance` runs |
 
 Two more sit beside them: `pc20-favorites-feed-guid-migration.md` (the four
 stages) and `conformance/adapter.d.ts` (the contract
@@ -44,7 +44,7 @@ nothing on the wire.
 
 ## Where this app stands
 
-`npm run check:conformance` is **29 green / 3 red**, and
+`npm run check:conformance` is **31 green / 4 red**, and
 `scripts/conformance.mjs` names each red one and why it is deliberate. A NEW red
 is a regression.
 

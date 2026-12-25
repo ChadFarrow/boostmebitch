@@ -488,7 +488,7 @@ Three scripts close it:
   real state and worth testing, but it is the EASY one; the states that have
   cost this repo data need a list with history in it — another app's entries, a
   group that exists only to place a track, a non-UUID item guid.
-- **`npm run check:conformance`** — the spec's own 31 test vectors
+- **`npm run check:conformance`** — the spec's own 35 test vectors
   (`PC20-Nostr/conformance/vectors.test.mjs`, stated in prose beside it in
   `conformance/vectors.md`) run against THIS merge, through
   the thin shim in `scripts/conformance-adapter.mjs`. The suite lives in the
@@ -760,6 +760,41 @@ needs a user-visible `PublishReason`, and strfry already refuses a `created_at`
 more than 900 s ahead (`invalid: created_at too late`), which surfaces as a
 degraded publish.
 
+**An older copy on a relay (alpha only, Chad, 2026-12-25).** A relay that was down
+at a publish keeps its old copy, and an app that reads only that relay reads an old
+list. So a page load on alpha sends that relay the newest list it read: the same
+signed event (`resendList`, `lib/nostr/favorites.ts`). Nothing is signed or dated
+again, no signer is asked, and a relay that got a newer list meanwhile refuses it.
+
+**The older copy can also be the last good list.** When another app wipes a list, the
+wipe is the newest event, and this app accepts another app's removals, so nothing in
+the cycle marks it. The spec first asked for this send with only a "may" for holding
+it; Reed Bender showed two ways that it loses a list on OnlyBoosts, and the rule in
+the spec is now the one here (PC20-Nostr#59, vector 35): **send only over a copy that
+the app's own check compared with the newest list on this same read.** Here:
+
+- `fetchLatestEventDetailed` returns each relay's own copy (`copies`), so the
+  comparison and the send stand on one read. A copy from an earlier read, or this
+  device's saved list, is no evidence: an earlier read can have saved the wipe.
+- `mayReplaceCopies` (`favorites-list.ts`) compares each copy with the newest list, in
+  both halves together and in each half alone: a big removal (`massRemoval`, the
+  measure of issue #600), or nothing left of what it held, is a doubt. A move from one
+  half to the other takes nothing away.
+- **One doubt stops the send to every relay**, not to that one only. That is stricter
+  than the spec: a relay with an old copy is a small fault, a list written over is a
+  big one. A relay of the read that did not answer is a doubt too, also one that never
+  connected, so a dead relay in the person's list keeps the repair off.
+- **An older copy's encrypted half is never opened**, because that asks the signer. It
+  counts only when its bytes are the newest list's, or when it has none. So a private
+  list whose encrypted half changed is not repaired.
+- The call is in `runHydrate`, at `'unchanged'`: every refusal of the cycle has
+  returned before it, and the account and the setting were checked once more. A cycle
+  that publishes sends its own newer list to all relays and needs no repair.
+
+Beta and the main site send nothing (`IS_ALPHA`). Pins: `check:favsync` ("An older copy
+on a relay"), `check:readtrust` (`resend`), and `npm run e2e:favoldcopy`, which runs
+with `EXPECT=off` against a build without the flag.
+
 **This app ships stages 2 and 4 of the migration; stage 3 is deliberately not
 done.** It reads and writes the three-element form, rewrites a legacy item once,
 claims the (feed, item) pair, and bands each run. A placement feed entry already
@@ -770,7 +805,7 @@ names its own feed and needs no group above it to place it.
 **A reader still on stage 0 misreads every item entry we write**, taking
 `podcast:guid:F` at position 1 and showing a followed show where one saved
 episode was meant. That is a deploy-order dependency on StableKraft rather than a
-code one. `scripts/conformance.mjs` records which vectors are red and why — 29 of 32 green, and the three reds are old ones, not this migration's.
+code one. `scripts/conformance.mjs` records which vectors are red and why: 31 of 35 green, and none of the four reds is this migration's.
 
 **Carry the whole tag, never rebuild it from the model.** A `FeedGroup` records
 the `i` tags it was read from (`feedTag`, `itemTags`) and an `ItemEntry` records

@@ -2,7 +2,7 @@
 //
 //   npm run check:conformance
 //
-// `../PC20-Nostr/conformance/vectors.test.mjs` is the spec's 32 vectors as
+// `../PC20-Nostr/conformance/vectors.test.mjs` is the spec's 35 vectors as
 // code, driven through the small contract in `conformance/adapter.d.ts` and
 // stated in prose in `conformance/vectors.md`. This
 // file is the shim: it maps that contract onto the real `favorites-list.ts`
@@ -47,12 +47,21 @@ import {
   isItemClaim,
   itemId,
   mergeFavoritesList,
+  nextCreatedAt as nextCreatedAtFor,
   parseFavoritesList,
   partitionList,
   planFavoritesPublish,
   seedModeFromWire,
   showId,
 } from '../lib/nostr/favorites-list.ts';
+import { resend, supersedes } from '../lib/nostr/read-trust.ts';
+
+// --- which copy wins, and who gets it again (vectors 33 and 35) ----------------
+
+/** What `fetchLatestEventDetailed` keeps, one arrival after the other. */
+export const newest = (events) => events.reduce((best, e) => (supersedes(e, best) ? e : best), null);
+export const nextCreatedAt = (read, now) => nextCreatedAtFor(now, read?.created_at ?? 0);
+export { resend };
 
 // --- the signer stand-in ----------------------------------------------------
 

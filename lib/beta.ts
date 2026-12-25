@@ -9,7 +9,8 @@
 // keysend route and every boost note, and beta and alpha must say exactly what
 // the main site says there. So this flag changes three things a tester sees,
 // and nothing a recipient reads: the tag in `app/layout.tsx`, `noindex`, and
-// the bug report.
+// the bug report. Alpha does one thing more: a page load sends the person's own
+// favorites list, unchanged, to relays with an older copy (`resendList`).
 //
 // `process.env.NEXT_PUBLIC_BETA` and `process.env.NEXT_PUBLIC_ALPHA` ARE WRITTEN
 // OUT LITERALLY, ONCE EACH, for the reason `lib/brand.ts` gives: Next.js inlines

@@ -8,7 +8,7 @@
 // `PC20_NOSTR_DIR` points. The adapter it drives is
 // `scripts/conformance-adapter.mjs`.
 //
-// THREE VECTORS ARE RED ON PURPOSE, AND EACH FOR A DIFFERENT REASON.
+// FOUR VECTORS ARE RED ON PURPOSE, AND EACH FOR A DIFFERENT REASON.
 //
 // The spec moved an item's feed guid onto the item's own `i` tag (PC20-Nostr#34)
 // and prescribed a band order for each `medium` run. This app ships stages 2 and
@@ -32,17 +32,21 @@
 // answer off a `content` this writer cannot account for. Every ambiguous wire
 // still asks.
 //
-// MEASURED AGAINST PC20-Nostr@c11c0a2 (2026-12-05; first at de7a5ce, 2026-09-08,
-// with 31 vectors). Nothing here pins a spec
+// MEASURED AGAINST PC20-Nostr@0cf1822, the head of PC20-Nostr#59 (2026-12-25). It
+// adds vectors 33 to 35, so a checkout without that PR runs 32: 29 green, and 25,
+// 26 and 27 red. First measured at de7a5ce (2026-09-08, 31 vectors). Nothing here pins a spec
 // revision — the suite is found by directory — so this count is a claim about a
 // moving target. A different score against a different SHA is the spec moving,
 // which is a PR there and then a commit here; a different score against THIS
 // one is a regression.
 //
-// 29 of 32 pass. Vector 32 (legacy is exactly two elements, PC20-Nostr#56) is
+// 31 of 35 pass. Vector 32 (legacy is exactly two elements, PC20-Nostr#56) is
 // green: this app reads a longer `podcast:item:guid:` tag as an item of the feed
-// it names, or carries it, and never files it under the album above. The three
-// that do not pass:
+// it names, or carries it, and never files it under the album above. So are 33 (the
+// newest copy is the list) and 35 (an older copy on a relay gets the newest event):
+// the adapter hands them `supersedes`, `nextCreatedAt` and `resend`. 35 has the
+// caller say which copies its own check cleared; that check is `mayReplaceCopies`,
+// pinned by `check:favsync`, and only alpha sends. The four that do not pass:
 //
 //   25  Its LAST assertion only. The pair claim itself works — the merge removes
 //       exactly the claimed copy and keeps the one under the other feed, pinned
@@ -79,8 +83,17 @@
 //       being claimed for the first time. Checked before opening the issue, and
 //       left out of it.
 //
-// So 29 pass / 3 fail is this branch's expected result. A NEW red is a
-// regression; these three are not.
+//   34  Letter case. The spec compares a feed guid and a `medium` without it. This
+//       app compares both as written, all the way: the merge, the claims, the rows
+//       of the store and the look-up of a ♡ are keyed by the guid as it came. The
+//       vector stops at its second assertion, a removal that the baseline claims in
+//       capitals. No entry is lost by it: one feed in two spellings is two
+//       favorites, and a removal can miss the other one. An item guid is compared
+//       byte for byte, as the spec says. The fix goes through all four places
+//       together, so it is a change of its own.
+//
+// So 31 pass / 4 fail is this branch's expected result. A NEW red is a
+// regression; these four are not.
 
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -91,8 +104,11 @@ import { spawnSync } from 'node:child_process';
 // sibling checkout still on a merged-and-deleted branch ran 28 vectors, one of
 // them the pre-#47 version of 16, and reported 24/4 — which reads exactly like
 // a regression here and was nothing of the kind.
-const MEASURED_AT = 'c11c0a2';
-const MEASURED_VECTORS = 32;
+//
+// The commit is the one on main that #59 is built on: a squash merge gives #59 a new
+// commit, and its own head would then be on no branch.
+const MEASURED_AT = 'd5ab4a6';
+const MEASURED_VECTORS = 35;
 
 const dir = process.env.PC20_NOSTR_DIR ?? path.resolve('..', 'PC20-Nostr');
 const suite = path.join(dir, 'conformance', 'vectors.test.mjs');
@@ -116,8 +132,8 @@ const hasMeasured = git('merge-base', '--is-ancestor', MEASURED_AT, 'HEAD').stat
 const stale = vectors < MEASURED_VECTORS || !hasMeasured;
 const warning = stale
   ? `conformance: WARNING spec checkout ${head} (${branch}) has ${vectors} vectors`
-    + `${hasMeasured ? '' : ` and predates ${MEASURED_AT}`} — the expected 29/3 is measured against`
-    + ` ${MEASURED_AT} with ${MEASURED_VECTORS}. Update ${dir} (git switch main && git pull) before`
+    + `${hasMeasured ? '' : ` and predates ${MEASURED_AT}`} — the expected 31/4 is measured against`
+    + ` PC20-Nostr#59, ${MEASURED_VECTORS} vectors on top of ${MEASURED_AT}. Update ${dir} (git switch main && git pull) before`
     + ' reading a new red as a regression.'
   : null;
 console.log(`conformance: spec ${head} (${branch}), ${vectors} vectors`);

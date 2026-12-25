@@ -124,6 +124,7 @@
     "e2e:favorites": "node scripts/e2e-favorites.mjs",
     "e2e:favprivate": "node scripts/e2e-favprivate.mjs",
     "e2e:favitemfirst": "node scripts/e2e-fav-itemfirst.mjs",
+    "e2e:favoldcopy": "node scripts/e2e-fav-oldcopy.mjs",
     "e2e:favrefusal": "node scripts/e2e-fav-privacy-refusal.mjs",
     "e2e:signin-favorites": "node --experimental-strip-types scripts/e2e-signin-favorites.mjs",
     "e2e:keyboard": "node scripts/e2e-keyboard.mjs",

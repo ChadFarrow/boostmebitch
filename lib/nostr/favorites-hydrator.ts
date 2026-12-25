@@ -25,6 +25,7 @@
 //      disagree about what this device is asserting.
 
 import { useApp } from '@/lib/store';
+import { IS_ALPHA } from '@/lib/beta';
 import { storage } from '@/lib/storage';
 import {
   piMaybeUp,
@@ -49,6 +50,7 @@ import {
   showId,
   type ListHalf,
   fetchFavoritesList,
+  resendList,
   groupLocalFavorites,
   looksLikeFeedGuid,
   mayAdoptRefusedRead,
@@ -1050,6 +1052,10 @@ async function runHydrate(
     recordFavoritesBaseline(identity, plan.baseline);
     // Agreeing with the relay is no answer to "public or private?": the notice stays.
     if (modeAmbiguous) setFavoritesSync('degraded', 'mode-ambiguous');
+    // ALPHA ONLY (Chad, 2026-12-25). Here, because every refusal above has
+    // returned, the account is still this one, and a cycle that publishes sends its
+    // own newer list to all relays. Not awaited: a ♡ must not wait for a slow relay.
+    else if (IS_ALPHA) void resendList(read, relays.length).catch(() => {});
   } else {
     // A REFUSAL. Record nothing, and say so.
     //

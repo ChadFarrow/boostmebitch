@@ -52,6 +52,7 @@ import {
   SYNTHETIC_EOSE_MARGIN_MS,
   acceptsEvent,
   readIsTrustworthy,
+  resend,
   supersedes,
   syntheticEoseTimeoutFor,
 } from '../lib/nostr/read-trust.ts';
@@ -74,6 +75,26 @@ function check(label, actual, expected) {
 
 const trust = (eventInHand, reached, answered) =>
   readIsTrustworthy({ eventInHand, reached, answered });
+
+console.log('the same event back to a relay with an older copy (`resend`)');
+{
+  const ev = (id, created_at) => ({ id, created_at, sig: `sig-${id}` });
+  const old = ev('0', 100);
+  const best = ev('c', 500);
+  const tie = ev('d', 500); // the same second, a higher id: the older copy (NIP-01)
+  const rows = (cleared) => [
+    { relay: 'old', event: old, cleared },
+    { relay: 'current', event: best, cleared },
+    { relay: 'tie', event: tie, cleared },
+  ];
+  const out = resend(rows(true));
+  check('the read event itself, not a rebuilt one', out.event === best, true);
+  check('only to the relays that hold another copy', out.relays, ['old', 'tie']);
+  check('the order of arrival decides nothing', resend(rows(true).reverse()).relays, ['tie', 'old']);
+  check('a copy that no check cleared gets nothing', resend(rows(false)).relays, []);
+  check('no answer from the check is not a yes', resend(rows(undefined)).relays, []);
+  check('no copy: nothing to send', resend([]), { event: null, relays: [] });
+}
 
 console.log('the empty read — is nothing an answer?');
 {

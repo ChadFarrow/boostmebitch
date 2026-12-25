@@ -2,10 +2,11 @@ import type { Event, EventTemplate } from 'nostr-tools';
 import {
   assertPublished,
   NoRelayAcceptedError,
-  encryptForOwner, signAndPublish,
+  encryptForOwner, publishSignedEvent, signAndPublish,
   type PublishedNote,
 } from './publish';
-import { fetchLatestEventDetailed } from './event-queries';
+import { fetchLatestEventDetailed, type DetailedRead } from './event-queries';
+import { resend } from './read-trust';
 import { QUERY_MAX_WAIT_MS } from './pool';
 import {
   EMPTY_LOCAL,
@@ -20,6 +21,7 @@ import {
   WHOLE_LIST_PRIVACY_MOVE,
   effectiveListMode,
   foldHalves,
+  mayReplaceCopies,
   mergeFavoritesList,
   nextCreatedAt,
   parseFavoritesList,
@@ -112,6 +114,8 @@ export interface FavoritesRead {
    * `trustworthy` alone cannot carry it: it is true for ONE such answer.
    */
   answered: number;
+  /** Each relay's own newest copy, for `resendList`. */
+  copies: DetailedRead['copies'];
 
   // -- the private half -----------------------------------------------------
 
@@ -208,6 +212,7 @@ const EMPTY_READ: FavoritesRead = {
   exists: false,
   trustworthy: true,
   answered: 0,
+  copies: [],
   content: '',
   privateList: null,
   privateTags: [],
@@ -313,7 +318,7 @@ export async function fetchFavoritesList(
   queryRelays: string[],
   opts: FavoritesReadOptions = {},
 ): Promise<FavoritesRead> {
-  const { event, trustworthy, answered } = await fetchLatestEventDetailed(
+  const { event, trustworthy, answered, copies } = await fetchLatestEventDetailed(
     queryRelays,
     { kinds: [FAVORITES_KIND], authors: [pubkey], limit: 1 },
     QUERY_MAX_WAIT_MS,
@@ -341,7 +346,35 @@ export async function fetchFavoritesList(
     exists: true,
     trustworthy: true, // an event in hand is its own proof the query worked
     answered,
+    copies,
   };
+}
+
+/**
+ * Send the list this read found to the relays that still hold an older copy of
+ * it: the same signed event, so nothing is signed, nothing is dated again, and a
+ * relay that got a newer list meanwhile refuses it.
+ *
+ * NOTHING IS SENT WHILE ANYTHING IS IN DOUBT (`mayReplaceCopies`): a relay of
+ * `asked` that did not answer, an encrypted half that is not open, an older copy
+ * that holds much more. An older copy's encrypted half is never opened for this,
+ * because that would ask the signer: it counts only when its bytes are the
+ * newest list's, or when it has none. The caller's own checks come first, see
+ * `runHydrate`.
+ */
+export async function resendList(read: FavoritesRead, asked: number): Promise<void> {
+  if (read.answered < asked) return;
+  const cleared = mayReplaceCopies(
+    { tags: read.tags, privateTags: read.privateUnreadable ? null : read.privateTags },
+    read.copies.map(({ event: { tags, content } }) => ({
+      tags,
+      privateTags: content === '' ? [] : content === read.content ? read.privateTags : null,
+    })),
+  );
+  const { event, relays } = resend(read.copies.map((c) => ({ ...c, cleared })));
+  if (!event || relays.length === 0) return;
+  const { acceptedRelays } = await publishSignedEvent(event, relays);
+  console.info(`[favorites] sent the newest list to ${relays.length} relay(s) with an older copy; ${acceptedRelays.length} took it`);
 }
 
 /**

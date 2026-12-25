@@ -41,6 +41,8 @@ export interface DetailedRead {
   answered: number;
   /** Whether a null `event` may be believed. See `readIsTrustworthy`. */
   trustworthy: boolean;
+  /** The newest accepted event of each relay that sent one, `event` included. */
+  copies: { relay: string; event: Event }[];
 }
 
 /**
@@ -87,19 +89,21 @@ export async function fetchLatestEventDetailed(
 ): Promise<DetailedRead> {
   return withPool(relays, async (pool) => {
     let best: Event | null = null;
+    const byRelay = new Map<string, Event>();
     const { reached, answered } = await perRelayRead(
       pool,
       relays,
       filter,
       maxWait,
       FIRST_EVENT_GRACE_MS,
-      (e) => {
+      (e, relay) => {
         // Reject at intake, never on the winner: a foreign event with a newer
         // created_at would otherwise take the slot and, discarded later, take
         // the genuine event with it.
         if (expect && !acceptsEvent(expect, e)) return false;
         // NIP-01: the newest, and on a tie the LOWEST id (`supersedes`).
         if (supersedes(e, best)) best = e;
+        if (supersedes(e, byRelay.get(relay))) byRelay.set(relay, e);
         // A throwing hint must not break the read.
         try { onAccepted?.(e); } catch { /* ignore */ }
         return true;
@@ -110,6 +114,7 @@ export async function fetchLatestEventDetailed(
       reached,
       answered,
       trustworthy: readIsTrustworthy({ eventInHand: best !== null, reached, answered }),
+      copies: Array.from(byRelay, ([relay, event]) => ({ relay, event })),
     };
   });
 }
@@ -149,7 +154,7 @@ async function perRelayRead(
   filter: Filter,
   maxWait: number,
   graceMs: number,
-  onEvent: (e: Event) => boolean,
+  onEvent: (e: Event, relay: string) => boolean,
 ): Promise<{ reached: number; answered: number; answeredRelays: string[] }> {
   try {
     return await new Promise<{ reached: number; answered: number; answeredRelays: string[] }>((resolve) => {
@@ -221,7 +226,7 @@ async function perRelayRead(
                 relay.subscribe([filter], {
                   eoseTimeout,
                   onevent(e: Event) {
-                    if (!onEvent(e)) return;
+                    if (!onEvent(e, url)) return;
                     if (graceMs > 0 && !graceTimer) {
                       graceTimer = setTimeout(finish, graceMs);
                     }
