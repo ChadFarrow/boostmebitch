@@ -217,6 +217,8 @@ export function ClipSheet({
     setTried(true);
     // No title: the field takes the focus, so the keyboard is up where the words go.
     if (problems.includes('title-empty')) titleRef.current?.focus();
+    // The phone's transcript view has no name field: back to the form that has it.
+    if (problems.includes('name-secret')) closeLines();
     if (problems.length || saving) return;
     if (identity) return send(false);
     if (await loadGuestKey().catch(() => null)) return send(true);
@@ -270,8 +272,8 @@ export function ClipSheet({
           </SavedView>
         ) : (
           // Phone: one column (form, transcript, player); with the transcript open, the form
-          // keeps the title and START / END only, and the lines take the room. Desktop (lg:, Chad 2026-12-12: "does
-          // it need to be that narrow?"): the form and the player on the left, the transcript
+          // keeps the title and START / END only, and the lines take the room.
+          // Desktop (lg:, Chad 2026-12-12: "does it need to be that narrow?"): the form and the player on the left, the transcript
           // the full height on the right. The grid places them; the DOM order stays the phone's.
           <div className={`flex-1 min-h-0 flex flex-col${lg('lg:grid lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] lg:grid-rows-[auto_auto_minmax(0,1fr)]')}`}>
             <div className={`px-4 flex flex-col ${linesView ? 'pt-2 gap-2' : 'pt-3 pb-1 gap-3'}${lg('lg:col-start-1 lg:row-start-1 lg:pb-2')}`}>
@@ -436,7 +438,8 @@ export function ClipSheet({
           when="publish"
           thing="clip"
           onClose={() => setChoice(false)}
-          onSignIn={() => { setChoice(false); setSignInOpen(true); }}
+          // Back to the form: what a signed-in save does (the name, Nostr) stands only there.
+          onSignIn={() => { setChoice(false); closeLines(); setSignInOpen(true); }}
           onNoNostr={async () => {
             await ensureGuestKey();
             setChoice(false);
@@ -526,6 +529,11 @@ function TranscriptPick({
     return q ? all.filter(({ c }) => c.text.toLowerCase().includes(q) || (c.speaker?.toLowerCase().includes(q) ?? false)) : all;
   }, [cues, q]);
   const startIdx = () => cues.findIndex((c, k) => cueEnd(cues, k) > start);
+  // A new search on the phone shows its first result, not the offset of the full list.
+  useLayoutEffect(() => {
+    if (view === 'open' && q && box.current) box.current.scrollTop = 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
   // Clearing the search brings back the line that was picked (else the clip's start).
   const searched = useRef(false);
   useEffect(() => {
@@ -555,17 +563,29 @@ function TranscriptPick({
     [cues, nowIdx, positionSec],
   );
   const [follow, setFollow] = useState(true);
-  const touchY = useRef<number | null>(null);
+  const touchAt = useRef<{ x: number; y: number } | null>(null);
+  /** The finger went up or down, not sideways and not just a shake. */
+  const scrolls = (e: React.TouchEvent) => {
+    const y = touchAt.current ? Math.abs(e.touches[0].clientY - touchAt.current.y) : 0;
+    return !!touchAt.current && y > SCROLL_SLOP && y > Math.abs(e.touches[0].clientX - touchAt.current.x);
+  };
+  const touchFrom = (e: React.TouchEvent) => { touchAt.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; };
   const heldUntil = useRef(0);
   const hold = () => { heldUntil.current = Date.now() + 4000; };
   useEffect(() => {
-    if (q || picked !== null || (!follow && !peek) || touchY.current !== null || Date.now() < heldUntil.current) return;
+    if (q || picked !== null || (!follow && !peek) || touchAt.current !== null || Date.now() < heldUntil.current) return;
     centre(nowIdx, scrollBehavior());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowIdx]);
   // Opens with the clip's start in view. A change of view keeps the place: the line that was
-  // tapped, else where the finger left the open list, else the line playing now.
-  const place = useRef(0);
+  // tapped, else where the finger left the open list, else the line playing now. The results
+  // of a search have a place of their own: they are another list.
+  const showButtons = (li: HTMLElement | null) => {
+    const under = box.current && li ? li.getBoundingClientRect().bottom - box.current.getBoundingClientRect().bottom : 0;
+    if (box.current && under > 0) box.current.scrollTop += under;
+  };
+  const place = useRef<number | null>(null);
+  const foundPlace = useRef(0);
   const shownAs = useRef<typeof view | null>(null);
   useLayoutEffect(() => {
     const first = shownAs.current === null;
@@ -574,8 +594,12 @@ function TranscriptPick({
     const ol = box.current;
     if (!ol || same) return;
     heldUntil.current = 0;
-    if (view === 'open' && picked === null && !q && !follow) ol.scrollTop = place.current;
-    else if (!q) centre(picked ?? (first ? startIdx() : nearIdx), 'auto');
+    if (view === 'open' && picked === null && q) ol.scrollTop = foundPlace.current;
+    else if (view === 'open' && picked === null && !follow && place.current !== null) ol.scrollTop = place.current;
+    else if (!q) {
+      centre(picked ?? (first ? startIdx() : nearIdx), 'auto');
+      if (picked !== null) showButtons(rowOf(picked));
+    }
     // The control that was pressed is gone: the list takes the focus, so Escape and Tab
     // still start inside the sheet. A list draws no ring.
     if (!first && (!document.activeElement || document.activeElement === document.body)) ol.focus({ preventScroll: true });
@@ -592,9 +616,9 @@ function TranscriptPick({
     const li = was && rowOf(was.i);
     if (!ol || !was || !li) return;
     ol.scrollTop += li.getBoundingClientRect().top - was.top;
-    const under = li.getBoundingClientRect().bottom - ol.getBoundingClientRect().bottom;
-    if (under > 0) ol.scrollTop += under;
+    showButtons(li);
   }, [picked]);
+  const wayBack = !peek && !follow && !q && picked === null;
   const press = (i: number) => {
     if (peek) { setQuery(''); onOpen(i); return; } // the words typed before could hide this line
     const li = rowOf(i);
@@ -603,15 +627,15 @@ function TranscriptPick({
   };
   return (
     <div
-      className={`flex-1 flex flex-col mt-2 border-t border-bone/10 lg:mt-0 lg:border-t-0 lg:border-l lg:col-start-2 lg:row-start-1 lg:row-span-3 ${peek ? 'min-h-24' : 'min-h-0'}`}
-      onTouchStart={peek ? (e) => { touchY.current = e.touches[0].clientY; } : undefined}
+      className={`flex-1 flex flex-col mt-2 border-t border-bone/10 lg:mt-0 lg:border-t-0 lg:border-l lg:col-start-2 lg:row-start-1 lg:row-span-3 ${peek ? 'min-h-12 overflow-hidden' : 'min-h-0'}`}
+      onTouchStart={peek ? touchFrom : undefined}
       onTouchMove={peek ? (e) => {
-        if (touchY.current === null || Math.abs(e.touches[0].clientY - touchY.current) <= SCROLL_SLOP) return;
-        touchY.current = null;
+        if (!scrolls(e)) return;
+        touchAt.current = null;
         onOpen(null);
       } : undefined}
-      onTouchEnd={peek ? () => { touchY.current = null; } : undefined}
-      onTouchCancel={peek ? () => { touchY.current = null; } : undefined}
+      onTouchEnd={peek ? () => { touchAt.current = null; } : undefined}
+      onTouchCancel={peek ? () => { touchAt.current = null; } : undefined}
       onWheel={peek ? () => onOpen(null) : undefined}
     >
       {view === 'column' && <p className="px-4 pt-3 text-[11px] uppercase tracking-widest text-muted">Transcript · tap a line</p>}
@@ -641,7 +665,7 @@ function TranscriptPick({
               placeholder="Search the transcript"
               aria-label="Search the transcript"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => { setQuery(e.target.value); foundPlace.current = 0; }}
               onKeyDown={(e) => {
                 if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); }
                 // The phone keyboard's own Search key puts it away: the results are here already.
@@ -659,16 +683,14 @@ function TranscriptPick({
         <ol
           ref={box}
           tabIndex={-1}
-          className={`flex-1 min-h-0 overscroll-contain [overflow-anchor:none] outline-none px-2 pt-2 pb-2 border-t border-bone/10 ${peek ? 'overflow-hidden' : 'overflow-y-auto'}`}
-          onTouchStart={peek ? undefined : (e) => { touchY.current = e.touches[0].clientY; hold(); }}
-          onTouchMove={peek ? undefined : (e) => {
-            if (touchY.current !== null && Math.abs(e.touches[0].clientY - touchY.current) > SCROLL_SLOP) setFollow(false);
-          }}
-          onTouchEnd={peek ? undefined : () => { touchY.current = null; hold(); }}
-          onTouchCancel={peek ? undefined : () => { touchY.current = null; hold(); }}
+          className={`flex-1 min-h-0 overscroll-contain [overflow-anchor:none] outline-none px-2 pt-2 border-t border-bone/10 ${peek ? 'overflow-hidden' : 'overflow-y-auto'} ${wayBack ? 'pb-16' : 'pb-2'}`}
+          onTouchStart={peek ? undefined : (e) => { touchFrom(e); hold(); }}
+          onTouchMove={peek ? undefined : (e) => { if (scrolls(e)) setFollow(false); }}
+          onTouchEnd={peek ? undefined : () => { touchAt.current = null; hold(); }}
+          onTouchCancel={peek ? undefined : () => { touchAt.current = null; hold(); }}
           onWheel={peek ? undefined : hold}
           onPointerDown={peek ? undefined : hold}
-          onScroll={view === 'open' ? (e) => { if (!q) place.current = e.currentTarget.scrollTop; } : undefined}
+          onScroll={view === 'open' ? (e) => { (q ? foundPlace : place).current = e.currentTarget.scrollTop; } : undefined}
           data-clip-transcript
         >
           {q && rows.length === 0 && <li className="px-2 py-3 text-sm text-muted">No line says “{query.trim()}”.</li>}
@@ -699,15 +721,15 @@ function TranscriptPick({
           })}
         </ol>
         {/* The way back to the line playing, only after a finger scrolled away from it. */}
-        {!peek && !follow && !q && picked === null && (
+        {wayBack && (
           <button
             type="button"
             className="btn-ghost bg-ink absolute bottom-2 right-3 min-h-11 !px-3 normal-case"
             onClick={() => { heldUntil.current = 0; setFollow(true); centre(nearIdx, scrollBehavior()); }}
-            aria-label={`Now ${clipTimeLabel(cues[nearIdx].startTime)}: back to the line playing`}
+            aria-label="Now: back to the line playing"
             data-clip-follow
           >
-            Now {clipTimeLabel(cues[nearIdx].startTime)}
+            Now
           </button>
         )}
       </div>
