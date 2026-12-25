@@ -160,6 +160,9 @@ export interface Podcast {
   itunesId?: number;      // Apple Podcasts ID — used by pod.link smart-links
   title: string;
   author?: string;
+  /** How many episodes or tracks Podcast Index counts in the feed. Display
+   *  only ("8 tracks", "single"); absent when PI gave none. */
+  episodeCount?: number;
   description?: string;
   /** RSS channel <image><url>. Often the publisher's preferred art but may
    *  404 when self-hosted on a since-broken domain. */
@@ -836,6 +839,13 @@ export interface LiveShow {
    * every other row.
    */
   alwaysOn?: boolean;
+  /** Its place in Chad's own list of stations (`OwnStation`, lib/live-stations.ts). Absent
+   *  on a row that only a feed gave. */
+  ownRank?: number;
+  /** The show's feed did not answer, so `value: null` is no claim that it names nobody. */
+  valueUnread?: true;
+  /** An entry of that list he pinned: first on the 24/7 tab, for every visitor. */
+  pinned?: true;
 }
 
 /**

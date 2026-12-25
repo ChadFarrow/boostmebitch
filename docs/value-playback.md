@@ -26,7 +26,9 @@ The park reached `main` only on 2026-12-11 (#888: the same gate, the switch stil
 drawn). The code below is unchanged and comes back with that variable;
 `RECEIPTS=1 npm run e2e:accountmenu` and `e2e:walletscreens` test it against such
 a dev server, and `npm run e2e:receiptspaused` drives a streaming settle in both
-builds.
+builds. **To fix before it comes back:** `start` is the start of the whole batch
+(`windowStartMs`, one value for all its buckets), so the receipt of a song paid
+with the name can have a `start` in time that was heard as Anonymous.
 
 **This app emits `3369` and `33369`** (when not parked). The ephemeral ticker `23369` is
 specified and not implemented; nothing here publishes or reads it.
