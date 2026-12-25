@@ -62,7 +62,7 @@ export function useAlbumCoverPlay(): (p: Podcast) => CoverPlay | null {
  */
 export function useCoverPlay(): {
   album: (p: Podcast) => CoverPlay | null;
-  track: (e: Episode) => CoverPlay | null;
+  track: (e: Episode, noun?: CoverPlay['noun']) => CoverPlay | null;
 } {
   const current = useApp((s) => s.current);
   const isPlaying = useApp((s) => s.isPlaying);
@@ -140,14 +140,14 @@ export function useCoverPlay(): {
         },
       };
     },
-    track: (e) => {
+    track: (e, noun = 'track') => {
       const { guid, feedId } = e;
       if (!guid || !feedId) return null;
       const key = `track:${epKey(e)}`;
       const held = (c: typeof current) => !!c && epKey(c.episode) === epKey(e);
       return {
         state: drawn(key, held(current)),
-        noun: 'track',
+        noun,
         onPress: () => void start(
           key, held(useApp.getState().current), { feedId }, (list) => list.find((x) => x.guid === guid),
         ),
