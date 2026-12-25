@@ -23,6 +23,7 @@ import { useColdStart } from './player/use-cold-start';
 import { useShowSpeed } from './player/use-show-speed';
 import { useMusicHold } from './player/use-music-hold';
 import { usePlayerHotkeys } from './player/use-player-hotkeys';
+import { useSilentVideo } from './player/use-silent-video';
 import { useSlowVideo } from './player/use-slow-video';
 import { useNextProbe } from './player/use-next-probe';
 import { useSignalWait } from './player/use-signal-wait';
@@ -253,6 +254,8 @@ const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
  *  about 23 characters on a phone; the bar shows it for a while, because that line belongs
  *  to the chapter and the show. */
 const SOUND_NOTES = {
+  silent: { mini: 'no video sound: audio', full: 'This video has no sound here: playing the audio' },
+  mute: { mini: 'no video sound', full: 'This video has no sound here' },
   slow: { mini: 'video too slow: audio', full: 'Video was too slow: playing the audio' },
   saver: { mini: 'data saver: audio', full: 'Data saver is on: playing the audio' },
   failed: { mini: "video didn't load", full: "Video didn't load: playing the downloaded audio" },
@@ -502,11 +505,17 @@ export function Player() {
   // Both are read by `soundInstead` too, below.
   const pictureAsked = useApp((s) => s.pictureAsked);
   useApp((s) => s.slowPictures);
+  const noSoundFiles = useApp((s) => s.noSoundFiles);
+  /** This browser cannot play the sound of the item's video. */
+  const videoIsMute = !!itemVideo && noSoundFiles.has(itemVideo.source);
   /** A press on 📺 Video that ended on the download's sound: the item, and the number of that
    *  failure, which is never used again: the next one is said again, also after another item. */
   const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
   const pictureFailures = useRef(0);
-  const soundWhy: keyof typeof SOUND_NOTES | null = !current || videoMode ? null
+  const soundWhy: keyof typeof SOUND_NOTES | null = !current ? null
+    // The picture that the listener asked for, or an item with no other file to go to.
+    : videoIsMute && (videoMode || soundUrl === itemVideo?.source) ? 'mute'
+    : videoMode ? null
     : noPicture?.key === itemKey ? 'failed' : soundInstead(current.episode);
   const soundNote = soundWhy && SOUND_NOTES[soundWhy];
   // It belongs to that press: coming back to the item later, nobody pressed Video.
@@ -1476,7 +1485,9 @@ export function Player() {
     // (`localFailedKey`); any other episode clears the mark.
     const localFailed = localFailedKey.current === epKey(episode);
     if (!localFailed) localFailedKey.current = null;
-    const localKey = isHlsUrl(episode.enclosureUrl) || localFailed ? null : downloadManager.localKeyFor(episode);
+    // A copy that is the VIDEO, in a browser that cannot play its sound: the audio file.
+    const muteCopy = videoIsMute && soundUrl !== episode.enclosureUrl && !downloadManager.holdsSound(episode);
+    const localKey = isHlsUrl(episode.enclosureUrl) || localFailed || muteCopy ? null : downloadManager.localKeyFor(episode);
     const url = soundUrl ?? episode.enclosureUrl;
     if (localKey === null) {
       attach(url);
@@ -1666,6 +1677,25 @@ export function Player() {
       logPlayback('video.sound', { why: `slow-${why}` });
       setAudioErr(null);
       useApp.getState().pictureTooSlow();
+    },
+  });
+
+  // A video whose sound this browser cannot play goes there too (./player/use-silent-video).
+  const asked = !!current && pictureAsked.has(epKey(current.episode));
+  // The other file is a way out only when it is not a video too (a main video with a second size).
+  const beside = !current || soundUrl === videoUrl || (mainFileIsVideo(current.episode) && soundUrl === current.episode.enclosureUrl) ? undefined : soundUrl;
+  useSilentVideo({
+    media: () => video.current,
+    url: current && videoUrl && !isHls && !isHlsUrl(videoUrl) && !['live', 'pending'].includes(current.episode.liveStatus ?? '')
+      && (!videoIsMute || (!asked && beside)) ? videoUrl : null,
+    soundUrl: beside,
+    onSilent: (toSound) => {
+      if (!videoUrl) return;
+      if (toSound && !asked) {
+        logPlayback('video.sound', { why: 'mute' });
+        setAudioErr(null);
+      }
+      useApp.getState().markNoSound(videoUrl, toSound && !asked);
     },
   });
 

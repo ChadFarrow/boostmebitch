@@ -150,6 +150,11 @@ interface AppState {
    *  This tab only. They get no Video button and start as sound. */
   soundOnlyFiles: ReadonlySet<string>;
   markSoundOnly: (url: string) => void;
+  /** Video files whose sound this browser cannot play, found by playing them
+   *  (components/player/use-silent-video.ts). This tab only. */
+  noSoundFiles: ReadonlySet<string>;
+  /** `toSound`: the current item goes to its audio file now. */
+  markNoSound: (url: string, toSound: boolean) => void;
 
   // A seek request for the CURRENT episode, consumed by <Player> (which owns the
   // audio element). The nonce lets the same target fire twice. Surfaces that
@@ -943,18 +948,23 @@ export function startsWithPicture(episode: Episode): boolean {
 }
 
 /**
- * Why the app plays this item as sound when nobody asked for that, or null: its picture was
- * too slow (`slowPictures`), or the browser's data saver is on. Only an item that has an
+ * Why the app plays this item as sound when nobody asked for that, or null: this browser
+ * cannot play the sound of its video (`noSoundFiles`, also of a copy on the device, but not
+ * with no network: that copy is then all there is), its picture
+ * was too slow (`slowPictures`), or the browser's data saver is on. Only an item that has an
  * audio file beside its video, never over a press on 📺 Video, and not one with a copy on the
  * device: its sound is the listener's own choice, and its picture costs no data. With the
  * downloads not read yet nothing is decided; `<Player>` asks again. The surfaces say it while
  * it holds.
  */
-export function soundInstead(episode: Episode): 'slow' | 'saver' | null {
-  const { goneFiles, pictureAsked, slowPictures } = useApp.getState();
+export function soundInstead(episode: Episode): 'silent' | 'slow' | 'saver' | null {
+  const { goneFiles, noSoundFiles, pictureAsked, slowPictures } = useApp.getState();
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
   if (!mainFileIsVideo(episode) || episodeSound(episode, goneFiles).source === episode.enclosureUrl) return null;
   const key = epKey(episode);
-  if (pictureAsked.has(key) || downloadManager.localKeyFor(episode) !== null) return null;
+  if (pictureAsked.has(key) || downloadManager.holdsSound(episode)) return null;
+  if (noSoundFiles.has(episodeVideo(episode)!.source)) return offline && downloadManager.localKeyFor(episode) !== null ? null : 'silent';
+  if (downloadManager.localKeyFor(episode) !== null) return null;
   return slowPictures.has(key) ? 'slow' : dataSaverOn() ? 'saver' : null;
 }
 
@@ -1306,6 +1316,11 @@ export const useApp = create<AppState>((set, get) => ({
   pictureTooSlow: () => set((s) => (s.current
     ? { videoMode: false, slowPictures: new Set(s.slowPictures).add(epKey(s.current.episode)) }
     : {})),
+  noSoundFiles: new Set<string>(),
+  markNoSound: (url, toSound) => set((s) => ({
+    noSoundFiles: s.noSoundFiles.has(url) ? s.noSoundFiles : new Set(s.noSoundFiles).add(url),
+    ...(toSound ? { videoMode: false } : {}),
+  })),
   soundOnlyFiles: new Set<string>(),
   markSoundOnly: (url) =>
     set((s) => (s.soundOnlyFiles.has(url) ? {} : { soundOnlyFiles: new Set(s.soundOnlyFiles).add(url) })),
