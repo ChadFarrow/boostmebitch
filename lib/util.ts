@@ -6727,12 +6727,26 @@ export function hiddenVideoStops(): boolean {
 }
 
 /**
- * Is this file a video? An `audio/…` or `video/…` type decides; with no type, or an
+ * A page of YouTube, by exact host or a subdomain of it. Podhome writes such links into
+ * `<podcast:alternateEnclosure type="video/mp4">`: of 40,700 random feeds (December 2026) 878
+ * used the tag, and 221 of those had no other video. It is a web page, and no element plays it.
+ */
+export function isYoutubePage(url: string | null | undefined): boolean {
+  try {
+    return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)\.?$/i.test(new URL(url ?? '').hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is this file a video? A page of YouTube is not, whatever its type says. An `audio/…` or `video/…` type decides; with no type, or an
  * unhelpful one, the file name does. `isVideoEnclosure` (lib/downloads/download-rules.ts)
  * is the same rule in a file that may import nothing: `check:mainvideo` holds the two
- * together. An HLS manifest is not answered here (`isHlsUrl`).
+ * together, but for YouTube: there "a video" only keeps a row out of a playlist's download. An HLS manifest is not answered here (`isHlsUrl`).
  */
 export function isVideoFile(url: string | null | undefined, type?: string | null): boolean {
+  if (isYoutubePage(url)) return false;
   const t = (type ?? '').trim().toLowerCase();
   if (t.startsWith('audio/')) return false;
   if (t.startsWith('video/')) return true;
@@ -6750,7 +6764,7 @@ export function isVideoFile(url: string | null | undefined, type?: string | null
 // for some video feeds), and an untyped `.m3u8` source. Excludes anything
 // explicitly tagged `audio/…`.
 function isVideoAlternate(a: AlternateEnclosure): boolean {
-  if (!a.source) return false;
+  if (!a.source || isYoutubePage(a.source)) return false;
   const t = a.type?.trim().toLowerCase() ?? '';
   if (/^(audio|image|text)\//.test(t)) return false;
   return t.includes('mpegurl') || isHlsUrl(a.source) || isVideoFile(a.source, t);
@@ -6825,9 +6839,14 @@ export function soundAlternates(alternates: readonly AlternateEnclosure[] | unde
   return (alternates ?? []).filter((a) => {
     const type = a.type?.trim().toLowerCase() ?? '';
     const rel = a.rel?.trim().toLowerCase();
-    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source)
+    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source) && !isYoutubePage(a.source)
       && /^https?:\/\//i.test(a.source) && (!rel || rel === 'default');
   });
+}
+
+/** Is the main file one whose SOUND may be another file: a video, or a page of YouTube? */
+export function soundMayDiffer(ep: Pick<Episode, 'enclosureUrl' | 'enclosureType' | 'liveStatus'>): boolean {
+  return mainFileIsVideo(ep) || isYoutubePage(ep.enclosureUrl);
 }
 
 /**
@@ -6851,7 +6870,7 @@ export function episodeSound(
   canPlay: (type: string) => boolean = canPlaySound,
 ): AlternateEnclosure {
   const main = { source: ep.enclosureUrl, type: ep.enclosureType, length: ep.enclosureLength };
-  if (!ep.alternateEnclosures?.length || !mainFileIsVideo(ep)) return main;
+  if (!ep.alternateEnclosures?.length || !soundMayDiffer(ep)) return main;
   const files = soundAlternates(ep.alternateEnclosures).filter((a) => !gone?.has(a.source) && canPlay(a.type!));
   const rank = (a: AlternateEnclosure) => (!a.bitrate ? 0 : a.bitrate > SOUND_BITRATE_MAX ? -1 : a.bitrate);
   const best = (list: AlternateEnclosure[]) => list.find((a) => a.default) ?? [...list].sort((a, b) => rank(b) - rank(a))[0];
