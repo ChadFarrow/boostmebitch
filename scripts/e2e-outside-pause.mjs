@@ -443,6 +443,8 @@ if (section(8, 'A video on an iPhone')) {
     t.ok('it plays on the <video>', await untilSounds(15000, VI), await log());
   };
   await openVideo();
+  // A phone that refuses to start the hidden <video> again (one that allows it: `e2e:bgvideo`, 9).
+  await js(`(${VI}.play = function () { return document.visibilityState === 'hidden' ? Promise.reject(new DOMException('no press', 'NotAllowedError')) : HTMLMediaElement.prototype.play.call(this); }, 1)`);
   // WebKit pauses a <video> that leaves the screen, and may do it before the page hears of it.
   await js(`(HTMLMediaElement.prototype.pause.call(${VI}), 1)`);
   await wait(100);

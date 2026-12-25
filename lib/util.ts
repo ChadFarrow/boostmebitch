@@ -6738,8 +6738,9 @@ export function canPlayNativeHlsAudio(): boolean {
  * Is a hidden `<video>` stopped here: iOS and iPadOS (`backgroundPausesVideo`), and
  * Android, where Chromium suspends a hidden `<video>` with sound until the listener
  * starts it from the notification (docs/ui.md, "Start depth and the rebuffer hold").
- * `<Player>` moves the item to the `<audio>` there when the app leaves the screen, and
- * starts nothing on a hidden `<video>`. Not a desktop browser: it plays on.
+ * When the app leaves the screen, `<Player>` starts the same `<video>` again on iOS
+ * (`playHidden`), and else moves the item to the `<audio>`. Another item never starts on a
+ * hidden `<video>`. Not a desktop browser: it plays on.
  */
 export function hiddenVideoStops(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -6918,11 +6919,9 @@ export function episodeIsGone(
 }
 
 // Picture-in-Picture across the two web APIs: the standard `requestPictureInPicture`
-// (Android Chrome, desktop Chrome/Edge/Firefox/Safari) and WebKit's
-// `webkitSetPresentationMode` (iOS Safari, which doesn't implement the standard
-// one). Only matters for the HLS <video> path — the native <audio> the rest of
-// the app uses can't go into PiP. PiP also keeps a stream's audio playing while
-// the app is backgrounded on mobile, so it doubles as background audio for video.
+// (Chrome, Edge) and WebKit's `webkitSetPresentationMode` (Safari, iPhone and Mac).
+// Only for a picture on the <video>: the <audio> has none. A video there keeps playing with
+// the app in the background.
 type WebkitVideo = HTMLVideoElement & {
   webkitSupportsPresentationMode?: (mode: string) => boolean;
   webkitSetPresentationMode?: (mode: string) => void;
@@ -6936,44 +6935,49 @@ export function inPictureInPicture(el: HTMLVideoElement): boolean {
   return (el as WebkitVideo).webkitPresentationMode === 'picture-in-picture';
 }
 
+/**
+ * Which API really opens picture-in-picture for `el` now; null: none does, so no button.
+ *
+ * WEBKIT'S OWN ANSWER FIRST, where the element has it. In an iPhone Home Screen app
+ * `document.pictureInPictureEnabled` is true and `requestPictureInPicture()` rejects with
+ * NotSupportedError (WebKit bugs 280627 and 303885, both open on 2026-12-25);
+ * `webkitSupportsPresentationMode` is false there and true in Safari. So this asks for the
+ * ability and never for "an installed app": the button comes back by itself with Apple's fix.
+ * That call is also false until the file's picture is known, so ask again when it is.
+ */
+function pipApi(el: HTMLVideoElement | null): 'webkit' | 'standard' | null {
+  if (!el || typeof document === 'undefined') return null;
+  const w = el as WebkitVideo;
+  if (typeof w.webkitSupportsPresentationMode === 'function') {
+    return w.webkitSupportsPresentationMode('picture-in-picture') ? 'webkit' : null;
+  }
+  return document.pictureInPictureEnabled && !el.disablePictureInPicture ? 'standard' : null;
+}
+
 export function pipSupported(el: HTMLVideoElement | null): boolean {
-  if (!el || typeof document === 'undefined') return false;
-  if (document.pictureInPictureEnabled && !el.disablePictureInPicture) return true;
-  const w = el as WebkitVideo;
-  return (
-    typeof w.webkitSupportsPresentationMode === 'function' &&
-    w.webkitSupportsPresentationMode('picture-in-picture')
-  );
+  return pipApi(el) !== null;
 }
 
-// Toggle PiP for the given <video>. Prefers the standard API, falls back to
-// WebKit. Swallows errors (a missing user gesture / not-allowed throws and is
-// not worth surfacing).
-export async function togglePip(el: HTMLVideoElement | null): Promise<void> {
-  if (!el || typeof document === 'undefined') return;
-  if (document.pictureInPictureEnabled && !el.disablePictureInPicture) {
-    try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else await el.requestPictureInPicture();
-    } catch { /* user gesture / not-allowed — silent */ }
-    return;
-  }
-  const w = el as WebkitVideo;
-  if (typeof w.webkitSetPresentationMode === 'function') {
-    try {
-      w.webkitSetPresentationMode(
-        w.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture',
-      );
-    } catch { /* silent */ }
+/** Into picture-in-picture, or out of it. Answers the name of the error when the browser
+ *  refuses; null when it did it. */
+export async function togglePip(el: HTMLVideoElement | null): Promise<string | null> {
+  const api = pipApi(el);
+  if (!el || !api) return 'none';
+  try {
+    if (api === 'webkit') {
+      (el as WebkitVideo).webkitSetPresentationMode?.(inPictureInPicture(el) ? 'inline' : 'picture-in-picture');
+    } else if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await el.requestPictureInPicture();
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.name : 'error';
   }
 }
 
-// Whether WE need to draw a PiP button over a large <video>. Chrome and Firefox
-// paint their OWN Picture-in-Picture control on hover over any sizeable video —
-// both implement the standard API, and both paint that overlay whether or not
-// the element carries `controls` — so our button lands as a second, identical
-// icon in the same corner. Safari (desktop and iOS) implements only
-// webkitSetPresentationMode and paints nothing without `controls`, so there the
+// Whether WE need to draw a PiP button over a large <video>. Desktop Chrome and Firefox
+// paint their OWN Picture-in-Picture control on hover over any sizeable video, with or
+// without `controls`, so ours lands as a second, identical icon in the same corner. Safari
+// paints nothing without `controls`, and a touch screen (Android) has no hover: there the
 // button is the only way in.
 //
 // `disablepictureinpicture` would suppress the browser's overlay, but it also
@@ -6983,13 +6987,8 @@ export async function togglePip(el: HTMLVideoElement | null): Promise<void> {
 // below the size at which browsers paint their overlay, so it keeps using
 // `pipSupported`.
 export function pipNeedsOwnButton(el: HTMLVideoElement | null): boolean {
-  if (!el || typeof document === 'undefined') return false;
-  if (document.pictureInPictureEnabled && !el.disablePictureInPicture) return false;
-  const w = el as WebkitVideo;
-  return (
-    typeof w.webkitSupportsPresentationMode === 'function' &&
-    w.webkitSupportsPresentationMode('picture-in-picture')
-  );
+  const api = pipApi(el);
+  return api === 'webkit' || (api === 'standard' && !window.matchMedia('(hover: hover)').matches);
 }
 
 // Native fullscreen for the video stage. Two APIs again: the standard
