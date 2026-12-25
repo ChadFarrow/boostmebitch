@@ -202,6 +202,8 @@ export {
   type NwcBackupHead,
 } from './wallet-backup';
 
+export { nowSyncState, removeNowPlaying, setNowSync, testSigner, type NowSyncState } from './now-playing';
+
 export {
   hydrateSettings,
   removeSettingsFromNostr,

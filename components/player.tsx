@@ -43,6 +43,7 @@ import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-ar
 import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
+import { noteHeard, startNowSync } from '@/lib/now-sync-run';
 import { isLikelyIOS } from '@/lib/nostr';
 import type { Episode, Podcast } from '@/lib/types';
 import { logPlayback, playbackItemId, startPlaybackLog, watchMediaElement } from '@/lib/playback-log';
@@ -2408,7 +2409,7 @@ export function Player() {
   useClipStop({ audio, video, isVideoRef });
   // Another app takes the audio, a call, headphones out: the store says paused too.
   useOutsidePause({ audio, video, isVideoRef, isHeld: (el) => liveHold.current?.el === el });
-  useResumePosition({ audio, video, isVideoRef, sourced });
+  useResumePosition({ audio, video, isVideoRef, sourced, onPlace: noteHeard });
 
   // Plays each podcast at the speed last chosen for it. Subscribes before the
   // reveal effect below sets `current`. See ./player/use-show-speed.
@@ -2445,6 +2446,8 @@ export function Player() {
   // ./player/use-cold-start.
   useNowPlaying();
   useColdStart(LOAD_SEARCH, () => (isVideoRef.current ? video.current : audio.current));
+  // Last: it may put a newer item of another device over what the start showed (alpha only).
+  useEffect(() => startNowSync(LOAD_SEARCH), []);
 
   if (!current) return null;
   const { episode, podcast } = current;
@@ -2926,6 +2929,9 @@ export function Player() {
     // `advancedEarly`. Its position must not land on the next item.
     if (advancedEarly.current) return;
     const t = el.currentTime;
+    // A paused item was replaced by another one: the element says 0 once for its new source,
+    // which waits at its start place for ▶ (`armStartSeek`). The bar said 0:00 then.
+    if (t === 0 && el.paused && (isVideoRef.current ? startSeekV : startSeekA).current?.target()) return;
     // An element that loads again after a lost signal is not at its place yet.
     if (signal.onTime(el)) return;
     // PUT IT BACK. A large jump BACKWARDS that no control asked for is

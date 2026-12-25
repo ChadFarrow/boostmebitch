@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useState, useSyncExternalStore } from 'react';
-import { hydrateMutes, hydrateSettings, listDecryptDefault, listDecryptOnLoadOk, type NostrIdentity } from './nostr';
+import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
+import { hydrateMutes, hydrateSettings, listDecryptDefault, listDecryptOnLoadOk, nowSyncState, setNowSync, testSigner, type NostrIdentity, type NowSyncState } from './nostr';
 import { storage, subscribeNostrSettings, type NostrSyncId } from './storage';
 
 // The switches of "Nostr settings" that decide what the app reads and sends BY ITSELF, live.
@@ -43,4 +43,29 @@ export function useListUnlock(npub: string):
     setLost(storage.listUnlock.set(npub, v) ? null : npub);
   }, [npub]);
   return { on, asked, set, thisVisitOnly: lost !== null && lost === npub };
+}
+
+/**
+ * "Keep my place on my other devices" (alpha only). It comes on only after the signer
+ * answered by itself (`testSigner`): `said` is what that test found. A press during the test
+ * stops it.
+ */
+export function useNowSync(identity: NostrIdentity):
+  { state: NowSyncState; said: 'testing' | 'asks' | 'no' | null; press: () => void; thisVisitOnly: boolean } {
+  const { npub } = identity;
+  const state = useSyncExternalStore(subscribeNostrSettings, () => nowSyncState(npub), () => 'off' as const);
+  const [said, setSaid] = useState<'testing' | 'asks' | 'no' | null>(null);
+  const [lost, setLost] = useState(false);
+  const test = useRef(0);
+  const press = () => {
+    const id = ++test.current;
+    if (said === 'testing' || state === 'on') { setSaid(null); setNowSync(npub, false); return; }
+    setSaid('testing');
+    void testSigner(identity).then((r) => {
+      if (id !== test.current || storage.npub.get() !== npub) return;
+      setSaid(r === 'ok' ? null : r);
+      if (r === 'ok') setLost(!setNowSync(npub, true));
+    });
+  };
+  return { state, said, press, thisVisitOnly: lost };
 }

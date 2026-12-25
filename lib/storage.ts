@@ -16,6 +16,7 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 // value import from it here cannot close a cycle.
 import { capDismissed, EARLIER_CAP, FAV_NEW_CAP, packEarlierRow, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
+import type { Heard, HeardHere } from './now-sync';
 // An import-free leaf (`check:stream` runs it under plain Node).
 import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
@@ -131,6 +132,8 @@ export type SyncedSettingsField = 'railPref' | 'favPrivacy';
 /** A change of one field that has not gone out: when (unix seconds), and the value before it. */
 export interface WaitingSetting { at: number; was: string | null }
 export type WaitingSettings = Partial<Record<SyncedSettingsField, WaitingSetting>>;
+/** One version of the now-playing note (`storage.nowCopy`): the event, and what it says. */
+export interface NowCopy extends Heard { id: string; created_at: number }
 /** One version of the synced app settings: the event, and what it says (`storage.settingsCopy`). */
 export interface SettingsCopy { id: string; created_at: number; railPref?: RailPref; favPrivacy?: FavoritesPrivacy }
 
@@ -151,6 +154,9 @@ const KEYS = {
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
   nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
+  nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). Removed at sign-out.
+  heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Written on alpha only. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -2022,6 +2028,42 @@ export const storage = {
     },
   },
   /**
+   * "Keep my place on my other devices" (alpha only; lib/nostr/now-playing.ts reads it).
+   * The raw value: see `nowSyncPrefix`. Null = off.
+   */
+  nowSync: {
+    get: (npub: string): string | null => safeGet(`${KEYS.nowSyncPrefix}:${npub}`),
+    /** Returns whether it reached disk. Null turns it off. */
+    set: (npub: string, v: string | null): boolean => {
+      const key = `${KEYS.nowSyncPrefix}:${npub}`;
+      const landed = v === null ? (safeRemove(key), true) : safeSet(key, v);
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** The newest now-playing note that this device sent or opened. */
+  nowCopy: {
+    get: (npub: string): NowCopy | null => {
+      try {
+        const v = JSON.parse(safeGet(`${KEYS.nowCopyPrefix}:${npub}`) ?? 'null') as NowCopy | null;
+        return typeof v?.id === 'string' && typeof v.created_at === 'number' && typeof v.at === 'number' && typeof v.item === 'string' ? v : null;
+      } catch { return null; }
+    },
+    set: (npub: string, copy: NowCopy): boolean => safeSet(`${KEYS.nowCopyPrefix}:${npub}`, JSON.stringify(copy)),
+    clear: (npub: string) => safeRemove(`${KEYS.nowCopyPrefix}:${npub}`),
+  },
+  /** What somebody last listened to on this device (`HeardHere`). */
+  heard: {
+    get: (): HeardHere | null => {
+      try {
+        const v = JSON.parse(safeGet(KEYS.heard) ?? 'null') as HeardHere | null;
+        return typeof v?.at === 'number' && typeof v.t === 'number' && typeof v.item === 'string' ? v : null;
+      } catch { return null; }
+    },
+    set: (v: HeardHere): boolean => safeSet(KEYS.heard, JSON.stringify(v)),
+    clear: () => safeRemove(KEYS.heard),
+  },
+  /**
    * The app-settings fields this account changed here that no relay has yet. Written BEFORE
    * the publish and removed after a relay accepted it (lib/nostr/settings-backup.ts), so a
    * refusal, a reload or "App settings" off loses nothing. A field goes out after a read of
@@ -2912,6 +2954,8 @@ export const storage = {
       }
     },
     set: (v: QueueItem): boolean => safeSet(KEYS.nowPlaying, JSON.stringify(v)),
+    /** Sign-out on alpha only, with a synced item (`forgetSyncedItem`). */
+    clear: () => safeRemove(KEYS.nowPlaying),
   },
 
   /**

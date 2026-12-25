@@ -1,13 +1,14 @@
 'use client';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
-import { listDecryptDefault, removeSettingsFromNostr, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
+import { listDecryptDefault, nowSyncState, removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
 import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { sparkAvailable } from '@/lib/v4v/spark';
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
 import { useNostrSend } from '@/lib/use-nostr-send';
-import { useListUnlock, useNostrSync } from '@/lib/use-nostr-sync';
+import { useListUnlock, useNostrSync, useNowSync } from '@/lib/use-nostr-sync';
+import { IS_ALPHA } from '@/lib/beta';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
 import { ScissorsIcon } from '../icons';
@@ -52,6 +53,7 @@ export function nostrSettingsSummary(identity: NostrIdentity): string {
     ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => onOff(x.label.toLowerCase(), maySendToNostr(x.id, npub))),
     onOff('mutes', storage.nostrSync.on('mutes', npub)),
     onOff('settings', storage.nostrSync.on('settings', npub)),
+    ...(IS_ALPHA ? [onOff('my place', nowSyncState(npub) === 'on')] : []),
     ...(sparkAvailable() ? [onOff('wallet backup', storage.nostrSync.on('spark', npub))] : []),
   ].join(' · ');
 }
@@ -179,21 +181,27 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
         visitOnly={visitOnly}
         dflt="on"
       />
-      {!on && <RemoveSettings identity={identity} />}
+      {!on && (
+        <RemoveCopy
+          id="settings"
+          remove={() => removeSettingsFromNostr(identity)}
+          after="Turning this on again sends one new copy. Another device with this switch on can send one too."
+        />
+      )}
     </>
   );
 }
 
 /**
- * REMOVE FROM NOSTR, only while the switch is off: with it on, the next change sends a new
+ * REMOVE FROM NOSTR, for App settings and for the now-playing note, only while the switch is off: with it on, the next change sends a new
  * copy. The signer is asked by this press alone, and a no or a silence ends in a line here.
  */
-function RemoveSettings({ identity }: { identity: NostrIdentity }) {
+function RemoveCopy({ id, remove: removeIt, after }: { id: 'settings' | 'now'; remove: () => Promise<unknown>; after: string }) {
   const [state, setState] = useState<'idle' | 'busy' | 'removed' | 'none' | 'failed'>('idle');
   async function remove() {
     setState('busy');
     try {
-      setState((await removeSettingsFromNostr(identity)) ? 'removed' : 'none');
+      setState((await removeIt()) ? 'removed' : 'none');
     } catch {
       setState('failed');
     }
@@ -201,12 +209,12 @@ function RemoveSettings({ identity }: { identity: NostrIdentity }) {
   const said = {
     idle: 'Replaces the copy on Nostr with an empty one.',
     busy: 'Your signer may ask you to approve this.',
-    removed: 'Removed: the copy on Nostr is empty now. Turning this on again sends one new copy. Another device with this switch on can send one too.',
+    removed: `Removed: the copy on Nostr is empty now. ${after}`,
     none: 'There is no copy on Nostr.',
     failed: 'Not removed: your signer or your relays did not accept it.',
   }[state];
   return (
-    <div className="pl-7 py-2 border-b border-bone/15" data-settings-remove={state}>
+    <div className="pl-7 py-2 border-b border-bone/15" {...{ [`data-${id}-remove`]: state }}>
       {state !== 'removed' && state !== 'none' && (
         <button type="button" onClick={() => void remove()} disabled={state === 'busy'} className="btn-ghost text-[11px] py-1 px-2 min-h-6">
           {state === 'busy' ? 'REMOVING…' : 'REMOVE FROM NOSTR'}
@@ -214,6 +222,48 @@ function RemoveSettings({ identity }: { identity: NostrIdentity }) {
       )}
       <p role="status" className={`text-[11px] ${state === 'failed' ? 'text-nostr' : 'text-muted'} ${state === 'removed' || state === 'none' ? '' : 'mt-1'}`}>{said}</p>
     </div>
+  );
+}
+
+/** "Keep my place on my other devices" (alpha only, `lib/now-sync-run.ts`). */
+function NowSyncRow({ identity }: { identity: NostrIdentity }) {
+  const { state, said, press, thisVisitOnly } = useNowSync(identity);
+  const label = 'Keep my place on my other devices';
+  if (state === 'cannot') {
+    return (
+      <MenuRowFrame
+        id="sync-now"
+        data={{ 'data-now-sync': 'cannot' }}
+        glyph="⏯"
+        label={label}
+        value="Not with Amber: it would open again and again while you listen."
+        note="Default: off"
+      />
+    );
+  }
+  const on = state === 'on';
+  const why = said === 'testing' ? 'Testing your signer. If it asks, approve it, and choose “always” if you can.'
+    : said === 'asks' ? 'Still off: your signer asks you each time. This works only with a signer that answers by itself.'
+      : said === 'no' ? 'Still off: your signer said no, or did not answer.'
+        : state === 'stopped' ? 'Stopped: your signer no longer answers by itself. Turn this on to test it again.' : null;
+  const what = 'a private note says what you are listening to and where you are in it. Only you can read it.';
+  return (
+    <>
+      <SwitchRow
+        id="sync-now"
+        data={{ 'data-now-sync': said ?? state }}
+        glyph="⏯"
+        label={label}
+        on={on || said === 'testing'}
+        onChange={press}
+        text={why ?? (on ? `On: while you listen, ${what} Your other devices need this switch too.` : `Off. When it is on, ${what} Your other devices need this switch too.`)}
+        visitOnly={on && thisVisitOnly}
+        dflt="off"
+      />
+      {!on && said !== 'testing' && (
+        <RemoveCopy id="now" remove={() => removeNowPlaying(identity)} after="Another device with this switch on sends a new one when you listen there." />
+      )}
+    </>
   );
 }
 
@@ -289,6 +339,7 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
       ...sendTypes.filter((x) => maySendToNostr(x.id, npub)).map((x) => storage.nostrSend.set(x.id, npub, false)),
       ...(['mutes', 'settings', 'spark'] as const).filter((id) => !storage.nostrSync.on(id, npub)).map((id) => storage.nostrSync.set(id, npub, true)),
     ];
+    if (IS_ALPHA) setNowSync(npub, false);
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the App settings row says what to do instead.
@@ -353,6 +404,7 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
       <Group title="Private backups — encrypted, only you can read them">
         <Rows>
           <AppSettingsRow identity={identity} />
+          {IS_ALPHA && <NowSyncRow key={`now:${npub}:${reset?.n ?? 0}`} identity={identity} />}
           {/* Not in the iOS app, which has no Spark wallet. */}
           {sparkAvailable() && (
             <SparkBackupSwitch key={`${npub}:${reset?.n ?? 0}`} identity={identity} place="menu" />

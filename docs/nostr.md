@@ -2559,6 +2559,8 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
 
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
+| ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
+| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
 
@@ -2634,6 +2636,81 @@ and "ask me again instead" under Keys & private lists is the same value.
 a refused boost note). A refusal is asked once: the remote signer's "approval pending" wait
 (`withApprovalWait`) repeats one request inside `BUNKER_APPROVAL_BUDGET_MS`, with its STOP WAITING
 banner, and a refusal it reads as final ends at once.
+
+### Now playing on another device (ALPHA ONLY)
+
+Chad, 2026-12-25: *"I was listening to Homegrown Hits on my phone in the car, and I hit pause, and now
+I'm at my Mac Mini, and it would be cool to go to boostmebitch.com and pick back up on that. Not sync
+across all episodes or whatever, just sync what you're currently listening to."* Part of #471. One item
+and its place, no list, no history, no PLAYED marks. No button and no "Continue" window: the player bar
+holds the item, PAUSED, as after a reload. The switch is "Keep my place on my other devices" on "Nostr
+settings", per account and per device, **off until it is turned on**. Everything is behind `IS_ALPHA`
+(`lib/beta.ts`): on beta and the main site nothing shows, reads, writes or signs.
+
+`lib/now-sync.ts` holds the rules (pure, `check:nowsync`), `lib/nostr/now-playing.ts` the note and the
+signer, `lib/now-sync-run.ts` the part beside the player. `e2e:nowsync` runs two devices of one account.
+
+**The note.** Kind 30078, d `boostmebitch:now-playing` at the user's pubkey (not per brand, as the
+settings backup), content NIP-44 to the person's own key:
+`{ v: 1, feed, item, t, d, at, app, end? }`: the feed guid, the item guid, the place and the length in
+seconds, when it was listened to (unix seconds), the app, and `end` for an item that played to its end
+with nothing after it. **The two guids name the item and nothing else does**: title, art, audio address
+and value block come from the feed on the device that reads, never from the note. NIP-78 kinds are not
+for exchange between apps, so this one stays ours for the test. The fields are ones every Podcasting 2.0
+app knows, so they can move to a shared kind once PC20-Nostr has a spec for it.
+
+**Which device is newer: the time of the last LISTENING.**
+- `bmb:heard` is what this device played last (5 s of real playback, a clip does not count). Opening the
+  app, a restore and a take-over write no listening and send nothing. After a take-over the record is the
+  other device's, with ITS time.
+- **Never "further on wins".** A person who went back on purpose listened later, so the earlier place
+  wins, and `takePosition` writes it past the rewind guard of `lib/resume-position.ts`: that guard is
+  about a playhead that nobody moved.
+- **The event's `created_at` IS the time of the listening**, so a relay refuses an older place by itself
+  (NIP-01), also from a device that was offline for a day.
+- A time more than 10 minutes ahead is a wrong clock: it is ignored, and nothing is sent over it, because
+  only a date still further ahead would replace it.
+- Before a late send, or the first one of a visit, the app reads the relays. **No good answer is not
+  "nothing there"**: then it keeps what it has and sends nothing.
+
+**When it writes.** A phone can freeze the page right after a pause on the lock screen, and a remote
+signer needs two round trips. So it also writes while it plays: one note in 2 minutes (#523), about 30
+an hour, 60 requests to the signer. Two minutes is then the most that a person hears again. A pause, a page
+that hides, and an item 30 s after the last note write at once. A note that failed goes out when the app
+is in front again, if nothing newer is there.
+
+**When it reads.** At the start, after the device's own item is on screen, and when the app comes to
+the front. It takes the item over only while nothing plays, no window is open, and the person has not
+touched the player since the read began. The same item on both devices moves only its place. The old
+item keeps its own place in `bmb:resume`. A note that this device sent or opened (`bmb:now_copy`), or that is
+older than its own listening, is not opened: a return with nothing new costs the signer nothing.
+
+**Which signer.** The switch is the person's yes for this one event, so `testSigner` runs when it is
+pressed: the three requests two times, the first with time for a person to approve, the second faster
+than a person can. Nothing is published. A signer that passes may work with nobody there; afterwards each request goes out
+ONCE (`askSignerOnce`: no re-issue on "not yet", no approval banner) with a limit of 10 s for a remote
+signer. Two failures in a row stop the switch and its row says so. A failure counts only when a relay
+answers and a remote signer still answers a `ping`: no network is not a no.
+
+| Signer | What it gets |
+|---|---|
+| Remote signer (NIP-46) that approves by itself | works |
+| Remote signer that asks each time | stays off, with one line that says why |
+| Amber over NIP-55 | no switch: it would open as an app each time |
+| Browser extension (Sidecar) | works when it is set to allow; else as "asks each time" |
+| The key this app keeps | works, nobody is asked |
+
+**What is not synced:** a live show, and a feed that Podcast Index does not know by its guid, whose address can be
+private. Such an item still counts as this device's listening, so an older note does not push it out. A
+song comes back alone and at 0:00 (docs/ui.md, "A resume keeps the list"), and this device's own list
+for it stays.
+
+**Streaming sats stay on the device where the listening was.** A take-over changes a paused item, as a
+reload does, and the payment code is not touched (`check:nowsync` refuses an import of it here).
+
+**Sign-out and another account** (`forgetSyncedItem`, beside `forgetPlayList`): the records go, and with
+the switch on the item leaves the player and the disk too. An item that still plays goes on, but its
+listening is written for nobody (`heardForeign`).
 
 ## Site Nostr identity (boost notes for signed-out users)
 

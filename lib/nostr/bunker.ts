@@ -1090,6 +1090,21 @@ function waitBeforeReissue(ms: number, generation: number): Promise<void> {
   });
 }
 
+let askingOnce = false;
+
+/**
+ * Run `ask` so that a request it makes goes to the signer ONCE: no re-issue after a "not
+ * yet", and no "waiting for your approval" banner. For the one thing this app asks for with
+ * nobody at the screen, the now-playing note (`lib/nostr/now-playing.ts`): there a "not yet"
+ * means that the signer asks its person each time, and then the app must stop asking.
+ *
+ * It covers what `ask` calls before its first `await`, so hand it one signer call.
+ */
+export function askSignerOnce<T>(ask: () => Promise<T>): Promise<T> {
+  askingOnce = true;
+  try { return ask(); } finally { askingOnce = false; }
+}
+
 /**
  * Re-issue a request the signer has QUEUED for the user's approval.
  *
@@ -1143,6 +1158,7 @@ async function withApprovalWait<T>(
   label: string,
   opts: BunkerCallOpts = {},
 ): Promise<T> {
+  if (askingOnce) return trackBunkerCall(issue, label, opts);
   const generation = approvalGeneration;
   const token = Symbol(label);
   const started = Date.now();
