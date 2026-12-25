@@ -2842,7 +2842,7 @@ What was measured on the relays that day, over six days of podcast-tagged kind:1
 An announcement is absorbed only when ALL of these hold, and each was a way to hide a second, real boost (`check:echo` replays every one against the sender-only `naive()`):
 
 - **Its `sender` names the author of a note in the same list, and that note names no other sender itself.** A `sender` naming the note's OWN author is not an echo, and an announcement is never the anchor for another announcement (one exception, below: the listed accounts).
-- **They share a `podcast:item:guid`.** When NEITHER note has one (a boost to a whole show, since 2026-12-25), the same show and one known, equal amount do. One side with an episode and one without never match.
+- **They share a `podcast:item:guid`** (a listed account's note may leave a guid out, but it may not name another song). When NEITHER note has one (a boost to a whole show, since 2026-12-25), the same show and one known, equal amount do. One side with an episode and one without never match.
 - **They are within `ECHO_WINDOW_SEC` (600 s) of each other, in either order.**
 - **Their amounts do not DISAGREE — "unknown" is not disagreement.** A Fountain note has no `amount` tag and adopts one from its quoted kind:9735 only at the quoted-event stage, so at the first paint it is `null`; requiring equality there would show the bot's card until the enrichment pass removed it. Two KNOWN, different amounts are two payments: measured, ChadF's 333-sat note on Homegrown Hits 153 and an MSP 2.0 announcement naming ChadF for 25 sats on the same episode 349 s later.
 - **One sender note absorbs at most ONE announcement per bot: the one with its message (the listed accounts below), else the nearest in time.** Somebody who boosts a track twice in ten minutes from an app that posts no note the second time gets two announcements and one note; absorbing both takes a payment off the feed. Two DIFFERENT bots announcing the one boost are both absorbed.
@@ -2858,8 +2858,11 @@ An announcement is absorbed only when ALL of these hold, and each was a way to h
 **The rule, for every show (Chad, 2026-12-25). One boost is one card, and this one stays:**
 
 1. the note the listener signed;
-2. else the note of the website or the show where the boost was made (the bot of YATA, the bot of Local Bitcoiners, OnlyBoosts, our own two sites for a signed-out boost);
-3. else ONE bot's note.
+2. else the note of the show's own bot (YATA, Local Bitcoiners);
+3. else ONE bot's note;
+4. else the note of the website where a visitor with no account boosted (OnlyBoosts, our own two sites).
+
+**Why the websites stand last** (review of #1060; Chad's first order had them second). A website signs what a visitor with no account typed; a bot's note tells of a boost that its node received. So the bot's record goes first. `open: true` marks a website: its note never stands for another account's, and it joins one boost, after all others, so it never links two notes.
 
 A boost that only a bot announced keeps its card. No real boost may vanish, and two real boosts never become one: in doubt both cards stay. The choice is made on what is on the screen, so a muted listener leaves the next card in this order.
 
@@ -2868,20 +2871,21 @@ A boost that only a bot announced keeps its card. No real boost may vanish, and 
 **To add a website or a bot:**
 1. Take its key from its own domain (`/.well-known/nostr.json`), or from notes that agree with listeners' own notes. Never from a profile name.
 2. Read its real notes of some weeks. If its text has one fixed form, use the reader that fits (`showBotBoost`, `cardBoost`, `lineBoost`, `v4vMusicBoost`, `onlyBoostsBoost`) or write one. A text that does not fit is not read, and that note stays.
-3. Put the key in `ACCOUNTS` at its rank. Add `slow` when it posts minutes after the boost, and `open` when its server signs a note for anybody who asks.
+3. Put the key in `ACCOUNTS` at its rank. Add `slow` when it posts minutes after the boost. A website that signs for visitors with no account gets `open` and stands last.
 4. Put real notes in `scripts/fixtures/boost-echo-events.json` and their rows in `GROUPS` (`scripts/boost-echo-events.mjs`), after you read each pair. `check:echo` fails for an account with no real note there.
 
 **What must agree before two notes are one boost:**
 - **The show, the episode, the app that sent it** (the note's `client`, or its `fountain.fm` link), **the time and the amount.** A boost for a song in a show names both episodes, and one note may leave one out; a different song beside the same show is another boost.
-- **And one fact that says WHO:** the payer's key, or the same message, or between two accounts the payer's name (not a name an app gives everybody, `boostmebitch.com user`). Two people do send 3,333 sats to one episode in the same minutes. Two names that differ are two boosts, unless both notes name the same key. A message that is on one side only, or not the same, is another boost.
+- **And one fact that says WHO:** the payer's key, or the same message, or between two accounts the payer's name (not a name an app gives everybody, `boostmebitch.com user`). Two people do send 3,333 sats to one episode in the same minutes. Two names that differ are two boosts, unless both notes name the same key (`contradict`). A message that is on one side only, or not the same, is another boost.
 - **Words are no proof, so without the payer's key the listener's note needs Fountain's receipt** (`fountainReceipt`, `paidBefore`; reviews of #1056). Everything in a kind:1 is its writer's claim, `created_at` too: a stranger could copy the message of a boost, take the bot's card off every feed and get the answers under it. So the note must quote a kind:9735 that Fountain's server signed for a boost by the note's author, for this show, episode and amount, in the 20 minutes before the bot's note. Fountain's receipt carries the paid invoice. **Never add the keys of this app's two sites:** `/api/nostr/zap-receipt-sign` signs for anybody who asks, with no payment.
-- **Our two sites are `open` for the same reason** (`/api/nostr/site-sign`): beside one of their notes the name AND the message must be the same. Then the card that stays tells of the same boost, whoever made it.
 - **A note with no amount never pairs by the key alone.** A free comment by the payer, from the same app on the same episode, would else take the boost's only card.
 - **The amount:** a show's bot states what arrived and, when a leg failed, what was sent; either may match. Some bots get a boost with a fee on top or taken off (429 for 420), so up to 3% passes, with the same message only.
 - **The time:** 600 s; with a show's own bot 1,200 s (`SHOW_BOT_WINDOW_SEC`), because it collects about every ten minutes. After it was away YATA's bot posted three boosts 19 and 45 hours late: up to three days (`LATE_WINDOW_SEC`) pass only with the payer's key, the episode, the exact amount and an equal message of 40 characters or more.
 - **Boostr_Bot gets no payer, no message and no item guid from YATA's own site**, only "📻 Episode 23". For that site alone the episode number and the exact amount are enough, and only against the show bot's card, which it posts for each boost sent there: a second boost keeps that card. Until the show bot has posted (some minutes), Boostr_Bot's card shows beside the listener's.
 
-**The pairs join into one boost, the best match first, and one boost holds at most one listener's note, one note of each account and one payer.** So a bot that names no key can reach the listener's note by way of a bot that does, and somebody who boosts twice with the same words keeps two cards.
+**The pairs join into one boost, the best match first, and one boost holds at most one listener's note, one note of each account, one payer, and no two notes that contradict each other** (another name, song, episode or message). So a bot that names no key can reach the listener's note by way of a bot that does, and somebody who boosts twice with the same words keeps two cards.
+
+**A stranger's text is read only after the payer or the receipt fits, and with one pass over it.** The pass runs on the page's main thread on each change of a feed, and nothing limits the length of a note: `check:echo` times a note of 22,000 paragraphs.
 
 **The figures are for pairing only.** They are never a stamp, a sum, a ranking, a zap or a payment; `check:echo` fails when another file reads `announcedBoost`. A show bot's note that stays alone gets the amountless `⚡ boost` stamp, not `💬 COMMENT` and not the figure of its text: "Whose payment is it" below allows sats for the note's own payment data only. `isBoost` stays false, so the explorer's lists and sums do not change.
 

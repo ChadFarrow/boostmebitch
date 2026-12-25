@@ -1,5 +1,4 @@
-// One boost, one card: the listener's own note, else the website's or the show's, else one
-// bot's, in a real browser and with the real events of scripts/boost-echo-events.mjs.
+// One boost, one card: the listener's own note, else the show's, else one bot's, in a real browser and with the real events of scripts/boost-echo-events.mjs.
 //
 // Usage:
 //   npm run build && npm run e2e:server -- start -p 4031 -H 127.0.0.1
@@ -56,7 +55,7 @@ const LISTENER = byId('4ea59135').pubkey;
 // The second show: here most boosts have notes of bots only, or of OnlyBoosts or this app for a signed-out boost.
 const REEDS = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
 const REEDS_EPISODE = 'fa6bff58-a21d-46d2-b8a2-1e949901eab0';
-const THREE = byId('16fda62a'); // OnlyBoosts' note, which stands for two bots'
+const THREE = byId('8d2543e6'); // Boostr_Bot's note, which stands for OnlyBoosts' and another bot's
 const REEDS_LISTENER = byId('fec1ae10').pubkey;
 const PAGES = [
   ['home', '/', top.filter((e) => e.tags.some((x) => x[0] === 'i'))],

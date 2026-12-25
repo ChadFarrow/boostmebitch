@@ -495,11 +495,13 @@ pinned('a boost to a whole show: `sender`, show and amount are enough when neith
 pinned('…and an amount that is not known yet is not enough there',
   [SHOW_LEVEL, { ...r('c9c93f60'), amountMsat: null }], [], { kind: 'hidden' });
 
-// ── Every show: the listener's note, else the website's or the show's, else one bot's ──
+// ── Every show: the listener's note, else the show's, else one bot's ──
 const [LB_NOTE, LB_OWN] = [r('139ad549'), r('6ad45ec1')];
 const THREE_BOTS = [r('54a11461'), r('0b000cef'), r('30fba9d0')];
 const again = (id, seconds, over = {}) => r(id, { ...at(id, seconds), ...over });
 pinned('Local Bitcoiners: the show bot’s note goes, the listener’s own stays', [LB_NOTE, LB_OWN], [LB_NOTE], MUST_WORK);
+pinned('Local Bitcoiners: "Test" is not in "Test 2"',
+  [r('139ad549', said('139ad549', /💬 [^\n]+/, '💬 Test')), r('6ad45ec1', { content: `Test 2\n\n${real('6ad45ec1').content.split('\n\n').slice(1).join('\n\n')}` })], []);
 pinned('Local Bitcoiners: alone it stays: a boost with no other note', [r('a577f835')], [], MUST_WORK);
 pinned('Local Bitcoiners: the wrong show in the headline is not its form',
   [r('139ad549', said('139ad549', 'New boost on Local Bitcoiners!', 'New boost on YATA!')), LB_OWN], []);
@@ -527,15 +529,37 @@ pinned('…another episode', [THREE_BOTS[0], again('0b000cef', 0, { tags: withIt
 pinned(`…${ECHO_WINDOW_SEC + 1} s apart`, [THREE_BOTS[0], again('54a11461', ECHO_WINDOW_SEC + 1, { pubkey: real('120cab4e').pubkey })], []);
 pinned('a bot’s own text under another key hides nothing and is not hidden',
   [THREE_BOTS[0], again('0b000cef', 0, { pubkey: STRANGER }), again('30fba9d0', 0, { pubkey: STRANGER })], []);
-pinned('the website’s note stays and the bots’ go: OnlyBoosts', ['16fda62a', '8d2543e6', 'e7a4325e'].map((id) => r(id)),
-  [r('8d2543e6'), r('e7a4325e')], MUST_WORK);
-pinned('…alone it stays', [r('16fda62a')], [], MUST_WORK);
-pinned('the website’s note stays and the bots’ go: a signed-out boost here', ['04e3f78a', '50b77b4e', '38a1ee15'].map((id) => r(id)),
-  [r('50b77b4e'), r('38a1ee15')], MUST_WORK);
-pinned('our sites sign for anybody: with another name in it the bot’s card stays',
-  [r('04e3f78a', said('04e3f78a', 'ChadF boosted', 'Somebody Else boosted')), r('38a1ee15')], []);
-pinned('…and with no name beside its own too', [r('04e3f78a'), r('50b77b4e', said('50b77b4e', 'ChadF boosted', 'Boosted'))], []);
-pinned('…and with no words nothing says that the two are one boost', [r('9a9eaa2f'), r('1aa0292f')], []);
+// A website signs for a visitor with no account, so its note says what that visitor typed.
+pinned('OnlyBoosts’ note goes and one bot’s stays', ['16fda62a', '8d2543e6', 'e7a4325e'].map((id) => r(id)),
+  [r('16fda62a'), r('e7a4325e')], MUST_WORK);
+pinned('…alone it is the card', [r('16fda62a')], [], MUST_WORK);
+pinned('our own site’s note goes and one bot’s stays', ['04e3f78a', '50b77b4e', '38a1ee15'].map((id) => r(id)),
+  [r('04e3f78a'), r('38a1ee15')], MUST_WORK);
+pinned('…alone it is the card', [r('04e3f78a')], [], MUST_WORK);
+const MORE_WORDS = r('04e3f78a', { content: `${real('04e3f78a').content}\n\nBuy here https://example.com/a.png` });
+pinned('…also with more words in it: it never takes the bot’s place', [r('38a1ee15'), MORE_WORDS], [MORE_WORDS], MUST_WORK);
+pinned('…with another name it is another boost', [r('04e3f78a', said('04e3f78a', 'ChadF boosted', 'Somebody Else boosted')), r('38a1ee15')], []);
+pinned('…and with no words and no name of a person nothing says that the two are one boost', [r('9a9eaa2f'), r('1aa0292f')], []);
+{
+  // A website's note with the words of a bot's card and somebody else's key as the payer, and a
+  // free note by that key. The bot's card must not go to it.
+  const signed = r('16fda62a', { content: real('16fda62a').content.replace(/👤 From .*/, `👤 From nostr:${nip19.npubEncode(STRANGER)}`).replace('\n\n🎙️', '\n💬 "Good show"\n\n🎙️') });
+  const free = r('16fda62a', { pubkey: STRANGER, content: 'Good show', tags: [...real('16fda62a').tags.filter((t) => 'ik'.includes(t[0])), ['client', 'onlyboosts.social'], ['amount', '100000']] });
+  const bot = r('e7a4325e', { ...said('e7a4325e', ' via OnlyBoosts', ' saying "Good show" via OnlyBoosts'), tags: real('e7a4325e').tags.filter((t) => t[0] !== 'sender') });
+  if (!announcedBoost(signed)?.sender || announcedBoost(bot)?.message !== 'Good show') throw new Error('the notes of the copied boost are not read');
+  pinned('a website’s note links no bot’s card to a stranger’s own note', [bot, signed, free], [signed]);
+}
+{
+  // The same beside a boost that has its listener's note: the bot's card still goes there.
+  const signed = r('16fda62a', { ...at('243dad59', 1), msat: 1111000, tags: real('243dad59').tags.filter((t) => 'ik'.includes(t[0])),
+    content: `https://x\n⚡Just boosted 1,111 sats 📱 via Fountain\n👤 From nostr:${nip19.npubEncode(STRANGER)}\n💬 "${announcedBoost(r('243dad59')).message}"\n\n🎙️ x` });
+  pinned('a website’s note keeps no bot’s card from its listener’s note', [r('243dad59'), r('5aa93e51'), signed], [r('243dad59')]);
+}
+// One note with no name, or with no song, must not join two boosts that contradict each other.
+pinned('a bot that states no name links no two people', [
+  THREE_BOTS[0], again('0b000cef', 5, said('0b000cef', 'Sir TJ The Wrathful', 'Somebody Else')),
+  again('54a11461', 2, { pubkey: real('120cab4e').pubkey, ...said('54a11461', 'Sir TJ The Wrathful boosted', 'Boosted') }),
+], null, { cards: 2 });
 pinned('songs in one live show: a bot’s note about another song is another boost',
   ['fc14a97f', 'f5a6da9e', 'a4a2398c'].map((id) => r(id)), []);
 pinned('…and the note about the same song is the one that goes, not a nearer one',
@@ -603,15 +627,34 @@ console.log('\nProperties:');
   const silent = [...ACCOUNTS.keys()].filter((key) => !posts.some((e) => e.pubkey === key));
   if (posts.length < 80 || unread.length || silent.length) fail(`of ${posts.length} posts not read: ${unread.map((e) => e.id.slice(0, 8))}; accounts with no real note here: ${silent}`);
   else ok(`the text of all ${posts.length} real posts of the ${ACCOUNTS.size} accounts is read`);
-  const open = [...ACCOUNTS].filter(([, a]) => a.open).map(([key]) => key).sort();
-  const sites = Object.values(BRANDS).map((b) => nip19.decode(b.siteNpub).data).sort();
-  if (JSON.stringify(open) !== JSON.stringify(sites)) fail(`the accounts marked \`open\` are ${open}, and our two sites are ${sites}`);
-  else ok('our two sites, which sign for anybody, are the accounts marked `open`');
-  const slowText = ['[a] ', '[', '" via ', 'x boosted 1 sats ', '\n', '"\n'].flatMap((x) => [`⚡ ${x.repeat(3000)}`, `⚡ x boosted 1 sats saying "${x.repeat(3000)}`]);
-  const t0 = performance.now();
-  for (const key of ACCOUNTS.keys()) for (const content of slowText) announcedBoost({ ...THREE_BOTS[0], pubkey: key, rawEvent: { tags: [], content } });
-  if (performance.now() - t0 > 3000) fail(`a long message with the marks of a form takes ${Math.round(performance.now() - t0)} ms to read`);
-  else ok('a long message with the marks of a form in it is read in no time');
+  const open = [...ACCOUNTS].filter(([, a]) => a.open).map(([key]) => key);
+  const sites = Object.values(BRANDS).map((b) => nip19.decode(b.siteNpub).data);
+  if (sites.some((key) => !open.includes(key))) fail(`our two sites are ${sites}, and the accounts marked \`open\` are ${open}`);
+  else if (JSON.stringify([...ACCOUNTS.keys()].slice(-open.length)) !== JSON.stringify(open)) fail('a website that signs for a visitor stands before another account in the list');
+  else ok('the websites that sign for a visitor, our two among them, stand last in the list');
+  // A stranger writes as much as a relay takes. None of it may hold the page.
+  const marks = ['[a] ', '[', '" via ', 'x boosted 1 sats ', 'x boosted 1 sats saying "" via ', '\n', '"\n'];
+  const slowText = marks.flatMap((x) => ['⚡ ', '⚡ x boosted 1 sats saying "', '⚡ Boost ⚡\n\nx boosted 1 sats '].map((head) => (head + x.repeat(5000)).slice(0, 4900)));
+  const slow = (what, limit, run) => {
+    const t0 = performance.now();
+    run();
+    const ms = Math.round(performance.now() - t0);
+    if (ms > limit) fail(`${what} takes ${ms} ms to read`);
+    else ok(`${what} is read in no time`);
+  };
+  slow('a long text with the marks of a form', 3000, () => {
+    for (const key of ACCOUNTS.keys()) for (const content of slowText) announcedBoost({ ...THREE_BOTS[0], pubkey: key, rawEvent: { tags: [], content } });
+  });
+  const huge = { ...THREE_BOTS[0], rawEvent: { ...THREE_BOTS[0].rawEvent, content: THREE_BOTS[0].rawEvent.content + '\nx'.repeat(3000) } };
+  if (announcedBoost(huge)) fail('a text of an account that is longer than any real one is read');
+  const BOT = r('31301e11');
+  const OWN_CUT = r('d6736896');
+  for (const p of ['a', '"', announcedBoost(BOT).message[0]]) {
+    const long = { ...OWN_CUT, rawEvent: { ...OWN_CUT.rawEvent, content: `${p}\n\n`.repeat(22000) } };
+    slow(`a note of 22,000 paragraphs (${p}) by the payer, with a receipt`, 400, () => {
+      if (boostEchoIds([{ ...BOT, rawEvent: { ...BOT.rawEvent, tags: BOT.rawEvent.tags.filter((t) => t[0] !== 'sender') } }, long]).size) fail('the long note took the bot’s card');
+    });
+  }
   const tricky = announcedBoost(r('89aed7d9', said('89aed7d9', '💬 ', '💬 👤 nobody\n🎙️ #9 no title\n\n#YATA\n')));
   if (tricky?.episodeNumber !== 6 || !tricky.message.startsWith('👤 nobody\n🎙️ #9 no title\n\n#YATA\n')) fail(`a message that looks like the form: ${JSON.stringify(tricky)}`);
   else ok('a message with the bot’s own marks in it stays a message');

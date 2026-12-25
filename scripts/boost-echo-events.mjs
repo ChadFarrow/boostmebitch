@@ -32,8 +32,8 @@ export const GROUPS = {
   d6736896: ['4a47e34f', '31301e11'],
   // Songs in a live show, 100 sats each, all by one listener: only the note about the same song.
   fc14a97f: ['b266bbf0'],
-  // No listener's note: the website's stays (OnlyBoosts, and our own two for a signed-out boost).
-  '16fda62a': ['8d2543e6', 'e7a4325e'], '04e3f78a': ['50b77b4e', '38a1ee15'], ccbc8b6f: ['31425a4b'],
+  // A visitor with no account: the website's note (OnlyBoosts, our own two) goes, one bot's stays.
+  '8d2543e6': ['16fda62a', 'e7a4325e'], '50b77b4e': ['04e3f78a', '38a1ee15'], '31425a4b': ['ccbc8b6f'],
   // Bots only: one of them stays.
   '54a11461': ['0b000cef', '30fba9d0'], '5accc8b9': ['120cab4e'], '25965009': ['aeba9e63'],
   '6d4acb31': ['d1a6dbb7'], '1c94a374': ['d1ae7036'], d530e306: ['7ed95d15'],
