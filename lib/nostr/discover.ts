@@ -181,7 +181,7 @@ function buildNote(
     client,
     isBoost,
     quotesResolved,
-    receipt: fountainReceipt(e.pubkey, parseQuoteRefs(e).ids.flatMap((id) => quoted.get(id) ?? []), zapReceiptAmountMsat),
+    receipt: fountainReceipt(e.pubkey, parseQuoteRefs(e).ids.flatMap((id) => quoted.get(id) ?? [])),
     podcastGuid,
     episodeGuids,
     author: (person !== null && profileOf(person)) || null,

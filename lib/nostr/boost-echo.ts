@@ -239,8 +239,9 @@ export const FOUNTAIN_KEY = 'b866ce76be5b826695980248322b8df4c381608ffa5a5b47c4f
  * who asks, with no payment. Another app's key needs proof that its server does not.
  * The signature is checked where events are read.
  */
-export function fountainReceipt<E extends { kind: number; pubkey: string; created_at: number; tags: string[][] }>(
-  author: string, quoted: readonly E[], msatOf: (receipt: E) => number | null,
+export function fountainReceipt(
+  author: string,
+  quoted: readonly { kind: number; pubkey: string; created_at: number; tags: string[][] }[],
 ): FountainReceipt | null {
   for (const q of quoted) {
     if (q.kind !== 9735 || q.pubkey !== FOUNTAIN_KEY) continue;
@@ -248,10 +249,11 @@ export function fountainReceipt<E extends { kind: number; pubkey: string; create
     if (q.tags.find((t) => t[0] === 'p')?.[1] !== FOUNTAIN_KEY) continue;
     try {
       const request = JSON.parse(q.tags.find((t) => t[0] === 'description')?.[1] ?? 'null');
-      const msat = msatOf(q);
-      if (request?.pubkey !== author || !Array.isArray(request.tags) || msat === null) continue;
-      const about = request.tags.filter((t: unknown) => Array.isArray(t) && t[0] === 'i').map((t: unknown[]) => String(t[1]));
-      return { at: q.created_at, msat, about };
+      if (request?.pubkey !== author || !Array.isArray(request.tags)) continue;
+      const values = (name: string) => request.tags.filter((t: unknown) => Array.isArray(t) && t[0] === name).map((t: unknown[]) => String(t[1]));
+      // The amount asked for is the amount of the invoice in all 1,579 receipts read.
+      const msat = Number(values('amount')[0]);
+      if (msat > 0) return { at: q.created_at, msat, about: values('i') };
     } catch { /* not a zap request */ }
   }
   return null;

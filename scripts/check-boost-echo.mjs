@@ -46,13 +46,10 @@ import {
 import { GROUPS, REAL } from './boost-echo-events.mjs';
 import { parseQuoteRefs } from '../lib/nostr/note-payment.ts';
 import { BRANDS } from '../lib/brand.ts';
-import { bolt11AmountMsat } from '../lib/v4v/bolt11.ts';
 import { nip73GuidsFromTags } from '../lib/nostr/zap-request.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
 
-// The invoice of a receipt, as `zapReceiptAmountMsat` reads it when there is no `amount` tag.
-const zapMsat = (e) => bolt11AmountMsat(e.tags.find((t) => t[0] === 'bolt11')?.[1] ?? '');
 
 let failures = 0;
 const fail = (msg) => { failures += 1; console.error(`  FAIL  ${msg}`); };
@@ -222,7 +219,7 @@ function note(e, amountMsat) {
     createdAt: e.created_at,
     amountMsat: amountMsat !== undefined ? amountMsat : (tagAmount > 0 ? tagAmount : null),
     episodeGuids: nip73GuidsFromTags(e.tags).episodeGuids,
-    receipt: fountainReceipt(e.pubkey, parseQuoteRefs(e).ids.flatMap((id) => REAL.find((x) => x.id === id) ?? []), zapMsat),
+    receipt: fountainReceipt(e.pubkey, parseQuoteRefs(e).ids.flatMap((id) => REAL.find((x) => x.id === id) ?? [])),
     rawEvent: e,
   };
 }
@@ -542,7 +539,7 @@ console.log('\nProperties:');
   if (tricky?.episodeNumber !== 6 || !tricky.message.startsWith('👤 nobody\n🎙️ #9 no title\n\n#YATA\n')) fail(`a message that looks like the form: ${JSON.stringify(tricky)}`);
   else ok('a message with the bot’s own marks in it stays a message');
 
-  const receiptOf = (own, id, over = {}) => fountainReceipt(real(own).pubkey, [{ ...real(id), ...over }], zapMsat);
+  const receiptOf = (own, id, over = {}) => fountainReceipt(real(own).pubkey, [{ ...real(id), ...over }]);
   const tags = real('75b45cee').tags;
   const paid = receiptOf('fb8a9c6b', '75b45cee');
   if (!(paid?.msat > 0) || paid.about.length < 2) fail('Fountain’s receipt for the listener’s own payment is not read');
