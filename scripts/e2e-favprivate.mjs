@@ -1442,10 +1442,10 @@ const ELSEWHERE = 'in favorites, no control';
 if (runs(18)) {
   console.log('\n--- 18. A private favorite that another app saved stays private, at every heart ---');
   const { HELD, HOME, FRESH, SEEN, T1, theirs, show, tagged, list, start, open, saved, HEART, MARK, heartIn, CYCLE, MORE, page: at } = await albumPages();
-  for (const [name, path, label, entry] of [
-    ['the album page', at(HELD), MORE, HELD],
-    ['a track in an album\'s list', at(HOME), `More actions for ${T1.title}`, T1],
-    ['a track\'s own page', `${at(HOME)}&episode=${encodeURIComponent(T1.guid)}`, 'More actions', T1],
+  for (const [name, path, label, entry, shot] of [
+    ['the album page', at(HELD), MORE, HELD, 'album'],
+    ['a track in an album\'s list', at(HOME), `More actions for ${T1.title}`, T1, 'row-menu'],
+    ['a track\'s own page', `${at(HOME)}&episode=${encodeURIComponent(T1.guid)}`, 'More actions', T1, 'track'],
   ]) {
     await start();
     const [before, content] = [published.length, latest().content];
@@ -1453,6 +1453,7 @@ if (runs(18)) {
     await untilAsync(async () => (await saved(entry))?.carried === true, 20000);
     const says = await heartIn(label);
     check(`${name}: a favorite, and no control on it`, says, ELSEWHERE);
+    if (says === ELSEWHERE) await shots(`elsewhere-${shot}`, MARK);
     // Where there is a control, use it: whatever it does, the entry stays private.
     for (let i = 0; i < 2 && /avorite/.test(says) && says !== ELSEWHERE; i += 1) { await js(`(${HEART})?.click()`); await wait(400); }
     await wait(says === ELSEWHERE ? 1000 : CYCLE);
