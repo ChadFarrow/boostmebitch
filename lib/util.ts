@@ -2173,6 +2173,7 @@ export function liveShowToEpisode(s: LiveShow): Episode {
     liveStartTime: s.liveStartTime,
     datePublished: s.liveStartTime,
     value: s.value ?? null,
+    liveValueState: s.valueUnread ? 'unread' : undefined,
     // The watcher opens the Split Kit socket from this field alone.
     liveValue: s.liveValue,
     // <VideoToggle> offers 📺 Video from this field alone.
@@ -2657,11 +2658,19 @@ export function favoritesFirst<T extends { podcastGuid?: string; feedId?: number
   favGuids: ReadonlySet<string>,
   favIds: ReadonlySet<number>,
 ): T[] {
+  const isFav = favoriteShowTest(favGuids, favIds);
+  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
+}
+
+/** The match `favoritesFirst` sorts by, for the 24/7 tab, which has an order of its own (`orderStations`). */
+export function favoriteShowTest(
+  favGuids: ReadonlySet<string>,
+  favIds: ReadonlySet<number>,
+): (s: { podcastGuid?: string; feedId?: number }) => boolean {
   const guids = new Set([...favGuids].map((g) => g.toLowerCase()));
-  const isFav = (s: T) =>
+  return (s) =>
     (!!s.podcastGuid && guids.has(s.podcastGuid.toLowerCase()))
     || (typeof s.feedId === 'number' && s.feedId > 0 && favIds.has(s.feedId));
-  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
 }
 
 export function compareLiveShows(a: LiveShow, b: LiveShow): number {
@@ -3644,6 +3653,24 @@ export function boostGate(
   if (hasValueRecipients(value)) return { value, hasValue: true, reason: 'ok' };
   const reason = episode?.liveValueState ?? (episode && valueNotRead(episode) ? 'pending' : 'none');
   return { value, hasValue: false, reason };
+}
+
+/**
+ * A 24-hour station with no feed at all (an entry of lib/live-stations.ts with no show).
+ * BOOST is not drawn for it: there is no feed that could ever name a payee, so a closed
+ * button would only say "no value block in this feed" about a feed that does not exist.
+ * A Nostr stream has a guid, and a show's station has its feed id.
+ */
+export function isFeedlessStation(e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'> | null | undefined): boolean {
+  return !!e && e.liveStatus === 'live' && !e.guid && !((e.feedId ?? 0) > 0);
+}
+
+/** The line under a title in either player: the show, or what a station with no show is. */
+export function showLine(
+  e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'>,
+  p: Pick<Podcast, 'title'>,
+): string {
+  return isFeedlessStation(e) ? '24-hour station' : p.title;
 }
 
 /** The BOOST button's title for a gate. `noun` names what has no value block —
@@ -6691,8 +6718,9 @@ export function canPlayNativeHlsAudio(): boolean {
  * Is a hidden `<video>` stopped here: iOS and iPadOS (`backgroundPausesVideo`), and
  * Android, where Chromium suspends a hidden `<video>` with sound until the listener
  * starts it from the notification (docs/ui.md, "Start depth and the rebuffer hold").
- * `<Player>` moves the item to the `<audio>` there when the app leaves the screen, and
- * starts nothing on a hidden `<video>`. Not a desktop browser: it plays on.
+ * When the app leaves the screen, `<Player>` starts the same `<video>` again on iOS
+ * (`playHidden`), and else moves the item to the `<audio>`. Another item never starts on a
+ * hidden `<video>`. Not a desktop browser: it plays on.
  */
 export function hiddenVideoStops(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -6700,12 +6728,26 @@ export function hiddenVideoStops(): boolean {
 }
 
 /**
- * Is this file a video? An `audio/…` or `video/…` type decides; with no type, or an
+ * A page of YouTube, by exact host or a subdomain of it. Podhome writes such links into
+ * `<podcast:alternateEnclosure type="video/mp4">`: of 40,700 random feeds (December 2026) 878
+ * used the tag, and 221 of those had no other video. It is a web page, and no element plays it.
+ */
+export function isYoutubePage(url: string | null | undefined): boolean {
+  try {
+    return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)\.?$/i.test(new URL(url ?? '').hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is this file a video? A page of YouTube is not, whatever its type says. An `audio/…` or `video/…` type decides; with no type, or an
  * unhelpful one, the file name does. `isVideoEnclosure` (lib/downloads/download-rules.ts)
  * is the same rule in a file that may import nothing: `check:mainvideo` holds the two
- * together. An HLS manifest is not answered here (`isHlsUrl`).
+ * together, but for YouTube: there "a video" only keeps a row out of a playlist's download. An HLS manifest is not answered here (`isHlsUrl`).
  */
 export function isVideoFile(url: string | null | undefined, type?: string | null): boolean {
+  if (isYoutubePage(url)) return false;
   const t = (type ?? '').trim().toLowerCase();
   if (t.startsWith('audio/')) return false;
   if (t.startsWith('video/')) return true;
@@ -6723,7 +6765,7 @@ export function isVideoFile(url: string | null | undefined, type?: string | null
 // for some video feeds), and an untyped `.m3u8` source. Excludes anything
 // explicitly tagged `audio/…`.
 function isVideoAlternate(a: AlternateEnclosure): boolean {
-  if (!a.source) return false;
+  if (!a.source || isYoutubePage(a.source)) return false;
   const t = a.type?.trim().toLowerCase() ?? '';
   if (/^(audio|image|text)\//.test(t)) return false;
   return t.includes('mpegurl') || isHlsUrl(a.source) || isVideoFile(a.source, t);
@@ -6798,9 +6840,14 @@ export function soundAlternates(alternates: readonly AlternateEnclosure[] | unde
   return (alternates ?? []).filter((a) => {
     const type = a.type?.trim().toLowerCase() ?? '';
     const rel = a.rel?.trim().toLowerCase();
-    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source)
+    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source) && !isYoutubePage(a.source)
       && /^https?:\/\//i.test(a.source) && (!rel || rel === 'default');
   });
+}
+
+/** Is the main file one whose SOUND may be another file: a video, or a page of YouTube? */
+export function soundMayDiffer(ep: Pick<Episode, 'enclosureUrl' | 'enclosureType' | 'liveStatus'>): boolean {
+  return mainFileIsVideo(ep) || isYoutubePage(ep.enclosureUrl);
 }
 
 /**
@@ -6824,11 +6871,23 @@ export function episodeSound(
   canPlay: (type: string) => boolean = canPlaySound,
 ): AlternateEnclosure {
   const main = { source: ep.enclosureUrl, type: ep.enclosureType, length: ep.enclosureLength };
-  if (!ep.alternateEnclosures?.length || !mainFileIsVideo(ep)) return main;
+  if (!ep.alternateEnclosures?.length || !soundMayDiffer(ep)) return main;
   const files = soundAlternates(ep.alternateEnclosures).filter((a) => !gone?.has(a.source) && canPlay(a.type!));
   const rank = (a: AlternateEnclosure) => (!a.bitrate ? 0 : a.bitrate > SOUND_BITRATE_MAX ? -1 : a.bitrate);
   const best = (list: AlternateEnclosure[]) => list.find((a) => a.default) ?? [...list].sort((a, b) => rank(b) - rank(a))[0];
   return best(files.filter((a) => /^https:/i.test(a.source))) ?? best(files) ?? main;
+}
+
+/** The item's own audio file, where it can go when its video is no good here. Undefined when
+ *  the only other file is a video too (a main video with a second size). */
+export function soundBeside(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'enclosureLength' | 'liveStatus'>,
+  gone?: ReadonlySet<string>,
+  canPlay?: (type: string) => boolean,
+): string | undefined {
+  const sound = episodeSound(ep, gone, canPlay).source;
+  if (sound === episodeVideo(ep)?.source || (mainFileIsVideo(ep) && sound === ep.enclosureUrl)) return undefined;
+  return sound;
 }
 
 /** Is every file of this episode dead? A dead video with a live audio file still plays. */
@@ -6840,11 +6899,9 @@ export function episodeIsGone(
 }
 
 // Picture-in-Picture across the two web APIs: the standard `requestPictureInPicture`
-// (Android Chrome, desktop Chrome/Edge/Firefox/Safari) and WebKit's
-// `webkitSetPresentationMode` (iOS Safari, which doesn't implement the standard
-// one). Only matters for the HLS <video> path — the native <audio> the rest of
-// the app uses can't go into PiP. PiP also keeps a stream's audio playing while
-// the app is backgrounded on mobile, so it doubles as background audio for video.
+// (Chrome, Edge) and WebKit's `webkitSetPresentationMode` (Safari, iPhone and Mac).
+// Only for a picture on the <video>: the <audio> has none. A video there keeps playing with
+// the app in the background.
 type WebkitVideo = HTMLVideoElement & {
   webkitSupportsPresentationMode?: (mode: string) => boolean;
   webkitSetPresentationMode?: (mode: string) => void;
@@ -6858,44 +6915,49 @@ export function inPictureInPicture(el: HTMLVideoElement): boolean {
   return (el as WebkitVideo).webkitPresentationMode === 'picture-in-picture';
 }
 
+/**
+ * Which API really opens picture-in-picture for `el` now; null: none does, so no button.
+ *
+ * WEBKIT'S OWN ANSWER FIRST, where the element has it. In an iPhone Home Screen app
+ * `document.pictureInPictureEnabled` is true and `requestPictureInPicture()` rejects with
+ * NotSupportedError (WebKit bugs 280627 and 303885, both open on 2026-12-25);
+ * `webkitSupportsPresentationMode` is false there and true in Safari. So this asks for the
+ * ability and never for "an installed app": the button comes back by itself with Apple's fix.
+ * That call is also false until the file's picture is known, so ask again when it is.
+ */
+function pipApi(el: HTMLVideoElement | null): 'webkit' | 'standard' | null {
+  if (!el || typeof document === 'undefined') return null;
+  const w = el as WebkitVideo;
+  if (typeof w.webkitSupportsPresentationMode === 'function') {
+    return w.webkitSupportsPresentationMode('picture-in-picture') ? 'webkit' : null;
+  }
+  return document.pictureInPictureEnabled && !el.disablePictureInPicture ? 'standard' : null;
+}
+
 export function pipSupported(el: HTMLVideoElement | null): boolean {
-  if (!el || typeof document === 'undefined') return false;
-  if (document.pictureInPictureEnabled && !el.disablePictureInPicture) return true;
-  const w = el as WebkitVideo;
-  return (
-    typeof w.webkitSupportsPresentationMode === 'function' &&
-    w.webkitSupportsPresentationMode('picture-in-picture')
-  );
+  return pipApi(el) !== null;
 }
 
-// Toggle PiP for the given <video>. Prefers the standard API, falls back to
-// WebKit. Swallows errors (a missing user gesture / not-allowed throws and is
-// not worth surfacing).
-export async function togglePip(el: HTMLVideoElement | null): Promise<void> {
-  if (!el || typeof document === 'undefined') return;
-  if (document.pictureInPictureEnabled && !el.disablePictureInPicture) {
-    try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else await el.requestPictureInPicture();
-    } catch { /* user gesture / not-allowed — silent */ }
-    return;
-  }
-  const w = el as WebkitVideo;
-  if (typeof w.webkitSetPresentationMode === 'function') {
-    try {
-      w.webkitSetPresentationMode(
-        w.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture',
-      );
-    } catch { /* silent */ }
+/** Into picture-in-picture, or out of it. Answers the name of the error when the browser
+ *  refuses; null when it did it. */
+export async function togglePip(el: HTMLVideoElement | null): Promise<string | null> {
+  const api = pipApi(el);
+  if (!el || !api) return 'none';
+  try {
+    if (api === 'webkit') {
+      (el as WebkitVideo).webkitSetPresentationMode?.(inPictureInPicture(el) ? 'inline' : 'picture-in-picture');
+    } else if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await el.requestPictureInPicture();
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.name : 'error';
   }
 }
 
-// Whether WE need to draw a PiP button over a large <video>. Chrome and Firefox
-// paint their OWN Picture-in-Picture control on hover over any sizeable video —
-// both implement the standard API, and both paint that overlay whether or not
-// the element carries `controls` — so our button lands as a second, identical
-// icon in the same corner. Safari (desktop and iOS) implements only
-// webkitSetPresentationMode and paints nothing without `controls`, so there the
+// Whether WE need to draw a PiP button over a large <video>. Desktop Chrome and Firefox
+// paint their OWN Picture-in-Picture control on hover over any sizeable video, with or
+// without `controls`, so ours lands as a second, identical icon in the same corner. Safari
+// paints nothing without `controls`, and a touch screen (Android) has no hover: there the
 // button is the only way in.
 //
 // `disablepictureinpicture` would suppress the browser's overlay, but it also
@@ -6905,13 +6967,8 @@ export async function togglePip(el: HTMLVideoElement | null): Promise<void> {
 // below the size at which browsers paint their overlay, so it keeps using
 // `pipSupported`.
 export function pipNeedsOwnButton(el: HTMLVideoElement | null): boolean {
-  if (!el || typeof document === 'undefined') return false;
-  if (document.pictureInPictureEnabled && !el.disablePictureInPicture) return false;
-  const w = el as WebkitVideo;
-  return (
-    typeof w.webkitSupportsPresentationMode === 'function' &&
-    w.webkitSupportsPresentationMode('picture-in-picture')
-  );
+  const api = pipApi(el);
+  return api === 'webkit' || (api === 'standard' && !window.matchMedia('(hover: hover)').matches);
 }
 
 // Native fullscreen for the video stage. Two APIs again: the standard

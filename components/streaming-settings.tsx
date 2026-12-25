@@ -1,7 +1,8 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import type { Podcast } from '@/lib/types';
-import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
+import { BRAND } from '@/lib/brand';
+import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
 import {
   streamShowKey,
@@ -9,7 +10,7 @@ import {
   subscribeStreaming,
   type StreamingStatus,
 } from '@/lib/v4v/streaming';
-import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN } from '@/lib/v4v/stream-ledger';
+import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, type StreamName } from '@/lib/v4v/stream-ledger';
 import { canSignUnattended } from '@/lib/nostr/signer';
 import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
 import { useBtcUsd } from '@/lib/btc-usd-client';
@@ -258,7 +259,7 @@ function streamRateDescription(v: StreamRateView): string {
   ).toLocaleString()} sats/hour.`;
 }
 
-export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting';
+export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting' | 'stream-anonymous';
 
 /**
  * Why a receipt would NOT publish now, or `'none'`. Mirrors
@@ -275,6 +276,7 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
   if (!canSignUnattended()) return 'no-signer';
   if (!storage.shareNostr.get()) return 'not-posting';
   if (storage.shareNostrAs.get() === 'site') return 'anonymous';
+  if (storage.streamName.get() === 'anonymous') return 'stream-anonymous';
   return 'none';
 }
 
@@ -294,8 +296,8 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  *
  * Two states withhold silently, and both are spelled out on screen rather than
  * left to be discovered. A signer that cannot be asked unattended (Amber,
- * bunker) publishes nothing at all, and "Anonymous" in the boost share picker
- * publishes nothing either — the event is signed, so the signature is the
+ * bunker) publishes nothing at all, and "Anonymous", in the boost share picker
+ * or in `<StreamNameChoice>`, publishes nothing either — the event is signed, so the signature is the
  * pubkey and there is no quieter version to send. A switch that reads ON while
  * nothing is ever published is the failure this repo keeps re-learning: a
  * silent correct decision is indistinguishable from a broken one.
@@ -307,7 +309,8 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
  * and write the same two keys, and the two are never on screen at once (the
  * wallet is a <ModalShell> over the header). The account menu passes
  * `recheck`, its share choice: the choice changes on the SAME screen there, so
- * the notices re-read on each change, not only on a new identity.
+ * the notices re-read on each change, not only on a new identity. The streaming
+ * choice (`<StreamNameChoice>`) tells them itself (`subscribeStreamName`).
  *
  * **The words** were rewritten on 2026-12-06 after Chad, who added the
  * feature, read it back and "it was hard to tell what that is": the title
@@ -356,7 +359,9 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
   const walletOpen = useApp((st) => st.walletOpen);
   const [withheld, setWithheld] = useState<ReceiptsWithheld>('none');
   useEffect(() => {
-    setWithheld(receiptsWithheld(identity));
+    const read = () => setWithheld(receiptsWithheld(identity));
+    read();
+    return subscribeStreamName(read);
   }, [identity, walletOpen, recheck]);
 
   function change(v: boolean) {
@@ -421,7 +426,77 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
           signed by your key, so there is no anonymous version of it to send.
         </p>
       )}
+      {on && withheld === 'stream-anonymous' && (
+        <p className="text-[11px] text-nostr mt-2">
+          Nothing is published while streamed payments are set to Anonymous. The
+          receipt is signed by your key, so there is no anonymous version of it
+          to send. To change it, open your wallet’s Streaming screen: “Name on
+          streamed payments”.
+        </p>
+      )}
       {!landed && (
+        <p className="text-[11px] text-bolt/80 mt-2">
+          Storage is restricted or full — this setting works now but won&apos;t
+          survive a reload.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Do streamed payments carry the listener's name and Nostr key, or neither? Until 2026-12-24
+ * the boost share choice decided it, with no word about it on this screen (Chad, 2026-12-23).
+ *
+ * The words are about the PAYMENT, never a Nostr post: who streams posts nothing. They say
+ * what the engine does (`runSettle`), so they move together: a line here that promises more
+ * than the payment does is a leak that nobody sees.
+ *
+ * One choice for every show, so the per-show dialog shows the same one and says so.
+ */
+function StreamNameChoice() {
+  const [name, setName] = useState(() => storage.streamName.get());
+  const [ephemeral, setEphemeral] = useState(() => storage.streamName.isEphemeral());
+  const signedIn = useApp((st) => !!st.identity);
+  useEffect(() => subscribeStreamName(() => {
+    setName(storage.streamName.get());
+    setEphemeral(storage.streamName.isEphemeral());
+  }), []);
+
+  const options: { value: StreamName; label: string }[] = [
+    { value: 'name', label: 'My name' },
+    { value: 'anonymous', label: 'Anonymous' },
+  ];
+  const typed = storage.senderName.get(null)?.trim();
+  const says = name === 'anonymous'
+    ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.`
+    : signedIn
+      ? 'Each payment shows your name and Nostr key. If part of it is for time on Anonymous, it shows neither.'
+      : typed
+        ? `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${typed}”. If part of it is for time on Anonymous, it shows no name.`
+        : `You are signed out and typed no name in a boost, so each payment says “${BRAND.senderName}” and shows no Nostr key.`;
+  return (
+    <div className="mt-4" data-stream-name={name}>
+      <p id="stream-name-label" className="text-[11px] uppercase tracking-widest text-muted mb-2">Name on streamed payments</p>
+      <div role="group" aria-labelledby="stream-name-label" className="flex flex-wrap gap-1.5">
+        {options.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            onClick={() => storage.streamName.set(o.value)}
+            aria-pressed={name === o.value}
+            className={`btn-ghost !px-2.5 !py-1 min-h-[44px] sm:min-h-0 text-[11px] ${
+              name === o.value ? '!border-bolt text-bolt' : ''
+            }`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+      <p className="text-[11px] text-muted mt-2 break-words">
+        {says} For every show. Boosts have their own choice.
+      </p>
+      {ephemeral && (
         <p className="text-[11px] text-bolt/80 mt-2">
           Storage is restricted or full — this setting works now but won&apos;t
           survive a reload.
@@ -636,6 +711,7 @@ export function StreamRate({
           </>
         )}
       </p>
+      <StreamNameChoice />
       {!showKey && <StreamReceipts />}
       {onDone && (
         <button
@@ -878,7 +954,7 @@ export function StreamMeter({ className = '' }: { className?: string }) {
  * user who never opens the fullscreen player has no signal at all that money is
  * leaving their wallet.
  */
-export function StreamPulse() {
+export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) {
   const [s, setS] = useState(streamingStatus);
   useEffect(() => subscribeStreaming(() => setS(streamingStatus())), []);
   const live = s.active && s.ratePerMin > 0;
@@ -911,7 +987,7 @@ export function StreamPulse() {
   }
   return (
     <span
-      className={`text-[11px] text-bolt shrink-0 tabular-nums ${s.settling ? 'animate-bolt' : ''}`}
+      className={`text-[11px] text-bolt shrink-0 tabular-nums ${roomForNote ? 'hidden sm:inline' : ''} ${s.settling ? 'animate-bolt' : ''}`}
       title={
         (s.mode === 'track'
           ? `Streaming ${s.amountPerTrack.toLocaleString()} sats/track`
