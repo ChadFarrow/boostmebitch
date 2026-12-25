@@ -326,7 +326,16 @@ async function wrongCodeAndWaysOut(t, print) {
   await pick(png('wrong', wrong));
   t.ok('a picture with a wrong code says so', await until(`/^No bunker:\\/\\/ QR code/.test(${STATUS})`, 8000, 100), await js(STATUS));
   t.ok('and the camera went off for the chooser', !(await js(CAMERA_ON)));
-  await pick(png('good', signer.link));
+  const good = png('good', signer.link);
+  await js(`window.__bitmap = window.createImageBitmap; window.createImageBitmap = async (...a) => { await new Promise((r) => setTimeout(r, 1000)); return window.__bitmap(...a); }; 1`);
+  await pick(good);
+  await p.press(button('/Back/i'));
+  await wait(2500);
+  t.ok('Back while a picture is read: no connect after it', signer.connects.length === 0 && await js(`!!${button('/^Bunker URI/i')}`));
+  await js(`window.createImageBitmap = window.__bitmap; 1`);
+  await p.press(button('/^Bunker URI/i'));
+  await scanOn();
+  await pick(good);
   t.ok('a picture of the link signs in', await p.signedIn(signer.userPk));
   t.equal('with one connect', signer.connects.length, 1);
 }

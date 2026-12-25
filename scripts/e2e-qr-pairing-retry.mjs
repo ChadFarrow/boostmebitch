@@ -36,7 +36,7 @@
 //                                        plus a horizontal-overflow check)
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp, SEEN_WHATS_NEW, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3000';
@@ -55,6 +55,8 @@ const js = page.jsOrThrow;
 const t = checker();
 await send('Page.enable');
 await send('Runtime.enable');
+// The "What's new" note is a dialog too, and it would open over the sign-in sheet.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
 const MOBILE = process.env.E2E_MOBILE === '1';
 if (MOBILE) {
   // A phone viewport is CDP emulation with `mobile: true`, never a window size.
