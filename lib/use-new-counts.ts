@@ -34,7 +34,8 @@ import { newEpisodesAskableOn, nextSeenRecord, splitNewEpisodeRows, unseenNewCou
  * A BADGE CLEARS WHEN ITS PAGE OPENS (Chad, 2026-12-07: "When I click the new
  * tab can the notification clear?"; split per tab in layout B, 2026-12-08). Each
  * number is the painted rows less the ones `storage.newSeen` holds. The rows stay
- * until the reader acts on them (✕, CLEAR, the queue); only the number goes.
+ * until the reader acts on them (✕, CLEAR, the queue), on Following until 90
+ * days after their date; only the number goes.
  * `markSeen: 'podcasts'` (`<PodcastsPage>`) or `'music'` (`<MusicForYou>`) writes
  * every row THAT page paints as seen while it is open, never a row of the other
  * page (`nextSeenRecord`, with every stored key of each half, so the other

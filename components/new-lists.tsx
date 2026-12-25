@@ -8,11 +8,12 @@
 // Both lists of new episodes and new tracks are ONE record and ONE check, split
 // at paint time (`splitNewEpisodeRows`, lib/tabs.ts). Until
 // layout B they were the two halves of /new (layout E, 2026-12-05); `/new` now
-// redirects here. The sections themselves did not change: each one still checks
-// for new items when it mounts (`CHECK_MIN_MS`), and the app runs the same
-// passes when it opens and when it comes back (`<NewCheckOnOpen>`), so each
-// tab's number is current before its page opens. One pass per account runs at a
-// time, so a page and the app never ask twice.
+// redirects here. For you's sections became one page on 2026-12-25
+// (components/following-page.tsx). Each list checks for new items when it
+// mounts (`CHECK_MIN_MS`), and the app runs the same passes when it opens and
+// when it comes back (`<NewCheckOnOpen>`), so each tab's number is current
+// before its page opens. One pass per account runs at a time, so a page and the
+// app never ask twice.
 //
 // AN EMPTY PAGE IS A CLAIM, so each one waits for the read that could prove it
 // wrong. The states, signed in or out ("read" is the relay read of the
@@ -22,7 +23,8 @@
 //     read running      -> `loading your favorites…`
 //     read degraded     -> `<FavoritesSyncNotice>` alone: "nothing to check"
 //                          would describe a failed read as an empty library
-//     read answered     -> the empty card, with the way home
+//     read answered     -> the page's own empty card: Podcasts with the way
+//                          home, For you `<NoArtists start>`
 //   anything at all     -> the section, and where the section hides (no show
 //                          Podcast Index has resolved; no artist that is not a
 //                          playlist maker):
