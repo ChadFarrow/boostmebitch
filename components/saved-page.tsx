@@ -112,16 +112,24 @@ export function SavedPage({ side }: { side: SavedSide }) {
   );
 }
 
+const noSubscribe = () => () => {};
+/**
+ * Whether the markup that React takes over was drawn for this address. The service
+ * worker keeps one copy for each path, drawn with no query, and marks it
+ * (app/sw.js/route.ts): its first render draws the page as that copy has it.
+ */
+const drawnForAddress = () => typeof document === 'undefined' || !document.documentElement.hasAttribute('data-from-cache');
+
 function SavedRoute({ side }: { side: SavedSide }) {
   const params = useSearchParams();
-  const list = parseSavedList(params.get('list'), params.get('split'));
+  const readAddress = useSyncExternalStore(noSubscribe, () => true, drawnForAddress);
+  const list = readAddress ? parseSavedList(params.get('list'), params.get('split')) : null;
   if (!list) return <SavedOverview side={side} />;
   if (list.kind === 'downloaded') return <SavedDownloadedList side={side} />;
   // Keyed, so going from one list to another starts it fresh.
   return <SavedListPage key={`${list.medium}|${list.kind}`} side={side} list={list} />;
 }
 
-const noSubscribe = () => () => {};
 /**
  * False while React hydrates the prerendered page, true on every render after
  * and on a mount by client navigation. The store hydrates from storage at

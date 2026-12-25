@@ -216,6 +216,8 @@ const { send, js, on } = page;
 const t = checker();
 const section = (s) => console.log(`\n${s}`);
 const pageErrors = [];
+/** The page on screen, so an error in a long run names the one it came from. */
+let at = '';
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 const fulfillJson = (requestId, body, responseCode = 200) => send('Fetch.fulfillRequest', {
   requestId, responseCode,
@@ -224,8 +226,10 @@ const fulfillJson = (requestId, body, responseCode = 200) => send('Fetch.fulfill
 });
 
 on(async (m) => {
+  const url = m.method === 'Page.frameNavigated' && !m.params.frame.parentId ? m.params.frame.url : m.method === 'Page.navigatedWithinDocument' ? m.params.url : null;
+  if (url) at = url.replace(APP, '');
   if (m.method === 'Runtime.exceptionThrown') {
-    pageErrors.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300));
+    pageErrors.push(`${at}: ${(m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300)}`);
     return;
   }
   if (m.method !== 'Fetch.requestPaused') return;

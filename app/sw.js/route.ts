@@ -336,7 +336,7 @@ async function savedPage(path, { whole = true, maxAge = Infinity } = {}) {
     if (Date.now() - Number(hit.headers.get(SAVED_AT)) > maxAge) continue;
     const html = await hit.text();
     if (whole && (await missingFiles(filesOf(html))).length) continue;
-    // The mark is for the playback log (lib/playback-log.ts), nothing on screen.
+    // The mark is for the playback log (lib/playback-log.ts), and the Library pages: this copy has no query (components/saved-page.tsx).
     return new Response(html.replace('<html', '<html data-from-cache'), { headers: hit.headers });
   }
   return undefined;
