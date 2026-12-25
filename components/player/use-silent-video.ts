@@ -35,7 +35,8 @@ const STEP_SEC = 4;
  *
  * **The element says it, not the name of the phone:** `audioTracks` is empty while the picture
  * plays. Only WebKit has that list by default; a browser without it is left alone. A sound
- * track that is silent, or that starts late, is in the list from the start.
+ * track that is silent, or that starts late, is in the list from the start. This is the SECOND
+ * way: `askVideoSound` (./video-sound) mostly knows it before play.
  */
 export function useSilentVideo(args: Args) {
   const a = useRef(args);
