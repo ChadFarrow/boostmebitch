@@ -309,5 +309,11 @@ export function useSignalWait(args: Args) {
     return true;
   }, [begin]);
 
-  return { shown, onError, onBytes, onTime, onPress, tryNow };
+  /** No signal just now: the last question got no answer, or the load failed with it. */
+  const lost = useCallback((): boolean => {
+    const w = wait.current;
+    return !!w && (w.code !== null || (w.tries > (w.inFlight ? 1 : 0) && !w.answered));
+  }, []);
+
+  return { lost, shown, onError, onBytes, onTime, onPress, tryNow };
 }

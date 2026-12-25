@@ -124,7 +124,7 @@ const before = (await lines()).length;
 await send('Page.reload'); await wait(6000);
 const L2 = await lines();
 t.equal('the lines from before the reload are still there', L2.length > before, true);
-t.equal('a load line records the reload', L2.some((l) => / load date=\d{4}-\d{2}-\d{2} nav=reload discarded=0 vis=visible$/.test(l)), true);
+t.equal('a load line records the reload', L2.some((l) => / load date=\d{4}-\d{2}-\d{2} nav=reload discarded=0 vis=visible from=network ms=\d+$/.test(l)), true);
 
 await send('Page.setWebLifecycleState', { state: 'frozen' }); await wait(500);
 await send('Page.setWebLifecycleState', { state: 'active' }); await wait(500);
