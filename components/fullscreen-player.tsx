@@ -643,6 +643,7 @@ export function FullscreenPlayer({
   videoRef,
   isVideo,
   coverOverVideo,
+  pictureLoads,
   audioErr,
   soundNote,
   waiting,
@@ -686,6 +687,8 @@ export function FullscreenPlayer({
   isVideo: boolean;
   /** No frame of this file yet: the cover stands over the stage, never a black box. */
   coverOverVideo: boolean;
+  /** The picture loads, muted, behind the sound: not to be put in a window of its own yet. */
+  pictureLoads: boolean;
   /** Playback error from <Player> — the fullscreen surface must show it too,
       or a failing live stream reads as a silent black box (the mini-bar's tiny
       error line is hidden behind this overlay). */
@@ -1530,7 +1533,8 @@ export function FullscreenPlayer({
                 onClick={onPip}
                 aria-label="Picture-in-Picture"
                 title="Picture-in-Picture"
-                className="flex items-center justify-center w-9 h-9 rounded-lg bg-ink/55 text-bone backdrop-blur-sm hover:bg-ink/75 transition-colors"
+                disabled={pictureLoads}
+                className="flex items-center justify-center w-9 h-9 rounded-lg bg-ink/55 text-bone backdrop-blur-sm hover:bg-ink/75 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <PipIcon className="w-5 h-5" />
               </button>
@@ -1541,7 +1545,8 @@ export function FullscreenPlayer({
                 onClick={() => void toggleFullscreen(stageRef.current, videoRef.current)}
                 aria-label={fsOn ? 'Exit full screen' : 'Full screen'}
                 title={fsOn ? 'Exit full screen' : 'Full screen'}
-                className="flex items-center justify-center w-9 h-9 rounded-lg bg-ink/55 text-bone backdrop-blur-sm hover:bg-ink/75 transition-colors"
+                disabled={pictureLoads && !fsOn}
+                className="flex items-center justify-center w-9 h-9 rounded-lg bg-ink/55 text-bone backdrop-blur-sm hover:bg-ink/75 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 {fsOn ? <ExitFullscreenIcon className="w-5 h-5" /> : <FullscreenIcon className="w-5 h-5" />}
               </button>
