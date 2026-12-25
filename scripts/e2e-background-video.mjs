@@ -30,7 +30,7 @@
 // Usage:
 //   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
 //   APP_URL=http://127.0.0.1:4010 npm run e2e:bgvideo
-//   ONLY=5,6 runs those sections; SLOW=<ms> is how late the host answers in 5 to 8; PLOG=1
+//   ONLY=5,6 runs those sections; SLOW=<ms> is how late the host answers in 5 to 10; PLOG=1
 //   prints the playback log of section 5; SHOTS=<folder> ONLY=none saves pictures of a return.
 //   Needs ffmpeg.
 import http from 'node:http';
@@ -128,8 +128,19 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   (() => {
     const orig = HTMLMediaElement.prototype.play;
     window.__plays = [];
+    // WHAT THIS PHONE DOES WITH A <video> THAT IS STARTED ON THE HIDDEN PAGE (\`hide\`, below).
+    window.__hiddenVideo = 'refuses';
+    const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
     HTMLMediaElement.prototype.play = function () {
       window.__plays.push({ tag: this.tagName, src: this.getAttribute('src') || '' });
+      if (this.tagName === 'VIDEO' && document.visibilityState === 'hidden') {
+        const how = window.__hiddenVideo;
+        if (how === 'refuses') return Promise.reject(new DOMException('no press', 'NotAllowedError'));
+        // It says that it plays, and its clock stands.
+        if (how === 'stands') { const at = this.currentTime; Object.defineProperty(this, 'currentTime', { configurable: true, get: () => at, set() {} });
+          this.addEventListener('emptied', () => { delete this.currentTime; }, { once: true }); }
+        if (how === 'stops') setTimeout(() => { if (document.visibilityState === 'hidden') this.pause(); }, 900);
+      }
       return orig.apply(this, arguments);
     };
     // EACH LOAD IS A REAL LOAD. Chrome keeps the bytes of a URL for a while, so the element
@@ -213,17 +224,28 @@ const PAUSE_BTN = `document.querySelector('${MINI_BAR} button[aria-label="Pause"
 const PAUSE_ON_TOP = `[...document.querySelectorAll('button[aria-label="Pause"]')].find((b) => { const r = b.getBoundingClientRect(); if (!r.width) return false; const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!hit && b.contains(hit); })`;
 const media = `JSON.stringify(Object.fromEntries(['audio', 'video'].map((k) => { const m = document.querySelector('${MINI_BAR} ' + k) ?? document.querySelector(k); return [k, m && { src: m.getAttribute('src') || '', paused: m.paused, t: +m.currentTime.toFixed(2), rs: m.readyState }]; })))`;
 const state = async () => JSON.parse(await js(media));
+/** The cover art where the picture belongs, in the bar or the full screen; and the last picture. */
+const COVER_SHOWN = `(() => { const v = document.querySelector('video'); const box = v?.closest('.video-stage') ?? v?.closest('.w-12'); return !box || [...box.children].some((x) => x.className === 'absolute inset-0' && !x.contains(v)); })()`;
+const STILL_SHOWN = `(() => { const c = document.querySelector('video')?.parentElement?.querySelector('canvas'); return !!c && c.offsetWidth > 0 && c.width > 0; })()`;
 const plog = async () => JSON.parse(await js(`(() => { const k = Object.keys(localStorage).find((k) => k.startsWith('bmb:plog')); return JSON.stringify(k ? JSON.parse(localStorage.getItem(k)) : []); })()`));
 const session = async () => JSON.parse(await js(`JSON.stringify({ state: navigator.mediaSession.playbackState, title: navigator.mediaSession.metadata?.title ?? null })`));
 
-/** Hide, as iOS does on an app switch: the event, then (as WebKit would) the <video> paused. */
-const hide = async () => JSON.parse(await js(`(() => {
+/**
+ * Hide, as iOS does on an app switch: it pauses the <video>, then tells the page (issue #1047:
+ * 27 ms later). `race`: the `pause` event finds `document.hidden` true already, and the page
+ * has not heard of the hide (twice in that log). Then `video` says what the phone does with a
+ * <video> that the page starts again: `refuses` (sections 1 to 8: the way over the <audio>),
+ * `plays`, `stands` (its clock) or `stops` (after 0.9 s).
+ */
+const hide = async ({ video = 'refuses', race = false } = {}) => JSON.parse(await js(`(async () => {
+  window.__hiddenVideo = '${video}';
+  if (${race}) window.__vis('hidden');
+  if (/iPhone|Android/.test(navigator.userAgent)) document.querySelector('video')?.pause();
+  await new Promise((r) => setTimeout(r, 20));
   window.__vis('hidden');
   const n0 = window.__plays.length;
   document.dispatchEvent(new Event('visibilitychange'));
-  const during = window.__plays.slice(n0).map((p) => p.tag);
-  document.querySelector('video')?.pause();
-  return JSON.stringify(during);
+  return JSON.stringify(window.__plays.slice(n0).map((p) => p.tag));
 })()`));
 const show = async () => {
   await js(`(() => { window.__vis('visible'); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); return 1; })()`);
@@ -298,13 +320,12 @@ if (section(1, 'An episode on 📺 Video, iPhone: the app leaves the screen, the
 // serves a file it just played from its media cache.
 /** Fire `first`, let one macrotask (or `ms`) pass, report the other element, fire `second`. */
 const turn = (first, second, other, ms = 0) => js(`(async () => {
-  const fire = (st) => { window.__vis(st); document.dispatchEvent(new Event('visibilitychange')); if (st === 'visible') window.dispatchEvent(new Event('focus')); };
+  const fire = (st) => { if (st === 'hidden') document.querySelector('video')?.pause(); window.__vis(st); document.dispatchEvent(new Event('visibilitychange')); if (st === 'visible') window.dispatchEvent(new Event('focus')); };
   fire('${first}');
   await new Promise((r) => setTimeout(r, ${ms}));
   const el = document.querySelector('${other}');
   const at = { src: !!el?.getAttribute('src'), rs: el?.readyState, t: el?.currentTime };
   fire('${second}');
-  if ('${second}' === 'hidden') document.querySelector('video')?.pause();
   return JSON.stringify(at);
 })()`);
 if (section('1b', 'Quick turns on the same episode: back, or away again, before the other element has loaded') && await openAndPlay(VOD, IPHONE)) {
@@ -529,8 +550,8 @@ const loading = `(() => { const v = document.querySelector('video'), a = documen
 if (section(7, 'The picture loads behind the sound: pause, another place, mute, Audio')) {
   if (await openPicture(PAIR) && await awayAndBack()) {
     t.ok('back: the <video> loads, muted, and the <audio> plays on', await until(loading, 3000) && !(await state()).audio.paused, JSON.stringify(await state()));
-    const quiet = await js(`(() => { const box = document.querySelector('${MINI_BAR} video')?.closest('.w-12'); return { cover: !!box && box.children.length > 1, says: /continue|loading|⚠/i.test(document.querySelector('${MINI_BAR}').innerText) }; })()`);
-    t.ok('…the bar shows the cover in the picture\'s box, and no new words', quiet.cover && !quiet.says, JSON.stringify(quiet));
+    const quiet = await js(`(() => { const box = document.querySelector('${MINI_BAR} video')?.closest('.w-12'); return { cover: ${COVER_SHOWN}, still: ${STILL_SHOWN}, says: /continue|loading|⚠/i.test(document.querySelector('${MINI_BAR}').innerText) }; })()`);
+    t.ok('…the bar shows the last picture in its box, not the cover, and no new words', quiet.still && !quiet.cover && !quiet.says, JSON.stringify(quiet));
     const pip = () => js(`document.querySelector('${MINI_BAR} button[aria-label="Picture-in-Picture"]')?.disabled ?? null`);
     t.ok('…and a picture that is not back cannot go into a window of its own', await pip() === true, String(await pip()));
     await js(`(${PAUSE_BTN}.click(), 1)`);
@@ -620,6 +641,110 @@ if (section(8, 'The video does not come: the sound goes on')) {
     const log = (await plog()).slice(-60);
     const s = await state();
     t.ok('the sound runs dry beside the video three times: the video is let go for good, and the note says so', over && !s.audio.paused && log.filter((l) => /bg\.picture why=dry/.test(l)).length === 3 && log.some((l) => /video\.sound why=dry/.test(l)), JSON.stringify([over, s, log.filter((l) => / (bg|video)\./.test(l))]));
+  }
+}
+
+// ---- 9. THE SAME <video> PLAYS ON. Chad, 2026-12-25 (iPhone 11): "when I minimize the app
+// there's still the gap there", and on the return "the art for the song flashes real quick".
+// Issue #1047 has the times: 0.54 s and 0.48 s, nearly all of it the seek of the <audio>.
+/** From now on: every 20 ms, what stands where the picture belongs. */
+const watchPicture = () => js(`(() => { clearInterval(window.__pw); window.__p = { looks: 0, cover: 0, empty: 0 };
+  window.__pw = setInterval(() => { const v = document.querySelector('video'), p = window.__p; p.looks++;
+    if (${COVER_SHOWN}) p.cover++; else if (!${STILL_SHOWN} && !(v.getAttribute('src') && v.readyState > 1)) p.empty++; }, 20); return 1; })()`);
+const pictureSeen = async (label) => {
+  const p = JSON.parse(await js('(clearInterval(window.__pw), JSON.stringify(window.__p))'));
+  console.log(`  ..   ${label}: ${p.looks} looks, the cover in ${p.cover}, nothing in ${p.empty}`);
+  return p;
+};
+for (const [n, video, name, limit] of [
+  [9, 'plays', 'the phone lets the same <video> play on', 150],
+  ['9b', 'stands', 'it says that it plays, and its clock stands', SLOW + 1300],
+  ['9c', 'stops', 'it stops it again after 0.9 s', SLOW + 1300],
+  ['9d', 'refuses', 'it refuses at once: the way over the <audio>', SLOW + 900],
+]) {
+  if (!section(n, `Leaving and coming back: ${name}`)) continue;
+  for (const [guid, race, full] of video === 'plays' ? [[PAIR, false, false], [ONLY_FILE, true, true]] : [[PAIR, false, false]]) {
+    if (!await openPicture(guid)) continue;
+    if (full) { await js(`(${OPEN_FULL}.click(), 1)`); await wait(1500); }
+    const what = `${guid === PAIR ? 'an audio file beside it' : 'the video file only'}${race ? ', the pause comes first' : ''}${full ? ', full screen' : ''}`;
+    await watchSound();
+    await watchPicture();
+    await hide({ video, race });
+    await wait(SLOW * 3 + 1000);
+    const away = await state();
+    const out = await sound(`${what}, leaving`);
+    await watchSound();
+    await show();
+    const back = await until(onPicture, 25000);
+    await wait(1500);
+    const home = await sound(`${what}, coming back`);
+    const p = await pictureSeen(what);
+    const log = (await plog()).slice(-60);
+    t.ok(`${what}: the sound goes on after ${limit} ms or less`, out.silent < limit && !(video === 'plays' ? away.video : away.audio).paused, JSON.stringify([out, away]));
+    t.ok('…never two sounds, no jump, and none lost on the return', out.both < 120 && home.both < 120 && home.silent < 150 && Math.abs(out.jump) < 0.6 && Math.abs(home.jump) < 0.35, JSON.stringify([out, home]));
+    t.ok('…the picture is back', back, JSON.stringify(await state()));
+    t.ok('…and from the hide until then the cover never showed, and the box was never empty', p.looks > 100 && p.cover === 0 && p.empty === 0, JSON.stringify(p));
+    t.ok('…the log has the time, and no pause from outside', log.some((l) => (video === 'plays' ? / bg\.play ran=1 ms=/ : / bg\.play ran=0 why=/).test(l)) && !log.some((l) => /pause\.outside/.test(l)), log.filter((l) => / (bg|pause|want|vis)/.test(l)).join(' | '));
+    if (video === 'plays') t.ok('…nothing loaded again: one <video> all the time', !log.some((l) => / (bg\.audio|bg\.video|bg\.picture)/.test(l)), log.filter((l) => / bg/.test(l)).join(' | '));
+    if (process.env.PLOG) console.log(log.join('\n'));
+  }
+}
+
+// ---- 10. The hidden <video>: the lock screen, a phone call, the next item, quick turns.
+if (section(10, 'The <video> plays on, hidden: what comes then')) {
+  if (await openPicture(PAIR)) {
+    await hide({ video: 'plays' });
+    await wait(2600);
+    await js(`(window.__ms.pause({ action: 'pause' }), 1)`);
+    await wait(400);
+    const p = await state();
+    await js(`(window.__ms.play({ action: 'play' }), 1)`);
+    await wait(1200);
+    const s = await state();
+    t.ok('pause and play on the lock screen: the same <video>, from its place', p.video.paused && !s.video.paused && s.video.t > p.video.t && s.video.t - p.video.t < 2 && s.audio.paused, JSON.stringify([p, s]));
+    await js(`(document.querySelector('video').pause(), 1)`);
+    await wait(2200);
+    const c = await state();
+    t.ok('the phone pauses it later (a call): paused, and nothing starts by itself', c.video.paused && c.audio.paused && await js(`!${PAUSE_BTN}`), JSON.stringify(c));
+    await show();
+    await wait(1000);
+    t.ok('…also not on the return', (await state()).video.paused);
+  }
+  if (await openPicture(PAIR)) {
+    await hide({ video: 'plays' });
+    await wait(100);
+    await js(`(window.__ms.pause({ action: 'pause' }), 1)`);
+    await wait(2500);
+    const s = await state();
+    t.ok('a pause right after the hide stays a pause', s.video.paused && s.audio.paused && await js(`!${PAUSE_BTN}`), JSON.stringify(s));
+    await show();
+  }
+  if (await openPicture(PAIR)) {
+    await watchSound();
+    for (const ms of [30, 400, 900]) { await hide({ video: 'plays' }); await wait(ms); await show(); await wait(ms); }
+    await hide({ video: 'plays' });
+    await wait(1500);
+    const r = await sound('three quick turns, then away');
+    const s = await state();
+    t.ok('quick turns: one sound, the whole time', r.longest < 200 && r.both < 60 && !s.video.paused && s.audio.paused, JSON.stringify([r, s]));
+    await show();
+  }
+  slowMs = 0;
+  if (await openAndPlay(VOD, IPHONE, queueBoth)) {
+    const title0 = (await session()).title;
+    await toPlace(117);
+    await wait(700);
+    await hide({ video: 'plays' });
+    await until(`navigator.mediaSession.metadata?.title !== ${JSON.stringify(title0)}`, 15000);
+    await wait(2000);
+    const s = await state();
+    t.ok('an extra video that ends, hidden: the list goes on, on the <audio>', (await session()).title !== title0 && !s.audio.paused && s.audio.t > 0.5, JSON.stringify([s, await session()]));
+    await show();
+  }
+  if (await openAndPlay(VOD, 'Mozilla/5.0 (Linux; Android 16; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36')) {
+    const during = await hide({ video: 'plays' });
+    t.ok('Android keeps the way over the <audio>', during.includes('AUDIO') && !during.includes('VIDEO'), JSON.stringify(during));
+    await show();
   }
 }
 

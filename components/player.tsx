@@ -27,6 +27,8 @@ import { useSilentVideo } from './player/use-silent-video';
 import { askVideoSound, muteNote } from './player/video-sound';
 import { useSlowVideo } from './player/use-slow-video';
 import { usePictureReturn } from './player/use-picture-return';
+import { useLastPicture } from './player/use-last-picture';
+import { playHidden } from './player/play-hidden';
 import { useSoundReady, type SoundReady } from './player/use-sound-ready';
 import { useNextProbe } from './player/use-next-probe';
 import { useSignalWait } from './player/use-signal-wait';
@@ -35,7 +37,7 @@ import { dataSaverOn } from '@/lib/slow-video';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, episodeSound, episodeVideo, hiddenVideoStops, mainFileIsVideo, soundBeside, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, artGateOpen, backgroundPausesVideo, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, episodeSound, episodeVideo, hiddenVideoStops, mainFileIsVideo, soundBeside, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
 import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
@@ -488,9 +490,12 @@ export function Player() {
   // A PRESS ON PLAY ON THE LOCK SCREEN IS SUCH A START TOO (`playing`): `onHide` moves
   // only an item that plays, so one paused on screen is still on the <video> then. Not in
   // picture-in-picture, where the <video> is on screen and plays.
+  // Not for an item whose <video> plays on, hidden (`playHidden`): a pause and a play on the
+  // lock screen stay there.
+  const hiddenPlays = useRef<string | null>(null);
   const [route, setRoute] = useState({ key: null as string | null, video: false, playing: false });
   if (route.key !== itemKey || route.video !== wantVideo || route.playing !== isPlaying) {
-    if (wantVideo && isPlaying && document.visibilityState === 'hidden' && hiddenVideoStops() && !(video.current && inPictureInPicture(video.current))) setBgAudioKey(itemKey);
+    if (wantVideo && isPlaying && document.visibilityState === 'hidden' && hiddenVideoStops() && !(video.current && inPictureInPicture(video.current)) && hiddenPlays.current !== itemKey) setBgAudioKey(itemKey);
     else setRoute({ key: itemKey, video: wantVideo, playing: isPlaying });
   }
   const isHls = isHlsUrl(current?.episode.enclosureUrl);
@@ -605,9 +610,17 @@ export function Player() {
   const [seen, setPicture] = useState<{ of: string | null; is: 'on' | 'none' } | null>(null);
   const pictureOf = `${itemKey} ${videoUrl}`;
   const picture = seen?.of === pictureOf ? seen.is : 'wait';
-  // On the way back it is `wait` too: the cover stands over the box until the change.
-  const coverOverVideo = !!warmUrl || (isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on');
-  const showsVideo = !!warmUrl || (isVideo && !(coverOverVideo && picture === 'none'));
+  // From the hide until the <video> plays again, its last picture stands in its box: never the
+  // cover in between. The cover only where there is no such picture.
+  const lastPictureOf = itemVideo && !isHlsUrl(itemVideo.source) ? `${itemKey} ${itemVideo.source}` : null;
+  const stillCanvas = useRef<HTMLCanvasElement | null>(null);
+  const still = useLastPicture({
+    video, canvas: stillCanvas, playing: isPlaying,
+    key: isVideo && !isHls && picture === 'on' && hiddenVideoStops() ? lastPictureOf : null,
+  });
+  const showsStill = !isVideo && videoMode && bgAudioKey !== null && bgAudioKey === itemKey && lastPictureOf !== null && still.current === lastPictureOf;
+  const coverOverVideo = !showsStill && (!!warmUrl || (isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on'));
+  const showsVideo = showsStill || !!warmUrl || (isVideo && !(coverOverVideo && picture === 'none'));
   const notePicture = (el: HTMLVideoElement) => {
     if (!isVideoRef.current || isHlsRef.current || !videoUrl || pendingLocalSrc.current) return;
     const { played } = el;
@@ -1945,9 +1958,27 @@ export function Player() {
   // through hls.js, which is the <video>. Not in picture-in-picture, which
   // already keeps playing.
   const timeSound = useRef<(() => void) | null>(null);
+  /** Ends the watch on a <video> that plays on, hidden. */
+  const endHidden = useRef<(() => void) | null>(null);
   useEffect(() => {
+    /** To the <audio>, at the place of the <video>. In the task of the hide where it can be. */
+    function toSound(ep: Episode, v: HTMLVideoElement) {
+      if (!isLiveRef.current && positionIsReal(v)) setPosition(v.currentTime);
+      logPlayback('bg.audio', { item: playbackItemId(ep), t: Math.round(v.currentTime) });
+      const prep = soundReady.current && audio.current && audio.current.readyState >= 1 ? 1 : 0;
+      timeSound.current?.();
+      timeSound.current = audio.current && logSoundStart(audio.current, prep, v.currentTime);
+      hiddenPlays.current = null;
+      // The page's own pause: without it WebKit remembers "was playing".
+      v.pause();
+      handOver.current = {};
+      flushSync(() => setBgAudioKey(epKey(ep)));
+      handOver.current = null;
+    }
     function onHide() {
-      if (document.visibilityState !== 'hidden') return;
+      endHidden.current?.();
+      endHidden.current = null;
+      if (document.visibilityState !== 'hidden') { hiddenPlays.current = null; return; }
       const st = useApp.getState();
       const cur = st.current;
       if (returnKeyRef.current) {
@@ -1965,14 +1996,18 @@ export function Player() {
         logPlayback('bg.audio', { skip: 'no-audio-route', item: playbackItemId(ep) });
         return;
       }
-      if (!isLiveRef.current && positionIsReal(v)) setPosition(v.currentTime);
-      logPlayback('bg.audio', { item: playbackItemId(ep), t: Math.round(v.currentTime) });
-      const prep = soundReady.current && audio.current && audio.current.readyState >= 1 ? 1 : 0;
-      timeSound.current?.();
-      timeSound.current = audio.current && logSoundStart(audio.current, prep, v.currentTime);
-      handOver.current = {};
-      flushSync(() => setBgAudioKey(epKey(ep)));
-      handOver.current = null;
+      // THE SAME <video> FIRST, on iOS: at its place, with its data (./player/play-hidden). A
+      // stream and Android keep the way to the <audio>.
+      if (backgroundPausesVideo() && !isLiveRef.current && !isHlsRef.current && positionIsReal(v)) {
+        const key = epKey(ep);
+        const still = () => { const s = useApp.getState(); return s.isPlaying && !!s.current && epKey(s.current.episode) === key && isVideoRef.current; };
+        endHidden.current = playHidden(v, still, {
+          runs: () => { hiddenPlays.current = key; },
+          fail: () => toSound(ep, v),
+        });
+        if (endHidden.current) return;
+      }
+      toSound(ep, v);
     }
     document.addEventListener('visibilitychange', onHide);
     return () => document.removeEventListener('visibilitychange', onHide);
@@ -2891,7 +2926,7 @@ export function Player() {
     // A hidden iPhone page moves on before the end, while it can still
     // start audio (`advanceBeforeEnd`, #647). It returns at once: this
     // file's time is not the next item's. An extra video does not move on at all.
-    if ((!isVideoRef.current || mainFileIsVideo(episode)) && earlyMoveDue(el)) { moveOnFromEnd(true); return; }
+    if ((!isVideoRef.current || mainFileIsVideo(episode) || hiddenPlays.current === itemKey) && earlyMoveDue(el)) { moveOnFromEnd(true); return; }
     if (t > 0) lastGoodPos.current = t;
     syncMusicHold(t);
     const tick = Math.floor(t);
@@ -2985,7 +3020,8 @@ export function Player() {
             // just stops (docs/ui.md, "The listen queue"). Live HLS never fires this.
             onEnded={() => {
               if (!isVideoRef.current) return;
-              if (mainFileIsVideo(episode)) { moveOnFromEnd(false); return; }
+              // …but one that plays on, hidden, is there as the sound of its list.
+              if (mainFileIsVideo(episode) || hiddenPlays.current === itemKey) { moveOnFromEnd(false); return; }
               forgetRestoreBaseline(); settlePlayedOut(); setPlaying(false); setPlayerExpanded(false);
             }}
             // THIS IS WHERE A LIVE-STREAM RECONNECT BECOMES VISIBLE, and the
@@ -3003,6 +3039,8 @@ export function Player() {
             onPlaying={(e) => { if (!isVideoRef.current) return; gaveSound.current.add(e.currentTarget); notePicture(e.currentTarget); setStalled(false); sampleHeadroom(e.currentTarget); anchorLiveClock(e.currentTarget); deepenNativeLiveStart(e.currentTarget); useApp.getState().clearAutoResume(); }}
             onError={(e) => { if (isVideoRef.current) onMediaError(e.currentTarget.error?.code); }}
           />
+          {/* Its last picture, from the hide until it plays again (`useLastPicture`). */}
+          <canvas ref={stillCanvas} aria-hidden className={`absolute inset-0 w-full h-full object-contain ${showsStill ? '' : 'hidden'}`} />
         </InPortal>
       )}
 
@@ -3113,7 +3151,7 @@ export function Player() {
             divide and every px of it is contested — art, title, seek bar and
             controls. gap-4 twice plus px-4 spent 64px of that on nothing. */}
         <div className="max-w-7xl mx-auto px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem] py-3 flex items-center gap-3 sm:gap-4">
-          {(isVideo || !!warmUrl) && (
+          {(isVideo || showsVideo) && (
             // The node stays in the page while it plays, also under the cover and also
             // with no picture (`none`): a browser pauses an element that is taken out.
             <div className={showsVideo
@@ -3234,7 +3272,7 @@ export function Player() {
               <button
                 onClick={requestPip}
                 // It loads behind the sound: a muted picture, on its way to its place.
-                disabled={!!warmUrl}
+                disabled={!!warmUrl || showsStill}
                 className="btn-ghost px-2 disabled:opacity-40 disabled:cursor-not-allowed"
                 title="Picture-in-Picture"
                 aria-label="Picture-in-Picture"
@@ -3292,7 +3330,7 @@ export function Player() {
         videoRef={video}
         isVideo={showsVideo}
         coverOverVideo={coverOverVideo}
-        pictureLoads={!!warmUrl}
+        pictureLoads={!!warmUrl || showsStill}
         audioErr={audioErr}
         waiting={signal.shown}
         soundNote={soundNote?.full}

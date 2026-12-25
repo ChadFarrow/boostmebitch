@@ -9,6 +9,7 @@
 // something together: each run must end in a change that nobody hears.
 import { readFileSync } from 'node:fs';
 import { DRY_MS, DRY_TRIES, NEAR_SEC, ROOM_MS, leadSec, retryAfterMs, returnStep } from '../lib/picture-return.ts';
+import { CLOCK_MS, hiddenVerdict, neverAgain } from '../lib/hidden-play.ts';
 import { checker } from './cdp.mjs';
 
 const t = checker();
@@ -71,6 +72,16 @@ t.ok('nobody hears a step of that size', NEAR_SEC <= 0.1);
 t.equal('a slow host does not send the picture minutes ahead', leadSec(60_000, false), 8);
 t.equal('a video that fails is tried again, later each time, and then let go', [1, 2, 3, 4, 5, 6].map(retryAfterMs), [5000, 10_000, 20_000, 40_000, 60_000, null]);
 t.ok('a sound that ran dry gets the connection for a while, and not without end', DRY_MS >= 1000 && ROOM_MS >= 5000 && DRY_TRIES <= 5);
+
+console.log('\n3b. Leaving: does the same <video> play on, hidden?');
+const H = (o) => hiddenVerdict({ ms: 100, moved: 0, paused: false, readyState: 4, ...o });
+t.equal('its clock moved: it is heard', H({ moved: 0.05 }), 'runs');
+t.equal('not yet: ask again', H({}), 'wait');
+t.equal('it says "playing" and its clock stands: the <audio> takes over', H({ ms: CLOCK_MS }), 'still');
+t.equal('the phone paused it again, also after it ran', [H({ paused: true }), H({ paused: true, moved: 1 })], ['paused', 'paused']);
+t.ok('nobody waits long for that answer', CLOCK_MS <= 500);
+const N = (o) => neverAgain({ ms: CLOCK_MS, moved: 0, paused: false, readyState: 4, ...o });
+t.equal('a clock that stood with data in hand: not tried again. A dry buffer, or a pause: tried again', [N({}), N({ readyState: 2 }), N({ paused: true })], [true, false, false]);
 
 console.log('\n4. By source: only the element that plays now says something');
 const player = readFileSync(new URL('../components/player.tsx', import.meta.url), 'utf8');
