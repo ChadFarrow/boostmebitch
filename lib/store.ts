@@ -6,7 +6,7 @@ import type { NostrIdentity, PublishReason } from './nostr';
 /** Why `favoritesSync` is 'degraded' — see the field for the extra value. */
 export type FavoritesSyncReason = PublishReason | 'private-withheld';
 /** See `favoritesSyncCount`. `removed` is absent for 'create-pending'. */
-export interface FavoritesSyncCount { removed?: number; total: number }
+export interface FavoritesSyncCount { removed?: number; total: number; named?: string[] }
 import { storage } from './storage';
 import { resolvePublishRelays } from './nostr/relays';
 import { scheduleMuteSave, stopMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
@@ -657,8 +657,9 @@ interface AppState {
    * `'mass-removal'`: how many entries the publish would take off the list
    * read, out of how many. `'create-pending'`: how many favorites this device
    * would put on a NEW list. `'private-missing'`: how many private favorites
-   * this device holds that the list no longer has. Null with every other
-   * reason. Issue #600.
+   * this device holds that the list no longer has. `'private-unknown'`: how many
+   * new ones wait, and which (`named`, as claims), for an answer about those
+   * alone. Null with every other reason. Issue #600.
    */
   favoritesSyncCount: FavoritesSyncCount | null;
   setFavoritesSync: (s: FavoritesSyncStatus, reason?: FavoritesSyncReason, count?: FavoritesSyncCount) => void;

@@ -173,6 +173,7 @@ export {
   storeFavoritesBaseline,
   markHeldPrivate,
   movePrivateToPublic,
+  addAsPublic,
   syncFavoritesNow,
   syncFavoritesNowDetailed,
   withdrawThisDevice,
