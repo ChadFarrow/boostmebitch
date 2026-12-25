@@ -51,6 +51,7 @@ const LIVE = 'e2e-bgvideo-live';
 const NEXT = 'e2e-bgvideo-next';
 const PAIR = 'e2e-bgvideo-pair';
 const ONLY_FILE = 'e2e-bgvideo-only';
+const TRAILER = 'e2e-bgvideo-trailer';
 const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
 const section = (n, name) => {
   const on = !ONLY.length || ONLY.includes(String(n));
@@ -181,6 +182,8 @@ const EPISODES = [
   // The MAIN file is a video: with an audio file beside it (Homegrown Hits 164), and with none.
   item(4, PAIR, 'pair', 'video.mp4', 'video/mp4', { alternateEnclosures: [{ type: 'audio/mpeg', title: 'Audio', source: `${ORIGIN}/audio.mp3` }] }),
   item(5, ONLY_FILE, 'alone', 'video.mp4', 'video/mp4'),
+  // An extra video much shorter than its episode.
+  item(6, TRAILER, 'trailer', 'audio.mp3', 'audio/mpeg', { duration: 400, alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${ORIGIN}/video.mp4`, height: 180 }] }),
 ];
 await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }, { urlPattern: `${image}*`, requestStage: 'Request' }] });
 on(async (m) => {
@@ -752,6 +755,11 @@ if (section(10, 'The <video> plays on, hidden: what comes then')) {
     await wait(2000);
     const s = await state();
     t.ok('an extra video that ends, hidden: the list goes on, on the <audio>', (await session()).title !== title0 && !s.audio.paused && s.audio.t > 0.5, JSON.stringify([s, await session()]));
+    await show();
+  }
+  if (await openAndPlay(TRAILER, IPHONE)) {
+    const during = await hide({ video: 'plays' });
+    t.ok('an extra video much shorter than its episode: the <audio>, which plays the rest too', during.includes('AUDIO') && !during.includes('VIDEO'), JSON.stringify(during));
     await show();
   }
   if (await openAndPlay(VOD, 'Mozilla/5.0 (Linux; Android 16; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36')) {

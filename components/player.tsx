@@ -2007,8 +2007,10 @@ export function Player() {
         return;
       }
       // THE SAME <video> FIRST, on iOS: at its place, with its data (./player/play-hidden). A
-      // stream and Android keep the way to the <audio>.
-      if (backgroundPausesVideo() && !isLiveRef.current && !isHlsRef.current && positionIsReal(v)) {
+      // stream and Android keep the way to the <audio>, and so does an extra video that is much
+      // shorter than its item (a trailer): the list would move on at its end.
+      const short = !mainFileIsVideo(ep) && (ep.duration ?? 0) - v.duration > 60;
+      if (backgroundPausesVideo() && !short && !isLiveRef.current && !isHlsRef.current && positionIsReal(v)) {
         const key = epKey(ep);
         const plays = () => { const s = useApp.getState(); return s.isPlaying && !!s.current && epKey(s.current.episode) === key && isVideoRef.current; };
         endHidden.current = playHidden(v, plays, {

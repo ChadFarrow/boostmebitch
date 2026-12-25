@@ -30,8 +30,10 @@ export function playHidden(el: HTMLVideoElement, wantsPlay: () => boolean, on: {
     return null;
   }
   let ran = false;
+  let ended = false;
   const look = (): HiddenLook => ({ ms: performance.now() - began, moved: Math.abs(el.currentTime - from), paused: el.paused, readyState: el.readyState });
   const end = () => {
+    ended = true;
     clearTimeout(clock);
     clearTimeout(over);
     el.removeEventListener('timeupdate', ask);
@@ -62,7 +64,8 @@ export function playHidden(el: HTMLVideoElement, wantsPlay: () => boolean, on: {
   const over = setTimeout(() => end(), LEAVE_MS);
   el.addEventListener('timeupdate', ask);
   el.addEventListener('pause', ask);
-  started.catch(() => { if (el.paused) ask(); });
+  // Not after the watch: a late refusal would move an item that is on screen again.
+  started.catch(() => { if (!ended && el.paused) ask(); });
   return () => {
     // A hidden page's timer may not come: what the clock says now counts too.
     if (!ran) refused ||= neverAgain(look());
