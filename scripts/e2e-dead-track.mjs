@@ -44,7 +44,8 @@
 //      and a private address is refused without its name in the answer.
 //   9. With NO answer from our server — a captive portal, Wi-Fi with no
 //      internet, a DNS failure, all with `navigator.onLine` still true — a
-//      load error skips nothing and Up Next keeps its items. Every file fails
+//      load error skips nothing, Up Next keeps its items, and the item waits
+//      for the signal (`npm run e2e:signalwait` has the wait). Every file fails
 //      fast then and looks dead; skipping drained the whole queue, saved, with
 //      no undo (review of #545). A skip on a load error waits for
 //      `/api/audio-probe` to answer, which proves the network works.
@@ -353,11 +354,12 @@ probeDead = false; probeFail = true;
 await openAlbum({ 'bmb:listen_queue:guest': JSON.stringify([qItem(0), qItem(1), qItem(2)]) });
 t.ok('the queue head plays', await playQueueHead());
 await endTrack();
-t.ok('dead track 1 shows the message', await until(`/(Track|Episode) not found\./.test(document.querySelector('${MINI_BAR}')?.textContent ?? '')`, 12000), `on k=${await kOf()}`);
+t.ok('dead track 1 waits for the signal', await until(`/waiting for signal/i.test(document.querySelector('${MINI_BAR}')?.textContent ?? '')`, 12000), `on k=${await kOf()}`);
 await wait(1500);
 t.ok('…and track 2 did not start', (await kOf()) !== 2, `on k=${await kOf()}`);
 t.equal('Up Next still holds the dead item and the one after it', await queueTitles(), ['Dead test track 1', 'Dead test track 2']);
 probeFail = false;
+t.ok('our server answers again: the dead item is passed over', await waitK(2, 15000), `on k=${await kOf()}`);
 
 // ---------------------------------------------------------------------------
 console.log('\n10. A gone LAST item is not drained by the early check');

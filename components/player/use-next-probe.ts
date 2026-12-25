@@ -2,9 +2,10 @@
 
 import { useEffect, useRef } from 'react';
 import { isKnownGoneFile, useApp } from '@/lib/store';
-import { epKey, isHlsUrl } from '@/lib/util';
+import { epKey, episodeSound, isHlsUrl } from '@/lib/util';
 import { logPlayback, playbackItemId } from '@/lib/playback-log';
 import { downloadManager } from '@/lib/downloads/download-manager';
+import type { ProbeAnswer } from '@/lib/signal-wait';
 
 /** How long before the end of a track the next one's file is checked. */
 const PROBE_LEAD_SEC = 30;
@@ -45,6 +46,10 @@ const markGone = (url: string) => useApp.getState().markFileGone(url);
  * being passed over while online (review of #545). `localKeyFor` answering
  * `undefined` (not hydrated yet) is not "no", so that is skipped too. Each
  * answer writes `probe item=… status=…` to the playback log.
+ *
+ * The file asked about is the one a hidden page plays, the item's SOUND (`episodeSound`).
+ * When that one is gone the next is asked too: a video and its MP3 are often on one host,
+ * and both go with it.
  */
 /**
  * Did OUR server answer about this file? A load error (error 4) may skip only
@@ -53,18 +58,24 @@ const markGone = (url: string) => useApp.getState().markFileGone(url);
  * skip drained a whole Up Next queue, saved, with no undo (review of #545).
  * An answer — any status, or the route's own JSON error — proves the network
  * reaches our server, so the failure was the file's. A portal's HTML page, a
- * failed fetch or a timeout is no answer. A 404/410 also marks the file gone.
+ * failed fetch or a timeout is no answer (`none`). A 404/410 also marks the file gone.
+ * What each answer means for the player: `afterProbe`, lib/signal-wait.ts.
  */
-export async function serverAnswers(url: string): Promise<boolean> {
+export async function probeFile(url: string): Promise<ProbeAnswer> {
   try {
-    const r = await fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`, { signal: AbortSignal.timeout(6000) });
+    // `no-store`: the route's answer is cacheable for a minute, and a copy from the
+    // browser's own cache says nothing about the network now.
+    const r = await fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`, { cache: 'no-store', signal: AbortSignal.timeout(6000) });
+    // Our own rate limit: no answer about the file, and a signal that works.
+    if (r.status === 429) return 'none';
     const j: unknown = await r.json();
-    if (!j || typeof j !== 'object') return false;
+    if (!j || typeof j !== 'object') return 'none';
     const status = (j as { status?: unknown }).status;
-    if (typeof status === 'number' && GONE.has(status)) markGone(url);
-    return typeof status === 'number' || typeof (j as { error?: unknown }).error === 'string';
+    if (typeof status !== 'number') return typeof (j as { error?: unknown }).error === 'string' ? 'other' : 'none';
+    if (GONE.has(status)) { markGone(url); return 'gone'; }
+    return status >= 200 && status < 300 ? 'alive' : 'other';
   } catch {
-    return false;
+    return 'none';
   }
 }
 
@@ -83,18 +94,23 @@ export function useNextProbe(duration: number, live: boolean): void {
     doneFor.current = key;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const next = useApp.getState().peekNextOnEnd();
-    const url = next?.episode.enclosureUrl;
-    if (!next || !url || !/^https?:\/\//i.test(url) || isHlsUrl(url) || next.episode.liveStatus) return;
-    if (isKnownGoneFile(url)) return;
+    if (!next || next.episode.liveStatus) return;
+    const soundOf = () => episodeSound(next.episode, useApp.getState().goneFiles).source;
+    const askable = (url: string) => /^https?:\/\//i.test(url) && !isHlsUrl(url) && !isKnownGoneFile(url);
+    if (!askable(soundOf())) return;
     if (downloadManager.localKeyFor(next.episode) !== null) return;
     const item = playbackItemId(next.episode);
-    fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`)
+    // The feed decides how many files an item has, so not all of them are asked about.
+    let left = 3;
+    const ask = (url: string): Promise<void> => fetch(`/api/audio-probe?url=${encodeURIComponent(url)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((j: { status?: unknown } | null) => {
         const status = typeof j?.status === 'number' ? j.status : null;
-        if (status !== null && GONE.has(status)) markGone(url);
         logPlayback('probe', { item, status: status ?? 'none' });
-      })
-      .catch(() => logPlayback('probe', { item, status: 'err' }));
+        if (status === null || !GONE.has(status)) return;
+        markGone(url);
+        if (--left > 0 && askable(soundOf())) return ask(soundOf());
+      });
+    ask(soundOf()).catch(() => logPlayback('probe', { item, status: 'err' }));
   }, [due, key]);
 }

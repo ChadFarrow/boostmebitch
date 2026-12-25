@@ -35,7 +35,7 @@
 //      what the page set before. Apple's own MediaSession API test plays
 //      first and sets handlers after. So the page re-sends on every `playing`.
 
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -198,7 +198,7 @@ console.log('\n5. Every `playing` re-sends them: a pause and a resume');
 await js(`document.querySelector('audio').pause()`);
 await wait(300);
 const before = (await sinceLastPlaying()).playing;
-await js(`document.querySelector('audio').play()`);
+await js(`(document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 1)`);
 t.ok('track 2 plays again', await playingSrc('/[?&]k=2(\\D|$)/'));
 await wait(300);
 const again = await sinceLastPlaying();

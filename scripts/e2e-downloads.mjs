@@ -1541,7 +1541,9 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
     const a = document.querySelector('audio');
     if (!a.src.startsWith('blob:')) return 'no blob';
     a.currentTime = 0;
-    try { await a.play(); } catch (e) { return 'play: ' + e.name; }
+    const play = document.querySelector('${MINI_BAR} button[aria-label="Play"]');
+    if (!play) return 'no Play button';
+    play.click();
     await new Promise((r) => setTimeout(r, 2500));
     return a.currentTime > 1 && !a.error ? 'replays' : 'stuck at ' + a.currentTime + ' err ' + (a.error && a.error.code);
   })()`);
