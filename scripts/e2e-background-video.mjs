@@ -75,6 +75,8 @@ ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=15:duration=60', '-f', 'lavfi
 const TYPES = { '.m3u8': 'application/vnd.apple.mpegurl', '.m4s': 'video/iso.segment', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg' };
 /** How long each answer waits before its first byte, and the file that never answers. */
 let slowMs = 0;
+/** The next answer for video.mp4 only: this late. */
+let lateOnce = null;
 let dead = null;
 const server = http.createServer((req, res) => {
   const name = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^\/+/, '');
@@ -88,12 +90,14 @@ const server = http.createServer((req, res) => {
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
   const body = readFileSync(file);
   if (dead === name) return;
+  const late = name === 'video.mp4' && lateOnce !== null ? lateOnce : slowMs;
+  if (name === 'video.mp4') lateOnce = null;
   setTimeout(() => {
     const start = m?.[1] ? Number(m[1]) : 0;
     const end = m?.[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
     if (m) res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
     else res.writeHead(200, { ...headers, 'content-length': size });
-    if (!slowMs) { res.end(body.subarray(start, end + 1)); return; }
+    if (!late) { res.end(body.subarray(start, end + 1)); return; }
     // At four times the speed it plays, so that another place in the file is another request.
     let at = start;
     const step = Math.max(8192, Math.ceil(size / 120 * 4 / 10));
@@ -103,7 +107,7 @@ const server = http.createServer((req, res) => {
       at += step;
       if (at > end) { clearInterval(more); res.end(); }
     }, 100);
-  }, slowMs);
+  }, late);
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const ORIGIN = `http://127.0.0.1:${server.address().port}`;
@@ -573,8 +577,12 @@ if (section(7, 'The picture loads behind the sound: pause, another place, mute, 
     const s = await state();
     t.ok('another place while it loads: the picture comes back there', there && s.video.t >= 19 && s.video.t < 45, JSON.stringify(s));
   }
+}
+if (section('7b', 'The picture waits ahead of the sound: a press on "back", 0:00, the end, Audio')) {
   // The picture stands ahead and waits for the sound: a press on "back" must not be undone.
-  if (await openPicture(PAIR) && await awayAndBack()) {
+  // A host that answers late once and then fast makes it stand ahead each time: the move aims
+  // as far ahead as the last answer took. With equal answers it was a coin toss.
+  if (await openPicture(PAIR) && (slowMs = 300) && (lateOnce = 3000) && await awayAndBack()) {
     const ahead = await until(`(() => { const v = document.querySelector('video'), a = document.querySelector('${MINI_BAR} audio'); return v.paused && v.readyState > 2 && v.currentTime > a.currentTime + 0.4; })()`, 20000);
     const from = (await state()).audio.t;
     await js(`(window.__ms.seekbackward({ action: 'seekbackward', seekOffset: 5 }), 1)`);
