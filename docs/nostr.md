@@ -2684,7 +2684,8 @@ is in front again, if nothing newer is there.
 the front. It takes the item over only while nothing plays, no window is open, and the person has not
 moved the playhead or picked something since the read began. **The full-screen player is not a window
 here**: it is the player, and while it blocked the take-over, a ▶ there made the old place the newest
-one. A window over it (a boost) still blocks, until the next return to the front. The same item on both devices moves only its place. The old
+one. A window over it (a boost) still blocks, until the next return to the front, and so does the
+full-screen player of a live show, whose chat can hold a message that is not sent. The same item on both devices moves only its place. The old
 item keeps its own place in `bmb:resume`. A note that this device sent or opened (`bmb:now_copy`), or that is
 older than its own listening, is not opened: a return with nothing new costs the signer nothing.
 

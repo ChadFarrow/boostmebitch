@@ -39,7 +39,7 @@ let resting = false;
 /** When it last failed, unix seconds. One pause can ask for two sends 1.5 s apart (the
  *  element's own pause, then the store's): the second is no second question. */
 let failedAt = 0;
-const justFailed = () => nowSec() - failedAt < 5;
+const justFailed = () => Math.abs(nowSec() - failedAt) < 5;
 /** A relay answered since the app came to the front: only then may a note be replaced. */
 let hasRead = false;
 /** The date of the newest event seen, by account: a send must be later. */
@@ -131,6 +131,7 @@ async function failed(npub: string, e: unknown): Promise<void> {
   const { identity } = useApp.getState();
   if (e.slept || identity?.npub !== npub) return;
   if ((await readNowPlaying(identity, false)).ok && (await signerIsThere())) strike(npub);
+  failedAt = nowSec();
 }
 
 /** What the person had done with the player when a read began: `touches`, and the time, for
@@ -180,7 +181,9 @@ async function take(npub: string, h: Heard, since: Since): Promise<void> {
     return !s.isPlaying && !s.clip && touches === since.touches && deliberateSeekAt() <= since.at && nowSyncOn(npub)
       // Not under an open window: a boost, say, that names the item on the screen. The
       // full-screen player is no such window, it IS the player.
-      && !document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])');
+      && !document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')
+      // Except beside a live show: its chat can hold a message that is not sent yet.
+      && !(s.playerExpanded && s.current?.episode.liveStatus);
   };
   if (!free()) return;
   const now = useApp.getState();

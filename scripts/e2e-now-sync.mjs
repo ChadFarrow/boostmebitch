@@ -49,6 +49,7 @@ const HOST = `http://127.0.0.1:${host.address().port}`;
 const show = (n, medium, title) => ({ id: 900940 + n, podcastGuid: `bada5400-0000-4000-8000-00000000000${n}`, title, author: 'e2e', medium, url: `https://feeds.example.invalid/n${n}.xml` });
 const SHOW = show(1, 'podcast', 'E2E Sync Show');
 const ALBUM = show(2, 'music', 'E2E Sync Album');
+const LIVE = show(4, 'podcast', 'E2E Live Show');
 const LOST = show(3, 'podcast', 'E2E Lost Show');
 /** The payee of item `k`: a node that no wallet here can reach. */
 const payee = (k) => `02${String(k).padStart(64, '0')}`;
@@ -57,7 +58,8 @@ const item = (s, k) => ({
   duration: SEC, enclosureUrl: `${HOST}/a.wav?k=${k}`, enclosureType: 'audio/wav',
   value: { type: 'lightning', method: 'keysend', recipients: [{ name: `Host ${k}`, type: 'node', address: payee(k), split: 100 }] },
 });
-const FEEDS = [{ show: SHOW, rows: [0, 1, 2].map((k) => item(SHOW, k)) }, { show: ALBUM, rows: [10, 11, 12].map((k) => item(ALBUM, k)) }];
+const FEEDS = [{ show: SHOW, rows: [0, 1, 2].map((k) => item(SHOW, k)) }, { show: ALBUM, rows: [10, 11, 12].map((k) => item(ALBUM, k)) },
+  { show: LIVE, rows: [{ ...item(LIVE, 20), liveStatus: 'live', duration: 0 }] }];
 
 // --- one section: its own relay, and two devices with a storage of their own ------------------
 const D = 'boostmebitch:now-playing';
@@ -427,6 +429,22 @@ async function world(section) {
         t.equal('a note from a day ahead is not opened', [d.s.calls.length, await d.k()], [0, 1]);
       }));
     },
+    async live() {
+      console.log('\nlive: a live show waits, paused, with its full-screen player open');
+      const me = person(); await phone.setup(me);
+      await phone.open(`/?podcast=${LIVE.podcastGuid}`); await phone.until(`document.body.textContent.includes('Sync item 20')`, 20000); await wait(500);
+      await phone.tap(`[...document.querySelectorAll('button')].find((x) => /play/i.test(x.getAttribute('aria-label') ?? x.textContent) && /Sync item 20/.test(x.closest('li, section, div.card, article')?.textContent ?? ''))`);
+      t.ok('it plays', await phone.until(`!!${AU} && !${AU}.paused`, 15000)); await phone.listen(3000);
+      await phone.pause(); await wait(2000);
+      const open = () => phone.js(`document.querySelector('[data-fullscreen-player]')?.getAttribute('role') === 'dialog'`);
+      await phone.js(`document.querySelector('${MINI_BAR}').click(); 1`);
+      t.ok('the full-screen player is open', await till(open, 5000));
+      plant(me, 2, 640, now() + 5); await phone.front(); await wait(4000);
+      t.equal('its chat can hold a message: the show stays', [await phone.k(), phone.s.calls.length > 0], [20, true]);
+      await phone.js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`); await till(async () => !(await open()), 5000);
+      await phone.front();
+      t.ok('closed: the next return takes the item over', await till(async () => (await phone.k()) === 2 && near(await phone.place(), 640), 9000), await phone.log());
+    },
     async sats() {
       console.log('\nsats: streaming sats that wait on this device, and a take-over');
       const me = person();
@@ -468,7 +486,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['misfits', 'offline', 'no', 'back', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts'];
+const ALL = ['misfits', 'offline', 'no', 'back', 'live', 'sats', 'dead', 'gone', 'slow', 'off', 'song', 'playing', 'pause', 'accounts'];
 const waiting = ONLY.length ? ONLY : ALL;
 let fails = 0;
 // Three at a time: more pages than that make a small machine slow. With pictures one at a
