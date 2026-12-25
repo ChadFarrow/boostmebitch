@@ -1220,8 +1220,8 @@ function persistHistory(items: HistoryItem[]): boolean {
 function persistQueue(s: Pick<AppState, 'identity' | 'listenQueue'>, items: QueueItem[], moved?: QueueItem): boolean {
   const npub = s.identity?.npub ?? null;
   // "Sync my queue": what changed goes to the person's other devices (lib/queue-log.ts).
-  noteQueueChange(npub, s.listenQueue, items, moved);
-  const landed = storage.listenQueue.set(npub, items);
+  const logged = noteQueueChange(npub, s.listenQueue, items, moved);
+  const landed = storage.listenQueue.set(npub, items) && logged;
   if (!landed) {
     console.warn(
       '[queue] Up Next did not reach disk — it holds for this session only. '
@@ -1620,8 +1620,8 @@ export const useApp = create<AppState>((set, get) => ({
     const more = s.listenQueue.filter((i) => queuePlace(own, i.episode, i.podcast) < 0);
     if (!more.length) return { listenQueue: own };
     const next = [...own, ...more];
-    noteQueueChange(npub, own, next);
-    const landed = storage.listenQueue.set(npub, next);
+    const logged = noteQueueChange(npub, own, next);
+    const landed = storage.listenQueue.set(npub, next) && logged;
     if (landed) storage.listenQueue.clear(null);
     return { listenQueue: next, listenQueueSaved: landed };
   }),

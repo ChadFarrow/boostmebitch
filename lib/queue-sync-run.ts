@@ -18,7 +18,7 @@ import { createObservable } from './pubsub';
 import { subscribeQueueLog } from './queue-log';
 import { guidAnsweredMissing, loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from './podcast-meta';
 import { isPlayableRow, mapLimit, queueRowKey, queueShowFor, randomId, syncPairOf, trimForQueue } from './util';
-import { addedTo, entriesOf, firstLog, joinRows, newer, pairKey, plan, settle, type Change, type Pair, type PlanStatus } from './queue-sync';
+import { addedTo, entriesOf, firstLog, joinRows, newer, pairKey, plan, settle, wholeLog, type Change, type Pair, type PlanStatus } from './queue-sync';
 import {
   openQueueList, queueStrike, queueSyncState, QueueMovedError, queueRelays, readQueueList, resendQueueList, sendQueueList, watchQueueList,
   type QueueLook,
@@ -164,12 +164,17 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
   const { event } = look;
   if (event && (!seen || newer(event, seen))) seen = event;
 
-  await askWhichStayHere(npub);
+  if (!storage.queueMark.get(npub)) await askWhichStayHere(npub, rowsNow().flatMap((i) => syncPairOf(i) ?? []));
+  else await askWhichStayHere(npub);
   if (!allowed()) return false;
 
   const decide = () => {
     const mark = storage.queueMark.get(npub);
     const state = storage.queueLog.get(npub);
+    if (!mark) {
+      const log = wholeLog(state.log, rowsNow().map(syncPairOf), { now: nowSec(), newId: randomId });
+      if (log.length !== state.log.length) { state.log = log; storage.queueLog.set(npub, state); }
+    }
     const text = !event ? null : !event.content ? ''
       : mark?.event.id === event.id ? mark.text : openedId === event.id ? openedText : null;
     const { here } = status;
@@ -279,12 +284,12 @@ function heal(event: Event, look: QueueLook | null): void {
  * Which rows of this device may not go: a show that Podcast Index does not know by its guid can
  * be a private feed, and no other device could load it. No answer is no yes: it waits.
  */
-async function askWhichStayHere(npub: string): Promise<void> {
-  const asks = storage.queueLog.get(npub).log.filter((c) => c.op !== 'remove' && !c.sent?.length);
-  const feeds = [...new Set(asks.map((c) => c.item.feedGuid))];
+async function askWhichStayHere(npub: string, also: Pair[] = []): Promise<void> {
+  const asks = [...storage.queueLog.get(npub).log.filter((c) => c.op !== 'remove' && !c.sent?.length).map((c) => c.item), ...also];
+  const feeds = [...new Set(asks.map((i) => i.feedGuid))];
   const knows = new Map<string, boolean>();
   await mapLimit(feeds, 4, async (g) => { knows.set(g, ((await resolvePodcastByGuid(g).catch(() => null))?.id ?? 0) > 0); });
-  const here = new Set(asks.filter((c) => !knows.get(c.item.feedGuid)).map((c) => pairKey(c.item)));
+  const here = new Set(asks.filter((i) => !knows.get(i.feedGuid)).map(pairKey));
   if (here.size !== status.here.size || [...here].some((k) => !status.here.has(k))) say({ here });
   if (feeds.some((g) => !knows.get(g) && !guidAnsweredMissing(g))) wake('retry', 60_000);
 }
@@ -360,12 +365,16 @@ export async function loadQueueRows(all = false): Promise<void> {
 /**
  * The switch comes on: everything on this device is an add, in its order, under what is on the
  * list already. After `stopped` it only goes on: the log is still there, and a second "add
- * everything" would bring back what was played meanwhile. Returns whether it reached disk.
+ * everything" would bring back what was played meanwhile. False: the log did not reach disk (a
+ * full or blocked store), and the switch stays off, or the next load would drop those rows.
  */
 export function switchQueueSyncOn(npub: string, value: string): boolean {
   if (storage.queueSync.get(npub) === null) {
     const rows = useApp.getState().listenQueue.map(syncPairOf);
-    storage.queueLog.set(npub, { log: firstLog(rows, { now: nowSec(), newId: randomId }), turn: 'on', staleSince: null });
+    if (!storage.queueLog.set(npub, { log: firstLog(rows, { now: nowSec(), newId: randomId }), turn: 'on', staleSince: null })) {
+      storage.queueLog.clear(npub);
+      return false;
+    }
   }
   say({ why: null, joined: 0 });
   quietAt = 0; tries = 0;

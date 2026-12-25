@@ -12,7 +12,7 @@
 // becomes a line of the log, and how a list becomes the rows again.
 // The wiring (relays, the signer, the store) is `npm run e2e:queuesync`.
 import { readFileSync } from 'node:fs';
-import { addedTo, entriesOf, firstLog, joinRows, logChange, mayPublish, newest, pairKey, plan, readLog, settle } from '../lib/queue-sync.ts';
+import { addedTo, entriesOf, firstLog, joinRows, logChange, mayPublish, newest, pairKey, plan, readLog, settle, wholeLog } from '../lib/queue-sync.ts';
 import { explainImportFree, importFreeProblems } from './import-free.mjs';
 
 let failures = 0;
@@ -177,6 +177,10 @@ eq('an empty list leaves only those', rows(['a', '-p'], []), ['-p']);
 console.log('\n8. A log from disk');
 eq('junk is no log', [readLog(null), readLog({}), readLog([null, 1, { id: 'x' }, { id: 'x', op: 'add', at: 1, item: { feedGuid: '', itemGuid: 'a' } }, { id: 'x', op: 'drop', at: 1, item: pair('a') }])], [[], [], []]);
 eq('a good one comes back whole', readLog(JSON.parse(JSON.stringify(step([], ['a', 'b'], ['b', 'a'], 'b')))).length, 1);
+{ const log = firstLog([pair('a')], { now: clock, newId });
+  const all = wholeLog(log, ['b', '-p', 'a'].map(pair), { now: clock, newId });
+  eq('a device that never synced: a row the log lost is an add again, before the others', all.map((c) => [c.op, c.item.itemGuid]), [['add', 'b'], ['add', 'a']]);
+  eq('...and one that it names is not doubled', wholeLog(all, ['b', 'a'].map(pair), { now: clock, newId }).length, 2); }
 
 console.log('\n9. By source');
 const src = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');

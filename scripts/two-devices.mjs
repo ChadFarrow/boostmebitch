@@ -91,7 +91,7 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
   const { send, js, until, on, tap } = page;
   const d = { name, send, js, until, tap, on, errors: [], close: () => space.close() };
   on(async (m) => {
-    if (m.method === 'Runtime.exceptionThrown') { d.errors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
+    if (m.method === 'Runtime.exceptionThrown') { d.errors.push(`${d.at}: ` + (m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
     if (m.method !== 'Fetch.requestPaused') return;
     const { requestId, request } = m.params;
     const u = new URL(request.url);
@@ -119,7 +119,7 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
         for (const [k, v] of Object.entries(${JSON.stringify(set)})) localStorage.setItem(k, v); return 1; })()`);
       return d;
     },
-    async open(path = '/') { if (d.s) d.s.calls.length = 0; await send('Page.navigate', { url: `${APP}${path}` }); await until(`document.readyState === 'complete' && location.pathname !== '/llms.txt'`, 20000); },
+    async open(path = '/') { d.at = path; if (d.s) d.s.calls.length = 0; await send('Page.navigate', { url: `${APP}${path}` }); await until(`document.readyState === 'complete' && location.pathname !== '/llms.txt'`, 20000); },
     hide: (hidden) => js(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => '${hidden ? 'hidden' : 'visible'}' }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${hidden} }); document.dispatchEvent(new Event('visibilitychange')); return 1; })()`),
     /** The app was behind another one, and comes back. */
     async front() { await d.hide(true); await wait(5200); d.s.calls.length = 0; await d.hide(false); },

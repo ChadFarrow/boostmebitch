@@ -271,11 +271,12 @@ function NowSyncRow({ identity }: { identity: NostrIdentity }) {
 
 /** "Sync my queue" (alpha only, `lib/queue-sync-run.ts`). */
 function QueueSyncRow({ identity }: { identity: NostrIdentity }) {
-  const { state, status, waiting, said, press, sync, thisVisitOnly } = useQueueSync(identity);
+  const { state, status, waiting, said, press, sync } = useQueueSync(identity);
   const on = state === 'on' || state === 'press';
   const what = 'your queue is one private list, the same on each device where this switch is on. Only you can read it, but others can see when it changes.';
   const text = said === 'testing' ? 'Testing your signer. If it asks, approve it, and choose “always” if you can.'
     : said === 'no' ? 'Still off: your signer said no, did not answer, or cannot encrypt.'
+      : said === 'full' ? 'Still off: the storage of this device is full or blocked.'
       : state === 'stopped' ? 'Stopped: your signer no longer answers by itself. Turn this on to test it again, or press SYNC QUEUE.'
         : state === 'press' ? `On, with a button: ${what} Your signer asks you each time, so nothing goes out until you press SYNC QUEUE, here or on Up Next.`
           : on ? `On: ${what} ${queueSyncLine(state, status, waiting) ?? ''}`
@@ -291,7 +292,7 @@ function QueueSyncRow({ identity }: { identity: NostrIdentity }) {
         on={on || said === 'testing'}
         onChange={press}
         text={text}
-        visitOnly={on && thisVisitOnly}
+        visitOnly={false}
         dflt="off"
       />
       {(state === 'press' || state === 'stopped') && (

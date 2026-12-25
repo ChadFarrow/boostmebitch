@@ -14,7 +14,7 @@
 // NOT HERE: what an iPhone does to the page after a pause on its lock screen.
 import { createRelay } from './local-relay.mjs';
 import { MINI_BAR, PICK_WEBLN, checker, exit, launchChrome, wait } from './cdp.mjs';
-import { AU, BAR, HOST, SEC, closeHost, item, now, openDevice, own, payee, person, runWorlds, show, till } from './two-devices.mjs';
+import { AU, BAR, HOST, SEC, TRIGGER, closeHost, item, now, openDevice, own, payee, person, runWorlds, show, till } from './two-devices.mjs';
 import { finalizeEvent, nip44 } from 'nostr-tools';
 
 const print = (l) => console.log(l);

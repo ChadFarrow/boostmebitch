@@ -12,7 +12,9 @@ const episodes = (n: number) => `${n} episode${n === 1 ? '' : 's'}`;
 /** One line, or null when there is nothing to say. A failure never sounds like a lost queue. */
 export function queueSyncLine(state: QueueSyncState, { busy, why }: QueueSyncStatus, waiting: number): string | null {
   if (state === 'off') return null;
-  if (busy) return state === 'on' ? 'Syncing…' : 'Syncing… If your signer asks, approve it.';
+  if (busy && state !== 'on') return 'Syncing… If your signer asks, approve it.';
+  // By itself it tries again and again: what is wrong stays on screen meanwhile.
+  if (busy && !why) return 'Syncing…';
   const waits = waiting ? ' Your changes wait on this device.' : '';
   switch (why) {
     case 'offline': return `No good answer from your relays.${waits} Your queue stays as it is.`;

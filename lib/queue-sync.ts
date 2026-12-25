@@ -439,6 +439,16 @@ export function firstLog(rows: readonly RowPair[], o: { now: number; newId: () =
 }
 
 /**
+ * The log of a device that has never read or sent a list: each row on it is an add, also one
+ * that the log does not name (it was lost, or the disk was full). Without this the first list
+ * from another device would take such a row away.
+ */
+export function wholeLog(log: readonly Change[], rows: readonly RowPair[], o: { now: number; newId: () => string }): Change[] {
+  const named = new Set(log.filter((c) => c.op === 'add').map((c) => pairKey(c.item)));
+  return [...firstLog(rows.filter((r) => r && !named.has(pairKey(r))), o), ...log];
+}
+
+/**
  * The rows on screen after a cycle: `entries` in their order, each with this device's own row
  * for it when there is one, and the rows that stay on this device (`pair` null) where they
  * were, each under the row it stood under.

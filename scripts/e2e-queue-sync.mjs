@@ -48,7 +48,8 @@ async function world(section) {
   /** The items of the list on the relay, by number. */
   const list = (p) => tagsOf(p).filter((x) => x[0] === 'i').map((x) => Number(x[1].split('-').at(-1)));
   const store = (e) => { for (const [id, o] of relay.events) if (o.kind === LIST && o.pubkey === e.pubkey) relay.events.delete(id); relay.events.set(e.id, e); return e; };
-  const plant = (p, tags, at = now(), outer = [['alt', 'PC 2.0 Up Next queue (private)']]) =>
+  /** What another app of `p` sent, on top of what the relay holds. */
+  const plant = (p, tags, at = now(), outer = [['alt', 'PC 2.0 Up Next queue (private)'], ...(held(p) ? [['previous', held(p).id.slice(0, 8), ...(held(p).tags.find((x) => x[0] === 'previous')?.slice(1, 10) ?? [])]] : [])]) =>
     store(finalizeEvent({ kind: LIST, created_at: at, tags: outer, content: typeof tags === 'string' ? tags : nip44.v2.encrypt(JSON.stringify(tags), own(p)) }, p.sk));
 
   async function device(name, width) {
@@ -107,7 +108,11 @@ async function world(section) {
       row: () => js(`${SWITCH}?.getAttribute('data-queue-sync') ?? null`),
       rowText: () => js(`${SWITCH}?.textContent ?? ''`),
       flip: () => press(SWITCH),
-      async turnOn() { await d.settings(); await d.flip(); return till(async () => ['on', 'press', 'no'].includes(await d.row()), 25000); },
+      async turnOn() {
+        const opened = await d.settings(); await d.flip();
+        const ok = await till(async () => ['on', 'press'].includes(await d.row()), 25000);
+        if (!ok) t.ok(`${name}: the switch comes on`, false, `${opened} ${await d.row()} ${await d.rowText()} ${d.s.calls}`);
+      },
       said: async () => `${d.name}: ${JSON.stringify({ sw: await d.sw(), bar: await d.bar(), queue: await d.queue(), log: await d.log(), calls: d.s.calls, held: held(d.p) ? list(d.p) : null })}`,
     });
   }
@@ -133,7 +138,7 @@ async function world(section) {
       await phone.setup(me, { queue: rows(1, 2, 3) }); await mac.setup(me, { queue: rows(4, 2, 5) });
       reads = 0; await phone.listen(); await wait(4000);
       t.equal('off at first: no read, no request, nothing on Up Next', [reads, phone.s.calls.length, arrived.length, await phone.bar()], [0, 0, 0, null]);
-      await phone.settings(); await phone.shot('switch-off');
+      await phone.settings(); await phone.js(`${SWITCH}.scrollIntoView({ block: 'center' }); 1`); await wait(300); await phone.shot('switch-off');
       t.equal('the switch is there, and off', await phone.row(), 'off');
       await phone.flip();
       t.ok('it tests the signer, and comes on', await till(async () => (await phone.row()) === 'on', 20000), await phone.said());
@@ -240,7 +245,7 @@ async function world(section) {
     async back() {
       console.log('\nback: what was played or deleted does not come back');
       const me = await pair([1, 2, 3, 4]);
-      await phone.press(phone.button('Play Sync item 1'));
+      await phone.press(`(${phone.button('Play Sync item 1')} ?? ${phone.button('Resume Sync item 1')})`);
       await phone.until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.3; })()`, 15000);
       await mac.net(false);
       await phone.js(`(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 1799); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
@@ -256,7 +261,7 @@ async function world(section) {
     async sound() {
       console.log('\nsound: the list never starts, stops or changes what plays');
       const me = await pair([1, 2, 3]);
-      await phone.press(phone.button('Play Sync item 1'));
+      await phone.press(`(${phone.button('Play Sync item 1')} ?? ${phone.button('Resume Sync item 1')})`);
       await phone.until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.3; })()`, 15000);
       const played = await phone.js('window.__played');
       await mac.del(1);
@@ -392,7 +397,7 @@ async function world(section) {
       t.equal('nothing is written over it', [arrived.length, phone.s.kinds], [0, []]);
       const asked = phone.s.calls.length; await phone.front(); await wait(3000);
       t.ok('...and it is opened once, not at each look', phone.s.calls.length === 0 && asked === 1, `${asked} ${phone.s.calls}`);
-      plant(me, [entry(3)], now() + 5000); await phone.front();
+      plant(me, [entry(3)], now() + 5000); await phone.front(); await shows(phone, [3, 2]); await phone.del(3);
       t.ok('a list from the future: the app says so', await till(async () => /in the future/.test(await phone.bar() ?? ''), 20000), await phone.said());
       t.equal('...and writes nothing', arrived.length, 0);
     },
@@ -402,6 +407,7 @@ async function world(section) {
       await phone.listen(); await holds(me, [1, 2]);
       // The other tab put a row on disk that is on this device only.
       await phone.js(`localStorage.setItem('bmb:listen_queue:${me.npub}', ${JSON.stringify(JSON.stringify([...rows(1), row(SECRET), ...rows(2)]))}); 1`);
+      await phone.js(`(() => { const k = 'bmb:queue_log:${me.npub}'; const v = JSON.parse(localStorage.getItem(k)); v.log.push({ id: 'other-tab', op: 'add', item: { feedGuid: '${PRIVATE.podcastGuid}', itemGuid: 'sync-item-90' }, at: ${now()} }); localStorage.setItem(k, JSON.stringify(v)); return 1; })()`);
       plant(me, [1, 2, 3].map(entry), now() + 1);
       await phone.front();
       t.ok('the cycle of this tab keeps it', await till(async () => same([...(await phone.disk())].sort((a, b) => a - b), [1, 2, 3, 90]), 20000), await phone.said());

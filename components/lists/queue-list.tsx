@@ -48,7 +48,7 @@ export function QueueList() {
     <div>
       <div className="flex items-center justify-between gap-2 mb-2">
         <p className="text-[11px] uppercase tracking-widest text-muted">
-          {queue.length} of {LISTEN_QUEUE_CAP} · in play order
+          {queue.length}{queue.length > LISTEN_QUEUE_CAP ? '' : ` of ${LISTEN_QUEUE_CAP}`} · in play order
         </p>
         {/* An inline two-press confirm, the same shape <DownloadsPage>'s DELETE
             ALL uses and for the same reasons: this is the one control here that

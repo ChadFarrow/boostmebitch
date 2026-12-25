@@ -95,20 +95,19 @@ export function useQueueSyncState(npub: string | null | undefined): { state: Que
 export function useQueueSync(identity: NostrIdentity) {
   const { npub } = identity;
   const { state, status, waiting } = useQueueSyncState(npub);
-  const [said, setSaid] = useState<'testing' | 'no' | null>(null);
-  const [lost, setLost] = useState(false);
+  const [said, setSaid] = useState<'testing' | 'no' | 'full' | null>(null);
+  const turnOn = (value: string) => setSaid(switchQueueSyncOn(npub, value) ? null : 'full');
   const press = () => {
     const id = ++queueSyncTest;
     if (said === 'testing') { setSaid(null); return; }
     if (state === 'on' || state === 'press') { setSaid(null); switchQueueSyncOff(npub); return; }
     // Amber opens as its own app for each request: no test, only the button.
-    if (storage.signer.get() === 'amber') { setLost(!switchQueueSyncOn(npub, 'press')); return; }
+    if (storage.signer.get() === 'amber') { turnOn('press'); return; }
     setSaid('testing');
     void testQueueSigner(identity).then((r) => {
       if (id !== queueSyncTest || storage.npub.get() !== npub) return;
-      setSaid(r === 'no' ? 'no' : null);
-      if (r !== 'no') setLost(!switchQueueSyncOn(npub, queueSwitchFor(r)));
+      if (r === 'no') setSaid('no'); else turnOn(queueSwitchFor(r));
     });
   };
-  return { state, status, waiting, said, press, sync: () => void runQueueSync(true), thisVisitOnly: lost };
+  return { state, status, waiting, said, press, sync: () => void runQueueSync(true) };
 }
