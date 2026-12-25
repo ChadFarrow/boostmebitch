@@ -456,7 +456,8 @@ export function FavoriteItemRows({
               key={ep.itemGuid}
               id={ep.itemGuid}
               kind="episode"
-              heart={<FavEpisodeRowHeart favorite={ep} />}
+              heart={ep.carried ? null : <FavEpisodeRowHeart favorite={ep} />}
+              carried={ep.carried}
             />
           )
       }
