@@ -1,13 +1,14 @@
 'use client';
 import dynamic from 'next/dynamic';
 import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
-import { cloneElement, useEffect, useId, useState } from 'react';
+import { cloneElement, useEffect, useId, useRef, useState } from 'react';
 import { ActionsMenu } from './actions-menu';
 import { useApp } from '@/lib/store';
 import { backOr } from '@/lib/view-history';
 import { fmt, fmtDate, fmtDuration } from '@/lib/format';
 import { useSavedPosition } from '@/lib/resume-position';
-import { episodeContentsLabel, hasValueRecipients, httpUrl, payableValue, showShareUrl, stripHtml, targetWord, transcriptWord } from '@/lib/util';
+import { askVideoSound, muteNote } from './player/video-sound';
+import { episodeContentsLabel, episodeVideo, hasValueRecipients, httpUrl, soundBeside, payableValue, showShareUrl, stripHtml, targetWord, transcriptWord } from '@/lib/util';
 import { ValueSplitRows } from './value-split-rows';
 import { useItemValue } from '@/lib/use-item-value';
 import { useChapters } from '@/lib/chapters';
@@ -162,6 +163,15 @@ export function EpisodeDetailView() {
   // Listener clips of this episode (alpha only: `useEpisodeClips` asks nothing while
   // NEXT_PUBLIC_CLIPS is off). A tab only when there is at least one.
   const clips = useEpisodeClips(episode, podcast);
+
+  // Before play: can this browser play the sound of its video? Said here only for an item with
+  // no audio file. One with an audio file starts with that, and the player says why.
+  const noSoundFiles = useApp((s) => s.noSoundFiles);
+  const video = episode && episodeVideo(episode)?.source;
+  const muteWhy = video ? noSoundFiles.get(video) : undefined;
+  const asking = useRef(episode);
+  asking.current = episode;
+  useEffect(() => { if (video && asking.current) void askVideoSound(asking.current); }, [video]);
 
   // The ⋯ menu closes itself when the episode changes (`resetKey` below).
   useEffect(() => {
@@ -501,6 +511,9 @@ export function EpisodeDetailView() {
             ) : undefined}
           />
         </div>
+        {muteWhy && !soundBeside(episode) && (
+          <p className="text-xs text-muted" data-video-no-sound>{muteNote('mute', muteWhy, false).full}</p>
+        )}
 
         {/* Value split — a hairline disclosure row, not a stamp. The stamp was
             the one 10px bordered thing among 38px buttons, and it read as a

@@ -18,19 +18,24 @@
 //      alternate when it has one (Homegrown Hits 164, Chad, 2026-12-24: "I'm not getting any
 //      audio playback on this"), and `episodeIsGone`. With the feed parser that reads them.
 //   5. `SlowPicture` (lib/slow-video.ts): when a video is too slow for the connection.
-//   6. By source: the store asks ONE function for the start value at every place that sets
+//   6. `readVideoSounds` (lib/mp4-sound.ts): which sound a video file holds, read from its
+//      start. Homegrown Hits 164 (Chad, 2026-12-24, iPhone) has MP3 sound in an MP4, which
+//      Apple cannot play. "Not known" must never read as "no sound".
+//   7. By source: the store asks ONE function for the start value at every place that sets
 //      `current`, and nobody outside lib/util.ts asks `pickVideoAlternate`.
 import { readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { checker } from './cdp.mjs';
 import * as util from '../lib/util.ts';
 import { SLOW_STOPS, SLOW_WAIT_MS, SlowPicture } from '../lib/slow-video.ts';
+import { MAX_REQUESTS, readVideoSounds } from '../lib/mp4-sound.ts';
+import { readBytesUpTo } from '../lib/capped-body.ts';
 import { findBlocks, findTags, readAttr } from '../lib/feed-xml.ts';
 import { isVideoEnclosure } from '../lib/downloads/download-rules.ts';
 
 const t = checker();
-const { episodeIsGone, episodeSound, episodeVideo, isVideoFile, mainFileIsVideo, soundAlternates } = util;
-for (const [name, fn] of Object.entries({ episodeIsGone, episodeSound, episodeVideo, isVideoFile, mainFileIsVideo, soundAlternates })) {
+const { episodeIsGone, episodeSound, episodeVideo, isVideoFile, mainFileIsVideo, soundAlternates, soundBeside } = util;
+for (const [name, fn] of Object.entries({ episodeIsGone, episodeSound, episodeVideo, isVideoFile, mainFileIsVideo, soundAlternates, soundBeside })) {
   if (typeof fn !== 'function') { t.fail(`lib/util.ts exports ${name}`); }
 }
 if (t.fails) { console.log(`\n${t.fails} main-video check(s) FAILED.`); process.exit(1); }
@@ -187,7 +192,71 @@ t.equal('jumps of the listener do not add up', slow([5, 'plays'], ...again(6, [0
 t.equal('…but one that never lands does', slow([5, 'plays'], [0.5, 'jump'], [20, 'lands']), 'wait at 13');
 t.equal('the jump to the saved place, before anything played, is part of the start', slow([5, 'waits'], [0.5, 'jump'], [20, 'lands']), 'wait at 8');
 
-console.log('\n6. One rule, by source');
+console.log('\n6. Which sound does the file hold?');
+const box = (type, ...parts) => { const b = Buffer.concat(parts); const h = Buffer.alloc(8); h.writeUInt32BE(8 + b.length); h.write(type, 4, 'latin1'); return Buffer.concat([h, b]); };
+const z = (n) => Buffer.alloc(n);
+const by = (...n) => Buffer.from(n);
+// The descriptors of an `esds`: a kind, and for AAC its profile.
+const esds = (oti, profile = 2) => { const asc = by(profile << 3, 0x10); const cfg = Buffer.concat([by(oti, 0x15), z(11), by(5, asc.length), asc]);
+  return box('esds', z(4), by(3, 0x80, 0x80, cfg.length + 5 + 0), by(0, 1, 0), by(4, cfg.length), cfg); };
+const entry = (type, version, ...inside) => { const fixed = z(28 + (version === 1 ? 16 : version === 2 ? 36 : 0)); fixed.writeUInt16BE(version, 8); return box(type, fixed, ...inside); };
+const trak = (handler, entries, tables = 0) => box('trak', box('tkhd', z(84)), box('mdia', box('mdhd', z(24)), box('hdlr', z(8), Buffer.from(handler), z(13)),
+  box('minf', box('dinf', z(28)), box('stbl', box('stsd', z(4), by(0, 0, 0, entries.length), ...entries), box('stsz', z(tables))))));
+const picture = (tables = 0) => trak('vide', [box('avc1', z(78))], tables);
+const mp3Track = trak('soun', [entry('mp4a', 0, esds(0x6b))]);
+const aacTrack = trak('soun', [entry('mp4a', 0, esds(0x40))]);
+const ftyp = box('ftyp', z(16));
+const front = (...traks) => Buffer.concat([ftyp, box('moov', box('mvhd', z(100)), ...traks), box('mdat', z(200_000))]);
+const atEnd = (...traks) => Buffer.concat([ftyp, box('mdat', z(200_000)), box('moov', box('mvhd', z(100)), ...traks)]);
+let requests = [];
+const read = (file, { ranges = true, fail = -1, wrong = false } = {}) => { requests = []; return readVideoSounds(async (from, to) => {
+  requests.push(to - from + 1);
+  if (requests.length - 1 === fail) throw new DOMException('slow', 'TimeoutError');
+  if (!ranges) return new Response(file);
+  if (from >= file.length) return new Response(null, { status: 416 });
+  const part = file.subarray(from, Math.min(to + 1, file.length));
+  return new Response(part, { status: 206, headers: { 'content-range': `bytes ${wrong ? from + 1 : from}-${from + part.length - 1}/${file.length}` } });
+}, readBytesUpTo); };
+const sounds = async (name, file, want, o) => t.equal(name, await read(file, o), want);
+await sounds('MP3 in an MP4, the index at the front (the file of the report)', front(mp3Track, picture()), ['mp4a.6B']);
+t.equal('…with one request of 32 KB', requests, [32 * 1024]);
+await sounds('the sound track after a picture with 900 KB of tables', front(picture(900_000), mp3Track), ['mp4a.6B']);
+await sounds('the index at the end', atEnd(picture(), mp3Track), ['mp4a.6B']);
+t.equal('…with two requests', requests.length, 2);
+await sounds('an `mdat` with a 64-bit size before it', Buffer.concat([ftyp, by(0, 0, 0, 1), Buffer.from('mdat'), by(0, 0, 0, 0, 0, 1, 0, 0), z(65_520), box('moov', picture(), mp3Track)]), ['mp4a.6B']);
+await sounds('AAC', front(picture(), aacTrack), ['mp4a.40.2']);
+await sounds('AAC with a rare profile, and MPEG-2 AAC, are AAC', front(trak('soun', [entry('mp4a', 0, esds(0x40, 1))]), trak('soun', [entry('mp4a', 0, esds(0x67))])), ['mp4a.40.2']);
+await sounds('the second name of MP3', front(trak('soun', [entry('mp4a', 0, esds(0x69))])), ['mp4a.69']);
+await sounds('two sound tracks: both', front(mp3Track, picture(), aacTrack), ['mp4a.6B', 'mp4a.40.2']);
+await sounds('AC-3, Opus', front(trak('soun', [entry('ac-3', 0)]), trak('soun', [entry('Opus', 0)])), ['ac-3', 'opus']);
+await sounds('QuickTime, version 1, inside `wave`', front(trak('soun', [entry('mp4a', 1, box('wave', box('frma', z(4)), esds(0x40)))])), ['mp4a.40.2']);
+await sounds('no sound track', front(picture()), []);
+await sounds('a text track is no sound', front(picture(), trak('text', [box('tx3g', z(20))])), []);
+console.log('   not known, which is never "no sound"');
+await sounds('no MP4', Buffer.from('this is not a video '.repeat(4000)), null);
+await sounds('an empty file', z(0), null);
+await sounds('no index in it', Buffer.concat([ftyp, box('mdat', z(100))]), null);
+await sounds('cut off in the index', front(picture(900_000), mp3Track).subarray(0, 500_000), null);
+await sounds('a kind of sound that nobody here knows', front(picture(), trak('soun', [entry('enca', 0)])), null);
+await sounds('…also beside one that is known', front(mp3Track, trak('soun', [entry('enca', 0)])), null);
+await sounds('a box longer than the one that holds it', front(picture(), mp3Track).fill(0xff, 24 + 8 + 108, 24 + 8 + 110), null);
+await sounds('more tracks than the requests reach', front(...Array.from({ length: 12 }, () => picture(40_000)), mp3Track), null);
+t.equal('…and it stops there', requests.length, MAX_REQUESTS);
+await sounds('a slow host', atEnd(picture(), mp3Track), null, { fail: 1 });
+await sounds('no Range support, the index at the front: known', front(picture(), mp3Track), ['mp4a.6B'], { ranges: false });
+await sounds('no Range support, the index at the end: not known', atEnd(picture(), mp3Track), null, { ranges: false });
+t.equal('…after two requests', requests.length, 2);
+await sounds('a host that answers with another place', front(picture(), mp3Track), null, { wrong: true });
+
+const VID = { enclosureUrl: MP4, enclosureType: 'video/mp4' };
+const extra = (type, source) => ({ alternateEnclosures: [{ type, source }] });
+t.equal('the way out: the audio file of a video', soundBeside({ ...VID, ...extra('audio/mpeg', MP3) }, undefined, () => true), MP3);
+t.equal('…not a dead one', soundBeside({ ...VID, ...extra('audio/mpeg', MP3) }, new Set([MP3]), () => true), undefined);
+t.equal('…none beside it', soundBeside(VID, undefined, () => true), undefined);
+t.equal('…a second video is none', soundBeside({ ...VID, ...extra('video/mp4', `${MP4}?small`) }, undefined, () => true), undefined);
+t.equal('…the main file of an audio episode with an extra video', soundBeside({ enclosureUrl: MP3, enclosureType: 'audio/mpeg', ...extra('video/mp4', MP4) }, undefined, () => true), MP3);
+
+console.log('\n7. One rule, by source');
 const store = readFileSync('lib/store.ts', 'utf8');
 const literal = store.split('\n').filter((l) => /videoMode:\s*(true|false)/.test(l));
 t.equal('the store never turns the picture on by itself', literal.filter((l) => /true/.test(l)), []);
@@ -201,6 +270,9 @@ const sites = [...store.matchAll(/^( +)current: \{ episode(?!: Episode).*$/gm)].
 });
 t.equal('the places that start an item', sites.length, 11);
 t.equal('…each asks startsWithPicture()', sites.filter((x) => !/videoMode: startsWithPicture\(/.test(x)), []);
+// Never for the rows of a list: each question is up to eight requests to the show's host.
+const askers = readdirSync('components', { recursive: true }).map(String).filter((f) => /\.tsx?$/.test(f) && /\baskVideoSound\b/.test(readFileSync(`components/${f}`, 'utf8'))).sort();
+t.equal('the sound of a video is asked for by the player and the episode page only', askers, ['episode-detail-view.tsx', 'player.tsx', 'player/use-silent-video.ts', 'player/video-sound.ts']);
 const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? walk(`${d}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${d}/${e.name}`] : []);
 const others = ['lib', 'components', 'app'].flatMap(walk)
