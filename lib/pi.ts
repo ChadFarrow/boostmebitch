@@ -46,6 +46,7 @@ import type { DemuRosterState } from './demu-copy';
 import type { DemuAlbum, PiMusicRow, PiNewFeed } from './demu';
 import { BUILD_ID } from './build-id';
 import { runAfter, vercelRuntime } from './vercel-runtime';
+import { collectSwitches } from './community/collect-rules';
 import type { VercelRuntime } from './vercel-runtime';
 
 const BASE = 'https://api.podcastindex.org/api/1.0';
@@ -1926,6 +1927,16 @@ function recordFeedMove(rssUrl: string, hops: readonly RedirectHop[], landedOk: 
  */
 export const LIVE_XML_MAX_AGE_MS = 10_000;
 
+/**
+ * A playlist found on another site is read from its saved copy, which asks that site at
+ * most once an hour over every instance (lib/community/found-feeds.ts). Undefined: any other
+ * feed. With `COMMUNITY_COLLECT_LISTS` off the module is not even loaded.
+ */
+async function foundFeed(rssUrl: string) {
+  if (!collectSwitches(process.env).lists) return undefined;
+  return (await import('./community/found-feeds')).readFoundFeed(rssUrl);
+}
+
 // `maxAgeMs` shortens the fresh window for ONE caller without shortening it for
 // everyone. The live-value poller needs the current "now playing", which turns
 // over every few minutes; the normal feed path does not, and dropping the
@@ -1942,6 +1953,12 @@ async function fetchFeedXml(
   // (possibly shorter) idea of fresh. The cache deliberately doesn't judge.
   const hit = rssXmlCache.get(rssUrl, now);
   if (hit && hit.ageMs < freshMs) return hit.value;
+
+  const found = await foundFeed(rssUrl);
+  if (found) {
+    if (found.xml !== null) rssXmlCache.set(rssUrl, found.xml, now);
+    return found.xml ?? (found.status === 410 ? null : hit?.value ?? null);
+  }
 
   let xml: string | null = null;
   const hops: RedirectHop[] = [];
@@ -2048,6 +2065,8 @@ async function fetchLiveFeedXml(
   if (whole && whole.ageMs < freshMs) return whole.value;
   const liveOnly = liveXmlCache.get(rssUrl, now);
   if (liveOnly && liveOnly.ageMs < freshMs) return liveOnly.value;
+  const found = await foundFeed(rssUrl);
+  if (found) return found.xml;
 
   try {
     const hops: RedirectHop[] = [];
