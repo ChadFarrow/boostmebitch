@@ -19,6 +19,7 @@ import type { FavoritePodcast, Podcast } from '@/lib/types';
 export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite, quiet = false }: {
   feedGuid: string;
   feedUrl?: string;
+  /** '' for a feed that states none: said as "this artist", stored as nothing. */
   name: string;
   favorite?: FavoritePodcast;
   /** In a list of artists nearly every row is followed: only the ♥ is pink. */
@@ -27,8 +28,9 @@ export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite, quiet = 
   const npub = useApp((s) => s.identity?.npub ?? null);
   const following = !!useArtistFollows(npub)[feedGuid];
   const [unsaved, setUnsaved] = useState(false);
+  const who = name || 'this artist';
   if (favorite) {
-    return <FavHeart podcast={{ ...favorite, title: favorite.title || name } as Podcast} nameTarget />;
+    return <FavHeart podcast={{ ...favorite, title: favorite.title || who } as Podcast} nameTarget />;
   }
   if (!feedUrl) return null;
   return (
@@ -37,7 +39,7 @@ export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite, quiet = 
         type="button"
         data-artist-follow-button
         onClick={() => setUnsaved(!setArtistFollow(npub, { feedGuid, feedUrl, title: name }, !following))}
-        aria-label={following ? `Following ${name}. Press to stop.` : `Follow ${name}`}
+        aria-label={following ? `Following ${who}. Press to stop.` : `Follow ${who}`}
         className={`inline-flex w-[8.25rem] min-h-11 items-center justify-center gap-1.5 border px-3 font-mono text-xs uppercase leading-none tracking-wider transition active:translate-y-px ${
           following
             ? quiet

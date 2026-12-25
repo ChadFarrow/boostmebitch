@@ -1167,7 +1167,8 @@ export function parseChannelFace(xml: string): { title?: string; image?: string 
   const title = extractText(stripBlocks(head, ['image']), 'title')?.trim();
   if (title) out.title = title.slice(0, 300);
   const tag = firstTag(head, 'itunes:image');
-  const href = tag ? readAttr(tag.attrs, 'href')?.trim() : undefined;
+  const raw = tag ? readAttr(tag.attrs, 'href')?.trim() : undefined;
+  const href = raw && decodeXmlEntities(raw);
   const block = firstBlock(head, 'image');
   const url = block && !block.selfClosing ? extractText(block.inner, 'url')?.trim() : undefined;
   const image = href || url;

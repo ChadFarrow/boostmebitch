@@ -50,7 +50,8 @@ export function useNewMusicRecord(npub: string | null): NewMusicRecord | null {
 /**
  * The artists the reader follows, from both sources (`newMusicArtists`), less
  * the playlist makers (`askableArtistGuids`, the rule the check and the dock's
- * number use), A to Z. All from the device: no request.
+ * number use), A to Z. All from the device: no request. Empty until the record
+ * is read: only the record tells a maker from an artist.
  */
 export function useFollowedArtists(npub: string | null): FollowedArtist[] {
   const favorites = useApp((s) => s.favorites);
@@ -58,16 +59,23 @@ export function useFollowedArtists(npub: string | null): FollowedArtist[] {
   const faces = useArtistFaces(npub);
   const record = useNewMusicRecord(npub);
   return useMemo(() => {
-    const all = newMusicArtists(favoriteArtists(favorites), follows);
-    const artists = askableArtistGuids(all, record?.makers);
+    if (!record) return [];
+    const favored = favoriteArtists(favorites);
+    const artistFavorites = new Set(favored.map((a) => a.podcastGuid));
+    const all = newMusicArtists(favored, follows);
+    const artists = askableArtistGuids(all, record.makers);
     const rowCover = new Map<string, string>();
-    for (const r of [...(record?.rows ?? [])].sort((a, b) => rowTime(b) - rowTime(a) || rowKey(a).localeCompare(rowKey(b)))) {
+    for (const r of [...(record.rows ?? [])].sort((a, b) => rowTime(b) - rowTime(a) || rowKey(a).localeCompare(rowKey(b)))) {
       const src = r.album.image || r.album.artwork;
       if (src && !rowCover.has(r.publisherGuid)) rowCover.set(r.publisherGuid, src);
     }
     return all.filter((a) => artists.has(a.podcastGuid)).map((a): FollowedArtist => {
       const face = faces[a.podcastGuid.toLowerCase()];
-      const favorite = favorites[a.podcastGuid];
+      // Only an ARTIST in the favorites. A device follow is kept under the guid
+      // its feed states, which can be the guid of a show in the favorites: the
+      // artist's row then had that show's heart, and a press took the show off
+      // the shared list.
+      const favorite = artistFavorites.has(a.podcastGuid) ? favorites[a.podcastGuid] : undefined;
       return {
         podcastGuid: a.podcastGuid,
         url: a.url,

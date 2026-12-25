@@ -285,14 +285,13 @@ function doneSentence(b: ReturnType<typeof useNewEpisodesBatch>): { line: string
 /** The rows DOWNLOAD + QUEUE ALL leaves on the list, said in one sentence: by
  *  title when there is one, by reason when there are more. */
 function leftSentence(left: BatchPlan['left'], rows: Episode[]): string | null {
-  const noun = 'episode';
   if (!left.length) return null;
   if (left.length === 1) {
     const { index, why } = left[0];
     const reason = why === 'live' ? 'it is live'
-      : why === 'same-file' ? `it is the same file as another ${noun} here`
+      : why === 'same-file' ? 'it is the same file as another episode here'
         : 'it cannot be loaded from its feed';
-    return `“${rows[index]?.title ?? `One ${noun}`}” stays on this list: ${reason}.`;
+    return `“${rows[index]?.title ?? 'One episode'}” stays on this list: ${reason}.`;
   }
   const n = (why: BatchLeftWhy) => left.filter((l) => l.why === why).length;
   const live = n('live');
@@ -301,7 +300,7 @@ function leftSentence(left: BatchPlan['left'], rows: Episode[]): string | null {
   const parts = [
     live ? `${live} ${live === 1 ? 'is' : 'are'} live` : '',
     none ? `${none} cannot be loaded from ${none === 1 ? 'its feed' : 'their feeds'}` : '',
-    same ? `${same} ${same === 1 ? 'is the same file' : 'are the same files'} as another ${noun} here` : '',
+    same ? `${same} ${same === 1 ? 'is the same file' : 'are the same files'} as another episode here` : '',
   ].filter(Boolean);
   return `${left.length} stay on this list: ${parts.join(', ')}.`;
 }

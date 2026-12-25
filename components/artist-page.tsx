@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/lib/store';
+import { useArtistFollows } from '@/lib/use-artist-follows';
 import { storage } from '@/lib/storage';
 import { loadCollection } from '@/lib/playlist-collection';
 import { readCappedJson } from '@/lib/capped-body';
@@ -26,6 +27,7 @@ import { PageBack } from './page-back';
 import { PodcastCover } from './podcast-cover';
 
 export function ArtistPage() {
+  const npub = useApp((s) => s.identity?.npub ?? null);
   const { search, origin, onBack } = useArrival(FOLLOWING_ORIGIN);
   const feed = search === null ? null : httpUrl(new URLSearchParams(search).get('feed'));
   return (
@@ -33,7 +35,7 @@ export function ArtistPage() {
       <PageBack origin={origin} onClick={onBack} />
       {search === null ? (
         <p className="py-8 text-sm text-muted">loading the artist…</p>
-      ) : feed ? <Artist key={feed} feedUrl={feed} /> : (
+      ) : feed ? <Artist key={`${npub ?? 'guest'}|${feed}`} npub={npub} feedUrl={feed} /> : (
         <p className="mt-6 text-sm text-muted">This link names no artist.</p>
       )}
     </>
@@ -100,8 +102,7 @@ async function loadArtist(feedUrl: string): Promise<Loaded | null> {
   return out;
 }
 
-function Artist({ feedUrl }: { feedUrl: string }) {
-  const npub = useApp((s) => s.identity?.npub ?? null);
+function Artist({ npub, feedUrl }: { npub: string | null; feedUrl: string }) {
   const followed = useFollowedArtists(npub);
   const [data, setData] = useState<Loaded | null>(() => {
     const k = kept.get(feedUrl);
@@ -126,21 +127,24 @@ function Artist({ feedUrl }: { feedUrl: string }) {
 
   // The artist as the reader follows them. THE ADDRESS SAYS WHO THIS IS: a feed
   // states its own guid and nobody checks it, so a feed that copied a followed
-  // artist's guid must not become that artist. A match by guid alone (the
-  // artist's feed moved, or a copy) is a hint: it lights the button, and the
-  // button then works on the address the reader follows, never on this one.
-  const isHere = useCallback((a: { url?: string } | undefined) => !!a?.url && httpUrl(a.url) === feedUrl, [feedUrl]);
-  const live = useMemo(
-    () => followed.find(isHere)
-      ?? (data?.guid ? followed.find((a) => a.podcastGuid.toLowerCase() === data.guid!.toLowerCase()) : undefined),
-    [followed, isHere, data?.guid],
-  );
+  // artist's guid must not become that artist.
+  const live = useMemo(() => followed.find((a) => !!a.url && httpUrl(a.url) === feedUrl), [followed, feedUrl]);
   // Held after an unfollow, so the button can follow again.
   const [known, setKnown] = useState(live);
-  useEffect(() => {
-    if (live) setKnown((k) => (isHere(k) && !isHere(live) ? k : live));
-  }, [live, isHere]);
-  const elsewhere = known && !isHere(known) ? known : undefined;
+  useEffect(() => { if (live) setKnown(live); }, [live]);
+  // The same guid at ANOTHER address: a copy, or this artist's feed moved. No
+  // button then, only the way to the artist the reader follows: a heart here
+  // took the real artist off the shared list, under the copy's name.
+  const follows = useArtistFollows(npub);
+  const elsewhere = useMemo(() => {
+    const g = data?.guid?.toLowerCase();
+    if (!g || known) return undefined;
+    const artist = followed.find((a) => a.podcastGuid.toLowerCase() === g);
+    if (artist) return { name: artist.name, url: httpUrl(artist.url) };
+    // A followed playlist maker is not among the artists.
+    const f = Object.values(follows).find((x) => x.feedGuid.toLowerCase() === g && httpUrl(x.feedUrl) !== feedUrl);
+    return f && { name: f.title || 'this artist', url: httpUrl(f.feedUrl) };
+  }, [data?.guid, known, followed, follows, feedUrl]);
 
   const name = data?.name || known?.name || (failed ? 'Artist' : '');
   const guid = known?.podcastGuid ?? data?.guid;
@@ -149,7 +153,7 @@ function Artist({ feedUrl }: { feedUrl: string }) {
 
   // The answer names this artist and shows their picture: keep both for the
   // Following page of a reader who follows them.
-  const followedGuid = isHere(live) ? live?.podcastGuid : undefined;
+  const followedGuid = live?.podcastGuid;
   useEffect(() => {
     if (!data || !followedGuid) return;
     const { name: title, image, cover, at } = data;
@@ -186,12 +190,13 @@ function Artist({ feedUrl }: { feedUrl: string }) {
             )}
           </div>
           {guid && !list?.maker && (
-            <ArtistFollowButton
-              feedGuid={guid}
-              feedUrl={elsewhere ? elsewhere.url : feedUrl}
-              name={elsewhere?.name || name || 'this artist'}
-              favorite={known?.favorite}
-            />
+            elsewhere ? (
+              <p data-artist-elsewhere className="text-sm text-muted">
+                You follow {elsewhere.url
+                  ? <a href={artistHref(elsewhere.url)} className="btn-inline hit-44">{elsewhere.name}</a>
+                  : elsewhere.name}{elsewhere.url ? ' at another address' : ''}.
+              </p>
+            ) : <ArtistFollowButton feedGuid={guid} feedUrl={feedUrl} name={name} favorite={known?.favorite} />
           )}
         </div>
       </div>

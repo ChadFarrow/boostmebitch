@@ -301,6 +301,8 @@ const FACE = [
     xml: '<rss><channel><image><title>the logo</title><url>https://x.test/b.jpg</url></image><title>Ann</title></channel></rss>' },
   { name: "an item's title and art are not the artist's", want: {}, bites: true,
     xml: '<rss><channel><item><title>Song</title><itunes:image href="https://x.test/song.jpg"/></item></channel></rss>' },
+  { name: 'an address with a query', want: { title: 'Ann', image: 'https://x.test/a?w=1&h=2' }, bites: true,
+    xml: '<rss><channel><title>Ann</title><itunes:image href="https://x.test/a?w=1&amp;h=2"/></channel></rss>' },
   { name: 'data-href is not href', want: { title: 'Ann' }, bites: true,
     xml: '<rss><channel><title>Ann</title><itunes:image data-href="https://x.test/decoy.jpg"/></channel></rss>' },
   { name: 'a feed that states nothing', want: {}, xml: '<rss><channel></channel></rss>' },

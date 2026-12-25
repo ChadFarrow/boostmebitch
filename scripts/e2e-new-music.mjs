@@ -127,6 +127,8 @@ const asked = { publisher: [], face: [], latest: [], feed: [] };
 const fresh = {};
 // What an artist's own feed says about itself, by feed URL.
 const face = {};
+// Milliseconds a listing takes, by feed URL.
+const slow = {};
 // Section 10: the date lookup answers 429, as Podcast Index does under load.
 let latestRateLimited = false;
 let inFlight = 0;
@@ -158,6 +160,7 @@ page.on(async (m) => {
         return;
       }
       asked.publisher.push(feedUrl);
+      if (slow[feedUrl]) await wait(slow[feedUrl]);
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       await wait(150);
@@ -381,6 +384,11 @@ t.equal('and it is not asked about', asked.publisher.slice(askedBefore).includes
 t.ok('nothing to list, but one artist could not be read: the page does not claim "Nothing new"',
   !/Nothing new/.test(await text()) && /Could not check 1 of your artists/.test(await text()), await text());
 t.equal('and no empty group shows', await js(`document.querySelectorAll('[data-following-group]').length`), 0);
+// The last artist is unfollowed: nobody is left whom a check could ask.
+await seed({ 'bmb:favorites:guest': FAVS([FAV_ALBUM]) }, { clear: false });
+await openFollowing();
+await until(`/You follow no artists yet/.test(document.querySelector('main').innerText)`, 8000);
+t.equal('a stored failure does not outlive the last unfollow', [(await record()).uncovered, /of your artists/.test(await text())], [1, false]);
 await seed({ 'bmb:favorites:guest': FAVS([P2]) });
 await openFollowing();
 t.ok('never checked: no claim before the answer', !/Nothing new/.test(await text()), await text());
@@ -598,6 +606,17 @@ console.log('13. forty artists, and the page with all of them');
   await type('');
   await clickText('/back to following/i');
   t.ok('Back returns to Following', await until(`location.pathname === '/music/for-you'`, 8000));
+  // A favorited playlist maker is no artist.
+  const MAKER = PUB(150, 'A Playlist Maker');
+  listing[MAKER.url] = [playlist(1501)];
+  await seed({ 'bmb:favorites:guest': FAVS([P1, MAKER]) });
+  await openFollowing();
+  await firstCheck();
+  await clickText('/^all 1/i');
+  await until(`location.pathname === '/music/artists' && !!document.querySelector('[data-artist-row]')`, 10000);
+  await wait(500);
+  t.equal('a playlist maker has no row among the artists', await js(`[...document.querySelectorAll('[data-artist-row]')].map((r) => r.textContent.includes('Maker'))`), [false]);
+  t.ok('...and is not counted', /You follow 1 artist\./.test(await text()), await text());
 }
 }
 
@@ -646,12 +665,27 @@ console.log('14. an artist');
   await until(`document.querySelectorAll('[data-artist-page] li').length === 1`, 15000);
   await wait(400);
   t.equal('a copied guid does not rename the followed artist on this device', await stored('bmb:artist_faces:guest'), { [guid('pub', 5)]: { title: 'Five', at: 1 } });
-  for (const label of ['stop', 'follow again']) {
+  t.equal('...the page offers no button for them', await js(`document.querySelectorAll('[data-artist-page] [data-artist-follow-button]').length`), 0);
+  t.equal('...but says where they are', await js(`(() => { const p = document.querySelector('[data-artist-elsewhere]'); return [p?.textContent, new URL(p?.querySelector('a')?.href ?? 'x:').searchParams.get('feed')]; })()`), ['You follow Five at another address.', pubUrl(5)]);
+  // The same copy, of an artist in the shared FAVORITES.
+  face[COPY] = { guid: P1.podcastGuid, title: 'A Copy' };
+  await seed({ 'bmb:favorites:guest': FAVS([P1, FAV_ALBUM]) });
+  await send('Page.navigate', { url: `${APP}/music/artist?feed=${encodeURIComponent(COPY)}` });
+  t.ok('a copy of a favorite artist: the same line', await until(`/You follow .*Artist One at another address/.test(document.querySelector('[data-artist-elsewhere]')?.textContent ?? '')`, 15000));
+  t.equal('...and no heart in the page\'s head', await js(`document.querySelector('[data-artist-page]').firstElementChild.querySelectorAll('button').length`), 0);
+  // An artist feed that states the guid of a SHOW in the favorites.
+  const SHOW = { id: 77001, podcastGuid: guid('show', 1), title: 'A Show', url: 'https://feeds.example.invalid/show.xml', medium: 'podcast', addedAt: 1700000000000 };
+  face[COPY] = { guid: SHOW.podcastGuid, title: 'Borrowed Guid' };
+  await seed({ 'bmb:favorites:guest': FAVS([SHOW]) });
+  const favsBefore = Object.keys(await stored('bmb:favorites:guest'));
+  await send('Page.navigate', { url: `${APP}/music/artist?feed=${encodeURIComponent(COPY)}` });
+  await until(`!!document.querySelector('[data-artist-follow-button]')`, 15000);
+  for (const want of [1, 0]) {
     await js(`document.querySelector('[data-artist-follow-button]')?.click()`);
-    await wait(300);
-    if (label === 'stop') t.equal('...the button there stops the follow', await stored('bmb:artists:guest'), {});
+    await wait(400);
+    t.equal(`a guid borrowed from a favorite show: ${want ? 'FOLLOW follows' : 'the next press stops'}, on this device`, Object.keys(await stored('bmb:artists:guest')).length, want);
+    t.equal('...and the show stays a favorite', Object.keys(await stored('bmb:favorites:guest')), favsBefore);
   }
-  t.equal('...and follows the artist at their OWN address again', Object.values(await stored('bmb:artists:guest')).map((f) => [f.feedGuid, f.feedUrl, f.title]), [[guid('pub', 5), pubUrl(5), 'Five']]);
 
   // A dead feed.
   await send('Page.navigate', { url: `${APP}/music/artist?feed=${encodeURIComponent(pubUrl(3))}` });
@@ -662,6 +696,14 @@ console.log('14. an artist');
   // The link that existed before.
   await send('Page.navigate', { url: `${APP}/?publisher=${encodeURIComponent(pubUrl(5))}` });
   t.ok('the old /?publisher= link goes on to the artist\'s page', await until(`location.pathname === '/music/artist' && document.querySelectorAll('[data-artist-page] li').length === 4`, 20000));
+  slow[pubUrl(5)] = 2500;
+  await send('Page.navigate', { url: `${APP}/?publisher=${encodeURIComponent(pubUrl(5))}` });
+  await until(`/loading albums/i.test(document.body.textContent)`, 15000);
+  await js(`document.querySelector('nav a[href="/podcasts"]').click()`);
+  t.ok('a reader who left while it loaded', await until(`location.pathname === '/podcasts'`, 2000));
+  await wait(3500);
+  t.equal('...is not pulled to the artist', await js(`location.pathname`), '/podcasts');
+  delete slow[pubUrl(5)];
   listing[pubUrl(12)] = [playlist(1201)];
   listing[pubUrl(13)] = [{ ...album(1301, { title: 'A Podcast' }), medium: 'podcast' }];
   await send('Page.navigate', { url: `${APP}/?publisher=${encodeURIComponent(pubUrl(13))}` });

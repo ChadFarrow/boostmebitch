@@ -27,6 +27,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { clearShowSelection, useApp } from '@/lib/store';
+import { readCappedJson } from '@/lib/capped-body';
 import { storage } from '@/lib/storage';
 import { demuAge, demuDateLabel, demuOrderSec, type DemuAlbum } from '@/lib/demu';
 import { epKey, fnvHash, isMusicMedium } from '@/lib/util';
@@ -204,7 +205,11 @@ function useChecks(npub: string | null, online: boolean) {
   }, [npub, tracksToAsk, artistKey]);
 
   return {
-    marks, again, tracksToAsk, progress, artistsLeft, artistsMissed, showsMissed, showsLeft,
+    marks, again, tracksToAsk, progress,
+    // Each count only while there is somebody to ask: the stored one outlives
+    // the last unfollow, and "Try again" could then never clear its line.
+    artistsLeft: artistKey ? artistsLeft : 0, artistsMissed: artistKey ? artistsMissed : 0,
+    showsMissed: tracksToAsk ? showsMissed : 0, showsLeft: tracksToAsk ? showsLeft : 0,
     busy: albumsBusy || (tracksToAsk && tracksPhase === 'checking'),
     tracksFailed: tracksToAsk && tracksPhase === 'failed',
     saved: saved.albums && saved.tracks,
@@ -267,12 +272,13 @@ export function FollowingList({ npub }: { npub: string | null }) {
     || (checks.marks.checkedAt > 0 && !checks.marks.failed && !checks.marks.uncovered && !checks.showsMissed
       && !checks.tracksFailed && (checks.tracksRan || !online));
   // A follow or a save made inside the check's own pause has not been asked yet,
-  // and the pass that returned early does not count it.
+  // and the pass that returned early does not count it. An album Podcast Index
+  // has not resolved (id 0) cannot be asked about at all.
   const { marks } = checks;
   const someLeft = checks.artistsLeft + checks.showsLeft > 0
     || strip.some((a) => !record?.checked[a.podcastGuid])
-    || Object.values(favorites).some((f) => f.id > 0 && isMusicMedium(f)
-      && !(f.podcastGuid in marks.marks) && !(f.podcastGuid in (marks.seeded ?? {})));
+    || Object.values(favorites).some((f) => isMusicMedium(f)
+      && (!(f.id > 0) || (!(f.podcastGuid in marks.marks) && !(f.podcastGuid in (marks.seeded ?? {})))));
 
   return (
     <div data-following>
@@ -505,8 +511,11 @@ function StartAlbums() {
     let gone = false;
     // A suggestion, so a failure draws nothing: the card above says what to do.
     fetch('/api/new-music')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (!gone && d?.answered === true && Array.isArray(d.albums)) setAlbums(d.albums.slice(0, START_ROWS)); })
+      .then((r) => (r.ok ? readCappedJson(r) : null))
+      .then((b) => {
+        const d = b as { answered?: unknown; albums?: DemuAlbum[] } | null;
+        if (!gone && d?.answered === true && Array.isArray(d.albums)) setAlbums(d.albums.slice(0, START_ROWS));
+      })
       .catch(() => {});
     return () => { gone = true; };
   }, []);
