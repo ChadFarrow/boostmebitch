@@ -16,6 +16,7 @@ import {
 import { publishQuoteRepost, publishReply, publishRepost } from '@/lib/nostr/interactions';
 import { MessageInput } from './message-input';
 import type { MentionNpub } from '@/lib/nostr/mention-tags';
+import { announcedBoost } from '@/lib/nostr/boost-echo';
 import { threadRootId } from '@/lib/nostr/thread-tags';
 import { offersZap } from '@/lib/nostr/zap-request';
 import { ZapDialog } from './zap-dialog';
@@ -289,6 +290,8 @@ function NoteCardImpl({
   // on the screen is what knows its root. `rawEvent` is missing on a note from a
   // cache older than the field.
   const threadRoot = note.rawEvent ? threadRootId(note.rawEvent, threadAbove) : null;
+  // An answer that came here off a hidden bot card keeps the root it has (`dropBoostEchoes`).
+  const aboveOf = (r: DiscoveredNote) => (r.movedFrom === undefined ? threadRoot : r.movedFrom);
 
   const [composerMode, setComposerMode] = useState<'reply' | 'quote' | null>(null);
   const [composerDraft, setComposerDraft] = useState('');
@@ -502,7 +505,9 @@ function NoteCardImpl({
           {note.isBoost && sats !== null && (
             <span className="stamp text-bolt border-bolt/60">⚡ {sats} sats</span>
           )}
-          {note.isBoost && sats === null && (
+          {/* `announcedBoost`: a show bot that states the boost in its text only. Its
+              figure is another note's payment, so it is never drawn as a stamp. */}
+          {sats === null && (note.isBoost || announcedBoost(note)) && (
             <span className="stamp text-bolt border-bolt/60">⚡ boost</span>
           )}
           {/* The same note without a payment. Not simply `!note.isBoost`: a
@@ -805,7 +810,7 @@ function NoteCardImpl({
       <SpamReplies.Provider value={spamIds}>
       <div className={`mt-3 border-l-2 border-nostr/30 space-y-3 ${depth < 2 ? 'ml-4 pl-2 sm:ml-6 sm:pl-3' : 'ml-2 pl-2'}`}>
         {visibleReplies.map((r) => (
-          <NoteCard key={r.id} note={r} repostedIds={repostedIds} depth={depth + 1} threadAbove={threadRoot} />
+          <NoteCard key={r.id} note={r} repostedIds={repostedIds} depth={depth + 1} threadAbove={aboveOf(r)} />
         ))}
         {!hideSpam && spamReplies.length > 0 && (
           <div data-spam-fold={spamReplies.length} className="space-y-3">
@@ -819,7 +824,7 @@ function NoteCardImpl({
             </button>
             {showSpam && spamReplies.map((r) => (
               <div key={r.id} data-spam-reply className="opacity-60">
-                <NoteCard note={r} repostedIds={repostedIds} depth={depth + 1} threadAbove={threadRoot} />
+                <NoteCard note={r} repostedIds={repostedIds} depth={depth + 1} threadAbove={aboveOf(r)} />
               </div>
             ))}
           </div>

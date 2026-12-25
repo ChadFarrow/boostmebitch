@@ -12,6 +12,7 @@ import { stripNostrUris, extractImages, mentionedPubkeys } from '../format';
 import { deletedNoteIds, withoutDeleted, NOTE_DELETION_KIND } from './note-deletions';
 import { getParentEventId, splitTopLevel } from './thread-tags';
 import { notePayment, parseQuoteRefs } from './note-payment';
+import { announcedBoost } from './boost-echo';
 
 export interface DiscoveredNote {
   id: string;
@@ -51,6 +52,9 @@ export interface DiscoveredNote {
   mentioned?: Record<string, ProfileMetadata>;
   rawEvent: Event;         // signed source event — needed to thread replies and to embed in NIP-18 reposts
   replies: DiscoveredNote[]; // direct replies (NIP-10), oldest-first; recursive
+  /** Set by `dropBoostEchoes` on an answer it moved off a hidden card: the root of its
+   *  thread, null when not known. Never set on a note in hand, and never saved. */
+  movedFrom?: string | null;
 }
 
 // Defensive caps so a single noisy thread can't blow up the relay query budget.
@@ -215,12 +219,16 @@ export function noteHasSubstance(note: DiscoveredNote): boolean {
  * and then turn into a boost. A wrapper whose receipt no relay returns stays
  * unlabelled for good, which is the honest answer: it may well be a boost.
  *
+ * A bot's announcement of a boost is no comment either (`announcedBoost`). It is not
+ * a payment of its own, so `isBoost` stays false and the card gives it `⚡ boost`.
+ *
  * Top-level only, because `publishReply` copies the parent's NIP-73 tags onto
  * every reply — without the parent test each reply in a thread is stamped.
  */
 export function isPodcastComment(note: DiscoveredNote): boolean {
   return (
     !note.isBoost &&
+    !announcedBoost(note) &&
     note.quotesResolved === true &&
     (note.podcastGuid !== null || note.episodeGuids.length > 0) &&
     !!note.rawEvent &&
