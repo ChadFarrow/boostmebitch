@@ -133,7 +133,9 @@ import {
   playListOf,
   readPlayList,
   restorePlayList,
+  queuePlace, queueRowKey,
 } from '../lib/util.ts';
+import { readFileSync } from 'node:fs';
 import { replayVectors } from './replay-vectors.mjs';
 
 let failures = 0;
@@ -225,6 +227,30 @@ checkKey('an explicit undefined guid falls back', { guid: undefined, feedId: 7, 
 checkKey('an EMPTY guid falls back rather than becoming the key', { guid: '', feedId: 41504, id: 9 }, '41504:9');
 checkKey('a second empty-guid episode gets a DIFFERENT key', { guid: '', feedId: 41504, id: 10 }, '41504:10');
 checkKey('an empty guid on another feed does not collide either', { guid: '', feedId: 99, id: 9 }, '99:9');
+
+// ---------------------------------------------------------------------------
+section('queuePlace: an item of Up Next is the pair of its show and its episode');
+// ---------------------------------------------------------------------------
+{
+  const row = (guid, feedId, podcastGuid, show = {}) => ({ episode: { id: 1, guid, feedId, ...(podcastGuid ? { podcastGuid } : {}) }, podcast: { id: feedId, title: 's', ...show } });
+  const at = (queue, r) => queuePlace(queue, r.episode, r.podcast);
+  const one = row('1', 10, 'show-a');
+  const other = row('1', 20, 'show-b');
+  compare('two shows with the same <guid>: the second is not queued yet', at([one], other), -1);
+  compare('...and each finds its own row', [at([one, other], one), at([one, other], other)], [0, 1]);
+  compare('...with a key of its own', new Set([one, other].map(queueRowKey)).size, 2);
+  compare('the show in another letter case is the same show', at([one], row('1', 10, 'SHOW-A')), 0);
+  compare('a record that does not know its show is the same item', [at([one], row('1', 10)), at([row('1', 10)], one)], [0, 0]);
+  compare('...but the row of the same show comes first', at([row('1', 99), one], one), 1);
+  compare('the show a row was queued under names it too', at([row('1', 10, undefined, { podcastGuid: 'show-a' })], one), 0);
+  compare('a playlist is not the show of its track', at([one], row('1', 30, undefined, { podcastGuid: 'list', medium: 'musicL' })), 0);
+  compare('no guid: the feed and the id', [at([{ episode: { id: 9, feedId: 5, guid: '' }, podcast: { id: 5 } }], { episode: { id: 9, feedId: 5 }, podcast: { id: 5 } }), at([{ episode: { id: 9, feedId: 5, guid: '' }, podcast: { id: 5 } }], { episode: { id: 8, feedId: 5, guid: '' }, podcast: { id: 5 } })], [0, -1]);
+  compare('an empty queue', at([], one), -1);
+  // A cut in storage deleted what two joined devices held past 50 (docs/storage.md).
+  const src = readFileSync(new URL('../lib/storage.ts', import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('\n  listenQueue: {'), src.indexOf('\n  playHistory: {'));
+  compare('storage never cuts the queue', [body.length > 500, /\.slice\(|LISTEN_QUEUE_CAP/.test(body)], [true, false]);
+}
 
 // ---------------------------------------------------------------------------
 section('trimForQueue: a denylist — the two big fields go, everything else stays');

@@ -44,6 +44,7 @@ import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/li
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { noteHeard, startNowSync } from '@/lib/now-sync-run';
+import { startQueueSync } from '@/lib/queue-sync-run';
 import { isLikelyIOS } from '@/lib/nostr';
 import type { Episode, Podcast } from '@/lib/types';
 import { logPlayback, playbackItemId, startPlaybackLog, watchMediaElement } from '@/lib/playback-log';
@@ -2448,6 +2449,8 @@ export function Player() {
   useColdStart(LOAD_SEARCH, () => (isVideoRef.current ? video.current : audio.current));
   // Last: it may put a newer item of another device over what the start showed (alpha only).
   useEffect(() => startNowSync(LOAD_SEARCH), []);
+  // Here because the player is mounted on every page.
+  useEffect(() => startQueueSync(), []);
 
   if (!current) return null;
   const { episode, podcast } = current;

@@ -1,0 +1,197 @@
+// "Sync my queue" (alpha only): the join of one Up Next between two devices.
+//
+// Usage:
+//   npm run check:queuesync
+//
+// WHAT IT GUARDS. The list is one replaceable event that every device of a person writes, and
+// losing an episode out of somebody's queue is the worst thing this can do. It is also silent:
+// nothing on a relay says what the list held before. So this runs whole DEVICES against one
+// pretend relay (`device`, `sync`): two at once, an old copy, one that was offline, a list from
+// the future, a full queue, a closed one, a bad payload. The spec's own vectors run against the
+// same file in `check:queuevectors`; what is only this app's is here: how a change on screen
+// becomes a line of the log, and how a list becomes the rows again.
+// The wiring (relays, the signer, the store) is `npm run e2e:queuesync`.
+import { readFileSync } from 'node:fs';
+import { addedTo, entriesOf, firstLog, joinRows, logChange, mayPublish, newest, pairKey, plan, readLog, settle } from '../lib/queue-sync.ts';
+import { explainImportFree, importFreeProblems } from './import-free.mjs';
+
+let failures = 0;
+const eq = (label, got, want) => {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  if (!ok) failures += 1;
+  console.log(`  ${ok ? 'ok   ' : 'FAIL '} ${label}${ok ? '' : `: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`}`);
+};
+
+const ME = 'a1'.repeat(32);
+let clock = 1_800_000_000;
+let ids = 0;
+const newId = () => `c${++ids}`;
+/** 'a' is episode a of show f; 'a@g' of show g; '-a' stays on this device. */
+const pair = (s) => { if (s.startsWith('-')) return null; const [itemGuid, feedGuid = 'f'] = s.split('@'); return { feedGuid, itemGuid }; };
+const name = (p) => (p.feedGuid === 'f' ? p.itemGuid : `${p.itemGuid}@${p.feedGuid}`);
+
+/** One relay, which keeps the newest event as a relay does. */
+const relay = () => ({ event: null, plaintext: null });
+const store = (r, event, plaintext) => { if (!r.event || newest([r.event, event]) === event) { r.event = event; r.plaintext = plaintext; } };
+
+/** A device: the rows it shows, its log, its mark, and the press of the switch that waits. */
+const device = (...rows) => ({ rows, log: [], mark: null, turn: null, staleSince: null });
+const on = (d) => { d.log = firstLog(d.rows.map(pair), { now: clock, newId }); d.turn = 'on'; return d; };
+const change = (d, rows, moved) => {
+  d.log = logChange(d.log, d.rows.map(pair), rows.map(pair), { now: clock, newId, moved: moved ? pair(moved) : null });
+  d.rows = rows;
+};
+/** One cycle: read, plan, show, and (unless `hold`) publish. `hold` returns what it would send. */
+function sync(d, r, { read = { event: r.event, plaintext: r.plaintext }, hold = false } = {}) {
+  const p = plan({ now: clock, pubkey: ME, read, mark: d.mark, staleSince: d.staleSince, log: d.log, turn: d.turn });
+  if (p.status === 'stale') { d.staleSince ??= clock; if (p.resend) store(r, p.resend, d.markText); return p.status; }
+  d.staleSince = null;
+  d.log = p.log;
+  if (p.queue) d.rows = joinRows(d.rows.map((x) => ({ row: x, pair: pair(x) })), p.queue, name);
+  if (read?.event && (!d.mark || newest([d.mark, read.event]) === read.event)) { d.mark = read.event; d.markText = read.plaintext; }
+  if (p.status === 'idle') d.turn = null;
+  if (!p.publish) return p.status;
+  const { changes, plaintext, ...t } = p.publish;
+  const event = { ...t, pubkey: ME, content: plaintext, id: (++ids).toString(16).padStart(8, '0').padEnd(64, '7') };
+  const send = () => {
+    if (!mayPublish({ read: read?.event ?? null, latest: r.event })) return 'again';
+    store(r, event, plaintext);
+    ({ log: d.log, mark: d.mark } = settle({ log: d.log, mark: d.mark, event, changes, okAt: clock }));
+    d.markText = plaintext; d.turn = null;
+    return 'publish';
+  };
+  return hold ? send : send();
+}
+const list = (r) => entriesOf(r.plaintext)?.map(name);
+/** Everybody looks until nothing is left to say. */
+const settleAll = (r, ...ds) => { for (let i = 0; i < 6; i++) { clock += 40; for (const d of ds) sync(d, r); } };
+
+console.log('\n1. The first join');
+{
+  const r = relay(); const phone = on(device('a', 'b')); const mac = on(device('b', 'c'));
+  sync(phone, r); clock += 5; sync(mac, r); clock += 5; sync(phone, r);
+  eq('the second device puts its own under the first, with no doubles', list(r), ['a', 'b', 'c']);
+  eq('...and both show that', [phone.rows, mac.rows], [['a', 'b', 'c'], ['a', 'b', 'c']]);
+  settleAll(r, phone, mac);
+  eq('then nothing waits any more', [phone.log.length, mac.log.length], [0, 0]);
+  eq('how many it added', addedTo([pair('a'), pair('b')], entriesOf(r.plaintext)), 1);
+}
+{
+  const r = relay(); const phone = on(device()); sync(phone, r);
+  eq('an empty queue is sent too: another app looks for the event', [r.event?.kind, r.plaintext], [10334, '']);
+  const mac = on(device('a')); clock += 5; sync(mac, r); clock += 5; sync(phone, r);
+  eq('...and what the other device has comes', phone.rows, ['a']);
+}
+{
+  const r = relay(); const phone = on(device(...Array.from({ length: 50 }, (_, i) => `p${i}`))); const mac = on(device(...Array.from({ length: 40 }, (_, i) => `m${i}`)));
+  sync(phone, r); clock += 5; sync(mac, r); clock += 5; sync(phone, r);
+  eq('50 and 40 are 90: nothing is cut', [list(r).length, phone.rows.length, mac.rows.length], [90, 90, 90]);
+}
+
+console.log('\n2. The same change does not come back');
+{
+  const r = relay(); const phone = on(device('a', 'b', 'c')); sync(phone, r); const mac = on(device()); clock += 5; sync(mac, r); settleAll(r, phone, mac);
+  change(phone, ['b', 'c']); sync(phone, r); clock += 5; sync(mac, r);
+  eq('an episode that ended here goes there', mac.rows, ['b', 'c']);
+  change(mac, ['b', 'c', 'd']); sync(mac, r); settleAll(r, phone, mac);
+  eq('...and stays away after the other device wrote', [phone.rows, mac.rows], [['b', 'c', 'd'], ['b', 'c', 'd']]);
+  change(mac, ['b', 'd', 'c'], 'd'); sync(mac, r); clock += 5; sync(phone, r);
+  eq('a move', phone.rows, ['b', 'd', 'c']);
+}
+
+console.log('\n3. Both at the same moment');
+{
+  const r = relay(); const phone = on(device('a', 'b', 'c')); sync(phone, r); const mac = on(device()); clock += 5; sync(mac, r); settleAll(r, phone, mac);
+  change(phone, ['a', 'b', 'c', 'x']); change(mac, ['b', 'c', 'y']);
+  const one = sync(phone, r, { hold: true }); const two = sync(mac, r, { hold: true });
+  one(); eq('the slower one sees the newer list and starts again', two(), 'again');
+  sync(mac, r); settleAll(r, phone, mac);
+  eq('nothing is lost and nothing comes back', [list(r), phone.rows, mac.rows], [['b', 'c', 'x', 'y'], ['b', 'c', 'x', 'y'], ['b', 'c', 'x', 'y']]);
+}
+{
+  // The same, but neither saw the other: the later event stands on the relay.
+  const r = relay(); const phone = on(device('a', 'b')); sync(phone, r); const mac = on(device()); clock += 5; sync(mac, r); settleAll(r, phone, mac);
+  change(phone, ['a', 'b', 'x']); change(mac, ['b']);
+  const was = { event: r.event, plaintext: r.plaintext };
+  sync(phone, r); const lost = { event: r.event, plaintext: r.plaintext };
+  r.event = was.event; r.plaintext = was.plaintext; clock += 1; sync(mac, r);
+  eq('the add is not in the event that stands', [list(lost), list(r)], [['a', 'b', 'x'], ['b']]);
+  phone.mark = r.event; settleAll(r, phone, mac);
+  eq('...so the phone sends it again, and the delete stays', [list(r), mac.rows], [['b', 'x'], ['b', 'x']]);
+}
+
+console.log('\n4. Offline, and old copies');
+{
+  const r = relay(); const phone = on(device('a', 'b', 'c')); sync(phone, r); const mac = on(device()); clock += 5; sync(mac, r); settleAll(r, phone, mac);
+  change(phone, ['b', 'c']); change(phone, ['b', 'c', 'x']); clock += 7200; // no network
+  change(mac, ['a', 'b']); sync(mac, r); clock += 60; sync(phone, r); settleAll(r, phone, mac);
+  eq('a day of both devices is joined', [phone.rows, mac.rows], [['b', 'x'], ['b', 'x']]);
+  const before = [...phone.rows];
+  eq('no relay answers: nothing moves', [sync(phone, r, { read: null }), phone.rows], ['untrusted', before]);
+  eq('"nothing there" where we know there is a list: nothing moves', [sync(phone, r, { read: { event: null, plaintext: null } }), phone.rows], ['stale', before]);
+  eq('a payload that is no list: nothing moves', [sync(phone, r, { read: { event: { ...r.event, id: '0'.repeat(64), created_at: clock }, plaintext: '{"v":1}' } }), phone.rows], ['unopened', before]);
+  change(phone, [...phone.rows, 'z']); phone.staleSince = null;
+  const future = { ...r.event, id: '0'.repeat(64), created_at: clock + 86400 };
+  eq('a list from tomorrow is shown, and nothing is sent over it', [sync(phone, r, { read: { event: future, plaintext: r.plaintext } }), phone.rows.includes('z'), phone.log.length > 0], ['ahead', true, true]);
+}
+
+console.log('\n5. Removed from Nostr');
+{
+  const r = relay(); const phone = on(device('a', 'b')); sync(phone, r); const mac = on(device()); clock += 5; sync(mac, r); settleAll(r, phone, mac);
+  phone.turn = 'off'; phone.rows = ['a', 'b'];
+  const p = plan({ now: clock, pubkey: ME, read: { event: r.event, plaintext: r.plaintext }, mark: phone.mark, log: phone.log, turn: 'off' });
+  eq('the closed list holds nothing and says so', [p.publish.plaintext, p.publish.tags.at(-1)], ['', ['deleted', '1']]);
+  store(r, { ...p.publish, id: 'f'.repeat(64), pubkey: ME, content: '' }, '');
+  eq('the other device stops and keeps its queue', [sync(mac, r), mac.rows], ['closed', ['a', 'b']]);
+  on(mac); sync(mac, r);
+  eq('its switch opens the list again', [list(r), r.event.tags.some((t) => t[0] === 'deleted')], [['a', 'b'], false]);
+}
+
+console.log('\n6. A change on screen, as lines of the log');
+const lines = (log) => log.map((c) => `${c.op} ${name(c.item)}${c.after ? ` < ${c.after.map(name).join(' ')}` : ''}`);
+const step = (log, a, b, moved) => logChange(log, a.map(pair), b.map(pair), { now: clock, newId, moved: moved ? pair(moved) : null });
+eq('added at the end', lines(step([], ['a'], ['a', 'b'])), ['add b']);
+eq('ended, or skipped past two', lines(step([], ['a', 'b', 'c'], ['c'])), ['remove a', 'remove b']);
+eq('CLEAR names each row that was seen', lines(step([], ['a', 'b'], [])), ['remove a', 'remove b']);
+eq('moved up: under what stands above it, nearest first', lines(step([], ['a', 'b', 'c', 'd', 'e'], ['a', 'b', 'c', 'e', 'd'], 'e')), ['move e < c b a']);
+eq('moved to the top', lines(step([], ['a', 'b'], ['b', 'a'], 'b')), ['move b < ']);
+eq('three presses are one move', lines(step(step([], ['a', 'b', 'c'], ['a', 'c', 'b'], 'c'), ['a', 'c', 'b'], ['c', 'a', 'b'], 'c')), ['move c < ']);
+eq('added and deleted before it was sent: the delete is enough', lines(step(step([], [], ['a']), ['a'], [])), ['remove a']);
+eq('deleted and added again: both, so it goes to the end', lines(step(step([], ['a', 'b'], ['b']), ['b'], ['b', 'a'])), ['remove a', 'add a']);
+eq('a row that stays on this device is in no line', lines(step([], ['a', '-p'], ['-p', 'b', 'a'], 'a')), ['add b', 'move a < b']);
+{
+  const sent = step([], [], ['a']).map((c) => ({ ...c, sent: [{ id: 'x', created_at: 1, okAt: 1 }] }));
+  eq('what a relay has stays in the log until it is final', lines(step(sent, ['a'], [])), ['add a', 'remove a']);
+}
+eq('two shows with one episode guid are two rows', lines(step([], ['1'], ['1', '1@g'])), ['add 1@g']);
+
+console.log('\n7. The rows on screen');
+const rows = (have, want) => joinRows(have.map((x) => ({ row: x, pair: pair(x) })), want.map((x) => ({ ...pair(x), via: null })), (e) => `new ${name(e)}`);
+eq('the list decides the order, and an unknown entry gets a row', rows(['a', 'b'], ['b', 'x', 'a']), ['b', 'new x', 'a']);
+eq('a row that is on this device only stays under its neighbour', rows(['a', '-p', '-q', 'b'], ['b', 'a']), ['b', 'a', '-p', '-q']);
+eq('...under the next one above when that went', rows(['a', 'b', '-p'], ['a', 'c']), ['a', '-p', 'new c']);
+eq('...and on top when it stood there', rows(['-p', 'a'], ['a']), ['-p', 'a']);
+eq('an empty list leaves only those', rows(['a', '-p'], []), ['-p']);
+{ const a = { n: 1 }; eq('a row that is there keeps its object', joinRows([{ row: a, pair: pair('a') }], [{ feedGuid: 'F', itemGuid: 'a', via: null }], () => null)[0] === a, true); }
+
+console.log('\n8. A log from disk');
+eq('junk is no log', [readLog(null), readLog({}), readLog([null, 1, { id: 'x' }, { id: 'x', op: 'add', at: 1, item: { feedGuid: '', itemGuid: 'a' } }, { id: 'x', op: 'drop', at: 1, item: pair('a') }])], [[], [], []]);
+eq('a good one comes back whole', readLog(JSON.parse(JSON.stringify(step([], ['a', 'b'], ['b', 'a'], 'b')))).length, 1);
+
+console.log('\n9. By source');
+const src = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+const run = src('lib/queue-sync-run.ts');
+const event = src('lib/nostr/queue-list.ts');
+const fn = (text, name) => text.slice(text.indexOf(`function ${name}(`)).split('\n}\n')[0];
+eq('outside alpha nothing starts', /if \(!IS_ALPHA\) return;/.test(fn(run, 'startQueueSync')), true);
+eq('...and no change is logged', /if \(!IS_ALPHA/.test(fn(src('lib/queue-log.ts'), 'noteQueueChange')), true);
+eq('outside alpha no switch reads as on', /if \(!IS_ALPHA\) return 'off';/.test(event), true);
+eq('it starts, stops and changes no sound', /setPlaying|togglePlay|\.play\(|isPlaying: true|current:|requestSeek/.test(run), false);
+eq('...and never touches the payment code', /v4v/.test(run + event), false);
+eq('never on the relays that are for boosts only', /NEVER = .*onlyboosts.*coinos/.test(event) && /filter\(\(r\) => !NEVER\.test/.test(event) && !/wss:\/\/[^'"]*(onlyboosts|coinos)/.test(event), true);
+eq('two pairs match in any letter case of the show', pairKey({ feedGuid: 'AB', itemGuid: 'A' }), 'ab\nA');
+const problems = importFreeProblems('lib/queue-sync.ts');
+if (problems.length) { failures += 1; console.error(explainImportFree('lib/queue-sync.ts', problems)); } else console.log('  ok    lib/queue-sync.ts imports nothing');
+
+if (failures) { console.error(`\n${failures} queue sync check(s) FAILED.`); process.exit(1); }
+console.log('\nAll queue sync checks passed.');
