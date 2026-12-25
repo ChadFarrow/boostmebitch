@@ -2946,7 +2946,7 @@ An announcement is absorbed only when ALL of these hold, and each was a way to h
 3. else ONE bot's note;
 4. else the note of the website where a visitor with no account boosted (OnlyBoosts, our own two sites).
 
-**Why the websites stand last** (review of #1060; Chad's first order had them second). A website signs what a visitor with no account typed; a bot's note tells of a boost that its node received. So the bot's record goes first. `open: true` marks a website: its note never stands for another account's, and it joins one boost, after all others, so it never links two notes.
+**Why the websites stand last** (review of #1060; Chad's first order had them second). A website signs what a visitor with no account typed; a bot's note tells of a boost that its node received. So the bot's record goes first. `open: true` marks a website: its note never stands for another account's, also not for another website's, and it joins one boost, after all others, so it never links two notes.
 
 A boost that only a bot announced keeps its card. No real boost may vanish, and two real boosts never become one: in doubt both cards stay. The choice is made on what is on the screen, so a muted listener leaves the next card in this order.
 
@@ -2969,7 +2969,7 @@ A boost that only a bot announced keeps its card. No real boost may vanish, and 
 
 **The pairs join into one boost, the best match first, and one boost holds at most one listener's note, one note of each account, one payer, and no two notes that contradict each other** (another name, song, episode or message). So a bot that names no key can reach the listener's note by way of a bot that does, and somebody who boosts twice with the same words keeps two cards.
 
-**A stranger's text is read only after the payer or the receipt fits, and with one pass over it.** The pass runs on the page's main thread on each change of a feed, and nothing limits the length of a note: `check:echo` times a note of 22,000 paragraphs.
+**A stranger's text is read only after the payer or the receipt fits, and with one pass over it.** The pass runs on the page's main thread on each change of a feed, and nothing limits the length of a note: `check:echo` times a note of 22,000 paragraphs, and a note with more than 20 `i` tags (`GUIDS_MAX`; real ones have five at most) is about no boost.
 
 **The figures are for pairing only.** They are never a stamp, a sum, a ranking, a zap or a payment; `check:echo` fails when another file reads `announcedBoost`. A show bot's note that stays alone gets the amountless `⚡ boost` stamp, not `💬 COMMENT` and not the figure of its text: "Whose payment is it" below allows sats for the note's own payment data only. `isBoost` stays false, so the explorer's lists and sums do not change.
 

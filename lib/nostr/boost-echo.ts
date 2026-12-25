@@ -175,7 +175,7 @@ const tagOf = (note: EchoNote, name: string): string | undefined => note.rawEven
 const NO_MESSAGE = /^(?:\*no comment with boost\*|no message)$/i;
 const messageOf = (text: string | undefined): string | null => {
   const message = text?.trim();
-  return message && !NO_MESSAGE.test(message) ? message : null;
+  return message && squash(message) && !NO_MESSAGE.test(message) ? message : null;
 };
 
 /**
@@ -284,6 +284,8 @@ function onlyBoostsBoost(note: EchoNote): AnnouncedBoost | null {
   return m ? { sats: [satsOf(m[1])], app: m[2], ...payerOf(m[3].trim()), message: messageOf(m[4]), episodeNumber: null } : null;
 }
 
+/** A boost of a song in a show has four `i` tags; the most in 62 days of notes was five. */
+const GUIDS_MAX = 20;
 const guidsOf = (note: EchoNote): string[] => (note.rawEvent?.tags ?? [])
   .filter((t) => t[0] === 'i' && t[1]?.startsWith('podcast:guid:')).map((t) => t[1]);
 const shareOne = (a: readonly string[], b: readonly string[]): boolean => a.some((x) => b.includes(x));
@@ -498,6 +500,8 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
   const own: Announcement[] = [];
   const echoes: Announcement[] = [];
   for (const note of notes) {
+    // Such a note names no boost, and each guid is compared with each of the other note.
+    if ((note.rawEvent?.tags ?? []).filter((t) => t[0] === 'i').length > GUIDS_MAX) continue;
     const a = { note, said: announcedBoost(note), sender: echoSender(note) };
     if (a.said || a.sender) echoes.push(a);
     else own.push(a);
@@ -511,7 +515,8 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
     const { note, said, sender } = echo;
     for (const to of own) pair(echo, to, (said && sameBoost(note, said, to.note, null)) || (to.note.pubkey === sender && senderMatches(note, to.note)));
     if (!said) continue;
-    for (const c of echoes) if (c.said && rankOf(c.note) < rankOf(note)) pair(echo, c, sameBoost(note, said, c.note, c.said));
+    // A website's note is the card for no other note, also not for another website's.
+    for (const c of echoes) if (c.said && !isOpen(c) && rankOf(c.note) < rankOf(note)) pair(echo, c, sameBoost(note, said, c.note, c.said));
   }
   // The websites' last, then by words first, then the nearest, then by id, so the answer never depends on list order.
   pairs.sort((a, b) => Number(a.open) - Number(b.open) || Number(b.words) - Number(a.words) || a.gap - b.gap
@@ -544,8 +549,10 @@ const isOpen = (a: Announcement): boolean => !!ACCOUNTS.get(a.note.pubkey)?.open
 /**
  * Do two notes that a third one links tell of two boosts? Another song or episode, other words,
  * or another name, unless both name the same key. A listener's own note states no name here.
+ * A `sender` note of an account that is not listed is anybody's to write, so it decides nothing.
  */
 function contradict(a: Announcement, b: Announcement): boolean {
+  if ([a, b].some((n) => n.sender && !ACCOUNTS.has(n.note.pubkey))) return false;
   const [x, y] = [a.note.episodeGuids, b.note.episodeGuids];
   if (x.length && y.length && !sameEpisode(x, y)) return true;
   if (a.said?.message && b.said?.message && !sameWords(a.said.message, b.said.message)) return true;

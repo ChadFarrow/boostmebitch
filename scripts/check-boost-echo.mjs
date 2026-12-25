@@ -538,6 +538,12 @@ pinned('our own site’s note goes and one bot’s stays', ['04e3f78a', '50b77b4
 pinned('…alone it is the card', [r('04e3f78a')], [], MUST_WORK);
 const MORE_WORDS = r('04e3f78a', { content: `${real('04e3f78a').content}\n\nBuy here https://example.com/a.png` });
 pinned('…also with more words in it: it never takes the bot’s place', [r('38a1ee15'), MORE_WORDS], [MORE_WORDS], MUST_WORK);
+pinned('…nor the place of another website’s note', [r('04e3f78a'),
+  { ...MORE_WORDS, ...at('04e3f78a', 5), pubkey: real('9a9eaa2f').pubkey }], []);
+pinned('a stranger’s `sender` note with another song keeps no bot’s card from its listener’s note', [r('fc14a97f'), r('b266bbf0'),
+  r('b266bbf0', { ...at('fc14a97f', 1), pubkey: STRANGER, tags: real('b266bbf0').tags.map((t) => (t[1]?.startsWith('podcast:item:guid:8c476302') ? ['i', 'podcast:item:guid:another'] : t)) })], null, { cards: 1 });
+pinned('a note that names 5,000 episodes is about no boost', [r('fc14a97f', { tags: [...real('fc14a97f').tags,
+  ...Array.from({ length: 5000 }, (_, i) => ['i', `podcast:item:guid:${i}`])] }), r('b266bbf0')], []);
 pinned('…with another name it is another boost', [r('04e3f78a', said('04e3f78a', 'ChadF boosted', 'Somebody Else boosted')), r('38a1ee15')], []);
 pinned('…and with no words and no name of a person nothing says that the two are one boost', [r('9a9eaa2f'), r('1aa0292f')], []);
 {
