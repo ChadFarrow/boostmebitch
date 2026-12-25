@@ -389,6 +389,10 @@ await js(`(() => { const r = JSON.parse(localStorage.getItem('bmb:newmusic:guest
   localStorage.setItem('bmb:newmusic:guest', JSON.stringify(r)); return true; })()`);
 await openFollowing();
 t.ok('every artist answered and nothing is new: the page says so', await until(`/Nothing new in the last 90 days\\./.test(document.querySelector('main').innerText)`, 8000), await text());
+await seed({ 'bmb:favorites:guest': FAVS([P1, P2]) }, { clear: false });
+await openFollowing();
+t.ok('an artist followed since, inside the hourly pause: only "from the ones checked"',
+  await until(`/Nothing new from the ones checked\\./.test(document.querySelector('main').innerText)`, 8000), await text());
 }
 
 if (runs(2)) {

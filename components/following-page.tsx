@@ -29,7 +29,7 @@ import Link from 'next/link';
 import { clearShowSelection, useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { demuAge, demuDateLabel, demuOrderSec, type DemuAlbum } from '@/lib/demu';
-import { epKey, fnvHash } from '@/lib/util';
+import { epKey, fnvHash, isMusicMedium } from '@/lib/util';
 import { newEpisodesAskableOn, splitNewEpisodeRows } from '@/lib/tabs';
 import {
   artistStrip, favoriteArtists, inNewWindow, newMusicArtists, paintedNewMusicRows, rowKey, rowTime,
@@ -259,12 +259,18 @@ export function FollowingList({ npub }: { npub: string | null }) {
   // "Nothing new" is a claim, so each check that applies must have earned it: it
   // answered, for everything it asked. Offline, the last answer on disk speaks.
   // A failed pass stamps `checkedAt` too, so the time alone proves nothing.
-  const albumsClear = !strip.length
-    || (!!record && record.checkedAt > 0 && !record.uncovered && !checks.artistsMissed && (checks.albumsRan || !online));
+  const albumsClear = !!record && (!strip.length
+    || (record.checkedAt > 0 && !record.uncovered && !checks.artistsMissed && (checks.albumsRan || !online)));
   const tracksClear = !checks.tracksToAsk
     || (checks.marks.checkedAt > 0 && !checks.marks.failed && !checks.marks.uncovered && !checks.showsMissed
       && !checks.tracksFailed && (checks.tracksRan || !online));
-  const someLeft = checks.artistsLeft + checks.showsLeft > 0;
+  // A follow or a save made inside the check's own pause has not been asked yet,
+  // and the pass that returned early does not count it.
+  const { marks } = checks;
+  const someLeft = checks.artistsLeft + checks.showsLeft > 0
+    || strip.some((a) => !record?.checked[a.podcastGuid])
+    || Object.values(favorites).some((f) => f.id > 0 && isMusicMedium(f)
+      && !(f.podcastGuid in marks.marks) && !(f.podcastGuid in (marks.seeded ?? {})));
 
   return (
     <div data-following>
