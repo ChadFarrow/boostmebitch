@@ -406,7 +406,7 @@ function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs:
   const [mine, its] = [ACCOUNTS.get(bot.pubkey), ACCOUNTS.get(other.pubkey)];
   const gap = Math.abs(bot.createdAt - other.createdAt);
   const late = gap > (mine?.slow || its?.slow ? SHOW_BOT_WINDOW_SEC : ECHO_WINDOW_SEC);
-  if (late && (!mine?.slow || theirs || gap > LATE_WINDOW_SEC)) return false;
+  if (late && (gap > LATE_WINDOW_SEC || !mine?.slow || theirs || said.sender !== other.pubkey)) return false;
   if (!shareOne(guidsOf(bot), guidsOf(other))) return false;
   const app = appKey(said.app);
   if (app !== (theirs ? appKey(theirs.app) : ownApp(other))) return false;
@@ -441,7 +441,7 @@ function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs:
   if (figures.length && !exact && !close) return false;
 
   if (late) {
-    return byKey && exact && sameMessage && said.message!.length >= LATE_MESSAGE_MIN && bot.episodeGuids.length > 0 && 'words';
+    return exact && sameMessage && said.message!.length >= LATE_MESSAGE_MIN && bot.episodeGuids.length > 0 && 'words';
   }
   // An amount that is not known yet does not disagree, but a free comment has none at all.
   if (sameMessage) return 'words';

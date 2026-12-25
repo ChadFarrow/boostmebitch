@@ -27,9 +27,9 @@ export const GROUPS = {
   // No message: the key and the amount. And one 48 minutes late, with every fact the same.
   a8d899f3: ['a79da78c', 'd236f4f3'], '6d70b5a3': ['d453f3c8'],
   // Bots beside a listener's own note: by Fountain's receipt, and by way of another bot that has the key.
+  '5aa93e51': ['243dad59'], fefcd203: ['28fbf127', 'd6e4d4c0'], fec1ae10: ['649e6cfa', 'a954ff6e'],
   // A message of 430 characters that candr_boost_bot cut with a "…".
   d6736896: ['4a47e34f', '31301e11'],
-  '5aa93e51': ['243dad59'], fefcd203: ['28fbf127', 'd6e4d4c0'], fec1ae10: ['649e6cfa', 'a954ff6e'],
   // Songs in a live show, 100 sats each, all by one listener: only the note about the same song.
   fc14a97f: ['b266bbf0'],
   // No listener's note: the website's stays (OnlyBoosts, and our own two for a signed-out boost).

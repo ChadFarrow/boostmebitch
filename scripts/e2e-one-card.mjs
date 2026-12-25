@@ -1,5 +1,5 @@
-// One boost, one card: the listener's own note, the show bot's and Boostr_Bot's about the
-// same boost, in a real browser and with the real events of scripts/boost-echo-events.mjs.
+// One boost, one card: the listener's own note, else the website's or the show's, else one
+// bot's, in a real browser and with the real events of scripts/boost-echo-events.mjs.
 //
 // Usage:
 //   npm run build && npm run e2e:server -- start -p 4031 -H 127.0.0.1
@@ -10,7 +10,7 @@
 // `check:echo` pins which note stays; this looks at what a person sees.
 //
 // What it pins, on a phone (signed in) and on a desktop (signed out), side by side:
-//   1. Home, the show page, an episode page and a listener's page: each hidden note is not
+//   1. Home, two show pages, an episode page of each and two listeners' pages: each hidden note is not
 //      there, and each card that stays is there once.
 //   2. A boost that only the bot announced keeps its card, also beside a stranger's copy, with "⚡ boost" and no "comment".
 //   3. The host's answer under a hidden card stands under the card that stays. On the phone
@@ -53,11 +53,19 @@ const hiddenIds = new Set(Object.values(GROUPS).flat().map((id) => byId(id).id))
 const has = (e, value) => e.tags.some((x) => x[0] === 'i' && x[1] === value);
 const EPISODE = '226550b9-6457-4a4e-9ec8-e3de21460beb'; // #6, boosted twice by one listener
 const LISTENER = byId('4ea59135').pubkey;
+// The second show: here most boosts have notes of bots only, or of OnlyBoosts or this app for a signed-out boost.
+const REEDS = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
+const REEDS_EPISODE = 'fa6bff58-a21d-46d2-b8a2-1e949901eab0';
+const THREE = byId('16fda62a'); // OnlyBoosts' note, which stands for two bots'
+const REEDS_LISTENER = byId('fec1ae10').pubkey;
 const PAGES = [
   ['home', '/', top.filter((e) => e.tags.some((x) => x[0] === 'i'))],
   ['show', `/?podcast=${YATA}`, top.filter((e) => has(e, `podcast:guid:${YATA}`))],
   ['episode', `/?podcast=${YATA}&episode=${EPISODE}`, top.filter((e) => has(e, `podcast:item:guid:${EPISODE}`))],
   ['listener', `/npub/${nip19.npubEncode(LISTENER)}`, top.filter((e) => e.pubkey === LISTENER)],
+  ['show2', `/?podcast=${REEDS}`, top.filter((e) => has(e, `podcast:guid:${REEDS}`))],
+  ['episode2', `/?podcast=${REEDS}&episode=${REEDS_EPISODE}`, top.filter((e) => has(e, `podcast:item:guid:${REEDS_EPISODE}`))],
+  ['listener2', `/npub/${nip19.npubEncode(REEDS_LISTENER)}`, top.filter((e) => e.pubkey === REEDS_LISTENER)],
 ];
 const OWN = byId('4ea59135'); // the card that stays
 const BOT = byId('89aed7d9'); // the show bot's, hidden
@@ -67,13 +75,16 @@ const BOT_ONLY = '0380e737';
 const now = Math.floor(Date.now() / 1000);
 const IMG = 'https://img.e2e.invalid/a.png';
 const SHOW = { id: 900833, podcastGuid: YATA, title: 'YATA - You Are The Algorithm', author: 'e2e', medium: 'podcast', image: IMG, artwork: IMG, url: 'https://feeds.e2e.invalid/yata.xml' };
-const EPISODES = [{ id: 8980, guid: EPISODE, podcastGuid: YATA, feedId: SHOW.id, title: '#6 Proof of Humanness', description: 'e2e', image: IMG,
-  enclosureUrl: 'https://img.e2e.invalid/a.mp3', enclosureType: 'audio/mpeg', duration: 600, datePublished: now - 86400 }];
+const SHOW2 = { ...SHOW, id: 900834, podcastGuid: REEDS, title: 'Chad and Reeds Podcast', url: 'https://feeds.e2e.invalid/reeds.xml' };
+const episode = (show, id, guid, title) => ({ id, guid, podcastGuid: show.podcastGuid, feedId: show.id, title, description: 'e2e', image: IMG,
+  enclosureUrl: 'https://img.e2e.invalid/a.mp3', enclosureType: 'audio/mpeg', duration: 600, datePublished: now - 86400 });
+const FEEDS = [[SHOW, episode(SHOW, 8980, EPISODE, '#6 Proof of Humanness')], [SHOW2, episode(SHOW2, 8981, REEDS_EPISODE, '016. vibing it into the site')]];
 const api = (u) => {
-  const ours = [u.searchParams.get('guid'), u.searchParams.get('podcastguid')].includes(YATA);
-  if (u.pathname === '/api/by-guid') return ours ? { podcast: SHOW } : null;
-  if (u.pathname === '/api/feed') return { podcast: SHOW, episodes: EPISODES };
-  if (u.pathname === '/api/episode-by-guid') return u.searchParams.get('episodeguid') === EPISODE ? { episode: EPISODES[0] } : null;
+  const q = (name) => u.searchParams.get(name);
+  const ours = FEEDS.find(([show]) => [q('guid'), q('podcastguid'), q('url')].some((v) => v === show.podcastGuid || v === show.url) || q('id') === String(show.id));
+  if (u.pathname === '/api/by-guid') return ours ? { podcast: ours[0] } : null;
+  if (u.pathname === '/api/feed') return ours ? { podcast: ours[0], episodes: [ours[1]] } : null;
+  if (u.pathname === '/api/episode-by-guid') return ours?.[1].guid === q('episodeguid') ? { episode: ours[1] } : null;
   if (u.pathname === '/api/value-splits') return { splits: [] };
   if (u.pathname === '/api/live-shows') return { items: [], unverifiedFeeds: 0, truncated: false };
   return null;
@@ -149,7 +160,7 @@ async function run(size, signedIn) {
   for (const [name, path, notes] of PAGES) {
     lines.push(`\n--- ${name} (${size}, signed ${signedIn ? 'in' : 'out'}) ---`);
     await go(path);
-    if (name === 'episode') {
+    if (name.startsWith('episode')) {
       const tab = `[...document.querySelectorAll('button')].find((b) => /^comments$/i.test(b.textContent.trim()))`;
       await until(`!!${tab}`, 15000);
       await js(`${tab}.click()`);
@@ -171,7 +182,7 @@ async function run(size, signedIn) {
         const box = ${card(ANSWER.id)}?.parentElement.parentElement.closest('div[class*="border-l-2"]');
         return box?.parentElement.querySelector(':scope > article[data-note-id]')?.dataset.noteId ?? null; })()`), OWN.id);
     }
-    await shoot(name, stay.includes(OWN.id) ? OWN.id : stay[0]);
+    await shoot(name, [OWN, THREE].find((e) => stay.includes(e.id))?.id ?? stay[0]);
   }
 
   if (signedIn) {

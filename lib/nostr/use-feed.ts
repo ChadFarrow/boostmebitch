@@ -334,9 +334,9 @@ function richer(existing: DiscoveredNote, incoming: DiscoveredNote): DiscoveredN
  * nothing to show (`noteHasSubstance`) dropped, the test notes this repo's own
  * scripts leaked to public relays dropped (`isTestBoostNote`, docs/nostr.md
  * "Test notes a script leaked"), and a bot's announcement of a boost dropped
- * when another card about the same boost is on screen too: the sender's own note,
- * or for Boostr_Bot the show bot's. Its answers move there
- * (`dropBoostEchoes`, docs/nostr.md "Bot announcements of a boost").
+ * when a better card about the same boost is on screen too: the sender's own note,
+ * else the website's or the show's, else one bot's. Its answers move there
+ * (`dropBoostEchoes`, docs/nostr.md "One boost, one card").
  *
  * ONE definition, because the podcast feed and the episode feed each carried a
  * byte-identical copy of this filter, and the global feed and the boost
