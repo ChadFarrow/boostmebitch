@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { ARTIST_PATH, useArrival, usePageStep } from '@/lib/page-step';
-import { useFollowedArtists, type FollowedArtist } from '@/lib/use-followed-artists';
+import { useFollowedArtists, useNewMusicRecord, type FollowedArtist } from '@/lib/use-followed-artists';
 import type { ShowOrigin } from '@/lib/use-list-handoff';
 import { ArtistFollowButton } from './artist-follow-button';
 import { ArtistLink, FOLLOWING_ORIGIN } from './following-page';
@@ -47,10 +47,12 @@ function List({ npub }: { npub: string | null }) {
   // A ROW STAYS AFTER AN UNFOLLOW, until the reader leaves the page: one more
   // press follows again, so a slip costs nothing and nothing moves under the
   // finger. The record is the one the row had while it was followed.
-  const [shown, setShown] = useState<Record<string, FollowedArtist>>({});
-  useEffect(() => {
-    setShown((s) => ({ ...s, ...Object.fromEntries(live.map((a) => [a.podcastGuid, a])) }));
-  }, [live]);
+  const [kept, setKept] = useState<Record<string, FollowedArtist>>({});
+  const now = useMemo(() => Object.fromEntries(live.map((a) => [a.podcastGuid, a])), [live]);
+  useEffect(() => { setKept((s) => ({ ...s, ...now })); }, [now]);
+  const shown = useMemo(() => ({ ...kept, ...now }), [kept, now]);
+  // The device's follows are read in an effect, beside this record.
+  const read = useNewMusicRecord(npub) !== null;
 
   const rows = useMemo(() => {
     const q = plain(query.trim());
@@ -62,7 +64,7 @@ function List({ npub }: { npub: string | null }) {
   const onDevice = live.every((a) => !a.favorite);
 
   if (!total && live.length === 0) {
-    return checking ? <p className="py-8 text-sm text-muted">loading your artists…</p>
+    return checking || !read ? <p className="py-8 text-sm text-muted">loading your artists…</p>
       : degraded ? null
         : (
           <p data-artists-none className="mt-2 text-sm text-muted">

@@ -15,6 +15,7 @@ import { coverForArtist, splitListing } from '@/lib/new-music';
 import { artistHref, useArrival } from '@/lib/page-step';
 import { useFollowedArtists } from '@/lib/use-followed-artists';
 import { useListHandoff } from '@/lib/use-list-handoff';
+import { useOnline } from '@/lib/use-online';
 import type { Podcast } from '@/lib/types';
 import { ArtistFollowButton } from './artist-follow-button';
 import { DateAndAge, FOLLOWING_ORIGIN, trackLabel } from './following-page';
@@ -109,6 +110,7 @@ function Artist({ feedUrl }: { feedUrl: string }) {
   const [failed, setFailed] = useState(false);
   const [now] = useState(() => new Date());
   const [tries, setTries] = useState(0);
+  const online = useOnline();
   const have = !!data;
 
   useEffect(() => {
@@ -122,14 +124,23 @@ function Artist({ feedUrl }: { feedUrl: string }) {
     return () => { gone = true; };
   }, [feedUrl, have, tries]);
 
-  // The artist as the reader follows them, by address or by the feed's guid.
-  // Held after an unfollow, so the button can follow again.
+  // The artist as the reader follows them. THE ADDRESS SAYS WHO THIS IS: a feed
+  // states its own guid and nobody checks it, so a feed that copied a followed
+  // artist's guid must not become that artist. A match by guid alone (the
+  // artist's feed moved, or a copy) is a hint: it lights the button, and the
+  // button then works on the address the reader follows, never on this one.
+  const isHere = useCallback((a: { url?: string } | undefined) => !!a?.url && httpUrl(a.url) === feedUrl, [feedUrl]);
   const live = useMemo(
-    () => followed.find((a) => (a.url && httpUrl(a.url) === feedUrl) || (!!data?.guid && a.podcastGuid.toLowerCase() === data.guid.toLowerCase())),
-    [followed, feedUrl, data?.guid],
+    () => followed.find(isHere)
+      ?? (data?.guid ? followed.find((a) => a.podcastGuid.toLowerCase() === data.guid!.toLowerCase()) : undefined),
+    [followed, isHere, data?.guid],
   );
+  // Held after an unfollow, so the button can follow again.
   const [known, setKnown] = useState(live);
-  useEffect(() => { if (live) setKnown(live); }, [live]);
+  useEffect(() => {
+    if (live) setKnown((k) => (isHere(k) && !isHere(live) ? k : live));
+  }, [live, isHere]);
+  const elsewhere = known && !isHere(known) ? known : undefined;
 
   const name = data?.name || known?.name || (failed ? 'Artist' : '');
   const guid = known?.podcastGuid ?? data?.guid;
@@ -138,7 +149,7 @@ function Artist({ feedUrl }: { feedUrl: string }) {
 
   // The answer names this artist and shows their picture: keep both for the
   // Following page of a reader who follows them.
-  const followedGuid = live?.podcastGuid;
+  const followedGuid = isHere(live) ? live?.podcastGuid : undefined;
   useEffect(() => {
     if (!data || !followedGuid) return;
     const { name: title, image, cover, at } = data;
@@ -174,13 +185,20 @@ function Artist({ feedUrl }: { feedUrl: string }) {
               </p>
             )}
           </div>
-          {guid && !list?.maker && <ArtistFollowButton feedGuid={guid} feedUrl={feedUrl} name={name || 'this artist'} favorite={known?.favorite} />}
+          {guid && !list?.maker && (
+            <ArtistFollowButton
+              feedGuid={guid}
+              feedUrl={elsewhere ? elsewhere.url : feedUrl}
+              name={elsewhere?.name || name || 'this artist'}
+              favorite={known?.favorite}
+            />
+          )}
         </div>
       </div>
       {!data && !failed && <p role="status" className="mt-6 px-1 text-sm text-muted">loading the albums…</p>}
       {!data && failed && (
         <p role="status" className="mt-6 flex flex-wrap items-center gap-3 px-1 text-sm">
-          <span className="text-muted">Could not load the albums.</span>
+          <span className="text-muted">Could not load the albums.{!online && ' There is no connection.'}</span>
           <button type="button" onClick={retry} className="btn-ghost btn-compact min-h-11">try again</button>
         </p>
       )}

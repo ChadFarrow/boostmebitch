@@ -26,7 +26,6 @@ import type { Podcast } from '@/lib/types';
 import { NO_SELECTION, applyStoreView, backOr, currentEntryView, entryIsStamped, stepBackToOrigin, syncEntry, viewForEntry } from '@/lib/view-history';
 import type { HomeView } from '@/lib/view-history';
 import { artistHref } from '@/lib/page-step';
-import { splitListing } from '@/lib/new-music';
 import { DETAIL_PATHS, landingTabFor, savedSide, tabHref } from '@/lib/tabs';
 import { CLIPS_ON } from '@/lib/clips-flag';
 import { DeferredOnScroll } from '@/components/deferred-on-scroll';
@@ -619,10 +618,10 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
         if (!collection) { setPublisherError(true); setPublisherAlbums([]); return; }
         // AN ARTIST HAS A PAGE OF ITS OWN since 2026-12-25 (`/music/artist`), so
         // an old link goes on to it. Only the listing tells an artist from a
-        // playlist maker (`splitListing`), whose link stays here, as does a feed
-        // that lists nothing or could not be read. `replace`: Back must not land
-        // on this link and be sent forward again.
-        if (collection.feeds.length && !splitListing(collection.feeds, isPlaylistMedium).maker) {
+        // playlist maker or a publisher of podcasts or videos: those stay here,
+        // as does a feed that lists nothing or could not be read. `replace`:
+        // Back must not land on this link and be sent forward again.
+        if (collection.feeds.some(isMusicMedium)) {
           router.replace(artistHref(feedUrl));
           return;
         }

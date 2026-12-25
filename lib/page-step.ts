@@ -48,7 +48,7 @@ const pathOf = (url: string) => url.split('?')[0];
 
 function originIn(state: unknown): ShowOrigin | null {
   const o = (state as Record<string, unknown> | null)?.[FIELD] as Partial<ShowOrigin> | undefined;
-  return o && typeof o.path === 'string' && /^\/(?!\/)/.test(o.path) && typeof o.label === 'string'
+  return o && typeof o.path === 'string' && /^\/(?![/\\])/.test(o.path) && typeof o.label === 'string'
     ? { path: o.path, label: o.label }
     : null;
 }

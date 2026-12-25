@@ -378,8 +378,17 @@ rec = await record();
 t.equal('its seen list goes', P1.podcastGuid in rec.seen, false);
 t.equal('its rows go', rec.rows.filter((r) => r.publisherGuid === P1.podcastGuid).length, 0);
 t.equal('and it is not asked about', asked.publisher.slice(askedBefore).includes(pubUrl(1)), false);
-t.ok('nothing to list: the page says so', /Nothing new in the last 90 days\./.test(await text()));
+t.ok('nothing to list, but one artist could not be read: the page does not claim "Nothing new"',
+  !/Nothing new/.test(await text()) && /Could not check 1 of your artists/.test(await text()), await text());
 t.equal('and no empty group shows', await js(`document.querySelectorAll('[data-following-group]').length`), 0);
+await seed({ 'bmb:favorites:guest': FAVS([P2]) });
+await openFollowing();
+t.ok('never checked: no claim before the answer', !/Nothing new/.test(await text()), await text());
+await firstCheck();
+await js(`(() => { const r = JSON.parse(localStorage.getItem('bmb:newmusic:guest')); r.rows = [];
+  localStorage.setItem('bmb:newmusic:guest', JSON.stringify(r)); return true; })()`);
+await openFollowing();
+t.ok('every artist answered and nothing is new: the page says so', await until(`/Nothing new in the last 90 days\\./.test(document.querySelector('main').innerText)`, 8000), await text());
 }
 
 if (runs(2)) {
@@ -618,6 +627,24 @@ console.log('14. an artist');
   await clickText('/back to following/i');
   t.ok('and Back again to Following, not to the album', await until(`location.pathname === '/music/for-you'`, 8000));
 
+  // A feed that states a followed artist's guid is not that artist: guids are
+  // public, and nobody checks who states one.
+  const COPY = pubUrl(66);
+  listing[COPY] = [album(6601)];
+  face[COPY] = { guid: guid('pub', 5), title: 'A Copy', image: 'https://art.example.invalid/copy.jpg' };
+  await seed({ 'bmb:artists:guest': JSON.stringify({ [guid('pub', 5)]: { feedGuid: guid('pub', 5), feedUrl: pubUrl(5), title: 'Five', addedAt: 1 } }),
+    'bmb:artist_faces:guest': JSON.stringify({ [guid('pub', 5)]: { title: 'Five', at: 1 } }) });
+  await send('Page.navigate', { url: `${APP}/music/artist?feed=${encodeURIComponent(COPY)}` });
+  await until(`document.querySelectorAll('[data-artist-page] li').length === 1`, 15000);
+  await wait(400);
+  t.equal('a copied guid does not rename the followed artist on this device', await stored('bmb:artist_faces:guest'), { [guid('pub', 5)]: { title: 'Five', at: 1 } });
+  for (const label of ['stop', 'follow again']) {
+    await js(`document.querySelector('[data-artist-follow-button]')?.click()`);
+    await wait(300);
+    if (label === 'stop') t.equal('...the button there stops the follow', await stored('bmb:artists:guest'), {});
+  }
+  t.equal('...and follows the artist at their OWN address again', Object.values(await stored('bmb:artists:guest')).map((f) => [f.feedGuid, f.feedUrl, f.title]), [[guid('pub', 5), pubUrl(5), 'Five']]);
+
   // A dead feed.
   await send('Page.navigate', { url: `${APP}/music/artist?feed=${encodeURIComponent(pubUrl(3))}` });
   t.ok('a feed that does not answer says so, with a retry', await until(`/Could not load the albums\\./.test(document.querySelector('main').innerText) && /try again/i.test(document.querySelector('main').innerText)`, 15000));
@@ -628,6 +655,9 @@ console.log('14. an artist');
   await send('Page.navigate', { url: `${APP}/?publisher=${encodeURIComponent(pubUrl(5))}` });
   t.ok('the old /?publisher= link goes on to the artist\'s page', await until(`location.pathname === '/music/artist' && document.querySelectorAll('[data-artist-page] li').length === 4`, 20000));
   listing[pubUrl(12)] = [playlist(1201)];
+  listing[pubUrl(13)] = [{ ...album(1301, { title: 'A Podcast' }), medium: 'podcast' }];
+  await send('Page.navigate', { url: `${APP}/?publisher=${encodeURIComponent(pubUrl(13))}` });
+  t.ok('a podcast publisher\'s old link stays on Home: it is no artist', await until(`/A Podcast/.test(document.body.textContent)`, 20000) && await js(`location.pathname === '/'`));
   await send('Page.navigate', { url: `${APP}/?publisher=${encodeURIComponent(pubUrl(12))}` });
   t.ok('a playlist maker\'s old link still opens on Home', await until(`/Playlist 1201/.test(document.body.textContent)`, 20000) && await js(`location.pathname === '/'`));
 }
@@ -647,6 +677,13 @@ console.log('15. a new track');
   await openFollowing();
   t.ok('the track is a row of the list', await until(`/Track 2/.test(document.querySelector('[data-following-group]')?.textContent ?? '')`, 12000), JSON.stringify(await js(`Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('bmb:newmarks')).map((k) => [k, localStorage.getItem(k)]))`)));
   t.ok('...that says it is a track, and of which album', /new track · /.test(await text()) && /Album 501/.test(await text()));
+  for (const w of [320, 360, 390]) {
+    await phone(w);
+    await wait(200);
+    t.ok(`${w}px: the track's line stays left of its ♡`, await js(`(() => { const li = [...document.querySelectorAll('[data-following-group] li')].find((e) => /Track 2/.test(e.textContent));
+      const heart = [...li.querySelectorAll('button')].at(-1).getBoundingClientRect();
+      return [...li.querySelectorAll('span')].filter((s) => /new track/.test(s.textContent)).every((s) => [...s.getClientRects()].every((r) => r.right <= heart.left)); })()`));
+  }
   await js(`document.querySelector('[aria-label="Play Track 2"]')?.click()`);
   t.ok('its cover plays the track from its feed', await until(`/Track 2/.test(document.querySelector('[data-mini-player]')?.textContent ?? '')`, 10000));
   t.ok('...whose record was read, not the list\'s row', asked.feed.includes('id=9501'));

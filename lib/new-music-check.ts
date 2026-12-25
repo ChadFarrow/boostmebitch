@@ -280,9 +280,14 @@ export async function runNewMusicCheck(npub: string | null, force: boolean): Pro
         makers: [...makers],
       };
       const ok = storage.newMusic.set(npub, next);
+      const had = storage.artistFaces.get(npub);
       storage.artistFaces.put(npub, Object.fromEntries(faces.map(({ guid, face, albums }) => {
-        const cover = coverForArtist(albums, dates, next.rows.filter((r) => r.publisherGuid === guid));
-        return [guid, cover ? { ...face, cover } : face];
+        const rows = next.rows.filter((r) => r.publisherGuid === guid);
+        const cover = coverForArtist(albums, dates, rows);
+        // A pass that dated nothing knows only the feed's own order: it does not
+        // replace the newest album's cover from a pass that knew.
+        const knows = rows.length > 0 || albums.some((a) => dates[a.id]);
+        return [guid, cover && (knows || !had[guid.toLowerCase()]?.cover) ? { ...face, cover } : face];
       })));
       out.setSaved(ok);
       out.setRecord(next);

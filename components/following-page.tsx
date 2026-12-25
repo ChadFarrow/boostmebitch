@@ -74,13 +74,17 @@ export function albumAsPodcast(a: NewMusicAlbum): Podcast {
 
 export const trackLabel = (n: number | undefined) => (!n ? null : n === 1 ? 'single' : `${n} tracks`);
 
-/** `Dec 15 · 10 days`, the age in the accent, as Music › New writes it. */
+/**
+ * `Dec 15 · 10 days`, the age in the accent, as Music › New writes it. It wraps
+ * between its parts: `<PodcastRow>` keeps the line whole, and with a word
+ * `before` the date it ran under the ♡ at 320px.
+ */
 export function DateAndAge({ sec, now, before }: { sec: number; now: Date; before?: string }) {
   return (
-    <span>
+    <span className="min-w-0 whitespace-normal">
       {before}
-      {demuDateLabel(sec, now)}
-      <span className="text-bolt"> · {demuAge(sec, now)}</span>
+      <span className="whitespace-nowrap">{demuDateLabel(sec, now)}</span>{' '}
+      <span className="whitespace-nowrap text-bolt">· {demuAge(sec, now)}</span>
     </span>
   );
 }
@@ -202,7 +206,7 @@ function useChecks(npub: string | null, online: boolean) {
     busy: albumsBusy || (tracksToAsk && tracksPhase === 'checking'),
     tracksFailed: tracksToAsk && tracksPhase === 'failed',
     saved: saved.albums && saved.tracks,
-    settled: ran || tracksPhase === 'done' || tracksPhase === 'failed',
+    albumsRan: ran, tracksRan: tracksPhase === 'done',
   };
 }
 
@@ -252,6 +256,15 @@ export function FollowingList({ npub }: { npub: string | null }) {
 
   const strip = useMemo(() => artistStrip(artists, freshAt), [artists, freshAt]);
   const rows = fresh.length + earlier.length;
+  // "Nothing new" is a claim, so each check that applies must have earned it: it
+  // answered, for everything it asked. Offline, the last answer on disk speaks.
+  // A failed pass stamps `checkedAt` too, so the time alone proves nothing.
+  const albumsClear = !strip.length
+    || (!!record && record.checkedAt > 0 && !record.uncovered && !checks.artistsMissed && (checks.albumsRan || !online));
+  const tracksClear = !checks.tracksToAsk
+    || (checks.marks.checkedAt > 0 && !checks.marks.failed && !checks.marks.uncovered && !checks.showsMissed
+      && !checks.tracksFailed && (checks.tracksRan || !online));
+  const someLeft = checks.artistsLeft + checks.showsLeft > 0;
 
   return (
     <div data-following>
@@ -268,8 +281,10 @@ export function FollowingList({ npub }: { npub: string | null }) {
           <Rows items={earlier} now={now} cover={cover} />
         </section>
       )}
-      {rows === 0 && (checks.settled || !online) && !checks.busy && (
-        <p data-following-none className="mt-5 px-1 text-sm text-muted">Nothing new in the last 90 days.</p>
+      {rows === 0 && albumsClear && tracksClear && !checks.busy && (
+        <p data-following-none className="mt-5 px-1 text-sm text-muted">
+          {someLeft ? 'Nothing new from the ones checked.' : 'Nothing new in the last 90 days.'}
+        </p>
       )}
       <CheckLines
         checks={checks} now={now} online={online}
@@ -335,7 +350,7 @@ function ArtistStrip({ artists }: { artists: (FollowedArtist & { fresh: boolean 
         <a
           href={ARTISTS_PATH}
           onClick={(e) => all(e, ARTISTS_PATH)}
-          aria-label={`All ${artists.length} artists`}
+          aria-label={`All ${artists.length} ${artists.length === 1 ? 'artist' : 'artists'}`}
           className="hit-44 inline-flex min-h-8 items-center font-mono text-xs uppercase tracking-widest text-bolt"
         >
           all {artists.length} →
