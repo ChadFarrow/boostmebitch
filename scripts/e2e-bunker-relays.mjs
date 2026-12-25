@@ -15,7 +15,8 @@
 // here instead: a relay that works, a server that takes the connection and never
 // answers (a hung host), a closed port, or a relay that refuses each event.
 //
-// What it pins, each part in its own browser, side by side:
+// What it pins, side by side in ONE browser, each part with storage of its own (seven
+// browsers started at once: one came up with no page, and the run hung for good):
 //   A. A pasted link. No relay answers → the message names them, soon, with no
 //      secret in it, and the log has a line. One of two is down → signed in, with
 //      no wait. `Promise.any` rejects with an empty message here, as in WebKit.
@@ -114,8 +115,9 @@ const TEXT = `(${CARD}?.innerText ?? '')`;
 const ROW = `[...(${CARD}?.querySelectorAll('a[href*="nostrconnect"]') ?? [])][0]`;
 const LOG = `(JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').filter((l) => l.includes('signer.pair')).map((l) => l.replace(/^\\S+ /, '')))`;
 
-async function phone(name, routes) {
-  const { page } = await launchChrome({ name: `bunker-relays-${name}`, args: ['--disable-gpu'] });
+const browser = await launchChrome({ name: 'bunker-relays', args: ['--disable-gpu'] });
+async function phone(routes) {
+  const page = await (await browser.openSpace()).openTab();
   const { send, js, until, tap } = page;
   for (const domain of ['Page', 'Runtime', 'Network']) await send(`${domain}.enable`);
   await send('Network.setUserAgentOverride', { userAgent: IPHONE, platform: 'iPhone' });
@@ -174,7 +176,7 @@ async function pastedLink(t, print) {
   print('\nA. A pasted link whose relays are down');
   const [NOS, WINE] = ['wss://nos.lol', 'wss://nostr.wine'];
   const routes = { [OTHER]: await hung(), [CLAVE]: await up(), [NOS]: await gone(), [WINE]: await up({ refuse: () => 'blocked: s3cr3t words of a relay' }) };
-  const p = await phone('paste', routes);
+  const p = await phone(routes);
   const secret = 'e2esecret1042';
   const pk = getPublicKey(generateSecretKey());
   /** Paste a link that must fail; the message on the form and how long it took. */
@@ -212,7 +214,7 @@ async function pastedLink(t, print) {
 // ---- B. the app's own code -----------------------------------------------------------
 async function claveRow(t, print, title, routes, { relays, readyIn, signIn = true }) {
   print(`\nB. The iPhone's Clave row: ${title}`);
-  const p = await phone(title.replace(/\W+/g, '-'), routes);
+  const p = await phone(routes);
   await p.sheet();
   const t0 = Date.now();
   t.ok('the row has its link', await p.until(`!!${ROW}`, 10000, 50));
@@ -242,7 +244,7 @@ const noneUp = async (t, print) => claveRow(t, print, 'both hang, as with no net
 async function sockets(t, print) {
   print('\nC. The sockets of the pairing');
   const routes = { [OTHER]: await hung(), [CLAVE]: await up() };
-  const p = await phone('sockets', routes);
+  const p = await phone(routes);
   await p.sheet();
   t.ok('the open sheet connects to the pairing relays', await p.until(`window.__sockets.length >= 2`, 5000, 20));
   const good = signer([await dial(routes[CLAVE])]);
@@ -265,7 +267,8 @@ const parts = await Promise.all([pastedLink, otherHangs, otherGone, bothUp, clav
   const lines = [];
   const print = (l) => lines.push(l);
   const t = checker(print);
-  try { await run(t, print); } catch (e) { t.fail(`${run.name} ran to its end`, e?.stack ?? String(e)); }
+  const late = new Promise((_, no) => { setTimeout(() => no(new Error('not done after 90 s')), 90_000).unref(); });
+  try { await Promise.race([run(t, print), late]); } catch (e) { t.fail(`${run.name} ran to its end`, e?.stack ?? String(e)); }
   return { lines, fails: t.fails, count: t.count };
 }));
 for (const { lines } of parts) console.log(lines.join('\n'));

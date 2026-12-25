@@ -80,8 +80,10 @@ export function noRelayText(e: unknown, relays: readonly string[]): string | nul
  *
  * `must` is never left out: a Clave pairing cannot complete without its own
  * relay. Another relay is left out only when `must` ANSWERED and the other one
- * failed, or was still silent after `minMs`. With no proof — nothing answered
- * by `maxMs`, a phone with no network — the full list stands.
+ * failed, or was still silent `graceMs` later. The grace counts from that
+ * answer, never from the start: on a slow network both relays are late, and a
+ * clock from the start left a healthy one out by a few ms. With no proof by
+ * `maxMs` — a phone with no network — the full list stands.
  *
  * It resolves as soon as the answer cannot change, so a healthy pair costs the
  * connect of the other relay and no more: `must` can take seconds and is not
@@ -90,26 +92,26 @@ export function noRelayText(e: unknown, relays: readonly string[]): string | nul
 export function relaysThatAnswer(
   connects: ReadonlyMap<string, Promise<unknown>>,
   must: string,
-  { minMs = 1_500, maxMs = 3_000 }: { minMs?: number; maxMs?: number } = {},
+  { graceMs = 1_000, maxMs = 3_000 }: { graceMs?: number; maxMs?: number } = {},
 ): Promise<string[]> {
   const all = [...connects.keys()];
   const others = all.filter((url) => url !== must);
   return new Promise((resolve) => {
     const up = new Set<string>();
     const down = new Set<string>();
-    let waitedEnough = false;
+    let graceOver = false;
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
     const finish = (relays: string[]) => {
-      clearTimeout(minTimer);
+      clearTimeout(graceTimer);
       clearTimeout(maxTimer);
       resolve(relays);
     };
     const look = () => {
       if (others.every((url) => up.has(url)) || down.has(must)) finish(all);
-      else if (up.has(must) && others.every((url) => up.has(url) || down.has(url) || waitedEnough)) {
+      else if (up.has(must) && (graceOver || others.every((url) => up.has(url) || down.has(url)))) {
         finish(all.filter((url) => url === must || up.has(url)));
-      }
+      } else if (up.has(must)) graceTimer ??= setTimeout(() => { graceOver = true; look(); }, graceMs);
     };
-    const minTimer = setTimeout(() => { waitedEnough = true; look(); }, minMs);
     const maxTimer = setTimeout(() => finish(all), maxMs);
     for (const [url, connect] of connects) {
       connect.then(() => { up.add(url); look(); }, () => { down.add(url); look(); });

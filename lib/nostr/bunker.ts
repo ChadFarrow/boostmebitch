@@ -217,6 +217,8 @@ function safeAuthUrl(cb?: (url: string) => void): ((url: string) => void) | unde
 // (packages/core/src/protocol/remote-signer.ts) REJECTS a pairing with fewer
 // than 2 or more than 3 relays. Two to three is the interoperable window; do not
 // grow this list back without measuring what the extra relay answers on a phone.
+// (That is a rule of Conduit's own client. A URI of ours names ONE relay when the
+// other is down, below: a signer that waits for a dead relay is the worse case.)
 //
 // AND THIS IS NOT the "adding a relay is a latency decision" rule from
 // docs/nostr.md. That rule is about broad scans, which resolve at AGGREGATE
@@ -1582,6 +1584,7 @@ export function clearPendingBunkerAttempts(): void {
  *  sign-in of any kind succeeds and on sign-out: the pairing was for a sign-in
  *  that is now done, or a session the user has ended. */
 export function discardPendingNostrConnect(): void {
+  dropPairingWarmup();
   nostrconnectMemo = null;
   clearPendingPairing();
 }

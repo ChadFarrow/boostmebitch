@@ -70,7 +70,7 @@ check('THE NAIVE WAY, the error itself, shows the fallback of the report', getEr
 
 console.log('\n5. Which relays a new pairing names');
 const MUST = 'wss://relay.powr.build';
-const T = { minMs: 200, maxMs: 600 };
+const T = { graceMs: 200, maxMs: 700 };
 const after = (ms, fail) => new Promise((ok, no) => setTimeout(() => (fail ? no(new Error('down')) : ok()), ms));
 const never = () => new Promise(() => {});
 async function pick(other, must) {
@@ -78,16 +78,19 @@ async function pick(other, must) {
   const relays = await relaysThatAnswer(new Map([[A, other], [MUST, must]]), MUST, T);
   return { relays, ms: performance.now() - t0 };
 }
-const [bothUp, mustSlow, otherFails, otherSilent, mustSilent, nothing, bothFail, mustFails, otherSlow] = await Promise.all([
+const [bothUp, mustSlow, otherFails, otherSilent, mustSilent, nothing, bothFail, mustFails, otherSlow, bothSlow, mustLate] = await Promise.all([
   pick(after(5), after(10)), pick(after(5), never()), pick(after(5, true), after(20)), pick(never(), after(10)),
   pick(after(5, true), never()), pick(never(), never()), pick(after(5, true), after(5, true)), pick(never(), after(10, true)), pick(after(100), after(5)),
+  pick(after(400), after(300)), pick(never(), after(600)),
 ]);
 check('both answer: both', bothUp.relays, [A, MUST]);
 check('the other one answers: both, with no wait for a slow must', [mustSlow.relays, mustSlow.ms < 190], [[A, MUST], true]);
 check('the other one fails, must answers: must alone, at once', [otherFails.relays, otherFails.ms < 190], [[MUST], true]);
-check('the other one hangs, must answers: must alone, after the short wait', [otherSilent.relays, otherSilent.ms >= 190 && otherSilent.ms < 580], [[MUST], true]);
-check('a slower one inside the short wait is kept', otherSlow.relays, [A, MUST]);
-check('must has not answered: nothing is left out', [mustSilent.relays, mustSilent.ms >= 580], [[A, MUST], true]);
+check('the other one hangs, must answers: must alone, after the grace', [otherSilent.relays, otherSilent.ms >= 190 && otherSilent.ms < 600], [[MUST], true]);
+check('a slower one inside the grace is kept', otherSlow.relays, [A, MUST]);
+check('a slow network, both late, the other one last: both (a clock from the start left it out)', bothSlow.relays, [A, MUST]);
+check('must answers just before the end: no proof about the other one, nothing is left out', [mustLate.relays, mustLate.ms < 1500], [[A, MUST], true]);
+check('must has not answered: nothing is left out', [mustSilent.relays, mustSilent.ms >= 680], [[A, MUST], true]);
 check('nothing answers (no network): nothing is left out, in a bounded time', [nothing.relays, nothing.ms < 1500], [[A, MUST], true]);
 check('both fail: nothing is left out, at once', [bothFail.relays, bothFail.ms < 190], [[A, MUST], true]);
 check('must fails: nothing is left out, at once', [mustFails.relays, mustFails.ms < 190], [[A, MUST], true]);
