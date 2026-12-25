@@ -72,6 +72,13 @@
 //      reload, and in a tab that was opened with "Not on Nostr". With no rows on
 //      the disk, "Also remove my entries" removes nothing and says so. And a user who
 //      signs out while the signer holds a ♡'s read: the cycle stops there.
+//  18. An entry that ANOTHER APP keeps private never gets a tag from here: its heart
+//      is a mark with no control on the album page, in a track's row menu and on the
+//      track's page. Also when that app adds it while the page is open, and when this
+//      browser held it before it saw the list. A new favorite still goes out.
+//  19. The encrypted half does not open (denied, no answer): a favorite known as
+//      another app's keeps its mark, and a new one waits behind a notice. "unlock"
+//      sorts it with one request; "add it as public" sends that one and no other.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
 // The planner half of 1 is pinned in `check:favsync` too.
 
@@ -1403,8 +1410,9 @@ async function albumPages() {
   await send('Fetch.enable', { patterns: ['feed', 'by-guid', 'episode-by-guid', 'item-value', 'live-shows', 'value-splits', 'art'].map((p) => ({ urlPattern: `*/api/${p}*`, requestStage: 'Request' })) });
 
   let at = now() - 4000;
-  /** The public list on the relay, with `half` as the other app wrote it. Newer on every call. */
-  const list = (half = theirs, more = []) => seed({ tags: [['alt', LIST_ALT], ['visibility', 'public'], show(SEEN), ...more], privateTags: half, createdAt: at += 10 });
+  /** The public list on the relay, with `half` as the other app wrote it. Newer on every call.
+   *  In the form this app writes: a list without its `medium` or `k` line is published once to add them. */
+  const list = (half = theirs) => seed({ tags: [['alt', LIST_ALT], ['visibility', 'public'], ['medium', 'music'], show(SEEN), ['k', 'podcast:guid']], privateTags: half, createdAt: at += 10 });
   /** A browser with no history, and that list. */
   const start = async (extra = '') => {
     decryptFails = false; decryptHoldMs = 0;

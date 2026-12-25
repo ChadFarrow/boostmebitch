@@ -583,13 +583,16 @@ const placement = JSON.parse(await js(`JSON.stringify({
   rowText: [...document.querySelectorAll('main li')].map((li) => li.innerText.slice(0, 60)),
   favorited: [...document.querySelectorAll('main li')]
     .filter((li) => li.querySelector('[aria-label^="Unfavorite"]')).length,
+  elsewhere: [...document.querySelectorAll('main li')].filter((li) => /saved in another app/i.test(li.innerText)).length,
   emptyClaim: /nothing saved yet|nothing on this device/i.test(document.body.innerText),
 })`));
 console.log('    ', JSON.stringify(placement));
 check('the parent feed is NOT rendered as a favorite', placement.rows, 1);
 check('...and the row that survives is the ITEM',
   placement.rowText.some((t) => /example\.com\/ep/.test(t)), true);
-check('...which still reads as favorited', placement.favorited, 1);
+// This account keeps its own favorites in the encrypted half (scenario 2), so a public
+// entry is another writer's: marked, and with no heart, as every other such row.
+check('...which still reads as a favorite, saved in another app, with no control on it', [placement.elsewhere, placement.favorited], [1, 0]);
 check('...and it does not claim the library is empty', placement.emptyClaim, false);
 check('...and nothing was published over the read', published.length, beforePlacement);
 
