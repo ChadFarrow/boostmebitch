@@ -225,7 +225,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   // the way over the <audio>; one that lets it play on is \`e2e:bgvideo\`, sections 9 and 10.
   const start = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () {
-    return this.tagName === 'VIDEO' && window.__hidden && /iPhone/.test(navigator.userAgent)
+    return this.tagName === 'VIDEO' && window.__hidden && !window.__letHidden && /iPhone/.test(navigator.userAgent)
       ? Promise.reject(new DOMException('no press', 'NotAllowedError')) : start.call(this);
   };
   window.__see = (v) => { if (!v && /iPhone/.test(navigator.userAgent)) document.querySelector('video')?.pause(); window.__hidden = !v; document.dispatchEvent(new Event('visibilitychange')); if (v) window.dispatchEvent(new Event('focus')); };
@@ -754,6 +754,17 @@ if (section(13, 'The MP3 in every place that must be sound')) {
   await tapRow(25);
   t.ok('both gone: an error in words, and paused', (await seconds(() => js(`/not found/i.test(${BAR})`), 20000)) !== null && (await which()) === 'none', `${await js(BAR)}\n${await log()}`);
 
+  // A phone that lets the hidden <video> play on: only that one, not each video of the list.
+  await openShow(ALBUM, { ua: IPHONE });
+  await tapRow(13); await untilSounds(VI);
+  await js(`(window.__letHidden = true)`);
+  await see(false);
+  t.ok('an album with the phone locked: the video that plays goes on', await untilSounds(VI, 5000) && (await which()) === 'video', await log());
+  for (let n = 0; n < 2 && await nowK() !== 12; n++) { await js(`window.__msh.previoustrack?.()`); await wait(900); }
+  t.ok('…⏮ goes to the song before it', (await nowK()) === 12 && await untilSounds(AU, 5000), await log());
+  await js(`window.__msh.nexttrack?.()`);
+  t.ok('…⏭ and the video is back, still hidden: on the <audio>', (await seconds(async () => (await nowK()) === 13, 5000)) !== null && await untilSounds(AU, 8000) && (await which()) === 'audio', await log());
+  await see(true);
   await openShow(PAIR_ALBUM, { ua: IPHONE });
   await tapRow(30); await untilSounds(AU);
   await see(false);
