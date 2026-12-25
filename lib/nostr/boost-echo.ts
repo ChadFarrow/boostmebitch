@@ -252,8 +252,11 @@ function cardBoost(note: EchoNote): AnnouncedBoost | null {
   };
 }
 
-/** BoostAfterBoost and candr_boost_bot: `💥 [<show>] [<episode>] <name> boosted N sats saying "<message>" via <app>`. */
-const LINE = /^\S+ (?:\[[^\]]*\] )*(.+?) boosted \u200b?([\d,]+) sats(?: saying "([\s\S]*)")?(?: @[\d:]+)? via (.+)\n\n/;
+/**
+ * BoostAfterBoost and candr_boost_bot: `💥 [<show>] [<episode>] <name> boosted N sats saying "<message>" via <app>`.
+ * Two titles at most, not any number: each `[] ` that may be given back multiplies the time a hostile text takes.
+ */
+const LINE = /^\S+ (?:\[[^\]]*\] ){0,2}(.+?) boosted \u200b?([\d,]+) sats(?: saying "([\s\S]*)")?(?: @[\d:]+)? via (.+)\n\n/;
 function lineBoost(note: EchoNote): AnnouncedBoost | null {
   const m = note.rawEvent?.content?.match(LINE);
   return m ? { sats: [satsOf(m[2])], app: m[4], sender: echoSender(note), name: m[1], message: messageOf(m[3]), episodeNumber: null } : null;

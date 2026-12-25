@@ -629,6 +629,8 @@ console.log('\nProperties:');
   // A stranger writes as much as a relay takes. None of it may hold the page.
   const marks = ['[a] ', '[', '" via ', 'x boosted 1 sats ', 'x boosted 1 sats saying "" via ', '\n', '"\n'];
   const slowText = marks.flatMap((x) => ['⚡ ', '⚡ x boosted 1 sats saying "', '⚡ Boost ⚡\n\nx boosted 1 sats '].map((head) => (head + x.repeat(5000)).slice(0, 4900)));
+  // Three marks that multiply, a third of the text each: 25 seconds with any number of titles.
+  const THIRDS = ['[] ', 'a boosted 1 sats saying "', '" via '].map((x) => x.repeat(5000).slice(0, 1600));
   const slow = (what, limit, run) => {
     const t0 = performance.now();
     run();
@@ -639,6 +641,10 @@ console.log('\nProperties:');
   slow('a long text with the marks of a form', 3000, () => {
     for (const key of ACCOUNTS.keys()) for (const content of slowText) announcedBoost({ ...THREE_BOTS[0], pubkey: key, rawEvent: { tags: [], content } });
   });
+  for (const [key, form] of ACCOUNTS) for (const t of [THIRDS, [...THIRDS].reverse()]) {
+    const text = { ...THREE_BOTS[0], pubkey: key, rawEvent: { tags: [], content: `⚡ ${t.join('')}` } };
+    slow(`a text of ${key.slice(0, 8)} with three marks in it (${form.read.name})`, 600, () => announcedBoost(text));
+  }
   const huge = { ...THREE_BOTS[0], rawEvent: { ...THREE_BOTS[0].rawEvent, content: THREE_BOTS[0].rawEvent.content + '\nx'.repeat(3000) } };
   if (announcedBoost(huge)) fail('a text of an account that is longer than any real one is read');
   const BOT = r('31301e11');
