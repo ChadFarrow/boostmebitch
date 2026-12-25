@@ -4,7 +4,7 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { useApp } from '@/lib/store';
 import { playableAhead } from '@/lib/util';
 import { logPlayback } from '@/lib/playback-log';
-import { DRY_MS, ROOM_MS, leadSec, retryAfterMs, returnStep } from '@/lib/picture-return';
+import { DRY_MS, HOLD_SEC, ROOM_MS, leadSec, retryAfterMs, returnStep } from '@/lib/picture-return';
 import { armStartSeek, type StartSeek } from './start-seek';
 
 interface Args {
@@ -82,6 +82,7 @@ export function usePictureReturn(args: Args) {
     const start = () => {
       againAt = null;
       readyAt = null;
+      ran = false; // a sound that still stands must not send this try away too
       askedAt = performance.now();
       el.muted = true;
       el.src = a.current.src();
@@ -142,7 +143,7 @@ export function usePictureReturn(args: Args) {
         askedAt = null;
       }
       // One connection that cannot carry both: the sound comes first.
-      if (ran && !ready && !sound.seeking && now - movedAt > DRY_MS) { logPlayback('bg.picture', { why: 'dry' }); later(ROOM_MS); return; }
+      if (ran && (!ready || el.currentTime - soundAt > HOLD_SEC) && !sound.seeking && now - movedAt > DRY_MS) { logPlayback('bg.picture', { why: 'dry' }); later(ROOM_MS); return; }
       const tracks = (el as HTMLVideoElement & { audioTracks?: { length: number } }).audioTracks?.length;
       const ahead = playableAhead(el.buffered, soundAt);
       const step = returnStep({

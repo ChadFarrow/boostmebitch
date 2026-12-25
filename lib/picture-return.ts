@@ -16,7 +16,7 @@ const LOOSER: readonly (readonly [ms: number, sec: number])[] = [[8_000, 1], [3_
 /** Further behind than this it is moved, not played faster. */
 const JUMP_SEC = 1.2;
 /** Further ahead than this it stands still until the sound is there. */
-const HOLD_SEC = 0.3;
+export const HOLD_SEC = 0.3;
 /** Further ahead than this the listener went back in the item: move it. */
 const FAR_AHEAD_SEC = 12;
 /** How early a standing video starts: `play()` takes a moment. */
@@ -70,8 +70,9 @@ export function returnStep(l: Look): Step {
     return Number.isFinite(l.duration) && to > l.duration - 1 ? { do: 'end' } : { do: 'seek', to };
   }
   if (!l.ready) return { do: l.paused ? 'play' : 'wait' };
-  // The sound itself waits for data: the picture is the better one now.
-  if (!l.sounds) return { do: l.paused ? 'play' : 'swap' };
+  // The sound itself waits for data: the picture is the better one now. Not one that stands
+  // ahead: the listener would lose seconds, or a press on -15 (review of #1046).
+  if (!l.sounds && behind >= -HOLD_SEC) return { do: l.paused ? 'play' : 'swap' };
   if (l.paused) return { do: behind >= -START_SEC ? 'play' : 'wait' };
   const off = Math.abs(behind);
   if (off <= NEAR_SEC || off <= (LOOSER.find(([ms]) => l.readyMs >= ms)?.[1] ?? 0)) return { do: 'swap' };

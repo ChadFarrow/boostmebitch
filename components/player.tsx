@@ -1522,8 +1522,9 @@ export function Player() {
       if (src !== localSrcRef.current) revokeLocalSrc();
       if (src.startsWith('blob:')) localSrcRef.current = src;
       // The file is here already (`soundReady`). Not for a paused item: the element still says
-      // its last place, and an iPhone loses a seek before it plays.
-      const kept = isPlayingRef.current && soundReady.current?.url === src && el.getAttribute('src') === src && !el.error;
+      // its last place, and an iPhone loses a seek before it plays. Not for a start at 0:00
+      // either: `armStartSeek` makes no seek there, and the last place would be heard.
+      const kept = isPlayingRef.current && startAt > 0 && soundReady.current?.url === src && el.getAttribute('src') === src && !el.error;
       soundReady.current = null;
       logPlayback('src', { el: 'a', kept: kept ? 1 : undefined, kind: src.startsWith('blob:') ? 'local' : isHlsUrl(src) ? 'hls' : 'stream', alt: src === episode.enclosureUrl || src.startsWith('blob:') ? undefined : 1, item: playbackItemId(episode) });
       // The same `blob:` test as the log line above: a blob URL here is only
@@ -1647,8 +1648,9 @@ export function Player() {
    * starts with its picture is started on the <video>, so the <audio> that has to take
    * over (the app left, the next song) would be refused, and the music would stop. The
    * other way round, the <video> of a list that holds one. `play()` on an element with no
-   * source inside a press lifts the rule for its life (`reconnect`, below); the `pause()`
-   * keeps it from starting what it is given later. Not proven on an iPhone.
+   * source, or with the file that `useSoundReady` gave it, inside a press lifts the rule for
+   * its life (`reconnect`, below); the `pause()` keeps it from starting what it is given
+   * later. Not proven on an iPhone.
    */
   useEffect(() => {
     if (!isPlaying || !isWebKit() || navigator.userActivation?.isActive === false) return;
@@ -3074,7 +3076,7 @@ export function Player() {
           // Each branch writes its decision to the playback log: "the next
           // item did not play" needs to tell an advance that never happened
           // from one the browser refused.
-          onEnded={() => moveOnFromEnd(false)}
+          onEnded={() => { if (!isVideoRef.current) moveOnFromEnd(false); }}
           // `waiting` fires the moment playback runs dry; `stalled` when the
           // browser has had no data for a while. Neither is an error and neither
           // pauses anything — they only make the starved state SAYABLE, and arm
@@ -3224,7 +3226,9 @@ export function Player() {
             {pipOk && (
               <button
                 onClick={requestPip}
-                className="btn-ghost px-2"
+                // It loads behind the sound: a muted picture, on its way to its place.
+                disabled={!!warmUrl}
+                className="btn-ghost px-2 disabled:opacity-40 disabled:cursor-not-allowed"
                 title="Picture-in-Picture"
                 aria-label="Picture-in-Picture"
               >
@@ -3281,6 +3285,7 @@ export function Player() {
         videoRef={video}
         isVideo={showsVideo}
         coverOverVideo={coverOverVideo}
+        pictureLoads={!!warmUrl}
         audioErr={audioErr}
         waiting={signal.shown}
         soundNote={soundNote?.full}

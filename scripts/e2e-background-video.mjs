@@ -61,7 +61,8 @@ const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebK
 
 const dir = mkdtempSync(join(tmpdir(), 'bmb-bgvideo-'));
 const ff = (...a) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...a]);
-ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=120', '-ac', '2', '-b:a', '320k', join(dir, 'audio.mp3'));
+// Longer than the video: the two files of an episode can be cut differently.
+ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=140', '-ac', '2', '-b:a', '320k', join(dir, 'audio.mp3'));
 ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=15:duration=120', '-f', 'lavfi', '-i', 'sine=frequency=660:duration=120',
   '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30', '-c:a', 'aac', '-b:a', '64k', '-shortest',
   '-movflags', '+faststart', join(dir, 'video.mp4'));
@@ -530,11 +531,14 @@ if (section(7, 'The picture loads behind the sound: pause, another place, mute, 
     t.ok('back: the <video> loads, muted, and the <audio> plays on', await until(loading, 3000) && !(await state()).audio.paused, JSON.stringify(await state()));
     const quiet = await js(`(() => { const box = document.querySelector('${MINI_BAR} video')?.closest('.w-12'); return { cover: !!box && box.children.length > 1, says: /continue|loading|⚠/i.test(document.querySelector('${MINI_BAR}').innerText) }; })()`);
     t.ok('…the bar shows the cover in the picture\'s box, and no new words', quiet.cover && !quiet.says, JSON.stringify(quiet));
+    const pip = () => js(`document.querySelector('${MINI_BAR} button[aria-label="Picture-in-Picture"]')?.disabled ?? null`);
+    t.ok('…and a picture that is not back cannot go into a window of its own', await pip() === true, String(await pip()));
     await js(`(${PAUSE_BTN}.click(), 1)`);
     await wait(SLOW * 2 + 2500);
     const p = await state();
     t.ok('paused: both stand still, for longer than the load takes', p.audio.paused && (p.video?.paused ?? true), JSON.stringify(p));
     await js(`(document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 1)`);
+    t.ok('…when it is back, it can', await until(onPicture, 25000) && await until(`document.querySelector('${MINI_BAR} button[aria-label="Picture-in-Picture"]')?.disabled === false`, 2000));
     t.ok('Play: the sound at its place, then the picture', await until(onPicture, 25000) && Math.abs((await state()).video.t - p.audio.t) < SLOW * 3 / 1000 + 6, JSON.stringify([p, await state()]));
   }
   if (await openPicture(PAIR) && await awayAndBack()) {
@@ -544,6 +548,34 @@ if (section(7, 'The picture loads behind the sound: pause, another place, mute, 
     const there = await until(`(() => { const v = document.querySelector('video'), a = document.querySelector('${MINI_BAR} audio'); return a.paused && !v.paused && v.readyState > 2; })()`, 30000);
     const s = await state();
     t.ok('another place while it loads: the picture comes back there', there && s.video.t >= 19 && s.video.t < 45, JSON.stringify(s));
+  }
+  // The picture stands ahead and waits for the sound: a press on "back" must not be undone.
+  if (await openPicture(PAIR) && await awayAndBack()) {
+    const ahead = await until(`(() => { const v = document.querySelector('video'), a = document.querySelector('${MINI_BAR} audio'); return v.paused && v.readyState > 2 && v.currentTime > a.currentTime + 0.4; })()`, 20000);
+    const from = (await state()).audio.t;
+    await js(`(window.__ms.seekbackward({ action: 'seekbackward', seekOffset: 5 }), 1)`);
+    const began = Date.now();
+    const back = await until(onPicture, 40000);
+    const s = await state();
+    t.ok('back 5 s while the picture waits ahead: it takes over from the new place', ahead && back && s.video.t < from - 5 + (Date.now() - began) / 1000 + 1.5, JSON.stringify({ ahead, from, s, sec: (Date.now() - began) / 1000 }));
+    // To the start, and away at once: the ready <audio> still stands at its last place.
+    await toPlace(0);
+    await hide();
+    t.ok('to 0:00 and away: the sound starts at 0:00, not at its last place', await until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !a.paused && a.readyState > 2 && a.currentTime > 0; })()`, 15000) && (await state()).audio.t < 8, JSON.stringify(await state()));
+    await show();
+  }
+  // The last seconds of the video: the sound plays the item out, and no network was slow.
+  if (await openPicture(PAIR)) {
+    await toPlace(108);
+    await until(`document.querySelector('video').currentTime > 109 && document.querySelector('video').readyState > 2`, 20000);
+    await hide();
+    await until(`document.querySelector('${MINI_BAR} audio').currentTime > 116`, 20000);
+    await show();
+    await wait(11000);
+    const s = await state();
+    const lines = await plog();
+    const log = lines.slice(lines.findLastIndex((l) => /bg\.video .*behind=1/.test(l)));
+    t.ok('back in the last seconds: the sound plays on, and the video is not called slow', !s.audio.paused && s.audio.t > 124 && !log.some((l) => /video\.s(low|ound)/.test(l)) && log.some((l) => /bg\.picture why=end/.test(l)), JSON.stringify([s, log]));
   }
   if (await openPicture(PAIR) && await awayAndBack()) {
     await until(loading, 3000);

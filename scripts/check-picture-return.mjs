@@ -27,6 +27,7 @@ t.equal('…and starts as the sound arrives', [S({ at: 101, paused: true }).do, 
 t.equal('a little behind: faster; a little ahead: slower', [S({ at: 99.5 }), S({ at: 100.2 })], [{ do: 'rate', by: 1.5 }, { do: 'rate', by: 0.75 }]);
 t.equal('0.2 s off: not at once, but after 3 s', [S({ at: 99.8 }).do, S({ at: 99.8, readyMs: 3000 }).do], ['rate', 'swap']);
 t.equal('the sound waits for data and the picture is ready: the picture', S({ at: 99.4, sounds: false }), { do: 'swap' });
+t.equal('…but never one that stands ahead (seconds lost, or a press on -15 undone)', [S({ at: 108, sounds: false }).do, S({ at: 108, sounds: false, paused: true }).do, S({ at: 100.2, sounds: false }).do], ['hold', 'wait', 'swap']);
 t.equal('…but not from another place', S({ at: 40, sounds: false }), { do: 'seek', to: 100 });
 t.equal('the listener went back: it goes there', S({ soundAt: 20, at: 100 }), { do: 'seek', to: 21.5 });
 t.equal('the last seconds, or past the end of a shorter video: the sound plays the item out', [S({ duration: 104 }).do, S({ duration: 90 }).do, S({ at: 0, duration: 106, tookMs: 7000 }).do], ['end', 'end', 'end']);
@@ -74,6 +75,7 @@ t.ok('a sound that ran dry gets the connection for a while', DRY_MS >= 1000 && R
 console.log('\n4. By source: only the element that plays now says something');
 const player = readFileSync(new URL('../components/player.tsx', import.meta.url), 'utf8');
 const tag = player.slice(player.indexOf('<video\n'), player.indexOf('</InPortal>'));
+t.ok('…and the <audio>\'s end too: it holds a file while the picture plays', player.includes('onEnded={() => { if (!isVideoRef.current) moveOnFromEnd(false); }}'));
 for (const ev of ['onLoadedMetadata', 'onEnded', 'onPlaying', 'onError', 'onWaiting', 'onStalled', 'onSeeked', 'onProgress']) {
   const at = tag.indexOf(`${ev}={`);
   t.ok(`the <video>'s ${ev} asks isVideoRef first`, at > 0 && tag.slice(at, at + 160).includes('isVideoRef.current'));
