@@ -19,7 +19,7 @@ export const metadata: Metadata = {
     `What ${BRAND.displayName} stores, what it sends, and what it deliberately never receives.`,
 };
 
-const UPDATED = '21 December 2026';
+const UPDATED = '24 December 2026';
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -123,6 +123,10 @@ export default function PrivacyPage() {
           and — if you used Google sign-in — your encrypted Nostr key all live in your
           browser&apos;s local storage and IndexedDB. None of it is sent to us. Clearing your
           browser data for this site removes it.
+        </p>
+        <p>
+          When you scan a bunker:// QR code to sign in, the camera picture is read on your device.
+          It is not stored and not sent.
         </p>
       </Section>
 
