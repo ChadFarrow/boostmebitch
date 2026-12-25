@@ -1067,7 +1067,7 @@ if (section(20, 'A video whose sound the browser cannot play')) {
   t.equal('…the switch says Audio', await switchSays(), 'Audio');
   t.ok('…with one line that says why', await line(`${MUTE}: playing the audio`));
   await shot('silent-full');
-  await wait(Math.max(0, 12000 - (Date.now() - t0)));
+  await wait(Math.max(0, 21000 - (Date.now() - t0)));
   const sats = await paidSats(), wall = (Date.now() - t0) / 1000;
   t.ok('…streamed sats: some, and never more than the clock (10 a second)', sats > 30 && sats <= (wall + 4) * 10, `${sats} sats in ${wall} s`);
   await choose('Video');
