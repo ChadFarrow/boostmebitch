@@ -261,17 +261,17 @@ const cases = {
     t.equal('nothing was signed or published', [w.signer.signs, w.published().length], [0, 0]);
   }],
   h: ['a list past a remote signer\'s limit, made shorter in another app', async (t, w) => {
-    w.put(w.one, T0, people(859));
+    w.put(w.one, T0, people(900));
     const signs = [];
     await w.open([w.one], await remoteSigner(w.one.url, w.me, (tpl) => signs.push(tpl.kind)));
     t.ok('the remote signer is connected', await until2(() => w.js('!!window.nostr'), 20000));
     await w.press();
     t.equal('nobody can sign it, and the button stays a Follow button', await w.settled(), FOLLOW);
-    t.ok('...with the reason and the count', /\(859 accounts\) is too large/.test(await w.said() ?? ''), await w.said());
-    w.put(w.one, T0 + 500, people(855));
+    t.ok('...with the reason and the count', /\(900 accounts\) is too large/.test(await w.said() ?? ''), await w.said());
+    w.put(w.one, T0 + 500, people(870));
     t.ok('the button can be pressed again', await w.press());
     await w.settled();
-    t.ok('still too long: the count is the one of now', await until2(async () => /\(855 accounts\)/.test(await w.said() ?? ''), 5000), await w.said());
+    t.ok('still too long: the count is the one of now', await until2(async () => /\(870 accounts\)/.test(await w.said() ?? ''), 5000), await w.said());
     t.equal('the signer was never asked', signs.filter((k) => k === 3).length, 0);
     w.put(w.one, T0 + 900, people(800));
     await w.press();
