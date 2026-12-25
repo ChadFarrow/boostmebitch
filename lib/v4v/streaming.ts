@@ -16,6 +16,9 @@
 // property that makes this feature different from every other payment in the
 // app: **it spends money unattended, on a timer, with no confirmation step.**
 //
+//   - NOTHING IS SENT WHILE THE PLAYER IS PAUSED (Chad, 2026-12-22). The unsent sats
+//     wait on the disk, with their item and its receivers, and go out once at the
+//     listener's press on play: `sounding`, `claim`, `sweep`, `hold`.
 //   - Settlement is SERIALIZED and the ledger is debited BEFORE the await.
 //   - Two consecutive failures stop the engine for that item rather than
 //     accruing a debt against a wallet that plainly can't pay it — and a rail
@@ -62,31 +65,42 @@ import {
   accruedSats,
   advanceTrackRun,
   allocationTrackBucket,
+  balanceWaits,
   createLedger,
   failedRunIsRefundable,
+  hideWaiting,
   HOST_BUCKET,
   isStaleLedger,
+  mergeBalances,
   msUntilSettle,
   clearCreditedRun,
   creditFixed,
   settleBatch,
   splitRetryDelayMs,
   splitRetryDue,
+  STREAM_OWNER_SILENT_MS,
   STREAM_TRACK_CREDIT_DEBOUNCE_MS,
   STREAM_TRACK_MIN_PLAY_MS,
   trackBucket,
+  type BalancePayee,
   type SplitLoadState,
   type StreamAllocation,
+  type StreamBalance,
   type StreamLedger,
   type TrackRun,
 } from './stream-ledger';
 
 const TICK_MS = 1_000;
 /** How often the ledger is mirrored to localStorage while simply accruing.
- *  Edges (settle, pause, item change, page hide) persist immediately. */
+ *  Edges (a payment, a pause, an item change, page hide) persist immediately. */
 const PERSIST_EVERY_MS = 10_000;
 /** Consecutive failed settles before streaming stops for the current item. */
 const MAX_CONSECUTIVE_FAILURES = 2;
+/** How long a press waits for a wallet before its payment fails with "no wallet
+ *  connected": an extension that loads late, or a Spark wallet that the page brings back
+ *  (`walletRestoring`), which takes some seconds after a cold start. */
+const WALLET_WAIT_MS = 10_000;
+const WALLET_RESTORE_WAIT_MS = 60_000;
 
 /** Everything the current item is being streamed against. */
 interface StreamContext {
@@ -101,6 +115,14 @@ interface StreamContext {
    * whose payment target changes track by track.
    */
   splits: Map<string, ValueTimeSplit>;
+  /**
+   * Who the sats of an EARLIER context belong to, per bucket, as its record on the disk
+   * names them. Apart from `splits`, because it says nothing about now: it must not take a
+   * window in `allocationAt`, and a receiver that the feed names today wins (`splitOf`).
+   */
+  owedTo?: Map<string, ValueTimeSplit>;
+  /** The account that hears it, for the record on the disk. */
+  npub?: string;
   /**
    * The next `/api/value-splits` retry for this context, or null/undefined for
    * none (`splitRetryDelayMs`). `retries` counts the retries already run.
@@ -390,9 +412,9 @@ function adoptLiveTarget(c: StreamContext, t: LiveTarget | null) {
 function applyTrackCredit(
   c: StreamContext,
   l: StreamLedger,
-  args: { track: string | null; allocation: StreamAllocation[]; nowMs: number; playing: boolean; elapsedMs: number },
+  args: { track: string | null; allocation: StreamAllocation[]; nowMs: number; playing: boolean; elapsedMs: number; anonymous: boolean },
 ): StreamLedger {
-  const { track, allocation, nowMs, playing, elapsedMs } = args;
+  const { track, allocation, nowMs, playing, elapsedMs, anonymous } = args;
   if (c.mode !== 'track') return l;
 
   // Drop the credited marker as soon as a different target is current.
@@ -406,8 +428,17 @@ function applyTrackCredit(
   }
   if (!playing) return ledgerNext;
 
-  const run = advanceTrackRun(c.run, track, elapsedMs);
+  const run = advanceTrackRun(c.run, track, elapsedMs, anonymous);
   c.run = run;
+  // The sum is for the whole song, so a second of it heard as Anonymous hides all of it, also
+  // after the credit, while its payment waits for the song to end.
+  if (anonymous && elapsedMs > 0 && ledgerNext.creditedRun === track) {
+    const hidden = hideWaiting(ledgerNext, allocation);
+    // The disk has those sats since the credit. Without the mark, an app that is killed now
+    // leaves them to go out with the name.
+    if (hidden !== ledgerNext) persist(c, hidden);
+    ledgerNext = hidden;
+  }
   const lastPaidMs = ledgerNext.creditedAt?.[track] ?? -Infinity;
   const due =
     !run.credited
@@ -425,10 +456,11 @@ function applyTrackCredit(
     allocation,
     bucket: track,
     nowMs,
+    anonymous: !!run.anonymous,
   });
   // The credit is money; don't wait for the 10 s persist cadence to record that
   // it happened, or a reload inside that gap pays it twice.
-  persist(ledgerNext);
+  persist(c, ledgerNext);
   return ledgerNext;
 }
 
@@ -488,7 +520,35 @@ let timer: ReturnType<typeof setInterval> | null = null;
 let ctx: StreamContext | null = null;
 let ledger: StreamLedger | null = null;
 let lastPersistMs = 0;
-let lastPlaying = false;
+
+/** This page load, in the records that it writes. */
+const TAB = randomId();
+/**
+ * Sound plays: the player is not paused, and its place has moved since. **Nothing is sent
+ * while this is false.** Not `isPlaying` alone, which is also true for a start that the
+ * browser refuses. It stays true from one item to the next, and through a wait for the
+ * signal (which has its own gate).
+ */
+let sounding = false;
+let seenKey: string | null = null;
+let seenPos = 0;
+/** The player went from paused to playing, and not by the page's own start after a refresh
+ *  (`autoResumeKey`) or by a link (`playFromLink`). It becomes `pressAt` when the sound comes. */
+let pressed = false;
+/** The last press that brought sound; 0 = none yet. It lets out what was saved before it. */
+let pressAt = 0;
+/** This item's own balance goes out at the press: as soon as the wallet and the songs are there. */
+let pressDue = false;
+/** When `sweep` runs next. Twice per press: at once, and when a page that was ended while it
+ *  played has been silent for long enough (`STREAM_OWNER_SILENT_MS`). */
+let sweepAtMs = Infinity;
+/** The choice was Anonymous at the last tick. */
+let wasHidden = false;
+/** `ledger` is this page's own, with an `open` record on the disk. False = it is only a view,
+ *  for the meter, of what waits there. */
+let owned = false;
+/** That record's id, while there is one. */
+let recordId: string | null = null;
 
 // Settles run one at a time. Same reasoning as the promise `chain` in
 // lib/nostr/follows.ts: a track change landing mid-payment must queue behind
@@ -642,6 +702,9 @@ export function streamingStatus(): StreamingStatus {
   // fixing your wallet resumes it" from "off, nothing more will be tried".
   // Memoized by show, so this is at most one localStorage read per show.
   const plan = ctx ? null : cur ? cachedStreamPlan(cur.podcast) : null;
+  // The press sends what waits at once, so while it waits for one there is no interval and no
+  // next song to name: it is due. A balance under the floor stays, and keeps its countdown.
+  const due = !!ctx && !!ledger && (!sounding || pressDue) && payable(ctx, ledger);
   return {
     active: !!ctx && !!ledger,
     ratePerMin: ctx?.ratePerMin ?? plan?.ratePerMin ?? 0,
@@ -651,7 +714,7 @@ export function streamingStatus(): StreamingStatus {
     // become current, so the fixed amount has nothing to attach to.
     trackModeIdle: ctx?.mode === 'track' && !ctx.liveBucket && ctx.splits.size === 0,
     accruedSats: ledger ? accruedSats(ledger) : 0,
-    msUntilSettle: ledger ? msUntilSettle(ledger) : 0,
+    msUntilSettle: ledger && !due ? msUntilSettle(ledger) : 0,
     settling: pendingSettles > 0,
     // Scoped to the item it happened on, exactly like `stopped` below.
     lastError: lastErrorKey && lastErrorKey === currentKey ? lastError : null,
@@ -672,7 +735,7 @@ export function streamingStatus(): StreamingStatus {
       : ctx?.splits.size
         ? splitAt(ctx.splits, useApp.getState().positionSec)?.title ?? null
         : null,
-    settlesOnBlockChange: !!ctx?.liveBucket,
+    settlesOnBlockChange: !!ctx?.liveBucket && !due,
     blockImage: (ctx?.liveBucket && ctx.splits.get(ctx.liveBucket)?.image) || null,
     sessionSentSats,
   };
@@ -788,46 +851,219 @@ function itemKey(episode: Episode, podcast: Podcast): string {
   return `${podcast.podcastGuid || podcast.id}::${episode.guid || episode.id}`;
 }
 
-function persist(l: StreamLedger) {
-  storage.streamPending.set(l);
-  lastPersistMs = Date.now();
+/** The redirect that a bucket pays: the feed's own answer first, then the saved one. */
+function splitOf(c: StreamContext, bucket: string): ValueTimeSplit | undefined {
+  return bucket === HOST_BUCKET ? undefined : c.splits.get(bucket) ?? c.owedTo?.get(bucket);
+}
+
+/** What goes to the disk for `c`: the sats, the item that earned them, and who each bucket
+ *  belongs to. */
+function balanceOf(c: StreamContext, l: StreamLedger, how: Pick<StreamBalance, 'open' | 'itemOnly'>): StreamBalance {
+  const { episode: e, podcast: p } = c;
+  const payees: Record<string, BalancePayee> = { [HOST_BUCKET]: { value: c.value } };
+  for (const [bucket, msat] of Object.entries(l.buckets)) {
+    const s = msat > 0 ? splitOf(c, bucket) : undefined;
+    if (!s || !hasValueRecipients(s.value)) continue;
+    payees[bucket] = {
+      value: s.value!, title: s.title, feedTitle: s.feedTitle, parentFeedGuid: s.parentFeedGuid, remoteItem: s.remoteItem,
+      event: c.liveEvents?.get(bucket), blockType: c.liveBlockTypes?.get(bucket),
+    };
+  }
+  return {
+    ...l, ...how, tab: TAB, savedMs: Date.now(), npub: c.npub, payees,
+    item: {
+      episode: { id: e.id, guid: e.guid, feedId: e.feedId, podcastGuid: e.podcastGuid, title: e.title },
+      podcast: { id: p.id, podcastGuid: p.podcastGuid, title: p.title, url: p.url, medium: p.medium },
+    },
+  };
+}
+
+/** The ledger's own fields of a record. */
+function ledgerOf({ open: _o, itemOnly: _y, tab: _t, savedMs: _s, npub: _n, item: _i, payees: _p, ...l }: StreamBalance): StreamLedger {
+  return l;
+}
+
+/** Mirror this page's own ledger to its record. Only while it owns one: a view of what waits
+ *  on the disk, written back, would be a second copy of the same sats. */
+function persist(c: StreamContext, l: StreamLedger, open = true) {
+  if (!owned) return;
+  const now = Date.now();
+  // The markers of per-track mode ("this song has paid") must survive a reload without sats.
+  const worth = Object.values(l.buckets).some((msat) => msat > 0) || l.billedMs > 0 || !!l.creditedRun || !!Object.keys(l.creditedAt ?? {}).length;
+  // Heard with no wallet connected: no debt for the day that one is.
+  const itemOnly = !pickRail() && !walletIsLate(now);
+  if (worth) {
+    // Only a write starts the 10 s, so the first seconds heard reach the disk at once.
+    lastPersistMs = now;
+    storage.streamPending.set(recordId ??= randomId(), balanceOf(c, l, { open, itemOnly }));
+  } else if (recordId) { storage.streamPending.take(recordId); recordId = null; }
+}
+
+/** The record of a balance that waits: a new one each time, and `claim` or `sweep` adds them up. */
+function leave(c: StreamContext, l: StreamLedger, itemOnly = false) {
+  if (accruedSats(l) > 0) storage.streamPending.set(randomId(), balanceOf(c, l, { itemOnly }));
+}
+
+/** A ledger's money, gone: every field that says how much, for how long, and heard how. */
+const NO_SATS: Pick<StreamLedger, 'buckets' | 'anonMsat' | 'billedMs'> = { buckets: {}, anonMsat: {}, billedMs: 0 };
+
+/** This page's own ledger, unless another page took its record (this one was silent for so
+ *  long that it read as gone). Then those sats are that page's to send. */
+function stillOurs(l: StreamLedger): StreamLedger {
+  if (!recordId || storage.streamPending.has(recordId)) return l;
+  recordId = null;
+  return { ...l, ...NO_SATS };
+}
+
+/** The records that this page may take now, its own open one left out. */
+function waitingRecords(now: number) {
+  const who = { tab: TAB, npub: storage.npub.get(), nowMs: now, playerKey: playerKey() };
+  return storage.streamPending.list().filter((r) => r.id !== recordId && balanceWaits(r.balance, who));
+}
+
+/** What waits for this item, for the meter. The disk stays the truth: nothing is taken. The
+ *  clocks start now, or the time since the pause would count as one large tick. `billedMs`
+ *  is kept: it pairs with the sats, so a reload nine minutes in pays in one minute, not ten. */
+function viewOf(c: StreamContext, now: number): StreamLedger {
+  const mine = waitingRecords(now).flatMap((r) => (r.balance.key === c.key ? [r.balance] : []));
+  return {
+    ...(mine.length ? ledgerOf(mergeBalances(mine)) : createLedger(c.key, now)),
+    lastTickMs: now, lastPositionSec: useApp.getState().positionSec, lastSettleMs: now, posCarryMs: 0,
+  };
+}
+
+/** The receivers that a record names, for the buckets of `c` that no feed names today. */
+function owe(c: StreamContext, payees: StreamBalance['payees']) {
+  for (const [bucket, { value, title, feedTitle, parentFeedGuid, remoteItem, event, blockType }] of Object.entries(payees ?? {})) {
+    if (bucket === HOST_BUCKET) continue;
+    (c.owedTo ??= new Map()).set(bucket, { startTime: 0, duration: 0, value, title, feedTitle, parentFeedGuid, remoteItem });
+    if (event && !c.liveEvents?.has(bucket)) (c.liveEvents ??= new Map()).set(bucket, event);
+    if (blockType && !c.liveBlockTypes?.has(bucket)) (c.liveBlockTypes ??= new Map()).set(bucket, blockType);
+  }
+}
+
+/** Would a settle send anything? */
+function payable(c: StreamContext, l: StreamLedger): boolean {
+  return settleBatch(l, { nowMs: Date.now(), force: true, recipientCountFor: (b) => targetFor(c, b).value.recipients.length }).runs.length > 0;
 }
 
 /**
- * Who the payment says it's from. Reads the SAME anonymity signal as the boost
- * modal (`shareNostr` + `shareNostrAs === 'site'`), because a user who chose
- * Anonymous there has been told their pubkey doesn't go out with their
- * payments — and a background payment that leaks `sender_id` anyway is the
- * exact failure the boost-flow notes in CLAUDE.md describe, just without a
- * screen in front of it to notice on.
+ * Sound plays, so this page takes what waits for the item, and its own record is `open` from
+ * here on. **A record is removed before its sats count here** (`take`): whoever removes it
+ * owns them. At the start the ledger in memory is only a view of those same records, so its
+ * sats do not count. What was saved before the last press goes out now; what was saved later
+ * (a refused payment) was already tried for that press, and waits for the next one or for
+ * the payout clock. **It writes the record again, so `stillOurs` comes first** (`tick`).
+ */
+function claim(c: StreamContext, now: number, start: boolean) {
+  if (!ledger) return;
+  const taken = waitingRecords(now)
+    .filter((r) => r.balance.key === c.key && (start || r.balance.savedMs < pressAt) && storage.streamPending.take(r.id))
+    .map((r) => r.balance);
+  const mine = { ...ledger, ...(start ? NO_SATS : {}), savedMs: now };
+  const whole = mergeBalances([mine, ...taken]);
+  owe(c, whole.payees);
+  owned = true;
+  ledger = ledgerOf(whole);
+  if (start) lastPersistMs = 0; // the view of a paused item used the same clock
+  persist(c, ledger);
+  if (taken.some((b) => b.savedMs < pressAt) && payable(c, ledger)) pressDue = true;
+}
+
+/**
+ * At a press: what waits for every OTHER item goes to that item's own receivers, under its
+ * own name. The record is the only thing here that names them. `unread` is the item in the
+ * player while its feed has not answered: it is paid from the feed, a moment later.
+ */
+function sweep(unread: string | null, now: number) {
+  const byItem = new Map<string, ReturnType<typeof waitingRecords>>();
+  for (const r of waitingRecords(now)) {
+    const { key, item, itemOnly, savedMs } = r.balance;
+    if (!item || itemOnly || savedMs >= pressAt || key === ctx?.key || key === unread || key === disabledKey) continue;
+    byItem.set(key, [...(byItem.get(key) ?? []), r]);
+  }
+  for (const records of byItem.values()) {
+    const all = mergeBalances(records.map((r) => r.balance));
+    if (!payable(contextOf(all), ledgerOf(all))) continue;
+    const taken = records.filter((r) => storage.streamPending.take(r.id)).map((r) => r.balance);
+    if (!taken.length) continue;
+    const b = mergeBalances(taken);
+    const c = contextOf(b);
+    maybeSettle(c, ledgerOf(b), true);
+    chain = chain.then(() => maybeQueueSummaries(c));
+  }
+}
+
+/** The context of an item that is not in the player, as its record has it. */
+function contextOf(b: StreamBalance): StreamContext {
+  const c: StreamContext = {
+    key: b.key, episode: b.item!.episode as Episode, podcast: b.item!.podcast as Podcast, value: b.payees![HOST_BUCKET].value,
+    ratePerMin: 0, mode: 'rate', amountPerTrack: 0, splits: new Map(), npub: b.npub, sessionId: randomId().slice(0, 8),
+  };
+  owe(c, b.payees);
+  return c;
+}
+
+/** The sound stops: the balance stays on the disk, for whichever page the next press is in. */
+function hold() {
+  if (owned && ctx && ledger) {
+    ledger = stillOurs(ledger);
+    persist(ctx, ledger, false);
+  }
+  owned = false;
+  recordId = null;
+  pressDue = false;
+}
+
+/** The wallet can still come after this press. */
+function walletIsLate(now: number): boolean {
+  return !pickRail() && now - pressAt < (useApp.getState().walletRestoring ? WALLET_RESTORE_WAIT_MS : WALLET_WAIT_MS);
+}
+
+/** THE GATE. No payment is queued while this is false: paused, no signal, no wallet yet, or
+ *  a ledger that is only a view of the disk. */
+function maySend(now: number): boolean {
+  return sounding && (owned || !ctx) && !useApp.getState().signalWait && !walletIsLate(now);
+}
+
+/**
+ * The choice of the streaming section ("Name on streamed payments"), read from the disk each
+ * time: another tab can change it. **Never the boost share choice**, which decided this until
+ * 2026-12-24 (Chad, 2026-12-23: "that setting should be set in the streaming section and not
+ * rely on the setting in the Boostagram section").
+ *
+ * It is one of two reasons for a payment without a name. The other is on the sats: time heard
+ * as Anonymous stays so (`StreamLedger.anonMsat`), whatever the choice is when they go out.
  */
 function streamingIsAnonymous(): boolean {
-  return storage.shareNostr.get() && storage.shareNostrAs.get() === 'site';
+  return storage.streamName.get() === 'anonymous';
 }
 
 /**
  * May a playback receipt or summary be published under the user's own key?
  *
- * **This is NOT `!streamingIsAnonymous()`, and reusing that predicate here is a
- * privacy inversion.** `streamingIsAnonymous` answers a question about
- * ATTRIBUTION — does `sender_id` ride along — and it is written the way
- * `useSharePicker` writes it, so it is true only for the specific pair
- * (`shareNostr` on, posting as the site). "Don't post" writes `shareNostr =
- * false` and leaves `shareNostrAs` alone, which makes `streamingIsAnonymous`
- * FALSE — so gating a publish on its negation starts publishing signed, public,
- * timestamped records for the user who just chose to publish less, and takes the
- * on-screen notice explaining the suppression away at the same moment.
+ * **This is NOT `!streamingIsAnonymous()`: all three terms are needed, and none repeats
+ * another.** `streamingIsAnonymous` answers a question about ATTRIBUTION — does `sender_id`
+ * ride along on the payment — and it reads streaming's own choice and nothing else. The
+ * publish question is wider: the user must be posting to Nostr at all, and AS THEMSELVES.
  *
- * The publish question is its own: the user must be posting to Nostr at all, and
- * posting AS THEMSELVES. Both other choices refuse.
+ *  - `shareNostr`: "Don't post", in the boost modal. Without this term, signed, public,
+ *    timestamped records go out for the user who chose to publish less, and the on-screen
+ *    notice explaining the suppression goes away at the same moment.
+ *  - `shareNostrAs !== 'site'`: "Anonymous", in the boost modal. That listener can have "My
+ *    name" on streamed payments, so `streamingIsAnonymous` says nothing about them.
+ *  - `!streamingIsAnonymous()`: "Anonymous", in the streaming section. A receipt is signed,
+ *    so the signature is the name that such a payment does not carry.
+ *
+ * `receiptsWithheld` mirrors this.
  */
 function streamingMayPublish(): boolean {
-  return storage.shareNostr.get() && storage.shareNostrAs.get() !== 'site';
+  return storage.shareNostr.get() && storage.shareNostrAs.get() !== 'site' && !streamingIsAnonymous();
 }
 
-function senderFields(): { sender_name: string; sender_id: string | undefined } {
+/** Who the payment says it's from: name and key, or neither. */
+function senderFields(anonymous: boolean): { sender_name: string; sender_id: string | undefined } {
   const identity = useApp.getState().identity;
-  const anonymous = streamingIsAnonymous();
   const typed =
     storage.senderName.get(identity?.npub)
     || identity?.profile?.display_name
@@ -864,7 +1100,7 @@ function paymentIds(
   c: StreamContext,
   bucket: string,
 ): { feedGuid?: string; itemGuid?: string } {
-  const split = bucket === HOST_BUCKET ? null : c.splits.get(bucket);
+  const split = splitOf(c, bucket);
   if (split) {
     // THREE STATES, exactly as `<FavTrackHeart>` reads them (components/fav-heart.tsx).
     // A host may point a `<podcast:valueTimeSplit>` at a PUBLISHER feed, whose
@@ -937,6 +1173,7 @@ function buildBoostagram(
   bucket: string,
   sats: number,
   atPositionSec: number,
+  anonymous: boolean,
 ): Boostagram {
   const { episode, podcast } = c;
   const { feedGuid, itemGuid } = paymentIds(c, bucket);
@@ -960,13 +1197,13 @@ function buildBoostagram(
     // usually moved on. Absent for every other kind of payment, and
     // JSON.stringify drops undefined keys, so those stay byte-identical.
     ...(bucket !== HOST_BUCKET ? c.liveEvents?.get(bucket) ?? {} : {}),
-    ...senderFields(),
+    ...senderFields(anonymous),
   };
 }
 
 /** The value block a bucket pays into, and a label for the log. */
 function targetFor(c: StreamContext, bucket: string): { value: ValueBlock; label?: string } {
-  const split = bucket === HOST_BUCKET ? null : c.splits.get(bucket);
+  const split = splitOf(c, bucket);
   // A bucket whose split vanished (cache cleared mid-episode) falls back to the
   // host block rather than stranding sats that were already accrued.
   if (!split || !hasValueRecipients(split.value)) return { value: c.value };
@@ -985,7 +1222,7 @@ function targetFor(c: StreamContext, bucket: string): { value: ValueBlock; label
  * together.
  */
 function actionFor(c: StreamContext, bucket: string): 'stream' | 'auto' {
-  const split = bucket === HOST_BUCKET ? null : c.splits.get(bucket);
+  const split = splitOf(c, bucket);
   if (!split || !hasValueRecipients(split.value)) return streamAction(c.podcast);
   return streamAction(c.podcast, {
     blockType: c.liveBlockTypes?.get(bucket),
@@ -993,32 +1230,57 @@ function actionFor(c: StreamContext, bucket: string): 'stream' | 'auto' {
   });
 }
 
+/** One payment in line. */
+interface SettleRun {
+  bucket: string;
+  sats: number;
+  /** The part of `sats` that was heard as Anonymous, msat. */
+  anonMsat: number;
+  atPositionSec: number;
+  /** Wall-clock ms this billing window opened — the receipt's `start`. */
+  windowStartMs: number;
+  /** When the listener last heard the item: a balance that comes back keeps its age. */
+  heardMs: number;
+  /** The last item played to its end (`settlePlayedOut`): the player is paused by itself. */
+  atEnd: boolean;
+}
+
 /**
  * Give unsent sats back after a failed run.
  *
- * The live ledger when the item is still playing; otherwise straight back to
- * `bmb:stream_pending` under the item's own key. The second path matters: a
- * settle can still be in flight when the context is torn down (engine stop,
- * Fast Refresh), and the earlier version — which only ever credited the live
- * ledger — silently dropped those sats.
+ * The live ledger when the item still sounds; otherwise a record of its own under the item's
+ * key, which waits for the next press like any other. The second path matters: a settle can
+ * still be in flight when the listener pauses, moves on or closes the page.
  *
- * What does NOT change: a refund never lands in a DIFFERENT item's accrual.
- * That would invent a cross-item debt surfacing during some unrelated show
- * later, which is worse than dropping. Dropping errs toward not spending the
- * user's money, the correct direction for a mistake we can't fully avoid.
+ * What does NOT change: a refund never lands in a DIFFERENT item's accrual, and never goes
+ * to another item's receivers. **And no debt builds up against a wallet that cannot pay**: a
+ * payment that was `tried` when its item was not in the player goes back to that item only, as
+ * it always did. So an item that is left behind gets one try, at the next press, and a wallet
+ * that is topped up in the evening does not pay a day of listening at once.
  */
-function refund(c: StreamContext, bucket: string, sats: number) {
-  const credit = (l: StreamLedger): StreamLedger => ({
-    ...l,
-    buckets: { ...l.buckets, [bucket]: (l.buckets[bucket] ?? 0) + sats * 1000 },
-  });
-  if (ctx?.key === c.key && ledger) {
-    ledger = credit(ledger);
-    persist(ledger);
+function refund(c: StreamContext, run: SettleRun, tried = true) {
+  const { bucket, sats, anonMsat } = run;
+  if (ctx?.key === c.key && owned && ledger) {
+    const split = splitOf(c, bucket);
+    if (split && !splitOf(ctx, bucket)) (ctx.owedTo ??= new Map()).set(bucket, split);
+    const l = stillOurs(ledger);
+    ledger = {
+      ...l,
+      buckets: { ...l.buckets, [bucket]: (l.buckets[bucket] ?? 0) + sats * 1000 },
+      anonMsat: { ...l.anonMsat, [bucket]: (l.anonMsat[bucket] ?? 0) + anonMsat },
+    };
+    persist(ctx, ledger);
     return;
   }
-  const pending = storage.streamPending.get();
-  if (pending && pending.key === c.key) storage.streamPending.set(credit(pending));
+  const back = { ...createLedger(c.key, run.heardMs), lastPositionSec: run.atPositionSec, lastSettleMs: run.windowStartMs, buckets: { [bucket]: sats * 1000 }, anonMsat: { [bucket]: anonMsat } };
+  leave(c, back, tried);
+  if (ctx?.key === c.key) ledger = viewOf(ctx, Date.now());
+}
+
+/** The item in the player. */
+function playerKey(): string | null {
+  const cur = useApp.getState().current;
+  return cur ? itemKey(cur.episode, cur.podcast) : null;
 }
 
 /**
@@ -1029,6 +1291,10 @@ function refund(c: StreamContext, bucket: string, sats: number) {
  * sats may have moved anyway. Defaulted to false so the non-payment failures
  * above (no wallet, rail can't pay) keep their honest "nothing was sent" — a
  * settle that never reached a wallet definitively didn't spend anything.
+ *
+ * A payment for an item that is NOT in the player (`sweep`, or the last settle of the item
+ * before this one) says nothing about the item that is: it neither counts toward its
+ * give-up nor covers its message.
  */
 function noteFailure(
   c: StreamContext,
@@ -1036,10 +1302,13 @@ function noteFailure(
   reason: StreamStoppedReason,
   indeterminate = false,
 ) {
+  const inPlayer = c.key === playerKey();
+  if (!inPlayer && lastErrorKey === playerKey()) return;
   lastError = message;
   lastErrorKey = c.key;
   lastErrorSentSats = batchSentSats;
   lastErrorIndeterminate = indeterminate;
+  if (!inPlayer) return;
   consecutiveFailures++;
   // 'rail-cannot-pay' gives up immediately: it's a capability gap, not a bad
   // moment, so a second attempt is guaranteed to fail identically.
@@ -1079,7 +1348,8 @@ function noteFailure(
  *     deliberately not folded into `bmb:share_nostr`: that one consented to a
  *     note per button press, and this is a continuous timestamped record of
  *     what was played and when.
- *  2. **Anonymous is set.** A listener who chose it has been told their pubkey
+ *  2. **Anonymous is set**, for boosts or for streamed sats, or the sats of this
+ *     payment were heard so. A listener who chose it has been told their pubkey
  *     does not ride along with their payments. Publishing a receipt with no
  *     `name` would honour the letter and break the promise, because the
  *     SIGNATURE is the pubkey — so the answer is no event at all, not a
@@ -1152,8 +1422,7 @@ function maybePublishReceipt(
         // `if (!has(feedGuid))` means the first song of the listen wins and
         // sticks. `ValueTimeSplit.feedTitle` is documented as "the album the
         // track belongs to, not the show playing it", which is exactly this.
-        const split = bucket === HOST_BUCKET ? null : c.splits.get(bucket);
-        c.summarizedFeeds.set(feedGuid, split?.feedTitle ?? c.podcast.title);
+        c.summarizedFeeds.set(feedGuid, splitOf(c, bucket)?.feedTitle ?? c.podcast.title);
       }
     }
     void publishValuePlaybackReceipt({
@@ -1176,17 +1445,17 @@ function maybePublishReceipt(
   }
 }
 
-async function runSettle(
-  c: StreamContext,
-  bucket: string,
-  sats: number,
-  atPositionSec: number,
-  /** Wall-clock ms this billing window opened — the receipt's `start`. */
-  windowStartMs: number,
-) {
+async function runSettle(c: StreamContext, run: SettleRun) {
+  const { bucket, sats, atPositionSec, windowStartMs } = run;
+  // The listener paused while it stood in line. A payment that is on its way is not stopped;
+  // this one is not on its way yet, so it waits for the next press.
+  if (!run.atEnd && !useApp.getState().isPlaying) {
+    refund(c, run, false);
+    return;
+  }
   const rail = pickRail();
   if (!rail) {
-    refund(c, bucket, sats);
+    refund(c, run);
     noteFailure(c, 'no wallet connected', 'failures');
     return;
   }
@@ -1196,7 +1465,7 @@ async function runSettle(
   // from it — no amount of retrying changes that, and telling the
   // user to change the rate just loops them through the same failure.
   if (rail === 'spark' && value.recipients.every(needsKeysend)) {
-    refund(c, bucket, sats);
+    refund(c, run);
     noteFailure(
       c,
       "this show pays Lightning nodes directly, which the Spark wallet can't send",
@@ -1208,11 +1477,15 @@ async function runSettle(
   // one that never answered. It can't be recovered from the Error — the two
   // arrive as the same string — and `results` is out of scope by then.
   let indeterminate = false;
+  // Decided here, at the moment it goes out, so a press on Anonymous counts for a payment that
+  // stands in line or that waited since yesterday. The other way round it does not: sats that
+  // were heard as Anonymous go out without a name after a press on "My name" too.
+  const anonymous = streamingIsAnonymous() || run.anonMsat > 0;
   try {
     const results = await sendBoost({
       value,
       totalSats: sats,
-      boostagram: buildBoostagram(c, bucket, sats, atPositionSec),
+      boostagram: buildBoostagram(c, bucket, sats, atPositionSec, anonymous),
       // The feed that holds `episode_guid`, for an LNURL leg's BoostBox
       // record — never a track bucket's feed, which rides in remote_*.
       feedGuid: c.episode.podcastGuid ?? c.podcast.podcastGuid,
@@ -1222,11 +1495,8 @@ async function runSettle(
       indeterminate = settleMayHavePaid(results);
       throw new Error(results.find((r) => r.error)?.error || 'no recipient could be paid');
     }
-    consecutiveFailures = 0;
-    lastError = null;
-    lastErrorKey = null;
-    lastErrorSentSats = 0;
-    lastErrorIndeterminate = false;
+    if (c.key === playerKey()) consecutiveFailures = 0;
+    if (lastErrorKey === c.key) clearLastError();
     sessionSentSats += sats;
     batchSentSats += sats;
     storage.streamed.add(useApp.getState().identity?.npub, {
@@ -1243,7 +1513,7 @@ async function runSettle(
     // swallows everything precisely because this sits inside a try whose catch
     // refunds the bucket. Last in the branch so the local log is already
     // written whatever happens here.
-    maybePublishReceipt(c, bucket, results, windowStartMs, atPositionSec);
+    if (!anonymous) maybePublishReceipt(c, bucket, results, windowStartMs, atPositionSec);
   } catch (e) {
     // A partial failure never lands here — paidAny() means money moved, and
     // re-sending the whole batch to recover one failed leg would pay the
@@ -1253,7 +1523,7 @@ async function runSettle(
     // next window would send the same sats again. `failedRunIsRefundable`.
     // The sats stay debited; `noteFailure` still counts the run and tells the
     // user the payment may have gone through.
-    if (failedRunIsRefundable(indeterminate)) refund(c, bucket, sats);
+    if (failedRunIsRefundable(indeterminate)) refund(c, run);
     noteFailure(c, getErrorMessage(e, 'streaming payment failed'), 'failures', indeterminate);
   }
 }
@@ -1268,8 +1538,10 @@ async function runSettle(
  * direction is that a payment which fails has to be refunded (above), and one
  * that dies with the tab is simply lost. Losing sats is recoverable; sending
  * them twice from someone's wallet is not.
+ *
+ * **Every caller stands behind `maySend`**, and this is the one place that queues a payment.
  */
-function maybeSettle(c: StreamContext, l: StreamLedger, force: boolean): StreamLedger {
+function maybeSettle(c: StreamContext, l: StreamLedger, force: boolean, atEnd = false): StreamLedger {
   // The settle interval belongs to the BATCH and each bucket's floor belongs to
   // the BUCKET — settleBatch enforces both, and the split is deliberate. This
   // used to be a loop over settlePlan here, which failed the interval gate for
@@ -1287,14 +1559,16 @@ function maybeSettle(c: StreamContext, l: StreamLedger, force: boolean): StreamL
   if (!runs.length) return l;
   // Debited and persisted synchronously, BEFORE any payment is awaited. The
   // chain callbacks below can only run on a later microtask, so there is no
-  // window in which the same sats are both owed and in flight.
-  persist(nextLedger);
+  // window in which the same sats are both owed and in flight. A swept balance is off the
+  // disk already; what stays of it is under the floor.
+  if (c === ctx) persist(c, nextLedger); else leave(c, nextLedger);
   const atPositionSec = nextLedger.lastPositionSec;
   // Captured from the ledger BEFORE settleBatch stamped the new one, so the
   // receipt's `start`/`end` describe the window that was just billed rather
   // than a zero-length one. Read here rather than inside runSettle: by the time
   // a chained settle runs, `ledger` has moved on.
   const windowStartMs = l.lastSettleMs;
+  const heardMs = l.lastTickMs;
   // "How much did THIS batch already pay before it failed" — so it resets at the
   // batch boundary, and does so as a link in `chain` rather than here. Enqueue
   // order is not run order: a batch queued while an earlier one is still
@@ -1303,10 +1577,10 @@ function maybeSettle(c: StreamContext, l: StreamLedger, force: boolean): StreamL
   chain = chain.then(() => {
     batchSentSats = 0;
   });
-  for (const { bucket, sats } of runs) {
+  for (const { bucket, sats, anonMsat } of runs) {
     pendingSettles++;
     chain = chain
-      .then(() => runSettle(c, bucket, sats, atPositionSec, windowStartMs))
+      .then(() => runSettle(c, { bucket, sats, anonMsat, atPositionSec, windowStartMs, heardMs, atEnd }))
       .finally(() => {
         pendingSettles--;
         notifyIfChanged();
@@ -1314,7 +1588,6 @@ function maybeSettle(c: StreamContext, l: StreamLedger, force: boolean): StreamL
   }
   return nextLedger;
 }
-
 
 /**
  * Hand this listen's feed ids to the kind:33369 summary queue.
@@ -1363,18 +1636,19 @@ function maybeQueueSummaries(c: StreamContext) {
  *
  * `settle: true` for the real edges — item change, streaming turned off,
  * playback no longer eligible — where the listener has finished with this item
- * and what they owe should go out under its own metadata.
+ * and what they owe should go out under its own metadata. **Only while the player
+ * sounds** (`maySend`): paused, the balance waits on the disk for the next press.
  *
  * `settle: false` for engine shutdown, and that is not a detail. `<Player>`'s
  * cleanup runs on every Fast Refresh, so a settling teardown means editing a
  * comment fires a real Lightning payment. It is the same argument onPageHide
  * already makes: a payment started while we're being torn down can't be
  * observed, and one sent without its deduction recorded is the double-spend
- * this whole file is ordered to prevent. Nothing is lost — the accrual persists
- * to bmb:stream_pending and is re-adopted next time the item plays.
+ * this whole file is ordered to prevent. Nothing is lost — the balance waits on
+ * the disk for the next press.
  */
 function releaseContext(settle: boolean) {
-  if (settle && ctx && ledger) ledger = maybeSettle(ctx, ledger, true);
+  if (settle && ctx && ledger && maySend(Date.now())) ledger = maybeSettle(ctx, stillOurs(ledger), true);
   // Queue the kind:33369 summaries for the feeds this listen actually paid.
   //
   // **Gated on `settle` for the same reason the settle itself is.** The
@@ -1406,7 +1680,7 @@ function releaseContext(settle: boolean) {
     const summarized = ctx;
     chain = chain.then(() => maybeQueueSummaries(summarized));
   }
-  if (ledger) persist(ledger);
+  hold();
   ctx = null;
   ledger = null;
   // Per-item state dies with the item: a single failure here plus a single
@@ -1419,12 +1693,12 @@ function releaseContext(settle: boolean) {
 }
 
 /**
- * Adopt the on-disk accrual when it belongs to the item now starting.
+ * Open the item in the player. The ledger is a VIEW of what waits on the disk for it, until
+ * sound plays and `claim` takes it.
  *
- * A pending ledger for a DIFFERENT item is dropped rather than carried: it can
- * only ever be a sub-threshold remainder (anything payable was force-settled
- * when that item ended), and settling it would need metadata — title, guid,
- * value block — this session no longer has.
+ * Records end here, as they always did: one over a day old (`isStaleLedger`; not this item's
+ * own, heard in this page), and what this page left of another item that no press can send,
+ * because no bucket is over the floor or because it is for that item only.
  */
 function openContext(c: StreamContext) {
   const now = Date.now();
@@ -1433,37 +1707,52 @@ function openContext(c: StreamContext) {
   // episode. Guarded on identity so a resolve landing after the user has
   // skipped away can't retarget the item now playing.
   if (c.episode.valueTimeSplits?.length) startSplitLoad(c, 0);
-  const pending = storage.streamPending.get();
-  if (pending && pending.key === c.key && !isStaleLedger(pending, now)) {
-    // Re-stamp the tick clocks: the gap since the tab closed is not listening
-    // time, and a stale lastTickMs would bill it as one giant catch-up tick.
-    // `billedMs` is deliberately NOT reset — it is the listener's progress
-    // toward the next payout and it pairs with the sats already sitting in
-    // `buckets`. Zeroing it would restart the countdown while the balance
-    // stayed, so a reload nine minutes in would pay 200 twenty minutes later
-    // instead of 100 in one.
-    ledger = { ...pending, lastTickMs: now, lastPositionSec: useApp.getState().positionSec, lastSettleMs: now };
-  } else {
-    if (pending) storage.streamPending.clear();
-    ledger = { ...createLedger(c.key, now), lastPositionSec: useApp.getState().positionSec };
+  for (const { id, balance: b } of storage.streamPending.list()) {
+    const left = b.tab === TAB && b.key !== c.key;
+    const spent = left && (b.itemOnly || !b.item || !payable(contextOf(b), ledgerOf(b)));
+    if (spent || (isStaleLedger(b, now) && (left || b.tab !== TAB))) storage.streamPending.take(id);
   }
+  c.npub = storage.npub.get() ?? undefined;
   // `randomId`, not `crypto.randomUUID`: this runs from the bare
   // `setInterval(tick)` callback with no `try` above it, and `randomUUID` is
   // secure-context-only. Over `http://<LAN-IP>` a bare call throws before
   // `ctx = c`, so every later tick fails the same way and the engine accrues
   // nothing, pays nothing and says nothing.
   c.sessionId = randomId().slice(0, 8);
+  ledger = viewOf(c, now);
   ctx = c;
-  persist(ledger);
+}
+
+/** Does sound play, and did a press bring it? See `sounding`. */
+function noteSound(st: ReturnType<typeof useApp.getState>, key: string | null, now: number) {
+  const moved = key === seenKey && st.positionSec > seenPos;
+  seenKey = key;
+  seenPos = st.positionSec;
+  if (!st.isPlaying) {
+    if (sounding) hold();
+    sounding = false;
+  } else if (!sounding && !st.signalWait && moved) {
+    sounding = true;
+    if (pressed) { pressAt = now; sweepAtMs = now; }
+    pressed = false;
+  }
 }
 
 function tick() {
   const st = useApp.getState();
   const cur = st.current;
   const key = cur ? itemKey(cur.episode, cur.podcast) : null;
+  const now = Date.now();
+  noteSound(st, key, now);
+  // The second before a press was heard under the choice before it, so both ticks count.
+  const hidden = streamingIsAnonymous();
+  const anonymous = hidden || wasHidden;
+  wasHidden = hidden;
 
   // Whatever the current item is, decide whether it's streamable at all.
   let next: StreamContext | null = null;
+  /** Streaming is on for the item, but its feed has not said yet whom it pays. */
+  let unread: string | null = null;
   const liveTarget = liveTargetSnapshot();
   if (cur && key && key !== disabledKey) {
     // On a live show the watcher has overwritten `episode.value` with the
@@ -1507,6 +1796,7 @@ function tick() {
       && cur.episode.liveStatus !== 'pending'
       && liveEndedGuid() !== cur.episode.guid
       && hasValueRecipients(value);
+    if (rate > 0 && !hasValueRecipients(value)) unread = key;
     if (eligible) {
       next = {
         key,
@@ -1524,20 +1814,26 @@ function tick() {
     }
   }
 
-  // Item changed, streaming was turned off, or playback stopped — settle the
-  // old item under its OWN metadata before anything else happens.
+  // Item changed, or streaming was turned off — settle the old item under its
+  // OWN metadata before anything else happens.
   if (ctx && (!next || next.key !== ctx.key)) releaseContext(true);
-  if (!next) {
-    lastPlaying = st.isPlaying;
-    return;
-  }
   // Rate, unit and amount can all change mid-listen; keep the context's copies
   // live so the meter and the accrual agree.
-  if (ctx) {
+  if (ctx && next) {
     ctx.ratePerMin = next.ratePerMin;
     ctx.mode = next.mode;
     ctx.amountPerTrack = next.amountPerTrack;
-  } else openContext(next);
+  } else if (next) openContext(next);
+
+  // First of all: a page that slept can have lost its record to another page, which sent it.
+  if (owned && ledger) ledger = stillOurs(ledger);
+  if (sounding && ctx && !owned) claim(ctx, now, true);
+  if (now >= sweepAtMs && maySend(now) && pickRail()) {
+    const again = now - pressAt > STREAM_OWNER_SILENT_MS;
+    if (again && ctx) claim(ctx, now, false);
+    sweep(unread, now);
+    sweepAtMs = again ? Infinity : pressAt + STREAM_OWNER_SILENT_MS + TICK_MS;
+  }
   if (!ctx || !ledger) return;
 
   // Adopted per tick rather than on the watcher's callback: the context may not
@@ -1545,10 +1841,16 @@ function tick() {
   // independent timers agree without either owning the other.
   adoptLiveTarget(ctx, liveTarget);
 
-  const now = Date.now();
+  // The press lets this item's own balance out, before the second that has just played is
+  // added to it. The songs come first: a bucket whose song is not read yet would go to the
+  // receiver that the record names, and the feed's own answer is the better one.
+  if (pressDue && maySend(now) && !ctx.splitsLoading) {
+    pressDue = false;
+    ledger = maybeSettle(ctx, ledger, true);
+  }
+
   // A WAIT FOR THE SIGNAL IS SILENCE UNDER `isPlaying` (`useSignalWait`): nothing is
-  // counted and nothing is sent. Its start is no settle edge either, because a payment
-  // needs the same network; the pause or the sound that ends it is.
+  // counted and nothing is sent, because a payment needs the same network.
   const playing = st.isPlaying && !st.signalWait;
   // A split load that failed or came back incomplete is asked again while the
   // item plays (finding 8). Sats accrued before it lands stay with the host.
@@ -1568,6 +1870,7 @@ function tick() {
     playing,
     ratePerMin: ctx.mode === 'track' ? 0 : ctx.ratePerMin,
     allocation,
+    anonymous,
   });
 
   // A valueTimeSplit boundary is a settle edge too: the track the money was
@@ -1584,30 +1887,52 @@ function tick() {
     nowMs: now,
     playing,
     elapsedMs: ledger.billedMs - billedBeforeMs,
+    anonymous,
   });
   // Kept through a wait, so a seek made in it still settles the song it left.
   if (!st.signalWait) ctx.lastTrack = track;
 
-  // Pause is a settle edge: the listener has stopped, so pay for what they
-  // heard instead of holding it until they come back. Below the minimum this
-  // is a no-op that just carries — see settlePlan.
-  const pausedNow = lastPlaying && !st.isPlaying;
-  lastPlaying = st.isPlaying;
+  // A pause is no settle edge (Chad, 2026-12-22): `noteSound` put the balance on hold
+  // before this line, and the press sends it.
+  if (maySend(now) && !pressDue) ledger = maybeSettle(ctx, ledger, trackChanged);
 
-  if (!st.signalWait) ledger = maybeSettle(ctx, ledger, pausedNow || trackChanged);
-
-  if (pausedNow || now - lastPersistMs >= PERSIST_EVERY_MS) persist(ledger);
+  if (now - lastPersistMs >= PERSIST_EVERY_MS) {
+    // Paused, the meter shows what waits: another tab can have sent it since.
+    if (owned) persist(ctx, ledger);
+    else { ledger = viewOf(ctx, now); lastPersistMs = now; }
+  }
   notifyIfChanged();
+}
+
+/**
+ * The last item played to its END, and nothing plays after it. That is not a listener's
+ * pause, and there may be no press after it, so its balance goes out now, as it always has.
+ * Called by `<Player>` in the event that ends the item.
+ */
+export function settlePlayedOut() {
+  if (ctx && ledger && maySend(Date.now())) ledger = maybeSettle(ctx, stillOurs(ledger), true, true);
 }
 
 /**
  * Persist on the way out. Deliberately does NOT try to settle: a payment
  * started here cannot finish, and firing one we can't observe is how a
  * settlement gets sent without the deduction ever being recorded. The accrual
- * survives on disk and is picked up when the item plays again.
+ * survives on disk, no longer `open`, and waits there for a press. A page that comes back
+ * (bfcache) goes on with the same record, unless another page took it.
  */
 function onPageHide() {
-  if (ledger) persist(ledger);
+  if (!owned || !ctx || !ledger) return;
+  ledger = stillOurs(ledger);
+  persist(ctx, ledger, false);
+}
+
+function clearLastError() {
+  lastError = null;
+  lastErrorKey = null;
+  // Cleared with the error they qualify. Leaving them set would caption the
+  // NEXT failure with the previous one's partial-send figure.
+  lastErrorSentSats = 0;
+  lastErrorIndeterminate = false;
 }
 
 /** Drop the give-up state so the current item can be attempted again. */
@@ -1615,12 +1940,7 @@ function clearGiveUp() {
   disabledKey = null;
   stoppedReason = null;
   consecutiveFailures = 0;
-  lastError = null;
-  lastErrorKey = null;
-  // Cleared with the error they qualify. Leaving them set would caption the
-  // NEXT failure with the previous one's partial-send figure.
-  lastErrorSentSats = 0;
-  lastErrorIndeterminate = false;
+  clearLastError();
   notifyIfChanged();
 }
 
@@ -1645,12 +1965,20 @@ function onWalletChange() {
 let unsubRate: (() => void) | null = null;
 let unsubWallets: Array<() => void> = [];
 let unsubLive: (() => void) | null = null;
+let unsubPress: (() => void) | null = null;
 
 /** Started once from <Player>'s mount effect. Idempotent. */
 export function startStreamingEngine() {
   if (timer || typeof window === 'undefined') return;
-  lastPlaying = useApp.getState().isPlaying;
+  // The press itself, not a read of `isPlaying` once a second: `autoResumeKey` is gone
+  // again as soon as the element plays. A start that a LINK made (`playFromLink`) is no press
+  // either: whoever wrote the link would send the waiting sats of every item.
+  unsubPress = useApp.subscribe((s, prev) => {
+    if (s.isPlaying !== prev.isPlaying) pressed = s.isPlaying && !s.autoResumeKey && s.linkStarts === prev.linkStarts;
+  });
   rateCache = null;
+  // Before the listener can reach the boost choice, in this tab or in a tab with an old build.
+  storage.streamName.get();
   timer = setInterval(tick, TICK_MS);
   // A live switch repaints the meter's track line on the watcher's schedule
   // rather than waiting up to a second for the next tick. The tick is still
@@ -1677,10 +2005,15 @@ export function stopStreamingEngine() {
   if (timer) { clearInterval(timer); timer = null; }
   if (unsubRate) { unsubRate(); unsubRate = null; }
   if (unsubLive) { unsubLive(); unsubLive = null; }
+  if (unsubPress) { unsubPress(); unsubPress = null; }
   for (const un of unsubWallets) un();
   unsubWallets = [];
   if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
   releaseContext(false);
+  // The sound goes on over a Fast Refresh, and that is no press.
+  sounding = false;
+  pressed = false;
+  sweepAtMs = Infinity;
   // Force: releaseContext already notified through the signature check, but a
   // stop must always reach subscribers so a mounted meter can clear itself.
   lastSig = '';
