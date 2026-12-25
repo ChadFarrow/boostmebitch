@@ -4,14 +4,14 @@ import { loadCollection } from './playlist-collection';
 import { readCappedJson } from './capped-body';
 import { isPlaylistMedium, NEW_EPISODES_LATEST_MAX_FEEDS } from './util';
 import {
-  albumKeys, favoriteArtists, mergeNewMusicRows, newMusicArtists, planPublisher, pruneNewMusic,
-  rowKey, selectNewMusic, splitListing, stalestFirst,
-  type NewMusicAlbum, type NewMusicArtist, type NewMusicRecord, type NewMusicRow, type PublisherPlan,
+  albumKeys, coverForArtist, favoriteArtists, mergeNewMusicRows, newMusicArtists, planPublisher, pruneNewMusic,
+  rowKey, selectNewMusic, splitListing, stalestFirst, withTrackCounts,
+  type ArtistFace, type NewMusicAlbum, type NewMusicArtist, type NewMusicRecord, type NewMusicRow, type PublisherPlan,
 } from './new-music';
 
 /**
  * The NEW MUSIC check pass — new albums from the followed artists — moved word
- * for word out of `<FavoritesNewMusic>` (2026-12-05), so the app can run it
+ * for word out of the page's section (2026-12-05), so the app can run it
  * when it opens, not only when New opens. One pass per account, whoever asks,
  * and a section that mounts during a pass watches it; the reasons are the same
  * as for NEW EPISODES (`lib/new-episodes-check.ts`).
@@ -71,6 +71,7 @@ function pickAlbum(p: NewMusicAlbum): NewMusicAlbum {
   if (p.image) a.image = p.image;
   if (p.artwork) a.artwork = p.artwork;
   if (p.medium) a.medium = p.medium;
+  if (p.episodeCount) a.episodeCount = p.episodeCount;
   return a;
 }
 
@@ -170,6 +171,8 @@ export async function runNewMusicCheck(npub: string | null, force: boolean): Pro
     const seen = { ...stored.seen };
     const checked = { ...stored.checked };
     const plans: { pub: NewMusicArtist; plan: PublisherPlan }[] = [];
+    // The name and the picture each feed states, and its albums for a cover.
+    const faces: { guid: string; face: ArtistFace; albums: NewMusicAlbum[] }[] = [];
     const makers = new Set(stored.makers ?? []);
     let failed = 0;
 
@@ -192,6 +195,10 @@ export async function runNewMusicCheck(npub: string | null, force: boolean): Pro
             const plan = planPublisher(stored.seen[pub.podcastGuid], albums);
             seen[pub.podcastGuid] = plan.nextSeen;
             plans.push({ pub, plan });
+            const face: ArtistFace = { at: Date.now() };
+            if (c.title) face.title = c.title;
+            if (c.image) face.image = c.image;
+            faces.push({ guid: pub.podcastGuid, face, albums });
           }
         } else {
           failed += 1;
@@ -267,12 +274,21 @@ export async function runNewMusicCheck(npub: string | null, force: boolean): Pro
         checkedAt: now,
         seen,
         checked,
-        rows: mergeNewMusicRows(keptRows, fresh, dismissedKeys),
+        rows: mergeNewMusicRows(withTrackCounts(keptRows, faces.flatMap((f) => f.albums)), fresh, dismissedKeys),
         dismissed: latest.dismissed ?? stored.dismissed,
         uncovered: failed + noAddress,
         makers: [...makers],
       };
       const ok = storage.newMusic.set(npub, next);
+      const had = storage.artistFaces.get(npub);
+      storage.artistFaces.put(npub, Object.fromEntries(faces.map(({ guid, face, albums }) => {
+        const rows = next.rows.filter((r) => r.publisherGuid === guid);
+        const cover = coverForArtist(albums, dates, rows);
+        // A pass that dated nothing knows only the feed's own order: it does not
+        // replace the newest album's cover from a pass that knew.
+        const knows = rows.length > 0 || albums.some((a) => dates[a.id]);
+        return [guid, cover && (knows || !had[guid.toLowerCase()]?.cover) ? { ...face, cover } : face];
+      })));
       out.setSaved(ok);
       out.setRecord(next);
       out.setRows(next.rows);
@@ -282,4 +298,52 @@ export async function runNewMusicCheck(npub: string | null, force: boolean): Pro
       live.delete(runKey);
       out.setPhase('done');
     }
+}
+
+/** Artists `fillArtistFaces` asks about in one page session. */
+const MAX_FACES = 10;
+/** Asked already in this page session, whatever the answer was. */
+const faceAsked = new Set<string>();
+let filling = false;
+
+/**
+ * The pictures of artists this device has NEVER had an answer for: a follow
+ * made before pictures were kept, while the hourly throttle holds the check
+ * pass that would bring them. `/api/publisher?face=1` reads one feed and asks
+ * Podcast Index nothing.
+ *
+ * **Never one request per artist at each open.** An artist with any stored
+ * answer is not asked, a feed that did not answer is stored as asked (`at` and
+ * nothing else; the next check pass asks it anyway), at most `MAX_FACES` go out
+ * in a page session, and they go one at a time. Nothing while a pass runs: it
+ * reads the same feeds.
+ */
+export async function fillArtistFaces(npub: string | null, artists: readonly NewMusicArtist[]): Promise<void> {
+  if (filling || running.has(npub ?? ':guest')) return;
+  filling = true;
+  try {
+    for (const a of artists) {
+      if (faceAsked.size >= MAX_FACES) return;
+      const key = a.podcastGuid.toLowerCase();
+      if (!a.url || !/^https?:\/\//i.test(a.url) || faceAsked.has(key) || storage.artistFaces.get(npub)[key]) continue;
+      faceAsked.add(key);
+      const face: ArtistFace = { at: Date.now() };
+      try {
+        const res = await fetch(`/api/publisher?face=1&feedUrl=${encodeURIComponent(a.url)}`);
+        // Our own limit: not an answer about this artist, so nothing is kept.
+        if (res.status === 429) return;
+        if (res.ok) {
+          const d = (await readCappedJson(res)) as { title?: unknown; image?: unknown };
+          if (typeof d.title === 'string') face.title = d.title;
+          if (typeof d.image === 'string') face.image = d.image;
+        }
+      } catch {
+        // No connection is not an answer about the feed either.
+        return;
+      }
+      storage.artistFaces.put(npub, { [key]: face });
+    }
+  } finally {
+    filling = false;
+  }
 }

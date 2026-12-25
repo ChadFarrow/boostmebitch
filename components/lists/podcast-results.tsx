@@ -27,6 +27,8 @@ import { CoverPlayMark } from './cover-play-mark';
  */
 export interface CoverPlay {
   state: 'idle' | 'loading' | 'playing' | 'paused' | 'failed';
+  /** What the cover plays, for its tooltip: an album when absent. */
+  noun?: 'track';
   onPress: () => void;
 }
 
@@ -36,10 +38,10 @@ const COVER_PLAY_GLYPH: Record<CoverPlay['state'], string> = {
 // `title` is the short word a pointer user reads; the accessible name carries
 // the album too, because a list of covers is a list of identical buttons to a
 // screen reader otherwise.
-const COVER_PLAY_TITLE: Record<CoverPlay['state'], string> = {
-  idle: 'Play album', loading: 'Loading the album…', playing: 'Pause', paused: 'Resume',
-  failed: 'Could not load the album. Press to try again.',
-};
+const coverPlayTitle = (state: CoverPlay['state'], noun: string) => ({
+  idle: `Play ${noun}`, loading: `Loading the ${noun}…`, playing: 'Pause', paused: 'Resume',
+  failed: `Could not load the ${noun}. Press to try again.`,
+})[state];
 const coverPlayLabel = (state: CoverPlay['state'], title: string) => ({
   idle: `Play ${title}`, loading: `Loading ${title}`, playing: `Pause ${title}`, paused: `Resume ${title}`,
   failed: `Could not load ${title}. Press to try again.`,
@@ -57,6 +59,7 @@ export function PodcastRow({
   coverPlay,
   piUnasked,
   action,
+  heart,
   footer,
 }: {
   podcast: Podcast;
@@ -130,6 +133,13 @@ export function PodcastRow({
    * may not contain another interactive element.
    */
   action?: React.ReactNode;
+  /**
+   * This heart in place of the feed's own. Music › Following draws a new TRACK
+   * as a row of the same list, and there the ♡ is the track's
+   * (`<FavEpisodeHeart>`): the feed's would take the saved album off the list
+   * the track came from. Optional; absent draws `<FavHeart>`.
+   */
+  heart?: React.ReactNode;
   /**
    * A line under the row, INSIDE its `<li>` — `/favorites` puts the moved-album
    * offer here (`<MovedOffer>`). Inside rather than a sibling `<li>` because the
@@ -211,7 +221,7 @@ export function PodcastRow({
           onClick={coverPlay.onPress}
           aria-label={coverPlayLabel(coverPlay.state, podcast.title)}
           aria-busy={coverPlay.state === 'loading' || undefined}
-          title={COVER_PLAY_TITLE[coverPlay.state]}
+          title={coverPlayTitle(coverPlay.state, coverPlay.noun ?? 'album')}
           className="group/cover flex-shrink-0 py-3 cursor-pointer"
         >
           {cover}
@@ -272,12 +282,26 @@ export function PodcastRow({
           almost entirely made of. */}
       <div className={`flex-shrink-0 self-center${action ? ' flex items-center gap-2' : ''}`}>
         {action}
-        <FavHeart podcast={podcast} />
+        {heart ?? <FavHeart podcast={podcast} />}
       </div>
       {footer}
     </li>
   );
 }
+
+/**
+ * The `<ul>` every list of `<PodcastRow>`s sits in.
+ *
+ * Two columns from lg:. A row is a cover, a title and a heart, and at
+ * 1440px one per line left ~900px of empty space between the two. The
+ * dividers become each row's own bottom border there, because `divide-y`
+ * draws a top border on every item after the first — in two columns that
+ * put a rule above the top-right row and none under the last pair.
+ * `divide-y` is `max-lg:`, never undone with `lg:divide-y-0`: that rule's
+ * `> * ~ *` selector outranks `[&>li]:border-b` and zeroed the border on
+ * every row but the first.
+ */
+export const PODCAST_ROWS = 'max-lg:divide-y max-lg:divide-bone/10 lg:grid lg:grid-cols-2 lg:gap-x-6 lg:[&>li]:border-b lg:[&>li]:border-bone/10';
 
 export function PodcastResults({
   feeds,
@@ -335,15 +359,7 @@ export function PodcastResults({
     );
   }
   return (
-    // Two columns from lg:. A row is a cover, a title and a heart, and at
-    // 1440px one per line left ~900px of empty space between the two. The
-    // dividers become each row's own bottom border there, because `divide-y`
-    // draws a top border on every item after the first — in two columns that
-    // put a rule above the top-right row and none under the last pair.
-    // `divide-y` is `max-lg:`, never undone with `lg:divide-y-0`: that rule's
-    // `> * ~ *` selector outranks `[&>li]:border-b` and zeroed the border on
-    // every row but the first.
-    <ul className="max-lg:divide-y max-lg:divide-bone/10 lg:grid lg:grid-cols-2 lg:gap-x-6 lg:[&>li]:border-b lg:[&>li]:border-bone/10">
+    <ul className={PODCAST_ROWS}>
       {feeds.map((p) => (
         <PodcastRow
           key={p.id}

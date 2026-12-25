@@ -76,6 +76,11 @@ export interface Collection {
    * paid for on the BOOST button.
    */
   couldNotAskPi: boolean;
+  /** A publisher feed's OWN guid, name and picture (`/api/publisher`), when it
+   *  states them: the artist on Music › Following. Absent for the Community list. */
+  guid?: string;
+  title?: string;
+  image?: string;
   /**
    * Community only: the store of playlists made on BMB could not be read, so
    * that half is MISSING — said by name, never folded into `listed`.
@@ -139,7 +144,8 @@ export async function loadCollection(
     // missing" on a collection that is perfectly complete.
     const ownListed: number = typeof body.listed === 'number' ? body.listed : own.length;
     const couldNotAskPi: boolean = body.couldNotAskPi === true;
-    return { feeds: own, listed: ownListed, couldNotAskPi };
+    const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+    return { feeds: own, listed: ownListed, couldNotAskPi, guid: text(body.guid), title: text(body.title), image: text(body.image) };
   } catch {
     return null;
   }

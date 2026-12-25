@@ -37,7 +37,7 @@
 // load. It breaks it LOUDLY, in both this script and `check:npub`, with an
 // ERR_MODULE_NOT_FOUND naming the specifier — survivable. If you hit that, move
 // the type; do not reimplement `readAttr` in here.
-import { readAttr, decodeXmlEntities, extractText, firstBlock } from '../lib/feed-xml.ts';
+import { readAttr, decodeXmlEntities, extractText, firstBlock, parseChannelFace } from '../lib/feed-xml.ts';
 import { stripHtml } from '../lib/util.ts';
 
 let failed = 0;
@@ -290,6 +290,34 @@ for (const v of STRIP) {
   } else stripBites++;
 }
 console.log(`  (the pre-fix stripHtml fails ${stripBites} of ${STRIP.length} description vectors)`);
+
+// parseChannelFace: an artist's name and picture (Music › Following). Each
+// decoy is a real shape: the RSS <image> carries a <title> of its own, and an
+// item's or a podroll's art is not the artist's.
+const FACE = [
+  { name: 'name and square art', want: { title: 'Ann & Co', image: 'https://x.test/a.jpg' },
+    xml: '<rss><channel><title>Ann &amp; Co</title><itunes:image href="https://x.test/a.jpg"/><image><url>https://x.test/b.jpg</url></image></channel></rss>' },
+  { name: 'the <image> first, with its own title', want: { title: 'Ann', image: 'https://x.test/b.jpg' }, bites: true,
+    xml: '<rss><channel><image><title>the logo</title><url>https://x.test/b.jpg</url></image><title>Ann</title></channel></rss>' },
+  { name: "an item's title and art are not the artist's", want: {}, bites: true,
+    xml: '<rss><channel><item><title>Song</title><itunes:image href="https://x.test/song.jpg"/></item></channel></rss>' },
+  { name: 'an address with a query', want: { title: 'Ann', image: 'https://x.test/a?w=1&h=2' }, bites: true,
+    xml: '<rss><channel><title>Ann</title><itunes:image href="https://x.test/a?w=1&amp;h=2"/></channel></rss>' },
+  { name: 'data-href is not href', want: { title: 'Ann' }, bites: true,
+    xml: '<rss><channel><title>Ann</title><itunes:image data-href="https://x.test/decoy.jpg"/></channel></rss>' },
+  { name: 'a feed that states nothing', want: {}, xml: '<rss><channel></channel></rss>' },
+];
+const naiveFace = (xml) => {
+  const title = /<title>([^<]*)<\/title>/.exec(xml)?.[1];
+  const image = /<itunes:image\b[^>]*href="([^"]*)"/.exec(xml)?.[1] ?? /<url>([^<]*)<\/url>/.exec(xml)?.[1];
+  return { ...(title && { title }), ...(image && { image }) };
+};
+for (const v of FACE) {
+  const got = JSON.stringify(parseChannelFace(v.xml));
+  if (got !== JSON.stringify(v.want)) fail(`parseChannelFace: ${v.name}: want ${JSON.stringify(v.want)}, got ${got}`);
+  if (v.bites && JSON.stringify(naiveFace(v.xml)) === JSON.stringify(v.want)) fail(`parseChannelFace: ${v.name} passes against naiveFace() too`);
+}
+console.log(`  (${FACE.length} channel-face vectors)`);
 
 if (failed) {
   console.error(`\ncheck:feedxml FAILED (${failed})`);
