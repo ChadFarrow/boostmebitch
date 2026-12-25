@@ -168,9 +168,10 @@ const APPLE_ITEMS = [pair(APPLE, 60, 'mp3front.mp4', 'full.mp3', 240), pair(APPL
 async function soundsOf(url) {
   soundAsks.push(new URL(url).searchParams.get('k'));
   if (/[?&]k=67\b/.test(url)) { await wait(2500); return null; }
+  if (soundWait) await wait(soundWait);
   return readVideoSounds((from, to) => fetch(url, { headers: { range: `bytes=${from}-${to}`, 'x-reader': '1' } }), readBytesUpTo);
 }
-let soundAsks = [];
+let soundAsks = [], soundWait = 0;
 
 const { page } = await launchChrome({ name: 'mainvideo', autoplay: true, args: ['--disable-gpu'] });
 const { send, js, until, on } = page;
@@ -1190,10 +1191,18 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
     await seconds(() => soundAsks.length > 0, 5000); await wait(500);
   };
   const pressPlay = () => js(`(document.querySelector('main button[aria-label="Play"], button.btn[aria-label="Play"]').click(), 1)`);
+  /** The Video button on screen: its look, its box, and what a screen reader gets. */
+  const button = () => js(`(() => { const b = ${SWITCH('Video')}; if (!b) return null; const r = b.getBoundingClientRect(), p = b.parentElement.getBoundingClientRect();
+    return { off: b.getAttribute('aria-disabled'), disabled: b.disabled, why: document.getElementById(b.getAttribute('aria-describedby'))?.textContent ?? '', color: getComputedStyle(b).color, box: [r.width, r.height, p.width].map(Math.round).join('x') }; })()`);
   /** A press on Video keeps the audio, at its place, and the line answers. */
   const refusedPress = async (name, words) => {
     const before = await at(AU);
+    if (!await js(`!!${SWITCH('Video')}`)) await openFull();
+    const b = await button();
+    t.ok(`${name}: the Video button is grey, can be pressed, and says why`, b?.off === 'true' && b.disabled === false && b.why === `${words}.`, JSON.stringify(b));
+    await js(`(window.__pauses = 0, window.__counts || (window.__counts = document.addEventListener('pause', () => window.__pauses++, true) ?? 1), 1)`);
     await choose('Video'); await wait(1500);
+    t.equal('…no element paused at the press', await js('window.__pauses'), 0);
     const now = await at(AU);
     t.ok(`${name}: a press on Video keeps the audio going`, (await switchSays()) === 'Audio' && (await which()) === 'audio' && now > before && now < before + 6, `${before} -> ${now} ${await which()} ${await log()}`);
     // On a desktop the switch is in the small player too: its line comes back.
@@ -1201,6 +1210,11 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
     if (!await js(`!!document.querySelector('[data-fullscreen-player] p')?.getClientRects().length`)) await openFull();
     t.ok('…and the line answers the press', await full(`${words}, so the audio version stays on.`));
     await shot(`apple-refused-${name.split(' ')[0]}`);
+    if (name.startsWith('60')) {
+      await js(`(document.documentElement.dataset.theme = 'light', 1)`); await wait(400);
+      await shot('apple-refused-light');
+      await js(`(delete document.documentElement.dataset.theme, 1)`);
+    }
     await closeFull();
   };
 
@@ -1231,6 +1245,31 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
   t.ok('no sound track: the MP3 at once', await untilPlays(AU, 'full.mp3') && (await js('window.__pic')) === 0, await log());
   await refusedPress('63 no-track', 'This video has no sound');
 
+  console.log('   a tap on Video never changes play or pause');
+  await openEpisode(60); await pressPlay(); await untilPlays(AU, 'full.mp3'); await wait(3000);
+  await openFull();
+  const wants = () => js(`document.querySelector('[data-fullscreen-player] button[aria-label="Pause"]') ? 'plays' : 'paused'`);
+  await js(`(document.querySelector('[data-fullscreen-player] button[aria-label="Pause"]').click(), 1)`); await wait(500);
+  const held = await at(AU);
+  for (let i = 0; i < 3; i++) { await choose('Video'); await wait(400); }
+  t.ok('paused: three taps, and it stays paused at its place', (await wants()) === 'paused' && (await js(`${AU}.paused`)) && Math.abs((await at(AU)) - held) < 0.5, `${held} -> ${await at(AU)} ${await wants()}`);
+  t.ok('…with the line', await full(`${SOUND}, so the audio version stays on.`));
+  await js(`(document.querySelector('[data-fullscreen-player] button[aria-label="Play"]').click(), 1)`);
+  t.ok('…Play goes on from there', await untilSounds(AU, 6000) && (await at(AU)) >= held - 1, `${held} -> ${await at(AU)}`);
+  await wait(6000); // the place is saved
+  const place = await at(AU);
+  soundAsks = [];
+  await send('Page.reload', {});
+  await until(`!!document.querySelector('${MINI_BAR}')`, 15000);
+  await seconds(() => soundAsks.length > 0, 5000); await wait(500);
+  await openFull();
+  t.ok('opened again, the episode waits paused, and Video is grey', (await wants()) === 'paused' && (await button())?.off === 'true', JSON.stringify(await button()));
+  await choose('Video'); await wait(800);
+  t.ok('…a tap on Video: it stays paused, with the line', (await wants()) === 'paused' && await full(`${SOUND}, so the audio version stays on.`));
+  await js(`(document.querySelector('[data-fullscreen-player] button[aria-label="Play"]').click(), 1)`);
+  t.ok('…Play starts the MP3 at the saved place', await untilPlays(AU, 'full.mp3') && Math.abs((await at(AU)) - place) < 12, `${place} -> ${await at(AU)}`);
+  await closeFull();
+
   console.log('   a tap on the row, with no page opened before');
   await openShow(APPLE, { seed: { 'bmb:stream_on': '1', 'bmb:stream_rate': '10000', 'bmb:rail_pref': 'webln' } });
   const t0 = Date.now();
@@ -1252,8 +1291,28 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
   t.ok('it starts with the picture', await untilPlays(VI, 'silent.mp4') && (await seconds(async () => (await at(VI)) > 4, 9000)) !== null, await log());
   t.equal('…with no line', await js(`/no (video )?sound/.test(${BAR})`), false);
   await choose('Audio'); await untilPlays(AU, 'full.mp3');
+  const live = await button();
+  t.ok('…its Video button is not grey', live.off === null && live.why === '', JSON.stringify(live));
   await choose('Video');
   t.ok('…Audio, then Video: the picture', await untilPlays(VI, 'silent.mp4') && (await switchSays()) === 'Video', await log());
+  await openFull();
+  await js(`(document.querySelector('[data-fullscreen-player] button[aria-label="Pause"]').click(), 1)`); await wait(400);
+  await choose('Audio'); await wait(1200); await choose('Video'); await wait(1200);
+  t.equal('…paused: Audio, then Video, and it stays paused', [await wants(), await which(), await switchSays()], ['paused', 'none', 'Video'], await log());
+  await closeFull();
+
+  console.log('   a tap before the answer');
+  await openShow(APPLE);
+  soundWait = 6000;
+  await tapRow(61); await untilPlays(VI, 'mp3end.mp4');
+  await choose('Audio'); await untilPlays(AU, 'full.mp3');
+  await choose('Video');
+  t.ok('the picture', (await seconds(async () => (await plays(VI)) === 'mp3end.mp4', 5000)) !== null, await log());
+  soundWait = 0;
+  t.ok('…the answer comes: the MP3 plays on, and Video is grey', await untilPlays(AU, 'full.mp3') && await until(`${SWITCH('Video')}?.getAttribute('aria-disabled') === 'true'`, 3000), await log());
+  if (!await js(`!!document.querySelector('[data-fullscreen-player] p')?.getClientRects().length`)) await openFull();
+  t.ok('…with the line that answers the tap', await full(`${SOUND}, so the audio version stays on.`));
+  t.equal('…and the app says that it plays', await wants(), 'plays');
   await closeFull();
 
   console.log('   not known before play');
@@ -1283,8 +1342,17 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
   t.ok('a dead audio file: the picture, with the line', (await seconds(async () => (await plays(VI)) === 'mp3front.mp4', 12000)) !== null && await untilSounds(VI, 6000) && await js(`${BAR}.includes(${JSON.stringify(MINI_MUTE)})`), `${await js(BAR)} ${await log()}`);
 
   console.log('   an audio episode with an extra video');
-  await openShow(APPLE); await tapRow(68); await untilPlays(AU, 'long.mp3');
-  await wait(1200);
+  await openShow(APPLE);
+  soundWait = 3000; // the answer comes late: the button turns grey under the eye
+  await tapRow(68); await untilPlays(AU, 'long.mp3');
+  if (!DESKTOP) await openFull();
+  const first = await button();
+  await until(`${SWITCH('Video')}?.getAttribute('aria-disabled') === 'true'`, 6000);
+  const then = await button();
+  soundWait = 0;
+  t.ok('before the answer the button is as it was, after it grey', first.off === null && then.off === 'true' && first.color !== then.color, `${JSON.stringify(first)} ${JSON.stringify(then)}`);
+  t.equal('…with no jump of the switch', then.box, first.box);
+  if (!DESKTOP) await closeFull();
   t.equal('it plays its audio, with no line', await js(`/no (video )?sound/.test(${BAR})`), false);
   await refusedPress('68 extra', SOUND);
   await disarm();
