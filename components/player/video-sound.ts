@@ -8,6 +8,15 @@ import type { Episode } from '@/lib/types';
 import { probeFile } from './use-next-probe';
 
 const PLAYS = new Map<string, boolean>();
+/** The browser's names for one kind of sound: a no counts only when it is a no to each.
+ *  Firefox 157 says no to `mp4a.6B`, plays such a file, and says yes to `mp3` (measured
+ *  2026-12-24). Apple's answer to `mp3` is not measured, so there (the only browsers with an
+ *  `audioTracks` list) the name in the file alone counts: that one is a no. */
+function names(kind: string): string[] {
+  if (/^mp4a\.(6B|69|40\.34)$/.test(kind)) return 'audioTracks' in HTMLMediaElement.prototype ? [kind] : [kind, 'mp3'];
+  return kind === 'flac' ? ['flac', 'fLaC'] : kind === 'opus' ? ['opus', 'Opus'] : [kind];
+}
+
 /** Does this browser say that it can NOT play this kind of sound in an MP4? Its own answer,
  *  never the name of the phone. A browser that says no to ordinary AAC too says nothing. */
 function refuses(kind: string): boolean {
@@ -20,7 +29,7 @@ function refuses(kind: string): boolean {
     }
     return can;
   };
-  return says('mp4a.40.2') && !says(kind);
+  return says('mp4a.40.2') && !names(kind).some(says);
 }
 
 /** An answer holds this long: a host can put another file at the same address. */

@@ -1167,9 +1167,9 @@ if (section(20, 'A video whose sound the browser cannot play')) {
 // ---------------------------------------------------------------------------
 if (section(21, 'The same, known before play: the server reads the file, the browser says if it can play it')) {
   // An iPhone, as measured: no to MP3 in an MP4, yes to AAC, and an empty track list for it.
-  const fake = ({ apple }) => `(() => {
+  const fake = ({ apple, firefox }) => `(() => {
     const can = HTMLMediaElement.prototype.canPlayType;
-    HTMLMediaElement.prototype.canPlayType = function (type) { return /mp4a\\.6B/i.test(type) ? '' : can.call(this, type); };
+    HTMLMediaElement.prototype.canPlayType = function (type) { return /mp4a\\.6B${apple || firefox ? '' : '|mp3'}/i.test(type) ? '' : can.call(this, type); };
     ${apple ? `Object.defineProperty(navigator, 'vendor', { configurable: true, get: () => 'Apple Computer, Inc.' });
     Object.defineProperty(HTMLMediaElement.prototype, 'audioTracks', { configurable: true, get() { return { length: /(mp3front|mp3end|nosound)\\.mp4/.test(this.currentSrc) ? 0 : 1 }; } });` : ''}
   })()`;
@@ -1298,6 +1298,11 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
   await closeFull();
   await openShow(APPLE); await tapRow(63);
   t.ok('a video with no sound track, in a browser with no track list: its picture', await untilPlays(VI, 'nosound.mp4'), await log());
+  await disarm();
+  // Measured in Firefox 157: no to `mp4a.6B`, yes to `mp3`, and it plays the file.
+  await arm(fake({ firefox: true }));
+  await openShow(APPLE); await tapRow(60);
+  t.ok('Firefox, which has another name for it: the picture stays', await untilPlays(VI, 'mp3front.mp4') && (await seconds(async () => (await at(VI)) > 4, 9000)) !== null && (await which()) === 'video', await log());
   await disarm();
   await openShow(APPLE); await tapRow(60);
   t.ok('Chrome as it is: the picture, with its sound', await untilPlays(VI, 'mp3front.mp4') && (await seconds(async () => (await at(VI)) > 3, 8000)) !== null && (await which()) === 'video', await log());

@@ -15,7 +15,7 @@ import { BRAND } from '@/lib/brand';
  * (`components/player/video-sound.ts`). The page cannot read the file itself: most hosts send
  * no CORS headers.
  *
- * At most 8 requests of 32 KB and 6 seconds in all (`lib/mp4-sound.ts`), each through
+ * At most 8 reads of 32 KB (a redirect of the host comes on top of each) and 6 seconds in all (`lib/mp4-sound.ts`), each through
  * `safeFetch`, because `url` is feed data. Every failure is null and says nothing more, for
  * the reason `/api/audio-probe` gives.
  */

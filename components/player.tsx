@@ -253,7 +253,7 @@ const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
 
 /**
  * Why the sound of a video item plays when nobody asked for that. `mini` has the room of
- * about 27 characters on a phone, and 21 beside the picture-in-picture button; the bar shows
+ * about 27 characters on a phone, and 20 beside the picture-in-picture button; the bar shows
  * it for a while, because that line belongs to the chapter and the show.
  */
 const SOUND_NOTES = {

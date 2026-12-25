@@ -167,6 +167,7 @@ export function EpisodeDetailView() {
   // Before play: can this browser play the sound of its video? Said here only for an item with
   // no audio file. One with an audio file starts with that, and the player says why.
   const noSoundFiles = useApp((s) => s.noSoundFiles);
+  const goneFiles = useApp((s) => s.goneFiles);
   const video = episode && episodeVideo(episode)?.source;
   const muteWhy = video ? noSoundFiles.get(video) : undefined;
   const asking = useRef(episode);
@@ -511,7 +512,7 @@ export function EpisodeDetailView() {
             ) : undefined}
           />
         </div>
-        {muteWhy && !soundBeside(episode) && (
+        {muteWhy && !soundBeside(episode, goneFiles) && (
           <p className="text-xs text-muted" data-video-no-sound>{muteNote('mute', muteWhy, false).full}</p>
         )}
 

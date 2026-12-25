@@ -196,9 +196,9 @@ console.log('\n6. Which sound does the file hold?');
 const box = (type, ...parts) => { const b = Buffer.concat(parts); const h = Buffer.alloc(8); h.writeUInt32BE(8 + b.length); h.write(type, 4, 'latin1'); return Buffer.concat([h, b]); };
 const z = (n) => Buffer.alloc(n);
 const by = (...n) => Buffer.from(n);
-// The descriptors of an `esds`: a kind, and for AAC its profile.
-const esds = (oti, profile = 2) => { const asc = by(profile << 3, 0x10); const cfg = Buffer.concat([by(oti, 0x15), z(11), by(5, asc.length), asc]);
-  return box('esds', z(4), by(3, 0x80, 0x80, cfg.length + 5 + 0), by(0, 1, 0), by(4, cfg.length), cfg); };
+// The descriptors of an `esds`: a kind, for AAC its profile, and the rare address.
+const esds = (oti, profile = 2, url = '') => { const asc = by(profile << 3, 0x10); const cfg = Buffer.concat([by(oti, 0x15), z(11), by(5, asc.length), asc]);
+  return box('esds', z(4), by(3, 0x80, 0x80, cfg.length + 5 + (url && url.length + 1)), by(0, 1, url ? 0x40 : 0), url ? Buffer.concat([by(url.length), Buffer.from(url)]) : z(0), by(4, cfg.length), cfg); };
 const entry = (type, version, ...inside) => { const fixed = z(28 + (version === 1 ? 16 : version === 2 ? 36 : 0)); fixed.writeUInt16BE(version, 8); return box(type, fixed, ...inside); };
 const trak = (handler, entries, tables = 0) => box('trak', box('tkhd', z(84)), box('mdia', box('mdhd', z(24)), box('hdlr', z(8), Buffer.from(handler), z(13)),
   box('minf', box('dinf', z(28)), box('stbl', box('stsd', z(4), by(0, 0, 0, entries.length), ...entries), box('stsz', z(tables))))));
@@ -226,6 +226,7 @@ t.equal('…with two requests', requests.length, 2);
 await sounds('an `mdat` with a 64-bit size before it', Buffer.concat([ftyp, by(0, 0, 0, 1), Buffer.from('mdat'), by(0, 0, 0, 0, 0, 1, 0, 0), z(65_520), box('moov', picture(), mp3Track)]), ['mp4a.6B']);
 await sounds('AAC', front(picture(), aacTrack), ['mp4a.40.2']);
 await sounds('AAC with a rare profile, and MPEG-2 AAC, are AAC', front(trak('soun', [entry('mp4a', 0, esds(0x40, 1))]), trak('soun', [entry('mp4a', 0, esds(0x67))])), ['mp4a.40.2']);
+await sounds('an address in the descriptor', front(trak('soun', [entry('mp4a', 0, esds(0x6b, 2, 'x:y'))])), ['mp4a.6B']);
 await sounds('the second name of MP3', front(trak('soun', [entry('mp4a', 0, esds(0x69))])), ['mp4a.69']);
 await sounds('two sound tracks: both', front(mp3Track, picture(), aacTrack), ['mp4a.6B', 'mp4a.40.2']);
 await sounds('AC-3, Opus', front(trak('soun', [entry('ac-3', 0)]), trak('soun', [entry('Opus', 0)])), ['ac-3', 'opus']);
@@ -271,8 +272,8 @@ const sites = [...store.matchAll(/^( +)current: \{ episode(?!: Episode).*$/gm)].
 t.equal('the places that start an item', sites.length, 11);
 t.equal('…each asks startsWithPicture()', sites.filter((x) => !/videoMode: startsWithPicture\(/.test(x)), []);
 // Never for the rows of a list: each question is up to eight requests to the show's host.
-const askers = readdirSync('components', { recursive: true }).map(String).filter((f) => /\.tsx?$/.test(f) && /\baskVideoSound\b/.test(readFileSync(`components/${f}`, 'utf8'))).sort();
-t.equal('the sound of a video is asked for by the player and the episode page only', askers, ['episode-detail-view.tsx', 'player.tsx', 'player/use-silent-video.ts', 'player/video-sound.ts']);
+const askers = readdirSync('components', { recursive: true }).map(String).filter((f) => /\.tsx?$/.test(f) && /\baskVideoSound[,(]/.test(readFileSync(`components/${f}`, 'utf8'))).sort();
+t.equal('the sound of a video is asked for by the player and the episode page only', askers, ['episode-detail-view.tsx', 'player.tsx', 'player/video-sound.ts']);
 const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? walk(`${d}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${d}/${e.name}`] : []);
 const others = ['lib', 'components', 'app'].flatMap(walk)

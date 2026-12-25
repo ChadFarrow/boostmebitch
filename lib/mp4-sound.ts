@@ -144,7 +144,7 @@ function esdsKind(v: DataView): string {
   at += 2;
   const flags = byte();
   if (flags & 0x80) at += 2;
-  if (flags & 0x40) at += byte();
+  if (flags & 0x40) { const n = byte(); at += n; }
   if (flags & 0x20) at += 2;
   open(4);
   const type = byte();
