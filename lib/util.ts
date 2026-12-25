@@ -3409,6 +3409,26 @@ export function feedUrlKey(url: string | undefined): string {
 }
 
 /**
+ * The found playlists that nothing in `listed` names already, grouped by the app or site
+ * they come from, groups in name order. A playlist is the same one by its feed address or
+ * by its GUID. ONE rule for `/playlists` and `/feeds/directory.opml`, so the page and the
+ * file for other apps list the same found playlists (Chad, 2026-12-18).
+ */
+export function groupFound<T>(
+  rows: readonly { item: T; from: string; url: string | undefined; guid: string | undefined }[],
+  listed: readonly { url: string | undefined; guid: string | undefined }[],
+): { from: string; items: T[] }[] {
+  const urls = new Set(listed.map((p) => feedUrlKey(p.url)).filter(Boolean));
+  const guids = new Set(listed.map((p) => p.guid?.toLowerCase()).filter(Boolean));
+  const groups = new Map<string, T[]>();
+  for (const { item, from, url, guid } of rows) {
+    if (urls.has(feedUrlKey(url)) || (guid && guids.has(guid.toLowerCase()))) continue;
+    groups.set(from, [...(groups.get(from) ?? []), item]);
+  }
+  return [...groups].map(([from, items]) => ({ from, items })).sort((a, b) => a.from.localeCompare(b.from));
+}
+
+/**
  * The credit line of a curated Community playlist: where it was made, and the
  * link to that page. Null for a row with no recorded source.
  *
