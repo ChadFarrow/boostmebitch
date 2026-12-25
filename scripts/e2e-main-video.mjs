@@ -1295,6 +1295,24 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
   t.ok('…its Video button is not grey', live.off === null && live.why === '', JSON.stringify(live));
   await choose('Video');
   t.ok('…Audio, then Video: the picture', await untilPlays(VI, 'silent.mp4') && (await switchSays()) === 'Video', await log());
+  await openFull();
+  await js(`(document.querySelector('[data-fullscreen-player] button[aria-label="Pause"]').click(), 1)`); await wait(400);
+  await choose('Audio'); await wait(1200); await choose('Video'); await wait(1200);
+  t.equal('…paused: Audio, then Video, and it stays paused', [await wants(), await which(), await switchSays()], ['paused', 'none', 'Video'], await log());
+  await closeFull();
+
+  console.log('   a tap before the answer');
+  await openShow(APPLE);
+  soundWait = 6000;
+  await tapRow(61); await untilPlays(VI, 'mp3end.mp4');
+  await choose('Audio'); await untilPlays(AU, 'full.mp3');
+  await choose('Video');
+  t.ok('the picture', (await seconds(async () => (await plays(VI)) === 'mp3end.mp4', 5000)) !== null, await log());
+  soundWait = 0;
+  t.ok('…the answer comes: the MP3 plays on, and Video is grey', await untilPlays(AU, 'full.mp3') && await until(`${SWITCH('Video')}?.getAttribute('aria-disabled') === 'true'`, 3000), await log());
+  if (!await js(`!!document.querySelector('[data-fullscreen-player] p')?.getClientRects().length`)) await openFull();
+  t.ok('…with the line that answers the tap', await full(`${SOUND}, so the audio version stays on.`));
+  t.equal('…and the app says that it plays', await wants(), 'plays');
   await closeFull();
 
   console.log('   not known before play');
