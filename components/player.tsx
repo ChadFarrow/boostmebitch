@@ -253,7 +253,7 @@ const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
  *  about 23 characters on a phone; the bar shows it for a while, because that line belongs
  *  to the chapter and the show. */
 const SOUND_NOTES = {
-  slow: { mini: 'slow connection: audio', full: 'Slow connection: playing the audio' },
+  slow: { mini: 'video too slow: audio', full: 'Video was too slow: playing the audio' },
   saver: { mini: 'data saver: audio', full: 'Data saver is on: playing the audio' },
   failed: { mini: "video didn't load", full: "Video didn't load: playing the downloaded audio" },
 };
@@ -512,6 +512,8 @@ export function Player() {
   // It belongs to that press: coming back to the item later, nobody pressed Video.
   useEffect(() => setNoPicture(null), [itemKey]);
   const [noteSaid, setNoteSaid] = useState<string | null>(null);
+  // Said again when the item comes back after another one.
+  useEffect(() => setNoteSaid(null), [itemKey]);
   const noteKey = soundWhy && `${itemKey} ${soundWhy} ${noPicture?.n}`;
   useEffect(() => {
     if (!noteKey) return;
@@ -1103,7 +1105,8 @@ export function Player() {
             }
             // The app opened with this item before it knew its downloads
             // (`startsWithPicture` had no answer): the copy here is the sound, so play that.
-            if (localKey === undefined && downloadManager.holdsSound(ep)) {
+            // With no copy after all, the data saver has its say now (`soundInstead`).
+            if ((localKey === undefined && downloadManager.holdsSound(ep)) || (!localSrc && soundInstead(ep))) {
               if (localSrc) URL.revokeObjectURL(localSrc);
               useApp.getState().setVideoMode(false);
               return;
@@ -1653,7 +1656,7 @@ export function Player() {
   // A picture that the connection cannot carry goes to the item's audio file, unless the
   // listener asked for the picture (./player/use-slow-video, lib/slow-video.ts).
   const mayGoToSound = !!current && isVideo && mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl
-    && !pictureAsked.has(epKey(current.episode)) && !downloadManager.holdsSound(current.episode);
+    && !pictureAsked.has(epKey(current.episode)) && !downloadManager.localKeyFor(current.episode);
   useSlowVideo({
     media: () => video.current,
     itemKey: mayGoToSound ? itemKey : null,

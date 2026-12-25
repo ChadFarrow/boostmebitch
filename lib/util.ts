@@ -6844,6 +6844,11 @@ export function soundAlternates(alternates: readonly AlternateEnclosure[] | unde
   });
 }
 
+/** Is the main file one whose SOUND may be another file: a video, or a page of YouTube? */
+export function soundMayDiffer(ep: Pick<Episode, 'enclosureUrl' | 'enclosureType' | 'liveStatus'>): boolean {
+  return mainFileIsVideo(ep) || isYoutubePage(ep.enclosureUrl);
+}
+
 /**
  * THE file an episode plays, and downloads, as SOUND. Its main file, but for an item whose
  * main file is a VIDEO (`mainFileIsVideo`): there an audio `<podcast:alternateEnclosure>`,
@@ -6865,7 +6870,7 @@ export function episodeSound(
   canPlay: (type: string) => boolean = canPlaySound,
 ): AlternateEnclosure {
   const main = { source: ep.enclosureUrl, type: ep.enclosureType, length: ep.enclosureLength };
-  if (!ep.alternateEnclosures?.length || (!mainFileIsVideo(ep) && !isYoutubePage(ep.enclosureUrl))) return main;
+  if (!ep.alternateEnclosures?.length || !soundMayDiffer(ep)) return main;
   const files = soundAlternates(ep.alternateEnclosures).filter((a) => !gone?.has(a.source) && canPlay(a.type!));
   const rank = (a: AlternateEnclosure) => (!a.bitrate ? 0 : a.bitrate > SOUND_BITRATE_MAX ? -1 : a.bitrate);
   const best = (list: AlternateEnclosure[]) => list.find((a) => a.default) ?? [...list].sort((a, b) => rank(b) - rank(a))[0];

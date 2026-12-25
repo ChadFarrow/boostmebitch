@@ -945,14 +945,16 @@ export function startsWithPicture(episode: Episode): boolean {
 /**
  * Why the app plays this item as sound when nobody asked for that, or null: its picture was
  * too slow (`slowPictures`), or the browser's data saver is on. Only an item that has an
- * audio file beside its video, never over a press on 📺 Video, and not one whose sound is on
- * the device: that is the listener's own choice. The surfaces say it while it holds.
+ * audio file beside its video, never over a press on 📺 Video, and not one with a copy on the
+ * device: its sound is the listener's own choice, and its picture costs no data. With the
+ * downloads not read yet nothing is decided; `<Player>` asks again. The surfaces say it while
+ * it holds.
  */
 export function soundInstead(episode: Episode): 'slow' | 'saver' | null {
   const { goneFiles, pictureAsked, slowPictures } = useApp.getState();
   if (!mainFileIsVideo(episode) || episodeSound(episode, goneFiles).source === episode.enclosureUrl) return null;
   const key = epKey(episode);
-  if (pictureAsked.has(key) || downloadManager.holdsSound(episode)) return null;
+  if (pictureAsked.has(key) || downloadManager.localKeyFor(episode) !== null) return null;
   return slowPictures.has(key) ? 'slow' : dataSaverOn() ? 'saver' : null;
 }
 

@@ -5,6 +5,7 @@ import { useApp } from '@/lib/store';
 import { SlowPicture, type Tick } from '@/lib/slow-video';
 import { logPlayback } from '@/lib/playback-log';
 import { probeFile } from './use-next-probe';
+import { shownElsewhere } from './use-outside-pause';
 
 interface Args {
   /** The <video>. */
@@ -32,6 +33,9 @@ const TICK_MS = 500;
  * counts, and our server is asked once more before the change: another file would not load
  * either. The count then starts again, so a signal that comes back gives the picture its
  * full time (without `lost` it got 1.5 s: `e2e:mainvideo` section 17).
+ *
+ * Nor does anything count while the picture is in its own window or on a TV: the listener
+ * put it there, and the change would leave that window empty.
  */
 export function useSlowVideo(args: Args) {
   const a = useRef(args);
@@ -52,7 +56,7 @@ export function useSlowVideo(args: Args) {
       const ms = Math.min(now - last, 2 * TICK_MS);
       last = now;
       if (!el || asking || navigator.onLine === false) return;
-      if (a.current.lost()) { picture = new SlowPicture(); return; }
+      if (a.current.lost() || shownElsewhere(el)) { picture = new SlowPicture(); return; }
       const tick: Tick = { ms, nowMs: now, clock: el.currentTime, ready: el.readyState, seeking: el.seeking };
       const why = picture.tick(tick);
       const url = a.current.soundUrl;
@@ -64,7 +68,7 @@ export function useSlowVideo(args: Args) {
       // Paused, or another item or file, while the question was out.
       if (!live) return;
       logPlayback('video.slow', { why, ans: answer });
-      if (answer === 'none' || answer === 'gone') { picture = new SlowPicture(); return; }
+      if (answer === 'none' || answer === 'gone' || shownElsewhere(el)) { picture = new SlowPicture(); return; }
       a.current.onSlow(why);
     }, TICK_MS);
     return () => { live = false; clearInterval(timer); };
