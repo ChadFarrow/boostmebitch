@@ -14,6 +14,7 @@ import { displayImage, displayMedium, lacksMediumOrImage, useParentFeedsState } 
 import { useArtistFollows } from '@/lib/use-artist-follows';
 import { useListHandoff, type ShowOrigin } from '@/lib/use-list-handoff';
 import { useOnline } from '@/lib/use-online';
+import { ARTIST_PATH, artistHref, usePageStep } from '@/lib/page-step';
 import { crossSplitLabel, groupByMedium } from '@/components/lists/grouping';
 import { PhoneShort } from '@/components/phone-short';
 import { sortFavorites } from '@/components/lists/favorites';
@@ -191,19 +192,19 @@ function SavedOverview({ side }: { side: SavedSide }) {
   const artists = useMemo(() => {
     if (side !== 'music') return [];
     const seen = new Set<string>();
-    const out: { guid: string; title: string; podcast?: Podcast }[] = [];
+    const out: { guid: string; title: string; url?: string }[] = [];
     for (const f of feedRows) {
       if (savedSide(f.medium) !== 'music' || f.medium?.trim().toLowerCase() !== 'publisher') continue;
       const g = f.podcastGuid.toLowerCase();
       if (seen.has(g)) continue;
       seen.add(g);
-      out.push({ guid: f.podcastGuid, title: f.title || f.podcastGuid, podcast: f.id > 0 ? toPodcast(f) : undefined });
+      out.push({ guid: f.podcastGuid, title: f.title || f.podcastGuid, url: f.url });
     }
     for (const a of Object.values(follows)) {
       const g = a.feedGuid.toLowerCase();
       if (seen.has(g)) continue;
       seen.add(g);
-      out.push({ guid: a.feedGuid, title: a.title || 'Artist' });
+      out.push({ guid: a.feedGuid, title: a.title || 'Artist', url: a.feedUrl });
     }
     return out.sort((a, b) => a.title.localeCompare(b.title));
   }, [side, feedRows, follows]);
@@ -257,7 +258,7 @@ function SavedOverview({ side }: { side: SavedSide }) {
                 <SectionBody section={s} parents={parents} onOpenFeed={openFeed} onOpenItem={openItem} />
               </SavedSection>
             ))}
-            {artists.length > 0 && <ArtistChips artists={artists} onOpen={openFeed} />}
+            {artists.length > 0 && <ArtistChips artists={artists} />}
           </>
         )}
         {online && downloads}
@@ -561,10 +562,8 @@ function ItemRows({ rows, parents, onOpen, all }: {
   );
 }
 
-function ArtistChips({ artists, onOpen }: {
-  artists: { guid: string; title: string; podcast?: Podcast }[];
-  onOpen: (p: Podcast) => void;
-}) {
+function ArtistChips({ artists }: { artists: { guid: string; title: string; url?: string }[] }) {
+  const step = usePageStep(ORIGIN.music, ARTIST_PATH);
   const [all, setAll] = useState(false);
   const shown = all ? artists : artists.slice(0, CHIPS);
   const more = artists.length - shown.length;
@@ -577,15 +576,15 @@ function ArtistChips({ artists, onOpen }: {
       <ul className="flex flex-wrap gap-2">
         {shown.map((a) => (
           <li key={a.guid}>
-            {a.podcast ? (
-              <button type="button" className={chip} onClick={() => onOpen(a.podcast as Podcast)}>
+            {a.url ? (
+              <a href={artistHref(a.url)} onClick={(e) => step(e, artistHref(a.url!))} className={chip}>
                 <span aria-hidden className="text-nostr">♡</span>{a.title}
-              </button>
+              </a>
             ) : (
-              // A followed artist whose feed this device never resolved: the
-              // show page's own guid link opens it (clearing the selection
-              // first, or the page restores the last show instead), under the
-              // Music tab, where artists are (`DETAIL_PATHS`, lib/tabs.ts).
+              // A favorite nothing resolved an address for: the show page's own
+              // guid link looks it up (clearing the selection first, or the
+              // page restores the last show instead), under the Music tab,
+              // where artists are (`DETAIL_PATHS`, lib/tabs.ts).
               <Link href={`${DETAIL_PATHS.music}?podcast=${encodeURIComponent(a.guid)}`} onClick={clearShowSelection} className={chip}>
                 <span aria-hidden className="text-nostr">♡</span>{a.title}
               </Link>

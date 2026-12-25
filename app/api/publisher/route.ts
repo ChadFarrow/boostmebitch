@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { withErrorHandling, NO_STORE } from '@/lib/api-handler';
 import { rateLimit } from '@/lib/rate-limit';
-import { getPublisherAlbumUrls } from '@/lib/musicl-resolver';
+import { getPublisherAlbumUrls, getPublisherFace } from '@/lib/musicl-resolver';
 import { resolveFeedUrls } from '@/lib/feed-resolve';
 import type { Podcast } from '@/lib/types';
 
@@ -52,9 +52,19 @@ export async function GET(req: Request) {
       );
     }
     const albumUrls = listedUrls.slice(0, MAX_PUBLISHER_ALBUMS);
+    // The feed's own guid, name and picture (`guid`, `title`, `image`), from the document the
+    // line above just read (a cache hit, no second request).
+    const face = (await getPublisherFace(feedUrl)) ?? {};
+    // `face=1`: the name and the picture ONLY. No album is resolved, so it asks
+    // Podcast Index nothing: one feed read, shared by every follower's CDN copy.
+    // Music › Following asks it once per followed artist whose picture this
+    // device has never had.
+    if (searchParams.get('face') === '1') {
+      return NextResponse.json({ ...face, listed: albumUrls.length }, { headers: PUBLISHER_CACHE });
+    }
     // Read, and it genuinely lists nothing. Cacheable, because that is an answer.
     if (!albumUrls.length) {
-      return NextResponse.json({ feeds: [], listed: 0 }, { headers: PUBLISHER_CACHE });
+      return NextResponse.json({ ...face, feeds: [], listed: 0 }, { headers: PUBLISHER_CACHE });
     }
 
     // Podcast Index first, the feed's own RSS where PI holds nothing usable, a
@@ -97,7 +107,7 @@ export async function GET(req: Request) {
       );
     }
     return NextResponse.json(
-      { feeds, listed: albumUrls.length, couldNotAskPi },
+      { ...face, feeds, listed: albumUrls.length, couldNotAskPi },
       // A SHORT collection is not cacheable either, for the same reason the
       // unasked one is not: `feeds.length < listed` means children dropped out,
       // and freezing the survivors into a shared cache for five minutes (and
