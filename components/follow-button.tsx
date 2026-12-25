@@ -85,7 +85,7 @@ export function FollowButton({ pubkey, className = '' }: { pubkey: string; class
             follow,
             tooLarge: true,
           }
-          : { account, text: 'Follow failed — tap to retry.', follow, tooLarge: false },
+          : { account, text: `${follow ? 'Follow' : 'Unfollow'} failed — tap to retry.`, follow, tooLarge: false },
       );
     } finally {
       setBusy(false);

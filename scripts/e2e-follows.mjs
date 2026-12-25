@@ -180,6 +180,7 @@ async function world() {
     async tap(...finds) {
       for (const find of finds) if (!await until(`(() => { const el = ${find}; if (!el) return false; el.click(); return true; })()`, 8000)) throw new Error(`nothing to press: ${find}`);
     },
+    title: () => js(`${BTN}?.title ?? null`),
     /** The line under the button, or null. */
     said: () => js(`${BTN}?.nextElementSibling?.matches('span.basis-full') ? ${BTN}.nextElementSibling.textContent : null`),
     /** SHOTS_DIR=<dir>: the button and what is around it, at both widths. */
@@ -328,6 +329,7 @@ const cases = {
     w.signer.deny = true;
     await w.press();
     t.equal('no: retry', [await w.settled(), w.published().length], [RETRY, 0]);
+    t.equal('...and the words name a Follow', [await w.said(), await w.title()], Array(2).fill('Follow failed — tap to retry.'));
     w.signer.deny = false;
     w.signer.held = [];
     await w.press();
@@ -340,6 +342,9 @@ const cases = {
     t.equal('the old one is not published', [await w.settled(), w.published().length], [RETRY, 0]);
     await w.press();
     t.equal('retry builds on the newer one', [await w.settled(), names(w.on(w.one))], [FOLLOWING, sorted(people(4), S.pk)]);
+    w.signer.deny = true;
+    await w.press();
+    t.equal('no to an Unfollow: retry, and the words name an Unfollow', [await w.settled(), await w.said(), await w.title()], [RETRY, ...Array(2).fill('Unfollow failed — tap to retry.')]);
   }],
   j: ['no relay has a list', async (t, w) => {
     await w.open([w.one, w.two]);
