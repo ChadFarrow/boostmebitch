@@ -21,7 +21,7 @@
 // NO MONEY: the wallet is a WebLN stand-in that records each keysend and pays nothing.
 import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, STREAM_PENDING, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:4010');
@@ -409,7 +409,7 @@ if (section(6, 'The Android keeper neither holds the audio nor starts again')) {
 // ---------------------------------------------------------------------------
 if (section(7, 'Silence costs nothing')) {
   await openShow(SHOW, { ua: IPHONE, seed: { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln' } });
-  const total = () => js(`(() => { const l = JSON.parse(localStorage.getItem('bmb:stream_pending') ?? 'null'); return window.__paid.reduce((a, b) => a + b, 0) + (l ? Object.values(l.buckets).reduce((a, b) => a + b, 0) / 1000 : 0); })()`);
+  const total = () => js(`(() => { const l = ${STREAM_PENDING}; return window.__paid.reduce((a, b) => a + b, 0) + (l ? Object.values(l.buckets).reduce((a, b) => a + b, 0) / 1000 : 0); })()`);
   await playAt(0, 200);
   await wait(11000); // the ledger goes to disk every 10 s
   t.ok('streaming counts while it plays', (await total()) > 0, `${await total()} sats`);
@@ -423,7 +423,9 @@ if (section(7, 'Silence costs nothing')) {
   t.ok('…and what was counted is what was heard, at 10 sats a second', s1 <= (heard + 3) * 10, `${s1} sats for ${heard} s`);
   await resumeByPhone('webkit');
   t.ok('the call ends, the sound comes back', await untilSounds(8000), await log());
-  await wait(12000);
+  // The press sent what waited, and the next write comes 10 s after it.
+  await wait(6000);
+  await seconds(async () => (await total()) > s1, 12000);
   const heard2 = (await place()) - 200;
   const s2 = await total();
   t.ok('…and streaming counts again, only what is heard', s2 > s1 && s2 <= (heard2 + 3) * 10, `${s1} -> ${s2} sats for ${heard2} s`);
@@ -441,6 +443,8 @@ if (section(8, 'A video on an iPhone')) {
     t.ok('it plays on the <video>', await untilSounds(15000, VI), await log());
   };
   await openVideo();
+  // A phone that refuses to start the hidden <video> again (one that allows it: `e2e:bgvideo`, 9).
+  await js(`(${VI}.play = function () { return document.visibilityState === 'hidden' ? Promise.reject(new DOMException('no press', 'NotAllowedError')) : HTMLMediaElement.prototype.play.call(this); }, 1)`);
   // WebKit pauses a <video> that leaves the screen, and may do it before the page hears of it.
   await js(`(HTMLMediaElement.prototype.pause.call(${VI}), 1)`);
   await wait(100);

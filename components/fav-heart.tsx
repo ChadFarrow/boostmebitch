@@ -14,6 +14,7 @@ import { favoriteIdsFor, isPlaylistMedium, itemFavoriteMedium, targetWord, track
 import { cachedPodcastByGuid, warmPodcastCache } from '@/lib/podcast-meta';
 import { looksLikeFeedGuid } from '@/lib/nostr/favorites-list';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { followAt, sameFeedAddress } from '@/lib/new-music';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
 import { deviceFeedKey, deviceHeartKey, dropDeviceFavorite, setDeviceFavorite, useDeviceFavorite } from '@/lib/device-favorites';
 
@@ -80,6 +81,38 @@ function heartLabel(podcast: Pick<Podcast, 'medium'>): string {
   return w === 'SHOW' ? 'podcast' : w.toLowerCase();
 }
 
+/**
+ * What stands in the place of a heart when ANOTHER APP saved the entry
+ * (`carried`, lib/types.ts): it is a favorite, and there is nothing to press.
+ *
+ * **NO CONTROL, at any size, and that is the privacy rule** (docs/nostr.md): the
+ * entry can be a private one, and this app may not decide where it goes. The
+ * same answer /favorites and `<ArtistFollowButton>` give. `HeartButton` picks it,
+ * so every heart has it. No box round it at any size: a box is what the buttons
+ * beside it have. On a phone the 'sm' chip is the ♥ alone, as the heart is.
+ */
+function ElsewhereMark({ size, word }: { size: Size; word?: string }) {
+  const says = `${word ? `${word.toLowerCase()} ` : ''}in favorites`;
+  const box = {
+    tile: 'flex-col gap-1 h-[52px] w-full px-1 text-[11px] text-center',
+    quiet: 'gap-1 px-1 text-xs min-h-11 sm:min-h-6',
+    md: 'gap-1.5 px-2 py-2 text-xs',
+    sm: 'gap-1.5 px-1 text-xs min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0',
+  }[size];
+  return (
+    <span
+      role="img"
+      data-fav-elsewhere
+      aria-label={`${says}, saved in another app`}
+      title="In your favorites, saved in another app. Change it there."
+      className={`inline-flex items-center justify-center flex-shrink-0 font-mono uppercase tracking-wider leading-none text-nostr ${box}`}
+    >
+      <span className="text-base leading-none">♥</span>
+      <span className={size === 'sm' ? 'hidden sm:inline' : undefined}>{says}</span>
+    </span>
+  );
+}
+
 function HeartButton({
   isFav,
   size,
@@ -88,6 +121,7 @@ function HeartButton({
   label,
   word,
   deviceOnly = false,
+  elsewhere = false,
 }: {
   isFav: boolean;
   size: Size;
@@ -100,7 +134,10 @@ function HeartButton({
    *  (`bmb:devfavs`): the title says so instead of claiming a sync. See
    *  `DeviceFavHeart`. */
   deviceOnly?: boolean;
+  /** Another app's entry (`carried`): said, never offered as a control. */
+  elsewhere?: boolean;
 }) {
+  if (elsewhere) return <ElsewhereMark size={size} word={word} />;
   return (
     <button
       onClick={onToggle}
@@ -239,6 +276,7 @@ function favoriteFrom(podcast: Podcast, guid: string, addedAt: number): Favorite
 function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: Size; nameTarget: boolean }) {
   const guid = podcast.podcastGuid!;
   const isFav = useApp((s) => !!s.favorites[guid]);
+  const elsewhere = useApp((s) => !!s.favorites[guid]?.carried);
   const addFavorite = useApp((s) => s.addFavorite);
   const removeFavorite = useApp((s) => s.removeFavorite);
   const identity = useApp((s) => s.identity);
@@ -295,6 +333,7 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
       onToggle={toggle}
       label={heartLabel(podcast)}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
+      elsewhere={elsewhere}
     />
   );
 }
@@ -367,13 +406,14 @@ function DeviceFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size:
       onToggle={toggle}
       label={real ? 'playlist' : 'playlist on this device'}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
+      elsewhere={!!real?.carried}
     />
   );
 }
 
 /**
- * ♡ ARTIST — follow the album's artist (its publisher feed) for NEW MUSIC on
- * /favorites. **A Boost Me Bitch follow, on this device only — never a
+ * ♡ ARTIST — follow the album's artist (its publisher feed) for Music ›
+ * Following. **A Boost Me Bitch follow, on this device only — never a
  * favorite** (the owner's choice, 2026-11-15, until cross-app artist
  * favorites are decided): it writes `bmb:artists:<npub>` and nothing reaches
  * Nostr, so an artist feed Podcast Index does not hold (every Wavlake artist,
@@ -381,10 +421,15 @@ function DeviceFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size:
  * on the shared kind:10333 list. That is also why it needs no Podcast Index
  * lookup: it stores the feed URL the album names.
  *
+ * **The artist is that ADDRESS, never the guid the album names beside it**
+ * (`followAt`, `withArtistFollow`). A guid here is the album's word about
+ * another feed: a wrong or copied one lit this chip for an artist the reader
+ * does not follow, and two presses put that artist in place of the real one.
+ *
  * Same chip as `<FavHeart>` (`heartClasses`, the fixed glyph box), so the
  * album page's two hearts look alike; the title and label say where it goes.
  * An artist already in the reader's FAVORITES (a publisher feed hearted from
- * search) is shown as a stamp instead: NEW MUSIC already follows it, and this
+ * search) is shown as a stamp instead: Music › Following has it already, and this
  * chip must not remove a shared favorite.
  */
 export function ArtistFollowChip({
@@ -398,18 +443,22 @@ export function ArtistFollowChip({
 }) {
   const npub = useApp((s) => s.identity?.npub ?? null);
   const inFavorites = useApp((s) =>
-    Object.values(s.favorites).some(
-      (f) => f.podcastGuid?.toLowerCase() === feedGuid.toLowerCase() && f.medium?.toLowerCase() === 'publisher',
-    ),
+    // By the address too, once this device knows it. The guid alone is the album's word.
+    Object.values(s.favorites).some((f) => f.medium?.toLowerCase() === 'publisher'
+      && (f.url ? sameFeedAddress(f.url, feedUrl) : f.podcastGuid?.toLowerCase() === feedGuid.toLowerCase())),
   );
   const follows = useArtistFollows(npub);
   const [unsaved, setUnsaved] = useState(false);
-  const following = !!follows[feedGuid];
+  const own = followAt(follows, feedUrl);
+  const following = !!own;
+  // The key the follow had, so a slip and a second press put the same one back:
+  // what Music › Following has seen of an artist is kept under it.
+  const [had, setHad] = useState<string>();
   const who = artistName || 'this artist';
 
   if (inFavorites) {
     return (
-      <span className="stamp text-nostr border-nostr/60" title={`${who} is in your favorites. NEW MUSIC follows it.`}>
+      <span className="stamp text-nostr border-nostr/60" title={`${who} is in your favorites. Music › Following shows the new albums.`}>
         ♥ ARTIST IN FAVORITES
       </span>
     );
@@ -421,14 +470,15 @@ export function ArtistFollowChip({
         onClick={(e) => {
           e.stopPropagation();
           e.preventDefault();
-          setUnsaved(!setArtistFollow(npub, { feedGuid, feedUrl, title: artistName }, !following));
+          if (own) setHad(own.feedGuid);
+          setUnsaved(!setArtistFollow(npub, { feedGuid: had, feedUrl, title: artistName }, !own));
         }}
         aria-pressed={following}
         aria-label={following ? `Stop following ${who}` : `Follow ${who} for new music`}
         title={
           following
-            ? 'Stop following. New albums from this artist show under NEW MUSIC on Favorites.'
-            : `Follow for NEW MUSIC on Favorites. Kept in ${BRAND.displayName} on this device; not added to your shared favorites.`
+            ? 'Stop following. New albums from this artist show on Music › Following.'
+            : `Follow for new albums on Music › Following. Kept in ${BRAND.displayName} on this device; not added to your shared favorites.`
         }
         className={heartClasses(following, 'sm')}
       >
@@ -470,6 +520,7 @@ export function FavEpisodeRowHeart({
   size?: Size;
 }) {
   const isFav = useApp((s) => !!favorite.itemGuid && !!s.favoriteEpisodes[favorite.itemGuid]);
+  const elsewhere = useApp((s) => !!s.favoriteEpisodes[favorite.itemGuid]?.carried);
   const addFavoriteEpisode = useApp((s) => s.addFavoriteEpisode);
   const removeFavoriteEpisode = useApp((s) => s.removeFavoriteEpisode);
   const identity = useApp((s) => s.identity);
@@ -484,7 +535,7 @@ export function FavEpisodeRowHeart({
   }
 
   return (
-    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label="episode" />
+    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label="episode" elsewhere={elsewhere} />
   );
 }
 
@@ -512,6 +563,7 @@ export function FavFeedRowHeart({
   size?: Size;
 }) {
   const isFav = useApp((s) => !!favorite.podcastGuid && !!s.favorites[favorite.podcastGuid]);
+  const elsewhere = useApp((s) => !!s.favorites[favorite.podcastGuid]?.carried);
   const addFavorite = useApp((s) => s.addFavorite);
   const removeFavorite = useApp((s) => s.removeFavorite);
   const identity = useApp((s) => s.identity);
@@ -528,7 +580,7 @@ export function FavFeedRowHeart({
   }
 
   return (
-    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label={heartLabel(favorite)} />
+    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label={heartLabel(favorite)} elsewhere={elsewhere} />
   );
 }
 
@@ -626,6 +678,7 @@ export function FavEpisodeHeart({
    */
   const containerIsParent = !!ids?.containerIsParent;
   const isFav = useEpisodeFavorited(episode);
+  const elsewhere = useApp((s) => !!itemGuid && !!s.favoriteEpisodes[itemGuid]?.carried);
   const addFavoriteEpisode = useApp((s) => s.addFavoriteEpisode);
   const removeFavoriteEpisode = useApp((s) => s.removeFavoriteEpisode);
   const identity = useApp((s) => s.identity);
@@ -696,6 +749,7 @@ export function FavEpisodeHeart({
       onToggle={toggle}
       label="episode"
       word={nameTarget ? targetWord('item', podcast) : undefined}
+      elsewhere={elsewhere}
     />
   );
 }
@@ -770,6 +824,7 @@ export function FavTrackHeart({
       ? undefined
       : split.parentFeedGuid ?? split.remoteItem?.feedGuid;
   const isFav = useApp((s) => !!itemGuid && !!s.favoriteEpisodes[itemGuid]);
+  const elsewhere = useApp((s) => !!itemGuid && !!s.favoriteEpisodes[itemGuid]?.carried);
   const addFavoriteEpisode = useApp((s) => s.addFavoriteEpisode);
   const removeFavoriteEpisode = useApp((s) => s.removeFavoriteEpisode);
   const identity = useApp((s) => s.identity);
@@ -815,6 +870,7 @@ export function FavTrackHeart({
       // one heart per row, so FAVORITE is unambiguous on screen and
       // `nameTarget` is for clusters where two hearts sit side by side.
       label={split.title ? `track ${split.title}` : 'track'}
+      elsewhere={elsewhere}
     />
   );
 }

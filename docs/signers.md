@@ -463,12 +463,17 @@ place a brand *string* may come from — a runtime origin is not one.
 agree. A signer with no icon falls back to initials in a coloured circle, which
 is what ours had been showing.
 
-### The pairing relays — both must be up, and a test asks the real ones
+### The pairing relays — a dead one stays out of the code, and a test asks the real ones
 
 **`NOSTRCONNECT_RELAYS` (`lib/nostr/bunker.ts`) is `wss://offchain.pub` + `wss://relay.powr.build` since 2026-11-20.** Every `nostrconnect://` pairing writes them into its URI — Sign in with Clave, Primal and Show a QR code alike — and the signer acks on them. **Clave connects to every relay in the URI before it acks**, so a relay that is down delays the ack, and on an iPhone the switch back suspends Clave before it is sent. `relay.nsec.app` failed that way in September and `relay.nostrconnect.com` in November (8 of 9 connections refused, HTTP 500), the evening the owner's first Clave sign-in in the iOS app hung after the approval. The history and the two rules for this list (no host shared with `DEFAULT_RELAYS`; two to three relays) are in the comment above the constant.
 
 - **`relay.powr.build` replays a missed ack.** It keeps kind:24133 and serves it to a fresh subscription for at least 60 s — to a `since` filter or one with no limit, never to `limit: 0` (measured 2026-11-20). nostr-tools 2.19.4's pairing filter carries no limit, so the re-subscribe on the way back from the signer can recover an ack that landed while the page was suspended. The `2.19.4` pin protects that too.
 - **`npm run e2e:pairing` GETs the NIP-11 page of each shipped relay, and signs in through a local stand-in of each.** It reads the URI off the QR screen, then a stand-in signer acks and answers on EACH address alone; the app must sign in through each. A dead relay fails the GET, so run it before reading "Clave is slow" as a bug in this code. **It no longer proves that a relay takes kind:24133**: until 2026-12-19 it sent its events through the real ones, and no test may do that now (docs/testing.md).
+- **A relay that does not answer is left out of the URI** (2026-12-24, #1042: offchain.pub was away for part of an evening, and it is the relay after two others that died the same way). `nostrConnectReady` connects to both relays before a NEW pairing gets its URI, and `relaysThatAnswer` (`lib/nostr/relay-reach.ts`) picks the ones to name.
+  - **Clave's own relay always stays**: Clave cannot complete a pairing without it, so with `relay.powr.build` down its 10 s wait is still there. The other relay is left out only when it failed, or was still silent 1 s after `relay.powr.build` answered, or at 3 s in all (`relay.powr.build` itself took 1.3 to 2.5 s on 2026-12-24). With no answer from `relay.powr.build` in 3 s (a phone with no network) both stay.
+  - **The connects are the pairing's own sockets, not a probe.** `startNostrConnect` takes the warmed pool. A probe beside the pairing would be the second socket to each host, which WebKit 302561 can refuse.
+  - **What it costs:** the iPhone's Clave row and the QR code wait for the other relay to connect, a few hundred ms on a good network and 3 s at most. A session paired without the other relay has one relay for its life.
+  - A tap that launches Amber does not wait, and names what is known by then.
 - **Existing sessions keep the relays they paired on.** A stored `bunker://` pointer carries its URI's relays, so a session paired over `relay.nostrconnect.com` still has `relay.powr.build`, and runs on that.
 
 ### Coming back from the signer must never re-launch it — measured on a real iPhone
@@ -1576,10 +1581,11 @@ every cause was found by rebuilding Clave's side in a stub — and the one numbe
 the stub cannot give is how long Clave's notification extension really takes
 while Amber holds the same key. That number decides `NIP46_ERROR_GRACE_MS`.
 Since 2026-11-29 the playback log (`lib/playback-log.ts`, the ring the bug
-report prints, docs/ui.md) carries seven signer lines:
+report prints, docs/ui.md) carries these signer lines:
 
 | Line | Written by | Means |
 |---|---|---|
+| `signer.pair via=link\|code res= rel= up= ms=` | `logPair` (bunker.ts) | a NEW sign-in ended: from the signer's link (paste, scan) or from this app's code. `rel` relays named, `up` of them connected at the end; `norelay` = no relay took the request (#1042, which carried no line at all). `via=code res=timeout` alone is not a failed sign-in: the iPhone's sheet prepares a code when it opens, and this is what one that stood open for two minutes leaves |
 | `signer.connect via= res= ms=` | `runBunkerRestore` (auth.ts) | a restore with no live link built one |
 | `signer.reconnect via= res= ms=` | the same | a restore found the live link deaf to its ping and rebuilt it |
 | `signer.timeout m= ping=pong\|dead` | `runBunkerCall` (bunker.ts) | a session call gave up; `pong` = the signer is there and held the request past its budget |
@@ -1707,9 +1713,14 @@ not.
 4. **Nothing is trimmed to fit.** A kind:3 is the user's whole follow list;
    dropping entries to get under the cap would publish a list they never asked
    for, to a replaceable event with no history, on every device they own.
-5. **`<FollowButton>` says so on screen**, with the count, and stops offering
-   `↻ retry` for the one failure a retry cannot clear. A `title` carried it
+5. **`<FollowButton>` says so on screen**, with the count, and does not offer
+   `↻ retry` for the one failure an immediate retry cannot clear. A `title` carried it
    before and a hover tooltip is not reachable on the phone the report came from.
+6. **The limit is measured on the list just read, and the button stays pressable**
+   (2026-12-25, `e2e:follows` h). A press reads the follow list again (docs/nostr.md,
+   "Follows"), so a list made shorter in another app works at the next tap, with no
+   reload. Until then the count was the one of the page load, and the button was
+   disabled after the error. A tap on a list that is still too long asks the signer nothing.
 
 **The limit is the spec's, so the remedy is not in this app.** Other clients that
 can change a list that size either hold the key themselves or speak something
@@ -1930,6 +1941,15 @@ Two guards, both needed: `hasSpark()` before the SDK init, and **`sparkSeedIsAct
 
 **Two callers write a user's kind:0, and both go through `publishProfile` (`lib/nostr/profile.ts`)** — this one, and `<ProfileEditor>` (`components/profile-editor.tsx`). They share that function so the relay union and the post-publish cache reseed can't drift apart; what they must NOT share is the merge. Onboarding publishes a generated profile outright, which is safe by construction — a key generated seconds ago can't already have a kind:0 to preserve. The editor is the opposite case and carries the two rules below.
 
+### A relay that is down: say which (`lib/nostr/relay-reach.ts`)
+
+#1042 (Chad, 2026-12-24): he scanned his Bunker46's code and the sheet said "bunker connect failed". The link had one relay, `offchain.pub`, and it was down.
+
+- **Why the words said nothing.** nostr-tools publishes the first request with `Promise.any`, so a link whose relays all fail rejects with an `AggregateError`. In WebKit that error's `message` is EMPTY (JavaScriptCore passes `String()`), and `getErrorMessage` fell back. V8 writes "All promises were rejected", so no Chrome test shows the fault as the phone did; `e2e:bunkerrelays` empties the message to match.
+- **`noRelayText` names them**, from `AggregateError.errors`: the relays that gave no answer, and apart from them the ones that refused. Hosts only (a path or a query can hold a token), three at most, never a relay's own words.
+- **Every other failure keeps its text**: a signer's refusal, a time-out.
+- **One dead relay among others costs a pasted link nothing**: `Promise.any` goes on with the first relay that takes the request.
+
 ### Scan a bunker:// link (`components/nostr-auth/bunker-scanner.tsx`)
 
 Chad, 2026-12-24: Bunker46 on his Start9 shows its `bunker://` link as text and as a QR code on the computer, and *"Boost Me Bitch doesn't have the option to scan a bunker URL"*. The *Bunker URI* screen now has **Scan** beside Paste. It opens the camera inside the sheet, reads the code and connects.
@@ -1938,7 +1958,7 @@ Chad, 2026-12-24: Bunker46 on his Start9 shows its `bunker://` link as text and 
 
 - **Phones and tablets only** (`canScan`: not `desktop`; Chad: *"that's not a desktop feature we need"*). Not in the iOS shell of #629 either: its `Info.plist` has no `NSCameraUsageDescription`, and iOS ends an app that asks for the camera without one. Add that text there first, then drop `!nativeIos`.
 - **A scan is a paste that nobody typed.** `connectLink` puts the link in the field and calls `onPasteSubmit`, for the clipboard and the camera alike, so the auth URL, the timeouts, the errors and the retry with the same client key are one code path.
-- **It takes less than a paste does.** `scannedBunkerLink` (`lib/nostr/bunker-scan.ts`, `check:bunkerscan`) wants `bunker://` and 64 hex characters. A paste may also be `name@example.com`, which sends the name to `example.com`; a camera reads what is in front of it, a business card too. **No message repeats a code**, and nothing logs, stores or sends one: a good code holds a one-time secret and a wrong one can be an nsec.
+- **It takes less than a paste does.** `scannedBunkerLink` (`lib/nostr/bunker-scan.ts`, `check:bunkerscan`) wants `bunker://` and 64 hex characters. A paste may also be `name@example.com`, which sends the name to `example.com`; a camera reads what is in front of it, a business card too. **No message repeats a code**, and nothing logs, stores or sends a wrong one: a good code holds a one-time secret and a wrong one can be an nsec.
 - **One code, one attempt.** The code stays in view, ten frames a second, and a bunker link works once: a second `connect` gets "used secret" and can win the race against the first. `stop()` runs before `onLink`, in the same tick. (A person who leaves the tab during a connect and comes back tries the same link again, with the same client key, as after a paste.)
 - **Mounted is on, unmounted is off.** `<Camera>` exists only while `scanning` is true, and its cleanup stops the track, so Back, ×, Cancel and a sign-in by another path need no code of their own. A page that goes to the background ends the scan, and says so. Two exceptions, both on purpose: a permission prompt can hide the page, so nothing ends before the camera runs; and the picture chooser hides it too, so `<BunkerScanner>` itself stays mounted with its `<input>`.
 - **The line under the camera is old once a connect starts**, from either door: the paste field is the way on from a refused camera, and *"No camera access"* came back under the error of the link that was pasted.

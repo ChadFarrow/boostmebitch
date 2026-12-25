@@ -12,7 +12,7 @@
 // brand. A blank value counts as unset.
 //
 // EVERY OTHER server request reads `BRAND.userAgent` directly and takes no
-// override: art, audio, audio-probe, the OG banner, the playlist art check,
+// override: art, audio, audio-probe, video-sound, the OG banner, the playlist art check,
 // GIPHY, BoostBox, stamp-address, the podping viewer, the read index, the
 // GitHub calls and the podping pusher; `lib/community/pi-notify.ts` sends
 // `BRANDS.buddy.userAgent`, the FEED's brand. They sent Node's default `node`
