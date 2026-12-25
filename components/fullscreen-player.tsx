@@ -1522,8 +1522,8 @@ export function FullscreenPlayer({
               ⚠ {audioErr}
             </div>
           )}
-          {/* Our own video controls. Chrome and Firefox paint their own PiP
-              control on hover in this same corner, which is why `pipAvailable`
+          {/* Our own video controls. Desktop Chrome and Firefox paint their own
+              PiP control on hover in this same corner, which is why `pipAvailable`
               is the stage-specific test (see pipNeedsOwnButton) rather than
               plain PiP support. */}
           <div className="absolute top-2 right-2 z-10 flex items-center gap-2">

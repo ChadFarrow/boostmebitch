@@ -393,6 +393,10 @@ await seed({ 'bmb:favorites:guest': FAVS([P1, P2]) }, { clear: false });
 await openFollowing();
 t.ok('an artist followed since, inside the hourly pause: only "from the ones checked"',
   await until(`/Nothing new from the ones checked\\./.test(document.querySelector('main').innerText)`, 8000), await text());
+await seed({ 'bmb:favorites:guest': FAVS([P2, FAV_ALBUM]), 'bmb:newmarks:guest': JSON.stringify({ checkedAt: Date.now(), marks: {}, rows: [] }) }, { clear: false });
+await openFollowing();
+t.ok('an album saved since, inside the pause: the same',
+  await until(`/Nothing new from the ones checked\\./.test(document.querySelector('main').innerText)`, 8000), await text());
 }
 
 if (runs(2)) {

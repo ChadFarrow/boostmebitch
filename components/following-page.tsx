@@ -183,10 +183,12 @@ function useChecks(npub: string | null, online: boolean) {
   useEffect(() => {
     if (!artistKey || hydrating || !online) return;
     const t = setTimeout(() => {
-      void runNewMusicCheck(npub, false).then(() =>
-        fillArtistFaces(npub, newMusicArtists(
-          favoriteArtists(useApp.getState().favorites), storage.artistFollows.get(npub),
-        )));
+      void runNewMusicCheck(npub, false).then(() => {
+        const { identity, favorites: latest } = useApp.getState();
+        // The store may hold another account by now.
+        if ((identity?.npub ?? null) !== npub) return;
+        void fillArtistFaces(npub, newMusicArtists(favoriteArtists(latest), storage.artistFollows.get(npub)));
+      });
     }, SETTLE_MS);
     return () => clearTimeout(t);
   }, [artistKey, hydrating, online, npub]);
@@ -372,7 +374,7 @@ function ArtistStrip({ artists }: { artists: (FollowedArtist & { fresh: boolean 
           : '-mx-4 flex gap-3 overflow-x-auto overscroll-x-contain px-4 pb-1 pt-1 [scrollbar-width:none] lg:mx-0 lg:gap-4 lg:px-0 lg:[scrollbar-width:thin]'}
       >
         {artists.map((a) => (
-          <li key={a.podcastGuid} className={few ? 'min-w-0 max-[359px]:w-[72px] max-[359px]:flex-shrink-0 lg:w-24' : 'w-[72px] flex-shrink-0 lg:w-24'}>
+          <li key={a.podcastGuid} className={few ? 'min-w-0 max-[359px]:w-[4.5rem] max-[359px]:flex-shrink-0 lg:w-24' : 'w-[4.5rem] flex-shrink-0 lg:w-24'}>
             <ArtistLink artist={a} step={step} className="block active:opacity-70">
               <span className="relative block">
                 <PodcastCover
