@@ -157,8 +157,8 @@ export function PodcastsPage() {
       // The switch's word, as on Music › Following (UI review, 2026-12-08;
       // "For you" until 2026-12-14).
       title="following"
-      intro="New episodes from the shows you favorited. Kept on this device."
-      phone="New episodes of your saved shows."
+      intro="New and earlier episodes of the shows you follow. Kept on this device."
+      phone="Episodes of the shows you follow."
       empty={<><NothingToAsk how={PODCASTS_HOW} />{top}</>}
       state={state}
     >
