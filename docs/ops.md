@@ -733,9 +733,10 @@ stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
   `CLAUDE.md`.
 - **`NEXT_PUBLIC_ALPHA=1`** (`lib/beta.ts`, `SITE_STAGE`) marks the build as
   `NEXT_PUBLIC_BETA=1` marks beta: an `ALPHA` tag, `noindex`, and
-  `alpha.boostmebitch.com` as the bug report's `site`. It is set on the
-  `boostmebitch` project, Preview, **scoped to the branch `alpha` only**, and it
-  must exist before an `alpha` build: Next inlines it. `BETA_EXPECT=alpha npm run
+  `alpha.boostmebitch.com` as the bug report's `site`. It also turns on the repair of
+  old favorites copies (`docs/nostr.md`, "An older copy on a relay"), alpha only. The flag
+  is set on the `boostmebitch` project, Preview, **scoped to the branch `alpha` only**, and
+  it must exist before an `alpha` build: Next inlines it. `BETA_EXPECT=alpha npm run
   e2e:beta` checks a build.
 - **Alpha shows every screen `www` has (Chad, 2026-12-08: "add all the UI
   items to the site so I can see them. I don't really need that to work right
