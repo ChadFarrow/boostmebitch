@@ -7,7 +7,7 @@ import {
   followsSnapshot,
   ensureFollowsLoaded,
   resetFollows,
-  toggleFollow,
+  setFollow,
   type FollowsSnapshot,
 } from '@/lib/nostr/follows';
 
@@ -27,19 +27,19 @@ export function useFollows(): FollowsSnapshot {
 
 // Inline Follow / Following toggle for a Nostr author. Hidden when signed out or
 // on the viewer's own note (can't follow yourself). Disabled until the follow
-// list loads (so a toggle never publishes from an unfetched list); a failed
+// list loads (so a press never publishes from an unfetched list); a failed
 // publish flips to a retry state.
 export function FollowButton({ pubkey, className = '' }: { pubkey: string; className?: string }) {
   const identity = useApp((s) => s.identity);
   const { following, ok, loading } = useFollows();
   const [busy, setBusy] = useState(false);
-  // NOT A BOOLEAN, and the reason is the one failure a retry cannot clear. A
-  // follow list past NIP-46's request ceiling can never be signed by a remote
-  // signer — no reconnect, no re-pairing and no number of taps changes it — so
-  // `↻ retry` there is an instruction that cannot be carried out, offered in
-  // place of the one fact the user needs. `terminal` is what stops the button
-  // asking for a tap it knows will fail. See lib/nostr/nip46-errors.ts.
-  const [failure, setFailure] = useState<{ text: string; terminal: boolean } | null>(null);
+  // NOT A BOOLEAN. `follow` is what the person pressed: a retry repeats THAT press, also
+  // when the list on screen changed meanwhile. `tooLarge` is the one failure that an
+  // immediate retry cannot clear: a follow list past NIP-46's request ceiling can never be
+  // signed by a remote signer, so the button does not say `↻ retry` for it. It stays
+  // pressable, because each press reads the list again and another app may have made it
+  // shorter. The signer is not asked for one that does not fit. See lib/nostr/nip46-errors.ts.
+  const [failure, setFailure] = useState<{ text: string; follow: boolean; tooLarge: boolean } | null>(null);
 
   if (!identity || identity.pubkey === pubkey) return null;
 
@@ -47,13 +47,12 @@ export function FollowButton({ pubkey, className = '' }: { pubkey: string; class
   // The list fetch itself failed (degraded relays) — distinct from a failed
   // toggle. Offer retry rather than sitting disabled on a misleading "loading".
   const fetchFailed = !ok && !loading;
-  const retry = (failure !== null && !failure.terminal) || fetchFailed;
-  const stuck = failure?.terminal === true;
+  const retry = (failure !== null && !failure.tooLarge) || fetchFailed;
 
   async function onClick(e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
-    if (busy || loading || stuck) return;
+    if (busy || loading) return;
     if (fetchFailed) {
       // Re-run the one-time load (loadedFor is null after a degraded fetch, so
       // this actually re-queries instead of no-oping).
@@ -61,25 +60,27 @@ export function FollowButton({ pubkey, className = '' }: { pubkey: string; class
       return;
     }
     if (!ok) return;
+    const follow = failure && !failure.tooLarge ? failure.follow : !on;
     setBusy(true);
     setFailure(null);
     try {
-      await toggleFollow(identity!, pubkey);
+      await setFollow(identity!, pubkey, follow);
     } catch (e2) {
       setFailure(
         bunkerRequestTooLarge(e2)
           ? {
             // THE COUNT IS IN IT because the limit is a count, and the number
             // the user can see elsewhere is the only way to tell this apart
-            // from the vague failures that do deserve a retry. The remedy named
-            // is the honest one: nothing on this device can make a 65,535-byte
-            // NIP-46 request fit.
-            text: `Your follow list (${following.size} accounts) is too large for a remote signer`
+            // from the vague failures that do deserve a retry. It is the count of
+            // the list this press just read. The remedy named is the honest one:
+            // nothing on this device can make a 65,535-byte NIP-46 request fit.
+            text: `Your follow list (${followsSnapshot().following.size} accounts) is too large for a remote signer`
               + ' to sign — one NIP-46 request holds at most 64 KB. Change who you follow in an'
-              + ' app that holds your key itself.',
-            terminal: true,
+              + ' app that holds your key itself, then tap again.',
+            follow,
+            tooLarge: true,
           }
-          : { text: 'Follow failed — tap to retry.', terminal: false },
+          : { text: 'Follow failed — tap to retry.', follow, tooLarge: false },
       );
     } finally {
       setBusy(false);
@@ -91,7 +92,7 @@ export function FollowButton({ pubkey, className = '' }: { pubkey: string; class
       <button
         type="button"
         onClick={onClick}
-        disabled={busy || loading || stuck}
+        disabled={busy || loading}
         aria-pressed={on}
         className={`npub-follow-btn${on ? ' is-following' : ''} ${className}`}
         title={

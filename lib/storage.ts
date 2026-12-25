@@ -187,7 +187,7 @@ const KEYS = {
   walletBalancePrefix: 'bmb:wallet_balance', // last-known balance + rail per npub, used to paint the header chip instantly while the SDK / NWC client reconnects on page load
   nwcBackupOwedPrefix: 'bmb:nwc_backup_owed', // per-npub '1' while a Disconnect still owes the tombstone of this account's NWC backup: the local connection is gone, the backup on Nostr is not (no signer, or the delete failed). Stops every automatic restore of that backup until the delete lands or the user restores it by hand. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
-  followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set (hex[]) — a nuke-guard signal, see lib/nostr/follows.ts
+  followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set ({ at, hexes }) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
   listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, '0' once it pressed "ask me again instead". Either lets or stops the two hydrators decrypting those two coordinates on load. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "never chosen", and the signer kind then decides (`listDecryptOnLoadOk`): a NIP-46 bunker opens them, Amber does not. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently undoes a choice the user made, which reads as the setting not sticking.
   favPrivatePlainPrefix: 'bmb:fav_private_plain', // + ':<npub>' — `{ content, plaintext }`: the private half of this account's kind:10333 as this device last opened or wrote it. Reused only for a `content` byte-identical to the one on the wire, so an unchanged list asks the signer nothing on the next load. A CACHE: evicting it costs one decrypt, so it is in EVICTABLE_PREFIXES.
@@ -1480,23 +1480,24 @@ export const storage = {
   },
 
   /**
-   * Per-npub last-known-good follow set (hex pubkeys) — a nuke-guard signal for
-   * kind:3, NOT used for rendering. Written only from a REAL kind:3 (never a
-   * possibly-false-empty fetch), so a non-empty value here that contradicts a
-   * live empty read is strong evidence of a transient false-empty; toggleFollow
-   * then refuses to publish onto it rather than overwrite the real list.
+   * Per-npub last-known-good follow set (hex pubkeys) and the `created_at` of its
+   * event — a nuke-guard signal for kind:3, NOT used for rendering. Written only
+   * from a REAL kind:3 (never a possibly-false-empty fetch), so a value here that
+   * contradicts a live empty or OLDER read is strong evidence that the relay with
+   * the real list did not answer; setFollow then refuses to publish over it.
    */
   follows: {
-    get: (npub: string | null | undefined): string[] | null => {
+    get: (npub: string | null | undefined): { at: number; hexes: string[] } | null => {
       const raw = safeGet(identityKey(KEYS.followsPrefix, npub));
       if (!raw) return null;
       try {
-        const arr = JSON.parse(raw);
-        return Array.isArray(arr) ? (arr as string[]) : null;
+        const v = JSON.parse(raw);
+        if (Array.isArray(v)) return { at: 0, hexes: v }; // saved before 2026-12-25, with no date
+        return Array.isArray(v?.hexes) && Number.isFinite(v.at) ? v : null;
       } catch { return null; }
     },
-    set: (npub: string | null | undefined, hexes: string[]) =>
-      safeSet(identityKey(KEYS.followsPrefix, npub), JSON.stringify(hexes)),
+    set: (npub: string | null | undefined, v: { at: number; hexes: string[] }) =>
+      safeSet(identityKey(KEYS.followsPrefix, npub), JSON.stringify(v)),
     clear: (npub: string | null | undefined) =>
       safeRemove(identityKey(KEYS.followsPrefix, npub)),
   },

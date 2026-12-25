@@ -2,9 +2,11 @@
 import { nip19, type Event } from 'nostr-tools';
 import type { NostrIdentity } from './auth';
 import { DEFAULT_RELAYS, PROFILE_RELAYS, resolvePublishRelays, sanitizeRelays } from './relays';
-import { collectEventsByAuthors } from './event-queries';
-import { withPool, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS } from './pool';
+import { collectEventsByAuthors, collectEventsDetailed } from './event-queries';
+import { withPool, FEED_QUERY_MAX_WAIT_MS, FEED_QUIET_MS, QUERY_MAX_WAIT_MS } from './pool';
 import { signAndPublish, assertPublished } from './publish';
+import { mayWriteMutes } from './mute-state';
+import { supersedes } from './read-trust';
 import { storage } from '../storage';
 
 // NIP-02 kind:3 contact-list ("follow list") read/write. The rest of the app
@@ -12,8 +14,7 @@ import { storage } from '../storage';
 // canonical follow list stays behind one careful surface.
 
 export interface FollowListState {
-  /** The latest kind:3 we found, or null when the user genuinely has none.
-   *  Passed back into publishFollow so a republish preserves its content/tags. */
+  /** The latest kind:3 we found, or null when the user genuinely has none. */
   event: Event | null;
   /** Hex pubkeys the user follows. */
   following: Set<string>;
@@ -30,15 +31,25 @@ function followingFromTags(tags: string[][]): Set<string> {
   return out;
 }
 
-/** Fetch the user's kind:3 from a broad relay union (their write relays ∪
- *  defaults ∪ profile relays), so a list living only on an outbox relay isn't
- *  missed — the same union rationale as the Spark backup restore. */
+/** Where a kind:3 is read: a broad relay union (their write relays ∪ defaults ∪
+ *  profile relays), so a list living only on an outbox relay isn't missed — the
+ *  same union rationale as the Spark backup restore. */
+const followRelays = (identity: NostrIdentity): string[] => sanitizeRelays([
+  ...resolvePublishRelays(identity),
+  ...DEFAULT_RELAYS,
+  ...PROFILE_RELAYS,
+]).slice(0, 20);
+
+/** This device's record of the newest kind:3 it saw. An older one never replaces it. */
+function rememberFollows(npub: string, event: Event): void {
+  if (event.created_at < (storage.follows.get(npub)?.at ?? 0)) return;
+  storage.follows.set(npub, { at: event.created_at, hexes: [...followingFromTags(event.tags)] });
+}
+
+/** Fetch the user's kind:3 TO SHOW IT. It stops at the first list that arrives, so a
+ *  slow relay may hold a newer one: a publish reads again (`readFollowsToReplace`). */
 export async function fetchFollowList(identity: NostrIdentity): Promise<FollowListState> {
-  const relays = sanitizeRelays([
-    ...resolvePublishRelays(identity),
-    ...DEFAULT_RELAYS,
-    ...PROFILE_RELAYS,
-  ]).slice(0, 20);
+  const relays = followRelays(identity);
   const filter = { kinds: [3], authors: [identity.pubkey], limit: 1 };
   try {
     const { events, allEosed, gotAnyEvent } = await withPool(relays, (pool) =>
@@ -48,56 +59,95 @@ export async function fetchFollowList(identity: NostrIdentity): Promise<FollowLi
     const event = events.sort((a, b) => b.created_at - a.created_at)[0] ?? null;
     const following = event ? followingFromTags(event.tags) : new Set<string>();
     // Cache ONLY a real kind:3 (never a possibly-false-empty result) as the
-    // last-known-good nuke-guard signal read by toggleFollow.
-    if (event) storage.follows.set(identity.npub, [...following]);
+    // last-known-good nuke-guard signal read by setFollow.
+    if (event) rememberFollows(identity.npub, event);
     return { event, following, ok: gotAnyEvent || allEosed };
   } catch {
     return { event: null, following: new Set(), ok: false };
   }
 }
 
+/** The waits before the second and the third read of a press, as for the mute list. */
+const READ_AGAIN_MS = [2_000, 8_000];
+
 /**
- * Publish an updated kind:3 that PRESERVES the user's existing `content` (legacy
- * relay list) and every existing tag, adding or removing exactly one `p` tag.
- * `current` MUST be the freshly-fetched event (or null only when the fetch
- * reliably confirmed the user has none) — never call this without a trustworthy
- * fetch, or the republish wipes the real list. Returns the new signed event (so
- * a follow-up toggle builds on the latest tags, not stale ones) + the resulting
- * following set.
+ * The follow list to put a press into, read NOW: what goes out replaces everybody's list, and
+ * the one from the page load may be hours old (`e2e:follows`). The rule is the mute list's
+ * (docs/claude-reference/relay-publishing.md): no grace exit, because a slow relay may hold the
+ * newest list, `mayWriteMutes` decides if the read is good enough, and `targets` are only the
+ * publish relays that answered. Throws when three reads were not good enough.
+ *
+ * `inHand` is the newest list this page has. It stays the base when every relay answered with
+ * an older one. `known` is the date of the newest list this DEVICE saw, also before a reload.
+ */
+async function readFollowsToReplace(
+  identity: NostrIdentity,
+  inHand: Event | null,
+  mine: () => boolean,
+): Promise<{ event: Event | null; targets: string[] }> {
+  const relays = followRelays(identity);
+  for (let tries = 0; ; tries += 1) {
+    const { events, reached, answered, answeredRelays } = await collectEventsDetailed(
+      relays,
+      { kinds: [3], authors: [identity.pubkey], limit: 1 },
+      QUERY_MAX_WAIT_MS,
+      { pubkey: identity.pubkey, kinds: [3] },
+    );
+    if (!mine()) throw new Error('the account changed — not publishing');
+    const found = events.reduce<Event | null>((best, e) => (supersedes(e, best) ? e : best), null);
+    const known = Math.max(inHand?.created_at ?? 0, storage.follows.get(identity.npub)?.at ?? 0);
+    const last = tries >= READ_AGAIN_MS.length;
+    const targets = resolvePublishRelays(identity).filter((r) => answeredRelays.includes(r));
+    const good = mayWriteMutes({ found: found?.created_at ?? null, known, listed: relays.length, reached, answered, last });
+    if (good && targets.length) {
+      return { event: found && supersedes(found, inHand) ? found : inHand, targets };
+    }
+    if (last) throw new Error(`the follow list could not be read safely (${answered} of ${relays.length} relays answered) — not publishing`);
+    await new Promise((r) => setTimeout(r, READ_AGAIN_MS[tries]));
+    if (!mine()) throw new Error('the account changed — not publishing');
+  }
+}
+
+/**
+ * Publish an updated kind:3 that PRESERVES the existing `content` (legacy relay
+ * list) and every existing tag, adding or removing exactly one `p` tag. `read` MUST
+ * be what `readFollowsToReplace` just answered, or the republish wipes the real list.
  *
  * **Throws unless at least one relay accepted.** `signAndPublish` uses
  * `Promise.allSettled` and never rejects, so resolving proves nothing landed —
  * `acceptedRelays` can be `[]`. That matters more here than almost anywhere
- * else, because `toggleFollow` writes `storage.follows` on the strength of this
- * return value and labels it "last-known-good", and the degraded-write guard
- * directly above that write READS the same cache to decide whether an empty
- * fetch is real. So a publish that reached nobody would promote a phantom list
- * to last-known-good, show the user as following, and leave the guard
+ * else, because `setFollow` writes `storage.follows` on the strength of this
+ * return value and labels it "last-known-good", and the guards of the next press
+ * READ the same record. So a publish that reached nobody would promote a phantom
+ * list to last-known-good, show the user as following, and leave the guard
  * protecting their kind:3 comparing against state no relay holds.
  *
  * The assert lives here, in the feature's own publish wrapper, rather than at
  * the call site — one wrapper is one place to remember, three call sites is
  * three places to forget.
  */
-export async function publishFollow(
+async function publishFollow(
   identity: NostrIdentity,
-  current: Event | null,
+  read: { event: Event | null; targets: string[] },
   targetHex: string,
   follow: boolean,
-): Promise<{ event: Event; following: Set<string> }> {
-  const tags = (current?.tags ?? []).filter((t) => !(t[0] === 'p' && t[1] === targetHex));
+): Promise<Event> {
+  const tags = (read.event?.tags ?? []).filter((t) => !(t[0] === 'p' && t[1] === targetHex));
   if (follow) tags.push(['p', targetHex]);
   const template = {
     kind: 3,
-    created_at: Math.floor(Date.now() / 1000),
+    // Later than the list it replaces, also when the other app's clock is ahead.
+    created_at: Math.max(Math.floor(Date.now() / 1000), (read.event?.created_at ?? 0) + 1),
     tags,
-    content: current?.content ?? '',
+    content: read.event?.content ?? '',
   };
-  const published = assertPublished(
-    await signAndPublish(template, resolvePublishRelays(identity), { owner: identity.pubkey }),
-    'follows',
-  );
-  return { event: published.event, following: followingFromTags(published.event.tags) };
+  // A signer can take minutes. A newer list that another tab saw meanwhile makes this one old.
+  const known = storage.follows.get(identity.npub)?.at ?? 0;
+  const beforePublish = async () => {
+    if ((storage.follows.get(identity.npub)?.at ?? 0) > known) throw new Error('a newer follow list arrived — not publishing');
+  };
+  const published = await signAndPublish(template, read.targets, { owner: identity.pubkey, beforePublish });
+  return assertPublished(published, 'follows').event;
 }
 
 /** Decode an npub/nprofile (optionally `nostr:`-prefixed) to a hex pubkey. */
@@ -164,64 +214,43 @@ export async function ensureFollowsLoaded(identity: NostrIdentity): Promise<void
   notify();
 }
 
-// Serialize toggles: each publish must build on the latest kind:3, so two
-// buttons clicked in quick succession can't each republish from the same stale
-// event and drop each other's change. Failures don't block the chain.
+// Serialize presses: two buttons clicked in quick succession must not each read the
+// same list and republish it without the other's change. Failures don't block the chain.
 let chain: Promise<void> = Promise.resolve();
 
-/** Toggle following a pubkey. Requires a reliably-loaded list (throws otherwise
- *  — the caller keeps the button in an error/retry state). Serialized app-wide. */
-export function toggleFollow(identity: NostrIdentity, hex: string): Promise<void> {
+/** Follow or unfollow a pubkey: `follow` is what the person pressed, never the opposite of
+ *  what a list says. Reads the list again, puts the change into it and publishes that; when it
+ *  says so already, publishes nothing. Requires a reliably-loaded list (throws otherwise — the
+ *  caller keeps the button in an error/retry state). Serialized app-wide. */
+export function setFollow(identity: NostrIdentity, hex: string, follow: boolean): Promise<void> {
   // `state` belongs to whoever `pendingFor` names (set by the load, cleared by
-  // resetFollows). Asked again after EVERY await: a toggle that outlives its
+  // resetFollows). Asked again after EVERY await: a press that outlives its
   // account must neither read the next account's list nor write its own over it.
   // The `owner` check cannot see that: signer and identity then agree on the
   // new account, and only the list is the old one's.
   const mine = () => pendingFor === identity.pubkey;
   const run = chain.then(async () => {
     if (!state.ok || !mine()) throw new Error('follow list not loaded');
-    // Nuke-guard. The ONLY way a toggle wipes the real list is publishing onto
-    // an empty base (state.event === null) that was actually a transient
-    // false-empty: the initial load EOSE'd against relays that didn't hold the
-    // list (classic case: right after login, before NIP-65 hydrated, when we
-    // fell back to default relays). allEosed only means "every *reachable*
-    // relay confirmed none" — a relay that failed to connect doesn't hold the
-    // aggregate EOSE open — so an empty+ok result isn't proof the list is gone.
-    //
-    // A genuine brand-new user also has a null base, so we can't just refuse.
-    // Instead re-confirm at the last moment, when relays are more likely warm:
-    //   - the confirm now finds a list  → rebase on it (never wipe)
-    //   - the confirm can't be trusted  → refuse (button shows retry)
-    //   - the confirm reliably finds none → safe to create the first list
-    // Only runs on the empty-base path, so normal toggles pay no extra fetch.
-    if (state.event === null) {
-      const confirm = await fetchFollowList(identity);
-      if (!mine()) throw new Error('the account changed — not publishing');
-      if (confirm.event) {
-        state = { ...confirm, ok: true };
-      } else if (!confirm.ok) {
-        throw new Error('could not confirm your (empty) follow list — not publishing');
-      } else {
-        // Reliably empty across reachable relays, but we hold a non-empty
-        // last-known-good set from a previous real load → almost certainly a
-        // transient false-empty (your kind:3 exists, no relay we reached served
-        // it). Refuse rather than publish a fresh list that overwrites it. A
-        // genuinely new user has no cached set here, so they can still create
-        // their first list; a user who really emptied their list elsewhere has a
-        // non-null (empty) kind:3, so this branch (event === null) isn't reached.
-        const cached = storage.follows.get(identity.npub);
-        if (cached && cached.length > 0) {
-          throw new Error('your follow list looks temporarily unavailable — reload and try again');
-        }
-      }
+    const read = await readFollowsToReplace(identity, state.event, mine);
+    // Nuke-guard: every relay answered "none", or an older list, but this device saw a newer
+    // real one. The relay that holds it is then not among those asked (NIP-65 not loaded yet),
+    // and it is not here to build on. A user who emptied the list elsewhere has an event with
+    // no `p` tags; a genuinely new user has no record here and may start a first list.
+    const saw = storage.follows.get(identity.npub);
+    if (saw && (read.event ? read.event.created_at < saw.at : saw.hexes.length > 0)) {
+      throw new Error('your follow list looks temporarily unavailable — reload and try again');
     }
-    const { event, following } = await publishFollow(identity, state.event, hex, !state.following.has(hex));
-    storage.follows.set(identity.npub, [...following]); // update last-known-good, keyed by account
-    if (!mine()) return;
-    state = { event, following, ok: true };
-    notify();
+    const show = (event: Event) => {
+      rememberFollows(identity.npub, event);
+      if (!mine()) return;
+      state = { event, following: followingFromTags(event.tags), ok: true };
+      notify();
+    };
+    if (read.event) show(read.event); // the buttons and the counts, also when the signer then says no
+    if (state.following.has(hex) === follow) return;
+    show(await publishFollow(identity, read, hex, follow));
   });
-  chain = run.catch(() => {}); // keep the chain alive after a failed toggle
+  chain = run.catch(() => {}); // keep the chain alive after a failed press
   return run;
 }
 
