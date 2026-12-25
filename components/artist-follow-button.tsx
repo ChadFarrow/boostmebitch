@@ -1,0 +1,51 @@
+'use client';
+
+import { useState } from 'react';
+import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
+import { useApp } from '@/lib/store';
+import { FavHeart } from './fav-heart';
+import type { FavoritePodcast, Podcast } from '@/lib/types';
+
+/**
+ * ♥ FOLLOWING / ♡ FOLLOW, on a row of the artists page and on an artist's page.
+ *
+ * It writes the DEVICE follow, as ♡ ARTIST on an album does (`setArtistFollow`,
+ * `<ArtistFollowChip>`): nothing reaches Nostr. An artist in the reader's
+ * FAVORITES gets the ordinary heart instead, because that follow is an entry on
+ * the shared list, and only the app's own heart takes one off it.
+ *
+ * One width for both words, so a press moves nothing beside it.
+ */
+export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite }: {
+  feedGuid: string;
+  feedUrl?: string;
+  name: string;
+  favorite?: FavoritePodcast;
+}) {
+  const npub = useApp((s) => s.identity?.npub ?? null);
+  const following = !!useArtistFollows(npub)[feedGuid];
+  const [unsaved, setUnsaved] = useState(false);
+  if (favorite) {
+    return <FavHeart podcast={{ ...favorite, title: favorite.title || name } as Podcast} nameTarget />;
+  }
+  if (!feedUrl) return null;
+  return (
+    <span className="inline-flex flex-col items-end gap-1 flex-shrink-0">
+      <button
+        type="button"
+        data-artist-follow-button
+        onClick={() => setUnsaved(!setArtistFollow(npub, { feedGuid, feedUrl, title: name }, !following))}
+        aria-label={following ? `Following ${name}. Press to stop.` : `Follow ${name}`}
+        className={`inline-flex w-[8.25rem] min-h-11 items-center justify-center gap-1.5 border px-3 font-mono text-xs uppercase leading-none tracking-wider transition active:translate-y-px ${
+          following
+            ? 'border-nostr text-nostr hover:bg-nostr/10'
+            : 'border-bone/40 text-bone/80 hover:border-nostr/70 hover:text-nostr'
+        }`}
+      >
+        <span aria-hidden className="inline-block w-[0.9em] text-center text-base leading-none">{following ? '♥' : '♡'}</span>
+        {following ? 'following' : 'follow'}
+      </button>
+      {unsaved && <span role="status" className="text-[11px] text-muted">This device could not save that.</span>}
+    </span>
+  );
+}

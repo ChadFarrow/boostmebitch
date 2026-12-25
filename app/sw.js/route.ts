@@ -87,7 +87,8 @@ const SAVED_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SAVED_AT = 'x-bmb-saved-at';
 
 // The documents this worker saves. The reasons for each are in 'install'.
-const SAVED_PATHS = ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view'];
+const SAVED_PATHS = ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view',
+  '/music/for-you', '/music/artists', '/music/artist'];
 
 // The last resort, and it should be unreachable: install precaches '/'. Kept
 // because the alternative at this point is rejecting, and a navigation that
@@ -100,11 +101,15 @@ const OFFLINE_HTML = '<!doctype html><meta charset=utf-8>'
   + '<p>No connection, and this page was not saved.</p>';
 
 self.addEventListener('install', (event) => {
-  // NINE documents are precached, and no more: '/', '/downloads',
+  // TWELVE documents are precached, and no more: '/', '/downloads',
   // '/favorites', since the Saved pages (2026-12-08) '/music', '/podcasts',
   // '/music/saved' and '/podcasts/saved', and since the tab detail routes
-  // (UI review finding 1, 2026-12-08) '/music/view' and '/podcasts/view'
-  // (the reasons are below).
+  // (UI review finding 1, 2026-12-08) '/music/view' and '/podcasts/view', and
+  // since the Following redesign (2026-12-25) '/music/for-you',
+  // '/music/artists' and '/music/artist': they draw what the device holds (the
+  // follows, the new albums, the artists' names), and '/music/artist' reads
+  // its ?feed= in the browser, so its bare path is one shell for every artist
+  // (the reasons for the others are below).
   //
   // Each one is the SAME for every visitor, and must stay so: nothing under
   // app/ reads a cookie or a request header for its HTML. A page that ever put

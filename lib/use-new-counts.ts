@@ -5,7 +5,7 @@ import { storage, type NewSeen } from './storage';
 import { useApp } from './store';
 import { useArtistFollows } from './use-artist-follows';
 import { epKey, paintedNewEpisodeKeys } from './util';
-import { askableArtistGuids, favoriteArtists, newMusicArtists, paintedNewMusicKeys, rowKey } from './new-music';
+import { askableArtistGuids, favoriteArtists, inNewWindow, newMusicArtists, paintedNewMusicKeys, rowKey } from './new-music';
 import { newEpisodesAskableOn, nextSeenRecord, splitNewEpisodeRows, unseenNewCount, type NewPage } from './tabs';
 
 /**
@@ -92,8 +92,11 @@ export function useNewCounts({ markSeen }: { markSeen?: NewPage } = {}): {
     const tracks = newEpisodesAskableOn(favorites, 'music');
     const { dismissed } = records.episodes;
     const episodeKeys = feeds ? paintedNewEpisodeKeys({ rows: split.podcasts, dismissed }, favorites) : [];
-    const trackKeys = tracks ? paintedNewEpisodeKeys({ rows: split.music, dismissed }, favorites) : [];
-    const musicKeys = paintedNewMusicKeys(records.music, publishers);
+    // Following drops a row 90 days after its date, tracks and albums alike.
+    const now = Date.now();
+    const liveTracks = split.music.filter((e) => inNewWindow(e.datePublished, now));
+    const trackKeys = tracks ? paintedNewEpisodeKeys({ rows: liveTracks, dismissed }, favorites) : [];
+    const musicKeys = paintedNewMusicKeys(records.music, publishers, now);
     return {
       episodeKeys,
       trackKeys,

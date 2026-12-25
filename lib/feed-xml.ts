@@ -1147,6 +1147,34 @@ export function parsePublisherMediums(xml: string): string[] {
   return out;
 }
 
+/**
+ * What a publisher feed says about ITSELF: the artist's name and picture, for
+ * Music › Following (`/api/publisher`).
+ *
+ * Both are read from the channel header only (`channelSlice`), so an `<item>`'s
+ * or a live item's own title and art never stand for the artist. The title is
+ * read with the `<image>` block taken out: RSS puts a `<title>` inside
+ * `<image>` too, and a feed that writes the image first would answer with the
+ * picture's caption. `<itunes:image href>` first, because music hosts publish
+ * the square artist picture there; then `<image><url>`.
+ *
+ * The picture comes back as the feed wrote it: the caller makes it an http(s)
+ * address (`httpUrl`, which this import-free module cannot reach).
+ */
+export function parseChannelFace(xml: string): { title?: string; image?: string } {
+  const head = stripBlocks(channelSlice(xml), [PODROLL_BLOCK_TAG]);
+  const out: { title?: string; image?: string } = {};
+  const title = extractText(stripBlocks(head, ['image']), 'title')?.trim();
+  if (title) out.title = title.slice(0, 300);
+  const tag = firstTag(head, 'itunes:image');
+  const href = tag ? readAttr(tag.attrs, 'href')?.trim() : undefined;
+  const block = firstBlock(head, 'image');
+  const url = block && !block.selfClosing ? extractText(block.inner, 'url')?.trim() : undefined;
+  const image = href || url;
+  if (image) out.image = image;
+  return out;
+}
+
 // ── OPML: the subscription list another podcast app exported ───────────────
 
 /** One `<outline xmlUrl=…>` from an OPML file — decoded, NOT yet validated. */

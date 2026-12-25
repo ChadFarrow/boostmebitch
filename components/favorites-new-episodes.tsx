@@ -5,7 +5,7 @@ import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import { capDismissed, epKey } from '@/lib/util';
-import { newEpisodesAskableOn, splitNewEpisodeRows, type NewPage } from '@/lib/tabs';
+import { newEpisodesAskableOn, splitNewEpisodeRows } from '@/lib/tabs';
 import {
   CHECK_MIN_MS, MAX_FEEDS, noteNewEpisodesDismissed, runNewEpisodesCheck, SETTLE_MS, watchNewEpisodesCheck,
   type NewEpisodesPhase,
@@ -104,31 +104,18 @@ type Phase = NewEpisodesPhase;
  * of favorited MUSIC albums move from Podcasts to Music > For you"). The rows
  * stay one `bmb:newmarks` list, filled by one check, and each page paints its
  * half of it (`splitNewEpisodeRows`, lib/tabs.ts: by the medium of the
- * favorite a row's `feedId` names). `rows` below is the WHOLE list; `painted`
+ * favorite a row's `feedId` names). This is the Podcasts half; the tracks are
+ * rows of Music › Following's one list since 2026-12-25
+ * (components/following-page.tsx). `rows` below is the WHOLE list; `painted`
  * is this page's half, and everything the reader can press — the count, ✕,
- * CLEAR, DOWNLOAD + QUEUE ALL — takes `painted` only, so CLEAR on Podcasts
- * never empties For you. The check's own lines (checking, failed, could not
- * check, not checked yet) are about the one pass, so both pages say them.
+ * CLEAR, DOWNLOAD + QUEUE ALL — takes `painted` only, so CLEAR here never
+ * empties Following.
  */
-const PAGE_WORDS: Record<NewPage, {
-  heading: string; listId: string; foldKey: string; checking: string; failed: string;
-  shows: (n: number) => string; row: string;
-}> = {
-  podcasts: {
-    heading: 'NEW EPISODES', listId: 'fav-new-list', foldKey: 'favpage:new',
-    checking: 'checking your shows for new episodes…', failed: 'Could not check for new episodes.',
-    shows: (n) => (n === 1 ? 'show' : 'shows'), row: 'new episodes',
-  },
-  music: {
-    heading: 'NEW TRACKS', listId: 'fav-new-tracks', foldKey: 'favpage:new-tracks',
-    checking: 'checking your albums for new tracks…', failed: 'Could not check for new tracks.',
-    // The pass covers the whole library, so its counts are favorites, not albums.
-    shows: (n) => (n === 1 ? 'favorite' : 'favorites'), row: 'new tracks',
-  },
-};
+const LIST_ID = 'fav-new-list';
+const FOLD_KEY = 'favpage:new';
+const shows = (n: number) => (n === 1 ? 'show' : 'shows');
 
-export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: NewPage; onOpen?: (e: Episode) => void }) {
-  const words = PAGE_WORDS[page];
+export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void }) {
   const favorites = useApp((s) => s.favorites);
   const identity = useApp((s) => s.identity);
   const favoritesSync = useApp((s) => s.favoritesSync);
@@ -233,7 +220,7 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
   }, [favorites]);
   const showTitle = (e: Episode) => e.feedTitle || feedTitles.get(e.feedId ?? 0);
   /** This page's half of the list — the only rows it paints, counts or presses on. */
-  const painted = useMemo(() => splitNewEpisodeRows(rows, favorites)[page], [rows, favorites, page]);
+  const painted = useMemo(() => splitNewEpisodeRows(rows, favorites).podcasts, [rows, favorites]);
   /**
    * The row's feed as the favorites store knows it, for the PLAYED mark. The
    * mark's key is the feed guid, and these records often carry none — without
@@ -359,9 +346,9 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
   if (!mounted) return null;
   // `newEpisodesAskableOn` is the one rule, per page: the badge reads it too,
   // so the dock never counts rows this section is hiding.
-  if (!newEpisodesAskableOn(favorites, page)) return null;
+  if (!newEpisodesAskableOn(favorites, 'podcasts')) return null;
 
-  const key = words.foldKey;
+  const key = FOLD_KEY;
   const isCollapsed = collapsed.has(key);
   const stale = Date.now() - record.checkedAt >= CHECK_MIN_MS;
   const when = record.checkedAt ? fmtDate(Math.floor(record.checkedAt / 1000)) : null;
@@ -371,7 +358,7 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
       <CollapsibleHeading
         label={
           <span className="flex items-center gap-2">
-            <span>{words.heading}</span>
+            <span>NEW EPISODES</span>
             {painted.length > 0 && <span className="text-bolt">{painted.length}</span>}
             {phase === 'checking' && (
               <span className="text-muted normal-case">
@@ -384,7 +371,7 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
         }
         collapsed={isCollapsed}
         onToggle={() => toggleCollapsed(key)}
-        controls={words.listId}
+        controls={LIST_ID}
         className="mb-2"
       />
 
@@ -395,18 +382,18 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
           unrendered for this reason and `<FeedSection>` keeps the wrapper; this
           was the one folding surface doing neither. Rows still unmount, which is
           what the fold is for. */}
-      <div id={words.listId} hidden={isCollapsed}>
+      <div id={LIST_ID} hidden={isCollapsed}>
         {!isCollapsed && (
           <>
           {/* Every state is named, because the wrong one is a claim about
                 somebody's shows that the app had not earned. */}
             {phase === 'checking' && painted.length === 0 && (
-              <p className="text-muted text-sm py-3">{words.checking}</p>
+              <p className="text-muted text-sm py-3">checking your shows for new episodes…</p>
             )}
 
             {phase === 'failed' && (
               <p className="text-nostr text-sm py-3">
-                {words.failed}{' '}
+                Could not check for new episodes.{' '}
                 <button type="button" onClick={() => void check(true)} className="underline">
                   try again
                 </button>
@@ -418,7 +405,7 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
                 one of them is true here. */}
             {phase === 'done' && uncovered > 0 && (
               <p className="text-muted text-sm py-3">
-                Could not check {uncovered} of your {words.shows(uncovered)}.{' '}
+                Could not check {uncovered} of your {shows(uncovered)}.{' '}
                 <button type="button" onClick={() => void check(true)} className="underline">
                   try again
                 </button>
@@ -442,7 +429,7 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
             {phase === 'done' && painted.length === 0 && uncovered === 0 && (
               <p className="text-muted text-sm py-3">
                 {deferred > 0
-                  ? `Nothing new from the ${checked} ${words.shows(checked)} checked.`
+                  ? `Nothing new from the ${checked} ${shows(checked)} checked.`
                   : `Nothing new${when ? ` since ${when}` : ''}.`}{' '}
                 {deferred === 0 && stale && (
                   <button type="button" onClick={() => void check(true)} className="underline">
@@ -462,7 +449,7 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
                 which is why the line above withholds its own. */}
             {phase === 'done' && deferred > 0 && (
               <p className="text-muted text-sm py-3">
-                {deferred} more {words.shows(deferred)} {deferred === 1 ? 'has' : 'have'} not been checked yet.{' '}
+                {deferred} more {shows(deferred)} {deferred === 1 ? 'has' : 'have'} not been checked yet.{' '}
                 <button type="button" onClick={() => void check(true)} className="underline">
                   check the rest
                 </button>
@@ -488,7 +475,7 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
                 the list is capped at `FAV_NEW_CAP` rows on disk. */}
             {/* `painted`, never `rows`: the press takes only what this page
                 shows, so QUEUE ALL on Podcasts never queues a track (PR 3b). */}
-            <NewEpisodesBatch rows={painted} npub={npub} page={page} />
+            <NewEpisodesBatch rows={painted} npub={npub} />
 
             {painted.length > 0 && (
               // A grid from md: — the rows are fixed-height cards, so they tile.
@@ -634,8 +621,8 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
                       type="button"
                       onClick={() => dismissRow(e)}
                       className="btn-ghost w-9 h-9 p-0 flex-shrink-0 inline-flex items-center justify-center"
-                      title={`Remove from ${words.row}`}
-                      aria-label={`Remove ${e.title} from ${words.row}`}
+                      title="Remove from new episodes"
+                      aria-label={`Remove ${e.title} from new episodes`}
                     >
                       <span aria-hidden>✕</span>
                     </button>
@@ -652,9 +639,8 @@ export function FavoritesNewEpisodes({ page = 'podcasts', onOpen }: { page?: New
                 <button
                   type="button"
                   onClick={clearRows}
-                  // For you has two CLEARs (tracks, albums): the name says which.
                   // The visible word first (WCAG 2.5.3, label in name).
-                  aria-label={`Clear ${words.row}`}
+                  aria-label="Clear new episodes"
                   className="btn-ghost text-xs w-full md:w-auto md:px-8"
                 >
                   CLEAR

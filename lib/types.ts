@@ -160,6 +160,9 @@ export interface Podcast {
   itunesId?: number;      // Apple Podcasts ID — used by pod.link smart-links
   title: string;
   author?: string;
+  /** How many episodes or tracks Podcast Index counts in the feed. Display
+   *  only ("8 tracks", "single"); absent when PI gave none. */
+  episodeCount?: number;
   description?: string;
   /** RSS channel <image><url>. Often the publisher's preferred art but may
    *  404 when self-hosted on a since-broken domain. */

@@ -22,7 +22,7 @@ import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName
 // cannot close a cycle.
 import {
   capKeys, NEW_MUSIC_CAP, NEW_MUSIC_DISMISSED_CAP, NEW_MUSIC_SEEN_CAP,
-  type ArtistFollow, type NewMusicRecord, type NewMusicRow,
+  type ArtistFace, type ArtistFollow, type NewMusicRecord, type NewMusicRow,
 } from './new-music';
 import {
   DEFAULT_STREAM_AMOUNT_PER_TRACK,
@@ -159,6 +159,7 @@ const KEYS = {
   favView: 'bmb:fav_view',            // JSON {tab,sort,split} — the /favorites control row. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES. (Replaced 'bmb:fav_panel_open', which described a home-page panel that no longer exists; stale values there are inert.)
   newMarksPrefix: 'bmb:newmarks',     // + ':<npub>' — `{ checkedAt, marks: { [podcastGuid]: datePublished }, rows, uncovered, failed }`: the "new episodes" list on /podcasts (/new in layout E, /favorites before it) AND what this device has already shown you of it. The rows are the persisted thing and the marks describe them — holding the rows in React state alone made the CHECK consume the list rather than the reader. Seconds, because that is the unit Podcast Index's `since` takes back. A user-facing READ MARKER, not a cache — nothing on any wire records what this device showed somebody — so deliberately absent from EVICTABLE_PREFIXES, same class as bmb:listen_queue and bmb:ep_order. Evicting it does not cost a refetch, it re-announces a week of episodes as new. Pruned to the current favorites on every write (lib/util.ts `pruneMarks`).
   artistFollowsPrefix: 'bmb:artists', // + ':<npub>' — `{ [feedGuid]: { feedGuid, feedUrl, title, addedAt } }`: artists followed with ♡ ARTIST on an album page, for NEW MUSIC. ON THIS DEVICE ONLY and on purpose: never on the shared kind:10333 list until cross-app artist favorites are decided (owner, 2026-11-15) — see `ArtistFollow` in lib/new-music.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
+  artistFacesPrefix: 'bmb:artist_faces', // + ':<npub>' — `{ [feedGuid, lowercase]: { title, image, cover, at } }`: the name and the picture of each followed artist, as the artist's own feed states them (`ArtistFace` in lib/new-music.ts), for Music › Following. Written by the new-music check, which reads that feed anyway, so the page asks for no picture at an open. A CACHE, so it is in EVICTABLE_PREFIXES: evicting it costs one feed read per artist, once.
   deviceFavoritesPrefix: 'bmb:devfavs', // + ':<npub>' — `{ [feedUrlKey]: { feedUrl, title, author, image, medium, addedAt } }`: playlists favorited ON THIS DEVICE (until PI lists them) because Podcast Index does not hold them, so no guid can go on the shared kind:10333 list (Chad, 2026-11-29). Moved to the real favorites by `<FavHeart>` once PI answers with a record — see `DeviceFavorite` in lib/types.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /music/for-you (/new in layout E, /favorites before it) (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
   newSeenPrefix: 'bmb:new_seen',      // + ':<npub>' — `{ episodes: epKey[], music: albumKey[] }`: the New rows this device has SHOWN — episodes on /podcasts, music on /music/for-you (one page, /new, in layout E) — so each tab's number counts only the rows that came after the last look (Chad, 2026-12-07: "When I click the new tab can the notification clear?"). The halves are the two RECORDS, not the two pages: since PR 3b For you also paints the new tracks of saved albums, which are bmb:newmarks rows, so their marks sit in `episodes` with Podcasts' (a mark lives with the record that stores its row). Each page writes only the rows it paints, while it is open, against EVERY stored key of each half (lib/tabs.ts `nextSeenRecord`), and only the keys of rows still stored (lib/tabs.ts `nextNewSeen`), so the two row caps bound it. Its own key, not a field of bmb:newmarks or bmb:newmusic: a pass read-modify-writes those, and a pass that started before the visit would write the marks away. A READ MARKER like those two, so deliberately absent from EVICTABLE_PREFIXES: evicting it puts the number back over rows the reader has already looked at.
@@ -417,6 +418,9 @@ function coerceNewMusicRow(r: unknown): NewMusicRow | null {
     const v = str(a[f]);
     if (v) album[f] = v;
   }
+  if (typeof a.episodeCount === 'number' && Number.isInteger(a.episodeCount) && a.episodeCount > 0) {
+    album.episodeCount = a.episodeCount;
+  }
   if (!guid && !url && !album.id) return null;
   const row: NewMusicRow = { album, publisherGuid: o.publisherGuid, foundAt: o.foundAt };
   const title = str(o.publisherTitle);
@@ -450,6 +454,33 @@ function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
   return out;
 }
 const artistFollowsChanged = createObservable();
+
+/** Artist names and pictures, by lowercased feed guid. Read and written per
+ *  ENTRY. A picture must be http(s): it is feed-supplied. The oldest answers
+ *  go first past the cap. */
+const MAX_ARTIST_FACES = 500;
+function coerceArtistFaces(raw: unknown): Record<string, ArtistFace> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const list: [string, ArtistFace][] = [];
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!k || k.length > 100 || /\s/.test(k) || !v || typeof v !== 'object') continue;
+    const o = v as Record<string, unknown>;
+    if (typeof o.at !== 'number' || !Number.isFinite(o.at)) continue;
+    const f: ArtistFace = { at: o.at };
+    if (typeof o.title === 'string' && o.title.trim()) f.title = o.title.trim().slice(0, 300);
+    for (const s of ['image', 'cover'] as const) {
+      const src = httpUrl(typeof o[s] === 'string' ? (o[s] as string) : undefined);
+      if (src && src.length <= 2048) f[s] = src;
+    }
+    list.push([k.toLowerCase(), f]);
+  }
+  if (list.length > MAX_ARTIST_FACES) {
+    list.sort((a, b) => b[1].at - a[1].at);
+    list.length = MAX_ARTIST_FACES;
+  }
+  return Object.fromEntries(list);
+}
+const artistFacesChanged = createObservable();
 /** The two NEW lists — the New tab's badge counts them (`lib/use-new-counts.ts`). Notified
  *  from the setters, so every writer is covered: a check pass, ✕, CLEAR, and the
  *  DOWNLOAD + QUEUE ALL run in `lib/new-episodes-batch.ts`. */
@@ -563,6 +594,8 @@ const EVICTABLE_PREFIXES = [
   KEYS.feedNotesPrefix,
   // One feed read per saved show to rebuild, so after the note caches.
   KEYS.podrollRecsPrefix,
+  // One feed read per followed artist to rebuild, once.
+  KEYS.artistFacesPrefix,
   KEYS.profilePrefix,
   KEYS.podcastMetaPrefix,
   KEYS.episodeMetaPrefix,
@@ -3135,6 +3168,28 @@ export const storage = {
       return ok;
     },
     subscribe: (fn: () => void) => artistFollowsChanged.subscribe(fn),
+  },
+
+  /** Names and pictures of followed artists — see `bmb:artist_faces` in KEYS.
+   *  `put` merges over what is on DISK, field by field, so a page and a check
+   *  pass that both write keep each other's answers. */
+  artistFaces: {
+    get: (npub: string | null | undefined): Record<string, ArtistFace> => {
+      const raw = safeGet(identityKey(KEYS.artistFacesPrefix, npub));
+      if (!raw) return {};
+      try { return coerceArtistFaces(JSON.parse(raw)); } catch { return {}; }
+    },
+    put: (npub: string | null | undefined, faces: Record<string, ArtistFace>): boolean => {
+      const next = storage.artistFaces.get(npub);
+      for (const [g, f] of Object.entries(faces)) {
+        const k = g.toLowerCase();
+        next[k] = { ...next[k], ...f };
+      }
+      const ok = safeSet(identityKey(KEYS.artistFacesPrefix, npub), JSON.stringify(coerceArtistFaces(next)));
+      artistFacesChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => artistFacesChanged.subscribe(fn),
   },
 
   /** Playlists favorited on THIS device until PI lists them — see `bmb:devfavs` in KEYS.

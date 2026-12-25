@@ -822,11 +822,12 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache but those
    of the current build and of the one before it.
 
-**NINE documents are precached, and the exception is what makes rule 1 usable.**
+**TWELVE documents are precached, and the exception is what makes rule 1 usable.**
 `install` precaches `/`, `/downloads`, (since layout E) `/favorites`, (since
 the Saved pages, 2026-12-08) `/music`, `/podcasts`, `/music/saved` and
-`/podcasts/saved`, and (since the tab detail routes, the same day) `/music/view`
-and `/podcasts/view`. Without it the worker had no offline shell at
+`/podcasts/saved`, (since the tab detail routes, the same day) `/music/view`
+and `/podcasts/view`, and (since 2026-12-25) `/music/for-you`, `/music/artists`
+and `/music/artist`. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a
@@ -1344,16 +1345,13 @@ download, add to queue, and remove from list in that order for each episode"*).
 It is an exception to "bulk download" below, approved by Chad on
 2026-12-05, and it carries the album's two guards unchanged:
 
-**It is on two pages and takes only the rows its page paints** (PR 3b). The new
-tracks of saved albums moved from Podcasts to Music › For you (NEW TRACKS); they
-are still rows of the one `bmb:newmarks` list, split at paint time by
-`splitNewEpisodeRows` (`lib/tabs.ts`). Each section hands its own half to
-`<NewEpisodesBatch rows page>`, so QUEUE ALL on Podcasts never queues a track,
-and CLEAR removes only its own page's keys from the list on disk. A run records
-the page it was started on (`page` in the run state), and only that page's
-section shows its progress and its closing sentence: the run is a module, so
-without it a Podcasts run painted itself over NEW TRACKS after a client
-navigation. The music page counts "tracks". `e2e:newbatch` section 13c pins it.
+**It is on Podcasts only, and takes only the rows that page paints.** The new
+tracks of saved albums are Music › Following's; they are still rows of the one
+`bmb:newmarks` list, split at paint time by `splitNewEpisodeRows`
+(`lib/tabs.ts`), so QUEUE ALL never queues a track. The music page had this
+control too from PR 3b until 2026-12-25, when Chad's layout A made it one list
+of albums and tracks with no bulk control (`ui.md`, "Music › Following").
+`e2e:newbatch` section 13c pins it.
 
 - **The count and the size are on the control before the press**: `↓ DOWNLOAD +
   QUEUE ALL · 4 · 640 MB`. The cost is `albumPlan`'s (through

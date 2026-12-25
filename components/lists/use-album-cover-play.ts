@@ -3,8 +3,8 @@
 import { useCallback, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { loadFeed } from '@/lib/podcast-meta';
-import { albumHoldsCurrent, firstPlayableTrack, isMusicMedium, sameCurrentTrack } from '@/lib/util';
-import type { Podcast } from '@/lib/types';
+import { albumHoldsCurrent, epKey, firstPlayableTrack, isMusicMedium, sameCurrentTrack } from '@/lib/util';
+import type { Episode, Podcast } from '@/lib/types';
 import type { CoverPlay } from './podcast-results';
 
 type Press = { key: string; state: 'loading' | 'failed' };
@@ -44,6 +44,26 @@ const albumKey = (p: Pick<Podcast, 'id' | 'podcastGuid'>) => p.podcastGuid || St
  * same fallback. Not driven on an iPhone.
  */
 export function useAlbumCoverPlay(): (p: Podcast) => CoverPlay | null {
+  return useCoverPlay().album;
+}
+
+/**
+ * `useAlbumCoverPlay`, plus the same press for ONE TRACK: a new track of a
+ * saved album on Music › Following. One hook for both, because a list that
+ * holds both must have one "last press": two hooks would let an album press
+ * and a track press each start when its feed answers.
+ *
+ * The track is found in its FEED by guid and played from there, with the
+ * album's tracks as the queue. The list's row is Podcast Index's record, which
+ * carries no value block of its own, so playing that row would pay the album
+ * where the track names its own artist (`<FavoritesNewEpisodes>` has the same
+ * rule for QUEUE). A row with no guid cannot be found there, so its cover is
+ * no control.
+ */
+export function useCoverPlay(): {
+  album: (p: Podcast) => CoverPlay | null;
+  track: (e: Episode) => CoverPlay | null;
+} {
   const current = useApp((s) => s.current);
   const isPlaying = useApp((s) => s.isPlaying);
   const shuffle = useApp((s) => s.shuffle);
@@ -51,9 +71,14 @@ export function useAlbumCoverPlay(): (p: Podcast) => CoverPlay | null {
   const [press, setPress] = useState<Press | null>(null);
   const gen = useRef(0);
 
-  const start = useCallback(async (p: Podcast) => {
+  const start = useCallback(async (
+    key: string,
+    holds: boolean,
+    ask: { feedUrl: string } | { feedId: number },
+    pick: (episodes: Episode[]) => Episode | null | undefined,
+  ) => {
     const app = useApp.getState();
-    if (albumHoldsCurrent(p, app.current, app.shuffle?.items ?? null, app.listenQueue)) {
+    if (holds) {
       // A newer press: an album still loading from an earlier one must not
       // start over this pause.
       gen.current++;
@@ -62,17 +87,16 @@ export function useAlbumCoverPlay(): (p: Podcast) => CoverPlay | null {
       return;
     }
     const my = ++gen.current;
-    const key = albumKey(p);
     const before = app.current;
     setPress({ key, state: 'loading' });
     try {
       // `loadFeed`, the one place the browser asks `/api/feed`: it coalesces a
       // request in flight, so opening the album right after the press costs no
       // second download.
-      const d = await loadFeed(p.isPreview && p.url ? { feedUrl: p.url } : { feedId: p.id });
+      const d = await loadFeed(ask);
       if (my !== gen.current) return;
       const episodes = Array.isArray(d?.episodes) ? d.episodes : [];
-      const first = firstPlayableTrack(episodes);
+      const first = pick(episodes);
       // An `{ error }` body parses fine: no podcast, or no track to start, is a
       // failed press — said on the badge, never a press that silently did nothing.
       if (!d?.podcast || !first) { setPress({ key, state: 'failed' }); return; }
@@ -88,17 +112,46 @@ export function useAlbumCoverPlay(): (p: Podcast) => CoverPlay | null {
     }
   }, []);
 
-  return (p) => {
-    // An album only. A musicL playlist plays tracks from OTHER feeds, through
-    // the playlist pager, and `/api/feed` does not list them.
-    if (!isMusicMedium(p)) return null;
-    const pressed = press?.key === albumKey(p) ? press.state : null;
-    const holds = albumHoldsCurrent(p, current, shuffle?.items ?? null, listenQueue);
-    const state: CoverPlay['state'] =
-      pressed === 'loading' ? 'loading'
+  const drawn = (key: string, holds: boolean): CoverPlay['state'] => {
+    const pressed = press?.key === key ? press.state : null;
+    return pressed === 'loading' ? 'loading'
       : holds ? (isPlaying ? 'playing' : 'paused')
       : pressed === 'failed' ? 'failed'
       : 'idle';
-    return { state, onPress: () => void start(p) };
+  };
+
+  return {
+    album: (p) => {
+      // An album only. A musicL playlist plays tracks from OTHER feeds, through
+      // the playlist pager, and `/api/feed` does not list them.
+      if (!isMusicMedium(p)) return null;
+      const key = albumKey(p);
+      return {
+        state: drawn(key, albumHoldsCurrent(p, current, shuffle?.items ?? null, listenQueue)),
+        // The player as it is at the PRESS, not at this render.
+        onPress: () => {
+          const s = useApp.getState();
+          void start(
+            key,
+            albumHoldsCurrent(p, s.current, s.shuffle?.items ?? null, s.listenQueue),
+            p.isPreview && p.url ? { feedUrl: p.url } : { feedId: p.id },
+            firstPlayableTrack,
+          );
+        },
+      };
+    },
+    track: (e) => {
+      const { guid, feedId } = e;
+      if (!guid || !feedId) return null;
+      const key = `track:${epKey(e)}`;
+      const held = (c: typeof current) => !!c && epKey(c.episode) === epKey(e);
+      return {
+        state: drawn(key, held(current)),
+        noun: 'track',
+        onPress: () => void start(
+          key, held(useApp.getState().current), { feedId }, (list) => list.find((x) => x.guid === guid),
+        ),
+      };
+    },
   };
 }
