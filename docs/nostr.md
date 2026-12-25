@@ -316,8 +316,8 @@ callers split the held list: what a private claim or `privateHere` names, and th
 public half does not, feeds the PRIVATE merge, which keeps it; the rest feeds the
 public one. It holds whether or not the half opened. When it did not, the
 hydrator paints nothing (the paint would drop them from this device) and says the
-half was not opened, while a ♡ still publishes the public half and carries
-`content`. The planner's wipe guard counts the hidden entries, or taking off the
+half was not opened, while a ♡ that adds nothing new still publishes the public half and
+carries `content`. The planner's wipe guard counts the hidden entries, or taking off the
 last public favorite would read as an empty store. Only a press that answers
 "Public" moves a private half to public (`chosePublic`, `licensedPublic`): the
 dialog, and "move them into my public list". The second answers only for the entries that its
@@ -328,6 +328,33 @@ It states no `visibility` that the list does not have, or another writer would m
 **The tags are read once more before the signature (`unansweredPublic`)**: a known-private entry
 that the relay did not name in public, and that no answer covers, holds the publish, whatever rule
 let it through. Each rule above closes one way in, and a new way in was found four times.
+
+**What another writer keeps private is not in any baseline, so the half itself is asked
+(`splitTheirs`, 2026-12-25).** Every guard above reads claims, and those name what this device
+put there. An entry of another app passed them all: off and on again at its heart, or held here
+before the first read, it was "new" and went out as a tag. Now:
+
+- A public cycle that would ADD something (`newlyPublic`) reads the encrypted half first: from
+  `plainCache` when the bytes are the ones this device opened before, else with one unattended
+  request, and only when the person lets their lists open by themselves (`mayAskAlone`,
+  `listDecryptOnLoadOk`). The answer only SORTS: `content` still goes back byte for byte.
+- What the half names, the public one does not, and no claim covers is that writer's. It feeds
+  neither merge, and its row is marked `carried` (`onTheirs`), also on an open page.
+- **A half that did not open says nothing, and nothing is not "public".** The cycle is held as
+  `'private-unknown'`, with a notice: unlock, or "add it as public", which answers for the entries
+  it counted (`answeredPublic`) and no other. A cycle that only removes still goes out. Rows known
+  as `carried` keep their mark through such a load. A bunker that was only late settles it with no
+  press (`onSignerAbsent`, `openFavoritesWhenSignerReturns`).
+- `unansweredPublic` counts what the half of this read names as known, for every cycle.
+- **A null mode still publishes nothing, also after a press on a notice.** "unlock" can open a list
+  with both halves and no stated mode, and the cycle after it took "no mode" for public.
+  `syncFavoritesNow` and `addAsPublic` ask "public or private?" instead (`askedFirst`).
+- Another writer's rows do not count for the wipe guard while the half that has them is open: the
+  paint draws them from there.
+
+Pinned by `check:favsync` and `e2e:favprivate` §18 to §21. `tags` that only gain a `medium` or `k`
+line are published on load as before: they name nothing new.
+
 **Moving only on a press is narrower than the spec, on purpose**: there, a writer that can read both halves converges toward the
 stated mode by itself. Only a writer that breaks the spec leaves that state, an `i` tag cannot be taken back, and a move that waits for
 a press loses nothing.
@@ -3329,6 +3356,8 @@ Measured on a real account: **287 entries in the encrypted half, rendered as non
 **So the store now renders both halves and publishes one.** Entries the filter excludes are marked `carried` (`lib/types.ts`) instead of dropped, and `localFavoriteEntries()` — the single funnel from store to wire — skips them. The publish is byte-for-byte unchanged by this; only the screen changed.
 
 **A carried row gets no heart, and the absence is the answer rather than an omission.** This device does not publish the entry, so a toggle would edit the store, leave the wire untouched, and be undone by the next hydrate: a control that reports success and does nothing. `<CarriedNote>` says *saved in another app* on the row instead — on the row and not in a legend, because carried rows interleave with ordinary ones and there is no other way to tell why this one differs.
+
+**The same holds at every other heart (2026-12-25): the album page, a track, a row menu, the player.** They showed a live control, and two presses rebuilt the row as this device's own: a public entry, of what another app keeps private. `HeartButton` draws `<ElsewhereMark>` ("♥ in favorites") for a `carried` entry instead, for all six hearts, and its label says that the change belongs in the other app. At sign-in a cached `carried` row wins over the same favorite made signed out.
 
 **`carried` is set or CLEARED on every cycle, never left from last time.** An entry stops being carried the moment this device claims it, and a stale `true` would silently drop it from the next publish. An entry present in the ACTIVE half is never carried, whatever the inactive half says — a feed can be in both, and `joinPartitions` keeps only the first copy.
 

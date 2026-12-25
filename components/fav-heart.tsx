@@ -80,6 +80,38 @@ function heartLabel(podcast: Pick<Podcast, 'medium'>): string {
   return w === 'SHOW' ? 'podcast' : w.toLowerCase();
 }
 
+/**
+ * What stands in the place of a heart when ANOTHER APP saved the entry
+ * (`carried`, lib/types.ts): it is a favorite, and there is nothing to press.
+ *
+ * **NO CONTROL, at any size, and that is the privacy rule** (docs/nostr.md): the
+ * entry can be a private one, and this app may not decide where it goes. The
+ * same answer /favorites and `<ArtistFollowButton>` give. `HeartButton` picks it,
+ * so every heart has it. No box round it at any size: a box is what the buttons
+ * beside it have. On a phone the 'sm' chip is the ♥ alone, as the heart is.
+ */
+function ElsewhereMark({ size, word }: { size: Size; word?: string }) {
+  const says = `${word ? `${word.toLowerCase()} ` : ''}in favorites`;
+  const box = {
+    tile: 'flex-col gap-1 h-[52px] w-full px-1 text-[11px] text-center',
+    quiet: 'gap-1 px-1 text-xs min-h-11 sm:min-h-6',
+    md: 'gap-1.5 px-2 py-2 text-xs',
+    sm: 'gap-1.5 px-1 text-xs min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0',
+  }[size];
+  return (
+    <span
+      role="img"
+      data-fav-elsewhere
+      aria-label={`${says}, saved in another app`}
+      title="In your favorites, saved in another app. Change it there."
+      className={`inline-flex items-center justify-center flex-shrink-0 font-mono uppercase tracking-wider leading-none text-nostr ${box}`}
+    >
+      <span className="text-base leading-none">♥</span>
+      <span className={size === 'sm' ? 'hidden sm:inline' : undefined}>{says}</span>
+    </span>
+  );
+}
+
 function HeartButton({
   isFav,
   size,
@@ -88,6 +120,7 @@ function HeartButton({
   label,
   word,
   deviceOnly = false,
+  elsewhere = false,
 }: {
   isFav: boolean;
   size: Size;
@@ -100,7 +133,10 @@ function HeartButton({
    *  (`bmb:devfavs`): the title says so instead of claiming a sync. See
    *  `DeviceFavHeart`. */
   deviceOnly?: boolean;
+  /** Another app's entry (`carried`): said, never offered as a control. */
+  elsewhere?: boolean;
 }) {
+  if (elsewhere) return <ElsewhereMark size={size} word={word} />;
   return (
     <button
       onClick={onToggle}
@@ -239,6 +275,7 @@ function favoriteFrom(podcast: Podcast, guid: string, addedAt: number): Favorite
 function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: Size; nameTarget: boolean }) {
   const guid = podcast.podcastGuid!;
   const isFav = useApp((s) => !!s.favorites[guid]);
+  const elsewhere = useApp((s) => !!s.favorites[guid]?.carried);
   const addFavorite = useApp((s) => s.addFavorite);
   const removeFavorite = useApp((s) => s.removeFavorite);
   const identity = useApp((s) => s.identity);
@@ -295,6 +332,7 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
       onToggle={toggle}
       label={heartLabel(podcast)}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
+      elsewhere={elsewhere}
     />
   );
 }
@@ -367,6 +405,7 @@ function DeviceFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size:
       onToggle={toggle}
       label={real ? 'playlist' : 'playlist on this device'}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
+      elsewhere={!!real?.carried}
     />
   );
 }
@@ -470,6 +509,7 @@ export function FavEpisodeRowHeart({
   size?: Size;
 }) {
   const isFav = useApp((s) => !!favorite.itemGuid && !!s.favoriteEpisodes[favorite.itemGuid]);
+  const elsewhere = useApp((s) => !!s.favoriteEpisodes[favorite.itemGuid]?.carried);
   const addFavoriteEpisode = useApp((s) => s.addFavoriteEpisode);
   const removeFavoriteEpisode = useApp((s) => s.removeFavoriteEpisode);
   const identity = useApp((s) => s.identity);
@@ -484,7 +524,7 @@ export function FavEpisodeRowHeart({
   }
 
   return (
-    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label="episode" />
+    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label="episode" elsewhere={elsewhere} />
   );
 }
 
@@ -512,6 +552,7 @@ export function FavFeedRowHeart({
   size?: Size;
 }) {
   const isFav = useApp((s) => !!favorite.podcastGuid && !!s.favorites[favorite.podcastGuid]);
+  const elsewhere = useApp((s) => !!s.favorites[favorite.podcastGuid]?.carried);
   const addFavorite = useApp((s) => s.addFavorite);
   const removeFavorite = useApp((s) => s.removeFavorite);
   const identity = useApp((s) => s.identity);
@@ -528,7 +569,7 @@ export function FavFeedRowHeart({
   }
 
   return (
-    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label={heartLabel(favorite)} />
+    <HeartButton isFav={isFav} size={size} synced={!!identity} onToggle={toggle} label={heartLabel(favorite)} elsewhere={elsewhere} />
   );
 }
 
@@ -626,6 +667,7 @@ export function FavEpisodeHeart({
    */
   const containerIsParent = !!ids?.containerIsParent;
   const isFav = useEpisodeFavorited(episode);
+  const elsewhere = useApp((s) => !!itemGuid && !!s.favoriteEpisodes[itemGuid]?.carried);
   const addFavoriteEpisode = useApp((s) => s.addFavoriteEpisode);
   const removeFavoriteEpisode = useApp((s) => s.removeFavoriteEpisode);
   const identity = useApp((s) => s.identity);
@@ -696,6 +738,7 @@ export function FavEpisodeHeart({
       onToggle={toggle}
       label="episode"
       word={nameTarget ? targetWord('item', podcast) : undefined}
+      elsewhere={elsewhere}
     />
   );
 }
@@ -770,6 +813,7 @@ export function FavTrackHeart({
       ? undefined
       : split.parentFeedGuid ?? split.remoteItem?.feedGuid;
   const isFav = useApp((s) => !!itemGuid && !!s.favoriteEpisodes[itemGuid]);
+  const elsewhere = useApp((s) => !!itemGuid && !!s.favoriteEpisodes[itemGuid]?.carried);
   const addFavoriteEpisode = useApp((s) => s.addFavoriteEpisode);
   const removeFavoriteEpisode = useApp((s) => s.removeFavoriteEpisode);
   const identity = useApp((s) => s.identity);
@@ -815,6 +859,7 @@ export function FavTrackHeart({
       // one heart per row, so FAVORITE is unambiguous on screen and
       // `nameTarget` is for clusters where two hearts sit side by side.
       label={split.title ? `track ${split.title}` : 'track'}
+      elsewhere={elsewhere}
     />
   );
 }
