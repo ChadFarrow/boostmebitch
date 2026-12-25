@@ -8,7 +8,7 @@
 // playback restriction and an <audio> none. `<Player>` now moves a playing
 // <video> to the audio route on `visibilitychange` to hidden (the same
 // re-source the Audio button makes, at the same position) and puts the picture
-// back on return.
+// back on return, since 2026-12-25 with no silence on the way (section 5).
 //
 // WHAT THIS CAN AND CANNOT PROVE. Chrome does not pause a hidden <video>, and a
 // headless page cannot be sent to the background, so the hide is SYNTHETIC: the
@@ -16,7 +16,7 @@
 // iPhone user agent so `backgroundPausesVideo()` says yes. It proves the
 // wiring: the <audio>'s `play()` is called INSIDE the event's task (the one
 // thing iOS may need), at the <video>'s position, the store and the lock-screen
-// session stay on the item, the return re-sources the <video> exactly once, and
+// session stay on the item, the return loads the <video> exactly once, and
 // a desktop user agent or a paused item hands nothing off. Whether iOS lets the
 // <audio> start while the app leaves the screen is the phone's to show.
 //
@@ -25,7 +25,13 @@
 // and a live item whose enclosure is an fMP4 HLS playlist (this Chrome plays
 // HLS natively, so its Audio | Video switch shows, as on an iPhone).
 //
-// Needs the app (`npm run dev`, `APP_URL` if not :3000) and `ffmpeg`.
+// The answers of /api/* are made in the browser: no Podcast Index key.
+//
+// Usage:
+//   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
+//   APP_URL=http://127.0.0.1:4010 npm run e2e:bgvideo
+//   ONLY=5,6 runs those sections; SLOW=<ms> is how late the host answers in 5 to 8; PLOG=1
+//   prints the playback log of section 5. Needs ffmpeg.
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, existsSync, statSync } from 'node:fs';
@@ -42,11 +48,19 @@ const HGH = 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f';
 const VOD = 'e2e-bgvideo-vod';
 const LIVE = 'e2e-bgvideo-live';
 const NEXT = 'e2e-bgvideo-next';
+const PAIR = 'e2e-bgvideo-pair';
+const ONLY_FILE = 'e2e-bgvideo-only';
+const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
+const section = (n, name) => {
+  const on = !ONLY.length || ONLY.includes(String(n));
+  if (on) console.log(`\n${n}. ${name}`);
+  return on;
+};
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
 
 const dir = mkdtempSync(join(tmpdir(), 'bmb-bgvideo-'));
 const ff = (...a) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...a]);
-ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=120', '-ac', '1', '-b:a', '64k', join(dir, 'audio.mp3'));
+ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=120', '-ac', '2', '-b:a', '320k', join(dir, 'audio.mp3'));
 ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=15:duration=120', '-f', 'lavfi', '-i', 'sine=frequency=660:duration=120',
   '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30', '-c:a', 'aac', '-b:a', '64k', '-shortest',
   '-movflags', '+faststart', join(dir, 'video.mp4'));
@@ -56,6 +70,9 @@ ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=15:duration=60', '-f', 'lavfi
   '-hls_segment_filename', join(dir, 'seg-%03d.m4s'), join(dir, 'live.m3u8'));
 
 const TYPES = { '.m3u8': 'application/vnd.apple.mpegurl', '.m4s': 'video/iso.segment', '.mp4': 'video/mp4', '.mp3': 'audio/mpeg' };
+/** How long each answer waits before its first byte, and the file that never answers. */
+let slowMs = 0;
+let dead = null;
 const server = http.createServer((req, res) => {
   const name = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^\/+/, '');
   const file = join(dir, name);
@@ -67,15 +84,23 @@ const server = http.createServer((req, res) => {
   };
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
   const body = readFileSync(file);
-  if (m) {
-    const start = m[1] ? Number(m[1]) : 0;
-    const end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
-    res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
-    res.end(body.subarray(start, end + 1));
-    return;
-  }
-  res.writeHead(200, { ...headers, 'content-length': size });
-  res.end(body);
+  if (dead === name) return;
+  setTimeout(() => {
+    const start = m?.[1] ? Number(m[1]) : 0;
+    const end = m?.[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    if (m) res.writeHead(206, { ...headers, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
+    else res.writeHead(200, { ...headers, 'content-length': size });
+    if (!slowMs) { res.end(body.subarray(start, end + 1)); return; }
+    // At four times the speed it plays, so that another place in the file is another request.
+    let at = start;
+    const step = Math.max(8192, Math.ceil(size / 120 * 4 / 10));
+    const more = setInterval(() => {
+      if (res.destroyed) { clearInterval(more); return; }
+      res.write(body.subarray(at, Math.min(at + step, end + 1)));
+      at += step;
+      if (at > end) { clearInterval(more); res.end(); }
+    }, 100);
+  }, slowMs);
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const ORIGIN = `http://127.0.0.1:${server.address().port}`;
@@ -105,6 +130,17 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       window.__plays.push({ tag: this.tagName, src: this.getAttribute('src') || '' });
       return orig.apply(this, arguments);
     };
+    // EACH LOAD IS A REAL LOAD. Chrome keeps the bytes of a URL for a while, so the element
+    // that takes over plays from them, and no slow host is seen (measured: 20 ms). A phone's
+    // player does not. A number behind each URL, which the app never sees.
+    const P = HTMLMediaElement.prototype;
+    const src = Object.getOwnPropertyDescriptor(P, 'src');
+    const get = Element.prototype.getAttribute;
+    const bare = (u) => (u || '').replace(/[?]load=\\d+$/, '');
+    let loads = 0;
+    Object.defineProperty(P, 'src', { configurable: true, get() { return bare(src.get.call(this)); },
+      set(u) { src.set.call(this, /^http/.test(u) ? u + '?load=' + ++loads : u); } });
+    P.getAttribute = function (n) { const v = get.call(this, n); return n === 'src' && v ? bare(v) : v; };
     // The lock-screen actions, so a case can press ⏭ while the page is hidden.
     window.__ms = {};
     if (navigator.mediaSession) {
@@ -117,43 +153,36 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     };
   })();` });
 
-await send('Fetch.enable', { patterns: [
-  { urlPattern: '*/api/feed?*', requestStage: 'Response' },
-  { urlPattern: '*/api/live-status?*', requestStage: 'Request' },
-] });
+// The answers of /api/* are made here: no Podcast Index key, and no real feed.
+const value = { type: 'lightning', method: 'keysend', recipients: [{ name: 'e2e', type: 'node', address: '02' + 'a1'.repeat(32), split: 100 }] };
+const SHOW = { id: 990010, podcastGuid: HGH, title: 'E2E Background Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/bg.xml', image: '', value };
+const item = (k, guid, title, file, type, extra = {}) => ({ id: 990010 + k, guid, podcastGuid: HGH, feedId: SHOW.id, title: `E2E background video ${title}`,
+  duration: 120, image: '', enclosureUrl: `${ORIGIN}/${file}`, enclosureType: type, value, ...extra });
+const now = Math.floor(Date.now() / 1000);
+const EPISODES = [
+  item(1, VOD, 'episode', 'audio.mp3', 'audio/mpeg', { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${ORIGIN}/video.mp4`, height: 180 }] }),
+  item(3, NEXT, 'next', 'audio.mp3', 'audio/mpeg'),
+  item(2, LIVE, 'live', 'live.m3u8', 'application/x-mpegURL', { liveStatus: 'live', liveStartTime: now - 600, liveEndTime: now + 3600 }),
+  // The MAIN file is a video: with an audio file beside it (Homegrown Hits 164), and with none.
+  item(4, PAIR, 'pair', 'video.mp4', 'video/mp4', { alternateEnclosures: [{ type: 'audio/mpeg', title: 'Audio', source: `${ORIGIN}/audio.mp3` }] }),
+  item(5, ONLY_FILE, 'alone', 'video.mp4', 'video/mp4'),
+];
+await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
 on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
-  const { requestId, request, responseStatusCode, responseHeaders } = m.params;
-  const fulfill = (body, code = 200, headers = [{ name: 'content-type', value: 'application/json' }]) =>
-    send('Fetch.fulfillRequest', { requestId, responseCode: code, responseHeaders: headers, body: Buffer.from(body).toString('base64') });
-  try {
-    if (request.url.includes('/api/live-status')) {
-      await fulfill(JSON.stringify({ ok: true, items: [{ guid: LIVE, status: 'live' }] }));
-      return;
-    }
-    const r = await send('Fetch.getResponseBody', { requestId });
-    const raw = r.result.base64Encoded ? Buffer.from(r.result.body, 'base64').toString('utf8') : r.result.body;
-    const data = JSON.parse(raw);
-    if (Array.isArray(data.episodes) && data.episodes.length) {
-      const now = Math.floor(Date.now() / 1000);
-      const base = data.episodes.find((e) => !e.liveStatus) ?? data.episodes[0];
-      const strip = (e) => { delete e.liveValue; delete e.alternateEnclosures; delete e.chaptersUrl; delete e.transcriptUrl; delete e.transcripts; return e; };
-      const vod = strip({ ...base, id: -990011, guid: VOD, title: 'E2E background video episode', duration: 120,
-        enclosureUrl: `${ORIGIN}/audio.mp3`, enclosureType: 'audio/mpeg' });
-      vod.alternateEnclosures = [{ type: 'video/mp4', title: 'Video', source: `${ORIGIN}/video.mp4`, height: 180 }];
-      const live = strip({ ...base, id: -990012, guid: LIVE, title: 'E2E background video live', liveStatus: 'live',
-        liveStartTime: now - 600, liveEndTime: now + 3600, enclosureUrl: `${ORIGIN}/live.m3u8`, enclosureType: 'application/x-mpegURL' });
-      // An audio-only episode, the next item in the Up Next queue for case 1c.
-      const next = strip({ ...base, id: -990013, guid: NEXT, title: 'E2E background video next', duration: 120,
-        enclosureUrl: `${ORIGIN}/audio.mp3`, enclosureType: 'audio/mpeg' });
-      data.episodes = [vod, next, live, ...data.episodes.filter((e) => !e.liveStatus)];
-    }
-    await fulfill(JSON.stringify(data), responseStatusCode,
-      (responseHeaders ?? []).filter((h) => !/^content-(length|encoding)$/i.test(h.name)));
-  } catch (e) {
-    console.log(`  (interception of ${request.url} failed: ${e.message})`);
-    await send('Fetch.continueRequest', { requestId }).catch(() => {});
-  }
+  const { requestId, request } = m.params;
+  const u = new URL(request.url);
+  const answers = {
+    '/api/by-guid': { podcast: SHOW },
+    '/api/feed': { podcast: SHOW, episodes: EPISODES },
+    '/api/live-status': { ok: true, items: [{ guid: LIVE, status: 'live' }] },
+    '/api/video-sound': { sounds: null },
+    '/api/audio-probe': { status: 206 },
+    '/api/value-splits': { splits: [] },
+    '/api/item-value': { read: true, value },
+  };
+  await send('Fetch.fulfillRequest', { requestId, responseCode: /^\/api\/(nostr|lightning)\//.test(u.pathname) ? 503 : 200,
+    responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(answers[u.pathname] ?? {})).toString('base64') }).catch(() => {});
 });
 
 const press = async (expr) => {
@@ -223,8 +252,7 @@ async function openAndPlay(guid, ua, prep) {
 }
 
 // ---- 1. Episode with a video alternate, iPhone: hand-off at the same position, and back.
-console.log('\n1. An episode on 📺 Video, iPhone: the app leaves the screen, then comes back');
-if (await openAndPlay(VOD, IPHONE)) {
+if (section(1, 'An episode on 📺 Video, iPhone: the app leaves the screen, then comes back') && await openAndPlay(VOD, IPHONE)) {
   const before = await state();
   const sess0 = await session();
   const during = await hide();
@@ -247,7 +275,7 @@ if (await openAndPlay(VOD, IPHONE)) {
   const s3 = await state();
   t.ok('back on screen: the <video> plays again', !!s3.video?.src && !s3.video.paused && s3.video.t > 0.5, JSON.stringify(s3.video));
   t.ok('…from where the <audio> got to (within 6.5 s)', s3.video.t >= audioT - 1 && s3.video.t <= audioT + 6.5, `audio ${audioT} -> video ${s3.video.t} 4 s later`);
-  t.ok('the <audio> is emptied again', !s3.audio?.src, JSON.stringify(s3.audio));
+  t.ok('the <audio> is silent again, and stands ready for the next hide', !!s3.audio?.src && s3.audio.paused, JSON.stringify(s3.audio));
   const log = await plog();
   const back = log.findIndex((l) => / bg\.video /.test(l));
   const resources = back < 0 ? -1 : log.slice(back).filter((l) => / src el=v /.test(l)).length;
@@ -260,29 +288,34 @@ if (await openAndPlay(VOD, IPHONE)) {
 // the other element has its new `src` and has not reached `loadedmetadata`
 // (its `currentTime` reads 0). No network delay can make that window: Chrome
 // serves a file it just played from its media cache.
-console.log('\n1b. Quick turns on the same episode: back, or away again, before the other element has loaded');
-/** Fire `first`, let one macrotask pass, report the other element, fire `second`. */
-const turn = (first, second, other) => js(`(async () => {
+/** Fire `first`, let one macrotask (or `ms`) pass, report the other element, fire `second`. */
+const turn = (first, second, other, ms = 0) => js(`(async () => {
   const fire = (st) => { window.__vis(st); document.dispatchEvent(new Event('visibilitychange')); if (st === 'visible') window.dispatchEvent(new Event('focus')); };
   fire('${first}');
-  await new Promise((r) => setTimeout(r, 0));
+  await new Promise((r) => setTimeout(r, ${ms}));
   const el = document.querySelector('${other}');
   const at = { src: !!el?.getAttribute('src'), rs: el?.readyState, t: el?.currentTime };
   fire('${second}');
   if ('${second}' === 'hidden') document.querySelector('video')?.pause();
   return JSON.stringify(at);
 })()`);
-if (await openAndPlay(VOD, IPHONE)) {
+if (section('1b', 'Quick turns on the same episode: back, or away again, before the other element has loaded') && await openAndPlay(VOD, IPHONE)) {
   const t0 = (await state()).video.t;
   const at1 = JSON.parse(await turn('hidden', 'visible', 'audio'));
-  t.ok('the return came while the <audio> was still loading (src set, readyState 0)', at1.src && at1.rs === 0, JSON.stringify(at1));
+  t.ok('the <audio> holds its file at the return', at1.src, JSON.stringify(at1));
   await wait(3500);
   const s1 = await state();
   t.ok('back before the <audio> loaded: the <video> plays on from where it was, not from 0', !!s1.video?.src && !s1.video.paused && s1.video.t >= t0 - 1, `before ${t0}, after ${s1.video?.t}`);
   await hide();
   await wait(2500);
   const a0 = (await state()).audio.t;
-  const at2 = JSON.parse(await turn('visible', 'hidden', 'video'));
+  await turn('visible', 'hidden', 'video');
+  await wait(400);
+  const s0 = await state();
+  t.ok('back and away in one moment: the <audio> plays on, and the <video> holds nothing', !s0.audio.paused && !s0.video?.src, JSON.stringify(s0));
+  slowMs = 1000;
+  const at2 = JSON.parse(await turn('visible', 'hidden', 'video', 60));
+  slowMs = 0;
   t.ok('the hide came while the <video> was still loading (src set, readyState 0)', at2.src && at2.rs === 0, JSON.stringify(at2));
   await wait(3000);
   const s2 = await state();
@@ -292,7 +325,6 @@ if (await openAndPlay(VOD, IPHONE)) {
 }
 
 // ---- 1c. The item changes while hidden (a lock-screen ⏭): nothing to put back.
-console.log('\n1c. The lock screen skips to the next item while hidden');
 /** Put each item in the Up Next queue from its own page, so ⏭ has a next one. */
 async function queueBoth() {
   for (const [guid, title] of [[VOD, 'E2E background video episode'], [NEXT, 'E2E background video next']]) {
@@ -308,7 +340,7 @@ async function queueBoth() {
   }
   return true;
 }
-if (await openAndPlay(VOD, IPHONE, queueBoth)) {
+if (section('1c', 'The lock screen skips to the next item while hidden') && await openAndPlay(VOD, IPHONE, queueBoth)) {
   const title0 = (await session()).title;
   await hide();
   await wait(2000);
@@ -330,8 +362,7 @@ if (await openAndPlay(VOD, IPHONE, queueBoth)) {
 }
 
 // ---- 2. A live HLS item on 📺 Video, iPhone: hand-off to the native <audio>, and back.
-console.log('\n2. A live HLS item on 📺 Video, iPhone');
-if (await openAndPlay(LIVE, IPHONE)) {
+if (section(2, 'A live HLS item on 📺 Video, iPhone') && await openAndPlay(LIVE, IPHONE)) {
   const during = await hide();
   t.ok('the <audio>\'s play() was called inside the visibilitychange task', during.includes('AUDIO'), JSON.stringify(during));
   await wait(3000);
@@ -350,8 +381,7 @@ if (await openAndPlay(LIVE, IPHONE)) {
 }
 
 // ---- 3. Paused: nothing to keep playing, nothing handed off.
-console.log('\n3. Paused on 📺 Video, iPhone: hiding hands nothing off');
-if (await openAndPlay(VOD, IPHONE)) {
+if (section(3, 'Paused on 📺 Video, iPhone: hiding hands nothing off') && await openAndPlay(VOD, IPHONE)) {
   await press(PAUSE_ON_TOP);
   t.ok('the press pauses the <video>', await until(`document.querySelector('video')?.paused === true`, 5000));
   const during = await hide();
@@ -363,10 +393,10 @@ if (await openAndPlay(VOD, IPHONE)) {
 }
 
 // ---- 4. A desktop browser keeps a hidden <video> playing: no hand-off there.
-console.log('\n4. Desktop user agent: hiding hands nothing off');
-await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-await send('Emulation.setTouchEmulationEnabled', { enabled: false });
-if (await openAndPlay(VOD, null)) {
+if (section(4, 'Desktop user agent: hiding hands nothing off')
+  && await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
+  && await send('Emulation.setTouchEmulationEnabled', { enabled: false })
+  && await openAndPlay(VOD, null)) {
   const during = await hide();
   await wait(1500);
   const s = await state();
@@ -374,6 +404,171 @@ if (await openAndPlay(VOD, null)) {
   t.ok('the <video> keeps its source, and the <audio> stays empty', !!s.video?.src && !s.audio?.src, JSON.stringify(s));
   t.ok('no bg.audio line', !(await plog()).some((l) => / bg\.audio /.test(l)));
   await show();
+}
+
+// ---- 5. THE GAPS, MEASURED. Chad, 2026-12-24 (iPhone): "it takes a moment to switch over, and
+// then when I open the app back up, it takes a minute to pick back up as well."
+// Every answer of the media host waits SLOW ms before its first byte. The page looks at both
+// elements every 20 ms. An element SOUNDS when it plays, is not muted and its clock moves.
+const SLOW = Number(process.env.SLOW ?? 2000);
+const watchSound = () => js(`(() => {
+  clearInterval(window.__watch); window.__s = [];
+  window.__watch = setInterval(() => {
+    const row = [performance.now()];
+    for (const el of [document.querySelector('${MINI_BAR} audio'), document.querySelector('video')]) row.push(el && !el.paused && !el.muted && el.volume > 0 && el.hasAttribute('src') ? el.currentTime : -1);
+    window.__s.push(row);
+  }, 20);
+  return 1; })()`);
+/** Since `watchSound`: ms of silence, ms of two sounds, and the furthest that the sound jumped
+ *  from where it should be, in seconds. */
+async function sound(label) {
+  const rows = JSON.parse(await js(`(clearInterval(window.__watch), JSON.stringify(window.__s))`));
+  // Its clock moved within 60 ms.
+  const on = (i, k) => i >= 3 && rows[i][k] >= 0 && rows[i - 3][k] >= 0 && rows[i][k] > rows[i - 3][k];
+  let silent = 0, both = 0, longest = 0, run = 0, jump = 0, was = null;
+  for (let i = 4; i < rows.length; i++) {
+    const ms = rows[i][0] - rows[i - 1][0];
+    const a = on(i, 1), v = on(i, 2);
+    if (a && v) both += ms;
+    if (!a && !v) { silent += ms; run += ms; longest = Math.max(longest, run); if (was) was.quiet += ms; continue; }
+    run = 0;
+    const at = rows[i][a ? 1 : 2];
+    if (was) { const off = at - was.at - (rows[i][0] - was.ms - was.quiet) / 1000; if (Math.abs(off) > Math.abs(jump)) jump = off; }
+    was = { at, ms: rows[i][0], quiet: 0 };
+  }
+  const r = { silent: Math.round(silent), longest: Math.round(longest), both: Math.round(both), jump: Math.round(jump * 100) / 100 };
+  console.log(`  ..   ${label}: silent ${r.silent} ms (longest ${r.longest}), two sounds ${r.both} ms, largest jump ${r.jump} s`);
+  return r;
+}
+/** Open an item whose main file is a video, and let it play on the <video> from 1:00: what an
+ *  <audio> holds of the start of its file is no help there. */
+const FROM = 60;
+async function openPicture(guid) {
+  slowMs = SLOW; dead = null;
+  await send('Emulation.setUserAgentOverride', { userAgent: IPHONE });
+  await send('Page.navigate', { url: 'about:blank' });
+  await wait(300);
+  await send('Storage.clearDataForOrigin', { origin: new URL(APP).origin, storageTypes: 'local_storage,session_storage,indexeddb,cache_storage,service_workers' });
+  await send('Page.navigate', { url: `${APP}/?podcast=${HGH}&episode=${guid}` });
+  if (!await until(`!!${PLAY}`, 40000)) { t.fail(`${guid}: the item shows a PLAY button`); return false; }
+  await wait(400);
+  await press(PLAY);
+  await until(`document.querySelector('video')?.currentTime > 0.5`, 25000);
+  await toPlace(FROM);
+  if (!await until(`(() => { const v = document.querySelector('video'); return !!v && !v.paused && v.currentTime > ${FROM + 14}; })()`, 45000)) {
+    t.fail(`${guid}: it plays on the <video>`, JSON.stringify(await state())); return false;
+  }
+  return true;
+}
+const toPlace = (sec) => js(`(() => { const i = document.querySelector('${MINI_BAR} input[type="range"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${sec}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+const onPicture = `(() => { const v = document.querySelector('video'); const a = document.querySelector('audio'); return !!v?.getAttribute('src') && !v.paused && !v.muted && v.readyState > 2 && a.paused; })()`;
+
+if (section(5, `The gaps, with a media host that is ${SLOW} ms late with each answer`)) {
+  for (const [guid, name] of [[PAIR, 'an audio file beside the video'], [ONLY_FILE, 'the video file only']]) {
+    if (!await openPicture(guid)) continue;
+    const from = (await state()).video.t;
+    await watchSound();
+    await hide();
+    await wait(SLOW * 3 + 1000);
+    const out = await sound(`${name}, leaving`);
+    t.ok(`${name}: the <audio> plays on, near the place`, Math.abs((await state()).audio.t - from - (SLOW * 3 + 1000 - out.silent) / 1000) < 1.5, JSON.stringify([from, await state()]));
+    await watchSound();
+    await show();
+    const back = await until(onPicture, 25000);
+    await wait(1500);
+    const home = await sound(`${name}, coming back`);
+    t.ok('…the picture comes back', back, `${JSON.stringify(await state())} ${(await plog()).slice(-12).join(' | ')}`);
+    t.ok('…leaving costs one wait on the host, not two', out.silent < SLOW + 900, `${out.silent} ms`);
+    t.ok('…coming back costs no silence', home.silent < 150, `${home.silent} ms`);
+    t.ok('…with no jump or repeat', Math.abs(home.jump) < 0.35 && Math.abs(out.jump) < 0.6, `${home.jump} s, ${out.jump} s`);
+    t.ok('…and never two sounds', home.both < 120 && out.both < 120, `${home.both} ms, ${out.both} ms`);
+    if (process.env.PLOG) console.log((await plog()).slice(-45).join('\n'));
+  }
+}
+
+// ---- 6. Turns that come one after another, on the slow host: never two sounds, never none.
+if (section(6, 'Away, back, away, back within a second or two, on the slow host') && await openPicture(PAIR)) {
+  await watchSound();
+  await hide(); await wait(700); await show(); await wait(900); await hide(); await wait(300); await show(); await wait(500); await hide();
+  await wait(SLOW + 1500);
+  const away = await sound('three turns, then away');
+  const s1 = await state();
+  t.ok('away: the <audio> plays, and the <video> holds nothing', !!s1.audio.src && !s1.audio.paused && !s1.video?.src, JSON.stringify(s1));
+  // The bytes at the place load once, whatever the listener does meanwhile.
+  t.ok('…after one wait on the host', away.longest < SLOW + 900, `${away.longest} ms`);
+  await watchSound();
+  await show();
+  t.ok('back: the picture', await until(onPicture, 25000), JSON.stringify(await state()));
+  await wait(1000);
+  await hide(); await wait(400); await show();
+  t.ok('…and once more', await until(onPicture, 25000), JSON.stringify(await state()));
+  await wait(500);
+  const end = await sound('back, away and back');
+  t.ok('…never two sounds', away.both < 120 && end.both < 200, `${away.both} ms, ${end.both} ms`);
+  t.ok('…no jump', Math.abs(end.jump) < 0.6 && Math.abs(away.jump) < 0.6, `${away.jump} s, ${end.jump} s`);
+}
+
+// ---- 7. While the picture loads behind the sound: what the listener does counts.
+/** Away until the <audio> is heard, and back: the picture starts to load. */
+const awayAndBack = async () => {
+  await hide();
+  const heard = await until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !a.paused && a.readyState > 2 && a.currentTime > ${FROM}; })()`, 15000);
+  await wait(600);
+  await show();
+  return heard;
+};
+const loading = `(() => { const v = document.querySelector('video'), a = document.querySelector('${MINI_BAR} audio'); return !!v?.getAttribute('src') && v.muted && !a.muted; })()`;
+if (section(7, 'The picture loads behind the sound: pause, another place, mute, Audio')) {
+  if (await openPicture(PAIR) && await awayAndBack()) {
+    t.ok('back: the <video> loads, muted, and the <audio> plays on', await until(loading, 3000) && !(await state()).audio.paused, JSON.stringify(await state()));
+    const quiet = await js(`(() => { const box = document.querySelector('${MINI_BAR} video')?.closest('.w-12'); return { cover: !!box && box.children.length > 1, says: /continue|loading|⚠/i.test(document.querySelector('${MINI_BAR}').innerText) }; })()`);
+    t.ok('…the bar shows the cover in the picture\'s box, and no new words', quiet.cover && !quiet.says, JSON.stringify(quiet));
+    await js(`(${PAUSE_BTN}.click(), 1)`);
+    await wait(SLOW * 2 + 2500);
+    const p = await state();
+    t.ok('paused: both stand still, for longer than the load takes', p.audio.paused && (p.video?.paused ?? true), JSON.stringify(p));
+    await js(`(document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 1)`);
+    t.ok('Play: the sound at its place, then the picture', await until(onPicture, 25000) && Math.abs((await state()).video.t - p.audio.t) < SLOW * 3 / 1000 + 6, JSON.stringify([p, await state()]));
+  }
+  if (await openPicture(PAIR) && await awayAndBack()) {
+    await until(loading, 3000);
+    await toPlace(20);
+    await js(`(document.querySelector('button[aria-label="Mute"]')?.click(), 1)`);
+    const there = await until(`(() => { const v = document.querySelector('video'), a = document.querySelector('${MINI_BAR} audio'); return a.paused && !v.paused && v.readyState > 2; })()`, 30000);
+    const s = await state();
+    t.ok('another place while it loads: the picture comes back there', there && s.video.t >= 19 && s.video.t < 45, JSON.stringify(s));
+  }
+  if (await openPicture(PAIR) && await awayAndBack()) {
+    await until(loading, 3000);
+    await press(OPEN_FULL);
+    await until(`!!${VIDEO_BTN}`, 5000);
+    await js(`([...document.querySelectorAll('[data-video-toggle] button')].find((b) => /audio/i.test(b.textContent) && b.offsetParent).click(), 1)`);
+    await wait(SLOW * 3);
+    const s = await state();
+    t.ok('Audio pressed while it loads: the sound goes on, and the <video> is let go', !s.audio.paused && !s.video?.src, JSON.stringify(s));
+    await js(`(${VIDEO_BTN}.click(), 1)`);
+    t.ok('…and Video still works after that', await until(onPicture, 25000), JSON.stringify(await state()));
+  }
+}
+
+// ---- 8. A video that does not get ready: the sound simply goes on.
+if (section(8, 'The video does not come: the sound goes on')) {
+  for (const [guid, name] of [[PAIR, 'an audio file beside it'], [VOD, 'an extra video, asked for by the listener']]) {
+    if (!(guid === VOD ? await openAndPlay(VOD, IPHONE) && (slowMs = SLOW, true) : await openPicture(guid))) continue;
+    await hide();
+    await until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !a.paused && a.readyState > 2; })()`, 15000);
+    await wait(600);
+    dead = 'video.mp4';
+    await watchSound();
+    await show();
+    await wait(12000);
+    const r = await sound(`${name}, 12 s with no video`);
+    const s = await state();
+    t.ok(`${name}: no silence, and the <audio> plays`, r.silent < 150 && !s.audio.paused, JSON.stringify([r, s]));
+    const slow = (await plog()).some((l) => /video\.sound why=slow/.test(l));
+    t.ok(guid === PAIR ? '…the slow-video rule ends it, and the <video> is let go' : '…the listener asked for that picture: it is still on its way', guid === PAIR ? slow && !s.video?.src : !slow && !!s.video?.src, `${slow} ${JSON.stringify(s)}`);
+    dead = null;
+  }
 }
 
 await finish();
