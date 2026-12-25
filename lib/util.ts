@@ -1865,16 +1865,19 @@ export function pruneNewRows(
 export const EARLIER_PER_SHOW = 20;
 /** Rows one device keeps. Measured 2026-12-25: a row is about 570 characters. */
 export const EARLIER_CAP = 800;
+/** Shows one fill request may name. */
+export const EARLIER_MAX_FEEDS = 40;
 /**
- * Shows one fill request may name, and it is one Podcast Index call when that
- * call is not full. `EARLIER_PI_MAX / EARLIER_MAX_FEEDS >= EARLIER_PER_SHOW` is
+ * Shows and rows of ONE Podcast Index call. The time of a call grows with both:
+ * on 2026-12-25 one call for 40 busy shows and 800 rows took more than the 8 s
+ * we wait. `EARLIER_PI_MAX / EARLIER_PI_FEEDS >= EARLIER_PER_SHOW` is
  * load-bearing: a FULL answer then always holds at least one show's whole
  * share, so asking again without the satisfied shows makes progress.
  */
-export const EARLIER_MAX_FEEDS = 40;
-export const EARLIER_PI_MAX = 800;
+export const EARLIER_PI_FEEDS = 20;
+export const EARLIER_PI_MAX = 400;
 /** Podcast Index calls one fill request may cost. */
-export const EARLIER_PI_CALLS = 4;
+export const EARLIER_PI_CALLS = 5;
 
 /** A longer address is not artwork or a file; it would only fill the store. */
 const EARLIER_URL_MAX = 2000;
@@ -1974,11 +1977,11 @@ export function paintedEarlierRows(
  *
  * `ask` is the batch call, whose `max` is global and newest first, so a full
  * answer holds the daily shows and drops the monthly ones. Asking one call per
- * show would be exact and cost 150 calls for 150 shows. So: ask all, and when
- * the answer was full, ask again WITHOUT the shows that have their share, then
- * in halves, within `EARLIER_PI_CALLS`. A show is `covered` only when its
- * answer is whole. The first call's error is the caller's (an outage); a later
- * one only leaves its shows out of `covered`.
+ * show would be exact and cost 150 calls for 150 shows. So: ask all, in lots of
+ * `EARLIER_PI_FEEDS` side by side, and when an answer was full, ask again
+ * WITHOUT the shows that have their share, within `EARLIER_PI_CALLS`. A show is `covered` only when its answer is whole. When
+ * every first call fails, the error is the caller's (an outage); any other
+ * failure only leaves its shows out of `covered`.
  */
 export async function gatherEarlier<E extends { feedId: number }>(
   feeds: readonly number[],
@@ -1986,32 +1989,28 @@ export async function gatherEarlier<E extends { feedId: number }>(
 ): Promise<{ byFeed: Map<number, E[]>; covered: number[]; calls: number }> {
   const byFeed = new Map<number, E[]>();
   const covered: number[] = [];
-  const work: number[][] = feeds.length ? [[...feeds]] : [];
+  let left = [...feeds];
   let calls = 0;
-  while (work.length && calls < EARLIER_PI_CALLS) {
-    const batch = work.shift()!;
-    calls += 1;
-    let res;
-    try {
-      res = await ask(batch);
-    } catch (e) {
-      if (calls === 1) throw e;
-      continue;
-    }
-    const got = new Map<number, E[]>(batch.map((id) => [id, []]));
-    for (const e of res.episodes) got.get(e.feedId)?.push(e);
-    const rest: number[] = [];
-    for (const [id, rows] of got) {
-      byFeed.set(id, rows.slice(0, EARLIER_PER_SHOW));
-      if (!res.truncated || rows.length >= EARLIER_PER_SHOW) covered.push(id);
-      else rest.push(id);
-    }
-    if (!rest.length) continue;
-    if (calls === 1 || rest.length === 1) work.push(rest);
-    else {
-      const half = Math.ceil(rest.length / 2);
-      work.push(rest.slice(0, half), rest.slice(half));
-    }
+  while (left.length && calls < EARLIER_PI_CALLS) {
+    // Even lots: 20 + 5 fills the first one again, 13 + 12 fills none.
+    const n = Math.min(Math.ceil(left.length / EARLIER_PI_FEEDS), EARLIER_PI_CALLS - calls);
+    const size = Math.min(Math.ceil(left.length / n), EARLIER_PI_FEEDS);
+    const lots = Array.from({ length: n }, (_, i) => left.slice(i * size, (i + 1) * size));
+    const answers = await Promise.allSettled(lots.map((ids) => ask(ids)));
+    const failed = answers.find((a) => a.status === 'rejected');
+    if (!calls && failed && answers.every((a) => a.status === 'rejected')) throw failed.reason;
+    calls += lots.length;
+    left = answers.flatMap((a, i) => {
+      if (a.status === 'rejected') return [];
+      const got = new Map<number, E[]>(lots[i].map((id) => [id, []]));
+      for (const e of a.value.episodes) got.get(e.feedId)?.push(e);
+      return [...got].filter(([id, rows]) => {
+        byFeed.set(id, rows.slice(0, EARLIER_PER_SHOW));
+        const whole = !a.value.truncated || rows.length >= EARLIER_PER_SHOW;
+        if (whole) covered.push(id);
+        return !whole;
+      }).map(([id]) => id);
+    });
   }
   return { byFeed, covered, calls };
 }
