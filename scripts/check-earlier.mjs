@@ -12,7 +12,7 @@
 // Every vector is replayed against the `naive*` versions at the foot.
 
 import {
-  EARLIER_CAP, EARLIER_MAX_FEEDS, EARLIER_PER_SHOW, EARLIER_PI_CALLS, EARLIER_PI_MAX,
+  EARLIER_CAP, EARLIER_MAX_FEEDS, EARLIER_PER_SHOW, EARLIER_PI_CALLS, EARLIER_PI_FEEDS, EARLIER_PI_MAX,
   epKey, gatherEarlier, mergeEarlierRows, packEarlierRow, paintedEarlierRows,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
@@ -101,7 +101,8 @@ const index = (all, log = []) => async (ids) => {
   const rows = all.filter((e) => ids.includes(e.feedId)).sort((a, b) => b.datePublished - a.datePublished);
   return { episodes: rows.slice(0, EARLIER_PI_MAX), truncated: rows.length >= EARLIER_PI_MAX };
 };
-compare('a full answer always holds one whole show', EARLIER_PI_MAX / EARLIER_MAX_FEEDS >= EARLIER_PER_SHOW, true);
+compare('a full answer always holds one whole show', EARLIER_PI_MAX / EARLIER_PI_FEEDS >= EARLIER_PER_SHOW, true);
+compare('one request has calls left for a second look', EARLIER_MAX_FEEDS / EARLIER_PI_FEEDS < EARLIER_PI_CALLS, true);
 {
   const all = range(5, (s) => range(12, (w) => ep(s + 1, w * 7 + 1))).flat();
   const log = [];
@@ -135,6 +136,13 @@ compare('a full answer always holds one whole show', EARLIER_PI_MAX / EARLIER_MA
   compare('a later call that fails leaves its show out', r.covered.includes(50), false);
   const first = await gatherEarlier([1], async () => { throw new Error('down'); }).then(() => 'answered', () => 'threw');
   compare('the first call that fails is the caller\'s', first, 'threw');
+  // 40 busy shows in ONE call took longer than the 8 s we wait (2026-12-25, live).
+  const weekly = range(40, (s) => range(12, (w) => ep(s + 1, w * 7 + 1))).flat(), log = [];
+  let now = 0, most = 0;
+  const slow = async (ids) => { most = Math.max(most, now += 1); await new Promise((g) => setTimeout(g, 5)); now -= 1; if (ids.includes(1)) throw new Error('slow'); return index(weekly, log)(ids); };
+  const part = await gatherEarlier(range(40, (s) => s + 1), slow);
+  compare('40 shows: two calls of 20, side by side', [part.calls, most, log], [2, 2, [20]]);
+  compare('a slow half does not lose the other half', part.covered, range(20, (s) => s + 21));
   compare('no show, no call', (await gatherEarlier([], ask)).calls, 0);
 }
 
