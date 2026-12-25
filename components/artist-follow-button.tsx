@@ -3,16 +3,21 @@
 import { useState } from 'react';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
 import { useApp } from '@/lib/store';
-import { FavHeart } from './fav-heart';
-import type { FavoritePodcast, Podcast } from '@/lib/types';
+import { FavFeedRowHeart } from './fav-heart';
+import type { FavoritePodcast } from '@/lib/types';
 
 /**
  * ♥ FOLLOWING / ♡ FOLLOW, on a row of the artists page and on an artist's page.
  *
  * It writes the DEVICE follow, as ♡ ARTIST on an album does (`setArtistFollow`,
  * `<ArtistFollowChip>`): nothing reaches Nostr. An artist in the reader's
- * FAVORITES gets the ordinary heart instead, because that follow is an entry on
- * the shared list, and only the app's own heart takes one off it.
+ * FAVORITES gets the heart of a favorites ROW instead, because that follow is an
+ * entry on the shared list: it puts the stored entry back as it was, medium
+ * hint included (without `publisher` the artist would leave Following).
+ *
+ * NO CONTROL on a `carried` favorite, as on /favorites: it can be a PRIVATE
+ * entry another app wrote. Stop and follow again would rebuild it as this
+ * device's own, and the next publish would put it in the open for good.
  *
  * One width for both words, so a press moves nothing beside it.
  */
@@ -29,9 +34,10 @@ export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite, quiet = 
   const following = !!useArtistFollows(npub)[feedGuid];
   const [unsaved, setUnsaved] = useState(false);
   const who = name || 'this artist';
-  if (favorite) {
-    return <FavHeart podcast={{ ...favorite, title: favorite.title || who } as Podcast} nameTarget />;
+  if (favorite?.carried) {
+    return <span data-artist-carried className="stamp text-nostr border-nostr/60" title={`${who} is in your favorites, saved in another app.`}>♥ in favorites</span>;
   }
+  if (favorite) return <FavFeedRowHeart favorite={favorite} />;
   if (!feedUrl) return null;
   return (
     <span className="inline-flex flex-col items-end gap-1 flex-shrink-0">

@@ -13,7 +13,7 @@ import { loadCollection } from '@/lib/playlist-collection';
 import { readCappedJson } from '@/lib/capped-body';
 import { httpUrl, isPlaylistMedium, NEW_EPISODES_LATEST_MAX_FEEDS } from '@/lib/util';
 import { coverForArtist, splitListing } from '@/lib/new-music';
-import { artistHref, useArrival } from '@/lib/page-step';
+import { ARTISTS_PATH, artistHref, useArrival, usePageStep } from '@/lib/page-step';
 import { useFollowedArtists } from '@/lib/use-followed-artists';
 import { useListHandoff } from '@/lib/use-list-handoff';
 import { useOnline } from '@/lib/use-online';
@@ -133,17 +133,17 @@ function Artist({ npub, feedUrl }: { npub: string | null; feedUrl: string }) {
   const [known, setKnown] = useState(live);
   useEffect(() => { if (live) setKnown(live); }, [live]);
   // The same guid at ANOTHER address: a copy, or this artist's feed moved. No
-  // button then, only the way to the artist the reader follows: a heart here
-  // took the real artist off the shared list, under the copy's name.
+  // button then, only the way to the list with that artist's own button: a heart
+  // here took the real artist off the shared list, under the copy's name.
   const follows = useArtistFollows(npub);
   const elsewhere = useMemo(() => {
     const g = data?.guid?.toLowerCase();
     if (!g || known) return undefined;
     const artist = followed.find((a) => a.podcastGuid.toLowerCase() === g);
-    if (artist) return { name: artist.name, url: httpUrl(artist.url) };
+    if (artist) return { name: artist.name, listed: true };
     // A followed playlist maker is not among the artists.
     const f = Object.values(follows).find((x) => x.feedGuid.toLowerCase() === g && httpUrl(x.feedUrl) !== feedUrl);
-    return f && { name: f.title || 'this artist', url: httpUrl(f.feedUrl) };
+    return f && { name: f.title || 'this artist', listed: false };
   }, [data?.guid, known, followed, follows, feedUrl]);
 
   const name = data?.name || known?.name || (failed ? 'Artist' : '');
@@ -162,6 +162,7 @@ function Artist({ npub, feedUrl }: { npub: string | null; feedUrl: string }) {
 
   const origin = useMemo(() => ({ path: artistHref(feedUrl), label: 'artist' }), [feedUrl]);
   const { openFeed } = useListHandoff(origin);
+  const step = usePageStep(origin, ARTISTS_PATH);
   const coverPlay = useAlbumCoverPlay();
   const retry = useCallback(() => setTries((n) => n + 1), []);
   const dated = !!data && data.albums.some((a) => data.dates[a.id]);
@@ -179,7 +180,7 @@ function Artist({ npub, feedUrl }: { npub: string | null; feedUrl: string }) {
         />
         <div className="flex min-w-[9.5rem] flex-1 flex-col items-start justify-between gap-3">
           <div className="min-w-0 max-w-full">
-            <h1 className="break-words font-display text-2xl font-semibold leading-tight sm:text-4xl">{name || 'loading…'}</h1>
+            <h1 className="break-words font-display text-2xl font-semibold leading-tight sm:text-4xl">{name || (data ? 'Artist' : 'loading…')}</h1>
             {data && (
               <p className="mt-1 text-sm text-muted">
                 {/* "N of M" when an album could not be read: the bare number
@@ -192,9 +193,10 @@ function Artist({ npub, feedUrl }: { npub: string | null; feedUrl: string }) {
           {guid && !list?.maker && (
             elsewhere ? (
               <p data-artist-elsewhere className="text-sm text-muted">
-                You follow {elsewhere.url
-                  ? <a href={artistHref(elsewhere.url)} className="btn-inline hit-44">{elsewhere.name}</a>
-                  : elsewhere.name}{elsewhere.url ? ' at another address' : ''}.
+                You follow {elsewhere.name} at another address.
+                {elsewhere.listed && (
+                  <>{' '}<a href={ARTISTS_PATH} onClick={(e) => step(e, ARTISTS_PATH)} className="btn-inline hit-44">See all artists</a></>
+                )}
               </p>
             ) : <ArtistFollowButton feedGuid={guid} feedUrl={feedUrl} name={name} favorite={known?.favorite} />
           )}

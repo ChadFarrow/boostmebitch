@@ -666,13 +666,36 @@ console.log('14. an artist');
   await wait(400);
   t.equal('a copied guid does not rename the followed artist on this device', await stored('bmb:artist_faces:guest'), { [guid('pub', 5)]: { title: 'Five', at: 1 } });
   t.equal('...the page offers no button for them', await js(`document.querySelectorAll('[data-artist-page] [data-artist-follow-button]').length`), 0);
-  t.equal('...but says where they are', await js(`(() => { const p = document.querySelector('[data-artist-elsewhere]'); return [p?.textContent, new URL(p?.querySelector('a')?.href ?? 'x:').searchParams.get('feed')]; })()`), ['You follow Five at another address.', pubUrl(5)]);
+  t.ok('...but says where they are', /^You follow Five at another address\./.test(await js(`document.querySelector('[data-artist-elsewhere]')?.textContent ?? ''`)));
+  await js(`window.__same = true; document.querySelector('[data-artist-elsewhere] a').click()`);
+  t.ok('...and leads to all artists, with no page load (the music plays on)', await until(`location.pathname === '/music/artists' && window.__same === true && /Following Five/.test(document.querySelector('[data-artist-row] button')?.getAttribute('aria-label') ?? '')`, 10000));
+  await clickText('/back to artist/i');
+  t.ok('...and Back returns', await until(`location.pathname === '/music/artist' && !!document.querySelector('[data-artist-elsewhere]')`, 10000));
   // The same copy, of an artist in the shared FAVORITES.
   face[COPY] = { guid: P1.podcastGuid, title: 'A Copy' };
   await seed({ 'bmb:favorites:guest': FAVS([P1, FAV_ALBUM]) });
   await send('Page.navigate', { url: `${APP}/music/artist?feed=${encodeURIComponent(COPY)}` });
   t.ok('a copy of a favorite artist: the same line', await until(`/You follow .*Artist One at another address/.test(document.querySelector('[data-artist-elsewhere]')?.textContent ?? '')`, 15000));
   t.equal('...and no heart in the page\'s head', await js(`document.querySelector('[data-artist-page]').firstElementChild.querySelectorAll('button').length`), 0);
+  // A favorite another app wrote in the half this device does not write: maybe a
+  // PRIVATE entry. A control could publish it in the open.
+  await seed({ 'bmb:favorites:guest': FAVS([{ ...P1, carried: true }]) });
+  await send('Page.navigate', { url: `${APP}/music/artists` });
+  t.ok('a carried favorite: its row says so', await until(`!!document.querySelector('[data-artist-row] [data-artist-carried]')`, 15000));
+  t.equal('...with no control', await js(`document.querySelectorAll('[data-artist-row] button').length`), 0);
+  await send('Page.navigate', { url: `${APP}/music/artist?feed=${encodeURIComponent(pubUrl(1))}` });
+  t.ok('...and so does its page', await until(`!!document.querySelector('[data-artist-page] [data-artist-carried]')`, 15000));
+  t.equal('...with no control', await js(`document.querySelector('[data-artist-page]').firstElementChild.querySelectorAll('button').length`), 0);
+  // Any other favorite: stop and follow again puts the entry back as it was.
+  const HINT = { id: 0, podcastGuid: P1.podcastGuid, title: 'Artist One', url: pubUrl(1), medium: 'publisher', addedAt: 1700000000000 };
+  await seed({ 'bmb:favorites:guest': FAVS([HINT]) });
+  await send('Page.navigate', { url: `${APP}/music/artists` });
+  await until(`!!document.querySelector('[data-artist-row] button')`, 15000);
+  for (const want of [0, 1]) {
+    await js(`document.querySelector('[data-artist-row] button').click()`);
+    await wait(400);
+    t.equal(`the heart of an unresolved favorite, ${want ? 'again' : 'once'}`, Object.values(await stored('bmb:favorites:guest')).map((f) => f.medium), want ? ['publisher'] : []);
+  }
   // An artist feed that states the guid of a SHOW in the favorites.
   const SHOW = { id: 77001, podcastGuid: guid('show', 1), title: 'A Show', url: 'https://feeds.example.invalid/show.xml', medium: 'podcast', addedAt: 1700000000000 };
   face[COPY] = { guid: SHOW.podcastGuid, title: 'Borrowed Guid' };
