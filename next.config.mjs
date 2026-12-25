@@ -164,9 +164,11 @@ const nextConfig = {
           // credential, the Payment Request API and the hardware bridges (USB,
           // serial, Bluetooth, MIDI) are surfaces injected script could reach
           // and nothing here uses — grep confirmed before each was added.
+          // The camera is `self`: the sign-in sheet scans a bunker:// QR code
+          // with it (docs/signers.md), after a tap, and no frame may.
           {
             key: 'Permissions-Policy',
-            value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), midi=(), hid=()',
+            value: 'camera=(self), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), midi=(), hid=()',
           },
           // The policy for every path that is NOT an HTML page of the app:
           // API routes, Next's files, feeds, /sw.js, .well-known. The pages

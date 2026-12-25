@@ -1,7 +1,7 @@
 // End-to-end for the RELAYS A nostrconnect:// PAIRING NAMES (NOSTRCONNECT_RELAYS
 // in lib/nostr/bunker.ts; docs/signers.md, "The pairing relays").
 //
-// Every "Sign in with Clave", Primal and "Scan a QR code" pairing writes these
+// Every "Sign in with Clave", Primal and "Show a QR code" pairing writes these
 // relays into its URI, and the signer acks on them. Clave connects to EVERY
 // relay in the URI before it acks, so one relay that is down delays the ack —
 // and on an iPhone the user's switch back suspends Clave before it is sent.
@@ -66,13 +66,13 @@ async function signedOutLocal() {
 }
 const ACCOUNT = 'button[aria-label^="Account:"]';
 
-// Open "Scan a QR code" and return the nostrconnect:// URI it shows.
+// Open "Show a QR code" and return the nostrconnect:// URI it shows.
 async function qrUri() {
   await js(`(() => { [...document.querySelectorAll('header button')].find((b) => /^SIGN IN/i.test(b.textContent.trim())).click(); return 1; })()`);
   await page.until(`[...document.querySelectorAll('[role="menuitem"]')].some((b) => b.textContent.includes('Sign in with Nostr'))`, 5000);
   await js(`(() => { [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr')).click(); return 1; })()`);
   await page.until(`!!document.querySelector('[role="dialog"]')`, 5000);
-  await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Scan a QR code')).click(); return 1; })()`);
+  await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Show a QR code')).click(); return 1; })()`);
   await wait(800);
   await js(`(() => { const g = [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Generate QR Code')); if (g) g.click(); return 1; })()`);
   await page.until(`[...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent.trim() === 'Show link')`, 10000);
