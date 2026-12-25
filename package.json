@@ -152,6 +152,7 @@
     "e2e:mutes": "node scripts/e2e-mutes.mjs",
     "e2e:mutesafe": "node scripts/e2e-mutes-safe.mjs",
     "e2e:accountswitch": "node scripts/e2e-account-switch.mjs",
+    "e2e:follows": "node scripts/e2e-follows.mjs",
     "e2e:signoutsaving": "node scripts/e2e-signout-saving.mjs",
     "e2e:replyspam": "node scripts/e2e-reply-spam.mjs",
     "e2e:replyroot": "node scripts/e2e-reply-root.mjs",

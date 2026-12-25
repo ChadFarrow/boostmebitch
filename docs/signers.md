@@ -1713,9 +1713,14 @@ not.
 4. **Nothing is trimmed to fit.** A kind:3 is the user's whole follow list;
    dropping entries to get under the cap would publish a list they never asked
    for, to a replaceable event with no history, on every device they own.
-5. **`<FollowButton>` says so on screen**, with the count, and stops offering
-   `↻ retry` for the one failure a retry cannot clear. A `title` carried it
+5. **`<FollowButton>` says so on screen**, with the count, and does not offer
+   `↻ retry` for the one failure an immediate retry cannot clear. A `title` carried it
    before and a hover tooltip is not reachable on the phone the report came from.
+6. **The limit is measured on the list just read, and the button stays pressable**
+   (2026-12-25, `e2e:follows` h). A press reads the follow list again (docs/nostr.md,
+   "Follows"), so a list made shorter in another app works at the next tap, with no
+   reload. Until then the count was the one of the page load, and the button was
+   disabled after the error. A tap on a list that is still too long asks the signer nothing.
 
 **The limit is the spec's, so the remedy is not in this app.** Other clients that
 can change a list that size either hold the key themselves or speak something
