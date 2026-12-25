@@ -490,13 +490,17 @@ export function Player() {
   // A PRESS ON PLAY ON THE LOCK SCREEN IS SUCH A START TOO (`playing`): `onHide` moves
   // only an item that plays, so one paused on screen is still on the <video> then. Not in
   // picture-in-picture, where the <video> is on screen and plays.
-  // Not for an item whose <video> plays on, hidden (`playHidden`): a pause and a play on the
-  // lock screen stay there.
+  // Not for the item whose <video> plays on, hidden (`playHidden`), while it does: the phone
+  // starts it again after a call. A press on play after a pause starts the <audio>, which has a
+  // way on when the phone refuses, and so does an item that the list comes back to.
   const hiddenPlays = useRef<string | null>(null);
   const [route, setRoute] = useState({ key: null as string | null, video: false, playing: false });
   if (route.key !== itemKey || route.video !== wantVideo || route.playing !== isPlaying) {
-    if (wantVideo && isPlaying && document.visibilityState === 'hidden' && hiddenVideoStops() && !(video.current && inPictureInPicture(video.current)) && hiddenPlays.current !== itemKey) setBgAudioKey(itemKey);
-    else setRoute({ key: itemKey, video: wantVideo, playing: isPlaying });
+    const playsOn = hiddenPlays.current === itemKey && video.current?.paused === false;
+    if (wantVideo && isPlaying && document.visibilityState === 'hidden' && hiddenVideoStops() && !(video.current && inPictureInPicture(video.current)) && !playsOn) {
+      hiddenPlays.current = null;
+      setBgAudioKey(itemKey);
+    } else setRoute({ key: itemKey, video: wantVideo, playing: isPlaying });
   }
   const isHls = isHlsUrl(current?.episode.enclosureUrl);
   const itemVideo = current ? episodeVideo(current.episode) : undefined;
@@ -614,11 +618,15 @@ export function Player() {
   // cover in between. The cover only where there is no such picture.
   const lastPictureOf = itemVideo && !isHlsUrl(itemVideo.source) ? `${itemKey} ${itemVideo.source}` : null;
   const stillCanvas = useRef<HTMLCanvasElement | null>(null);
-  const still = useLastPicture({
+  const lastPicture = useLastPicture({
     video, canvas: stillCanvas, playing: isPlaying,
     key: isVideo && !isHls && picture === 'on' && hiddenVideoStops() ? lastPictureOf : null,
   });
-  const showsStill = !isVideo && videoMode && bgAudioKey !== null && bgAudioKey === itemKey && lastPictureOf !== null && still.current === lastPictureOf;
+  // Back on screen with the item PAUSED: the <video> shows nothing until it plays.
+  const [pausedReturn, setPausedReturn] = useState<string | null>(null);
+  const hasStill = lastPictureOf !== null && lastPicture.current === lastPictureOf;
+  const stillForSound = hasStill && !isVideo && videoMode && bgAudioKey !== null && bgAudioKey === itemKey;
+  const showsStill = stillForSound || (hasStill && isVideo && picture === 'wait' && pausedReturn === itemKey);
   const coverOverVideo = !showsStill && (!!warmUrl || (isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on'));
   const showsVideo = showsStill || !!warmUrl || (isVideo && !(coverOverVideo && picture === 'none'));
   const notePicture = (el: HTMLVideoElement) => {
@@ -1940,6 +1948,8 @@ export function Player() {
   // button makes, at the same position (a live item rejoins the live edge) —
   // and on the way back it puts the picture back.
   //
+  // On iOS that is the second way: `playHidden` starts the same <video> again first.
+  //
   // INSIDE `flushSync`, SO THE <audio>'s `play()` RUNS IN THIS EVENT'S TASK.
   // A plain state update renders in a later task, and on iOS that task may be
   // the far side of the suspension. React flushes the effects of a sync render
@@ -2000,8 +2010,8 @@ export function Player() {
       // stream and Android keep the way to the <audio>.
       if (backgroundPausesVideo() && !isLiveRef.current && !isHlsRef.current && positionIsReal(v)) {
         const key = epKey(ep);
-        const still = () => { const s = useApp.getState(); return s.isPlaying && !!s.current && epKey(s.current.episode) === key && isVideoRef.current; };
-        endHidden.current = playHidden(v, still, {
+        const plays = () => { const s = useApp.getState(); return s.isPlaying && !!s.current && epKey(s.current.episode) === key && isVideoRef.current; };
+        endHidden.current = playHidden(v, plays, {
           runs: () => { hiddenPlays.current = key; },
           fail: () => toSound(ep, v),
         });
@@ -2043,6 +2053,7 @@ export function Player() {
     logPlayback('bg.video', { same });
     setBgAudioKey(null);
     setReturnKey(null);
+    setPausedReturn(same ? key : null);
     // An item that changed while hidden routes as it would anyway (one that starts
     // with its picture set this key again, for itself): nothing is re-sourced, so the
     // return is an ordinary one and the nudge below must still see it.
@@ -3280,7 +3291,7 @@ export function Player() {
               <button
                 onClick={requestPip}
                 // It loads behind the sound: a muted picture, on its way to its place.
-                disabled={!!warmUrl || showsStill}
+                disabled={!!warmUrl || stillForSound}
                 className="btn-ghost px-2 disabled:opacity-40 disabled:cursor-not-allowed"
                 title="Picture-in-Picture"
                 aria-label="Picture-in-Picture"
@@ -3338,7 +3349,7 @@ export function Player() {
         videoRef={video}
         isVideo={showsVideo}
         coverOverVideo={coverOverVideo}
-        pictureLoads={!!warmUrl || showsStill}
+        pictureLoads={!!warmUrl || stillForSound}
         audioErr={audioErr}
         waiting={signal.shown}
         soundNote={soundNote?.full}

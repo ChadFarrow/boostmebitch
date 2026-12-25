@@ -223,10 +223,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__hidden });
   // AN IPHONE THAT KEEPS THE HIDDEN <video> QUIET: it pauses it, and refuses its start. That is
   // the way over the <audio>; one that lets it play on is \`e2e:bgvideo\`, sections 9 and 10.
-  const play = HTMLMediaElement.prototype.play;
+  const start = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () {
     return this.tagName === 'VIDEO' && window.__hidden && /iPhone/.test(navigator.userAgent)
-      ? Promise.reject(new DOMException('no press', 'NotAllowedError')) : play.call(this);
+      ? Promise.reject(new DOMException('no press', 'NotAllowedError')) : start.call(this);
   };
   window.__see = (v) => { if (!v && /iPhone/.test(navigator.userAgent)) document.querySelector('video')?.pause(); window.__hidden = !v; document.dispatchEvent(new Event('visibilitychange')); if (v) window.dispatchEvent(new Event('focus')); };
   // An iPhone starts an element by itself only after a press started that element once.

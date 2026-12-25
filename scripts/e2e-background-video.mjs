@@ -472,12 +472,13 @@ async function sound(label) {
 /** Open an item whose main file is a video, and let it play on the <video> from 1:00: what an
  *  <audio> holds of the start of its file is no help there. */
 const FROM = 60;
-async function openPicture(guid, ua = IPHONE) {
+async function openPicture(guid, ua = IPHONE, prep = null) {
   slowMs = SLOW; dead = null;
   await send('Emulation.setUserAgentOverride', { userAgent: ua });
   await send('Page.navigate', { url: 'about:blank' });
   await wait(300);
   await send('Storage.clearDataForOrigin', { origin: new URL(APP).origin, storageTypes: 'local_storage,session_storage,indexeddb,cache_storage,service_workers' });
+  if (prep && !await prep()) return false;
   await send('Page.navigate', { url: `${APP}/?podcast=${HGH}&episode=${guid}` });
   if (!await until(`!!${PLAY}`, 40000)) { t.fail(`${guid}: the item shows a PLAY button`); return false; }
   await wait(400);
@@ -695,20 +696,47 @@ if (section(10, 'The <video> plays on, hidden: what comes then')) {
   if (await openPicture(PAIR)) {
     await hide({ video: 'plays' });
     await wait(2600);
-    await js(`(window.__ms.pause({ action: 'pause' }), 1)`);
-    await wait(400);
-    const p = await state();
-    await js(`(window.__ms.play({ action: 'play' }), 1)`);
-    await wait(1200);
-    const s = await state();
-    t.ok('pause and play on the lock screen: the same <video>, from its place', p.video.paused && !s.video.paused && s.video.t > p.video.t && s.video.t - p.video.t < 2 && s.audio.paused, JSON.stringify([p, s]));
     await js(`(document.querySelector('video').pause(), 1)`);
     await wait(2200);
     const c = await state();
     t.ok('the phone pauses it later (a call): paused, and nothing starts by itself', c.video.paused && c.audio.paused && await js(`!${PAUSE_BTN}`), JSON.stringify(c));
+    await js(`(HTMLMediaElement.prototype.play.call(document.querySelector('video')), 1)`);
+    await wait(1200);
+    const r = await state();
+    t.ok('…the phone starts it again after the call: the same <video>', !r.video.paused && r.audio.paused && await js(`!!${PAUSE_BTN}`), JSON.stringify(r));
+    await js(`(window.__ms.pause({ action: 'pause' }), 1)`);
+    await wait(400);
+    const p = await state();
+    t.ok('pause on the lock screen: paused', p.video.paused && p.audio.paused, JSON.stringify(p));
+    await js(`(window.__ms.play({ action: 'play' }), 1)`);
+    await until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !a.paused && a.readyState > 2; })()`, 15000);
+    await wait(600);
+    const s = await state();
+    t.ok('…and play: the <audio>, from the same place', !s.audio.paused && Math.abs(s.audio.t - p.video.t) < 3, JSON.stringify([p, s]));
+    await js(`(window.__ms.pause({ action: 'pause' }), 1)`);
+    await wait(400);
+    await watchPicture();
     await show();
-    await wait(1000);
-    t.ok('…also not on the return', (await state()).video.paused);
+    await wait(3000);
+    const w = await pictureSeen('back, paused');
+    const b = await state();
+    t.ok('back with the item paused: it stays paused, with the last picture and no cover', b.video.paused && b.audio.paused && w.cover === 0 && await js(STILL_SHOWN), JSON.stringify([b, w]));
+    await js(`(document.querySelector('${MINI_BAR} button[aria-label="Play"]').click(), 1)`);
+    t.ok('…▶ plays the picture', await until(onPicture, 25000) && await until(`!${STILL_SHOWN}`, 3000), JSON.stringify(await state()));
+  }
+  if (await openPicture(PAIR, IPHONE, queueBoth)) {
+    await hide({ video: 'plays' });
+    await wait(1200);
+    const title0 = (await session()).title;
+    await js(`(window.__ms.nexttrack({ action: 'nexttrack' }), 1)`);
+    await until(`navigator.mediaSession.metadata?.title !== ${JSON.stringify(title0)}`, 5000);
+    await wait(2500);
+    await js(`(window.__ms.previoustrack({ action: 'previoustrack' }), 1)`);
+    const again = await until(`navigator.mediaSession.metadata?.title === ${JSON.stringify(title0)}`, 5000);
+    await until(`(() => { const a = document.querySelector('${MINI_BAR} audio'); return !a.paused && a.readyState > 2; })()`, 15000);
+    const s = await state();
+    t.ok('hidden, the next item and back to the first one: on the <audio>, not on a hidden <video>', again && !s.audio.paused && !s.video?.src, JSON.stringify([again, s, await session()]));
+    await show();
   }
   if (await openPicture(PAIR)) {
     await hide({ video: 'plays' });

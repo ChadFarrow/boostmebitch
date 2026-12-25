@@ -6718,8 +6718,9 @@ export function canPlayNativeHlsAudio(): boolean {
  * Is a hidden `<video>` stopped here: iOS and iPadOS (`backgroundPausesVideo`), and
  * Android, where Chromium suspends a hidden `<video>` with sound until the listener
  * starts it from the notification (docs/ui.md, "Start depth and the rebuffer hold").
- * `<Player>` moves the item to the `<audio>` there when the app leaves the screen, and
- * starts nothing on a hidden `<video>`. Not a desktop browser: it plays on.
+ * When the app leaves the screen, `<Player>` starts the same `<video>` again on iOS
+ * (`playHidden`), and else moves the item to the `<audio>`. Another item never starts on a
+ * hidden `<video>`. Not a desktop browser: it plays on.
  */
 export function hiddenVideoStops(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -6898,7 +6899,7 @@ export function episodeIsGone(
 }
 
 // Picture-in-Picture across the two web APIs: the standard `requestPictureInPicture`
-// (Chrome, Edge, Firefox) and WebKit's `webkitSetPresentationMode` (Safari, iPhone and Mac).
+// (Chrome, Edge) and WebKit's `webkitSetPresentationMode` (Safari, iPhone and Mac).
 // Only for a picture on the <video>: the <audio> has none. A video there keeps playing with
 // the app in the background.
 type WebkitVideo = HTMLVideoElement & {
