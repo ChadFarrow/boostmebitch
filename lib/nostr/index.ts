@@ -73,6 +73,7 @@ export {
   fetchProfilesFor,
   quotedEventIds,
   noteFromEvent,
+  notePerson,
   isPodcastComment,
   type DiscoveredNote,
   type ReceivedZap,
@@ -200,6 +201,8 @@ export {
   backupIsAnotherDevices,
   type NwcBackupHead,
 } from './wallet-backup';
+
+export { nowSyncState, removeNowPlaying, setNowSync, testSigner, type NowSyncState } from './now-playing';
 
 export {
   hydrateSettings,

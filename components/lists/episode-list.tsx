@@ -12,7 +12,7 @@ import type { Episode, PlayGroup, Podcast, ValueBlock } from '@/lib/types';
 import type { PlaylistResponse } from '@/lib/podcast-meta';
 import { useApp } from '@/lib/store';
 import { fmtDate, fmtDuration, fmtLiveTime, scrollBehavior } from '@/lib/format';
-import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
+import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, liveItemIsAlwaysOn, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
@@ -810,7 +810,7 @@ export function EpisodeList({
           {authorLine(data.podcast.title, data.podcast.author) && (
             <p className="text-sm text-muted mt-1">{authorLine(data.podcast.title, data.podcast.author)}</p>
           )}
-          {/* ♡ ARTIST — follow the album's artist for NEW MUSIC on /favorites,
+          {/* ♡ ARTIST — follow the album's artist for Music › Following,
               on this device only (see <ArtistFollowChip>). Under the artist's
               name, not in the tile row below: that row is measured tight at
               390px. Albums only — a playlist's channel is the curator's. */}
@@ -1284,7 +1284,8 @@ export function EpisodeList({
                     wrap these spans couldn't shrink below their content and
                     painted out sideways under the BOOST button. */}
                 <div className="text-xs text-muted flex flex-wrap gap-x-2 gap-y-0.5 min-w-0 mt-0.5">
-                  {e.liveStatus && e.liveStartTime ? (
+                  {/* No "started" on a 24-hour station: the date is months ago. */}
+                  {liveItemIsAlwaysOn(e) ? null : e.liveStatus && e.liveStartTime ? (
                     <span className="whitespace-nowrap">
                       {e.liveStatus === 'pending' ? 'starts ' : 'started '}
                       {fmtLiveTime(e.liveStartTime)}

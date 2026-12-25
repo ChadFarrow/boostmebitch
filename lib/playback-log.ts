@@ -43,7 +43,8 @@ import type { Episode } from './types';
 // A repeat of the same failure is not written again.
 //
 // SIGNER LINES too (Chad, 2026-11-29, after a Clave report that carried no
-// signer trace): `signer.connect`, `signer.reconnect`, `signer.timeout`,
+// signer trace): `signer.pair` (since #1042), `signer.connect`,
+// `signer.reconnect`, `signer.timeout`,
 // `signer.notyet`, `signer.reply_held`, `signer.reply_late`, written through
 // `logSigner` (`lib/nostr/bunker.ts`) from the builders in
 // `lib/nostr/signer-log.ts` only. The line format FORCES any value into its
@@ -140,8 +141,17 @@ export function watchMediaElement(el: HTMLMediaElement, tag: 'a' | 'v'): () => v
 let loadLogged = false;
 
 /**
- * Logs the page's own lifecycle: the load (and whether the browser DISCARDED
- * the page before it — Chromium's `document.wasDiscarded`), visibility,
+ * The service worker marks a page that it opened from its cache
+ * (app/sw.js/route.ts). Read as this module loads, before React draws: when
+ * React draws a page again it drops the mark, and the log then said `network`.
+ */
+const OPENED_FROM = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-from-cache')
+  ? 'saved' : 'network';
+
+/**
+ * Logs the page's own lifecycle: the load (whether the browser DISCARDED the
+ * page before it — Chromium's `document.wasDiscarded` — and whether this one is
+ * the network's or the saved one, and after how many ms), visibility,
  * `pagehide`, `freeze`/`resume`, and the network. Returns the cleanup.
  *
  * The `load` line is written once per document, so a Fast Refresh re-running
@@ -157,6 +167,10 @@ export function startPlaybackLog(): () => void {
       nav: nav?.type,
       discarded: (document as Document & { wasDiscarded?: boolean }).wasDiscarded,
       vis: document.visibilityState,
+      // Where the page came from, and the ms from the start to its first byte.
+      from: OPENED_FROM,
+      // WebKit gives 0 for the first byte of a page from the worker.
+      ms: nav && Math.round(nav.responseStart || nav.responseEnd),
     });
   }
   const onVis = () => logPlayback('vis', { state: document.visibilityState });
