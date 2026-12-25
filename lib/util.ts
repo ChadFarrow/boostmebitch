@@ -1,7 +1,7 @@
 import type {
   Podcast, ValueBlock, ValueRecipient, Episode, AlternateEnclosure,
   BoostResult, StoredBoostLeg, ChapterEntry, ValueTimeSplit, LiveShow,
-  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks,
+  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks, EarlierRow,
 } from './types';
 import type { CommunityPlaylistSummary } from './community/rules';
 
@@ -1851,6 +1851,169 @@ export function pruneNewRows(
 ): Episode[] {
   const live = new Set(liveFeedIds);
   return rows.filter((e) => live.has(e.feedId));
+}
+
+/*
+ * EARLIER — the list under NEW EPISODES on Podcasts › Following (Chad,
+ * 2026-12-25: "I have a hard time going back and finding past episodes that are
+ * new of shows I follow"). The last 90 days of the shows the reader follows,
+ * also what they cleared, queued or played. The rows are what this device was
+ * already sent, plus one fill per show (`/api/new-episodes/earlier`).
+ */
+
+/** Newest episodes one fill brings per show: a weekly show's 90 days are 13. */
+export const EARLIER_PER_SHOW = 20;
+/** Rows one device keeps. Measured 2026-12-25: a row is about 570 characters. */
+export const EARLIER_CAP = 800;
+/**
+ * Shows one fill request may name, and it is one Podcast Index call when that
+ * call is not full. `EARLIER_PI_MAX / EARLIER_MAX_FEEDS >= EARLIER_PER_SHOW` is
+ * load-bearing: a FULL answer then always holds at least one show's whole
+ * share, so asking again without the satisfied shows makes progress.
+ */
+export const EARLIER_MAX_FEEDS = 40;
+export const EARLIER_PI_MAX = 800;
+/** Podcast Index calls one fill request may cost. */
+export const EARLIER_PI_CALLS = 4;
+
+/** A longer address is not artwork or a file; it would only fill the store. */
+const EARLIER_URL_MAX = 2000;
+
+/** What EARLIER keeps of an episode, or null for one it cannot list. */
+export function packEarlierRow(e: Episode | EarlierRow, own = false): EarlierRow | null {
+  if (typeof e.datePublished !== 'number' || !(e.feedId > 0)) return null;
+  const kept = own || (e as EarlierRow).own;
+  const enclosureUrl = e.enclosureUrl ?? '';
+  // A row from NEW EPISODES moves here whatever it is; its press then says why it cannot play.
+  if (!kept && (!isPlayableRow(e as Episode) || (e as Episode).liveStatus)) return null;
+  if (enclosureUrl.length > EARLIER_URL_MAX || (e.guid?.length ?? 0) > EARLIER_URL_MAX) return null;
+  return {
+    id: e.id,
+    ...(e.guid && { guid: e.guid }),
+    feedId: e.feedId,
+    title: (e.title ?? '').slice(0, 300),
+    datePublished: e.datePublished,
+    ...(e.duration && { duration: e.duration }),
+    ...(e.image && e.image.length <= EARLIER_URL_MAX && { image: e.image }),
+    enclosureUrl,
+    ...(e.enclosureType && { enclosureType: e.enclosureType.slice(0, 100) }),
+    ...(kept && { own: true as const }),
+  };
+}
+
+const newestFirst = (a: EarlierRow, b: EarlierRow) => (b.datePublished ?? 0) - (a.datePublished ?? 0);
+
+/**
+ * The rows to keep: `found` over `prev`, 90 days, newest first.
+ *
+ * **ONE DAILY SHOW NEVER PUSHES A MONTHLY SHOW OUT.** Each show keeps its newest
+ * `EARLIER_PER_SHOW`, and over the total cap the DEEPEST rows go first (a
+ * show's 20th before any show's 19th), never the oldest: by date alone the
+ * daily shows would fill the list. A row that stood in NEW EPISODES (`own`) is
+ * past the per-show limit: CLEAR moves a row here, it never makes it vanish.
+ * Over the total cap it counts as its show's third row at the deepest, so a
+ * cleared daily show still leaves every other show its newest two.
+ */
+export function mergeEarlierRows(
+  prev: readonly EarlierRow[],
+  found: readonly EarlierRow[],
+  nowMs: number,
+): EarlierRow[] {
+  const floor = Math.floor((nowMs - FAV_NEW_SEED_WINDOW_MS) / 1000);
+  const byKey = new Map<string, EarlierRow>();
+  for (const r of [...prev, ...found]) {
+    // With the show: feeds use guids like "1", and many shows meet here.
+    const k = `${r.feedId}|${epKey(r)}`;
+    byKey.set(k, byKey.get(k)?.own && !r.own ? { ...r, own: true } : r);
+  }
+  const depth = new Map<number, number>();
+  const ranked: { row: EarlierRow; rank: number }[] = [];
+  for (const row of [...byKey.values()].sort(newestFirst)) {
+    // A date far ahead would hold the top of the list for months.
+    if ((row.datePublished ?? 0) < floor || (row.datePublished ?? 0) > nowMs / 1000 + 86_400) continue;
+    const rank = depth.get(row.feedId) ?? 0;
+    if (rank >= EARLIER_PER_SHOW && !row.own) continue;
+    depth.set(row.feedId, rank + 1);
+    ranked.push({ row, rank: row.own ? Math.min(rank, 2) : rank });
+  }
+  if (ranked.length > EARLIER_CAP) {
+    ranked.sort((a, b) => a.rank - b.rank || newestFirst(a.row, b.row));
+    ranked.length = EARLIER_CAP;
+  }
+  return ranked.map((r) => r.row).sort(newestFirst);
+}
+
+/**
+ * The rows EARLIER paints: `followed` shows only (Podcast Index id -> guid),
+ * and never a row NEW EPISODES holds. A row newer than its show's MARK is one
+ * the check has not taken yet, so it waits for that list — unless it stood
+ * there already (`own`, or in `removed`, the keys `bmb:newmarks` remembers), or
+ * is past the window the check asks for (`sinceForBatch`): no check will ever
+ * bring that one, and it would stand in neither list.
+ */
+export function paintedEarlierRows(
+  rows: readonly EarlierRow[],
+  inNew: ReadonlySet<string>,
+  removed: ReadonlySet<string>,
+  marks: Readonly<Record<string, number>>,
+  followed: ReadonlyMap<number, string>,
+  nowMs: number,
+): EarlierRow[] {
+  const floor = Math.floor((nowMs - FAV_NEW_SEED_WINDOW_MS) / 1000);
+  const checkFloor = Math.floor((nowMs - FAV_NEW_WINDOW_MS) / 1000);
+  return rows.filter((r) => {
+    const guid = followed.get(r.feedId);
+    const key = epKey(r);
+    if (guid === undefined || (r.datePublished ?? 0) < floor || inNew.has(key)) return false;
+    return !!r.own || removed.has(key) || !(guid in marks) || (r.datePublished ?? 0) <= Math.max(marks[guid], checkFloor);
+  });
+}
+
+/**
+ * One fill: the newest `EARLIER_PER_SHOW` rows of each show, with FEW calls.
+ *
+ * `ask` is the batch call, whose `max` is global and newest first, so a full
+ * answer holds the daily shows and drops the monthly ones. Asking one call per
+ * show would be exact and cost 150 calls for 150 shows. So: ask all, and when
+ * the answer was full, ask again WITHOUT the shows that have their share, then
+ * in halves, within `EARLIER_PI_CALLS`. A show is `covered` only when its
+ * answer is whole. The first call's error is the caller's (an outage); a later
+ * one only leaves its shows out of `covered`.
+ */
+export async function gatherEarlier<E extends { feedId: number }>(
+  feeds: readonly number[],
+  ask: (ids: number[]) => Promise<{ episodes: E[]; truncated: boolean }>,
+): Promise<{ byFeed: Map<number, E[]>; covered: number[]; calls: number }> {
+  const byFeed = new Map<number, E[]>();
+  const covered: number[] = [];
+  const work: number[][] = feeds.length ? [[...feeds]] : [];
+  let calls = 0;
+  while (work.length && calls < EARLIER_PI_CALLS) {
+    const batch = work.shift()!;
+    calls += 1;
+    let res;
+    try {
+      res = await ask(batch);
+    } catch (e) {
+      if (calls === 1) throw e;
+      continue;
+    }
+    const got = new Map<number, E[]>(batch.map((id) => [id, []]));
+    for (const e of res.episodes) got.get(e.feedId)?.push(e);
+    const rest: number[] = [];
+    for (const [id, rows] of got) {
+      byFeed.set(id, rows.slice(0, EARLIER_PER_SHOW));
+      if (!res.truncated || rows.length >= EARLIER_PER_SHOW) covered.push(id);
+      else rest.push(id);
+    }
+    if (!rest.length) continue;
+    if (calls === 1 || rest.length === 1) work.push(rest);
+    else {
+      const half = Math.ceil(rest.length / 2);
+      work.push(rest.slice(0, half), rest.slice(half));
+    }
+  }
+  return { byFeed, covered, calls };
 }
 
 /**

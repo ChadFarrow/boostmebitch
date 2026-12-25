@@ -177,6 +177,22 @@ Three things follow, and they are the reason the number isn't simply raised and 
 
 **The one case still truncated is a feed longer than 1000 items.** PI cannot serve past that in one call and has no way to page backwards, so the tail of a very long-running daily show is out of reach through this route. The RSS document holds it — `getRssEpisodeEnrichment` already parses every `<item>` — and RSS-derived episodes now reach this route for items NEWER than PI's newest (see "Episodes PI has not crawled yet" above). The OLD tail is still left out on purpose: unioning an archive into a PI-backed list changes its order and doubles the list's size, which is a bigger change than a number.
 
+## `/api/new-episodes/earlier` — 90 days of many shows in few calls
+
+Behind EARLIER on `/podcasts` (docs/ui.md). A route of its own, so `/api/new-episodes` keeps its 30-day clamp and its row cap. The caller names shows (40 at most, 20 requests a minute) and no `since`: the window is fixed on the server.
+
+**The trap is `max`: it is global and newest first**, so one plain call over 40 shows is filled by the daily ones and loses the monthly ones. One call per show is exact and costs 150 calls for 150 shows. `gatherEarlier` (`lib/util.ts`, `check:earlier`) does neither: it asks for all, and when the answer was full it asks again only for the shows that do not have their 20 newest yet, 4 calls at most. `EARLIER_PI_MAX / EARLIER_MAX_FEEDS >= EARLIER_PER_SHOW` makes each full answer satisfy at least one show. A show whose answer is not whole stays out of `covered`, and the page says it could not get it.
+
+Computed on 2026-12-25 from 30 real days of 150 shows (search results, the busiest with 70 episodes a month), taken three times over:
+
+| Followed shows | Requests | Podcast Index calls | Answers (gzip) | Kept on the device |
+|---|---|---|---|---|
+| 5 | 1 | 1 | 31 KB (4 KB) | 59 rows, 31,000 characters |
+| 40 | 1 | 2 | 338 KB (49 KB) | 632 rows, 337,000 characters |
+| 150 | 4 | 8 | 1,200 KB (184 KB) | 800 rows, 425,000 characters |
+
+That is once per device, then once a week. The answer of each show is cached on the server for 30 minutes and shared by everybody who follows it.
+
 ## musicL playlists (`<podcast:medium>musicL`)
 
 A **playlist** feed publishes **no `<item>` elements at all**. Its contents are channel-level `<podcast:remoteItem feedGuid=… itemGuid=…/>` entries, each naming one item that lives in somebody else's feed.
