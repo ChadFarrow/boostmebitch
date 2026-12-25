@@ -508,6 +508,11 @@ if (await until(`!!(${playBtn})`, 30000)) {
     await until(`!!${q('[data-clip-lines-open]')}`, 3000);
     t.ok('...‹ Back shows the form again, with the title typed', await formOpen() && await js(`${q('[data-clip-title]')}.value === 'typed first'`));
   }
+  // The smallest iPhone in Safari with its bars: the card must not have to scroll.
+  await phone(375, 550);
+  await wait(400);
+  t.ok('375 x 550: the form view has the whole player with no scroll', await js(`(() => { const f = ${q('[data-clip-sheet] footer')}.getBoundingClientRect(), c = ${q('[data-clip-sheet]')}; return f.bottom <= c.getBoundingClientRect().bottom + 1 && c.scrollHeight <= c.clientHeight; })()`));
+  await shot('clip-form-view-550');
   await phone(390, 844);
   await wait(300);
   await js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ''); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);

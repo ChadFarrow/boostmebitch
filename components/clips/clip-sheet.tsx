@@ -277,7 +277,9 @@ export function ClipSheet({
           // the full height on the right. The grid places them; the DOM order stays the phone's.
           <div className={`flex-1 min-h-0 flex flex-col${lg('lg:grid lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] lg:grid-rows-[auto_auto_minmax(0,1fr)]')}`}>
             <div className={`px-4 flex flex-col ${linesView ? 'pt-2 gap-2' : 'pt-3 pb-1 gap-3'}${lg('lg:col-start-1 lg:row-start-1 lg:pb-2')}`}>
-              {!linesView && <p className="text-xs text-muted truncate">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>}
+              {/* A small phone in a browser with its bars (375 x 553): without this line and the
+                  hint under the times, the whole player fits. */}
+              {!linesView && <p className="text-xs text-muted truncate max-lg:[@media(max-height:600px)]:hidden">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>}
               <label className="flex flex-col gap-1">
                 <span className="sr-only">Clip title, required</span>
                 {/* Required (Chad, 2026-12-16): the placeholder says so before SAVE; SAVE
@@ -370,7 +372,7 @@ export function ClipSheet({
               {!linesView && (
                 <div className="flex flex-col gap-1">
                   <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
-                  <p className="text-xs text-muted">Tap START or END to set it to the time playing now.</p>
+                  <p className="text-xs text-muted max-lg:[@media(max-height:600px)]:hidden">Tap START or END to set it to the time playing now.</p>
                 </div>
               )}
               {shown.length > 0 && (
