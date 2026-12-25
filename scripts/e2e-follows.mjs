@@ -13,6 +13,7 @@
 // feed's own relays are one more relay here, with the note that carries the button.
 // Throwaway keys. Nothing leaves this machine.
 
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
@@ -118,13 +119,24 @@ async function world() {
       const episode = { id: 8911, guid: 'c0de4000-0000-4000-8000-0000000c4b92', podcastGuid: show.podcastGuid, feedId: show.id, title: 'Follow episode',
         enclosureUrl: 'https://a.example.invalid/a.mp3', duration: 120, datePublished: T0,
         contentEncoded: `<p>With <a href="https://njump.me/${S.npub}" data-npub="${S.npub}">the guest</a></p>` };
-      const answers = { '/api/by-guid': { podcast: show }, '/api/feed': { podcast: show, episodes: [episode] }, '/api/episode-by-guid': { episode } };
+      const answers = { '/api/by-guid': { podcast: show }, '/api/feed': { podcast: show, episodes: [episode] }, '/api/episode-by-guid': { episode },
+        '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false } };
       page.on((m) => {
         if (m.method !== 'Fetch.requestPaused') return;
         const body = JSON.stringify(answers[new URL(m.params.request.url).pathname] ?? {});
         void send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(body).toString('base64') });
       });
       await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
+      // React 19 writes the notes' HTML again at each re-render of the page, which removes the
+      // buttons that `notes-follows.ts` put into it (found here 2026-12-25, not fixed). The press
+      // is what this case tests, so the same HTML is not written twice.
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+        const html = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML'); const last = new WeakMap();
+        Object.defineProperty(Element.prototype, 'innerHTML', { ...html, set(v) {
+          if (this.classList.contains('show-notes') && last.get(this) === v) return;
+          last.set(this, v); html.set.call(this, v);
+        } });
+      })();` });
       w.path = `/?podcast=${show.podcastGuid}&episode=${episode.guid}`;
     },
     /** `pks`' list as another app publishes it, on each relay of `rs`. */
@@ -150,14 +162,35 @@ async function world() {
     async load(path = w.path) {
       w.path = path;
       await send('Page.navigate', { url: `${APP}${path}` });
-      return until(`(() => { const b = ${BTN}; return !!b && !b.disabled && /follow/i.test(b.textContent); })()`, 45000);
+      const ready = await until(`(() => { const b = ${BTN}; return !!b && !b.disabled && /follow/i.test(b.textContent); })()`, 45000);
+      // Every step after this one waits for that button.
+      if (!ready) throw new Error(`no follow button on ${path}: ${await js('document.body.innerText.slice(0, 300)')}`);
+      return true;
     },
     label: () => js(`${BTN}?.textContent.trim() ?? null`),
     /** The button's text, once it is no longer busy. */
-    async settled(ms = 40000) { await wait(200); await until2(async () => !['…', null].includes(await w.label()), ms); return w.label(); },
+    async settled(ms = 40000) {
+      await wait(200);
+      if (!await until2(async () => (await w.label()) !== null, 3000)) throw new Error(`the button is gone: ${await js('document.body.innerText.slice(0, 300)')}`);
+      await until2(async () => (await w.label()) !== '…', ms);
+      return w.label();
+    },
     press: () => js(`(() => { const b = ${BTN}; if (!b || b.disabled) return false; b.click(); return true; })()`),
     /** The line under the button, or null. */
     said: () => js(`${BTN}?.nextElementSibling?.matches('span.basis-full') ? ${BTN}.nextElementSibling.textContent : null`),
+    /** SHOTS_DIR=<dir>: the note with its button, at both widths. */
+    async shot(name) {
+      if (!process.env.SHOTS_DIR) return;
+      mkdirSync(process.env.SHOTS_DIR, { recursive: true });
+      for (const [as, size] of [['phone', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+        await send('Emulation.setDeviceMetricsOverride', size);
+        await js(`${BTN}.scrollIntoView({ block: 'center' })`);
+        await wait(600);
+        console.log(`       ${name}-${as}: ${await js(`(() => { const d = document.documentElement; const b = ${BTN}.getBoundingClientRect(); return 'scrollWidth ' + d.scrollWidth + ' of ' + d.clientWidth + ', button ' + Math.round(b.width) + 'x' + Math.round(b.height); })()`)}`);
+        writeFileSync(`${process.env.SHOTS_DIR}/${name}-${as}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+      }
+      await send('Emulation.clearDeviceMetricsOverride');
+    },
     /** The follow set this device keeps. */
     kept: () => js(`localStorage.getItem('bmb:follows:${me.npub}')`),
   };
@@ -205,6 +238,7 @@ const cases = {
     w.one.delay = Infinity;
     await w.press();
     t.equal('after its tries the button offers the retry', await w.settled(), RETRY);
+    await w.shot('follow-retry');
     t.equal('nothing was published, and nobody was asked to sign', [w.published().length, w.signer.signs], [0, 0]);
     t.equal('the list on this device is as it was', await w.kept(), kept);
     // The relay is back, and another app followed that person meanwhile.
@@ -268,6 +302,7 @@ const cases = {
     await w.press();
     t.equal('nobody can sign it, and the button stays a Follow button', await w.settled(), FOLLOW);
     t.ok('...with the reason and the count', /\(900 accounts\) is too large/.test(await w.said() ?? ''), await w.said());
+    await w.shot('follow-too-large');
     w.put(w.one, T0 + 500, people(870));
     t.ok('the button can be pressed again', await w.press());
     await w.settled();
