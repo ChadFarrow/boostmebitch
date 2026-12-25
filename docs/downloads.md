@@ -905,11 +905,16 @@ rejection. Measured on a production build, from the open to a usable player bar:
   always wins and the newest version opens, as before.
 - **The answer that comes too late is saved** for the next start, for up to 60 s
   (`LATE_MS`). The end is needed: a `waitUntil` that never settles holds back the
-  next worker's activation. **The worker asks again for it, and does not wait for the
-  navigation preload:** once a saved page has opened, WebKit drops the preload and
-  its promise never settles, so nothing was saved and an update waited 60 s. Chrome
-  keeps the preload and shows none of this: test a change here in Playwright's
-  WebKit too.
+  next worker's activation. **The worker asks again at the limit and saves the answer
+  that comes first**, its own or the navigation preload's. Its own, because WebKit drops
+  the preload once a saved page has opened, and its promise never settles: nothing was
+  saved, and an update waited 60 s. The preload's, because Chrome keeps it. Test a change
+  here in Playwright's WebKit too.
+- **That second request needs `cache: 'no-store'`** (2026-12-25). Chrome's HTTP cache
+  holds a request behind another one for the same address, for up to 20 s. At 10 s to the
+  first byte it left after 12 s and the page was saved after 22 s; at 30 s, after 23 s and
+  53 s. Who closed the app before that kept the older page. Now the page is saved when the
+  first answer is here.
 - **A page is saved only whole: files first, document last.** "Whole" includes the
   parts that `import()` loads later, an episode's page or the BOOST window, which
   no page names. The route reads them from `react-loadable-manifest.json` (`PARTS`,
@@ -944,6 +949,16 @@ Without that, React threw the page away and drew it again (#418).
 
 `npm run e2e:weakstart` drives all of it through a slow proxy
 (`scripts/weak-net.mjs`), with a new deploy in each case.
+
+**Three traps of that test** (2026-12-25: 5 of its 167 checks failed on a slower machine,
+since the day it was written, and only the one above was the app):
+- **One tab at a time has the front** (`turn`, `inFront`), a new tab too. Chrome loads no
+  sound in a tab that nobody has looked at, so a play hung when another phone's tab came up.
+- **A new worker answers only when its install ends**, and until then the one before it opens
+  its own page. `ready` waits for the takeover; a wait of 700 ms after the first saved page
+  was too short. A signal lost during an install opens the page of either deploy, whole.
+- **A made-up deploy needs a build id of its own.** The proxy wrote the deploy's number over
+  the id's last character, and an id that ended in `1` made deploy 1 the build itself.
 
 **A document takes the NAVIGATION PRELOAD, and no cache write sits in front of a
 response** (2026-12-13, a slow launch of the installed app on alpha and beta).

@@ -111,6 +111,8 @@ const HELD = `(async () => {
   }
   return out;
 })()`;
+/** No worker is on its way in: the newest one answers, and the page has it. */
+const TAKEN_OVER = `navigator.serviceWorker.getRegistration().then((r) => r?.active?.state === 'activated' && !r.installing && !r.waiting)`;
 /** How many of these files does the page NOT get? */
 const gone = (files) => `Promise.all(${JSON.stringify(files)}.map((p) => fetch(p).then((r) => (r.ok ? 0 : 1), () => 1)))
   .then((a) => a.reduce((x, y) => x + y, 0))`;
@@ -119,11 +121,23 @@ const gone = (files) => `Promise.all(${JSON.stringify(files)}.map((p) => fetch(p
 const t = checker();
 const chrome = await launchChrome({ name: 'weakstart', autoplay: true, args: ['--window-size=390,844', '--disable-gpu'] });
 
+/** One phone at a time has the front: `fn` runs with `tab` in front, and no other tab comes there
+ *  before it ends. A new tab comes to the front too, so it waits for its turn. Chrome loads no
+ *  sound in a tab that nobody has looked at: with four phones that each took the front, a play hung
+ *  in 8 of 55 tries, and each of the 8 was behind another tab (2026-12-25). */
+let front = Promise.resolve();
+const turn = (fn) => {
+  const run = front.then(fn);
+  front = run.catch(() => {});
+  return run;
+};
+const inFront = (tab, fn) => turn(async () => { await tab.send('Page.bringToFront'); return fn(); });
+
 async function phone() {
   const net = await weakNet(APP, { sw });
   const errors = [];
   const newTab = async () => {
-    const tab = await chrome.openTab();
+    const tab = await turn(() => chrome.openTab());
     tab.on((m) => {
       if (m.method === 'Runtime.exceptionThrown') errors.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 200));
     });
@@ -153,11 +167,14 @@ async function phone() {
     return null;
   };
   const held = (on = tab) => on.js(HELD);
-  /** Waits until the worker of deploy `n` holds every page of its list. Chrome asks for a new worker
-   *  about 2 s after a load, but 14 s with ten origins' workers in one browser (measured). */
-  const ready = async (n = 0, on = tab) => {
+  /** Waits until the worker of deploy `n` holds every page of its list, '/' saved after `after`, AND
+   *  is the one that answers. The pages are saved during its install; until that ends the worker
+   *  before it opens its own. Chrome asks for a new worker about 2 s after a load, but 14 s with
+   *  ten origins' workers in one browser (measured). */
+  const ready = async (n = 0, { on = tab, after = 0 } = {}) => {
     for (let i = 0; i < 240; i++) {
-      if ((await held(on))?.[versionOf(n)]?.pages === SAVED_PAGES) return true;
+      const h = (await held(on))?.[versionOf(n)];
+      if (h?.pages === SAVED_PAGES && h.at > after && await on.js(TAKEN_OVER)) return true;
       await wait(250);
     }
     return false;
@@ -188,34 +205,44 @@ for (const n of [0, 1]) for (const [name, signal] of SIGNALS) {
     await p.install();
     if (!n) t.equal(`${label}: a download is on the device`, await p.tab.js(PLANT_DOWNLOAD), 'ok');
     const before = (await p.held())[VERSION].at;
-    const from = p.net.log.length;
-    p.net.deploy(n);
-    p.net.signal = signal;
-    const r = await p.open();
-    row(label, r);
-    if (sw) return; // an older worker: its times only
+    let from = 0;
+    let start = 0;
     const saved = signal !== 'good';
-    t.ok(`${label}: the player bar can be used in ${USABLE / 1000} s`, r && r.bar < USABLE, JSON.stringify(r));
-    t.equal(`${label}: ${saved ? 'the saved page opens' : 'the newest page opens, from the network'}`, [r?.saved, r?.deploy], [saved, saved ? '0' : String(n)]);
-    if (saved && signal !== 'cut') t.ok(`${label}: not before the limit`, r?.first >= LIMIT - 50, String(r?.first));
-    const ms = Number(new RegExp(`^\\S+ load .* from=${saved ? 'saved' : 'network'} ms=(\\d+)$`).exec(r?.log ?? '')?.[1] ?? NaN);
-    t.ok(`${label}: the log says where the page came from, and when`, Math.abs(ms - r?.first) < 3, r?.log);
-    t.ok(`${label}: the bar has the last item`, await p.tab.until(`document.querySelector('${MINI_BAR}')?.textContent.includes('Weak episode 0')`, 3000));
-
-    if (!n) {
-      // Play from the device, with the signal still as weak as it was. In front, or Chrome
-      // holds the audio of a tab nobody has looked at.
-      await p.tab.send('Page.bringToFront');
+    // A start is in front, as on a phone, and in front Chrome gives the page its full speed.
+    await inFront(p.tab, async () => {
+      from = p.net.log.length;
+      p.net.deploy(n);
+      p.net.signal = signal;
+      start = Date.now();
+      const r = await p.open();
+      row(label, r);
+      if (sw) return; // an older worker: its times only
+      t.ok(`${label}: the player bar can be used in ${USABLE / 1000} s`, r && r.bar < USABLE, JSON.stringify(r));
+      t.equal(`${label}: ${saved ? 'the saved page opens' : 'the newest page opens, from the network'}`, [r?.saved, r?.deploy], [saved, saved ? '0' : String(n)]);
+      if (saved && signal !== 'cut') t.ok(`${label}: not before the limit`, r?.first >= LIMIT - 50, String(r?.first));
+      const ms = Number(new RegExp(`^\\S+ load .* from=${saved ? 'saved' : 'network'} ms=(\\d+)$`).exec(r?.log ?? '')?.[1] ?? NaN);
+      t.ok(`${label}: the log says where the page came from, and when`, Math.abs(ms - r?.first) < 3, r?.log);
+      t.ok(`${label}: the bar has the last item`, await p.tab.until(`document.querySelector('${MINI_BAR}')?.textContent.includes('Weak episode 0')`, 3000));
+      if (n) return;
+      // Play from the device, with the signal still as weak as it was.
       await p.tab.tap(PLAY);
       t.ok(`${label}: the downloaded item plays`, await p.tab.until(`(() => { const a = document.querySelector('audio');
         return !!a && a.src.startsWith('blob:') && !a.paused && a.currentTime > 0.2; })()`, 8000),
-      await p.tab.js(`(() => { const a = document.querySelector('audio'); return JSON.stringify({ src: a?.src, paused: a?.paused, at: a?.currentTime }); })()`));
+      await p.tab.js(`(() => { const a = document.querySelector('audio'); return JSON.stringify({ src: a?.src, paused: a?.paused, at: a?.currentTime, tab: document.visibilityState }); })()`));
       await p.tab.js(`document.querySelector('audio').pause(); 1`);
+    });
+    if (sw) return;
+    if (!n) {
       if (typeof signal === 'number') {
-        // By its own request: WebKit never settles the preload of a page that opened from the cache.
-        t.ok(`${label}: the worker asks for the late page itself`, p.net.log.slice(from).some((l) => l.path === '/' && l.dest === 'empty'));
         t.ok(`${label}: the late answer refreshed the saved page`,
           await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(VERSION)}].at > ${before})`, signal + 8000));
+        // By its own request, at the limit: WebKit never settles the preload of a page that opened
+        // from the cache. Chrome's cache held that request back until the first one had its answer.
+        const asked = p.net.log.slice(from).find((l) => l.path === '/' && l.dest === 'empty')?.at - start;
+        t.ok(`${label}: the worker asks for the late page itself, at the limit`, asked < LIMIT + 2000, `after ${asked} ms`);
+        // The first request's answer counts too: the second one comes LIMIT later.
+        const kept = (await p.held())[VERSION].at - start;
+        if (signal > LIMIT) t.ok(`${label}: ...and the first answer to come is the one that is saved`, kept < signal + LIMIT - 200, `after ${kept} ms`);
       }
       return;
     }
@@ -238,7 +265,7 @@ add('orders', 'a page in time, its new files not', async (label, p) => {
   await p.install();
   p.net.deploy(1);
   p.net.signal = 2000; // the page at 2 s, its files at 4 s or later
-  const r = await p.open();
+  const r = await inFront(p.tab, () => p.open());
   row(label, r);
   t.equal(`${label}: the saved page opens at the limit`, [r?.saved, r?.deploy, r?.bar < USABLE], [true, '0', true]);
   p.net.deploy(2); // files that nothing has loaded yet
@@ -281,7 +308,6 @@ add('orders', 'two deploys, then a rollback', async (label, p) => {
     p.net.deploy(n);
     await p.open();
     t.ok(`${label}: deploy ${n} is saved`, await p.ready(n));
-    await wait(700);
   }
   await p.tab.until(`${HELD}.then((h) => Object.keys(h).length === 2)`, 30000); // the sweep is the activation's
   t.equal(`${label}: this build and the one before are kept, no more`, Object.keys(await p.held()).sort(), [versionOf(1), versionOf(2)]);
@@ -292,9 +318,18 @@ add('orders', 'two deploys, then a rollback', async (label, p) => {
   const at = Date.now();
   await p.open();
   t.ok(`${label}: back to deploy 1, its page is saved again`, await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(versionOf(1))}]?.at > ${at})`, 40000));
-  await wait(700);
+  // The signal goes while deploy 1's worker still saves its other pages. Deploy 2's worker answers
+  // until that install ends, so either page is right, and it must be whole.
   p.net.signal = 'never';
-  t.equal(`${label}: ...and opens on a slow start`, await p.shown(), [true, '1']);
+  const [saved, n] = await p.shown();
+  t.ok(`${label}: with the signal lost during that install, a saved page opens`, saved && /^[12]$/.test(n), `${saved} ${n}`);
+  p.net.signal = 'cut';
+  t.equal(`${label}: ...with every part`, await p.tab.js(gone(partsOf(Number(n)))), 0);
+  p.net.signal = 'good';
+  await p.open();
+  t.ok(`${label}: with the signal back, deploy 1's worker takes over`, await p.ready(1, { after: at }));
+  p.net.signal = 'never';
+  t.equal(`${label}: ...and its page opens on a slow start`, await p.shown(), [true, '1']);
 });
 add('orders', 'two tabs', async (label, p) => {
   await p.install();
@@ -306,8 +341,7 @@ add('orders', 'two tabs', async (label, p) => {
   t.equal(`${label}: the second one opens the saved page`, await p.shown('/', { on: two }), [true, '0']);
   p.net.signal = 'good';
   t.equal(`${label}: ...then the new deploy`, await p.shown('/', { on: two }), [false, '1']);
-  t.ok(`${label}: the new worker takes both`, await p.ready(1, two));
-  await wait(700);
+  t.ok(`${label}: the new worker takes both`, await p.ready(1, { on: two }));
   t.equal(`${label}: the first one, still on the old deploy, has every part`, await p.tab.js(gone(partsOf(0))), 0);
 });
 add('orders', 'no saved page', async (label, p) => {
