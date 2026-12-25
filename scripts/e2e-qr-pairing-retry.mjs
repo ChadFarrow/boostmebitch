@@ -1,4 +1,4 @@
-// End-to-end for the "Scan a QR code" screen when the page comes BACK from the
+// End-to-end for the "Show a QR code" screen when the page comes BACK from the
 // signer app, against nothing but this machine.
 //
 // THE BUG (full-code review 2026-11-19, components/nostr-auth/sign-in-modal.tsx).
@@ -98,7 +98,7 @@ async function openQr() {
   await page.until(`[...document.querySelectorAll('[role="menuitem"]')].some((b) => b.textContent.includes('Sign in with Nostr'))`, 5000);
   await js(`(() => { [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr')).click(); return 1; })()`);
   await page.until(`!!document.querySelector('[role="dialog"]')`, 5000);
-  await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Scan a QR code')).click(); return 1; })()`);
+  await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Show a QR code')).click(); return 1; })()`);
   await page.until(`[...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent.trim() === 'Show link')`, 10000);
   await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Show link').click(); return 1; })()`);
   await page.until(`/^nostrconnect:/.test(document.querySelector('[role="dialog"] code')?.textContent ?? '')`, 5000);
