@@ -60,7 +60,7 @@ Community playlists are musicL RSS feeds that listeners make here. Any Podcastin
 
 ### Find every playlist in one request
 
-- [The playlist directory](${COMMUNITY_FEED_ORIGIN}/feeds/directory.opml) (OPML 2.0). Start from this file. It holds every playlist feed that [Playlists](${o}/playlists) lists: one group for each source (made here, each other app, curated). A group is an \`<outline>\` with a \`text\` and no \`xmlUrl\`, and its playlists are inside it. A playlist made here shows at the next request, and one from another app within about an hour.
+- [The playlist directory](${COMMUNITY_FEED_ORIGIN}/feeds/directory.opml) (OPML 2.0). Start from this file. It holds every playlist feed that [Playlists](${o}/playlists) lists: one group for each source (made here, each other app or site, curated). A group is an \`<outline>\` with a \`text\` and no \`xmlUrl\`, and its playlists are inside it. A playlist made here shows at the next request, and one from another app within about an hour.
 - [Every playlist made here](${COMMUNITY_FEED_ORIGIN}/feeds/playlists.opml) (OPML 2.0, newest first, no groups). Use it when you want only the playlists made on this site. A playlist that is made, changed or deleted shows at the next request.
 - Both files need no key and have no paging.
 - Each playlist is one \`<outline type="rss">\`: \`text\` and \`title\` are its name, \`xmlUrl\` is the address of its musicL feed, and \`podcast:guid\` is the feed's \`<podcast:guid>\` in lower case, when it is known. Fetch \`xmlUrl\` to get the tracks, one \`<podcast:remoteItem>\` each.
@@ -90,7 +90,7 @@ The app runs in the browser. A plain HTTP GET of a page returns the app shell, n
 ## Pages
 
 - [Home and search](${o}/): search Podcast Index, open a show, play.
-- [Live](${o}/live): shows that are live now (\`<podcast:liveItem>\`) and Nostr live streams (kind:30311).
+- [Live](${o}/live): shows that are live now (\`<podcast:liveItem>\`), 24-hour stations (from feeds, and a few the site picked), and Nostr live streams (kind:30311).
 - [Playlists](${o}/playlists): curated and community musicL playlists.
 - [DeMu](${o}/demu): self-hosted music albums, newest first.
 - [Favorites](${o}/favorites): the signed-in person's saved shows and tracks.
