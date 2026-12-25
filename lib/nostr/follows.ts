@@ -263,5 +263,6 @@ export function resetFollows(): void {
   loadedFor = null;
   pendingFor = null;
   loading = false;
+  chain = Promise.resolve(); // a signer that never answers must not hold the next account's presses
   notify();
 }

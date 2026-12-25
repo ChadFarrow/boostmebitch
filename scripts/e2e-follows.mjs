@@ -182,7 +182,7 @@ async function world() {
     },
     /** The line under the button, or null. */
     said: () => js(`${BTN}?.nextElementSibling?.matches('span.basis-full') ? ${BTN}.nextElementSibling.textContent : null`),
-    /** SHOTS_DIR=<dir>: the note with its button, at both widths. */
+    /** SHOTS_DIR=<dir>: the button and what is around it, at both widths. */
     async shot(name) {
       if (!process.env.SHOTS_DIR) return;
       mkdirSync(process.env.SHOTS_DIR, { recursive: true });
@@ -362,10 +362,12 @@ const cases = {
     await w.showNotes();
     w.put(w.one, T0, people(6));
     t.ok('the button is ready', await w.open([w.one]));
+    await w.shot('show-notes-idle');
     w.put(w.one, T0 + 500, people(2));
     w.signer.deny = true;
     await w.press();
     t.equal('the signer says no: retry', await w.settled(), RETRY);
+    await w.shot('show-notes-retry');
     w.signer.deny = false;
     w.put(w.one, T0 + 900, [...people(2), S.pk]); // another app followed that person
     await w.press();
