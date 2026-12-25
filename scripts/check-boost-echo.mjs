@@ -304,6 +304,17 @@ function naive(notes) {
   return hidden;
 }
 
+// The obvious version for the two bots: "one of them, by its key or by the look of its
+// text, and a better card in the list, so hide it". It asks nothing about the boost.
+function naiveText(notes) {
+  const rank = (n) => {
+    if (n.pubkey === BOOSTR_BOT) return 2;
+    return n.pubkey === YATA_BOT || n.rawEvent.content.includes('⚡ New boost on') ? 1 : 0;
+  };
+  const best = Math.min(...notes.map(rank));
+  return new Set(notes.filter((n) => rank(n) > best).map((n) => n.id));
+}
+
 // ── Vectors, as CALLS ────────────────────────────────────────────────────────
 const vectors = [
   {
@@ -373,21 +384,22 @@ const vectors = [
 ];
 
 const ids = (set) => JSON.stringify([...set].sort());
-// The bots that write the facts in their text.
-const pinned = (label, list, expect) => vectors.push({
-  label, kind: 'hidden', args: [list], expect: expect.map((n) => n.id).sort(),
-  ...(ids(naive(list)) === ids(expect.map((n) => n.id)) ? { alsoNaive: true } : {}),
+// The bots that write the facts in their text, replayed against `naiveText()`. `claim` is
+// written by hand, one vector at a time, as in the list above.
+const MUST_WORK = { alsoNaive: true };
+const pinned = (label, list, expect, claim = {}) => vectors.push({
+  label, kind: 'text', args: [list], expect: expect.map((n) => n.id).sort(), ...claim,
 });
-pinned('YATA: the show bot’s note goes, the listener’s own stays', [YATA_NOTE, YATA_OWN], [YATA_NOTE]);
+pinned('YATA: the show bot’s note goes, the listener’s own stays', [YATA_NOTE, YATA_OWN], [YATA_NOTE], MUST_WORK);
 pinned('YATA: at first paint an amount not known yet does not block the pair',
-  [YATA_NOTE, { ...YATA_OWN, amountMsat: null }], [YATA_NOTE]);
-pinned('YATA: the bot’s note alone stays', [YATA_NOTE], []);
+  [YATA_NOTE, { ...YATA_OWN, amountMsat: null }], [YATA_NOTE], MUST_WORK);
+pinned('YATA: the bot’s note alone stays', [YATA_NOTE], [], MUST_WORK);
 pinned('YATA: a leg failed, 378 of 420 sats: the figure that was sent is the one to compare',
-  [r('4e34a452'), r('ff39b44c')], [r('4e34a452')]);
+  [r('4e34a452'), r('ff39b44c')], [r('4e34a452')], MUST_WORK);
 pinned('YATA: …and a figure that is neither of the two is another boost',
   [r('4e34a452'), { ...r('ff39b44c'), amountMsat: 400000 }], []);
 pinned('YATA: one listener boosts twice, same sats and words: two notes each, two cards stay',
-  [YATA_NOTE, YATA_NOTE_2, YATA_OWN, YATA_OWN_2], [YATA_NOTE, YATA_NOTE_2]);
+  [YATA_NOTE, YATA_NOTE_2, YATA_OWN, YATA_OWN_2], [YATA_NOTE, YATA_NOTE_2], MUST_WORK);
 pinned('YATA: …and with one own note the second boost keeps the bot’s card',
   [YATA_NOTE, YATA_NOTE_2, YATA_OWN], [YATA_NOTE]);
 pinned('YATA: two listeners, the same sats, words and minute: the payer’s key decides',
@@ -406,18 +418,18 @@ for (const [what, from, to] of [
 ]) pinned(`YATA: a changed text form is not read: ${what}`, [r('89aed7d9', said('89aed7d9', from, to)), YATA_OWN], []);
 pinned('YATA: another key that copies the bot’s text is a note like any other',
   [r('89aed7d9', { pubkey: STRANGER }), YATA_OWN], []);
-pinned('YATA: …and hides no card of the bot either', [r('89aed7d9', { pubkey: STRANGER }), YATA_NOTE], []);
+pinned('YATA: …and hides no card of the bot either', [r('89aed7d9', { pubkey: STRANGER }), YATA_NOTE], [], MUST_WORK);
 pinned(`YATA: ${SHOW_BOT_WINDOW_SEC} s apart, a boost with a short message`,
-  [ON_THE_EDGE, r('a79abcf8')], [ON_THE_EDGE]);
+  [ON_THE_EDGE, r('a79abcf8')], [ON_THE_EDGE], MUST_WORK);
 pinned('YATA: …one second more and it is late: a short message proves too little',
   [r('b5171a02', at('a79abcf8', SHOW_BOT_WINDOW_SEC + 1)), r('a79abcf8')], []);
-pinned('YATA: 45 hours late with every fact the same', [r('57db077b'), r('df97869d')], [r('57db077b')]);
+pinned('YATA: 45 hours late with every fact the same', [r('57db077b'), r('df97869d')], [r('57db077b')], MUST_WORK);
 pinned('YATA: …late with an amount that is not known yet', [r('57db077b'), { ...r('df97869d'), amountMsat: null }], []);
 pinned('YATA: …later than the late window', [r('57db077b', at('df97869d', LATE_WINDOW_SEC + 1)), r('df97869d')], []);
 
 // A free comment by the payer, from the same app on the same episode, is no payment.
 const NO_WORDS = r('89aed7d9', said('89aed7d9', /💬 [^\n]+/, '💬 *no comment with boost*'));
-pinned('YATA: a boost with no message, and the payer’s own note with the same sats', [NO_WORDS, YATA_OWN], [NO_WORDS]);
+pinned('YATA: a boost with no message, and the payer’s own note with the same sats', [NO_WORDS, YATA_OWN], [NO_WORDS], MUST_WORK);
 pinned('YATA: …but a comment of the payer, with no payment, does not take the boost’s only card',
   [NO_WORDS, { ...YATA_OWN, amountMsat: null }], []);
 
@@ -435,10 +447,10 @@ pinned('a stranger copies a listener’s Fountain note, and the receipt address 
 pinned('…with an `amount` tag', [r('f70076c5'),
   copy('f70076c5', 'fb8a9c6b', { tags: [...real('fb8a9c6b').tags, ['amount', '328000']] })], []);
 pinned('…and beside the real note: the listener’s is the one that stays',
-  [r('f70076c5'), copy('f70076c5', 'fb8a9c6b'), r('fb8a9c6b')], [r('f70076c5')]);
+  [r('f70076c5'), copy('f70076c5', 'fb8a9c6b'), r('fb8a9c6b')], [r('f70076c5')], MUST_WORK);
 const paidAt = (seconds, over = {}) => ({ ...copy('f70076c5', 'fb8a9c6b'), amountMsat: 328000,
   receipt: { ...r('fb8a9c6b').receipt, at: real('f70076c5').created_at + seconds, ...over } });
-pinned('a receipt of the note’s author from before the bot’s note is the proof', [r('f70076c5'), paidAt(-5)], [r('f70076c5')]);
+pinned('a receipt of the note’s author from before the bot’s note is the proof', [r('f70076c5'), paidAt(-5)], [r('f70076c5')], MUST_WORK);
 pinned('…one from after it is not: the words were there to copy', [r('f70076c5'), paidAt(1)], []);
 pinned('…nor one for another amount, whatever the note’s own tag says', [r('f70076c5'), paidAt(-5, { msat: 1000 })], []);
 pinned('…nor one for another episode of the show',
@@ -456,14 +468,14 @@ pinned('Boostr_Bot: a boost from YATA’s own site waits for the show bot’s ca
   [r('87e96724'), r('55b3dd50')], []);
 
 pinned('Boostr_Bot: the listener’s note is not there, so the show bot’s stays and Boostr_Bot’s goes',
-  [r('87e96724'), r('4671c959')], [r('87e96724')]);
-pinned('Boostr_Bot: alone it stays', [r('87e96724')], []);
+  [r('87e96724'), r('4671c959')], [r('87e96724')], MUST_WORK);
+pinned('Boostr_Bot: alone it stays', [r('87e96724')], [], MUST_WORK);
 pinned('Boostr_Bot: another episode number is another boost',
   [r('87e96724', said('87e96724', '📻 Episode 23', '📻 Episode 22')), r('55b3dd50'), r('4671c959')], [r('4671c959')]);
 pinned('Boostr_Bot: a second boost with no note of its own hides nobody’s only card',
   [r('87e96724'), SECOND, r('55b3dd50'), r('4671c959')], [SECOND, r('4671c959')]);
 pinned('Boostr_Bot: 429 sats beside 420 with the same words is Fountain’s 2%',
-  [r('f70076c5'), r('fb8a9c6b')], [r('f70076c5')]);
+  [r('f70076c5'), r('fb8a9c6b')], [r('f70076c5')], MUST_WORK);
 pinned('Boostr_Bot: …with other words it is another boost',
   [r('f70076c5', said('f70076c5', '⚡ Boost ⚡\n\n', '⚡ Boost ⚡\n\nNot the same. ')), r('fb8a9c6b')], []);
 pinned('Boostr_Bot: "Test" is not in "Test 2"', [
@@ -480,12 +492,12 @@ pinned('Boostr_Bot: a boost with no words, no payer and no name of a person stay
 // Any other bot with a `sender`, on a boost to a whole show.
 const SHOW_LEVEL = r('65c8d2ce', { pubkey: STRANGER });
 pinned('a boost to a whole show: `sender`, show and amount are enough when neither note has an episode',
-  [SHOW_LEVEL, r('c9c93f60')], [SHOW_LEVEL]);
+  [SHOW_LEVEL, r('c9c93f60')], [SHOW_LEVEL], { kind: 'hidden', alsoNaive: true });
 pinned('…and an amount that is not known yet is not enough there',
-  [SHOW_LEVEL, { ...r('c9c93f60'), amountMsat: null }], []);
+  [SHOW_LEVEL, { ...r('c9c93f60'), amountMsat: null }], [], { kind: 'hidden' });
 const call = (impl, v) => {
   try {
-    return ids(impl === 'real' ? boostEchoIds(...v.args) : naive(...v.args));
+    return ids(impl === 'real' ? boostEchoIds(...v.args) : (v.kind === 'text' ? naiveText : naive)(...v.args));
   } catch (e) {
     return `threw ${(e && e.message) || e}`;
   }
@@ -547,9 +559,14 @@ console.log('\nProperties:');
   else if (receiptOf('fb8a9c6b', '75b45cee', { pubkey: STRANGER }) !== null) fail('a receipt that anybody signed proves something');
   else if (receiptOf('fb8a9c6b', '75b45cee', { tags: tags.map((t) => (t[0] === 'p' ? ['p', STRANGER] : t)) }) !== null) fail('a zap to a Fountain user proves a boost');
   else if (receiptOf('fb8a9c6b', '75b45cee', { tags: [['p', FOUNTAIN_KEY], ['description', '{']] }) !== null) fail('a broken receipt proves something');
+  else if (receiptOf('fb8a9c6b', '75b45cee', { tags: tags.filter((t) => t[0] !== 'bolt11') }) !== null) fail('a receipt with no invoice proves a payment');
   else if (receiptOf('ed41c7b9', '5f86e99b') !== null) fail('this site’s receipt proves a payment, and it signs one for anybody who asks');
   else if (Object.values(BRANDS).some((b) => nip19.decode(b.siteNpub).data === FOUNTAIN_KEY)) fail('FOUNTAIN_KEY is a site key');
   else ok('only a receipt that Fountain signed for a boost by the note’s author counts');
+
+  const beside = boostEchoes([r('f70076c5'), copy('f70076c5', 'fb8a9c6b'), r('fb8a9c6b')]).get(real('f70076c5').id);
+  if (beside !== real('fb8a9c6b').id) fail('a stranger’s copy, posted at the bot’s own second, stands for the listener’s note');
+  else ok('beside a stranger’s copy the bot’s card goes to the listener’s note');
 
   // An answer under a hidden card.
   const under = (n, ...list) => ({ ...n, replies: list.map((x) => ({ ...x, replies: [] })) });

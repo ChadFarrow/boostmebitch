@@ -34,7 +34,7 @@
 //
 // Bare npm imports only — `scripts/check-boost-echo.mjs` loads this file under
 // `node --experimental-strip-types`, which cannot resolve a relative import.
-import { nip19 } from 'nostr-tools';
+import { nip19, nip57 } from 'nostr-tools';
 
 /**
  * How far apart in `created_at` an announcement and the sender's note may be.
@@ -251,8 +251,8 @@ export function fountainReceipt(
       const request = JSON.parse(q.tags.find((t) => t[0] === 'description')?.[1] ?? 'null');
       if (request?.pubkey !== author || !Array.isArray(request.tags)) continue;
       const values = (name: string) => request.tags.filter((t: unknown) => Array.isArray(t) && t[0] === name).map((t: unknown[]) => String(t[1]));
-      // The amount asked for is the amount of the invoice in all 1,579 receipts read.
-      const msat = Number(values('amount')[0]);
+      // From the invoice, which Fountain made: the payer writes the request, its `amount` too.
+      const msat = nip57.getSatoshisAmountFromBolt11(q.tags.find((t) => t[0] === 'bolt11')?.[1] ?? '') * 1000;
       if (msat > 0) return { at: q.created_at, msat, about: values('i') };
     } catch { /* not a zap request */ }
   }
@@ -298,7 +298,7 @@ const FEE_MAX = 1.03;
  * the same minute. So one more fact must: the payer's key, the message, or between
  * two bots the payer's name. Anybody can copy a message, so with that alone a
  * listener's own note needs `paidBefore`. A bot's message that is not in the other
- * note always means two boosts.
+ * note always means two boosts here (`senderMatches` reads no message).
  *
  * Boostr_Bot gets no payer and no message from YATA's own site. There the episode
  * number and the exact amount are enough, but only for the card of the show's own
