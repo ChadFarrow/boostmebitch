@@ -2714,7 +2714,7 @@ the device sends all it holds, so the next one has something to differ from.
 **A read that is not complete.** A relay that stayed silent is not "no settings": no first meeting and no send,
 and two more tries. A newer note that did come is taken, because each setting has its own time.
 
-**What arrives never acts.** No sound, and no speed under a playing item. The amounts of streaming wait
+**What arrives never acts.** No sound, and no speed under a playing item. The amounts of streaming, and the wallet that pays, wait
 while the streaming engine has an item (`engineBusy`): a change is that engine's sign to settle and to try a failed
 payment again, and both need a press on this device. Until then the screen shows the old number, which is
 the one that is paid. Streaming on or off is no field.

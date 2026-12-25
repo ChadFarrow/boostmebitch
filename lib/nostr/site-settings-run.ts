@@ -133,13 +133,13 @@ function write(name: string, v: Value, npub: string): void {
 }
 
 /**
- * What the streaming engine pays by. A change of it is also a sign for that engine: it settles
+ * What the streaming engine pays by, and from which wallet. A change of it is also a sign for that engine: it settles
  * what a loaded item owes, and tries a failed payment again. Both must come from a press on
  * THIS device, so a value from another one waits while the engine has an item or gave one up.
  * At the next load it goes in before the engine starts. Until then the screens show the old
  * number, which is the one that is paid.
  */
-const STREAMING = new Set(['streamRate', 'streamAmount', 'streamUnit', 'streamName']);
+const STREAMING = new Set(['streamRate', 'streamAmount', 'streamUnit', 'streamName', 'rail']);
 const engineBusy = () => { const { active, stopped } = streamingStatus(); return active || stopped || useApp.getState().isPlaying; };
 /** On only with a signer that answers by itself, and not again after it stopped here. */
 const placeMayStart = (npub: string) => siteQuiet(npub) && nowSyncState(npub) === 'off';

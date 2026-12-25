@@ -314,12 +314,12 @@ async function world(section) {
       t.equal('the amount is here, and streaming is still off', [await phone.ls('bmb:stream_rate'), await phone.ls('bmb:stream_on')], ['50', null]);
       await phone.start(me, { extra: { 'bmb:stream_on': '1', 'bmb:stream_rate': '50', 'bmb:now_playing': JSON.stringify({ episode: EP, podcast: SHOW }), [`bmb:site_settings:${me.npub}`]: JSON.stringify(await phone.rec()) } });
       await phone.quiet(); await wait(2500);
-      plant(me, { streamRate: 200, theme: 'light' }, { ms: Date.now(), at: now() + 1 });
+      plant(me, { streamRate: 200, rail: 'spark', theme: 'light' }, { ms: Date.now(), at: now() + 1 });
       await phone.front();
       t.ok('with an item in the engine the theme comes', await till(async () => (await phone.theme()) === 'light', 15000), await phone.said());
-      t.equal('...and the amount waits', await phone.ls('bmb:stream_rate'), '50');
+      t.equal('...and the amount and the wallet wait', [await phone.ls('bmb:stream_rate'), await phone.ls('bmb:rail_pref')], ['50', null]);
       await phone.open(); await till(async () => (await phone.ls('bmb:stream_rate')) === '200');
-      t.equal('the next load has it', [await phone.ls('bmb:stream_rate'), await phone.ls('bmb:stream_on')], ['200', '1']);
+      t.equal('the next load has it', [await phone.ls('bmb:stream_rate'), await phone.ls('bmb:rail_pref'), await phone.ls('bmb:stream_on')], ['200', 'spark', '1']);
     },
     async bad() {
       console.log('\nbad: a note with values that no control writes, a silent relay, a newer format');
