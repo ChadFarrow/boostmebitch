@@ -885,6 +885,8 @@ if (runs(8)) {
     await js(`document.querySelector('[data-artist-strip] li a')?.click(); true`);
     t.equal('...a press on the artist opens their page, which says the albums did not load',
       await until(`location.pathname === '/music/artist' && location.search.startsWith('?feed=') && ${mainHas('/Could not load the albums\\./')}`, 15000), true);
+    await js(`[...document.querySelectorAll('a')].find((e) => /back to following/.test(e.textContent))?.click(); true`);
+    t.equal('...and back returns to Following', await until(`location.pathname === '/music/for-you' && !!document.querySelector('[data-artist-strip="1"]')`, 15000), true);
     await send('Page.navigate', { url: `${OFFLINE_APP}/music/artists` });
     t.equal('a direct load of the artists page offline lists the artist',
       await until(`location.pathname === '/music/artists' && document.querySelectorAll('[data-artist-row]').length === 1`, 15000), true);
@@ -1126,9 +1128,9 @@ if (runs(10)) {
   await js(`[...document.querySelectorAll('[data-saved-section="artists"] button')].find((b) => b.textContent.trim() === '+2')?.click(); true`);
   t.equal('...+2 shows the other two in place', await until(`document.querySelectorAll('[data-saved-section="artists"] li').length === 10`, 5000) && (await chips()).slice(-2),
     ['Layout Followed 09', 'Layout Followed 10']);
-  // Under the Music tab since the tab detail routes (DETAIL_PATHS, lib/tabs.ts).
-  t.equal('...a followed artist with no resolved feed opens by its guid, under Music', await js(`document.querySelector('[data-saved-section="artists"] a')?.getAttribute('href')`),
-    `/music/view?podcast=${encodeURIComponent(guid('lart', 1))}`);
+  // The artist's own page, by feed address (2026-12-25).
+  t.equal('...a followed artist opens the artist page, under Music', await js(`document.querySelector('[data-saved-section="artists"] a')?.getAttribute('href')`),
+    `/music/artist?feed=${encodeURIComponent(FOLLOW(1).feedUrl)}`);
 
   // Nothing saved.
   await seed({});

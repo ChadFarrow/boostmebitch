@@ -95,9 +95,11 @@ function List({ npub }: { npub: string | null }) {
       ) : (
         <div className="list-panel mt-3">
           <ul className="max-lg:divide-y max-lg:divide-bone/10 lg:grid lg:grid-cols-2 lg:gap-x-6 lg:[&>li]:border-b lg:[&>li]:border-bone/10">
+            {/* At a large text size the button wraps under the name: beside it,
+                the name had no width left and vanished at 200%. */}
             {rows.map((a) => (
-              <li key={a.podcastGuid} data-artist-row className="flex items-center gap-3 px-1 py-2.5">
-                <ArtistLink artist={a} step={step} className="flex min-w-0 flex-1 items-center gap-3 active:opacity-70">
+              <li key={a.podcastGuid} data-artist-row className="flex flex-wrap items-center justify-end gap-3 px-1 py-2.5">
+                <ArtistLink artist={a} step={step} className="flex min-w-[8rem] flex-1 items-center gap-3 active:opacity-70">
                   <PodcastCover
                     image={a.image} artwork={a.cover} title={a.name} seed={a.podcastGuid}
                     className="h-14 w-14 flex-shrink-0 border border-bone/20 text-xl"

@@ -330,7 +330,7 @@ function ArtistStrip({ artists }: { artists: (FollowedArtist & { fresh: boolean 
   const few = artists.length <= ONE_ROW;
   return (
     <section aria-labelledby="following-artists" data-artist-strip={artists.length}>
-      <div className="mb-1 flex items-center justify-between gap-3 px-1 lg:px-0">
+      <div className="flex items-center justify-between gap-3 px-1 lg:px-0">
         <h2 id="following-artists" className="font-mono text-xs uppercase tracking-widest text-muted">artists</h2>
         <a
           href={ARTISTS_PATH}
@@ -342,13 +342,13 @@ function ArtistStrip({ artists }: { artists: (FollowedArtist & { fresh: boolean 
         </a>
       </div>
       {/* Five fit one phone row, so five or fewer do not scroll, except under
-          360px: there a fifth of the row is 51px, and "Heartseed" broke inside
-          the word. More scroll sideways, out to the screen's edge, so a cut
+          360px or at a large text size (the rem minimum): there a fifth of the
+          row is too narrow, and "Heartseed" broke inside the word. More scroll sideways, out to the screen's edge, so a cut
           picture says there is more. */}
       <ul
         className={few
-          ? 'grid grid-cols-5 gap-2 max-[359px]:-mx-4 max-[359px]:flex max-[359px]:gap-3 max-[359px]:overflow-x-auto max-[359px]:overscroll-x-contain max-[359px]:px-4 max-[359px]:[scrollbar-width:none] lg:flex lg:gap-4'
-          : '-mx-4 flex gap-3 overflow-x-auto overscroll-x-contain px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:gap-4 lg:px-0 lg:[scrollbar-width:thin]'}
+          ? '-mx-4 grid grid-cols-[repeat(5,minmax(3.5rem,1fr))] gap-2 overflow-x-auto overscroll-x-contain px-4 pb-1 pt-1 [scrollbar-width:none] max-[359px]:flex max-[359px]:gap-3 lg:mx-0 lg:flex lg:gap-4 lg:px-0'
+          : '-mx-4 flex gap-3 overflow-x-auto overscroll-x-contain px-4 pb-1 pt-1 [scrollbar-width:none] lg:mx-0 lg:gap-4 lg:px-0 lg:[scrollbar-width:thin]'}
       >
         {artists.map((a) => (
           <li key={a.podcastGuid} className={few ? 'min-w-0 max-[359px]:w-[72px] max-[359px]:flex-shrink-0 lg:w-24' : 'w-[72px] flex-shrink-0 lg:w-24'}>

@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { rememberListPlace } from './list-place';
+import { storage } from './storage';
 import type { ShowOrigin } from './use-list-handoff';
+import { nextHasPatched } from './view-history';
 
 /** The artist page and the page with every followed artist (Music › Following). */
 export const ARTIST_PATH = '/music/artist';
@@ -29,12 +31,17 @@ export function artistHref(feedUrl: string): string {
  * - **A step must work offline without a page load.** The router prefetches one
  *   address; forty artists are forty addresses. A press goes to the bare path,
  *   which is prefetched once, and the arriving page writes its own query in. A
- *   document load instead would stop the music.
+ *   document load instead would stop the music. With no prefetched copy the
+ *   router does load the document, at the BARE path, so the step is kept for
+ *   the tab (`storage.pageStep`), not in a module variable: that said "This
+ *   link names no artist" on a page opened offline (`e2e:layout` section 8).
  *
  * The href stays real, so a new tab, a copied link and a reload work.
  */
 const FIELD = 'bmbFrom';
-let pending: { url: string; from: ShowOrigin } | null = null;
+type Step = { url: string; from: ShowOrigin };
+/** The same step for a browser that blocks storage: enough while the page lives. */
+let inMemory: Step | null = null;
 
 const pathOf = (url: string) => url.split('?')[0];
 
@@ -52,7 +59,8 @@ export function usePageStep(from: ShowOrigin, path: string) {
   return useCallback((e: React.MouseEvent<HTMLAnchorElement>, url: string) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    pending = { url, from };
+    inMemory = { url, from: { path: from.path, label: from.label } };
+    storage.pageStep.put(inMemory);
     rememberListPlace();
     router.push(pathOf(url));
   }, [router, from]);
@@ -76,11 +84,16 @@ export function useArrival(fallback: ShowOrigin): {
     // consumed step as "none".
     if (read.current) return;
     read.current = true;
-    const step = pending && pathOf(pending.url) === window.location.pathname ? pending : null;
-    pending = null;
+    // A step arrives at the bare path. An address with a query is a link, a
+    // reload or a Back, and names its own page.
+    const kept = storage.pageStep.take() ?? inMemory;
+    inMemory = null;
+    const step = kept && !window.location.search && pathOf(kept.url) === window.location.pathname ? kept : null;
     if (step) {
-      // Next keeps its own fields itself (lib/view-history.ts `write`).
-      window.history.replaceState({ [FIELD]: step.from }, '', step.url);
+      // On a document load Next has not patched `history` yet: its fields are
+      // carried by hand (lib/view-history.ts `write`).
+      const own = nextHasPatched() ? {} : (window.history.state as object | null);
+      window.history.replaceState({ ...own, [FIELD]: step.from }, '', step.url);
       window.scrollTo({ top: 0, behavior: 'instant' });
     }
     setAt({ search: window.location.search, from: step?.from ?? originIn(window.history.state) });

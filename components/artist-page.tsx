@@ -153,7 +153,8 @@ function Artist({ feedUrl }: { feedUrl: string }) {
 
   return (
     <div data-artist-page>
-      <div className="mt-4 flex gap-4">
+      {/* The rem minimum is what wraps the text under the picture at a large text size. */}
+      <div className="mt-4 flex flex-wrap gap-4">
         <PodcastCover
           image={data?.image ?? known?.image}
           artwork={data?.cover ?? known?.cover}
@@ -161,7 +162,7 @@ function Artist({ feedUrl }: { feedUrl: string }) {
           seed={guid ?? feedUrl}
           className="h-28 w-28 flex-shrink-0 self-start border border-bone/20 text-4xl sm:h-36 sm:w-36"
         />
-        <div className="flex min-w-0 flex-1 flex-col items-start justify-between gap-3">
+        <div className="flex min-w-[9.5rem] flex-1 flex-col items-start justify-between gap-3">
           <div className="min-w-0 max-w-full">
             <h1 className="break-words font-display text-2xl font-semibold leading-tight sm:text-4xl">{name || 'loading…'}</h1>
             {data && (

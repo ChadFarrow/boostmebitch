@@ -219,6 +219,7 @@ const KEYS = {
   piDead: 'bmb:pi:dead',              // '1' while the Podcast Index breaker is tripped. Survives a reload (an outage doesn't end because someone refreshed), not the tab.
   launcher: 'bmb:launcher',           // the `android-app://<package>/` package that opened this tab at `/`, per lib/launcher.ts. A package NAME and nothing else; tab-scoped because the referrer belongs to the first document.
   launcherDismissed: 'bmb:launcher_dismissed', // '1' once the unofficial-app notice was dismissed in this tab.
+  pageStep: 'bmb:page_step',          // the step from a Music page to an artist page that is under way: the address and the page it came from (lib/page-step.ts). Taken by the page that arrives.
   liveRefresh: 'bmb:live_refresh',    // the LIVE item in this tab's player when the page hid: feed id, item guid, playing, full screen open, time. A refresh within 5 min reads the item from its feed again and picks it back up (docs/ui.md). Ids only, never the episode. Tab-scoped: a new tab is a fresh load.
   // Streaming rate and streaming on/off are SEPARATE keys, at both scopes, so
   // switching streaming off doesn't destroy the number the user typed. Also the
@@ -3680,6 +3681,28 @@ export const storage = {
     set: (pkg: string) => {
       if (!isBrowser()) return;
       try { sessionStorage.setItem(KEYS.launcher, pkg); } catch { /* blocked */ }
+    },
+  },
+  /** The step to an artist page that is under way (lib/page-step.ts).
+   *  sessionStorage: offline the router loads a DOCUMENT for it, and it belongs
+   *  to this tab. `take` reads it once. */
+  pageStep: {
+    put: (v: { url: string; from: { path: string; label: string } }) => {
+      if (!isBrowser()) return;
+      try { sessionStorage.setItem(KEYS.pageStep, JSON.stringify({ ...v, at: Date.now() })); } catch { /* blocked */ }
+    },
+    take: (): { url: string; from: { path: string; label: string } } | null => {
+      if (!isBrowser()) return null;
+      try {
+        const v = JSON.parse(sessionStorage.getItem(KEYS.pageStep) ?? 'null') as
+          { url?: unknown; from?: { path?: unknown; label?: unknown }; at?: unknown } | null;
+        sessionStorage.removeItem(KEYS.pageStep);
+        // Same-origin paths only, and a step that never arrived goes stale.
+        const local = (s: unknown): s is string => typeof s === 'string' && /^\/(?![/\\])/.test(s);
+        if (!v || typeof v.at !== 'number' || Math.abs(Date.now() - v.at) > 60_000) return null;
+        if (!local(v.url) || !local(v.from?.path) || typeof v.from?.label !== 'string') return null;
+        return { url: v.url, from: { path: v.from.path, label: v.from.label } };
+      } catch { return null; }
     },
   },
   launcherNoticeDismissed: {
