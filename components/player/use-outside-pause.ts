@@ -44,12 +44,18 @@ export function startedFromOutside(el: 'a' | 'v' | 'keeper', kind: 'press' | 're
   useApp.getState().setPlaying(true);
 }
 
+/** Is the picture somewhere else than in the page: picture-in-picture, the phone's own full
+ *  screen, or a TV? */
+export function shownElsewhere(el: HTMLVideoElement): boolean {
+  const w = el as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean; webkitCurrentPlaybackTargetIsWireless?: boolean };
+  return inPictureInPicture(w) || !!w.webkitDisplayingFullscreen || !!w.webkitCurrentPlaybackTargetIsWireless;
+}
+
 /** Buttons on the element that are not this page's: they start, stop and seek it directly.
  *  Firefox on a computer puts its own on any <video>, and does not tell the page. */
 export function hasOwnButtons(el: HTMLMediaElement): boolean {
-  const w = el as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean; webkitCurrentPlaybackTargetIsWireless?: boolean };
   if (el instanceof HTMLVideoElement && /Firefox\/\d/.test(navigator.userAgent) && !/Android|Mobile/.test(navigator.userAgent)) return true;
-  return inPictureInPicture(w) || !!w.webkitDisplayingFullscreen || !!w.webkitCurrentPlaybackTargetIsWireless;
+  return shownElsewhere(el as HTMLVideoElement);
 }
 
 /**

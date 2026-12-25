@@ -2173,6 +2173,7 @@ export function liveShowToEpisode(s: LiveShow): Episode {
     liveStartTime: s.liveStartTime,
     datePublished: s.liveStartTime,
     value: s.value ?? null,
+    liveValueState: s.valueUnread ? 'unread' : undefined,
     // The watcher opens the Split Kit socket from this field alone.
     liveValue: s.liveValue,
     // <VideoToggle> offers 📺 Video from this field alone.
@@ -2657,11 +2658,19 @@ export function favoritesFirst<T extends { podcastGuid?: string; feedId?: number
   favGuids: ReadonlySet<string>,
   favIds: ReadonlySet<number>,
 ): T[] {
+  const isFav = favoriteShowTest(favGuids, favIds);
+  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
+}
+
+/** The match `favoritesFirst` sorts by, for the 24/7 tab, which has an order of its own (`orderStations`). */
+export function favoriteShowTest(
+  favGuids: ReadonlySet<string>,
+  favIds: ReadonlySet<number>,
+): (s: { podcastGuid?: string; feedId?: number }) => boolean {
   const guids = new Set([...favGuids].map((g) => g.toLowerCase()));
-  const isFav = (s: T) =>
+  return (s) =>
     (!!s.podcastGuid && guids.has(s.podcastGuid.toLowerCase()))
     || (typeof s.feedId === 'number' && s.feedId > 0 && favIds.has(s.feedId));
-  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
 }
 
 export function compareLiveShows(a: LiveShow, b: LiveShow): number {
@@ -3644,6 +3653,24 @@ export function boostGate(
   if (hasValueRecipients(value)) return { value, hasValue: true, reason: 'ok' };
   const reason = episode?.liveValueState ?? (episode && valueNotRead(episode) ? 'pending' : 'none');
   return { value, hasValue: false, reason };
+}
+
+/**
+ * A 24-hour station with no feed at all (an entry of lib/live-stations.ts with no show).
+ * BOOST is not drawn for it: there is no feed that could ever name a payee, so a closed
+ * button would only say "no value block in this feed" about a feed that does not exist.
+ * A Nostr stream has a guid, and a show's station has its feed id.
+ */
+export function isFeedlessStation(e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'> | null | undefined): boolean {
+  return !!e && e.liveStatus === 'live' && !e.guid && !((e.feedId ?? 0) > 0);
+}
+
+/** The line under a title in either player: the show, or what a station with no show is. */
+export function showLine(
+  e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'>,
+  p: Pick<Podcast, 'title'>,
+): string {
+  return isFeedlessStation(e) ? '24-hour station' : p.title;
 }
 
 /** The BOOST button's title for a gate. `noun` names what has no value block —
@@ -6700,12 +6727,26 @@ export function hiddenVideoStops(): boolean {
 }
 
 /**
- * Is this file a video? An `audio/…` or `video/…` type decides; with no type, or an
+ * A page of YouTube, by exact host or a subdomain of it. Podhome writes such links into
+ * `<podcast:alternateEnclosure type="video/mp4">`: of 40,700 random feeds (December 2026) 878
+ * used the tag, and 221 of those had no other video. It is a web page, and no element plays it.
+ */
+export function isYoutubePage(url: string | null | undefined): boolean {
+  try {
+    return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)\.?$/i.test(new URL(url ?? '').hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is this file a video? A page of YouTube is not, whatever its type says. An `audio/…` or `video/…` type decides; with no type, or an
  * unhelpful one, the file name does. `isVideoEnclosure` (lib/downloads/download-rules.ts)
  * is the same rule in a file that may import nothing: `check:mainvideo` holds the two
- * together. An HLS manifest is not answered here (`isHlsUrl`).
+ * together, but for YouTube: there "a video" only keeps a row out of a playlist's download. An HLS manifest is not answered here (`isHlsUrl`).
  */
 export function isVideoFile(url: string | null | undefined, type?: string | null): boolean {
+  if (isYoutubePage(url)) return false;
   const t = (type ?? '').trim().toLowerCase();
   if (t.startsWith('audio/')) return false;
   if (t.startsWith('video/')) return true;
@@ -6723,7 +6764,7 @@ export function isVideoFile(url: string | null | undefined, type?: string | null
 // for some video feeds), and an untyped `.m3u8` source. Excludes anything
 // explicitly tagged `audio/…`.
 function isVideoAlternate(a: AlternateEnclosure): boolean {
-  if (!a.source) return false;
+  if (!a.source || isYoutubePage(a.source)) return false;
   const t = a.type?.trim().toLowerCase() ?? '';
   if (/^(audio|image|text)\//.test(t)) return false;
   return t.includes('mpegurl') || isHlsUrl(a.source) || isVideoFile(a.source, t);
@@ -6798,9 +6839,14 @@ export function soundAlternates(alternates: readonly AlternateEnclosure[] | unde
   return (alternates ?? []).filter((a) => {
     const type = a.type?.trim().toLowerCase() ?? '';
     const rel = a.rel?.trim().toLowerCase();
-    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source)
+    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source) && !isYoutubePage(a.source)
       && /^https?:\/\//i.test(a.source) && (!rel || rel === 'default');
   });
+}
+
+/** Is the main file one whose SOUND may be another file: a video, or a page of YouTube? */
+export function soundMayDiffer(ep: Pick<Episode, 'enclosureUrl' | 'enclosureType' | 'liveStatus'>): boolean {
+  return mainFileIsVideo(ep) || isYoutubePage(ep.enclosureUrl);
 }
 
 /**
@@ -6824,11 +6870,23 @@ export function episodeSound(
   canPlay: (type: string) => boolean = canPlaySound,
 ): AlternateEnclosure {
   const main = { source: ep.enclosureUrl, type: ep.enclosureType, length: ep.enclosureLength };
-  if (!ep.alternateEnclosures?.length || !mainFileIsVideo(ep)) return main;
+  if (!ep.alternateEnclosures?.length || !soundMayDiffer(ep)) return main;
   const files = soundAlternates(ep.alternateEnclosures).filter((a) => !gone?.has(a.source) && canPlay(a.type!));
   const rank = (a: AlternateEnclosure) => (!a.bitrate ? 0 : a.bitrate > SOUND_BITRATE_MAX ? -1 : a.bitrate);
   const best = (list: AlternateEnclosure[]) => list.find((a) => a.default) ?? [...list].sort((a, b) => rank(b) - rank(a))[0];
   return best(files.filter((a) => /^https:/i.test(a.source))) ?? best(files) ?? main;
+}
+
+/** The item's own audio file, where it can go when its video is no good here. Undefined when
+ *  the only other file is a video too (a main video with a second size). */
+export function soundBeside(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'enclosureLength' | 'liveStatus'>,
+  gone?: ReadonlySet<string>,
+  canPlay?: (type: string) => boolean,
+): string | undefined {
+  const sound = episodeSound(ep, gone, canPlay).source;
+  if (sound === episodeVideo(ep)?.source || (mainFileIsVideo(ep) && sound === ep.enclosureUrl)) return undefined;
+  return sound;
 }
 
 /** Is every file of this episode dead? A dead video with a live audio file still plays. */
