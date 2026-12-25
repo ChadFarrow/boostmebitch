@@ -249,6 +249,10 @@ const text = () => js(`document.querySelector('main')?.innerText ?? ''`);
 const settle = () => until(`/Checked at/.test(document.querySelector('[data-following-checked]')?.textContent ?? '')`, 20000);
 async function firstCheck() { await wait(2800); return settle(); } // SETTLE_MS
 async function forcePass() {
+  // Off the page first: the app's own check (`<NewCheckOnOpen>`, 3 s after an
+  // open) would take the mark there, and the navigation would cut it off.
+  await send('Page.navigate', { url: `${APP}/privacy` });
+  await until('document.readyState === "complete"');
   await js(`(() => { const r = JSON.parse(localStorage.getItem('bmb:newmusic:guest')); r.checkedAt = 0;
     localStorage.setItem('bmb:newmusic:guest', JSON.stringify(r)); return true; })()`);
   await openFollowing();
@@ -274,6 +278,7 @@ const small = () => js(`[...document.querySelectorAll('main a, main button, main
 const overflow = () => js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
 
 let rec;
+const phone = (width) => send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 2, mobile: true });
 const playlist = (k) => ({ ...album(k, { title: `Playlist ${k}` }), medium: 'musicL' });
 face[pubUrl(1)] = { title: 'Artist One', image: 'https://art.example.invalid/one.jpg' };
 face[pubUrl(5)] = { title: 'Five, As The Feed Says', image: 'https://art.example.invalid/five.jpg' };
@@ -397,7 +402,7 @@ listing[pubUrl(1)] = [album(301, { title: 'An Album With A Title Long Enough To 
 AGE[9301] = 3;
 const LONG = { ...PUB(4, 'FRESH_BREWED_COFFEE_AND_A_VERY_LONG_NAME_WITH_NO_SPACE'), title: 'FRESH_BREWED_COFFEE_AND_A_VERY_LONG_NAME_WITH_NO_SPACE' };
 for (const width of [390, 320]) {
-  await send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 2, mobile: true });
+  await phone(width);
   await seed({ 'bmb:favorites:guest': FAVS([P1, P3, LONG]) });
   await openFollowing();
   await firstCheck();
@@ -405,7 +410,7 @@ for (const width of [390, 320]) {
   t.equal(`${width}: Following has no horizontal overflow`, await overflow(), 0);
   t.equal(`${width}: Following's controls are 44×44`, await small(), []);
 }
-await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+await phone(390);
 
 // ---- 9. ♡ ARTIST on the album page ----------------------------------------
 // A FOLLOW ON THIS DEVICE, never a favorite: the shared list must not change.
@@ -456,7 +461,7 @@ t.ok('the artist is "could not check", not "nothing new"', /Could not check 1 of
 t.equal('and keeps no seen list, so the first look is not spent', P9.podcastGuid in rec.seen, false);
 latestRateLimited = false;
 await forcePass();
-t.equal('the next check names the latest album', await rowTitles(), ['Album 901']); if (!(await rowTitles()).length) console.log(await text(), JSON.stringify(await record()));
+t.equal('the next check names the latest album', await rowTitles(), ['Album 901']);
 
 // ---- 11. a playlist maker is not an artist --------------------------------
 // The owner's choice, 2026-11-17. A maker's publisher feed lists playlists
@@ -496,6 +501,7 @@ t.equal('and leaves the makers', rec.makers, []);
 }
 
 if (runs(3)) {
+await phone(390);
 // ---- 12. the update -------------------------------------------------------
 // Storage exactly as the build before layout A wrote it: follows, rows with no
 // track count, the seen marks, one CLEARed row, and no `bmb:artist_faces`.
@@ -579,6 +585,7 @@ console.log('13. forty artists, and the page with all of them');
 }
 
 if (runs(4)) {
+await phone(390);
 // ---- 14. the artist page --------------------------------------------------
 console.log('14. an artist');
 {

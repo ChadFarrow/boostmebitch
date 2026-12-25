@@ -16,11 +16,13 @@ import type { FavoritePodcast, Podcast } from '@/lib/types';
  *
  * One width for both words, so a press moves nothing beside it.
  */
-export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite }: {
+export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite, quiet = false }: {
   feedGuid: string;
   feedUrl?: string;
   name: string;
   favorite?: FavoritePodcast;
+  /** In a list of artists nearly every row is followed: only the ♥ is pink. */
+  quiet?: boolean;
 }) {
   const npub = useApp((s) => s.identity?.npub ?? null);
   const following = !!useArtistFollows(npub)[feedGuid];
@@ -38,11 +40,13 @@ export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite }: {
         aria-label={following ? `Following ${name}. Press to stop.` : `Follow ${name}`}
         className={`inline-flex w-[8.25rem] min-h-11 items-center justify-center gap-1.5 border px-3 font-mono text-xs uppercase leading-none tracking-wider transition active:translate-y-px ${
           following
-            ? 'border-nostr text-nostr hover:bg-nostr/10'
+            ? quiet
+              ? 'border-bone/20 text-muted hover:border-nostr/70 hover:text-nostr'
+              : 'border-nostr text-nostr hover:bg-nostr/10'
             : 'border-bone/40 text-bone/80 hover:border-nostr/70 hover:text-nostr'
         }`}
       >
-        <span aria-hidden className="inline-block w-[0.9em] text-center text-base leading-none">{following ? '♥' : '♡'}</span>
+        <span aria-hidden className={`inline-block w-[0.9em] text-center text-base leading-none${following ? ' text-nostr' : ''}`}>{following ? '♥' : '♡'}</span>
         {following ? 'following' : 'follow'}
       </button>
       {unsaved && <span role="status" className="text-[11px] text-muted">This device could not save that.</span>}

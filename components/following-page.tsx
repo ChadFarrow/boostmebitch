@@ -341,15 +341,17 @@ function ArtistStrip({ artists }: { artists: (FollowedArtist & { fresh: boolean 
           all {artists.length} →
         </a>
       </div>
-      {/* Five fit one phone row, so five or fewer never scroll. More scroll
-          sideways, out to the screen's edge, so a cut picture says there is more. */}
+      {/* Five fit one phone row, so five or fewer do not scroll, except under
+          360px: there a fifth of the row is 51px, and "Heartseed" broke inside
+          the word. More scroll sideways, out to the screen's edge, so a cut
+          picture says there is more. */}
       <ul
         className={few
-          ? 'grid grid-cols-5 gap-2 lg:flex lg:gap-4'
+          ? 'grid grid-cols-5 gap-2 max-[359px]:-mx-4 max-[359px]:flex max-[359px]:gap-3 max-[359px]:overflow-x-auto max-[359px]:overscroll-x-contain max-[359px]:px-4 max-[359px]:[scrollbar-width:none] lg:flex lg:gap-4'
           : '-mx-4 flex gap-3 overflow-x-auto overscroll-x-contain px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:gap-4 lg:px-0 lg:[scrollbar-width:thin]'}
       >
         {artists.map((a) => (
-          <li key={a.podcastGuid} className={few ? 'min-w-0 lg:w-24' : 'w-[72px] flex-shrink-0 lg:w-24'}>
+          <li key={a.podcastGuid} className={few ? 'min-w-0 max-[359px]:w-[72px] max-[359px]:flex-shrink-0 lg:w-24' : 'w-[72px] flex-shrink-0 lg:w-24'}>
             <ArtistLink artist={a} step={step} className="block active:opacity-70">
               <span className="relative block">
                 <PodcastCover

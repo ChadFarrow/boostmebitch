@@ -104,7 +104,7 @@ function List({ npub }: { npub: string | null }) {
                   />
                   <span className="line-clamp-2 min-w-0 break-words font-display text-base leading-tight">{a.name}</span>
                 </ArtistLink>
-                <ArtistFollowButton feedGuid={a.podcastGuid} feedUrl={a.url} name={a.name} favorite={a.favorite} />
+                <ArtistFollowButton feedGuid={a.podcastGuid} feedUrl={a.url} name={a.name} favorite={a.favorite} quiet />
               </li>
             ))}
           </ul>

@@ -873,6 +873,24 @@ if (runs(8)) {
       t.equal(`a direct load of ${path} offline opens its own page, with the ${nav} switch`,
         await until(`location.pathname === '${path}' && document.querySelector('nav[aria-label="${nav}"] a[aria-current="page"]')?.textContent?.trim() === '${want}'`, 15000), true);
     }
+    // Music › Following and the two artist pages (2026-12-25) draw what the
+    // device holds: the follow, the album found before, the artist's name.
+    const put = (o) => js(`(() => { const s = ${JSON.stringify(o)}; for (const k in s) localStorage.setItem(k, typeof s[k] === 'string' ? s[k] : JSON.stringify(s[k])); return 1; })()`);
+    await put({ 'bmb:artists:guest': FOLLOW_PUB, 'bmb:newmusic:guest': musicRecord([album(1)]) });
+    const mainHas = (re) => `${re}.test(document.querySelector('main')?.innerText ?? '')`;
+    await send('Page.navigate', { url: `${OFFLINE_APP}/music/for-you` });
+    t.equal('Following offline: the artist, the album, and that there is no connection',
+      await until(`location.pathname === '/music/for-you' && !!document.querySelector('[data-artist-strip="1"]')
+        && document.querySelectorAll('[data-following-group] li').length === 1 && ${mainHas('/No connection\\./')}`, 15000), true);
+    await js(`document.querySelector('[data-artist-strip] li a')?.click(); true`);
+    t.equal('...a press on the artist opens their page, which says the albums did not load',
+      await until(`location.pathname === '/music/artist' && location.search.startsWith('?feed=') && ${mainHas('/Could not load the albums\\./')}`, 15000), true);
+    await send('Page.navigate', { url: `${OFFLINE_APP}/music/artists` });
+    t.equal('a direct load of the artists page offline lists the artist',
+      await until(`location.pathname === '/music/artists' && document.querySelectorAll('[data-artist-row]').length === 1`, 15000), true);
+    await send('Page.navigate', { url: `${OFFLINE_APP}/music/artist?feed=${encodeURIComponent(PUB.url)}` });
+    t.equal('a direct load of an artist offline names them, with FOLLOWING',
+      await until(`document.querySelector('h1')?.textContent === ${JSON.stringify(PUB.title)} && !!document.querySelector('[data-artist-follow-button]')`, 15000), true);
     // A Saved page's ALL link carries a query, so it never matches the
     // precached '/music/saved' exactly; the worker must serve that document,
     // not the home shell. The same for '/favorites?tab=' (code review of #852).
