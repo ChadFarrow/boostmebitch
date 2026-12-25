@@ -23,3 +23,14 @@ export function useDownloadsVersion(): number {
     () => 0,
   );
 }
+
+/**
+ * `downloadManager.ready()` for a surface that the server draws, false while React
+ * takes that markup over. Read directly, the answer can already be `true` there: a
+ * part of the page behind a `<Suspense>` hydrates late on a slow phone, after the
+ * IndexedDB read. React then finds other words than the server wrote, throws the
+ * part away and draws it again (error #418 on Music › Library and Podcasts › Library).
+ */
+export function useDownloadsReady(): boolean {
+  return useSyncExternalStore(downloadManager.subscribe, downloadManager.ready, () => false);
+}

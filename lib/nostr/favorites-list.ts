@@ -763,12 +763,14 @@ function partHeld(
  */
 export function namesIn(half: ParsedList): ReturnType<typeof namedBy> {
   const low = (feedId: string) => feedId.replace(`${PUBLISHER_KIND}:`, SHOW_PREFIX).toLowerCase();
+  // A show whose guid is no UUID is a loose entry, so it is asked for as an item.
+  const own = (id: string) => (id.startsWith(ITEM_PREFIX) ? id : low(id));
   const names = namedBy(claimsOfList(half).map((claim) => {
     const { id, show } = claimParts(claim);
     if (show) return itemClaim(id, show.toLowerCase());
-    return id.startsWith(ITEM_PREFIX) ? id : low(id);
+    return own(id);
   }));
-  return { feed: (id) => names.feed(low(id)), item: (id, feedGuid) => names.item(id, feedGuid?.toLowerCase()) };
+  return { feed: (id) => names.feed(low(id)), item: (id, feedGuid) => names.item(own(id), feedGuid?.toLowerCase()) };
 }
 
 /**

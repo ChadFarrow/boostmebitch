@@ -43,7 +43,7 @@
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
-import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const OFFLINE = process.argv.includes('--offline');
@@ -216,6 +216,8 @@ const { send, js, on } = page;
 const t = checker();
 const section = (s) => console.log(`\n${s}`);
 const pageErrors = [];
+/** The page on screen, so an error in a long run names the one it came from. */
+let at = '';
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 const fulfillJson = (requestId, body, responseCode = 200) => send('Fetch.fulfillRequest', {
   requestId, responseCode,
@@ -224,8 +226,10 @@ const fulfillJson = (requestId, body, responseCode = 200) => send('Fetch.fulfill
 });
 
 on(async (m) => {
+  const url = m.method === 'Page.frameNavigated' && !m.params.frame.parentId ? m.params.frame.url : m.method === 'Page.navigatedWithinDocument' ? m.params.url : null;
+  if (url) at = url.replace(APP, '');
   if (m.method === 'Runtime.exceptionThrown') {
-    pageErrors.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300));
+    pageErrors.push(`${at}: ${(m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300)}`);
     return;
   }
   if (m.method !== 'Fetch.requestPaused') return;
@@ -272,6 +276,9 @@ on(async (m) => {
 await send('Page.enable');
 await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+// The What's new note opens over a page 1.5 s after a load, holds its scroll and takes the
+// next Back, as it must (docs/ui.md). Four checks here measured a page under it.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
 // A NIP-07 extension that knows the account in `e2e:pk` and does nothing else:
 // every sign, encrypt and decrypt is refused, so no event can leave the page.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
@@ -1048,6 +1055,21 @@ if (runs(10)) {
         [listId, n, n, n, 'Library', page, false]);
     }
   }
+
+  // Catches a Library page that React draws a second time (error #418): on a slow phone the
+  // downloads are read before React takes the server's markup over. Also the list of a medium
+  // that the server has no word for.
+  await send('Emulation.setCPUThrottlingRate', { rate: 6 });
+  const AUDIOBOOK = { ...showOf('A'), id: 4242, podcastGuid: guid('book', 1), title: 'Layout Audiobook', medium: 'audiobook' };
+  for (const path of ['/music/saved', '/podcasts/saved', '/podcasts/saved?list=downloaded', '/podcasts/saved?list=audiobook&split=feeds']) {
+    await seed({ ...SAVED, 'bmb:favorites:guest': { ...SAVED['bmb:favorites:guest'], ...favs([AUDIOBOOK]) } });
+    const before = pageErrors.length;
+    await go(path);
+    const drawn = await until(`!!document.querySelector('[data-saved-page]') && !/loading your favorites|Reading your downloads/.test(document.querySelector('[data-saved-page]').innerText)`, 20000);
+    await wait(500);
+    t.equal(`${path} on a slow phone: the page is drawn, and React keeps what the server drew`, [drawn, pageErrors.slice(before)], [true, []]);
+  }
+  await send('Emulation.setCPUThrottlingRate', { rate: 1 });
 
   // A long list draws every tile at phone width: the page shows one row of 4,
   // the list all of them. Twelve more albums than the library has.

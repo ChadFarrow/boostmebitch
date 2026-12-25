@@ -8,7 +8,7 @@ import { useEffect } from 'react';
 //
 // The SW is NOT a passthrough any more and it is no longer a file in public/:
 // it is served from app/sw.js/route.ts so it can carry the build id, and it is
-// network-first, with nine saved pages for a slow or absent network. The path stays /sw.js because that is
+// network-first, with the saved pages of `SAVED_PATHS` for a slow or absent network. The path stays /sw.js because that is
 // what every installed device already has registered. See docs/downloads.md.
 
 export function ServiceWorkerRegister() {

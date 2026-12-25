@@ -646,7 +646,9 @@ any more — so a row's DELETE is the only way those bytes ever come back.
 **The empty state is a claim.** "Nothing downloaded yet" may only be shown once
 `downloadManager.ready()` is true. `<FavoritesPage>` shipped saying "Nothing saved
 yet." over a full library because it had no in-flight state, and it self-corrected
-a moment later, which is what made it worse.
+a moment later, which is what made it worse. A surface that the SERVER draws asks
+`useDownloadsReady()` instead, which is false until React has taken the markup over
+(docs/ui.md, the Library pages).
 
 **A read that FAILED is not an empty library — `downloadManager.readError()`** (full-code
 review 2026-11-19). `hydrate()` used to catch a failed IndexedDB read and call the
@@ -811,7 +813,7 @@ would silently break the app for installed users. **That argument is against
 precaching.** Three rules make the failure it describes impossible:
 
 1. **A document is network-first.** Fetch it and serve it; use the cache only
-   when the fetch rejects, or, for the nine saved pages alone, when the network
+   when the fetch rejects, or, for the saved pages (`SAVED_PATHS`, app/sw.js/route.ts) alone, when the network
    is too slow ("A slow network" below). A page enters the cache only WITH every
    file it needs, so a saved page can never ask for a dead chunk.
 2. **`/_next/static/*` is cache-first, and that is safe by construction.** Those
@@ -928,7 +930,7 @@ rejection. Measured on a production build, from the open to a usable player bar:
   cost of a saved page is an older build that can pay and publish on a weak signal,
   until the new worker's install gets through. The new worker is asked for on each
   start, so a phone that can load it does not wait for the 7 days.
-- **Only the nine paths.** Every other page waits for the network, as before:
+- **Only the paths of `SAVED_PATHS`.** Every other page waits for the network, as before:
   `/amber-callback` must never open as the home page, or the signer's answer is lost.
 - **A file's cache key is its path, without `?dpl=`.** Vercel puts the deploy's id on
   every file, so each deploy downloaded all 37 files again and not the 8 that changed.
@@ -936,8 +938,9 @@ rejection. Measured on a production build, from the open to a usable player bar:
 The page's `load` line in the playback log says `from=saved|network` and `ms=`, the
 time to the first byte; the worker marks a saved page with `data-from-cache` on
 `<html>`. A tap on a tab in a saved page still waits for the network's answer to
-that tap, as before. A saved Saved page with `?list=` is the bare page's copy, so
-React draws it again (#418), as it did with no network before.
+that tap, as before. A Library page with `?list=` gets the bare page's copy: its first
+render draws that copy, then the list (`drawnForAddress`, components/saved-page.tsx).
+Without that, React threw the page away and drew it again (#418).
 
 `npm run e2e:weakstart` drives all of it through a slow proxy
 (`scripts/weak-net.mjs`), with a new deploy in each case.
@@ -2005,7 +2008,6 @@ nothing. **Not measured on iOS** (Chad could not connect the iPhone on 2026-12-0
   Background Fetch would need a worker that owns the bytes, which this app's
   network-first worker does not (below).
 - **A precaching service worker.** The section above is the argument: a
-  network-first worker is not precaching. The nine exceptions are the documents at
-  `/`, `/downloads`, `/favorites`, `/music`, `/podcasts`, `/music/saved`,
-  `/podcasts/saved`, `/music/view` and `/podcasts/view`, saved with their files because a first visit otherwise leaves nothing
+  network-first worker is not precaching. The exceptions are the documents of
+  `SAVED_PATHS` (app/sw.js/route.ts), saved with their files because a first visit otherwise leaves nothing
   to open offline with — and served only when the network fails or is too slow.
