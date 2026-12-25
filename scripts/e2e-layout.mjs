@@ -1065,9 +1065,9 @@ if (runs(10)) {
     await seed({ ...SAVED, 'bmb:favorites:guest': { ...SAVED['bmb:favorites:guest'], ...favs([AUDIOBOOK]) } });
     const before = pageErrors.length;
     await go(path);
-    await until(`!!document.querySelector('[data-saved-page]') && !/loading your favorites|Reading your downloads/.test(document.querySelector('[data-saved-page]').innerText)`, 20000);
+    const drawn = await until(`!!document.querySelector('[data-saved-page]') && !/loading your favorites|Reading your downloads/.test(document.querySelector('[data-saved-page]').innerText)`, 20000);
     await wait(500);
-    t.equal(`${path} on a slow phone: React keeps the page that the server drew`, pageErrors.slice(before), []);
+    t.equal(`${path} on a slow phone: the page is drawn, and React keeps what the server drew`, [drawn, pageErrors.slice(before)], [true, []]);
   }
   await send('Emulation.setCPUThrottlingRate', { rate: 1 });
 
