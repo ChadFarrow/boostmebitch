@@ -20,7 +20,7 @@
 //   maker as an album's artist either.
 
 import {
-  albumKeys, rowKey, planPublisher, selectNewMusic, mergeNewMusicRows, pruneNewMusic, stalestFirst, capKeys, newMusicArtists, followAt, followId, withArtistFollow,
+  albumKeys, rowKey, planPublisher, selectNewMusic, mergeNewMusicRows, pruneNewMusic, stalestFirst, capKeys, newMusicArtists, followAt, followId, sameFeedAddress, withArtistFollow,
   splitListing, coverForArtist, artistStrip, inNewWindow, paintedNewMusicRows, paintedNewMusicKeys, rowTime, withTrackCounts,
   NEW_MUSIC_WINDOW_SECS, NEW_MUSIC_CAP, NEW_MUSIC_SEEN_CAP,
 } from '../lib/new-music.ts';
@@ -247,6 +247,7 @@ console.log('withArtistFollow: the artist is the ADDRESS');
   const old = { [FOLLOW_NJ.feedGuid]: FOLLOW_NJ };
   check('the guid at another address is not the artist followed', followAt(old, COPY.feedUrl), undefined);
   check('another spelling of the address is', followAt(old, `${FOLLOW_NJ.feedUrl.replace('https:', 'http:')}/`), FOLLOW_NJ);
+  check('...with www. too', sameFeedAddress('https://www.nj.example/feed', 'http://nj.example/feed/'), true);
   check('no address is nobody', [followAt(old, undefined), followAt({ x: { feedGuid: 'x', feedUrl: '', addedAt: 1 } }, '')], [undefined, undefined]);
   for (const [name, artist] of [['the guid', COPY], ['the guid in capitals', { ...COPY, feedGuid: COPY.feedGuid.toUpperCase() }], ['no guid', { feedUrl: COPY.feedUrl, title: 'A Copy' }]]) {
     const both = withArtistFollow(old, artist, true, 7);

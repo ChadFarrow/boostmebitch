@@ -43,7 +43,7 @@ import {
   parseItemGuid,
 } from './favorites-list';
 import type { PublishedNote } from './publish';
-import type { DecryptPurpose } from './signer';
+import { listDecryptOnLoadOk, type DecryptPurpose } from './signer';
 import type { NostrIdentity } from './auth';
 
 // ---------------------------------------------------------------------------
@@ -202,7 +202,7 @@ export function localFavoriteEntries(): FavoriteEntry[] {
 
 type FavoriteRows = Pick<ReturnType<typeof useApp.getState>, 'favorites' | 'favoriteEpisodes'>;
 
-function entriesOf(rows: FavoriteRows): FavoriteEntry[] {
+export function entriesOf(rows: FavoriteRows): FavoriteEntry[] {
   const entries: FavoriteEntry[] = [];
   // `carried` entries are skipped, and this is the ONE place that decides it.
   // They live in the half this device does not write into and our baseline does
@@ -320,9 +320,16 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
     // a partial failure is not expressible and a single flag cannot lie.
     onSynced: (baseline) => recordFavoritesBaseline(identity, baseline),
     onTheirs: markTheirs,
+    // The person's own choice wins with every signer, here as on a page load.
+    mayAskAlone: () => listDecryptOnLoadOk(identity.npub),
+    onSignerAbsent: () => readWhenSignerReturns?.(identity),
     onDegraded: (reason, removal) => useApp.getState().setFavoritesSync('degraded', reason, removal),
   };
 }
+
+let readWhenSignerReturns: ((identity: NostrIdentity) => void) | null = null;
+/** The hydrator registers its re-read here: it imports this module, not the other way round. */
+export function onFavoritesSignerAbsent(fn: (identity: NostrIdentity) => void) { readWhenSignerReturns = fn; }
 
 /**
  * Every baseline write that is not "this device forgets the account" goes
@@ -461,9 +468,9 @@ function cycleOptionsFor(
     // symptom is the worst kind: hearts fill, nothing propagates, and the only
     // sign is a console warn.
     //
-    // A public-mode cycle still does not decrypt, and that is not laziness —
-    // it carries `content` verbatim, so it has nothing to learn from opening
-    // it, and the cheapest correct read is the one that asks for nothing.
+    // A public-mode cycle does not decrypt HERE: it carries `content` verbatim.
+    // Only one that would add an entry opens the half, to learn whether another
+    // app keeps that entry private there. See `splitTheirs` in `syncFavorites`.
     //
     // 'unattended' rather than 'user-initiated' because a heart toggle is not a
     // request to decrypt: on Amber this refuses, parks the ciphertext, and
@@ -567,9 +574,16 @@ export function syncFavoritesNow(
   purpose?: DecryptPurpose,
   confirmRemoval?: number,
 ) {
-  return serializeFavoritesCycle(() =>
-    syncFavorites(cycleOptionsFor(identity, purpose, undefined, confirmRemoval)),
-  );
+  return serializeFavoritesCycle(async () => (askedFirst(identity)
+    ? null : syncFavorites(cycleOptionsFor(identity, purpose, undefined, confirmRemoval))));
+}
+
+/** A NULL MODE PUBLISHES NOTHING, also after a press on a notice: "public or private?"
+ *  comes first. "unlock" can open a list that has both halves and no stated mode. */
+function askedFirst(identity: NostrIdentity): boolean {
+  if (favoritesMode(identity.npub)) return false;
+  promptForMode?.();
+  return true;
 }
 
 /** The publish half of "restore them": see `restorePrivateFavorites`. */
@@ -581,9 +595,8 @@ export function syncPrivateRestore(identity: NostrIdentity) {
 
 /** "add as public": the answer to `'private-unknown'`, for the entries that the notice counted. */
 export function addAsPublic(identity: NostrIdentity, named: string[]) {
-  return serializeFavoritesCycle(() =>
-    syncFavorites({ ...cycleOptionsFor(identity), answeredPublic: named }),
-  );
+  return serializeFavoritesCycle(async () => (askedFirst(identity)
+    ? null : syncFavorites({ ...cycleOptionsFor(identity), answeredPublic: named })));
 }
 
 /**

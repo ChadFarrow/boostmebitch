@@ -437,6 +437,13 @@ export interface SyncOptions {
    * claims, and no other.
    */
   answeredPublic?: string[];
+  /**
+   * May a cycle nobody pressed for ask the signer to open the half
+   * (`listDecryptOnLoadOk`)? The person can have turned that off. Omitted: no.
+   */
+  mayAskAlone?: () => boolean;
+  /** An entry is held only because the bunker is not back yet: read again when it is. */
+  onSignerAbsent?: () => void;
   // -- the private half -----------------------------------------------------
 
   /**
@@ -647,8 +654,9 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   let trusted = opts.baseline();
   // WHAT ANOTHER WRITER KEEPS PRIVATE STAYS THAT WRITER'S, and only the encrypted
   // half can say what that is. So a public cycle that would add something reads it
-  // first: from this device's copy when the bytes are the same, else with one
-  // request. `purpose` set means it was asked for above, and one press asks once.
+  // first: from this device's copy when the bytes are the same (no signer needed,
+  // because nothing is written there), else with one request, if the person lets the
+  // app ask by itself. `purpose` set means it was asked for above: one press, one ask.
   // The half is used to SORT only. `read` still says unreadable, so `content` goes
   // back byte for byte. Still shut: `unsure`, held below.
   let half = read.privateList;
@@ -660,9 +668,13 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
       baseline: baselineHalf(trusted, 'public'),
     })), read.tags, opts.answeredPublic);
     if (read.privateUnreadable && adds().length > 0) {
-      if (!opts.purpose) {
+      const copy = opts.plainCache?.get(read.content);
+      const copied = copy == null ? null : decodePrivateFavorites(copy);
+      if (copied) half = parseFavoritesList(copied);
+      else if (!opts.purpose && opts.mayAskAlone?.()) {
         const opened = await readPrivateHalf(opts.pubkey, read.content, {
           decryptPrivate: true, purpose: 'unattended', plainCache: opts.plainCache,
+          onSignerAbsent: () => { signerAbsent = true; },
         });
         if (opts.stillOurs && !opts.stillOurs()) return null;
         half = opened.privateList;
@@ -939,6 +951,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
   if (unsure.length > 0) {
     opts.onDegraded?.('private-unknown', { removed: unsure.length, total: unsure.length, named: unsure });
     console.warn(`[favorites] HOLDING this publish — the encrypted half did not open, so ${unsure.length} new favorite(s) could be private in it.`);
+    if (signerAbsent) opts.onSignerAbsent?.();
     return null;
   }
 

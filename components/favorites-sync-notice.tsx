@@ -296,9 +296,10 @@ function QuestionNotice({ message, actions, busy, setBusy }: {
     <div
       role="status"
       data-favorites-question
-      className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5 mb-2 flex items-center justify-between gap-2"
+      className="text-[11px] text-nostr/80 border border-nostr/30 bg-nostr/5 px-2 py-1.5 mb-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2"
     >
-      <span>{message}</span>
+      {/* On a phone the answers go under the question: beside it they left the text a narrow column. */}
+      <span className="basis-full sm:basis-auto">{message}</span>
       <span className="flex gap-3 flex-shrink-0">
         {actions.map((a) => (
           <button

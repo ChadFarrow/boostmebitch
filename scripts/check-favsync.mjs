@@ -3663,6 +3663,8 @@ section('An emptied private half does not delete what this device still holds');
     check('...one that this device claims as private is not theirs: `splitKnownPrivate` has it', theirs5(all, baseline), [5, 0]);
     check('...the half did not open, or is empty: this rule says nothing', [theirs5(null), theirs5([])], [[5, 0], [5, 0]]);
     check('...the same item guid under another show is another entry', theirs5([['i', showId(F_NEW), itemId(I_A)]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [1, 0]);
+    check('...an artist that the other app wrote as `podcast:publisher:guid:`', theirs5([['i', `podcast:publisher:guid:${F_NEW}`]], none, [], [{ id: showId(F_NEW), medium: 'publisher' }]), [0, 1]);
+    check('...a show whose guid it wrote in capitals', theirs5([['i', showId(F_NEW.toUpperCase())]], none, [], [{ id: showId(F_NEW) }]), [0, 1]);
     // Two cycles: what the first one marked must not go out in the second.
     const added = (entries, half, tags) => newlyPublic(tagsFromList(mergeFavoritesList({ read: parseFavoritesList(tags),
       local: splitTheirs(groupLocalFavorites(entries), half && parseFavoritesList(half), none, tags).ours, baseline: none })), tags);

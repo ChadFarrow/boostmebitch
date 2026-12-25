@@ -14,7 +14,7 @@ import { favoriteIdsFor, isPlaylistMedium, itemFavoriteMedium, targetWord, track
 import { cachedPodcastByGuid, warmPodcastCache } from '@/lib/podcast-meta';
 import { looksLikeFeedGuid } from '@/lib/nostr/favorites-list';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
-import { followAt } from '@/lib/new-music';
+import { followAt, sameFeedAddress } from '@/lib/new-music';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
 import { deviceFeedKey, deviceHeartKey, dropDeviceFavorite, setDeviceFavorite, useDeviceFavorite } from '@/lib/device-favorites';
 
@@ -443,9 +443,9 @@ export function ArtistFollowChip({
 }) {
   const npub = useApp((s) => s.identity?.npub ?? null);
   const inFavorites = useApp((s) =>
-    Object.values(s.favorites).some(
-      (f) => f.podcastGuid?.toLowerCase() === feedGuid.toLowerCase() && f.medium?.toLowerCase() === 'publisher',
-    ),
+    // By the address too, once this device knows it. The guid alone is the album's word.
+    Object.values(s.favorites).some((f) => f.medium?.toLowerCase() === 'publisher'
+      && (f.url ? sameFeedAddress(f.url, feedUrl) : f.podcastGuid?.toLowerCase() === feedGuid.toLowerCase())),
   );
   const follows = useArtistFollows(npub);
   const [unsaved, setUnsaved] = useState(false);

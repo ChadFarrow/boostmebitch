@@ -775,8 +775,11 @@ export function splitTheirs(
 ): { ours: LocalList; theirs: LocalList } {
   if (!half || half.nodes.length === 0) return { ours: held, theirs: EMPTY_LOCAL };
   const [there, open, known] = [claimsOfList(half), claimsOfTags(readTags), knownPrivate(baseline)].map(namedBy);
+  // One feed, however that writer spelled it: an artist can stand there as
+  // `podcast:publisher:guid:`, which this app holds as a show, and a guid in capitals.
+  const feeds = new Set(claimsOfList(half).map((c) => c.replace(`${PUBLISHER_KIND}:`, SHOW_PREFIX).toLowerCase()));
   const { picked, rest } = partHeld(held, {
-    feed: (id) => there.feed(id) && !open.feed(id) && !known.feed(id),
+    feed: (id) => feeds.has(id.toLowerCase()) && !open.feed(id) && !known.feed(id),
     item: (id, feedGuid) => there.item(id, feedGuid) && !open.item(id, feedGuid) && !known.item(id, feedGuid),
   });
   return picked.groups.length + picked.loose.length > 0 ? { ours: rest, theirs: picked } : { ours: held, theirs: EMPTY_LOCAL };

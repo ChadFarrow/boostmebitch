@@ -336,16 +336,23 @@ before the first read, it was "new" and went out as a tag. Now:
 
 - A public cycle that would ADD something (`newlyPublic`) reads the encrypted half first: from
   `plainCache` when the bytes are the ones this device opened before, else with one unattended
-  request. The answer only SORTS: `content` still goes back byte for byte.
+  request, and only when the person lets their lists open by themselves (`mayAskAlone`,
+  `listDecryptOnLoadOk`). The answer only SORTS: `content` still goes back byte for byte.
 - What the half names, the public one does not, and no claim covers is that writer's. It feeds
   neither merge, and its row is marked `carried` (`onTheirs`), also on an open page.
 - **A half that did not open says nothing, and nothing is not "public".** The cycle is held as
   `'private-unknown'`, with a notice: unlock, or "add it as public", which answers for the entries
   it counted (`answeredPublic`) and no other. A cycle that only removes still goes out. Rows known
-  as `carried` keep their mark through such a load.
+  as `carried` keep their mark through such a load. A bunker that was only late settles it with no
+  press (`onSignerAbsent`, `openFavoritesWhenSignerReturns`).
 - `unansweredPublic` counts what the half of this read names as known, for every cycle.
+- **A null mode still publishes nothing, also after a press on a notice.** "unlock" can open a list
+  with both halves and no stated mode, and the cycle after it took "no mode" for public.
+  `syncFavoritesNow` and `addAsPublic` ask "public or private?" instead (`askedFirst`).
+- Another writer's rows do not count for the wipe guard while the half that has them is open: the
+  paint draws them from there.
 
-Pinned by `check:favsync` and `e2e:favprivate` §18 and §19. `tags` that only gain a `medium` or `k`
+Pinned by `check:favsync` and `e2e:favprivate` §18 to §21. `tags` that only gain a `medium` or `k`
 line are published on load as before: they name nothing new.
 
 **Moving only on a press is narrower than the spec, on purpose**: there, a writer that can read both halves converges toward the

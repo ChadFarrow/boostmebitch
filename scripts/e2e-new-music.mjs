@@ -815,6 +815,14 @@ console.log('16. ♡ ARTIST goes by the address');
   await press();
   t.equal('the next press brings it back', (await held()).map(([n]) => n), [other.title, real.title]);
 
+  // The first artist is a shared favorite: the stamp stands for that one alone.
+  await seed({ 'bmb:favorites:guest': FAVS([real]), 'bmb:artists:guest': '{}' });
+  await openAlbum(9417, '/Album By Another/');
+  t.equal('the other artist, under the guid of a favorite, still has the chip', [await lit(), await js(`/ARTIST IN FAVORITES/.test(document.body.textContent)`)], ['false', false]);
+  await send('Page.navigate', { url: `${APP}/?feed=9416` });
+  t.equal('...and the favorite itself has the stamp', [await until(`/ARTIST IN FAVORITES/.test(document.body.textContent)`, 15000), await js(`!!document.querySelector('[data-artist-follow]')`)], [true, false]);
+  await seed({ 'bmb:favorites:guest': FAVS([]), 'bmb:artists:guest': JSON.stringify({ ...OLD, 'at:x': { feedGuid: 'at:x', feedUrl: other.url, title: other.title, addedAt: 5 } }) });
+
   // Their own pages: each says and stops its own follow.
   await send('Page.navigate', { url: `${APP}/music/artist?feed=${encodeURIComponent(other.url)}` });
   await until(`/^following/i.test(document.querySelector('[data-artist-follow-button]')?.textContent.replace(/[♥♡\\s]/g, '') ?? '')`, 15000);

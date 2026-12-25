@@ -53,8 +53,8 @@ export interface ArtistFollow {
   addedAt: number;
 }
 
-/** A feed's address, so `http`/`https` and one trailing slash make no second artist. */
-const addressOf = (url: string | undefined) => (url ? urlKey(url)?.replace(/^https?:\/\//i, '') : '') || '';
+/** A feed's address, so `http`/`https`, `www.` and one trailing slash make no second artist. */
+const addressOf = (url: string | undefined) => (url ? urlKey(url)?.replace(/^https?:\/\/(www\.)?/i, '') : '') || '';
 export const sameFeedAddress = (a: string | undefined, b: string | undefined) => !!addressOf(a) && addressOf(a) === addressOf(b);
 const AT = 'at:';
 
