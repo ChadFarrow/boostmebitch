@@ -119,9 +119,9 @@ async function openSignIn() {
   await wait(400);
   // The item's text starts with its "◆" glyph, so this one is not anchored.
   await until(() => clickButton('/Sign in with Nostr/i'), 5000);
-  return until(async () => /Browser Extension|Bunker URI|Scan a QR/i.test(await text()), 10000);
+  return until(async () => /Browser Extension|Bunker URI|Show a QR/i.test(await text()), 10000);
 }
-const modalOpen = () => js(`/Browser Extension|Bunker URI|Scan a QR|Paste your bunker/i.test(document.body.innerText || '')`);
+const modalOpen = () => js(`/Browser Extension|Bunker URI|Show a QR|Paste your bunker/i.test(document.body.innerText || '')`);
 async function closeModal() {
   for (let i = 0; i < 4 && (await modalOpen()); i += 1) {
     const x = await js(`(() => { const b = document.querySelector('button[aria-label="Close"]'); if (b) { b.click(); return true; } return false; })()`);
