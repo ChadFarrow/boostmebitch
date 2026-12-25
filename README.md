@@ -272,12 +272,12 @@ components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPuls
 | --- | --- |
 | elapsed | `min(wall-clock Δ, playback-position Δ)`, capped at 5 min — wall alone bills a sleeping laptop, position alone bills a forward seek |
 | accrual | unrounded msat into **per-target buckets**, so a batch spanning three tracks pays three artists |
-| settle | every **10 minutes**, plus forced at pause / item change / episode end / **valueTimeSplit boundary** |
+| settle | every **10 minutes**, plus forced at the press on play after a pause / item change / episode end / **valueTimeSplit boundary**; nothing is sent while the player is paused |
 | floor | `max(10, recipientCount)` sats per bucket — a smaller balance carries rather than paying dust |
 | give-up | two consecutive failures stop that item and say so; a rate change or a wallet connecting re-arms it |
 | per-track | a target must be current for **30 continuous seconds** to earn, once per run |
 
-Sats are **debited before the payment is awaited** (crediting after is a real double-spend), refunded on failure, and mirrored to `bmb:stream_pending` so closing the tab mid-window doesn't discard them. Streaming is ambient: no Nostr note, no confetti, no sound, and its history goes to `bmb:streamed:*` — never the boost log, which the global feed renders.
+Sats are **debited before the payment is awaited** (crediting after is a real double-spend), refunded on failure, and mirrored to `bmb:stream_pending:<id>` so closing the tab mid-window doesn't discard them. **Nothing is sent while the player is paused**: the unsent sats wait there, with their item and its receivers, and go out once at the next press on play. Streaming is ambient: no Nostr note, no confetti, no sound, and its history goes to `bmb:streamed:*` — never the boost log, which the global feed renders.
 
 **`action` is per leg — `'auto'` when it pays a song, `'stream'` when it pays the show** (`streamAction`, `lib/util.ts`). `'boost'` stays reserved for the button, so neither reaches a host's boost feed; confirmed against a real Helipad, `'auto'` lands in the Stream tab flagged as an AutoBoost. Finding a music show is the hard half: every V4V one declares `<podcast:medium>podcast</podcast:medium>`, and an open `<podcast:valueTimeSplit>` is not a song either, so the live signal is Split Kit's block stamp `'music'`. One exception — BoostBox validates `action` against a strict `"boost" | "stream"` enum, so `lib/v4v/boostbox.ts` downgrades `'auto'` → `'stream'` on that (LNURL-metadata) surface only.
 
@@ -289,7 +289,7 @@ Skipped for Nostr kind:30311 streams (their payments are NIP-57 zaps) and for it
 
 **Parked since 2026-12-06, and again 2026-12-11** (Chad: "just remove it from the UI and stuff, but definitely keep the code"; "stop the 3369/33369 events for now"): a build without `NEXT_PUBLIC_STREAM_RECEIPTS=1` shows neither switch, signs and publishes neither kind, and keeps a stored opt-in unread (`STREAM_RECEIPTS_OFFERED` in `lib/storage.ts`, the one switch). Streaming payments are unchanged. The rest of this section describes the feature as it runs with that variable. → [`docs/value-playback.md`](docs/value-playback.md)
 
-Streaming publishes no kind:1 — a note per ten-minute settle would bury the user's own feed. The one exemption is a **value-playback receipt**, and it is narrow: no client renders these kinds, so they cannot reach anybody's feed. Both are **opt-in and off by default** (`bmb:stream_receipts`, `bmb:stream_summaries`; the summary requires the receipt, being derived from it), and both are further gated on being signed in, on a signer that can sign unattended, and on not being in anonymous or site-signing mode — each withheld state is named on screen, so the switch can never read ON while nothing publishes.
+Streaming publishes no kind:1 — a note per ten-minute settle would bury the user's own feed. The one exemption is a **value-playback receipt**, and it is narrow: no client renders these kinds, so they cannot reach anybody's feed. Both are **opt-in and off by default** (`bmb:stream_receipts`, `bmb:stream_summaries`; the summary requires the receipt, being derived from it), and both are further gated on being signed in, on a signer that can sign unattended, and on Anonymous being set neither for boosts nor for streamed payments — each withheld state is named on screen, so the switch can never read ON while nothing publishes.
 
 - **kind:3369** — one receipt per settle, carrying the same `action` word the boostagram carried, so the payment and the Nostr record cannot disagree.
 - **kind:33369** — running totals. It is **addressable**, so one person signed into two apps on one key is two writers at one address: the totals are **derived from the receipts, never accumulated**, monotonic on both fields, and compared by value rather than by bytes, or each writer rewrites the other's event forever.
@@ -453,7 +453,7 @@ The header's combined **"Sign in ▾"** control opens a modal with **Continue wi
 
 ## PWA + themes
 
-Installable (`public/manifest.json` — or `manifest-buddy.json` — plus `public/sw.js` and `<SwRegister>`); the service worker has **no precaching** (hashed bundle URLs would go stale) — its empty `fetch` handler just enables the install prompt. Light/dark via role-based CSS tokens (`--ink`, `--bone`, `--bolt`, …) flipped on `:root[data-theme='light']`; a FOUC blocker sets the theme before first paint.
+Installable (`public/manifest.json` — or `manifest-buddy.json` — plus the worker at `/sw.js`, `app/sw.js/route.ts`, and `<ServiceWorkerRegister>`); the service worker is **network-first**, and it keeps nine pages with their files for a start with a slow signal or none (`docs/downloads.md`). Light/dark via role-based CSS tokens (`--ink`, `--bone`, `--bolt`, …) flipped on `:root[data-theme='light']`; a FOUC blocker sets the theme before first paint.
 
 ---
 
