@@ -57,7 +57,8 @@ export function DownloadButton({
    * no value block and not the `id` the feed lists it under, and a download
    * keeps the episode it was given — so downloading the record would later
    * play and stream-pay from the wrong one. The state is still read from
-   * `episode`, which is safe because the download key is the enclosure URL.
+   * `episode`: the manager finds the download by its file, else by the item guid
+   * (`unfinishedKey`), because the feed can name an audio file that the record does not.
    */
   resolve?: () => Promise<{ episode: Episode; podcast: Podcast } | null>;
 }) {
@@ -127,9 +128,9 @@ export function DownloadButton({
   // `sizeText`, not `size` — the prop is called `size` and shadowing it here
   // silently turned every `size === 'sm'` test below into a string comparison.
   const stored = key ? downloadManager.recordSize(key) : null;
-  const sizeText = fmtBytes(stored ?? episode.enclosureLength);
+  const sizeText = fmtBytes(stored ?? downloadManager.sizeHint(episode));
   const saved = state.saved ? savedWords(state.saved.bytes, state.saved.total) : null;
-  const { glyph, label, tone } = present(state.status, state.fraction, episode.title, sizeText, saved);
+  const { glyph, label, tone } = present(state.status, state.fraction, episode.title, sizeText, saved, downloadManager.takesSound(episode));
   const pct = state.fraction === null ? null : Math.round(state.fraction * 100);
 
   /**
@@ -291,6 +292,8 @@ function present(
   sizeText: string | null,
   /** "104 MB of 222 MB saved", when a press continues from saved parts. */
   saved: string | null,
+  /** A video, of which the press saves the audio file. */
+  soundOnly: boolean,
 ): { glyph: string; label: string; tone: Tone } {
   switch (status) {
     case 'paused':
@@ -329,7 +332,7 @@ function present(
       return {
         glyph: '↓',
         label: sizeText
-          ? `Download ${title} to play without a connection. ${sizeText}.`
+          ? `Download ${soundOnly ? `the audio of ${title}` : title} to play without a connection. ${sizeText}.`
           : `Download ${title} to play without a connection`,
         tone: 'idle',
       };

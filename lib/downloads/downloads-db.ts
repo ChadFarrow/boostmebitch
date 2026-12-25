@@ -34,6 +34,12 @@ export interface DownloadRecord {
   /** The URL the bytes came from, kept so a row can fall back to streaming. */
   enclosureUrl: string;
   enclosureType?: string;
+  /**
+   * The episode's MAIN file, when the bytes are not it: a video whose audio file was
+   * downloaded in its place (`episodeSound`). Without it a row from disk would come back as
+   * another item, an audio episode with no 📺 Video and with the MP3 as its enclosure.
+   */
+  mainFile?: { url: string; type?: string; length?: number };
   /** What was actually stored, measured. This is the number `/downloads` totals. */
   sizeBytes: number;
   /** What the FEED claimed, kept only so a re-download can pre-check the quota. */
@@ -229,8 +235,12 @@ export function dbRowToEpisode(r: DownloadRecord): Episode {
     id: downloadEpisodeId(r),
     guid: r.itemGuid,
     title: r.title,
-    enclosureUrl: r.enclosureUrl,
-    enclosureType: r.enclosureType,
+    enclosureUrl: r.mainFile?.url ?? r.enclosureUrl,
+    enclosureType: r.mainFile ? r.mainFile.type : r.enclosureType,
+    ...(r.mainFile ? {
+      enclosureLength: r.mainFile.length,
+      alternateEnclosures: [{ source: r.enclosureUrl, type: r.enclosureType, length: r.enclosureLength, default: true }],
+    } : {}),
     duration: r.duration,
     datePublished: r.datePublished,
     image: r.image,

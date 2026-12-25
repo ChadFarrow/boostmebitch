@@ -387,6 +387,33 @@ export function signedZapRequest(
 }
 
 /**
+ * The person who sent a zap, from the request inside its receipt (`signedZapRequest`),
+ * or null when nobody can be named: no valid request, or an anonymous zap. Its request
+ * is signed by a key made for that one zap, and says so with an `anon` tag (empty, or
+ * with the sealed text of a private zap).
+ *
+ * NEVER THE RECEIPT'S OWN `pubkey`: that is the payee's Lightning server. A card that
+ * took it for the author named the server, and its ⚡ zap paid it (until 2026-12-24).
+ */
+export function zapSender(request: SignedZapRequest | null): string | null {
+  return !request || request.tags.some((t) => t[0] === 'anon') ? null : request.pubkey;
+}
+
+/**
+ * Whether the card of `event` offers ⚡ zap. A note always does, and its dialog says when
+ * the author has no Lightning address. A zap receipt does only when its sender is known
+ * and has an address, and is NOT the key that signed the receipt: a server that signs
+ * both halves may stand for a payer it does not name, so nobody is paid.
+ */
+export function offersZap(
+  event: { kind: number; pubkey: string } | undefined,
+  person: { pubkey: string; profile: { lud16?: string; lud06?: string } | null } | null,
+): boolean {
+  if (event?.kind !== 9735) return true;
+  return !!person && person.pubkey !== event.pubkey && !!(person.profile?.lud16 || person.profile?.lud06);
+}
+
+/**
  * The key that a Lightning address signs its zap receipts with, from the text of
  * its pay document (LUD-06 plus NIP-57's `allowsNostr` and `nostrPubkey`), or
  * null when it takes no zaps or names no usable key.

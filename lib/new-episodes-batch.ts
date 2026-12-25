@@ -332,7 +332,7 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
   /** Bytes still on their way to the device from rows left running behind: not
    *  on disk yet, so `roomFor` cannot see them. */
   const bytesBehind = () =>
-    [...behind.keys()].reduce((sum, b) => sum + (b.episode && !downloadManager.isStored(b.episode) ? b.episode.enclosureLength ?? 0 : 0), 0);
+    [...behind.keys()].reduce((sum, b) => sum + (b.episode && !downloadManager.isStored(b.episode) ? downloadManager.sizeHint(b.episode) ?? 0 : 0), 0);
 
   /** One row, start to end: load, download, queue, remove — `batchStep` decides
    *  each step. Returns the stop it reached, or null when the run may go on. */
@@ -367,7 +367,8 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
     // A slow row still running behind holds bytes that are not on disk yet, so
     // they are asked for too.
     if (real && !facts.stored && !streamOnly) {
-      facts.room = await downloadManager.roomFor(real.enclosureLength ? real.enclosureLength + bytesBehind() : real.enclosureLength);
+      const size = downloadManager.sizeHint(real);
+      facts.room = await downloadManager.roomFor(size ? size + bytesBehind() : size);
     }
 
     for (;;) {
@@ -431,7 +432,7 @@ async function run(owner: string | null, work: Episode[], overRoom: number): Pro
           set({
             noSpaceText: facts.noSpace
               ? downloadManager.getEpisodeState(real).error ?? null
-              : await downloadManager.noSpaceText(real?.enclosureLength ? real.enclosureLength + bytesBehind() : null),
+              : await downloadManager.noSpaceText(real && downloadManager.sizeHint(real) ? downloadManager.sizeHint(real)! + bytesBehind() : null),
           });
         }
         return 'no-room';

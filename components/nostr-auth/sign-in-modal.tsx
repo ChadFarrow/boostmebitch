@@ -6,7 +6,7 @@ import { ModalShell } from '../modal-shell';
 import dynamic from 'next/dynamic';
 import Image from 'next/image';
 // Lazy-loaded: <SignInModal> is imported by the header-mounted <NostrAuth> on
-// every page, but the QR only renders on the "Scan a QR code" screen. Dynamic
+// every page, but the QR only renders on the "Show a QR code" screen. Dynamic
 // import keeps qrcode.react out of the initial bundle.
 const QRCodeSVG = dynamic(() => import('qrcode.react').then((m) => m.QRCodeSVG), { ssr: false });
 import {
@@ -38,6 +38,7 @@ import { isNativeIos } from '@/lib/native/platform';
 import { AmberCompletion } from './login-methods';
 import { GoogleAuthPanel } from './google-auth-panel';
 import { KeyIcon, PuzzleIcon, QrIcon } from '../icons';
+import { BunkerScanner } from './bunker-scanner';
 
 /**
  * WHICH SCREEN OF THE MODAL IS SHOWING.
@@ -597,6 +598,12 @@ export function SignInModal({
   const [pasteBusy, setPasteBusy] = useState(false);
   const [pasteErr, setPasteErr] = useState<string | null>(null);
   const [pasteAuthUrl, setPasteAuthUrl] = useState<string | null>(null);
+  // The camera of the bunker screen (<BunkerScanner>). A phone or a tablet only
+  // (Chad, 2026-12-24: "Obviously that's not a desktop feature we need"), and
+  // not the iOS app: iOS opens no camera for an app that states no reason for
+  // it, and the shell states none.
+  const canScan = !desktop && !nativeIos;
+  const [scanning, setScanning] = useState(false);
   // Generate nostrconnect:// flow.
   const [genUri, setGenUri] = useState<string | null>(null);
   const [genBusy, setGenBusy] = useState(false);
@@ -924,25 +931,25 @@ export function SignInModal({
       setClipErr('That does not look like a bunker:// URI. Copy it in your signer, then tap again.');
       return;
     }
-    // Hand it to the existing paste flow rather than a second one, so the field
-    // beside this shows what is being connected and one code path owns the
-    // errors.
-    setPasteValue(trimmed);
-    setPasteBusy(true);
-    setPasteErr(null);
-    setPasteAuthUrl(null);
-    try {
-      const id = await loginWithBunker(trimmed, (url) => setPasteAuthUrl(url));
-      onSuccess(id, 'bunker');
-      onClose();
-    } catch (e) {
-      setPasteErr(getErrorMessage(e, 'bunker connect failed'));
-    } finally {
-      setPasteBusy(false);
-    }
+    await connectLink(trimmed);
   }
 
+  /** Either way the last attempt's error goes: while it stands, a return to the
+   *  tab (from the picture chooser too) connects the old link again. */
+  function switchCamera(on: boolean) {
+    setPasteErr(null);
+    setClipErr(null);
+    setScanning(on);
+  }
 
+  /** Connect a link that was not typed: from the clipboard or from the camera.
+   *  It goes through the field's own flow rather than a second one, so the field
+   *  shows what is being connected and one code path owns the errors. */
+  function connectLink(link: string) {
+    setScanning(false);
+    setPasteValue(link);
+    return onPasteSubmit(link);
+  }
 
   // What a tap on either Clave control does before the link opens: record the
   // trip, and prepare the pairing unless an attempt is already listening.
@@ -1002,12 +1009,12 @@ export function SignInModal({
     }
   }
 
-  async function onPasteSubmit() {
+  async function onPasteSubmit(link = pasteValue) {
     setPasteBusy(true);
     setPasteErr(null);
     setPasteAuthUrl(null);
     try {
-      const id = await loginWithBunker(pasteValue, (url) => setPasteAuthUrl(url));
+      const id = await loginWithBunker(link, (url) => setPasteAuthUrl(url));
       onSuccess(id, 'bunker');
       onClose();
     } catch (e) {
@@ -1301,6 +1308,7 @@ export function SignInModal({
     setGenErr(null);
     setPasteErr(null);
     setClipErr(null);
+    setScanning(false);
     setNsecErr(null);
     // The key leaves component state as soon as its screen does.
     if (next !== 'nsec') setNsecValue('');
@@ -1570,16 +1578,16 @@ export function SignInModal({
                 )}
                 <MethodRow
                   icon={<MethodTile tone="bg-bone text-ink"><QrIcon className="w-3.5 h-3.5" /></MethodTile>}
-                  title="Scan a QR code"
+                  title="Show a QR code"
                   subtitle={desktop
                     ? <>Pair by scanning with Primal, <SignerLink name="Clave" />, nsec.app or <SignerLink name="Amber" /> on your phone.</>
-                    : 'Pair a signer on ANOTHER device by scanning.'}
+                    : 'For a signer on ANOTHER device to scan.'}
                   onClick={() => goto('qr')}
                 />
                 <MethodRow
                   icon={<MethodTile tone="bg-nostr text-ink"><KeyIcon className="w-3.5 h-3.5" /></MethodTile>}
                   title="Bunker URI"
-                  subtitle={<>Paste a bunker:// URI from <SignerLink name="Clave" />, nsec.app or <SignerLink name="Amber" /> in server mode.</>}
+                  subtitle={<>{canScan ? 'Paste or scan' : 'Paste'} a bunker:// URI from <SignerLink name="Clave" />, nsec.app or <SignerLink name="Amber" /> in server mode.</>}
                   onClick={() => goto('bunker')}
                 />
                 {nativeIos && (
@@ -1652,7 +1660,7 @@ export function SignInModal({
 
             {view === 'qr' && (
               <>
-                <DetailHeader title="Scan a QR code" onBack={() => goto('menu')} />
+                <DetailHeader title="Show a QR code" onBack={() => goto('menu')} />
                 {/* IT STAYS SIGNER-NEUTRAL, and that is the half of the earlier
                     experiment worth keeping. Heading this "Scan with Clave" was
                     tried for one commit and named one signer on the one platform
@@ -1664,7 +1672,7 @@ export function SignInModal({
                     was the part that was wrong, and it is fixed by the choice
                     rather than by a button. Reaching this screen IS the choice,
                     so the code is generated on the way in; asking for a
-                    *Generate* press after "Scan a QR code" is the second tap
+                    *Generate* press after "Show a QR code" is the second tap
                     that "Option 1" used to charge for the first. */}
                 <div className="border border-bone/15 p-3 flex flex-col gap-2">
                   <p className="text-[11px] text-muted">
@@ -1806,16 +1814,17 @@ export function SignInModal({
 
             {view === 'bunker' && (
               <>
-                <DetailHeader title="Paste a bunker URI" onBack={() => goto('menu')} />
+                <DetailHeader title={canScan ? 'Paste or scan a bunker URI' : 'Paste a bunker URI'} onBack={() => goto('menu')} />
                 {/* Paste a bunker:// URI the signer generated. */}
-                <div className="border border-bone/15 p-3 flex flex-col gap-2">
+                <div className={`border border-bone/15 p-3 flex-col gap-2 ${scanning ? 'hidden' : 'flex'}`}>
                   <p className="text-[11px] text-muted">
                     Paste a <code className="text-[11px]">bunker://</code> URI (or{' '}
                     <code className="text-[11px]">name@example.com</code>) from your
                     signer app — e.g. Clave on iOS, nsec.app, or Amber in server
                     mode.
                   </p>
-                  <div className="flex gap-2">
+                  {/* A phone has a third button, so the field takes its own line there. */}
+                  <div className={`flex gap-2 ${canScan ? 'flex-wrap' : ''}`}>
                     <input
                       value={pasteValue}
                       onChange={(e) => setPasteValue(e.target.value)}
@@ -1824,7 +1833,7 @@ export function SignInModal({
                       autoCapitalize="off"
                       autoCorrect="off"
                       spellCheck={false}
-                      className="input flex-1 text-[11px] break-all"
+                      className={`input text-[11px] break-all ${canScan ? 'basis-full' : 'flex-1'}`}
                     />
                     {/* One tap instead of six. This lived in the iOS Clave box
                         as "2. Paste from Clave", beside its own "1. Open
@@ -1837,14 +1846,24 @@ export function SignInModal({
                     <button
                       onClick={onPasteFromClipboard}
                       disabled={pasteBusy}
-                      className="btn-ghost text-[11px] py-1 px-3 disabled:opacity-40"
+                      className={`btn-ghost text-[11px] py-1 px-3 disabled:opacity-40 ${canScan ? 'flex-1 min-h-11' : ''}`}
                     >
                       Paste
                     </button>
+                    {canScan && (
+                      <button
+                        onClick={() => switchCamera(true)}
+                        disabled={pasteBusy}
+                        aria-label="Scan a bunker:// QR code with the camera"
+                        className="btn-ghost text-[11px] py-1 px-3 disabled:opacity-40 flex-1 min-h-11"
+                      >
+                        Scan
+                      </button>
+                    )}
                     <button
-                      onClick={onPasteSubmit}
+                      onClick={() => void onPasteSubmit()}
                       disabled={pasteBusy || !pasteValue.trim()}
-                      className="btn-bolt text-[11px] py-1 px-3 disabled:opacity-40"
+                      className={`btn-bolt text-[11px] py-1 px-3 disabled:opacity-40 ${canScan ? 'flex-1 min-h-11' : ''}`}
                     >
                       {pasteBusy ? 'Connecting…' : 'Connect'}
                     </button>
@@ -1886,6 +1905,7 @@ export function SignInModal({
                     </div>
                   )}
                 </div>
+                {canScan && <BunkerScanner open={scanning} busy={pasteBusy} onOpenChange={switchCamera} onLink={connectLink} />}
               </>
             )}
 
