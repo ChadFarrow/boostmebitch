@@ -18,8 +18,8 @@ import type { EarlierRow } from '@/lib/types';
  *
  * COST. `gatherEarlier` makes 1 to `EARLIER_PI_CALLS` calls for up to
  * `EARLIER_MAX_FEEDS` shows, never one per show. A device asks per show once,
- * then again after a week. Measured over 150 real shows on 2026-12-25: 1 call
- * for 5 shows, 2 for 40, 8 for 150.
+ * then again after a week. Computed on 2026-12-25 from the real
+ * dates of 150 shows (docs/feeds.md): 1 call for 5 shows, 2 for 40, 8 for 150.
  *
  * The cache is per SHOW, so two listeners of one show share it. Only a whole
  * answer goes in. It holds public feed data and no listener's list.

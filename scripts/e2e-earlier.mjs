@@ -233,6 +233,12 @@ if (runs(4)) {
   t.ok('one of two silent: no "nothing"', /1 of your 2 shows/.test(await state()) && !/No episodes/.test(await state()), await state());
   reset({}); await seed({ ...rec(), 'bmb:favorites:guest': favs([...S, { ...show(9), id: 0 }]) }); await open();
   t.ok('a show with no Podcast Index id yet limits the claim', /from the shows checked/.test(await state()), await state());
+  { const noMedium = { ...show(9), id: 0 }; delete noMedium.medium;
+    reset({}); await seed({ ...rec(), 'bmb:favorites:guest': favs([...S, noMedium]) }); await open();
+    t.ok('also one with no medium', /from the shows checked/.test(await state()), await state()); }
+  // The check asks 7 days back: an episode of day 15 past the mark comes from the fill alone.
+  reset({ 8001: [ep(1, 15), ep(1, 45)] }); await seed({ ...rec(), 'bmb:newmarks:guest': oldRecord(S, { days: 44, checkedAt: Date.now() }) }); await open();
+  t.equal('a monthly episode no check can bring is not in neither list', [await fresh(), await early()], [[], ['1: day 15', '1: day 45']]);
   reset({ 8001: [ep(1, 3)] }); await seed(rec()); await open();
   await js(`Object.defineProperty(navigator, 'onLine', { get: () => false, configurable: true }); window.dispatchEvent(new Event('offline'))`); await wait(200);
   t.ok('offline: the list stays, and says so', (await early()).length === 1 && /No connection\. This list can be out of date/.test(await state()), await state());
@@ -307,6 +313,18 @@ if (runs(7)) {
     await js(`document.querySelector('[data-earlier]').scrollIntoView({ block: 'start' }); window.scrollBy(0, -260)`); await wait(150);
     await shot(`page-${w}-${c}`);
   }
+  // "1 h 23 min left" beside the buttons, in both lists.
+  await seed({ 'bmb:resume': JSON.stringify(Object.fromEntries(['e-1-1', 'e-1-2', 'e-2-3'].map((g) => [`e2e-earlier-${g[2]}::${g}`, { t: 1000, d: 5980, at: Date.now() }]))) }, { clear: false });
+  await open();
+  for (const w of [320, 360, 390]) {
+    await view(w); await wait(250);
+    const over = await js(`[...document.querySelectorAll('#fav-new-list li, [data-earlier] li')].flatMap((li) => {
+      const btns = [...li.querySelectorAll('button.w-9')].map((b) => b.getBoundingClientRect());
+      return [...li.querySelectorAll('span')].filter((s) => /left/.test(s.textContent) && !s.children.length).map((s) => s.getBoundingClientRect())
+        .filter((r) => btns.some((b) => r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom)).map((r) => Math.round(r.right)); })`);
+    t.equal(`${w}: "1 h 23 min left" is under no button`, [over, await js(`document.querySelectorAll('[data-earlier]').length && /1 ?h/.test(document.querySelector('#fav-new-list li').innerText)`)], [[], true]);
+  }
+  await view(320, 568); await js(`document.querySelector('#fav-new-list li').scrollIntoView({ block: 'center' })`); await wait(150); await shot('new-row-320');
   await view(390); await theme('dark');
   const small = await js(`[...document.querySelectorAll('[data-earlier] button')].map((b) => { const r = b.getBoundingClientRect(); return [b.getAttribute('aria-label') || b.textContent, Math.round(r.width), Math.round(r.height)]; }).filter((x) => Math.min(x[1], x[2]) < 24)`);
   t.equal('no control under 24 px', small, []);

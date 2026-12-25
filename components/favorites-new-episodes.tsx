@@ -290,7 +290,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
     skipNewEpisodesBatchRows([k]);
     // The one disk write for a row leaving the list — DOWNLOAD + QUEUE ALL
     // makes the same one (`removeNewEpisodeRow`).
-    const { record: next, saved } = removeNewEpisodeRow(npub, k);
+    const { record: next, saved } = removeNewEpisodeRow(npub, k, e);
     setMarksSaved(saved);
     setRecord(next);
     setRows((list) => list.filter((r) => epKey(r) !== k));
@@ -391,7 +391,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
               <p className="text-nostr text-sm py-3">
                 Could not check for new episodes.{' '}
                 <button type="button" onClick={() => void check(true)} className="underline">
-                  try again
+                  Try again
                 </button>
               </p>
             )}
@@ -403,7 +403,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
               <p className="text-muted text-sm py-3">
                 Could not check {uncovered} of your {shows(uncovered)}.{' '}
                 <button type="button" onClick={() => void check(true)} className="underline">
-                  try again
+                  Try again
                 </button>
               </p>
             )}
@@ -429,7 +429,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                   : `Nothing new${when ? ` since ${when}` : ''}.`}{' '}
                 {deferred === 0 && stale && (
                   <button type="button" onClick={() => void check(true)} className="underline">
-                    check again
+                    Check again
                   </button>
                 )}
               </p>
@@ -447,7 +447,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
               <p className="text-muted text-sm py-3">
                 {deferred} more {shows(deferred)} {deferred === 1 ? 'has' : 'have'} not been checked yet.{' '}
                 <button type="button" onClick={() => void check(true)} className="underline">
-                  check the rest
+                  Check the rest
                 </button>
               </p>
             )}
@@ -514,8 +514,9 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                       <button
                         type="button"
                         onClick={() => onOpen(e)}
-                        // 7.5rem: the row wraps at 200 % text; at 320px it is one line as before.
-                        className="min-w-[7.5rem] flex-1 flex items-center gap-3 text-left"
+                        // Three buttons left the text 70px at 320px, and one letter at
+                        // 200 % text: there it takes a line of its own.
+                        className="min-w-[min(100%,7.5rem)] max-[359px]:basis-full flex-1 flex items-center gap-3 text-left"
                       >
                         <PodcastCover
                           image={e.image}
@@ -640,7 +641,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
     </section>
     <EarlierEpisodes
       npub={npub}
-      newRows={rows}
+      newRows={painted}
       record={record}
       ready={!hydrating && (phase === 'done' || phase === 'failed')}
       onOpen={onOpen}

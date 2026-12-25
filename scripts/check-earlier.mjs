@@ -64,6 +64,8 @@ section('mergeEarlierRows — 90 days, newest first, fair to every show');
 check('merge', 'newest first over both', [[ep(1, 5)], [ep(2, 3), ep(2, 9)]], ['2/3', '1/5', '2/9'], { alsoNaive: true });
 check('merge', 'the same episode once', [[ep(1, 5)], [ep(1, 5)]], ['1/5']);
 check('merge', 'day 91 is gone, day 89 is not', [[ep(1, 91), ep(1, 89)], []], ['1/89']);
+check('merge', 'a date months ahead does not hold the top', [[ep(1, -60), ep(1, 5)], []], ['1/5']);
+check('merge', 'two shows that both use the guid "1"', [[ep(1, 5, { guid: '1' })], [ep(2, 6, { guid: '1' })]], ['1/5', '2/6'], { alsoNaive: true });
 check('count', 'a show keeps its newest share', [range(60, (i) => ep(1, i + 1)), [ep(2, 80)]], { 1: EARLIER_PER_SHOW, 2: 1 });
 check('count', 'a row that stood in NEW EPISODES is past that share', [range(EARLIER_PER_SHOW + 5, (i) => ep(1, i + 1, { own: true })), []], { 1: EARLIER_PER_SHOW + 5 }, { alsoNaive: true });
 {
@@ -86,6 +88,7 @@ const at = (d) => nowSec - d * DAY;
 check('paint', 'a row NEW EPISODES holds is not here', [[ep(1, 2), ep(1, 9)], [epKey(ep(1, 2))], [], { 'show-1': at(2) }, followed], ['1/9']);
 check('paint', 'cleared: it is here', [[ep(1, 2), ep(1, 9)], [], [epKey(ep(1, 2))], { 'show-1': at(2) }, followed], ['1/2', '1/9'], { alsoNaive: true });
 check('paint', 'newer than the mark waits for NEW EPISODES', [[ep(1, 1), ep(1, 9)], [], [], { 'show-1': at(2) }, followed], ['1/9']);
+check('paint', 'past the 7 days a check asks for, no check will bring it: it is here', [[ep(1, 10), ep(1, 6)], [], [], { 'show-1': at(40) }, followed], ['1/10']);
 check('paint', 'but not one the reader removed there', [[ep(1, 1)], [], [epKey(ep(1, 1))], { 'show-1': at(2) }, followed], ['1/1'], { alsoNaive: true });
 check('paint', 'nor one that stood there', [[ep(1, 1, { own: true })], [], [], { 'show-1': at(2) }, followed], ['1/1'], { alsoNaive: true });
 check('paint', 'a show with no mark hides nothing', [[ep(2, 1)], [], [], { 'show-1': at(2) }, followed], ['2/1'], { alsoNaive: true });

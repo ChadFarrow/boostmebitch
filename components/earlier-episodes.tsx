@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useApp } from '@/lib/store';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
-import { epKey, paintedEarlierRows } from '@/lib/util';
+import { EARLIER_CAP, EARLIER_PER_SHOW, epKey, paintedEarlierRows } from '@/lib/util';
 import { fmtDuration } from '@/lib/format';
 import { savedSide } from '@/lib/tabs';
 import { useOnline } from '@/lib/use-online';
@@ -36,7 +36,7 @@ const showsWord = (n: number) => (n === 1 ? 'show' : 'shows');
 
 export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
   npub: string | null;
-  /** Every row NEW EPISODES holds. */
+  /** The rows NEW EPISODES shows. */
   newRows: readonly Episode[];
   record: NewEpisodeMarks;
   /** The library is read and the check has ended: the fill may ask. */
@@ -61,9 +61,12 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
 
   const followed = useMemo(() => followedShows(favorites), [favorites]);
   const followedKey = [...followed.keys()].sort((a, b) => a - b).join(',');
+  const idle = !filling;
   useEffect(() => {
-    if (ready && online && followedKey) void fillEarlier(npub);
-  }, [ready, online, followedKey, npub]);
+    // Again when a fill ends: a show followed meanwhile was not in it. It asks
+    // nothing when every show has an answer or a fresh failure.
+    if (ready && online && idle && followedKey) void fillEarlier(npub);
+  }, [ready, online, idle, followedKey, npub]);
 
   const rows = useMemo(() => paintedEarlierRows(
     stored.rows,
@@ -78,10 +81,16 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
   useEffect(() => { shownBefore.set(npub ?? ':guest', shown); }, [npub, shown]);
 
   const unanswered = [...followed.keys()].filter((id) => !stored.filled[id]);
+  /** Some show has more than this list keeps. */
+  const limited = useMemo(() => {
+    const n = new Map<number, number>();
+    for (const r of stored.rows) n.set(r.feedId, (n.get(r.feedId) ?? 0) + 1);
+    return stored.rows.length >= EARLIER_CAP || [...n.values()].some((x) => x >= EARLIER_PER_SHOW);
+  }, [stored.rows]);
   const missed = unanswered.filter((id) => stored.missed[id]).length;
   const waiting = unanswered.length > missed;
   /** A show Podcast Index has not named yet was not asked, so nothing is claimed for it. */
-  const unresolved = Object.values(favorites).some((f) => !(f.id > 0) && savedSide(f.medium) === 'podcasts');
+  const unresolved = Object.values(favorites).some((f) => !(f.id > 0) && savedSide(f.medium) !== 'music');
   const again = useCallback(() => void fillEarlier(npub, true), [npub]);
 
   return (
@@ -93,7 +102,7 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
         // two buttons beside it left one letter of the title.
         <ul className={`${PODCAST_ROWS} [&>li]:items-center max-sm:[&>li]:gap-2 [&>li>div:empty]:hidden [&>li>button.flex-1]:min-w-[7rem] [&>li>button.w-9]:my-1`}>
           {visible.map((r) => (
-            <Row key={epKey(r)} row={r} show={followed.get(r.feedId)!} now={now} cover={cover} onOpen={onOpen} />
+            <Row key={`${r.feedId}|${epKey(r)}`} row={r} show={followed.get(r.feedId)!} now={now} cover={cover} onOpen={onOpen} />
           ))}
         </ul>
       )}
@@ -126,7 +135,7 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
             )}
           </>
         )}
-        {rows.length > 0 && !remaining && <p>These are the newest episodes of each show. Open a show for all of them.</p>}
+        {limited && !remaining && <p>This list has the newest episodes of each show. A show’s own page has all of them.</p>}
       </div>
     </section>
   );
@@ -134,13 +143,14 @@ export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
 
 /**
  * `Dec 23 · 2 days · 50:00 · ✓ PLAYED`, in both lists of the page. Two lines on
- * a phone, so that nothing is cut and no line begins with a loose "·".
+ * a phone, so that nothing is cut. "1 h 23 min left" is wider than the text at
+ * 320px, so it may break there; it ran under the buttons.
  */
 export function EpisodeWhen({ episode, show, now }: { episode: Episode; show?: FavoritePodcast; now: Date }) {
   return (
     <span className="flex min-w-0 flex-col sm:flex-row sm:flex-wrap sm:gap-x-1">
       {episode.datePublished ? <DateAndAge sec={episode.datePublished} now={now} /> : null}
-      <span className="flex min-w-0 flex-wrap gap-x-1">
+      <span className="flex min-w-0 flex-wrap gap-x-1 max-[359px]:[&>span]:whitespace-normal">
         {episode.duration ? (
           <span className="whitespace-nowrap">
             {episode.datePublished ? <span className="max-sm:hidden">· </span> : null}{fmtDuration(episode.duration)}

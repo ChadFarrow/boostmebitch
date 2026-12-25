@@ -1922,13 +1922,15 @@ export function mergeEarlierRows(
   const floor = Math.floor((nowMs - FAV_NEW_SEED_WINDOW_MS) / 1000);
   const byKey = new Map<string, EarlierRow>();
   for (const r of [...prev, ...found]) {
-    const k = epKey(r);
+    // With the show: feeds use guids like "1", and many shows meet here.
+    const k = `${r.feedId}|${epKey(r)}`;
     byKey.set(k, byKey.get(k)?.own && !r.own ? { ...r, own: true } : r);
   }
   const depth = new Map<number, number>();
   const ranked: { row: EarlierRow; rank: number }[] = [];
   for (const row of [...byKey.values()].sort(newestFirst)) {
-    if ((row.datePublished ?? 0) < floor) continue;
+    // A date far ahead would hold the top of the list for months.
+    if ((row.datePublished ?? 0) < floor || (row.datePublished ?? 0) > nowMs / 1000 + 86_400) continue;
     const rank = depth.get(row.feedId) ?? 0;
     if (rank >= EARLIER_PER_SHOW && !row.own) continue;
     depth.set(row.feedId, rank + 1);
@@ -1945,7 +1947,9 @@ export function mergeEarlierRows(
  * The rows EARLIER paints: `followed` shows only (Podcast Index id -> guid),
  * and never a row NEW EPISODES holds. A row newer than its show's MARK is one
  * the check has not taken yet, so it waits for that list — unless it stood
- * there already (`own`, or in `removed`, the keys `bmb:newmarks` remembers).
+ * there already (`own`, or in `removed`, the keys `bmb:newmarks` remembers), or
+ * is past the window the check asks for (`sinceForBatch`): no check will ever
+ * bring that one, and it would stand in neither list.
  */
 export function paintedEarlierRows(
   rows: readonly EarlierRow[],
@@ -1956,11 +1960,12 @@ export function paintedEarlierRows(
   nowMs: number,
 ): EarlierRow[] {
   const floor = Math.floor((nowMs - FAV_NEW_SEED_WINDOW_MS) / 1000);
+  const checkFloor = Math.floor((nowMs - FAV_NEW_WINDOW_MS) / 1000);
   return rows.filter((r) => {
     const guid = followed.get(r.feedId);
     const key = epKey(r);
     if (guid === undefined || (r.datePublished ?? 0) < floor || inNew.has(key)) return false;
-    return !!r.own || removed.has(key) || !(guid in marks) || (r.datePublished ?? 0) <= marks[guid];
+    return !!r.own || removed.has(key) || !(guid in marks) || (r.datePublished ?? 0) <= Math.max(marks[guid], checkFloor);
   });
 }
 

@@ -234,7 +234,7 @@ export function CollapsibleHeading({
   /** Drawn as `<DateGroupHeading>` beside one: NEW EPISODES over EARLIER. */
   dated?: boolean;
 }) {
-  return (
+  const button = (
     <button
       type="button"
       onClick={onToggle}
@@ -257,6 +257,8 @@ export function CollapsibleHeading({
       <span aria-hidden className="text-bone/60">{collapsed ? '▸' : '▾'}</span>
     </button>
   );
+  // A heading beside a heading, for a reader who moves by headings.
+  return dated ? <h2>{button}</h2> : button;
 }
 
 /**
