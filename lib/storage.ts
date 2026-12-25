@@ -5,7 +5,7 @@
 // raw key strings live in exactly one file and SSR/quota guards aren't
 // duplicated across components.
 
-import type { DeviceFavorite, Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, Podcast, QueueItem, StoredBoost } from './types';
+import type { DeviceFavorite, EarlierRecord, EarlierRow, Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, Podcast, QueueItem, StoredBoost } from './types';
 import type { DiscoveredNote, FavoritesBaseline, FavoritesPrivacy, MuteListState, ProfileMetadata } from './nostr';
 // Value import, so it must come from the import-free leaf rather than the
 // './nostr' barrel: the barrel pulls in relays.ts, which imports this module,
@@ -14,7 +14,7 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 // `lib/util.ts` imports nothing at runtime (its one import line is type-only,
 // which is what lets the check scripts load it under plain Node), so taking a
 // value import from it here cannot close a cycle.
-import { capDismissed, FAV_NEW_CAP, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
+import { capDismissed, EARLIER_CAP, FAV_NEW_CAP, packEarlierRow, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
 // An import-free leaf (`check:stream` runs it under plain Node).
 import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName } from './v4v/stream-ledger';
@@ -162,6 +162,7 @@ const KEYS = {
   artistFacesPrefix: 'bmb:artist_faces', // + ':<npub>' — `{ [feedGuid, lowercase]: { title, image, cover, at } }`: the name and the picture of each followed artist, as the artist's own feed states them (`ArtistFace` in lib/new-music.ts), for Music › Following. Written by the new-music check, which reads that feed anyway, so the page asks for no picture at an open. A CACHE, so it is in EVICTABLE_PREFIXES: evicting it costs one feed read per artist, once.
   deviceFavoritesPrefix: 'bmb:devfavs', // + ':<npub>' — `{ [feedUrlKey]: { feedUrl, title, author, image, medium, addedAt } }`: playlists favorited ON THIS DEVICE (until PI lists them) because Podcast Index does not hold them, so no guid can go on the shared kind:10333 list (Chad, 2026-11-29). Moved to the real favorites by `<FavHeart>` once PI answers with a record — see `DeviceFavorite` in lib/types.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /music/for-you (/new in layout E, /favorites before it) (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
+  earlierPrefix: 'bmb:earlier',        // + ':<npub>' — `{ rows, filled: { [feedId]: sec }, missed }`: EARLIER on /podcasts, the last 90 days of the followed shows (`EarlierRecord` in lib/types.ts). At most EARLIER_CAP rows of about 570 characters. A CACHE, so it is in EVICTABLE_PREFIXES: evicting it costs one fill (one request per 40 shows). Never read by a badge.
   newSeenPrefix: 'bmb:new_seen',      // + ':<npub>' — `{ episodes: epKey[], music: albumKey[] }`: the New rows this device has SHOWN — episodes on /podcasts, music on /music/for-you (one page, /new, in layout E) — so each tab's number counts only the rows that came after the last look (Chad, 2026-12-07: "When I click the new tab can the notification clear?"). The halves are the two RECORDS, not the two pages: since PR 3b For you also paints the new tracks of saved albums, which are bmb:newmarks rows, so their marks sit in `episodes` with Podcasts' (a mark lives with the record that stores its row). Each page writes only the rows it paints, while it is open, against EVERY stored key of each half (lib/tabs.ts `nextSeenRecord`), and only the keys of rows still stored (lib/tabs.ts `nextNewSeen`), so the two row caps bound it. Its own key, not a field of bmb:newmarks or bmb:newmusic: a pass read-modify-writes those, and a pass that started before the visit would write the marks away. A READ MARKER like those two, so deliberately absent from EVICTABLE_PREFIXES: evicting it puts the number back over rows the reader has already looked at.
   listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`) and capped at LISTEN_QUEUE_CAP. No migration from any global key: there has never been one.
   favoritesPrefix: 'bmb:favorites',
@@ -598,6 +599,8 @@ const EVICTABLE_PREFIXES = [
   KEYS.feedNotesPrefix,
   // One feed read per saved show to rebuild, so after the note caches.
   KEYS.podrollRecsPrefix,
+  // The largest of these, and one request per 40 followed shows to rebuild.
+  KEYS.earlierPrefix,
   // One feed read per followed artist to rebuild, once.
   KEYS.artistFacesPrefix,
   KEYS.profilePrefix,
@@ -3173,6 +3176,34 @@ export const storage = {
       return ok;
     },
     subscribe: (fn: () => void) => artistFollowsChanged.subscribe(fn),
+  },
+
+  /** EARLIER on /podcasts — see `bmb:earlier` in KEYS. `set` returns whether it
+   *  reached disk; lib/earlier-episodes.ts keeps the list when it did not. */
+  earlierEpisodes: {
+    get: (npub: string | null | undefined): EarlierRecord => {
+      const empty: EarlierRecord = { rows: [], filled: {}, missed: {} };
+      const raw = safeGet(identityKey(KEYS.earlierPrefix, npub));
+      if (!raw) return empty;
+      try {
+        const p = JSON.parse(raw);
+        const times = (o: unknown) => Object.fromEntries(
+          Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => typeof v === 'number' && v > 0),
+        ) as Record<string, number>;
+        const text = (v: unknown) => v === undefined || typeof v === 'string';
+        const rows: EarlierRow[] = [];
+        for (const r of Array.isArray(p?.rows) ? p.rows : []) {
+          if (!r || typeof r !== 'object' || typeof r.title !== 'string') continue;
+          if (![r.guid, r.image, r.enclosureUrl, r.enclosureType].every(text)) continue;
+          const row = packEarlierRow(r as EarlierRow);
+          if (row) rows.push(row);
+          if (rows.length >= EARLIER_CAP) break;
+        }
+        return { rows, filled: times(p?.filled), missed: times(p?.missed) };
+      } catch { return empty; }
+    },
+    set: (npub: string | null | undefined, v: EarlierRecord): boolean =>
+      safeSet(identityKey(KEYS.earlierPrefix, npub), JSON.stringify(v)),
   },
 
   /** Names and pictures of followed artists — see `bmb:artist_faces` in KEYS.

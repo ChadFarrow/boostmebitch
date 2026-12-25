@@ -603,6 +603,28 @@ export interface FavoritePodcast {
 }
 
 /**
+ * One row of EARLIER on Podcasts › Following (`packEarlierRow`): what the row
+ * draws, and what finds its episode in the feed. No show notes and no value
+ * block: a press loads the feed's own episode first, as a NEW EPISODES row does.
+ */
+export type EarlierRow = Pick<
+  Episode,
+  'id' | 'guid' | 'feedId' | 'title' | 'datePublished' | 'duration' | 'image' | 'enclosureUrl' | 'enclosureType'
+> & {
+  /** It stood in NEW EPISODES on this device, so the per-show limit never drops it. */
+  own?: true;
+};
+
+/** `bmb:earlier:<npub>` — see `storage.earlierEpisodes`. */
+export interface EarlierRecord {
+  rows: EarlierRow[];
+  /** Podcast Index feed id -> when its last 90 days were answered, unix SECONDS. */
+  filled: Record<string, number>;
+  /** Feed id -> when an ask for them last failed, unix SECONDS. */
+  missed: Record<string, number>;
+}
+
+/**
  * What this device has already SHOWN you, per favorited show.
  *
  * `marks` is `podcastGuid -> datePublished` of the newest episode already

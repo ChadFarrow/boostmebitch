@@ -1,3 +1,4 @@
+import { keepAsEarlier } from './earlier-episodes';
 import { useSyncExternalStore } from 'react';
 import type { Episode, NewEpisodeMarks } from './types';
 import { capDismissed, epKey, LISTEN_QUEUE_CAP } from './util';
@@ -160,8 +161,12 @@ export function useNewEpisodesBatch(): NewEpisodesBatchState {
 export function removeNewEpisodeRow(
   npub: string | null,
   key: string,
+  /** The row as the page shows it: a running check paints before it writes. */
+  row?: Episode,
 ): { record: NewEpisodeMarks; saved: boolean } {
   const stored = storage.newEpisodeMarks.get(npub);
+  // It moves to EARLIER; it does not vanish.
+  keepAsEarlier(npub, row ? [row] : (stored.rows ?? []).filter((r) => epKey(r) === key));
   const record: NewEpisodeMarks = {
     ...stored,
     rows: (stored.rows ?? []).filter((r) => epKey(r) !== key),

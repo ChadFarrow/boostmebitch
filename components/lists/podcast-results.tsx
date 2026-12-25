@@ -28,7 +28,7 @@ import { CoverPlayMark } from './cover-play-mark';
 export interface CoverPlay {
   state: 'idle' | 'loading' | 'playing' | 'paused' | 'failed';
   /** What the cover plays, for its tooltip: an album when absent. */
-  noun?: 'track';
+  noun?: 'track' | 'episode';
   onPress: () => void;
 }
 
