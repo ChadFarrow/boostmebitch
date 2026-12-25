@@ -75,6 +75,8 @@ import {
   boostGate,
   boostButtonTitle,
   boostClosedLine,
+  isFeedlessStation,
+  showLine,
   playsAsTracks,
   transcriptWord,
   showShareUrl,
@@ -1653,7 +1655,7 @@ export function FullscreenPlayer({
   const titleBlock = (withErr = true) => (
     <div>
       <h1 className="font-display text-2xl lg:text-3xl leading-tight">{episode.title}</h1>
-      <p className="text-sm text-muted mt-1.5">{waiting && withErr ? '⋯ waiting for signal' : podcast.title}</p>
+      <p className="text-sm text-muted mt-1.5">{waiting && withErr ? '⋯ waiting for signal' : showLine(episode, podcast)}</p>
       {authorLine(podcast.title, podcast.author) && (
         <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
       )}
@@ -1717,7 +1719,8 @@ export function FullscreenPlayer({
     </>
   );
   // BOOST. `layout` is the flex sizing the row it sits in needs.
-  const boostButton = (layout: string) => (
+  const feedless = isFeedlessStation(episode);
+  const boostButton = (layout: string) => feedless ? null : (
     <button
       onClick={onBoost}
       disabled={!hasValue}
@@ -1740,7 +1743,7 @@ export function FullscreenPlayer({
   // cover gives up its height, which is the trade docs/ui.md makes for BOOST.
   const boostReason = (noun: 'Episode' | 'Stream', layout: string) => {
     const line = boostClosedLine(boost, noun);
-    if (!line) return null;
+    if (!line || feedless) return null;
     return (
       <p id={boostReasonId} data-boost-closed={boost.reason} className={`text-xs text-muted leading-snug ${layout}`}>
         {line}
@@ -1895,7 +1898,8 @@ export function FullscreenPlayer({
               title pushed off the bottom of the phone. The menu is the same shape the
               episode rows use, and every tile is the shared control, not a copy
               of it. */}
-          <button
+          {/* Not for a station with no feed: every tile in it renders nothing there. */}
+          {!feedless && <button
             ref={tiles.triggerRef}
             type="button"
             onClick={() => tiles.setOpen((v) => !v)}
@@ -1918,7 +1922,7 @@ export function FullscreenPlayer({
                 made this button 28px beside a 26px ✕. From lg: the box is a
                 fixed 38px, so the glyph can grow without moving it. */}
             <span aria-hidden className="text-base lg:text-xl leading-none">⋯</span>
-          </button>
+          </button>}
           {/* THE BALANCE, AND A PRESS ON IT OPENS THE WALLET on top of this
               screen, as the header's balance does (Chad, 2026-11-20: "when I
               click my wallet here it should open the wallet modal like on the

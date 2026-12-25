@@ -9,7 +9,7 @@ import {
   type HtmlPortalNode,
 } from 'react-reverse-portal';
 import type Hls from 'hls.js';
-import { dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, resolvePlaybackRate, useApp } from '@/lib/store';
+import { dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, resolvePlaybackRate, soundInstead, useApp } from '@/lib/store';
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
@@ -23,16 +23,17 @@ import { useColdStart } from './player/use-cold-start';
 import { useShowSpeed } from './player/use-show-speed';
 import { useMusicHold } from './player/use-music-hold';
 import { usePlayerHotkeys } from './player/use-player-hotkeys';
+import { useSlowVideo } from './player/use-slow-video';
 import { useNextProbe } from './player/use-next-probe';
 import { useSignalWait } from './player/use-signal-wait';
 import { keepsFirstLoad } from '@/lib/signal-wait';
 import { useAndroidSessionKeeper } from './player/use-android-session-keeper';
 import { closePlayer, usePlayerHistory } from './player/use-player-history';
 import { fmt } from '@/lib/format';
-import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, canPlayNativeHlsAudio, epKey, isHlsUrl, episodeSound, episodeVideo, hiddenVideoStops, mainFileIsVideo, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, inPictureInPicture } from '@/lib/util';
+import { valueNotRead, artGateOpen, boostButtonTitle, boostGate, isFeedlessStation, showLine, canPlayNativeHlsAudio, epKey, isHlsUrl, episodeSound, episodeVideo, hiddenVideoStops, mainFileIsVideo, pipNeedsOwnButton, pipSupported, playableAhead, playsAsTracks, togglePip, advanceBeforeEnd, splitAtPosition, inPictureInPicture } from '@/lib/util';
 import { useChapters, chapterUrlFor, chapterPictureAt, chapterState, buildChapterNav } from '@/lib/chapters';
 import { useResolvedSplitsRead, splitArtAt, nowPlayingArt } from '@/lib/track-art';
-import { startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
+import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/lib/v4v/streaming';
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { isLikelyIOS } from '@/lib/nostr';
@@ -252,6 +253,8 @@ const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
  *  about 23 characters on a phone; the bar shows it for a while, because that line belongs
  *  to the chapter and the show. */
 const SOUND_NOTES = {
+  slow: { mini: 'video too slow: audio', full: 'Video was too slow: playing the audio' },
+  saver: { mini: 'data saver: audio', full: 'Data saver is on: playing the audio' },
   failed: { mini: "video didn't load", full: "Video didn't load: playing the downloaded audio" },
 };
 const NOTE_MS = 12_000;
@@ -496,15 +499,21 @@ export function Player() {
   // big file. A dead one (`goneFiles`) gives way to the next, and at the end to the video's own.
   const goneFiles = useApp((s) => s.goneFiles);
   const soundUrl = current ? episodeSound(current.episode, goneFiles).source : undefined;
+  // Both are read by `soundInstead` too, below.
+  const pictureAsked = useApp((s) => s.pictureAsked);
+  useApp((s) => s.slowPictures);
   /** A press on 📺 Video that ended on the download's sound: the item, and the number of that
    *  failure, which is never used again: the next one is said again, also after another item. */
   const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
   const pictureFailures = useRef(0);
-  const soundWhy: keyof typeof SOUND_NOTES | null = !videoMode && noPicture?.key === itemKey ? 'failed' : null;
+  const soundWhy: keyof typeof SOUND_NOTES | null = !current || videoMode ? null
+    : noPicture?.key === itemKey ? 'failed' : soundInstead(current.episode);
   const soundNote = soundWhy && SOUND_NOTES[soundWhy];
   // It belongs to that press: coming back to the item later, nobody pressed Video.
   useEffect(() => setNoPicture(null), [itemKey]);
   const [noteSaid, setNoteSaid] = useState<string | null>(null);
+  // Said again when the item comes back after another one.
+  useEffect(() => setNoteSaid(null), [itemKey]);
   const noteKey = soundWhy && `${itemKey} ${soundWhy} ${noPicture?.n}`;
   useEffect(() => {
     if (!noteKey) return;
@@ -1096,7 +1105,8 @@ export function Player() {
             }
             // The app opened with this item before it knew its downloads
             // (`startsWithPicture` had no answer): the copy here is the sound, so play that.
-            if (localKey === undefined && downloadManager.holdsSound(ep)) {
+            // With no copy after all, the data saver has its say now (`soundInstead`).
+            if ((localKey === undefined && downloadManager.holdsSound(ep)) || (!localSrc && soundInstead(ep))) {
               if (localSrc) URL.revokeObjectURL(localSrc);
               useApp.getState().setVideoMode(false);
               return;
@@ -1642,6 +1652,22 @@ export function Player() {
     onGiveUp: signalGaveUp,
   });
   const signalPress = signal.onPress;
+
+  // A picture that the connection cannot carry goes to the item's audio file, unless the
+  // listener asked for the picture (./player/use-slow-video, lib/slow-video.ts).
+  const mayGoToSound = !!current && isVideo && mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl
+    && !pictureAsked.has(epKey(current.episode)) && !downloadManager.localKeyFor(current.episode);
+  useSlowVideo({
+    media: () => video.current,
+    itemKey: mayGoToSound ? itemKey : null,
+    soundUrl,
+    lost: signal.lost,
+    onSlow: (why) => {
+      logPlayback('video.sound', { why: `slow-${why}` });
+      setAudioErr(null);
+      useApp.getState().pictureTooSlow();
+    },
+  });
 
   // Play/pause the active element on store toggles. Reads isVideo from a ref so
   // an episode switch (which doesn't change isPlaying) can't re-run this and call
@@ -2291,7 +2317,7 @@ export function Player() {
     : miniNote ? miniNote
     : miniBehind > 0
       ? `${miniBehind} s behind live`
-      : miniChapter || podcast.title;
+      : miniChapter || showLine(episode, podcast);
 
   // The element ran dry. If a live-stream reconnect is armed, this is the moment
   // its sentence becomes true, so paint it; otherwise there is nothing to add to
@@ -2366,6 +2392,7 @@ export function Player() {
     if (current && useApp.getState().previewKey === epKey(current.episode)) {
       if (early) return;
       logPlayback('advance', { via: 'preview' });
+      settlePlayedOut();
       setPlaying(false);
       return;
     }
@@ -2385,6 +2412,8 @@ export function Player() {
     if (early && via && after && (after.id !== before?.id || after.enclosureUrl !== before?.enclosureUrl)) {
       advancedEarly.current = true;
     }
+    // The end of a list is no pause of the listener: its streamed sats go out now.
+    if (!early && !useApp.getState().isPlaying) settlePlayedOut();
     if (via === 'queue') {
       logPlayback('advance', { via: 'queue', early: early || undefined, playing: useApp.getState().isPlaying });
       return;
@@ -2395,6 +2424,7 @@ export function Player() {
     }
     if (early) return;
     logPlayback('advance', { via: 'none' });
+    settlePlayedOut();
     // Nothing plays next, so the fullscreen player is a screen over a
     // finished episode: collapse it to the mini-bar, which still carries
     // BOOST. Only here — an advance above keeps it open on the next item.
@@ -2765,7 +2795,7 @@ export function Player() {
             // just stops (docs/ui.md, "The listen queue"). Live HLS never fires this.
             onEnded={() => {
               if (mainFileIsVideo(episode)) { moveOnFromEnd(false); return; }
-              forgetRestoreBaseline(); setPlaying(false); setPlayerExpanded(false);
+              forgetRestoreBaseline(); settlePlayedOut(); setPlaying(false); setPlayerExpanded(false);
             }}
             // THIS IS WHERE A LIVE-STREAM RECONNECT BECOMES VISIBLE, and the
             // ordinary rebuffer must stay distinguishable from it. `stalled`
@@ -2932,7 +2962,7 @@ export function Player() {
               {/* From `sm:` the chapter keeps its own line below the seek row,
                   so this line's ladder is only stall → show title. */}
               <span className="hidden sm:inline text-muted truncate">
-                {miniStalled ? stallLine : miniNote ?? podcast.title}
+                {miniStalled ? stallLine : miniNote ?? showLine(episode, podcast)}
               </span>
               <StreamPulse />
             </div>
@@ -3043,7 +3073,7 @@ export function Player() {
                 read still in flight stays disabled: it answers within seconds.
                 `openBoost` is never reached without a payee — the modal
                 asserts `value!`. */}
-            <button
+            {!isFeedlessStation(episode) && <button
               onClick={boostShut ? () => setPlayerExpanded(true) : openBoost}
               disabled={!hasValue && !boostShut}
               data-boost-shut={boostShut ? boost.reason : undefined}
@@ -3053,7 +3083,7 @@ export function Player() {
             >
               <BoltIcon />
               <span className="hidden sm:inline">BOOST</span>
-            </button>
+            </button>}
           </div>
         </div>
       </div>
