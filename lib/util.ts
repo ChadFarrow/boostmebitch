@@ -6897,6 +6897,18 @@ export function episodeSound(
   return best(files.filter((a) => /^https:/i.test(a.source))) ?? best(files) ?? main;
 }
 
+/** The item's own audio file, where it can go when its video is no good here. Undefined when
+ *  the only other file is a video too (a main video with a second size). */
+export function soundBeside(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'enclosureLength' | 'liveStatus'>,
+  gone?: ReadonlySet<string>,
+  canPlay?: (type: string) => boolean,
+): string | undefined {
+  const sound = episodeSound(ep, gone, canPlay).source;
+  if (sound === episodeVideo(ep)?.source || (mainFileIsVideo(ep) && sound === ep.enclosureUrl)) return undefined;
+  return sound;
+}
+
 /** Is every file of this episode dead? A dead video with a live audio file still plays. */
 export function episodeIsGone(
   gone: ReadonlySet<string>,
