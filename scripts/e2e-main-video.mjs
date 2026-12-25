@@ -1048,6 +1048,52 @@ if (section(19, 'A YouTube page as the "video" of an audio episode')) {
   t.ok('…and ▶ plays it', await untilPlays(AU, 'blob') && (await nowK()) === 47, await log());
 }
 
+// ---------------------------------------------------------------------------
+if (section(20, 'A video whose sound the browser cannot play')) {
+  // What an iPhone says of an MP4 with MP3 sound: no audio track. Chrome has no such list.
+  const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(HTMLMediaElement.prototype, 'audioTracks', { configurable: true, get() {
+    return { length: /blob:|silent\\.mp4|long\\.mp4\\?k=0/.test(this.currentSrc) ? 0 : 1 }; } })` })).result;
+  const MUTE = 'This video has no sound here';
+  const line = (words) => js(DESKTOP ? `${BAR}.includes(${JSON.stringify(words === MUTE ? 'video has no sound here' : 'no sound in video: audio')})` : `[...document.querySelectorAll('[data-fullscreen-player] p')].some((p) => p.offsetParent && p.textContent === ${JSON.stringify(words)})`);
+  await openShow(HEAVY, { seed: { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln' } });
+  const t0 = Date.now();
+  await tapRow(28);
+  t.ok('it starts with the picture', await untilPlays(VI, 'silent.mp4'), await log());
+  await seek(100);
+  t.ok('…the MP3 takes over by itself', (await seconds(async () => (await plays(AU)) === 'full.mp3', 8000)) !== null && (await untilSounds(AU, 6000)), await log());
+  t.ok('…at the same place', Math.abs((await at(AU)) - 102) < 6, `${await at(AU)}`);
+  t.ok('…the small player says why', await js(`/no sound in video: audio/.test(${BAR})`), await js(BAR));
+  await shot('silent-mini');
+  t.equal('…the switch says Audio', await switchSays(), 'Audio');
+  t.ok('…with one line that says why', await line(`${MUTE}: playing the audio`));
+  await shot('silent-full');
+  await wait(Math.max(0, 12000 - (Date.now() - t0)));
+  const sats = await paidSats(), wall = (Date.now() - t0) / 1000;
+  t.ok('…streamed sats: some, and never more than the clock (10 a second)', sats > 30 && sats <= (wall + 4) * 10, `${sats} sats in ${wall} s`);
+  await choose('Video');
+  t.ok('a press on Video: the picture', await untilPlays(VI, 'silent.mp4'), await log());
+  await wait(5000);
+  t.equal('…and it stays', [await pics(), await switchSays()], ['video', 'Video']);
+  t.ok('…with a line that it has no sound', await line(MUTE));
+  await shot('silent-asked');
+  await tapRow(46);
+  t.ok('a video with a sound track: the picture stays', (await seconds(async () => (await at(VI)) > 4, 15000)) !== null && (await pics()) === 'video', await log());
+  t.equal('…and nothing says otherwise', await js(`/no sound/.test(${BAR})`), false);
+  await tapRow(42);
+  t.ok('another item with no sound track', (await seconds(async () => (await nowK()) === 42 && (await plays(AU)) === 'full.mp3', 15000)) !== null, await log());
+  await tapRow(46); await untilPlays(VI, 'heavy.mp4');
+  asked = [];
+  await tapRow(42);
+  t.ok('…starts with the MP3 when it comes back', await untilPlays(AU, 'full.mp3') && !asked.some((a) => a.startsWith('silent.mp4')), asked.join());
+  await openShow(PAIRS);
+  await tapRow(22);
+  t.ok('its MP3 is gone from the host: the picture stays, and the line says it', await untilPlays(VI, 'silent.mp4') && (await seconds(() => js(`/video has no sound here/.test(${BAR})`), 6000)) !== null && (await pics()) === 'video', await log());
+  await openShow(SHOW);
+  await tapRow(0);
+  t.ok('no audio file at all: the picture stays, and the line says it', await untilPlays(VI, 'long.mp4') && (await seconds(() => js(`/video has no sound here/.test(${BAR})`), 6000)) !== null && (await pics()) === 'video', await log());
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+}
+
 t.equal('no exception in the page', pageErrors.filter((e) => !/AbortError|NotAllowedError/.test(e)), []);
 host.close();
 console.log(t.fails ? `\n${t.fails} main-video browser check(s) FAILED.` : `\nAll ${t.count} main-video browser checks passed.`);
