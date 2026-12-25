@@ -67,12 +67,16 @@ ff('-f', 'lavfi', '-i', `sine=frequency=330:duration=${MP3_SEC}`, '-b:a', '48k',
 // 2 Mbit/s: noise does not pack.
 ff('-f', 'lavfi', '-i', "testsrc=size=320x180:rate=10:duration=120,noise=alls=40:allf=t", '-f', 'lavfi', '-i', 'sine=frequency=440:duration=120', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '2M', '-minrate', '2M', '-maxrate', '2M', '-bufsize', '1M',
   '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart', join(dir, 'heavy.mp4'));
-const FILES = Object.fromEntries(['heavy.mp4', 'long.mp4', 'short.mp4', 'square.mp4', 'sound.mp4', 'short.mp3', 'long.mp3', 'silent.mp4', 'full.mp3'].map((n) => [n, readFileSync(join(dir, n))]));
+ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=40', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=40', ...X264.filter((x) => !/movflags|faststart/.test(x)),
+  '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_flags', 'single_file', '-hls_segment_filename', join(dir, 'extra.m4s'), join(dir, 'extra.m3u8'));
+const FILES = Object.fromEntries(['extra.m3u8', 'extra.m4s', 'heavy.mp4', 'long.mp4', 'short.mp4', 'square.mp4', 'sound.mp4', 'short.mp3', 'long.mp3', 'silent.mp4', 'full.mp3'].map((n) => [n, readFileSync(join(dir, n))]));
 FILES['broken.mp4'] = Buffer.from('this is not a video '.repeat(4000));
 rmSync(dir, { recursive: true, force: true });
 const COVER = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#0a7"/><circle cx="5" cy="5" r="3" fill="#fc0"/></svg>');
 
 let up = true;
+/** Our server says nothing about a file. */
+let probeDown = false;
 /** Answers for item `lateK` wait here until `letGo()`: a file whose first byte is late. */
 let late = null;
 let lateK = '6';
@@ -94,7 +98,7 @@ const host = createServer((req, res) => {
     const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
     const from = m ? Number(m[1]) : 0;
     const to = m && m[2] ? Math.min(Number(m[2]), body.length - 1) : body.length - 1;
-    res.writeHead(m ? 206 : 200, { ...cors, 'content-type': u.pathname.endsWith('.mp3') ? 'audio/mpeg' : 'video/mp4', 'accept-ranges': 'bytes', 'content-length': to - from + 1,
+    res.writeHead(m ? 206 : 200, { ...cors, 'content-type': u.pathname.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : u.pathname.endsWith('.mp3') ? 'audio/mpeg' : 'video/mp4', 'accept-ranges': 'bytes', 'content-length': to - from + 1,
       ...(m ? { 'content-range': `bytes ${from}-${to}/${body.length}` } : {}) });
     res.end(body.subarray(from, to + 1));
   };
@@ -124,6 +128,7 @@ const EPISODES = [
   item(SHOW, 3, 'square.mp4', 60), item(SHOW, 4, 'sound.mp4', 60), item(SHOW, 5, 'broken.mp4', 60), item(SHOW, 6, 'long.mp4', 240),
   item(SHOW, 7, 'long.mp4', 240, { alternateEnclosures: [{ type: 'application/x-mpegURL', title: 'HLS', source: `${HOST}/gone.m3u8`, height: 720 }] }),
   item(SHOW, 8, 'long.mp3', 240, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/sound.mp4?k=8&video`, height: 180 }] }),
+  item(SHOW, 9, 'long.mp3', 240, { alternateEnclosures: [{ type: 'application/x-mpegURL', title: 'HLS', source: `${HOST}/extra.m3u8?k=9`, height: 180 }] }),
 ];
 const TRACKS = [item(ALBUM, 10, 'short.mp3', SHORT_SEC), item(ALBUM, 11, 'short.mp4', SHORT_SEC), item(ALBUM, 12, 'short.mp3', SHORT_SEC), item(ALBUM, 13, 'long.mp4', 240)];
 
@@ -169,7 +174,7 @@ on(async (m) => {
     const answers = {
       '/api/by-guid': { podcast },
       '/api/feed': { podcast, episodes },
-      '/api/audio-probe': { status: /\/gone\./.test(u.searchParams.get('url') ?? '') ? 404 : 206 },
+      '/api/audio-probe': { status: probeDown ? null : /\/gone\./.test(u.searchParams.get('url') ?? '') ? 404 : 206 },
       '/api/value-splits': { splits: [] },
       '/api/item-value': { read: true, value, alternateEnclosures: [...LATE, LATE29, LATE47].find((e) => q.includes(e.guid))?.alternateEnclosures },
       '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
@@ -982,6 +987,24 @@ if (section(17, 'Stops again and again; and what is not slowness')) {
   t.ok('…the signal is back: the picture goes on', (await seconds(async () => (await at(VI)) > 1, 40000)) !== null && (await pics()) === 'video', await log());
 }
 
+/** Item 28's VIDEO is on the device, as from before its MP3 was taken. */
+const keepVideo28 = () => js(`(async () => {
+    const url = '${HOST}/silent.mp4?k=28', bytes = await (await fetch(url)).arrayBuffer();
+    const db = await new Promise((ok, no) => { const q = indexedDB.open('BmbDownloadsDB'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+    const tx = db.transaction('downloads', 'readwrite');
+    tx.objectStore('downloads').put({ key: url, enclosureUrl: url, enclosureType: 'video/mp4', sizeBytes: bytes.byteLength, createdAt: 28, itemGuid: ${JSON.stringify(HEAVY_ITEMS.find((e) => e.title === 'Video item 28').guid)},
+      feedGuid: '${HEAVY.podcastGuid}', feedId: ${HEAVY.id}, episodeId: 99328, title: 'Video item 28', feedTitle: '${HEAVY.title}', duration: 240, feedMedium: 'podcast' });
+    await new Promise((ok) => { tx.oncomplete = ok; }); db.close();
+    await (await caches.open('bmb-downloads-v1')).put(url, new Response(bytes, { headers: { 'content-type': 'video/mp4' } }));
+  })()`);
+const dropVideo28 = () => js(`(async () => {
+  const url = '${HOST}/silent.mp4?k=28';
+  const db = await new Promise((ok, no) => { const q = indexedDB.open('BmbDownloadsDB'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+  const tx = db.transaction('downloads', 'readwrite'); tx.objectStore('downloads').delete(url);
+  await new Promise((ok) => { tx.oncomplete = ok; }); db.close();
+  await (await caches.open('bmb-downloads-v1')).delete(url);
+})()`);
+
 // ---------------------------------------------------------------------------
 if (section(18, 'The data saver of the browser')) {
   const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'connection', { configurable: true, value: { saveData: true, addEventListener() {}, removeEventListener() {} } })` })).result;
@@ -1004,21 +1027,14 @@ if (section(18, 'The data saver of the browser')) {
   await tapRow(0);
   t.ok('a video with no audio file: the picture', await untilPlays(VI, 'long.mp4'), await log());
   console.log('   the video itself is on the device, from before its MP3 was taken');
-  await js(`(async () => {
-    const url = '${HOST}/silent.mp4?k=28', bytes = await (await fetch(url)).arrayBuffer();
-    const db = await new Promise((ok, no) => { const q = indexedDB.open('BmbDownloadsDB'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
-    const tx = db.transaction('downloads', 'readwrite');
-    tx.objectStore('downloads').put({ key: url, enclosureUrl: url, enclosureType: 'video/mp4', sizeBytes: bytes.byteLength, createdAt: 28, itemGuid: ${JSON.stringify(HEAVY_ITEMS.find((e) => e.title === 'Video item 28').guid)},
-      feedGuid: '${HEAVY.podcastGuid}', feedId: ${HEAVY.id}, episodeId: 99328, title: 'Video item 28', feedTitle: '${HEAVY.title}', duration: 240, feedMedium: 'podcast' });
-    await new Promise((ok) => { tx.oncomplete = ok; }); db.close();
-    await (await caches.open('bmb-downloads-v1')).put(url, new Response(bytes, { headers: { 'content-type': 'video/mp4' } }));
-  })()`);
+  await keepVideo28();
   await openShow(HEAVY);
   await tapRow(28);
   t.ok('it starts with its picture, from the device', await untilPlays(VI, 'blob') && (await which()) === 'video', await log());
   t.equal('…with no line', await js(NOTE(SAVER)), false);
   await tapRow(40);
   t.ok('…and an item with no copy starts with the MP3', await untilPlays(AU, 'full.mp3') && (await nowK()) === 40, await log());
+  await dropVideo28();
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
 }
 
@@ -1046,6 +1062,82 @@ if (section(19, 'A YouTube page as the "video" of an audio episode')) {
   t.ok('a YouTube page as the main file: a download takes the MP3 that the feed names', await until(`/✓ downloaded/.test(${ROW(47)}?.textContent ?? '')`, 20000) && asked.includes('full.mp3?47'), asked.join());
   await tapRow(47);
   t.ok('…and ▶ plays it', await untilPlays(AU, 'blob') && (await nowK()) === 47, await log());
+}
+
+// ---------------------------------------------------------------------------
+if (section(20, 'A video whose sound the browser cannot play')) {
+  // What an iPhone says of an MP4 with MP3 sound: no audio track. Chrome has no such list.
+  const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(HTMLMediaElement.prototype, 'audioTracks', { configurable: true, get() {
+    return { length: /blob:|m3u8|silent\\.mp4|long\\.mp4\\?k=0/.test(this.currentSrc) ? 0 : 1 }; } })` })).result;
+  const MUTE = 'This video has no sound here';
+  const line = (words) => js(DESKTOP ? `${words === MUTE ? '/no video sound(?!:)/' : '/no video sound: audio/'}.test(${BAR})` : `[...document.querySelectorAll('[data-fullscreen-player] p')].some((p) => p.offsetParent && p.textContent === ${JSON.stringify(words)})`);
+  await openShow(HEAVY, { seed: { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln' } });
+  const t0 = Date.now();
+  await tapRow(28);
+  t.ok('it starts with the picture', await untilPlays(VI, 'silent.mp4'), await log());
+  await seek(100);
+  t.ok('…the MP3 takes over by itself', (await seconds(async () => (await plays(AU)) === 'full.mp3', 8000)) !== null && (await untilSounds(AU, 6000)), await log());
+  t.ok('…at the same place', Math.abs((await at(AU)) - 102) < 6, `${await at(AU)}`);
+  t.ok('…the small player says why', await js(`/no video sound: audio/.test(${BAR})`), await js(BAR));
+  const cut = (words) => js(`(() => { const all = [...document.querySelectorAll('${MINI_BAR} *')].filter((x) => x.textContent.includes('${words}'));
+    return all.length ? all.filter((x) => getComputedStyle(x).textOverflow === 'ellipsis' && x.scrollWidth > x.clientWidth).length : 'not there'; })()`);
+  t.equal('…and nothing of it is cut', await cut('no video sound: audio'), 0);
+  await shot('silent-mini');
+  t.equal('…the switch says Audio', await switchSays(), 'Audio');
+  t.ok('…with one line that says why', await line(`${MUTE}: playing the audio`));
+  await shot('silent-full');
+  await wait(Math.max(0, 21000 - (Date.now() - t0)));
+  const sats = await paidSats(), wall = (Date.now() - t0) / 1000;
+  t.ok('…streamed sats: some, and never more than the clock (10 a second)', sats > 30 && sats <= (wall + 4) * 10, `${sats} sats in ${wall} s`);
+  await choose('Video');
+  t.ok('a press on Video: the picture', await untilPlays(VI, 'silent.mp4'), await log());
+  await wait(5000);
+  t.equal('…and it stays', [await pics(), await switchSays()], ['video', 'Video']);
+  t.ok('…with a line that it has no sound', await line(MUTE));
+  await shot('silent-asked');
+  await tapRow(46);
+  t.ok('a video with a sound track: the picture stays', (await seconds(async () => (await at(VI)) > 4, 15000)) !== null && (await pics()) === 'video', await log());
+  t.equal('…and nothing says otherwise', await js(`/no (video )?sound/.test(${BAR})`), false);
+  await tapRow(42);
+  t.ok('another item with no sound track', (await seconds(async () => (await nowK()) === 42 && (await plays(AU)) === 'full.mp3', 15000)) !== null, await log());
+  await tapRow(46); await untilPlays(VI, 'heavy.mp4');
+  asked = [];
+  await tapRow(42);
+  t.ok('…starts with the MP3 when it comes back', await untilPlays(AU, 'full.mp3') && !asked.some((a) => a.startsWith('silent.mp4')), asked.join());
+  await openShow(PAIRS);
+  await tapRow(22);
+  t.ok('its MP3 is gone from the host: the picture stays, and the line says it', await untilPlays(VI, 'silent.mp4') && (await seconds(() => js(`/no video sound(?!:)/.test(${BAR})`), 6000)) !== null && (await pics()) === 'video', await log());
+  await openShow(SHOW);
+  await tapRow(0);
+  t.ok('no audio file at all: the picture stays, and the line says it', await untilPlays(VI, 'long.mp4') && (await seconds(() => js(`/no video sound(?!:)/.test(${BAR})`), 6000)) !== null && (await pics()) === 'video', await log());
+  await tapRow(9); await untilPlays(AU, 'long.mp3');
+  await choose('Video');
+  t.ok('an HLS stream, whose track list says nothing: it plays on', (await seconds(async () => (await nowK()) === 9 && (await at(VI)) > 5, 15000)) !== null, await log());
+  t.equal('…with no line', await js(`/no (video )?sound/.test(${BAR})`), false);
+  console.log('   our server does not answer at first');
+  await openShow(HEAVY, { seed: { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln' } });
+  probeDown = true;
+  await tapRow(28);
+  t.ok('the picture stays, and the line says that it has no sound', await untilPlays(VI, 'silent.mp4') && (await seconds(() => js(`/no video sound(?!:)/.test(${BAR})`), 6000)) !== null, await js(BAR));
+  t.equal('…and nothing of it is cut', await cut('no video sound'), 0);
+  await shot('silent-mute-mini');
+  probeDown = false;
+  t.ok('…the server answers: the MP3', (await seconds(async () => (await plays(AU)) === 'full.mp3', 16000)) !== null, await log());
+  console.log('   the video itself is on the device');
+  await keepVideo28();
+  await openShow(HEAVY);
+  await tapRow(28);
+  t.ok('its copy has no sound here either: the MP3, from the network', await untilPlays(VI, 'blob') && (await seconds(async () => (await plays(AU)) === 'full.mp3', 8000)) !== null && (await untilSounds(AU, 6000)), await log());
+  await tapRow(40); await untilPlays(AU, 'full.mp3');
+  probeDown = true;
+  await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await tapRow(28);
+  t.ok('with no network: the picture of the copy, and the line', await untilPlays(VI, 'blob') && (await seconds(() => js(`/no video sound(?!:)/.test(${BAR})`), 6000)) !== null, `${await js(BAR)} ${await log()}`);
+  probeDown = false;
+  await net(0);
+  t.ok('…the network is back: the MP3', (await seconds(async () => (await plays(AU)) === 'full.mp3', 16000)) !== null, await log());
+  await dropVideo28();
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
 }
 
 t.equal('no exception in the page', pageErrors.filter((e) => !/AbortError|NotAllowedError/.test(e)), []);

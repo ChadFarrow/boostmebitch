@@ -690,7 +690,8 @@ export function FullscreenPlayer({
       or a failing live stream reads as a silent black box (the mini-bar's tiny
       error line is hidden behind this overlay). */
   audioErr: string | null;
-  /** Why the sound plays and not the picture, when the listener did not choose that. */
+  /** Why the sound plays and not the picture, when the listener did not choose that; or that
+   *  the picture has no sound in this browser. */
   soundNote?: string;
   /** The player waits for a lost signal. Said IN PLACE of the show's title, as the
    *  mini-bar says it: a line of its own would come out of the cover's height. */

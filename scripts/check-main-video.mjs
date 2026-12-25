@@ -191,7 +191,7 @@ console.log('\n6. One rule, by source');
 const store = readFileSync('lib/store.ts', 'utf8');
 const literal = store.split('\n').filter((l) => /videoMode:\s*(true|false)/.test(l));
 t.equal('the store never turns the picture on by itself', literal.filter((l) => /true/.test(l)), []);
-t.equal('…and turns it off in three places: nothing in the player, too slow, data saver', literal.length, 3);
+t.equal('…and turns it off in four places: nothing in the player, too slow, no sound here, data saver', literal.length, 4);
 // Each object that puts an ITEM in `current` (not a spread of the one there) is cut out at
 // its own closing brace, and must hold a start value of its own.
 const sites = [...store.matchAll(/^( +)current: \{ episode(?!: Episode).*$/gm)].map((m) => {
