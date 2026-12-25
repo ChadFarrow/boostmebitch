@@ -255,7 +255,7 @@ const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
  *  to the chapter and the show. */
 const SOUND_NOTES = {
   silent: { mini: 'no video sound: audio', full: 'This video has no sound here: playing the audio' },
-  mute: { mini: 'video has no sound', full: 'This video has no sound here' },
+  mute: { mini: 'no video sound', full: 'This video has no sound here' },
   slow: { mini: 'video too slow: audio', full: 'Video was too slow: playing the audio' },
   saver: { mini: 'data saver: audio', full: 'Data saver is on: playing the audio' },
   failed: { mini: "video didn't load", full: "Video didn't load: playing the downloaded audio" },

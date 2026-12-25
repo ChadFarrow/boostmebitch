@@ -49,6 +49,7 @@ export function useSilentVideo(args: Args) {
     let played = 0;
     let live = true;
     let asking = false;
+    let said = '';
     const timer = setInterval(async () => {
       const el = a.current.media() as (HTMLVideoElement & { audioTracks?: { length: number } }) | null;
       if (!el || asking || el.readyState < 2 || el.seeking) return;
@@ -65,7 +66,9 @@ export function useSilentVideo(args: Args) {
       asking = false;
       if (!live) return;
       const toSound = answer !== 'none' && answer !== 'gone' && !shownElsewhere(el);
-      logPlayback('video.mute', { ans: answer, to: toSound ? 1 : 0 });
+      // Once per answer: the log keeps 150 lines, and this comes again every AGAIN_SEC.
+      if (said !== `${answer} ${toSound}`) logPlayback('video.mute', { ans: answer, to: toSound ? 1 : 0 });
+      said = `${answer} ${toSound}`;
       if (toSound || !file) clearInterval(timer);
       played = PLAYED_SEC - AGAIN_SEC;
       a.current.onSilent(toSound);
