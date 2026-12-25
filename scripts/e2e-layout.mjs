@@ -882,9 +882,13 @@ if (runs(8)) {
     t.equal('Following offline: the artist, the album, and that there is no connection',
       await until(`location.pathname === '/music/for-you' && !!document.querySelector('[data-artist-strip="1"]')
         && document.querySelectorAll('[data-following-group] li').length === 1 && ${mainHas('/No connection\\./')}`, 15000), true);
+    const born = await js('performance.timeOrigin');
     await js(`document.querySelector('[data-artist-strip] li a')?.click(); true`);
-    t.equal('...a press on the artist opens their page, which says the albums did not load',
-      await until(`location.pathname === '/music/artist' && location.search.startsWith('?feed=') && ${mainHas('/Could not load the albums\\./')}`, 15000), true);
+    // The router has no copy of that page here, so it loads the document at the
+    // bare path. (`/api/publisher` is still answered: the harness does that.)
+    t.equal('...a press on the artist opens THEIR page, by a page load',
+      await until(`location.pathname === '/music/artist' && location.search.startsWith('?feed=')
+        && document.querySelector('h1')?.textContent === ${JSON.stringify(PUB.title)}`, 15000) && await js('performance.timeOrigin') !== born, true);
     await js(`[...document.querySelectorAll('a')].find((e) => /back to following/.test(e.textContent))?.click(); true`);
     t.equal('...and back returns to Following', await until(`location.pathname === '/music/for-you' && !!document.querySelector('[data-artist-strip="1"]')`, 15000), true);
     await send('Page.navigate', { url: `${OFFLINE_APP}/music/artists` });

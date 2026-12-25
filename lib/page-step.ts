@@ -33,8 +33,9 @@ export function artistHref(feedUrl: string): string {
  *   which is prefetched once, and the arriving page writes its own query in. A
  *   document load instead would stop the music. With no prefetched copy the
  *   router does load the document, at the BARE path, so the step is kept for
- *   the tab (`storage.pageStep`), not in a module variable: that said "This
- *   link names no artist" on a page opened offline (`e2e:layout` section 8).
+ *   the tab (`storage.pageStep`), not only in a module variable: a page opened
+ *   offline could then only say "This link names no artist" (`e2e:layout`
+ *   section 8).
  *
  * The href stays real, so a new tab, a copied link and a reload work.
  */
