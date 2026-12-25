@@ -6701,7 +6701,7 @@ export function speedShowKey(
  * background-playback restriction and an `<audio>` none, so a show on the
  * `<video>` stops on an app switch or a screen lock while the same show on the
  * `<audio>` plays on. `<Player>` hands a playing `<video>` to the audio route
- * on hide only where this is true: a desktop tab and Android keep a hidden
+ * on hide here and on Android (`hiddenVideoStops`, below): a desktop tab keeps a hidden
  * `<video>` playing, and a hand-off there would only add two gaps. iPadOS
  * reports a Mac user agent, so a Mac with touch points counts too.
  */
@@ -6734,29 +6734,66 @@ export function canPlayNativeHlsAudio(): boolean {
   return nativeHlsAudio;
 }
 
+/**
+ * Is a hidden `<video>` stopped here: iOS and iPadOS (`backgroundPausesVideo`), and
+ * Android, where Chromium suspends a hidden `<video>` with sound until the listener
+ * starts it from the notification (docs/ui.md, "Start depth and the rebuffer hold").
+ * `<Player>` moves the item to the `<audio>` there when the app leaves the screen, and
+ * starts nothing on a hidden `<video>`. Not a desktop browser: it plays on.
+ */
+export function hiddenVideoStops(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return backgroundPausesVideo() || /\bAndroid\b/.test(navigator.userAgent ?? '');
+}
+
+/**
+ * A page of YouTube, by exact host or a subdomain of it. Podhome writes such links into
+ * `<podcast:alternateEnclosure type="video/mp4">`: of 40,700 random feeds (December 2026) 878
+ * used the tag, and 221 of those had no other video. It is a web page, and no element plays it.
+ */
+export function isYoutubePage(url: string | null | undefined): boolean {
+  try {
+    return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)\.?$/i.test(new URL(url ?? '').hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is this file a video? A page of YouTube is not, whatever its type says. An `audio/…` or `video/…` type decides; with no type, or an
+ * unhelpful one, the file name does. `isVideoEnclosure` (lib/downloads/download-rules.ts)
+ * is the same rule in a file that may import nothing: `check:mainvideo` holds the two
+ * together, but for YouTube: there "a video" only keeps a row out of a playlist's download. An HLS manifest is not answered here (`isHlsUrl`).
+ */
+export function isVideoFile(url: string | null | undefined, type?: string | null): boolean {
+  if (isYoutubePage(url)) return false;
+  const t = (type ?? '').trim().toLowerCase();
+  if (t.startsWith('audio/')) return false;
+  if (t.startsWith('video/')) return true;
+  if (!url) return false;
+  try {
+    return /\.(mp4|m4v|mov|webm|mkv|ogv)$/i.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 // Whether an alternate enclosure is a video rendition. Covers progressive video
 // (`video/mp4`, `video/webm`), HLS delivered with an mpegurl content type
 // (`application/x-mpegurl` / `application/vnd.apple.mpegurl` — Fountain uses this
 // for some video feeds), and an untyped `.m3u8` source. Excludes anything
 // explicitly tagged `audio/…`.
 function isVideoAlternate(a: AlternateEnclosure): boolean {
-  if (!a.source) return false;
-  const t = a.type?.toLowerCase() ?? '';
-  if (t.startsWith('audio/')) return false;
-  if (t.startsWith('video/') || t.includes('mpegurl')) return true;
-  // No (or an unhelpful) type — infer from the source URL: an HLS playlist or a
-  // known video container extension. Guards feeds that under-tag their <source>.
-  if (!t.startsWith('image/') && !t.startsWith('text/')) {
-    return isHlsUrl(a.source) || /\.(mp4|m4v|mov|webm|mkv|ogv)(\?|#|$)/i.test(a.source);
-  }
-  return false;
+  if (!a.source || isYoutubePage(a.source)) return false;
+  const t = a.type?.trim().toLowerCase() ?? '';
+  if (/^(audio|image|text)\//.test(t)) return false;
+  return t.includes('mpegurl') || isHlsUrl(a.source) || isVideoFile(a.source, t);
 }
 
 // The best video <podcast:alternateEnclosure> for an episode, or undefined when
 // there's no video rendition. Prefers the publisher's `default`, then the
-// highest-resolution variant, then the first listed. Drives the "Video" toggle
-// in the player — a video rendition plays through the shared <video> element the
-// HLS path already uses (progressive video plays natively; HLS via hls.js).
+// highest-resolution variant, then the first listed. Half of `episodeVideo`
+// below, which is what everybody else asks.
 export function pickVideoAlternate(ep: Pick<Episode, 'alternateEnclosures'>): AlternateEnclosure | undefined {
   const videos = ep.alternateEnclosures?.filter(isVideoAlternate);
   if (!videos?.length) return undefined;
@@ -6764,6 +6801,108 @@ export function pickVideoAlternate(ep: Pick<Episode, 'alternateEnclosures'>): Al
     videos.find((a) => a.default) ??
     [...videos].sort((a, b) => (b.height ?? 0) - (a.height ?? 0))[0]
   );
+}
+
+/**
+ * Is the MAIN file of this episode a video? Such an item starts with the picture (Chad,
+ * 2026-12-24: "If that's video first should we show video first?"); an audio episode
+ * with an extra video still starts with the sound. Never an HLS enclosure or a live item:
+ * `<Player>` routes those by itself (`hlsOnAudio`).
+ */
+export function mainFileIsVideo(ep: Pick<Episode, 'enclosureUrl' | 'enclosureType' | 'liveStatus'>): boolean {
+  if (ep.liveStatus === 'live' || ep.liveStatus === 'pending') return false;
+  return !isHlsUrl(ep.enclosureUrl) && isVideoFile(ep.enclosureUrl, ep.enclosureType);
+}
+
+/**
+ * THE video of an episode, or undefined: a video `<podcast:alternateEnclosure>`, else the
+ * main file when that is a video (which also goes before an HLS alternate). The one answer behind the 🎧 Audio | 📺 Video switch,
+ * the room a surface keeps for it, and what `<Player>` puts on the `<video>`. The app
+ * read the alternates alone until 2026-12-24, so a feed whose one file is an mp4 played
+ * as sound with no switch (HeyCitizen, "It's Christmastime Again! (video)").
+ */
+export function episodeVideo(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+): AlternateEnclosure | undefined {
+  const alt = pickVideoAlternate(ep);
+  if (!mainFileIsVideo(ep)) return alt;
+  // Not an HLS alternate over a main file that is a video: this item starts with its
+  // picture, and only a FILE can come from a download, or fall back to its sound.
+  if (alt && !isHlsUrl(alt.source) && !/mpegurl/i.test(alt.type ?? '')) return alt;
+  return { source: ep.enclosureUrl, type: ep.enclosureType };
+}
+
+/** Above this a file is lossless or nearly so: many times the data, no gain on a phone. */
+const SOUND_BITRATE_MAX = 320_000;
+
+let soundTypes: Map<string, boolean> | null = null;
+/** Does this browser say it can play this `audio/…` type? Asked once per type. */
+function canPlaySound(type: string): boolean {
+  if (typeof document === 'undefined') return true;
+  soundTypes ??= new Map();
+  let can = soundTypes.get(type);
+  if (can === undefined) {
+    if (soundTypes.size >= 50) soundTypes.clear(); // the feed writes the type
+    can = document.createElement('audio').canPlayType(type) !== '';
+    soundTypes.set(type, can);
+  }
+  return can;
+}
+
+/**
+ * The alternates that are the episode's SOUND as a file. A stated `audio/…` type only: an
+ * unknown type is no promise of sound, and an HLS manifest (`audio/mpegurl` is one) is a
+ * stream. http(s) only, because the tag also lists ipfs and torrents. Not another `rel`:
+ * the tag's proposal gives it to other content, such as "Behind the Scenes".
+ */
+export function soundAlternates(alternates: readonly AlternateEnclosure[] | undefined): AlternateEnclosure[] {
+  return (alternates ?? []).filter((a) => {
+    const type = a.type?.trim().toLowerCase() ?? '';
+    const rel = a.rel?.trim().toLowerCase();
+    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source) && !isYoutubePage(a.source)
+      && /^https?:\/\//i.test(a.source) && (!rel || rel === 'default');
+  });
+}
+
+/** Is the main file one whose SOUND may be another file: a video, or a page of YouTube? */
+export function soundMayDiffer(ep: Pick<Episode, 'enclosureUrl' | 'enclosureType' | 'liveStatus'>): boolean {
+  return mainFileIsVideo(ep) || isYoutubePage(ep.enclosureUrl);
+}
+
+/**
+ * THE file an episode plays, and downloads, as SOUND. Its main file, but for an item whose
+ * main file is a VIDEO (`mainFileIsVideo`): there an audio `<podcast:alternateEnclosure>`,
+ * when the feed has one that this browser plays. Homegrown Hits 164 (Chad, 2026-12-24:
+ * "I'm not getting any audio playback on this"): a 7.5 GB mp4 whose sound track is silent
+ * for 4:20, beside a 235 MB MP3 with sound from 0:00.
+ *
+ * Of several: the publisher's `default`; else the highest stated bitrate up to 320 kbit/s,
+ * because feeds add a "low bandwidth" file for bad lines and a lossless one for archives,
+ * and neither is what a listener means by Audio; else the first listed. An https file
+ * before any http one, which this https page can be refused (`feedEnclosure` too).
+ *
+ * `gone` holds files this tab knows are dead (`goneFiles`): the next one is taken, and at
+ * the end the main file, whose own sound is better than none.
+ */
+export function episodeSound(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'enclosureLength' | 'liveStatus'>,
+  gone?: ReadonlySet<string>,
+  canPlay: (type: string) => boolean = canPlaySound,
+): AlternateEnclosure {
+  const main = { source: ep.enclosureUrl, type: ep.enclosureType, length: ep.enclosureLength };
+  if (!ep.alternateEnclosures?.length || !soundMayDiffer(ep)) return main;
+  const files = soundAlternates(ep.alternateEnclosures).filter((a) => !gone?.has(a.source) && canPlay(a.type!));
+  const rank = (a: AlternateEnclosure) => (!a.bitrate ? 0 : a.bitrate > SOUND_BITRATE_MAX ? -1 : a.bitrate);
+  const best = (list: AlternateEnclosure[]) => list.find((a) => a.default) ?? [...list].sort((a, b) => rank(b) - rank(a))[0];
+  return best(files.filter((a) => /^https:/i.test(a.source))) ?? best(files) ?? main;
+}
+
+/** Is every file of this episode dead? A dead video with a live audio file still plays. */
+export function episodeIsGone(
+  gone: ReadonlySet<string>,
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+): boolean {
+  return gone.has(ep.enclosureUrl) && episodeSound(ep, gone).source === ep.enclosureUrl;
 }
 
 // Picture-in-Picture across the two web APIs: the standard `requestPictureInPicture`

@@ -8,6 +8,10 @@ const SEEK_EVENTS = ['loadedmetadata', 'canplay', 'play', 'playing'] as const;
 const LANDED_SEC = 2;
 /** `HTMLMediaElement.HAVE_METADATA`: below it a seek has no timeline to land on. */
 const HAVE_METADATA = 1;
+/** A place this close to the end of the file is not a place in it: the seek would only fire
+ *  `ended`. The item then goes on this long before the end instead. */
+const END_SEC = 1;
+const BEFORE_END_SEC = 5;
 
 /**
  * The disarm function, plus `retarget`: a seek ASKED FOR while this source cannot
@@ -73,8 +77,13 @@ export type StartSeek = (() => void) & { retarget: (t: number) => boolean; targe
  * line to the playback log — the event, where the element was (`from`) and
  * where it was sent (`to`), in whole seconds — the one witness a phone-only
  * fault leaves in a bug report.
+ *
+ * **`onShorter`: this source is another FILE of the item, and can be shorter** (a video and
+ * its MP3, 12 s apart on Homegrown Hits 164). A switch in the last seconds of the longer
+ * one would seek past the end, and the item would end under the listener's press. It plays
+ * the last `BEFORE_END_SEC` instead, and the caller is told the new place.
  */
-export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | 'v'): StartSeek {
+export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | 'v', onShorter?: (t: number) => void): StartSeek {
   let landed = !(startAt > 0);
   let ours = false;
   // Whether this source has played, and whether the caller disarmed the helper.
@@ -94,6 +103,10 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     if (landed) return;
     // Paused, or no timeline yet: wait for the next event, which `play` brings.
     if (el.paused || el.readyState < HAVE_METADATA) return;
+    if (onShorter && Number.isFinite(el.duration) && startAt > el.duration - END_SEC) {
+      startAt = Math.max(0, el.duration - BEFORE_END_SEC);
+      onShorter(startAt);
+    }
     if (Math.abs(el.currentTime - startAt) < LANDED_SEC) return done();
     ours = true;
     logPlayback('seek.start', { el: tag, ev: e.type, from: Math.floor(el.currentTime || 0), to: Math.floor(startAt) });
