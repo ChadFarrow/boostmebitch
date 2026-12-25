@@ -64,8 +64,17 @@ const LATE_MESSAGE_MIN = 40;
 export const YATA_BOT = 'f6233f6479197f161e1491859993f82e09a4cc381d773c74888e123a5c78bc5c';
 export const BOOSTR_BOT = 'adab4ccd313996520304a5b1ec6c4076bc271bc6a3236702321c5811009d0649';
 
+/** The payment behind a note, stated by its app's own server: see `appReceipt`. */
+export interface AppReceipt {
+  app: string;
+  at: number;
+  /** The `i` tags of the payment request: the show, and the episode when there is one. */
+  about: string[];
+}
+
 /** The fields of a `DiscoveredNote` the decision reads. */
 export interface EchoNote {
+  receipt?: AppReceipt | null;
   id: string;
   pubkey: string;
   createdAt: number;
@@ -214,6 +223,52 @@ function ownApp(note: EchoNote): string | null {
   return tags.some((t) => t[0] === 'i' && t[2]?.startsWith('https://fountain.fm/')) ? 'fountain' : null;
 }
 
+/** The key each app signs its kind:9735 with: Fountain, this app's two sites, candr.space. */
+export const RECEIPT_KEYS: Readonly<Record<string, string>> = {
+  b866ce76be5b826695980248322b8df4c381608ffa5a5b47c4f3abe0d8f767a5: 'fountain',
+  '3820f4ff8587747530c7feafe47c1e592e3ce0fd2929b4f907e40714bd26f408': 'boostmebitch',
+  '0f49681278b9476945ab7860f2c700974f878ce9b8155ad893463336811739e8': 'boostmebuddy',
+  '15a4aa4f0344d4de714926b88c69400b46b3b7040cdb48ba39bb75b49755d4ac': 'candrspace',
+};
+
+/**
+ * The receipt among `quoted` (what a note quotes) that shows its AUTHOR paid, or null.
+ *
+ * It is what makes a match by words safe. Everything else in a kind:1 is the writer's
+ * claim, `created_at` too, so a stranger could copy a boost's message, take the bot's
+ * card off every feed and get the answers under it. The app's server signs this one, with
+ * its own clock, and it names the payer, the show and the episode. Not the amount: this
+ * app's receipt states only the part of a boost that was zapped (76 of 101 sats). The
+ * signatures are checked where events are read.
+ */
+export function appReceipt(
+  author: string,
+  quoted: readonly { kind: number; pubkey: string; created_at: number; tags: string[][] }[],
+): AppReceipt | null {
+  for (const q of quoted) {
+    const app = q.kind === 9735 ? RECEIPT_KEYS[q.pubkey] : undefined;
+    if (!app) continue;
+    try {
+      const request = JSON.parse(q.tags.find((t) => t[0] === 'description')?.[1] ?? 'null');
+      if (request?.pubkey !== author || !Array.isArray(request.tags)) continue;
+      const about = request.tags.filter((t: unknown) => Array.isArray(t) && t[0] === 'i').map((t: unknown[]) => String(t[1]));
+      return { app, at: q.created_at, about };
+    } catch { /* not a zap request */ }
+  }
+  return null;
+}
+
+/** A bot may post before the app's receipt is out: candr.space's stood 8 s behind. */
+const RECEIPT_SLACK_SEC = 15;
+
+/** Did `other`'s author boost this through `app`, by the app's own word, just before the bot's note? */
+function paidBefore(bot: EchoNote, other: EchoNote, app: string): boolean {
+  const r = other.receipt;
+  return !!r && r.app === app && r.at <= bot.createdAt + RECEIPT_SLACK_SEC && bot.createdAt - r.at <= SHOW_BOT_WINDOW_SEC
+    && shareOne(guidsOf(bot), r.about)
+    && (!bot.episodeGuids.length || bot.episodeGuids.some((g) => r.about.includes(`podcast:item:guid:${g}`)));
+}
+
 /** From this length on, a bot's message may be the START of the listener's: Boostr_Bot cuts at 500. */
 const CUT_MESSAGE_MIN = 100;
 
@@ -231,7 +286,7 @@ function holdsMessage(text: string, message: string): boolean {
 }
 
 /** Names an app gives everybody who typed none ("boostmebitch.com user"): no fact about a person. */
-const NO_NAME = /^\S+\.\S+ user$/;
+const NO_NAME = /^(?:\S+\.\S+ user|a yata listener|anonymous)$/i;
 
 /** Boostr_Bot gets some Fountain boosts with 2% on top: 420 sats are 429 there. */
 const FEE_MAX = 1.03;
@@ -243,11 +298,13 @@ const FEE_MAX = 1.03;
  * The show, the episode, the app and the time must agree, and the amount must not
  * disagree. None of these says WHO paid, and two people do send the same sats in
  * the same minute. So one more fact must: the payer's key, the message, or the
- * name in "<name> boosted N sats". A message that differs always means two boosts.
+ * name in "<name> boosted N sats". The last two are words that anybody can copy, so
+ * a listener's own note needs `paidBefore` with them. A bot's message that is not in
+ * the other note always means two boosts.
  *
  * Boostr_Bot gets no payer and no message from YATA's own site. There the episode
- * number and the exact amount are enough, for that site only: its bot posts a card
- * for every boost sent there, so a second boost keeps a card of its own.
+ * number and the exact amount are enough, but only for the card of the show's own
+ * bot: that one posts a card for every boost sent there, so a second boost has one too.
  */
 function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs: AnnouncedBoost | null): boolean {
   const gap = Math.abs(bot.createdAt - other.createdAt);
@@ -258,32 +315,34 @@ function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs:
   if (app !== (theirs ? appKey(theirs.app) : ownApp(other))) return false;
 
   const text = (theirs ? theirs.message : other.rawEvent?.content) ?? '';
-  const theirNumber = theirs ? theirs.episodeNumber : numberOf(text.match(/ for Ep\. (\d+)\n/));
-  const sameNumber = said.episodeNumber !== null && said.episodeNumber === theirNumber;
+  const sameNumber = app === 'yata' && said.episodeNumber !== null && said.episodeNumber === theirs?.episodeNumber;
   if (bot.episodeGuids.length
     ? !shareOne(bot.episodeGuids, other.episodeGuids)
-    : other.episodeGuids.length > 0 && !(app === 'yata' && sameNumber)) return false;
+    : other.episodeGuids.length > 0 && !sameNumber) return false;
 
   const sameMessage = said.message !== null && holdsMessage(text, said.message);
   if (said.message !== null && !sameMessage) return false;
+
+  const payer = theirs ? theirs.sender : other.pubkey;
+  const byKey = said.sender !== null && payer !== null;
+  if (byKey ? said.sender !== payer : !theirs && !paidBefore(bot, other, app)) return false;
 
   const figures = theirs ? theirs.sats : other.amountMsat === null ? [] : [other.amountMsat / 1000];
   const exact = figures.some((n) => said.sats.includes(n));
   const close = sameMessage && figures.some((n) => said.sats.some((s) => s >= n && s <= Math.ceil(n * FEE_MAX)));
   if (figures.length && !exact && !close) return false;
 
-  const payer = theirs ? theirs.sender : other.pubkey;
   if (late) {
-    return exact && sameMessage && said.message!.length >= LATE_MESSAGE_MIN
-      && bot.episodeGuids.length > 0 && said.sender === payer;
+    return byKey && exact && sameMessage && said.message!.length >= LATE_MESSAGE_MIN && bot.episodeGuids.length > 0;
   }
-  if (said.sender && payer) return said.sender === payer;
+  // An amount that is not known yet does not disagree, but a free comment has none at all.
   if (sameMessage) return true;
+  if (byKey) return exact;
   const { name } = said;
   const sameName = !!name && !NO_NAME.test(name) && (theirs
     ? theirs.name === name
     : text.split('\n').some((l) => l.startsWith(`${name} boosted `)));
-  return exact && (sameName || (bot.pubkey === BOOSTR_BOT && app === 'yata' && sameNumber));
+  return exact && (sameName || (bot.pubkey === BOOSTR_BOT && sameNumber));
 }
 
 /**
@@ -364,8 +423,10 @@ export function boostEchoIds(notes: readonly EchoNote[]): Set<string> {
 
 /**
  * `notes` without the announcements `boostEchoes` names, order kept. The answers
- * under a hidden one move to the note that stays, oldest first: they are about the
- * same boost, and with the card gone nothing else on the page would lead to them.
+ * under a hidden card of the two bots above move to the note that stays, oldest first:
+ * they are about the same boost, and with the card gone nothing else on the page would
+ * lead to them. For another bot they go with the card, as ever: anybody can write free
+ * text with a listener's key in `sender`, and answers to that are not about the boost.
  *
  * Each moved answer carries `movedFrom`, the note that started its thread: the hidden
  * one, or null when that is itself an answer and the root is not known. The card needs
@@ -378,7 +439,7 @@ export function dropBoostEchoes<T extends EchoNote & { replies?: T[]; movedFrom?
   const moved = new Map<string, T[]>();
   for (const n of notes) {
     const to = kept.get(n.id);
-    if (!to || !n.replies?.length) continue;
+    if (!to || !n.replies?.length || !announcedBoost(n)) continue;
     const movedFrom = n.rawEvent.tags.some((t) => t[0] === 'e') ? null : n.id;
     moved.set(to, [...(moved.get(to) ?? []), ...n.replies.map((r) => ({ ...r, movedFrom }))]);
   }

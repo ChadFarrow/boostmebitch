@@ -40,10 +40,12 @@ import { nip19 } from 'nostr-tools';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import {
-  announcedBoost, boostEchoes, boostEchoIds, dropBoostEchoes, echoSender,
-  BOOSTR_BOT, ECHO_WINDOW_SEC, LATE_WINDOW_SEC, SHOW_BOT_WINDOW_SEC, YATA_BOT,
+  announcedBoost, appReceipt, boostEchoes, boostEchoIds, dropBoostEchoes, echoSender,
+  BOOSTR_BOT, RECEIPT_KEYS, ECHO_WINDOW_SEC, LATE_WINDOW_SEC, SHOW_BOT_WINDOW_SEC, YATA_BOT,
 } from '../lib/nostr/boost-echo.ts';
 import { GROUPS, REAL } from './boost-echo-events.mjs';
+import { parseQuoteRefs } from '../lib/nostr/note-payment.ts';
+import { BRANDS } from '../lib/brand.ts';
 import { nip73GuidsFromTags } from '../lib/nostr/zap-request.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -216,6 +218,7 @@ function note(e, amountMsat) {
     createdAt: e.created_at,
     amountMsat: amountMsat !== undefined ? amountMsat : (tagAmount > 0 ? tagAmount : null),
     episodeGuids: nip73GuidsFromTags(e.tags).episodeGuids,
+    receipt: appReceipt(e.pubkey, parseQuoteRefs(e).ids.flatMap((id) => REAL.find((x) => x.id === id) ?? [])),
     rawEvent: e,
   };
 }
@@ -280,6 +283,7 @@ const later = (id, from, over) => r(id, { ...at(from, 60), ...over });
 const YATA_NOTE_2 = later('89aed7d9', '89aed7d9');
 const YATA_OWN_2 = later('4ea59135', '4ea59135');
 const STRANGER = 'a'.repeat(64);
+const SECOND = later('87e96724', '87e96724');
 const ON_THE_EDGE = r('b5171a02', at('a79abcf8', SHOW_BOT_WINDOW_SEC));
 
 // ── naive(): the obvious version ─────────────────────────────────────────────
@@ -410,13 +414,45 @@ pinned('YATA: 45 hours late with every fact the same', [r('57db077b'), r('df9786
 pinned('YATA: …late with an amount that is not known yet', [r('57db077b'), { ...r('df97869d'), amountMsat: null }], []);
 pinned('YATA: …later than the late window', [r('57db077b', at('df97869d', LATE_WINDOW_SEC + 1)), r('df97869d')], []);
 
+// A free comment by the payer, from the same app on the same episode, is no payment.
+const NO_WORDS = r('89aed7d9', said('89aed7d9', /💬 [^\n]+/, '💬 *no comment with boost*'));
+pinned('YATA: a boost with no message, and the payer’s own note with the same sats', [NO_WORDS, YATA_OWN], [NO_WORDS]);
+pinned('YATA: …but a comment of the payer, with no payment, does not take the boost’s only card',
+  [NO_WORDS, { ...YATA_OWN, amountMsat: null }], []);
+
+// A stranger copies everything that stands in a boost note, the time too. No payment by
+// the stranger is in it, so the bot’s card stays, and so does the listener’s.
+const BERLY = r('0380e737');
+const copy = (bot, own, over = {}) => r(own, { ...at(bot, 0), pubkey: STRANGER, ...over });
+const berlyCopy = (tags) => r('4ea59135', { ...at('0380e737', 0), pubkey: STRANGER,
+  content: `${announcedBoost(BERLY).message}\n\nand more`,
+  tags: [...real('0380e737').tags.filter((t) => t[0] === 'i'), ['client', 'youarethealgo.com'], ...tags] });
+pinned('a stranger copies the words of a boost that only the show bot announced', [BERLY, berlyCopy([])], []);
+pinned('…with its amount too', [BERLY, berlyCopy([['amount', '3333000']])], []);
+pinned('a stranger copies a listener’s Fountain note, and the receipt address in it, beside a bot-only card',
+  [r('f70076c5'), copy('f70076c5', 'fb8a9c6b')], []);
+pinned('…with an `amount` tag', [r('f70076c5'),
+  copy('f70076c5', 'fb8a9c6b', { tags: [...real('fb8a9c6b').tags, ['amount', '328000']] })], []);
+pinned('…and beside the real note: the listener’s is the one that stays',
+  [r('f70076c5'), copy('f70076c5', 'fb8a9c6b'), r('fb8a9c6b')], [r('f70076c5')]);
+const paidAt = (seconds, over = {}) => ({ ...copy('f70076c5', 'fb8a9c6b'), amountMsat: 328000,
+  receipt: { ...r('fb8a9c6b').receipt, at: real('f70076c5').created_at + seconds, ...over } });
+pinned('a receipt of the note’s author from before the bot’s note is the proof', [r('f70076c5'), paidAt(-5)], [r('f70076c5')]);
+pinned('…one from after it is not: the words were there to copy', [r('f70076c5'), paidAt(16)], []);
+pinned('…nor one of another app', [r('f70076c5'), paidAt(-5, { app: 'boostmebitch' })], []);
+pinned('…nor one for another episode of the show',
+  [r('f70076c5'), paidAt(-5, { about: r('fb8a9c6b').receipt.about.filter((i) => !i.includes(':item:')) })], []);
+pinned('…nor an old one', [r('f70076c5'), paidAt(-SHOW_BOT_WINDOW_SEC - 1)], []);
+pinned('Boostr_Bot: a boost from YATA’s own site waits for the show bot’s card: nothing else says who paid',
+  [r('87e96724'), r('55b3dd50')], []);
+
 pinned('Boostr_Bot: the listener’s note is not there, so the show bot’s stays and Boostr_Bot’s goes',
   [r('87e96724'), r('4671c959')], [r('87e96724')]);
 pinned('Boostr_Bot: alone it stays', [r('87e96724')], []);
 pinned('Boostr_Bot: another episode number is another boost',
   [r('87e96724', said('87e96724', '📻 Episode 23', '📻 Episode 22')), r('55b3dd50'), r('4671c959')], [r('4671c959')]);
 pinned('Boostr_Bot: a second boost with no note of its own hides nobody’s only card',
-  [r('87e96724'), later('87e96724', '87e96724'), r('55b3dd50'), r('4671c959')], [r('87e96724'), r('4671c959')]);
+  [r('87e96724'), SECOND, r('55b3dd50'), r('4671c959')], [SECOND, r('4671c959')]);
 pinned('Boostr_Bot: 429 sats beside 420 with the same words is Fountain’s 2%',
   [r('f70076c5'), r('fb8a9c6b')], [r('f70076c5')]);
 pinned('Boostr_Bot: …with other words it is another boost',
@@ -426,6 +462,10 @@ pinned('Boostr_Bot: "Test" is not in "Test 2"', [
   r('2f709286', { pubkey: STRANGER, tags: [...real('2f709286').tags.filter((t) => t[0] !== 'client'), ['client', 'Castamatic']] }),
 ], []);
 pinned('Boostr_Bot: two people, 3333 sats, one episode, 406 s apart, two apps', [r('68960c0a'), r('c67745a0')], []);
+const nobody = (id, from, to, number) => r(id, { content: real(id).content.replace(from, to).replace(/💬 [^\n]+\n/, '').replace(/(Episode |#)23/, `$1${number}`) });
+pinned('Boostr_Bot: the name for everybody who typed none says nothing about a person', [
+  nobody('87e96724', 'Boosted 100', 'A YATA Listener boosted 100', 'x'), nobody('4671c959', /👤 [^\n]+/, '👤 A YATA Listener', 'x'),
+], []);
 pinned('Boostr_Bot: a boost with no words, no payer and no name of a person stays double',
   [r('d6d7e07e'), r('22cdb1bd'), r('1aa0292f'), r('9a9eaa2f'), r('24d2ae75'), r('cbab4af8')], []);
 // Any other bot with a `sender`, on a boost to a whole show.
@@ -490,6 +530,16 @@ console.log('\nProperties:');
   if (tricky?.episodeNumber !== 6 || !tricky.message.startsWith('👤 nobody\n🎙️ #9 no title\n\n#YATA\n')) fail(`a message that looks like the form: ${JSON.stringify(tricky)}`);
   else ok('a message with the bot’s own marks in it stays a message');
 
+  const receiptOf = (own, id, over = {}) => appReceipt(real(own).pubkey, [{ ...real(id), ...over }]);
+  if (receiptOf('fb8a9c6b', '75b45cee')?.app !== 'fountain') fail('Fountain’s receipt for the listener’s own payment is not read');
+  else if (receiptOf('8ae62ee9', '75b45cee') !== null) fail('a receipt for somebody else’s payment proves something');
+  else if (receiptOf('fb8a9c6b', '75b45cee', { pubkey: STRANGER }) !== null) fail('a receipt that anybody signed proves something');
+  else if (receiptOf('fb8a9c6b', '75b45cee', { tags: [['description', '{']] }) !== null) fail('a broken receipt proves something');
+  else ok('a receipt counts only when the app’s own server signed it for a payment by the note’s author');
+  const sites = Object.values(BRANDS).map((b) => RECEIPT_KEYS[nip19.decode(b.siteNpub).data]);
+  if (JSON.stringify(sites) !== JSON.stringify(Object.values(BRANDS).map((b) => b.wireName.toLowerCase()))) fail(`the receipt keys of the two sites: ${sites}`);
+  else ok('the receipt keys of the two sites are those of lib/brand.ts');
+
   // An answer under a hidden card.
   const under = (n, ...list) => ({ ...n, replies: list.map((x) => ({ ...x, replies: [] })) });
   const answer = r('9c9fb270');
@@ -501,6 +551,9 @@ console.log('\nProperties:');
     fail(`the answers are not on the card that stays: ${JSON.stringify(card.replies.map((x) => [x.id, x.movedFrom]))}`);
   } else if (tree[1].replies.length !== 1 || 'movedFrom' in tree[0].replies[0]) fail('dropBoostEchoes changed the notes it was handed');
   else ok('an answer under a hidden card moves to the card that stays and keeps the root of its thread');
+  const msp = under(MSP, answer);
+  if (dropBoostEchoes([msp, under(QUINCY_FULL)])[0].replies.length) fail('an answer under another bot’s card moved: its text is anybody’s to write');
+  else ok('only answers under the two bots’ own form move');
   const nested = under(r('89aed7d9', { tags: [...real('89aed7d9').tags, ['e', 'b'.repeat(64), '', 'root']] }), answer);
   if (dropBoostEchoes([nested, YATA_OWN])[0].replies[0].movedFrom !== null) fail('an answer claims a hidden card that is itself an answer as its root');
   else ok('under a hidden card that is itself an answer the root is not known');
@@ -535,6 +588,10 @@ console.log('\nWiring:');
   const allowed = ['components/nostr-note-card.tsx', 'lib/nostr/boost-echo.ts', 'lib/nostr/discover.ts'];
   if (JSON.stringify(readers) !== JSON.stringify(allowed)) fail(`announcedBoost is read in ${readers}: its figures are for pairing only`);
   else ok('nothing else reads what a bot’s text says, so its figures reach no sum and no payment');
+
+  if (!/receipt: appReceipt\(e\.pubkey, parseQuoteRefs\(e\)/.test(readFileSync('lib/nostr/discover.ts', 'utf8'))
+    || !/receipt: incoming\.receipt \?\? existing\.receipt,/.test(useFeed)) fail('buildNote or richer does not keep the receipt');
+  else ok('buildNote reads the receipt and richer keeps it');
 
   // Every surface that renders <NoteCard>s from a fetched list.
   const surfaces = {

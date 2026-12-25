@@ -12,7 +12,7 @@
 // What it pins, on a phone (signed in) and on a desktop (signed out), side by side:
 //   1. Home, the show page, an episode page and a listener's page: each hidden note is not
 //      there, and each card that stays is there once.
-//   2. A boost that only the bot announced keeps its card, with "⚡ boost" and no "comment".
+//   2. A boost that only the bot announced keeps its card, also beside a stranger's copy, with "⚡ boost" and no "comment".
 //   3. The host's answer under a hidden card stands under the card that stays. On the phone
 //      an answer to it names the thread it is really in (NIP-10), read with scripts/nip10.mjs.
 //   4. The listener is muted: the show bot's card is back.
@@ -39,9 +39,16 @@ for (const e of REAL) relay.events.set(e.id, { ...e, msat: undefined });
 const sk = generateSecretKey();
 const viewer = { pk: getPublicKey(sk), npub: nip19.npubEncode(getPublicKey(sk)) };
 
+// A stranger copies the words, the time and the amount of a boost that only the bot
+// announced. The bot's card must stay (`check:echo` has every form of this).
+const BERLY = REAL.find((e) => e.id.startsWith('0380e737'));
+const COPY = finalizeEvent({ kind: 1, created_at: BERLY.created_at, content: `${/💬 (.+)/.exec(BERLY.content)[1]}\n\na copy`,
+  tags: [...BERLY.tags.filter((x) => 'ik'.includes(x[0])), ['client', 'youarethealgo.com'], ['amount', '3333000']] }, generateSecretKey());
+relay.events.set(COPY.id, COPY);
+
 const YATA = 'cb8c973f-ed99-4658-b0d8-51524529a31d';
 const byId = (id) => REAL.find((e) => e.id.startsWith(id));
-const top = REAL.filter((e) => e.kind === 1 && !e.tags.some((x) => x[0] === 'e'));
+const top = [...REAL, COPY].filter((e) => e.kind === 1 && !e.tags.some((x) => x[0] === 'e'));
 const hiddenIds = new Set(Object.values(GROUPS).flat().map((id) => byId(id).id));
 const has = (e, value) => e.tags.some((x) => x[0] === 'i' && x[1] === value);
 const EPISODE = '226550b9-6457-4a4e-9ec8-e3de21460beb'; // #6, boosted twice by one listener
