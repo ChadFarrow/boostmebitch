@@ -31,10 +31,11 @@
 //   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
 //   APP_URL=http://127.0.0.1:4010 npm run e2e:bgvideo
 //   ONLY=5,6 runs those sections; SLOW=<ms> is how late the host answers in 5 to 8; PLOG=1
-//   prints the playback log of section 5. Needs ffmpeg.
+//   prints the playback log of section 5; SHOTS=<folder> ONLY=none saves pictures of a return.
+//   Needs ffmpeg.
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, normalize } from 'node:path';
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -155,9 +156,11 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 
 // The answers of /api/* are made here: no Podcast Index key, and no real feed.
 const value = { type: 'lightning', method: 'keysend', recipients: [{ name: 'e2e', type: 'node', address: '02' + 'a1'.repeat(32), split: 100 }] };
-const SHOW = { id: 990010, podcastGuid: HGH, title: 'E2E Background Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/bg.xml', image: '', value };
+const image = 'https://covers.example.invalid/a.svg';
+const COVER = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#0a7"/><circle cx="5" cy="5" r="3" fill="#fc0"/></svg>');
+const SHOW = { id: 990010, podcastGuid: HGH, title: 'E2E Background Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/bg.xml', image, value };
 const item = (k, guid, title, file, type, extra = {}) => ({ id: 990010 + k, guid, podcastGuid: HGH, feedId: SHOW.id, title: `E2E background video ${title}`,
-  duration: 120, image: '', enclosureUrl: `${ORIGIN}/${file}`, enclosureType: type, value, ...extra });
+  duration: 120, image, enclosureUrl: `${ORIGIN}/${file}`, enclosureType: type, value, ...extra });
 const now = Math.floor(Date.now() / 1000);
 const EPISODES = [
   item(1, VOD, 'episode', 'audio.mp3', 'audio/mpeg', { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${ORIGIN}/video.mp4`, height: 180 }] }),
@@ -167,11 +170,15 @@ const EPISODES = [
   item(4, PAIR, 'pair', 'video.mp4', 'video/mp4', { alternateEnclosures: [{ type: 'audio/mpeg', title: 'Audio', source: `${ORIGIN}/audio.mp3` }] }),
   item(5, ONLY_FILE, 'alone', 'video.mp4', 'video/mp4'),
 ];
-await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
+await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }, { urlPattern: `${image}*`, requestStage: 'Request' }] });
 on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
   const { requestId, request } = m.params;
   const u = new URL(request.url);
+  if (u.pathname === '/api/art' || request.url.startsWith(image)) {
+    await send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'image/svg+xml' }], body: COVER.toString('base64') }).catch(() => {});
+    return;
+  }
   const answers = {
     '/api/by-guid': { podcast: SHOW },
     '/api/feed': { podcast: SHOW, episodes: EPISODES },
@@ -568,6 +575,33 @@ if (section(8, 'The video does not come: the sound goes on')) {
     const slow = (await plog()).some((l) => /video\.sound why=slow/.test(l));
     t.ok(guid === PAIR ? '…the slow-video rule ends it, and the <video> is let go' : '…the listener asked for that picture: it is still on its way', guid === PAIR ? slow && !s.video?.src : !slow && !!s.video?.src, `${slow} ${JSON.stringify(s)}`);
     dead = null;
+  }
+}
+
+// ---- Pictures for the review gate: the bar and the full screen before, during and after a return.
+if (process.env.SHOTS) {
+  console.log('\nPictures');
+  const shot = async (name) => {
+    const { result } = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(process.env.SHOTS, `${name}.png`), Buffer.from(result.data, 'base64'));
+  };
+  const wide = () => js('JSON.stringify([document.documentElement.scrollWidth, document.documentElement.clientWidth])');
+  for (const [size, metrics] of [['phone', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+    await send('Emulation.setDeviceMetricsOverride', metrics);
+    for (const full of [false, true]) {
+      if (!await openPicture(PAIR)) continue;
+      if (full) { await js(`(${OPEN_FULL}.click(), 1)`); await wait(1500); }
+      const name = (state) => `${full ? 'fullscreen' : 'bar'}-${state}-${size}`;
+      await shot(name('1-video-plays'));
+      await hide(); await wait(SLOW + 1500);
+      await show(); await wait(1200);
+      t.ok(`${name('2-behind')}: the picture loads behind the sound`, await until(loading, 2000), JSON.stringify(await state()));
+      await shot(name('2-picture-loads-behind-the-sound'));
+      t.ok(`${name('3-after')}: it is back`, await until(onPicture, 20000));
+      await wait(600);
+      await shot(name('3-picture-is-back'));
+      console.log(`  ..   ${size}, ${full ? 'full screen' : 'bar'}: scrollWidth and clientWidth ${await wide()}`);
+    }
   }
 }
 
