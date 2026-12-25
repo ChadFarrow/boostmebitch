@@ -46,16 +46,21 @@ export function BunkerScanner({ open, busy, onOpenChange, onLink }: {
     // under the error of a link that was pasted after it.
     if ((open && !was.open) || (busy && !was.busy)) setNote(null);
   }
-  // Each switch hides the button that was pressed, and focus on a hidden control
-  // falls to <body>, outside the dialog's Escape and Tab trap. So the dialog
-  // takes it, as after a tap that opens it (<ModalShell>).
+  const shown = open || note !== null;
+  // Each switch takes the pressed button away, and focus on a control that is
+  // gone falls to <body>, outside the dialog's Escape and Tab trap. So the
+  // dialog takes it, as after a tap that opens it (<ModalShell>): when the
+  // camera opens over the paste field, and when this block goes with the focus.
   useEffect(() => {
-    if (!open) return;
-    const card = boxRef.current?.closest<HTMLElement>('[role="dialog"]');
-    const hold = () => card?.focus({ preventScroll: true });
-    hold();
-    return hold;
-  }, [open]);
+    const box = boxRef.current;
+    const card = box?.closest<HTMLElement>('[role="dialog"]');
+    if (!shown || !box || !card) return;
+    if (open) card.focus({ preventScroll: true });
+    return () => {
+      const at = document.activeElement;
+      if (!at || at === document.body || box.contains(at)) card.focus({ preventScroll: true });
+    };
+  }, [open, shown]);
 
   // A picture takes a moment to read. Back, a new scan or a connect that started
   // in that moment makes its answer too late: it may not start another connect.
@@ -87,26 +92,30 @@ export function BunkerScanner({ open, busy, onOpenChange, onLink }: {
   }
 
   return (
-    <div ref={boxRef} data-bunker-scan={open ? 'on' : 'off'} className={`flex-col gap-2 ${open || note ? 'flex' : 'hidden'}`}>
+    // `sr-only`, not `hidden`, with nothing to show: a screen reader speaks a
+    // status line only when it was there, empty, before its text.
+    <div ref={boxRef} data-bunker-scan={open ? 'on' : 'off'} className={shown ? 'flex flex-col gap-2' : 'sr-only'}>
       {open && <Camera onLink={take} onWrongCode={() => setNote(SCAN_WRONG_CODE)} onEnd={close} />}
-      <p role="status" className={`text-[11px] ${note && note !== SCAN_READING ? 'text-nostr/80' : 'text-muted'}`}>{note ?? SCAN_HINT}</p>
-      <div className="flex gap-2">
-        <button
-          type="button"
-          // The camera goes off first: the phone's own chooser offers "Take Photo".
-          // With the camera off this block shows a message only: that stays, or
-          // the button would hide itself with the focus on it.
-          onClick={() => { if (open) close(null); fileRef.current?.click(); }}
-          className="btn-ghost flex-1 min-h-11 text-[11px] py-1 px-3"
-        >
-          Choose a picture
-        </button>
-        {open && (
-          <button type="button" onClick={() => close(null)} className="btn-ghost flex-1 min-h-11 text-[11px] py-1 px-3">
-            Stop camera
+      <p role="status" className={`text-[11px] ${note && note !== SCAN_READING ? 'text-nostr/80' : 'text-muted'}`}>{note ?? (open ? SCAN_HINT : '')}</p>
+      {shown && (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            // The camera goes off first: the phone's own chooser offers "Take Photo".
+            // With the camera off this block shows a message only: that stays, or
+            // the button would hide itself with the focus on it.
+            onClick={() => { if (open) close(null); fileRef.current?.click(); }}
+            className="btn-ghost flex-1 min-h-11 text-[11px] py-1 px-3"
+          >
+            Choose a picture
           </button>
-        )}
-      </div>
+          {open && (
+            <button type="button" onClick={() => close(null)} className="btn-ghost flex-1 min-h-11 text-[11px] py-1 px-3">
+              Stop camera
+            </button>
+          )}
+        </div>
+      )}
       <input
         ref={fileRef}
         type="file"

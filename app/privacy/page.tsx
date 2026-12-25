@@ -125,8 +125,8 @@ export default function PrivacyPage() {
           browser data for this site removes it.
         </p>
         <p>
-          When you scan a bunker code to sign in, the camera picture is read on your device. It
-          is not stored and not sent.
+          When you scan a bunker:// QR code to sign in, the camera picture is read on your device.
+          It is not stored and not sent.
         </p>
       </Section>
 

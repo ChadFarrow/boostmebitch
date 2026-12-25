@@ -210,6 +210,15 @@ async function phone(name, args, { ua = IPHONE, relay } = {}) {
   return { ...page, page, heard, size, agent, press, bunkerScreen, signedIn: (pk, ms = 15000) => until(`localStorage.getItem('bmb:signer') === 'bunker' && !!window.nostr && !${CARD}`, ms).then(async (ok) => ok && (await js('window.nostr.getPublicKey()')) === pk) };
 }
 
+/** Tap "Choose a picture" and answer the phone's chooser with `path`. */
+async function pickPicture(p, path) {
+  await p.send('Page.setInterceptFileChooserDialog', { enabled: true });
+  const chosen = new Promise((r) => { const undo = p.on((m) => { if (m.method === 'Page.fileChooserOpened') { undo(); r(m.params.backendNodeId); } }); });
+  await p.press(button('/^choose a picture$/i'));
+  await p.send('DOM.setFileInputFiles', { files: [path], backendNodeId: await chosen });
+}
+const FOCUS_IN = `(document.activeElement !== document.body && ${CARD}.contains(document.activeElement))`;
+
 /** Every place the page could keep or send `text`, but the field of the paste form. */
 async function leaks(p, text) {
   const page = await p.js(`[location.href, document.title, document.documentElement.outerHTML, document.body.innerText, JSON.stringify(localStorage), JSON.stringify(sessionStorage), JSON.stringify(history.state)].join('\\n')`);
@@ -291,7 +300,7 @@ async function wrongCodeAndWaysOut(t, print) {
   await p.press(button('/^stop camera$/i'));
   await off('Stop camera');
   t.ok('Stop camera: the paste form is back, with no old message', await js(`!!${SCAN} && !!${button('/^paste$/i')} && ${STATUS} === ''`));
-  t.ok('Stop camera: focus stays in the dialog', await js(`${CARD}.contains(document.activeElement)`));
+  t.ok('Stop camera: focus stays in the dialog', await js(FOCUS_IN));
   await scanOn();
   await p.press(button('/Back/i'));
   await off('Back');
@@ -317,18 +326,12 @@ async function wrongCodeAndWaysOut(t, print) {
   print('   a picture of the code');
   await p.bunkerScreen();
   await scanOn();
-  const pick = async (path) => {
-    await p.send('Page.setInterceptFileChooserDialog', { enabled: true });
-    const chosen = new Promise((r) => { const undo = p.on((m) => { if (m.method === 'Page.fileChooserOpened') { undo(); r(m.params.backendNodeId); } }); });
-    await p.press(button('/^choose a picture$/i'));
-    await p.send('DOM.setFileInputFiles', { files: [path], backendNodeId: await chosen });
-  };
-  await pick(png('wrong', wrong));
+  await pickPicture(p, png('wrong', wrong));
   t.ok('a picture with a wrong code says so', await until(`/^No bunker:\\/\\/ QR code/.test(${STATUS})`, 8000, 100), await js(STATUS));
   t.ok('and the camera went off for the chooser', !(await js(CAMERA_ON)));
   const good = png('good', signer.link);
   await js(`window.__bitmap = window.createImageBitmap; window.createImageBitmap = async (...a) => { await new Promise((r) => setTimeout(r, 1000)); return window.__bitmap(...a); }; 1`);
-  await pick(good);
+  await pickPicture(p, good);
   t.ok('while a picture is read, one line says so', await until(`${STATUS} === 'Reading the picture…'`, 900, 50), await js(STATUS));
   await p.press(button('/Back/i'));
   await wait(2500);
@@ -336,7 +339,7 @@ async function wrongCodeAndWaysOut(t, print) {
   await js(`window.createImageBitmap = window.__bitmap; 1`);
   await p.press(button('/^Bunker URI/i'));
   await scanOn();
-  await pick(good);
+  await pickPicture(p, good);
   t.ok('a picture of the link signs in', await p.signedIn(signer.userPk));
   t.equal('with one connect', signer.connects.length, 1);
 }
@@ -358,12 +361,18 @@ async function refusedCamera(t, print) {
   await p.send('Page.setInterceptFileChooserDialog', { enabled: true });
   await p.press(button('/^choose a picture$/i'));
   await wait(300);
-  t.ok('Choose a picture from there: the line and the focus stay', await js(`/^No camera access/.test(${STATUS}) && ${CARD}.contains(document.activeElement)`));
+  t.ok('Choose a picture from there: the line and the focus stay', await js(`/^No camera access/.test(${STATUS}) && ${FOCUS_IN}`));
   await js(`(() => { const i = ${CARD}.querySelector('input[aria-label="bunker:// URI"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(signer.link)}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
   await wait(200);
   signer.refuse = true;
   await p.press(button('/^connect$/i'));
   t.ok('a pasted link that fails shows its own error, not the camera line again', await until(`/Invalid or used secret/.test(${CARD}?.innerText ?? '') && !!${button('/^connect$/i')}`, 20000) && await js(`${STATUS} === ''`), await js(`${CARD}?.innerText`));
+  await p.press(SCAN);
+  await until(`/^No camera access/.test(${STATUS})`, 8000, 100);
+  signer.connects.length = 0;
+  await pickPicture(p, png('refused', signer.link));
+  t.ok('a picture chosen from there connects, and its error shows alone', await until(`/Invalid or used secret/.test(${CARD}?.innerText ?? '') && !!${button('/^connect$/i')}`, 20000) && await js(`${STATUS} === ''`) && signer.connects.length === 1);
+  t.ok('and the focus is still in the dialog', await js(FOCUS_IN), await js(`document.activeElement?.tagName`));
   signer.refuse = false;
   await p.press(button('/^connect$/i'));
   t.ok('and a pasted link signs in', await p.signedIn(signer.userPk));
