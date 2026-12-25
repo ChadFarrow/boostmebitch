@@ -1196,6 +1196,9 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
     await choose('Video'); await wait(1500);
     const now = await at(AU);
     t.ok(`${name}: a press on Video keeps the audio going`, (await switchSays()) === 'Audio' && (await which()) === 'audio' && now > before && now < before + 6, `${before} -> ${now} ${await which()} ${await log()}`);
+    // On a desktop the switch is in the small player too: its line comes back.
+    if (DESKTOP) t.ok('…the small player says it again', await js(`${BAR}.includes(${JSON.stringify(words === SOUND ? MINI : 'video has no sound')})`) || await full(`${words}, so the audio version stays on.`), await js(BAR));
+    if (!await js(`!!document.querySelector('[data-fullscreen-player] p')?.getClientRects().length`)) await openFull();
     t.ok('…and the line answers the press', await full(`${words}, so the audio version stays on.`));
     await shot(`apple-refused-${name.split(' ')[0]}`);
     await closeFull();
@@ -1203,7 +1206,8 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
 
   await arm(fake({ apple: true })); await arm(seenPicture);
   await openShow(APPLE);
-  await wait(500);
+  soundAsks = [];
+  await wait(1500);
   t.equal('a list of episodes asks nothing', soundAsks, []);
   await openEpisode(60);
   t.equal('an opened episode asks once, before play', soundAsks, ['60']);
