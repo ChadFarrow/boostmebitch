@@ -181,15 +181,17 @@ Three things follow, and they are the reason the number isn't simply raised and 
 
 Behind EARLIER on `/podcasts` (docs/ui.md). A route of its own, so `/api/new-episodes` keeps its 30-day clamp and its row cap. The caller names shows (40 at most, 20 requests a minute) and no `since`: the window is fixed on the server.
 
-**The trap is `max`: it is global and newest first**, so one plain call over 40 shows is filled by the daily ones and loses the monthly ones. One call per show is exact and costs 150 calls for 150 shows. `gatherEarlier` (`lib/util.ts`, `check:earlier`) does neither: it asks for all, and when the answer was full it asks again only for the shows that do not have their 20 newest yet, 4 calls at most. `EARLIER_PI_MAX / EARLIER_MAX_FEEDS >= EARLIER_PER_SHOW` makes each full answer satisfy at least one show. A show whose answer is not whole stays out of `covered`, and the page says it could not get it.
+**The trap is `max`: it is global and newest first**, so one plain call over 40 shows is filled by the daily ones and loses the monthly ones. One call per show is exact and costs 150 calls for 150 shows. `gatherEarlier` (`lib/util.ts`, `check:earlier`) does neither: it asks for all, 20 shows a call side by side, and when an answer was full it asks again only for the shows that do not have their 20 newest yet, 5 calls at most. `EARLIER_PI_MAX / EARLIER_PI_FEEDS >= EARLIER_PER_SHOW` makes each full answer satisfy at least one show. A show whose answer is not whole stays out of `covered`, and the page says it could not get it.
+
+**A bigger call is a slower call.** The first version asked for 40 shows and 800 rows in one: on alpha, 40 busy shows took more than the 8 s of `PI_TIMEOUT_MS` twice out of two cold tries, and the whole request was a 500. 40 average shows took 4 to 7 s. So the calls are small and side by side, and a call that fails loses its own 20 shows only.
 
 Computed on 2026-12-25 from 30 real days of 150 shows (search results, the busiest with 70 episodes a month), taken three times over:
 
 | Followed shows | Requests | Podcast Index calls | Answers (gzip) | Kept on the device |
 |---|---|---|---|---|
 | 5 | 1 | 1 | 31 KB (4 KB) | 59 rows, 31,000 characters |
-| 40 | 1 | 2 | 338 KB (49 KB) | 632 rows, 337,000 characters |
-| 150 | 4 | 8 | 1,200 KB (184 KB) | 800 rows, 425,000 characters |
+| 40 | 1 | 4 | 338 KB (49 KB) | 632 rows, 337,000 characters |
+| 150 | 4 | 15 | 1,200 KB (184 KB) | 800 rows, 425,000 characters |
 
 That is once per device, then once a week. The answer of each show is cached on the server for 30 minutes and shared by everybody who follows it.
 
