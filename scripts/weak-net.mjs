@@ -21,6 +21,9 @@ const TEXT = /^(text\/|application\/javascript|application\/json)/;
 export async function weakNet(app, { sw = null } = {}) {
   const origin = new URL(app).origin;
   const buildId = readFileSync(new URL('../.next/BUILD_ID', import.meta.url), 'utf8').trim();
+  // Never the build's own last character: with it, one deploy had the id of the build
+  // itself, and the worker took its pages for its own (a build id that ends in 1 or 2).
+  const ids = [...'0123456789'].filter((c) => c !== buildId.at(-1)).map((c) => buildId.slice(0, -1) + c);
   let n = 0;
   let dpl = false;
   let signal = 'good';
@@ -36,7 +39,7 @@ export async function weakNet(app, { sw = null } = {}) {
     if (dpl) return text.replace(/((?:src|href)="\/_next\/static\/[^"?]+)"/g, `$1?dpl=dpl_${n}"`);
     return text
       .replace(/static\/(chunks|css|media)\//g, (_, k) => `static/${name(k)}/`)
-      .replaceAll(buildId, buildId.slice(0, -1) + n);
+      .replaceAll(buildId, ids[n]);
   };
   /** The address on the server of an address of this deploy, or null: not a file of it. */
   const upstream = (path) => {

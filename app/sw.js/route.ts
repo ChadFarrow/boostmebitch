@@ -493,13 +493,26 @@ async function openPage(event, url, net) {
   // into the document too: only the bare address gives a page worth saving.
   if (!url.search) {
     event.waitUntil(Promise.race([sleep(LATE_MS), (async () => {
-      // TOO LATE, SO ASK AGAIN. WebKit drops the preload when a saved page has
-      // opened, and its promise then never settles: nothing was saved, and the
-      // wait held the next build's worker back for all of LATE_MS (measured in
-      // Playwright's WebKit, 2026-12-22; Chrome keeps the preload).
-      const { late } = await opened;
-      const { res, html } = await (late ? read(fetch(url.pathname)) : page);
-      await savePage(url.pathname, res, html);
+      const save = async (answer) => {
+        const { res, html } = await answer;
+        if (!res.ok) throw new Error('page ' + res.status);
+        await savePage(url.pathname, res, html);
+      };
+      if (!(await opened).late) return save(page);
+      // TOO LATE, SO ASK AGAIN, AND WAIT FOR THE FIRST OF THE TWO ANSWERS. WebKit
+      // drops the preload when a saved page has opened, and its promise then
+      // never settles: nothing was saved, and the wait held the next build's
+      // worker back for all of LATE_MS (measured in Playwright's WebKit,
+      // 2026-12-22). Chrome keeps the preload, so its answer is as good.
+      //
+      // 'no-store', or Chrome's HTTP cache holds this request behind the first
+      // one for the same address, for up to 20 s: at 30 s to the first byte it
+      // left after 23 s, and the page was saved after 53 s (2026-12-25).
+      //
+      // When this request fails, the wait ends with it: the preload may never
+      // settle, and it must not hold the next build's worker back.
+      const again = save(read(fetch(url.pathname, { cache: 'no-store' })));
+      await Promise.race([again, save(page).catch(() => again)]);
     })().catch(() => {})]));
   }
   return (await opened).res;
