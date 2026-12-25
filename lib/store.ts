@@ -1433,11 +1433,14 @@ export const useApp = create<AppState>((set, get) => ({
   // A NEW set on each addition, so a subscriber redraws; the same one when the
   // URL is already there, so nothing redraws for nothing.
   markFileGone: (url) => {
-    if (get().goneFiles.has(url)) return;
-    set((s) => ({ goneFiles: new Set(s.goneFiles).add(url) }));
-    // The audio file that stood in for a video with no sound here: the picture comes back.
-    const { current, videoMode, noSoundFiles } = get();
-    if (current && !videoMode && noSoundFiles.has(episodeVideo(current.episode)?.source ?? '')) set({ videoMode: startsWithPicture(current.episode) });
+    const { current, goneFiles, noSoundFiles, videoMode } = get();
+    if (goneFiles.has(url)) return;
+    // The audio file that stands in for a video with no sound here?
+    const stoodIn = !!current && !videoMode && soundBeside(current.episode, goneFiles) === url
+      && noSoundFiles.has(episodeVideo(current.episode)?.source ?? '');
+    set({ goneFiles: new Set(goneFiles).add(url) });
+    // Then the picture comes back, unless another audio file is left.
+    if (stoodIn) set({ videoMode: startsWithPicture(current.episode) });
   },
   peekNextOnEnd: () => {
     const s = get();
