@@ -47,6 +47,16 @@ export interface StreamLedger {
    * wrong for the other two, and biased the same way every time.
    */
   buckets: Record<string, number>;
+  /**
+   * How much of each bucket was heard while the listener streamed as ANONYMOUS, in msat.
+   * A part of `buckets`, never on top of it.
+   *
+   * The choice of the moment a payment goes out is not enough: the sats of the last ten
+   * minutes, or of a pause since yesterday, were heard under the choice of THEN. A payment
+   * that holds one such msat carries no name (`SettleRun.anonMsat`), and that part leaves
+   * first, so the payment after it is free to.
+   */
+  anonMsat: Record<string, number>;
   /** Wall-clock ms at the last accrue() call. */
   lastTickMs: number;
   /** Playback position (seconds) at the last accrue() call. */
@@ -241,6 +251,8 @@ export interface TrackRun {
   bucket: string;
   playedMs: number;
   credited: boolean;
+  /** Some of `playedMs` was heard as Anonymous. The run earns ONE fixed sum, so all of it is. */
+  anonymous?: boolean;
 }
 
 /**
@@ -253,9 +265,10 @@ export interface TrackRun {
  * seconds of a song, a minute of pause, and the first tick after ▶ owed the full
  * per-track amount.
  */
-export function advanceTrackRun(run: TrackRun | undefined, bucket: string, elapsedMs: number): TrackRun {
+export function advanceTrackRun(run: TrackRun | undefined, bucket: string, elapsedMs: number, anonymous: boolean): TrackRun {
   if (run?.bucket !== bucket) return { bucket, playedMs: 0, credited: false };
-  return elapsedMs > 0 ? { ...run, playedMs: run.playedMs + elapsedMs } : run;
+  if (elapsedMs <= 0) return run;
+  return { ...run, playedMs: run.playedMs + elapsedMs, ...(anonymous ? { anonymous } : {}) };
 }
 
 /**
@@ -293,6 +306,7 @@ export function createLedger(key: string, nowMs: number): StreamLedger {
   return {
     key,
     buckets: {},
+    anonMsat: {},
     lastTickMs: nowMs,
     lastPositionSec: 0,
     lastSettleMs: nowMs,
@@ -399,9 +413,11 @@ export function accrue(
     ratePerMin: number;
     /** Where this tick's sats go. Omitted = all to the host's value block. */
     allocation?: StreamAllocation[];
+    /** This tick was heard as Anonymous — see `anonMsat`. */
+    anonymous: boolean;
   },
 ): StreamLedger {
-  const { nowMs, positionSec, playing, ratePerMin, allocation } = args;
+  const { nowMs, positionSec, playing, ratePerMin, allocation, anonymous } = args;
   const finite = Number.isFinite(positionSec);
   const pos = finite ? positionSec : ledger.lastPositionSec;
   const wallMs = nowMs - ledger.lastTickMs;
@@ -451,11 +467,19 @@ export function accrue(
   if (!(ratePerMin > 0)) return { ...stamped, billedMs };
 
   const msat = (elapsedMs / 60_000) * ratePerMin * 1000;
+  return { ...stamped, posCarryMs, billedMs, ...earn(ledger, msat, allocation, anonymous) };
+}
+
+/** Add `msat` to the buckets, and its anonymous part on the very same allocation. */
+function earn(
+  ledger: StreamLedger,
+  msat: number,
+  allocation: StreamAllocation[] = [{ bucket: HOST_BUCKET, fraction: 1 }],
+  anonymous: boolean,
+): Pick<StreamLedger, 'buckets' | 'anonMsat'> {
   return {
-    ...stamped,
-    posCarryMs,
-    billedMs,
-    buckets: distribute(ledger.buckets, msat, allocation ?? [{ bucket: HOST_BUCKET, fraction: 1 }]),
+    buckets: distribute(ledger.buckets, msat, allocation),
+    anonMsat: anonymous ? distribute(ledger.anonMsat, msat, allocation) : ledger.anonMsat,
   };
 }
 
@@ -493,19 +517,28 @@ export function creditFixed(
      *  against paying it twice survive a reload — see `creditedRun`. */
     bucket?: string;
     nowMs?: number;
+    /** The run was heard as Anonymous, all of it or a part — see `TrackRun.anonymous`. */
+    anonymous: boolean;
   },
 ): StreamLedger {
-  const { msat, allocation, bucket, nowMs } = args;
+  const { msat, allocation, bucket, nowMs, anonymous } = args;
   if (!Number.isFinite(msat) || msat <= 0) return ledger;
-  const next: StreamLedger = {
-    ...ledger,
-    buckets: distribute(ledger.buckets, msat, allocation ?? [{ bucket: HOST_BUCKET, fraction: 1 }]),
-  };
+  const next: StreamLedger = { ...ledger, ...earn(ledger, msat, allocation, anonymous) };
   if (bucket && typeof nowMs === 'number' && Number.isFinite(nowMs)) {
     next.creditedRun = bucket;
     next.creditedAt = { ...ledger.creditedAt, [bucket]: nowMs };
   }
   return next;
+}
+
+/** All that waits in the buckets of this allocation now counts as heard as Anonymous. The same
+ *  ledger comes back when it does already: the caller writes a new one to the disk. */
+export function hideWaiting(ledger: StreamLedger, allocation: StreamAllocation[]): StreamLedger {
+  const shown = allocation.filter(({ bucket }) => ledger.buckets[bucket] > 0 && ledger.anonMsat[bucket] !== ledger.buckets[bucket]);
+  if (!shown.length) return ledger;
+  const anonMsat = { ...ledger.anonMsat };
+  for (const { bucket } of shown) anonMsat[bucket] = ledger.buckets[bucket];
+  return { ...ledger, anonMsat };
 }
 
 /**
@@ -531,7 +564,7 @@ export function clearCreditedRun(ledger: StreamLedger, currentBucket: string | n
  * clock reset — the caller must adopt it before awaiting the payment, or a
  * second tick spends the same sats again.
  *
- * `force` (pause, item change, tab close) skips the interval wait but NOT the
+ * `force` (the press on play, a song boundary, an item change) skips the interval wait but NOT the
  * minimum: forcing a 2-sat run across five recipients is strictly worse than
  * carrying it to the next session, which `bmb:stream_pending` exists to allow.
  */
@@ -604,13 +637,20 @@ function payableSats(ledger: StreamLedger, bucket: string): number {
  * epsilon, not zero: an exactly-drained bucket lands a few parts in 10¹³ above
  * it in binary, and `> 0` would keep that float dust — and its key — alive
  * forever.
+ *
+ * What was heard as Anonymous leaves first (`anonMsat`): one payment without a name clears
+ * it. Last out instead, a few of its msat would stay behind every payment and hide the name
+ * of a listener who has shown it for hours.
  */
 function drain(ledger: StreamLedger, bucket: string, sats: number): StreamLedger {
-  const left = Math.max(0, (ledger.buckets[bucket] ?? 0) - sats * 1000);
-  const buckets = { ...ledger.buckets };
-  if (left > FLOOR_EPSILON_MSAT) buckets[bucket] = left;
-  else delete buckets[bucket];
-  return { ...ledger, buckets };
+  const less = (from: Record<string, number>) => {
+    const left = Math.max(0, (from[bucket] ?? 0) - sats * 1000);
+    const next = { ...from };
+    if (left > FLOOR_EPSILON_MSAT) next[bucket] = left;
+    else delete next[bucket];
+    return next;
+  };
+  return { ...ledger, buckets: less(ledger.buckets), anonMsat: less(ledger.anonMsat) };
 }
 
 /**
@@ -684,6 +724,8 @@ export function fundedBuckets(ledger: StreamLedger): string[] {
 export interface SettleRun {
   bucket: string;
   sats: number;
+  /** How much of it was heard as Anonymous, msat. Above 0, the payment carries no name. */
+  anonMsat: number;
 }
 
 /**
@@ -733,8 +775,8 @@ export function settleBatch(
       force: true,
     });
     if (!plan) continue;
+    runs.push({ bucket, sats: plan.sats, anonMsat: (next.anonMsat[bucket] ?? 0) - (plan.nextLedger.anonMsat[bucket] ?? 0) });
     next = plan.nextLedger;
-    runs.push({ bucket, sats: plan.sats });
   }
   // The payout clock is consumed by the BATCH, and only when the batch actually
   // paid. A batch where every bucket sat under its floor is a genuine no-op —
@@ -863,6 +905,221 @@ export function endedVerdict(
  */
 export function failedRunIsRefundable(indeterminate: boolean): boolean {
   return !indeterminate;
+}
+
+// ---------------------------------------------------------------------------
+// The balance that waits while the player is paused.
+//
+// Nothing is sent while something is paused; the unsent sats go out once, at the
+// listener's press on play (Chad, 2026-12-22). So they wait on the DISK, and the disk is
+// the truth: a page that pauses, closes or is ended leaves its record, and the page where
+// play is pressed TAKES the record (removes it) before it pays. That is what makes the
+// same sats go out once with two tabs open. docs/streaming.md, "Nothing is sent while the
+// player is paused".
+// ---------------------------------------------------------------------------
+
+/** Who a bucket's sats belong to. The shapes of `lib/types.ts`, written out here because
+ *  this module imports nothing, not even a type. */
+export interface BalancePayee {
+  value: {
+    type: string;
+    method: string;
+    suggested?: string;
+    recipients: Array<{ name?: string; type: string; address: string; customKey?: string; customValue?: string; split: number; fee?: boolean }>;
+  };
+  /** A song's own fields, for a bucket that a song earned (`ValueTimeSplit`). */
+  title?: string;
+  feedTitle?: string;
+  parentFeedGuid?: string | null;
+  remoteItem?: { feedGuid: string; itemGuid?: string; medium?: string };
+  event?: { eventGuid?: string; blockGuid?: string; eventAPI?: string };
+  blockType?: string;
+}
+
+/** The item that earned a balance: what a payment says about it, and nothing more. */
+export interface BalanceItem {
+  episode: { id: number; guid?: string; feedId?: number; podcastGuid?: string; title: string };
+  podcast: { id: number; podcastGuid?: string; title: string; url?: string; medium?: string };
+}
+
+/** One record under `bmb:stream_pending:<id>`: the unsent sats of one item. */
+export interface StreamBalance extends StreamLedger {
+  /** A page is PLAYING this item and still adds to the record. Absent = it waits. */
+  open?: boolean;
+  /** The page load that wrote it. */
+  tab?: string;
+  /** When it was last written. */
+  savedMs: number;
+  /** The account that heard it; absent = nobody was signed in. */
+  npub?: string;
+  /**
+   * Only the item itself takes it up, when it plays again: no press on another item sends it.
+   * Every balance was like this before 2026-12-22, and one that no wallet could pay still is,
+   * or a dead wallet would build up a debt from item to item.
+   */
+  itemOnly?: boolean;
+  /** Absent only in a record of a version before 2026-12-22, which can pay no other item. */
+  item?: BalanceItem;
+  payees?: Record<string, BalancePayee>;
+}
+
+/**
+ * How long a record that a page is adding to may go unwritten before that page counts as
+ * gone (the phone ended the app). A page that plays writes every 10 s, and a browser runs
+ * the timers of a background page at least once a minute.
+ */
+export const STREAM_OWNER_SILENT_MS = 90_000;
+
+/**
+ * May this page take the balance, at a press? Not while another page still adds to it: that
+ * page will send it. Not when another ACCOUNT heard it: the wallet here is not theirs. The
+ * age rule is `isStaleLedger`, but not for the item in this page's player (`playerKey`) that
+ * this same page load heard: that one never left memory before, and did not age either.
+ */
+export function balanceWaits(b: StreamBalance, who: { tab: string; npub: string | null; nowMs: number; playerKey: string | null }): boolean {
+  if (b.npub && b.npub !== who.npub) return false;
+  if (b.open && who.nowMs - b.savedMs <= STREAM_OWNER_SILENT_MS) return false;
+  return (b.tab === who.tab && b.key === who.playerKey) || !isStaleLedger(b, who.nowMs);
+}
+
+/** The balances of ONE item as one: two tabs, or a refused payment beside what waits. The
+ *  newest record names the item, the show's receivers and the song paid last. */
+export function mergeBalances(list: StreamBalance[]): StreamBalance {
+  const [newest, ...older] = [...list].sort((a, b) => b.savedMs - a.savedMs);
+  const sum = (x: Record<string, number>, y: Record<string, number>) => {
+    const out = { ...x };
+    for (const [k, msat] of Object.entries(y)) out[k] = (out[k] ?? 0) + msat;
+    return out;
+  };
+  return older.reduce((m, b) => {
+    const creditedAt = { ...m.creditedAt };
+    for (const [k, ms] of Object.entries(b.creditedAt ?? {})) creditedAt[k] = Math.max(creditedAt[k] ?? 0, ms);
+    return {
+      ...m, creditedAt,
+      buckets: sum(m.buckets, b.buckets),
+      anonMsat: sum(m.anonMsat, b.anonMsat),
+      billedMs: Math.max(m.billedMs, b.billedMs),
+      item: m.item ?? b.item,
+      payees: { ...b.payees, ...m.payees },
+    };
+  }, newest);
+}
+
+const isText = (v: unknown): v is string => typeof v === 'string';
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+/** The named fields of `o` that are text. A field that is there and is no text fails the read; `null` is not there. */
+function texts(o: Record<string, unknown>, fields: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of fields) {
+    if (o[f] === undefined || o[f] === null) continue;
+    if (!isText(o[f])) throw new Error(f);
+    out[f] = o[f] as string;
+  }
+  return out;
+}
+function requireNumber(v: unknown, min = -Infinity): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < min) throw new Error('number');
+  return v;
+}
+
+function readPayee(raw: unknown): BalancePayee {
+  if (!isObject(raw) || !isObject(raw.value) || !Array.isArray(raw.value.recipients) || !raw.value.recipients.length) throw new Error('payee');
+  const recipients = raw.value.recipients.map((r: unknown) => {
+    if (!isObject(r) || !isText(r.address) || !r.address || !isText(r.type)) throw new Error('recipient');
+    return {
+      ...texts(r, ['name', 'customKey', 'customValue']),
+      type: r.type, address: r.address, split: requireNumber(r.split),
+      ...(r.fee === true ? { fee: true } : {}),
+    };
+  });
+  const { type, method, suggested } = texts(raw.value, ['type', 'method', 'suggested']);
+  const remote = isObject(raw.remoteItem) ? texts(raw.remoteItem, ['feedGuid', 'itemGuid', 'medium']) : null;
+  return {
+    value: { type: type ?? 'lightning', method: method ?? 'keysend', ...(suggested ? { suggested } : {}), recipients },
+    ...texts(raw, ['title', 'feedTitle', 'blockType']),
+    ...(raw.parentFeedGuid === null ? { parentFeedGuid: null } : texts(raw, ['parentFeedGuid'])),
+    ...(remote?.feedGuid ? { remoteItem: { ...remote, feedGuid: remote.feedGuid } } : {}),
+    ...(isObject(raw.event) ? { event: texts(raw.event, ['eventGuid', 'blockGuid', 'eventAPI']) } : {}),
+  };
+}
+
+function readItem(raw: unknown): BalanceItem {
+  if (!isObject(raw) || !isObject(raw.episode) || !isObject(raw.podcast)) throw new Error('item');
+  const { episode: e, podcast: p } = raw;
+  return {
+    episode: {
+      id: requireNumber(e.id), title: '', ...texts(e, ['guid', 'podcastGuid', 'title']),
+      ...(e.feedId === undefined ? {} : { feedId: requireNumber(e.feedId) }),
+    },
+    podcast: { id: requireNumber(p.id), title: '', ...texts(p, ['podcastGuid', 'title', 'url', 'medium']) },
+  };
+}
+
+/**
+ * A record from the disk, or null. It becomes a PAYMENT, so half a record is none: a
+ * balance, a receiver or an item that is not whole reads as nothing pending, never as a
+ * partial one with a plausible amount. Only the fields named here come back.
+ *
+ * `anonMsat` that is missing (a build before 2026-12-24) or not whole costs no sats, only the
+ * name: nobody can tell how those sats were heard, so all of them count as Anonymous.
+ */
+export function parseStreamBalance(raw: string | null): StreamBalance | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw);
+    if (!isObject(v) || !isText(v.key) || !v.key || !isObject(v.buckets)) return null;
+    // Every balance is checked: one NaN or negative entry would poison the total or read
+    // as a credit.
+    const buckets: Record<string, number> = {};
+    for (const [bucket, msat] of Object.entries(v.buckets)) buckets[bucket] = requireNumber(msat, 0);
+    const said = isObject(v.anonMsat) ? v.anonMsat : buckets;
+    const anonMsat = Object.values(said).every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0) ? { ...said } as Record<string, number> : { ...buckets };
+    // The clocks and the per-track double-pay guards are put right rather than refused: a
+    // record from before a field existed must not lose the sats in `buckets`.
+    const orZero = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0);
+    const creditedAt: Record<string, number> = {};
+    if (isObject(v.creditedAt)) {
+      for (const [bucket, ms] of Object.entries(v.creditedAt)) if (typeof ms === 'number' && Number.isFinite(ms)) creditedAt[bucket] = ms;
+    }
+    const lastTickMs = requireNumber(v.lastTickMs);
+    const payees = v.item === undefined ? undefined
+      : Object.fromEntries(Object.entries(isObject(v.payees) ? v.payees : {}).map(([bucket, p]) => [bucket, readPayee(p)]));
+    if (payees && !payees[HOST_BUCKET]) return null;
+    return {
+      key: v.key, buckets, anonMsat, lastTickMs,
+      lastPositionSec: requireNumber(v.lastPositionSec), lastSettleMs: requireNumber(v.lastSettleMs),
+      posCarryMs: orZero(v.posCarryMs), billedMs: orZero(v.billedMs),
+      ...(isText(v.creditedRun) ? { creditedRun: v.creditedRun } : {}), creditedAt,
+      ...(v.open === true ? { open: true } : {}),
+      ...(v.itemOnly === true ? { itemOnly: true } : {}),
+      ...texts(v, ['tab', 'npub']),
+      savedMs: typeof v.savedMs === 'number' && Number.isFinite(v.savedMs) ? v.savedMs : lastTickMs,
+      ...(payees ? { item: readItem(v.item), payees } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// ── The name on a streamed payment (`bmb:stream_name`) ──────────────────────
+
+/** Do streamed payments carry the listener's name and key, or neither? */
+export type StreamName = 'name' | 'anonymous';
+
+/**
+ * The choice, from the raw stored values. `stored` alone decides, once it is there.
+ *
+ * Until 2026-12-24 there was no such key and the BOOST choice decided (`bmb:share_nostr`,
+ * `bmb:share_nostr_as`). A device with none gets its first value from those two, ONCE:
+ * `storage.streamName` stores the answer, so no later change of the boost choice reaches a
+ * streamed payment. It keeps what that listener's payments did: Anonymous stays Anonymous;
+ * My feed sent the name; "Don't post" sent the name too, also over an earlier Anonymous.
+ *
+ * A value that no build wrote says nothing sure, so it is Anonymous.
+ */
+export function readStreamName(stored: string | null, share: string | null, shareAs: string | null): StreamName {
+  if (stored !== null) return stored === 'name' ? 'name' : 'anonymous';
+  return share === '0' || shareAs === null || shareAs === 'self' ? 'name' : 'anonymous';
 }
 
 // ── Retrying a failed split load ────────────────────────────────────────────

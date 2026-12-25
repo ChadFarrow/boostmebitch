@@ -1,3 +1,4 @@
+import { keepAsEarlier } from './earlier-episodes';
 import { useSyncExternalStore } from 'react';
 import type { Episode, NewEpisodeMarks } from './types';
 import { capDismissed, epKey, LISTEN_QUEUE_CAP } from './util';
@@ -70,10 +71,6 @@ export interface NewEpisodesBatchState {
   phase: 'idle' | 'running' | 'done';
   /** The account the run was started in — `npub`, or null signed out. */
   owner: string | null;
-  /** The page the press was made on (`/podcasts` or For you, PR 3b): only that
-   *  page's section shows the run's progress and its closing sentence, so a
-   *  run of podcast episodes never paints itself over the new tracks. */
-  page: 'podcasts' | 'music' | null;
   /** Rows the run works on. */
   total: number;
   /** 0-based position of the row being worked on. */
@@ -106,7 +103,7 @@ export interface NewEpisodesBatchState {
 }
 
 const IDLE: NewEpisodesBatchState = {
-  phase: 'idle', owner: null, page: null, total: 0, index: 0, currentKey: null, currentTitle: null,
+  phase: 'idle', owner: null, total: 0, index: 0, currentKey: null, currentTitle: null,
   currentEpisode: null, step: null, besideTitle: null, moved: 0, streamed: 0, failed: [], stop: null, removed: [], saveFailed: false,
   noSpaceText: null,
 };
@@ -164,8 +161,12 @@ export function useNewEpisodesBatch(): NewEpisodesBatchState {
 export function removeNewEpisodeRow(
   npub: string | null,
   key: string,
+  /** The row as the page shows it: a running check paints before it writes. */
+  row?: Episode,
 ): { record: NewEpisodeMarks; saved: boolean } {
   const stored = storage.newEpisodeMarks.get(npub);
+  // It moves to EARLIER; it does not vanish.
+  keepAsEarlier(npub, row ? [row] : (stored.rows ?? []).filter((r) => epKey(r) === key));
   const record: NewEpisodeMarks = {
     ...stored,
     rows: (stored.rows ?? []).filter((r) => epKey(r) !== key),
@@ -198,7 +199,6 @@ export function planNewEpisodesBatch(rows: Episode[]): BatchPlan {
 export async function startNewEpisodesBatch(
   owner: string | null,
   rows: Episode[],
-  page: 'podcasts' | 'music' = 'podcasts',
 ): Promise<'started' | 'busy' | 'nothing' | 'no-room' | 'queue-full'> {
   if (busy) return 'busy';
   busy = true;
@@ -213,7 +213,7 @@ export async function startNewEpisodesBatch(
     stopAsked = false;
     stopped = new Promise((resolve) => { wakeOnStop = resolve; });
     skipped.clear();
-    set({ ...IDLE, phase: 'running', owner, page, total: plan.rows.length });
+    set({ ...IDLE, phase: 'running', owner, total: plan.rows.length });
     void run(owner, plan.rows.map((i) => rows[i]), plan.overRoom);
     return 'started';
   } catch {
