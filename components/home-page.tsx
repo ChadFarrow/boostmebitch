@@ -501,7 +501,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
         const pod = sel;
         if (pod) {
           if (resolveStreamPlan(pod).ratePerMin > 0) useApp.getState().cue(ep, pod, startSec);
-          else useApp.getState().play(ep, pod, startSec);
+          else useApp.getState().playFromLink(ep, pod, startSec);
         }
       }
     })().finally(() => { if (!cancelled && !moved) setUrlSettled(true); });

@@ -638,15 +638,20 @@ if (runs('3d')) {
   t.ok('the app switched to B', await switchTo(B));
   await js('history.back(); 1');
   t.ok('B sees the button, with B\'s own list loaded', await until(`!!(${ready})()`, 40000));
+  // A's signer has not answered yet, and it must not hold B's presses (`resetFollows` starts a new chain).
   holdSignKind = null;
+  const byB = () => signedBy.filter((s) => s.kind === 3 && s.pk === B.pk).length;
+  await press([ready]);
+  t.ok('B\'s press is signed by B while A\'s signature is still held', await until2(async () => byB() === 1, 15000) && held.length > 0, `signed by B: ${byB()}, held: ${held.length}`);
+  t.ok('B\'s list is B\'s own, plus the new follow', await until2(async () => follows(B).length === 2, 10000) && follows(B).includes(Z) && follows(B).includes(S.pk), JSON.stringify(follows(B)));
+  await until(`${BTN}?.textContent.trim() === '✓ Following'`, 10000);
+  await press([ready]);
+  t.ok('B unfollows again', await until2(async () => byB() === 2 && follows(B).length === 1, 15000), JSON.stringify(follows(B)));
   for (const answer of held.splice(0)) await answer();
   t.ok('A\'s follow is published under A\'s key', await until2(async () => follows(A).length === 2, 15000), JSON.stringify(follows(A)));
   await wait(1500);
   t.equal('the button shows B\'s own list', await js(`${BTN}?.textContent.trim()`), '+ Follow');
-  await press([ready]);
-  t.ok('B\'s press is signed by B', await until2(async () => signedBy.some((s) => s.kind === 3 && s.pk === B.pk), 15000));
-  await wait(2000);
-  t.equal('B\'s list is B\'s own, plus the new follow', follows(B).sort(), [Z, S.pk].sort());
+  t.equal('...and so does the relay', follows(B), [Z]);
 }
 
 if (runs('4')) {

@@ -6,6 +6,7 @@ import { epKey, episodeSound, isHlsUrl } from '@/lib/util';
 import { logPlayback, playbackItemId } from '@/lib/playback-log';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import type { ProbeAnswer } from '@/lib/signal-wait';
+import type { Episode } from '@/lib/types';
 
 /** How long before the end of a track the next one's file is checked. */
 const PROBE_LEAD_SEC = 30;
@@ -79,7 +80,8 @@ export async function probeFile(url: string): Promise<ProbeAnswer> {
   }
 }
 
-export function useNextProbe(duration: number, live: boolean): void {
+/** `onNext`: the next item is known, and has not started. */
+export function useNextProbe(duration: number, live: boolean, onNext: (episode: Episode) => void): void {
   const current = useApp((s) => s.current);
   const isPlaying = useApp((s) => s.isPlaying);
   const positionSec = useApp((s) => s.positionSec);
@@ -95,6 +97,7 @@ export function useNextProbe(duration: number, live: boolean): void {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const next = useApp.getState().peekNextOnEnd();
     if (!next || next.episode.liveStatus) return;
+    onNext(next.episode);
     const soundOf = () => episodeSound(next.episode, useApp.getState().goneFiles).source;
     const askable = (url: string) => /^https?:\/\//i.test(url) && !isHlsUrl(url) && !isKnownGoneFile(url);
     if (!askable(soundOf())) return;
@@ -112,5 +115,5 @@ export function useNextProbe(duration: number, live: boolean): void {
         if (--left > 0 && askable(soundOf())) return ask(soundOf());
       });
     ask(soundOf()).catch(() => logPlayback('probe', { item, status: 'err' }));
-  }, [due, key]);
+  }, [due, key, onNext]);
 }

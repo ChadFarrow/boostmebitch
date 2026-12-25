@@ -16,7 +16,8 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 // value import from it here cannot close a cycle.
 import { capDismissed, FAV_NEW_CAP, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
-import type { StreamLedger } from './v4v/stream-ledger';
+// An import-free leaf (`check:stream` runs it under plain Node).
+import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
 // cannot close a cycle.
 import {
@@ -64,6 +65,19 @@ export const subscribeFavPrivacy = favPrivacyObservable.subscribe;
 // reasoning as railPrefObservable — notify from the setter, not the callers.
 const streamRateObservable = createObservable();
 export const subscribeStreamRate = streamRateObservable.subscribe;
+
+// Not `streamRateObservable`: a rate change is the user's "try again", so the engine drops
+// its give-up state on it (`onRateChange`). A choice about the name must not start a payment.
+const streamNameObservable = createObservable();
+/** This tab, and another tab (the `storage` event): the engine reads the disk, so a screen that
+ *  stays open must not say Anonymous while the payments carry the name. */
+export const subscribeStreamName = (fn: () => void): (() => void) => {
+  const off = streamNameObservable.subscribe(fn);
+  if (typeof window === 'undefined') return off;
+  const onStorage = (e: StorageEvent) => { if (e.key === KEYS.streamName || e.key === null) fn(); };
+  window.addEventListener('storage', onStorage);
+  return () => { off(); window.removeEventListener('storage', onStorage); };
+};
 
 /** The community-playlist maker's saved draft (`storage.playlistDraft`). */
 export interface PlaylistDraftCache {
@@ -173,7 +187,7 @@ const KEYS = {
   walletBalancePrefix: 'bmb:wallet_balance', // last-known balance + rail per npub, used to paint the header chip instantly while the SDK / NWC client reconnects on page load
   nwcBackupOwedPrefix: 'bmb:nwc_backup_owed', // per-npub '1' while a Disconnect still owes the tombstone of this account's NWC backup: the local connection is gone, the backup on Nostr is not (no signer, or the delete failed). Stops every automatic restore of that backup until the delete lands or the user restores it by hand. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
-  followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set (hex[]) — a nuke-guard signal, see lib/nostr/follows.ts
+  followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set ({ at, hexes }) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
   listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, '0' once it pressed "ask me again instead". Either lets or stops the two hydrators decrypting those two coordinates on load. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "never chosen", and the signer kind then decides (`listDecryptOnLoadOk`): a NIP-46 bunker opens them, Amber does not. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently undoes a choice the user made, which reads as the setting not sticking.
   favPrivatePlainPrefix: 'bmb:fav_private_plain', // + ':<npub>' — `{ content, plaintext }`: the private half of this account's kind:10333 as this device last opened or wrote it. Reused only for a `content` byte-identical to the one on the wire, so an unchanged list asks the signer nothing on the next load. A CACHE: evicting it costs one decrypt, so it is in EVICTABLE_PREFIXES.
@@ -211,11 +225,12 @@ const KEYS = {
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
   streamMode: 'bmb:stream_mode',      // 'track' when the unit picker is on "per track"; absent/'rate' = per minute. Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
+  streamName: 'bmb:stream_name',      // 'name' | 'anonymous': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   streamOn: 'bmb:stream_on',          // '1' on | '0' off | absent = no opinion. Absent at global scope means OFF (streaming is opt-in); absent at show scope means "follow the global rate", while an explicit '0' means "never stream this show" and outranks a global rate raised later.
-  streamPending: 'bmb:stream_pending', // unsent StreamLedger, so closing the tab mid-accrual doesn't silently discard sats the user already owes
+  streamPending: 'bmb:stream_pending', // + ':<id>' — one StreamBalance per item and page: the unsent streamed sats, with the item and the receivers they belong to. They wait here while the player is paused, for a press on play. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamedPrefix: 'bmb:streamed',     // + ':<npub>' — settled-stream log. Deliberately NOT bmb:boosts (see the accessor note).
   // The amount each boost surface OPENS with, saved by its SET AS DEFAULT control. Three keys, never one: boost-all multiplies its number by the track count, so a single-boost default read there is an album spend N times larger. Digits only; absent = the surface's own start (blank for the single boost, 100 for the other two). Device settings, not caches — deliberately absent from EVICTABLE_PREFIXES.
   boostDefault: 'bmb:boost_default',        // the single boost modal
@@ -586,6 +601,11 @@ function safeGet(key: string): string | null {
   // data on disk.
   const held = memoryMirror.get(key);
   if (held !== undefined) return held;
+  return onDisk(key);
+}
+
+/** What a reload finds: the disk alone, without `memoryMirror`. */
+function onDisk(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
@@ -963,6 +983,44 @@ function collapsedKeys(key: string) {
  * clean-up"). A build that offers the feature again reads them back as stored.
  */
 export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
+
+/**
+ * A "name" that only memory holds (a store too full for it) gives way to whatever the disk has:
+ * another tab stored that later. This tab's own "name" is the shorter text, so over a stored
+ * "anonymous" it always fits. An "anonymous" in memory gives way to nothing.
+ */
+const streamNameNow = () => {
+  const held = safeGet(KEYS.streamName);
+  return readStreamName(held === 'name' ? onDisk(KEYS.streamName) ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
+};
+/** Before a boost choice changes: what streamed payments do now stays, whatever it becomes. */
+function keepStreamName() {
+  if (safeGet(KEYS.streamName) === null) safeSet(KEYS.streamName, streamNameNow());
+}
+
+/**
+ * The one way to write a boost share key.
+ *
+ * On a store too full for `bmb:stream_name`, a kept "Anonymous" lives in memory only, and the
+ * two boost keys on disk can be all that says so after a reload. A boost choice that would undo
+ * that stays in memory with it: on disk alone it would put the name back on streamed payments.
+ * **Only that one.** Any other boost choice goes to the disk as ever, or a listener on a full
+ * store who picks "Don't post" is back on "My feed" after a reload.
+ */
+function setBoostShare(key: string, value: string): boolean {
+  keepStreamName();
+  const kept = streamNameNow();
+  // There may be room by now. `kept` is never less private than what another tab stored.
+  if (isMemoryOnly(KEYS.streamName)) safeSet(KEYS.streamName, kept);
+  const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
+  if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
+    memoryMirror.set(key, value);
+    return false;
+  }
+  return safeSet(key, value);
+}
+
+const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);
 
 export const storage = {
   npub: {
@@ -1422,23 +1480,24 @@ export const storage = {
   },
 
   /**
-   * Per-npub last-known-good follow set (hex pubkeys) — a nuke-guard signal for
-   * kind:3, NOT used for rendering. Written only from a REAL kind:3 (never a
-   * possibly-false-empty fetch), so a non-empty value here that contradicts a
-   * live empty read is strong evidence of a transient false-empty; toggleFollow
-   * then refuses to publish onto it rather than overwrite the real list.
+   * Per-npub last-known-good follow set (hex pubkeys) and the `created_at` of its
+   * event — a nuke-guard signal for kind:3, NOT used for rendering. Written only
+   * from a REAL kind:3 (never a possibly-false-empty fetch), so a value here that
+   * contradicts a live empty or OLDER read is strong evidence that the relay with
+   * the real list did not answer; setFollow then refuses to publish over it.
    */
   follows: {
-    get: (npub: string | null | undefined): string[] | null => {
+    get: (npub: string | null | undefined): { at: number; hexes: string[] } | null => {
       const raw = safeGet(identityKey(KEYS.followsPrefix, npub));
       if (!raw) return null;
       try {
-        const arr = JSON.parse(raw);
-        return Array.isArray(arr) ? (arr as string[]) : null;
+        const v = JSON.parse(raw);
+        if (Array.isArray(v)) return { at: 0, hexes: v }; // saved before 2026-12-25, with no date
+        return Array.isArray(v?.hexes) && Number.isFinite(v.at) ? v : null;
       } catch { return null; }
     },
-    set: (npub: string | null | undefined, hexes: string[]) =>
-      safeSet(identityKey(KEYS.followsPrefix, npub), JSON.stringify(hexes)),
+    set: (npub: string | null | undefined, v: { at: number; hexes: string[] }) =>
+      safeSet(identityKey(KEYS.followsPrefix, npub), JSON.stringify(v)),
     clear: (npub: string | null | undefined) =>
       safeRemove(identityKey(KEYS.followsPrefix, npub)),
   },
@@ -1842,7 +1901,7 @@ export const storage = {
    */
   shareNostr: {
     get: (): boolean => safeGet(KEYS.shareNostr) !== '0',
-    set: (v: boolean) => safeSet(KEYS.shareNostr, v ? '1' : '0'),
+    set: (v: boolean) => setBoostShare(KEYS.shareNostr, v ? '1' : '0'),
   },
 
   /**
@@ -1853,7 +1912,7 @@ export const storage = {
    */
   shareNostrAs: {
     get: (): ShareNostrAs => (safeGet(KEYS.shareNostrAs) === 'site' ? 'site' : 'self'),
-    set: (v: ShareNostrAs) => safeSet(KEYS.shareNostrAs, v),
+    set: (v: ShareNostrAs) => setBoostShare(KEYS.shareNostrAs, v),
   },
 
   /**
@@ -2496,70 +2555,56 @@ export const storage = {
   },
 
   /**
-   * The unsent accrual, mirrored to disk every tick.
+   * Do streamed payments carry the listener's name and Nostr key, or neither? One choice for
+   * the device, as the streaming default is, and for every show. It is about the PAYMENT; the
+   * boost share choice (`shareNostr`, `shareNostrAs`) is about boosts and decided this too
+   * until 2026-12-24 (`readStreamName` has what each device kept).
    *
-   * Without it, closing the tab nine minutes into a ten-minute settle window
-   * silently discards sats the listener already earned the host — invisible to
-   * both sides. The engine restores this on the next play of the same item and
-   * either settles or keeps accruing. Reads reject a ledger that isn't
-   * structurally intact: this value is turned into a payment, so a half-written
-   * or foreign-shaped record must read as "nothing pending", never as a partial
-   * ledger with a plausible-looking balance.
+   * `get` stores the kept value only where a boost choice is stored: on a new device it would
+   * be a setting that nobody made, and `hasPastUse` would greet a first visit.
+   */
+  streamName: {
+    get: (): StreamName => {
+      if (safeGet(KEYS.shareNostr) !== null || safeGet(KEYS.shareNostrAs) !== null) keepStreamName();
+      return streamNameNow();
+    },
+    set: (v: StreamName) => {
+      safeSet(KEYS.streamName, v);
+      streamNameObservable.notify();
+    },
+    /** Held in memory only, so a reload loses it — as `streaming.isEphemeral`. */
+    isEphemeral: (): boolean => isMemoryOnly(KEYS.streamName) && onDisk(KEYS.streamName) !== streamNameNow(),
+  },
+
+  /**
+   * The unsent streamed sats: one record per item and page, `bmb:stream_pending:<id>`.
+   *
+   * While the player plays, its record is a mirror of the ledger in memory (every ~10 s and
+   * on every edge). While it is paused, closed or ended, the record IS the balance, and it
+   * waits for a press on play. **Take a record before you pay it** (`take`): whoever removes
+   * it owns the sats, so two tabs can never send the same ones.
+   *
+   * A key per record and not one list: two tabs write at the same time, and a list read and
+   * written back would lose the other's entry. The bare key is the record of a version
+   * before 2026-12-22. `parseStreamBalance` refuses a record that is not whole: this value
+   * becomes a payment.
    */
   streamPending: {
-    get: (): StreamLedger | null => {
-      const raw = safeGet(KEYS.streamPending);
-      if (!raw) return null;
-      try {
-        const v = JSON.parse(raw);
-        if (!v || typeof v !== 'object') return null;
-        const nums = ['lastTickMs', 'lastPositionSec', 'lastSettleMs'] as const;
-        if (typeof v.key !== 'string' || !v.key) return null;
-        if (nums.some((f) => typeof v[f] !== 'number' || !Number.isFinite(v[f]))) return null;
-        if (!v.buckets || typeof v.buckets !== 'object' || Array.isArray(v.buckets)) return null;
-        // Every balance is validated, not just the shape: each one becomes a
-        // payment amount, and a single NaN or negative entry would either
-        // poison the total or read as a credit.
-        const buckets: Record<string, number> = {};
-        for (const [bucket, msat] of Object.entries(v.buckets)) {
-          if (typeof msat !== 'number' || !Number.isFinite(msat) || msat < 0) return null;
-          buckets[bucket] = msat;
-        }
-        // posCarryMs is normalized rather than rejected: it's sub-second
-        // billing dust, not a balance, so a record written before the field
-        // existed (or with junk in it) should start fresh rather than throw
-        // away real accrued sats sitting in `buckets`.
-        const posCarryMs =
-          typeof v.posCarryMs === 'number' && Number.isFinite(v.posCarryMs) && v.posCarryMs >= 0
-            ? v.posCarryMs
-            : 0;
-        // billedMs — the payout clock — is normalized on exactly the same terms
-        // and for the same reason. Every ledger written before it existed lacks
-        // the field, and rejecting those would discard real accrued sats in
-        // `buckets` on the first load after the update. Starting the clock at 0
-        // costs at most one deferred payout; dropping the ledger costs money.
-        const billedMs =
-          typeof v.billedMs === 'number' && Number.isFinite(v.billedMs) && v.billedMs >= 0
-            ? v.billedMs
-            : 0;
-        // The per-track double-pay guards. Normalized like posCarryMs rather
-        // than rejected — a record predating them must not throw away real sats
-        // in `buckets`. Losing them errs toward paying a track twice, so they
-        // are read defensively but never treated as a reason to drop the ledger.
-        const creditedRun = typeof v.creditedRun === 'string' ? v.creditedRun : undefined;
-        const creditedAt: Record<string, number> = {};
-        if (v.creditedAt && typeof v.creditedAt === 'object' && !Array.isArray(v.creditedAt)) {
-          for (const [bucket, ms] of Object.entries(v.creditedAt)) {
-            if (typeof ms === 'number' && Number.isFinite(ms)) creditedAt[bucket] = ms;
-          }
-        }
-        return { ...v, buckets, posCarryMs, billedMs, creditedRun, creditedAt } as StreamLedger;
-      } catch {
-        return null;
-      }
+    list: (): Array<{ id: string; balance: StreamBalance }> => safeKeys()
+      .filter((k) => k === KEYS.streamPending || k.startsWith(`${KEYS.streamPending}:`))
+      .flatMap((k) => {
+        const balance = parseStreamBalance(safeGet(k));
+        return balance ? [{ id: k.slice(KEYS.streamPending.length + 1), balance }] : [];
+      }),
+    has: (id: string): boolean => safeGet(streamPendingKey(id)) !== null,
+    set: (id: string, b: StreamBalance) => safeSet(streamPendingKey(id), JSON.stringify(b)),
+    /** Remove it, and say whether it was there and is gone. On false, pay nothing. */
+    take: (id: string): boolean => {
+      const key = streamPendingKey(id);
+      if (safeGet(key) === null) return false;
+      safeRemove(key);
+      return safeGet(key) === null;
     },
-    set: (v: StreamLedger) => safeSet(KEYS.streamPending, JSON.stringify(v)),
-    clear: () => safeRemove(KEYS.streamPending),
   },
 
   /**
