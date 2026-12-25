@@ -345,6 +345,7 @@ const cases = {
     w.signer.deny = true;
     await w.press();
     t.equal('no to an Unfollow: retry, and the words name an Unfollow', [await w.settled(), await w.said(), await w.title()], [RETRY, ...Array(2).fill('Unfollow failed — tap to retry.')]);
+    await w.shot('unfollow-failed');
   }],
   j: ['no relay has a list', async (t, w) => {
     await w.open([w.one, w.two]);
