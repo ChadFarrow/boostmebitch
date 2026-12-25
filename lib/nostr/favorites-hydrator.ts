@@ -899,7 +899,14 @@ async function runHydrate(
   } else if (mode !== 'private' && read.privateList) {
     // It opened, and names an artist in a form that draws no row (`namesIn`). Held here, it gets the mark.
     const there = namesIn(read.privateList);
-    for (const fav of Object.values(cached)) if (there.feed(showId(fav.podcastGuid))) nextShows[fav.podcastGuid] ??= { ...fav, carried: true };
+    for (const fav of Object.values(cached)) {
+      if (nextShows[fav.podcastGuid] || !there.feed(showId(fav.podcastGuid))) continue;
+      nextShows[fav.podcastGuid] = { ...fav, carried: true };
+      // The same show, painted above under that writer's capitals: one row, not two.
+      for (const k of Object.keys(nextShows)) {
+        if (k !== fav.podcastGuid && nextShows[k].carried && k.toLowerCase() === fav.podcastGuid.toLowerCase()) delete nextShows[k];
+      }
+    }
   }
 
   const landed = [setFavorites(nextShows), setFavoriteEpisodes(nextEpisodes)].every(Boolean);

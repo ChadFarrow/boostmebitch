@@ -7,7 +7,7 @@ import { clearShowSelection, useApp } from '@/lib/store';
 import { DETAIL_PATHS, savedSide } from '@/lib/tabs';
 import { downloadSection } from '@/lib/util';
 import { downloadManager } from '@/lib/downloads/download-manager';
-import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
+import { useDownloadsReady, useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import { dbRowToPodcast, type DownloadRecord } from '@/lib/downloads/downloads-db';
 import { useDeviceFavorites, deviceFavoritePodcast } from '@/lib/device-favorites';
 import { displayImage, displayMedium, lacksMediumOrImage, useParentFeedsState } from '@/lib/use-parent-media';
@@ -112,16 +112,24 @@ export function SavedPage({ side }: { side: SavedSide }) {
   );
 }
 
+const noSubscribe = () => () => {};
+/**
+ * Whether the markup that React takes over was drawn for this address. The service
+ * worker keeps one copy for each path, drawn with no query, and marks it
+ * (app/sw.js/route.ts): its first render draws the page as that copy has it.
+ */
+const drawnForAddress = () => typeof document === 'undefined' || !document.documentElement.hasAttribute('data-from-cache');
+
 function SavedRoute({ side }: { side: SavedSide }) {
   const params = useSearchParams();
-  const list = parseSavedList(params.get('list'), params.get('split'));
+  const readAddress = useSyncExternalStore(noSubscribe, () => true, drawnForAddress);
+  const list = readAddress ? parseSavedList(params.get('list'), params.get('split')) : null;
   if (!list) return <SavedOverview side={side} />;
   if (list.kind === 'downloaded') return <SavedDownloadedList side={side} />;
   // Keyed, so going from one list to another starts it fresh.
   return <SavedListPage key={`${list.medium}|${list.kind}`} side={side} list={list} />;
 }
 
-const noSubscribe = () => () => {};
 /**
  * False while React hydrates the prerendered page, true on every render after
  * and on a mount by client navigation. The store hydrates from storage at
@@ -331,7 +339,9 @@ function knownHeading(list: { kind: 'feeds' | 'items'; medium: string }): string
  */
 function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' | 'items'; medium: string } }) {
   const { checking, hydrated, parents, parentsSettled, sections } = useSavedLibrary(side);
-  const section = sections.find((s) => s.medium === list.medium && s.kind === list.kind);
+  // Not before `hydrated`: the store is full on the client's first render, and the
+  // heading of a medium that `knownHeading` has no word for would differ from the server's.
+  const section = hydrated ? sections.find((s) => s.medium === list.medium && s.kind === list.kind) : undefined;
   const heading = section?.heading ?? knownHeading(list);
   const path = savedListHref(side, list);
   // One object per list (`useListHandoff` wants it stable): the show's back
@@ -348,7 +358,7 @@ function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' 
   };
   const count = section ? (section.feeds ?? section.items ?? []).length : 0;
   const settled = hydrated && !checking && parentsSettled;
-  const drawn = !!section && hydrated;
+  const drawn = !!section;
 
   // Back from a show: the same place, once the tiles are on screen.
   useEffect(() => {
@@ -606,11 +616,12 @@ function ArtistChips({ artists }: { artists: { guid: string; title: string; url?
 /** This side's finished downloads, read as `/downloads` reads them. */
 function useSideDownloads(side: SavedSide) {
   useDownloadsVersion();
-  const ready = downloadManager.ready();
+  // Not `downloadManager.ready()`: the server drew this page.
+  const ready = useDownloadsReady();
   // The read THREW: what is in memory is not what is on disk, so no section
   // may say "nothing downloaded" (docs/downloads.md).
   const readError = ready && downloadManager.readError();
-  const rows = downloadManager.listDownloads().filter((r) => downloadSection(r.feedMedium) === side);
+  const rows = ready ? downloadManager.listDownloads().filter((r) => downloadSection(r.feedMedium) === side) : [];
   return { ready, readError, rows };
 }
 
