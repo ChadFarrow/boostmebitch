@@ -20,7 +20,7 @@
 //   maker as an album's artist either.
 
 import {
-  albumKeys, rowKey, planPublisher, selectNewMusic, mergeNewMusicRows, pruneNewMusic, stalestFirst, capKeys, newMusicArtists,
+  albumKeys, rowKey, planPublisher, selectNewMusic, mergeNewMusicRows, pruneNewMusic, stalestFirst, capKeys, newMusicArtists, followAt, followId, sameFeedAddress, withArtistFollow,
   splitListing, coverForArtist, artistStrip, inNewWindow, paintedNewMusicRows, paintedNewMusicKeys, rowTime, withTrackCounts,
   NEW_MUSIC_WINDOW_SECS, NEW_MUSIC_CAP, NEW_MUSIC_SEEN_CAP,
 } from '../lib/new-music.ts';
@@ -237,6 +237,30 @@ check('one artist in both is one artist, and the favorite wins',
   [FAVPUB]);
 check('a follow with no address is skipped',
   newMusicArtists([], { x: { feedGuid: FOLLOW_NJ.feedGuid, feedUrl: '', addedAt: 1 } }), []);
+
+check('the same address is one artist too, whatever the guid says',
+  newMusicArtists([FAVPUB], { x: { feedGuid: 'another-guid', feedUrl: `${FAVPUB.url.replace('https:', 'http:')}/`, addedAt: 1 } }), [FAVPUB]);
+
+console.log('withArtistFollow: the artist is the ADDRESS');
+{
+  const COPY = { feedGuid: FOLLOW_NJ.feedGuid, feedUrl: 'https://copy.example/feed', title: 'A Copy' };
+  const old = { [FOLLOW_NJ.feedGuid]: FOLLOW_NJ };
+  check('the guid at another address is not the artist followed', followAt(old, COPY.feedUrl), undefined);
+  check('another spelling of the address is', followAt(old, `${FOLLOW_NJ.feedUrl.replace('https:', 'http:')}/`), FOLLOW_NJ);
+  check('...with www. too', sameFeedAddress('https://www.nj.example/feed', 'http://nj.example/feed/'), true);
+  check('no address is nobody', [followAt(old, undefined), followAt({ x: { feedGuid: 'x', feedUrl: '', addedAt: 1 } }, '')], [undefined, undefined]);
+  for (const [name, artist] of [['the guid', COPY], ['the guid in capitals', { ...COPY, feedGuid: COPY.feedGuid.toUpperCase() }], ['no guid', { feedUrl: COPY.feedUrl, title: 'A Copy' }]]) {
+    const both = withArtistFollow(old, artist, true, 7);
+    check(`on, with ${name}: beside the first, which stays as it was`, both,
+      { ...old, 'at:copy.example/feed': { feedGuid: 'at:copy.example/feed', feedUrl: COPY.feedUrl, title: 'A Copy', addedAt: 7 } });
+    check('...off: only that one goes', withArtistFollow(both, artist, false, 8), old);
+  }
+  check('off at an address nobody follows takes nothing away', withArtistFollow(old, COPY, false, 8), old);
+  check('a free guid is the key', Object.keys(withArtistFollow({}, FOLLOW_NJ, true, 1)), [FOLLOW_NJ.feedGuid]);
+  check('on twice is one follow', Object.keys(withArtistFollow(old, { feedUrl: FOLLOW_NJ.feedUrl }, true, 1)).length, 1);
+  check('a feed that states an address as its guid gets its own',
+    followId({ feedGuid: `at:${FOLLOW_NJ.feedUrl.slice(8)}`, feedUrl: COPY.feedUrl }), 'at:copy.example/feed');
+}
 
 // ---- parsePublisherRef (lib/feed-xml.ts) — an album's artist feed ----------
 // Fixtures are the WIRE bytes, copied from the feeds on 2026-11-15.

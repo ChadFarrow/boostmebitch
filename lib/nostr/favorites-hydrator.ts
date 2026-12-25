@@ -60,6 +60,9 @@ import {
   partitionList,
   planFavoritesPublish,
   splitKnownPrivate,
+  namesIn,
+  splitTheirs,
+  newlyPublic,
   withPaintedPrivate,
   publishFavoritesTags,
   tagsFromList,
@@ -69,6 +72,7 @@ import {
   type PartitionedList,
 } from './favorites';
 import {
+  entriesOf,
   favoritesMode,
   localFavoriteEntries,
   localFavoriteList,
@@ -78,6 +82,7 @@ import {
   favoritesBaseline,
   storeFavoritesBaseline,
   syncPrivateRestore,
+  onFavoritesSignerAbsent,
   trustedBaseline,
   recordFavoritesBaseline,
   listDecryptOnLoadOk,
@@ -213,7 +218,8 @@ let favoritesSignerReturnStop: (() => void) | null = null;
  * be no `signerAbsent`), so the second read spends nothing new. Driven by the
  * signer's own event, never a timer; it re-checks the account and the status
  * when it fires, so a sign-out, a switch or a press that opened the half make
- * it do nothing.
+ * it do nothing. A publish that holds a new favorite for the same reason
+ * (`'private-unknown'`) arms it too.
  */
 function openFavoritesWhenSignerReturns(identity: NostrIdentity): void {
   favoritesSignerReturnStop?.();
@@ -226,7 +232,8 @@ function openFavoritesWhenSignerReturns(identity: NostrIdentity): void {
     const pending = inFlight?.npub === identity.npub ? inFlight.promise : Promise.resolve();
     void pending.catch(() => {}).then(() => {
       const { identity: now, favoritesSync, favoritesSyncReason } = useApp.getState();
-      if (now?.pubkey !== identity.pubkey || favoritesSync !== 'degraded' || favoritesSyncReason !== 'private-withheld') return;
+      if (now?.pubkey !== identity.pubkey || favoritesSync !== 'degraded'
+        || (favoritesSyncReason !== 'private-withheld' && favoritesSyncReason !== 'private-unknown')) return;
       return hydrateFavorites(identity);
     }).catch(() => { /* it reports its own state */ });
   };
@@ -239,6 +246,7 @@ function openFavoritesWhenSignerReturns(identity: NostrIdentity): void {
   // It may have installed between the read giving up and this line.
   fire();
 }
+onFavoritesSignerAbsent(openFavoritesWhenSignerReturns);
 
 /**
  * Hydrate favorites for `identity`, deduped per npub and serialized against any
@@ -453,10 +461,14 @@ async function runHydrate(
   //
   // But in a public list, never what this device knows as private: this plan
   // schedules the publish. See `splitKnownPrivate`.
-  const all = groupLocalFavorites(localFavoriteEntries());
+  //
+  // Nor what another writer keeps in the encrypted half: the paint below gives it
+  // the `carried` mark. See `splitTheirs`.
+  const held = groupLocalFavorites(localFavoriteEntries());
   // Same guard the publish path uses. Read directly and this function becomes
   // the one place that still believes a baseline no other caller does.
   const baseline = trustedBaseline(identity.npub);
+  const all = mode === 'private' ? held : splitTheirs(held, read.privateList, baseline, read.tags).ours;
   const split = splitKnownPrivate(all, baseline, read.tags);
   const local = mode === 'private' ? EMPTY_LOCAL : split.open;
   const privateLocal = mode === 'private' ? all : split.hidden;
@@ -650,8 +662,14 @@ async function runHydrate(
   const mergedTotal =
     (merged.localFed ?? merged.nodes.length)
     + (privateMerged ? privateMerged.localFed ?? privateMerged.nodes.length : 0);
-  const cacheHasEntries =
-    Object.keys(cached).length > 0 || Object.keys(cachedEpisodes).length > 0;
+  // ANOTHER WRITER'S ENTRIES ARE NOTHING TO PROTECT when the half that has them is
+  // open: the paint draws them from there. Counted, a public list with an empty
+  // public half refused to paint on a device that holds only such rows.
+  const cachedHere = groupLocalFavorites(entriesOf({ favorites: cached, favoriteEpisodes: cachedEpisodes }));
+  const cachedOurs = splitTheirs(cachedHere, read.privateList, baseline, read.tags).ours;
+  const cacheHasEntries = mode === 'private' || !read.privateList
+    ? Object.keys(cached).length > 0 || Object.keys(cachedEpisodes).length > 0
+    : cachedOurs.groups.length + cachedOurs.loose.length > 0;
   // `deliberatelyEmpty` excuses BOTH halves of this, for the same reason it
   // excuses the planner's: the user asked. Without it the cache half still
   // fires on the load right after a delete-all, where the cache is empty but
@@ -872,6 +890,18 @@ async function runHydrate(
     }
   }
 
+  // A HALF THAT DID NOT OPEN SAYS NOTHING ABOUT WHAT IS IN IT. In a public list its
+  // `carried` rows are not in `part` then, and dropped here they came back as an
+  // empty heart, over a favorite that another app keeps private.
+  if (mode !== 'private' && read.privateUnreadable) {
+    for (const fav of Object.values(cached)) if (fav.carried) nextShows[fav.podcastGuid] ??= fav;
+    for (const ep of Object.values(cachedEpisodes)) if (ep.carried) nextEpisodes[ep.itemGuid] ??= ep;
+  } else if (mode !== 'private' && read.privateList) {
+    // It opened, and names an artist in a form that draws no row (`namesIn`). Held here, it gets the mark.
+    const there = namesIn(read.privateList);
+    for (const fav of Object.values(cached)) if (there.feed(showId(fav.podcastGuid))) nextShows[fav.podcastGuid] ??= { ...fav, carried: true };
+  }
+
   const landed = [setFavorites(nextShows), setFavoriteEpisodes(nextEpisodes)].every(Boolean);
 
   // PAINTED FROM THE ENCRYPTED HALF, SO KNOWN AS PRIVATE FROM NOW ON. The full
@@ -954,6 +984,11 @@ async function runHydrate(
   if (useApp.getState().identity?.npub !== identity.npub) return;
   if (stoppedSyncing(identity.npub)) return;
 
+  // The half was asked for and did not open. Not asked, or no signer yet: the
+  // cycle asks. Nor with no mode yet: `requestFavoritesSync` asks for that first.
+  const unsure = mode !== 'private' && !modeAmbiguous && read.privateUnreadable && decryptPrivate && !signerAbsent && !withheld
+    ? newlyPublic(plan.tags, read.tags)
+    : [];
   // Publish only when the bytes actually differ from what the relay holds. A
   // no-op republish on every page load would bump created_at for nothing, race
   // other devices, and put a signing prompt on screen for a load that changed
@@ -972,6 +1007,9 @@ async function runHydrate(
       total: plan.tags.filter((t) => t[0] === 'i').length,
     });
     console.info('[favorites] no list on the relays — asking before creating one (issue #600)');
+  } else if (plan.publish && unsure.length > 0) {
+    // The cycle would ask the signer once more and hold it: see `'private-unknown'`.
+    setFavoritesSync('degraded', 'private-unknown', { removed: unsure.length, total: unsure.length, named: unsure });
   } else if (plan.publish) {
     requestFavoritesSync(identity);
   } else if (plan.reason === 'unchanged' || plan.reason === 'nothing-to-create') {
@@ -1003,6 +1041,8 @@ async function runHydrate(
     // from the store would put everything in the current mode's half and
     // disown the other, which is the bug this replaced.
     recordFavoritesBaseline(identity, plan.baseline);
+    // Agreeing with the relay is no answer to "public or private?": the notice stays.
+    if (modeAmbiguous) setFavoritesSync('degraded', 'mode-ambiguous');
   } else {
     // A REFUSAL. Record nothing, and say so.
     //

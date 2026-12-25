@@ -46,6 +46,10 @@ import { AccountMenu } from './account-menu';
 import { SignInModal } from './sign-in-modal';
 import { markNwcRestored } from '@/lib/v4v/nwc-state';
 
+/** The rows that another app saved. A favorite made while signed out does not take their mark off. */
+const carriedOf = <T extends { carried?: boolean }>(rows: Record<string, T>): Record<string, T> =>
+  Object.fromEntries(Object.entries(rows).filter(([, r]) => r.carried));
+
 // Module-level promise cache keyed by pubkey, so the same loadProfile call
 // isn't fired twice when React remounts the component (StrictMode in dev,
 // Fast Refresh on every save).
@@ -869,11 +873,11 @@ export function NostrAuth() {
     }
     const cachedFavs = storage.favorites.get(id.npub);
     if (Object.keys(cachedFavs).length > 0) {
-      setFavorites({ ...cachedFavs, ...useApp.getState().favorites });
+      setFavorites({ ...cachedFavs, ...useApp.getState().favorites, ...carriedOf(cachedFavs) });
     }
     const cachedFavEps = storage.favoriteEpisodes.get(id.npub);
     if (Object.keys(cachedFavEps).length > 0) {
-      setFavoriteEpisodes({ ...cachedFavEps, ...useApp.getState().favoriteEpisodes });
+      setFavoriteEpisodes({ ...cachedFavEps, ...useApp.getState().favoriteEpisodes, ...carriedOf(cachedFavEps) });
     }
     const cachedMuteState = storage.muted.shown(id.npub);
     if (cachedMuteState.publicPubkeys.length || cachedMuteState.privatePubkeys.length) {

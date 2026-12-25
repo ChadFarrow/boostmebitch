@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { followAt } from '@/lib/new-music';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
 import { useApp } from '@/lib/store';
 import { FavFeedRowHeart } from './fav-heart';
@@ -22,6 +23,7 @@ import type { FavoritePodcast } from '@/lib/types';
  * One width for both words, so a press moves nothing beside it.
  */
 export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite, quiet = false }: {
+  /** As the artist's own feed states it, or the key of the follow (`followId`). */
   feedGuid: string;
   feedUrl?: string;
   /** '' for a feed that states none: said as "this artist", stored as nothing. */
@@ -31,7 +33,7 @@ export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite, quiet = 
   quiet?: boolean;
 }) {
   const npub = useApp((s) => s.identity?.npub ?? null);
-  const following = !!useArtistFollows(npub)[feedGuid];
+  const following = !!followAt(useArtistFollows(npub), feedUrl);
   const [unsaved, setUnsaved] = useState(false);
   const who = name || 'this artist';
   if (favorite?.carried) {
