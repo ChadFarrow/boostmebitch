@@ -22,7 +22,8 @@ import { epKey, favoriteIdsFor, isMomentLink, isPlayableRow, playsAsTracks } fro
 import {
   HEARD_MIN_SEC, TAIL_SEC, decide, heardNow, maySend, sendDue, startOf, worthOpening, type Heard,
 } from './now-sync';
-import { nowSyncOn, openNowPlaying, readNowPlaying, sendNowPlaying, signerIsThere, signerReady, SignerQuietError, strike } from './nostr/now-playing';
+import { nowSyncOn, openNowPlaying, readNowPlaying, sendNowPlaying, strike } from './nostr/now-playing';
+import { signerIsThere, signerReady, SignerQuietError } from './nostr/quiet-signer';
 import type { Episode, Podcast } from './types';
 
 const nowSec = () => Math.floor(Date.now() / 1000);

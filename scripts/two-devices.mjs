@@ -1,0 +1,144 @@
+// Two devices of one person, for the scripts that test what goes from one to the other
+// (e2e:nowsync, e2e:queuesync): browser contexts with a storage of their own, a NIP-46 signer
+// for each on this machine, and an audio host. Every /api/* is answered here, so no show and
+// no payee is real, and nothing leaves the machine.
+import { createServer } from 'node:http';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { MINI_BAR, SEEN_WHATS_NEW, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+
+export const APP = localAppUrl('http://127.0.0.1:4010');
+await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
+export const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
+export const SHOTS = process.env.SHOTS;
+if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+const hex = (b) => Buffer.from(b).toString('hex');
+export const now = () => Math.floor(Date.now() / 1000);
+export const till = async (f, ms = 12000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(100)) if (await f()) return true; return !!(await f()); };
+
+// --- the audio host: 30 minutes of silence ---------------------------------------------------
+export const SEC = 1800; const RATE = 8000;
+const wav = Buffer.alloc(44 + RATE * SEC, 128);
+wav.write('RIFF', 0); wav.writeUInt32LE(36 + RATE * SEC, 4); wav.write('WAVEfmt ', 8);
+wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(RATE, 24);
+wav.writeUInt32LE(RATE, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write('data', 36); wav.writeUInt32LE(RATE * SEC, 40);
+const host = createServer((req, res) => {
+  const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
+  const from = m ? Number(m[1]) : 0; const to = m?.[2] ? Math.min(Number(m[2]), wav.length - 1) : wav.length - 1;
+  res.writeHead(m ? 206 : 200, { 'content-type': 'audio/wav', 'accept-ranges': 'bytes', 'access-control-allow-origin': '*', 'content-length': to - from + 1, ...(m ? { 'content-range': `bytes ${from}-${to}/${wav.length}` } : {}) });
+  res.end(wav.subarray(from, to + 1));
+});
+await new Promise((r) => host.listen(0, '127.0.0.1', r));
+export const HOST = `http://127.0.0.1:${host.address().port}`;
+
+export const closeHost = () => { host.closeAllConnections(); host.close(); };
+
+export const show = (n, medium, title) => ({ id: 900940 + n, podcastGuid: `bada5400-0000-4000-8000-00000000000${n}`, title, author: 'e2e', medium, url: `https://feeds.example.invalid/n${n}.xml` });
+/** The payee of item `k`: a node that no wallet here can reach. */
+export const payee = (k) => `02${String(k).padStart(64, '0')}`;
+export const item = (s, k) => ({
+  id: 99600 + k, guid: `sync-item-${k}`, podcastGuid: s.podcastGuid, feedId: s.id, title: `Sync item ${k}`, episode: k + 1,
+  duration: SEC, enclosureUrl: `${HOST}/a.wav?k=${k}`, enclosureType: 'audio/wav',
+  value: { type: 'lightning', method: 'keysend', recipients: [{ name: `Host ${k}`, type: 'node', address: payee(k), split: 100 }] },
+});
+
+export const person = () => { const sk = generateSecretKey(); const pk = getPublicKey(sk); return { sk, pk, npub: nip19.npubEncode(pk) }; };
+export const own = (p) => nip44.v2.utils.getConversationKey(p.sk, p.pk);
+export const BAR = `(document.querySelector('${MINI_BAR}')?.innerText ?? '')`;
+export const AU = `document.querySelector('${MINI_BAR} audio')`;
+export const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
+
+/** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending. */
+export async function makeSigner(RELAY, p) {
+  const sk = generateSecretKey(); const pk = getPublicKey(sk);
+  const clientSk = generateSecretKey(); const client = getPublicKey(clientSk);
+  const rpc = nip44.v2.utils.getConversationKey(sk, client);
+  const s = { mode: 'ok', delay: 0, calls: [], kinds: [], session: JSON.stringify({ uri: `bunker://${pk}?relay=${RELAY}`, clientSk: hex(clientSk) }) };
+  const ws = new WebSocket(RELAY);
+  await new Promise((r) => ws.addEventListener('open', r));
+  ws.send(JSON.stringify(['REQ', 'b', { kinds: [24133], '#p': [pk] }]));
+  ws.addEventListener('message', async (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg[0] !== 'EVENT') return;
+    let q; try { q = JSON.parse(nip44.v2.decrypt(msg[2].content, rpc)); } catch { return; }
+    const work = /^(sign_event|nip44_)/.test(q.method);
+    if (work) s.calls.push(q.method);
+    if (s.mode === 'dead' || (work && s.mode === 'silent')) return;
+    const a = { id: q.id };
+    if (work && s.mode === 'no') a.error = 'user rejected';
+    else if (work && s.mode === 'pending') a.error = 'permission denied';
+    else if (q.method === 'sign_event') { const e = finalizeEvent(JSON.parse(q.params[0]), p.sk); s.kinds.push(e.kind); a.result = JSON.stringify(e); }
+    else if (q.method === 'connect') a.result = 'ack';
+    else if (q.method === 'get_public_key') a.result = p.pk;
+    else if (q.method === 'ping') a.result = 'pong';
+    else if (q.method === 'nip44_encrypt') a.result = nip44.v2.encrypt(q.params[1], own(p));
+    else if (q.method === 'nip44_decrypt') a.result = nip44.v2.decrypt(q.params[1], own(p));
+    else a.error = `unsupported: ${q.method}`;
+    if (work && s.delay) await wait(s.delay);
+    ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: now(), tags: [['p', client]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, sk)]));
+  });
+  return s;
+}
+
+/**
+ * One device. `answer(path, query, d)` answers an /api/ request: a value, null for a 404, a
+ * number for that status, undefined for `{}`. `source` runs first on each page.
+ */
+export async function openDevice(browser, { name, width, signerRelay, relays = [signerRelay], answer, source = '' }) {
+  const space = await browser.openSpace();
+  const page = await space.openTab();
+  const { send, js, until, on, tap } = page;
+  const d = { name, send, js, until, tap, on, errors: [], close: () => space.close() };
+  on(async (m) => {
+    if (m.method === 'Runtime.exceptionThrown') { d.errors.push((m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
+    if (m.method !== 'Fetch.requestPaused') return;
+    const { requestId, request } = m.params;
+    const u = new URL(request.url);
+    const a = answer(u.pathname, [...u.searchParams.values()], d);
+    const code = /^\/api\/(nostr|lightning)\//.test(u.pathname) ? 503 : typeof a === 'number' ? a : a === null ? 404 : 200;
+    const body = a === null || typeof a === 'number' ? { error: 'e2e' } : a ?? {};
+    await send('Fetch.fulfillRequest', { requestId, responseCode: code, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(body)).toString('base64') }).catch(() => {});
+  });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `${SEEN_WHATS_NEW}\n${source}` });
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
+  await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width, height: width < 500 ? 844 : 800, deviceScaleFactor: 1, mobile: width < 500 });
+  return Object.assign(d, {
+    /** A device that `p` is signed in on, with nothing else in its storage but `extra`. */
+    async setup(p, { kind = 'bunker', extra = {} } = {}) {
+      d.p = p; d.s = await makeSigner(signerRelay, p); d.errors.length = 0;
+      await send('Page.navigate', { url: `${APP}/llms.txt` });
+      await until(`location.pathname === '/llms.txt' && document.readyState === 'complete'`);
+      const set = {
+        'bmb:relays': JSON.stringify(relays), 'bmb:npub': p.npub, 'bmb:signer': kind, 'bmb:bunker': d.s.session,
+        [`bmb:nostr_sync:settings:${p.npub}`]: '0', [`bmb:nostr_sync:mutes:${p.npub}`]: '0', ...extra,
+      };
+      await js(`(async () => { localStorage.clear(); sessionStorage.clear();
+        await new Promise((r) => { const q = indexedDB.deleteDatabase('bmb-keys'); q.onsuccess = q.onerror = q.onblocked = () => r(); });
+        for (const [k, v] of Object.entries(${JSON.stringify(set)})) localStorage.setItem(k, v); return 1; })()`);
+      return d;
+    },
+    async open(path = '/') { if (d.s) d.s.calls.length = 0; await send('Page.navigate', { url: `${APP}${path}` }); await until(`document.readyState === 'complete' && location.pathname !== '/llms.txt'`, 20000); },
+    hide: (hidden) => js(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => '${hidden ? 'hidden' : 'visible'}' }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${hidden} }); document.dispatchEvent(new Event('visibilitychange')); return 1; })()`),
+    /** The app was behind another one, and comes back. */
+    async front() { await d.hide(true); await wait(5200); d.s.calls.length = 0; await d.hide(false); },
+    async shot(file) { if (!SHOTS) return; await send('Page.bringToFront'); writeFileSync(`${SHOTS}/${file}-${width}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result?.data ?? '', 'base64')); },
+    /** "Nostr settings", from the account menu. */
+    async settings() {
+      await tap(TRIGGER);
+      await until(`!!document.querySelector('[data-menu-row="posting"]')`, 8000);
+      await tap(`document.querySelector('[data-menu-row="posting"]')`);
+      return until(`!!document.querySelector('[data-menu-screen="posting"]')`, 5000);
+    },
+  });
+}
+
+/** Three sections at a time: more pages than that make a small machine slow. With pictures one
+ *  at a time, because a page that is not in front gives none and holds the others up. */
+export async function runWorlds(all, world) {
+  const waiting = ONLY.length ? [...ONLY] : [...all];
+  let fails = 0;
+  await Promise.all((SHOTS ? [0] : [0, 1, 2]).map(async () => { while (waiting.length) { const n = await world(waiting.shift()); fails += n; } }));
+  return fails;
+}

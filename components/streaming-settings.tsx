@@ -16,6 +16,7 @@ import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
 import { useBtcUsd } from '@/lib/btc-usd-client';
 import { useApp } from '@/lib/store';
 import { ModalShell } from './modal-shell';
+import { DeviceOnly } from './nostr-auth/site-settings';
 
 /**
  * On/off switch.
@@ -666,6 +667,8 @@ export function StreamRate({
           </button>
         )}
         <StreamSwitch on={on} onChange={setOn} dimmed={following} />
+        {/* The number and the unit sync, on or off never does; for one show nothing does. */}
+        <DeviceOnly />
         <RateField
           draft={draft}
           mode={s.mode}

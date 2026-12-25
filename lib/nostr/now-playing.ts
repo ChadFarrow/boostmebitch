@@ -13,28 +13,27 @@
 // THE SIGNER IS ASKED WITH NOBODY AT THE SCREEN, which nothing else here does with a remote
 // signer. The switch is the person's yes, for this one event, and only after `testSigner` saw
 // that this signer answers by itself. Every other request goes through `askQuietly`: once,
-// for a short time. Two in a row with no answer, and the switch stops (`strike`).
+// for a short time. Two in a row with no answer, and the switch stops (`strike`). Those rules
+// are lib/nostr/quiet-signer.ts, which "Sync my queue" shares (lib/nostr/queue-list.ts).
 
 import { FEED_QUERY_MAX_WAIT_MS } from './pool';
 import { escapeJsonForAmber } from './amber-safe-text';
-import { askSignerOnce, pingBunkerAdapter } from './bunker';
-import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, unlessStopped, type PublishedNote } from './publish';
+import { askSignerOnce } from './bunker';
+import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
+import { answeredOn, askQuietly, quietMs, signerKind, signerReady, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
 import { collectEventsDetailed, fetchLatestEventDetailed } from './event-queries';
 import { supersedes } from './read-trust';
 import { backupReadRelays, resolvePublishRelays } from './relays';
-import { activeNostr, decryptWithTimeout, getActiveBunker, getNip44, requireNip44, waitForListSigner } from './signer';
+import { decryptWithTimeout, requireNip44 } from './signer';
 import { storage, type NowCopy } from '../storage';
 import { IS_ALPHA } from '../beta';
 import { BRAND } from '../brand';
-import { MAX_STRIKES, noteDate, noteText, readNote, type Heard } from '../now-sync';
+import { noteDate, noteText, readNote, type Heard } from '../now-sync';
 import type { NostrIdentity } from './auth';
 import type { Event } from 'nostr-tools';
 
 const KIND = 30078;
 export const NOW_PLAYING_D_TAG = 'boostmebitch:now-playing';
-
-type Kind = 'extension' | 'bunker' | 'local' | 'amber';
-const signerKind = (): Kind => storage.signer.get() ?? 'extension';
 
 /** `cannot`: Amber opens as its own app for each request, so it is never asked. */
 export type NowSyncState = 'on' | 'off' | 'stopped' | 'cannot';
@@ -50,73 +49,14 @@ export function nowSyncState(npub: string): NowSyncState {
 
 /** Read again after every wait: the switch or the account can change meanwhile. */
 export const nowSyncOn = (npub: string) => storage.npub.get() === npub && nowSyncState(npub) === 'on';
-const strikes = (npub: string) => Number(storage.nowSync.get(npub)?.split(':')[1] ?? 0);
-
-/** One request more that the signer did not answer, or refused. */
-export function strike(npub: string): void {
-  if (!nowSyncOn(npub)) return;
-  const n = strikes(npub) + 1;
-  storage.nowSync.set(npub, n >= MAX_STRIKES ? 'stopped' : `${signerKind()}:${n}`);
-}
-const answered = (npub: string) => {
-  if (nowSyncOn(npub) && strikes(npub)) storage.nowSync.set(npub, signerKind());
-};
-
-/** Is there a signer to ask? Waits for a remote one that the page load still connects. */
-export const signerReady = async () => (await waitForListSigner()) && !!getNip44();
-
-/** A remote signer that is there answers a `ping` with nobody asked. */
-export async function signerIsThere(): Promise<boolean> {
-  const link = getActiveBunker();
-  return link ? pingBunkerAdapter(link) : signerKind() !== 'bunker';
-}
-
-/** The signer said no, or nothing. Never a relay's fault or the network's. */
-export class SignerQuietError extends Error {
-  /** `slept`: the phone stopped the page in the middle, so the silence proves nothing. */
-  constructor(readonly slept: boolean) { super('the signer did not answer by itself'); this.name = 'SignerQuietError'; }
-}
-
-/** How long a signer that answers by itself may take for one request. A remote signer on a
- *  phone is first woken by a push. */
-const quietMs = () => (signerKind() === 'bunker' ? 10_000 : 5_000);
-
-/** One request, sent once, with nobody asked to look at it. */
-async function askQuietly<T>(ask: () => Promise<T>, ms = quietMs()): Promise<T> {
-  const from = Date.now();
-  try {
-    return await unlessStopped(askSignerOnce(ask), AbortSignal.timeout(ms));
-  } catch {
-    throw new SignerQuietError(Date.now() - from > ms * 2 + 5_000);
-  }
-}
-
-/** One request that the person may have to approve now. */
-const askPerson = <T>(ask: () => Promise<T>) => unlessStopped(ask(), AbortSignal.timeout(60_000));
+/** One request more that the signer did not answer, or refused (`strikeOn`). */
+export const strike = (npub: string) => { if (nowSyncOn(npub)) strikeOn(storage.nowSync, npub); };
+const answered = (npub: string) => { if (nowSyncOn(npub)) answeredOn(storage.nowSync, npub); };
 
 const template = (content: string, created_at: number) => ({ kind: KIND, created_at, tags: [['d', NOW_PLAYING_D_TAG]], content });
 
-/**
- * Does this signer answer by itself? Asked when the switch comes on, with the person there.
- * The three requests of this feature go out two times: the first round may be approved (and
- * "always" chosen), the second must come back faster than a person can press. Nothing is
- * published. A key this app keeps asks nobody, so it has no test.
- */
-export async function testSigner({ pubkey }: NostrIdentity): Promise<'ok' | 'asks' | 'no'> {
-  const kind = signerKind();
-  if (kind === 'local') return 'ok';
-  if (kind === 'amber' || !(await signerReady())) return 'no';
-  const round = async (ask: typeof askPerson) => {
-    const content = await ask(() => encryptForOwner(pubkey, requireNip44(), '{"v":1}'));
-    if ((await ask(() => requireNip44().decrypt(pubkey, content))) !== '{"v":1}') throw new Error('not the same text');
-    const signed = await ask(() => activeNostr()!.signEvent(template(content, Math.floor(Date.now() / 1000))));
-    if (signed.pubkey !== pubkey) throw new Error('another key');
-  };
-  try { await round(askPerson); } catch { return 'no'; }
-  const from = Date.now();
-  try { await round(askQuietly); } catch { return 'asks'; }
-  return Date.now() - from <= (kind === 'bunker' ? 15_000 : 2_000) ? 'ok' : 'asks';
-}
+/** Does this signer answer by itself? Asked when the switch comes on (`testQuietSigner`). */
+export const testSigner = (identity: NostrIdentity) => testQuietSigner(identity, template);
 
 /** The switch, after `testSigner` or the person's "off". */
 export const setNowSync = (npub: string, on: boolean) => storage.nowSync.set(npub, on ? signerKind() : null);

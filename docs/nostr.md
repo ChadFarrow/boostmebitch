@@ -2598,6 +2598,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
+| ✓ **ALPHA ONLY.** A changed setting, while "App settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:alpha`, NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
@@ -2674,6 +2675,65 @@ and "ask me again instead" under Keys & private lists is the same value.
 a refused boost note). A refusal is asked once: the remote signer's "approval pending" wait
 (`withApprovalWait`) repeats one request inside `BUNKER_APPROVAL_BUDGET_MS`, with its STOP WAITING
 banner, and a refusal it reads as final ends at once.
+
+### The settings of a site (ALPHA ONLY)
+
+Chad, 2026-12-25: *"all the alpha settings to sync across devices, beta to sync across devices, and then www
+to sync across devices. So that way if I'm testing something, it doesn't affect the main version of the app."*
+**One note per site**: kind 30078, d `boostmebitch:settings:alpha` at the user's pubkey. `beta` and `www` (Boost
+Me Buddy is `www` too) follow by a name more in `SYNCED_SITES` (`lib/beta.ts`). Off that list nothing of this
+runs: no listener, no read, no text on the screen. Which key syncs is the table in
+[`storage.md`](storage.md). The switch is "App settings"; there is no second one.
+
+`lib/nostr/site-settings.ts` holds the rules (pure, `check:sitesettings`), `site-settings-note.ts` the note and
+the signer, `site-settings-run.ts` the controls and the disk, `components/nostr-auth/site-settings.tsx` the lines
+and the window. `e2e:sitesettings` runs two devices.
+
+**The note.** NIP-44 to the person's own key: `{ v: 1, site, app, set: { <name>: [<value>, <ms>] } }`. A name
+that this version does not know is carried on, and so is a value it cannot use. A text it cannot read at all is NOT
+"no settings": nothing goes over it. At most 100 shows with a speed or an order each, the newest ones: a remote
+signer cannot take a longer text. Others see that a setting changed, and when, never which.
+
+**The later change wins, for each setting.** Every value has the time of its own last change.
+- A time more than 10 minutes ahead is a wrong clock and loses from every normal one. It is replaced only when a
+  person changes that setting here: two devices that disagree about the time would answer each other for ever.
+- **Two sends at one moment**: the relay keeps one event, so the other device's change is not in it. Each device
+  reads again 5 s after its own send, and sends once more what the note lacks.
+- A change is on the disk, and counted as waiting, before anything goes out.
+
+**What is a change.** `watchSettingWrites` in `lib/storage.ts`: every setter passes `safeSet`, so no control has to
+think of it. The runner reads the value back and compares; what it writes itself goes through `quietly`. "Keep my
+place" alone is told by its switch (`placeChosen`), because it also stops by itself, which is no choice.
+
+**The first meeting.** A device with nothing changed takes the note with no question. Where a value that was CHOSEN
+here stands against another one there, one window asks: the other device's settings, or this one's. It lists every
+difference. Nothing is applied or sent before the answer; closed, it asks again at the next load, and CHOOSE on
+"Nostr settings" opens it. A setting that only one side has goes to the other with either answer. With no note yet,
+the device sends all it holds, so the next one has something to differ from.
+
+**A read that is not complete.** A relay that stayed silent is not "no settings": no first meeting and no send,
+and two more tries. A newer note that did come is taken, because each setting has its own time.
+
+**What arrives never acts.** No sound, and no speed under a playing item. The amounts of streaming wait
+while the streaming engine has an item (`engineBusy`): a change is that engine's sign to settle and to try a failed
+payment again, and both need a press on this device. Until then the screen shows the old number, which is
+the one that is paid. Streaming on or off is no field.
+
+**The signer.** By itself only one that answers by itself (`siteSigner`): the key this app keeps, or a remote signer
+or an extension that passed the test. The first SYNC NOW is that test. "Keep my place" had the same one, with the same
+kind of event, so its yes counts. Every other signer, and Amber always, is asked by SYNC NOW alone: a decrypt when
+another device wrote, an encrypt and a signature when something waits. Two failures in a row stop the asking by
+itself, and SYNC NOW stays. When the app comes to the front it reads the relays, at most once a minute, and the
+signer hears of it only when the note is new.
+
+**The shared note on such a site.** `boostmebitch:settings` still carries the favorites choice, with every rule of
+the section above. Its `railPref` is the one of the other sites: not applied, not changed, and carried as it stands
+(`SETTINGS_SITE` in `settings-backup.ts`). REMOVE FROM NOSTR beside "App settings" empties the site's note and leaves
+the shared one, and says so.
+
+**Another account.** The records are per npub, and a send names its owner. See "Device-wide keys and accounts" in
+[`storage.md`](storage.md). RESET TO DEFAULTS is a change like any other here, so it reaches the other devices, and
+its text says so.
 
 ### Now playing on another device (ALPHA ONLY)
 

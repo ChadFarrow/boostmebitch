@@ -12,6 +12,7 @@ import { NostrSettingsScreen, nostrSettingsSummary } from './nostr-settings';
 import { ExportKeySection } from './export-key';
 import { ProfileEditor } from '../profile-editor';
 import { ThemeMenuRow } from '../theme-toggle';
+import { DeviceOnly, useSiteState } from './site-settings';
 import { SpamMenuRow } from '../spam-toggle';
 import { NewBadgeMenuRow } from '../new-badge-toggle';
 import { MenuRowFrame, RowChevron } from '../menu-row';
@@ -191,7 +192,7 @@ function ListUnlockSection({ on, onOff }: { on: boolean; onOff: () => void }) {
     // uppercase label, the sentence, a button (Chad, 2026-12-06: "each little
     // submenu ... needs to reflect the same style").
     <div className="border-t border-bone/15 mt-4 pt-3 space-y-2">
-      <div className="text-[11px] uppercase tracking-widest text-muted">Private lists</div>
+      <div className="text-[11px] uppercase tracking-widest text-muted">Private lists <DeviceOnly /></div>
       <p className="text-[11px] text-muted leading-relaxed">
         Your private favorites and mutes open automatically on this device.
       </p>
@@ -403,6 +404,7 @@ export function AccountMenu({
   const muteName = (muteUnsaved === 'shut' || (mutesShut && !mutesUnread && !muteUnsaved)) ? ' — private mute list not opened'
     : muteUnsaved ? ' — a mute is not saved' : mutesUnread ? ' — mute list not loaded' : '';
   const mutedCount = useApp((s) => s.mutedPubkeys.size);
+  const { applied } = useSiteState();
   const { asked: listUnlock, set: setListUnlock } = useListUnlock(identity.npub);
   // YOUR FAVORITES (PR 4, mockup B). The count is the one /favorites shows
   // (`useFavoritesTotal`), and like the page it says nothing rather than "0".
@@ -708,6 +710,8 @@ export function AccountMenu({
               <h4 className="font-display text-lg leading-tight mb-2">{SCREEN_TITLE[screen]}</h4>
               {screen === 'posting' && (
                 <NostrSettingsScreen
+                  // Another device changed a setting: every control here reads its value again.
+                  key={applied}
                   identity={identity}
                   onFavorites={openFavSettings}
                   onWallet={() => { setOpen(false); useApp.getState().setWalletOpen(true); }}
