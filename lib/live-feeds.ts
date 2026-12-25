@@ -70,6 +70,8 @@ export interface KnownLiveFeed {
 export const HAND_LIVE_FEEDS: readonly { id: number; url: string }[] = [
   // Chad, 2026-11-25: "i dont see the next chad and reeds podcast for example".
   { id: 7968805, url: 'https://serve.podhome.fm/rss/7c6f7875-2b73-491e-b32c-e2c8d6e91d53' },
+  // Lightning Thrashes, a 24/7 station that no public source names (measured 2026-12-23).
+  { id: 6602332, url: 'https://sirlibre.com/lightning-thrashes-rss.xml' },
 ];
 
 /**
