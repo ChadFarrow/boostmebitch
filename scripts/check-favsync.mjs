@@ -56,6 +56,8 @@ import {
   claimsHeldHere,
   privateStillHere,
   splitKnownPrivate,
+  splitTheirs,
+  newlyPublic,
   unansweredPublic,
   withHeldPrivate,
   withReplacedPrivate,
@@ -3646,6 +3648,35 @@ section('An emptied private half does not delete what this device still holds');
   check('...and nothing is, with no private claim', split(none), [5, 0]);
   const mixed = splitKnownPrivate(groupLocalFavorites([...held5, { id: showId(F_POD) }]), baseline, [['i', showId(F_POD)]]).open;
   check('...a public show keeps its group, without the private episodes', mixed.groups.map((g) => [g.feedGuid, g.favorited, g.itemGuids.length]), [[F_POD, true, 0]]);
+
+  // What ANOTHER writer keeps private: no baseline of this device names it, only the half does.
+  {
+    const theirs5 = (half, base = none, tags = [], entries = held5) => {
+      const s = splitTheirs(groupLocalFavorites(entries), half && parseFavoritesList(half), base, tags);
+      return [count(s.ours), count(s.theirs)];
+    };
+    const all = moved.filter((t) => t[0] === 'i');
+    check('(naive) the baseline alone: all five would go out as new', split(none), [5, 0]);
+    check('theirs: all five are in the half, and this device claims none', theirs5(all), [0, 5]);
+    check('...one that the half does not name is ours', theirs5(all, none, [], [...held5, { id: showId(F_NEW) }]), [1, 5]);
+    check('...one that the public half names already is no secret', theirs5(all, none, [['i', showId(F_MUSIC)]]), [1, 4]);
+    check('...one that this device claims as private is not theirs: `splitKnownPrivate` has it', theirs5(all, baseline), [5, 0]);
+    check('...the half did not open, or is empty: this rule says nothing', [theirs5(null), theirs5([])], [[5, 0], [5, 0]]);
+    check('...the same item guid under another show is another entry', theirs5([['i', showId(F_NEW), itemId(I_A)]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [1, 0]);
+    check('...an artist that the other app wrote as `podcast:publisher:guid:`', theirs5([['i', `podcast:publisher:guid:${F_NEW}`]], none, [], [{ id: showId(F_NEW), medium: 'publisher' }]), [0, 1]);
+    check('...a show whose guid it wrote in capitals', theirs5([['i', showId(F_NEW.toUpperCase())]], none, [], [{ id: showId(F_NEW) }]), [0, 1]);
+    check('...an episode under a show guid in capitals', theirs5([['i', showId(F_POD.toUpperCase()), itemId(I_A)]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [0, 1]);
+    check('...but an item guid keeps its case: that is another episode', theirs5([['i', showId(F_POD), itemId(I_A.toUpperCase())]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [1, 0]);
+    // Two cycles: what the first one marked must not go out in the second.
+    const added = (entries, half, tags) => newlyPublic(tagsFromList(mergeFavoritesList({ read: parseFavoritesList(tags),
+      local: splitTheirs(groupLocalFavorites(entries), half && parseFavoritesList(half), none, tags).ours, baseline: none })), tags);
+    const seen = [['i', showId(F_MUSIC2)]];
+    check('a public cycle adds the new one and none of theirs', added([...held5, { id: showId(F_NEW) }], all, seen), [showId(F_NEW)]);
+    check('...the next one, with that on the list, adds nothing', added([...held5, { id: showId(F_NEW) }], all, [...seen, ['i', showId(F_NEW)]]), []);
+    check('new in public: each entry the list does not name', newlyPublic(all, []).length, 5);
+    check('...less the ones that the user answered for', newlyPublic(all, [], newlyPublic(all, []).slice(1)).length, 1);
+    check('...none when the list names them all', newlyPublic(all, all), []);
+  }
 
   // The last look at the tags themselves, whatever rule let them through.
   const fiveTags = moved.filter((t) => t[0] === 'i');

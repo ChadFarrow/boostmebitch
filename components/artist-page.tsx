@@ -12,7 +12,7 @@ import { storage } from '@/lib/storage';
 import { loadCollection } from '@/lib/playlist-collection';
 import { readCappedJson } from '@/lib/capped-body';
 import { httpUrl, isPlaylistMedium, NEW_EPISODES_LATEST_MAX_FEEDS } from '@/lib/util';
-import { coverForArtist, splitListing } from '@/lib/new-music';
+import { coverForArtist, sameFeedAddress, splitListing } from '@/lib/new-music';
 import { ARTISTS_PATH, artistHref, useArrival, usePageStep } from '@/lib/page-step';
 import { useFollowedArtists } from '@/lib/use-followed-artists';
 import { useListHandoff } from '@/lib/use-list-handoff';
@@ -128,7 +128,7 @@ function Artist({ npub, feedUrl }: { npub: string | null; feedUrl: string }) {
   // The artist as the reader follows them. THE ADDRESS SAYS WHO THIS IS: a feed
   // states its own guid and nobody checks it, so a feed that copied a followed
   // artist's guid must not become that artist.
-  const live = useMemo(() => followed.find((a) => !!a.url && httpUrl(a.url) === feedUrl), [followed, feedUrl]);
+  const live = useMemo(() => followed.find((a) => sameFeedAddress(a.url, feedUrl)), [followed, feedUrl]);
   // Held after an unfollow, so the button can follow again.
   const [known, setKnown] = useState(live);
   useEffect(() => { if (live) setKnown(live); }, [live]);
@@ -142,7 +142,7 @@ function Artist({ npub, feedUrl }: { npub: string | null; feedUrl: string }) {
     const artist = followed.find((a) => a.podcastGuid.toLowerCase() === g);
     if (artist) return { name: artist.name, listed: true };
     // A followed playlist maker is not among the artists.
-    const f = Object.values(follows).find((x) => x.feedGuid.toLowerCase() === g && httpUrl(x.feedUrl) !== feedUrl);
+    const f = Object.values(follows).find((x) => x.feedGuid.toLowerCase() === g && !sameFeedAddress(x.feedUrl, feedUrl));
     return f && { name: f.title || 'this artist', listed: false };
   }, [data?.guid, known, followed, follows, feedUrl]);
 
