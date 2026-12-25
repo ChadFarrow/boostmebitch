@@ -608,6 +608,19 @@ if (section(8, 'The video does not come: the sound goes on')) {
     t.ok(guid === PAIR ? '…the slow-video rule ends it, and the <video> is let go' : '…the listener asked for that picture: it is still on its way', guid === PAIR ? slow && !s.video?.src : !slow && !!s.video?.src, `${slow} ${JSON.stringify(s)}`);
     dead = null;
   }
+  // A connection that cannot carry both: the sound's clock stands whenever the video loads.
+  if (await openPicture(PAIR) && await awayAndBack()) {
+    await js(`(() => { const a = document.querySelector('${MINI_BAR} audio'), v = document.querySelector('video');
+      const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+      let since = 0, stood = 0;
+      Object.defineProperty(a, 'currentTime', { configurable: true, set(t) { clock.set.call(this, t); },
+        get() { const t = clock.get.call(this); if (!v.getAttribute('src')) { since = 0; return t; }
+          since ||= Date.now(); if (Date.now() - since < 500) return (stood = t); return stood; } }); return 1; })()`);
+    const over = await until(`!document.querySelector('video')?.getAttribute('src') && [...document.querySelectorAll('${MINI_BAR} *')].some((x) => /video too slow/.test(x.textContent))`, 45000);
+    const log = (await plog()).slice(-60);
+    const s = await state();
+    t.ok('the sound runs dry beside the video three times: the video is let go for good, and the note says so', over && !s.audio.paused && log.filter((l) => /bg\.picture why=dry/.test(l)).length === 3 && log.some((l) => /video\.sound why=dry/.test(l)), JSON.stringify([over, s, log.filter((l) => / (bg|video)\./.test(l))]));
+  }
 }
 
 // ---- Pictures for the review gate: the bar and the full screen before, during and after a return.

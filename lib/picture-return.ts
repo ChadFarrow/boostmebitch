@@ -87,3 +87,5 @@ export function retryAfterMs(tries: number): number | null {
 /** The sound ran dry for this long while the video loaded: the video makes room, for a while. */
 export const DRY_MS = 1_500;
 export const ROOM_MS = 10_000;
+/** …and after so many times this connection cannot carry both: each try costs the listener data. */
+export const DRY_TRIES = 3;

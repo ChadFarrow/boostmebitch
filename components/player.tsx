@@ -1648,8 +1648,8 @@ export function Player() {
    * starts with its picture is started on the <video>, so the <audio> that has to take
    * over (the app left, the next song) would be refused, and the music would stop. The
    * other way round, the <video> of a list that holds one. `play()` on an element with no
-   * source, or with the file that `useSoundReady` gave it, inside a press lifts the rule for
-   * its life (`reconnect`, below); the `pause()` keeps it from starting what it is given
+   * source (the file that `useSoundReady` gave it goes first) inside a press lifts the rule
+   * for its life (`reconnect`, below); the `pause()` keeps it from starting what it is given
    * later. Not proven on an iPhone.
    */
   useEffect(() => {
@@ -1662,6 +1662,9 @@ export function Player() {
       const lists = [...s.episodeQueue, ...[...s.listenQueue, ...(s.shuffle?.items ?? [])].map((i) => i.episode)];
       if (!lists.some(mainFileIsVideo)) return;
     }
+    // With a file, this `play()` could pause the picture (`ConcurrentPlaybackNotPermitted`).
+    // `useSoundReady` gets it again.
+    if (held) { other.removeAttribute('src'); other.load(); soundReady.current = null; }
     unlocked.current.add(other);
     other.play().catch(() => {});
     other.pause();
@@ -1819,7 +1822,11 @@ export function Player() {
     },
     onShorter,
     onTake: takePicture,
-    onStop: (why) => { logPlayback('video.sound', { why }); useApp.getState().setVideoMode(false); },
+    onStop: (why) => {
+      logPlayback('video.sound', { why });
+      if (why === 'dry' && mayGoToSound) useApp.getState().pictureTooSlow();
+      else useApp.getState().setVideoMode(false);
+    },
   });
 
   // Play/pause the active element on store toggles. Reads isVideo from a ref so

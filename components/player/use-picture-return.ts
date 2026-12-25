@@ -4,7 +4,7 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { useApp } from '@/lib/store';
 import { playableAhead } from '@/lib/util';
 import { logPlayback } from '@/lib/playback-log';
-import { DRY_MS, HOLD_SEC, ROOM_MS, leadSec, retryAfterMs, returnStep } from '@/lib/picture-return';
+import { DRY_MS, DRY_TRIES, HOLD_SEC, ROOM_MS, leadSec, retryAfterMs, returnStep } from '@/lib/picture-return';
 import { armStartSeek, type StartSeek } from './start-seek';
 
 interface Args {
@@ -22,8 +22,9 @@ interface Args {
   onShorter?: (t: number) => void;
   /** The picture is at the sound's place and is heard: make it the element that plays. */
   onTake: (seek: StartSeek) => void;
-  /** It will not come back by itself: the browser refused it, or it does not load. */
-  onStop: (why: 'refused' | 'error') => void;
+  /** It will not come back by itself: the browser refused it, it does not load, or the sound
+   *  ran dry each time beside it. */
+  onStop: (why: 'refused' | 'error' | 'dry') => void;
 }
 
 const TICK_MS = 100;
@@ -58,6 +59,7 @@ export function usePictureReturn(args: Args) {
     let seek: StartSeek | null = null;
     let taken = false;
     let tries = 0;
+    let dry = 0;
     let moves = 0;
     let quiet = 0;
     /** When it was asked to load or to move, and what the last one cost. */
@@ -90,7 +92,7 @@ export function usePictureReturn(args: Args) {
       seek = armStartSeek(el, 0, 'v', a.current.onShorter);
       play();
     };
-    const stop = (why: 'refused' | 'error') => {
+    const stop = (why: 'refused' | 'error' | 'dry') => {
       clearInterval(timer);
       logPlayback('bg.picture', { why, ms: Math.round(performance.now() - began) });
       a.current.onStop(why);
@@ -143,7 +145,12 @@ export function usePictureReturn(args: Args) {
         askedAt = null;
       }
       // One connection that cannot carry both: the sound comes first.
-      if (ran && (!ready || el.currentTime - soundAt > HOLD_SEC) && !sound.seeking && now - movedAt > DRY_MS) { logPlayback('bg.picture', { why: 'dry' }); later(ROOM_MS); return; }
+      if (ran && (!ready || el.currentTime - soundAt > HOLD_SEC) && !sound.seeking && now - movedAt > DRY_MS) {
+        if (++dry >= DRY_TRIES) { stop('dry'); return; }
+        logPlayback('bg.picture', { why: 'dry', n: dry });
+        later(ROOM_MS);
+        return;
+      }
       const tracks = (el as HTMLVideoElement & { audioTracks?: { length: number } }).audioTracks?.length;
       const ahead = playableAhead(el.buffered, soundAt);
       const step = returnStep({

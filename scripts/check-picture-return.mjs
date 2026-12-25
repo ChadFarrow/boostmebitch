@@ -8,7 +8,7 @@
 // The rule is driven here against a small model of a <video>, because the numbers only mean
 // something together: each run must end in a change that nobody hears.
 import { readFileSync } from 'node:fs';
-import { DRY_MS, NEAR_SEC, ROOM_MS, leadSec, retryAfterMs, returnStep } from '../lib/picture-return.ts';
+import { DRY_MS, DRY_TRIES, NEAR_SEC, ROOM_MS, leadSec, retryAfterMs, returnStep } from '../lib/picture-return.ts';
 import { checker } from './cdp.mjs';
 
 const t = checker();
@@ -70,7 +70,7 @@ console.log('\n3. The numbers');
 t.ok('nobody hears a step of that size', NEAR_SEC <= 0.1);
 t.equal('a slow host does not send the picture minutes ahead', leadSec(60_000, false), 8);
 t.equal('a video that fails is tried again, later each time, and then let go', [1, 2, 3, 4, 5, 6].map(retryAfterMs), [5000, 10_000, 20_000, 40_000, 60_000, null]);
-t.ok('a sound that ran dry gets the connection for a while', DRY_MS >= 1000 && ROOM_MS >= 5000);
+t.ok('a sound that ran dry gets the connection for a while, and not without end', DRY_MS >= 1000 && ROOM_MS >= 5000 && DRY_TRIES <= 5);
 
 console.log('\n4. By source: only the element that plays now says something');
 const player = readFileSync(new URL('../components/player.tsx', import.meta.url), 'utf8');
