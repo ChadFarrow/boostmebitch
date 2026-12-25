@@ -13,7 +13,7 @@
 //
 // The page dials the real addresses; a script in it opens each one on a stand-in
 // here instead: a relay that works, a server that takes the connection and never
-// answers (a hung host), a closed port, or a relay that refuses each event.
+// answers (a hung host), a host that resets each connection, or a relay that refuses each event.
 //
 // What it pins, side by side in ONE browser, each part with storage of its own (seven
 // browsers started at once: one came up with no page, and the run hung for good):
@@ -30,7 +30,7 @@
 // NOTHING REACHES A PUBLIC RELAY: the fence of cdp.mjs, and each key is made for
 // the run.
 
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRelay } from './local-relay.mjs';
@@ -53,13 +53,26 @@ async function hung() {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return `ws://127.0.0.1:${server.address().port}`;
 }
-/** A port nobody listens on: a host that refuses. */
-async function gone() {
-  const server = createServer();
+/** A relay that works, `ms` late on each connection. */
+async function slow(ms) {
+  const port = Number(new URL(await up()).port);
+  const server = createServer((socket) => {
+    socket.on('error', () => {});
+    setTimeout(() => {
+      const to = connect(port, '127.0.0.1');
+      to.on('error', () => socket.destroy());
+      socket.on('close', () => to.destroy());
+      socket.pipe(to).pipe(socket);
+    }, ms);
+  });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const { port } = server.address();
-  await new Promise((r) => server.close(r));
-  return `ws://127.0.0.1:${port}`;
+  return `ws://127.0.0.1:${server.address().port}`;
+}
+/** A host that refuses. It keeps its port: a port freed here went to the next stand-in. */
+async function gone() {
+  const server = createServer((socket) => { socket.on('error', () => {}); socket.resetAndDestroy(); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return `ws://127.0.0.1:${server.address().port}`;
 }
 
 /** Dial a stand-in as a signer app does; null when it gave no answer in 10 s. */
@@ -236,6 +249,8 @@ async function claveRow(t, print, title, routes, { relays, readyIn, signIn = tru
 }
 const otherHangs = async (t, print) => claveRow(t, print, 'the other relay hangs', { [OTHER]: await hung(), [CLAVE]: await up() }, { relays: [CLAVE], readyIn: 3500 });
 const otherGone = async (t, print) => claveRow(t, print, 'the other relay refuses', { [OTHER]: await gone(), [CLAVE]: await up() }, { relays: [CLAVE], readyIn: 2000 });
+// What relay.powr.build itself did on 2026-12-24: 1.3 to 2.5 s to its first byte.
+const slowHangs = async (t, print) => claveRow(t, print, 'the other relay hangs, and Clave’s own is slow', { [OTHER]: await hung(), [CLAVE]: await slow(2300) }, { relays: [CLAVE], readyIn: 4000 });
 const bothUp = async (t, print) => claveRow(t, print, 'both are up', { [OTHER]: await up(), [CLAVE]: await up() }, { relays: [OTHER, CLAVE], readyIn: 2000 });
 const claveDown = async (t, print) => claveRow(t, print, 'Clave’s own relay hangs', { [OTHER]: await up(), [CLAVE]: await hung() }, { relays: [OTHER, CLAVE], readyIn: 2000, signIn: false });
 const noneUp = async (t, print) => claveRow(t, print, 'both hang, as with no network', { [OTHER]: await hung(), [CLAVE]: await hung() }, { relays: [OTHER, CLAVE], readyIn: 5000, signIn: false });
@@ -263,7 +278,7 @@ async function sockets(t, print) {
   t.equal('and none opens later', await p.live(), []);
 }
 
-const parts = await Promise.all([pastedLink, otherHangs, otherGone, bothUp, claveDown, noneUp, sockets].map(async (run) => {
+const parts = await Promise.all([pastedLink, otherHangs, otherGone, slowHangs, bothUp, claveDown, noneUp, sockets].map(async (run) => {
   const lines = [];
   const print = (l) => lines.push(l);
   const t = checker(print);

@@ -89,7 +89,7 @@ check('the other one fails, must answers: must alone, at once', [otherFails.rela
 check('the other one hangs, must answers: must alone, after the grace', [otherSilent.relays, otherSilent.ms >= 190 && otherSilent.ms < 600], [[MUST], true]);
 check('a slower one inside the grace is kept', otherSlow.relays, [A, MUST]);
 check('a slow network, both late, the other one last: both (a clock from the start left it out)', bothSlow.relays, [A, MUST]);
-check('must answers just before the end: no proof about the other one, nothing is left out', [mustLate.relays, mustLate.ms < 1500], [[A, MUST], true]);
+check('must is slow and the other one hangs: must alone at the end (relay.powr.build took 2.5 s; both names kept the 10 s wait)', [mustLate.relays, mustLate.ms >= 680 && mustLate.ms < 1500], [[MUST], true]);
 check('must has not answered: nothing is left out', [mustSilent.relays, mustSilent.ms >= 680], [[A, MUST], true]);
 check('nothing answers (no network): nothing is left out, in a bounded time', [nothing.relays, nothing.ms < 1500], [[A, MUST], true]);
 check('both fail: nothing is left out, at once', [bothFail.relays, bothFail.ms < 190], [[A, MUST], true]);
