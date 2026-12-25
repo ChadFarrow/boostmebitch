@@ -20,6 +20,7 @@ export function scannedBunkerLink(text: string): string | null {
 
 export const SCAN_HINT = 'Point it at the bunker:// QR code.';
 export const SCAN_WRONG_CODE = 'Wrong code. Scan a bunker:// QR code.';
+export const SCAN_READING = 'Reading the picture…';
 export const SCAN_NO_CODE_IN_PICTURE = 'No bunker:// QR code in that picture.';
 export const SCAN_READER_FAILED = 'The code reader did not load. Check your connection and tap Scan again.';
 export const SCAN_CAMERA_LOST = 'The camera stopped. Tap Scan to start it again.';

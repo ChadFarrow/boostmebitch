@@ -304,7 +304,7 @@ async function wrongCodeAndWaysOut(t, print) {
   await off('the page goes to the background');
   await js(`delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); 1`);
   await wait(500);
-  t.ok('back in front: the camera stays off until a tap', await js(`!(${CAMERA_ON}) && !!${SCAN}`));
+  t.ok('back in front: the camera stays off until a tap, and one line says so', await js(`!(${CAMERA_ON}) && !!${SCAN} && /^The camera stopped/.test(${STATUS})`));
   await scanOn();
   await js(`window.__cam.tracks.at(-1).dispatchEvent(new Event('ended')); 1`);
   t.ok('a camera that the phone takes away says so', await until(`/^The camera stopped/.test(${STATUS}) && !!${SCAN}`, 3000, 100));
@@ -329,6 +329,7 @@ async function wrongCodeAndWaysOut(t, print) {
   const good = png('good', signer.link);
   await js(`window.__bitmap = window.createImageBitmap; window.createImageBitmap = async (...a) => { await new Promise((r) => setTimeout(r, 1000)); return window.__bitmap(...a); }; 1`);
   await pick(good);
+  t.ok('while a picture is read, one line says so', await until(`${STATUS} === 'Reading the picture…'`, 900, 50), await js(STATUS));
   await p.press(button('/Back/i'));
   await wait(2500);
   t.ok('Back while a picture is read: no connect after it', signer.connects.length === 0 && await js(`!!${button('/^Bunker URI/i')}`));
@@ -354,8 +355,16 @@ async function refusedCamera(t, print) {
   t.ok('refused: one line says what to do', await until(`/^No camera access\\. Allow the camera/.test(${STATUS})`, 8000, 100), await js(STATUS));
   t.ok('the paste form is there', await js(`!!${SCAN} && !!${button('/^paste$/i')}`));
   if (SHOTS) writeFileSync(join(SHOTS, 'camera-refused-390x844.png'), Buffer.from((await p.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+  await p.send('Page.setInterceptFileChooserDialog', { enabled: true });
+  await p.press(button('/^choose a picture$/i'));
+  await wait(300);
+  t.ok('Choose a picture from there: the line and the focus stay', await js(`/^No camera access/.test(${STATUS}) && ${CARD}.contains(document.activeElement)`));
   await js(`(() => { const i = ${CARD}.querySelector('input[aria-label="bunker:// URI"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(signer.link)}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
   await wait(200);
+  signer.refuse = true;
+  await p.press(button('/^connect$/i'));
+  t.ok('a pasted link that fails shows its own error, not the camera line again', await until(`/Invalid or used secret/.test(${CARD}?.innerText ?? '') && !!${button('/^connect$/i')}`, 20000) && await js(`${STATUS} === ''`), await js(`${CARD}?.innerText`));
+  signer.refuse = false;
   await p.press(button('/^connect$/i'));
   t.ok('and a pasted link signs in', await p.signedIn(signer.userPk));
 }

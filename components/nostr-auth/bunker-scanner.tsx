@@ -9,6 +9,7 @@ import {
   SCAN_HINT,
   SCAN_NO_CODE_IN_PICTURE,
   SCAN_READER_FAILED,
+  SCAN_READING,
   SCAN_WRONG_CODE,
 } from '@/lib/nostr/bunker-scan';
 
@@ -27,20 +28,23 @@ const READ_EVERY_MS = 120;
 export function BunkerScanner({ open, busy, onOpenChange, onLink }: {
   /** The camera is on, or on its way. The modal owns it: Back and Paste turn it off. */
   open: boolean;
-  /** A connect is running: show nothing that could start a second one. */
+  /** A connect is running, from here or from the paste field. */
   busy: boolean;
   onOpenChange: (open: boolean) => void;
   /** Called ONCE per scan, with the camera already off. */
   onLink: (link: string) => void;
 }) {
-  // Why the last scan ended, or what is wrong with the code in view.
+  // The one line under the camera: what is wrong with the code in view, why the
+  // last scan ended, or that a picture is being read.
   const [note, setNote] = useState<string | null>(null);
-  const [wasOpen, setWasOpen] = useState(open);
+  const [was, setWas] = useState({ open, busy });
   const boxRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    if (open) setNote(null); // a new scan says nothing about the last one
+  if (open !== was.open || busy !== was.busy) {
+    setWas({ open, busy });
+    // A new scan and a connect both make the line old. It must not come back
+    // under the error of a link that was pasted after it.
+    if ((open && !was.open) || (busy && !was.busy)) setNote(null);
   }
   // Each switch hides the button that was pressed, and focus on a hidden control
   // falls to <body>, outside the dialog's Escape and Tab trap. So the dialog
@@ -63,30 +67,36 @@ export function BunkerScanner({ open, busy, onOpenChange, onLink }: {
 
   async function onPicture(file: File | undefined) {
     if (!file) return;
-    setNote(null);
-    const mine = turn.current;
-    let text: string | null;
+    const mine = ++turn.current;
+    setNote(SCAN_READING);
+    let text: string | null = null;
+    let failed = false;
     try {
-      text = await readQrFromPicture(await loadQrReader(), file);
+      const decode = await loadQrReader();
+      // The read holds the page for up to two seconds: let the line show first.
+      await new Promise((r) => setTimeout(r, 50));
+      text = await readQrFromPicture(decode, file);
     } catch {
-      setNote(SCAN_READER_FAILED);
-      return;
+      failed = true;
     }
     if (mine !== turn.current) return;
+    if (failed) { setNote(SCAN_READER_FAILED); return; }
     const link = text && scannedBunkerLink(text);
     if (link) take(link);
     else setNote(SCAN_NO_CODE_IN_PICTURE);
   }
 
   return (
-    <div ref={boxRef} data-bunker-scan={open ? 'on' : 'off'} className={`flex-col gap-2 ${open || (note && !busy) ? 'flex' : 'hidden'}`}>
+    <div ref={boxRef} data-bunker-scan={open ? 'on' : 'off'} className={`flex-col gap-2 ${open || note ? 'flex' : 'hidden'}`}>
       {open && <Camera onLink={take} onWrongCode={() => setNote(SCAN_WRONG_CODE)} onEnd={close} />}
-      <p role="status" className={`text-[11px] ${note ? 'text-nostr/80' : 'text-muted'}`}>{note ?? SCAN_HINT}</p>
+      <p role="status" className={`text-[11px] ${note && note !== SCAN_READING ? 'text-nostr/80' : 'text-muted'}`}>{note ?? SCAN_HINT}</p>
       <div className="flex gap-2">
         <button
           type="button"
           // The camera goes off first: the phone's own chooser offers "Take Photo".
-          onClick={() => { close(null); fileRef.current?.click(); }}
+          // With the camera off this block shows a message only: that stays, or
+          // the button would hide itself with the focus on it.
+          onClick={() => { if (open) close(null); fileRef.current?.click(); }}
           className="btn-ghost flex-1 min-h-11 text-[11px] py-1 px-3"
         >
           Choose a picture
@@ -153,7 +163,7 @@ function Camera({ onLink, onWrongCode, onEnd }: {
     };
     // Only once the camera runs: a permission prompt that hides the page must
     // not cancel the question it asks. `start` looks again when it is answered.
-    const onHide = () => { if (document.hidden && stream) end(null); };
+    const onHide = () => { if (document.hidden && stream) end(SCAN_CAMERA_LOST); };
     document.addEventListener('visibilitychange', onHide);
 
     async function start(videoEl: HTMLVideoElement) {
@@ -168,7 +178,7 @@ function Camera({ onLink, onWrongCode, onEnd }: {
         });
         stream = got;
         if (over) { got.getTracks().forEach((t) => t.stop()); return; }
-        if (document.hidden) { end(null); return; }
+        if (document.hidden) { end(SCAN_CAMERA_LOST); return; }
         // The phone took the camera away (a call, another app).
         got.getTracks().forEach((t) => { t.onended = () => end(SCAN_CAMERA_LOST); });
       } catch (e) {
@@ -202,7 +212,7 @@ function Camera({ onLink, onWrongCode, onEnd }: {
   }, []);
 
   return (
-    <div className="relative aspect-square w-full overflow-hidden border border-bone/15 bg-ink">
+    <div className="relative mx-auto aspect-square w-full max-w-[60dvh] overflow-hidden border border-bone/15 bg-ink">
       {/* `muted` and `playsInline`, or iOS opens its own full-screen player. */}
       <video ref={videoRef} muted playsInline aria-label="Camera picture" className="h-full w-full object-cover" />
       <div aria-hidden className="absolute inset-[12%] border-2 border-bolt/80" />
