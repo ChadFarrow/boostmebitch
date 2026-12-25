@@ -125,6 +125,9 @@ export function markDeliberateSeek(): void {
   lastDeliberateSeekAt = Date.now();
 }
 
+/** When that was, in `Date.now()` time; 0 = never on this page. */
+export const deliberateSeekAt = () => lastDeliberateSeekAt;
+
 /**
  * Did the listener move the playhead in the last {@link DELIBERATE_SEEK_WINDOW_MS}?
  *
@@ -230,6 +233,16 @@ export function recordPosition(
   const asked = Date.now() - lastDeliberateSeekAt < DELIBERATE_SEEK_WINDOW_MS;
   if (prev && !asked && prev.t - t > RESUME_REWIND_MAX_SEC) return;
   write(key, { t, d, at: Date.now() });
+}
+
+/**
+ * Another device of this account listened later, and its place replaces this one, also when
+ * it is EARLIER: the rewind guard above is about a playhead nobody moved, and there somebody
+ * did. `t` 0 drops the entry, with no PLAYED mark, because this device played nothing.
+ */
+export function takePosition(episode: ResumeEpisode, podcast: ResumePodcast, t: number, d: number): void {
+  if (typeof window === 'undefined' || !canResume(episode, podcast)) return;
+  write(resumeKey(episode, podcast), t >= RESUME_MIN_SEC ? { t, d: d || episode.duration || 0, at: Date.now() } : null);
 }
 
 /** The episode was finished: drop its entry, whatever the position says. */

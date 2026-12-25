@@ -536,7 +536,7 @@ console.log('\nevery replaceable event of the person is published with its owner
 {
   // One missing `owner` lets another account's signature replace that account's
   // own follows, profile, backup or settings, with no undo.
-  for (const f of ['mutes', 'favorites', 'follows', 'profile', 'wallet-backup', 'settings-backup', 'playlists', 'value-playback']) {
+  for (const f of ['mutes', 'favorites', 'follows', 'profile', 'wallet-backup', 'settings-backup', 'now-playing', 'playlists', 'value-playback']) {
     const src = readFileSync(`lib/nostr/${f}.ts`, 'utf8').replace(/^\s*(\/\/|\*).*$/gm, '');
     const calls = src.split('signAndPublish(').slice(1).map((rest) => {
       let depth = 1; let i = 0;
@@ -555,7 +555,7 @@ console.log('\nevery text the person encrypts to themselves goes through encrypt
 {
   // `owner` checks the SIGNATURE. A text that another account encrypted between
   // the two prompts passes it, and replaces a copy the person could open.
-  for (const f of ['mutes', 'favorites', 'wallet-backup', 'settings-backup']) {
+  for (const f of ['mutes', 'favorites', 'wallet-backup', 'settings-backup', 'now-playing']) {
     const src = readFileSync(`lib/nostr/${f}.ts`, 'utf8').replace(/^\s*(\/\/|\*).*$/gm, '');
     if (/\.encrypt\(/.test(src) || !/await encryptForOwner\(/.test(src)) { failures += 1; console.error(`  FAIL  ${f}.ts encrypts past encryptForOwner`); }
     else console.log(`  ok    ${f}.ts`);

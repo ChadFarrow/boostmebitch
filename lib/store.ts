@@ -8,6 +8,7 @@ export type FavoritesSyncReason = PublishReason | 'private-withheld';
 /** See `favoritesSyncCount`. `removed` is absent for 'create-pending'. */
 export interface FavoritesSyncCount { removed?: number; total: number; named?: string[] }
 import { storage } from './storage';
+import { IS_ALPHA } from './beta';
 import { resolvePublishRelays } from './nostr/relays';
 import { scheduleMuteSave, stopMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
 import { applyMuteEdits, editMutes } from './nostr/mute-state';
@@ -317,6 +318,17 @@ interface AppState {
    * played a feed row or a later queue row.
    */
   revealNowPlaying: () => void;
+  /** Another device of this account listened later: its item, paused, at the place that
+   *  `takePosition` just saved. Nothing happens while something plays. */
+  revealTaken: (item: QueueItem) => void;
+  /**
+   * An account signs out, or another one signs in, on alpha: with "Keep my place on my other
+   * devices" on, its item leaves the player and the disk (while it plays, the disk only).
+   * What still plays is not the next person's listening (`heardForeign`).
+   */
+  forgetSyncedItem: (npub: string) => void;
+  /** `epKey` of the item that was in the player when an account left. */
+  heardForeign: string | null;
   setListenQueue: (items: QueueItem[]) => void;
   /**
    * Carry a signed-out queue onto an account that has none, at sign-in.
@@ -1244,6 +1256,29 @@ const started = (episode: Episode, podcast: Podcast, startSec?: number) => ({
   clip: null,
 });
 
+/** `item` in the player, PAUSED, at its saved place (`revealNowPlaying`, `revealTaken`). */
+const revealed = (s: AppState, item: QueueItem) => {
+  const current = { episode: item.episode, podcast: item.podcast };
+  // The LIST that owned it comes back in the same `set` (docs/ui.md, "A
+  // resume keeps the list"): the shuffle, or the album's or playlist's rows,
+  // only when it holds this item (`restorePlayList`). Never through
+  // `startShuffle` or `shuffleRow`, which PLAY — this is a reveal, paused.
+  const back = restorePlayList(storage.playList.get(), current, s.episodeQueueOwner);
+  return {
+    current,
+    positionSec: savedStartSec(item.episode, item.podcast),
+    videoMode: startsWithPicture(item.episode),
+    ...(back?.shuffle ? { shuffle: { id: ++shuffleSeq, ...back.shuffle } } : {}),
+    ...(back?.episodeQueue ? {
+      episodeQueue: [...back.episodeQueue.episodes],
+      episodeQueueOwner: back.episodeQueue.owner,
+      episodeQueueComplete: back.episodeQueue.complete,
+    } : {}),
+    ...(back?.keptQueue ? { keptQueue: back.keptQueue } : {}),
+    ...(back?.repeatList ? { repeatList: back.repeatList } : {}),
+  };
+};
+
 export const useApp = create<AppState>((set, get) => ({
   identity: null,
   setIdentity: (i) => {
@@ -1542,26 +1577,23 @@ export const useApp = create<AppState>((set, get) => ({
       if (s.current) return {};
       const last = storage.nowPlaying.get();
       if (!last || !isPlayableRow(last.episode) || last.episode.liveStatus) return {};
-      const current = { episode: last.episode, podcast: last.podcast };
-      // The LIST that owned it comes back in the same `set` (docs/ui.md, "A
-      // resume keeps the list"): the shuffle, or the album's or playlist's rows,
-      // only when it holds this item (`restorePlayList`). Never through
-      // `startShuffle` or `shuffleRow`, which PLAY — this is a reveal, paused.
-      const back = restorePlayList(storage.playList.get(), current, s.episodeQueueOwner);
-      return {
-        current,
-        positionSec: savedStartSec(last.episode, last.podcast),
-        videoMode: startsWithPicture(last.episode),
-        ...(back?.shuffle ? { shuffle: { id: ++shuffleSeq, ...back.shuffle } } : {}),
-        ...(back?.episodeQueue ? {
-          episodeQueue: [...back.episodeQueue.episodes],
-          episodeQueueOwner: back.episodeQueue.owner,
-          episodeQueueComplete: back.episodeQueue.complete,
-        } : {}),
-        ...(back?.keptQueue ? { keptQueue: back.keptQueue } : {}),
-        ...(back?.repeatList ? { repeatList: back.repeatList } : {}),
-      };
+      return revealed(s, last);
     }),
+  revealTaken: (item) =>
+    set((s) => (s.isPlaying ? {} : { shuffle: null, previewKey: null, clip: null, ...revealed(s, item) })),
+  heardForeign: null,
+  forgetSyncedItem: (npub) => {
+    if (!IS_ALPHA) return;
+    const synced = storage.nowSync.get(npub) !== null;
+    storage.heard.clear();
+    storage.nowCopy.clear(npub);
+    if (synced) { storage.nowPlaying.clear(); storage.liveLast.clear(); }
+    set((s) => {
+      if (!s.current) return {};
+      if (!synced || s.isPlaying) return { heardForeign: epKey(s.current.episode) };
+      return { current: null, positionSec: 0, shuffle: null, keptQueue: null, previewKey: null, clip: null, playerExpanded: false };
+    });
+  },
   // Replaces, never unions. An order nobody chose is worse than either order,
   // so a queue arriving from another account's cache does not get merged into
   // the one on screen.
