@@ -40,6 +40,7 @@ import {
   type FavoritesBaseline,
   type FavoritesPrivacy,
   type PublishReason,
+  parseItemGuid,
 } from './favorites-list';
 import type { PublishedNote } from './publish';
 import type { DecryptPurpose } from './signer';
@@ -318,6 +319,7 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
     // clear a notice the other's failure had raised. There is one event now, so
     // a partial failure is not expressible and a single flag cannot lie.
     onSynced: (baseline) => recordFavoritesBaseline(identity, baseline),
+    onTheirs: markTheirs,
     onDegraded: (reason, removal) => useApp.getState().setFavoritesSync('degraded', reason, removal),
   };
 }
@@ -354,6 +356,21 @@ export function markHeldPrivate(npub: string): void {
   // The store is one account's: see `storeFavoritesBaseline`.
   if (favoritesMode(npub) !== 'private' || useApp.getState().identity?.npub !== npub) return;
   storeFavoritesBaseline(npub, withHeldPrivate(storage.favBaseline.get(npub), localFavoriteList()));
+}
+
+/** `list` is another writer's (`splitTheirs`): the rows stay, marked `carried`, so no cycle publishes them. */
+function markTheirs(list: LocalList): void {
+  const { favorites, favoriteEpisodes, setFavorites, setFavoriteEpisodes } = useApp.getState();
+  const shows = { ...favorites };
+  const items = { ...favoriteEpisodes };
+  const item = (guid: string | null) => { if (guid && items[guid]) items[guid] = { ...items[guid], carried: true }; };
+  for (const g of list.groups) {
+    if (g.favorited !== false && shows[g.feedGuid]) shows[g.feedGuid] = { ...shows[g.feedGuid], carried: true };
+    g.itemGuids.forEach(item);
+  }
+  for (const e of list.loose) item(parseItemGuid(e.tag[1] ?? ''));
+  setFavorites(shows);
+  setFavoriteEpisodes(items);
 }
 
 /** REPLACE put `to` in the place of `from`, in the store already. See `withReplacedPrivate`. */
@@ -559,6 +576,13 @@ export function syncFavoritesNow(
 export function syncPrivateRestore(identity: NostrIdentity) {
   return serializeFavoritesCycle(() =>
     syncFavorites({ ...cycleOptionsFor(identity, 'user-initiated'), restorePrivate: true }),
+  );
+}
+
+/** "add as public": the answer to `'private-unknown'`, for the entries that the notice counted. */
+export function addAsPublic(identity: NostrIdentity, named: string[]) {
+  return serializeFavoritesCycle(() =>
+    syncFavorites({ ...cycleOptionsFor(identity), answeredPublic: named }),
   );
 }
 

@@ -41,7 +41,9 @@
  * URL, so NEW MUSIC can read the feed without Podcast Index.
  */
 export interface ArtistFollow {
-  /** The artist feed's guid, as the album's channel names it. */
+  /** What the follow is kept under (`followId`): the guid the artist's OWN feed
+   *  states, or `at:<address>`. A follow from before 2026-12-25 can hold the
+   *  guid an album named. */
   feedGuid: string;
   /** The artist feed's address — what NEW MUSIC reads. */
   feedUrl: string;
@@ -49,6 +51,53 @@ export interface ArtistFollow {
   title?: string;
   /** Unix ms. */
   addedAt: number;
+}
+
+/** A feed's address, so `http`/`https` and one trailing slash make no second artist. */
+const addressOf = (url: string | undefined) => (url ? urlKey(url)?.replace(/^https?:\/\//i, '') : '') || '';
+export const sameFeedAddress = (a: string | undefined, b: string | undefined) => !!addressOf(a) && addressOf(a) === addressOf(b);
+const AT = 'at:';
+
+/**
+ * The key of a follow: the guid it came with, or the address of the feed.
+ * `at:` is the address's own form, so a feed that states another artist's
+ * `at:…` as its guid gets its own.
+ */
+export function followId(f: { feedGuid?: string; feedUrl: string }): string {
+  const g = f.feedGuid?.trim() ?? '';
+  return g && !g.startsWith(AT) ? g : AT + addressOf(f.feedUrl);
+}
+
+/** The follow of the artist whose feed is at `feedUrl`. THE ADDRESS SAYS WHO IT
+ *  IS: a guid is only what some feed wrote, an album's or a copy's. */
+export function followAt(follows: Readonly<Record<string, ArtistFollow>>, feedUrl: string | undefined): ArtistFollow | undefined {
+  const at = addressOf(feedUrl);
+  return at ? Object.values(follows).find((f) => addressOf(f.feedUrl) === at) : undefined;
+}
+
+/**
+ * The follows after a press on one artist's heart. Off takes away the follow at
+ * this address and no other; on never writes over a follow at another address,
+ * whatever guid the two share.
+ *
+ * `feedGuid` is the guid the artist's OWN feed stated, or the key a follow had
+ * before. Never the one an album names: that is the album's word about
+ * somebody else.
+ */
+export function withArtistFollow(
+  follows: Readonly<Record<string, ArtistFollow>>,
+  artist: { feedGuid?: string; feedUrl: string; title?: string },
+  on: boolean,
+  now: number,
+): Record<string, ArtistFollow> {
+  const at = addressOf(artist.feedUrl);
+  const next = Object.fromEntries(Object.entries(follows).filter(([, f]) => addressOf(f.feedUrl) !== at));
+  if (!on) return next;
+  const id = followId(artist);
+  const taken = Object.keys(next).some((k) => k.toLowerCase() === id.toLowerCase());
+  const feedGuid = taken ? followId({ feedUrl: artist.feedUrl }) : id;
+  next[feedGuid] = { feedGuid, feedUrl: artist.feedUrl, ...(artist.title ? { title: artist.title } : {}), addedAt: now };
+  return next;
 }
 
 /** One artist NEW MUSIC asks about, from either source. */
@@ -61,9 +110,9 @@ export interface NewMusicArtist {
 /**
  * Every artist NEW MUSIC follows: the publisher feeds in the reader's
  * FAVORITES first, then the ones followed on this device only. One artist in
- * both is one artist (guids compared without case), and the favorite's record
- * wins — it is the one Podcast Index resolved. A follow with no guid or no
- * address is skipped: it cannot be asked about.
+ * both is one artist (the same address, or guids equal without case), and the
+ * favorite's record wins — it is the one Podcast Index resolved. A follow with
+ * no guid or no address is skipped: it cannot be asked about.
  */
 export function newMusicArtists(
   publisherFavorites: readonly NewMusicArtist[],
@@ -71,16 +120,19 @@ export function newMusicArtists(
 ): NewMusicArtist[] {
   const out: NewMusicArtist[] = [];
   const have = new Set<string>();
+  const at = new Set<string>();
   for (const a of publisherFavorites) {
     const k = a.podcastGuid?.trim().toLowerCase();
     if (!k || have.has(k)) continue;
     have.add(k);
+    at.add(addressOf(a.url));
     out.push(a);
   }
   for (const f of Object.values(follows)) {
     const k = f.feedGuid?.trim().toLowerCase();
-    if (!k || !f.feedUrl || have.has(k)) continue;
+    if (!k || !f.feedUrl || have.has(k) || at.has(addressOf(f.feedUrl))) continue;
     have.add(k);
+    at.add(addressOf(f.feedUrl));
     const a: NewMusicArtist = { podcastGuid: f.feedGuid, url: f.feedUrl };
     if (f.title) a.title = f.title;
     out.push(a);

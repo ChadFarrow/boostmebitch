@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import {
-  favoritesMode, hydrateFavorites, keepFavoritesOnRelays, removePrivateFavoritesHere, restorePrivateFavorites, syncFavoritesNow,
+  addAsPublic, favoritesMode, hydrateFavorites, keepFavoritesOnRelays, removePrivateFavoritesHere, restorePrivateFavorites, syncFavoritesNow,
 } from '@/lib/nostr';
 import { resetPiBreaker } from '@/lib/podcast-meta';
 
@@ -81,7 +81,7 @@ export function FavoritesSyncNotice() {
   // start, and it read as a fault. 'private-unreadable' is the decrypt that ran
   // and failed, which IS worth the warning glyph. Both offer the same unlock.
   const privateWithheld = reason === 'private-withheld';
-  const privateUnreadable = reason === 'private-unreadable' || privateWithheld;
+  const privateUnreadable = reason === 'private-unreadable' || privateWithheld || reason === 'private-unknown';
   const tooLarge = reason === 'private-too-large';
   const ambiguous = reason === 'mode-ambiguous';
 
@@ -142,6 +142,25 @@ export function FavoritesSyncNotice() {
         actions={[
           ...(privateList ? [{ label: `restore ${them}`, run: () => restorePrivateFavorites(identity) }] : []),
           { label: `remove ${them} here`, run: () => removePrivateFavoritesHere(identity, removed) },
+        ]}
+        setBusy={setRetrying}
+      />
+    );
+  }
+  // 'private-unknown': a new favorite waits, because the encrypted half did not
+  // open and the entry could be private in there. UNLOCK first: it can settle it
+  // with no question. The second answer names the entries it is for, and a signer
+  // that never opens the half needs it: without it no new favorite could go out.
+  if (reason === 'private-unknown' && count?.named) {
+    const { total, named } = count;
+    const one = total === 1;
+    return (
+      <QuestionNotice
+        message={`⚠ ${total} new ${one ? 'favorite is' : 'favorites are'} on this device only. Your signer didn't open the private half of your list, so ${one ? 'it' : 'they'} could already be private there.`}
+        busy={retrying}
+        actions={[
+          { label: 'unlock', run: retry },
+          { label: `add ${one ? 'it' : 'them'} as public`, run: () => addAsPublic(identity, named) },
         ]}
         setBusy={setRetrying}
       />
@@ -229,7 +248,7 @@ export function FavoritesSyncNotice() {
       // to twice the wait before the same notice came back.
       const after = useApp.getState();
       const stillShut = after.favoritesSync === 'degraded'
-        && (after.favoritesSyncReason === 'private-unreadable' || after.favoritesSyncReason === 'private-withheld');
+        && ['private-unreadable', 'private-withheld', 'private-unknown'].includes(after.favoritesSyncReason ?? '');
       if (privateUnreadable && !stillShut) await syncFavoritesNow(identity!, 'user-initiated');
     } catch {
       // The hydrator already set 'degraded'; the notice simply stays up.

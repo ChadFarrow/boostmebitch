@@ -60,6 +60,8 @@ import {
   partitionList,
   planFavoritesPublish,
   splitKnownPrivate,
+  splitTheirs,
+  newlyPublic,
   withPaintedPrivate,
   publishFavoritesTags,
   tagsFromList,
@@ -453,10 +455,14 @@ async function runHydrate(
   //
   // But in a public list, never what this device knows as private: this plan
   // schedules the publish. See `splitKnownPrivate`.
-  const all = groupLocalFavorites(localFavoriteEntries());
+  //
+  // Nor what another writer keeps in the encrypted half: the paint below gives it
+  // the `carried` mark. See `splitTheirs`.
+  const held = groupLocalFavorites(localFavoriteEntries());
   // Same guard the publish path uses. Read directly and this function becomes
   // the one place that still believes a baseline no other caller does.
   const baseline = trustedBaseline(identity.npub);
+  const all = mode === 'private' ? held : splitTheirs(held, read.privateList, baseline, read.tags).ours;
   const split = splitKnownPrivate(all, baseline, read.tags);
   const local = mode === 'private' ? EMPTY_LOCAL : split.open;
   const privateLocal = mode === 'private' ? all : split.hidden;
@@ -872,6 +878,14 @@ async function runHydrate(
     }
   }
 
+  // A HALF THAT DID NOT OPEN SAYS NOTHING ABOUT WHAT IS IN IT. In a public list its
+  // `carried` rows are not in `part` then, and dropped here they came back as an
+  // empty heart, over a favorite that another app keeps private.
+  if (mode !== 'private' && read.privateUnreadable) {
+    for (const fav of Object.values(cached)) if (fav.carried) nextShows[fav.podcastGuid] ??= fav;
+    for (const ep of Object.values(cachedEpisodes)) if (ep.carried) nextEpisodes[ep.itemGuid] ??= ep;
+  }
+
   const landed = [setFavorites(nextShows), setFavoriteEpisodes(nextEpisodes)].every(Boolean);
 
   // PAINTED FROM THE ENCRYPTED HALF, SO KNOWN AS PRIVATE FROM NOW ON. The full
@@ -954,6 +968,11 @@ async function runHydrate(
   if (useApp.getState().identity?.npub !== identity.npub) return;
   if (stoppedSyncing(identity.npub)) return;
 
+  // The half was asked for and did not open. Not asked, or no signer yet: the
+  // cycle asks.
+  const unsure = mode !== 'private' && read.privateUnreadable && decryptPrivate && !signerAbsent && !withheld
+    ? newlyPublic(plan.tags, read.tags)
+    : [];
   // Publish only when the bytes actually differ from what the relay holds. A
   // no-op republish on every page load would bump created_at for nothing, race
   // other devices, and put a signing prompt on screen for a load that changed
@@ -972,6 +991,9 @@ async function runHydrate(
       total: plan.tags.filter((t) => t[0] === 'i').length,
     });
     console.info('[favorites] no list on the relays — asking before creating one (issue #600)');
+  } else if (plan.publish && unsure.length > 0) {
+    // The cycle would ask the signer once more and hold it: see `'private-unknown'`.
+    setFavoritesSync('degraded', 'private-unknown', { removed: unsure.length, total: unsure.length, named: unsure });
   } else if (plan.publish) {
     requestFavoritesSync(identity);
   } else if (plan.reason === 'unchanged' || plan.reason === 'nothing-to-create') {

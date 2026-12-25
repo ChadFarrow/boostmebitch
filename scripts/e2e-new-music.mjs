@@ -47,6 +47,9 @@
 //      feed; Back; the old `/?publisher=` link; no request for a kept answer.
 //  15. A new TRACK of a saved album is a row of the same list, and its cover
 //      plays the FEED's record of it (the one that names who is paid).
+//  16. ♡ ARTIST knows an artist by the feed's ADDRESS: an album that names a
+//      followed artist's guid with another address never takes that follow away,
+//      and both can be followed. A follow made before the update still counts.
 //
 // Signed out: favorites live in `bmb:favorites:guest` and nothing reaches a
 // relay. `/api/publisher`, `/api/new-episodes` and `/api/feed` are answered
@@ -457,8 +460,8 @@ t.ok('the album page has no horizontal overflow', chip && chip.sw <= chip.cw, JS
 await js(`document.querySelector('[data-artist-follow] button').click()`);
 await wait(500);
 const follows = await js(`JSON.parse(localStorage.getItem('bmb:artists:guest') || '{}')`);
-t.equal('a press follows the artist on this device, with its feed address',
-  Object.values(follows).map((f) => [f.feedGuid, f.feedUrl, f.title]), [[P10.podcastGuid, P10.url, P10.title]]);
+t.equal('a press follows the artist on this device, by its feed address and not by the guid the album names',
+  Object.values(follows).map((f) => [f.feedGuid, f.feedUrl, f.title]), [[P10.url.replace('https://', 'at:'), P10.url, P10.title]]);
 t.equal('the SHARED favorites list does not change', await js(`localStorage.getItem('bmb:favorites:guest')`), FAVS([]));
 t.equal('the chip shows it is pressed', await js(`document.querySelector('[data-artist-follow] button').getAttribute('aria-pressed')`), 'true');
 await openFollowing();
@@ -760,6 +763,63 @@ console.log('15. a new track');
   await js(`document.querySelector('[aria-label="Play Track 2"]')?.click()`);
   t.ok('its cover plays the track from its feed', await until(`/Track 2/.test(document.querySelector('[data-mini-player]')?.textContent ?? '')`, 10000));
   t.ok('...whose record was read, not the list\'s row', asked.feed.includes('id=9501'));
+}
+
+// ---- 16. an album names an artist, and the artist's address says who it is --
+// `16a` and `16b` are one guid at two addresses: only one is the followed artist.
+console.log('16. ♡ ARTIST goes by the address');
+{
+  const real = PUB(16, 'Artist Sixteen');
+  const other = { ...PUB(17, 'Another Artist'), podcastGuid: real.podcastGuid };
+  listing[real.url] = [album(1601)];
+  listing[other.url] = [album(1701)];
+  AGE[10601] = 3;
+  AGE[10701] = 4;
+  // The other artist's own feed says the same guid: it proves nothing.
+  face[real.url] = { guid: real.podcastGuid, title: real.title };
+  face[other.url] = { guid: real.podcastGuid, title: other.title };
+  ALBUM_PAGES[9416] = albumPage(9416, 'Album By Sixteen', { ...real, url: `${real.url.replace('https:', 'http:')}/` });
+  ALBUM_PAGES[9417] = albumPage(9417, 'Album By Another', other);
+  const OLD = { [real.podcastGuid]: { feedGuid: real.podcastGuid, feedUrl: real.url, title: real.title, addedAt: 1700000000000 } };
+  const held = async () => Object.values(await stored('bmb:artists:guest') ?? {}).map((f) => [f.title, f.feedUrl]).sort();
+  const openAlbum = async (id, name) => {
+    await send('Page.navigate', { url: `${APP}/?feed=${id}` });
+    await until(`${name}.test(document.body.textContent) && !!document.querySelector('[data-artist-follow] button')`, 15000);
+    await wait(300);
+  };
+  const lit = () => js(`document.querySelector('[data-artist-follow] button')?.getAttribute('aria-pressed')`);
+  const press = async () => { await js(`document.querySelector('[data-artist-follow] button').click()`); await wait(300); };
+
+  await seed({ 'bmb:favorites:guest': FAVS([]), 'bmb:artists:guest': JSON.stringify(OLD) });
+  await openAlbum(9417, '/Album By Another/');
+  t.equal('another artist under the same guid is not the one followed', await lit(), 'false');
+  const both = [[other.title, other.url], [real.title, real.url]];
+  await press();
+  t.equal('one press: both are followed, each at its own address', await held(), both);
+  t.equal('...and the chip is on', await lit(), 'true');
+  await press();
+  t.equal('two presses: the first follow is as it was', await stored('bmb:artists:guest'), OLD);
+  await press();
+  t.equal('three presses: both again', await held(), both);
+  await openFollowing();
+  await firstCheck();
+  t.equal('Following shows both artists', (await strip()).map((n) => n.replace(/^NEW /, '')).sort(), [other.title, real.title]);
+  t.equal('...with the newest album of each', (await rowTitles()).sort(), ['Album 1601', 'Album 1701']);
+
+  // The followed artist's own album, whose feed spells the address another way.
+  await openAlbum(9416, '/Album By Sixteen/');
+  t.equal('the artist followed before the update is still followed', await lit(), 'true');
+  await press();
+  t.equal('a press stops that one only', await held(), [[other.title, other.url]]);
+  await press();
+  t.equal('the next press brings it back', (await held()).map(([n]) => n), [other.title, real.title]);
+
+  // Their own pages: each says and stops its own follow.
+  await send('Page.navigate', { url: `${APP}/music/artist?feed=${encodeURIComponent(other.url)}` });
+  await until(`/^following/i.test(document.querySelector('[data-artist-follow-button]')?.textContent.replace(/[♥♡\\s]/g, '') ?? '')`, 15000);
+  await js(`document.querySelector('[data-artist-follow-button]')?.click()`);
+  await wait(300);
+  t.equal('the other artist\'s page stops that follow, and not the first', (await held()).map(([n]) => n), [real.title]);
 }
 }
 

@@ -689,6 +689,12 @@ export function claimsOfList(list: ParsedList): string[] {
 
 const claimsOfTags = (tags: string[][]): string[] => claimsOfList(parseFavoritesList(tags));
 
+/** The identifier of a claim, and the bare show guid when it names a pair. */
+function claimParts(claim: string): { id: string; show?: string } {
+  const id = bareClaim(claim);
+  return id === claim ? { id } : { id, show: claim.slice(SHOW_PREFIX.length, claim.length - id.length - CLAIM_SEP.length) };
+}
+
 /** Everything `b` knows as private: claimed in the encrypted half, or marked. */
 export const knownPrivate = (b: FavoritesBaseline): string[] => [
   ...(b.privateFeeds ?? []), ...(b.privateItems ?? []), ...(b.privateHere ?? []),
@@ -722,26 +728,72 @@ export function splitKnownPrivate(
   if (claims.length === 0) return { open: held, hidden: EMPTY_LOCAL };
   const known = namedBy(claims);
   const named = namedBy(claimsOfTags(readTags));
+  const { picked, rest } = partHeld(held, {
+    feed: (id) => known.feed(id) && !named.feed(id),
+    item: (id, feedGuid) => known.item(id, feedGuid) && !named.item(id, feedGuid),
+  });
+  return { open: rest, hidden: picked };
+}
 
-  const open: LocalList = { groups: [], loose: [] };
-  const hidden: LocalList = { groups: [], loose: [] };
+/** `held` in two: the entries that `pick` names, and the rest. A show and its items are asked one by one. */
+function partHeld(
+  held: LocalList,
+  pick: { feed: (id: string) => boolean; item: (id: string, feedGuid?: string) => boolean },
+): { picked: LocalList; rest: LocalList } {
+  const picked: LocalList = { groups: [], loose: [] };
+  const rest: LocalList = { groups: [], loose: [] };
   for (const g of held.groups) {
-    const feed = showId(g.feedGuid);
-    const feedHidden = g.favorited !== false && known.feed(feed) && !named.feed(feed);
-    const itemHidden = (guid: string) => known.item(itemId(guid), g.feedGuid) && !named.item(itemId(guid), g.feedGuid);
-    const kept = g.itemGuids.filter(itemHidden);
-    if (!feedHidden && kept.length === 0) { open.groups.push(g); continue; }
-    const rest = g.itemGuids.filter((i) => !itemHidden(i));
-    hidden.groups.push({ ...g, favorited: feedHidden, itemGuids: kept });
-    if (rest.length > 0 || (g.favorited !== false && !feedHidden)) {
-      open.groups.push({ ...g, favorited: feedHidden ? false : g.favorited, itemGuids: rest });
+    const feed = g.favorited !== false && pick.feed(showId(g.feedGuid));
+    const items = g.itemGuids.filter((guid) => pick.item(itemId(guid), g.feedGuid));
+    if (!feed && items.length === 0) { rest.groups.push(g); continue; }
+    const others = g.itemGuids.filter((guid) => !items.includes(guid));
+    picked.groups.push({ ...g, favorited: feed, itemGuids: items });
+    if (others.length > 0 || (g.favorited !== false && !feed)) {
+      rest.groups.push({ ...g, favorited: feed ? false : g.favorited, itemGuids: others });
     }
   }
-  for (const e of held.loose) {
-    const id = e.tag[1] ?? '';
-    (known.item(id) && !named.item(id) ? hidden : open).loose.push(e);
-  }
-  return { open, hidden };
+  for (const e of held.loose) (pick.item(e.tag[1] ?? '') ? picked : rest).loose.push(e);
+  return { picked, rest };
+}
+
+/**
+ * AN ENTRY OF THE ENCRYPTED HALF IS PRIVATE, WHOEVER PUT IT THERE.
+ *
+ * `splitKnownPrivate` asks the baseline, which knows only what THIS device put
+ * there. So this asks the half itself: `theirs` is what this device holds, the
+ * half names, the public one does not, and no private claim covers. It is another
+ * writer's (`carried` in lib/types.ts), so it feeds NEITHER merge: the merge
+ * carries it as that writer left it, and its row is marked, not published.
+ *
+ * For a public cycle only. In a private one the same entry is at home there.
+ */
+export function splitTheirs(
+  held: LocalList,
+  half: ParsedList | null,
+  baseline: FavoritesBaseline,
+  readTags: string[][],
+): { ours: LocalList; theirs: LocalList } {
+  if (!half || half.nodes.length === 0) return { ours: held, theirs: EMPTY_LOCAL };
+  const [there, open, known] = [claimsOfList(half), claimsOfTags(readTags), knownPrivate(baseline)].map(namedBy);
+  const { picked, rest } = partHeld(held, {
+    feed: (id) => there.feed(id) && !open.feed(id) && !known.feed(id),
+    item: (id, feedGuid) => there.item(id, feedGuid) && !open.item(id, feedGuid) && !known.item(id, feedGuid),
+  });
+  return picked.groups.length + picked.loose.length > 0 ? { ours: rest, theirs: picked } : { ours: held, theirs: EMPTY_LOCAL };
+}
+
+/**
+ * What a public cycle would ADD to the public half, as claims: `tags` names it and
+ * the list as read does not. With the encrypted half shut nobody can say whether
+ * one of these is private in there, so `syncFavorites` opens it first, or asks.
+ */
+export function newlyPublic(tags: string[][], readTags: string[][], answered: string[] = []): string[] {
+  const [was, yes] = [claimsOfTags(readTags), answered].map(namedBy);
+  return claimsOfTags(tags).filter((claim) => {
+    const { id, show } = claimParts(claim);
+    const names = (n: ReturnType<typeof namedBy>) => n.feed(claim) || n.item(id, show);
+    return !names(was) && !names(yes);
+  });
 }
 
 /**
@@ -802,12 +854,10 @@ export function unansweredPublic(input: {
   /** The entries that the user answered "Public" for, as claims. */
   covered: string[];
 }): number {
-  const [known, was, covered] = [input.known, claimsOfTags(input.readTags), input.covered].map(namedBy);
-  return claimsOfTags(input.tags).filter((claim) => {
-    const id = bareClaim(claim);
-    const show = id === claim ? undefined : claim.slice(SHOW_PREFIX.length, claim.length - id.length - CLAIM_SEP.length);
-    const names = (n: ReturnType<typeof namedBy>) => n.feed(claim) || n.item(id, show);
-    return names(known) && !names(was) && !names(covered);
+  const known = namedBy(input.known);
+  return newlyPublic(input.tags, input.readTags, input.covered).filter((claim) => {
+    const { id, show } = claimParts(claim);
+    return known.feed(claim) || known.item(id, show);
   }).length;
 }
 
@@ -2344,6 +2394,10 @@ export type PublishReason =
   // until the user answers: restore them, or remove them here. See
   // `missingPrivateEntries`.
   | 'private-missing'
+  // Not a plan outcome — the cycle's. A public publish would ADD an entry while
+  // the encrypted half did not open, so it could be private in there. Held: the
+  // user opens the half, or answers for the entries named. See `newlyPublic`.
+  | 'private-unknown'
   // Not a plan outcome — the hydrator's. The read found NO list and this device
   // holds favorites, so publishing would CREATE one. A page load or a sign-in
   // never does that on its own: it asks. Issue #600, and see `runHydrate`.

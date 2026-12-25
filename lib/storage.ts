@@ -21,7 +21,7 @@ import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName
 // An import-free leaf (`check:newmusic` scans it), so a value import here
 // cannot close a cycle.
 import {
-  capKeys, NEW_MUSIC_CAP, NEW_MUSIC_DISMISSED_CAP, NEW_MUSIC_SEEN_CAP,
+  capKeys, followId, NEW_MUSIC_CAP, NEW_MUSIC_DISMISSED_CAP, NEW_MUSIC_SEEN_CAP,
   type ArtistFace, type ArtistFollow, type NewMusicRecord, type NewMusicRow,
 } from './new-music';
 import {
@@ -432,8 +432,10 @@ function coerceNewMusicRow(r: unknown): NewMusicRow | null {
 
 /** Artists followed on this device. Read and written per ENTRY: one bad
  *  entry must not unfollow the rest. The address must be http(s) — it is the
- *  feed NEW MUSIC reads — and the guid a short string with no spaces. */
+ *  feed NEW MUSIC reads — and the key a short guid with no spaces, or the
+ *  address itself (`followId`). */
 const MAX_ARTIST_FOLLOWS = 500;
+const artistKeyOk = (k: string) => !!k && k.length <= (k.startsWith('at:') ? 2100 : 100) && !/\s/.test(k);
 function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
   const out: Record<string, ArtistFollow> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
@@ -441,9 +443,10 @@ function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
     if (Object.keys(out).length >= MAX_ARTIST_FOLLOWS) break;
     if (!v || typeof v !== 'object') continue;
     const o = v as Record<string, unknown>;
-    const feedGuid = typeof o.feedGuid === 'string' ? o.feedGuid.trim() : '';
     const feedUrl = httpUrl(typeof o.feedUrl === 'string' ? o.feedUrl : undefined);
-    if (!feedGuid || feedGuid.length > 100 || /\s/.test(feedGuid) || !feedUrl) continue;
+    if (typeof o.feedGuid !== 'string' || !o.feedGuid.trim() || !feedUrl) continue;
+    const feedGuid = followId({ feedGuid: o.feedGuid, feedUrl });
+    if (!artistKeyOk(feedGuid)) continue;
     const f: ArtistFollow = {
       feedGuid,
       feedUrl,
@@ -464,7 +467,7 @@ function coerceArtistFaces(raw: unknown): Record<string, ArtistFace> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const list: [string, ArtistFace][] = [];
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (!k || k.length > 100 || /\s/.test(k) || !v || typeof v !== 'object') continue;
+    if (!artistKeyOk(k) || !v || typeof v !== 'object') continue;
     const o = v as Record<string, unknown>;
     if (typeof o.at !== 'number' || !Number.isFinite(o.at)) continue;
     const f: ArtistFace = { at: o.at };
