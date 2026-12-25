@@ -152,6 +152,10 @@ const detailState = () => js(`(() => {
 const showTitleOnScreen = (title) => `[...document.querySelectorAll('main h2, main h1')].some((h) => h.textContent.includes(${JSON.stringify(title)}) && h.getBoundingClientRect().width > 0)`;
 const rowButton = (side, title) => `[...document.querySelectorAll('[data-most-favorited="${side}"] li button')].find((b) => (b.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(title)}))`;
 
+const MENU = `[...document.querySelectorAll('header button')].find((b) => /^Sign in/.test(b.textContent))`;
+const REPORT = `[...document.querySelectorAll('[role="menu"] button, [role="menuitem"]')].find((b) => /Report a bug/.test(b.textContent))`;
+const WINDOW = `document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')`;
+
 /**
  * Sections 1 and 2: open a row deep in a Top list, check the detail view, open
  * an episode, and come back with the browser's Back to the list at its place.
@@ -218,6 +222,30 @@ async function driveTop({ side, tab, listPath, detailPath, item, kind, episode }
   await wait(1200);
   const followY = await js('Math.round(scrollY)');
   t.ok(`scrolled to ${movedY}px, Home, Back: the list at ${movedY}px, not the old place (${followY}px)`, Math.abs(followY - movedY) <= 40, `expected ~${movedY}, got ${followY}`);
+  await js(`window.scrollTo(0, ${backY}); true`);
+  await wait(500);
+
+  // A window that closes on the list steps back in the history too (components/use-modal-history.ts).
+  // That is no arrival: the place still follows the reader after it.
+  await js(`${MENU}?.click(); true`);
+  await until(`!!${REPORT}`, 5000);
+  await js(`${REPORT}?.click(); true`);
+  t.ok('a window opens over the list', await until(`!!${WINDOW}`, 10000));
+  await wait(400);
+  await js(`${WINDOW}?.querySelector('button[aria-label="Close"]')?.click(); true`);
+  t.ok('...and closes', await until(`!${WINDOW}`, 5000));
+  await wait(600);
+  await js(`window.scrollTo(0, ${backY} - 250); true`);
+  await wait(500);
+  const readOn = await js('Math.round(scrollY)');
+  await js(`document.querySelector('nav[aria-label="Main"] a[href="/"]').click(); true`);
+  await until(`location.pathname === '/'`, 15000);
+  await wait(800);
+  await js('history.back(); true');
+  await until(`location.pathname === ${JSON.stringify(listPath)} && document.querySelectorAll('[data-most-favorited="${side}"] li').length === ${N}`, 15000);
+  await wait(1200);
+  const readOnY = await js('Math.round(scrollY)');
+  t.ok(`...scrolled on to ${readOn}px, Home, Back: the list at ${readOn}px (${readOnY}px)`, Math.abs(readOnY - readOn) <= 40, `expected ~${readOn}, got ${readOnY}`);
   await js(`window.scrollTo(0, ${backY}); true`);
   await wait(500);
 

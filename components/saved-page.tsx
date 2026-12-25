@@ -7,7 +7,7 @@ import { clearShowSelection, useApp } from '@/lib/store';
 import { DETAIL_PATHS, savedSide } from '@/lib/tabs';
 import { downloadSection } from '@/lib/util';
 import { downloadManager } from '@/lib/downloads/download-manager';
-import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
+import { useDownloadsReady, useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import { dbRowToPodcast, type DownloadRecord } from '@/lib/downloads/downloads-db';
 import { useDeviceFavorites, deviceFavoritePodcast } from '@/lib/device-favorites';
 import { displayImage, displayMedium, lacksMediumOrImage, useParentFeedsState } from '@/lib/use-parent-media';
@@ -331,7 +331,9 @@ function knownHeading(list: { kind: 'feeds' | 'items'; medium: string }): string
  */
 function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' | 'items'; medium: string } }) {
   const { checking, hydrated, parents, parentsSettled, sections } = useSavedLibrary(side);
-  const section = sections.find((s) => s.medium === list.medium && s.kind === list.kind);
+  // Not before `hydrated`: the store is full on the client's first render, and the
+  // heading of a medium that `knownHeading` has no word for would differ from the server's.
+  const section = hydrated ? sections.find((s) => s.medium === list.medium && s.kind === list.kind) : undefined;
   const heading = section?.heading ?? knownHeading(list);
   const path = savedListHref(side, list);
   // One object per list (`useListHandoff` wants it stable): the show's back
@@ -348,7 +350,7 @@ function SavedListPage({ side, list }: { side: SavedSide; list: { kind: 'feeds' 
   };
   const count = section ? (section.feeds ?? section.items ?? []).length : 0;
   const settled = hydrated && !checking && parentsSettled;
-  const drawn = !!section && hydrated;
+  const drawn = !!section;
 
   // Back from a show: the same place, once the tiles are on screen.
   useEffect(() => {
@@ -606,11 +608,12 @@ function ArtistChips({ artists }: { artists: { guid: string; title: string; url?
 /** This side's finished downloads, read as `/downloads` reads them. */
 function useSideDownloads(side: SavedSide) {
   useDownloadsVersion();
-  const ready = downloadManager.ready();
+  // Not `downloadManager.ready()`: the server drew this page.
+  const ready = useDownloadsReady();
   // The read THREW: what is in memory is not what is on disk, so no section
   // may say "nothing downloaded" (docs/downloads.md).
   const readError = ready && downloadManager.readError();
-  const rows = downloadManager.listDownloads().filter((r) => downloadSection(r.feedMedium) === side);
+  const rows = ready ? downloadManager.listDownloads().filter((r) => downloadSection(r.feedMedium) === side) : [];
   return { ready, readError, rows };
 }
 

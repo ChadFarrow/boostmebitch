@@ -646,7 +646,9 @@ any more — so a row's DELETE is the only way those bytes ever come back.
 **The empty state is a claim.** "Nothing downloaded yet" may only be shown once
 `downloadManager.ready()` is true. `<FavoritesPage>` shipped saying "Nothing saved
 yet." over a full library because it had no in-flight state, and it self-corrected
-a moment later, which is what made it worse.
+a moment later, which is what made it worse. A surface that the SERVER draws asks
+`useDownloadsReady()` instead, which is false until React has taken the markup over
+(docs/ui.md, the Library pages).
 
 **A read that FAILED is not an empty library — `downloadManager.readError()`** (full-code
 review 2026-11-19). `hydrate()` used to catch a failed IndexedDB read and call the
