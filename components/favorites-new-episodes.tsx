@@ -10,13 +10,14 @@ import {
   CHECK_MIN_MS, MAX_FEEDS, noteNewEpisodesDismissed, runNewEpisodesCheck, SETTLE_MS, watchNewEpisodesCheck,
   type NewEpisodesPhase,
 } from '@/lib/new-episodes-check';
-import { fmtDate, fmtDuration } from '@/lib/format';
+import { fmtDate } from '@/lib/format';
 import { PodcastCover } from './podcast-cover';
 import { NoteQueueButton } from './note-queue-button';
 import { DownloadButton } from './download-button';
-import { PlayedMark } from './lists/played-mark';
 import { CollapsibleHeading, useCollapsedGroups } from './lists/grouping';
 import { NewEpisodesBatch } from './favorites-new-episodes-batch';
+import { EarlierEpisodes, EpisodeWhen } from './earlier-episodes';
+import { keepAsEarlier } from '@/lib/earlier-episodes';
 import {
   removeNewEpisodeRow, skipNewEpisodesBatchRows, useNewEpisodesBatch,
 } from '@/lib/new-episodes-batch';
@@ -232,16 +233,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
     for (const f of Object.values(favorites)) if (f.id > 0) m.set(f.id, f);
     return m;
   }, [favorites]);
-  // Joined from the parts that EXIST, so a missing one never leaves a dangling
-  // separator at either end.
-  //
-  // The show gets a line of its own: sharing one `truncate` line with the date
-  // and duration cut "Millennial Media Offensive" to "Millennial Media Of…".
-  const dateLine = (e: Episode) =>
-    [
-      e.datePublished ? fmtDate(e.datePublished) : null,
-      e.duration ? fmtDuration(e.duration) : null,
-    ].filter(Boolean).join(' · ');
+  const now = new Date();
 
   // Reads the live store rather than closing over `favorites`, so it is stable
   // for a given account. `askKey` is what re-arms the effect below.
@@ -270,6 +262,8 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
     noteNewEpisodesDismissed(npub, keys);
     // And for a DOWNLOAD + QUEUE ALL that is running: CLEAR is "not these".
     skipNewEpisodesBatchRows(keys);
+    // They move to EARLIER under this list; they do not vanish.
+    keepAsEarlier(npub, painted);
     const stored = storage.newEpisodeMarks.get(npub);
     const prev = stored.dismissed ?? [];
     const next = {
@@ -354,6 +348,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
   const when = record.checkedAt ? fmtDate(Math.floor(record.checkedAt / 1000)) : null;
 
   return (
+    <>
     <section className="mb-4">
       <CollapsibleHeading
         label={
@@ -372,6 +367,7 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
         collapsed={isCollapsed}
         onToggle={() => toggleCollapsed(key)}
         controls={LIST_ID}
+        dated
         className="mb-2"
       />
 
@@ -518,7 +514,8 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                       <button
                         type="button"
                         onClick={() => onOpen(e)}
-                        className="min-w-0 flex-1 flex items-center gap-3 text-left"
+                        // 7.5rem: the row wraps at 200 % text; at 320px it is one line as before.
+                        className="min-w-[7.5rem] flex-1 flex items-center gap-3 text-left"
                       >
                         <PodcastCover
                           image={e.image}
@@ -534,13 +531,8 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                           {showTitle(e) && (
                             <span className="text-[11px] sm:text-xs text-muted line-clamp-2 break-words sm:mt-0.5">{showTitle(e)}</span>
                           )}
-                          <span className="flex min-w-0 items-baseline gap-1 text-[11px] sm:text-xs text-muted">
-                            {/* The date truncates and the mark does not: on a phone one
-                                truncating line cut "✓ PLAYED" off entirely. */}
-                            <span className="truncate">{dateLine(e)}</span>
-                            {feedsById.get(e.feedId ?? 0) && (
-                              <PlayedMark episode={e} podcast={feedsById.get(e.feedId ?? 0)!} />
-                            )}
+                          <span className="block text-[11px] sm:text-xs text-muted">
+                            <EpisodeWhen episode={e} show={feedsById.get(e.feedId ?? 0)} now={now} />
                           </span>
                         </span>
                       </button>
@@ -558,13 +550,8 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
                           {showTitle(e) && (
                             <div className="text-[11px] sm:text-xs text-muted line-clamp-2 break-words sm:mt-0.5">{showTitle(e)}</div>
                           )}
-                          <div className="flex min-w-0 items-baseline gap-1 text-[11px] sm:text-xs text-muted">
-                            {/* The date truncates and the mark does not: on a phone one
-                                truncating line cut "✓ PLAYED" off entirely. */}
-                            <span className="truncate">{dateLine(e)}</span>
-                            {feedsById.get(e.feedId ?? 0) && (
-                              <PlayedMark episode={e} podcast={feedsById.get(e.feedId ?? 0)!} />
-                            )}
+                          <div className="block text-[11px] sm:text-xs text-muted">
+                            <EpisodeWhen episode={e} show={feedsById.get(e.feedId ?? 0)} now={now} />
                           </div>
                         </div>
                       </>
@@ -651,5 +638,13 @@ export function FavoritesNewEpisodes({ onOpen }: { onOpen?: (e: Episode) => void
         )}
       </div>
     </section>
+    <EarlierEpisodes
+      npub={npub}
+      newRows={rows}
+      record={record}
+      ready={!hydrating && (phase === 'done' || phase === 'failed')}
+      onOpen={onOpen}
+    />
+    </>
   );
 }

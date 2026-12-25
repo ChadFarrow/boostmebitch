@@ -224,12 +224,15 @@ export function CollapsibleHeading({
   onToggle,
   controls,
   className,
+  dated = false,
 }: {
   label: React.ReactNode;
   collapsed: boolean;
   onToggle: () => void;
   controls: string;
   className: string;
+  /** Drawn as `<DateGroupHeading>` beside one: NEW EPISODES over EARLIER. */
+  dated?: boolean;
 }) {
   return (
     <button
@@ -244,7 +247,11 @@ export function CollapsibleHeading({
       // was one of many rows; on `/favorites` it is one of the page's two
       // primary controls, and the fold is the only way to skip a section
       // outright. 16.5 + 12 = 28.5px.
-      className={`w-full text-[11px] uppercase tracking-widest text-muted px-1 py-1.5 flex items-center justify-between gap-2 hover:text-bone ${className}`}
+      className={`w-full uppercase px-1 py-1.5 flex items-center justify-between gap-2 hover:text-bone ${
+        dated
+          ? 'border-b border-bolt/40 text-xs font-semibold tracking-wide sm:tracking-[0.18em] text-bolt'
+          : 'text-[11px] tracking-widest text-muted'
+      } ${className}`}
     >
       <span className="text-left">{label}</span>
       <span aria-hidden className="text-bone/60">{collapsed ? '▸' : '▾'}</span>

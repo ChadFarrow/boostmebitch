@@ -1,0 +1,207 @@
+'use client';
+
+// EARLIER, the second list on Podcasts › Following (Chad, 2026-12-25: "we have
+// the new stuff shown but then we have a reverse chronological list of your past
+// episodes"). The last 90 days of the shows the reader follows, newest first,
+// also what they cleared, queued or played. An episode stands in ONE of the two
+// lists (`paintedEarlierRows`). Drawn as Music › Following draws its rows.
+//
+// - No ✕ and no CLEAR: age empties it.
+// - It moves no mark and no badge: `bmb:newmarks` is only read here.
+// - Every press goes through the FEED's own episode (`useCoverPlay().track`,
+//   `loadEpisodeFromFeed`), as in NEW EPISODES: these rows name no payee.
+// - "Nothing" is said only when every followed show answered.
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useApp } from '@/lib/store';
+import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
+import { epKey, paintedEarlierRows } from '@/lib/util';
+import { fmtDuration } from '@/lib/format';
+import { savedSide } from '@/lib/tabs';
+import { useOnline } from '@/lib/use-online';
+import { earlierProgress, fillEarlier, followedShows, readEarlier, subscribeEarlier } from '@/lib/earlier-episodes';
+import type { EarlierRow, Episode, FavoritePodcast, NewEpisodeMarks, Podcast } from '@/lib/types';
+import { PodcastRow, PODCAST_ROWS } from './lists';
+import { DateGroupHeading, ShowMore, useRevealed } from './lists/grouping';
+import { PlayedMark } from './lists/played-mark';
+import { ResumeLeft } from './lists/resume-left';
+import { useCoverPlay } from './lists/use-album-cover-play';
+import { DateAndAge } from './following-page';
+import { DownloadButton } from './download-button';
+import { NoteQueueButton } from './note-queue-button';
+
+/** Rows shown, by account, so Back from an episode finds the list as long as it was. */
+const shownBefore = new Map<string, number>();
+const showsWord = (n: number) => (n === 1 ? 'show' : 'shows');
+
+export function EarlierEpisodes({ npub, newRows, record, ready, onOpen }: {
+  npub: string | null;
+  /** Every row NEW EPISODES holds. */
+  newRows: readonly Episode[];
+  record: NewEpisodeMarks;
+  /** The library is read and the check has ended: the fill may ask. */
+  ready: boolean;
+  onOpen?: (e: Episode) => void;
+}) {
+  const favorites = useApp((s) => s.favorites);
+  const online = useOnline();
+  const cover = useCoverPlay();
+  const [stored, setStored] = useState(() => readEarlier(npub));
+  const [filling, setFilling] = useState(() => earlierProgress(npub));
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  useEffect(() => {
+    const read = () => { setStored(readEarlier(npub)); setFilling(earlierProgress(npub)); };
+    read();
+    return subscribeEarlier(read);
+  }, [npub]);
+
+  const followed = useMemo(() => followedShows(favorites), [favorites]);
+  const followedKey = [...followed.keys()].sort((a, b) => a - b).join(',');
+  useEffect(() => {
+    if (ready && online && followedKey) void fillEarlier(npub);
+  }, [ready, online, followedKey, npub]);
+
+  const rows = useMemo(() => paintedEarlierRows(
+    stored.rows,
+    new Set(newRows.map((e) => epKey(e))),
+    new Set(record.dismissed ?? []),
+    record.marks,
+    new Map([...followed].map(([id, f]) => [id, f.podcastGuid])),
+    now.getTime(),
+  ), [stored.rows, newRows, record, followed, now]);
+
+  const { visible, remaining, more, shown } = useRevealed(rows, undefined, shownBefore.get(npub ?? ':guest'));
+  useEffect(() => { shownBefore.set(npub ?? ':guest', shown); }, [npub, shown]);
+
+  const unanswered = [...followed.keys()].filter((id) => !stored.filled[id]);
+  const missed = unanswered.filter((id) => stored.missed[id]).length;
+  const waiting = unanswered.length > missed;
+  /** A show Podcast Index has not named yet was not asked, so nothing is claimed for it. */
+  const unresolved = Object.values(favorites).some((f) => !(f.id > 0) && savedSide(f.medium) === 'podcasts');
+  const again = useCallback(() => void fillEarlier(npub, true), [npub]);
+
+  return (
+    <section data-earlier className="mt-6">
+      <DateGroupHeading label="earlier, up to 90 days" />
+      {rows.length > 0 && (
+        // The row's two buttons are the `<li>`'s own items (see `footer` below).
+        // The text keeps 7rem: at 200 % text it takes a line of its own, where
+        // two buttons beside it left one letter of the title.
+        <ul className={`${PODCAST_ROWS} [&>li]:items-center max-sm:[&>li]:gap-2 [&>li>div:empty]:hidden [&>li>button.flex-1]:min-w-[7rem] [&>li>button.w-9]:my-1`}>
+          {visible.map((r) => (
+            <Row key={epKey(r)} row={r} show={followed.get(r.feedId)!} now={now} cover={cover} onOpen={onOpen} />
+          ))}
+        </ul>
+      )}
+      <ShowMore remaining={remaining} onClick={more} noun="episodes" />
+      <div data-earlier-state className="mt-3 space-y-2 px-1 text-xs text-muted">
+        {!online ? (
+          <p role="status">
+            {rows.length ? 'No connection. This list can be out of date.' : 'No connection. Earlier episodes show here when you are online again.'}
+          </p>
+        ) : filling || (waiting && !ready) ? (
+          <p role="status">
+            Getting the earlier episodes of your shows{filling && filling.total > 40 ? ` (${filling.done} of ${filling.total})` : ''}…
+          </p>
+        ) : (
+          <>
+            {missed > 0 && (
+              <p role="status">
+                Could not get the earlier episodes of {missed < followed.size ? `${missed} of your ${followed.size} shows` : 'your shows'}.{' '}
+                <button type="button" onClick={again} className="btn-inline hit-44 min-h-6">Try again</button>
+              </p>
+            )}
+            {waiting && (
+              <p>
+                {unanswered.length - missed} more {showsWord(unanswered.length - missed)} to get.{' '}
+                <button type="button" onClick={again} className="btn-inline hit-44 min-h-6">Get the rest</button>
+              </p>
+            )}
+            {!rows.length && !unanswered.length && (
+              <p data-earlier-none>{newRows.length ? 'No other episodes' : 'No episodes'} from {unresolved ? 'the shows checked' : 'your shows'} in the last 90 days.</p>
+            )}
+          </>
+        )}
+        {rows.length > 0 && !remaining && <p>These are the newest episodes of each show. Open a show for all of them.</p>}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * `Dec 23 · 2 days · 50:00 · ✓ PLAYED`, in both lists of the page. Two lines on
+ * a phone, so that nothing is cut and no line begins with a loose "·".
+ */
+export function EpisodeWhen({ episode, show, now }: { episode: Episode; show?: FavoritePodcast; now: Date }) {
+  return (
+    <span className="flex min-w-0 flex-col sm:flex-row sm:flex-wrap sm:gap-x-1">
+      {episode.datePublished ? <DateAndAge sec={episode.datePublished} now={now} /> : null}
+      <span className="flex min-w-0 flex-wrap gap-x-1">
+        {episode.duration ? (
+          <span className="whitespace-nowrap">
+            {episode.datePublished ? <span className="max-sm:hidden">· </span> : null}{fmtDuration(episode.duration)}
+          </span>
+        ) : null}
+        {show && <ResumeLeft episode={episode} podcast={show as Podcast} />}
+        {show && <PlayedMark episode={episode} podcast={show as Podcast} />}
+      </span>
+    </span>
+  );
+}
+
+function Row({ row, show, now, cover, onOpen }: {
+  row: EarlierRow;
+  show: FavoritePodcast;
+  now: Date;
+  cover: ReturnType<typeof useCoverPlay>;
+  onOpen?: (e: Episode) => void;
+}) {
+  const episode = useMemo<Episode>(() => ({
+    ...row, podcastGuid: show.podcastGuid, feedTitle: show.title, feedImage: show.image ?? show.artwork,
+  }), [row, show]);
+  const { guid } = row;
+  const load = () => loadEpisodeFromFeed(row.feedId, guid!);
+  return (
+    <PodcastRow
+      podcast={{
+        id: row.feedId, podcastGuid: show.podcastGuid, title: row.title, author: show.title,
+        image: row.image, artwork: show.image ?? show.artwork,
+      }}
+      selected={false}
+      onSelect={() => onOpen?.(episode)}
+      showV4VStamp={false}
+      detail={<EpisodeWhen episode={episode} show={show} now={now} />}
+      coverPlay={cover.track(episode, 'episode') ?? undefined}
+      // Not the show's ♡: it is lit on every row here, and a press by mistake
+      // would unfollow the show.
+      heart={<></>}
+      // In `footer`, so they are the row's own flex items: a download error then
+      // takes a full line under the row (`<DownloadButton size="icon">`).
+      footer={guid ? (
+        <>
+          <NoteQueueButton
+            episode={episode}
+            compact
+            onQueue={async () => {
+              const loaded = await load();
+              if (!loaded?.episode) return false;
+              return useApp.getState().enqueueEpisode(loaded.episode, loaded.podcast);
+            }}
+          />
+          <DownloadButton
+            episode={episode}
+            size="icon"
+            resolve={async () => {
+              const loaded = await load();
+              return loaded?.episode ? { episode: loaded.episode, podcast: loaded.podcast } : null;
+            }}
+          />
+        </>
+      ) : undefined}
+    />
+  );
+}
