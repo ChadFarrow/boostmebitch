@@ -156,7 +156,7 @@ export function FavoritesSyncNotice() {
     const one = total === 1;
     return (
       <QuestionNotice
-        message={`⚠ ${total} new ${one ? 'favorite is' : 'favorites are'} on this device only. Your signer didn't open the private half of your list, so ${one ? 'it' : 'they'} could already be private there.`}
+        message={`⚠ ${total} new ${one ? 'favorite is' : 'favorites are'} on this device only. The private half of your list isn't open, so ${one ? 'it' : 'they'} could already be private there.`}
         busy={retrying}
         actions={[
           { label: 'unlock', run: retry },

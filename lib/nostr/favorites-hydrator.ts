@@ -60,6 +60,7 @@ import {
   partitionList,
   planFavoritesPublish,
   splitKnownPrivate,
+  namesIn,
   splitTheirs,
   newlyPublic,
   withPaintedPrivate,
@@ -895,6 +896,10 @@ async function runHydrate(
   if (mode !== 'private' && read.privateUnreadable) {
     for (const fav of Object.values(cached)) if (fav.carried) nextShows[fav.podcastGuid] ??= fav;
     for (const ep of Object.values(cachedEpisodes)) if (ep.carried) nextEpisodes[ep.itemGuid] ??= ep;
+  } else if (mode !== 'private' && read.privateList) {
+    // It opened, and names an artist in a form that draws no row (`namesIn`). Held here, it gets the mark.
+    const there = namesIn(read.privateList);
+    for (const fav of Object.values(cached)) if (there.feed(showId(fav.podcastGuid))) nextShows[fav.podcastGuid] ??= { ...fav, carried: true };
   }
 
   const landed = [setFavorites(nextShows), setFavoriteEpisodes(nextEpisodes)].every(Boolean);

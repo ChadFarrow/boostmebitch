@@ -1649,15 +1649,18 @@ if (runs(20)) {
   check('..."public or private?" is asked', await until(`[...document.querySelectorAll('[role="dialog"]')].some((d) => /public/i.test(d.innerText) && /private/i.test(d.innerText))`, 8000), true);
   check('...and the favorite is still here', !!await saved(FRESH), true);
 
-  // The public half is empty, and this browser holds only what another app keeps private.
-  await start(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify({ [HELD.podcastGuid]: { ...HELD, addedAt: 5 } }))});`);
+  // The public half is empty, and this browser holds only what another app keeps private:
+  // an album, and an artist that the other app wrote as `podcast:publisher:guid:`.
+  const ARTIST = { ...HELD, id: 0, podcastGuid: uuid(25), title: 'Held Artist', medium: 'publisher' };
+  await start(`localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${JSON.stringify(JSON.stringify({ [HELD.podcastGuid]: { ...HELD, addedAt: 5 }, [ARTIST.podcastGuid]: { ...ARTIST, addedAt: 6 } }))});`);
   for (const name of ['with an empty public half', '...and on the next load']) {
-    seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: [['alt', LIST_ALT], show(HELD)], createdAt: now() - 50 });
+    seed({ tags: [['alt', LIST_ALT], ['visibility', 'public']], privateTags: [['alt', LIST_ALT], show(HELD), ['i', `podcast:publisher:guid:${ARTIST.podcastGuid}`]], createdAt: now() - 50 });
     before = published.length;
     await open('/favorites');
     await untilAsync(async () => (await saved(HELD))?.carried === true, 15000);
     await wait(CYCLE);
-    check(`${name}: the row has the mark, with no warning, and nothing went out`, [(await saved(HELD))?.carried, await notice(), published.length], [true, null, before]);
+    check(`${name}: both rows have the mark, with no warning, and nothing went out`,
+      [(await saved(HELD))?.carried, (await saved(ARTIST))?.carried, await notice(), published.length], [true, true, null, before]);
   }
 }
 
