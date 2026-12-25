@@ -18,6 +18,7 @@ import { AdminHidesList } from '@/components/admin-demu-generators';
 import { AdminTopHides } from '@/components/admin-top-hides';
 import { StreamPulse } from '@/components/streaming-settings';
 import { AdminClips } from '@/components/clips/admin-clips';
+import { AdminStations } from '@/components/admin/admin-stations';
 import type { AdminOverview } from '@/lib/admin-overview';
 import { AdminOverviewPage, type OverviewLoad } from './admin-overview-page';
 
@@ -27,7 +28,7 @@ const PLAYLIST_VIEWS: readonly AdminSectionId[] = ['playlists', 'banned', 'not-i
 const isPlaylistView = (id: AdminSectionId): id is AdminPlaylistsView => PLAYLIST_VIEWS.includes(id);
 const sourceOf = (s: AdminSection | null): Source => (!s ? 'overview' : isPlaylistView(s.id) ? 'playlists' : s.id as Source);
 
-const GROUPS: readonly AdminSection['group'][] = ['Playlists', 'Hide lists', 'Clips'];
+const GROUPS: readonly AdminSection['group'][] = ['Playlists', 'Hide lists', 'Live', 'Clips'];
 
 /**
  * The admin dashboard (app/admin/layout.tsx): a top bar with the one way back to the
@@ -148,6 +149,7 @@ export function AdminShell({ sections }: { sections: AdminSection[] }) {
         {draw('demu', <AdminHidesList list="demu" />)}
         {draw('new-music', <AdminHidesList list="new-music" />)}
         {draw('top', <AdminTopHides />)}
+        {draw('stations', <AdminStations />)}
         {has('clips') && draw('clips', <AdminClips />)}
       </>
     );
