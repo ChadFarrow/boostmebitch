@@ -2889,7 +2889,8 @@ A boost that only a bot announced keeps its card. No real boost may vanish, and 
 - `chadf_boostbot`'s notes from before 2026-11-29: that form names nobody;
 - a listener's own note with no Fountain receipt, beside a bot that names no key;
 - a boost with no message and no key, or with a name that an app gives everybody;
-- a bot's note that names no episode, or another item than the listener's note does.
+- a bot's note that names no episode, or another item than the listener's note does;
+- a bot's second note with the same words seconds after its first (10 to 18 s, three times on one day): it may be a second boost.
 
 **The answers under a hidden card of a listed account move to the card that stays** (`dropBoostEchoes`; `e2e:onecard` drives all of this with the real notes), since 2026-12-25; before, they left the page with it. They are about the same boost, and a show's host answers under the bot's notes. Under any other account's hidden card they still go with it: anybody can write free text with a listener's key in `sender`. Each carries `movedFrom`, the root of its own thread, and `<NoteCard>` hands that down as `threadAbove`: with the root of the card it is drawn under, a new answer would sign a wrong `root` tag.
 
