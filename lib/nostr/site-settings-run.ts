@@ -49,7 +49,7 @@ const SEND_AFTER_MS = 6_000;
 const CONFIRM_MS = 5_000;
 const READ_AGAIN_MS = [3_000, 12_000];
 /** A return to the app reads again after this long. */
-const FRONT_MS = 60_000;
+const FRONT_MS = 5_000;
 
 // --- what the screens show -------------------------------------------------------------------
 export interface SiteState {
@@ -223,6 +223,8 @@ const inLine = (job: () => Promise<void>): Promise<void> => (line = line.then(jo
   console.warn('[site-settings]', (e as Error)?.message ?? e);
 }));
 
+/** The switch came on for this account: an emptied note gets a new copy. */
+let refill: string | null = null;
 /** The note that the open question is about. */
 let asked: { npub: string; note: Doc; copy: { id: string; created_at: number } } | null = null;
 
@@ -250,15 +252,16 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
   if (!siteOn(npub)) return;
   // A relay that stayed silent is not "no settings": nothing starts and nothing goes out.
   if (!targets) {
-    if (!event) say({ trouble: 'relays' });
     if (tries < READ_AGAIN_MS.length) setTimeout(() => void inLine(() => look(npub, false, tries + 1)), READ_AGAIN_MS[tries]);
     if (!event || !storage.siteSettings.get(npub).joined) return say({ trouble: 'relays' });
   }
+  // The question about this same note is open, or was closed: not again before the next load.
+  if (event && asked?.npub === npub && asked.copy.id === event.id && !storage.siteSettings.get(npub).joined) return;
   const known = storage.siteSettings.get(npub).copy;
   const isNew = !!event && supersedes(event, known);
   let note: Doc | null = null;
-  if (event && isNew) {
-    note = event.content ? await openSiteNote(identity, event, press) : (freshRecord().doc);
+  if (event?.content && isNew) {
+    note = await openSiteNote(identity, event, press);
     if (!siteOn(npub)) return;
     if (!note) return say({ trouble: 'newer' });
   }
@@ -269,22 +272,25 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
   if (!r.joined) {
     const here = holds(npub);
     const there = event?.content ? note : null;
-    // Known, and not joined: the question was open when the page closed. Open the note again.
-    if (event?.content && !there) return;
     if (there) {
       const { ask, differs } = meet(here, there, find);
       if (ask) {
         asked = { npub, note: there, copy: copy! };
-        return say({ trouble: null, question: { differs, open: true } });
+        return say({ trouble: null, question: { differs, open: state.question?.open ?? true } });
       }
     }
     r = { ...freshRecord(), joined: true, copy, synced: now, ...begin(here, there, false, now, find) };
+  } else if (event && !event.content) {
+    // Emptied by REMOVE FROM NOSTR. It fills again with the next change, or when the switch
+    // comes on, and not by itself because another device looked.
+    r = { ...r, copy, wait: refill === npub ? Object.keys(r.doc) : r.wait };
   } else if (note) {
     r = { ...r, copy, synced: now, ...join(r.doc, note, r.wait, now) };
   } else if (targets) {
     r = { ...r, synced: r.wait.length ? r.synced : now };
   }
   storage.siteSettings.set(npub, r);
+  if (targets) refill = null;
   apply(npub);
   if (targets) say({ trouble: null });
   if (r.wait.length && targets) await send(identity, targets, press, Math.max(event?.created_at ?? 0, r.copy?.created_at ?? 0));
@@ -331,7 +337,8 @@ export function siteSwitched(npub: string): void {
   if (!SETTINGS_SITE) return;
   // Off and on is also how a person asks for a new test of the signer.
   if (!siteQuiet(npub)) storage.siteSigner.set(npub, null);
-  if (siteOn(npub)) void inLine(() => look(npub, false));
+  refill = siteOn(npub) ? npub : null;
+  if (refill) void inLine(() => look(npub, false));
   else { asked = null; say({ question: null, trouble: null }); }
 }
 

@@ -48,7 +48,6 @@ eq('the same on both sides: nothing to send', join({ zap: [900, NOW - 5] }, { za
 eq('the same value with another time is no news', join({ zap: [900, NOW - 5] }, { zap: [900, NOW - 50] }, [], NOW).wait, []);
 eq('"none" is a choice too', join({ zap: [900, NOW - 50] }, { zap: [null, NOW - 5] }, [], NOW).doc, { zap: [null, NOW - 5] });
 eq('a setting that only the note has comes in', join({}, { zap: [900, NOW - 5] }, [], NOW), { doc: { zap: [900, NOW - 5] }, wait: [] });
-eq('an empty note (removed on another device): what is here goes out again', join({ zap: [900, NOW - 5] }, {}, [], NOW).wait, ['zap']);
 
 console.log('\n2. Any order, any number of times: every device ends the same');
 {

@@ -47,7 +47,7 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
     : signer === 'stopped' ? 'Your signer no longer answers by itself, so changes wait for this button.'
       : 'Changes wait for this button, unless your signer answers by itself.';
   return (
-    <div data-site-settings={!on ? 'off' : site.question ? 'asks' : signer} className="border border-bone/20 rounded-lg p-3 mb-3">
+    <div data-site-settings={!on ? 'off' : site.question ? 'asks' : signer} className="card p-3 mb-3">
       <p className="text-sm">These are the settings of {SITE_NAME}.</p>
       <p className="text-[11px] text-muted mt-1">
         {on
@@ -57,7 +57,7 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
       {on && (
         <>
           <p role="status" className="text-[11px] text-bone mt-2" data-site-status>
-            {site.busy ? 'Syncing…' : `${when} ${waiting}`}
+            {site.busy ? 'Syncing…' : site.question ? when : `${when} ${waiting}`}
           </p>
           {trouble && <p className="text-[11px] text-nostr mt-1" data-site-trouble>{trouble}</p>}
           {how && !site.question && <p className="text-[11px] text-muted mt-1">{how}</p>}

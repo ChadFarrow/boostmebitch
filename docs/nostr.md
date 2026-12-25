@@ -2723,13 +2723,14 @@ the one that is paid. Streaming on or off is no field.
 or an extension that passed the test. The first SYNC NOW is that test. "Keep my place" had the same one, with the same
 kind of event, so its yes counts. Every other signer, and Amber always, is asked by SYNC NOW alone: a decrypt when
 another device wrote, an encrypt and a signature when something waits. Two failures in a row stop the asking by
-itself, and SYNC NOW stays. When the app comes to the front it reads the relays, at most once a minute, and the
+itself, and SYNC NOW stays. When the app comes to the front it reads the relays (not two times in 5 s), and the
 signer hears of it only when the note is new.
 
 **The shared note on such a site.** `boostmebitch:settings` still carries the favorites choice, with every rule of
 the section above. Its `railPref` is the one of the other sites: not applied, not changed, and carried as it stands
 (`SETTINGS_SITE` in `settings-backup.ts`). REMOVE FROM NOSTR beside "App settings" empties the site's note and leaves
-the shared one, and says so.
+the shared one, and says so. Another device that finds it empty sends nothing for that: the note fills again with
+the next change of a setting, or when the switch comes on.
 
 **Another account.** The records are per npub, and a send names its owner. See "Device-wide keys and accounts" in
 [`storage.md`](storage.md). RESET TO DEFAULTS is a change like any other here, so it reaches the other devices, and

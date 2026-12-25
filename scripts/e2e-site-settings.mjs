@@ -1,0 +1,389 @@
+// The settings of alpha on every device (alpha only): a phone (390 px) and a computer (1280 px)
+// of one person, with one throwaway key behind a NIP-46 signer on this machine
+// (docs/nostr.md, "The settings of a site").
+//
+// Usage:
+//   (as alpha is built, so that every switch is on the screen)
+//   export NEXT_PUBLIC_ALPHA=1 NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on NEXT_PUBLIC_NOSTR_PLAYLISTS=on
+//   npm run build && npm run e2e:server -- start -p 4010 -H 127.0.0.1
+//   APP_URL=http://127.0.0.1:4010 npm run e2e:sitesettings
+//   ONLY=change,both runs those sections; SHOTS=<dir> also writes the pictures.
+//   ONLY=notalpha wants a build WITHOUT the flag. DIGEST=<file> writes what that build sent, asked
+//   and showed, to compare it with the same section on a build of the base branch.
+//
+// It counts what each device asks of the signer; `day` is a normal day.
+// NOT HERE: a real signer app, a real relay, and what a phone does to a page it froze.
+import { writeFileSync } from 'node:fs';
+import { createRelay } from './local-relay.mjs';
+import { checker, exit, launchChrome, wait } from './cdp.mjs';
+import { SHOTS, TRIGGER, closeHost, item, makeSigner, now, openDevice, own, person, runWorlds, show, till } from './two-devices.mjs';
+import { finalizeEvent, nip44 } from 'nostr-tools';
+
+const print = (l) => console.log(l);
+const browser = await launchChrome({ name: 'sitesettings', args: ['--disable-gpu'], autoplay: true });
+const SHOW = show(1, 'podcast', 'E2E Settings Show');
+const EP = item(SHOW, 1);
+const D = 'boostmebitch:settings:alpha'; const SHARED = 'boostmebitch:settings';
+const dOf = (e) => e.tags.find((x) => x[0] === 'd')?.[1];
+const CARD = `document.querySelector('[data-site-settings]')`;
+const MEET = `document.querySelector('[data-site-meeting]')`;
+
+async function world(section) {
+  const lines = [];
+  const t = checker((l) => lines.push(l));
+  const console = { log: (l) => lines.push(l) };
+  let arrived = []; let reads = 0; let relayDown = false;
+  const relay = createRelay({
+    port: 0, log: null,
+    onEvent: (e) => { if (e.kind !== 24133) arrived.push(e); },
+    refuse: (e) => (relayDown && e.kind !== 24133 ? 'error: e2e' : null),
+    reqDelay: (fs) => { if (fs.some((f) => f['#d']?.includes(D))) reads += 1; return relayDown && !fs.some((f) => f.kinds?.includes(24133)) ? Infinity : 0; },
+  });
+  const RELAY = `ws://127.0.0.1:${await relay.ready}`;
+  const held = (p, d = D) => [...relay.events.values()].find((e) => e.kind === 30078 && dOf(e) === d && e.pubkey === p.pk);
+  const open = (p, e) => { try { return JSON.parse(nip44.v2.decrypt(e.content, own(p))); } catch { return null; } };
+  const set = (p) => open(p, held(p))?.set ?? {};
+  const val = (p, name) => set(p)[name]?.[0];
+  const notes = () => arrived.filter((e) => dOf(e) === D);
+  /** What some other device of `p` sent: `{ name: value }`, or a whole text. */
+  const plant = (p, values, { d = D, at = now() - 60, ms = Date.now() - 60_000 } = {}) => {
+    const body = d === SHARED ? values : typeof values === 'string' ? values : { v: 1, site: 'alpha', app: 'e2e', set: Object.fromEntries(Object.entries(values).map(([k, v]) => [k, [v, ms]])) };
+    const e = finalizeEvent({ kind: 30078, created_at: at, tags: [['d', d]], content: nip44.v2.encrypt(typeof body === 'string' ? body : JSON.stringify(body), own(p)) }, p.sk);
+    for (const [id, o] of relay.events) if (dOf(o) === d && o.pubkey === p.pk) relay.events.delete(id);
+    relay.events.set(e.id, e);
+    return e;
+  };
+
+  async function device(name, width) {
+    const answer = (path) => ({
+      '/api/by-guid': { podcast: SHOW }, '/api/feed': { podcast: SHOW, episodes: [EP] }, '/api/episode-by-guid': null, '/api/audio-probe': { status: 206 },
+      '/api/value-splits': { splits: [] }, '/api/item-value': { read: true, value: null }, '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
+    }[path]);
+    const d = await openDevice(browser, { name, width, signerRelay: RELAY, answer });
+    const { js, tap, until } = d;
+    const row = (id) => `document.querySelector('[data-menu-row="${id}"]')`;
+    const press = async (el) => { await js(`${el}?.scrollIntoView({ block: 'center' }); 1`); await tap(el); };
+    const button = (label) => `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
+    const shut = d.close;
+    const escape = async () => { for (const type of ['rawKeyDown', 'keyUp']) await d.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await wait(200); };
+    return Object.assign(d, {
+      press, button, row, shut, escape,
+      /** `self`: this signer was seen to answer by itself. */
+      async start(p, { self = true, on = true, extra = {}, path = '/', ...o } = {}) {
+        await d.setup(p, { ...o, extra: { [`bmb:nostr_sync:settings:${p.npub}`]: on ? '1' : '0', ...(self ? { [`bmb:site_signer:${p.npub}`]: 'bunker' } : {}), ...extra } });
+        await d.open(path);
+        await until(`!!${TRIGGER}`, 20000);
+      },
+      ls: (k) => js(`localStorage.getItem(${JSON.stringify(k)})`),
+      rec: async (p = d.p) => JSON.parse((await d.ls(`bmb:site_settings:${p.npub}`)) ?? 'null'),
+      joined: (p = d.p) => till(async () => (await d.rec(p))?.joined === true, 20000),
+      quiet: (p = d.p) => till(async () => { const r = await d.rec(p); return r?.joined && !r.wait.length; }, 20000),
+      async menu() { if (!(await js(`!!document.querySelector('[data-menu-row]')`))) { await tap(TRIGGER); await until(`!!${row('theme')}`, 8000); } },
+      async close() { await escape(); if (await js(`!!document.querySelector('[data-menu-row]')`)) await tap(TRIGGER); await wait(150); },
+      /** A press on a row of the account menu: theme, spam, new-badge. */
+      async flip(id) { await d.menu(); await press(row(id)); await wait(150); await d.close(); },
+      theme: () => js(`document.documentElement.dataset.theme ?? 'dark'`),
+      card: () => js(`${CARD}?.innerText ?? ''`),
+      state: () => js(`${CARD}?.getAttribute('data-site-settings') ?? null`),
+      meeting: (ms = 12000) => until(`!!${MEET}`, ms),
+      asks: () => js(`!!${MEET}`),
+      said: async () => `${name}: ${JSON.stringify({ rec: await d.rec(), calls: d.s.calls, card: await d.card(), relay: set(d.p) })}`,
+    });
+  }
+  const phone = await device('phone', 390);
+  const mac = await device('mac', 1280);
+  /** Both joined, nothing waiting. */
+  async function pair(values = { theme: 'dark' }, p = person()) {
+    plant(p, values);
+    await phone.start(p); await mac.start(p);
+    await phone.quiet(); await mac.quiet();
+    await wait(300);
+    arrived = []; reads = 0; phone.s.calls.length = 0; mac.s.calls.length = 0;
+    return p;
+  }
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  const sections = {
+    async change() {
+      console.log('\nchange: something on the phone, seen on the computer');
+      const me = await pair();
+      const shared = plant(me, { railPref: 'spark', favPrivacy: 'private' }, { d: SHARED });
+      await phone.flip('theme'); await phone.flip('spam');
+      t.equal('nothing goes out at once', notes().length, 0);
+      t.ok('one note for both changes', await till(() => notes().length === 1, 15000) && val(me, 'theme') === 'light' && val(me, 'hideSpam') === false, await phone.said());
+      t.equal('...with two requests', phone.s.calls, ['nip44_encrypt', 'sign_event']);
+      const e = held(me);
+      t.equal('the open part names the note and nothing else', [e.kind, e.tags], [30078, [['d', D]]]);
+      await mac.front();
+      t.ok('the computer shows it without a reload', await till(async () => (await mac.theme()) === 'light'), await mac.said());
+      t.equal('...and keeps it', [await mac.ls('bmb:theme'), await mac.ls('bmb:spam_fold')], ['light', '1']);
+      t.equal('...for one request', mac.s.calls, ['nip44_decrypt']);
+      await wait(8000);
+      t.equal('then it is quiet: no answer from the computer', [notes().length, phone.s.calls.length, mac.s.calls.length], [1, 2, 1]);
+      await mac.settings();
+      await mac.press(mac.button('Anonymous')); await mac.press(`document.querySelector('[data-nostr-send="playlists"]')`);
+      t.ok('the choices of "Nostr settings" too', await till(() => val(me, 'postAs') === 'site' && val(me, 'sendPlaylists') === true, 15000), await mac.said());
+      await phone.settings(); await phone.front();
+      t.ok('a screen that is open shows them', await till(() => phone.js(`document.querySelector('[data-nostr-send="playlists"]')?.getAttribute('aria-checked') === 'true'`), 15000), await phone.said());
+      t.equal('the shared note was never touched', held(me, SHARED)?.id, shared.id);
+      t.equal('only the note of alpha went out', [...new Set(arrived.map(dOf))], [D]);
+    },
+    async both() {
+      console.log('\nboth: two devices at the same moment');
+      const me = await pair();
+      await Promise.all([(async () => { await phone.flip('theme'); await phone.flip('spam'); })(), (async () => { await mac.flip('new-badge'); await mac.flip('theme'); await mac.flip('theme'); })()]);
+      const later = Math.max(...await Promise.all([phone, mac].map(async (d) => (await d.rec()).doc.theme[1])));
+      const winner = (await phone.rec()).doc.theme[1] === later ? 'light' : 'dark';
+      const want = { theme: winner, hideSpam: false, newCount: false };
+      const has = (doc) => same(Object.fromEntries(Object.keys(want).map((k) => [k, doc?.[k]?.[0]])), want);
+      t.ok('the note ends with every change, and the later one of the same setting', await till(async () => has(set(me)), 30000), `${JSON.stringify(want)} ${await phone.said()} ${await mac.said()}`);
+      await wait(7000); await phone.open(); await mac.open(); await phone.quiet(); await mac.quiet(); await wait(2500);
+      t.ok('both devices too', has((await phone.rec()).doc) && has((await mac.rec()).doc), `${await phone.said()} ${await mac.said()}`);
+      t.equal('...on the screen', [await phone.theme(), await mac.theme()], [winner, winner]);
+      t.ok('with four sends at the most', notes().length <= 4, String(notes().length));
+    },
+    async there() {
+      console.log('\nthere: the first meeting, "use the other device"');
+      const me = person(); plant(me, { theme: 'light', zap: 900, speed: 1.5, glow: { a: 1 } });
+      await phone.start(me, { extra: { 'bmb:zap_default': '500', 'bmb:boost_default': '300' } });
+      t.ok('it asks', await phone.meeting(), await phone.said());
+      await wait(400); await phone.shot('meeting');
+      const text = await phone.js(`${MEET}.innerText.replace(/\\s+/g, ' ')`);
+      t.ok('and names what differs', /Theme light dark/.test(text) && /Zap amount 900 sats 500 sats/.test(text) && /Speed 1.5× 1×/.test(text) && !/Boost amount/.test(text), text);
+      t.equal('nothing changed yet', [await phone.theme(), await phone.ls('bmb:zap_default'), notes().length], ['dark', '500', 0]);
+      const fit = await phone.js(`[document.documentElement.scrollWidth <= document.documentElement.clientWidth, ...[...${MEET}.querySelectorAll('button')].map((b) => b.getBoundingClientRect().height >= 44)]`);
+      t.equal('it fits, with buttons for a thumb', fit, [true, true, true]);
+      await phone.press(phone.button("Use the other device's settings"));
+      t.ok('the settings are here', await till(async () => (await phone.theme()) === 'light') && (await phone.ls('bmb:zap_default')) === '900' && (await phone.ls('bmb:playback_rate')) === '1.5', await phone.said());
+      t.ok('what only this device had goes out, and an unknown field is carried on', await till(() => val(me, 'boost') === 300, 15000) && same(val(me, 'glow'), { a: 1 }) && val(me, 'zap') === 900, await phone.said());
+      await phone.open(); await wait(5000);
+      t.equal('it does not ask again', await phone.asks(), false);
+    },
+    async here() {
+      console.log('\nhere: the first meeting, "keep this device"');
+      const me = person(); plant(me, { theme: 'light', zap: 900 });
+      await mac.start(me, { extra: { 'bmb:zap_default': '500' } });
+      t.ok('it asks', await mac.meeting(), await mac.said());
+      await wait(400); await mac.shot('meeting');
+      await mac.press(mac.button("Keep this device's settings"));
+      t.ok('its settings go out', await till(() => val(me, 'zap') === 500 && val(me, 'theme') === 'dark', 15000), await mac.said());
+      t.equal('nothing changed here', [await mac.theme(), await mac.ls('bmb:zap_default')], ['dark', '500']);
+    },
+    async closed() {
+      console.log('\nclosed: the window is closed, and a device that never changed anything');
+      const me = person(); plant(me, { theme: 'light', zap: 900 });
+      await phone.start(me, { extra: { 'bmb:zap_default': '500' } });
+      await phone.meeting(); await wait(300);
+      await phone.escape();
+      t.ok('it closes', await till(async () => !(await phone.asks())));
+      await phone.front(); await wait(2500);
+      t.equal('back in the app: it does not ask again now, and nor is the signer asked', [await phone.asks(), phone.s.calls.length], [false, 0]);
+      await phone.flip('spam'); await wait(8000);
+      t.equal('nothing changed and nothing went out', [await phone.theme(), await phone.ls('bmb:zap_default'), notes().length], ['dark', '500', 0]);
+      await phone.settings();
+      t.equal('"Nostr settings" says so', await phone.state(), 'asks');
+      await phone.shot('head-asks');
+      await phone.press(phone.button('CHOOSE'));
+      t.ok('CHOOSE opens it', await phone.meeting(), await phone.said());
+      await phone.open();
+      t.ok('and so does the next load', await phone.meeting(), await phone.said());
+      await mac.start(me);
+      t.ok('a device where nothing was changed takes them with no question', await till(async () => (await mac.theme()) === 'light', 15000) && !(await mac.asks()), await mac.said());
+      t.equal('...and sends nothing', notes().length, 0);
+    },
+    async asks() {
+      console.log('\nasks: a signer that asks each time');
+      const me = person(); plant(me, { theme: 'light', hideSpam: true, place: true });
+      await phone.start(me, { self: false }); phone.s.delay = 5300;
+      await phone.flip('spam'); await wait(9000);
+      t.equal('no request by itself', [phone.s.calls.length, notes().length, await phone.theme()], [0, 0, 'dark']);
+      await phone.settings();
+      t.equal('the screen has a button', [await phone.state(), await phone.js(`!!${phone.button('SYNC NOW')}`)], ['press', true]);
+      await phone.shot('head-press');
+      await phone.press(phone.button('SYNC NOW'));
+      await phone.close();
+      t.ok('one press brings the question', await phone.meeting(75_000), await phone.said());
+      await phone.press(phone.button("Use the other device's settings"));
+      t.ok('the settings are here', await till(async () => (await phone.theme()) === 'light'), await phone.said());
+      const calls = phone.s.calls.length;
+      await phone.flip('new-badge'); await phone.flip('spam'); await phone.flip('spam'); await wait(9000);
+      t.equal('a change waits, with no request', phone.s.calls.length - calls, 0);
+      await phone.settings();
+      t.ok('...and is counted', /[12] changes? waits?\./.test(await phone.card()), await phone.card());
+      const place = await phone.js(`document.querySelector('[data-now-sync]')?.innerText ?? ''`);
+      t.ok('"Keep my place" is off here, and says why', /Off here, on on your other devices/.test(place) && (await phone.ls(`bmb:now_sync:${me.npub}`)) === null, place);
+      phone.s.delay = 0; phone.s.calls.length = 0;
+      await phone.press(phone.button('SYNC NOW'));
+      t.ok('the next press sends them all', await till(() => val(me, 'newCount') === false, 15000), await phone.said());
+      t.equal('...with two requests', phone.s.calls, ['nip44_encrypt', 'sign_event']);
+      t.ok('nothing waits', await till(async () => /No change waits/.test(await phone.card())), await phone.card());
+    },
+    async press() {
+      console.log('\npress: the first SYNC NOW finds a signer that answers by itself');
+      const me = person(); plant(me, { place: true });
+      await mac.start(me, { self: false }); await mac.settings();
+      t.equal('before it: no request', mac.s.calls.length, 0);
+      await mac.press(mac.button('SYNC NOW'));
+      t.ok('from then on it goes by itself', await till(async () => (await mac.state()) === 'self', 15000) && await mac.quiet(), await mac.said());
+      t.ok('...and "Keep my place" came on with it', await till(async () => (await mac.ls(`bmb:now_sync:${me.npub}`)) === 'bunker'), await mac.said());
+      await wait(400); await mac.shot('head-self');
+      await mac.close(); mac.s.calls.length = 0;
+      await mac.flip('theme');
+      t.ok('a change goes out with no press', await till(() => val(me, 'theme') === 'light', 15000), await mac.said());
+    },
+    async no() {
+      console.log('\nno: a signer that says no, and one that is silent');
+      const me = await pair();
+      phone.s.mode = 'no'; mac.s.mode = 'silent';
+      await phone.flip('theme'); await mac.flip('spam');
+      t.ok('it says so', await till(async () => (await phone.ls(`bmb:site_signer:${me.npub}`)) === 'bunker:1', 25000), await phone.said());
+      await phone.flip('spam');
+      t.ok('two in a row stop it', await till(async () => (await phone.ls(`bmb:site_signer:${me.npub}`)) === 'stopped', 25000), await phone.said());
+      const calls = phone.s.calls.length;
+      await phone.flip('new-badge'); await wait(8000);
+      t.equal('no request after that', phone.s.calls.length, calls);
+      await phone.settings();
+      t.ok('the changes wait, and the screen says so', /3 changes wait/.test(await phone.card()) && (await phone.state()) === 'stopped', await phone.card());
+      await phone.shot('head-stopped');
+      t.ok('the silent one counts too', await till(async () => (await mac.ls(`bmb:site_signer:${me.npub}`)) === 'bunker:1', 30000), await mac.said());
+      t.equal('nothing went out', notes().length, 0);
+      phone.s.mode = 'ok';
+      await phone.press(phone.button('SYNC NOW'));
+      t.ok('SYNC NOW sends all three when it says yes again', await till(() => val(me, 'theme') === 'light' && val(me, 'hideSpam') === false && val(me, 'newCount') === false, 20000), await phone.said());
+    },
+    async off() {
+      console.log('\noff: the switch off on the phone, and REMOVE FROM NOSTR');
+      const me = await pair();
+      const shared = plant(me, { favPrivacy: 'private' }, { d: SHARED });
+      await phone.settings(); await phone.press(`document.querySelector('[data-nostr-sync="settings"]')`);
+      t.equal('the screen says that nothing syncs', await phone.state(), 'off');
+      await phone.shot('head-off');
+      await phone.close(); reads = 0; phone.s.calls.length = 0;
+      await phone.flip('theme'); await wait(8000); await phone.open(); await wait(4000);
+      t.equal('no read, no request, no note', [reads, phone.s.calls.length, notes().length], [0, 0, 0]);
+      await phone.settings(); await phone.press(phone.button('REMOVE FROM NOSTR'));
+      t.ok('it empties the note of alpha', await till(() => held(me)?.content === '', 15000), await phone.said());
+      t.ok('...and says that the favorites choice stays', /stays on Nostr/.test(await phone.js(`document.querySelector('[data-settings-remove]')?.innerText ?? ''`)));
+      t.equal('the shared note stays', held(me, SHARED)?.id, shared.id);
+      await mac.open(); await wait(6000);
+      t.ok('the computer does not fill it again by itself', held(me)?.content === '', `${await mac.said()} ${await phone.said()} ${JSON.stringify(arrived.map((e) => [dOf(e), e.created_at, open(me, e)]))}`);
+      await phone.press(`document.querySelector('[data-nostr-sync="settings"]')`);
+      t.ok('on again: a new copy, with the change that waited', await till(() => val(me, 'theme') === 'light', 15000), await phone.said());
+    },
+    async accounts() {
+      console.log('\naccounts: another account on the same phone, and a sign-out');
+      const me = await pair({ theme: 'light', zap: 900 }); const you = person();
+      const s = await makeSigner(RELAY, you);
+      const become = async (p, session) => { await phone.js(`localStorage.setItem('bmb:npub', ${JSON.stringify(p.npub)}); localStorage.setItem('bmb:bunker', ${JSON.stringify(session)}); localStorage.setItem('bmb:nostr_sync:settings:${p.npub}', '1'); localStorage.setItem('bmb:nostr_sync:mutes:${p.npub}', '0'); localStorage.setItem('bmb:site_signer:${p.npub}', 'bunker'); 1`); await phone.open(); await phone.until(`!!${TRIGGER}`, 20000); };
+      const mine = phone.s.session; const old = phone.s;
+      // My change, seconds before the other person signs in.
+      await phone.flip('spam'); phone.p = you; phone.s = s;
+      await become(you, s.session); await phone.joined(you); await wait(8000);
+      t.equal('nothing of the first account is in the second one\'s note', [arrived.filter((e) => e.pubkey === you.pk && dOf(e) === D).length, (await phone.rec(you)).doc], [0, {}]);
+      await phone.flip('new-badge');
+      t.ok('its own change goes out, alone', await till(() => val(you, 'newCount') === false, 15000) && same(Object.keys(set(you)), ['newCount']), await phone.said());
+      t.equal('the first note did not change', [val(me, 'newCount'), val(me, 'theme')], [undefined, 'light']);
+      // Signed out: changes count for nobody.
+      await phone.js(`for (const k of ['bmb:npub', 'bmb:bunker', 'bmb:signer']) localStorage.removeItem(k); localStorage.setItem('bmb:theme', 'dark'); 1`);
+      arrived = []; await phone.open(); await wait(7000);
+      t.equal('signed out: nothing is sent', notes().length, 0);
+      await phone.js(`localStorage.setItem('bmb:signer', 'bunker'); 1`);
+      phone.p = me; phone.s = old; await become(me, mine);
+      t.ok('the first account gets its own settings back', await till(async () => (await phone.theme()) === 'light' && (await phone.ls('bmb:zap_default')) === '900', 15000), await phone.said());
+      t.ok('...and its waiting change goes out now', await till(() => val(me, 'hideSpam') === false, 20000) && val(me, 'newCount') === undefined, await phone.said());
+    },
+    async shared() {
+      console.log('\nshared: the favorites choice stays in the shared note, with the wallet that stands there');
+      const me = person();
+      plant(me, { railPref: 'spark', favPrivacy: 'public' }, { d: SHARED });
+      plant(me, { theme: 'light', rail: 'webln' });
+      await mac.start(me, { extra: { [`bmb:fav_privacy:${me.npub}`]: 'private', [`bmb:settings_waiting:${me.npub}`]: JSON.stringify({ favPrivacy: { at: now(), was: 'public' }, railPref: { at: now(), was: null } }) } });
+      await mac.quiet();
+      t.equal('the wallet comes from the note of alpha', await mac.ls('bmb:rail_pref'), 'webln');
+      const sw = `document.querySelector('[data-nostr-sync="settings"]')`;
+      await mac.settings(); await mac.press(sw); await wait(300); await mac.press(sw);
+      const now2 = () => open(me, held(me, SHARED));
+      t.ok('a favorites choice goes to the shared note', await till(() => now2()?.favPrivacy === 'private', 20000), JSON.stringify(now2()));
+      t.equal('...which keeps the wallet of the other sites', now2()?.railPref, 'spark');
+      t.equal('...and alpha\'s note has no favorites choice', Object.keys(set(me)).filter((k) => /fav(?!View)/.test(k)), []);
+      t.equal('the wallet here is still alpha\'s', await mac.ls('bmb:rail_pref'), 'webln');
+    },
+    async stream() {
+      console.log('\nstream: the amounts sync, on or off does not');
+      const me = await pair({ streamRate: 50, streamOn: true });
+      t.equal('the amount is here, and streaming is still off', [await phone.ls('bmb:stream_rate'), await phone.ls('bmb:stream_on')], ['50', null]);
+      await phone.start(me, { extra: { 'bmb:stream_on': '1', 'bmb:stream_rate': '50', 'bmb:now_playing': JSON.stringify({ episode: EP, podcast: SHOW }), [`bmb:site_settings:${me.npub}`]: JSON.stringify(await phone.rec()) } });
+      await phone.quiet(); await wait(2500);
+      plant(me, { streamRate: 200, theme: 'light' }, { ms: Date.now(), at: now() + 1 });
+      await phone.front();
+      t.ok('with an item in the engine the theme comes', await till(async () => (await phone.theme()) === 'light', 15000), await phone.said());
+      t.equal('...and the amount waits', await phone.ls('bmb:stream_rate'), '50');
+      await phone.open(); await till(async () => (await phone.ls('bmb:stream_rate')) === '200');
+      t.equal('the next load has it', [await phone.ls('bmb:stream_rate'), await phone.ls('bmb:stream_on')], ['200', '1']);
+    },
+    async bad() {
+      console.log('\nbad: a note with values that no control writes, a silent relay, a newer format');
+      const me = person();
+      plant(me, { theme: 'blue', speed: 99, zap: 5, from: 'x'.repeat(200), streamRate: 1e9, hideSpam: false, 'speed:-x': 2, volume: 0.1, streamOn: true });
+      await phone.start(me); await phone.quiet();
+      t.equal('only the good one is taken', [await phone.theme(), await phone.ls('bmb:playback_rate'), await phone.ls('bmb:zap_default'), await phone.ls(`bmb:sender_name:${me.npub}`), await phone.ls('bmb:stream_rate'), await phone.ls('bmb:volume'), await phone.ls('bmb:stream_on'), await phone.ls('bmb:spam_fold')], ['dark', null, null, null, null, null, null, '1']);
+      relayDown = true; arrived = [];
+      const you = person(); plant(you, { theme: 'light' });
+      await mac.start(you, { extra: { 'bmb:zap_default': '500' } }); await mac.flip('spam'); await wait(9000);
+      t.equal('a silent relay is not "no settings"', [(await mac.rec())?.joined ?? false, notes().length, await mac.theme()], [false, 0, 'dark']);
+      await mac.settings(); t.ok('...and the screen says so', /Not all of your relays answered/.test(await mac.card()), await mac.card());
+      relayDown = false;
+      const she = person(); plant(she, '{"v":2,"settings":{}}');
+      await phone.start(she); await phone.flip('theme'); await wait(9000);
+      t.equal('a newer format is left alone', [notes().filter((e) => e.pubkey === she.pk).length, (await phone.rec())?.joined ?? false], [0, false]);
+    },
+    async day() {
+      console.log('\nday: six changes in four sittings, and each device comes to the front ten times');
+      const me = await pair();
+      const sit = async (d, ...rows) => { const n = notes().length; for (const r of rows) await d.flip(r); await till(() => notes().length > n, 15000); await wait(5600); };
+      await sit(phone, 'theme', 'spam'); await sit(mac, 'new-badge'); await sit(phone, 'theme', 'new-badge'); await sit(mac, 'spam');
+      const before = [phone.s.calls.length, mac.s.calls.length];
+      for (let i = 0; i < 10; i += 1) for (const d of [phone, mac]) { await d.open(); await wait(1200); }
+      await phone.quiet(); await mac.quiet();
+      const after = phone.s.kinds.length * 2 + mac.s.kinds.length * 2;
+      t.equal('four sittings, four notes', notes().length, 4);
+      console.log(`   to the signer: ${before[0]} from the phone and ${before[1]} from the computer in the sittings; ${after} of all were for the four notes. In the 20 looks: ${phone.s.calls.length} and ${mac.s.calls.length}`);
+      t.ok('the looks: at most one decrypt on each device', phone.s.calls.length <= 1 && mac.s.calls.length <= 1, `${phone.s.calls} ${mac.s.calls}`);
+      t.ok('all in all at most 12 requests', before[0] + before[1] + phone.s.calls.length + mac.s.calls.length <= 12, String(before));
+      t.equal('both the same', [await phone.theme(), val(me, 'theme')], [await mac.theme(), await mac.theme()]);
+    },
+    async notalpha() {
+      console.log('\nnotalpha: a build without the flag');
+      const me = person();
+      plant(me, { theme: 'light' }); plant(me, { railPref: 'spark', favPrivacy: 'private' }, { d: SHARED });
+      await phone.start(me, { extra: { [`bmb:settings_waiting:${me.npub}`]: JSON.stringify({ railPref: { at: now(), was: null } }), 'bmb:rail_pref': 'nwc' } });
+      reads = 0; await phone.open(); await phone.flip('theme'); await phone.flip('spam'); await phone.flip('new-badge'); await wait(8000);
+      t.equal('no read and no note of alpha, and no window', [reads, notes().length, await phone.asks()], [0, 0, false]);
+      const sw = `document.querySelector('[data-nostr-sync="settings"]')`;
+      await phone.settings(); const screen = await phone.js(`document.querySelector('[data-menu-screen="posting"]').innerText`);
+      await phone.press(sw); await wait(400); const screenOff = await phone.js(`document.querySelector('[data-menu-screen="posting"]').innerText`); await phone.press(sw);
+      await till(() => arrived.length > 0, 15000); await wait(1500);
+      const keys = await phone.js(`Object.keys(localStorage).filter((k) => /site_/.test(k))`);
+      t.equal('no key of it', keys, []);
+      t.equal('no line of it', await phone.state(), null);
+      const digest = { screen, screenOff, calls: phone.s.calls, events: arrived.map((e) => [e.kind, e.tags, open(me, e)]), theme: await phone.ls('bmb:theme'), rail: await phone.ls('bmb:rail_pref'), keys: (await phone.js(`Object.keys(localStorage).sort()`)).map((k) => k.replace(me.npub, '<npub>').replace(me.pk, '<pk>')) };
+      t.equal('the shared note goes out as before', digest.events.map((e) => [e[0], e[1][0], e[2]]), [[30078, ['d', SHARED], { railPref: 'nwc', favPrivacy: 'private' }]]);
+      if (process.env.DIGEST) writeFileSync(process.env.DIGEST, JSON.stringify(digest, null, 1));
+    },
+  };
+  const from = Date.now();
+  const late = new Promise((_, no) => { setTimeout(() => no(new Error(`${section} took more than 170 s`)), 170_000).unref(); });
+  try { await Promise.race([sections[section](), late]); } catch (e) { t.ok(`${section} ran to its end`, false, e.stack?.slice(0, 600)); }
+  t.equal('no error in a page', [...phone.errors, ...mac.errors], []);
+  for (const d of [phone, mac]) t.ok(`${d.name}: nothing but kind 30078 was signed`, !d.s || d.s.kinds.every((k) => k === 30078), d.s?.kinds.join());
+  relay.kill();
+  await Promise.all([phone.shut(), mac.shut()].map((p) => p?.catch?.(() => {})));
+  print(`${lines.join('\n')}\n   ${Math.round((Date.now() - from) / 1000)} s`);
+  return t.fails;
+}
+
+const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared'];
+const fails = await runWorlds(SHOTS ? ['there', 'here', 'closed', 'asks', 'press', 'no', 'off'] : ALL, world);
+print(fails ? `\n${fails} site settings check(s) FAILED.` : '\nAll site settings checks passed.');
+closeHost();
+await exit(fails ? 1 : 0);

@@ -93,10 +93,11 @@ export async function sendSiteNote(identity: NostrIdentity, doc: Doc, after: num
   const content = press ? await seal() : await askQuietly(seal);
   await mayStill();
   const event = template(content, Math.max(Math.floor(Date.now() / 1000), after + 1));
+  const from = Date.now();
   let signed = false;
   const beforePublish = async () => { signed = true; await mayStill(); };
   const go = (signal?: AbortSignal) => signAndPublish(event, relays, { owner: pubkey, signal, beforePublish });
-  const note = press ? await go() : await askSignerOnce(() => go(AbortSignal.timeout(quietMs()))).catch((e: unknown) => { throw signed ? e : new SignerQuietError(false); });
+  const note = press ? await go() : await askSignerOnce(() => go(AbortSignal.timeout(quietMs()))).catch((e: unknown) => { throw signed ? e : new SignerQuietError(Date.now() - from > quietMs() * 2 + 5_000); });
   const { event: out } = assertPublished(note, 'site settings');
   if (!press) answered(npub);
   return { id: out.id, created_at: out.created_at };
