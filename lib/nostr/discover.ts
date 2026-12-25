@@ -6,13 +6,19 @@ import { storage } from '../storage';
 import { parseProfileContent, type ProfileMetadata } from './auth';
 import { collectEventsByAuthors } from './event-queries';
 import { warmRelays } from './relay-health';
-import { parseZapReceipts, zapReceiptAmountMsat, type ZapReceipt } from './zap-receipt';
+import { eventPerson, parseZapReceipts, zapReceiptAmountMsat, type ZapReceipt } from './zap-receipt';
 import { nip73GuidsFromTags } from './zap-request';
 import { stripNostrUris, extractImages, mentionedPubkeys } from '../format';
 import { deletedNoteIds, withoutDeleted, NOTE_DELETION_KIND } from './note-deletions';
+import { getParentEventId, splitTopLevel } from './thread-tags';
+import { notePayment, parseQuoteRefs } from './note-payment';
+import { announcedBoost, fountainReceipt, type FountainReceipt } from './boost-echo';
 
 export interface DiscoveredNote {
   id: string;
+  /** The PERSON (`eventPerson`): the author, or on a zap receipt who sent the zap. `npub`
+   *  and `author` are theirs. The key that signed the event is `rawEvent.pubkey`; it stands
+   *  here only when a receipt names nobody, with no `author`. A card reads `notePerson`. */
   pubkey: string;
   npub: string;
   nevent: string;          // bech32-encoded for client deep-links (njump.me/<nevent>)
@@ -32,6 +38,9 @@ export interface DiscoveredNote {
    * none, and absent must read as "not known".
    */
   quotesResolved?: boolean;
+  /** Fountain's quoted receipt for a payment by the author, for `boostEchoes` only. Unknown like
+   *  `amountMsat` until the quoted-event stage. */
+  receipt?: FountainReceipt | null;
   podcastGuid: string | null; // first podcast:guid: ref on the note (the show)
   episodeGuids: string[];  // any podcast:item:guid: refs on the note
   author: ProfileMetadata | null;
@@ -46,36 +55,15 @@ export interface DiscoveredNote {
   mentioned?: Record<string, ProfileMetadata>;
   rawEvent: Event;         // signed source event — needed to thread replies and to embed in NIP-18 reposts
   replies: DiscoveredNote[]; // direct replies (NIP-10), oldest-first; recursive
+  /** Set by `dropBoostEchoes` on an answer it moved off a hidden card: the root of its
+   *  thread, null when not known. Never set on a note in hand, and never saved. */
+  movedFrom?: string | null;
 }
 
 // Defensive caps so a single noisy thread can't blow up the relay query budget.
 const MAX_THREAD_DEPTH = 6;
 const MAX_REPLIES_PER_THREAD = 200;
 const REPLY_QUERY_LIMIT = 500;
-
-/**
- * Resolve the direct parent event id for a kind:1 reply per NIP-10:
- *  - `mention` markers are ignored.
- *  - If any e-tag has marker `reply`, that's the parent.
- *  - Else if any e-tag has marker `root`, that's the parent (direct reply to root).
- *  - Else (legacy positional), the last unmarked e-tag is the parent.
- *  - Returns null when the event has no e-tag — i.e. it's top-level.
- */
-function getParentEventId(e: Event): string | null {
-  const eTags = e.tags.filter(
-    (t) =>
-      t[0] === 'e' &&
-      typeof t[1] === 'string' &&
-      t[1].length === 64 &&
-      t[3] !== 'mention',
-  );
-  if (eTags.length === 0) return null;
-  const replyTag = eTags.find((t) => t[3] === 'reply');
-  if (replyTag) return replyTag[1];
-  const rootTag = eTags.find((t) => t[3] === 'root');
-  if (rootTag) return rootTag[1];
-  return eTags[eTags.length - 1][1];
-}
 
 interface FetchOpts {
   relays?: string[];
@@ -112,38 +100,6 @@ interface FetchOpts {
   onDeleted?: (ids: string[]) => void;
 }
 
-// Pull every event id this note quote-references, plus relay hints. Sources:
-// `q`/`e` tags (NIP-18) and any `nostr:nevent…` / `nostr:note…` URI inline in
-// content. Used to resolve Fountain-style boosts where the kind:1 wrapper
-// carries no `amount` tag and the actual payment lives in a quoted kind:9735
-// zap receipt.
-function parseQuoteRefs(e: Event): { ids: string[]; relayHints: string[] } {
-  const ids = new Set<string>();
-  const relays = new Set<string>();
-  for (const t of e.tags) {
-    if ((t[0] === 'q' || t[0] === 'e') && typeof t[1] === 'string' && t[1].length === 64) {
-      ids.add(t[1]);
-      if (typeof t[2] === 'string' && t[2].startsWith('wss://')) relays.add(t[2]);
-    }
-  }
-  const NOSTR_RE = /nostr:(n(?:event|ote)1[023456789acdefghjklmnpqrstuvwxyz]+)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = NOSTR_RE.exec(e.content)) !== null) {
-    try {
-      const decoded = nip19.decode(m[1]);
-      if (decoded.type === 'nevent') {
-        ids.add(decoded.data.id);
-        for (const r of decoded.data.relays ?? []) relays.add(r);
-      } else if (decoded.type === 'note') {
-        ids.add(decoded.data);
-      }
-    } catch {
-      // skip malformed refs
-    }
-  }
-  return { ids: [...ids], relayHints: [...relays] };
-}
-
 /**
  * Build a DiscoveredNote from a single freshly-known event for optimistic UI
  * insertion (a just-published reply) or a root-only progressive paint. A new
@@ -156,7 +112,24 @@ export function noteFromEvent(
   relays: string[],
   profile: ProfileMetadata | null,
 ): DiscoveredNote {
-  return buildNote(event, relays, profile, new Map(), []);
+  return buildNote(event, relays, () => profile, new Map(), []);
+}
+
+/**
+ * Whom a card names, follows, mutes and pays, or null when nobody can be named.
+ *
+ * Asked of the event itself. A thread that an older version saved in the browser holds the
+ * Lightning server's key AND its Lightning address on a zap receipt: there the sender is
+ * named by their key, and with no profile, until the next read brings theirs.
+ */
+export function notePerson(
+  note: DiscoveredNote,
+): { pubkey: string; npub: string; profile: ProfileMetadata | null } | null {
+  const pubkey = note.rawEvent ? eventPerson(note.rawEvent) : note.pubkey;
+  if (pubkey === null) return null;
+  return pubkey === note.pubkey
+    ? { pubkey, npub: note.npub, profile: note.author }
+    : { pubkey, npub: nip19.npubEncode(pubkey), profile: null };
 }
 
 /**
@@ -182,55 +155,21 @@ function mentionedFrom(
 function buildNote(
   e: Event,
   relays: string[],
-  profile: ProfileMetadata | null,
+  // Asked by key and not handed over, so that no caller can put the profile of a receipt's
+  // server, with its Lightning address, beside the key of the sender.
+  profileOf: (pubkey: string) => ProfileMetadata | null | undefined,
   quoted: Map<string, Event>,
   replies: DiscoveredNote[] = [],
   profiles?: Map<string, ProfileMetadata>,
 ): DiscoveredNote {
-  const amountTag = e.tags.find((t) => t[0] === 'amount')?.[1];
-  let amountMsat: number | null = amountTag ? Number(amountTag) : null;
-  if (!Number.isFinite(amountMsat) || (amountMsat ?? 0) <= 0) amountMsat = null;
+  const person = eventPerson(e);
+  const { amountMsat, isBoost, quotesResolved } = notePayment(e, quoted, zapReceiptAmountMsat);
   const client = e.tags.find((t) => t[0] === 'client')?.[1] ?? null;
-
-  // Fountain et al. publish the payment as a kind:9735 zap receipt and post
-  // a separate kind:1 narrative note that quote-references the receipt. The
-  // wrapper note carries the NIP-73 podcast tags but no amount of its own,
-  // so we resolve the first quoted zap receipt and adopt its amount.
-  //
-  // A quoted receipt is a payment even when none of its three amount sources
-  // can be read: the note is still a boost (the card's amountless `⚡ boost`
-  // stamp), and `isPodcastComment` would otherwise call it a COMMENT — over a
-  // receipt that is in hand. The loop goes on looking for one that does state
-  // an amount.
-  const { ids: quotedIds } = parseQuoteRefs(e);
-  let viaZapReceipt = false;
-  if (amountMsat === null) {
-    for (const id of quotedIds) {
-      const q = quoted.get(id);
-      if (q?.kind !== 9735) continue;
-      viaZapReceipt = true;
-      const m = zapReceiptAmountMsat(q);
-      if (m !== null) {
-        amountMsat = m;
-        break;
-      }
-    }
-  }
-
-  // Different apps tag boosts differently: BoostMeBitch and Helipad-style
-  // aggregators emit `t:boostagram`; some clients (Fountain, Wavlake
-  // variants) may omit it but still emit a positive `amount` tag, or wrap
-  // a kind:9735 zap receipt as above. Treat any of those as a boost so the
-  // ⚡ stamp shows up consistently.
-  const isBoost =
-    e.tags.some((t) => t[0] === 't' && (t[1] === 'boostagram' || t[1] === 'value4value')) ||
-    (amountMsat !== null && amountMsat > 0) ||
-    viaZapReceipt;
   const { podcastGuid, episodeGuids } = nip73GuidsFromTags(e.tags);
   return {
     id: e.id,
-    pubkey: e.pubkey,
-    npub: nip19.npubEncode(e.pubkey),
+    pubkey: person ?? e.pubkey,
+    npub: nip19.npubEncode(person ?? e.pubkey),
     nevent: nip19.neventEncode({
       id: e.id,
       relays: relays.slice(0, 3),
@@ -241,10 +180,11 @@ function buildNote(
     amountMsat,
     client,
     isBoost,
-    quotesResolved: quotedIds.every((id) => quoted.has(id)),
+    quotesResolved,
+    receipt: fountainReceipt(e.pubkey, parseQuoteRefs(e).ids.flatMap((id) => quoted.get(id) ?? [])),
     podcastGuid,
     episodeGuids,
-    author: profile,
+    author: (person !== null && profileOf(person)) || null,
     mentioned: mentionedFrom(e.content, profiles),
     rawEvent: e,
     replies,
@@ -283,12 +223,16 @@ export function noteHasSubstance(note: DiscoveredNote): boolean {
  * and then turn into a boost. A wrapper whose receipt no relay returns stays
  * unlabelled for good, which is the honest answer: it may well be a boost.
  *
+ * A bot's announcement of a boost is no comment either (`announcedBoost`). It is not
+ * a payment of its own, so `isBoost` stays false and the card gives it `⚡ boost`.
+ *
  * Top-level only, because `publishReply` copies the parent's NIP-73 tags onto
  * every reply — without the parent test each reply in a thread is stamped.
  */
 export function isPodcastComment(note: DiscoveredNote): boolean {
   return (
     !note.isBoost &&
+    !announcedBoost(note) &&
     note.quotesResolved === true &&
     (note.podcastGuid !== null || note.episodeGuids.length > 0) &&
     !!note.rawEvent &&
@@ -471,9 +415,10 @@ export async function fetchSocialInteractThread(
       // resolution below is the slow part and streams in afterward.
       if (opts.onRoot) {
         const r = rootEvents[0];
-        opts.onRoot(noteFromEvent(r, allRelays, storage.profile.get(r.pubkey) ?? null));
+        opts.onRoot(buildNote(r, allRelays, storage.profile.get, new Map()));
       }
-      return assembleNotes(pool, allRelays, rootEvents, undefined, opts.onDeleted);
+      // The anchor by its id: the note a feed names may be a reply itself.
+      return assembleNotes(pool, allRelays, rootEvents, undefined, opts.onDeleted, eventId);
     });
   });
 }
@@ -636,9 +581,10 @@ export async function fetchBoostsReceivedBy(
  * receipt, and the zaps total double-counts money the boosts panel already
  * showed.
  *
- * Goes through `parseQuoteRefs` rather than an inline `e`/`q` tag scan, because
+ * Goes through `parseQuoteRefs` rather than an inline tag scan, because
  * Fountain publishes the reference as a `nostr:nevent1…` URI inside the note
- * body, which a tag scan does not see.
+ * body, which a tag scan does not see. A receipt that a note only answers (an
+ * `e` tag) is not accounted for by that note, so it stays in the zaps list.
  */
 export function quotedEventIds(notes: DiscoveredNote[]): Set<string> {
   const out = new Set<string>();
@@ -720,13 +666,14 @@ async function assembleNotes(
   events: Event[],
   onRoots?: (roots: DiscoveredNote[]) => void,
   onDeleted?: (ids: string[]) => void,
+  anchorId?: string,
 ): Promise<DiscoveredNote[]> {
   if (!events.length) return [];
 
   // Dedupe by id (relays often return overlapping copies) and split top-level
   // notes from replies. Shared with assembleFromBundle so the two paths cannot
   // disagree about what counts as a top-level note.
-  const { topLevel: topLevelEvents, replies: seedReplies } = splitTopLevel(events);
+  const { topLevel: topLevelEvents, replies: seedReplies } = splitTopLevel(events, anchorId);
 
   // Hand the roots over BEFORE the three slow stages below. Everything after
   // this line is enrichment — replies, profiles, quoted events — and none of it
@@ -757,8 +704,8 @@ async function assembleNotes(
   let paintedAuthors = -1;
   const paintRoots = (profiles: Map<string, ProfileMetadata>): void => {
     if (!onRoots || !topLevelEvents.length) return;
-    const roots = topLevelEvents.map((e) => noteFromEvent(
-      e, relays, profiles.get(e.pubkey) ?? storage.profile.get(e.pubkey) ?? null,
+    const roots = topLevelEvents.map((e) => buildNote(
+      e, relays, (pubkey) => profiles.get(pubkey) ?? storage.profile.get(pubkey), new Map(),
     ));
     const named = roots.reduce((n, r) => n + (r.author ? 1 : 0), 0);
     if (named <= paintedAuthors) return;
@@ -788,7 +735,8 @@ async function assembleNotes(
   // until the tree resolves, and the batch below picks them up. It re-reads the
   // per-pubkey cache first, so awaiting this prefetch before it runs is what
   // keeps the two from querying the same author twice.
-  const rootAuthors = Array.from(new Set(topLevelEvents.map((e) => e.pubkey)));
+  const people = (events: Event[]) => events.flatMap((e) => eventPerson(e) ?? []);
+  const rootAuthors = Array.from(new Set(people(topLevelEvents)));
   const rootProfiles = fetchProfiles(pool, relays, rootAuthors, paintRoots)
     .then((profiles) => { paintRoots(profiles); return profiles; })
     // A profile lookup is never a reason to fail a feed, and this promise is
@@ -827,7 +775,7 @@ async function assembleNotes(
   // the overflow in silence. fetchProfiles reads the per-pubkey cache first, so
   // a mention of somebody already on screen costs nothing.
   const authors = Array.from(new Set([
-    ...allTreeEvents.map((e) => e.pubkey),
+    ...people(allTreeEvents),
     ...allTreeEvents.flatMap((e) => mentionedPubkeys(e.content)),
   ]));
   // The kind:5 read rides the last stage BESIDE the profile and quote reads, so
@@ -910,26 +858,9 @@ function buildTree(
     const replies = [...children]
       .sort((a, b) => a.created_at - b.created_at)
       .map(build);
-    return buildNote(e, relays, profiles.get(e.pubkey) ?? null, quoted, replies, profiles);
+    return buildNote(e, relays, (pubkey) => profiles.get(pubkey), quoted, replies, profiles);
   }
   return topLevelEvents.map(build);
-}
-
-/** Split events into top-level notes and replies, exactly as `assembleNotes`
- *  does. `publishReply` inherits the parent's NIP-73 i/k tags, so a reply
- *  authored by this app arrives on the same tag query as its parent boost and
- *  must be pulled out of the top-level list or it renders twice. */
-function splitTopLevel(events: Event[]): { topLevel: Event[]; replies: Event[] } {
-  const byId = new Map<string, Event>();
-  for (const e of events) byId.set(e.id, e);
-  const topLevel: Event[] = [];
-  const replies: Event[] = [];
-  for (const e of byId.values()) {
-    if (getParentEventId(e) === null) topLevel.push(e);
-    else replies.push(e);
-  }
-  topLevel.sort((a, b) => b.created_at - a.created_at);
-  return { topLevel, replies };
 }
 
 /**
@@ -1104,10 +1035,10 @@ async function fetchQuotedEvents(
   if (ids.size === 0) return out;
   // Cap the hint extras so a noisy quote-ref payload doesn't fan out to
   // dozens of niche relays. The base relays are always preferred. sanitizeRelays
-  // first so a malformed `q`/`e`/nevent relay hint can't crash normalizeURL.
+  // first so a malformed `q`/nevent relay hint can't crash normalizeURL.
   const cappedHints = sanitizeRelays(Array.from(hintRelays)).slice(0, Math.max(0, 12 - relays.length));
   // Same quiet-timer backstop as the reply tree, and it matters more here: the
-  // hint relays are taken from feed-supplied `q`/`e` tags, so this is the one
+  // hint relays are taken from feed-supplied `q` tags and addresses, so this is the one
   // stage whose relay set an author we've never met gets to choose. A single
   // silent hint used to cost the full window.
   const events = await withExtraRelays(pool, relays, cappedHints, async (queryRelays) => {
@@ -1199,7 +1130,7 @@ async function fetchAuthorWriteRelays(
  *
  * **Unioned directly rather than opened as `withExtraRelays` extras, and that
  * is the point of the function.** `withExtraRelays` closes what it opened, which
- * is right for the relay sets this app does not choose — a note's `q`/`e` relay
+ * is right for the relay sets this app does not choose — a note's `q` relay
  * hints, another author's write relays — because those are feed-supplied and
  * unbounded, and holding them open would grow the socket set for the life of
  * the tab. PROFILE_RELAYS is neither: it is one fixed relay that nearly every

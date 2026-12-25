@@ -27,7 +27,7 @@
 //   APP_URL=http://127.0.0.1:3000 npm run e2e:bunkerstale
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3000';
@@ -150,7 +150,7 @@ async function signInWithExtension() {
 async function freshOrigin() {
   await send('Page.navigate', { url: APP });
   await until(() => js(`document.readyState === 'complete'`), 30000);
-  await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([RELAY]))}); return 1; })()`);
+  await js(`(() => { localStorage.clear(); ${SEEN_WHATS_NEW} localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([RELAY]))}); return 1; })()`);
 }
 
 // ------------------------------------------------------------------------------------
@@ -215,8 +215,8 @@ console.log('\n2. a pasted bunker:// that never answers get_public_key, then an 
   const acked = await until(() => signer.seen.includes('get_public_key'), 20000);
   t.ok('the stub acked and was asked get_public_key', !!acked, JSON.stringify(signer.seen));
   console.log('  (waiting out the 30 s per-call bound)');
-  const failed = await until(async () => (await js(`localStorage.getItem('bmb:npub')`)) === null
-    && /fail|time|answer|error/i.test(await text()) && !/Connecting/i.test(await text()), 60000, 1000);
+  // The words of the paste screen (`doConnectBunker`), and CONNECT offered again.
+  const failed = await until(async () => /Connection dropped — tap Connect again/i.test(await text()) && !/Connecting/i.test(await text()), 60000, 1000);
   t.ok('must still work: the paste failed and nothing signed in', !!failed && (await js(`localStorage.getItem('bmb:npub')`)) === null);
   signer.close();
 

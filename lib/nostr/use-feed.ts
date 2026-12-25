@@ -5,6 +5,7 @@ import { noteHasSubstance, type DiscoveredNote } from './discover';
 import { dropBoostEchoes } from './boost-echo';
 import { withoutDeleted } from './note-deletions';
 import { feedPaused, noteFeedRead } from './feed-pause';
+import { savedStampHolds } from './note-payment';
 import { isTestBoostNote } from './test-boost-notes';
 import { mutedWordHit, spamReplyIds } from './reply-spam';
 import { BRANDS } from '../brand';
@@ -177,7 +178,7 @@ export function useNostrFeed({
     pendingReplies.current = [];
     const cached = storage.feedNotes.get(cacheKey);
     if (cached) {
-      shown.current = withoutDeleted(cached, deleted.current);
+      shown.current = withoutDeleted(cached.filter(savedStampHolds), deleted.current);
       setNotes(shown.current);
     }
     if (cached?.length && feedPaused(cacheKey, revisitPauseMs)) {
@@ -306,6 +307,7 @@ function mergeNotes(existing: DiscoveredNote[], incoming: DiscoveredNote[]): Dis
  *  - `amountMsat` / `isBoost` — adopted from a quoted kind:9735 for a Fountain
  *    wrapper note, which needs the quoted-event stage. `isBoost` also gates
  *    `noteHasSubstance`, so losing it takes the whole note off the feed.
+ *  - `receipt` — the same stage; without it a bot's card can come back beside this one.
  *  - `quotesResolved` — the same stage. The relay pass's root paint arrives
  *    after an index copy that already resolved the quotes, so replacing it
  *    would take a COMMENT stamp back off the card until the last stage lands.
@@ -318,6 +320,7 @@ function richer(existing: DiscoveredNote, incoming: DiscoveredNote): DiscoveredN
     amountMsat: incoming.amountMsat ?? existing.amountMsat,
     isBoost: incoming.isBoost || existing.isBoost,
     quotesResolved: incoming.quotesResolved || existing.quotesResolved,
+    receipt: incoming.receipt ?? existing.receipt,
     // Same field-by-field rule as `author`. The index pass and the relay pass
     // carry different profile sets, so one can resolve a mention the other
     // could not; replacing on id would let the later, thinner copy take a
@@ -331,7 +334,8 @@ function richer(existing: DiscoveredNote, incoming: DiscoveredNote): DiscoveredN
  * nothing to show (`noteHasSubstance`) dropped, the test notes this repo's own
  * scripts leaked to public relays dropped (`isTestBoostNote`, docs/nostr.md
  * "Test notes a script leaked"), and a bot's announcement of a boost dropped
- * when the note the sender signed about it is on screen too
+ * when another card about the same boost is on screen too: the sender's own note,
+ * or for Boostr_Bot the show bot's. Its answers move there
  * (`dropBoostEchoes`, docs/nostr.md "Bot announcements of a boost").
  *
  * ONE definition, because the podcast feed and the episode feed each carried a
@@ -340,7 +344,7 @@ function richer(existing: DiscoveredNote, incoming: DiscoveredNote): DiscoveredN
  * `<NoteCard>`s from a fetched list goes through this.
  *
  * The echo pass runs LAST, on what survived the other three, on purpose: it may
- * only hide an announcement when the sender's own card is actually rendered.
+ * only hide an announcement when the card that stands for it is actually rendered.
  * Run first, a muted sender or an empty-bodied note would take the bot's card
  * with it and the boost would leave the feed altogether.
  *
