@@ -137,10 +137,12 @@ const inFront = (tab, fn) => turn(async () => { await tab.send('Page.bringToFron
 async function phone() {
   const net = await weakNet(APP, { sw });
   const errors = [];
+  let at = 'no page yet'; // what an error names: the address, its signal and the place in the case
+  let opens = 0;
   const newTab = async () => {
     const tab = await turn(() => chrome.openTab());
     tab.on((m) => {
-      if (m.method === 'Runtime.exceptionThrown') errors.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 200));
+      if (m.method === 'Runtime.exceptionThrown') errors.push(`${at}: ${(m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 200)}`);
     });
     await tab.send('Page.enable');
     await tab.send('Runtime.enable');
@@ -153,6 +155,7 @@ async function phone() {
     // A navigation that hangs keeps the old document, whose bar is up: mark it.
     await on.js('window.__old = true; 1');
     const t0 = Date.now();
+    at = `${path} (open ${++opens}, signal ${net.signal})`;
     on.send('Page.navigate', { url: net.url + path }).catch(() => {});
     while (Date.now() - t0 < ms) {
       const got = await Promise.race([wait(1000), on.js(`window.__old || window.__bar === null ? null : {
@@ -457,6 +460,7 @@ if (!sw && !only) {
   const total = sizes.reduce((a, b) => a + b, 0);
   t.ok('...and they are small: 700 kB before compression', total < 700_000, `${total} bytes. Add what grew to TOO_BIG in app/sw.js/route.ts.`);
 }
+const loadBefore = loadavg()[0].toFixed(1);
 const queue = cases[Symbol.iterator]();
 await Promise.all(Array.from({ length: 4 }, async () => {
   for (const c of queue) {
@@ -468,6 +472,7 @@ await Promise.all(Array.from({ length: 4 }, async () => {
 }));
 if (times.length) console.log(`\nFrom open to a usable player bar:\n  ${times.join('\n  ')}`);
 console.log(t.fails ? `\n${t.fails} of ${t.count} weak-start check(s) FAILED.` : `\nAll ${t.count} weak-start checks passed.`);
-// The times here are real ones: with a load of 37 on 6 processors a good network lost to the 3 s limit (2026-12-25).
-if (t.fails) console.log(`Load of this machine: ${loadavg()[0].toFixed(1)} on ${availableParallelism()} processors. Above that number, run it again on a quiet one.`);
+// The times here are real ones: with a load of 37 on 6 processors a good network lost to the 3 s
+// limit (2026-12-25). The run itself makes a load of about 11.
+if (t.fails) console.log(`Load of this machine: ${loadBefore} before, ${loadavg()[0].toFixed(1)} after, on ${availableParallelism()} processors. If it was busy, run this again when it is not.`);
 await exit(t.fails ? 1 : 0);
