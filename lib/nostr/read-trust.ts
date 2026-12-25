@@ -144,6 +144,26 @@ export function supersedes(
   return candidate.id < best.id;
 }
 
+/**
+ * The event to send again, and the relays to send it to: the newest copy that a
+ * read returned, exactly as read, for each relay that holds another one. A relay
+ * that was down at a publish keeps its old copy for good otherwise.
+ *
+ * `cleared` is the caller's safety check on THAT copy, on this same read. No
+ * answer is a no: an older copy can be the last good list, and a send destroys
+ * it (`mayReplaceCopies`, for the favorites). PC20-Nostr vector 35.
+ */
+export function resend<E extends { created_at: number; id: string }>(
+  copies: { relay: string; event: E; cleared?: boolean }[],
+): { event: E | null; relays: string[] } {
+  let event: E | null = null;
+  for (const c of copies) if (supersedes(c.event, event)) event = c.event;
+  return {
+    event,
+    relays: copies.filter((c) => c.cleared === true && c.event.id !== event?.id).map((c) => c.relay),
+  };
+}
+
 /** What a wallet-backup read allows before something is published OVER it. */
 export type BackupOverwrite = 'safe' | 'warn-present' | 'warn-unknown';
 
