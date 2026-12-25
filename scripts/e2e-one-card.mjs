@@ -52,10 +52,10 @@ const hiddenIds = new Set(Object.values(GROUPS).flat().map((id) => byId(id).id))
 const has = (e, value) => e.tags.some((x) => x[0] === 'i' && x[1] === value);
 const EPISODE = '226550b9-6457-4a4e-9ec8-e3de21460beb'; // #6, boosted twice by one listener
 const LISTENER = byId('4ea59135').pubkey;
-// The second show: here most boosts have notes of bots only, or of OnlyBoosts or this app for a signed-out boost.
+// The second show: here many boosts have notes of bots only, or of a website for a visitor with no account.
 const REEDS = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
 const REEDS_EPISODE = 'fa6bff58-a21d-46d2-b8a2-1e949901eab0';
-const THREE = byId('8d2543e6'); // Boostr_Bot's note, which stands for OnlyBoosts' and another bot's
+const THREE = byId('fefcd203'); // a listener's note, which stands for two bots'
 const REEDS_LISTENER = byId('fec1ae10').pubkey;
 const PAGES = [
   ['home', '/', top.filter((e) => e.tags.some((x) => x[0] === 'i'))],

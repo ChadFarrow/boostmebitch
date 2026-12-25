@@ -2981,10 +2981,9 @@ An announcement is absorbed only when ALL of these hold, and each was a way to h
 
 1. the note the listener signed;
 2. else the note of the show's own bot (YATA, Local Bitcoiners);
-3. else ONE bot's note;
-4. else the note of the website where a visitor with no account boosted (OnlyBoosts, our own two sites).
+3. else ONE bot's note.
 
-**Why the websites stand last** (review of #1060; Chad's first order had them second). A website signs what a visitor with no account typed; a bot's note tells of a boost that its node received. So the bot's record goes first. `open: true` marks a website: its note never stands for another account's, also not for another website's, and it joins one boost, after all others, so it never links two notes.
+**Not done yet: the note that a website signs for a visitor with no account** (our own two sites, OnlyBoosts). Chad's order puts it second, before the bots. But it says what the visitor typed, so before it may take a bot's card all of its text must be accounted for, and nothing here does that. So those accounts are not in the list: the website's note stays, and one bot's beside it (review of #1060).
 
 A boost that only a bot announced keeps its card. No real boost may vanish, and two real boosts never become one: in doubt both cards stay. The choice is made on what is on the screen, so a muted listener leaves the next card in this order.
 
@@ -2992,8 +2991,8 @@ A boost that only a bot announced keeps its card. No real boost may vanish, and 
 
 **To add a website or a bot:**
 1. Take its key from its own domain (`/.well-known/nostr.json`), or from notes that agree with listeners' own notes. Never from a profile name.
-2. Read its real notes of some weeks. If its text has one fixed form, use the reader that fits (`showBotBoost`, `cardBoost`, `lineBoost`, `v4vMusicBoost`, `onlyBoostsBoost`) or write one. A text that does not fit is not read, and that note stays.
-3. Put the key in `ACCOUNTS` at its rank. Add `slow` when it posts minutes after the boost. A website that signs for visitors with no account gets `open` and stands last.
+2. Read its real notes of some weeks. If its text has one fixed form, use the reader that fits (`showBotBoost`, `cardBoost`, `lineBoost`, `v4vMusicBoost`) or write one. A text that does not fit is not read, and that note stays.
+3. Put the key in `ACCOUNTS` at its rank. Add `slow` when it posts minutes after the boost. Not a website that signs for a visitor with no account (above).
 4. Put real notes in `scripts/fixtures/boost-echo-events.json` and their rows in `GROUPS` (`scripts/boost-echo-events.mjs`), after you read each pair. `check:echo` fails for an account with no real note there.
 
 **What must agree before two notes are one boost:**
@@ -3011,9 +3010,10 @@ A boost that only a bot announced keeps its card. No real boost may vanish, and 
 
 **The figures are for pairing only.** They are never a stamp, a sum, a ranking, a zap or a payment; `check:echo` fails when another file reads `announcedBoost`. A show bot's note that stays alone gets the amountless `⚡ boost` stamp, not `💬 COMMENT` and not the figure of its text: "Whose payment is it" below allows sats for the note's own payment data only. `isBoost` stays false, so the explorer's lists and sums do not change.
 
-**Measured on 62 days (3,559 notes that pass the other filters, read 2026-12-25):** 558 notes are hidden, 368 before the list covered every show. 44 boosts still stand on two cards or more, 213 before. The new pairs were read by eye. **Known double, on purpose:**
+**Measured on 62 days (3,559 notes that pass the other filters, read 2026-12-25):** 553 notes are hidden, 368 before the list covered every show. 48 boosts still stand on two cards or more, 213 before. The new pairs were read by eye. **Known double, on purpose:**
 - `chadf_boostbot`'s notes from before 2026-11-29: that form names nobody;
 - a listener's own note with no Fountain receipt, beside a bot that names no key;
+- a boost by a visitor with no account: the website's note and one bot's (above);
 - a boost with no message and no key, or with a name that an app gives everybody;
 - a bot's note that names no episode, or another item than the listener's note does;
 - a bot's second note with the same words seconds after its first (10 to 18 s, three times on one day): it may be a second boost.

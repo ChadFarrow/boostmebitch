@@ -25,8 +25,7 @@
 // read at all, and in doubt both cards stay.
 //
 // Which card stays (Chad, 2026-12-25): the listener's own note, else the note of the show
-// it was sent to, else one bot's, else the website's that signed for a visitor with no
-// account: the order of `ACCOUNTS`. The figures read out of a text are for this decision only. They never become an amount on
+// it was sent to, else one bot's: the order of `ACCOUNTS`. The figures read out of a text are for this decision only. They never become an amount on
 // a card, in a sum or in a payment.
 //
 // Measured on the relays 2026-10-02 (the `sender` tag) and 2026-12-25 (the texts, 62
@@ -68,17 +67,13 @@ interface Account {
   read: (note: EchoNote) => AnnouncedBoost | null;
   /** It collects boosts every ten minutes or so: `SHOW_BOT_WINDOW_SEC`. */
   slow?: true;
-  /**
-   * A website that signs a note for a visitor with no account: the note says what that visitor
-   * typed, and a bot's note tells of a boost that its node received. So it never stands
-   * for another account's note, and it joins one boost last, so it never links two others.
-   */
-  open?: true;
 }
 
 /**
- * The accounts that post boosts of OTHER people, best card first: the shows' own, the bots,
- * then the websites (`open`). The text of an account that is not here is never read.
+ * The accounts that post boosts of OTHER people, best card first: the shows' own, then the
+ * bots. The text of an account that is not here is never read. The websites that sign for
+ * a visitor with no account (our own two, OnlyBoosts) are not here: such a note says what
+ * the visitor typed, so it stays, and one bot's stays beside it.
  *
  * TO ADD ONE: docs/nostr.md, "One boost, one card". Take the key from the site's own
  * `/.well-known/nostr.json`, or from notes that agree with the listeners' own, and never
@@ -101,12 +96,6 @@ export const ACCOUNTS: ReadonlyMap<string, Account> = new Map<string, Account>([
   ['f051ceb67c01d65e6d6168f9bb4d76222c4450e85757c93931ad2bc316cbc1cb', { read: v4vMusicBoost }],
   // chadf_boostbot: the boosts that ChadF sends, from his own node.
   ['f3bd42a91af5f3f1c40ca45ad2269464ab79996b32da78e8ed2ab91111b08e65', { read: cardBoost }],
-  // Websites, for a boost by a visitor with no account.
-  // OnlyBoosts, boostbot@onlyboosts.social: signed-out boosts there, and its own show's.
-  ['3a87a19c801d57111b0905569225d2b20b39d154fc93bef5a8f2860c409b84d9', { read: onlyBoostsBoost, open: true }],
-  // Our two sites, for a signed-out boost: `siteNpub` in lib/brand.ts.
-  ['3820f4ff8587747530c7feafe47c1e592e3ce0fd2929b4f907e40714bd26f408', { read: cardBoost, open: true }],
-  ['0f49681278b9476945ab7860f2c700974f878ce9b8155ad893463336811739e8', { read: cardBoost, open: true }],
 ]);
 const RANK = new Map([...ACCOUNTS.keys()].map((key, i) => [key, i]));
 const rankOf = (note: EchoNote): number => RANK.get(note.pubkey) ?? RANK.size;
@@ -240,7 +229,7 @@ const CARD_HEADLINE = '⚡ Boost ⚡\n\n';
 const CARD_PAID = /^(?:(.+) b|B)oosted ([\d,]+) sats(?: (?:→|to) .*)?$/;
 
 /**
- * The form of our two sites, Boostr_Bot, MSP_bot and chadf_boostbot: "⚡ Boost ⚡", the
+ * The form of Boostr_Bot, MSP_bot and chadf_boostbot: "⚡ Boost ⚡", the
  * message, then "<name> boosted N sats → <show>" (or "to <show> via <app>") and "📻
  * <episode>". The amount is in a tag. The LAST such line is the account's own; one before
  * it stands in the listener's message.
@@ -275,13 +264,6 @@ const V4V = /^⚡ ([\d,]+) sats from (.+) via (.+)\n(?:\n🎵 .*\n)?(?:\n🎧 .*
 function v4vMusicBoost(note: EchoNote): AnnouncedBoost | null {
   const m = note.rawEvent?.content?.match(V4V);
   return m ? { sats: [satsOf(m[1])], app: m[3], sender: echoSender(note), name: m[2], message: messageOf(m[4]), episodeNumber: null } : null;
-}
-
-/** OnlyBoosts: a picture, `⚡Just boosted N sats 📱 via <app>`, `👤 From <who>`, `💬 "<message>"`, then 🎙️ and 🎵 lines. */
-const ONLY_BOOSTS = /^https:\S+\n⚡Just boosted ([\d,]+) sats 📱 via (.+)\n👤 From (.+)\n(?:💬 "([\s\S]*)"\n)?\n(?:🎙️|🎵) /;
-function onlyBoostsBoost(note: EchoNote): AnnouncedBoost | null {
-  const m = note.rawEvent?.content?.match(ONLY_BOOSTS);
-  return m ? { sats: [satsOf(m[1])], app: m[2], ...payerOf(m[3].trim()), message: messageOf(m[4]), episodeNumber: null } : null;
 }
 
 /** A boost of a song in a show has four `i` tags; the most in 62 days of notes was five. */
@@ -489,7 +471,7 @@ function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs:
  * Every match joins two notes into one boost, the best match first: by words, then the
  * nearest in time. ONE BOOST has at most one listener's note, at most one note from each
  * account, one payer, and no two notes that contradict each other (`contradict`); a match
- * that would break that joins nothing. A website's note (`open`) comes last and joins once. Somebody who
+ * that would break that joins nothing. Somebody who
  * boosts one track twice in ten minutes from an app that posts no note for the second gets
  * two announcements and one note; hiding both would lose a payment from the feed. Two
  * different bots announcing the one boost are both absorbed.
@@ -507,28 +489,27 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
     else own.push(a);
   }
 
-  const pairs: { echo: Announcement; to: Announcement; words: boolean; gap: number; open: boolean }[] = [];
+  const pairs: { echo: Announcement; to: Announcement; words: boolean; gap: number }[] = [];
   const pair = (echo: Announcement, to: Announcement, by: 'words' | 'facts' | boolean | null) => {
-    if (by) pairs.push({ echo, to, words: by === 'words', gap: Math.abs(echo.note.createdAt - to.note.createdAt), open: isOpen(echo) });
+    if (by) pairs.push({ echo, to, words: by === 'words', gap: Math.abs(echo.note.createdAt - to.note.createdAt) });
   };
   for (const echo of echoes) {
     const { note, said, sender } = echo;
     for (const to of own) pair(echo, to, (said && sameBoost(note, said, to.note, null)) || (to.note.pubkey === sender && senderMatches(note, to.note)));
     if (!said) continue;
-    // A website's note is the card for no other note, also not for another website's.
-    for (const c of echoes) if (c.said && !isOpen(c) && rankOf(c.note) < rankOf(note)) pair(echo, c, sameBoost(note, said, c.note, c.said));
+    for (const c of echoes) if (c.said && rankOf(c.note) < rankOf(note)) pair(echo, c, sameBoost(note, said, c.note, c.said));
   }
-  // The websites' last, then by words first, then the nearest, then by id, so the answer never depends on list order.
-  pairs.sort((a, b) => Number(a.open) - Number(b.open) || Number(b.words) - Number(a.words) || a.gap - b.gap
+  // By words first, then the nearest, then by id, so the answer never depends on list order.
+  pairs.sort((a, b) => Number(b.words) - Number(a.words) || a.gap - b.gap
     || cmp(a.echo.note.id, b.echo.note.id) || cmp(a.to.note.id, b.to.note.id));
 
   // Each note starts as a boost of its own: its notes by author, a listener's under ''.
   const boosts = new Map<string, Boost>();
   for (const a of own) boosts.set(a.note.id, { by: new Map([['', a]]), payer: a.note.pubkey });
   for (const a of echoes) boosts.set(a.note.id, { by: new Map([[a.note.pubkey, a]]), payer: a.said?.sender ?? a.sender });
-  for (const { echo, to, open } of pairs) {
+  for (const { echo, to } of pairs) {
     const [a, b] = [boosts.get(echo.note.id)!, boosts.get(to.note.id)!];
-    if (a === b || (open && a.by.size > 1)) continue;
+    if (a === b) continue;
     if (a.payer && b.payer && a.payer !== b.payer) continue;
     const members = [...b.by.values()];
     if ([...a.by].some(([author, x]) => b.by.has(author) || members.some((y) => contradict(x, y)))) continue;
@@ -543,8 +524,6 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
   }
   return kept;
 }
-
-const isOpen = (a: Announcement): boolean => !!ACCOUNTS.get(a.note.pubkey)?.open;
 
 /**
  * Do two notes that a third one links tell of two boosts? Another song or episode, other words,
