@@ -3861,6 +3861,8 @@ section('An older copy on a relay — may the newest list go over it?');
     may(pub(n(100)), [{ tags: n(100), privateTags: n(2, 200) }]), false);
   check('most of the private half gone, on a long public list: no',
     may({ tags: n(100), privateTags: n(1, 200) }, [{ tags: n(100), privateTags: n(6, 200) }]), false);
+  check('2 of 3 gone from each half, too few to count in one alone: no',
+    may({ tags: n(1), privateTags: n(1, 200) }, [{ tags: n(3), privateTags: n(3, 200) }]), false);
   check('a move between the halves takes nothing away: yes',
     [may(priv(n(9)), [pub(n(9))]), may(pub(n(9)), [priv(n(9))])], [true, true]);
   check('the newest has an encrypted half that did not open: no',
