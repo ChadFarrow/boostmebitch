@@ -12,7 +12,7 @@ import { stripNostrUris, extractImages, mentionedPubkeys } from '../format';
 import { deletedNoteIds, withoutDeleted, NOTE_DELETION_KIND } from './note-deletions';
 import { getParentEventId, splitTopLevel } from './thread-tags';
 import { notePayment, parseQuoteRefs } from './note-payment';
-import { announcedBoost, appReceipt, type AppReceipt } from './boost-echo';
+import { announcedBoost, fountainReceipt, type FountainReceipt } from './boost-echo';
 
 export interface DiscoveredNote {
   id: string;
@@ -38,9 +38,9 @@ export interface DiscoveredNote {
    * none, and absent must read as "not known".
    */
   quotesResolved?: boolean;
-  /** The quoted receipt that proves the author paid, for `boostEchoes` only. Unknown like
+  /** Fountain's quoted receipt for a payment by the author, for `boostEchoes` only. Unknown like
    *  `amountMsat` until the quoted-event stage. */
-  receipt?: AppReceipt | null;
+  receipt?: FountainReceipt | null;
   podcastGuid: string | null; // first podcast:guid: ref on the note (the show)
   episodeGuids: string[];  // any podcast:item:guid: refs on the note
   author: ProfileMetadata | null;
@@ -181,7 +181,7 @@ function buildNote(
     client,
     isBoost,
     quotesResolved,
-    receipt: appReceipt(e.pubkey, parseQuoteRefs(e).ids.flatMap((id) => quoted.get(id) ?? [])),
+    receipt: fountainReceipt(e.pubkey, parseQuoteRefs(e).ids.flatMap((id) => quoted.get(id) ?? []), zapReceiptAmountMsat),
     podcastGuid,
     episodeGuids,
     author: (person !== null && profileOf(person)) || null,

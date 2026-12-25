@@ -64,17 +64,17 @@ const LATE_MESSAGE_MIN = 40;
 export const YATA_BOT = 'f6233f6479197f161e1491859993f82e09a4cc381d773c74888e123a5c78bc5c';
 export const BOOSTR_BOT = 'adab4ccd313996520304a5b1ec6c4076bc271bc6a3236702321c5811009d0649';
 
-/** The payment behind a note, stated by its app's own server: see `appReceipt`. */
-export interface AppReceipt {
-  app: string;
+/** The payment behind a Fountain note, stated by Fountain's server: see `fountainReceipt`. */
+export interface FountainReceipt {
   at: number;
+  msat: number;
   /** The `i` tags of the payment request: the show, and the episode when there is one. */
   about: string[];
 }
 
 /** The fields of a `DiscoveredNote` the decision reads. */
 export interface EchoNote {
-  receipt?: AppReceipt | null;
+  receipt?: FountainReceipt | null;
   id: string;
   pubkey: string;
   createdAt: number;
@@ -223,48 +223,44 @@ function ownApp(note: EchoNote): string | null {
   return tags.some((t) => t[0] === 'i' && t[2]?.startsWith('https://fountain.fm/')) ? 'fountain' : null;
 }
 
-/** The key each app signs its kind:9735 with: Fountain, this app's two sites, candr.space. */
-export const RECEIPT_KEYS: Readonly<Record<string, string>> = {
-  b866ce76be5b826695980248322b8df4c381608ffa5a5b47c4f3abe0d8f767a5: 'fountain',
-  '3820f4ff8587747530c7feafe47c1e592e3ce0fd2929b4f907e40714bd26f408': 'boostmebitch',
-  '0f49681278b9476945ab7860f2c700974f878ce9b8155ad893463336811739e8': 'boostmebuddy',
-  '15a4aa4f0344d4de714926b88c69400b46b3b7040cdb48ba39bb75b49755d4ac': 'candrspace',
-};
+/** The key Fountain's server signs its kind:9735 receipts with. */
+export const FOUNTAIN_KEY = 'b866ce76be5b826695980248322b8df4c381608ffa5a5b47c4f3abe0d8f767a5';
 
 /**
- * The receipt among `quoted` (what a note quotes) that shows its AUTHOR paid, or null.
+ * Fountain's receipt among `quoted` (what a note quotes) for a payment by the note's
+ * AUTHOR, or null.
  *
- * It is what makes a match by words safe. Everything else in a kind:1 is the writer's
- * claim, `created_at` too, so a stranger could copy a boost's message, take the bot's
- * card off every feed and get the answers under it. The app's server signs this one, with
- * its own clock, and it names the payer, the show and the episode. Not the amount: this
- * app's receipt states only the part of a boost that was zapped (76 of 101 sats). The
- * signatures are checked where events are read.
+ * A match by words needs it. Everything else in a kind:1 is the writer's claim,
+ * `created_at` too, so a stranger could copy a boost's message, take the bot's card off
+ * every feed and get the answers under it. Fountain signs a paid invoice, with its own
+ * clock, and names the payer, the show, the episode and the amount.
+ *
+ * NEVER add this app's own two site keys: `/api/nostr/zap-receipt-sign` signs for anybody
+ * who asks, with no payment. Another app's key needs proof that its server does not.
+ * The signature is checked where events are read.
  */
-export function appReceipt(
-  author: string,
-  quoted: readonly { kind: number; pubkey: string; created_at: number; tags: string[][] }[],
-): AppReceipt | null {
+export function fountainReceipt<E extends { kind: number; pubkey: string; created_at: number; tags: string[][] }>(
+  author: string, quoted: readonly E[], msatOf: (receipt: E) => number | null,
+): FountainReceipt | null {
   for (const q of quoted) {
-    const app = q.kind === 9735 ? RECEIPT_KEYS[q.pubkey] : undefined;
-    if (!app) continue;
+    if (q.kind !== 9735 || q.pubkey !== FOUNTAIN_KEY) continue;
+    // A zap to one of Fountain's users is no boost.
+    if (q.tags.find((t) => t[0] === 'p')?.[1] !== FOUNTAIN_KEY) continue;
     try {
       const request = JSON.parse(q.tags.find((t) => t[0] === 'description')?.[1] ?? 'null');
-      if (request?.pubkey !== author || !Array.isArray(request.tags)) continue;
+      const msat = msatOf(q);
+      if (request?.pubkey !== author || !Array.isArray(request.tags) || msat === null) continue;
       const about = request.tags.filter((t: unknown) => Array.isArray(t) && t[0] === 'i').map((t: unknown[]) => String(t[1]));
-      return { app, at: q.created_at, about };
+      return { at: q.created_at, msat, about };
     } catch { /* not a zap request */ }
   }
   return null;
 }
 
-/** A bot may post before the app's receipt is out: candr.space's stood 8 s behind. */
-const RECEIPT_SLACK_SEC = 15;
-
-/** Did `other`'s author boost this through `app`, by the app's own word, just before the bot's note? */
+/** Did `other`'s author boost this on Fountain, by Fountain's own word, just before the bot's note? */
 function paidBefore(bot: EchoNote, other: EchoNote, app: string): boolean {
   const r = other.receipt;
-  return !!r && r.app === app && r.at <= bot.createdAt + RECEIPT_SLACK_SEC && bot.createdAt - r.at <= SHOW_BOT_WINDOW_SEC
+  return !!r && app === 'fountain' && r.at <= bot.createdAt && bot.createdAt - r.at <= SHOW_BOT_WINDOW_SEC
     && shareOne(guidsOf(bot), r.about)
     && (!bot.episodeGuids.length || bot.episodeGuids.some((g) => r.about.includes(`podcast:item:guid:${g}`)));
 }
@@ -297,16 +293,18 @@ const FEE_MAX = 1.03;
  *
  * The show, the episode, the app and the time must agree, and the amount must not
  * disagree. None of these says WHO paid, and two people do send the same sats in
- * the same minute. So one more fact must: the payer's key, the message, or the
- * name in "<name> boosted N sats". The last two are words that anybody can copy, so
- * a listener's own note needs `paidBefore` with them. A bot's message that is not in
- * the other note always means two boosts.
+ * the same minute. So one more fact must: the payer's key, the message, or between
+ * two bots the payer's name. Anybody can copy a message, so with that alone a
+ * listener's own note needs `paidBefore`. A bot's message that is not in the other
+ * note always means two boosts.
  *
  * Boostr_Bot gets no payer and no message from YATA's own site. There the episode
  * number and the exact amount are enough, but only for the card of the show's own
  * bot: that one posts a card for every boost sent there, so a second boost has one too.
+ *
+ * The answer is false, or which fact was it: a match by words goes before one without.
  */
-function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs: AnnouncedBoost | null): boolean {
+function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs: AnnouncedBoost | null): 'words' | 'facts' | false {
   const gap = Math.abs(bot.createdAt - other.createdAt);
   const late = gap > (theirs || bot.pubkey === YATA_BOT ? SHOW_BOT_WINDOW_SEC : ECHO_WINDOW_SEC);
   if (late && (bot.pubkey !== YATA_BOT || gap > LATE_WINDOW_SEC)) return false;
@@ -327,22 +325,20 @@ function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs:
   const byKey = said.sender !== null && payer !== null;
   if (byKey ? said.sender !== payer : !theirs && !paidBefore(bot, other, app)) return false;
 
-  const figures = theirs ? theirs.sats : other.amountMsat === null ? [] : [other.amountMsat / 1000];
+  // The note's own `amount` tag is its writer's claim too.
+  const msat = byKey ? other.amountMsat : other.receipt?.msat ?? null;
+  const figures = theirs ? theirs.sats : msat === null ? [] : [msat / 1000];
   const exact = figures.some((n) => said.sats.includes(n));
   const close = sameMessage && figures.some((n) => said.sats.some((s) => s >= n && s <= Math.ceil(n * FEE_MAX)));
   if (figures.length && !exact && !close) return false;
 
   if (late) {
-    return byKey && exact && sameMessage && said.message!.length >= LATE_MESSAGE_MIN && bot.episodeGuids.length > 0;
+    return byKey && exact && sameMessage && said.message!.length >= LATE_MESSAGE_MIN && bot.episodeGuids.length > 0 && 'words';
   }
   // An amount that is not known yet does not disagree, but a free comment has none at all.
-  if (sameMessage) return true;
-  if (byKey) return exact;
-  const { name } = said;
-  const sameName = !!name && !NO_NAME.test(name) && (theirs
-    ? theirs.name === name
-    : text.split('\n').some((l) => l.startsWith(`${name} boosted `)));
-  return exact && (sameName || (bot.pubkey === BOOSTR_BOT && sameNumber));
+  if (sameMessage) return 'words';
+  const sameName = !!said.name && !NO_NAME.test(said.name) && theirs?.name === said.name;
+  return exact && (byKey || sameName || sameNumber) && 'facts';
 }
 
 /**
@@ -364,7 +360,7 @@ function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs:
  * For the two bots with a fixed text, `sameBoost` is a second way to match.
  *
  * And the pairing is ONE TO ONE per bot: one boost absorbs at most one
- * announcement from each bot, the nearest in time. Somebody who boosts one
+ * announcement from each bot, the one with its message, else the nearest in time. Somebody who boosts one
  * track twice in ten minutes from an app that posts no note for the second
  * gets two announcements and one note; hiding both would lose a payment from
  * the feed. Two different bots announcing the one boost are both absorbed.
@@ -387,11 +383,11 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
   const absorbed = new Set<string>();
   const place = (echoes: Announcement[], cards: Announcement[]) => {
     const pairs = echoes.flatMap(({ note, said, sender }) => [
-      ...own.filter((o) => (o.pubkey === sender && senderMatches(note, o)) || (said && sameBoost(note, said, o, null))),
-      ...cards.filter((c) => said && c.said && sameBoost(note, said, c.note, c.said)).map((c) => c.note),
-    ].map((to) => ({ echo: note, to, gap: Math.abs(note.createdAt - to.createdAt) })));
-    // Nearest first, then by id, so the answer never depends on list order.
-    pairs.sort((a, b) => a.gap - b.gap || cmp(a.echo.id, b.echo.id) || cmp(a.to.id, b.to.id));
+      ...own.map((to) => ({ to, by: (said && sameBoost(note, said, to, null)) || (to.pubkey === sender && senderMatches(note, to)) })),
+      ...cards.map((c) => ({ to: c.note, by: said && c.said && sameBoost(note, said, c.note, c.said) })),
+    ].filter(({ by }) => by).map(({ to, by }) => ({ echo: note, to, words: by === 'words', gap: Math.abs(note.createdAt - to.createdAt) })));
+    // By words first, then the nearest, then by id, so the answer never depends on list order.
+    pairs.sort((a, b) => Number(b.words) - Number(a.words) || a.gap - b.gap || cmp(a.echo.id, b.echo.id) || cmp(a.to.id, b.to.id));
     for (const { echo, to } of pairs) {
       const root = kept.get(to.id) ?? to.id;
       const slot = `${root}|${echo.pubkey}`;
