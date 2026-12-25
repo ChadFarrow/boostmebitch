@@ -499,7 +499,7 @@ async function openPage(event, url, net) {
         await savePage(url.pathname, res, html);
       };
       if (!(await opened).late) return save(page);
-      // TOO LATE, SO ASK AGAIN, AND KEEP THE ANSWER THAT COMES FIRST. WebKit
+      // TOO LATE, SO ASK AGAIN, AND WAIT FOR THE FIRST OF THE TWO ANSWERS. WebKit
       // drops the preload when a saved page has opened, and its promise then
       // never settles: nothing was saved, and the wait held the next build's
       // worker back for all of LATE_MS (measured in Playwright's WebKit,
@@ -508,7 +508,11 @@ async function openPage(event, url, net) {
       // 'no-store', or Chrome's HTTP cache holds this request behind the first
       // one for the same address, for up to 20 s: at 30 s to the first byte it
       // left after 23 s, and the page was saved after 53 s (2026-12-25).
-      await Promise.any([save(page), save(read(fetch(url.pathname, { cache: 'no-store' })))]);
+      //
+      // When this request fails, the wait ends with it: the preload may never
+      // settle, and it must not hold the next build's worker back.
+      const again = save(read(fetch(url.pathname, { cache: 'no-store' })));
+      await Promise.race([again, save(page).catch(() => again)]);
     })().catch(() => {})]));
   }
   return (await opened).res;

@@ -21,6 +21,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
+import { availableParallelism, loadavg } from 'node:os';
 import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { weakNet } from './weak-net.mjs';
 
@@ -318,8 +319,8 @@ add('orders', 'two deploys, then a rollback', async (label, p) => {
   const at = Date.now();
   await p.open();
   t.ok(`${label}: back to deploy 1, its page is saved again`, await p.tab.until(`${HELD}.then((h) => h[${JSON.stringify(versionOf(1))}]?.at > ${at})`, 40000));
-  // The signal goes while deploy 1's worker still saves its other pages. Deploy 2's worker answers
-  // until that install ends, so either page is right, and it must be whole.
+  // The signal goes at once, most often while deploy 1's worker still saves its other pages. Deploy
+  // 2's worker answers until that install ends, so either page is right, and it must be whole.
   p.net.signal = 'never';
   const [saved, n] = await p.shown();
   t.ok(`${label}: with the signal lost during that install, a saved page opens`, saved && /^[12]$/.test(n), `${saved} ${n}`);
@@ -467,4 +468,6 @@ await Promise.all(Array.from({ length: 4 }, async () => {
 }));
 if (times.length) console.log(`\nFrom open to a usable player bar:\n  ${times.join('\n  ')}`);
 console.log(t.fails ? `\n${t.fails} of ${t.count} weak-start check(s) FAILED.` : `\nAll ${t.count} weak-start checks passed.`);
+// The times here are real ones: with a load of 37 on 6 processors a good network lost to the 3 s limit (2026-12-25).
+if (t.fails) console.log(`Load of this machine: ${loadavg()[0].toFixed(1)} on ${availableParallelism()} processors. Above that number, run it again on a quiet one.`);
 await exit(t.fails ? 1 : 0);

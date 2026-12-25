@@ -908,8 +908,9 @@ rejection. Measured on a production build, from the open to a usable player bar:
   next worker's activation. **The worker asks again at the limit and saves the answer
   that comes first**, its own or the navigation preload's. Its own, because WebKit drops
   the preload once a saved page has opened, and its promise never settles: nothing was
-  saved, and an update waited 60 s. The preload's, because Chrome keeps it. Test a change
-  here in Playwright's WebKit too.
+  saved, and an update waited 60 s. The preload's, because Chrome keeps it. When its
+  own request fails, the wait ends too, for the same WebKit reason. Test a change here in
+  Playwright's WebKit too.
 - **That second request needs `cache: 'no-store'`** (2026-12-25). Chrome's HTTP cache
   holds a request behind another one for the same address, for up to 20 s. At 10 s to the
   first byte it left after 12 s and the page was saved after 22 s; at 30 s, after 23 s and
