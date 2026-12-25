@@ -1,12 +1,13 @@
 'use client';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { ModalShell } from '@/components/modal-shell';
+import { useModalHistory } from '@/components/use-modal-history';
 import { useConfirm } from '@/components/confirm-dialog';
 import { StartChoice } from '@/components/community/start-choice';
 import { useApp } from '@/lib/store';
-import { SkipBackIcon, SkipForwardIcon } from '@/components/icons';
+import { ChevronDownIcon, SkipBackIcon, SkipForwardIcon } from '@/components/icons';
 import { centerInScrollBox, scrollBehavior } from '@/lib/format';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { ensureGuestKey, guestSigner, loadGuestKey } from '@/lib/community/guest-key';
@@ -26,12 +27,25 @@ import { ClipNostrLine } from './clip-nostr-line';
 import { useClipNostr } from './use-clip-nostr';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
+/** From here on the sheet has its two columns, and the transcript its own one. */
+const LG_QUERY = '(min-width: 1024px)';
+const subscribeLg = (cb: () => void) => {
+  const mq = window.matchMedia(LG_QUERY);
+  mq.addEventListener('change', cb);
+  return () => mq.removeEventListener('change', cb);
+};
+
 /**
  * "Make a clip" (docs/ui.md, "Clips"; the spec's sketch in
  * docs/superpowers/specs/2026-12-12-clips-design.md). Chad's model is Podverse's mobile
  * clipper: it opens at the time playing, and a TAP ON A TIME BOX SETS IT TO NOW ("you
  * don't have to type in the times which is really nice"), so the listener plays, taps
  * START, plays on, taps END. A tap on a transcript line offers SET START / SET END.
+ *
+ * Below `lg:` a transcript gives the sheet TWO VIEWS (Chad, 2026-12-24: "the transcript box
+ * is really small and it's hard to kinda scroll through"). It opens on the form, with a few
+ * lines under it; a tap or a swipe on those opens the transcript over the rest. The title,
+ * START, END and the player stay on the screen in both, and "‹ Back" is the way back.
  *
  * It drives the ONE media element `<Player>` owns (seek, skip, play/pause and the clip
  * preview through the store), never a second one: two elements would play over each other
@@ -90,6 +104,8 @@ export function ClipSheet({
   const [saved, setSaved] = useState<{ id: string; url: string; clip: StoredClip } | null>(null);
   const [choice, setChoice] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);
+  const [linesOpen, setLinesOpen] = useState(false);
+  const isLg = useSyncExternalStore(subscribeLg, () => window.matchMedia(LG_QUERY).matches, () => false);
   const [flash, setFlash] = useState<'start' | 'end' | null>(null);
   const [confirm, confirmElement] = useConfirm();
   const titleRef = useRef<HTMLInputElement>(null);
@@ -110,6 +126,12 @@ export function ClipSheet({
     : problems.some((p) => p !== 'end' && p !== 'too-short' && p !== 'title-empty') ? problems.filter((p) => p !== 'title-empty')
     : [];
   const titleMissing = tried && problems.includes('title-empty');
+
+  // The phone's transcript view. Its own history entry, so the phone's back button and the
+  // iPhone's swipe from the left edge go back to the form, not out of the sheet.
+  const linesView = !!cues?.length && !isLg && !saved && linesOpen;
+  const closeLines = () => { setLinesOpen(false); setPicked(null); };
+  useModalHistory(linesView, closeLines, true);
 
   // A preview started here holds the player at its end; closing the sheet lets go of it.
   useEffect(() => () => {
@@ -214,7 +236,7 @@ export function ClipSheet({
 
   return (
     <ModalShell
-      onClose={() => { void close(); }}
+      onClose={() => { if (linesView) closeLines(); else void close(); }}
       label="Make a clip"
       dismissable={!saving}
       clearsPlayer={false}
@@ -222,10 +244,14 @@ export function ClipSheet({
     >
       <div className="flex flex-col h-full min-h-0" data-clip-sheet>
         <header className="flex items-center justify-between gap-2 border-b border-bone/10 px-2 py-1">
-          <button type="button" className="btn-inline min-h-11 px-3" onClick={() => { void close(); }} disabled={saving} data-clip-cancel>
-            {saved ? 'Close' : 'Cancel'}
-          </button>
-          <h2 className="font-display text-lg">{saved ? 'Clip saved' : 'Make a clip'}</h2>
+          {linesView ? (
+            <button key="back" type="button" className="btn-inline min-h-11 px-3" onClick={closeLines} data-clip-lines-back>‹ Back</button>
+          ) : (
+            <button key="cancel" type="button" className="btn-inline min-h-11 px-3" onClick={() => { void close(); }} disabled={saving} data-clip-cancel>
+              {saved ? 'Close' : 'Cancel'}
+            </button>
+          )}
+          <h2 className="font-display text-lg">{saved ? 'Clip saved' : linesView ? 'Transcript' : 'Make a clip'}</h2>
           {saved ? (
             <button type="button" className="btn-inline min-h-11 px-3 text-bolt" onClick={onClose} data-clip-done>Done</button>
           ) : (
@@ -243,19 +269,20 @@ export function ClipSheet({
             )}
           </SavedView>
         ) : (
-          // Phone: one column (form, transcript, player). Desktop (lg:, Chad 2026-12-12: "does
+          // Phone: one column (form, transcript, player); with the transcript open, the form
+          // keeps the title and START / END only, and the lines take the room. Desktop (lg:, Chad 2026-12-12: "does
           // it need to be that narrow?"): the form and the player on the left, the transcript
           // the full height on the right. The grid places them; the DOM order stays the phone's.
           <div className={`flex-1 min-h-0 flex flex-col${lg('lg:grid lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] lg:grid-rows-[auto_auto_minmax(0,1fr)]')}`}>
-            <div className={`px-4 pt-3 pb-1 flex flex-col gap-3${lg('lg:col-start-1 lg:row-start-1 lg:pb-2')}`}>
-              <p className="text-xs text-muted truncate">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>
+            <div className={`px-4 flex flex-col ${linesView ? 'pt-2 gap-2' : 'pt-3 pb-1 gap-3'}${lg('lg:col-start-1 lg:row-start-1 lg:pb-2')}`}>
+              {!linesView && <p className="text-xs text-muted truncate">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>}
               <label className="flex flex-col gap-1">
                 <span className="sr-only">Clip title, required</span>
                 {/* Required (Chad, 2026-12-16): the placeholder says so before SAVE; SAVE
                     with none names it under the times and puts the focus here. */}
                 <input
                   ref={titleRef}
-                  className="input text-base"
+                  className="input text-base max-lg:min-h-11"
                   placeholder="Clip title (required)"
                   aria-required="true"
                   aria-invalid={titleMissing || undefined}
@@ -266,7 +293,7 @@ export function ClipSheet({
                   data-clip-title
                 />
               </label>
-              {identity ? (
+              {linesView ? null : identity ? (
                 <div className="flex flex-col gap-1">
                   <p className={`text-xs text-muted break-words${hideName ? ' line-through' : ''}`} data-clip-by>
                     Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
@@ -337,10 +364,13 @@ export function ClipSheet({
                   attr="end"
                 />
               </div>
-              <div className="flex flex-col gap-1">
-                <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
-                <p className="text-xs text-muted">Tap START or END to set it to the time playing now.</p>
-              </div>
+              {/* The transcript view has the length under the scrubber. */}
+              {!linesView && (
+                <div className="flex flex-col gap-1">
+                  <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
+                  <p className="text-xs text-muted">Tap START or END to set it to the time playing now.</p>
+                </div>
+              )}
               {shown.length > 0 && (
                 <ul className="text-sm text-bone" role="alert" data-clip-problems>
                   {[...new Set(shown.map(clipProblemLine))].map((l) => <li key={l}>{l}</li>)}
@@ -356,6 +386,8 @@ export function ClipSheet({
                 start={start}
                 end={end}
                 picked={picked}
+                view={isLg ? 'column' : linesView ? 'open' : 'peek'}
+                onOpen={(i) => { setLinesOpen(true); setPicked(i); }}
                 onPick={setPicked}
                 onSetStart={(i) => { setStartAt(Math.floor(cues[i].startTime)); setPicked(null); }}
                 onSetEnd={(i) => { setEndAt(Math.ceil(cueEnd(cues, i))); setPicked(null); }}
@@ -364,7 +396,7 @@ export function ClipSheet({
               <div className="flex-1 min-h-0" />
             )}
 
-            <footer className={`border-t border-bone/10 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]${lg('lg:col-start-1 lg:row-start-2 lg:border-t-0 lg:pt-1')}`}>
+            <footer className={`border-t border-bone/10 px-4 ${linesView ? 'pt-2 pb-2' : 'pt-3 pb-3'}${lg('lg:col-start-1 lg:row-start-2 lg:border-t-0 lg:pt-1')}`}>
               {knownDuration && (
                 <input
                   type="range"
@@ -380,12 +412,13 @@ export function ClipSheet({
               )}
               <div className="flex justify-between text-xs font-mono text-muted">
                 <span data-clip-now>{clipTimeLabel(positionSec)}</span>
+                {linesView && <span className="text-bone" data-clip-length>Length {clipTimeLabel(length)}</span>}
                 <span>{knownDuration ? clipTimeLabel(knownDuration) : ''}</span>
               </div>
               {/* One centred group in the player's own look (transport-controls.tsx): square
                   buttons, the skip icons for 10 and 30, the bone ▶. Spread edge to edge with
                   a round yellow ▶ it read as out of place (Chad, 2026-12-12). */}
-              <div className="flex items-center justify-center gap-2 mt-2">
+              <div className={`flex items-center justify-center gap-2 ${linesView ? 'mt-1' : 'mt-2'}`}>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(-10)} aria-label="Back 10 seconds"><SkipBackIcon seconds={10} className="w-5 h-5" /></button>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(-1)} aria-label="Back 1 second">−1</button>
                 <button type="button" className="btn !p-0 w-14 h-14 text-2xl mx-2" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'} data-clip-toggle>
@@ -450,130 +483,234 @@ function TimeBox({
   );
 }
 
+/** A finger that moved this far scrolls; less is a tap that shook. */
+const SCROLL_SLOP = 8;
+
+/**
+ * The episode's lines, in one of three views: `column` (from `lg:`, beside the form), `open`
+ * (the phone's transcript view) and `peek` (the few lines under the phone's form). The peek
+ * does not scroll: a tap on a line or a swipe opens the lines, so no finger has to work in a
+ * box two lines high (Chad, 2026-12-24). One component, so the search and the place in the
+ * list stay while the phone goes back and forth.
+ */
 function TranscriptPick({
-  cues, positionSec, start, end, picked, onPick, onSetStart, onSetEnd,
+  cues, positionSec, start, end, picked, view, onOpen, onPick, onSetStart, onSetEnd,
 }: {
   cues: TranscriptCue[];
   positionSec: number;
   start: number;
   end: number;
   picked: number | null;
+  view: 'column' | 'open' | 'peek';
+  onOpen: (picked: number | null) => void;
   onPick: (i: number | null) => void;
   onSetStart: (i: number) => void;
   onSetEnd: (i: number) => void;
 }) {
+  const peek = view === 'peek';
   const box = useRef<HTMLOListElement | null>(null);
+  const rowOf = (i: number) => box.current?.querySelector<HTMLElement>(`[data-clip-cue="${i}"]`)?.parentElement ?? null;
+  const centre = (i: number, behavior: ScrollBehavior) => {
+    const li = i >= 0 ? rowOf(i) : null;
+    if (box.current && li) centerInScrollBox(box.current, li, behavior);
+  };
   // Search (Chad, 2026-12-12): case-insensitive, on the cues already loaded, so it sends
   // nothing. A search shows only the matching lines; each keeps its index, so SET START /
-  // SET END and the clip highlight work on it as on the full list.
+  // SET END and the clip highlight work on it as on the full list. The peek has no search
+  // field, so it shows every line; the words typed are there again in the open view.
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
-  const q = query.trim().toLowerCase();
+  const q = peek ? '' : query.trim().toLowerCase();
   const rows = useMemo(() => {
     const all = cues.map((c, i) => ({ c, i }));
     return q ? all.filter(({ c }) => c.text.toLowerCase().includes(q) || (c.speaker?.toLowerCase().includes(q) ?? false)) : all;
   }, [cues, q]);
+  const startIdx = () => cues.findIndex((c, k) => cueEnd(cues, k) > start);
   // Clearing the search brings back the line that was picked (else the clip's start).
   const searched = useRef(false);
   useEffect(() => {
+    if (peek) return;
     if (q) { searched.current = true; return; }
     if (!searched.current) return;
     searched.current = false;
-    const ol = box.current;
-    if (!ol) return;
-    const i = picked ?? cues.findIndex((c, k) => cueEnd(cues, k) > start);
-    const li = ol.querySelector(`[data-clip-cue="${i}"]`)?.parentElement;
-    if (li) centerInScrollBox(ol, li, 'auto');
+    centre(picked ?? startIdx(), 'auto');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
-  // Opens with the clip's start in view.
-  useEffect(() => {
-    const ol = box.current;
-    if (!ol) return;
-    const i = cues.findIndex((c, k) => cueEnd(cues, k) > start);
-    const li = i >= 0 ? ol.querySelector(`[data-clip-cue="${i}"]`)?.parentElement : null;
-    if (li) centerInScrollBox(ol, li, 'auto');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
   // Rolls with playback (Chad, 2026-12-12: "I'd like the transcript to roll along with it so
   // you can kind of see if you have that part included or not"): the line playing now is kept
   // in the middle. It holds still while a search is on, while a line's SET START / SET END is
-  // open, and for 4 s after the listener's own scroll, so it never pulls a line from under a
-  // thumb. Only `box` scrolls (centerInScrollBox), never the sheet or the page.
+  // open, while a finger is on the list, and for 4 s after a touch or the wheel. A finger that
+  // SCROLLS the list stops the roll until its button is pressed: a person who looks for the
+  // clip's end reads for longer than 4 s, and a jump to the line playing took the place away
+  // from under the thumb (2026-12-24). Only `box` scrolls (centerInScrollBox), never the sheet
+  // or the page.
   const nowIdx = useMemo(
     () => cues.findIndex((c, k) => positionSec >= c.startTime && positionSec < cueEnd(cues, k)),
     [cues, positionSec],
   );
+  // Transcripts have pauses, and in one no line plays: the way back then goes to the line
+  // before the pause. On `nowIdx` alone the button came and went under the thumb.
+  const nearIdx = useMemo(
+    () => (nowIdx >= 0 ? nowIdx : Math.max(0, cues.findLastIndex((c) => c.startTime <= positionSec))),
+    [cues, nowIdx, positionSec],
+  );
+  const [follow, setFollow] = useState(true);
+  const touchY = useRef<number | null>(null);
   const heldUntil = useRef(0);
   const hold = () => { heldUntil.current = Date.now() + 4000; };
   useEffect(() => {
-    if (q || picked !== null || nowIdx < 0 || Date.now() < heldUntil.current) return;
-    const ol = box.current;
-    const li = ol?.querySelector(`[data-clip-cue="${nowIdx}"]`)?.parentElement;
-    if (ol && li) centerInScrollBox(ol, li, scrollBehavior());
+    if (q || picked !== null || (!follow && !peek) || touchY.current !== null || Date.now() < heldUntil.current) return;
+    centre(nowIdx, scrollBehavior());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nowIdx]);
+  // Opens with the clip's start in view. A change of view keeps the place: the line that was
+  // tapped, else where the finger left the open list, else the line playing now.
+  const place = useRef(0);
+  const shownAs = useRef<typeof view | null>(null);
+  useLayoutEffect(() => {
+    const first = shownAs.current === null;
+    const same = shownAs.current === view;
+    shownAs.current = view;
+    const ol = box.current;
+    if (!ol || same) return;
+    heldUntil.current = 0;
+    if (view === 'open' && picked === null && !q && !follow) ol.scrollTop = place.current;
+    else if (!q) centre(picked ?? (first ? startIdx() : nearIdx), 'auto');
+    // The control that was pressed is gone: the list takes the focus, so Escape and Tab
+    // still start inside the sheet. A list draws no ring.
+    if (!first && (!document.activeElement || document.activeElement === document.body)) ol.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+  // SET START / SET END open under the line that was tapped. The line stays under the finger
+  // (closing another line's buttons moves it: Safari has no scroll anchoring), and the
+  // buttons are in view also when it is the last line of the box.
+  const tapped = useRef<{ i: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const ol = box.current;
+    const was = tapped.current;
+    tapped.current = null;
+    const li = was && rowOf(was.i);
+    if (!ol || !was || !li) return;
+    ol.scrollTop += li.getBoundingClientRect().top - was.top;
+    const under = li.getBoundingClientRect().bottom - ol.getBoundingClientRect().bottom;
+    if (under > 0) ol.scrollTop += under;
+  }, [picked]);
+  const press = (i: number) => {
+    if (peek) { setQuery(''); onOpen(i); return; } // the words typed before could hide this line
+    const li = rowOf(i);
+    if (li) tapped.current = { i, top: li.getBoundingClientRect().top };
+    onPick(picked === i ? null : i);
+  };
   return (
-    <div className="flex-1 min-h-0 flex flex-col mt-2 border-t border-bone/10 lg:mt-0 lg:border-t-0 lg:border-l lg:col-start-2 lg:row-start-1 lg:row-span-3">
-      <p className="px-4 pt-3 text-[11px] uppercase tracking-widest text-muted">Transcript · tap a line</p>
-      {/* The search sits apart from the lines (Chad, 2026-12-12: it "looks like it's kind of
-          sitting right on top of the transcript"): space under it, and a rule above the list. */}
-      <div className="px-4 pt-2 pb-3 flex items-center gap-2">
-        <div className="relative flex-1">
-          {/* 16px text: iOS Safari zooms the page into a smaller field on focus. */}
-          {/* Not type="search": WebKit paints its own cancel control on one, beside the × below
-              (components/search-bar.tsx says the same). */}
-          <input
-            ref={searchRef}
-            type="text"
-            className={`input w-full min-h-11 text-base ${SEARCH_CLEAR_PAD}`}
-            placeholder="Search the transcript"
-            aria-label="Search the transcript"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); } }}
-            enterKeyHint="search"
-            data-clip-search
-          />
-          <SearchClear value={query} onClear={() => setQuery('')} inputRef={searchRef} label="Clear the search" />
+    <div
+      className={`flex-1 flex flex-col mt-2 border-t border-bone/10 lg:mt-0 lg:border-t-0 lg:border-l lg:col-start-2 lg:row-start-1 lg:row-span-3 ${peek ? 'min-h-24' : 'min-h-0'}`}
+      onTouchStart={peek ? (e) => { touchY.current = e.touches[0].clientY; } : undefined}
+      onTouchMove={peek ? (e) => {
+        if (touchY.current === null || Math.abs(e.touches[0].clientY - touchY.current) <= SCROLL_SLOP) return;
+        touchY.current = null;
+        onOpen(null);
+      } : undefined}
+      onTouchEnd={peek ? () => { touchY.current = null; } : undefined}
+      onTouchCancel={peek ? () => { touchY.current = null; } : undefined}
+      onWheel={peek ? () => onOpen(null) : undefined}
+    >
+      {view === 'column' && <p className="px-4 pt-3 text-[11px] uppercase tracking-widest text-muted">Transcript · tap a line</p>}
+      {peek ? (
+        <button
+          type="button"
+          className="flex items-center justify-between gap-2 px-4 min-h-11 shrink-0 text-left text-[11px] uppercase tracking-widest text-bone active:bg-bone/10"
+          onClick={() => onOpen(null)}
+          aria-expanded={false}
+          data-clip-lines-open
+        >
+          Transcript · tap a line
+          <ChevronDownIcon className="w-5 h-5 rotate-180" />
+        </button>
+      ) : (
+        /* The search sits apart from the lines (Chad, 2026-12-12: it "looks like it's kind of
+           sitting right on top of the transcript"): space under it, and a rule above the list. */
+        <div className={`px-4 pt-2 flex items-center gap-2 ${view === 'open' ? 'pb-2' : 'pb-3'}`}>
+          <div className="relative flex-1">
+            {/* 16px text: iOS Safari zooms the page into a smaller field on focus. */}
+            {/* Not type="search": WebKit paints its own cancel control on one, beside the × below
+                (components/search-bar.tsx says the same). */}
+            <input
+              ref={searchRef}
+              type="text"
+              className={`input w-full min-h-11 text-base ${SEARCH_CLEAR_PAD}`}
+              placeholder="Search the transcript"
+              aria-label="Search the transcript"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); }
+                // The phone keyboard's own Search key puts it away: the results are here already.
+                if (e.key === 'Enter' && view === 'open') e.currentTarget.blur();
+              }}
+              enterKeyHint="search"
+              data-clip-search
+            />
+            <SearchClear value={query} onClear={() => setQuery('')} inputRef={searchRef} label="Clear the search" />
+          </div>
+          {q && <span className="text-xs text-muted tabular-nums shrink-0" aria-live="polite" data-clip-search-count>{rows.length} {rows.length === 1 ? 'line' : 'lines'}</span>}
         </div>
-        {q && <span className="text-xs text-muted tabular-nums shrink-0" aria-live="polite" data-clip-search-count>{rows.length} {rows.length === 1 ? 'line' : 'lines'}</span>}
+      )}
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <ol
+          ref={box}
+          tabIndex={-1}
+          className={`flex-1 min-h-0 overscroll-contain [overflow-anchor:none] outline-none px-2 pt-2 pb-2 border-t border-bone/10 ${peek ? 'overflow-hidden' : 'overflow-y-auto'}`}
+          onTouchStart={peek ? undefined : (e) => { touchY.current = e.touches[0].clientY; hold(); }}
+          onTouchMove={peek ? undefined : (e) => {
+            if (touchY.current !== null && Math.abs(e.touches[0].clientY - touchY.current) > SCROLL_SLOP) setFollow(false);
+          }}
+          onTouchEnd={peek ? undefined : () => { touchY.current = null; hold(); }}
+          onTouchCancel={peek ? undefined : () => { touchY.current = null; hold(); }}
+          onWheel={peek ? undefined : hold}
+          onPointerDown={peek ? undefined : hold}
+          onScroll={view === 'open' ? (e) => { if (!q) place.current = e.currentTarget.scrollTop; } : undefined}
+          data-clip-transcript
+        >
+          {q && rows.length === 0 && <li className="px-2 py-3 text-sm text-muted">No line says “{query.trim()}”.</li>}
+          {rows.map(({ c, i }) => {
+            const e = cueEnd(cues, i);
+            const inClip = e > start && c.startTime < end;
+            const now = i === nowIdx;
+            return (
+              <li key={i} className={`border-l-2 ${inClip ? 'border-bolt bg-bolt/10' : 'border-transparent'}`} data-clip-in={inClip ? '' : undefined}>
+                <button
+                  type="button"
+                  className={`w-full text-left px-2 py-2 min-h-11 lg:min-h-0 lg:py-1.5 text-sm leading-snug ${now ? 'text-bolt' : 'text-bone/90'}`}
+                  onClick={() => press(i)}
+                  aria-expanded={picked === i}
+                  data-clip-cue={i}
+                >
+                  <span className="font-mono text-xs text-muted mr-2" data-clip-cue-time>{clipTimeLabel(c.startTime)}</span>
+                  {c.text}
+                </button>
+                {picked === i && !peek && (
+                  <div className="flex gap-2 px-2 pb-2">
+                    <button type="button" className="btn-ghost btn-compact min-h-11" onClick={() => onSetStart(i)} data-clip-cue-start>SET START</button>
+                    <button type="button" className="btn-ghost btn-compact min-h-11" onClick={() => onSetEnd(i)} data-clip-cue-end>SET END</button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+        {/* The way back to the line playing, only after a finger scrolled away from it. */}
+        {!peek && !follow && !q && picked === null && (
+          <button
+            type="button"
+            className="btn-ghost bg-ink absolute bottom-2 right-3 min-h-11 !px-3 normal-case"
+            onClick={() => { heldUntil.current = 0; setFollow(true); centre(nearIdx, scrollBehavior()); }}
+            aria-label={`Now ${clipTimeLabel(cues[nearIdx].startTime)}: back to the line playing`}
+            data-clip-follow
+          >
+            Now {clipTimeLabel(cues[nearIdx].startTime)}
+          </button>
+        )}
       </div>
-      <ol
-        ref={box}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pt-2 pb-2 border-t border-bone/10"
-        onTouchStart={hold}
-        onWheel={hold}
-        onPointerDown={hold}
-        data-clip-transcript
-      >
-        {q && rows.length === 0 && <li className="px-2 py-3 text-sm text-muted">No line says “{query.trim()}”.</li>}
-        {rows.map(({ c, i }) => {
-          const e = cueEnd(cues, i);
-          const inClip = e > start && c.startTime < end;
-          const now = i === nowIdx;
-          return (
-            <li key={i} className={`border-l-2 ${inClip ? 'border-bolt bg-bolt/10' : 'border-transparent'}`} data-clip-in={inClip ? '' : undefined}>
-              <button
-                type="button"
-                className={`w-full text-left px-2 py-2 min-h-11 lg:min-h-0 lg:py-1.5 text-sm leading-snug ${now ? 'text-bolt' : 'text-bone/90'}`}
-                onClick={() => onPick(picked === i ? null : i)}
-                aria-expanded={picked === i}
-                data-clip-cue={i}
-              >
-                <span className="font-mono text-xs text-muted mr-2" data-clip-cue-time>{clipTimeLabel(c.startTime)}</span>
-                {c.text}
-              </button>
-              {picked === i && (
-                <div className="flex gap-2 px-2 pb-2">
-                  <button type="button" className="btn-ghost btn-compact min-h-11" onClick={() => onSetStart(i)} data-clip-cue-start>SET START</button>
-                  <button type="button" className="btn-ghost btn-compact min-h-11" onClick={() => onSetEnd(i)} data-clip-cue-end>SET END</button>
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ol>
     </div>
   );
 }
