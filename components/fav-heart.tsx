@@ -372,8 +372,8 @@ function DeviceFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size:
 }
 
 /**
- * ♡ ARTIST — follow the album's artist (its publisher feed) for NEW MUSIC on
- * /favorites. **A Boost Me Bitch follow, on this device only — never a
+ * ♡ ARTIST — follow the album's artist (its publisher feed) for Music ›
+ * Following. **A Boost Me Bitch follow, on this device only — never a
  * favorite** (the owner's choice, 2026-11-15, until cross-app artist
  * favorites are decided): it writes `bmb:artists:<npub>` and nothing reaches
  * Nostr, so an artist feed Podcast Index does not hold (every Wavlake artist,
@@ -384,7 +384,7 @@ function DeviceFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size:
  * Same chip as `<FavHeart>` (`heartClasses`, the fixed glyph box), so the
  * album page's two hearts look alike; the title and label say where it goes.
  * An artist already in the reader's FAVORITES (a publisher feed hearted from
- * search) is shown as a stamp instead: NEW MUSIC already follows it, and this
+ * search) is shown as a stamp instead: Music › Following has it already, and this
  * chip must not remove a shared favorite.
  */
 export function ArtistFollowChip({
@@ -409,7 +409,7 @@ export function ArtistFollowChip({
 
   if (inFavorites) {
     return (
-      <span className="stamp text-nostr border-nostr/60" title={`${who} is in your favorites. NEW MUSIC follows it.`}>
+      <span className="stamp text-nostr border-nostr/60" title={`${who} is in your favorites. Music › Following shows the new albums.`}>
         ♥ ARTIST IN FAVORITES
       </span>
     );
@@ -427,8 +427,8 @@ export function ArtistFollowChip({
         aria-label={following ? `Stop following ${who}` : `Follow ${who} for new music`}
         title={
           following
-            ? 'Stop following. New albums from this artist show under NEW MUSIC on Favorites.'
-            : `Follow for NEW MUSIC on Favorites. Kept in ${BRAND.displayName} on this device; not added to your shared favorites.`
+            ? 'Stop following. New albums from this artist show on Music › Following.'
+            : `Follow for new albums on Music › Following. Kept in ${BRAND.displayName} on this device; not added to your shared favorites.`
         }
         className={heartClasses(following, 'sm')}
       >

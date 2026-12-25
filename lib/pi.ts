@@ -190,6 +190,7 @@ function buildPodcast(f: any): Podcast {
     itunesId: typeof f.itunesId === 'number' ? f.itunesId : undefined,
     title: f.title,
     author: f.author,
+    episodeCount: typeof f.episodeCount === 'number' && f.episodeCount > 0 ? f.episodeCount : undefined,
     description: f.description,
     // `|| undefined` on the tail, not just between the two: PI returns "" for
     // an absent field rather than omitting it, so without this `image` is `""`

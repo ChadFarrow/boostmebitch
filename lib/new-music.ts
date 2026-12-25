@@ -11,7 +11,7 @@
  *
  * The flow, and which half lives where:
  *
- * 1. `<FavoritesNewMusic>` reads each favorited publisher feed through
+ * 1. The check pass (lib/new-music-check.ts) reads each favorited publisher feed through
  *    `/api/publisher` (the route the playlists page and the publisher view
  *    already use), which answers with the albums it lists, resolved.
  * 2. `splitListing` (here) drops the playlists from that list. A feed that
@@ -88,6 +88,66 @@ export function newMusicArtists(
   return out;
 }
 
+/**
+ * What an artist's own feed says about the artist: the name and the picture
+ * Music › Following draws. `/api/publisher` sends both; the check pass stores
+ * them (`bmb:artist_faces`), so a page opens with no request for them.
+ *
+ * `at` with neither is a feed that was READ or asked and states nothing: it is
+ * kept, so the page does not ask again at each open.
+ */
+export interface ArtistFace {
+  title?: string;
+  image?: string;
+  /** The cover of the artist's newest album this device knows, for an artist
+   *  whose feed states no picture (or one that does not load). */
+  cover?: string;
+  /** Unix ms of the last answer. */
+  at: number;
+}
+
+/**
+ * The cover that stands for an artist with no picture: the newest album by the
+ * dates the pass has, else the newest row already stored for the artist, else
+ * the first album listed that has a cover. Never a guess at the artist.
+ */
+export function coverForArtist(
+  albums: readonly NewMusicAlbum[],
+  dates: Readonly<Record<number, number>>,
+  rows: readonly Pick<NewMusicRow, 'album'>[],
+): string | undefined {
+  const art = (a: NewMusicAlbum) => a.image || a.artwork || undefined;
+  let best: string | undefined;
+  let bestDate = 0;
+  for (const a of albums) {
+    const d = a.id > 0 ? dates[a.id] ?? 0 : 0;
+    const src = art(a);
+    if (src && d > bestDate) { best = src; bestDate = d; }
+  }
+  if (best) return best;
+  for (const r of rows) { const src = art(r.album); if (src) return src; }
+  for (const a of albums) { const src = art(a); if (src) return src; }
+  return undefined;
+}
+
+/**
+ * The artist row at the top of Music › Following: the artists with something
+ * new since the last visit first, the newest of them first, then the others
+ * A to Z. `freshAt` is unix seconds of each artist's newest NEW album, by guid.
+ */
+export function artistStrip<A extends { podcastGuid: string; name: string }>(
+  artists: readonly A[],
+  freshAt: ReadonlyMap<string, number>,
+): (A & { fresh: boolean })[] {
+  return artists
+    .map((a) => ({ ...a, fresh: freshAt.has(a.podcastGuid) }))
+    .sort((a, b) => {
+      if (a.fresh !== b.fresh) return a.fresh ? -1 : 1;
+      const d = a.fresh ? freshAt.get(b.podcastGuid)! - freshAt.get(a.podcastGuid)! : 0;
+      return d || a.name.localeCompare(b.name);
+    });
+}
+
 /** The fields of an album this section reads. A `Podcast` satisfies it. */
 export interface NewMusicAlbum {
   /** Podcast Index feed id; 0 when PI does not hold the feed (yet). */
@@ -99,6 +159,8 @@ export interface NewMusicAlbum {
   image?: string;
   artwork?: string;
   medium?: string;
+  /** Tracks in the album, when Podcast Index counted them. */
+  episodeCount?: number;
 }
 
 export interface NewMusicRow {
@@ -235,6 +297,17 @@ export function countNewMusicRows(
 }
 
 /**
+ * Whether something dated `sec` (unix seconds) is still on Music › Following.
+ * A row leaves the page 90 days after its date (`NEW_MUSIC_WINDOW_SECS`): the
+ * page has no CLEAR, so age is what empties it. The page and the dock's number
+ * read this one rule, or the number counts a row nobody can see. No date is
+ * not old.
+ */
+export function inNewWindow(sec: number | undefined, nowMs: number): boolean {
+  return sec === undefined || !(sec > 0) || sec >= Math.floor(nowMs / 1000) - NEW_MUSIC_WINDOW_SECS;
+}
+
+/**
  * The `rowKey` of each NEW MUSIC row the list paints — the rows
  * `countNewMusicRows` counts, by the same rule. The New tab's number counts the
  * ones New has not shown yet (`unseenNewCount`, lib/tabs.ts). Pinned by
@@ -243,10 +316,22 @@ export function countNewMusicRows(
 export function paintedNewMusicKeys(
   record: Pick<NewMusicRecord, 'rows' | 'dismissed' | 'makers'>,
   publishers: readonly Pick<NewMusicArtist, 'podcastGuid'>[],
+  nowMs?: number,
 ): string[] {
+  return paintedNewMusicRows(record, publishers, nowMs).map(rowKey);
+}
+
+/** The rows themselves, by the same rule. With `nowMs`, a row past the 90-day
+ *  window is out (`inNewWindow`): both callers in the app pass it. */
+export function paintedNewMusicRows(
+  record: Pick<NewMusicRecord, 'rows' | 'dismissed' | 'makers'>,
+  publishers: readonly Pick<NewMusicArtist, 'podcastGuid'>[],
+  nowMs?: number,
+): NewMusicRow[] {
   const artists = askableArtistGuids(publishers, record.makers);
   const gone = new Set(record.dismissed ?? []);
-  return (record.rows ?? []).filter((r) => artists.has(r.publisherGuid)).map(rowKey).filter((k) => !gone.has(k));
+  return (record.rows ?? []).filter((r) =>
+    artists.has(r.publisherGuid) && !gone.has(rowKey(r)) && (nowMs === undefined || inNewWindow(rowTime(r), nowMs)));
 }
 
 /** Keep the newest `n`, a repeat moving to its latest position. */
@@ -395,8 +480,25 @@ export function selectNewMusic(input: SelectInput): Pick<NewMusicRow, 'album' | 
 }
 
 /** Seconds to order a row by: its date, else when it was found. */
-function sortTime(r: NewMusicRow): number {
+export function rowTime(r: Pick<NewMusicRow, 'date' | 'foundAt'>): number {
   return r.date ?? Math.floor(r.foundAt / 1000);
+}
+
+/**
+ * The stored rows with the track count the listing now gives. A row stored
+ * before counts were kept has none, and the stored row wins a merge, so
+ * without this it would never get one. ONLY the count: a guid or an address
+ * filled in here would change the row's key, and with it the marks that say
+ * the reader has seen it (`rowKey`).
+ */
+export function withTrackCounts(rows: readonly NewMusicRow[], albums: readonly NewMusicAlbum[]): NewMusicRow[] {
+  const byKey = new Map<string, number>();
+  for (const a of albums) if (a.episodeCount) for (const k of albumKeys(a)) byKey.set(k, a.episodeCount);
+  if (!byKey.size) return [...rows];
+  return rows.map((r) => {
+    const n = albumKeys(r.album).map((k) => byKey.get(k)).find((v) => v !== undefined);
+    return n === undefined || n === r.album.episodeCount ? r : { ...r, album: { ...r.album, episodeCount: n } };
+  });
 }
 
 /**
@@ -421,7 +523,7 @@ export function mergeNewMusicRows(
     for (const k of ks) taken.add(k);
     out.push(r);
   }
-  out.sort((a, b) => sortTime(b) - sortTime(a));
+  out.sort((a, b) => rowTime(b) - rowTime(a));
   return out.slice(0, NEW_MUSIC_CAP);
 }
 
