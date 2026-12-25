@@ -3,18 +3,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { fmtLiveTime } from '@/lib/format';
+import { orderStations } from '@/lib/live-stations';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import {
   hasValueRecipients, isMusicMedium, isPlaylistMedium, liveShowToEpisode,
-  favoritesFirst, liveShowToPodcast, mergeUpcomingSeen, payableValue, showShareUrl,
+  favoriteShowTest, favoritesFirst, liveShowToPodcast, mergeUpcomingSeen, payableValue, showShareUrl,
 } from '@/lib/util';
 import type { LiveShow } from '@/lib/types';
 import { AppHeader } from '@/components/app-header';
 import { CopyLinkButton } from '@/components/copy-link-button';
 import { FavHeart } from '@/components/fav-heart';
 import { LiveBadge } from '@/components/live-badge';
-import { LiveCard, LIVE_ACTION, LIVE_GRID, LIVE_PLAY } from '@/components/live-card';
+import { LiveCard, LiveTabCount, LIVE_ACTION, LIVE_GRID, LIVE_PLAY, LIVE_TAB, LIVE_TABS } from '@/components/live-card';
 
 /**
  * `/live` — everything on air, from both of this app's live sources.
@@ -322,10 +323,14 @@ export function LivePage() {
       // row — gets its upcoming list REPLACED, including with nothing. An
       // append here added a roster show again on every poll (3, 6, 9 on
       // production, 2026-11-14). See `mergeUpcomingSeen`.
-      setUpcomingSeen((prev) => mergeUpcomingSeen(prev, askedIds, json.items));
+      // An entry of Chad's list (no guid) is left out: its feed did not say that row, so it
+      // neither replaces the feed's schedule nor pins the feed below. A feed's own station
+      // that stands in an entry's place (`ownRank` and a guid) counts.
+      const said = json.items.filter((s) => s.ownRank === undefined || !!s.guid);
+      setUpcomingSeen((prev) => mergeUpcomingSeen(prev, askedIds, said));
       // Re-pin from what this response said about the feeds it was asked.
       const liveNow = new Set(
-        json.items.filter((s) => s.liveStatus === 'live').map((s) => String(s.feedId)),
+        said.filter((s) => s.liveStatus === 'live').map((s) => String(s.feedId)),
       );
       for (const id of askedIds) {
         if (liveNow.has(String(id))) liveFavRef.current.add(String(id));
@@ -376,8 +381,10 @@ export function LivePage() {
   const onAir = favoritesFirst(
     items.filter((s) => s.liveStatus === 'live' && !s.alwaysOn), favGuids, favIds,
   );
-  const stations = favoritesFirst(
-    items.filter((s) => s.liveStatus === 'live' && s.alwaysOn), favGuids, favIds,
+  // The 24/7 tab has its own order (`orderStations`): Chad's pinned entry, the visitor's
+  // favorites, the rest of his list, then the newest start first.
+  const stations = orderStations(
+    items.filter((s) => s.liveStatus === 'live' && s.alwaysOn), favoriteShowTest(favGuids, favIds),
   );
   const upcoming = favoritesFirst(
     Object.values(upcomingSeen)
@@ -495,7 +502,7 @@ export function LivePage() {
                 on a visible tab says the same thing in less space. 24/7 is a
                 subdivision of live, not a state, so — as on the Nostr strip —
                 it appears only when a station is in it. */}
-            <div className="inline-flex gap-1">
+            <div className={LIVE_TABS}>
               {RSS_TABS.filter((t) => t.key !== 'radio' || stations.length > 0).map((t) => {
                 const on = rssActive === t.key;
                 const count =
@@ -506,13 +513,10 @@ export function LivePage() {
                     type="button"
                     onClick={() => setRssTab(t.key)}
                     aria-pressed={on}
-                    className={`btn-ghost hit-44 !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
+                    className={`${LIVE_TAB} ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
                   >
                     <span aria-hidden className="mr-1">{t.icon}</span>
-                    {/* The count at the chip's own colour, never faded: it is what the
-                        chip is for ("how many are live?"), and at 60% it
-                        measured 2.6:1 (UI review, 2026-12-08). */}
-                    {t.label} <span>{count}</span>
+                    {t.label}<LiveTabCount tab={t.key} count={count} of="show" />
                   </button>
                 );
               })}
@@ -548,7 +552,7 @@ export function LivePage() {
               hasData={!!data}
               // Never shown: the tab exists only while a station is in it.
               emptyLine={null}
-              caption="Stations that broadcast around the clock. Each one's live item runs for a day or more."
+              caption="Stations that broadcast around the clock. Some play recorded shows between live ones."
             />
           ) : (
             <ShowGroup
@@ -653,6 +657,7 @@ function ShowGroup({
             // Keyed by guid where the publisher gave one, because the id a row
             // carries can legitimately change between polls: a verified row is
             // the RSS item, an unverified one is Podcast Index's record.
+            // An entry of Chad's own list has no guid, so its feed id and name.
             <ShowCard key={s.guid ?? `${s.feedId}:${s.title}`} show={s} />
           ))}
         </div>
@@ -675,7 +680,12 @@ function ShowCard({ show }: { show: LiveShow }) {
   const podcast = liveShowToPodcast(show);
   const pending = show.liveStatus === 'pending';
   const playable = !pending && !!show.enclosureUrl;
-  const isCurrent = !!current && current.episode.guid === show.guid && !!show.guid;
+  // A station of Chad's own list has no guid: its stream address is its name.
+  const isCurrent = !!current && (show.guid
+    ? current.episode.guid === show.guid
+    : !!show.alwaysOn && !current.episode.guid && current.episode.enclosureUrl === show.enclosureUrl);
+  // A station with no feed has no show page to open.
+  const hasShow = show.feedId > 0;
 
   // `payableValue` rather than `episode.value ?? podcast.value`: one expression
   // decides who a boost pays, everywhere. It falls through to the feed's own
@@ -717,7 +727,7 @@ function ShowCard({ show }: { show: LiveShow }) {
   function playAndOpen() {
     if (!playable) return;
     play(episode, podcast);
-    openShow();
+    if (hasShow) openShow();
   }
 
   return (
@@ -744,14 +754,18 @@ function ShowCard({ show }: { show: LiveShow }) {
       heading={
         /* The SHOW is the primary line. On a directory the reader is scanning
            for the show; on the show's own page the episode is the subject. */
-        <button
-          type="button"
-          onClick={openShow}
-          className="block text-left w-full truncate font-medium hover:text-bolt transition"
-          title={`Open ${show.feedTitle ?? show.title}`}
-        >
-          {show.feedTitle ?? show.title}
-        </button>
+        hasShow ? (
+          <button
+            type="button"
+            onClick={openShow}
+            className="block text-left w-full truncate font-medium hover:text-bolt transition"
+            title={`Open ${show.feedTitle ?? show.title}`}
+          >
+            {show.feedTitle ?? show.title}
+          </button>
+        ) : (
+          <p className="truncate font-medium" title={show.title}>{show.title}</p>
+        )
       }
       sub={
         show.feedTitle && show.title !== show.feedTitle ? (
@@ -759,7 +773,8 @@ function ShowCard({ show }: { show: LiveShow }) {
         ) : undefined
       }
       meta={
-        show.liveStartTime != null ? (
+        // Not on a station: "started" months ago reads as broken (Chad, 2026-12-22).
+        show.liveStartTime != null && !show.alwaysOn ? (
           <p className={`text-xs font-mono ${pending ? 'text-bolt' : 'text-nostr'}`}>
             {pending ? 'starts' : 'started'} {fmtLiveTime(show.liveStartTime)}
           </p>

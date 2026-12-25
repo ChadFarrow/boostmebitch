@@ -25,7 +25,7 @@ export default function StreamPage() {
   const params = useParams();
   const router = useRouter();
   const naddr = Array.isArray(params.naddr) ? params.naddr[0] : (params.naddr ?? '');
-  const play = useApp((s) => s.play);
+  const playFromLink = useApp((s) => s.playFromLink);
   const setPlayerExpanded = useApp((s) => s.setPlayerExpanded);
   const playerExpanded = useApp((s) => s.playerExpanded);
 
@@ -83,7 +83,7 @@ export default function StreamPage() {
       const host = streamHostPubkey(stream);
       setBy({ host, publisher: stream.pubkey });
       if (useApp.getState().isMuted(host) || useApp.getState().isMuted(stream.pubkey)) return;
-      play(streamToEpisode(stream, null), streamToPodcast(stream, null));
+      playFromLink(streamToEpisode(stream, null), streamToPodcast(stream, null));
       setPlayerExpanded(true);
       setStatus('open');
       // The two reads are INDEPENDENT and must not be awaited together. The
@@ -95,19 +95,19 @@ export default function StreamPage() {
       const [profile, v4v] = await Promise.all([
         fetchProfile(stream.pubkey).catch(() => null).then((p) => {
           if (!cancelled && useApp.getState().current?.episode.guid === stream.id) {
-            play(streamToEpisode(stream, null), streamToPodcast(stream, p));
+            playFromLink(streamToEpisode(stream, null), streamToPodcast(stream, p));
           }
           return p;
         }),
         resolveStreamV4VRetrying(stream, { cancelled: () => cancelled }),
       ]);
       if (!cancelled && useApp.getState().current?.episode.guid === stream.id) {
-        play(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
+        playFromLink(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
       }
     })();
     return () => { cancelled = true; };
     // `blocked`: UNMUTE runs the read again, and a block stops one still running.
-  }, [naddr, blocked, play, setPlayerExpanded]);
+  }, [naddr, blocked, playFromLink, setPlayerExpanded]);
 
   // When the user collapses the fullscreen player (← back / ✕), leave this
   // standalone page and go home — the stream keeps playing in the mini-bar

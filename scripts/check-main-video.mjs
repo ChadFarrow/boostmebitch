@@ -17,12 +17,14 @@
 //   4. `episodeSound`: the file such an item plays and downloads as SOUND, its audio
 //      alternate when it has one (Homegrown Hits 164, Chad, 2026-12-24: "I'm not getting any
 //      audio playback on this"), and `episodeIsGone`. With the feed parser that reads them.
-//   5. By source: the store asks ONE function for the start value at every place that sets
+//   5. `SlowPicture` (lib/slow-video.ts): when a video is too slow for the connection.
+//   6. By source: the store asks ONE function for the start value at every place that sets
 //      `current`, and nobody outside lib/util.ts asks `pickVideoAlternate`.
 import { readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { checker } from './cdp.mjs';
 import * as util from '../lib/util.ts';
+import { SLOW_STOPS, SLOW_WAIT_MS, SlowPicture } from '../lib/slow-video.ts';
 import { findBlocks, findTags, readAttr } from '../lib/feed-xml.ts';
 import { isVideoEnclosure } from '../lib/downloads/download-rules.ts';
 
@@ -61,6 +63,13 @@ for (const [url, type, want, why] of FILES) {
   t.equal('  …and lib/downloads agrees', isVideoEnclosure(url, type), want);
 }
 
+console.log('\n   a page of YouTube is no video file, whatever its type says');
+const YT = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+for (const url of [YT, 'https://youtube.com/watch?v=a', 'https://m.youtube.com/watch?v=a', 'https://music.youtube.com/watch?v=a', 'https://youtu.be/a',
+  'https://www.youtube-nocookie.com/embed/a', 'http://YouTube.com/a.mp4', 'https://youtu.be./a']) t.equal(url, isVideoFile(url, 'video/mp4'), false);
+for (const url of ['https://notyoutube.com/a.mp4', 'https://youtube.com.media.example/a.mp4', 'https://media.example/youtube.com/a.mp4', 'https://media.example/a.mp4?from=youtu.be'])
+  t.equal(`${url}: a video still`, isVideoFile(url, 'video/mp4'), true);
+
 console.log('\n2. The video of an episode');
 const alt = { type: 'video/mp4', source: 'https://media.example/extra.mp4', height: 720 };
 const ep = (o) => ({ enclosureUrl: MP3, enclosureType: 'audio/mpeg', ...o });
@@ -71,6 +80,13 @@ t.equal('…also with an empty list of extras', episodeVideo(ep({ enclosureUrl: 
 t.equal('…and with only an extra AUDIO file', episodeVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4', alternateEnclosures: [{ type: 'audio/mpeg', source: MP3 }] }))?.source, MP4);
 t.equal('an extra video goes before the main one', episodeVideo(ep({ enclosureUrl: MP4, enclosureType: 'video/mp4', alternateEnclosures: [alt] })), alt);
 const HLS = 'https://media.example/live.m3u8';
+const yt = (o) => ({ type: 'video/mp4', source: YT, ...o });
+t.equal('only a YouTube page: no video', episodeVideo(ep({ alternateEnclosures: [yt()] })), undefined);
+t.equal('…also when its type says HLS', episodeVideo(ep({ alternateEnclosures: [yt({ type: 'application/x-mpegURL' })] })), undefined);
+t.equal('a YouTube page marked default beside a real file: the file', episodeVideo(ep({ alternateEnclosures: [yt({ default: true, height: 2160 }), alt] })), alt);
+t.equal('a main file that is a YouTube page is no video', [mainFileIsVideo(ep({ enclosureUrl: YT, enclosureType: 'video/mp4' })), episodeVideo(ep({ enclosureUrl: YT, enclosureType: 'video/mp4' }))], [false, undefined]);
+t.equal('…and with a real extra video, that one', episodeVideo(ep({ enclosureUrl: YT, enclosureType: 'video/mp4', alternateEnclosures: [alt] })), alt);
+t.equal('…and with an audio file beside it, that is its sound', episodeSound(ep({ enclosureUrl: YT, enclosureType: 'video/mp4', alternateEnclosures: [{ type: 'audio/mpeg', source: MP3 }] }), undefined, () => true).source, MP3);
 t.equal('an HLS stream keeps its own path', episodeVideo(ep({ enclosureUrl: HLS, enclosureType: 'video/mp4' })), undefined);
 t.equal('an HLS stream with an HLS type too', episodeVideo(ep({ enclosureUrl: HLS, enclosureType: 'application/x-mpegURL' })), undefined);
 for (const liveStatus of ['live', 'pending']) {
@@ -142,10 +158,40 @@ t.equal('a feed cannot make the list long', parse(block('type="audio/mpeg"', `ur
 t.equal('a length below 0 is no length', parse(block('type="audio/mpeg" length="-5"', `uri="${MP3}"`))[0].length, undefined);
 t.equal('rel is read', parse(block('type="audio/mpeg" rel="Behind the Scenes"', `uri="${MP3}"`))[0].rel, 'Behind the Scenes');
 
-console.log('\n5. One rule, by source');
+console.log('\n5. A video that is too slow');
+/** Plays a script of [seconds, state] and answers when the rule spoke: `<why> at <s>`, or null. */
+const slow = (...script) => {
+  const p = new SlowPicture();
+  let now = 1_000_000, clock = 0;
+  for (const [sec, state] of script) for (let i = 0; i < sec * 2; i++) {
+    now += 500;
+    if (state === 'plays') clock += 0.5;
+    if (state === 'jump') clock += 60;
+    const why = p.tick({ ms: 500, nowMs: now, clock, ready: state === 'plays' || state === 'paused' ? 4 : 1, seeking: state === 'jump' || state === 'lands' });
+    if (why) return `${why} at ${(now - 1_000_000) / 1000}`;
+  }
+  return null;
+};
+const again = (n, ...s) => Array.from({ length: n }, () => s).flat();
+t.equal('the limits', [SLOW_WAIT_MS, SLOW_STOPS], [8000, 3]);
+t.equal('no first frame: 8 s', slow([20, 'waits']), 'wait at 8');
+t.equal('a start in 7.2 s that then plays (7 Mbit/s)', slow([7, 'waits'], [300, 'plays']), null);
+t.equal('one short stop', slow([2, 'waits'], [30, 'plays'], [2, 'waits'], [300, 'plays']), null);
+t.equal('two in a minute', slow([20, 'plays'], [1, 'waits'], [20, 'plays'], [1, 'waits'], [120, 'plays']), null);
+t.equal('three in a minute', slow([20, 'plays'], [1, 'waits'], [15, 'plays'], [1, 'waits'], [15, 'plays'], [1, 'waits']), 'stops at 52.5');
+t.equal('one every 40 s, for ten minutes', slow([20, 'plays'], ...again(15, [1, 'waits'], [40, 'plays'])), null);
+t.equal('one long stop: 8 s', slow([20, 'plays'], [30, 'waits']), 'wait at 28');
+t.equal('a picture that plays without sound is not slow', slow([600, 'plays']), null);
+t.equal('an element that is ready and stands still waits for no data', slow([60, 'paused']), null);
+t.equal('jumps of the listener do not add up', slow([5, 'plays'], ...again(6, [0.5, 'jump'], [4, 'lands'], [3, 'plays'])), null);
+t.equal('…but one that never lands does', slow([5, 'plays'], [0.5, 'jump'], [20, 'lands']), 'wait at 13');
+t.equal('the jump to the saved place, before anything played, is part of the start', slow([5, 'waits'], [0.5, 'jump'], [20, 'lands']), 'wait at 8');
+
+console.log('\n6. One rule, by source');
 const store = readFileSync('lib/store.ts', 'utf8');
 const literal = store.split('\n').filter((l) => /videoMode:\s*(true|false)/.test(l));
-t.equal('the store writes a literal videoMode once: with nothing in the player', literal.length, 1);
+t.equal('the store never turns the picture on by itself', literal.filter((l) => /true/.test(l)), []);
+t.equal('…and turns it off in four places: nothing in the player, too slow, no sound here, data saver', literal.length, 4);
 // Each object that puts an ITEM in `current` (not a spread of the one there) is cut out at
 // its own closing brace, and must hold a start value of its own.
 const sites = [...store.matchAll(/^( +)current: \{ episode(?!: Episode).*$/gm)].map((m) => {
