@@ -472,9 +472,9 @@ async function sound(label) {
 /** Open an item whose main file is a video, and let it play on the <video> from 1:00: what an
  *  <audio> holds of the start of its file is no help there. */
 const FROM = 60;
-async function openPicture(guid) {
+async function openPicture(guid, ua = IPHONE) {
   slowMs = SLOW; dead = null;
-  await send('Emulation.setUserAgentOverride', { userAgent: IPHONE });
+  await send('Emulation.setUserAgentOverride', { userAgent: ua });
   await send('Page.navigate', { url: 'about:blank' });
   await wait(300);
   await send('Storage.clearDataForOrigin', { origin: new URL(APP).origin, storageTypes: 'local_storage,session_storage,indexeddb,cache_storage,service_workers' });
@@ -746,6 +746,62 @@ if (section(10, 'The <video> plays on, hidden: what comes then')) {
     t.ok('Android keeps the way over the <audio>', during.includes('AUDIO') && !during.includes('VIDEO'), JSON.stringify(during));
     await show();
   }
+}
+
+// ---- 11. The picture-in-picture button: where a press opens it, and nowhere else. Chad,
+// 2026-12-25, to "it shows where it works and stays hidden where Apple blocks it": "Yes fix it".
+if (section(11, 'The picture-in-picture button')) {
+  const DESKTOP = DESKTOP_UA;
+  const ANDROID = 'Mozilla/5.0 (Linux; Android 16; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36';
+  const BIG = `[...document.querySelectorAll('.video-stage button[aria-label="Picture-in-Picture"]')].find((b) => b.offsetWidth)`;
+  const SMALL = `document.querySelector('${MINI_BAR} button[aria-label="Picture-in-Picture"]')`;
+  for (const [name, ua, webkit, touch, small, big, call] of [
+    // `document.pictureInPictureEnabled` says true in each of them, as WebKit does on the Home Screen.
+    ['an iPhone Home Screen app', IPHONE, 'never', true, false, false, null],
+    ['iPhone Safari', IPHONE, 'picture', true, true, true, 'webkit'],
+    ['Android', ANDROID, null, true, true, true, 'standard'],
+    ['desktop Chrome, which paints its own over a big picture', DESKTOP, null, false, true, false, 'standard'],
+  ]) {
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'hover', value: touch ? 'none' : 'hover' }] });
+    const fake = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+      window.__pip = [];
+      Object.defineProperty(document, 'pictureInPictureEnabled', { configurable: true, get: () => true });
+      HTMLVideoElement.prototype.requestPictureInPicture = async function () { window.__pip.push('standard'); if (${webkit === 'never'}) throw new DOMException('no', 'NotSupportedError'); };
+      if (${webkit !== null}) {
+        // False until the file's picture is known, as in WebKit's source.
+        HTMLVideoElement.prototype.webkitSupportsPresentationMode = function (m) { return m === 'picture-in-picture' && ${webkit === 'picture'} && this.videoWidth > 0; };
+        HTMLVideoElement.prototype.webkitSetPresentationMode = function (m) { window.__pip.push('webkit'); this.__mode = m; };
+        Object.defineProperty(HTMLVideoElement.prototype, 'webkitPresentationMode', { configurable: true, get() { return this.__mode ?? 'inline'; } });
+      }
+    })()` });
+    if (await openPicture(PAIR, ua)) {
+      await until(`!!${SMALL} === ${small}`, 3000);
+      t.ok(`${name}: ${small ? 'the button' : 'no button'} in the small player`, await js(`!!${SMALL} === ${small}`));
+      await js(`(${OPEN_FULL}.click(), 1)`);
+      await wait(1200);
+      t.ok(`…${big ? 'the button' : 'none of ours'} in the big player`, await js(`!!${BIG} === ${big}`));
+      if (big) {
+        await press(BIG);
+        await wait(300);
+        t.ok('…a press asks the call that works', await js(`JSON.stringify(window.__pip) === '["${call}"]'`), await js('JSON.stringify(window.__pip)'));
+      }
+      if (call === 'webkit') {
+        await hide({ video: 'refuses' });
+        await js(`(document.querySelector('video').play(), 1)`);
+        await wait(800);
+        const away = await state();
+        await show();
+        await wait(800);
+        const s = await state();
+        t.ok('…in its window the hide and the return change nothing', !!away.video.src && away.audio.paused && !!s.video.src && s.audio.paused && !(await plog()).some((l) => / bg\\.(audio|play|picture|video) /.test(l)), JSON.stringify([away, s]));
+        await press(BIG);
+        await wait(300);
+        t.ok('…a second press brings it back', await js(`document.querySelector('video').webkitPresentationMode === 'inline'`));
+      }
+    }
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: fake.result.identifier });
+  }
+  await send('Emulation.setEmulatedMedia', { features: [] });
 }
 
 // ---- Pictures for the review gate: the bar and the full screen before, during and after a return.

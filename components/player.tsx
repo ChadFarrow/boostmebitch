@@ -330,10 +330,10 @@ export function Player() {
   // `boostFollows` below for when the modal still reads `current`.
   const [boostFor, setBoostFor] = useState<{ episode: Episode; podcast: Podcast; positionSec: number } | null>(null);
   const [audioErr, setAudioErr] = useState<string | null>(null);
-  // Whether the active <video> can enter Picture-in-Picture (HLS streams only —
-  // the native <audio> can't). Recomputed per item; gates the PiP button.
+  // Whether the active <video> can enter Picture-in-Picture (the <audio> can't).
+  // Recomputed per item and when its picture is known; gates the PiP button.
   const [pipOk, setPipOk] = useState(false);
-  // Same question for the big fullscreen stage, where Chrome and Firefox paint
+  // Same question for the big fullscreen stage, where desktop Chrome and Firefox paint
   // their own hover control and ours would be a duplicate icon in the same
   // corner. The 48px mini-bar thumbnail is below the size at which they do that,
   // so the two flags genuinely differ — see pipNeedsOwnButton.
@@ -2116,15 +2116,23 @@ export function Player() {
   }, [current?.episode.enclosureUrl, setPlaying]);
 
   // PiP applies to the <video> path (HLS stream or a video alternateEnclosure);
-  // recompute when the item OR the audio/video mode changes. The <video> is
+  // recompute when the item OR the audio/video mode changes, and at each `loadedmetadata`:
+  // WebKit says no until it knows that the file has a picture. The <video> is
   // always mounted (in the portal) so video.current is live here.
   useEffect(() => {
-    setPipOk(showsVideo && pipSupported(video.current));
-    setStagePipOk(showsVideo && pipNeedsOwnButton(video.current));
+    const el = video.current;
+    const ask = () => {
+      setPipOk(showsVideo && pipSupported(el));
+      setStagePipOk(showsVideo && pipNeedsOwnButton(el));
+    };
+    ask();
+    const events = ['loadedmetadata', 'resize', 'playing'] as const;
+    events.forEach((name) => el?.addEventListener(name, ask));
+    return () => events.forEach((name) => el?.removeEventListener(name, ask));
   }, [showsVideo, current?.episode.id]);
 
   function requestPip() {
-    void togglePip(video.current);
+    void togglePip(video.current).then((why) => { if (why) logPlayback('pip.refused', { why }); });
   }
 
   /**
