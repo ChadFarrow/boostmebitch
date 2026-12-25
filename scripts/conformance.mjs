@@ -133,7 +133,7 @@ const stale = vectors < MEASURED_VECTORS || !hasMeasured;
 const warning = stale
   ? `conformance: WARNING spec checkout ${head} (${branch}) has ${vectors} vectors`
     + `${hasMeasured ? '' : ` and predates ${MEASURED_AT}`} — the expected 31/4 is measured against`
-    + ` PC20-Nostr#59, ${MEASURED_VECTORS} vectors on top of ${MEASURED_AT}. Update ${dir} (git switch main && git pull) before`
+    + ` PC20-Nostr#59, ${MEASURED_VECTORS} vectors on top of ${MEASURED_AT}. Update ${dir} (git switch main && git pull; until #59 is merged, its branch favorites-spec-fixes) before`
     + ' reading a new red as a regression.'
   : null;
 console.log(`conformance: spec ${head} (${branch}), ${vectors} vectors`);

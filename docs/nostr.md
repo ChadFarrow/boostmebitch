@@ -790,6 +790,8 @@ the app's own check compared with the newest list on this same read.** Here:
 - The call is in `runHydrate`, at `'unchanged'`: every refusal of the cycle has
   returned before it, and the account and the setting were checked once more. A cycle
   that publishes sends its own newer list to all relays and needs no repair.
+- A repair that holds back says why in the console, not on screen: the person has lost
+  nothing, and the next load looks again.
 
 Beta and the main site send nothing (`IS_ALPHA`). Pins: `check:favsync` ("An older copy
 on a relay"), `check:readtrust` (`resend`), and `npm run e2e:favoldcopy`, which runs
@@ -2583,6 +2585,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
 | ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
 | ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; its switch "Mute list" on "Nostr settings" (off: nothing, and the dialog says so) | nothing sent; asked again on the next load, never in a loop |
+| A page load that finds an older copy of the favorites list on a relay (alpha) | nothing: the newest signed event goes to that relay again ("An older copy on a relay") | — | no; the relays of the list hold it already | nothing sent; a console line says why |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
 | ✓ Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup (an empty event is no missing one); the switch "Spark wallet backup" on again, BACK UP NOW | the wallet backup, kind 30078, encrypted | yes | the wallet window; its switch on "Nostr settings" (off: nothing) | "no backup" and RETRY, or the next sign-in retries |
 | ✓ REMOVE BACKUP FROM NOSTR, offered while that switch is off and after the words were shown | an empty kind 30078 `boostmebitch:wallet:spark` over the backup, which is opened and compared first | yes: one decrypt and one signature | the button, and a second press | "Not removed"; the backup stays |

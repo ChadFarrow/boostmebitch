@@ -64,7 +64,7 @@ import { payloadSurvivesAmber } from './amber-callback-url';
 // back on. That is why there is no exported "publish my favorites": only
 // `syncFavorites`, which reads first, and `publishFavoritesTags`, which takes
 // an already-merged tag array and is not exported beyond this module's own
-// callers.
+// callers. `resendList` (alpha only) writes nothing: it sends a signed list again.
 // ---------------------------------------------------------------------------
 
 export * from './favorites-list';
@@ -360,11 +360,14 @@ export async function fetchFavoritesList(
  * that holds much more. An older copy's encrypted half is never opened for this,
  * because that would ask the signer: it counts only when its bytes are the
  * newest list's, or when it has none. The caller's own checks come first, see
- * `runHydrate`.
+ * `runHydrate`. A repair that holds back says why in the console: the person has
+ * lost nothing, so it is no notice on screen.
+ *
+ * Only the seven signed fields go out: a relay can add one of its own to the JSON.
  */
 export async function resendList(read: FavoritesRead, asked: number): Promise<void> {
-  if (read.answered < asked) return;
-  const cleared = mayReplaceCopies(
+  if (new Set(read.copies.map((c) => c.event.id)).size < 2) return; // no older copy
+  const cleared = read.answered >= asked && mayReplaceCopies(
     { tags: read.tags, privateTags: read.privateUnreadable ? null : read.privateTags },
     read.copies.map(({ event: { tags, content } }) => ({
       tags,
@@ -372,8 +375,13 @@ export async function resendList(read: FavoritesRead, asked: number): Promise<vo
     })),
   );
   const { event, relays } = resend(read.copies.map((c) => ({ ...c, cleared })));
-  if (!event || relays.length === 0) return;
-  const { acceptedRelays } = await publishSignedEvent(event, relays);
+  if (!event || relays.length === 0) {
+    console.info(`[favorites] a relay holds an older copy of the list, and it stays: ${read.answered < asked
+      ? 'not every relay answered' : 'the newest list holds much less, or an encrypted half is not open'}`);
+    return;
+  }
+  const { id, pubkey, created_at, kind, tags, content, sig } = event;
+  const { acceptedRelays } = await publishSignedEvent({ id, pubkey, created_at, kind, tags, content, sig }, relays);
   console.info(`[favorites] sent the newest list to ${relays.length} relay(s) with an older copy; ${acceptedRelays.length} took it`);
 }
 

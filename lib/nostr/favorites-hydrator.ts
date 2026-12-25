@@ -1055,7 +1055,10 @@ async function runHydrate(
     // ALPHA ONLY (Chad, 2026-12-25). Here, because every refusal above has
     // returned, the account is still this one, and a cycle that publishes sends its
     // own newer list to all relays. Not awaited: a ♡ must not wait for a slow relay.
-    else if (IS_ALPHA) void resendList(read, relays.length).catch(() => {});
+    else if (IS_ALPHA) {
+      void resendList(read, relays.length)
+        .catch((e) => console.warn('[favorites] could not repair an older copy:', (e as Error)?.message ?? e));
+    }
   } else {
     // A REFUSAL. Record nothing, and say so.
     //

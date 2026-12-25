@@ -72,7 +72,7 @@ async function relay(event) {
 async function device(who, relays, { refuseDecrypt = false, privacy = null } = {}) {
   const space = await browser.openSpace();
   const page = await space.openTab();
-  const d = { page, js: page.jsOrThrow, active: who, signed: 0, decrypts: 0 };
+  const d = { page, js: page.jsOrThrow, active: who, signed: 0, decrypts: 0, held: [] };
   const { send } = page;
   await send('Page.enable'); await send('Runtime.enable');
   await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
@@ -83,6 +83,11 @@ async function device(who, relays, { refuseDecrypt = false, privacy = null } = {
         requestId: m.params.requestId, responseCode: 404,
         responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from('{}').toString('base64'),
       }).catch(() => {});
+    }
+    if (m.method === 'Runtime.consoleAPICalled') {
+      const line = String(m.params.args[0]?.value ?? '');
+      if (line.includes('and it stays: ')) d.held.push(line.split('and it stays: ')[1]);
+      return;
     }
     if (m.method !== 'Runtime.bindingCalled' || m.params.name !== 'bmbSigner') return;
     const { rid, fn, args } = JSON.parse(m.params.payload);
@@ -134,6 +139,9 @@ async function device(who, relays, { refuseDecrypt = false, privacy = null } = {
 }
 
 const sent = (...relays) => relays.map((r) => r.got.length);
+const FIELDS = ['content', 'created_at', 'id', 'kind', 'pubkey', 'sig', 'tags'];
+/** An event as its signed fields and nothing else, for a comparison byte for byte. */
+const signed = (e) => JSON.stringify([Object.keys(e).sort(), FIELDS.map((k) => e[k])]);
 
 // ---- the cases ----------------------------------------------------------------
 const cases = {
@@ -141,12 +149,14 @@ const cases = {
   async 'normal repair'(ok) {
     const me = account();
     const [old, newest] = [me.list(900, 5), me.list(300, 6)];
-    const [a, b, c] = [await relay(old), await relay(newest), await relay(newest)];
+    // A relay can add a field of its own to the JSON. It is not signed, and not sent on.
+    const served = { ...newest, seen_by_relay: 1 };
+    const [a, b, c] = [await relay(old), await relay(served), await relay(served)];
     const d = await device(me, [a, b, c]);
     await d.load(); await d.load();
     ok.equal('the library shows the newest list', await d.library(), 6);
     ok.equal('the relay with the old copy gets it once, the others nothing', sent(a, b, c), ON ? [1, 0, 0] : [0, 0, 0]);
-    if (ON) ok.equal('the same signed event, byte for byte', JSON.stringify(a.got[0]), JSON.stringify(newest));
+    if (ON) ok.equal('the same signed event, byte for byte, and no other field', signed(a.got[0]), signed(newest));
     ok.equal('that relay now holds', a.held().id, (ON ? newest : old).id);
     await d.load();
     ok.equal('a later load sends nothing more', sent(a, b, c), ON ? [1, 0, 0] : [0, 0, 0]);
@@ -212,6 +222,8 @@ const cases = {
     const d = await device(me, [a, b, c]);
     await d.load(); await d.load();
     ok.equal('6 of 10 gone: nothing is sent', sent(a, b, c), [0, 0, 0]);
+    ok.equal('and the console says why', d.held.at(-1),
+      ON ? 'the newest list holds much less, or an encrypted half is not open' : undefined);
     const usual = me.list(200, 8); // another device put four back
     b.hold(usual); c.hold(usual);
     await d.load(); await d.load();
@@ -228,6 +240,7 @@ const cases = {
     await d.load(); await d.load();
     ok.equal('the library shows the newest list', await d.library(), 6);
     ok.equal('nothing is sent while one is silent', sent(a, b, c), [0, 0, 0]);
+    ok.equal('and the console says why', d.held.at(-1), ON ? 'not every relay answered' : undefined);
     c.delay = 0;
     await d.load();
     ok.equal('it answers again: the old copy is replaced', a.got.map((e) => e.id), ON ? [newest.id] : []);
