@@ -762,9 +762,11 @@ if (section(11, 'The picture-in-picture button')) {
     ['Android', ANDROID, null, true, true, true, 'standard'],
     ['desktop Chrome, which paints its own over a big picture', DESKTOP, null, false, true, false, 'standard'],
   ]) {
-    await send('Emulation.setEmulatedMedia', { features: [{ name: 'hover', value: touch ? 'none' : 'hover' }] });
     const fake = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
       window.__pip = [];
+      // CDP cannot emulate \`hover\`, and a headless Chrome has no mouse.
+      const media = window.matchMedia.bind(window);
+      window.matchMedia = (q) => (q === '(hover: hover)' ? { matches: ${!touch} } : media(q));
       Object.defineProperty(document, 'pictureInPictureEnabled', { configurable: true, get: () => true });
       HTMLVideoElement.prototype.requestPictureInPicture = async function () { window.__pip.push('standard'); if (${webkit === 'never'}) throw new DOMException('no', 'NotSupportedError'); };
       if (${webkit !== null}) {
@@ -801,7 +803,6 @@ if (section(11, 'The picture-in-picture button')) {
     }
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: fake.result.identifier });
   }
-  await send('Emulation.setEmulatedMedia', { features: [] });
 }
 
 // ---- Pictures for the review gate: the bar and the full screen before, during and after a return.
