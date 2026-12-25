@@ -1,4 +1,4 @@
-// End-to-end for the "Scan a QR code" screen when the page comes BACK from the
+// End-to-end for the "Show a QR code" screen when the page comes BACK from the
 // signer app, against nothing but this machine.
 //
 // THE BUG (full-code review 2026-11-19, components/nostr-auth/sign-in-modal.tsx).
@@ -36,7 +36,7 @@
 //                                        plus a horizontal-overflow check)
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp, SEEN_WHATS_NEW, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3000';
@@ -55,6 +55,8 @@ const js = page.jsOrThrow;
 const t = checker();
 await send('Page.enable');
 await send('Runtime.enable');
+// The "What's new" note is a dialog too, and it would open over the sign-in sheet.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
 const MOBILE = process.env.E2E_MOBILE === '1';
 if (MOBILE) {
   // A phone viewport is CDP emulation with `mobile: true`, never a window size.
@@ -98,7 +100,7 @@ async function openQr() {
   await page.until(`[...document.querySelectorAll('[role="menuitem"]')].some((b) => b.textContent.includes('Sign in with Nostr'))`, 5000);
   await js(`(() => { [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr')).click(); return 1; })()`);
   await page.until(`!!document.querySelector('[role="dialog"]')`, 5000);
-  await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Scan a QR code')).click(); return 1; })()`);
+  await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Show a QR code')).click(); return 1; })()`);
   await page.until(`[...document.querySelectorAll('[role="dialog"] button')].some((b) => b.textContent.trim() === 'Show link')`, 10000);
   await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Show link').click(); return 1; })()`);
   await page.until(`/^nostrconnect:/.test(document.querySelector('[role="dialog"] code')?.textContent ?? '')`, 5000);
