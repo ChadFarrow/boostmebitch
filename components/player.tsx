@@ -254,8 +254,8 @@ const LOAD_SEARCH = typeof window === 'undefined' ? '' : window.location.search;
  *  about 23 characters on a phone; the bar shows it for a while, because that line belongs
  *  to the chapter and the show. */
 const SOUND_NOTES = {
-  silent: { mini: 'no sound in video: audio', full: 'This video has no sound here: playing the audio' },
-  mute: { mini: 'video has no sound here', full: 'This video has no sound here' },
+  silent: { mini: 'no video sound: audio', full: 'This video has no sound here: playing the audio' },
+  mute: { mini: 'video has no sound', full: 'This video has no sound here' },
   slow: { mini: 'video too slow: audio', full: 'Video was too slow: playing the audio' },
   saver: { mini: 'data saver: audio', full: 'Data saver is on: playing the audio' },
   failed: { mini: "video didn't load", full: "Video didn't load: playing the downloaded audio" },
@@ -1682,10 +1682,13 @@ export function Player() {
 
   // A video whose sound this browser cannot play goes there too (./player/use-silent-video).
   const asked = !!current && pictureAsked.has(epKey(current.episode));
+  // The other file is a way out only when it is not a video too (a main video with a second size).
+  const beside = !current || soundUrl === videoUrl || (mainFileIsVideo(current.episode) && soundUrl === current.episode.enclosureUrl) ? undefined : soundUrl;
   useSilentVideo({
     media: () => video.current,
-    url: current && videoUrl && !isHls && !isHlsUrl(videoUrl) && !['live', 'pending'].includes(current.episode.liveStatus ?? '') && !videoIsMute ? videoUrl : null,
-    soundUrl: soundUrl === videoUrl ? undefined : soundUrl,
+    url: current && videoUrl && !isHls && !isHlsUrl(videoUrl) && !['live', 'pending'].includes(current.episode.liveStatus ?? '')
+      && (!videoIsMute || (!asked && beside)) ? videoUrl : null,
+    soundUrl: beside,
     onSilent: (toSound) => {
       if (!videoUrl) return;
       if (toSound && !asked) {

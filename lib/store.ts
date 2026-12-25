@@ -1316,7 +1316,7 @@ export const useApp = create<AppState>((set, get) => ({
     : {})),
   noSoundFiles: new Set<string>(),
   markNoSound: (url, toSound) => set((s) => ({
-    noSoundFiles: new Set(s.noSoundFiles).add(url),
+    noSoundFiles: s.noSoundFiles.has(url) ? s.noSoundFiles : new Set(s.noSoundFiles).add(url),
     ...(toSound ? { videoMode: false } : {}),
   })),
   soundOnlyFiles: new Set<string>(),
