@@ -82,7 +82,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `check:earlier` | `mergeEarlierRows`, `paintedEarlierRows`, `gatherEarlier` | a daily show that hides the monthly ones, one episode in both lists, or one Podcast Index call per show |
 | `check:favnew` | `selectNewEpisodes`, `advanceMarks` | a new episode nobody sees, or a year of back catalogue |
 | `check:likes` | `tallyLikes`, `likeTags`, `unlikeTags` | a like Fountain cannot count |
-| `check:echo` | `boostEchoIds` — which bot announcement repeats a boost note the sender signed | one boost on two cards |
+| `check:echo` | `boostEchoes`, `dropBoostEchoes`, `announcedBoost`, `fountainReceipt` (`lib/nostr/boost-echo.ts`) — which bot announcement repeats a boost another card shows, and which card stays; 79 real events in `scripts/fixtures/boost-echo-events.json` | one boost on two cards, or a second boost with no card |
 | `check:deletions` | `deletedNoteIds` — feed NIP-09 | strangers hide boosts |
 | `check:testnotes` | `isTestBoostNote` — leaked test notes | a real boost hidden |
 | `check:replyspam` | `spamReplyIds`, `mutedWordHit` | spam shown, or real replies folded |
