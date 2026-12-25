@@ -8,11 +8,12 @@
 // Both lists of new episodes and new tracks are ONE record and ONE check, split
 // at paint time (`splitNewEpisodeRows`, lib/tabs.ts). Until
 // layout B they were the two halves of /new (layout E, 2026-12-05); `/new` now
-// redirects here. The sections themselves did not change: each one still checks
-// for new items when it mounts (`CHECK_MIN_MS`), and the app runs the same
-// passes when it opens and when it comes back (`<NewCheckOnOpen>`), so each
-// tab's number is current before its page opens. One pass per account runs at a
-// time, so a page and the app never ask twice.
+// redirects here. For you's sections became one page on 2026-12-25
+// (components/following-page.tsx). Each list checks for new items when it
+// mounts (`CHECK_MIN_MS`), and the app runs the same passes when it opens and
+// when it comes back (`<NewCheckOnOpen>`), so each tab's number is current
+// before its page opens. One pass per account runs at a time, so a page and the
+// app never ask twice.
 //
 // AN EMPTY PAGE IS A CLAIM, so each one waits for the read that could prove it
 // wrong. The states, signed in or out ("read" is the relay read of the
@@ -22,7 +23,8 @@
 //     read running      -> `loading your favorites…`
 //     read degraded     -> `<FavoritesSyncNotice>` alone: "nothing to check"
 //                          would describe a failed read as an empty library
-//     read answered     -> the empty card, with the way home
+//     read answered     -> the page's own empty card: Podcasts with the way
+//                          home, For you `<NoArtists start>`
 //   anything at all     -> the section, and where the section hides (no show
 //                          Podcast Index has resolved; no artist that is not a
 //                          playlist maker):
@@ -56,16 +58,14 @@ import { useNewCounts } from '@/lib/use-new-counts';
 import { FavoritesSyncNotice } from './favorites-sync-notice';
 import { PhoneShort } from './phone-short';
 import { FavoritesNewEpisodes } from './favorites-new-episodes';
-import { FavoritesNewMusic } from './favorites-new-music';
+import { FollowingList, NoArtists } from './following-page';
 import { MostFavoritedPage } from './most-favorited-page';
 import { favoriteArtists, newMusicArtists } from '@/lib/new-music';
 import { savedSide, type NewPage } from '@/lib/tabs';
 
 const PODCASTS_HOW = 'Favorite a show, and its new episodes show up here.';
-const FOR_YOU_HOW = 'Favorite an album, and its new tracks show up here. Follow an artist with ♡ ARTIST, and its new albums do too.';
 
 const PODCASTS_ORIGIN: ShowOrigin = { path: '/podcasts', label: 'podcasts' };
-const FOR_YOU_ORIGIN: ShowOrigin = { path: '/music/for-you', label: 'following' };
 
 /** The state table above, for one page. */
 function useNewListState(page: NewPage) {
@@ -108,16 +108,14 @@ function useNewListState(page: NewPage) {
   return { npub, checking, degraded, anything, unresolvedShows, feeds, tracks, artists, mounted, instead };
 }
 
-function NewListFrame({ title, intro, phone, how, state, after, children }: {
+function NewListFrame({ title, intro, phone, empty, state, children }: {
   title: string;
   intro: string;
   /** The intro on a phone: one line at 320px (`<PhoneShort>`). */
   phone: string;
-  /** The empty card's sentence: how to put something on THIS page. */
-  how: string;
+  /** The page with no favorite and no artist: how to put something on THIS page. */
+  empty: ReactNode;
   state: ReturnType<typeof useNewListState>;
-  /** Shown under the empty card, and only there. */
-  after?: ReactNode;
   children: ReactNode;
 }) {
   const { mounted, anything, checking, degraded } = state;
@@ -131,7 +129,7 @@ function NewListFrame({ title, intro, phone, how, state, after, children }: {
       {!mounted || (!anything && checking) ? (
         <p className="text-muted text-sm py-8">loading your favorites…</p>
       ) : !anything ? (
-        degraded ? null : <><NothingToAsk how={how} />{after}</>
+        degraded ? null : empty
       ) : (
         // `list-panel`: from `lg:` the rows sit on a solid panel, off the
         // photo (globals.css, UI review finding 9).
@@ -159,13 +157,12 @@ export function PodcastsPage() {
       // The switch's word, as on Music › Following (UI review, 2026-12-08;
       // "For you" until 2026-12-14).
       title="following"
-      intro="New episodes from the shows you favorited. Kept on this device."
-      phone="New episodes of your saved shows."
-      how={PODCASTS_HOW}
+      intro="New and earlier episodes of the shows you follow. Kept on this device."
+      phone="Episodes of the shows you follow."
+      empty={<><NothingToAsk how={PODCASTS_HOW} />{top}</>}
       state={state}
-      after={top}
     >
-      <FavoritesNewEpisodes key={state.npub ?? 'guest'} page="podcasts" onOpen={openNewEpisode} />
+      <FavoritesNewEpisodes key={state.npub ?? 'guest'} onOpen={openNewEpisode} />
       {!state.feeds && state.instead(state.unresolvedShows ? 'No new episodes to show yet.' : PODCASTS_HOW)}
       {noShow && top}
     </NewListFrame>
@@ -173,27 +170,28 @@ export function PodcastsPage() {
 }
 
 /**
- * `/music/for-you`: the new tracks of the albums the reader saved (PR 3b), then
- * the new albums from the artists they follow. Tracks first: they are on
- * albums the reader chose one by one, where a followed artist's new album is a
- * wider net. Each section hides on its own rule, and the page's sentence shows
- * only when both hide.
+ * `/music/for-you`: the artists the reader follows, then one list of their new
+ * albums and of the new tracks on the albums they saved. The page itself is
+ * components/following-page.tsx; the states around it are the table above.
  */
 export function MusicForYou() {
   const state = useNewListState('music');
-  const { openFeed, openNewEpisode } = useListHandoff(FOR_YOU_ORIGIN);
+  const { artists, tracks, checking, degraded, unresolvedShows, npub } = state;
   return (
     <NewListFrame
       title="following"
-      intro="New tracks on the albums you saved, and new albums from the artists you follow. Kept on this device."
-      phone="New from the music you saved."
-      how={FOR_YOU_HOW}
+      intro="New albums from the artists you follow, and new tracks on the albums you saved."
+      phone="New from artists and saved albums."
+      empty={<div className="mt-6 list-panel"><NoArtists start /></div>}
       state={state}
     >
-      <FavoritesNewEpisodes key={`tracks:${state.npub ?? 'guest'}`} page="music" onOpen={openNewEpisode} />
-      <FavoritesNewMusic key={`music:${state.npub ?? 'guest'}`} onOpen={openFeed} />
-      {!state.artists && !state.tracks
-        && state.instead(state.unresolvedShows ? 'No new tracks to show yet.' : FOR_YOU_HOW)}
+      {(artists > 0 || tracks) && <FollowingList key={npub ?? 'guest'} npub={npub} />}
+      {!artists && (
+        checking ? (!tracks && state.instead(''))
+          : degraded ? null
+            : !tracks && unresolvedShows ? state.instead('No new tracks to show yet.')
+              : <div className={tracks ? 'mt-6' : ''}><NoArtists start={!tracks} /></div>
+      )}
     </NewListFrame>
   );
 }

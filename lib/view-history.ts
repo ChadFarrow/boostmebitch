@@ -181,7 +181,7 @@ function remember(id: string, rec: EntryRecord) {
  * before its parent's, so on the first mount this page's first write reaches
  * the browser's own `replaceState`.
  */
-function nextHasPatched(): boolean {
+export function nextHasPatched(): boolean {
   return window.history.replaceState !== History.prototype.replaceState;
 }
 
