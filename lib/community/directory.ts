@@ -8,10 +8,13 @@ import {
   CURATED_GROUP_TITLE, directoryEntry, dnsMayPass, madeOnGroupTitle,
   type DirectoryGroup, type FeedHeadRead, type HostedPlaylistEntry,
 } from '../opml';
+import { anyCollectOn, collectSwitches, plainTitle } from './collect-rules';
+import { readFoundFeed } from './found-feeds';
+import { DEGRADED_MS, FRESH_MS, publicCollection, type PublicCollection } from './collected-public';
 
 // SERVER-ONLY. The outside half of list B (`/feeds/directory.opml`): one group per app in
 // COMMUNITY_PLAYLIST_APPS, then each playlist of ChadF's publisher feed under "Curated
-// music playlists" (Chad, 2026-12-16). The store's own playlists are the route's half:
+// music playlists" (Chad, 2026-12-16), and the found playlists (`foundDirectory`). The store's own playlists are the route's half:
 // they change on a write, and the write's CDN drop must reach them at once.
 //
 // Each feed is read once, from its own host, through `safeFetch`, and only its head
@@ -74,6 +77,13 @@ const isRefusal = (e: unknown) => e instanceof Error && e.message.startsWith('un
 
 /** One feed's status, channel title and GUID; `refused`; or null when the read failed (or was not made). */
 async function readFeedHead(url: string, deadline: number): Promise<FeedHeadRead> {
+  const named = (xml: string): FeedHeadRead => {
+    const channel = channelSlice(xml);
+    return { status: 200, title: extractText(channel, 'title'), guid: extractText(channel, 'podcast:guid') };
+  };
+  // A found playlist's feed: its saved copy, and no request here.
+  const found = await readFoundFeed(url);
+  if (found) return found.status === 410 ? { status: 410 } : found.xml ? named(found.xml) : null;
   const ms = readTimeout(deadline);
   if (ms === null) return null;
   try {
@@ -86,9 +96,7 @@ async function readFeedHead(url: string, deadline: number): Promise<FeedHeadRead
       return { status: res.status };
     }
     const { bytes } = await readBytesUpTo(res, FEED_HEAD_BYTES);
-    const head = new TextDecoder().decode(bytes);
-    const channel = channelSlice(head);
-    return { status: 200, title: extractText(channel, 'title'), guid: extractText(channel, 'podcast:guid') };
+    return named(new TextDecoder().decode(bytes));
   } catch (e) {
     return isRefusal(e) ? { refused: true } : null;
   }
@@ -171,4 +179,55 @@ export async function outsideDirectory(): Promise<OutsideDirectory> {
       .finally(() => { inFlight = null; });
   }
   return inFlight;
+}
+
+/** The found playlists for list B, each with the app or site it comes from. */
+export interface FoundDirectory {
+  rows: { entry: HostedPlaylistEntry; from: string }[];
+  /** The longest the CDN may keep a file with these rows; null while every source is off. */
+  keepSeconds: number | null;
+}
+
+let foundMemo: { of: PublicCollection; at: number; short: boolean; run: Promise<FoundDirectory> } | null = null;
+
+/** `p`, or null when it has no answer at `deadline`. */
+async function answerBy<T>(p: Promise<T>, deadline: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([p, new Promise<null>((r) => { timer = setTimeout(() => r(null), Math.max(0, deadline - Date.now())); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The collected playlists that `/playlists` shows (`publicCollection`, and nothing else),
+ * each named by its own feed's head like every other entry here: a 410 drops out, and a feed
+ * that did not answer keeps its address. A title is cleaned as in /admin. The GUID is the one the collection was checked for.
+ *
+ * With every `COMMUNITY_COLLECT_*` switch off it asks nothing and adds nothing, so the file
+ * is what it was. The heads are kept as long as the collection's own answer, so a HIDE
+ * reaches the file as it reaches the page. Inside the build's budget. Never throws.
+ */
+export async function foundDirectory(): Promise<FoundDirectory> {
+  if (!anyCollectOn(collectSwitches(process.env))) return { rows: [], keepSeconds: null };
+  const deadline = Date.now() + BUILD_BUDGET_MS;
+  const of = await answerBy(publicCollection(), deadline);
+  // Still in its first run: the file goes out without them, for a minute.
+  if (!of) return { rows: [], keepSeconds: MEMO_DEGRADED_MS / 1000 };
+  if (foundMemo?.of === of && !(foundMemo.short && Date.now() - foundMemo.at >= DEGRADED_MS)) return foundMemo.run;
+  const byUrl = new Map(of.playlists.map((p) => [p.feedUrl, p]));
+  const run = readEntries([...byUrl.keys()], deadline).then(({ entries, degraded }): FoundDirectory => {
+    entry.short = of.degraded || degraded;
+    return {
+      rows: entries.flatMap((e) => {
+        const p = byUrl.get(e.feedUrl);
+        return p ? [{ entry: { ...e, title: plainTitle(e.title) ?? e.feedUrl, guid: p.feedGuid }, from: p.from }] : [];
+      }),
+      keepSeconds: (entry.short ? DEGRADED_MS : FRESH_MS) / 1000,
+    };
+  });
+  const entry = { of, at: Date.now(), short: false, run };
+  foundMemo = entry;
+  return run;
 }
