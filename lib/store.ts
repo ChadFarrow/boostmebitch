@@ -5,7 +5,7 @@ import type { NostrIdentity, PublishReason } from './nostr';
 
 /** Why `favoritesSync` is 'degraded' — see the field for the extra value. */
 export type FavoritesSyncReason = PublishReason | 'private-withheld';
-/** See `favoritesSyncCount`. `removed` is absent for 'create-pending'. */
+/** See `favoritesSyncCount`. `removed` is absent for 'create-pending' and 'add-pending'. */
 export interface FavoritesSyncCount { removed?: number; total: number; named?: string[] }
 import { quietly, storage, type PlayVersion, type StoredPlayAs } from './storage';
 import { IS_ALPHA } from './beta';
@@ -687,7 +687,7 @@ interface AppState {
    * The numbers a withheld publish needs on screen, when its reason has any.
    * `'mass-removal'`: how many entries the publish would take off the list
    * read, out of how many. `'create-pending'`: how many favorites this device
-   * would put on a NEW list. `'private-missing'`: how many private favorites
+   * would put on a NEW list. `'add-pending'`: how many on the empty list that is there. `'private-missing'`: how many private favorites
    * this device holds that the list no longer has. `'private-unknown'`: how many
    * new ones wait, and which (`named`, as claims), for an answer about those
    * alone. Null with every other reason. Issue #600.
@@ -696,9 +696,16 @@ interface AppState {
   setFavoritesSync: (s: FavoritesSyncStatus, reason?: FavoritesSyncReason, count?: FavoritesSyncCount) => void;
   /** Back to 'idle', for the identity teardowns in nostr-auth. Kept as its own
    *  call so the three places that clear it can't drift. Clears
-   *  `favoritesPrivateHalf` and `favoritesPrivateBytes` too: each is an
+   *  `favoritesMayAdd`, `favoritesPrivateHalf` and `favoritesPrivateBytes` too: each is an
    *  observation about ONE account. */
   resetFavoritesSync: () => void;
+
+  /**
+   * May a change that nobody pressed for go into this account's list? What
+   * `mayAddUnasked` said about the last list read or published. False until then.
+   */
+  favoritesMayAdd: boolean;
+  setFavoritesMayAdd: (may: boolean) => void;
 
   /**
    * Does the stored kind:10333 carry an encrypted half at all.
@@ -2008,6 +2015,8 @@ export const useApp = create<AppState>((set, get) => ({
   favoritesSync: 'idle',
   favoritesSyncReason: null,
   favoritesSyncCount: null,
+  favoritesMayAdd: false,
+  setFavoritesMayAdd: (may) => set({ favoritesMayAdd: may }),
   favoritesPrivateHalf: 'unknown',
   setFavoritesPrivateHalf: (h) => set({ favoritesPrivateHalf: h }),
   favoritesPrivateBytes: null,
@@ -2024,7 +2033,7 @@ export const useApp = create<AppState>((set, get) => ({
     }),
   resetFavoritesSync: () => set({
     favoritesSync: 'idle', favoritesSyncReason: null, favoritesSyncCount: null,
-    favoritesPrivateHalf: 'unknown', favoritesPrivateBytes: null,
+    favoritesMayAdd: false, favoritesPrivateHalf: 'unknown', favoritesPrivateBytes: null,
   }),
 
   favPrivacyPrompt: false,
