@@ -73,9 +73,9 @@ async function run(width) {
   t.equal('paused, it still goes under the item in the player', await queue(), [4, 5, 3, 1]);
   await press(b('Move Sync item 5 up'));
   t.equal('paused, the arrows may put a row above it', await queue(), [5, 4, 3, 1]);
-  t.equal('...and PLAY NEXT is under it all the same', await words(), ['Play next', [1, 2]]);
+  t.equal('...and PLAY NEXT is off on it alone: no other row is next when it starts', await words(), ['Play next', [1]]);
   await next(5);
-  t.equal('...also for the row above it', await queue(), [4, 5, 3, 1]);
+  t.equal('...the row above it: the item in the player goes on top, and this one is next', await queue(), [4, 5, 3, 1]);
   await press(b('Move Sync item 5 up')); await row(4); await plays(4);
   t.equal('it plays again: on top again', await queue(), [4, 5, 3, 1]);
 
@@ -108,15 +108,16 @@ async function run(width) {
 
   // --- a queue from before, with the item in the middle that was in the player ---------------------
   await setup([1, 2, 3, 4, 5], { 'bmb:now_playing': JSON.stringify(rows(3)[0]) });
-  t.equal('it waits in the middle: nothing moved', [await queue(), await words()], [[1, 2, 3, 4, 5], ['Play next', [2, 3]]]);
-  await next(5); await next(1);
-  t.equal('PLAY NEXT goes under it, from above and from below', await queue(), [2, 3, 1, 5, 4]);
+  t.equal('it waits in the middle: nothing moved', [await queue(), await words()], [[1, 2, 3, 4, 5], ['Play next', [2]]]);
+  await next(5);
+  t.equal('PLAY NEXT puts it on top and the row under it', [await queue(), await words()], [[3, 5, 1, 2, 4], ['Play next', [0, 1]]]);
+  await next(1);
   await d.shot('queue-order-middle');
   await press(`document.querySelector('[data-mini-player] button[aria-label^="Play"]')`);
   t.ok('▶ in the player starts it', await plays(3));
-  t.equal('...and it is on top', await queue(), [3, 2, 1, 5, 4]);
+  t.equal('...and what was put next is next', await queue(), [3, 1, 5, 2, 4]);
   await listen();
-  t.equal('a reload keeps the order', await queue(), [3, 2, 1, 5, 4]);
+  t.equal('a reload keeps the order', await queue(), [3, 1, 5, 2, 4]);
 
   t.equal('no row and no page is wider than the screen', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true);
   t.equal('each control is 24 px or more', await js(`[...document.querySelectorAll('ul > li')].filter((li) => li.querySelector('[data-queue-next]')).flatMap((li) => [...li.querySelectorAll('button')]).filter((x) => { const r = x.getBoundingClientRect(); return r.width < 24 || r.height < 24; }).length`), 0);

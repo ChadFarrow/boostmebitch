@@ -2106,14 +2106,15 @@ export function moveRow<T>(rows: readonly T[], from: number, to: number): T[] {
 }
 
 /**
- * Where the button "Play next" / "Move to top" of Up Next puts the row at `index`: directly
- * under the item of the queue that is in the player (`currentAt`, playing or paused), or at the
- * top when that is not one of them (-1). Null when the row is there already, or is that item.
+ * Where the button "Play next" / "Move to top" of Up Next puts the row at `index`: second, under
+ * the item of the queue that is in the player (`currentAt`, playing or paused) and goes on top
+ * with it, or at the top when the player has none of them (-1). Null when there is nothing to do:
+ * the row is that item, or both are in their place.
  */
 export function queueNextPlace(index: number, currentAt: number): number | null {
   if (index < 0 || index === currentAt) return null;
-  const to = index < currentAt ? currentAt : currentAt + 1;
-  return to === index ? null : to;
+  const to = currentAt < 0 ? 0 : 1;
+  return to === index && currentAt <= 0 ? null : to;
 }
 
 /**
