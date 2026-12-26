@@ -9,7 +9,10 @@
 // keysend route and every boost note, and beta and alpha must say exactly what
 // the main site says there. So this flag changes three things a tester sees,
 // and nothing a recipient reads: the tag in `app/layout.tsx`, `noindex`, and
-// the bug report.
+// the bug report. Alpha does more: a page load sends the person's own favorites
+// list, unchanged, to relays with an older copy (`resendList`), and two switches,
+// off until the person turns them on, send the place and the queue to their other
+// devices, and so does "App settings" with this site's settings (docs/nostr.md).
 //
 // `process.env.NEXT_PUBLIC_BETA` and `process.env.NEXT_PUBLIC_ALPHA` ARE WRITTEN
 // OUT LITERALLY, ONCE EACH, for the reason `lib/brand.ts` gives: Next.js inlines
@@ -39,3 +42,13 @@ export const SITE_STAGE: SiteStage | null = IS_ALPHA ? 'alpha' : IS_BETA ? 'beta
 export function reportSite(domain: string, stage: SiteStage | null = SITE_STAGE): string {
   return stage ? `${stage}.${domain}` : domain;
 }
+
+/**
+ * The sites whose app settings are the same on every device of one account, each in a note of
+ * its own (docs/nostr.md, "The settings of a site"). ALPHA ONLY for now: `'beta'` or `'www'`
+ * here turns it on there, and Boost Me Buddy, which has no stage, is `'www'` too.
+ */
+const SYNCED_SITES: readonly string[] = ['alpha'];
+const SITE = SITE_STAGE ?? 'www';
+/** This site's name in its settings note, or null: then nothing of it runs and nothing shows. */
+export const SETTINGS_SITE: string | null = SYNCED_SITES.includes(SITE) ? SITE : null;

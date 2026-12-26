@@ -11,8 +11,8 @@ import dynamic from 'next/dynamic';
 import type { Episode, PlayGroup, Podcast, ValueBlock } from '@/lib/types';
 import type { PlaylistResponse } from '@/lib/podcast-meta';
 import { useApp } from '@/lib/store';
-import { fmtDate, fmtDuration, fmtLiveTime, scrollBehavior } from '@/lib/format';
-import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
+import { fmtDate, fmtDuration, fmtLiveTime, fmtSats, scrollBehavior } from '@/lib/format';
+import { valueNotRead, authorLine, coverStartSeeks, firstPlayableTrack, hasValueRecipients, httpUrl, isMusicMedium, isNostrPlaylistRef, isPlayingRow, isPlaylistMedium, liveItemIsAlwaysOn, playlistCoverFallback, playsAsTracks, showShareUrl, showStorageKey, withAlternatesIfAbsent } from '@/lib/util';
 import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
@@ -156,6 +156,9 @@ interface PlaylistMeta {
   playGroups?: PlayGroup[];
 }
 
+/** The row's line starts with a date or a live time, so what follows it takes a dot. */
+const hasWhen = (e: Episode) => !liveItemIsAlwaysOn(e) && !!(e.datePublished || (e.liveStatus && e.liveStartTime));
+
 function ShareButton({ podcast }: { podcast: Podcast }) {
   return (
     <CopyLinkButton
@@ -220,7 +223,7 @@ function ValueBlockDetails({ value }: { value: ValueBlock }) {
       <div className="text-[11px] uppercase tracking-widest text-muted pt-3 pb-2 flex items-center justify-between gap-4 flex-wrap">
         <span>value-block splits ({value.type} · {value.method})</span>
         {suggestedSats !== null && (
-          <span className="text-bolt">suggested: {suggestedSats} sats / min</span>
+          <span className="text-bolt">suggested: {fmtSats(suggestedSats)} / min</span>
         )}
       </div>
       <ValueSplitRows value={value} />
@@ -733,6 +736,11 @@ export function EpisodeList({
   const canReverse = !isPlaylist && orderedEpisodes.filter((e) => !e.liveStatus).length > 1;
   const visibleEpisodes = isMusic || isPlaylist ? orderedEpisodes : orderedEpisodes.slice(0, visibleCount);
   const remaining = orderedEpisodes.length - visibleEpisodes.length;
+  // Said only about a list that was READ: not while a playlist has a page to come
+  // or its tracks could not be asked for, and never about an artist's feed, which
+  // lists albums.
+  const emptyFeed = orderedEpisodes.length === 0 && data.podcast.medium !== 'publisher'
+    && (playlist ? playlist.nextOffset == null : !isPlaylistMedium(data.podcast));
 
   return (
     <div ref={containerRef} className={VIEW_TOP}>
@@ -796,7 +804,9 @@ export function EpisodeList({
             className="w-20 h-20 lg:w-28 lg:h-28 border border-bone/20 flex-shrink-0 text-3xl"
           />
         )}
-        <div className="min-w-0 flex-1">
+        {/* 7.5rem: at 200% text the cover left 134px beside it, three letters a line.
+            Under that width the title goes below the cover. */}
+        <div className="min-w-[min(100%,7.5rem)] flex-1">
           {/* text-lg on phones is sized to the COLUMN, not chosen for looks: the
               cover eats 80px + a 16px gap, leaving ~244px, and one long word
               ("Deprogramming") plus its article overflows that at text-xl and
@@ -810,7 +820,7 @@ export function EpisodeList({
           {authorLine(data.podcast.title, data.podcast.author) && (
             <p className="text-sm text-muted mt-1">{authorLine(data.podcast.title, data.podcast.author)}</p>
           )}
-          {/* ♡ ARTIST — follow the album's artist for NEW MUSIC on /favorites,
+          {/* ♡ ARTIST — follow the album's artist for Music › Following,
               on this device only (see <ArtistFollowChip>). Under the artist's
               name, not in the tile row below: that row is measured tight at
               390px. Albums only — a playlist's channel is the curator's. */}
@@ -860,7 +870,7 @@ export function EpisodeList({
                   aria-expanded={valueOpen}
                   title={valueOpen ? 'Hide split details' : 'Show split details'}
                 >
-                  ⚡ {data.podcast.value.recipients?.length ?? 0} recipients
+                  ⚡ {data.podcast.value.recipients?.length ?? 0} recipient{data.podcast.value.recipients?.length === 1 ? '' : 's'}
                   <span className="ml-1">{valueOpen ? '▾' : '▸'}</span>
                 </button>
               )}
@@ -1040,6 +1050,11 @@ export function EpisodeList({
             total={playlist.total}
           />
         </div>
+      )}
+      {emptyFeed && (
+        <p data-no-episodes className="text-muted text-sm py-8">
+          {asTracks || isPlaylist ? 'No tracks in this feed yet.' : 'No episodes in this feed yet.'}
+        </p>
       )}
       <ul className="divide-y divide-bone/10">
         {visibleEpisodes.map((e, idx) => {
@@ -1223,6 +1238,7 @@ export function EpisodeList({
                   artwork={e.feedImage || data.podcast?.artwork}
                   title={e.title}
                   seed={e.guid ?? String(e.id)}
+                  playMark={e.liveStatus !== 'pending' && !playing}
                   className="w-full h-full border border-bone/40 [@media(hover:hover)]:group-hover:border-bolt text-base"
                 />
                 {/* The touch screen's faint ▶ on a row that is not the
@@ -1284,25 +1300,31 @@ export function EpisodeList({
                     wrap these spans couldn't shrink below their content and
                     painted out sideways under the BOOST button. */}
                 <div className="text-xs text-muted flex flex-wrap gap-x-2 gap-y-0.5 min-w-0 mt-0.5">
-                  {e.liveStatus && e.liveStartTime ? (
+                  {/* No "started" on a 24-hour station: the date is months ago. */}
+                  {liveItemIsAlwaysOn(e) ? null : e.liveStatus && e.liveStartTime ? (
                     <span className="whitespace-nowrap">
                       {e.liveStatus === 'pending' ? 'starts ' : 'started '}
                       {fmtLiveTime(e.liveStartTime)}
                     </span>
                   ) : (
-                    e.datePublished && (
+                    // `? : null`, never `&&`: a missing date or length is 0, and React prints it.
+                    e.datePublished ? (
                       <span className="whitespace-nowrap">
                         {fmtDate(e.datePublished)}
                       </span>
-                    )
+                    ) : null
                   )}
-                  {e.duration && <span className="whitespace-nowrap">· {fmtDuration(e.duration)}</span>}
+                  {e.duration ? (
+                    <span className="whitespace-nowrap">
+                      {hasWhen(e) ? '· ' : ''}{fmtDuration(e.duration)}
+                    </span>
+                  ) : null}
                   {data.podcast && <ResumeLeft episode={e} podcast={data.podcast} />}
                   {data.podcast && <PlayedMark episode={e} podcast={data.podcast} />}
                   {e.guid ? <EpisodeClipMark count={clipCounts.get(e.guid) ?? 0} /> : null}
-                  {e.value && <span className="text-bolt whitespace-nowrap">· ⚡ V4V</span>}
+                  {e.value && <span className="text-bolt whitespace-nowrap">{hasWhen(e) || e.duration ? '· ' : ''}⚡ V4V</span>}
                   {/* The state of what the `⋯` menu holds, at every width. */}
-                  <EpisodeRowMarks episode={e} />
+                  <EpisodeRowMarks episode={e} podcast={data.podcast} />
                 </div>
                 {/* These were bare inline <span>s carrying `mt-0.5`, which does
                     nothing on a non-replaced inline element, and they abutted
@@ -1422,7 +1444,7 @@ export function EpisodeList({
       {data.podcast.podcastGuid && (
         <DeferredOnScroll
           placeholder={
-            <h3 className="font-display text-lg mt-8 text-muted">
+            <h3 className="font-display text-lg mt-8 text-muted break-words">
               <span className="text-nostr">#</span> Boosts &amp; comments on Nostr
               {data.podcast.title ? (
                 <span className="text-muted text-sm"> · {data.podcast.title}</span>
