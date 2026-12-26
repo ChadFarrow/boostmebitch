@@ -3213,9 +3213,15 @@ An announcement is absorbed only when ALL of these hold, and each was a way to h
 
 1. the note the listener signed;
 2. else the note of the show's own bot (YATA, Local Bitcoiners);
-3. else ONE bot's note.
+3. else the note of the website where a visitor with no account boosted (our own two sites, OnlyBoosts);
+4. else ONE bot's note.
 
-**Not done yet: the note that a website signs for a visitor with no account** (our own two sites, OnlyBoosts). Chad's order puts it second, before the bots. But it says what the visitor typed, so before it may take a bot's card all of its text must be accounted for, and nothing here does that. So those accounts are not in the list: the website's note stays, and one bot's beside it (review of #1060).
+**A website's note takes a bot's card only when it says nothing that the bot does not say** (`site` in `ACCOUNTS`, `saysNoMore`; 2026-12-26). Such a note says what the visitor's browser sent, and for a sat anybody gets any text signed by our key (`/api/nostr/site-sign`). A copy of a real boost with an advertisement in it would else take the place of the bot's card, which has its facts from the payment. So:
+- **Every line must be one of the site's own form, matched as it stands** (`ourSiteBoost`, `onlyBoostsBoost`): the link is this site and a show or episode of the note's own tags, each person has a `p` tag and stands once, the receipt is the note's own `q`, and the sentence states the sats of the `amount` tag. One other line, and the note is not read. Never test the link with `new URL`: it drops a `/../`, a password and a tab, the card draws them, and a review found an advertisement in each (2026-12-26). `check:echo` puts foreign text at every place of three real notes, and no bot's card may go: a new line in the form gets a real note there.
+- **The bot must say it all too:** the same words with the same web addresses, the same name, the exact sats, and each show, episode, title and person. A title with an address in it is refused: a piece of the bot's address is another domain.
+- **The banner can not be confirmed, so it is not drawn** on a website's card that took a bot's place (`noBanner`): its address holds any picture and any text.
+- Then the rules below hold as for each account: the app, the time, and the words or a person's name. **The site's signature proves no payment here**, and nothing takes it for that.
+- **`check:echo` writes a note with today's `boostSentence` and `notePageLine` and must read it.** A change of the form that forgets the reader leaves two cards, never a lost one.
 
 A boost that only a bot announced keeps its card. No real boost may vanish, and two real boosts never become one: in doubt both cards stay. The choice is made on what is on the screen, so a muted listener leaves the next card in this order.
 
@@ -3224,7 +3230,7 @@ A boost that only a bot announced keeps its card. No real boost may vanish, and 
 **To add a website or a bot:**
 1. Take its key from its own domain (`/.well-known/nostr.json`), or from notes that agree with listeners' own notes. Never from a profile name.
 2. Read its real notes of some weeks. If its text has one fixed form, use the reader that fits (`showBotBoost`, `cardBoost`, `lineBoost`, `v4vMusicBoost`) or write one. A text that does not fit is not read, and that note stays.
-3. Put the key in `ACCOUNTS` at its rank. Add `slow` when it posts minutes after the boost. Not a website that signs for a visitor with no account (above).
+3. Put the key in `ACCOUNTS` at its rank. Add `slow` when it posts minutes after the boost, and `site` when it is a website that signs for a visitor with no account (above).
 4. Put real notes in `scripts/fixtures/boost-echo-events.json` and their rows in `GROUPS` (`scripts/boost-echo-events.mjs`), after you read each pair. `check:echo` fails for an account with no real note there.
 
 **What must agree before two notes are one boost:**
@@ -3244,10 +3250,11 @@ A boost that only a bot announced keeps its card. No real boost may vanish, and 
 
 **The figures are for pairing only.** They are never a stamp, a sum, a ranking, a zap or a payment; `check:echo` fails when another file reads `announcedBoost`. A show bot's note that stays alone gets the amountless `⚡ boost` stamp, not `💬 COMMENT` and not the figure of its text: "Whose payment is it" below allows sats for the note's own payment data only. `isBoost` stays false, so the explorer's lists and sums do not change.
 
-**Measured on 62 days (3,559 notes that pass the other filters, read 2026-12-25):** 539 notes are hidden, 368 before the list covered every show. 58 boosts still stand on two cards or more, 213 before. The new pairs were read by eye. **Known double, on purpose:**
+**Measured on 62 days (3,559 notes that pass the other filters, read 2026-12-25):** 539 notes are hidden, 368 before the list covered every show. 58 boosts still stand on two cards or more, 213 before. The new pairs were read by eye. The websites are read since 2026-12-26, tested on the real notes in `scripts/boost-echo-events.mjs` only; the 62 days were not counted again. **Known double, on purpose:**
 - `chadf_boostbot`'s notes from before 2026-11-29: the text names nobody (its `sender` tag still works);
 - a listener's own note with no Fountain receipt, beside a bot that names no key, also when another bot names it;
-- a boost by a visitor with no account: the website's note and one bot's (above);
+- a website's note that says more than the bot's: "🎧 Heard on <playlist>", an artist or a person that the bot leaves out, a message that the bot cut at 400 or 500 characters, a bot that adds a fee to the sats, a web address in the message that the bot joined to the next line;
+- a visitor's boost with no words and no name of their own ("boostmebitch.com user"): two people can send that in one minute;
 - a boost with no message and no key, or with a name that an app gives everybody;
 - a bot's note that names no episode, or another item than the listener's note does;
 - a bot's second note with the same words seconds after its first (10 to 18 s, three times on one day): it may be a second boost.
