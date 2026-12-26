@@ -259,7 +259,7 @@ const resolved = [...new Map((src.episodes ?? [])
 // the album, not the song or the playlist" can tell the three apart.
 const lead = resolved.find((e) => e.feedTitle && e.feedTitle !== e.title);
 const real = lead ? [lead, ...resolved.filter((e) => e !== lead)].slice(0, 12) : [];
-t.ok('twelve real songs to store, led by one whose album has its own title', real.length === 12, `got ${real.length}`);
+t.ok('twelve real songs to store, led by one whose album has its own title', real.length === 12, `got ${real.length}; the server gave ${JSON.stringify({ rows: src.episodes?.length, resolved: resolved.length, notFound: src.notFound, couldNotAsk: src.couldNotAsk, error: src.error })}`);
 const PLAYLIST_TITLE = `e2e note playlist ${Math.random().toString(36).slice(2, 7)}`;
 const draft = { title: PLAYLIST_TITLE, description: 'made by e2e-community-note', artUrl: null, songs: real.map((e) => ({ feedGuid: e.podcastGuid, itemGuid: e.guid })) };
 const signAs = (sk) => (e) => finalizeEvent(e, sk);
