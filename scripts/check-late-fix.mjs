@@ -14,7 +14,7 @@ import {
   LATE_FIX_CACHE, LATE_FIX_DAYS, LATE_FIX_EVERY_MS, knownWindows, mayGetLateFix, readWindowsKey, splitsCache, splitsOfAnswer, windowsKey,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
-import { HOST_BUCKET, createLedger, moveToHost } from '../lib/v4v/stream-ledger.ts';
+import { HOST_BUCKET, createLedger, songGone } from '../lib/v4v/stream-ledger.ts';
 
 let fails = 0;
 let count = 0;
@@ -108,7 +108,7 @@ eq('/api/value-splits asks splitsCache, and writes no s-maxage of its own', [/sp
 const askers = ['lib/podcast-meta.ts', 'lib/v4v/streaming.ts'].map((f) => src(f).match(/\/api\/value-splits\?[^`]*`/g) ?? []);
 eq('no page asks /api/value-splits without the windows that it holds', askers.map((urls) => [urls.length, urls.every((u) => u.includes('&w=${'))]), [[1, true], [1, true]]);
 
-console.log('\nmoveToHost: sats counted for a song that a correction took away');
+console.log('\nsongGone: sats counted for a song that a correction took away');
 const heard = (buckets, anonMsat = {}) => ({ ...createLedger('ep', 0), buckets, anonMsat });
 const sats = (l) => [l.buckets[HOST_BUCKET] ?? 0, l.buckets.a ?? 0, l.buckets.b ?? 0, l.anonMsat[HOST_BUCKET] ?? 0, l.anonMsat.a ?? 0];
 const MOVED = [
@@ -121,10 +121,14 @@ const MOVED = [
 ];
 for (const v of MOVED) {
   const total = (l) => Object.values(l.buckets).reduce((n, m) => n + m, 0);
-  const after = moveToHost(...v.args);
+  const after = songGone(...v.args, 'rate');
   eq(v.label, sats(after), v.want);
   eq('…and the sum is the same', total(after), total(v.args[0]));
 }
+
+eq('per track, the amount for a song that never played is nobody\'s, and the show\'s own share stays',
+  sats(songGone(heard({ [HOST_BUCKET]: 5000, a: 45000, b: 45000 }, { a: 45000, b: 1000 }), 'a', 0, 'track')), [5000, 0, 45000, 0, 0]);
+eq('per track, a saved amount stays with its song', sats(songGone(heard({ a: 90000 }), 'a', 45000, 'track')), [0, 45000, 0, 0, 0]);
 
 console.log('\nmayGetLateFix: which item is asked about again, and how often');
 const NOW = Date.UTC(2026, 11, 26, 9, 30);

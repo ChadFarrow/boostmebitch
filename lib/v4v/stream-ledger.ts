@@ -721,16 +721,21 @@ export function fundedBuckets(ledger: StreamLedger): string[] {
 }
 
 /**
- * Everything in `bucket` above `keepMsat` moves to the show's own bucket: the podcaster took
- * the song out of the windows, so what was heard under its name was the show's, and only what
- * an earlier record holds for the song stays there (`correct`, lib/v4v/streaming.ts). The sum
- * does not change. Sats heard as Anonymous keep that on both sides.
+ * The podcaster took a song out of the windows, so it never played (`correct`,
+ * lib/v4v/streaming.ts). `keepMsat`, what an earlier record holds for it, stays. The rest was
+ * counted now:
+ *
+ * - **per minute** it is time that was heard, so it moves to the show's own bucket;
+ * - **per track** it is the amount for that song, which nobody earned. It is not sent: the
+ *   song that did play earns its own, and the listener would pay two amounts for one song.
+ *
+ * Sats heard as Anonymous keep that on both sides.
  */
-export function moveToHost(ledger: StreamLedger, bucket: string, keepMsat: number): StreamLedger {
+export function songGone(ledger: StreamLedger, bucket: string, keepMsat: number, mode: 'rate' | 'track'): StreamLedger {
   const held = ledger.buckets[bucket] ?? 0;
   const keep = Math.min(held, Math.max(0, keepMsat));
   if (bucket === HOST_BUCKET || held <= keep) return ledger;
-  const moved = held - keep;
+  const moved = mode === 'track' ? 0 : held - keep;
   const anon = ledger.anonMsat[bucket] ?? 0;
   const put = (from: Record<string, number>, kept: number, more: number) => {
     const next = { ...from };

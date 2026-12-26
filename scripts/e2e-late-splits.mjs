@@ -707,7 +707,55 @@ section('boostallopen', 'BOOST ALL is open, and somebody types, while the correc
   t.equal('nothing could be sent while the list was read', await L.js('[window.__open.length > 0, window.__open.includes(true)]'), [true, false]);
   t.equal('the box kept its text and the keyboard', await L.js(`[window.__box === ${BOX}, document.activeElement === window.__box, window.__box.value]`), [true, true, 'great show']);
   t.ok('BOOST opens again', await L.until(`!(${ALL}).disabled`, 8000, 50));
+  t.equal('a line beside BOOST says what it pays now', await L.js(`document.querySelector('[role="dialog"] [data-songs-changed]')?.textContent`), 'The podcaster changed the songs. This boost now pays 3 tracks.');
+  await L.shot('boostall-changed');
   t.equal('it pays the songs of now', await paysAll(L), ['B', 'C', 'D', 'show']);
+});
+
+section('boostallfail', 'BOOST ALL is open, and the list cannot be read again after the correction', async (t) => {
+  const S = makeShow();
+  S.publish(FIRST);
+  const L = await listener(t, S);
+  await L.start();
+  await L.until(`!!(${PLAY})`, 20000);
+  await L.tap(PLAY);
+  await L.ready();
+  await L.seek(100);
+  t.ok('the window is ready', await opensBoostAll(L));
+  await L.js(`(() => { const f = window.fetch.bind(window); window.fetch = (u, o) => (/value-splits/.test(String(u)) ? Promise.resolve(new Response('{"error":"e2e"}', { status: 502 })) : f(u, o)); return 1; })()`);
+  S.correct();
+  await L.later(6 * MIN);
+  t.ok('it says that the tracks could not be loaded', await L.until(`/Could not load track data/.test(document.body.innerText)`, 15000, 50));
+  t.equal('it does not say that the episode has none, and nothing can be sent', await L.js(`[/No resolvable value blocks/.test(document.body.innerText), !!(${ALL})]`), [false, false]);
+});
+
+section('pertrack', 'Sats per track: the correction comes after Song A earned its amount', async (t) => {
+  const S = makeShow();
+  S.publish(FIRST);
+  const L = await listener(t, S);
+  await L.start();
+  await L.js(`(localStorage.setItem('bmb:stream_mode', 'track'), localStorage.setItem('bmb:stream_amount', '200'), 1)`);
+  await L.openEpisode();
+  await L.playAt(100);
+  await L.sees('A');
+  const sorted = (o) => Object.fromEntries(Object.entries(o).sort());
+  // Half a minute heard in one step: the clock and the position go on together.
+  const hears = async (k) => {
+    let s = {};
+    for (let n = 0; n < 5 && !(s[k] > 0); n++) {
+      await S.clock(31000);
+      await L.js(`(localStorage.setItem('e2e:skew', '${S.skewMs}'), ${AU}.currentTime += 31, 1)`);
+      for (let i = 0; i < 12 && !(s[k] > 0); i++) { await wait(250); s = await L.streamed(); }
+    }
+    return s;
+  };
+  t.equal('Song A earns its amount', sorted(await hears('A')), { A: 180, show: 20 });
+  await L.seek(100);
+  S.correct();
+  await L.later(6 * MIN);
+  t.ok('Song C comes on the screen', await L.sees('C'));
+  await L.seek(100);
+  t.equal('Song C earns its amount; the one of Song A goes to nobody', sorted(await hears('C')), { C: 180, show: 40 });
 });
 
 section('download', 'A downloaded episode, played after the correction', async (t) => {

@@ -627,10 +627,12 @@ export function BoostModal(props: Props) {
   // do that under a finger that is on its way to SEND (`useActiveSplit`).
   const payee = useMemo(() => windowsKey(trackSplit ? [trackSplit] : []), [trackSplit]);
   const sendArm = usePayArm(PAY_ARM_MS, !resolvingSplit, payee);
-  // The heading scrolls away with the sheet, so a change is said beside SEND too.
+  // The heading scrolls away with the sheet, so another payee is said beside SEND too. Not for
+  // a live show, whose songs change by themselves.
+  const payeeName = trackSplit ? splitTargetLabel(trackSplit) : podcast.title;
   const firstPayee = useRef<string | null>(null);
-  if (!resolvingSplit && firstPayee.current === null) firstPayee.current = payee;
-  const songsChanged = !liveTarget && !running && !paymentDone && !resolvingSplit && firstPayee.current !== payee;
+  if (!resolvingSplit && firstPayee.current === null) firstPayee.current = payeeName;
+  const songsChanged = !episode?.liveStatus && !liveTarget && !running && !paymentDone && !resolvingSplit && firstPayee.current !== payeeName;
 
   // WHO this boost pays, for the header — display only, from the same
   // `trackSplit`, `primaryLeg` and `hostLeg` the legs go out with (./boost-target).
@@ -1667,7 +1669,7 @@ export function BoostModal(props: Props) {
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
           {/* Always there, so a screen reader hears it when it fills. */}
           <p role="status" data-songs-changed className={songsChanged ? 'basis-full text-xs text-bone' : 'sr-only'}>
-            {songsChanged && `The podcaster changed the songs. This boost now pays ${trackSplit ? splitTargetLabel(trackSplit) : podcast.title}.`}
+            {songsChanged && `The podcaster changed the songs. This boost now pays ${payeeName}.`}
           </p>
           {/* While the legs go out, two controls with two meanings. "Cancel"
               alone used to close the panel and let every leg go out behind it

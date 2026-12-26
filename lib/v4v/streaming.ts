@@ -73,7 +73,7 @@ import {
   HOST_BUCKET,
   isStaleLedger,
   mergeBalances,
-  moveToHost,
+  songGone,
   msUntilSettle,
   clearCreditedRun,
   creditFixed,
@@ -377,7 +377,7 @@ function startSplitLoad(asking: StreamContext, retriesMade: number) {
  *
  * A NEW context with the same ledger, for the same reason `startSplitLoad` only merges: the
  * songs of one context never change under it. The song of an old window that is in no window
- * now never played, so what was counted for it here moves to the show's bucket. A song that
+ * now never played, so what was counted for it here is not its artist's (`songGone`). A song that
  * both lists have keeps its payee and its sats, whatever its times. **Sats that waited on the
  * disk go to the receivers saved with them all the same** (docs/claude-reference/
  * boost-invariants.md, 3): `savedMsat` tells the two apart, here and for a payment in line.
@@ -388,7 +388,7 @@ function correct(c: StreamContext, windows: readonly ValueTimeSplit[], of: Parti
   const songs = new Set(windows.map((w) => trackBucket(w)));
   // Paused, the ledger is a view of the records: all of it is saved.
   for (const bucket of ledger && owned ? fundedBuckets(ledger) : []) {
-    if (!songs.has(bucket)) ledger = moveToHost(ledger!, bucket, c.savedMsat?.[bucket] ?? 0);
+    if (!songs.has(bucket)) ledger = songGone(ledger!, bucket, c.savedMsat?.[bucket] ?? 0, c.mode);
   }
   const known = knownWindows(windows, [...c.splits.values()]);
   // One map for the receipts of both, so the summary at the end names every feed of the listen.
@@ -1074,6 +1074,7 @@ function contextOf(b: StreamBalance): StreamContext {
   const c: StreamContext = {
     key: b.key, episode: b.item!.episode as Episode, podcast: b.item!.podcast as Podcast, value: b.payees![HOST_BUCKET].value,
     ratePerMin: 0, mode: 'rate', amountPerTrack: 0, splits: new Map(), npub: b.npub, sessionId: randomId().slice(0, 8),
+    savedMsat: b.buckets,
   };
   owe(c, b.payees);
   return c;
@@ -1340,10 +1341,10 @@ function refund(from: StreamContext, run: SettleRun, tried = true) {
   const { sats, anonMsat } = run;
   const bucket = bucketNow(c, run);
   if (ctx?.key === c.key && owned && ledger) {
+    const l = stillOurs(ledger); // first: it clears `savedMsat` with the sats
     if (run.saved) ctx.savedMsat = { ...ctx.savedMsat, [bucket]: (ctx.savedMsat?.[bucket] ?? 0) + sats * 1000 };
     const split = splitOf(c, bucket);
     if (split && !splitOf(ctx, bucket)) (ctx.owedTo ??= new Map()).set(bucket, split);
-    const l = stillOurs(ledger);
     ledger = {
       ...l,
       buckets: { ...l.buckets, [bucket]: (l.buckets[bucket] ?? 0) + sats * 1000 },
@@ -1905,7 +1906,8 @@ function tick() {
   // Rate, unit and amount can all change mid-listen; keep the context's copies
   // live so the meter and the accrual agree.
   if (ctx && next) {
-    if (next.windows !== undefined && ctx.windows !== next.windows) {
+    // Not from a live show to its recording under one guid: the songs of the show did play.
+    if (next.windows !== undefined && ctx.windows !== next.windows && !ctx.episode.liveStatus) {
       const { episode, windows, splits } = next;
       // Not resolved yet: the payee of a song is its album's, so none is taken from the window itself.
       const raw = (episode.valueTimeSplits ?? []).map((w) => (w.remoteItem ? { ...w, value: undefined } : w));
