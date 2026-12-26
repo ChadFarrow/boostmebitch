@@ -821,6 +821,7 @@ export function NostrAuth() {
       // favorites shuffle must not come back on B's next load. Not on
       // abandonRestoredSession: a restore that failed is not a new person.
       useApp.getState().forgetPlayList();
+      useApp.getState().forgetSyncedItem(identity.npub);
       // The relay-health flag is per-account too: without this, B inherits A's
       // "couldn't reach the relays" notice over B's own freshly-hydrated list.
       resetFavoritesSync();
@@ -888,18 +889,10 @@ export function NostrAuth() {
     // for the same reason: the user assembled it, and deleting it at the
     // moment they sign in is a loss they did not ask for. The switch block
     // above has already emptied the store when this is a switch, so A's queue
-    // can never reach B. Adoption here is cheaper than the favorites version
-    // too: it writes only to this device, since the queue has no shared event
-    // to publish to.
-    const cachedQueue = storage.listenQueue.get(id.npub);
-    if (cachedQueue.length) {
-      setListenQueue(cachedQueue);
-    } else {
-      // Through the store, so the write goes past `persistQueue`'s choke point
-      // and `listenQueueSaved` learns whether the bytes reached disk. Calling
-      // `storage.listenQueue.set` here dropped that answer.
-      useApp.getState().adoptListenQueue(id.npub);
-    }
+    // can never reach B. With "Sync my queue" on, both are kept, joined.
+    // Through the store, so `listenQueueSaved` learns whether the bytes reached
+    // disk. Calling `storage.listenQueue.set` here dropped that answer.
+    useApp.getState().adoptListenQueue(id.npub);
 
     loadProfile(id);
   }

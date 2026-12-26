@@ -32,7 +32,7 @@ const GIVE_UP_MS = 60_000;
 /** Another modal is open. The closed fullscreen player stays in the DOM but
  *  drops `aria-modal`; `:not([data-fullscreen-player])` keeps it out anyway
  *  (docs/claude-reference/ui-conventions.md). */
-function otherDialogOpen(): boolean {
+export function otherDialogOpen(): boolean {
   return document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])') !== null;
 }
 

@@ -24,5 +24,5 @@
 
 export { FavEpisodeHeart, FavEpisodeRowHeart, FavHeart } from './fav-heart';
 
-export { PodcastResults } from './lists/podcast-results';
+export { PodcastResults, PodcastRow, PODCAST_ROWS } from './lists/podcast-results';
 export { EpisodeList } from './lists/episode-list';

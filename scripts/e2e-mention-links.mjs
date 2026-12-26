@@ -158,7 +158,7 @@ const DIALOG = `document.querySelector('[role="dialog"]')`;
 const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
 const AREA = `${DIALOG}?.querySelector('textarea')`;
 const OPTION = `[...(${DIALOG}?.querySelectorAll('[role="listbox"] [role="option"]') ?? [])].find((o) => /handle/.test(o.textContent))`;
-const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send \\d+ sats?$/i.test(b.textContent.trim()))`;
+const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send [\\d,]+ sats?$/i.test(b.textContent.trim()))`;
 
 // `bmb:rail_pref` already webln: a rail CHANGE publishes an encrypted settings
 // backup, which is noise here. The cached kind:0 is the cell `storage.profile`

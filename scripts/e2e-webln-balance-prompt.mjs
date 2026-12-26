@@ -227,7 +227,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 // --- helpers ------------------------------------------------------------------------
 const TOP = `[...document.querySelectorAll('[role="dialog"]')].at(-1)`;
 const FIELD = `${TOP}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
-const SEND = `[...(${TOP}?.querySelectorAll('button') ?? [])].find((b) => /^send \\d+ sats?$/i.test(b.textContent.trim()))`;
+const SEND = `[...(${TOP}?.querySelectorAll('button') ?? [])].find((b) => /^send [\\d,]+ sats?$/i.test(b.textContent.trim()))`;
 const BOOST_EPISODE = `document.querySelector('button[aria-label="Boost this episode"]')`;
 const rec = async () => JSON.parse(await js('JSON.stringify(window.__webln)'));
 /** Every call this page load made to the extension, of any method. */
