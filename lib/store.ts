@@ -292,7 +292,7 @@ interface AppState {
   enqueueEpisode: (episode: Episode, podcast: Podcast) => boolean;
   removeFromQueue: (episode: Episode, podcast?: Podcast | null) => void;
   moveQueueItem: (index: number, dir: -1 | 1) => void;
-  /** Up Next: this row plays after the one that is in the player, or goes to the top (`queueNextPlace`). */
+  /** Up Next: this row plays after the one in the player, which goes on top with it, or goes to the top (`queueNextPlace`). */
   queueItemNext: (index: number) => void;
   clearQueue: () => void;
   /** Jump to a queued item. **Removes nothing** — see the drain rules on
@@ -978,6 +978,20 @@ export function queueCurrentAt(s: AppState): number {
   return queueIndexOf(s);
 }
 
+/**
+ * The queue with the item that the player has on top, and that move said to the other devices.
+ * **Also when it is on top already**: the list can hold a row above it that `setSyncedQueue` shows
+ * below it, and what the listener moves next counts from the screen. A move that the list has
+ * already goes nowhere (`plan`).
+ */
+function currentOnTop(s: AppState): QueueItem[] {
+  const at = queueCurrentAt(s);
+  if (at < 0) return s.listenQueue;
+  const rows = moveRow(s.listenQueue, at, 0);
+  persistQueue(s, rows, rows[0]);
+  return rows;
+}
+
 const queuedEpisode = (i: QueueItem) => i.episode;
 
 /** The start value of `videoMode`, for every place that sets `current`: does this item
@@ -1555,15 +1569,20 @@ export const useApp = create<AppState>((set, get) => ({
       if (to < 0 || to >= s.listenQueue.length) return {};
       // What plays is first, and the arrows are off there too (`<QueueList>`).
       if (s.isPlaying && Math.min(index, to) === 0 && queueCurrentAt(s) === 0) return {};
+      if (queueCurrentAt(s) === 0) currentOnTop(s);
       const next = moveRow(s.listenQueue, index, to);
       return { listenQueue: next, listenQueueSaved: persistQueue(s, next, next[to]) };
     }),
   queueItemNext: (index) =>
     set((s) => {
-      const to = index < s.listenQueue.length ? queueNextPlace(index, queueCurrentAt(s)) : null;
+      const row = s.listenQueue[index];
+      const to = row ? queueNextPlace(index, queueCurrentAt(s)) : null;
       if (to === null) return {};
-      const next = moveRow(s.listenQueue, index, to);
-      return { listenQueue: next, listenQueueSaved: persistQueue(s, next, next[to]) };
+      // The item in the player goes on top with it: else its start would move it away from the
+      // row that was to play after it, and the rows that were above it would come in between.
+      const rows = currentOnTop(s);
+      const next = moveRow(rows, rows.indexOf(row), to);
+      return { listenQueue: next, listenQueueSaved: persistQueue({ ...s, listenQueue: rows }, next, row) };
     }),
   clearQueue: () =>
     set((s) => {

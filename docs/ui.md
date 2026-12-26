@@ -1618,9 +1618,9 @@ Pinned by `npm run e2e:signalwait` (a real audio server that is cut and restored
 
 **An item of the queue that starts goes to the top, and the rest keeps its order** (Chad, 2026-12-25). One store subscription does it, at the end of `lib/store.ts`, and not each place that starts one: a tap on its row, ▶ in the player on a queue that was saved with it in the middle, its show's page, ⏭ over a row with no audio. **Only a START moves it** (paused to playing, or another item). A reveal does not, so an old queue keeps its order until the listener presses play. An episode that is added while it plays goes on top too. Playing something that is not in the queue adds nothing and moves nothing, and so does the favorites shuffle or a preview (`queueCurrentAt`).
 
-**One button per row, "Play next" or "Move to top"** (`queueNextPlace`): under the queue's item that is in the player, playing or paused, else at the top. The words change with it, so they are true in both cases. While the first row plays, no arrow puts a row above it. No move touches the player: `e2e:queueorder` counts the events of the audio element.
+**One button per row, "Play next" or "Move to top"** (`queueNextPlace`): under the queue's item that is in the player, playing or paused, else at the top. **An item that waits further down goes on top with it** (`currentOnTop`): its start would else move it away from the row that was to play next. The words change with it, so they are true in both cases. While the first row plays, no arrow puts a row above it. No move touches the player: `e2e:queueorder` counts the events of the audio element.
 
-**With "Sync my queue" a start is one `move` on the list.** When another device puts a row above the one that plays here, `setSyncedQueue` shows what plays here first and sends nothing: two devices that play would answer each other for ever (`e2e:queuesync`, `top`).
+**With "Sync my queue" a start is one `move` on the list.** When another device puts a row above the one that plays here, `setSyncedQueue` shows what plays here first and sends nothing: two devices that play would answer each other for ever (`e2e:queuesync`, `top`). **A press there says the move of the playing item first**: it counts from the order on the screen, which the list does not have.
 
 #### The four motions
 

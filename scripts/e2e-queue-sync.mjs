@@ -301,6 +301,22 @@ async function world(section) {
       t.equal('...and plays on with no new start', [await phone.js(`!${AU}.paused && /k=3/.test(${AU}.currentSrc)`), await phone.js('window.__played')], [true, played]);
       await wait(8000);
       t.equal('two devices that play do not answer each other', arrived.length, 1);
+      // The list has 2 above 3, the phone shows 3 first: a press there counts from its screen.
+      const rest = list(me).filter((k) => k !== 2 && k !== 3); const last = rest.at(-1);
+      arrived = []; await phone.press(phone.button(`Play next: Sync item ${last}`));
+      const want = [3, last, 2, ...rest.slice(0, -1)];
+      t.equal('PLAY NEXT on the phone, over an order that only its screen has', await phone.queue(), want);
+      t.ok('...goes out as it shows', await till(() => same(list(me), want), 20000), JSON.stringify(list(me)));
+      await wait(3000);
+      t.equal('...and stays on the phone', await phone.queue(), want);
+      await mac.press(mac.button(`Play next: Sync item ${rest[0]}`));
+      t.ok('the computer, which plays 2, does so too', await till(() => same(list(me), [2, rest[0], 3, last]), 20000), JSON.stringify(list(me)));
+      t.ok('...and the phone shows 3 above it', await shows(phone, [3, 2, rest[0], last], 20000), JSON.stringify(await phone.queue()));
+      const seen = await phone.queue(); await phone.press(phone.button(`Move Sync item ${seen[3]} up`));
+      const up = [seen[0], seen[1], seen[3], seen[2]];
+      t.ok('an arrow does the same', await till(() => same(list(me), up), 20000), JSON.stringify([seen, list(me)]));
+      await wait(3000);
+      t.equal('...and stays', await phone.queue(), up);
     },
     async no() {
       console.log('\nno: the signer says no, then does not answer');
