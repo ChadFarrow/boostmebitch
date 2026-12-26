@@ -233,7 +233,7 @@ async function openShow(show, { ua = chromeUA, seed = {}, path } = {}) {
   await until(`[...document.querySelectorAll('ul > li')].some((li) => li.textContent.includes('Pause item'))`, 20000);
   await wait(800);
 }
-const tapRow = (k) => js(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Pause item ${k}(\\\\D|$)').test(x.textContent));
+const tapRow = (k) => js(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Pause item ${k}(\\\\D|$)').test(x.innerText));
   const b = li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; b?.click(); return !!b; })()`);
 async function playAt(k, sec) {
   await tapRow(k);
@@ -245,7 +245,7 @@ async function playAt(k, sec) {
   t.ok(`…from ${sec} s`, (await untilSounds(8000)) && (await at()) >= sec - 1, `at ${await at()}`);
 }
 async function download(k) {
-  const ROW = `[...document.querySelectorAll('li')].find((li) => /Pause item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = `[...document.querySelectorAll('li')].find((li) => /Pause item ${k}(\\D|$)/.test(li.innerText) && li.querySelector('button[aria-label^="More actions for "]'))`;
   await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
   await until(`!!document.querySelector('[role="menu"]')`, 5000);
   await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);

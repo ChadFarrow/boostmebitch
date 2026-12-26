@@ -178,7 +178,7 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
     ? ' A change made here is not on Nostr yet: it waits for your signer and your relays.'
     : ' A change made here is not on Nostr yet. If your signer asks, approve it. If this line stays, turn this off and on.';
   const siteText = on
-    ? `On: the settings of ${SETTINGS_SITE?.toUpperCase()} are the same on your devices, in a private note that only you can read. Who can see your favorites is one choice for every version of the app.${waits ? waitsText : ''}`
+    ? `On: the settings of ${SETTINGS_SITE?.toUpperCase()} are the same on your devices, in a private note. Only you can read it, but others can see when your settings change. Who can see your favorites is one choice for every version of the app.${waits ? waitsText : ''}`
     : 'Off: they stay on this device. The copy on Nostr is not read or changed.';
   return (
     <>
