@@ -61,7 +61,8 @@ export const STREAM_PENDING = `(Object.keys(localStorage).filter((k) => k.starts
 /** Init-script code that marks the newest "What's new" card (`lib/whats-new.ts`)
  *  as seen. Unmarked, the card opens 1.5 s after a load, over the page, and IS
  *  the first `[role="dialog"]`: two boost scripts looked for the boost sheet,
- *  found the card, and were red with nothing pointing at the cause (2026-12-18). */
+ *  found the card, and were red with nothing pointing at the cause (2026-12-18).
+ *  Every tab gets it, unless the script asks for the card: `launchChrome({ whatsNew: true })`. */
 const WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
 export const SEEN_WHATS_NEW = `try { localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); } catch {}`;
 
@@ -150,6 +151,8 @@ let hooksInstalled = false;
  * `args` carries the script's own flags (window size, `--disable-gpu`, host
  * resolver rules …) and is appended as given. `autoplay` adds
  * `--autoplay-policy=no-user-gesture-required`; the tab is muted either way.
+ * `whatsNew: true` leaves the "What's new" card as a listener gets it.
+ *
  * `outsideRelay` is a relay on this machine that takes the page's outside sockets in
  * place of the empty one.
  * `--headed` and `--keep` are read from argv by default, as every script
@@ -158,14 +161,38 @@ let hooksInstalled = false;
  *
  * Returns `{ page, openTab(url), openSpace(), port, profile, close() }`.
  */
-export async function launchChrome({
+export async function launchChrome(options = {}) {
+  for (let n = 1; ; n++) {
+    // At the limit of processes and threads (a test space has one, and each Chrome takes about
+    // 170) Chrome opens its port and offers a tab, but the tab never answers, and a script
+    // waited for it until its time limit (2026-12-26). So the tab answers here first.
+    const start = { browser: null, noRoom: false };
+    const full = new Promise((r) => { start.full = r; });
+    const up = startChrome(options, start).then(async (b) => ((await b.page.js('1')) === 1 ? b : null));
+    up.catch(() => {});
+    let error = null;
+    const b = await Promise.race([up, full, wait(30_000)]).catch((e) => { error = e; });
+    if (b && !start.noRoom) return b;
+    if (start.browser) await closeBrowser(start.browser, { force: true });
+    if (error && !start.noRoom) throw error;
+    if (n === 5) throw error ?? new Error(`Chrome started five times and its tab never answered${start.noRoom ? `: ${NO_ROOM}` : ''}.`);
+    console.log(`cdp: ${start.noRoom ? NO_ROOM : 'the tab of a new Chrome does not answer'}; it starts again`);
+    await wait(2000 * n + Math.random() * 3000); // not all of them in the same moment again
+  }
+}
+
+/** `scripts/browser-tests.mjs` looks for "no more processes or threads". */
+const NO_ROOM = 'Chrome got no more processes or threads on this machine';
+
+async function startChrome({
   name,
   args = [],
   autoplay = false,
   outsideRelay = undefined,
+  whatsNew = false,
   headed = process.argv.includes('--headed'),
   keep = process.argv.includes('--keep'),
-} = {}) {
+}, start) {
   installHooks();
   if (outsideRelay && socketRefused(outsideRelay)) throw new Error(`launchChrome: outsideRelay must be on this machine, got ${outsideRelay}`);
   if (!fenceRelay) { fenceRelay = createRelay({ port: 0, log: null }); fenceRelay.url = `ws://127.0.0.1:${await fenceRelay.ready}/`; }
@@ -185,19 +212,33 @@ export async function launchChrome({
     // closeBrowser leave it (measured 2026-11-11). Other platforms ignore the name.
     // Chrome keeps only the LAST --disable-features, so a feature passed in `args`
     // would replace this one: add it to this list instead.
-    '--disable-features=MacAppCodeSignClone',
+    // HardwareMediaKeyHandling: without it a test that plays does not enter "Now Playing" of macOS,
+    // whose widgets then took 2 to 4 cores (2026-12-26), and Chad's media keys stay his own.
+    // `navigator.mediaSession` in the page works as before.
+    '--disable-features=MacAppCodeSignClone,HardwareMediaKeyHandling',
+    // A Linux space has no mouse device, so Chrome says `hover: none` at a desktop size, and a
+    // test of a hover was red there alone. This is the mouse; touch emulation still turns it off.
+    ...(process.platform === 'linux' ? ['--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4'] : []),
     ...(autoplay ? ['--autoplay-policy=no-user-gesture-required'] : []),
     ...args,
     'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-  const b = { name, child, profile, keep, outsideRelay, port: 0, tabs: new Set(), closed: false };
+  const b = { name, child, profile, keep, outsideRelay, whatsNew, port: 0, tabs: new Set(), closed: false };
   live.add(b);
+  start.browser = b;
 
   // Chrome writes to stderr for its whole life, so the pipe has to be drained
   // or it fills and Chrome blocks. The tail is kept for the error message.
   let stderrTail = '';
-  child.stderr.on('data', (d) => { stderrTail = (stderrTail + d.toString()).slice(-2000); });
+  child.stderr.on('data', (d) => {
+    stderrTail = (stderrTail + d.toString()).slice(-2000);
+    const line = !start.noRoom && /^.*(Zygote could not fork|Resource temporarily unavail).*$/m.exec(stderrTail)?.[0];
+    if (!line) return;
+    start.noRoom = true;
+    start.full();
+    if (b.page) console.log(`cdp: ${NO_ROOM}: a red check after this line may not be the app's fault. Chrome said: ${line.slice(0, 200)}`);
+  });
   let startError = null;
   child.on('error', (e) => { startError = e; });
 
@@ -346,6 +387,18 @@ async function attach(b, target) {
     returnByValue: true,
     userGesture: true,
   })).result?.result?.value === true;
+  /**
+   * One finger: down, sideways by `dx`, up; with no `dx` it is a tap, and Chrome makes the click.
+   * Never `Input.synthesizeTapGesture` or `synthesizeScrollGesture`: Chrome on Linux answers
+   * both with success and does nothing (2026-12-26).
+   */
+  const finger = async (x, y, dx = 0) => {
+    const at = (px) => [{ x: Math.round(px), y: Math.round(y) }];
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(x) });
+    if (!dx) await wait(50);
+    for (let i = 1; dx && i <= 10; i++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(x + (dx * i) / 10) }); await wait(16); }
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
   /** How many entries the tab can still add before Chrome's 50-entry cap. */
   const historyRoom = async () => 50 - ((await send('Page.getNavigationHistory')).result?.entries?.length ?? 0);
   const until = async (expression, ms = 20000, step = 250) => {
@@ -361,6 +414,7 @@ async function attach(b, target) {
     ['test fence\'s binding', 'Runtime.addBinding', { name: FENCE_BINDING }],
     ['test fence', 'Page.addScriptToEvaluateOnNewDocument', { source: pageFence(b.outsideRelay ?? fenceRelay.url) }],
     ['bug-report dry-run guard', 'Page.addScriptToEvaluateOnNewDocument', { source: BUG_REPORT_DRY_RUN }],
+    ...(b.whatsNew ? [] : [['"What\'s new" note', 'Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW }]]),
   ]) {
     const set = await send(method, params);
     if (set.error) throw new Error(`could not install the ${what}: ${set.error.message}`);
@@ -374,6 +428,7 @@ async function attach(b, target) {
     js,
     jsOrThrow,
     tap,
+    finger,
     historyRoom,
     until,
     close: async () => {

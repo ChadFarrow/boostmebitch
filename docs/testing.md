@@ -27,6 +27,108 @@ this costs a session every time it happens rather than a minute.
 a plain reload does not evict them. Retest in a private tab, or you will debug a
 fix that already landed.
 
+## The test runner: `npm run e2e`
+
+One command runs the browser tests (`e2e:*`), several at a time. Do not run them one after
+another by hand: 28 agents of four days in December 2026 waited about 25 hours for tests and builds.
+
+| When | Command |
+| --- | --- |
+| After a change, and after each fix of a review round | `npm run e2e -- changed` (`--base <commit>`: only what differs from the last commit you tested) |
+| Once, on the final code, before the merge | `npm run e2e -- all`, on a clean commit |
+| One test that you work on | `npm run e2e -- only queue,mutes` |
+| To see what would run, and why | any of them with `--list` |
+
+`npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
+
+`npm run e2e -- clean` deletes its copies and builds (`.e2e/` in the worktree, about 30 MB a build). Do
+that when the work is merged. The output of each test is in `.e2e/logs/<test>.log`.
+
+**Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
+test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
+last lines name each test that was skipped, red, or not run.
+
+**The proof of a full run.** `all` on a clean commit that goes to its end writes
+`~/.local/state/vibe-kit/e2e/boostmebitch/<commit>.json` with what passed, was red, was red and
+then green, and was skipped. With a changed file in the checkout, or after a stop, it writes none.
+
+**How `changed` picks** (`scripts/browser-tests-pick.mjs`, whose header has the list): it lays the
+change over the pieces of a file (a function, a component, one member of `storage`) and looks for
+what a test says about them: an import, a name, a label, an address, a note in these docs, a
+commit that changed both. There is no list of tests to keep by hand. The small written map is
+`AREAS` in that file: the harness, the packages, the Next config and the global styles pick every
+test; the player, the store and sign-in pick their whole group; **a file on a money path picks
+every money test**, and so does a helper that `lib/v4v/` uses. When nothing links a file it says
+`CANNOT TELL` and picks every test. A change of comments, types or docs alone picks none.
+`check:e2epick` replays ten real merged PRs against it.
+
+**`changed` is not the proof for a merge.** It can miss a test that nothing in the text links. The
+full run on the final code is what finds that.
+
+**One build for many tests.** Each state of the code is built once per profile, in a copy under
+`.e2e/`, so your own `.next` and dev server are not touched and an edit during the run changes
+nothing. Three builds serve nearly all tests: `plain`, `switches` (community playlists, clips and Nostr
+playlists on) and `alpha`. `scripts/browser-tests-map.mjs` holds what the runner cannot read from a test: a
+build, a database, a server value, a time limit. **A new test needs a line there only when it
+asks for more than the plain build and `APP_URL`.** The servers are fenced as in `e2e:server`.
+
+**How many at a time, and where.** `atOnce()` decides it once, at the start of a run. During the run
+the number only falls (Chad comes back to the Mac), it never grows.
+
+| Machine | At a time |
+| --- | --- |
+| The Mac mini, no key and no mouse for 60 minutes, on any day | 3 |
+| The Mac mini, while Chad is there | 2, behind his apps (the kit's `give-way.sh`) |
+| The Mac mini, Wednesday 16:00 to Thursday 01:00 (New York) | none, and it says why |
+| The laptop's closed-off space (6 threads, 15 GB) | 3 |
+| The Ubuntu sandbox (3 CPUs, 9 GB) | 1 |
+
+**Run on the Mac first**, and on the laptop or in the sandbox when the Mac runs none (Chad, 2026-12-26).
+A new test starts on the Mac with 35% of the memory free, less than 8 GB of swap in use and load 10 or
+less, one start at a time. The free memory alone was not enough: with six tests here and two other agents
+at work, 11.8 GB were swapped out and macOS stopped other jobs (2026-12-26). **When the Mac stays full**
+the running tests end, nothing new starts, and the servers that no test uses end at once; after 30 minutes
+with no test running the run ends red and names the tests that did not run. Above
+load 10 it still starts when 30% of the processor was free for the last 10 seconds and Chad is away: one
+spike put the load at 71 with 65 to 71% of the processor free, and it stayed above 10 for minutes. On Linux
+a new test needs 1.5 GB of free memory and room for its processes and threads.
+
+**A test space limits the processes and threads of its user** (1,650 on the laptop), and each Chrome
+takes about 170. At that limit Chrome does not fail: it opens, offers a tab, and the tab never
+answers, so a test waited until its time limit and was called slow or flaky (2026-12-26: of 8
+browsers started in the same second, 4 hung). `launchChrome` now asks the tab for an answer first
+and starts the browser again, and prints `no more processes or threads` when the limit was the
+cause. The runner measures what each test takes and keeps that room free. **Do not start a second
+set of browser tests beside a run, also not a small one.**
+
+**One run per machine, and nobody waits long.** A run holds the machine's lock:
+`/private/tmp/mac-full-suite.lock` on the Mac (the lock of the other repos' heavy tests too),
+`~/.sandbox-heavy.lock` on Linux. A second run waits as one sleeping process. **A run with less than 10
+minutes of work goes before a long one:** the long run stops starting tests after 2 minutes, a test
+that still runs 2 minutes later is put back (once per test), and then the short run has the lock. Two
+long or two short runs take turns of 10 minutes. Finished tests stay finished. A small process beside
+the run holds the lock, and when the run ends in any way (also by `kill -9`) it stops every Chrome,
+server and database of the run, deletes their folders, and only then lets the lock go.
+
+**Podcast Index.** The tests that load a real show say so in the map (`needs: ['pi']`), and three of
+them run at a time. Cloudflare in front of Podcast Index refuses a machine that asks much (429,
+"retry after 121 s", 2026-12-26), so also the tests of the other agents on it. The servers of a run
+therefore keep its answers for 3 hours in `.e2e/pi/`, for 10 minutes what is live or recent, and ask
+one question at a time (`scripts/pi-cache.mjs`). After a 429 they ask nothing, and none of these
+tests starts, until the time in the refusal has passed. The refused test runs again at the end, twice
+at most. Every other test gets a server without the key: when it is red, the report says so.
+
+**Red before the runner.** These tests were red on `ui-batch` on their own when the runner was made
+(2026-12-26). They still run and still count as red, and the report marks them. The list is
+`KNOWN_RED` in `scripts/browser-tests-map.mjs`; take a name off it with the fix.
+
+| Test | What it says |
+| --- | --- |
+| `devfavs` | The app publishes a public favorites list for an account that never chose public or private, when a playlist saved on the device moves over |
+| `boostdraft` | BOOST on a show crashes the page (`useAsPlaying`, `lib/late-fix.ts`, from #1067); its own PR fixes it |
+| `irc` | The live bar is 102 px high with TAP TO RESUME (the check says 77), and the chat 438 px (450) |
+| `playlist` | A show link asks `/api/by-guid` twice: the page moves from `/` to `/music/view`, which puts in its own preload hint |
+
 ## No test reaches a public relay, BoostBox, podping or a webhook
 
 Chad, 2026-12-19, for every project: also not with a throwaway key. Test notes were counted as

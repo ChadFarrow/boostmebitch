@@ -1444,6 +1444,9 @@ if (section('6', 'a signer with no cipher: a private mute stays private')) {
 // ---------------------------------------------------------------------------
 if (section('7', '"Mute list" off, then on again: the private half is not touched, and keeps its cipher')) {
   const syncKey = `bmb:nostr_sync:mutes:${npub}`;
+  // Section 5 leaves a favorites list with a private half on the relay, and the app opens it
+  // on a page load: that request of the signer is not the mute list's.
+  for (const [id, e] of events) if (e.kind === 10333) events.delete(id);
   for (const [cipher, sealed, open] of [
     ['nip44', nip44.v2.encrypt(privateJson, convo), (c) => nip44.v2.decrypt(c, convo)],
     ['nip04', await nip04.encrypt(sk, pk, privateJson), (c) => nip04.decrypt(sk, pk, c)],
