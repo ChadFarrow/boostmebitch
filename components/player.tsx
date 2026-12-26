@@ -579,9 +579,9 @@ export function Player() {
   useEffect(() => { if (askSound.current) void askVideoSound(askSound.current.episode); }, [itemKey, itemVideo?.source]);
   /** A picture the listener picked, now or before, that ended on the sound: the item, and the number of that
    *  failure, which is never used again: the next one is said again, also after another item. */
-  const [noPicture, setNoPicture] = useState<{ key: string; n: number; copy: boolean } | null>(null);
+  const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
   const pictureFailures = useRef(0);
-  const sayNoPicture = (ep: Episode) => setNoPicture({ key: epKey(ep), n: ++pictureFailures.current, copy: !!downloadManager.localKeyFor(ep) });
+  const sayNoPicture = (ep: Episode) => setNoPicture({ key: epKey(ep), n: ++pictureFailures.current });
   const refusedNow = useRef<{ key: string | null; from: number }>({ key: null, from: 0 });
   // A press counts for as long as its item stays: coming back to it later, nobody pressed.
   if (refusedNow.current.key !== itemKey) refusedNow.current = { key: itemKey, from: useApp.getState().pictureRefused?.n ?? 0 };
@@ -591,7 +591,7 @@ export function Player() {
     : videoIsMute && (videoMode || !beside) ? 'mute'
     : videoMode ? null
     : videoIsMute && refused ? 'refused'
-    : noPicture?.key === itemKey ? (noPicture.copy ? 'failed' : 'failedNoCopy') : soundInstead(current.episode, current.podcast);
+    : noPicture?.key === itemKey ? (downloadManager.localKeyFor(current.episode) ? 'failed' : 'failedNoCopy') : soundInstead(current.episode, current.podcast);
   const soundNote = soundWhy === 'silent' || soundWhy === 'mute' || soundWhy === 'refused'
     ? muteNote(soundWhy, noSoundFiles.get(itemVideo!.source), !!beside)
     : soundWhy && SOUND_NOTES[soundWhy];
@@ -602,6 +602,8 @@ export function Player() {
     if (s.current && !s.videoMode && !navigator.onLine && pickOf(s.current.episode, s.current.podcast) === 'video') sayNoPicture(s.current.episode);
     else setNoPicture(null);
   }, [itemKey]);
+  // The picture is on again: an Audio after that is his choice, not a failure.
+  useEffect(() => { if (videoMode) setNoPicture(null); }, [videoMode]);
   const [noteSaid, setNoteSaid] = useState<string | null>(null);
   // Said again when the item comes back after another one.
   useEffect(() => setNoteSaid(null), [itemKey]);
@@ -1443,7 +1445,7 @@ export function Player() {
             // diagnosable from the UI instead of reading as a silent black box.
             const detail = data.details ? ` (${data.details})` : '';
             // An extra video that came with the item and never loaded: as in `fileIsDead`.
-            if (!everBuffered && cameWithPicture.current.yes) {
+            if (!isHls && !everBuffered && cameWithPicture.current.yes) {
               clearRecover();
               inst.destroy();
               if (hls.current === inst) hls.current = null;
@@ -3094,6 +3096,9 @@ export function Player() {
               if (!isVideoRef.current) return;
               // …but one that plays on, hidden, is there as the sound of its list.
               const came = cameWithPicture.current.yes;
+              // With no length in the feed nothing says that this was all of it. The sound's own
+              // end then moves the list on, and only that end deletes a download.
+              if (came && !mainFileIsVideo(episode) && !episode.duration) { toSound('shorter'); return; }
               if (came && isTrailer(episode, video.current)) { toSound('shorter'); return; }
               if (came || mainFileIsVideo(episode) || hiddenPlays.current === itemKey) { moveOnFromEnd(false); return; }
               forgetRestoreBaseline(); settlePlayedOut(); setPlaying(false); setPlayerExpanded(false);

@@ -1683,7 +1683,14 @@ if (section(26, 'The version he picked, with a copy on the device')) {
   lose();
   await reopen(); await press();
   t.ok('▶ plays the copy, from the place', await untilPlays(AU, 'blob', 30000) && Math.abs((await at(AU)) - held) < 10, `${held} -> ${await at(AU)}; ${await log()}`);
+  const line = () => js(`[...document.querySelectorAll('[role="status"]')].some((e) => /Video didn't load/.test(e.textContent))`);
+  t.ok('…and a line says so', await line());
   back();
+  await choose('Video');
+  t.ok('the signal is back, and Video shows the picture', await untilPlays(VI, 'long.mp4') && !(await line()), await log());
+  await choose('Audio');
+  t.ok('…then Audio is his choice: no line', await untilPlays(AU, 'blob') && !(await line()), await log());
+  await closeFull();
 }
 
 t.equal('no exception in the page', pageErrors.filter((e) => !/AbortError|NotAllowedError/.test(e)), []);
