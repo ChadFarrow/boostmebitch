@@ -1469,7 +1469,7 @@ export function BoostModal(props: Props) {
             className={`btn-mini w-full justify-center ${
               rail
                 ? 'border-bone/25 text-muted [@media(hover:hover)]:hover:border-bone/50 [@media(hover:hover)]:hover:text-bone'
-                : 'border-nostr/60 text-nostr hover:border-nostr hover:text-nostr'
+                : 'border-nostr/60 text-nostr [@media(hover:hover)]:hover:border-nostr'
             }`}
           >
             {rail ? '⚡ WALLET' : '⚡ NO WALLET — CONNECT ONE'}
@@ -1716,7 +1716,7 @@ export function BoostModal(props: Props) {
               <button
                 onClick={retryFailed}
                 disabled={running || !rail}
-                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
+                className="btn-bolt btn-compact flex-wrap justify-center disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'retrying…' : `Retry ${retryCount} unsent`}

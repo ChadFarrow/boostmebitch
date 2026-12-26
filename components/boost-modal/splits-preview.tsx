@@ -50,7 +50,7 @@ export function SplitsPreview({
   const note = feeNote(authored);
   return (
     <div className="card p-3">
-      <div className="text-[11px] uppercase tracking-widest text-muted mb-2">{title}</div>
+      <div className="text-[11px] uppercase tracking-widest text-muted mb-2 break-words">{title}</div>
       {/* tabIndex on the scroll box: a keyboard user has no other way to reach
           the rows below the fold in a long value block, since the rows hold no
           focusable controls of their own.

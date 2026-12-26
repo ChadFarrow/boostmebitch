@@ -899,7 +899,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
                 <>
                   {total > 0 && (
                     <span className="text-bolt text-sm font-mono">
-                      {splits.length} × {sats.toLocaleString()} = {fmtSats(total)}
+                      {splits.length} × {sats.toLocaleString()} = <span className="whitespace-nowrap">{fmtSats(total)}</span>
                     </span>
                   )}
                   {/* `total`, never `sats`. The single modal's chip tests the

@@ -67,7 +67,7 @@ export function DroppedPayees({
 
   return (
     <div className={className}>
-      {lines.map((line) => <p key={line}>{line}</p>)}
+      {lines.map((line) => <p key={line} className="break-words">{line}</p>)}
     </div>
   );
 }
