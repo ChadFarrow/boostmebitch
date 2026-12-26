@@ -525,13 +525,18 @@ section('added', 'The episode had no song windows and no chapters (Chad\'s case)
 
 section('removed', 'The feed takes all song windows away', async (t) => {
   const { S, L } = await hearsSongA(t);
+  // First the engine counts: with no tick yet, the jump of the clock below and the seek make
+  // one tick of 90 seconds for Song A, paid before the page can know of the correction.
+  await L.earns('A');
   S.correct([]);
   const mark = await L.legCount();
   await L.later(6 * MIN);
   const show = { row: 'Splits to 1 recipient', art: null, chapters: 'New' };
   t.equal('6 minutes later the row names the show', await L.shows(show), show);
-  const sent = await L.earns('show', mark);
-  t.ok('no streamed sat goes to Song A', !sent.A, JSON.stringify(sent));
+  // The record on the disk is up to 10 seconds old, and has the show's share of Song A in it.
+  let sent = {};
+  for (const end = Date.now() + 14000; Date.now() < end; await wait(400)) { sent = await L.streamed(mark); if (sent.show > 0 && !sent.A) break; }
+  t.ok('no streamed sat goes to Song A: the show has them', sent.show > 0 && !sent.A, JSON.stringify(sent));
   t.equal('the boost pays the show', (await L.boost()).paid, 'show 100');
 });
 
