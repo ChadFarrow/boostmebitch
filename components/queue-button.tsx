@@ -118,13 +118,13 @@ export function QueueButton({
 // slim beside a heart that is ~18px tall in the same rows.
 function classes(queued: boolean, atCap: boolean, size: Size) {
   if (size === 'tile') {
-    return `tile ${queued ? 'border-bolt text-bolt hover:border-bolt hover:bg-bolt/10' : 'hover:border-bolt/70 hover:text-bolt'} ${
+    return `tile ${queued ? 'border-bolt text-bolt [@media(hover:hover)]:hover:border-bolt [@media(hover:hover)]:hover:bg-bolt/10' : '[@media(hover:hover)]:hover:border-bolt/70 [@media(hover:hover)]:hover:text-bolt'} ${
       atCap ? 'opacity-40' : ''
     }`;
   }
   return `inline-flex items-center justify-center font-mono uppercase tracking-wider border transition active:translate-y-px flex-shrink-0 gap-1.5 px-3 text-xs leading-none min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 ${
     queued
-      ? 'border-bolt text-bolt hover:bg-bolt/10'
-      : 'border-bone/40 text-bone/70 hover:border-bolt/70 hover:text-bolt'
+      ? 'border-bolt text-bolt [@media(hover:hover)]:hover:bg-bolt/10'
+      : 'border-bone/40 text-bone/70 [@media(hover:hover)]:hover:border-bolt/70 [@media(hover:hover)]:hover:text-bolt'
   } ${atCap ? 'opacity-40' : ''}`;
 }

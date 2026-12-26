@@ -2,6 +2,7 @@
 
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { hydrateMutes, hydrateSettings, listDecryptDefault, listDecryptOnLoadOk, nowSyncState, queueSwitchFor, queueSyncState, setNowSync, testQueueSigner, testSigner, type NostrIdentity, type NowSyncState, type QueueSyncState } from './nostr';
+import { placeChosen, siteSwitched } from './nostr/site-settings-run';
 import { storage, subscribeNostrSettings, type NostrSyncId } from './storage';
 import {
   queueChangesWaiting, queueSyncStatus, queueSyncStatusOnServer, runQueueSync, subscribeQueueSync, switchQueueSyncOff, switchQueueSyncOn, type QueueSyncStatus,
@@ -26,6 +27,7 @@ export function useNostrSync(id: NostrSyncId, identity: NostrIdentity):
     setLost(storage.nostrSync.set(id, npub, v) ? null : npub);
     // Each reports its own state (the notices); a failure here is not the switch's.
     void (id === 'mutes' ? hydrateMutes(identity) : hydrateSettings(identity, v ? 'on' : 'load')).catch(() => {});
+    if (id === 'settings') siteSwitched(npub);
   }, [id, npub, identity]);
   return [on, set, lost !== null && lost === npub];
 }
@@ -65,12 +67,19 @@ export function useNowSync(identity: NostrIdentity):
   const [lost, setLost] = useState(false);
   const press = () => {
     const id = ++nowSyncTest;
-    if (said === 'testing' || state === 'on') { setSaid(null); setNowSync(npub, false); return; }
+    if (said === 'testing' || state === 'on') {
+      setSaid(null); setNowSync(npub, false);
+      // A test that a person stops says nothing about the other devices.
+      if (state === 'on') placeChosen(npub, false);
+      return;
+    }
     setSaid('testing');
     void testSigner(identity).then((r) => {
       if (id !== nowSyncTest || storage.npub.get() !== npub) return;
       setSaid(r === 'ok' ? null : r);
-      if (r === 'ok') setLost(!setNowSync(npub, true));
+      if (r !== 'ok') return;
+      setLost(!setNowSync(npub, true));
+      placeChosen(npub, true);
     });
   };
   return { state, said, press, thisVisitOnly: lost };

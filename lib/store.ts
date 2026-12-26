@@ -7,7 +7,7 @@ import type { NostrIdentity, PublishReason } from './nostr';
 export type FavoritesSyncReason = PublishReason | 'private-withheld';
 /** See `favoritesSyncCount`. `removed` is absent for 'create-pending'. */
 export interface FavoritesSyncCount { removed?: number; total: number; named?: string[] }
-import { storage } from './storage';
+import { quietly, storage } from './storage';
 import { IS_ALPHA } from './beta';
 import { noteQueueChange, queueIsSynced } from './queue-log';
 import { resolvePublishRelays } from './nostr/relays';
@@ -2212,8 +2212,11 @@ export function isMusicItem(current: { episode: Episode; podcast: Podcast } | nu
 export function dropRefusedPlaybackRate(refused: number): void {
   const current = useApp.getState().current;
   const showKey = speedKeyFor(current);
-  if (showKey && storage.playbackRate.getShow(showKey) === refused) storage.playbackRate.clearShow(showKey);
-  if (storage.playbackRate.get() === refused) storage.playbackRate.set(1);
+  // What this browser cannot play is not the person's choice for another device.
+  quietly(() => {
+    if (showKey && storage.playbackRate.getShow(showKey) === refused) storage.playbackRate.clearShow(showKey);
+    if (storage.playbackRate.get() === refused) storage.playbackRate.set(1);
+  });
   const next = resolvePlaybackRate(current);
   // A refused speed held by neither key (it cannot be today) must still leave
   // the store, or the tile names a speed the element is not playing.
