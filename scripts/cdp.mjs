@@ -161,7 +161,30 @@ let hooksInstalled = false;
  *
  * Returns `{ page, openTab(url), openSpace(), port, profile, close() }`.
  */
-export async function launchChrome({
+export async function launchChrome(options = {}) {
+  for (let n = 1; ; n++) {
+    // At the limit of processes and threads (a test space has one, and each Chrome takes about
+    // 170) Chrome opens its port and offers a tab, but the tab never answers, and a script
+    // waited for it until its time limit (2026-12-26). So the tab answers here first.
+    const start = { browser: null, noRoom: false };
+    const full = new Promise((r) => { start.full = r; });
+    const up = startChrome(options, start).then(async (b) => ((await b.page.js('1')) === 1 ? b : null));
+    up.catch(() => {});
+    let error = null;
+    const b = await Promise.race([up, full, wait(30_000)]).catch((e) => { error = e; });
+    if (b && !start.noRoom) return b;
+    if (start.browser) await closeBrowser(start.browser, { force: true });
+    if (error && !start.noRoom) throw error;
+    if (n === 5) throw error ?? new Error(`Chrome started five times and its tab never answered${start.noRoom ? `: ${NO_ROOM}` : ''}.`);
+    console.log(`cdp: ${start.noRoom ? NO_ROOM : 'the tab of a new Chrome does not answer'}; it starts again`);
+    await wait(2000 * n + Math.random() * 3000); // not all of them in the same moment again
+  }
+}
+
+/** `scripts/browser-tests.mjs` looks for "no more processes or threads". */
+const NO_ROOM = 'Chrome got no more processes or threads on this machine';
+
+async function startChrome({
   name,
   args = [],
   autoplay = false,
@@ -169,7 +192,7 @@ export async function launchChrome({
   whatsNew = false,
   headed = process.argv.includes('--headed'),
   keep = process.argv.includes('--keep'),
-} = {}) {
+}, start) {
   installHooks();
   if (outsideRelay && socketRefused(outsideRelay)) throw new Error(`launchChrome: outsideRelay must be on this machine, got ${outsideRelay}`);
   if (!fenceRelay) { fenceRelay = createRelay({ port: 0, log: null }); fenceRelay.url = `ws://127.0.0.1:${await fenceRelay.ready}/`; }
@@ -197,11 +220,18 @@ export async function launchChrome({
 
   const b = { name, child, profile, keep, outsideRelay, whatsNew, port: 0, tabs: new Set(), closed: false };
   live.add(b);
+  start.browser = b;
 
   // Chrome writes to stderr for its whole life, so the pipe has to be drained
   // or it fills and Chrome blocks. The tail is kept for the error message.
   let stderrTail = '';
-  child.stderr.on('data', (d) => { stderrTail = (stderrTail + d.toString()).slice(-2000); });
+  child.stderr.on('data', (d) => {
+    stderrTail = (stderrTail + d.toString()).slice(-2000);
+    if (start.noRoom || !/Zygote could not fork|Resource temporarily unavail/.test(stderrTail)) return;
+    start.noRoom = true;
+    start.full();
+    if (b.page) console.log(`cdp: ${NO_ROOM}: a red check after this line may not be the app's fault`);
+  });
   let startError = null;
   child.on('error', (e) => { startError = e; });
 

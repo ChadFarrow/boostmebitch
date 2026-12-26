@@ -50,6 +50,8 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  *             script, and `check:e2epick` compares them with the lists
  *   also      more runs of the same script, each with what differs from the first one
  *   feed      it reads a community feed at its address, so its server is at COMMUNITY_PORT
+ *   chromes   how many browsers it has at the same time, when it is more than one; the runner
+ *             measures the real need at the first run
  *   reads     it GETs a public host itself (a relay's page); it still posts nowhere
  *   none      it opens no app server of the runner (it starts its own, or needs none)
  */
@@ -110,6 +112,7 @@ export const TESTS = {
     minutes: 8,
     parts: { by: '--only=', found: /^if \(runs\((\d+)\)/gm, lists: ['1,2,3,4,5,6,7,8', '9,10,11,12,13,14,15', '16,17,18,19,20,21'] },
   },
+  bunkerscan: { chromes: 4 },
   csp: { profile: 'switches' }, // the two tests of the Google row
   signeradvice: { profile: 'switches' },
   iosapp: { profile: 'dev', minutes: 5 },
