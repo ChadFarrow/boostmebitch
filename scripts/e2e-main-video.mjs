@@ -303,7 +303,9 @@ async function openShow(show, { ua = chromeUA, seed = {} } = {}) {
   await until(`[...document.querySelectorAll('ul > li')].some((li) => li.textContent.includes('Video item'))`, 20000);
   await wait(600);
 }
-const tapRow = (k, press = false) => (press ? pressed : js)(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Video item ${k}(\\\\D|$)').test(x.textContent));
+/** Whether `li` is the row of item k, by its title element: a row with no date has its length right behind the title. */
+const titled = (k) => `[...li.querySelectorAll('*')].some((n) => !n.childElementCount && n.textContent.trim() === 'Video item ${k}')`;
+const tapRow = (k, press = false) => (press ? pressed : js)(`(() => { const li = [...document.querySelectorAll('ul > li')].find((li) => ${titled(k)});
   const b = li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; b?.click(); return !!b; })()`);
 /** A row of /downloads, whose show may be folded. */
 const tapDownload = async (k) => {
@@ -594,7 +596,7 @@ if (section(11, 'Paused, locked, and Play on the lock screen; the place never fa
 // ---------------------------------------------------------------------------
 if (section(8, 'A download: the picture comes from the phone, also with no signal')) {
   await openShow(SHOW);
-  const ROW = `[...document.querySelectorAll('li')].find((li) => /Video item 0(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = `[...document.querySelectorAll('li')].find((li) => ${titled(0)} && li.querySelector('button[aria-label^="More actions for "]'))`;
   await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
   await until(`!!document.querySelector('[role="menu"]')`, 5000);
   await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
@@ -801,7 +803,7 @@ if (section(14, 'An episode that Podcast Index built: its MP3 is known only afte
 
 // ---------------------------------------------------------------------------
 if (section(15, 'A download takes the MP3, and plays it with no signal')) {
-  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => ${titled(k)} && li.querySelector('button[aria-label^="More actions for "]'))`;
   const BUTTON = `[...document.querySelectorAll('[role="menu"] button')].find((b) => /DOWNLOAD/.test(b.textContent))`;
   const says = () => js(`${BUTTON}?.getAttribute('aria-label') ?? ''`);
   // A press closes the menu.
@@ -1106,7 +1108,7 @@ if (section(19, 'A YouTube page as the "video" of an audio episode')) {
   t.equal('…and there is no Video button', await video(), false);
   await shot('youtube-only');
   await closeFull();
-  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => ${titled(k)} && li.querySelector('button[aria-label^="More actions for "]'))`;
   asked = [];
   await js(`${ROW(47)}.querySelector('button[aria-label^="More actions for "]').click()`);
   await until(`!!document.querySelector('[role="menu"]')`, 5000);
@@ -1641,7 +1643,7 @@ if (section(25, 'A picture that failed does not come back with a reload')) {
 // ---------------------------------------------------------------------------
 if (section(26, 'The version he picked, with a copy on the device')) {
   const load = async (k) => {
-    const ROW = `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+    const ROW = `[...document.querySelectorAll('li')].find((li) => ${titled(k)} && li.querySelector('button[aria-label^="More actions for "]'))`;
     await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
     await until(`!!document.querySelector('[role="menu"]')`, 5000);
     await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
