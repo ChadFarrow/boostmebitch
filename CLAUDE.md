@@ -69,6 +69,8 @@ npm run dev / build / start / lint
 
 **`npm run check:claudemd`** guards this file's size and completeness, and **`check:conformance`** runs the spec's 35 vectors against the favorites merge (needs `../PC20-Nostr` or `PC20_NOSTR_DIR`). Neither pins a pure function. **`npm run check` runs every `check:*`** (conformance reported, never gating); **run it with typecheck/lint/build before shipping.**
 
+**Browser tests: `npm run e2e -- changed` after a fix, `npm run e2e -- all` once on the final code**, never one by one. → [`docs/testing.md`](docs/testing.md)
+
 **Stop the dev server before `npm run build`, and `rm -rf .next` before starting `dev` again** — the collision runs BOTH ways, and the dev-side symptom is a React Refresh error that reads as an application bug.
 
 **"Testing locally" and "testing against local data" are DIFFERENT THINGS.** **A test's app server is `npm run e2e:server`.** `npm run dev` still publishes to the public relays under whatever npub is signed in — including the shared kind:10333 event, which keeps no history. A session touching favorites, mutes, follows or the profile uses `npm run relay`, `npm run seed:relay -- <npub>`, `npm run e2e:{favorites,mutes,mutesafe}` — never a real account. **A branch "N commits ahead of `main`" is NOT unfinished work**: a squash merge changes the patch id, so ask `gh pr list --state merged`. → [`docs/testing.md`](docs/testing.md)
@@ -81,7 +83,7 @@ npm run dev / build / start / lint
 
 ## Review gate
 
-**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): node_modules against the lockfile, `typecheck`, `lint`, `npm run check`, network and DNS blocked on macOS (its `net` step proves both), ~25 s. It runs no `next build` (GitHub Actions builds both brands per PR) and no `e2e:*` (rule 10). A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
+**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): the lockfile, `typecheck`, `lint`, `npm run check`, with no network on macOS. It runs no `next build` (GitHub Actions builds both brands per PR) and no `e2e:*`. A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
 
 **Chad tests every UI change at ONE address: https://alpha.boostmebitch.com** (branch `alpha`, `ui-batch`'s tree). Give him that link only, never a per-PR or per-commit Vercel URL. **After each merge into `ui-batch`, push a new `alpha` commit with its tree**, and say when its deploy is Ready. → [`docs/ops.md`](docs/ops.md) ("The alpha site")
 

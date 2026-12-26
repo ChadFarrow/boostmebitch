@@ -1,0 +1,120 @@
+// `npm run check:e2epick`: how `npm run e2e` decides (scripts/browser-tests*.mjs).
+//
+//   1. PICK    Real merged PRs, each on its own tree and with the history of BEFORE it: `changed`
+//              must pick the tests that the PR's author named or changed. The upper limit is there
+//              because "every test" passes that too.
+//   2. PLANTED An old fix taken out again, in the tree of today: the test that saw the bug is picked.
+//   3. MORE    A file that nothing links picks every test; so do the harness, the packages and
+//              the build. MUST STILL WORK: docs, comments and a new npm script pick none.
+//   4. NAMES   Every name in browser-tests-map.mjs is a test of package.json, so a renamed test
+//              cannot keep a skip or lose its server.
+//   5. AT ONCE How many tests at a time, and when the Mac runs none.
+//
+// It needs the commits below in the clone (they are on `main`); a shallow clone fails here.
+
+import { readFileSync } from 'node:fs';
+import { CANNOT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
+import { atOnce, plan } from './browser-tests.mjs';
+import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
+
+let failed = 0;
+const ok = (name, good, more = '') => { if (!good) failed++; console.log(`${good ? 'ok   ' : 'FAIL '} ${name}${good || !more ? '' : `\n        ${more}`}`); };
+
+// ── 1. Real PRs ──
+const PRS = [
+  [1057, '40eabc2d', 0.6, ['favprivate', 'favorites', 'signin-favorites', 'favrefusal']],
+  [1028, 'f13a78a3', 0.1, ['dbmove']],
+  [1019, '489fde83', 0.2, ['newmusiccopy', 'democopy']],
+  [1014, '7a46fd05', 0.2, ['boostreads', 'yield', 'boostrelay']],
+  [1013, '221c7510', 0.5, ['boostrelay', 'sitestamp']],
+  [998, '3674cd00', 0.6, ['valuetotal', 'boostunpaid', 'unconfirmed']],
+  [982, '019bc106', 0.8, ['coverladder', 'artgif', 'coverhold', 'coverrepair', 'artbytes', 'lockart', 'favsongart', 'addalbum']],
+  [980, '5fbcbd61', 0.2, ['yield']],
+  [976, '2f5e1930', 0.5, ['boostrelay', 'sitestamp', 'boostnote', 'notewording', 'mentions']],
+  [975, '7cf9ab0c', 0.2, ['playlistpings']],
+];
+for (const [n, commit, most, want] of PRS) {
+  let r;
+  try { r = pick({ files: readTree(commit), changes: changesSince(`${commit}^`, commit).changes, history: historyLinks(`${commit}^`) }); } catch (e) {
+    ok(`#${n}: its commit is in this clone`, false, `${commit}: ${String(e.message).split('\n')[0]} (a shallow clone? git fetch --unshallow)`); continue;
+  }
+  const miss = want.filter((w) => !r.picked.has(w));
+  ok(`#${n} picks the ${want.length} tests it named (${r.picked.size} of ${r.total})`, !miss.length, `missed: ${miss.join(', ')}`);
+  ok(`#${n} picks no more than ${most * 100}%`, r.picked.size <= r.total * most, `${r.picked.size} of ${r.total}`);
+}
+
+// ── The tree of today, with one change laid on it ──
+const files = readTree(); const history = historyLinks('HEAD');
+const total = testsOf(files).length;
+/** What `changed` answers when `from` in the file becomes `to`. */
+function edit(path, from, to) {
+  const before = files.get(path);
+  if (!before?.includes(from)) throw new Error(`${path} no longer holds ${JSON.stringify(from)}: give this check another line of it`);
+  const line = before.slice(0, before.indexOf(from)).split('\n').length;
+  const span = [[line, line + from.split('\n').length - 1]];
+  const now = new Map(files).set(path, before.replace(from, () => to));
+  return pick({ files: now, history, changes: [{ path, before, added: [[line, line + to.split('\n').length - 1]], removed: span }] });
+}
+const touch = (path, before = null) => pick({ files, history, changes: [{ path, before, added: [[1, 1e9]], removed: [] }] });
+
+// ── 3. More, never fewer ──
+for (const p of ['scripts/cdp.mjs', 'scripts/no-public-relays.mjs', 'next.config.mjs', 'package-lock.json', 'middleware.ts', 'app/globals.css']) ok(`${p} picks every test`, touch(p).picked.size === total);
+{
+  const lone = new Map(files).set('lib/zz-nobody.ts', 'export const zzNobodyUsesThis = 1;\n');
+  const r = pick({ files: lone, history, changes: [{ path: 'lib/zz-nobody.ts', before: null, added: [[1, 1]], removed: [] }] });
+  ok('a file that nothing links: every test, and it is named', r.picked.size === total && r.unknown[0] === 'lib/zz-nobody.ts');
+  const pkg = files.get('package.json');
+  const version = pkg.replace(/"next": "[^"]+"/, '"next": "0.0.1"');
+  ok('another version of a package picks every test', pick({ files: new Map(files).set('package.json', version), history, changes: [{ path: 'package.json', before: pkg, added: [[1, 1]], removed: [[1, 1]] }] }).picked.size === total);
+  const script = pkg.replace('"scripts": {', '"scripts": {\n    "zz": "true",');
+  ok('a new npm script picks none', pick({ files: new Map(files).set('package.json', script), history, changes: [{ path: 'package.json', before: pkg, added: [[1, 1]], removed: [] }] }).picked.size === 0);
+}
+ok('docs pick none', touch('docs/ui.md').picked.size === 0);
+{
+  const store = files.get('lib/store.ts');
+  ok('a new comment in the store picks none', edit('lib/store.ts', store.split('\n')[0], `// zz\n${store.split('\n')[0]}`).picked.size === 0);
+}
+const money = inArea(AREAS.find((a) => a.name === 'a money path'), testsOf(files), files);
+ok(`the money tests are a group of some size (${money.length})`, money.length > 30 && money.length < total * 0.6);
+for (const p of ['lib/v4v/keysend-lookup.ts', 'components/boost-modal/index.tsx', 'lib/v4v/streaming.ts']) {
+  const r = touch(files.has(p) ? p : 'lib/v4v/boost.ts'); const miss = money.filter((m) => !r.picked.has(m));
+  ok(`${p} picks every money test`, !miss.length, `missed: ${miss.join(', ')}`);
+}
+
+// ── 4. The map ──
+const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+for (const [what, map] of Object.entries({ TESTS, NOT_TESTS, CANNOT, KNOWN_RED })) {
+  const wrong = Object.keys(map).filter((k) => !scripts[`e2e:${k}`]);
+  ok(`${what} names tests that exist`, !wrong.length, wrong.join(', '));
+}
+ok('every profile that a test asks for exists', Object.values(TESTS).every((t) => !t.profile || PROFILES[t.profile]));
+for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
+  const src = files.get(testsOf(files).find((x) => x.name === name).script);
+  const want = [...new Set([...src.matchAll(m.parts.found)].map((x) => x[1]))].sort().join(); const have = m.parts.lists.join(',').split(',').sort().join();
+  ok(`the parts of ${name} hold each section once`, want.length > 0 && want === have, `the script has ${want}, the map has ${have}`);
+}
+{
+  const every = testsOf(files).map((t) => t.name); const p = plan(every, scripts, false); const run = new Set(p.run.map((t) => t.name));
+  ok('each test of package.json is run, or skipped with a reason', run.size + p.skipped.length === Object.keys(scripts).filter((k) => /^e2e:(?!server$)/.test(k)).length && p.skipped.every((s) => s.why));
+  ok('a red test is never skipped for being red', Object.keys(KNOWN_RED).every((k) => run.has(k)));
+}
+
+// ── 5. At once. December: New York is UTC-5; in July it is UTC-4. ──
+const mac = (iso, idleMin) => atOnce({ mac: true, threads: 10, totalMb: 16_384, idleMs: idleMin === null ? null : idleMin * 60_000, now: Date.parse(iso) }).n;
+ok('the Ubuntu sandbox (3 CPUs, 9 GB): 1', atOnce({ mac: false, threads: 3, totalMb: 8800, now: 0 }).n === 1);
+ok('the laptop space (6 threads, 15 GB): more than 1', atOnce({ mac: false, threads: 6, totalMb: 15_500, now: 0 }).n > 1);
+ok('the Mac, Tuesday 10:00, nobody there: more than 1', mac('2026-12-22T15:00:00Z', 11) > 1);
+ok('...but with the mouse 9 minutes ago: 1', mac('2026-12-22T15:00:00Z', 9) === 1);
+ok('...and with no answer about the mouse: 1', mac('2026-12-22T15:00:00Z', null) === 1);
+ok('the Mac, Tuesday 16:00: 1', mac('2026-12-22T21:00:00Z', 60) === 1);
+ok('the Mac, Friday 10:00 is no away hour: 1', mac('2026-12-25T15:00:00Z', 60) === 1);
+ok('the Mac, Saturday 23:00: more than 1', mac('2026-12-27T04:00:00Z', 60) > 1);
+ok('the Mac, Sunday 04:00: 1', mac('2026-12-27T09:00:00Z', 60) === 1);
+ok('the Mac, Wednesday 15:59: more than 1', mac('2026-12-23T20:59:00Z', 60) > 1);
+ok('the Mac, Wednesday 16:00: none', mac('2026-12-23T21:00:00Z', 60) === 0);
+ok('the Mac, Thursday 00:59: none', mac('2026-12-24T05:59:00Z', 60) === 0);
+ok('the Mac, Thursday 01:00: more than 1', mac('2026-12-24T06:00:00Z', 60) > 1);
+ok('the Mac, a Wednesday in July at 16:00: none', mac('2026-07-08T20:00:00Z', 60) === 0);
+
+console.log(failed ? `\n${failed} FAILED` : '\nall ok');
+process.exit(failed ? 1 : 0);

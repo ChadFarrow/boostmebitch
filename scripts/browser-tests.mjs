@@ -18,7 +18,7 @@
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { cpus, freemem, homedir, totalmem } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
@@ -265,17 +265,17 @@ class Run {
     const cwd = syncCopy(snap, name);
     const env = await this.values(profile.env, { siteKey: '' }, cwd);
     const key = createHash('sha256').update(snap.code).update(JSON.stringify(env)).update(profile.dev ? 'dev' : 'build').digest('hex').slice(0, 16);
-    this.builds[name] = { cwd, env };
+    const ready = () => { this.builds[name] = { cwd, env }; };
     const stamp = join(cwd, '.e2e-build');
-    if (existsSync(stamp) && readFileSync(stamp, 'utf8') === key) { console.log(`build ${name}: the same code as last time, not built again`); return; }
+    if (existsSync(stamp) && readFileSync(stamp, 'utf8') === key) { ready(); if (!profile.dev && !this.results.length) console.log(`build ${name}: the same code as last time, not built again`); return; }
     rmSync(stamp, { force: true });
-    if (profile.dev) { rmSync(join(cwd, '.next'), { recursive: true, force: true }); writeFileSync(stamp, key); return; }
+    if (profile.dev) { rmSync(join(cwd, '.next'), { recursive: true, force: true }); writeFileSync(stamp, key); ready(); return; }
     const t0 = Date.now(); const log = join(WORK, `build-${name}.log`);
     writeFileSync(log, '');
-    const child = this.start(process.execPath, ['node_modules/next/dist/bin/next', 'build'], { cwd, log, env: { ...testServerEnv({ ...process.env, ...env }), NODE_ENV: 'production' } });
+    const child = this.start(process.execPath, ['node_modules/next/dist/bin/next', 'build', '--no-lint'], { cwd, log, env: { ...testServerEnv({ ...process.env, ...env }), NODE_ENV: 'production' } });
     const { code } = await child.ended; this.lock.say(`done ${child.pid}`);
     if (code !== 0) { console.log(readFileSync(log, 'utf8').split('\n').slice(-30).join('\n')); throw new Error(`the build "${name}" failed (${log})`); }
-    writeFileSync(stamp, key);
+    writeFileSync(stamp, key); ready();
     console.log(`build ${name}: ${secs(Date.now() - t0)}`);
   }
 
@@ -294,31 +294,33 @@ class Run {
     throw new Error(`the server "${name}" did not start: ${said}`);
   }
 
-  /** A Postgres of this run, and in it one empty database per test that asks. */
+  /** The Postgres of this run: started once, also when two tests ask at the same moment. */
+  async startPostgres() {
+    const box = `bmb-e2e-${this.id}`;
+    this.lock.say(`box ${box}`);
+    const docker = (...args) => { const r = spawnSync('docker', args, { encoding: 'utf8' }); if (r.status !== 0) throw new Error(`no Postgres: ${r.stderr.trim().split('\n')[0]}`); return r.stdout; };
+    docker('run', '--rm', '-d', '--name', box, '--memory', '512m', '--cpus', '1', '-e', 'POSTGRES_PASSWORD=test', '-p', '127.0.0.1::5432', 'postgres:17-alpine');
+    const port = Number(/:(\d+)\s*$/.exec(docker('port', box, '5432/tcp').trim())[1]);
+    const { default: pg } = await import('pg');
+    const query = async (db, sql) => { const c = new pg.Client({ connectionString: `postgres://postgres:test@localhost:${port}/${db}` }); c.on('error', () => {}); await c.connect(); try { await c.query(sql); } finally { await c.end(); } };
+    // The image starts the server twice: the first one, for its set-up, answers no TCP.
+    for (let i = 0; i < 100; i++) { try { await query('postgres', 'select 1'); return { port, query }; } catch { await sleep(300); } }
+    throw new Error('the Postgres of this run did not start');
+  }
+
+  /** An empty database with the schema, for one test. */
   async database(test) {
-    if (!this.pg) {
-      const box = `bmb-e2e-${this.id}`; const port = await freePort(54_400);
-      this.lock.say(`box ${box}`);
-      const r = spawnSync('docker', ['run', '--rm', '-d', '--name', box, '--memory', '512m', '--cpus', '1', '-e', 'POSTGRES_PASSWORD=test', '-p', `127.0.0.1:${port}:5432`, 'postgres:17-alpine'], { encoding: 'utf8' });
-      if (r.status !== 0) throw new Error(`no Postgres: ${r.stderr.trim().split('\n').pop()}`);
-      this.pg = { port };
-      const { default: pg } = await import('pg');
-      this.pg.query = async (db, sql) => { const c = new pg.Client({ connectionString: `postgres://postgres:test@localhost:${port}/${db}` }); c.on('error', () => {}); await c.connect(); try { await c.query(sql); } finally { await c.end(); } };
-      let up = false;
-      // The image starts the server twice: the first one, for its set-up, answers no TCP.
-      for (let i = 0; i < 100 && !up; i++) { try { await this.pg.query('postgres', 'select 1'); up = true; } catch { await sleep(300); } }
-      if (!up) throw new Error('the Postgres of this run did not start');
-    }
-    const name = `t_${test.name.replace(/\W/g, '_')}_${randomBytes(2).toString('hex')}`;
-    await this.pg.query('postgres', `create database ${name}`);
-    await this.pg.query(name, readFileSync(join(ROOT, 'scripts/community-schema.sql'), 'utf8'));
-    return `postgres://postgres:test@localhost:${this.pg.port}/${name}`;
+    const { port, query } = await (this.pg ??= this.startPostgres());
+    const name = `t_${test.name.replace(/\W/g, '_')}_${randomBytes(2).toString('hex')}`.toLowerCase();
+    await query('postgres', `create database ${name}`);
+    await query(name, readFileSync(join(ROOT, 'scripts/community-schema.sql'), 'utf8'));
+    return `postgres://postgres:test@localhost:${port}/${name}`;
   }
 
   /** Runs one test to its end: `{ ok, ms, why, log }`. */
   async test(t, slot, shared) {
     const tmp = join(this.dir, `${this.results.length}${randomBytes(2).toString('hex')}`); mkdirSync(tmp);
-    const log = join(WORK, 'logs', `${t.name}.log`); writeFileSync(log, '');
+    const log = join(WORK, 'logs', `${t.id.replace(' ', '-')}.log`); writeFileSync(log, '');
     const t0 = Date.now(); let own = null; let why = '';
     try {
       const extra = { siteKey: this.siteKey }; const cwd = this.builds[t.profile].cwd;
@@ -359,25 +361,34 @@ class Run {
     return { ok: !why, ms: Date.now() - t0, why, log };
   }
 
-  /** Runs `queue` with `n` at a time until it is empty, or until another run should have the lock. */
-  async pool(queue, n, onEnd) {
-    const busy = new Set(); const lanes = new Set(); const slots = Array.from({ length: n }, () => new Map());
+  /**
+   * Runs `queue` with `n` at a time until it is empty, or until another run should have the lock.
+   * The tests of a build that is ready run while the next build is made; a build takes the place of two.
+   */
+  async pool(queue, n, onEnd, toBuild = [], snap = null) {
+    const busy = new Set(); let building = 0; let broken = null; const lanes = new Set(); const slots = Array.from({ length: n }, () => new Map());
     const free = slots.map((_, i) => i); let low = 0; let yielded = false;
     while (queue.length || busy.size) {
-      if (this.stopped) break;
+      if (this.stopped || broken) break;
       yielded ||= Date.now() - this.lock.at > HOLD_MS && queue.length > 0 && someoneWaits();
       if (yielded && !busy.size) break;
       const mb = freeMb(); this.peak = Math.max(this.peak, this.startMb - mb);
       let cap = n;
       if (MAC) { const now = atOnce(machine()); if (now.n === 0) { this.stopped = now.why; continue; } cap = Math.min(n, now.n); }
-      if (!yielded && free.length && queue.length && busy.size < cap) {
+      if (!yielded && toBuild.length && !building && mb >= 2 * FREE_MB) {
+        const name = toBuild.shift(); building = n >= 3 ? 2 : 1;
+        const job = this.build(name, snap).catch((e) => { broken = e; }).then(() => { busy.delete(job); building = 0; });
+        busy.add(job);
+        continue;
+      }
+      if (!yielded && free.length && queue.length && busy.size - (building ? 1 : 0) + building < cap) {
         if (mb < FREE_MB) {
           if (!low) console.log(`e2e: ${Math.round(mb)} MB free: no new test until there are ${FREE_MB}`);
           low ||= Date.now();
           if (!busy.size && Date.now() - low > 10 * MIN) { this.stopped = `less than ${FREE_MB} MB of memory was free for 10 minutes`; continue; }
         } else {
           low = 0;
-          const i = queue.findIndex((t) => !lanes.has(t.lane));
+          const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane));
           if (i >= 0) {
             const [t] = queue.splice(i, 1); const slot = free.shift(); if (t.lane) lanes.add(t.lane);
             const job = this.test(t, slot, slots[slot]).then((r) => { busy.delete(job); free.unshift(slot); lanes.delete(t.lane); onEnd(t, r); });
@@ -389,20 +400,22 @@ class Run {
       await Promise.race([...busy, sleep(1000)]);
     }
     await Promise.all(busy);
+    if (broken) throw broken;
     return yielded;
   }
 
   async all(snap) {
-    mkdirSync(join(WORK, 'logs'), { recursive: true });
-    const long = (t) => this.times[t.name] ?? (t.minutes ?? 1) * 40_000;
+    mkdirSync(join(WORK, 'logs'), { recursive: true }); mkdirSync(dirname(TIMES), { recursive: true });
+    const long = (t) => this.times[t.id] ?? (t.minutes ?? 1) * 40_000;
     let queue = [...this.tests].sort((a, b) => long(b) - long(a)); let again = []; let alone = false; let done = 0;
     const t0 = Date.now(); let waited = 0;
     const onEnd = (t, r) => {
-      this.times[t.name] = r.ok || !this.times[t.name] ? r.ms : this.times[t.name];
-      if (alone) { const first = this.results.find((x) => x.name === t.name); Object.assign(first, { state: r.ok ? 'flaky' : 'red', alone: r }); console.log(`${r.ok ? 'GREEN ALONE' : 'RED AGAIN'} ${t.name} ${secs(r.ms)}${r.ok ? '' : `: ${r.why}`}`); return; }
-      this.results.push({ name: t.name, state: r.ok ? 'pass' : 'red', ms: r.ms, why: r.why });
+      this.times[t.id] = r.ok || !this.times[t.id] ? r.ms : this.times[t.id];
+      writeFileSync(TIMES, JSON.stringify(this.times, null, 1));
+      if (alone) { const first = this.results.find((x) => x.id === t.id); Object.assign(first, { state: r.ok ? 'flaky' : 'red', alone: r }); console.log(`${r.ok ? 'GREEN ALONE' : 'RED AGAIN'} ${t.id} ${secs(r.ms)}${r.ok ? '' : `: ${r.why}`}`); return; }
+      this.results.push({ id: t.id, name: t.name, state: r.ok ? 'pass' : 'red', ms: r.ms, why: r.why });
       if (!r.ok) { again.push(t); writeFileSync(`${r.log}.first`, readFileSync(r.log)); }
-      console.log(`${r.ok ? 'PASS' : 'RED '} ${t.name} ${secs(r.ms)}  [${++done}/${this.tests.length}, ${secs(Date.now() - t0 - waited)}]${r.ok ? '' : `  ${r.why}`}`);
+      console.log(`${r.ok ? 'PASS' : 'RED '} ${t.id} ${secs(r.ms)}  [${++done}/${this.tests.length}, ${secs(Date.now() - t0 - waited)}]${r.ok ? '' : `  ${r.why}`}`);
     };
     const profiles = [...new Set(this.tests.map((t) => t.profile))];
     while (queue.length || again.length) {
@@ -413,16 +426,13 @@ class Run {
         const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
         if (this.held && now !== snap.tree) throw new Error('another run in this worktree changed .e2e/ while this one waited for the lock: start it again');
         writeFileSync(mark, snap.tree); this.held = true;
-        for (const p of profiles) {
-          if (Date.now() - this.lock.at > HOLD_MS && someoneWaits()) break;
-          if (!this.builds[p] || queue.some((t) => t.profile === p) || again.some((t) => t.profile === p)) await this.build(p, snap);
-        }
-        const ready = queue.filter((t) => this.builds[t.profile]);
-        const rest = queue.filter((t) => !this.builds[t.profile]);
-        const yielded = await this.pool(ready, this.n, onEnd);
-        queue = [...ready, ...rest];
+        // What holds the most tests is built first. A copy is looked at again after each wait for the lock.
+        const open = (p) => [...queue, ...again].filter((t) => t.profile === p).length;
+        this.builds = {};
+        const yielded = await this.pool(queue, this.n, onEnd, profiles.filter(open).sort((x, y) => open(y) - open(x)), snap);
         if (!yielded && !queue.length && again.length && !this.stopped) {
           alone = true;
+          for (const p of new Set(again.map((t) => t.profile))) if (!this.builds[p]) await this.build(p, snap);
           await this.pool(again, 1, onEnd);
           alone = false;
         }
@@ -431,7 +441,6 @@ class Run {
       if (queue.length || again.length) console.log('e2e: another run waits: it gets the lock now, then this one goes on');
     }
     this.left = queue; this.ms = Date.now() - t0 - waited; this.waited = waited;
-    mkdirSync(dirname(TIMES), { recursive: true }); writeFileSync(TIMES, JSON.stringify(this.times, null, 1));
   }
 }
 
@@ -463,8 +472,10 @@ export function plan(names, scripts, here = true) {
     if (why) { skipped.push({ name, why }); continue; }
     // One port for the community feeds, and one `next dev` per copy.
     const env = PROFILES[profile].env;
-    const lane = (m.db || m.server) && !m.none && env.NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN?.endsWith(`:${COMMUNITY_PORT}`) ? 'community' : PROFILES[profile].dev ? profile : undefined;
-    run.push({ name, ...m, profile, lane, command: scripts[`e2e:${name}`] });
+    const lane = (m.db || m.server) && !m.none && env.NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN?.endsWith(`:${COMMUNITY_PORT}`) ? 'community' : PROFILES[profile].dev && !m.none ? profile : undefined;
+    const one = { name, id: name, ...m, profile, lane, command: scripts[`e2e:${name}`] };
+    if (!m.parts) run.push(one);
+    else m.parts.lists.forEach((l, i) => run.push({ ...one, id: `${name} ${i + 1}of${m.parts.lists.length}`, env: { ...m.env, ONLY: l } }));
   }
   return { run, skipped };
 }
@@ -504,39 +515,68 @@ async function main(argv) {
   }
   const { run: tests, skipped } = plan(names, scripts);
   for (const s of skipped) console.log(`SKIPPED ${s.name}: ${s.why}`);
-  if (list) { console.log(`e2e: ${tests.length} would run, ${skipped.length} skipped`); return 0; }
+  if (list) { console.log(`e2e: ${names.length - skipped.length} would run, ${skipped.length} skipped`); return 0; }
   if (!tests.length) { console.log('e2e: no test runs'); return 0; }
 
   const at = atOnce(machine());
   if (at.n === 0) { console.error(`e2e: no run now: ${at.why}`); return 2; }
   const n = Math.min(force ? Number(force) : at.n, tests.length);
   if (!existsSync(join(ROOT, 'node_modules'))) { console.error('e2e: no node_modules: run npm ci first'); return 2; }
-  console.log(`e2e: ${tests.length} tests, ${n} at a time (${force ? '--at-once' : at.why})`);
+  console.log(`e2e: ${names.length - skipped.length} tests, ${n} at a time (${force ? '--at-once' : at.why})`);
 
   const run = new Run(tests, n);
+  const head = cleanHead(); const snap = snapshot();
+  run.started = new Date().toISOString();
   // The kit of this machine, when it is there: a Chrome that posts nowhere, and a guard around each script.
   const kit = join(homedir(), 'Vibe', 'vibe-kit', 'test-net');
   run.chrome = !process.env.CHROME_PATH && existsSync(join(kit, 'test-chrome')) ? { CHROME_PATH: join(kit, 'test-chrome') } : {};
   run.wrap = existsSync(join(kit, 'local-only.sh')) ? [join(kit, 'local-only.sh'), '--test'] : [];
   // Ctrl-C and a kill: the pipe to the keeper closes with this process, and the keeper cleans up.
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { console.log(`\ne2e: stopped (${s}); the clean-up runs now`); process.exit(130); });
-  try { await run.all(snapshot()); } catch (e) { console.error(`e2e: ${e.message}`); run.stopped ??= e.message; run.left ??= []; }
-  return report(run, skipped, blind);
+  try { await run.all(snap); } catch (e) { console.error(`e2e: ${e.message}`); run.stopped ??= e.message; run.left ??= []; }
+  const code = report(run, skipped, blind);
+  if (mode === 'all') console.log(proof(run, skipped, head));
+  return code;
 }
+
+/** The commit that the checkout is at, exactly: null when a file differs from it or is not in it. */
+function cleanHead() {
+  if (gitLines(['status', '--porcelain', '--untracked-files=all']).length) return null;
+  return { commit: gitLines(['rev-parse', 'HEAD'])[0], tree: gitLines(['rev-parse', 'HEAD^{tree}'])[0] };
+}
+
+/** Writes what a finished full run of one commit found, for the review gate. Says what it did. */
+function proof(run, skipped, head) {
+  if (run.stopped || run.results.length !== run.tests.length) return 'e2e: no proof file: the run did not go to its end';
+  if (!head) return 'e2e: no proof file: the checkout was not a clean commit when the run started';
+  const dir = join(homedir(), '.local', 'state', 'vibe-kit', 'e2e', 'boostmebitch'); const file = join(dir, `${head.commit}.json`);
+  const names = countTests(run);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(`${file}.new`, `${JSON.stringify({ ...head, mode: 'all', started: run.started, finished: new Date().toISOString(), passed: names('pass').length, red: names('red'), flaky: names('flaky'), skipped: skipped.map((s) => ({ name: s.name, reason: s.why })) }, null, 1)}\n`);
+  renameSync(`${file}.new`, file);
+  return `e2e: the proof of this run is ${file}`;
+}
+
+/** The names in one state, a test with parts counted once: red when a part is red. */
+const countTests = (run) => (state) => {
+  const rank = ['pass', 'flaky', 'red']; const worst = new Map();
+  for (const r of run.results) worst.set(r.name, Math.max(worst.get(r.name) ?? 0, rank.indexOf(r.state)));
+  return [...worst].filter(([, w]) => rank[w] === state).map(([n]) => n);
+};
 
 /** The table and the last lines. Every test that is not a pass is named here. */
 function report(run, skipped, blind) {
   const by = (s) => run.results.filter((r) => r.state === s);
-  const red = by('red'); const flaky = by('flaky');
-  const done = new Set(run.results.map((r) => r.name)); const left = run.tests.filter((t) => !done.has(t.name));
-  console.log(`\npassed ${by('pass').length}   red ${red.length}   red, then green alone ${flaky.length}   skipped ${skipped.length}   not run ${left.length}   ${((run.ms ?? 0) / MIN).toFixed(1)} min${run.waited > 1000 ? ` (and ${(run.waited / MIN).toFixed(1)} min waiting for the lock)` : ''}   ${run.n} at a time   up to ${Math.round(run.peak)} MB of memory`);
+  const red = by('red'); const flaky = by('flaky'); const count = countTests(run);
+  const done = new Set(run.results.map((r) => r.id)); const left = run.tests.filter((t) => !done.has(t.id));
+  console.log(`\npassed ${count('pass').length}   red ${count('red').length}   red, then green alone ${count('flaky').length}   skipped ${skipped.length}   not run ${new Set(left.map((t) => t.name)).size}   ${((run.ms ?? 0) / MIN).toFixed(1)} min${run.waited > 1000 ? ` (and ${(run.waited / MIN).toFixed(1)} min waiting for the lock)` : ''}   ${run.n} at a time   up to ${Math.round(run.peak)} MB of memory`);
   const slow = [...run.results].sort((a, b) => b.ms - a.ms).slice(0, 10);
-  if (run.results.length > 10) console.log(`slowest: ${slow.map((r) => `${r.name} ${secs(r.ms)}`).join(', ')}`);
+  if (run.results.length > 10) console.log(`slowest: ${slow.map((r) => `${r.id} ${secs(r.ms)}`).join(', ')}`);
   for (const s of skipped) console.log(`SKIPPED ${s.name}: ${s.why}`);
-  for (const t of left) console.log(`NOT RUN ${t.name}: ${run.stopped ?? 'the run stopped before it'}`);
+  for (const t of left) console.log(`NOT RUN ${t.id}: ${run.stopped ?? 'the run stopped before it'}`);
   if (blind.length) console.log(`CANNOT TELL what ${blind.join(', ')} touches`);
-  for (const r of flaky) console.log(`RED, THEN GREEN ALONE ${r.name}: ${r.why}   (.e2e/logs/${r.name}.log.first)`);
-  for (const r of red) console.log(`RED ${r.name}: ${r.alone?.why ?? r.why}${KNOWN_RED[r.name] ? `   [red on ui-batch before this change too: ${KNOWN_RED[r.name]}]` : ''}   (.e2e/logs/${r.name}.log)`);
+  for (const r of flaky) console.log(`RED, THEN GREEN ALONE ${r.id}: ${r.why}   (.e2e/logs/${r.id.replace(' ', '-')}.log.first)`);
+  for (const r of red) console.log(`RED ${r.id}: ${r.alone?.why ?? r.why}${KNOWN_RED[r.name] ? `   [red on ui-batch before this change too: ${KNOWN_RED[r.name]}]` : ''}   (.e2e/logs/${r.id.replace(' ', '-')}.log)`);
   return red.length || left.length ? 1 : flaky.length ? 3 : 0;
 }
 

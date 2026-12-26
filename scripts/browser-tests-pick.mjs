@@ -61,6 +61,8 @@ const NO_BROWSER = /^(docs\/|\.github\/|\.claude\/|brand\/[^/]*\.md|android\/|se
 
 const WANTED = /^(app|components|lib|scripts|docs)\/.*\.(tsx?|mjs|md)$|^(middleware\.ts|package\.json)$/;
 
+const blobs = new Map(); // for more than one commit in one process
+
 /** Every file the picker reads, as `path -> text`: of the working tree, or of the commit `ref`. */
 export function readTree(ref = null, cwd = process.cwd()) {
   const files = new Map();
@@ -71,14 +73,18 @@ export function readTree(ref = null, cwd = process.cwd()) {
     return files;
   }
   const rows = git(['ls-tree', '-r', ref], cwd).split('\n').map((l) => /^\d+ blob (\w+)\t(.+)$/.exec(l)).filter((m) => m && WANTED.test(m[2]));
-  const out = execFileSync('git', ['cat-file', '--batch'], { cwd, input: rows.map((m) => m[1]).join('\n'), maxBuffer: 512 * 1024 * 1024 });
-  let at = 0;
-  for (const m of rows) {
-    const nl = out.indexOf(10, at);
-    const size = Number(out.toString('utf8', at, nl).split(' ')[2]);
-    files.set(m[2], out.toString('utf8', nl + 1, nl + 1 + size));
-    at = nl + 1 + size + 1;
+  const fresh = [...new Set(rows.map((m) => m[1]))].filter((id) => !blobs.has(id));
+  if (fresh.length) {
+    const out = execFileSync('git', ['cat-file', '--batch'], { cwd, input: fresh.join('\n'), maxBuffer: 512 * 1024 * 1024 });
+    let at = 0;
+    for (const id of fresh) {
+      const nl = out.indexOf(10, at);
+      const size = Number(out.toString('utf8', at, nl).split(' ')[2]);
+      blobs.set(id, out.toString('utf8', nl + 1, nl + 1 + size));
+      at = nl + 1 + size + 1;
+    }
   }
+  for (const m of rows) files.set(m[2], blobs.get(m[1]));
   return files;
 }
 
@@ -250,28 +256,10 @@ const withoutComments = (t) => t.replace(/^\s*(\/\/|\*|\/\*).*$/gm, '');
 /** The tests that belong to `area` of AREAS. */
 export const inArea = (area, tests, files) => tests.filter((t) => area.tests === 'all' || area.tests.test(withoutComments(files.get(t.script)))).map((t) => t.name);
 
-// ── The answer ───────────────────────────────────────────────────────────────
-
-/** A file with more pieces than this is a drawer of many things: only its changed pieces count, never the whole file. */
-const DRAWER = 25;
-/** A piece this long (the player, the header) shows a hundred things that a small part of it does not. */
-const GIANT = 12_000;
-
-/**
- * The tests that `changes` touch: `{ picked: Map name -> [reasons], unknown: [paths], quiet: [paths],
- * groups: [names], total }`. `unknown` are the files that nothing links (then every test is picked),
- * `quiet` the ones that no browser sees.
- */
-export function pick({ files, changes, history = new Map() }) {
-  const tests = testsOf(files);
-  const text = new Map(tests.map((t) => [t.name, files.get(t.script)]));
-  const names = new Set(tests.map((t) => t.name));
-  const byScript = new Map(tests.map((t) => [t.script, t.name]));
-  const FEW = Math.max(8, Math.round(tests.length * 0.08));
-  const picked = new Map();
-  const add = (name, why) => { const l = picked.get(name) ?? picked.set(name, []).get(name); if (!l.includes(why)) l.push(why); };
-
-  // ── The pieces, and who uses which ──
+/** The pieces of a tree, and who uses which. */
+const graphs = new WeakMap();
+function graphOf(files) {
+  if (graphs.has(files)) return graphs.get(files);
   const parsed = new Map();
   const helper = /^scripts\/(?!check-|probe|publish|android|beta|shoot|review)/;
   for (const [p, t] of files) if (/\.(tsx?|mjs)$/.test(p) && (!p.startsWith('scripts/') || helper.test(p))) parsed.set(p, parse(p, t));
@@ -312,6 +300,33 @@ export function pick({ files, changes, history = new Map() }) {
   const owners = new Map();
   for (const [path, f] of parsed) if (!path.startsWith('scripts/')) for (const n of f.pieces.keys()) owners.set(n, (owners.get(n) ?? 0) + 1);
   const docs = [...files].filter(([p]) => p.startsWith('docs/')).flatMap(([, t]) => t.split(/\n(?=\s*\n|\||[-*] |#)/)).filter((s) => /e2e:[a-z]/.test(s) && s.length < 6000);
+  const g = { parsed, resolve, all, usedBy, owners, docs };
+  graphs.set(files, g);
+  return g;
+}
+
+// ── The answer ───────────────────────────────────────────────────────────────
+
+/** A file with more pieces than this is a drawer of many things: only its changed pieces count, never the whole file. */
+const DRAWER = 25;
+/** A piece this long (the player, the header) shows a hundred things that a small part of it does not. */
+const GIANT = 12_000;
+
+/**
+ * The tests that `changes` touch: `{ picked: Map name -> [reasons], unknown: [paths], quiet: [paths],
+ * groups: [names], total }`. `unknown` are the files that nothing links (then every test is picked),
+ * `quiet` the ones that no browser sees.
+ */
+export function pick({ files, changes, history = new Map() }) {
+  const tests = testsOf(files);
+  const text = new Map(tests.map((t) => [t.name, files.get(t.script)]));
+  const names = new Set(tests.map((t) => t.name));
+  const byScript = new Map(tests.map((t) => [t.script, t.name]));
+  const FEW = Math.max(8, Math.round(tests.length * 0.08));
+  const picked = new Map();
+  const add = (name, why) => { const l = picked.get(name) ?? picked.set(name, []).get(name); if (!l.includes(why)) l.push(why); };
+
+  const { parsed, resolve, all, usedBy, owners, docs } = graphOf(files);
 
   // ── What links one piece to a test ──
   const memo = new Map();
