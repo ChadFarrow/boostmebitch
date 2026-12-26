@@ -103,7 +103,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
   // 16 + 8 + 2 = 26, the same arithmetic ← BACK does.
   // The overlay's lg: half is the fullscreen player's BAR_CHIP_LG, written out
   // here because that file imports this one.
-  const trigger = `btn-ghost flex items-center ${overlay ? 'px-2 py-1 text-xs lg:h-[38px] lg:px-3 lg:text-sm' : 'px-[min(1rem,16px)]'}`;
+  const trigger = `btn-ghost flex items-center ${overlay ? 'px-2 py-1 text-xs lg:h-[38px] lg:px-3 lg:text-sm' : 'px-[var(--header-rem)]'}`;
 
 
   const walletConnected = mounted && hasAnyWallet();
@@ -120,7 +120,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
   if (overlay && !needNostr) return null;
 
   return (
-    <div ref={wrapperRef} className="relative flex items-center gap-2">
+    <div ref={wrapperRef} className="relative flex items-center gap-[calc(0.5*var(--header-rem))]">
       {/* NOT IN THE OVERLAY. <FullscreenPlayer>'s bar had this chip because the
           wallet had no other route from a screen that covers <AppHeader> and
           the dock — and the boost modal, opened from that same screen, now
@@ -133,7 +133,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
       {walletConnected && !overlay && (
         <button
           onClick={() => setWalletOpen(true)}
-          className="btn-ghost flex items-center gap-2"
+          className="btn-ghost flex items-center gap-[calc(0.5*var(--header-rem))] px-[var(--header-rem)]"
           aria-label="Manage Lightning wallet"
         >
           <span className="text-bolt">⚡</span>
@@ -168,7 +168,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
               if (googleConfigured) preloadGis();
               setMenuOpen((o) => !o);
             }}
-            className={`${trigger} gap-[min(0.25rem,4px)]${overlay ? '' : ' hit-44'}`}
+            className={`${trigger} gap-[calc(0.25*var(--header-rem))]${overlay ? '' : ' hit-44'}`}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
           >

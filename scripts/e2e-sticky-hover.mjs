@@ -27,8 +27,8 @@
 //      the button, so a mouse keeps its feedback (the must-still-work half).
 //   Both passes also hold :hover on a test button of EVERY shared control
 //   class in globals.css: no change on the phone, a change with the mouse.
-//   3. EVERY ON/OFF BUTTON of six pages (`TOGGLES`: a feed card, a show, an album,
-//   an episode, an artist, the player), found by `aria-pressed` and not by a
+//   3. EVERY ON/OFF BUTTON of seven pages (`TOGGLES`: a feed card, a show, an album,
+//   an episode, an artist, the player), found by `aria-pressed` (and DOWNLOAD) and not by a
 //   list of names, so a new one that keeps its hover fails here: pressed on and off
 //   is a held hover on the off state. FAVORITE, QUEUE, LIKE and ♡ ARTIST each stayed
 //   pink or yellow after they were switched off (UI check, 2026-12-26).
@@ -63,7 +63,8 @@ const PODCAST = { id: 900901, podcastGuid: GUID.show, title: 'E2E Toggles', auth
 const RECORD = { ...PODCAST, id: 900902, podcastGuid: GUID.album, title: 'E2E Record', medium: 'music', url: 'https://feeds.e2e.invalid/record.xml',
   publisherFeed: { feedGuid: uuid(3), feedUrl: 'https://feeds.e2e.invalid/artist.xml' } };
 const talk = (feed, i) => ({ id: feed.id * 10 + i, guid: `toggle-${feed.id}-${i}`, podcastGuid: feed.podcastGuid, feedId: feed.id, title: `Item ${i}`, description: 'e2e',
-  enclosureUrl: `https://img.e2e.invalid/${i}.mp3`, enclosureType: 'audio/mpeg', duration: 600, datePublished: 1760000000 - i * 86400 });
+  enclosureUrl: `https://img.e2e.invalid/${i}.mp3`, enclosureType: 'audio/mpeg', duration: 600, datePublished: 1760000000 - i * 86400,
+  alternateEnclosures: [{ type: 'video/mp4', source: `https://img.e2e.invalid/${i}.mp4`, default: false }] });
 const FEEDS = [PODCAST, RECORD].map((feed) => [feed, [0, 1, 2].map((i) => talk(feed, i))]);
 const answer = (u) => {
   const q = [...u.searchParams.values()];
@@ -182,13 +183,15 @@ async function sharedLooks() {
 const press = (sel) => `document.querySelector(${JSON.stringify(sel)})?.click()`;
 const TOGGLES = [
   { name: 'a feed card', path: '/', ready: `[data-note-id="${NOTE.id}"] button[aria-pressed][aria-label*="queue"]`, must: ['QUEUE', 'FAVORITE'] },
-  { name: 'a show, with a row’s ⋯ open', path: `/?podcast=${GUID.show}`, ready: 'li button[aria-label^="More actions for"]', open: press('li button[aria-label^="More actions for"]'), then: '[role="menu"] button[aria-pressed]', must: ['QUEUE', 'FAV'] },
+  { name: 'a show, with a row’s ⋯ open', path: `/?podcast=${GUID.show}`, ready: 'li button[aria-label^="More actions for"]', open: press('li button[aria-label^="More actions for"]'), then: '[role="menu"] button[aria-pressed]', must: ['QUEUE', 'FAV', 'DOWNLOAD'] },
   { name: 'an album', path: `/?podcast=${GUID.album}`, ready: '[data-artist-follow] button', must: ['ARTIST'] },
-  { name: 'an episode', path: `/?podcast=${GUID.show}&episode=${EP.guid}`, ready: 'button[aria-label="More actions"]', open: press('button[aria-label="More actions"]'), then: '[role="menu"] button[aria-pressed]', must: ['QUEUE', 'FAV', 'LIKE'] },
+  { name: 'an episode', path: `/?podcast=${GUID.show}&episode=${EP.guid}`, ready: 'button[aria-label="More actions"]', open: press('button[aria-label="More actions"]'), then: '[role="menu"] button[aria-pressed]', must: ['QUEUE', 'FAV', 'LIKE', 'DOWNLOAD'] },
   { name: 'an artist', path: `/music/artist?feed=${encodeURIComponent(RECORD.publisherFeed.feedUrl)}`, ready: '[data-artist-follow-button]', must: ['FOLLOW'] },
   { name: 'the player', path: `/?podcast=${GUID.show}`, ready: 'li [data-row-play]', open: press('li [data-row-play]'), then: MINI_BAR, open2: press(MINI_BAR), then2: '[data-fullscreen-player] button[aria-label="More actions for this episode"]', open3: press('[data-fullscreen-player] button[aria-label="More actions for this episode"]'), then3: '[role="menu"] button[aria-pressed]', must: ['SHOW', 'EPISODE', 'LIKE'] },
+  { name: 'the player’s switch', path: `/?podcast=${GUID.show}`, ready: 'li [data-row-play]', open: press('li [data-row-play]'), then: MINI_BAR, open2: press(MINI_BAR), then2: '[data-video-toggle] button', must: ['VIDEO'] },
 ];
-const ON_OFF = 'button[aria-pressed]:not(:disabled), [data-artist-follow-button]';
+// DOWNLOAD has no `aria-pressed`: its name says its state.
+const ON_OFF = 'button[aria-pressed]:not(:disabled), [data-artist-follow-button], button[aria-label^="Download "]';
 /** Every on/off button of the page: its word, its state, and its look without and with a held hover. */
 async function toggleLooks({ path, ready, open, then, open2, then2, open3, then3 }) {
   await send('Page.navigate', { url: `${APP}${path}` });

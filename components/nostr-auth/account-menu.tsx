@@ -456,7 +456,7 @@ export function AccountMenu({
           setScreen('main');
           setOpen((o) => !o);
         }}
-        className={`btn-ghost group flex items-center gap-2 ${overlay ? 'px-2 py-1 text-xs' : ''} ${triggerClassName}`}
+        className={`btn-ghost group flex items-center gap-[calc(0.5*var(--header-rem))] ${overlay ? 'px-2 py-1 text-xs' : 'px-[var(--header-rem)]'} ${triggerClassName}`}
         aria-haspopup="menu"
         aria-expanded={open}
         // The visible name is `hidden` below `sm:` — display:none is out of

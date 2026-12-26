@@ -70,11 +70,15 @@
      (border) = 38px. ThemeToggle is 32px and the AccountMenu avatar is w-5 —
      neither ever wins. 32 + 38 + 1 = 71px.
      env() adds the iOS notch / safe-area inset on top.
-     From `sm:` the wordmark is `truncate`, so it cannot wrap. Below it, it wraps
-     to at most two lines of 19px at ordinary text, the 38px of the middle term,
-     so this stays exact — it was 69px against a "~36px" guess once, and a
-     wrapping wordmark then hid the whole show header behind this one. */
+     From `sm:` the wordmark is `truncate`, so it cannot wrap. Below it, it is
+     clamped to two lines of 19px, the 38px of the middle term, so this stays
+     exact — it was 69px against a "~36px" guess once, and a wrapping wordmark
+     then hid the whole show header behind this one. */
   --app-header-h: calc(71px + env(safe-area-inset-top, 0px));
+  /* A rem that does not grow past 16px: the unit of the header row on a phone
+     (logo, name, gaps, margins, the padding of its buttons). At 200% text the row has no
+     room to grow, and the name was cut to "B…" (docs/ui.md). */
+  --header-rem: min(1rem, 16px);
   /* The pinned "← back to …" band of a show, episode or discussion view
      (components/back-band.tsx): a 34px .btn-ghost with 9px above and below.
      rem, so it grows with the text. <EpisodeList>'s show header pins under

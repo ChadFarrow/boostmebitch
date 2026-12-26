@@ -552,7 +552,7 @@ function NoteCardImpl({
                 <button
                   type="button"
                   onClick={() => openShow(podcast)}
-                  className="min-h-6 min-w-0 truncate text-bone hover:text-bolt hover:underline underline-offset-2"
+                  className="min-h-6 min-w-0 truncate text-bone [@media(hover:hover)]:hover:text-bolt [@media(hover:hover)]:hover:underline underline-offset-2"
                   title={podcast.title}
                 >
                   {podcast.title}
@@ -567,7 +567,7 @@ function NoteCardImpl({
                 <button
                   type="button"
                   onClick={() => openBoostedEpisode(podcast, episodeGuid)}
-                  className="min-h-6 min-w-0 max-w-full truncate text-muted hover:text-bolt hover:underline underline-offset-2"
+                  className="min-h-6 min-w-0 max-w-full truncate text-muted [@media(hover:hover)]:hover:text-bolt [@media(hover:hover)]:hover:underline underline-offset-2"
                   title={episode.title}
                 >
                   {episode.title}

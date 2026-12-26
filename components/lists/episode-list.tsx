@@ -156,6 +156,9 @@ interface PlaylistMeta {
   playGroups?: PlayGroup[];
 }
 
+/** The row's line starts with a date or a live time, so what follows it takes a dot. */
+const hasWhen = (e: Episode) => !liveItemIsAlwaysOn(e) && !!(e.datePublished || (e.liveStatus && e.liveStartTime));
+
 function ShareButton({ podcast }: { podcast: Podcast }) {
   return (
     <CopyLinkButton
@@ -1313,13 +1316,13 @@ export function EpisodeList({
                   )}
                   {e.duration ? (
                     <span className="whitespace-nowrap">
-                      {!liveItemIsAlwaysOn(e) && (e.datePublished || (e.liveStatus && e.liveStartTime)) ? '· ' : ''}{fmtDuration(e.duration)}
+                      {hasWhen(e) ? '· ' : ''}{fmtDuration(e.duration)}
                     </span>
                   ) : null}
                   {data.podcast && <ResumeLeft episode={e} podcast={data.podcast} />}
                   {data.podcast && <PlayedMark episode={e} podcast={data.podcast} />}
                   {e.guid ? <EpisodeClipMark count={clipCounts.get(e.guid) ?? 0} /> : null}
-                  {e.value && <span className="text-bolt whitespace-nowrap">· ⚡ V4V</span>}
+                  {e.value && <span className="text-bolt whitespace-nowrap">{hasWhen(e) || e.duration ? '· ' : ''}⚡ V4V</span>}
                   {/* The state of what the `⋯` menu holds, at every width. */}
                   <EpisodeRowMarks episode={e} podcast={data.podcast} />
                 </div>

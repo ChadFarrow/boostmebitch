@@ -41,8 +41,8 @@ import { BRAND } from '@/lib/brand';
  * local state and never backfills it.
  */
 export function AppHeader({ onHome }: { onHome?: () => void }) {
-  // Identical inner markup either way. `truncate` on the wordmark is
-  // load-bearing, and so is the `min-w-0` beside it. A flex item's min-width is
+  // Identical inner markup either way. The wordmark's limit is load-bearing —
+  // two lines below sm:, `truncate` from it — and so is the `min-w-0` beside it. A flex item's min-width is
   // `auto`, i.e. min-content, which for this element is its widest WORD — so
   // without them "Boost Me Bitch" broke onto three lines at 390px, tripling the
   // header and pushing the show header's own `sticky top-[var(--app-header-h)]`
@@ -50,7 +50,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
   // right-hand cluster is ~230px, leaving ~128px for a ~200px title, and
   // `html { overflow-x: clip }` CLIPS rather than scrolls — the account menu
   // would be silently cut off. An ellipsis is the better failure.
-  // `--app-header-h` assumes this can't wrap.
+  // `--app-header-h` assumes the name takes two lines at most.
   //
   // THE WORDMARK IS PER-BRAND NOW, AND THE BRANDS ARE NOT THE SAME WIDTH.
   // Measured under CDP `Emulation.setDeviceMetricsOverride` (mobile: true), in
@@ -80,7 +80,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
   // a dark badge there and is unchanged on the dark header.
   const wordmark = (
     <>
-      <BoltIcon className="w-[min(1.25rem,20px)] h-[min(1.25rem,20px)] sm:hidden text-bolt shrink-0" />
+      <BoltIcon className="w-[calc(1.25*var(--header-rem))] h-[calc(1.25*var(--header-rem))] sm:hidden text-bolt shrink-0" />
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={`${BRAND.iconDir}/header-mark.svg`}
@@ -89,17 +89,17 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
         height={34}
         className="hidden sm:block w-[34px] h-[34px] shrink-0"
       />
-      {/* Below sm: a name with no room WRAPS, and the logo keeps 20px at larger
-          text: at 200% it was cut to "B…". Two lines are 38px, the row's own
-          height, so `--app-header-h` holds. The gap here and SIGN IN's padding
-          stop at their size at 100% too, or at 320px the name runs into it. */}
-      <span data-wordmark className="min-w-0 font-display text-[min(1.25rem,20px)] leading-[0.95] sm:text-2xl sm:truncate">{BRAND.displayName}</span>
+      {/* Below sm: a name with no room WRAPS, to two lines and no more: 38px, the
+          row's own height, so `--app-header-h` holds beside a wallet's balance at
+          320px too. The 2px of padding keep the tail of a "y" out of the clamp's
+          cut. The sizes are `--header-rem`, which stops at 16px (app/globals.css). */}
+      <span data-wordmark className="min-w-0 font-display text-[length:calc(1.25*var(--header-rem))] leading-[0.95] sm:text-2xl max-sm:line-clamp-2 max-sm:pb-[2px] max-sm:-mb-[2px] sm:truncate">{BRAND.displayName}</span>
       <span className="text-[11px] text-muted uppercase tracking-widest hidden sm:inline shrink-0">
         podcasting 2.0
       </span>
     </>
   );
-  const wordmarkClass = 'hit-44 flex items-center gap-[min(0.5rem,8px)] min-w-0 hover:opacity-80 transition';
+  const wordmarkClass = 'hit-44 flex items-center gap-[calc(0.5*var(--header-rem))] min-w-0 hover:opacity-80 transition';
 
   // SOLID `bg-ink`, no `backdrop-blur` (Chad, 2026-12-05: "that should be solid
   // across the top"). It was `bg-ink/90 backdrop-blur`, and the page photo in
@@ -115,7 +115,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
           sub-pixel shortfall eats three characters, not a hair. Between two
           items this is worth 4px; the chip gives back the rest by shedding its
           word and count below sm:. Unchanged from sm: up. */}
-      <div className="max-w-7xl mx-auto px-safe [--px-floor:min(1rem,16px)] py-4 flex items-center gap-[min(0.25rem,4px)] sm:gap-4">
+      <div className="max-w-7xl mx-auto px-safe [--px-floor:var(--header-rem)] py-4 flex items-center gap-[calc(0.25*var(--header-rem))] sm:gap-4">
         {/* A button on the home page, because "home" there means clearing the
             search and the selection in place — a <Link href="/"> would leave
             all of it standing.
@@ -146,7 +146,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
             gaps and cost a whole gap of width on mobile for nothing. Identical
             on desktop — an auto margin and a flex-1 spacer lay out the same
             wherever there is slack. */}
-        <div className="ml-auto flex items-center gap-1 sm:gap-4 shrink-0">
+        <div className="ml-auto flex items-center gap-[calc(0.25*var(--header-rem))] sm:gap-4 shrink-0">
           {/* The theme control is NOT here. It was, as the one bare 32px
               icon in a row of 38px bordered chips, and it read as a control
               dropped in rather than placed — a rarely-touched preference

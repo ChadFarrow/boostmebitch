@@ -593,8 +593,9 @@ export function FavoritesPage() {
               // secondary; this row is the one people actually use.
               triggerClassName="h-11 px-3"
             />
-            {/* 7.75rem is the hint and the ✕ beside it. Below 375px the box had less
-                (at 320 nothing at all), so it takes the next line with the sort. */}
+            {/* 7.75rem is the hint and the ✕ beside it. A narrow phone has less
+                (320px had nothing at all), so there the row wraps and the sort takes a
+                line of its own. */}
             <div className="relative min-w-[7.75rem] flex-1">
               <input
                 ref={filterRef}

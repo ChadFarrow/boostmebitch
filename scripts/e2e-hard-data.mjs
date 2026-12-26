@@ -15,7 +15,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { finalizeEvent, generateSecretKey } from 'nostr-tools';
+import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
 import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { createRelay } from './local-relay.mjs';
@@ -81,6 +81,7 @@ const N = {
   card: boost(NAMES, FEEDS.get(NAMES)[0], 21, { link: 'https://fountain.fm/episode/e2eharddata' }),
 };
 
+const NO_WALLET = `nostr+walletconnect://${getPublicKey(generateSecretKey())}?relay=${encodeURIComponent(LIVE)}&secret=${Buffer.from(generateSecretKey()).toString('hex')}`;
 const STORE = {
   'bmb:relays': JSON.stringify([LIVE]),
   'bmb:boosts:guest': JSON.stringify([{ uuid: 'e2e-hard', ts: Date.now() - 1000, podcastTitle: NAMES.title, episodeTitle: 'Episode 212: A New Way', sats: 1234567, legs: [] }]),
@@ -238,6 +239,20 @@ async function run(width) {
   t.equal('the filter box shows its whole hint', await hint('[aria-label="Filter favorites"]'), 'fits');
   await sideways('favorites');
   await shoot('favorites');
+
+  lines.push('\n--- The header with a wallet ---');
+  // With a wallet the right side is twice as wide. It is an NWC string made here, for a wallet that
+  // nobody runs: the relay on this machine gives no answer, so the last known balance stays.
+  const bar = () => js(`(() => { const s = document.querySelector('[data-wordmark]'); const h = s.closest('header'); const next = [...h.querySelectorAll('button')].find((x) => /wallet/i.test(x.getAttribute('aria-label') ?? '')).getBoundingClientRect(); const r = s.getBoundingClientRect(); const c = getComputedStyle(s);
+    return [/21,000/.test(h.innerText), Math.round(h.getBoundingClientRect().height), linesOf(s) <= 2, r.right <= next.left + 1 && c.overflowX === 'hidden']; })()`);
+  await js(`localStorage.setItem('bmb:nwc_uri', ${JSON.stringify(NO_WALLET)}); localStorage.setItem('bmb:wallet_balance:guest', JSON.stringify({ rail: 'nwc', balance: 21000, ts: Date.now() })); 1`);
+  await go(`/?podcast=${ORDINARY.podcastGuid}`);
+  t.ok('a wallet is connected', await until(`/21,000/.test(document.querySelector('header')?.innerText)`, 10000));
+  t.equal('beside a balance the header keeps its 71px, and the name its box', await bar(), [true, 71, true, true]);
+  await shoot('wallet');
+  await js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(300);
+  t.equal('...and at 200% the name does not paint over the balance', (await bar()).filter((_, i) => i !== 1), [true, true, true]);
+  await shoot('wallet-200');
 
   t.equal('no page error', errors, []);
   console.log(lines.join('\n'));
