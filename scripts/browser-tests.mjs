@@ -550,8 +550,8 @@ async function main(argv) {
   const opt = (k) => { const i = argv.indexOf(k); if (i < 0) return null; const [, v] = argv.splice(i, 2); if (v === undefined) usage(); return v; };
   const flag = (k) => { const i = argv.indexOf(k); if (i >= 0) argv.splice(i, 1); return i >= 0; };
   const base = opt('--base') ?? 'origin/ui-batch'; const force = opt('--at-once'); const list = flag('--list');
-  const [mode, given, ...more] = argv;
-  if (more.length || !['changed', 'all', 'only', 'clean'].includes(mode) || (mode === 'only') !== Boolean(given)) usage();
+  const [mode, ...given] = argv;
+  if (given.some((x) => x.startsWith('-')) || !['changed', 'all', 'only', 'clean'].includes(mode) || (mode === 'only') !== given.length > 0) usage();
   if (force !== null && !/^[1-8]$/.test(force)) usage();
   if (mode === 'clean') { rmSync(WORK, { recursive: true, force: true }); console.log('e2e: deleted .e2e/'); return 0; }
 
@@ -559,7 +559,7 @@ async function main(argv) {
   const every = Object.keys(scripts).filter((k) => k.startsWith('e2e:') && k !== 'e2e:server').map((k) => k.slice(4));
   let names = every; let blind = [];
   if (mode === 'only') {
-    names = [...new Set(given.split(',').map((x) => x.replace(/^e2e:/, '')))];
+    names = [...new Set(given.flatMap((x) => x.split(',')).filter(Boolean).map((x) => x.replace(/^e2e:/, '')))];
     const wrong = names.filter((x) => !every.includes(x));
     if (wrong.length) { console.error(`e2e: no such test: ${wrong.join(', ')}`); return 2; }
   }

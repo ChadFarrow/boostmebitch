@@ -213,6 +213,9 @@ async function startChrome({
     // Chrome keeps only the LAST --disable-features, so a feature passed in `args`
     // would replace this one: add it to this list instead.
     '--disable-features=MacAppCodeSignClone',
+    // A Linux space has no mouse device, so Chrome says `hover: none` at a desktop size, and a
+    // test of a hover was red there alone. This is the mouse; touch emulation still turns it off.
+    ...(process.platform === 'linux' ? ['--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4'] : []),
     ...(autoplay ? ['--autoplay-policy=no-user-gesture-required'] : []),
     ...args,
     'about:blank',
@@ -227,10 +230,11 @@ async function startChrome({
   let stderrTail = '';
   child.stderr.on('data', (d) => {
     stderrTail = (stderrTail + d.toString()).slice(-2000);
-    if (start.noRoom || !/Zygote could not fork|Resource temporarily unavail/.test(stderrTail)) return;
+    const line = !start.noRoom && /^.*(Zygote could not fork|Resource temporarily unavail).*$/m.exec(stderrTail)?.[0];
+    if (!line) return;
     start.noRoom = true;
     start.full();
-    if (b.page) console.log(`cdp: ${NO_ROOM}: a red check after this line may not be the app's fault`);
+    if (b.page) console.log(`cdp: ${NO_ROOM}: a red check after this line may not be the app's fault. Chrome said: ${line.slice(0, 200)}`);
   });
   let startError = null;
   child.on('error', (e) => { startError = e; });

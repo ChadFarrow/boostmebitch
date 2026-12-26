@@ -18,8 +18,8 @@ const COMMUNITY = {
  * build. `dev: true` starts `next dev` in place of a build: for values that one or two tests need.
  */
 export const PROFILES = {
-  // With NO Google client id: with one, each page asks for Google's script, the fence leaves that
-  // open, and a test that waits for the end of the page load waits 30 s for each page.
+  // No Google client id: with one, each page fetches Google's script from the internet, and only
+  // the tests of the Google sign-in need that (`switches`, `dev`).
   plain: { env: {} },
   source: { dev: true, env: {} }, // the files alone: for a test that opens no app
   alpha: { env: { NEXT_PUBLIC_ALPHA: '1' } },
@@ -27,7 +27,7 @@ export const PROFILES = {
   switches: { env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on', NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } },
   moderator: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST: '$(node scripts/e2e-nostr-playlist-mod.mjs --print-moderator)' } },
   pointer: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on' } },
-  dev: { dev: true, env: {} }, // a chunk keeps the name of its package
+  dev: { dev: true, env: { NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } }, // a chunk keeps the name of its package
   copies: { dev: true, env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on' } },
   buddy: { dev: true, env: { ...COMMUNITY, NEXT_PUBLIC_BRAND: 'buddy' } },
   buddyfeeds: { dev: true, env: { ...COMMUNITY, NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN: 'https://www.boostmebuddy.com' } },
@@ -119,8 +119,10 @@ export const TESTS = {
   extrecheck: { profile: 'dev' }, // it looks into the store through webpack's runtime
   playlistcounts: { needs: ['pi'] },
   // Each opens a real show or album, and the app server gets that from Podcast Index.
-  ...Object.fromEntries(`actionsmenu album artbytes artgate boostclosed boostnote coverladder favitemfirst
-    lyrics notewording resume seekhover stickyhover streamdialog streamusd walletfirst`.split(/\s+/).map((n) => [n, { needs: ['pi'] }])),
+  ...Object.fromEntries(`actionsmenu addsongsart album artbytes artgate audioproxy boostclosed boostnote coverladder
+    favitemfirst favnewmedium favparentmedium favsongart lyrics notewording opml playbacklog playsource
+    queue receiptspaused recommended restorecheck resume seekhover speed stickyhover streamdialog
+    streamusd typeicons walletfirst`.split(/\s+/).map((n) => [n, { needs: ['pi'] }])),
 
   fence: { none: true },
   playlistpicache: { none: true, needs: ['pi'] },
@@ -140,12 +142,16 @@ export const TESTS = {
     needs: ['ffmpeg'], minutes: 12,
     parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,11,12,13,14', '15,16', '17,18,19,20,21'] },
   },
-  bgvideo: { needs: ['ffmpeg'], minutes: 14 },
+  bgvideo: {
+    needs: ['ffmpeg'], minutes: 12,
+    parts: { by: 'ONLY', found: /\bsection\('?(\d+\w?)'?,|^ {2}\['?(\d+\w?)'?, '/gm, lists: ['1,1b,1c,2,3,4,7,7b,8', '5,6,9,9b,9c,9d,10,11'] },
+  },
   livestart: { needs: ['ffmpeg'], minutes: 10 },
   livecatchup: { needs: ['ffmpeg', 'pi'], minutes: 10 },
   nativehls: { needs: ['ffmpeg'] },
   boosttrack: { needs: ['ffmpeg', 'pi'] },
-  mutes: { minutes: 14 },
+  mutes: { minutes: 14, parts: { by: '--only=', found: /\bsection\('(\w+)',/g, lists: ['1,2,2b,3,4,6,7', '5'] } },
+  signalwait: { minutes: 8, parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,11,12,13,14,15,16,17'] } },
 };
 
 /** Scripts that measure or look, and fail on nothing. They are not in the full set. */

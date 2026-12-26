@@ -169,7 +169,7 @@ for (const [w, h] of [[390, 844], [320, 640]]) {
   const plain = await readTitle();
   const plainEye = await eyePixel();
   t.equal(`${at} ?holiday=none: the plain emu`, plain.holiday, null);
-  t.equal(`${at} ?holiday=none: the title reads DeMu`, plain.text, 'DeMu');
+  t.equal(`${at} ?holiday=none: the title reads DeMu`, plain.text, 'DeMu.');
   if (w === 390) await shot('plain');
 
   for (const [holiday, want] of Object.entries(LOOKS)) {
@@ -200,7 +200,7 @@ for (const [w, h] of [[390, 844], [320, 640]]) {
       JSON.stringify({ colour: c.colour, bolt: c.bolt, gw: c.gw, gh: c.gh, fs: c.fs }));
     t.equal(`${at} ${holiday}: the title's box does not move`, c.box, plain.box);
     t.equal(`${at} ${holiday}: the word does not move`, c.wordX, plain.wordX);
-    t.equal(`${at} ${holiday}: the title reads DeMu`, c.text, 'DeMu');
+    t.equal(`${at} ${holiday}: the title reads DeMu`, c.text, 'DeMu.');
     t.ok(`${at} ${holiday}: no horizontal overflow`, await noOverflow());
     if (w === 390) await shot(holiday);
   }
