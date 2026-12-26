@@ -392,9 +392,8 @@ add('links', 'a deep link', async (label, p) => {
   t.equal(`${label}: the saved page of its own path opens, on the list it names`,
     [list?.saved, ...await p.tab.js(`[location.pathname + location.search, !!document.querySelector('[data-saved-list]')]`)],
     [true, '/music/saved?list=music&split=feeds', true]);
-  // The saved copy is of the bare path, so React finds another list than the server drew
-  // (#418) and draws the page again. As with no network before this file existed.
-  t.ok(`${label}: ...drawn again by React, once each time, and no other error`, p.errors.length <= 5 && p.errors.every((e) => e.includes('#418')), JSON.stringify(p.errors));
+  // The saved copy is of the bare path: the first render draws that copy, then the list (`drawnForAddress`).
+  t.equal(`${label}: ...drawn once by React each time, and no other error`, p.errors, []);
   p.errors.length = 0;
   // Read from the navigation: the app itself may move the address after the start.
   const show = await p.open('/?podcast=e2e-weak-show', { ms: 9000 });

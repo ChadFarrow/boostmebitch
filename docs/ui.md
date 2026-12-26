@@ -658,6 +658,16 @@ The wordmark is a `<button>` on `/` (where "home" means clearing the search and 
 - The tools moved word for word from `components/favorites-page.tsx`; their sections above ("Backing up the list", "Seeing and repairing the private half", "Restoring a backup", "Importing OPML") still hold, with "the page" meaning the window.
 - Pinned by `e2e:accountmenu` §9 (each row, the count, the lock), `e2e:npmenu` §2b (above the fullscreen player), and the four scripts that drive the tools (`e2e:favorites`, `e2e:favrefusal`, `e2e:restorecheck`, `e2e:opml`), which open the window from the page's button first.
 
+## The page in the layout sits in a keyed Fragment (React error #418)
+
+`app/layout.tsx` renders `<Fragment key="page">{children}</Fragment>`, never `{children}` as a direct child of its `<div>`. Without it, one cold load in about 30, on any route and more often on a busy machine, gave React error #418 (`args[]=HTML`), and the person saw the page drawn a second time (found 2026-12-26).
+
+- **The cause.** The page's data names `app/error.tsx` as a plain prop, so React holds back the element that has it, the page, until that script file is there. When React comes to the page before the file, it stops in the PARENT, and begins the parent again if the file lands in the few ms before its next step. The React inside Next 15.5 does not move a host element's place in the HTML back for that second start, so the `<div>` looked for itself among its own children. A Fragment has no place in the HTML, so it can start again.
+- **The key is needed.** React's server leaves out a Fragment with no key.
+- **The same for a new `error.tsx` in a nested segment:** the layout above it needs the same Fragment when `{children}` is the child of a host element. `npm run e2e:hydration` reads every page's data for that, and drives the browser with the file held back to each step of React.
+- **React 19.3 repairs it** (`replaySuspendedUnitOfWork`). When Next carries that React, the Fragment may go; the test stays.
+- **No test may excuse #418.** Six scripts filtered it out as "an old fault of the app"; that is why it lived so long.
+
 ## The dock: `<TabBar>` and the two layout variables
 
 **Navigation is a bottom tab bar on every route** (`components/tab-bar.tsx`, mounted in the root layout beside `<Player>`). Home / **Music** / **Podcasts** / Live / **Up Next** / **Library** since layout B (Chad, 2026-12-08: *"I like b"*; see below), which split layout E's New tab (Home / Live / New / Up Next / Library, 2026-12-05). Before it the dock was Home / Listen / Live / Favorites / Downloads, and the second tab was **Queue** at `/queue` until 2026-10-01 (see "The play history" below; `/queue` redirects). Every tab is a LINK; the Wallet tab was the only `kind: 'modal'` one and it is gone, which is why that union type collapsed to one shape. It exists because `<AppHeader>`'s right-hand cluster had zero slack and every link added there came off the wordmark — the measurements are in the header section above, and they are why this is a move rather than a re-division.
