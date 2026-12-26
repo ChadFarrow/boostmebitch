@@ -4,11 +4,12 @@
 //   npm run e2e -- changed --base <commit>    the same against a commit: a fix after a review round
 //   npm run e2e -- all                        the full set, once, on the final code
 //   npm run e2e -- only queue,mutes           these tests
-//   npm run e2e -- clean                      deletes the copies and builds in .e2e/
+//   npm run e2e -- clean                      deletes the copies and builds, here and in VIBE_TEMP_DIR
 //     --list          prints the tests and why, and runs nothing
 //     --at-once <n>   to measure; without it the number comes from the machine (`atOnce`)
 //
-// It builds each state of the code once, in a copy under .e2e/ (so an edit during the run, or a
+// It builds each state of the code once, in a copy under .e2e/, or in a folder of its own in
+// VIBE_TEMP_DIR when that is set and can be written (`workDirs`) (so an edit during the run, or a
 // dev server in the worktree, changes nothing), starts fenced servers from that build, and runs
 // a fixed number of tests at a time. One run per machine: the lock is `LOCK`; a long run gives
 // it away when another run waits, and a short run goes before a long one.
@@ -19,10 +20,10 @@
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CANNOT, COMMUNITY_PORT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
@@ -31,8 +32,22 @@ import { SENDING_ENV, testServerEnv } from './test-server.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(SELF), '..');
-const WORK = join(ROOT, '.e2e');
-const PI_KEPT = join(WORK, 'pi');
+/** Where the copies, the builds and the logs may be: `here`, and `there` in the folder for temporary files that
+ *  the machine names (another disk, for example). `there` has the name of the worktree and a mark of its full
+ *  path, so two worktrees never share one. `used` is `there` only when that folder exists and can be written:
+ *  the runner never makes the folder itself, because a disk that is away would then become a plain folder. */
+export function workDirs(root, temp = process.env.VIBE_TEMP_DIR) {
+  const here = join(root, '.e2e');
+  if (!temp || !isAbsolute(temp)) return { here, there: null, used: here };
+  const there = join(temp, `e2e-${basename(root)}-${createHash('sha256').update(root).digest('hex').slice(0, 8)}`);
+  try { accessSync(temp, constants.W_OK | constants.X_OK); return { here, there, used: statSync(temp).isDirectory() ? there : here }; } catch { return { here, there, used: here }; }
+}
+const DIRS = workDirs(ROOT);
+const WORK = DIRS.used;
+/** `WORK` in what a person reads. */
+const WORK_NAME = WORK === DIRS.here ? '.e2e' : WORK;
+/** Podcast Index's answers, for all worktrees of this machine: it refuses the machine, not a worktree. */
+const PI_KEPT = join(homedir(), '.cache', 'boostmebitch-e2e-pi');
 const TIMES = join(homedir(), '.cache', 'boostmebitch-e2e-times.json');
 const MAC = process.platform === 'darwin';
 /** The one lock of the machine for heavy tests. Other repos' agents take the same file. */
@@ -447,7 +462,9 @@ class Run {
     const child = this.start(process.execPath, ['node_modules/next/dist/bin/next', 'build', '--no-lint'], { cwd, log, env: { ...testServerEnv({ ...process.env, ...env }), NODE_ENV: 'production' } });
     const { code } = await child.ended; this.lock.say(`done ${child.pid}`);
     if (code !== 0) { console.log(readFileSync(log, 'utf8').split('\n').slice(-30).join('\n')); throw new Error(`the build "${name}" failed (${log})`); }
-    rmSync(join(cwd, '.next/cache'), { recursive: true, force: true }); // 760 of the 790 MB, and only a next build reads it
+    // 760 of the 790 MB, and only the next build reads it: it stays on the disk that the machine gave for such
+    // files, never in the worktree.
+    if (WORK === DIRS.here) rmSync(join(cwd, '.next/cache'), { recursive: true, force: true });
     writeFileSync(stamp, key); ready();
     console.log(`build ${name}: ${secs(Date.now() - t0)}`);
   }
@@ -561,6 +578,7 @@ class Run {
       const child = this.start(cmd, args, { cwd, env, log }); this.running.set(t, child.pid);
       const limit = (t.minutes ?? 6) * MIN;
       const end = await Promise.race([child.ended, sleep(limit).then(() => null), new Promise((r) => { t.putBack = () => { t.wasBack = true; r('back'); }; })]);
+      delete t.putBack; // it was for this process; the next run of the test makes its own
       if (end === 'back') back = true;
       else if (!end) why = `over its limit of ${t.minutes ?? 6} minutes`;
       else if (end.code !== 0) why = lastWords(readFileSync(log, 'utf8')) || `exit ${end.code ?? end.sig}`;
@@ -637,6 +655,8 @@ class Run {
   }
 
   async all(snap) {
+    // An answer of yesterday serves nobody.
+    for (const f of existsSync(PI_KEPT) ? readdirSync(PI_KEPT) : []) if (Date.now() - statSync(join(PI_KEPT, f)).mtimeMs > 24 * 60 * MIN) rmSync(join(PI_KEPT, f), { force: true });
     mkdirSync(join(WORK, 'logs'), { recursive: true }); mkdirSync(dirname(TIMES), { recursive: true });
     let queue = [...this.tests].sort((a, b) => this.long(b) - this.long(a)); let again = []; let alone = false; let done = 0;
     const t0 = Date.now(); let waited = 0; let back = 0;
@@ -662,7 +682,7 @@ class Run {
       try {
         this.startMb = freeMb();
         const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
-        if (this.held && now !== snap.tree) throw new Error('another run in this worktree changed .e2e/ while this one waited for the lock: start it again');
+        if (this.held && now !== snap.tree) throw new Error(`another run in this worktree changed ${WORK_NAME}/ while this one waited for the lock: start it again`);
         writeFileSync(mark, snap.tree); this.held = true;
         // What holds the most tests is built first. A copy is looked at again after each wait for the lock.
         const open = (p) => [...queue, ...again].filter((t) => t.profile === p).length;
@@ -732,7 +752,10 @@ async function main(argv) {
   const [mode, ...given] = argv;
   if (given.some((x) => x.startsWith('-')) || !['changed', 'all', 'only', 'clean'].includes(mode) || (mode === 'only') !== given.length > 0) usage();
   if (force !== null && !/^[1-8]$/.test(force)) usage();
-  if (mode === 'clean') { rmSync(WORK, { recursive: true, force: true }); console.log('e2e: deleted .e2e/'); return 0; }
+  if (mode === 'clean') {
+    for (const d of [DIRS.here, DIRS.there].filter((x) => x && existsSync(x))) { rmSync(d, { recursive: true, force: true }); console.log(`e2e: deleted ${d}`); }
+    return 0;
+  }
 
   const { scripts } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const every = Object.keys(scripts).filter((k) => k.startsWith('e2e:') && k !== 'e2e:server').map((k) => k.slice(4));
@@ -764,6 +787,8 @@ async function main(argv) {
   const n = Math.min(force ? Number(force) : at.n, tests.length);
   if (!existsSync(join(ROOT, 'node_modules'))) { console.error('e2e: no node_modules: run npm ci first'); return 2; }
   console.log(`e2e: ${names.length - skipped.length} tests, ${n} at a time (${force ? '--at-once' : at.why})`);
+
+  if (DIRS.there) console.log(WORK === DIRS.there ? `e2e: the builds and logs are in ${WORK}` : 'e2e: VIBE_TEMP_DIR is not there or cannot be written: the builds are in .e2e');
 
   const run = new Run(tests, n); run.most = at.n;
   const head = cleanHead(); const snap = snapshot();
@@ -817,8 +842,8 @@ function report(run, skipped, blind) {
   for (const s of skipped) console.log(`SKIPPED ${s.name}: ${s.why}`);
   for (const t of left) console.log(`NOT RUN ${t.id}: ${run.stopped ?? 'the run stopped before it'}`);
   if (blind.length) console.log(`CANNOT TELL what ${blind.join(', ')} touches`);
-  for (const r of flaky) console.log(`RED, THEN GREEN ALONE ${r.id}: ${r.why}   (.e2e/logs/${r.id.replace(' ', '-')}.log.first)`);
-  for (const r of red) console.log(`RED ${r.id}: ${r.alone?.why ?? r.why}${KNOWN_RED[r.name] ? `   [red on ui-batch before this change too: ${KNOWN_RED[r.name]}]` : ''}   (.e2e/logs/${r.id.replace(' ', '-')}.log)`);
+  for (const r of flaky) console.log(`RED, THEN GREEN ALONE ${r.id}: ${r.why}   (${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log.first)`);
+  for (const r of red) console.log(`RED ${r.id}: ${r.alone?.why ?? r.why}${KNOWN_RED[r.name] ? `   [red on ui-batch before this change too: ${KNOWN_RED[r.name]}]` : ''}   (${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log)`);
   return red.length || left.length ? 1 : flaky.length ? 3 : 0;
 }
 

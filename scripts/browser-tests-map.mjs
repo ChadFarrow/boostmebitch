@@ -112,6 +112,7 @@ export const TESTS = {
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
 
   pairing: { reads: true },
+  audiopieces: { reads: true }, // asks a public audio host itself whether it answers
   artgif: { reads: true },
   favprivate: {
     minutes: 8,

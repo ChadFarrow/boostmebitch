@@ -1,11 +1,11 @@
 // Preloaded by scripts/browser-tests.mjs into each app server of a run: it keeps what Podcast Index
-// answered on the disk (`BMB_PI_CACHE`, a folder in `.e2e/`) and asks one question at a time.
+// answered on the disk (`BMB_PI_CACHE`, one folder for the whole machine, so a refusal in one worktree holds for all) and asks one question at a time.
 //
 // WHY. About 80 browser tests load a real show, and they ask the same few questions. Podcast Index
 // answers a machine that asks much with 429 for a while, also the other agents' tests (2026-12-26). The
 // answers are real ones, up to 3 hours old; an older one serves only while Podcast Index refuses.
 // Refusals (429, 401) and faults (5xx) are never kept, and after a 429 no server of the run asks anything until
-// the time that the refusal names has passed (2026-12-26: Cloudflare said 121 seconds). The question goes on as the app wrote it, with its headers; the key is in no file.
+// the time that the refusal names has passed (2026-12-26: Cloudflare said 121 seconds). The question goes on as the app wrote it, with its headers and a time limit of its own; the key is in no file.
 //
 // It is ONE preload with the fence (scripts/no-public-relays.mjs), which it loads first: `next dev`
 // joins two `--import` options into one name and does not start. What is not kept goes through the fence.
@@ -23,6 +23,9 @@ export const keepFor = (url) => (/\/(recent|episodes\/live|add|hub)\b/.test(new 
 export function heldUntil(dir) {
   try { return Number(readFileSync(join(dir, 'refused'), 'utf8')) || 0; } catch { return 0; }
 }
+
+/** The time limit of a question starts when it is asked: the one that the app set ran while it stood in the line. */
+const ASK_MS = 20_000;
 
 export function cachedFetch(realFetch, dir, now = Date.now) {
   mkdirSync(dir, { recursive: true });
@@ -43,7 +46,7 @@ export function cachedFetch(realFetch, dir, now = Date.now) {
     const ask = async () => {
       const hit = kept(); if (hit) return hit; // also when the question before this one was the same
       if (holds()) return kept(true) ?? new Response('refused a moment ago (scripts/pi-cache.mjs)', { status: 429 });
-      const res = await realFetch(input, init);
+      const res = await realFetch(input, { ...init, signal: AbortSignal.timeout(ASK_MS) });
       if (res.status === 429) {
         const text = await res.text().catch(() => '');
         const s = Number(res.headers.get('retry-after'));
@@ -68,7 +71,7 @@ export function withPiCache(env, dir) {
   return { ...env, BMB_PI_CACHE: dir, NODE_OPTIONS: env.NODE_OPTIONS.replace(fence, import.meta.url) };
 }
 
-if (process.env.BMB_TEST_SERVER && process.env.BMB_PI_CACHE) {
+if (process.env.BMB_TEST_SERVER) {
   await import('./no-public-relays.mjs');
-  globalThis.fetch = cachedFetch(globalThis.fetch, process.env.BMB_PI_CACHE);
+  if (process.env.BMB_PI_CACHE) globalThis.fetch = cachedFetch(globalThis.fetch, process.env.BMB_PI_CACHE);
 }

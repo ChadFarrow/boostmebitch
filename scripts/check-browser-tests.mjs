@@ -13,11 +13,11 @@
 //
 // It needs the commits below in the clone (they are on `main`); a shallow clone fails here.
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANNOT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, macFull, macRoom, plan } from './browser-tests.mjs';
+import { atOnce, macFull, macRoom, plan, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
@@ -115,6 +115,15 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
 }
 
 // ── 5. At once. December: New York is UTC-5; in July it is UTC-4. ──
+{
+  const temp = mkdtempSync(join(tmpdir(), 'e2epick-')); const file = join(temp, 'file'); writeFileSync(file, '');
+  const a = workDirs('/w/one/app', temp); const b = workDirs('/w/two/app', temp); const away = join(temp, 'away');
+  ok('VIBE_TEMP_DIR: the copies go in a folder of the worktree there', a.used === a.there && a.there.startsWith(join(temp, 'e2e-app-')));
+  ok('...and two worktrees of one name do not share it', a.there !== b.there);
+  ok('...not set, relative, a file or away: .e2e in the worktree', [undefined, '', 'tmp', file, away].every((t) => workDirs('/w/one/app', t ?? '').used === '/w/one/app/.e2e'));
+  ok('...and a disk that is away does not become a folder, but `clean` still knows its place', !existsSync(away) && workDirs('/w/one/app', away).there !== null);
+  rmSync(temp, { recursive: true, force: true });
+}
 const mac = (iso, idleMin) => atOnce({ mac: true, threads: 10, totalMb: 16_384, idleMs: idleMin === null ? null : idleMin * 60_000, now: Date.parse(iso) }).n;
 ok('the Ubuntu sandbox (3 CPUs, 9 GB): 1', atOnce({ mac: false, threads: 3, totalMb: 8800, now: 0 }).n === 1);
 ok('the laptop space (6 threads, 15 GB): more than 1', atOnce({ mac: false, threads: 6, totalMb: 15_500, now: 0 }).n > 1);
@@ -162,7 +171,7 @@ ok('...and never above load 10 while Chad is at the Mac', !room(50, 10.1, 0.9, f
   at += 200 * 60_000; status = 429; const old = await get(`${PI}/podcasts/byfeedid?id=1`); status = 200;
   ok('...an older answer serves only while Podcast Index refuses', old.status === 200);
   const env = withPiCache(testServerEnv({ NODE_OPTIONS: '--no-warnings' }), dir);
-  ok('a server has one preload, which loads the fence', env.NODE_OPTIONS.match(/--import/g).length === 1 && /--no-warnings --import file:\S+\/pi-cache\.mjs$/.test(env.NODE_OPTIONS) && /BMB_PI_CACHE\) \{\n {2}await import\('\.\/no-public-relays\.mjs'\);/.test(readFileSync('scripts/pi-cache.mjs', 'utf8')) && env.BMB_TEST_SERVER === '1' && env.BMB_PI_CACHE === dir);
+  ok('a server has one preload, which loads the fence', env.NODE_OPTIONS.match(/--import/g).length === 1 && /--no-warnings --import file:\S+\/pi-cache\.mjs$/.test(env.NODE_OPTIONS) && /BMB_TEST_SERVER\) \{\n {2}await import\('\.\/no-public-relays\.mjs'\);/.test(readFileSync('scripts/pi-cache.mjs', 'utf8')) && env.BMB_TEST_SERVER === '1' && env.BMB_PI_CACHE === dir);
   const here = asked.length; await get('http://127.0.0.1:1/api'); await get('http://127.0.0.1:1/api');
   ok('any other host is asked each time', asked.length === here + 2);
   rmSync(dir, { recursive: true, force: true });

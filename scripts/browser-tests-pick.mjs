@@ -44,7 +44,9 @@ export const AREAS = [
   { name: 'the build and the packages', tests: 'all',
     files: /^(package-lock\.json|next\.config\.mjs|middleware\.ts|tailwind\.config\.ts|postcss\.config\.mjs|tsconfig\.json|app\/layout\.tsx|app\/globals\.css)$/ },
   { name: 'a money path', tests: MONEY_CODE,
-    files: /^(lib\/v4v\/|components\/boost-modal\/|components\/(boost-all-modal|zap-dialog|rail-picker|streaming-settings|wallet-modal|wallet-balance|spark-backup-switch|splits[\w-]*|value-split[\w-]*|[\w-]+-wallet)\.tsx|components\/(lists|clips)\/[\w-]*zap\.tsx|components\/lists\/maker-read\.ts|app\/api\/(lightning|lnurl|item-value|value-splits|keysend)|app\/api\/nostr\/(site|zap)|lib\/(use-pay-arm|use-wallet-change|use-item-value|stream-[\w-]+|site-stamp[\w-]*|site-sign-template|stamp-address|spark-backup-tag)\.ts|lib\/nostr\/(value-playback[\w-]*|live-payees|spark-backup-state|zap[\w-]*)\.ts)/ },
+    // lib/feed-xml.ts and the feed route read the payee, and the money code gets it over HTTP. Not lib/pi.ts:
+    // most changes there are to its lists (#1019), and the full run before a merge sees the others.
+    files: /^(lib\/(v4v\/|feed-xml\.ts)|app\/api\/feed\/|components\/boost-modal\/|components\/(boost-all-modal|zap-dialog|rail-picker|streaming-settings|wallet-modal|wallet-balance|spark-backup-switch|splits[\w-]*|value-split[\w-]*|[\w-]+-wallet)\.tsx|components\/(lists|clips)\/[\w-]*zap\.tsx|components\/lists\/maker-read\.ts|app\/api\/(lightning|lnurl|item-value|value-splits|keysend)|app\/api\/nostr\/(site|zap)|lib\/(use-pay-arm|use-wallet-change|use-item-value|stream-[\w-]+|site-stamp[\w-]*|site-sign-template|stamp-address|spark-backup-tag)\.ts|lib\/nostr\/(value-playback[\w-]*|live-payees|spark-backup-state|zap[\w-]*)\.ts)/ },
   { name: 'the player', tests: PLAYER_CODE,
     files: /^components\/(player(\/.*|\.tsx)|fullscreen-player\.tsx|transport-controls\.tsx)/ },
   { name: 'the service worker', tests: /serviceWorker|sw\.js|offline|bmb-audio|caches\./i,

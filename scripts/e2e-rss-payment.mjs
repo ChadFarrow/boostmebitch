@@ -169,7 +169,12 @@ section('7. A payee on disk cannot reach the modal');
   // build wrote the queue.
   const seeded = await js(`(async () => {
     const r = await fetch(${JSON.stringify(`/api/playlist?url=${encodeURIComponent(PLAYLIST)}&limit=10`)}).then((x) => x.json());
-    const e = r.episodes.filter((x) => x.podcastGuid && x.guid && x.enclosureUrl)[6];
+    // A row whose feed names a payee, as in section 8. Some album feeds on this list are gone.
+    let e = null;
+    for (const x of r.episodes.filter((y) => y.podcastGuid && y.guid && y.enclosureUrl)) {
+      const a = await fetch('/api/item-value?feedGuid=' + encodeURIComponent(x.podcastGuid) + '&itemGuid=' + encodeURIComponent(x.guid)).then((y) => y.json());
+      if (a.read && a.value?.recipients?.length) { e = x; break; }
+    }
     const stale = { type: 'lightning', method: 'keysend', recipients: [{ name: ${JSON.stringify(STALE)}, type: 'node', address: '03aaa', split: 100 }] };
     localStorage.setItem('bmb:listen_queue:guest', JSON.stringify([{
       episode: { ...e, value: stale },

@@ -44,6 +44,13 @@ another by hand: 28 agents of four days in December 2026 waited about 25 hours f
 `npm run e2e -- clean` deletes its copies and builds (`.e2e/` in the worktree, about 30 MB a build). Do
 that when the work is merged. The output of each test is in `.e2e/logs/<test>.log`.
 
+**Another disk for the builds.** With `VIBE_TEMP_DIR` set to a folder that is there and can be written, all
+that is `.e2e/` in this section is `$VIBE_TEMP_DIR/e2e-<worktree>-<mark of its path>/`, and `clean`
+deletes both. There, and only there, Next's build cache (760 MB a build) stays for the next build of changed
+code; the machine that sets the variable cleans that folder. Not set, or the disk is away: `.e2e/` in the worktree. The runner says which one it uses.
+The whole copy goes there, never a link to `.next` alone: Next looks for `node_modules` from the real
+path of the build.
+
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
 last lines name each test that was skipped, red, or not run.
@@ -116,7 +123,7 @@ server and database of the run, deletes their folders, and only then lets the lo
 **Podcast Index.** The tests that load a real show say so in the map (`needs: ['pi']`), and three of
 them run at a time. Cloudflare in front of Podcast Index refuses a machine that asks much (429,
 "retry after 121 s", 2026-12-26), so also the tests of the other agents on it. The servers of a run
-therefore keep its answers for 3 hours in `.e2e/pi/`, for 10 minutes what is live or recent, and ask
+therefore keep its answers for 3 hours in `~/.cache/boostmebitch-e2e-pi/`, for 10 minutes what is live or recent, and ask
 one question at a time (`scripts/pi-cache.mjs`). After a 429 they ask nothing, and none of these
 tests starts, until the time in the refusal has passed. The refused test runs again at the end, twice
 at most. Every other test gets a server without the key: when it is red, the report says so.

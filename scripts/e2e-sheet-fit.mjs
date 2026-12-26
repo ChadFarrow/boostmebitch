@@ -98,7 +98,7 @@ async function openSignIn() {
 const controls = () => js(`(() => { const c = ${CARD}.getBoundingClientRect();
   return [...${CARD}.querySelectorAll('a, button')].filter((b) => b.offsetParent !== null).map((b) => {
     const wide = getComputedStyle(b, '::after').position === 'absolute' && getComputedStyle(b, '::after').content !== 'none';
-    const r = (wide ? b.offsetParent : b).getBoundingClientRect();
+    const r = (wide && b.offsetParent !== ${CARD} ? b.offsetParent : b).getBoundingClientRect();
     return { signer: b.tagName === 'A' && getComputedStyle(b).display === 'inline', t: (b.innerText || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim(), top: Math.round(r.top), bottom: Math.round(r.bottom), h: Math.round(r.height),
       inside: r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5 && r.bottom <= innerHeight + 0.5 }; }); })()`);
 
