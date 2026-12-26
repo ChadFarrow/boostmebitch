@@ -615,7 +615,7 @@ if (section(9, 'BOOST ALL with a leg the wallet never answers (60 s)')) {
   t.equal('the line', await line(), '210 of 300 sats confirmed as paid. Artist 2 is unconfirmed: look below before you boost again.');
   const row = String(await js(`[...${DIALOG}.querySelectorAll('li')].find((li) => li.querySelector('[data-track-outcome]'))?.innerText ?? ''`)).replace(/\s+/g, ' ');
   t.ok('the track shows ?, with the sats that are known', /Song 2/.test(row) && /10 of 100 sats confirmed as paid/.test(row) && /\?/.test(row) && !/✗/.test(row), row);
-  t.ok('below, it says what to do, and names the artist', /1 unconfirmed — your wallet didn.t answer in time\. These may already have been paid; check your wallet before boosting again\.\s*· Artist 2 \(90 sat\)/.test(await sheet()), await sheet());
+  t.ok('below, it says what to do, and names the artist', /1 unconfirmed — your wallet didn.t answer in time\. These may already have been paid; check your wallet before boosting again\.\s*· Artist 2 \(90 sats\)/.test(await sheet()), await sheet());
   t.equal('it says what a new boost would do', await text('[data-pays-again]'), 'A new boost pays everyone again, also the ones who were paid.');
   t.ok('nothing says "not paid"', !/not paid/i.test(await sheet()));
   w.close();
