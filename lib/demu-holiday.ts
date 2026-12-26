@@ -4,11 +4,14 @@
 // holidays? I'm okay with it constantly changing also … if there's a big span
 // between them, we could throw in some fun ones."
 //
-// Eleven looks, in year order. Each LEADS UP TO its day and hands over the day
+// Twelve looks, in year order. Each LEADS UP TO its day and hands over the day
 // after it (Chad: "once that holiday hits, it switches over to the next
-// holiday"), so the emu always wears one. New Year's crosses the year: 27 Dec
-// through 1 Jan. He picked each drawing from drafts; they live in
-// `components/demu-costumes.tsx`.
+// holiday"). New Year's crosses the year: 27 Dec through 1 Jan. From
+// 2 Jan through 31 Jan the emu is PLAIN, and Valentine's starts on 1 Feb (Chad,
+// 2026-12-26: "January 2 for Valentine's Day is too early"), but for one day:
+// 3 Jan, when the first Bitcoin block was mined in 2009 ("let's do just January
+// 3 since it's just that one day"). He picked each drawing from drafts; they
+// live in `components/demu-costumes.tsx`.
 // Design: docs/superpowers/specs/2026-11-19-demu-holiday-year-design.md.
 // Pinned by `check:demu`.
 //
@@ -29,7 +32,7 @@
 
 /** The looks, in the order the year runs through them. */
 export const DEMU_HOLIDAYS = [
-  'newyear', 'valentines', 'stpatricks', 'easter', 'pizzaday', 'july4',
+  'newyear', 'bitcoin', 'valentines', 'stpatricks', 'easter', 'pizzaday', 'july4',
   'summer', 'podcastday', 'halloween', 'thanksgiving', 'christmas',
 ] as const;
 export type DemuHoliday = (typeof DEMU_HOLIDAYS)[number];
@@ -70,11 +73,14 @@ export function easterSunday(year: number): Date {
   return new Date(year, month - 1, day);
 }
 
-/** Each look's last day in `year`, in year order: [look, month 0–11, day]. */
-function lastDays(year: number): [DemuHoliday, number, number][] {
+/** Each look's last day in `year`, in year order: [look, month 0–11, day]. `null` is the plain emu. */
+function lastDays(year: number): [DemuHoliday | null, number, number][] {
   const easter = easterSunday(year);
   return [
     ['newyear', 0, 1],
+    [null, 0, 2],
+    ['bitcoin', 0, 3],
+    [null, 0, 31],
     ['valentines', 1, 14],
     ['stpatricks', 2, 17],
     ['easter', easter.getMonth(), easter.getDate()],
@@ -90,10 +96,10 @@ function lastDays(year: number): [DemuHoliday, number, number][] {
 
 /**
  * The look for this moment, in the local time of the machine that runs it: the
- * first look whose last day has not ended. After 26 Dec that is next year's
- * first look, New Year's.
+ * first look whose last day has not ended, or null for the plain emu of January.
+ * After 26 Dec that is next year's first look, New Year's.
  */
-export function demuHolidayOn(at: Date): DemuHoliday {
+export function demuHolidayOn(at: Date): DemuHoliday | null {
   const year = at.getFullYear();
   for (const [look, month, day] of lastDays(year)) {
     if (at < new Date(year, month, day + 1)) return look;
