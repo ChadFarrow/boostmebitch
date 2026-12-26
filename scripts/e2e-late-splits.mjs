@@ -5,7 +5,7 @@
 //   npm run build && npm run e2e:latesplits     # --headed to watch
 //   ONLY=open390,late runs those sections, REPEAT=5 each of them five times; SIDE=1 runs
 //   them one after the other (default: 5 at a time, in ONE browser, each with its own show,
-//   clock, storage and wallet)
+//   clock, storage and wallet); SHOTS=<folder> with ONLY=boostopen390,boostopen1280 saves pictures
 //
 // Chad, 2026-12-26: "I forgot to add new chapters/VTS for tracks for newest DV ep before i
 // pinged apps. So i did add them, but i podpinged but bmb still shows wrong vts for me."
@@ -377,6 +377,12 @@ async function listener(t, S, px = 390) {
   const L = { send, js, until, tap };
   /** The clocks of the CDN, the server and the page go on. */
   L.later = async (ms) => { await S.clock(ms); await js(`localStorage.setItem('e2e:skew', '${S.skewMs}')`); };
+  /** For the review gate: SHOTS=<folder> saves what a person sees. */
+  L.shot = async (name) => {
+    if (!process.env.SHOTS) return;
+    const { result } = await send('Page.captureScreenshot', { format: 'png' }) ?? {};
+    if (result?.data) writeFileSync(join(process.env.SHOTS, `${name}-${px < 700 ? 'phone' : 'desktop'}.png`), Buffer.from(result.data, 'base64'));
+  };
   L.openEpisode = async () => {
     await send('Page.navigate', { url: `${APP}/?podcast=${S.guid}&episode=${S.ep}` });
     if (!await until(`!!document.querySelector('button[aria-label="Boost this episode"]')`, 30000)) throw new Error('the episode page did not open');
@@ -440,6 +446,7 @@ async function listener(t, S, px = 390) {
     const said = String(await js(`${DIALOG}.querySelector('[data-boost-target]')?.innerText ?? ${DIALOG}.innerText`)).replace(/\s+/g, ' ').slice(0, 200);
     const mark = await L.legCount();
     await wait(900); // the pay sheet's tap guard
+    await L.shot('boost-after');
     await tap(SEND);
     await until(`window.__legs.slice(${mark}).some((l) => l.b?.action === 'boost')`, 10000, 100);
     await wait(700);
@@ -528,15 +535,26 @@ section('removed', 'The feed takes all song windows away', async (t) => {
   t.equal('the boost pays the show', (await L.boost()).paid, 'show 100');
 });
 
-section('boostopen', 'Paused for two hours, then BOOST with no reload and no play', async (t) => {
-  const { S, L } = await hearsSongA(t);
-  await L.pause();
-  S.correct();
-  await L.later(120 * MIN);
-  const b = await L.boost();
-  t.ok('the window names Song C', /Song C/.test(b.said), b.said);
-  t.equal('the boost pays its artist and the show', b.paid, 'C 90, show 10');
-});
+for (const px of [390, 1280]) {
+  section(`boostopen${px}`, `${px} px: paused for two hours, then BOOST with no reload and no play`, async (t) => {
+    const { S, L } = await hearsSongA(t, px);
+    await L.shot('player-before');
+    await L.pause();
+    S.correct();
+    await L.later(120 * MIN);
+    // The answer about the windows is held for a moment: SEND must wait for it.
+    await L.js(`(() => { const f = window.fetch.bind(window); window.fetch = async (u, o) => { if (/item-value/.test(String(u))) await new Promise((r) => { window.__answer = r; }); return f(u, o); }; return 1; })()`);
+    await L.openBoost();
+    t.equal('while the feed is asked, SEND is shut and the window says why', await L.js(`[(${SEND})?.disabled ?? true, /Checking who this boost pays/.test(${DIALOG}.innerText), /Song A/.test(${DIALOG}.innerText)]`), [true, true, false]);
+    await L.shot('boost-asking');
+    await L.js('window.__answer(), 1');
+    const b = await L.sendBoost();
+    t.ok('the window names Song C', /Song C/.test(b.said), b.said);
+    t.equal('the boost pays its artist and the show', b.paid, 'C 90, show 10');
+    await L.shows(NEW_SCREEN);
+    await L.shot('player-after');
+  });
+}
 
 section('boostwait', 'The boost window is open while the correction comes', async (t) => {
   const { S, L } = await hearsSongA(t);
@@ -552,21 +570,37 @@ section('boostwait', 'The boost window is open while the correction comes', asyn
   t.equal('the boost pays its artist and the show', (await L.sendBoost()).paid, 'C 90, show 10');
 });
 
-section('paused', 'Paused, the app closed, and opened again two hours later', async (t) => {
-  const { S, L } = await hearsSongA(t);
-  await L.pause();
-  S.correct();
-  await L.later(120 * MIN);
-  await L.send('Page.navigate', { url: `${APP}/` });
-  await L.until(`!!(${BAR_BUTTON('Play')})`, 20000);
-  await L.expand();
-  t.equal('the player comes back with the new song, its art and the new chapters', await L.shows(NEW_SCREEN, 12000), NEW_SCREEN);
-  const mark = await L.legCount();
-  await L.play();
-  const sent = await L.earns('C', mark);
-  t.ok('sats heard now are for the new artist', sent.C > 0, JSON.stringify(sent));
-  t.equal('the boost pays its artist', (await L.boost()).paid, 'C 90, show 10');
-});
+// Twice: the page has the correction before the press; and (`slow`) the CDN still has the old
+// feed and the network is slow, so the correction lands while the saved sats wait for the songs.
+for (const slow of [false, true]) {
+  section(slow ? 'pausedslow' : 'paused', `Paused, the app closed, and opened again ${slow ? 'minutes later: the CDN has the old feed, and the network is slow' : 'two hours later'}`, async (t) => {
+    const { S, L } = await hearsSongA(t);
+    await L.earns('A');
+    await wait(2500);
+    await L.pause();
+    const waits = (await L.streamed(await L.legCount())).A ?? 0; // what the record holds, not what was sent
+    if (slow) await L.later(4 * MIN);
+    S.correct();
+    if (slow) { await S.clock(1.5 * MIN); await wait(1100); } else await L.later(120 * MIN);
+    if (slow) await L.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const f = window.fetch.bind(window); window.fetch = async (u, o) => { while ((/item-value/.test(String(u)) && !window.__look) || (/value-splits/.test(String(u)) && !window.__songs)) await new Promise((r) => setTimeout(r, 50)); return f(u, o); }; })()` });
+    await L.send('Page.navigate', { url: `${APP}/` });
+    await L.until(`!!(${BAR_BUTTON('Play')})`, 20000);
+    await L.expand();
+    if (!slow) t.equal('the player comes back with the new song, its art and the new chapters', await L.shows(NEW_SCREEN, 12000), NEW_SCREEN);
+    const mark = await L.legCount();
+    await L.play();
+    if (slow) { await wait(2200); await L.js('window.__look = 1'); await wait(2200); await L.js('window.__songs = 1'); }
+    const sent = await L.earns('C', mark);
+    t.ok('sats heard now are for the new artist', sent.C > 0, JSON.stringify(sent));
+    // Boost invariant 3 (Chad, 2026-12-22): a correction does not touch it.
+    await L.until(`window.__legs.some((l) => l.to === '${S.songs.A.node}')`, 8000, 100);
+    const old = (await L.legs(mark)).filter((l) => l.action === 'stream' && l.item === S.songs.A.item);
+    const got = old.reduce((n, l) => n + l.sats, 0); // the show's share is in its own bucket (`allocationAt`)
+    t.ok(`the ${waits} sats of before the pause go once to the artist saved with them: ${JSON.stringify(old.map((l) => [l.to, l.sats]))}`,
+      waits >= 10 && Math.abs(got - waits) <= 1 && old.every((l) => l.to === 'A'));
+    t.equal('the boost pays its artist', (await L.boost()).paid, 'C 90, show 10');
+  });
+}
 
 section('late', 'The page is loaded a moment after the correction: the CDN still has the old feed', async (t) => {
   const { S, L } = await hearsSongA(t);

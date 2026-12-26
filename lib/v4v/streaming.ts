@@ -373,17 +373,19 @@ function startSplitLoad(asking: StreamContext, retriesMade: number) {
  * songs of one context never change under it. The song of an old window that is in no window
  * now never played, so it has no payee here, and what was counted for it is the show's, as
  * for every window that redirects nothing (`targetFor`). A song that both lists have keeps
- * its payee and its sats, whatever its times. Sats that waited on the disk keep the receivers
- * saved with them (`owe`; docs/claude-reference/boost-invariants.md, 3).
+ * its payee and its sats, whatever its times. **Sats that waited on the disk go to the
+ * receivers saved with them all the same** (docs/claude-reference/boost-invariants.md, 3), so
+ * while a press still has them to send (`pressDue`), `owedTo` stays whole.
  */
 function correct(c: StreamContext, windows: readonly ValueTimeSplit[], of: Partial<StreamContext> = {}): StreamContext {
   const songs = new Set(windows.map((w) => trackBucket(w)));
+  const known = knownWindows(windows, [...c.splits.values()]);
   // One map for the receipts of both, so the summary at the end names every feed of the listen.
   c.summarizedFeeds ??= new Map();
   const next: StreamContext = {
     ...c, ...of,
-    splits: songsIn(knownWindows(windows, [...c.splits.values()]).map((w, i) => (hasValueRecipients(windows[i].value) ? windows[i] : w))),
-    owedTo: new Map([...c.owedTo ?? []].filter(([bucket]) => songs.has(bucket))),
+    splits: songsIn(windows.map((w, i) => (hasValueRecipients(w.value) ? w : known[i]))),
+    owedTo: pressDue ? c.owedTo : new Map([...c.owedTo ?? []].filter(([bucket]) => songs.has(bucket))),
     splitRetry: null,
     splitsLoading: false,
   };
