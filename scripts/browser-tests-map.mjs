@@ -79,7 +79,7 @@ export const TESTS = {
   playlistopml: { profile: 'switches', ...db, feed: true },
   playlistarchive: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   npubplaylists: { profile: 'switches', ...db },
-  block: { profile: 'switches', ...db, needs: ['pi'] },
+  block: { profile: 'switches', ...db, needs: ['pi'], feed: true, minutes: 10 },
   admin: { profile: 'switches', ...db, server: { ADMIN_NPUBS: '$(node scripts/e2e-admin.mjs --admin-npub)' } },
   demuadmin: { profile: 'switches', ...db, needs: ['pi'], server: { ADMIN_NPUBS: TEST_ADMIN, BMB_FENCE_RELAY: 'ws://127.0.0.1:5138' } },
   savetoplaylist: { profile: 'switches', needs: ['pi'] },
