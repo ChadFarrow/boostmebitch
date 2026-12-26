@@ -215,6 +215,7 @@ function syncCopy(snap, profile) {
 
 const freePort = async (from) => {
   for (let p = from; p < from + 400; p++) {
+    if (p === 4045) continue; // browsers and Next refuse it
     if (await new Promise((r) => { const s = createServer().once('error', () => r(false)); s.listen(p, '127.0.0.1', () => s.close(() => r(true))); })) return p;
   }
   throw new Error(`no free port from ${from}`);
@@ -345,6 +346,7 @@ class Run {
           port = shared.get(t.profile).port;
         }
       }
+      const server = own ?? (port ? shared.get(t.profile) : null); const from = server ? statSync(server.log).size : 0;
       const url = port === COMMUNITY_PORT ? `http://localhost:${port}` : `http://127.0.0.1:${port}`;
       const env = {
         ...process.env, TMPDIR: tmp, ...this.chrome,
@@ -356,12 +358,17 @@ class Run {
       for (const k of ['AUDIO_PORT', 'MEDIA_PORT', 'HOST_PORT', 'E2E_PORT', 'BUDDY_PORT']) { env[k] = String(await this.port()); if (k === 'E2E_PORT') await this.port(); }
       // The command of package.json itself, so its own flags count here too.
       const line = `exec ${t.command.replace(/^node /, `"${process.execPath}" `)} ${(t.args ?? '').replace('$APP_URL', url)}`;
-      const [cmd, ...args] = [...this.wrap, 'sh', '-c', line];
+      const [cmd, ...args] = [...this.wrap.map((x) => (x === '--test' && t.reads ? '--read' : x)), 'sh', '-c', line];
       const child = this.start(cmd, args, { cwd, env, log });
       const limit = (t.minutes ?? 6) * MIN;
       const end = await Promise.race([child.ended, sleep(limit).then(() => null)]);
       if (!end) why = `over its limit of ${t.minutes ?? 6} minutes`;
       else if (end.code !== 0) why = lastWords(readFileSync(log, 'utf8')) || `exit ${end.code ?? end.sig}`;
+      if (why && server) {
+        const said = readFileSync(server.log).subarray(from).toString();
+        writeFileSync(log, `${readFileSync(log, 'utf8')}\n--- the app server, during this test ---\n${said}`);
+        if (/Missing PODCAST_INDEX_KEY/.test(said)) why += '  [the server asked Podcast Index, and this machine has no key]';
+      }
       await this.stop(child);
       for (const p of strays('\0none\0', tmp)) signal(p, 'SIGKILL');
     } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); }
@@ -482,7 +489,7 @@ export function plan(names, scripts, here = true) {
     // One port for the community feeds, and one `next dev` per copy.
     const lane = m.feed ? 'feed' : PROFILES[profile].dev && !m.none ? profile : undefined;
     const one = { name, id: name, ...m, profile, lane, command: scripts[`e2e:${name}`] };
-    if (!m.parts) run.push(one);
+    if (!m.parts) [{}, ...(m.also ?? [])].forEach((x, i) => run.push({ ...one, ...x, id: i ? `${name} ${i + 1}` : name }));
     else m.parts.lists.forEach((l, i) => run.push({ ...one, id: `${name} ${i + 1}of${m.parts.lists.length}`, ...(m.parts.by.startsWith('-') ? { args: `${m.args ?? ''} ${m.parts.by}${l}` } : { env: { ...m.env, [m.parts.by]: l } }) }));
   }
   return { run, skipped };

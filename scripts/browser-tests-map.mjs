@@ -18,12 +18,14 @@ const COMMUNITY = {
  * build. `dev: true` starts `next dev` in place of a build: for values that one or two tests need.
  */
 export const PROFILES = {
-  plain: { env: {} },
+  plain: { env: { NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } }, // as on every deploy, the "Continue with Google" row is there
   source: { dev: true, env: {} }, // the files alone: for a test that opens no app
-  // All the switches that the alpha site has: the tests of a switch run on one build.
-  switches: { env: { NEXT_PUBLIC_ALPHA: '1', ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on', NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } },
+  alpha: { env: { NEXT_PUBLIC_ALPHA: '1' } },
+  // Community playlists, clips and Nostr playlists: their tests run on one build.
+  switches: { env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on', NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } },
   moderator: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST: '$(node scripts/e2e-nostr-playlist-mod.mjs --print-moderator)' } },
   pointer: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on' } },
+  copies: { dev: true, env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on' } },
   buddy: { dev: true, env: { ...COMMUNITY, NEXT_PUBLIC_BRAND: 'buddy' } },
   buddyfeeds: { dev: true, env: { ...COMMUNITY, NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN: 'https://www.boostmebuddy.com' } },
   irc: { dev: true, env: { NEXT_PUBLIC_IRC_GATEWAY_URL: 'ws://127.0.0.1:6790/' } },
@@ -43,29 +45,31 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  *   parts     a long script that can run some of its sections: one run per list, side by side. `by` is
  *             how it takes the list (a value, or a flag); `found` finds the sections in the
  *             script, and `check:e2epick` compares them with the lists
+ *   also      more runs of the same script, each with what differs from the first one
  *   feed      it reads a community feed at its address, so its server is at COMMUNITY_PORT
+ *   reads     it GETs a public host itself (a relay's page); it still posts nowhere
  *   none      it opens no app server of the runner (it starts its own, or needs none)
  */
 export const TESTS = {
-  queuesync: { profile: 'switches', minutes: 10 },
-  nowsync: { profile: 'switches' },
-  favoldcopy: { profile: 'switches' },
+  queuesync: { profile: 'alpha', minutes: 10 },
+  nowsync: { profile: 'alpha' },
+  favoldcopy: { profile: 'alpha' },
 
-  communityapi: { profile: 'switches', ...db },
-  clipsapi: { profile: 'switches', ...db },
+  communityapi: { profile: 'switches', ...db, needs: ['pi'] },
+  clipsapi: { profile: 'switches', ...db, needs: ['pi'] },
   clips: { profile: 'switches', ...db, needs: ['pi'] },
-  clipspublic: { profile: 'switches', ...db },
-  clipsshow: { profile: 'switches', ...db },
-  clipsadmin: { profile: 'switches', ...db },
-  clipzap: { profile: 'switches', ...db },
+  clipspublic: { profile: 'switches', ...db, needs: ['pi'] },
+  clipsshow: { profile: 'switches', ...db, needs: ['pi'] },
+  clipsadmin: { profile: 'switches', ...db, needs: ['pi'] },
+  clipzap: { profile: 'switches', ...db, needs: ['pi'] },
   clippage: { profile: 'switches', ...db, needs: ['pi'] },
-  cliphidename: { profile: 'switches', ...db },
+  cliphidename: { profile: 'switches', ...db, needs: ['pi'] },
   communityui: { profile: 'switches', ...db, needs: ['pi'] },
   guestplaylist: { profile: 'switches', ...db, needs: ['pi'] },
-  playlistopml: { profile: 'switches', ...db },
-  playlistarchive: { profile: 'switches', ...db },
+  playlistopml: { profile: 'switches', ...db, feed: true },
+  playlistarchive: { profile: 'switches', ...db, needs: ['pi'] },
   npubplaylists: { profile: 'switches', ...db },
-  block: { profile: 'switches', ...db },
+  block: { profile: 'switches', ...db, needs: ['pi'] },
   admin: { profile: 'switches', ...db, server: { ADMIN_NPUBS: '$(node scripts/e2e-admin.mjs --admin-npub)' } },
   demuadmin: { profile: 'switches', ...db, server: { ADMIN_NPUBS: TEST_ADMIN, BMB_FENCE_RELAY: 'ws://127.0.0.1:5138' } },
   savetoplaylist: { profile: 'switches' },
@@ -75,9 +79,9 @@ export const TESTS = {
   playlistzap: { profile: 'switches' },
   playlisttrackids: { profile: 'switches' },
 
-  clipnostr: { profile: 'switches', ...db },
-  nostrplaylist: { profile: 'switches' },
-  nostrmaker: { profile: 'switches', ...db, args: '--both' },
+  clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
+  nostrplaylist: { profile: 'switches', needs: ['pi'] },
+  nostrmaker: { profile: 'copies', also: [{ ...db, args: '--both' }] },
   nostrconsent: {
     profile: 'switches', ...db, minutes: 10,
     parts: {
@@ -96,6 +100,9 @@ export const TESTS = {
   },
   unconfirmed: { server: { SITE_NOSTR_SK: '$SITE_KEY' }, minutes: 14, needs: ['pi'] },
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
+
+  pairing: { reads: true },
+  playlistcounts: { needs: ['pi'] },
 
   fence: { none: true },
   playlistpicache: { none: true, needs: ['pi'] },
@@ -133,6 +140,7 @@ export const NOT_TESTS = {
 /** Tests that the runner cannot run today, each with its reason. */
 export const CANNOT = {
   beta: 'looks at a deployed site (beta or alpha), or at a build made for one of its three modes',
+  spark: 'opens a real wallet on the Spark network, and the test Chrome reaches no Spark server',
   playlistpings: 'needs its own stub process and six values at the server: the header of the script has the commands',
 };
 

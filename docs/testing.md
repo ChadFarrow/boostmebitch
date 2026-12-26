@@ -67,8 +67,8 @@ full run on the final code is what finds that.
 
 **One build for many tests.** Each state of the code is built once per profile, in a copy under
 `.e2e/`, so your own `.next` and dev server are not touched and an edit during the run changes
-nothing. Two builds serve nearly all tests: `plain`, and `switches`, which has the switches of the
-alpha site. `scripts/browser-tests-map.mjs` holds what the runner cannot read from a test: a
+nothing. Three builds serve nearly all tests: `plain`, `switches` (community playlists, clips and Nostr
+playlists on) and `alpha`. `scripts/browser-tests-map.mjs` holds what the runner cannot read from a test: a
 build, a database, a server value, a time limit. **A new test needs a line there only when it
 asks for more than the plain build and `APP_URL`.** The servers are fenced as in `e2e:server`.
 
