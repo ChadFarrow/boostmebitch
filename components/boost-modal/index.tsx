@@ -1660,7 +1660,8 @@ export function BoostModal(props: Props) {
             while the amount is under it.
 
             `flex-wrap` and `ml-auto` on the right group, `whitespace-nowrap`
-            on every button: the press turns one CANCEL into HIDE + CANCEL, and
+            on every button but SEND (its amount wraps when it fills the line
+            alone: at 200% text "SEND 100,000" was cut to "SEND 100"): the press turns one CANCEL into HIDE + CANCEL, and
             a row that could neither wrap nor shrink pushed ⚡ SENDING off the
             sheet (Chad, iPhone, 2026-12-15). Below `sm:` the buttons are
             `btn-compact` and the gaps `gap-2`, so HIDE + CANCEL + SENDING…
@@ -1705,7 +1706,7 @@ export function BoostModal(props: Props) {
                 // sheet first paints, a tap here is the same finger that opened
                 // it, not a decision to pay (lib/use-pay-arm.ts).
                 disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
-                className="btn-bolt btn-compact max-sm:px-2 whitespace-nowrap disabled:opacity-40"
+                className="btn-bolt btn-compact max-sm:px-2 flex-wrap justify-center disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'sending…' : `Send ${fmtSats(sats)}`}

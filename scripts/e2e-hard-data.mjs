@@ -284,6 +284,9 @@ async function run(width) {
   t.ok('...and in the list of who gets it', await js(`/617,284 sats/.test(${D}.innerText) && /617,283 sats/.test(${D}.innerText)`), await js(`${D}.innerText`));
   t.equal('...and still nothing is wider than the window', await inside(), [true, []]);
   await shoot('boost-amount');
+  await js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(300);
+  t.equal('text at 200%: the button shows the whole amount', await js(`(() => { const d = ${D}.getBoundingClientRect(), b = ${SEND}, r = b.getBoundingClientRect(); return [r.right <= d.right && r.left >= d.left, over(b) <= 0]; })()`), [true, true]);
+  await shoot('boost-200');
 
   t.equal('no page error', errors, []);
   console.log(lines.join('\n'));
