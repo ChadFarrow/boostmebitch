@@ -641,16 +641,22 @@ section('down', 'The hosts of the show and of its songs stop to answer', async (
   t.equal('a new reader still gets the chapters, from the CDN\'s copy', await L.js(`fetch('/api/chapters?url=${encodeURIComponent(S.chaptersUrl)}').then((r) => r.json()).then((j) => j.chapters?.[0]?.title ?? null)`), 'Old intro');
 });
 
-section('downlate', 'The correction is read, and then the host stops before the songs are asked for', async (t) => {
+section('downlate', 'The correction is read, but its songs cannot be read for a while', async (t) => {
   const { S, L } = await hearsSongA(t);
   S.correct([w('C', 10, 290), w('A', 330, 290)]);
   // The page's own check of the windows gets through; every later read of a host fails.
-  await L.js(`(() => { const f = window.fetch.bind(window); window.fetch = (u, o) => (/value-splits/.test(String(u)) ? Promise.resolve(new Response('{"error":"e2e"}', { status: 502 })) : f(u, o)); return 1; })()`);
+  await L.js(`(() => { const f = window.fetch.bind(window); window.__back = () => { window.fetch = f; }; window.fetch = (u, o) => (/value-splits/.test(String(u)) ? Promise.resolve(new Response('{"error":"e2e"}', { status: 502 })) : f(u, o)); return 1; })()`);
   await L.later(6 * MIN);
   await L.until(`!(${songOnScreen('A')})`, 8000, 100);
   t.ok('Song A leaves the screen at 1:40', !(await L.js(songOnScreen('A'))), JSON.stringify(await L.screen()));
   const b = await L.boost();
   t.ok('a boost there never pays its artist: the song is not known yet, so the show has it', b.paid === 'show 100', JSON.stringify(b));
+  await L.js('window.__back(), 1');
+  const mark = await L.legCount();
+  await L.later(6 * MIN);
+  const sent = await L.earns('C', mark);
+  t.ok('the songs can be read again: the stream finds Song C by itself', sent.C > 0 && !sent.A, JSON.stringify(sent));
+  t.equal('…and so does the boost', (await L.boost()).paid, 'C 90, show 10');
 });
 
 section('quiet', 'One hour of play with no correction: how often are the hosts asked?', async (t) => {

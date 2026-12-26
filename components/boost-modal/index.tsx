@@ -1415,7 +1415,7 @@ export function BoostModal(props: Props) {
               {/* Here and not under the form: they say who this boost pays. */}
               {resolvingSplit && (
                 <p className="text-xs text-muted mt-2" role="status">
-                  ♪ A track is playing here — checking who this boost pays…
+                  ♪ Checking who this boost pays…
                 </p>
               )}
               {/* An unresolvable remote item is ordinary, not an error: Podcast

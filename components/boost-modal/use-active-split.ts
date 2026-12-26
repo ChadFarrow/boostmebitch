@@ -11,9 +11,10 @@ import { loadValueSplits } from '@/lib/podcast-meta';
  *
  * `'idle'`       — no window covers this position; boost the show as usual.
  * `'loading'`    — a window covers it, but the artist's value block hasn't
- *                  arrived yet, or the feed is being asked for a correction. The caller MUST NOT let a boost go out in this
- *                  state: the window is known synchronously and the target is
- *                  not, so a fast tap would pay the show while the modal was
+ *                  arrived yet; or the feed is being asked whether its windows
+ *                  were corrected. The caller MUST NOT let a boost go out in
+ *                  this state: the window is known synchronously and the target
+ *                  is not, so a fast tap would pay the show while the modal was
  *                  about to say it was paying the artist.
  * `'ready'`      — resolved; `split.value` has the artist's recipients.
  * `'unresolved'` — a window covers it and the remote item could not be resolved
