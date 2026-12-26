@@ -198,7 +198,7 @@ export function FavoritesSyncNotice() {
     const one = count.total === 1;
     return (
       <QuestionNotice
-        message={`Your favorites list on Nostr is empty. ${one ? 'The favorite' : `The ${count.total} favorites`} on this device ${one ? 'is' : 'are'} not in it yet.${favoritesMode(identity.npub) === 'public' ? ` If you save ${one ? 'it' : 'them'}, everyone can see ${one ? 'it' : 'them'}.` : ''}`}
+        message={`Your favorites list on Nostr is empty. ${one ? 'The favorite' : `The ${count.total} favorites`} on this device ${one ? 'is' : 'are'} not in it yet.${favoritesMode(identity.npub) === 'public' ? ` If you save ${one ? 'it' : 'them'}, everyone can see ${one ? 'it' : 'them'}. For a private list, first choose Private in favorites settings.` : ''}`}
         busy={retrying}
         actions={[{ label: 'save to Nostr', run: () => syncFavoritesNow(identity) }]}
         setBusy={setRetrying}

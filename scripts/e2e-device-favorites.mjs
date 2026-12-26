@@ -28,8 +28,9 @@
 //      guid. WITH NO PRESS, NOTHING ELSE IS PUBLISHED: with no list, or an empty
 //      one that states no mode, the move WAITS, on the first load and on the
 //      next (the app has stored its own default 'public' by then), and also when
-//      that 'public' came with the settings of another device. The next heart
-//      makes the list, and the move follows it. No question opens on a page load
+//      that 'public' came with the settings of another device. Its heart is
+//      filled while it waits, and a press takes it off the device and publishes
+//      nothing. The next heart makes the list, and the move follows it. No question opens on a page load
 //      in any state, also not for a list with both halves or with an encrypted
 //      half that opens onto nothing; there a heart asks.
 //   6. No horizontal overflow at 390 (CDP phone emulation) and 1280, and the
@@ -55,16 +56,18 @@ const curated = [...readFileSync(new URL('../lib/curated-playlists.ts', import.m
   .split('export const COMMUNITY_PLAYLIST_URLS')[1]
   .split('];')[0]
   .matchAll(/'(https:\/\/[^']+)'/g)].map((m) => m[1]);
-if (curated.length < 4) { console.log('FAIL the curated list has fewer than 4 URLs'); process.exit(1); }
-const [NOT_IN_PI, IN_PI, RATE_LIMITED, ALBUM] = curated;
+if (curated.length < 5) { console.log('FAIL the curated list has fewer than 5 URLs'); process.exit(1); }
+const [NOT_IN_PI, IN_PI, RATE_LIMITED, ALBUM, OTHER] = curated;
 const PI_GUID = 'b0b0b0b0-0000-4000-8000-000000000001';
 const REAL_GUID = 'c0c0c0c0-0000-4000-8000-000000000002';
+const OTHER_GUID = 'f1f1f1f1-0000-4000-8000-000000000004';
 const ALBUM_GUID = 'e1e1e1e1-0000-4000-8000-000000000003';
 const urlKey = (u) => { const x = new URL(u); return `${x.host}${x.pathname.replace(/\/+$/, '')}${x.search}`; };
 
 const searchAnswer = (q) => {
   if (q === NOT_IN_PI) return { feeds: [{ id: -1001, title: 'E2E not in PI', author: 'e2e maker', url: NOT_IN_PI, medium: 'musicl', isPreview: true }] };
   if (q === IN_PI) return { feeds: [{ id: 7000001, podcastGuid: PI_GUID, title: 'E2E in PI', author: 'e2e maker', url: IN_PI, medium: 'musicL' }] };
+  if (q === OTHER) return { feeds: [{ id: 7000003, podcastGuid: OTHER_GUID, title: 'E2E other one', author: 'e2e maker', url: OTHER, medium: 'musicL' }] };
   if (q === RATE_LIMITED) return { feeds: [{ id: -1003, title: 'E2E read from RSS', author: 'e2e maker', url: RATE_LIMITED, medium: 'musicl', isPreview: true }] };
   if (q === ALBUM) return { feeds: [{ id: -1004, title: 'E2E album not in PI', author: 'e2e band', url: ALBUM, medium: 'music', isPreview: true }] };
   return null;
@@ -109,7 +112,7 @@ page.on(async (m) => {
   let status = 200;
   let body;
   if (u.pathname === '/api/curated-playlists') {
-    // The four stubbed entries resolve; the rest of the list is "could not be
+    // The five stubbed entries resolve; the rest of the list is "could not be
     // loaded", as a real route reports a feed it could not read.
     const feeds = curated.map((q) => searchAnswer(q)?.feeds?.[0]).filter(Boolean);
     body = { feeds, listed: new Set(curated).size, couldNotAskPi: false };
@@ -291,6 +294,7 @@ const listWith = (tags, content = '') => {
   relay.events.set(ev.id, ev);
 };
 const DEVICE = (addedAt) => ({ [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt } });
+const DEVICE_SEED = { [`bmb:devfavs:${npub}`]: DEVICE(1700000000006) };
 const waiting = async () => !!((await stored(`bmb:devfavs:${npub}`)) ?? {})[urlKey(IN_PI)];
 const gone = () => until(`!JSON.parse(localStorage.getItem(${JSON.stringify(`bmb:devfavs:${npub}`)}) || '{}')[${JSON.stringify(urlKey(IN_PI))}]`, 20000).catch(() => {});
 const question = () => js(`document.querySelectorAll('[role="dialog"]').length`);
@@ -349,11 +353,40 @@ for (const [name, setUp] of [
   t.equal(`${name}: no question opens on a page load`, await question(), 0);
   t.equal(`${name}: nothing is published`, lists().length, n);
   t.ok(`${name}: the device entry waits`, await waiting());
+  t.equal(`${name}: ...and its heart says that it is saved`, await heartState('E2E in PI'), {
+    pressed: 'true',
+    label: 'Unfavorite playlist on this device',
+    title: 'Unfavorite (saved on this device, not on your Nostr list yet)',
+  });
   await send('Page.navigate', { url: `${APP}/playlists` });
   await until('document.readyState === "complete"');
   await rowsReady('E2E in PI');
   await wait(4500);
   t.equal(`${name}: nor on the next load`, [lists().length, await waiting(), await question()], [n, true, 0]);
+}
+
+// "Not on Nostr" here, and another device's settings say public: the status still
+// says 'off' then, and no list was read. The move waits here too.
+{
+  relay.events.clear();
+  const e = settingsNote(); relay.events.set(e.id, e);
+  const n = lists().length;
+  await open('/', DEVICE_SEED, true, 'off');
+  t.ok('"off" here, public from another device: the setting arrives',
+    await until(`localStorage.getItem(${JSON.stringify(`bmb:fav_privacy:${npub}`)}) === 'public'`, 20000));
+  await js(`window.next.router.push('/playlists')`);
+  await rowsReady('E2E in PI');
+  await wait(4500);
+  t.equal('...and nothing is published, the device entry waits', [lists().length, await waiting()], [n, true]);
+}
+
+// A press on the waiting one takes it off this device. Nothing was on a list.
+{
+  const n = lists().length;
+  await js(`${heart('E2E in PI')}.click()`);
+  await wait(3500);
+  t.equal('a press on the waiting heart: off this device, an empty heart, nothing published',
+    [await waiting(), (await heartState('E2E in PI'))?.pressed, lists().length], [false, 'false', n]);
 }
 
 // The next heart is the user asking: it makes the list, and the move follows.
@@ -366,11 +399,11 @@ await open('/playlists', {
 await rowsReady('E2E in PI');
 await wait(4500);
 t.equal('with a favorite on the device too, a page load publishes nothing', [lists().length, await waiting()], [beforeHeart, true]);
-await js(`${heart('E2E in PI')}.click()`);
+await js(`${heart('E2E other one')}.click()`);
 await gone();
 await wait(4000);
 t.ok('the next heart publishes', lists().length > beforeHeart);
-t.equal('...the list, with both', guids(lists().at(-1)).sort(), [PI_ID, `podcast:guid:${REAL_GUID}`].sort());
+t.equal('...the list, with all three', guids(lists().at(-1)).sort(), [PI_ID, `podcast:guid:${OTHER_GUID}`, `podcast:guid:${REAL_GUID}`].sort());
 t.ok('...and the device entry is gone, now that the list is there', !(await waiting()));
 
 // No mode can be known here, and a favorite waits on the device. A page load
@@ -389,6 +422,19 @@ for (const [name, tags, inside] of [
   await js(`${heart('E2E in PI')}.click()`);
   t.ok(`${name}: a heart asks`, await until(`/Where should your favorites live/.test(document.querySelector('[role="dialog"]')?.textContent ?? '')`, 8000));
   t.equal(`${name}: ...and nothing is published before the answer`, lists().length, n);
+}
+
+// The same hollow half, and the button of the notice: it asks as well.
+{
+  listWith([], nip44.v2.encrypt('[]', convo));
+  const n = lists().length;
+  await open('/favorites', FAV, true, null);
+  const SAVE = `[...document.querySelectorAll('[role="status"] button')].find((b) => /save to nostr/i.test(b.textContent))`;
+  t.ok('an encrypted half that opens onto nothing: the notice offers "save to Nostr"', await until(`!!${SAVE}`, 20000));
+  await js(`${SAVE}?.click()`);
+  t.ok('...which asks where favorites go', await until(`/Where should your favorites live/.test(document.querySelector('[role="dialog"]')?.textContent ?? '')`, 8000));
+  await wait(3000);
+  t.equal('...and publishes nothing before the answer', lists().length, n);
 }
 
 t.equal('no page exception', pageErrors, []);

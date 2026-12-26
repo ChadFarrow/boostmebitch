@@ -9,7 +9,7 @@ import type {
 } from '@/lib/types';
 import { BRAND } from '@/lib/brand';
 import { useApp } from '@/lib/store';
-import { requestFavoritesSync } from '@/lib/nostr';
+import { favoritesMode, requestFavoritesSync } from '@/lib/nostr';
 import { favoriteIdsFor, isPlaylistMedium, itemFavoriteMedium, targetWord, trackFavoriteMedium } from '@/lib/util';
 import { cachedPodcastByGuid, warmPodcastCache } from '@/lib/podcast-meta';
 import { looksLikeFeedGuid } from '@/lib/nostr/favorites-list';
@@ -121,6 +121,7 @@ function HeartButton({
   label,
   word,
   deviceOnly = false,
+  waiting = false,
   elsewhere = false,
 }: {
   isFav: boolean;
@@ -134,6 +135,9 @@ function HeartButton({
    *  (`bmb:devfavs`): the title says so instead of claiming a sync. See
    *  `DeviceFavHeart`. */
   deviceOnly?: boolean;
+  /** Saved on this device, and Podcast Index lists it, but nobody has said yet
+   *  that it may go on the account's list. See the move in `GuidFavHeart`. */
+  waiting?: boolean;
   /** Another app's entry (`carried`): said, never offered as a control. */
   elsewhere?: boolean;
 }) {
@@ -144,7 +148,9 @@ function HeartButton({
       aria-pressed={isFav}
       aria-label={isFav ? `Unfavorite ${label}` : `Favorite ${label}`}
       title={
-        deviceOnly
+        waiting
+          ? 'Unfavorite (saved on this device, not on your Nostr list yet)'
+          : deviceOnly
           // "Until", not "only": the favorite moves to the account's list
           // once Podcast Index holds the playlist (`GuidFavHeart`).
           ? (isFav ? 'Unfavorite (saved on this device until Podcast Index lists this playlist)' : 'Favorite on this device (until Podcast Index lists this playlist)')
@@ -306,7 +312,10 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   const held = useDeviceFavorite(npub, moveKey);
   useEffect(() => {
     if (!held || !moveKey) return;
-    if (identity && favoritesSync !== 'off' && !(favoritesSync === 'ok' && mayAdd)) return;
+    // 'off' as the MODE too: the settings of another device can make it 'public'
+    // under a status that still says 'off', and then the cycle would publish.
+    const local = !identity || (favoritesSync === 'off' && favoritesMode(identity.npub) === 'off');
+    if (!local && !(favoritesSync === 'ok' && mayAdd)) return;
     if (!useApp.getState().favorites[guid]) {
       addFavorite(favoriteFrom(podcast, guid, held.addedAt || Date.now()));
       requestFavoritesSync(identity);
@@ -314,11 +323,19 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
     dropDeviceFavorite(npub, moveKey);
   }, [held, moveKey, guid, identity, npub, favoritesSync, mayAdd, addFavorite, podcast]);
 
+  // While the move waits, the playlist IS saved: an empty heart would read as a
+  // lost save. A press takes it off this device and publishes nothing.
+  const waiting = !!held && !isFav;
+
   function toggle(e: React.MouseEvent) {
     // Cards and rows that embed this heart are themselves clickable (play /
     // open the show), so the toggle must not bubble.
     e.stopPropagation();
     e.preventDefault();
+    if (waiting && moveKey) {
+      dropDeviceFavorite(npub, moveKey);
+      return;
+    }
     if (isFav) {
       removeFavorite(guid);
     } else {
@@ -329,11 +346,12 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
 
   return (
     <HeartButton
-      isFav={isFav}
+      isFav={isFav || waiting}
       size={size}
-      synced={!!identity}
+      synced={!!identity && !waiting}
+      waiting={waiting}
       onToggle={toggle}
-      label={heartLabel(podcast)}
+      label={waiting ? 'playlist on this device' : heartLabel(podcast)}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
       elsewhere={elsewhere}
     />
