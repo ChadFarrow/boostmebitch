@@ -160,6 +160,7 @@ export function PodcastRow({
         title={podcast.title}
         seed={podcast.podcastGuid ?? String(podcast.id)}
         fallbackSrc={playlistCoverFallback(podcast)}
+        playMark={coverPlay?.state === 'idle'}
         className={`w-14 h-14 border flex-shrink-0 text-xl ${
           holds ? 'border-bolt' : coverPlay ? 'border-bone/20 [@media(hover:hover)]:group-hover/cover:border-bolt' : 'border-bone/20'
         }`}

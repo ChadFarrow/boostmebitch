@@ -653,8 +653,8 @@ section('5. A live show: the sheet heads itself with the song on air, its share 
   t.ok('the header sits above the amount', h?.aboveAmount);
   t.equal('the dialog is named for the song', h?.label, 'Boost E2E report song');
   h = await header();
-  t.equal('the song, by name, gets 91%, 909 of the 999 sats', h?.shares?.[0], 'E2E report song by E2E artist gets 91% 909 sat');
-  t.ok('the show gets 9%, the other 90 sats', /gets 9% 90 sat$/.test(h?.shares?.[1] ?? ''), JSON.stringify(h?.shares));
+  t.equal('the song, by name, gets 91%, 909 of the 999 sats', h?.shares?.[0], 'E2E report song by E2E artist gets 91% 909 sats');
+  t.ok('the show gets 9%, the other 90 sats', /gets 9% 90 sats$/.test(h?.shares?.[1] ?? ''), JSON.stringify(h?.shares));
   t.ok('it says the target follows the air until Send', /comes on air before you send/.test(h?.text ?? ''), h?.text);
   await shoot('live-song');
 
@@ -662,7 +662,7 @@ section('5. A live show: the sheet heads itself with the song on air, its share 
   t.ok('the header follows it', !!(await until(`() => document.querySelector('[data-boost-target] h3')?.innerText.trim() === 'E2E promo'`, 10000)));
   h = await header();
   t.equal('a segment is not called a song or a track', [h?.target, /SONG|TRACK/.test(h?.stamp ?? '')], ['block', false]);
-  t.ok('it still names who it pays', /LIVE · BOOST WHAT IS ON AIR/.test(h?.stamp ?? '') && h?.shares?.[0] === 'E2E promo gets 100% 999 sat', JSON.stringify(h));
+  t.ok('it still names who it pays', /LIVE · BOOST WHAT IS ON AIR/.test(h?.stamp ?? '') && h?.shares?.[0] === 'E2E promo gets 100% 999 sats', JSON.stringify(h));
   await shoot('live-segment');
 
   t.ok('the song comes back on air', await putOnAir(REPORT_SONG));

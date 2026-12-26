@@ -261,7 +261,7 @@ console.log('\n7. One rule, by source');
 const store = readFileSync('lib/store.ts', 'utf8');
 const literal = store.split('\n').filter((l) => /videoMode:\s*(true|false)/.test(l));
 t.equal('the store never turns the picture on by itself', literal.filter((l) => /true/.test(l)), []);
-t.equal('…and turns it off in four places: nothing in the player, too slow, no sound here, data saver', literal.length, 4);
+t.equal('…and turns it off in five places: nothing in the player, playAsSound, too slow, no sound here, data saver', literal.length, 5);
 // Each object that puts an ITEM in `current` (not a spread of the one there) is cut out at
 // its own closing brace, and must hold a start value of its own.
 const sites = [...store.matchAll(/^( +)current: \{ episode(?!: Episode).*$/gm)].map((m) => {
@@ -279,6 +279,10 @@ const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
 const others = ['lib', 'components', 'app'].flatMap(walk)
   .filter((f) => f !== 'lib/util.ts' && /\bpickVideoAlternate\b/.test(readFileSync(f, 'utf8')));
 t.equal('nobody outside lib/util.ts asks pickVideoAlternate', others, []);
+// `setVideoMode` is remembered for the episode (`bmb:play_as`), so only the listener's own press
+// may call it: a picture that the APP takes away would come back as sound for good.
+const pressers = ['lib', 'components', 'app'].flatMap(walk).filter((f) => f !== 'lib/store.ts' && /\bsetVideoMode\b/.test(readFileSync(f, 'utf8')));
+t.equal('only the Audio | Video switch saves a version', pressers, ['components/video-toggle.tsx']);
 // A download is one FILE, and its key, its size and its record must be of the same one.
 const manager = readFileSync('lib/downloads/download-manager.ts', 'utf8');
 t.ok('the download manager files a download under the key of its sound file', /return episode \? downloadKey\(episodeSound\(episode\)\.source\) : null;/.test(manager));

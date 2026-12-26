@@ -181,7 +181,7 @@ async function listener(t, n) {
     await until(`!localStorage.getItem('bmb:npub') || !!document.querySelector('button[aria-label^="Account"], button[aria-haspopup="menu"]')`, 10000);
     await wait(900);
   }
-  const row = (k) => tap(`[...document.querySelectorAll('ul > li')].find((x) => /Name item ${k}(\\D|$)/.test(x.textContent))?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]')`);
+  const row = (k) => tap(`[...document.querySelectorAll('ul > li')].find((x) => [...x.querySelectorAll('*')].some((n) => n.textContent.trim() === 'Name item ${k}'))?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]')`);
   const plays = () => until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.2; })()`, 15000, 50);
   const owed = () => js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).buckets)).reduce((a, b) => a + b, 0) / 1000`);
   const pause = async () => {
@@ -675,12 +675,7 @@ await Promise.all(Array.from({ length: Math.max(1, SIDE) }, async () => {
     console.log(`\n${s.n}. ${s.name} (${Math.round((Date.now() - from) / 1000)} s)\n${lines.join('\n')}`);
   }
 }));
-// React #418 at the FIRST load of a fresh profile is older than this test: 3 of 78 such loads on
-// ui-batch at 52ff1fb4, 5 of 108 with the choice (2026-12-24). Said here, and not counted. The
-// filter takes every #418, also of a later load: read the line that it prints.
-const known = pageErrors.filter((e) => /React error #418;/.test(e));
-if (known.length) console.log(`\n${known.length} hydration mismatch(es) (React #418), not from this choice: ${known.map((e) => e.split(':')[0]).join('; ')}`);
-all.equal('no other exception in the page', pageErrors.filter((e) => !known.includes(e)), []);
+all.equal('no exception in the page', pageErrors, []);
 fails += all.fails;
 console.log(fails ? `\n${fails} stream-name check(s) FAILED.` : '\nAll stream-name checks passed.');
 host.closeAllConnections();

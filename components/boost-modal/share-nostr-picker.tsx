@@ -51,7 +51,7 @@ export function ShareNostrPicker({
           onChange={(e) => onShareChange(e.target.checked)}
           className="accent-nostr mt-0.5"
         />
-        <div className="flex-1 text-xs">
+        <div className="flex-1 min-w-0 break-words text-xs">
           <div className="text-bone flex items-center gap-2">
             <span className={share ? 'text-nostr' : 'text-muted'}>◆</span>
             Share boost on Nostr

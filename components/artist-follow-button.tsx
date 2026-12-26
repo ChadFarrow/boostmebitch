@@ -51,9 +51,9 @@ export function ArtistFollowButton({ feedGuid, feedUrl, name, favorite, quiet = 
         className={`inline-flex w-[8.25rem] min-h-11 items-center justify-center gap-1.5 border px-3 font-mono text-xs uppercase leading-none tracking-wider transition active:translate-y-px ${
           following
             ? quiet
-              ? 'border-bone/20 text-muted hover:border-nostr/70 hover:text-nostr'
-              : 'border-nostr text-nostr hover:bg-nostr/10'
-            : 'border-bone/40 text-bone/80 hover:border-nostr/70 hover:text-nostr'
+              ? 'border-bone/20 text-muted [@media(hover:hover)]:hover:border-nostr/70 [@media(hover:hover)]:hover:text-nostr'
+              : 'border-nostr text-nostr [@media(hover:hover)]:hover:bg-nostr/10'
+            : 'border-bone/40 text-bone/80 [@media(hover:hover)]:hover:border-nostr/70 [@media(hover:hover)]:hover:text-nostr'
         }`}
       >
         <span aria-hidden className={`inline-block w-[0.9em] text-center text-base leading-none${following ? ' text-nostr' : ''}`}>{following ? '♥' : '♡'}</span>

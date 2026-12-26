@@ -52,7 +52,7 @@ const hiddenIds = new Set(Object.values(GROUPS).flat().map((id) => byId(id).id))
 const has = (e, value) => e.tags.some((x) => x[0] === 'i' && x[1] === value);
 const EPISODE = '226550b9-6457-4a4e-9ec8-e3de21460beb'; // #6, boosted twice by one listener
 const LISTENER = byId('4ea59135').pubkey;
-// The second show: here many boosts have notes of bots only, or of a website for a visitor with no account.
+// The second show: here many boosts have notes of bots only, or of a website for a visitor with no account, which takes the bots' places.
 const REEDS = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
 const REEDS_EPISODE = 'fa6bff58-a21d-46d2-b8a2-1e949901eab0';
 const TWO = byId('6d4acb31'); // Boostr_Bot's note, which stands for another bot's
@@ -70,6 +70,8 @@ const OWN = byId('4ea59135'); // the card that stays
 const BOT = byId('89aed7d9'); // the show bot's, hidden
 const ANSWER = byId('9c9fb270'); // the host's answer under it
 const BOT_ONLY = '0380e737';
+const SITE = byId('04e3f78a'); // our own site's note for a visitor, which took two bots' places
+const OWN_BANNER = byId('fec1ae10'); // a listener's own note of the same show, with the site's banner
 
 const now = Math.floor(Date.now() / 1000);
 const IMG = 'https://img.e2e.invalid/a.png';
@@ -139,7 +141,6 @@ async function run(size, signedIn) {
     'bmb:relays': JSON.stringify([LIVE]),
     ...(signedIn ? { 'bmb:npub': viewer.npub, 'bmb:signer': 'nip07', [`bmb:fav_privacy:${viewer.npub}`]: 'off' } : {}),
   })})) localStorage.setItem(k, v); return 1; })()`);
-  errors.length = 0; // /privacy only sets the storage; it is not a page under test.
 
   const card = (id) => `document.querySelector('article[data-note-id="${id}"]')`;
   const counts = () => js(`(() => { const c = {}; for (const a of document.querySelectorAll('article[data-note-id]')) c[a.dataset.noteId] = (c[a.dataset.noteId] ?? 0) + 1; return c; })()`);
@@ -172,7 +173,12 @@ async function run(size, signedIn) {
     t.equal(`${name}: none of the ${gone.length} repeated notes is on the page`, names(gone.filter((id) => c[id])), []);
     t.equal(`${name}: each of the ${stay.length} other notes is there once`, names(stay.filter((id) => c[id] !== 1)), []);
     if (stay.includes(byId(BOT_ONLY).id)) {
-      t.equal(`${name}: a boost only the bot announced keeps its card and the amount of its own tag`, await stamps(byId(BOT_ONLY).id), ['⚡ 3333 sats']);
+      t.equal(`${name}: a boost only the bot announced keeps its card and the amount of its own tag`, await stamps(byId(BOT_ONLY).id), ['⚡ 3,333 sats']);
+    }
+    if (name === 'show2') {
+      // The banner of a visitor's note holds any picture and any text, and no bot confirms it.
+      const banners = (id) => js(`${card(id)}.querySelectorAll('img[src*="/api/og/boost.png"]').length`);
+      t.equal('show2: the visitor’s card that took the bots’ place draws no banner, a listener’s own card does', [await banners(SITE.id), await banners(OWN_BANNER.id)], [0, 1]);
     }
     // A listener's page reads their own notes only, so no bot's note and no answer to one.
     if (gone.includes(BOT.id)) {

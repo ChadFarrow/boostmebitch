@@ -25,8 +25,9 @@
 // read at all, and in doubt both cards stay.
 //
 // Which card stays (Chad, 2026-12-25): the listener's own note, else the note of the show
-// it was sent to, else one bot's: the order of `ACCOUNTS`. The figures read out of a text are for this decision only. They never become an amount on
-// a card, in a sum or in a payment.
+// it was sent to or of the website that signed for a visitor with no account, else one
+// bot's: the order of `ACCOUNTS`. The figures read out of a text are for this decision
+// only. They never become an amount on a card, in a sum or in a payment.
 //
 // Measured on the relays 2026-10-02 (the `sender` tag) and 2026-12-25 (the texts, 62
 // days). `scripts/check-boost-echo.mjs` replays the real pairs.
@@ -67,13 +68,13 @@ interface Account {
   read: (note: EchoNote) => AnnouncedBoost | null;
   /** It collects boosts every ten minutes or so: `SHOW_BOT_WINDOW_SEC`. */
   slow?: true;
+  /** A website that signs what a visitor typed. It takes a bot's card only by `saysNoMore`. */
+  site?: true;
 }
 
 /**
  * The accounts that post boosts of OTHER people, best card first: the shows' own, then the
- * bots. The text of an account that is not here is never read. The websites that sign for
- * a visitor with no account (our own two, OnlyBoosts) are not here: such a note says what
- * the visitor typed, so it stays, and one bot's stays beside it.
+ * bots. The text of an account that is not here is never read.
  *
  * TO ADD ONE: docs/nostr.md, "One boost, one card". Take the key from the site's own
  * `/.well-known/nostr.json`, or from notes that agree with the listeners' own, and never
@@ -84,6 +85,12 @@ export const ACCOUNTS: ReadonlyMap<string, Account> = new Map<string, Account>([
   [YATA_BOT, { read: (n) => showBotBoost(n, 'YATA', '#YATA'), slow: true }],
   // The show "Local Bitcoiners", localbitcoiners.com: the same form as YATA's.
   ['c330881e28768381dd8bdfd274341dca0c5882c29b8642ea4bc82f7563264592', { read: (n) => showBotBoost(n, 'Local Bitcoiners', '#LocalBitcoiners'), slow: true }],
+  // Websites, for a visitor with no account. Our own two: the keys, hosts and names of
+  // `lib/brand.ts`, which this file cannot import (`check:echo` compares them).
+  ['3820f4ff8587747530c7feafe47c1e592e3ce0fd2929b4f907e40714bd26f408', { read: (n) => ourSiteBoost(n, 'www.boostmebitch.com', 'BoostMeBitch'), site: true }],
+  ['0f49681278b9476945ab7860f2c700974f878ce9b8155ad893463336811739e8', { read: (n) => ourSiteBoost(n, 'www.boostmebuddy.com', 'BoostMeBuddy'), site: true }],
+  // "boostbot" of onlyboosts.social.
+  ['3a87a19c801d57111b0905569225d2b20b39d154fc93bef5a8f2860c409b84d9', { read: onlyBoostsBoost, site: true }],
   // Bots.
   [BOOSTR_BOT, { read: cardBoost }],
   // BoostAfterBoost, the bot of the show "Bowl After Bowl".
@@ -153,6 +160,9 @@ export interface AnnouncedBoost {
   name: string | null;
   message: string | null;
   episodeNumber: number | null;
+  /** Of a website's note: the titles its text names, and the people (hex). */
+  titles?: string[];
+  people?: string[];
 }
 
 /** No text of these accounts is near it (the longest of 62 days has 1,162 characters), and a pattern reads a huge one slowly. */
@@ -267,6 +277,114 @@ const V4V = /^⚡ ([\d,]+) sats from (.+) via (.+)\n(?:\n🎵 .*\n)?(?:\n🎧 .*
 function v4vMusicBoost(note: EchoNote): AnnouncedBoost | null {
   const m = note.rawEvent?.content?.match(V4V);
   return m ? { sats: [satsOf(m[1])], app: m[3], sender: echoSender(note), name: m[2], message: messageOf(m[4]), episodeNumber: null } : null;
+}
+
+/**
+ * The notes of the websites. Their servers sign what the browser of a visitor sends, so
+ * every line must be one that the site's own builder writes, and what a line says goes into
+ * the answer, for `saysNoMore`. Any other line, and the note is not read: both cards stay.
+ *
+ * Our own two sites (`formatContent`, ./boost-notes.ts), an empty line between the blocks:
+ *
+ *   ⚡ Boost ⚡
+ *   <message, any text>                                       not always
+ *   [<name> b|B]oosted N sats to <titles> via <app>
+ *   <podcastindex.org link, before 2026-11-22> <link to the site>
+ *   <banner of the site>                                      not always
+ *   nostr:npub1… (a line each, all with a `p` tag)            not always
+ *   nostr:nevent1… (the receipt of the `q` tag)               not always
+ *
+ * The line "🎧 Heard on <playlist>" is not read: no bot says it, so nothing confirms it.
+ */
+function ourSiteBoost(note: EchoNote, host: string, app: string): AnnouncedBoost | null {
+  const blocks = (note.rawEvent?.content ?? '').split('\n\n');
+  if (blocks.length < 3 || blocks.shift() !== '⚡ Boost ⚡' || tagOf(note, 'client') !== app) return null;
+  if (blocks.at(-1)!.startsWith('nostr:nevent1') && !isOwnReceipt(note, blocks.pop()!)) return null;
+  const people = blocks.at(-1)?.startsWith('nostr:npub1') ? blocks.pop()!.split('\n').map((l) => (l.startsWith('nostr:') ? pubkeyOf(l.slice('nostr:'.length)) : null)) : [];
+  if (new Set(people).size !== people.length || people.some((key) => !key || !hasTag(note, 'p', key))) return null;
+  // The picture and the text in it are whatever the browser sent, and no bot confirms them:
+  // the card does not draw the banner once it took a bot's place (`dropBoostEchoes`).
+  const banner = `https://${host}/api/og/boost.png?`;
+  if (blocks.at(-1)?.startsWith(banner) && !/^[\w.*%=&+-]+$/.test(blocks.pop()!.slice(banner.length))) return null;
+  const links = blocks.pop()?.split('\n') ?? [];
+  if (links.length > 1 && (note.createdAt >= PI_LINK_UNTIL || !/^https:\/\/podcastindex\.org\/podcast\/\d+(?:\?episode=\d+)?$/.test(links.shift()!))) return null;
+  if (links.length !== 1 || !isOwnLink(note, links[0], host)) return null;
+  const m = blocks.pop()?.match(/^(?:(.+) b|B)oosted ([1-9]\d*) sats to (.+) via (\S+)$/);
+  if (!m || m[4] !== app) return null;
+  return siteSaid(note, m[2], app, m[1], blocks.join('\n\n'), m[3].split(/ (?:by|from|of) /), people as string[]);
+}
+
+/**
+ * Is this line the address of the show or the episode that the note's own `i` tags name?
+ * The card draws the line as it stands, so it is matched as it stands: `new URL` drops a
+ * `/../`, a password and a tab, and any text can hide in those.
+ */
+const OWN_LINK = /^(?:https:\/\/)?([\w.-]+)(?:\/\?(?:podcast|album|playlist)=([\w.~%+!*'()-]+)(?:&episode=([\w.~%+!*'()-]+))?)?$/;
+function isOwnLink(note: EchoNote, line: string, host: string): boolean {
+  const m = line.match(OWN_LINK);
+  const names = (raw: string | undefined, kind: string) => {
+    if (raw === undefined) return true;
+    try { return hasTag(note, 'i', kind + decodeURIComponent(raw.replace(/\+/g, ' '))); } catch { return false; }
+  };
+  return m?.[1] === host && names(m[2], 'podcast:guid:') && names(m[3], 'podcast:item:guid:');
+}
+/** Our builder wrote the podcastindex.org address until 2026-11-22, and a site signs a note of now only. */
+const PI_LINK_UNTIL = Date.UTC(2026, 10, 23) / 1000;
+
+/**
+ * OnlyBoosts: <picture of the site, by its own name>, "⚡Just boosted 100 sats 📱 via onlyboosts.social",
+ * "👤 From <name>", `💬 "<message>"`, an empty line, "🎙️ <show> • <episode>", <link to the
+ * site's page of the episode>, nostr:nevent1….
+ */
+const ONLYBOOSTS = /^(?:https:\/\/onlyboosts\.social\/assets\/note-banner-boost-\d{4}-\d{2}\.png\n)?⚡Just boosted ([\d,]+) sats 📱 via onlyboosts\.social\n(?:👤 From (.+)\n)?(?:💬 "([\s\S]*)"\n)?\n🎙️ (.+)\n(?:https:\/\/onlyboosts\.social\/episode\/(\S+)\n)?(nostr:nevent1\w+)$/;
+function onlyBoostsBoost(note: EchoNote): AnnouncedBoost | null {
+  const m = note.rawEvent?.content?.match(ONLYBOOSTS);
+  if (!m || (m[5] && !hasTag(note, 'i', `podcast:item:guid:${m[5]}`)) || !isOwnReceipt(note, m[6])) return null;
+  return siteSaid(note, m[1], 'onlyboosts.social', m[2], m[3], m[4].split(' • '), []);
+}
+
+function siteSaid(note: EchoNote, figure: string, app: string, name: string | undefined, message: string | undefined, titles: string[], people: string[]): AnnouncedBoost | null {
+  const sats = satsOf(figure);
+  // The card shows the `amount` tag, and a person reads the sentence.
+  if (note.amountMsat !== sats * 1000) return null;
+  // Empty lines are words that `squash` does not see, and a hundred of them push the rest away.
+  if (/[\s\u200b]{4}/.test(message ?? '')) return null;
+  // A piece of an address in the bot's text is the address of somebody else.
+  if (titles.some((t) => t.includes('://'))) return null;
+  return { sats: [sats], app, sender: null, name: name ?? null, message: messageOf(message), episodeNumber: null, titles, people };
+}
+
+const hasTag = (note: EchoNote, name: string, value: string): boolean => (note.rawEvent?.tags ?? []).some((t) => t[0] === name && t[1] === value);
+
+/** Does this `nostr:nevent1…` name the one event of the `q` tag, by the note's own author? */
+function isOwnReceipt(note: EchoNote, address: string): boolean {
+  try {
+    const decoded = nip19.decode(address.slice('nostr:'.length));
+    return decoded.type === 'nevent' && decoded.data.author === note.pubkey && hasTag(note, 'q', decoded.data.id);
+  } catch { return false; }
+}
+
+const TITLES_MAX = 8;
+/** `squash` drops the spaces, and a space inside an address makes it another address. */
+const addressesOf = (message: string | null): string => (message?.match(/https?:\/\/\S+/gi) ?? []).join(' ');
+
+/**
+ * Does the website's note say nothing that the bot's note does not say too? For a sat a
+ * stranger gets any text signed by our site (`/api/nostr/site-sign`), so without this a
+ * copy of a real boost with an advertisement in it would take the place of the bot's card.
+ * The bot had its facts from the payment. The same words, web addresses, name and amount;
+ * and no show, episode, title or person that the bot does not name.
+ */
+function saysNoMore(bot: EchoNote, said: AnnouncedBoost, site: EchoNote, its: AnnouncedBoost): boolean {
+  const text = squash(bot.rawEvent?.content ?? '');
+  return squash(said.message ?? '') === squash(its.message ?? '')
+    && addressesOf(said.message) === addressesOf(its.message)
+    && (its.name === null || its.name === said.name)
+    && its.sats.every((n) => said.sats.includes(n))
+    && guidsOf(site).every((g) => guidsOf(bot).includes(g))
+    && site.episodeGuids.every((g) => bot.episodeGuids.includes(g))
+    && !!its.titles && its.titles.length <= TITLES_MAX && its.titles.every((t) => squash(t) && text.includes(squash(t)))
+    && !!its.people?.every((key) => hasTag(bot, 'p', key));
 }
 
 /** A boost of a song in a show has four `i` tags; the most in 62 days of notes was five. */
@@ -424,6 +542,7 @@ function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs:
   if (!shareOne(guidsOf(bot), guidsOf(other))) return false;
   const app = appKey(said.app);
   if (app !== (theirs ? appKey(theirs.app) : ownApp(other))) return false;
+  if (theirs && its?.site && !saysNoMore(bot, said, other, theirs)) return false;
 
   const sameNumber = app === 'yata' && said.episodeNumber !== null && said.episodeNumber === theirs?.episodeNumber;
   if (bot.episodeGuids.length
@@ -582,8 +701,12 @@ export function boostEchoIds(notes: readonly EchoNote[]): Set<string> {
  * one, or null when that is itself an answer and the root is not known. The card needs
  * it, because an answer to a moved answer must name THAT root and not the card it is
  * drawn under (`threadRootId`, ./thread-tags.ts).
+ *
+ * A website's note that takes a bot's place carries `noBanner`: `<NoteCard>` does not draw
+ * the site's banner on it. The banner's picture and text are in its address, which anybody
+ * can have signed, and the bot's note cannot confirm a picture.
  */
-export function dropBoostEchoes<T extends EchoNote & { replies?: T[]; movedFrom?: string | null }>(notes: readonly T[]): T[] {
+export function dropBoostEchoes<T extends EchoNote & { replies?: T[]; movedFrom?: string | null; noBanner?: true }>(notes: readonly T[]): T[] {
   const kept = boostEchoes(notes);
   if (!kept.size) return [...notes];
   const moved = new Map<string, T[]>();
@@ -593,7 +716,9 @@ export function dropBoostEchoes<T extends EchoNote & { replies?: T[]; movedFrom?
     const movedFrom = n.rawEvent.tags.some((t) => t[0] === 'e') ? null : n.id;
     moved.set(to, [...(moved.get(to) ?? []), ...n.replies.map((r) => ({ ...r, movedFrom }))]);
   }
-  return notes.filter((n) => !kept.has(n.id)).map((n) => {
+  const tookPlace = new Set(kept.values());
+  return notes.filter((n) => !kept.has(n.id)).map((note) => {
+    const n = tookPlace.has(note.id) && ACCOUNTS.get(note.pubkey)?.site ? { ...note, noBanner: true as const } : note;
     const more = moved.get(n.id);
     if (!more) return n;
     const replies = [...(n.replies ?? []), ...more].sort((a, b) => a.createdAt - b.createdAt || cmp(a.id, b.id));

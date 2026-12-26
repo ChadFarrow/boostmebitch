@@ -39,6 +39,8 @@ import { parsePodrollCache, type PodrollCache } from './podroll-recs';
 import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
+// An import-free leaf (`check:sitesettings`).
+import { readRecord, type SiteRecord } from './nostr/site-settings';
 import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
 
 // Rail-pref changes need to reach live UI (account-menu summary, balance
@@ -171,6 +173,9 @@ const KEYS = {
   heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Written on alpha only. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
+  siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts), alpha only: the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
+  siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — alpha only: the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
+  siteOwner: 'bmb:site_owner', // alpha only: the npub last signed in here, whose settings the device-wide keys hold. Another account never sends them as its own. Not evictable.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
@@ -265,6 +270,7 @@ const KEYS = {
   resume: 'bmb:resume',               // Record<resumeKey, ResumeEntry> — where each unfinished podcast episode was left, capped at RESUME_CAP newest. DEVICE-wide, not per-npub. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   played: 'bmb:played',               // Record<resumeKey, epoch ms> — podcast episodes this device played to the end, capped at PLAYED_CAP newest. DEVICE-wide like bmb:resume, and for the same reason not a cache.
   nowPlaying: 'bmb:now_playing',      // QueueItem — the episode last in the player, so a reload reopens IT (paused) rather than the queue's head. DEVICE-wide like bmb:resume; the place inside it is bmb:resume's job. Not a cache: nothing can rebuild what was in the player, so deliberately absent from EVICTABLE_PREFIXES.
+  playAs: 'bmb:play_as',             // StoredPlayAs — which VERSION the listener picked, Audio or Video, for each episode that has both (`picks`, by resumeKey, PICKS_CAP newest), and the video files that failed here in the last day (`fails`, by URL, FAILS_CAP newest). DEVICE-wide like bmb:resume; never sent anywhere. Not a cache: nothing can rebuild a choice, so deliberately absent from EVICTABLE_PREFIXES.
   liveLast: 'bmb:live_last',          // the LIVE item last in the player: feed id, item guid, time. A cold start within 6 h reads it from its feed again and shows it PAUSED (docs/ui.md). Ids only, as above. Removed when anything else plays, or when the feed says it is over.
   playList: 'bmb:play_list',          // StoredPlayList (lib/util.ts) — the LIST that owned the episode in bmb:now_playing: the shuffle, or the playing album's or playlist's rows in order, so a load puts ⏮/⏭ back with the song (Chad, iPhone, 2026-11-30: "I can't continue my shuffle"). DEVICE-wide like bmb:now_playing. No value block on disk. Capped at PLAY_LIST_CAP rows. Not a cache: nothing can rebuild a shuffle's order, so deliberately absent from EVICTABLE_PREFIXES.
   playHistory: 'bmb:play_history',    // HistoryItem[] newest first — podcast episodes this device played for a minute, for the Listen tab's HISTORY (boost them later). A LOG capped at PLAY_HISTORY_CAP: the oldest goes. DEVICE-wide like bmb:resume, and not a cache: nothing on the network can rebuild what somebody listened to, so deliberately absent from EVICTABLE_PREFIXES.
@@ -559,6 +565,38 @@ function coerceStoredBoost(b: StoredBoost): StoredBoost {
 }
 const RESUME_CAP = 200;
 const PLAYED_CAP = 1000;
+const PICKS_CAP = 200;
+const FAILS_CAP = 20;
+/** A video that was too slow, or had no sound here, is tried again after this. */
+const FAIL_HOLD_MS = 24 * 60 * 60_000;
+/** A longer guid or address is not kept: a feed writes it. */
+const PLAY_AS_KEY_MAX = 1000;
+
+/** The two versions of an episode that has both. */
+export type PlayVersion = 'audio' | 'video';
+/** Why a video gave way to the sound by itself: too slow, or no sound here (`MuteWhy` in lib/store.ts). */
+export type VideoFail = 'slow' | 'kind' | 'none' | 'heard';
+/** `bmb:play_as`. `at` is epoch ms. */
+export interface StoredPlayAs {
+  picks: Map<string, { v: PlayVersion; at: number }>;
+  fails: Map<string, { why: VideoFail; at: number }>;
+}
+
+/** The entries of `raw` that pass `ok`; anything else in it is dropped, not the rest. */
+function keptEntries<T>(raw: unknown, ok: (v: Record<string, unknown>) => T | null): Map<string, T> {
+  const out = new Map<string, T>();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const kept = v && typeof v === 'object' && Number.isFinite((v as { at?: unknown }).at) ? ok(v as Record<string, unknown>) : null;
+    if (kept) out.set(k, kept);
+  }
+  return out;
+}
+
+const shortKeys = <T>(map: Map<string, T>) => new Map([...map].filter(([k]) => k.length <= PLAY_AS_KEY_MAX));
+
+const newest = <T extends { at: number }>(map: Map<string, T>, cap: number) =>
+  Object.fromEntries([...map].sort((a, b) => b[1].at - a[1].at).slice(0, cap));
 
 /** Where one episode was left. `t` and `d` are seconds, `at` is epoch ms. `d`
  *  is 0 when neither the media element nor the feed gave a duration. The rules
@@ -677,6 +715,30 @@ function onDisk(key: string): string | null {
  * to fit one more cache is thrash, and the cost of skipping it is a refetch.
  */
 function safeSet(key: string, value: string): boolean {
+  const landed = safeSetOnly(key, value);
+  settingWritten?.(key);
+  return landed;
+}
+
+/**
+ * The synced settings of a site (lib/nostr/site-settings-run.ts, alpha only) hear of each
+ * write HERE, the one place that every setter passes, so a new control cannot forget it. It
+ * gets the key and reads the value back through the typed accessor. Nobody else listens, and
+ * with no listener nothing happens.
+ */
+let settingWritten: ((key: string) => void) | null = null;
+export function watchSettingWrites(fn: (key: string) => void): () => void {
+  settingWritten = fn;
+  return () => { if (settingWritten === fn) settingWritten = null; };
+}
+/** Writes that no person chose: what another device sent, a speed that this browser refused. */
+export function quietly(write: () => void): void {
+  const fn = settingWritten;
+  settingWritten = null;
+  try { write(); } finally { settingWritten = fn; }
+}
+
+function safeSetOnly(key: string, value: string): boolean {
   if (!isBrowser()) return false;
   if (writeThrough(key, value)) {
     memoryMirror.delete(key);
@@ -704,6 +766,7 @@ function safeRemove(key: string) {
   memoryMirror.delete(key);
   if (!isBrowser()) return;
   try { localStorage.removeItem(key); } catch { /* ignore */ }
+  settingWritten?.(key);
 }
 
 function safeKeys(): string[] {
@@ -828,6 +891,14 @@ function saneAmount(raw: string | null): number | null {
   if (!Number.isFinite(n) || n < 1 || n > STREAM_AMOUNT_MAX_SATS) return null;
   return Math.max(STREAM_AMOUNT_MIN_SATS, Math.floor(n));
 }
+
+/** The device-wide keys that sync, by the name of their setting (lib/nostr/site-settings.ts). */
+const SETTING_KEYS: Record<string, string> = {
+  [KEYS.theme]: 'theme', [KEYS.playbackRate]: 'speed', [KEYS.boostDefault]: 'boost', [KEYS.boostAllDefault]: 'boostAll',
+  [KEYS.zapDefault]: 'zap', [KEYS.railPref]: 'rail', [KEYS.streamRate]: 'streamRate', [KEYS.streamAmount]: 'streamAmount',
+  [KEYS.streamMode]: 'streamUnit', [KEYS.shareNostr]: 'postBoosts', [KEYS.shareNostrAs]: 'postAs', [KEYS.streamName]: 'streamName',
+  [KEYS.spamFold]: 'hideSpam', [KEYS.newBadgeOff]: 'newCount', [KEYS.favView]: 'favView',
+};
 
 const AMOUNT_DEFAULT_KEYS: Record<AmountDefaultKind, string> = {
   boost: KEYS.boostDefault,
@@ -1051,9 +1122,10 @@ const streamNameNow = () => {
   const held = safeGet(KEYS.streamName);
   return readStreamName(held === 'name' ? onDisk(KEYS.streamName) ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
 };
-/** Before a boost choice changes: what streamed payments do now stays, whatever it becomes. */
+/** Before a boost choice changes: what streamed payments do now stays, whatever it becomes.
+ *  Quietly: nobody chose a name here, and as a choice it would undo "Anonymous" of another device. */
 function keepStreamName() {
-  if (safeGet(KEYS.streamName) === null) safeSet(KEYS.streamName, streamNameNow());
+  if (safeGet(KEYS.streamName) === null) quietly(() => { safeSet(KEYS.streamName, streamNameNow()); });
 }
 
 /**
@@ -1069,7 +1141,7 @@ function setBoostShare(key: string, value: string): boolean {
   keepStreamName();
   const kept = streamNameNow();
   // There may be room by now. `kept` is never less private than what another tab stored.
-  if (isMemoryOnly(KEYS.streamName)) safeSet(KEYS.streamName, kept);
+  if (isMemoryOnly(KEYS.streamName)) quietly(() => { safeSet(KEYS.streamName, kept); });
   const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
   if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
     memoryMirror.set(key, value);
@@ -2182,6 +2254,46 @@ export const storage = {
     },
     set: (npub: string, copy: SettingsCopy): boolean => safeSet(`${KEYS.settingsCopyPrefix}:${npub}`, JSON.stringify(copy)),
   },
+  /** The synced settings of this site, for one account (alpha only; lib/nostr/site-settings.ts). */
+  siteSettings: {
+    get: (npub: string): SiteRecord => readRecord(safeGet(`${KEYS.siteSettingsPrefix}:${npub}`)),
+    set: (npub: string, r: SiteRecord): boolean => {
+      const landed = safeSet(`${KEYS.siteSettingsPrefix}:${npub}`, JSON.stringify(r));
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** The signer that may be asked for them with no press: the values of `nowSync` above. */
+  siteSigner: {
+    get: (npub: string): string | null => safeGet(`${KEYS.siteSignerPrefix}:${npub}`),
+    set: (npub: string, v: string | null): boolean => {
+      const key = `${KEYS.siteSignerPrefix}:${npub}`;
+      const landed = v === null ? (safeRemove(key), true) : safeSet(key, v);
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** Whose settings the device-wide keys hold. */
+  siteOwner: {
+    get: (): string | null => safeGet(KEYS.siteOwner),
+    set: (npub: string): boolean => safeSet(KEYS.siteOwner, npub),
+  },
+  /** The shows with a speed or an order of their own, for the first send of the site settings. */
+  perShowKeys: (): { speed: string[]; order: string[] } => {
+    const after = (p: string) => safeKeys().filter((k) => k.startsWith(`${p}:`)).map((k) => k.slice(p.length + 1));
+    return { speed: after(KEYS.playbackRate), order: after(KEYS.epOrder) };
+  },
+  /** The synced setting that `key` holds (`fieldsOf`), or null. For `watchSettingWrites`. */
+  settingOf: (key: string, npub: string): string | null => {
+    const fixed = SETTING_KEYS[key];
+    if (fixed) return fixed;
+    for (const [prefix, name] of [[KEYS.playbackRate, 'speed'], [KEYS.epOrder, 'order']]) {
+      if (key.startsWith(`${prefix}:`)) return `${name}:${key.slice(prefix.length + 1)}`;
+    }
+    return key === `${KEYS.senderNamePrefix}:${npub}` ? 'from'
+      : key === `${KEYS.nostrSendPrefix}:playlists:${npub}` ? 'sendPlaylists'
+        : key === `${KEYS.nostrSendPrefix}:clips:${npub}` ? 'sendClips' : null;
+  },
   /**
    * Whether a finished listen also publishes a kind:33369 running total.
    *
@@ -2570,8 +2682,9 @@ export const storage = {
      * as off and make the switch lie about what it just did.
      */
     setOn: (on: boolean) => {
+      // The default that stood there already: nobody chose an amount, so no other device hears of it.
       if (on && saneRate(safeGet(KEYS.streamRate)) === null) {
-        safeSet(KEYS.streamRate, String(DEFAULT_STREAM_RATE_PER_MIN));
+        quietly(() => { safeSet(KEYS.streamRate, String(DEFAULT_STREAM_RATE_PER_MIN)); });
       }
       safeSet(KEYS.streamOn, on ? '1' : '0');
       streamRateObservable.notify();
@@ -2833,6 +2946,32 @@ export const storage = {
         : entries;
       return safeSet(KEYS.resume, JSON.stringify(Object.fromEntries(kept)));
     },
+  },
+
+  /**
+   * Which version of an episode plays here: what the listener PICKED with the Audio | Video
+   * switch, and which videos failed by themselves. The rules are in lib/store.ts
+   * (`startsWithPicture`, `soundInstead`), the only caller; this layer validates, caps, and
+   * drops a failure after a day. Written at the press, never on the way out: iOS throws a
+   * page away with no `pagehide`.
+   */
+  playAs: {
+    get: (): StoredPlayAs => {
+      let raw: { picks?: unknown; fails?: unknown } | null = null;
+      try { raw = JSON.parse(safeGet(KEYS.playAs) ?? 'null'); } catch { /* as none */ }
+      const now = Date.now();
+      return {
+        picks: keptEntries(raw?.picks, ({ v, at }) => (v === 'audio' || v === 'video' ? { v, at: at as number } : null)),
+        fails: keptEntries(raw?.fails, ({ why, at }) => (
+          (why === 'slow' || why === 'kind' || why === 'none' || why === 'heard') && Math.abs(now - (at as number)) < FAIL_HOLD_MS
+            ? { why, at: at as number } : null)),
+      };
+    },
+    /** Returns whether the value reached disk. */
+    set: ({ picks, fails }: StoredPlayAs): boolean => safeSet(KEYS.playAs, JSON.stringify({
+      picks: newest(shortKeys(picks), PICKS_CAP),
+      fails: newest(shortKeys(fails), FAILS_CAP),
+    })),
   },
 
   /**

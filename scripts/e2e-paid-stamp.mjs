@@ -137,7 +137,7 @@ async function run(size, signedIn) {
   /** The payment stamp on a card, as the eye reads it. */
   const stampOf = (id) => js(`(() => { const a = ${card(id)}; if (!a) return 'no card';
     return [...a.querySelectorAll('.stamp')].map((s) => s.textContent.trim().toLowerCase()).find((s) => s.startsWith('⚡')) ?? null; })()`);
-  const text = ({ boost, sats }) => (boost ? (sats === null ? '⚡ boost' : `⚡ ${sats} sats`) : null);
+  const text = ({ boost, sats }) => (boost ? (sats === null ? '⚡ boost' : `⚡ ${sats.toLocaleString()} ${sats === 1 ? 'sat' : 'sats'}`) : null);
   const says = (words) => js(`document.body.innerText.toLowerCase().includes(${JSON.stringify(words)})`);
 
   /** Puts `e` into a saved feed as a boost of `sats`, the way the reader before 2026-12-24 saved it. */
@@ -154,9 +154,6 @@ async function run(size, signedIn) {
     'bmb:relays': JSON.stringify([LIVE]),
     ...(signedIn ? { 'bmb:npub': nip19.npubEncode(friend.pk), 'bmb:signer': 'nip07', [`bmb:fav_privacy:${nip19.npubEncode(friend.pk)}`]: 'off' } : {}),
   })})) localStorage.setItem(k, v); return 1; })()`);
-  // /privacy is only the place where the storage is set. On the phone it gives React's
-  // hydration error #418, on the build before this test too; it is not a page under test.
-  errors.length = 0;
 
   lines.push(`\n--- 1. The show page (${size}, signed ${signedIn ? 'in' : 'out'}) ---`);
   // A receipt is no kind:1, so the form that opens a thread, and what stands under it, is part 3.

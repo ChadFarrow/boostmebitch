@@ -12,7 +12,7 @@ const NOW_SEC = 0.1;
 const HAVE_METADATA = 1;
 /** A place this close to the end of the file is not a place in it: the seek would only fire
  *  `ended`. The item then goes on this long before the end instead. */
-const END_SEC = 1;
+export const END_SEC = 1;
 const BEFORE_END_SEC = 5;
 
 /**
@@ -87,9 +87,10 @@ export type StartSeek = (() => void) & { retarget: (t: number) => boolean; targe
  * **`onShorter`: this source is another FILE of the item, and can be shorter** (a video and
  * its MP3, 12 s apart on Homegrown Hits 164). A switch in the last seconds of the longer
  * one would seek past the end, and the item would end under the listener's press. It plays
- * the last `BEFORE_END_SEC` instead, and the caller is told the new place.
+ * the last `BEFORE_END_SEC` instead, and the caller is told the new place. A caller that
+ * answers `false` has left this source: nothing is seeked.
  */
-export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | 'v', onShorter?: (t: number) => void): StartSeek {
+export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | 'v', onShorter?: (t: number) => void | false): StartSeek {
   let landed = !(startAt > 0);
   let ours = false;
   // Whether this source has played, and whether the caller disarmed the helper.
@@ -110,8 +111,9 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     // Paused, or no timeline yet: wait for the next event, which `play` brings.
     if (el.paused || el.readyState < HAVE_METADATA) return;
     if (onShorter && Number.isFinite(el.duration) && startAt > el.duration - END_SEC) {
-      startAt = Math.max(0, el.duration - BEFORE_END_SEC);
-      onShorter(startAt);
+      const last = Math.max(0, el.duration - BEFORE_END_SEC);
+      if (onShorter(last) === false) return done();
+      startAt = last;
     }
     if (Math.abs(el.currentTime - startAt) < (e.type === 'now' ? NOW_SEC : LANDED_SEC)) return done();
     ours = true;

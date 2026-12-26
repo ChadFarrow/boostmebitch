@@ -4,7 +4,7 @@ import { useEffect, type RefObject } from 'react';
 import { useApp, clipHolds, type ClipPlay } from '@/lib/store';
 import { forgetPosition, recordPosition } from '@/lib/resume-position';
 import type { Episode, Podcast } from '@/lib/types';
-import { epKey } from '@/lib/util';
+import { epKey, mainFileIsVideo } from '@/lib/util';
 
 /** While playing, write again once the position has moved this far. */
 const WRITE_EVERY_SEC = 10;
@@ -35,6 +35,11 @@ export interface Place {
   /** A pause, or the page hides: the page may not run again. */
   stopped: boolean;
 }
+
+/** An extra video more than a minute shorter than its item: its end says nothing about the
+ *  item's end, so it moves no list on and makes no episode played. */
+export const isTrailer = (ep: Episode, el: HTMLVideoElement | null) =>
+  !mainFileIsVideo(ep) && (ep.duration ?? 0) - (el?.duration ?? 0) > 60;
 
 /**
  * Writes where the listener is in the current episode, so the next `play()` of
@@ -77,10 +82,13 @@ export function useResumePosition({ audio, video, isVideoRef, sourced, onPlace }
     const write = (item: Item, t: number, { listening, stopped = false }: Partial<Place>, clip: ClipPlay | null = useApp.getState().clip) => {
       if (clipHolds(clip, item.episode)) return;
       const el = media();
-      if (el?.ended) forgetPosition(item.episode, item.podcast);
-      else recordPosition(item.episode, item.podcast, t, el?.duration);
+      const trailer = isVideoRef.current && isTrailer(item.episode, video.current);
+      const duration = trailer ? item.episode.duration : el?.duration;
+      const ended = !!el?.ended && !trailer;
+      if (ended) forgetPosition(item.episode, item.podcast);
+      else recordPosition(item.episode, item.podcast, t, duration);
       lastWritten = t;
-      onPlace({ item, t, duration: el?.duration ?? NaN, ended: !!el?.ended, listening: !!listening, stopped });
+      onPlace({ item, t, duration: duration ?? NaN, ended, listening: !!listening, stopped });
     };
 
     /** The element's clock when it plays THIS item, else NaN. */

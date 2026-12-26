@@ -55,7 +55,7 @@ const FIRST = [w('A', 10, 290), w('B', 310, 290)];
 const FIXED = [w('C', 10, 290), w('B', 330, 290), w('D', 700, 200)];
 const chaptersOf = (name) => ({ version: '1.2.0', chapters: [{ startTime: 0, title: `${name} intro` }, { startTime: 10, title: `${name} first song` }, { startTime: 310, title: `${name} second song` }] });
 const valueBlock = (name, address) => `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="${name}" type="node" address="${address}" split="100"/>`;
-const rss = (o) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>${o.title}</title><podcast:guid>${o.guid}</podcast:guid><itunes:author>${o.author}</itunes:author><podcast:medium>${o.medium}</podcast:medium>${o.items.join('')}</channel></rss>`;
+const rss = (o) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>${o.title}</title><podcast:guid>${o.guid}</podcast:guid><itunes:author>${o.author}</itunes:author><podcast:medium>${o.medium}</podcast:medium>${o.value ?? ''}${o.items.join('')}</channel></rss>`;
 
 const worlds = [];
 /** Writes what the hosts and Podcast Index answer now: every show at once. */
@@ -88,7 +88,7 @@ function makeShow() {
   S.chaptersUrl = `https://${S.host}/chapters.json`;
   const published = Math.floor(Date.now() / 1000) - 10 * 3600;
   /** The feed as it is from now on. */
-  S.publish = (windows, { chapters = 'Old', chaptersTag = true, chaptersInIndex = true } = {}) => {
+  S.publish = (windows, { chapters = 'Old', chaptersTag = true, chaptersInIndex = true, showPays = false } = {}) => {
     const splits = windows.map(({ song, at, len }) => `<podcast:valueTimeSplit startTime="${at}" duration="${len}" remotePercentage="90"><podcast:remoteItem feedGuid="${S.songs[song].feed}" itemGuid="${S.songs[song].item}"/></podcast:valueTimeSplit>`).join('');
     const item = `<item><guid isPermaLink="false">${S.ep}</guid><title>Late Episode</title><pubDate>${new Date(published * 1000).toUTCString()}</pubDate><itunes:duration>1200</itunes:duration>`
       + `<enclosure url="https://media.e2e.example/${S.ep}.wav" type="audio/wav" length="9600044"/>${chaptersTag ? `<podcast:chapters url="${S.chaptersUrl}" type="application/json+chapters"/>` : ''}`
@@ -97,7 +97,7 @@ function makeShow() {
     const feed = (id, guid, title, author, medium, host) => ({ id, podcastGuid: guid, title, author, medium, url: `https://${host}/feed.xml`, image: '', artwork: '', dead: 0, lastHttpStatus: 200, episodeCount: 1 });
     S.now = {
       docs: {
-        [`${S.host}/feed.xml`]: rss({ title: 'Late Show', guid: S.guid, author: 'Late Host', medium: 'podcast', items: [item] }),
+        [`${S.host}/feed.xml`]: rss({ title: 'Late Show', guid: S.guid, author: 'Late Host', medium: 'podcast', value: showPays ? `${valueBlock('Late Show', S.node)}</podcast:value>` : '', items: [item] }),
         [`${S.host}/chapters.json`]: JSON.stringify(chaptersOf(chapters)),
         ...Object.fromEntries(songs.map((s) => [`${s.host}/feed.xml`, rss({
           title: `Album ${s.key}`, guid: s.feed, author: s.artist, medium: 'music',
@@ -317,7 +317,7 @@ const OPEN_PLAYER = `[...document.querySelectorAll('${MINI_BAR} button')].find((
 const AU = `document.querySelector('${MINI_BAR} audio, audio')`;
 const FULL = `document.querySelector('[data-fullscreen-player]')`;
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].find((d) => d.querySelector('input[inputmode="numeric"], input[type="number"]'))`;
-const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send \\d+ sats?$/i.test(b.textContent.trim()))`;
+const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send [\\d,]+ sats?$/i.test(b.textContent.trim()))`;
 const ROW = `(${FULL}?.querySelector('[data-splits-row] button')?.innerText ?? '')`;
 const songOnScreen = (k) => `${ROW}.includes('Song ${k}')`;
 
@@ -525,13 +525,24 @@ section('added', 'The episode had no song windows and no chapters (Chad\'s case)
 
 section('removed', 'The feed takes all song windows away', async (t) => {
   const { S, L } = await hearsSongA(t);
+  // First the engine counts: with no tick yet, the jump of the clock below and the seek make
+  // one tick of 90 seconds for Song A, paid before the page can know of the correction.
+  const first = await L.earns('A');
+  t.ok('sats are counted for Song A', first.A > 0, JSON.stringify(first));
   S.correct([]);
   const mark = await L.legCount();
+  const held = await L.streamed(mark);
   await L.later(6 * MIN);
   const show = { row: 'Splits to 1 recipient', art: null, chapters: 'New' };
   t.equal('6 minutes later the row names the show', await L.shows(show), show);
-  const sent = await L.earns('show', mark);
+  // The record on the disk is up to 10 seconds old, and has the show's share of Song A in it.
+  let sent = {};
+  for (const end = Date.now() + 14000; Date.now() < end; await wait(400)) { sent = await L.streamed(mark); if (sent.show > 0 && !sent.A) break; }
+  // Once more: a payment leaves the disk before the wallet has it, and one look can fall in between.
+  await wait(1500);
+  sent = await L.streamed(mark);
   t.ok('no streamed sat goes to Song A', !sent.A, JSON.stringify(sent));
+  t.ok('the show has what was counted for it', sent.show + 1 >= (held.A ?? 0) + (held.show ?? 0), JSON.stringify({ held, sent }));
   t.equal('the boost pays the show', (await L.boost()).paid, 'show 100');
 });
 
@@ -784,6 +795,35 @@ section('download', 'A downloaded episode, played after the correction', async (
   t.equal('the boost pays its artist', (await L.boost()).paid, 'C 90, show 10');
 });
 
+// The show's own BOOST is about no episode. From #1067 the window asked `useAsPlaying` about
+// `undefined`, which threw on its first render, and the whole page was gone (2026-12-26).
+for (const px of [390, 1280]) {
+  section(`showboost${px}`, `${px} px: BOOST in the header of the show, with no episode chosen`, async (t) => {
+    const S = makeShow();
+    S.publish(FIRST, { showPays: true });
+    const L = await listener(t, S, px);
+    const SHOW_BOOST = `document.querySelector('button[title="Boost the show"]')`;
+    const boostShow = async () => {
+      await L.send('Page.navigate', { url: `${APP}/?podcast=${S.guid}` });
+      if (!await L.until(`!!${SHOW_BOOST}`, 15000, 100)) return 'the show has no BOOST';
+      await wait(500);
+      await L.tap(SHOW_BOOST);
+      if (!await L.until(`!!${DIALOG}`, 6000, 100)) return `no window; the page says: ${String(await L.js('document.body.innerText')).replace(/\s+/g, ' ').slice(0, 160)}`;
+      await L.shot('showboost');
+      await L.js(`(() => { const f = ${DIALOG}.querySelector('input[inputmode="numeric"], input[type="number"]'); f.focus(); f.select(); return 1; })()`);
+      await L.send('Input.insertText', { text: '100' });
+      const b = await L.sendBoost();
+      return /Song/.test(b.said) ? b.said : b.paid;
+    };
+    await L.start();
+    t.equal('with an empty player: the window opens, and the boost pays the show', await boostShow(), 'show 100');
+    await L.openEpisode();
+    await L.playAt(100);
+    t.ok('Song A plays', await L.sees('A'), JSON.stringify(await L.screen()));
+    t.equal('with Song A in the player: the same', await boostShow(), 'show 100');
+  });
+}
+
 section('down', 'The hosts of the show and of its songs stop to answer', async (t) => {
   const { S, L } = await hearsSongA(t);
   S.down();
@@ -850,11 +890,7 @@ await Promise.all(Array.from({ length: Math.max(1, SIDE) }, async () => {
   }
 }));
 const all = checker();
-// React #418 (the server's HTML was not what the page drew, so it draws again) comes in about one
-// page of 30 here, on the build before this work too. It is said, and it is no failure of this test.
-const redrawn = pageErrors.filter((e) => /#418\b/.test(e));
-if (redrawn.length) console.log(`  note ${redrawn.length} page(s) with React #418`);
-all.equal('no other exception in the page', pageErrors.filter((e) => !redrawn.includes(e)), []);
+all.equal('no exception in the page', pageErrors, []);
 fails += all.fails;
 console.log(fails ? `\n${fails} late-splits check(s) FAILED.` : '\nAll late-splits checks passed.');
 await exit(fails ? 1 : 0);

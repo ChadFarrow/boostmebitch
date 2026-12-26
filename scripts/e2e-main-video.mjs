@@ -19,6 +19,8 @@
 // Sections 16 to 18: the video is too slow for the connection (Chad: "it should switch to
 // audio automatically"), with Chrome's own network slowed, and the data saver.
 //
+// Sections 22 to 27: the version he picked (Audio or Video) is remembered for the episode.
+//
 // WHAT IS EMULATED. No page here can go to the background, and this Chrome starts every
 // element. So `see(false)` reports a hidden page, an iPhone or Android user agent turns the
 // phone rules on, and `refuse` makes one element's `play()` fail as WebKit does before a
@@ -164,6 +166,16 @@ const APPLE = { id: 900926, podcastGuid: 'bada5300-0000-4000-8000-000000000006',
 const APPLE_ITEMS = [pair(APPLE, 60, 'mp3front.mp4', 'full.mp3', 240), pair(APPLE, 61, 'mp3end.mp4', 'full.mp3', 240), pair(APPLE, 62, 'silent.mp4', 'full.mp3', 240), pair(APPLE, 63, 'nosound.mp4', 'full.mp3', 240),
   pair(APPLE, 64, 'broken.mp4', 'full.mp3', 240), item(APPLE, 65, 'mp3front.mp4', 240), pair(APPLE, 66, 'mp3end.mp4', 'full.mp3', 240), pair(APPLE, 67, 'mp3front.mp4', 'full.mp3', 240),
   item(APPLE, 68, 'long.mp3', 240, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/mp3front.mp4?k=68`, height: 180 }] }), pair(APPLE, 69, 'mp3front.mp4', 'gone.mp3', 240)];
+// Sections 22 to 27: the version the listener picked is remembered for each episode.
+const CHOICE = { id: 900927, podcastGuid: 'bada5300-0000-4000-8000-000000000007', title: 'E2E Choice Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/choice.xml', image, value };
+const CHOICE_ALBUM = { id: 900928, podcastGuid: 'bada5300-0000-4000-8000-000000000008', title: 'E2E Choice Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/calbum.xml', image, value };
+const withVideo = (show, k, main, file, duration, extra = {}) => item(show, k, main, duration, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/${file}?k=${k}`, height: 180 }], ...extra });
+// Podcast Index built it: its extra video comes at play time.
+const LATE74 = withVideo(CHOICE, 74, 'long.mp3', 'long.mp4', 240);
+const CHOICE_ITEMS = [withVideo(CHOICE, 70, 'long.mp3', 'long.mp4', 240), withVideo(CHOICE, 73, 'long.mp3', 'short.mp4', 240), { ...LATE74, alternateEnclosures: undefined, value: undefined },
+  withVideo(CHOICE, 75, 'long.mp3', 'long.mp4', 240, { liveStatus: 'live' }), pair(CHOICE, 76, 'silent.mp4', 'full.mp3', 240), item(CHOICE, 77, 'long.mp3', 240),
+  withVideo(CHOICE, 78, 'long.mp3', 'gone.m3u8', 240), withVideo(CHOICE, 79, 'long.mp3', 'long.mp4', 240)];
+const CHOICE_TRACKS = [withVideo(CHOICE_ALBUM, 80, 'short.mp3', 'short.mp4', SHORT_SEC), withVideo(CHOICE_ALBUM, 81, 'long.mp3', 'gone.mp4', 240), item(CHOICE_ALBUM, 82, 'short.mp3', SHORT_SEC), item(CHOICE_ALBUM, 83, 'long.mp4', 240)];
 /** What `/api/video-sound` answers, by the server's own reader. Item 67's host is too slow. */
 async function soundsOf(url) {
   soundAsks.push(new URL(url).searchParams.get('k'));
@@ -191,14 +203,14 @@ on(async (m) => {
     // The way around a host that does not answer, busy: that download may be tried again.
     if (u.pathname === '/api/audio') { await json({ error: 'e2e' }, 429); return; }
     const q = [...u.searchParams.values()];
-    const [podcast, episodes] = [[ALBUM, TRACKS], [PAIRS, PAIR_ITEMS], [PAIR_ALBUM, PAIR_TRACKS], [HEAVY, HEAVY_ITEMS], [APPLE, APPLE_ITEMS]].find(([s]) => q.includes(s.podcastGuid) || q.includes(String(s.id))) ?? [SHOW, EPISODES];
+    const [podcast, episodes] = [[ALBUM, TRACKS], [PAIRS, PAIR_ITEMS], [PAIR_ALBUM, PAIR_TRACKS], [HEAVY, HEAVY_ITEMS], [APPLE, APPLE_ITEMS], [CHOICE, CHOICE_ITEMS], [CHOICE_ALBUM, CHOICE_TRACKS]].find(([s]) => q.includes(s.podcastGuid) || q.includes(String(s.id))) ?? [SHOW, EPISODES];
     if (u.pathname === '/api/video-sound') { await json({ sounds: await soundsOf(u.searchParams.get('url')) }); return; }
     const answers = {
       '/api/by-guid': { podcast },
       '/api/feed': { podcast, episodes },
       '/api/audio-probe': { status: probeDown ? null : /\/gone\./.test(u.searchParams.get('url') ?? '') ? 404 : 206 },
       '/api/value-splits': { splits: [] },
-      '/api/item-value': { read: true, value, alternateEnclosures: [...LATE, LATE29, LATE47].find((e) => q.includes(e.guid))?.alternateEnclosures },
+      '/api/item-value': { read: true, value, alternateEnclosures: [...LATE, LATE29, LATE47, LATE74].find((e) => q.includes(e.guid))?.alternateEnclosures },
       '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
     };
     await json(answers[u.pathname] ?? {});
@@ -291,7 +303,9 @@ async function openShow(show, { ua = chromeUA, seed = {} } = {}) {
   await until(`[...document.querySelectorAll('ul > li')].some((li) => li.textContent.includes('Video item'))`, 20000);
   await wait(600);
 }
-const tapRow = (k, press = false) => (press ? pressed : js)(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Video item ${k}(\\\\D|$)').test(x.textContent));
+/** Whether `li` is the row of item k, by its title element: a row with no date has its length right behind the title. */
+const titled = (k) => `[...li.querySelectorAll('*')].some((n) => !n.childElementCount && n.textContent.trim() === 'Video item ${k}')`;
+const tapRow = (k, press = false) => (press ? pressed : js)(`(() => { const li = [...document.querySelectorAll('ul > li')].find((li) => ${titled(k)});
   const b = li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; b?.click(); return !!b; })()`);
 /** A row of /downloads, whose show may be folded. */
 const tapDownload = async (k) => {
@@ -582,7 +596,7 @@ if (section(11, 'Paused, locked, and Play on the lock screen; the place never fa
 // ---------------------------------------------------------------------------
 if (section(8, 'A download: the picture comes from the phone, also with no signal')) {
   await openShow(SHOW);
-  const ROW = `[...document.querySelectorAll('li')].find((li) => /Video item 0(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = `[...document.querySelectorAll('li')].find((li) => ${titled(0)} && li.querySelector('button[aria-label^="More actions for "]'))`;
   await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
   await until(`!!document.querySelector('[role="menu"]')`, 5000);
   await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
@@ -789,7 +803,7 @@ if (section(14, 'An episode that Podcast Index built: its MP3 is known only afte
 
 // ---------------------------------------------------------------------------
 if (section(15, 'A download takes the MP3, and plays it with no signal')) {
-  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => ${titled(k)} && li.querySelector('button[aria-label^="More actions for "]'))`;
   const BUTTON = `[...document.querySelectorAll('[role="menu"] button')].find((b) => /DOWNLOAD/.test(b.textContent))`;
   const says = () => js(`${BUTTON}?.getAttribute('aria-label') ?? ''`);
   // A press closes the menu.
@@ -1094,7 +1108,7 @@ if (section(19, 'A YouTube page as the "video" of an audio episode')) {
   t.equal('…and there is no Video button', await video(), false);
   await shot('youtube-only');
   await closeFull();
-  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => ${titled(k)} && li.querySelector('button[aria-label^="More actions for "]'))`;
   asked = [];
   await js(`${ROW(47)}.querySelector('button[aria-label^="More actions for "]').click()`);
   await until(`!!document.querySelector('[role="menu"]')`, 5000);
@@ -1393,6 +1407,292 @@ if (section(21, 'The same, known before play: the server reads the file, the bro
   await openShow(APPLE); await tapRow(60);
   t.ok('Chrome as it is: the picture, with its sound', await untilPlays(VI, 'mp3front.mp4') && (await seconds(async () => (await at(VI)) > 3, 8000)) !== null && (await which()) === 'video', await log());
   t.equal('…with no line', await js(`/no (video )?sound/.test(${BAR})`), false);
+}
+
+// ---------------------------------------------------------------------------
+// Chad, 2026-12-26, iPhone 11, Homegrown Hits 164: "I was listening to the audio version of this
+// and pause it and when I went back to the app, it started playing the video version".
+const PICKS = `(() => { try { return Object.values(JSON.parse(localStorage.getItem('bmb:play_as') ?? '{}').picks ?? {}).map((p) => p.v); } catch { return 'unreadable'; } })()`;
+/** The phone threw the page away: the app loads again. What it holds, and what it does by itself. */
+async function reopen() {
+  asked = [];
+  await send('Page.reload');
+  await until(`document.readyState === 'complete' && !!document.querySelector('${MINI_BAR}')`, 20000);
+  let sound = 'none';
+  for (let i = 0; i < 12; i++) { await wait(200); if ((await which()) !== 'none') sound = await which(); }
+  return { sound, place: await place(), loaded: asked.map((a) => a.split('?')[0]) };
+}
+const pauseAt = async (el, sec) => {
+  await seek(sec); await seconds(async () => (await at(el)) >= sec + 1, 8000);
+  await press(); await wait(600);
+  return at(el);
+};
+
+if (section(22, 'The version he picked comes back with the episode')) {
+  await openShow(PAIRS);
+  await tapRow(20); await untilPlays(VI, 'silent.mp4');
+  await choose('Audio'); await untilPlays(AU, 'full.mp3'); await closeFull();
+  let held = await pauseAt(AU, 100);
+  let r = await reopen();
+  t.equal('main file a video, Audio picked, a reload: no sound by itself', r.sound, 'none', await log());
+  t.ok('…at its place', Math.abs(r.place - held) < 3, `${held} -> ${r.place}`);
+  t.ok('…nothing of the video is loaded', !r.loaded.includes('silent.mp4') && !/mp4/.test(await plays(VI)), r.loaded.join());
+  t.equal('…the switch says Audio', await switchSays(), 'Audio');
+  await closeFull();
+  await press();
+  t.ok('…▶ plays the MP3 from the place', await untilPlays(AU, 'full.mp3') && (await which()) === 'audio' && Math.abs((await at(AU)) - held) < 8, `${held} -> ${await at(AU)}; ${await log()}`);
+  await tapRow(33); 
+  t.ok('another episode of the show starts as always, with its picture', await untilPlays(VI, 'silent.mp4') && (await nowK()) === 33, await log());
+  await tapRow(20);
+  t.ok('…and the first one again: the MP3, at its place', await untilPlays(AU, 'full.mp3') && (await nowK()) === 20 && (await at(AU)) > 98, await log());
+
+  console.log('   the page stays alive');
+  for (const ua of [IPHONE, chromeUA]) {
+    await openShow(PAIRS, { ua });
+    await tapRow(20); await untilPlays(VI, 'silent.mp4');
+    await choose('Audio'); await untilPlays(AU, 'full.mp3'); await closeFull();
+    held = await pauseAt(AU, 100);
+    await see(false); await wait(1500); await see(true); await wait(2500);
+    t.equal(`${ua === IPHONE ? 'iPhone' : 'desktop'}: paused, away and back: no sound, and Audio`, [await which(), await switchSays()], ['none', 'Audio'], await log());
+    await closeFull(); await press();
+    t.ok('…▶ plays the MP3 from the place', await untilPlays(AU, 'full.mp3') && Math.abs((await at(AU)) - held) < 8, `${held} -> ${await at(AU)}`);
+  }
+
+  console.log('   the other way round: the video is the extra file');
+  await openShow(CHOICE);
+  await tapRow(70); await untilPlays(AU, 'long.mp3');
+  await choose('Video'); await untilPlays(VI, 'long.mp4'); await closeFull();
+  held = await pauseAt(VI, 100);
+  r = await reopen();
+  t.equal('Video picked, a reload: no sound by itself', r.sound, 'none', await log());
+  t.equal('…the switch says Video', await switchSays(), 'Video');
+  await closeFull(); await press();
+  t.ok('…▶ plays the picture from the place', await untilPlays(VI, 'long.mp4') && (await which()) === 'video' && Math.abs((await at(VI)) - held) < 8, `${held} -> ${await at(VI)}; ${await log()}`);
+  await choose('Audio'); await untilPlays(AU, 'long.mp3'); await closeFull();
+  await pauseAt(AU, 120);
+  await reopen();
+  t.equal('…then Audio picked, a reload: Audio', await switchSays(), 'Audio');
+  await closeFull();
+
+  console.log('   an episode that Podcast Index built: its extra video comes at play time');
+  await openShow(CHOICE);
+  await tapRow(74); await untilPlays(AU, 'long.mp3');
+  await choose('Video'); await untilPlays(VI, 'long.mp4'); await closeFull();
+  held = await pauseAt(VI, 100);
+  await reopen();
+  await until(`!!${SWITCH('Video')} || !!document.querySelector('${MINI_BAR}')`, 5000); await wait(1000);
+  await press();
+  t.ok('Video picked, a reload, ▶: the picture from the place', await untilPlays(VI, 'long.mp4') && Math.abs((await at(VI)) - held) < 8, `${held} -> ${await at(VI)}; ${await log()}`);
+}
+
+// ---------------------------------------------------------------------------
+if (section(23, 'In a list: Up Next goes on, and nothing stops')) {
+  await openShow(CHOICE_ALBUM);
+  await tapRow(83); await untilPlays(VI, 'long.mp4');
+  await choose('Audio'); await untilPlays(AU, 'long.mp4'); await closeFull();
+  await tapRow(82); await untilPlays(AU, 'short.mp3');
+  t.ok('a list reaches a video that he put on Audio: its sound', (await seconds(async () => (await nowK()) === 83, 12000)) !== null && await untilPlays(AU, 'long.mp4') && (await which()) === 'audio', await log());
+  await tapRow(81); await untilPlays(AU, 'long.mp3');
+  await choose('Video');
+  t.ok('a press on a dead extra video says so, as before', (await seconds(() => js(`/video/i.test(${BAR}) && /not found|can't be played|load/i.test(${BAR})`), 15000)) !== null, `${await js(BAR)} ${await log()}`);
+  await closeFull();
+  await tapRow(80); await untilSounds(AU, 3000);
+  await choose('Video'); await untilSounds(VI, 3000); await closeFull();
+  await tapRow(83); await untilSounds(AU);
+  await tapRow(80);
+  t.ok('a song he put on Video starts with its picture', (await seconds(async () => (await plays(VI)) === 'short.mp4', 5000)) !== null, await log());
+  t.ok('a video he picked before that is dead now: a line says so', (await seconds(async () => (await nowK()) === 81 && (await js(`[...document.querySelectorAll('[role="status"]')].some((e) => e.textContent === "Video didn't load")`)), 14000)) !== null, await log());
+  t.ok('…and at its end the list goes on, past a video that is dead', (await seconds(async () => (await nowK()) === 81, 12000)) !== null && await untilPlays(AU, 'long.mp3', 15000), `${await js(BAR)} ${await log()}`);
+}
+
+if (section(27, 'A video he picked before starts with nobody at the screen')) {
+  const said = (text) => js(`[...document.querySelectorAll('[role="status"]')].some((e) => e.textContent === ${JSON.stringify(text)})`);
+  console.log('   a trailer that he picked before');
+  await openShow(CHOICE);
+  await tapRow(73); await untilPlays(AU, 'long.mp3');
+  await choose('Video'); await untilPlays(VI, 'short.mp4'); await closeFull();
+  await tapRow(77); await untilPlays(AU, 'long.mp3');
+  await tapRow(73);
+  t.ok('it starts with the trailer', (await seconds(async () => (await plays(VI)) === 'short.mp4', 5000)) !== null, await log());
+  t.ok('…and at its end the sound goes on', (await seconds(async () => (await plays(AU)) === 'long.mp3' && (await which()) === 'audio', 15000)) !== null && (await nowK()) === 73, await log());
+  await wait(1500);
+  t.ok('…the episode is not marked as played', !(await js(`Object.keys(JSON.parse(localStorage.getItem('bmb:played') ?? '{}')).some((k) => /73$/.test(k))`)), await js(`localStorage.getItem('bmb:played')`));
+
+  console.log('   a stream that is dead');
+  await openShow(CHOICE);
+  await tapRow(78); await untilPlays(AU, 'long.mp3');
+  await choose('Video'); await wait(1500); await closeFull();
+  await tapRow(77); await untilPlays(AU, 'long.mp3');
+  await tapRow(78);
+  t.ok('the sound goes on by itself, and a line says so', await untilPlays(AU, 'long.mp3', 15000) && (await nowK()) === 78 && (await which()) === 'audio' && await said("Video didn't load"), `${await js(BAR)} ${await log()}`);
+}
+
+// ---------------------------------------------------------------------------
+if (section(24, 'What is no choice, and what has none')) {
+  console.log('   the phone in a pocket');
+  await openShow(PAIRS, { ua: IPHONE });
+  await tapRow(20); await untilPlays(VI, 'silent.mp4');
+  await see(false);
+  t.ok('hidden: the MP3', await untilPlays(AU, 'full.mp3'), await log());
+  await wait(11000); await js(`window.__msh.pause?.()`); await wait(600);
+  await reopen();
+  t.equal('…a reload: Video, as before', [await switchSays(), await js(PICKS)], ['Video', []]);
+  await closeFull();
+
+  console.log('   an old saved episode, and one with no video');
+  await openShow(PAIRS);
+  await tapRow(20); await untilPlays(VI, 'silent.mp4'); await pauseAt(VI, 60);
+  t.equal('nobody pressed the switch: nothing is saved', await js(`localStorage.getItem('bmb:play_as')`), null);
+  await reopen();
+  t.equal('…a reload: the picture, as before', await switchSays(), 'Video');
+  await closeFull();
+  await tapRow(27); await wait(500);
+  await openShow(CHOICE);
+  await tapRow(77); await untilPlays(AU, 'long.mp3'); await pauseAt(AU, 60);
+  const r = await reopen();
+  t.equal('an episode with no video: no switch, no sound by itself', [await js(`!!${SWITCH('Video')}`), r.sound], [false, 'none']);
+  await press();
+  t.ok('…▶ plays it from its place', await untilPlays(AU, 'long.mp3') && (await at(AU)) > 58, await log());
+
+  console.log('   a live item');
+  await openShow(CHOICE);
+  await tapRow(75); await untilPlays(AU, 'long.mp3');
+  if ((await switchSays()) === 'none') console.log('  --   not tested: a live item with a switch');
+  else {
+    await choose('Video'); await untilPlays(VI, 'long.mp4'); await closeFull();
+    t.equal('its version is not saved', await js(PICKS), []);
+    await tapRow(77); await untilPlays(AU, 'long.mp3');
+    await tapRow(75);
+    t.ok('…and it starts with the sound', await untilPlays(AU, 'long.mp3') && (await nowK()) === 75, await log());
+  }
+
+  console.log('   storage that is broken, or takes nothing');
+  for (const bad of ['{', 'null', '[]', '{"picks":5,"fails":[1]}', '{"picks":{"a":{"v":"x","at":1},"b":null},"fails":{"c":{"why":1}}}']) {
+    await openShow(PAIRS, { seed: { 'bmb:play_as': bad } });
+    await tapRow(20);
+    t.ok(`${bad}: the picture, as with none`, await untilPlays(VI, 'silent.mp4'), await log());
+  }
+  const now = Date.now();
+  await openShow(PAIRS, { seed: { 'bmb:play_as': JSON.stringify({ picks: Object.fromEntries(Array.from({ length: 230 }, (_, i) => [`feed::old${i}`, { v: 'audio', at: now - 1e6 + i }])) }) } });
+  await tapRow(20); await untilPlays(VI, 'silent.mp4');
+  await choose('Audio'); await untilPlays(AU, 'full.mp3'); await closeFull();
+  t.equal('230 choices and a new one: the newest 200 stay', await js(`(() => { const k = Object.keys(JSON.parse(localStorage.getItem('bmb:play_as')).picks); return [k.length, k.includes('feed::old229'), k.includes('feed::old30'), k.some((x) => !x.startsWith('feed::old'))]; })()`), [200, true, false, true]);
+  const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'bmb:play_as') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()` })).result;
+  await openShow(PAIRS);
+  await tapRow(20); await untilPlays(VI, 'silent.mp4');
+  await choose('Audio');
+  t.ok('storage is full: the press works', await untilPlays(AU, 'full.mp3'), await log());
+  await closeFull();
+  await tapRow(33); await untilPlays(VI, 'silent.mp4');
+  await tapRow(20);
+  t.ok('…and holds for as long as the page lives', await untilPlays(AU, 'full.mp3') && (await nowK()) === 20, await log());
+  await pauseAt(AU, 60);
+  await reopen();
+  t.equal('…after a reload it is as with no choice', await switchSays(), 'Video');
+  await closeFull();
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+
+  console.log('   the extra video is shorter than the place');
+  await openShow(CHOICE);
+  await tapRow(73); await untilPlays(AU, 'long.mp3');
+  await seek(100); await seconds(async () => (await at(AU)) >= 101, 6000);
+  await choose('Video');
+  t.ok('Video: the sound goes on at its place', await untilPlays(AU, 'long.mp3', 8000) && (await at(AU)) > 98 && (await at(AU)) < 125, `${await at(AU)}; ${await log()}`);
+  await closeFull();
+  const held = await pauseAt(AU, 110);
+  const back2 = await reopen();
+  t.ok('…a reload keeps the place, with no sound by itself', Math.abs(back2.place - held) < 3 && back2.sound === 'none', `${held} -> ${back2.place}, ${back2.sound}`);
+  await press();
+  t.ok('…and ▶ goes on from there', await untilPlays(AU, 'long.mp3', 8000) && Math.abs((await at(AU)) - held) < 10, `${held} -> ${await at(AU)}; ${await log()}`);
+}
+
+// ---------------------------------------------------------------------------
+if (section(25, 'A picture that failed does not come back with a reload')) {
+  await openShow(HEAVY);
+  await net(90);
+  await tapRow(40);
+  t.ok('too slow: the MP3 by itself', (await seconds(async () => (await plays(AU)) === 'full.mp3', 25000)) !== null, await log());
+  await net(0);
+  await untilSounds(AU, 20000); await pauseAt(AU, 40);
+  t.equal('…that is no choice of his', await js(PICKS), []);
+  await reopen();
+  t.equal('a reload: the switch says Audio', await switchSays(), 'Audio');
+  t.ok('…and the line says why', await js(NOTE(SLOW)));
+  await closeFull(); await press();
+  t.ok('…▶ plays the MP3', await untilPlays(AU, 'full.mp3'), await log());
+  await press(); await wait(500);
+  await js(`(() => { const r = JSON.parse(localStorage.getItem('bmb:play_as')); for (const f of Object.values(r.fails)) f.at -= 25 * 3600e3; localStorage.setItem('bmb:play_as', JSON.stringify(r)); })()`);
+  await reopen();
+  t.equal('a day later: the picture gets a new try', await switchSays(), 'Video');
+  await closeFull();
+
+  console.log('   a video whose sound this browser cannot play, found by hearing it');
+  const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(HTMLMediaElement.prototype, 'audioTracks', { configurable: true, get() { return { length: /(mp3front|mp3end)\\.mp4/.test(this.currentSrc) ? 0 : 1 }; } })` })).result;
+  await openShow(APPLE);
+  await tapRow(66);
+  t.ok('the MP3 takes over', (await seconds(async () => (await plays(AU)) === 'full.mp3', 15000)) !== null && await untilSounds(AU), await log());
+  await pauseAt(AU, 60);
+  t.equal('…that is no choice of his', await js(PICKS), []);
+  const r = await reopen();
+  t.equal('a reload: Audio, and Video is grey', [await switchSays(), await js(`${SWITCH('Video')}?.getAttribute('aria-disabled')`)], ['Audio', 'true']);
+  await closeFull(); await press();
+  t.ok('…▶ plays the MP3, and nothing of the video was loaded', await untilPlays(AU, 'full.mp3') && !asked.some((a) => a.startsWith('mp3end')) && r.sound === 'none', asked.join());
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+}
+
+// ---------------------------------------------------------------------------
+if (section(26, 'The version he picked, with a copy on the device')) {
+  const load = async (k) => {
+    const ROW = `[...document.querySelectorAll('li')].find((li) => ${titled(k)} && li.querySelector('button[aria-label^="More actions for "]'))`;
+    await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
+    await until(`!!document.querySelector('[role="menu"]')`, 5000);
+    await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
+    return until(`/✓ downloaded/.test(${ROW}?.textContent ?? '')`, 30000);
+  };
+  await openShow(SHOW);
+  t.ok('the video is on the device', await load(6));
+  await tapRow(6); await untilPlays(VI, 'blob');
+  await choose('Audio'); await untilPlays(AU, 'blob'); await closeFull();
+  let held = await pauseAt(AU, 100);
+  await reopen();
+  t.equal('Audio picked, a reload: Audio', await switchSays(), 'Audio');
+  await closeFull(); await press();
+  t.ok('…▶ plays the copy as sound, from the place', await untilPlays(AU, 'blob') && Math.abs((await at(AU)) - held) < 8, `${held} -> ${await at(AU)}; ${await log()}`);
+
+  await openShow(PAIRS);
+  t.ok('the MP3 is on the device', await load(34));
+  await tapRow(34); await untilPlays(AU, 'blob');
+  await choose('Video'); await untilPlays(VI, 'silent.mp4'); await closeFull();
+  held = await pauseAt(VI, 100);
+  await reopen();
+  t.equal('Video picked, a reload: Video', await switchSays(), 'Video');
+  await closeFull(); await press();
+  t.ok('…▶ streams the picture, from the place', await untilPlays(VI, 'silent.mp4') && Math.abs((await at(VI)) - held) < 8, `${held} -> ${await at(VI)}; ${await log()}`);
+  await press(); await wait(500);
+  const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })` })).result;
+  await reopen();
+  await press();
+  t.ok('…and with no network the copy plays, as sound', await untilPlays(AU, 'blob') && (await at(AU)) > 95 && (await switchSays()) === 'Audio', await log());
+  t.ok('…and the player says why', await js(`/video didn't load/i.test(${BAR}) || [...document.querySelectorAll('[role="status"]')].some((e) => /Video didn't load: playing the downloaded audio/.test(e.textContent))`), await js(BAR));
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+
+  console.log('   an extra video, the MP3 on the device, and a signal that carries nothing');
+  await openShow(CHOICE);
+  t.ok('the MP3 is on the device', await load(79));
+  await tapRow(79); await untilPlays(AU, 'blob');
+  await choose('Video'); await untilPlays(VI, 'long.mp4'); await closeFull();
+  held = await pauseAt(VI, 100);
+  lose();
+  await reopen(); await press();
+  t.ok('▶ plays the copy, from the place', await untilPlays(AU, 'blob', 30000) && Math.abs((await at(AU)) - held) < 10, `${held} -> ${await at(AU)}; ${await log()}`);
+  const line = () => js(`[...document.querySelectorAll('[role="status"]')].some((e) => /Video didn't load/.test(e.textContent))`);
+  t.ok('…and a line says so', await line());
+  back();
+  await choose('Video');
+  t.ok('the signal is back, and Video shows the picture', await untilPlays(VI, 'long.mp4') && !(await line()), await log());
+  await choose('Audio');
+  t.ok('…then Audio is his choice: no line', await untilPlays(AU, 'blob') && !(await line()), await log());
+  await closeFull();
 }
 
 t.equal('no exception in the page', pageErrors.filter((e) => !/AbortError|NotAllowedError/.test(e)), []);

@@ -107,8 +107,15 @@ async function world(section) {
       sw: () => js(`localStorage.getItem('bmb:queue_sync:${d.p.npub}')`),
       bar: () => js(`document.querySelector('[data-queue-sync-bar]')?.innerText ?? null`),
       press, button,
-      up: (k) => press(button(`Move Sync item ${k} up`)),
-      down: (k) => press(button(`Move Sync item ${k} down`)),
+      /** On a phone the arrows are behind the row's ⋯, whose menu stays open. */
+      async move(k, way) {
+        const arrow = `[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Move Sync item ${k} ${way}' && b.getBoundingClientRect().width)`;
+        if (await js(`!!${arrow}`)) return press(arrow);
+        await press(button(`More actions for Sync item ${k}`)); await until(`!!${arrow}`, 5000); await tap(arrow);
+        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); 1`);
+      },
+      up: (k) => d.move(k, 'up'),
+      down: (k) => d.move(k, 'down'),
       del: (k) => press(button(`Remove Sync item ${k} from the queue`)),
       async clear() { await press(button('Clear the queue')); await press(`(${button('Confirm clear on all devices: the queue')} ?? ${button('Confirm clearing the queue')})`); },
       /** Adds from the show's page, then Up Next again. */
@@ -323,7 +330,7 @@ async function world(section) {
       await mac.press(mac.button(`Play next: Sync item ${rest[0]}`));
       t.ok('the computer, which plays 2, does so too', await till(() => same(list(me), [2, rest[0], 3, last]), 20000), JSON.stringify(list(me)));
       t.ok('...and the phone shows 3 above it', await shows(phone, [3, 2, rest[0], last], 20000), JSON.stringify(await phone.queue()));
-      const seen = await phone.queue(); await phone.press(phone.button(`Move Sync item ${seen[3]} up`));
+      const seen = await phone.queue(); await phone.up(seen[3]);
       const up = [seen[0], seen[1], seen[3], seen[2]];
       t.ok('an arrow does the same', await till(() => same(list(me), up), 20000), JSON.stringify([seen, list(me)]));
       await wait(3000);
@@ -738,11 +745,7 @@ async function world(section) {
   const from = Date.now();
   const late = new Promise((_, no) => { setTimeout(() => no(new Error(`${section} took more than 170 s`)), 170_000).unref(); });
   try { await Promise.race([sections[section](), late]); } catch (e) { t.ok(`${section} ran to its end`, false, e.stack?.slice(0, 600)); }
-  // React #418 ("HTML") comes now and then on the first pages of a cold browser, on every route
-  // (measured on /downloads and /podcasts/saved too, 2026-12-26): said, and no fault of a section.
-  const errors = [...phone.errors, ...mac.errors]; const cold = errors.filter((e) => /error #418.*args\[\]=HTML/s.test(e));
-  if (cold.length) console.log(`   (React #418 on the first page: ${cold.length})`);
-  t.equal('no error in a page', errors.filter((e) => !cold.includes(e)), []);
+  t.equal('no error in a page', [...phone.errors, ...mac.errors], []);
   for (const d of [phone, mac]) t.ok(`${d.name}: only this list was signed`, !d.s || d.s.kinds.every((k) => k === LIST), d.s?.kinds.join());
   relay.kill(); boosts.kill();
   await Promise.all([phone.close(), mac.close()].map((p) => p?.catch?.(() => {})));
