@@ -19,12 +19,12 @@ export function SignedOutNotice({ ended, onSignIn, onDismiss }: {
 }) {
   return (
     <div
-      role="status"
       data-signed-out-notice
       className="absolute right-0 top-full mt-2 w-[min(360px,calc(100vw-2rem))] z-30 card bg-ink p-3 shadow-xl flex flex-col items-start gap-2"
     >
       <div className="flex items-start gap-2 w-full">
-        <p className="flex-1 min-w-0 text-sm leading-snug break-words">{sessionEndText(ended.via, ended.name)}</p>
+        {/* `alert`, not `status`: it comes with its text, and a `status` that is new is often not read out. */}
+        <p role="alert" className="flex-1 min-w-0 text-sm leading-snug break-words">{sessionEndText(ended.via, ended.name)}</p>
         <button
           type="button"
           onClick={onDismiss}
