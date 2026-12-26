@@ -127,8 +127,8 @@ const TRACKS = [item(ALBUM, 10, 'a.wav'), item(ALBUM, 11, 'short.wav', { duratio
 const WINDOW = { startTime: 300, duration: 590, remotePercentage: 100, remoteItem: { feedGuid: ALBUM_GUID, itemGuid: TRACKS[0].guid } };
 const LIVE = item(SHOW, 30, 'live.wav', { liveStatus: 'live', duration: 0 });
 
-const { page } = await launchChrome({ name: 'signalwait', autoplay: true, args: ['--disable-gpu'] });
-const { send, js, until, on } = page;
+const { page } = await launchChrome({ name: 'signalwait', autoplay: true, clock: true, args: ['--disable-gpu'] });
+const { send, js, until, on, skipUntil } = page;
 const pageErrors = [];
 let probes = 0;
 let liveItem = false;
@@ -213,6 +213,9 @@ const sounds = async (ms = 1500) => {
 };
 const untilSounds = async (ms) => { for (let i = 0; i < ms; i += 700) if (await sounds(700)) return true; return false; };
 const log = () => js(`JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').slice(-45).join('\\n         ')`);
+/** How long `expr` takes on the PAGE's clock, skipped: only for a wait in which no audio loads or plays. */
+const skipSeconds = async (expr, max) => { const ms = await skipUntil(expr, max); return ms === null ? null : ms / 1000; };
+const GAVE_UP = `${TOGGLE}?.getAttribute('aria-label') !== 'Pause'`;
 const seconds = async (fn, max) => { const t0 = Date.now(); while (Date.now() - t0 < max) { if (await fn()) return (Date.now() - t0) / 1000; await wait(200); } return null; };
 
 async function shot(name) {
@@ -284,7 +287,7 @@ if (section(2, 'The signal does not come back: the wait ends after 45 s, and one
   const shown = await seconds(() => js(WAITS), 20000);
   t.ok('it waits', shown !== null, await log());
   const held = await place();
-  const ended = await seconds(async () => !(await wantsPlay()), 60000);
+  const ended = await skipSeconds(GAVE_UP, 60000);
   t.ok('the wait ends, about 45 s after it started', ended !== null && ended > 36 && ended < 50, `after ${ended} s`);
   t.ok('…and says why', await js(NO_SIGNAL), await js(BAR));
   await shot('bar-no-signal');
@@ -411,7 +414,7 @@ if (section(7, 'A downloaded song needs no signal, and the wait goes on to it'))
   await playAt(10, 200);
   lose();
   t.ok('song 10 waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
-  const moved = await seconds(async () => (await nowK()) === 11, 60000);
+  const moved = await skipSeconds(`/Signal item 11(\\D|$)/.test(${BAR})`, 60000);
   t.ok('after the wait the list goes on with the downloaded song 11', moved !== null && moved > 35, `${moved} s; ${await log()}`);
   t.ok('…which plays with no signal', (await untilSounds(8000)) && await js(`${AU}.currentSrc.startsWith('blob:')`), await log());
   await wait(6000);
@@ -429,7 +432,7 @@ if (section(7, 'A downloaded song needs no signal, and the wait goes on to it'))
   t.ok('the head of Up Next plays', await untilSounds(15000), await log());
   lose();
   t.ok('…and waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
-  t.ok('…then the downloaded one plays', (await seconds(async () => (await nowK()) === 11, 60000)) !== null, await log());
+  t.ok('…then the downloaded one plays', (await skipSeconds(`/Signal item 11(\\D|$)/.test(${BAR})`, 60000)) !== null, await log());
   const left = JSON.parse(await js(`localStorage.getItem('bmb:listen_queue:guest') ?? '[]'`)).map((i) => i.episode.title);
   t.equal('the item that waited is still in Up Next', left, ['Signal item 0', 'Signal item 11']);
 }
@@ -605,6 +608,8 @@ if (section(15, 'The network works and the host does not: the text blames the ep
   hostDown = true;
   for (const s of open) s.destroy();
   t.ok('it waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
+  // On the real clock: our server answers here, so the app loads the file again, and media
+  // plays at the real speed whatever the page's clock says (docs/testing.md, "Skip a wait").
   t.ok('the wait ends', (await seconds(async () => !(await wantsPlay()), 60000)) !== null, await log());
   t.ok('…and names the episode', await js(`/Couldn.t load this episode\\. Press play to try again/.test(${BAR})`), await js(BAR));
   hostDown = false;

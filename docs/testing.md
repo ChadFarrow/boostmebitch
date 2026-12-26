@@ -398,6 +398,39 @@ exact word `"Play"` now means the transport (mini bar, fullscreen) only. And a
 script that counts sheets skips the open fullscreen player, which is a dialog too:
 `[role="dialog"]:not([data-fullscreen-player])`.
 
+## Skip a wait: `page.skip(ms)` in place of `wait(ms)`
+
+Most of the time of a slow `e2e:*` script is `wait(20000)` while the APP's own timers run
+out. `launchChrome({ clock: true })` gives every tab a clock the script can move
+(`scripts/page-clock.mjs`): `await page.skip(20_000)` fires every page timer of those 20 s,
+in order, in about 1 to 2 s. `page.skipUntil(expr, ms)` skips until `expr` is true and returns
+the PAGE's ms that took, for a check such as "the wait ends after about 45 s". Between
+skips the clock runs at the real speed, so turning it on changes no other step.
+
+A skip holds while the page loads, a fetch is out (2 s at most), a socket opens or a socket
+just spoke, so a local relay that answers in 5 ms still beats the app's 4 s timeout.
+
+**Keep `wait` when the time is not the page's:**
+
+- **The script's process delays something** (a relay or bunker answer held by a Node
+  `setTimeout`: `replyDelayMs`, `connectDelayMs`), or measures with its own `Date.now()`.
+- **Audio or video loads or plays in that time.** Media runs at the real speed.
+  `e2e:signalwait` section 15 failed under `skip` for this: the app loaded the file again and
+  its cached bytes played. Sections 2 and 7 load nothing, so they skip. For the end of a
+  song, seek (`a.currentTime = a.duration - 0.3`); do not raise `playbackRate`, which the
+  app owns and streaming sats counts with.
+- **The server counts the time** (the 60 s rate window in `e2e:audiopieces`), or Chrome
+  does (`SPACE_FIGURE_MS`).
+- **More than one tab must agree on the time.** A skip moves one tab; the others get the
+  new time at their next load.
+
+A script that moves to `skip` runs before and after, and the two lists of `ok` lines must be
+the same. Measured 2026-12-26 in a cloud session with two scripts at a time:
+`e2e:mutes -- --only=5` 453 s to 258 s, `ONLY=2,7,15 e2e:signalwait` 254 s to 126 s.
+
+**NOT CDP virtual time** (`Emulation.setVirtualTimePolicy`): it does not know the relay, the
+signer and the audio host in the script's process, which run on the real clock.
+
 ## Chad's iPhone is not a stock iPhone: test UI with the accessibility settings on AND off
 
 Chad's iPhone runs Reduce Transparency and Reduce Motion, so what he sees can differ from what

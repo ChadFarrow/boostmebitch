@@ -260,6 +260,7 @@
     "check:fanout": "node --experimental-strip-types scripts/check-fanout.mjs",
     "check:playlistdb": "node --experimental-strip-types scripts/check-playlist-db.mjs",
     "check:cache": "node --experimental-strip-types scripts/check-bounded-cache.mjs",
+    "check:pageclock": "node scripts/check-page-clock.mjs",
     "check:testfence": "node --experimental-strip-types scripts/check-test-fence.mjs",
     "check:relaysocket": "node --experimental-strip-types scripts/check-relay-socket.mjs",
     "check:boostrelay": "node --experimental-strip-types scripts/check-boost-relay.mjs",

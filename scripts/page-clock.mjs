@@ -1,0 +1,188 @@
+// A page clock a test can move forward, so a script need not sleep through the app's own
+// timers: `launchChrome({ clock: true })`, then `page.skip(20_000)` where it said
+// `wait(20_000)`. Import-free. `check:pageclock` pins it; docs/testing.md, "Skip a wait"
+// says when NOT to use it.
+//
+// Between skips the clock runs at the real speed. A skip fires every page timer that
+// comes due, in order, each at its own time, and it HOLDS (the clock runs on at the real
+// speed) while the page loads, a fetch is out, a socket opens or a socket just spoke.
+// Without the hold a 4 s relay timeout beats an answer that is 5 ms away, and the test
+// measures a dead relay.
+//
+// NOT CDP `Emulation.setVirtualTimePolicy`: it knows nothing of the relay, signer and
+// audio host that live in the script's own process, and those run on the real clock.
+//
+// It moves `setTimeout`, `setInterval`, `Date`, `performance.now`, `AbortSignal.timeout`
+// and the time a `requestAnimationFrame` callback gets. It does not move media, CSS
+// animations, `event.timeStamp`, workers, the server or this process.
+
+/** A request or a load that hangs this long (real ms) no longer holds a skip: a script
+ *  that never answers one on purpose must still get to the app's timeout. */
+export const HOLD_MAX_MS = 2000;
+
+/** Runs IN THE PAGE before any page script: its arguments and browser globals only. */
+export function installPageClock(holdMaxMs) {
+  if (window.__bmbClock) return;
+  const RealDate = Date;
+  const realTimeout = window.setTimeout.bind(window);
+  const realClear = window.clearTimeout.bind(window);
+  const realPerf = performance.now.bind(performance);
+  const realFrame = window.requestAnimationFrame?.bind(window);
+  let offset = 0;
+  const now = () => realPerf() + offset;
+
+  // --- timers. One real timer waits for the earliest of ours. ---
+  const timers = new Map();
+  let nextId = 1_000_000_000; // clear of the browser's own ids
+  let pump = 0;
+  const earliest = () => {
+    let first = null;
+    for (const t of timers.values()) if (!first || t.due < first.due || (t.due === first.due && t.id < first.id)) first = t;
+    return first;
+  };
+  const arm = () => {
+    realClear(pump);
+    const t = earliest();
+    if (t) pump = realTimeout(() => { fireDue(); arm(); }, Math.max(0, t.due - now()));
+  };
+  const fire = (t) => {
+    if (t.every === null) timers.delete(t.id);
+    else t.due = Math.max(t.due + t.every, now());
+    try { t.fn.apply(window, t.args); } catch (e) { realTimeout(() => { throw e; }, 0); }
+  };
+  const fireDue = () => {
+    const at = now();
+    for (const t of [...timers.values()].filter((x) => x.due <= at).sort((a, b) => a.due - b.due || a.id - b.id)) {
+      if (timers.has(t.id)) fire(t);
+    }
+  };
+  const add = (fn, ms, args, repeats) => {
+    const run = typeof fn === 'function' ? fn : () => (0, window.eval)(String(fn));
+    const delay = Math.max(repeats ? 4 : 0, Number(ms) || 0);
+    const t = { id: nextId++, fn: run, args, due: now() + delay, every: repeats ? delay : null };
+    timers.set(t.id, t);
+    arm();
+    return t.id;
+  };
+  const clear = (id) => { if (timers.delete(Number(id))) arm(); else realClear(id); };
+  window.setTimeout = (fn, ms, ...args) => add(fn, ms, args, false);
+  window.setInterval = (fn, ms, ...args) => add(fn, ms, args, true);
+  window.clearTimeout = clear;
+  window.clearInterval = clear;
+  if (realFrame) window.requestAnimationFrame = (fn) => realFrame((ts) => fn(ts + offset));
+
+  // --- the time ---
+  const dateNow = () => RealDate.now() + Math.round(offset);
+  window.Date = new Proxy(RealDate, {
+    construct: (T, args, to) => Reflect.construct(T, args.length ? args : [dateNow()], to === window.Date ? T : to),
+    apply: () => new RealDate(dateNow()).toString(),
+    get: (T, key) => (key === 'now' ? dateNow : Reflect.get(T, key)),
+  });
+  performance.now = now;
+  if (window.AbortSignal?.timeout) {
+    AbortSignal.timeout = (ms) => {
+      const c = new AbortController();
+      add(() => c.abort(new DOMException('signal timed out', 'TimeoutError')), ms, [], false);
+      return c.signal;
+    };
+  }
+
+  // --- what holds a skip ---
+  const out = new Set(); // real start time of each fetch and opening socket
+  let spoke = -Infinity; // when a socket last sent or got something
+  const track = () => { const h = { since: realPerf() }; out.add(h); return () => out.delete(h); };
+  const realFetch = window.fetch;
+  if (typeof realFetch === 'function') {
+    window.fetch = function fetch(...args) {
+      const done = track();
+      const p = realFetch.apply(this, args);
+      p.then(done, done);
+      return p;
+    };
+  }
+  if (window.WebSocket) {
+    window.WebSocket = new Proxy(window.WebSocket, {
+      construct: (T, args, to) => {
+        const ws = Reflect.construct(T, args, to === window.WebSocket ? T : to);
+        const done = track();
+        ws.addEventListener('open', done);
+        ws.addEventListener('close', done);
+        ws.addEventListener('message', () => { spoke = realPerf(); });
+        const { send } = ws;
+        ws.send = function (data) { spoke = realPerf(); return send.call(ws, data); };
+        return ws;
+      },
+    });
+  }
+  const started = realPerf();
+  const busy = (settle) => {
+    const at = realPerf();
+    if (at - spoke < settle) return true;
+    if (document.readyState !== 'complete' && at - started < holdMaxMs * 5) return true;
+    for (const h of out) if (at - h.since < holdMaxMs) return true;
+    return false;
+  };
+  const nap = (ms) => new Promise((r) => { realTimeout(r, ms); });
+
+  /** Move the clock `ms` on; resolves when it is there. Every `slice` ms of page time gets
+   *  `settle` real ms, for work nothing above can see (a CDP binding, IndexedDB, crypto). */
+  const skip = async (ms, slice, settle) => {
+    const target = now() + ms;
+    while (now() < target) {
+      await nap(settle);
+      while (busy(settle)) await nap(2);
+      const stop = Math.min(target, now() + slice);
+      for (let t = earliest(); t && t.due <= stop; t = earliest()) {
+        offset += Math.max(0, t.due - now());
+        fire(t);
+        await nap(0);
+        while (busy(settle)) await nap(2);
+      }
+      offset += Math.max(0, stop - now());
+    }
+    arm();
+    return offset;
+  };
+  window.__bmbClock = { skip, base: (ms) => { offset = Math.max(offset, ms); arm(); } };
+}
+
+export const PAGE_CLOCK = `(${installPageClock.toString()})(${HOLD_MAX_MS});`;
+
+/**
+ * The script's side of one tab: `{ skip(ms), skipUntil(expr, ms) }`. `store.ms` is how far
+ * this BROWSER's pages are ahead; each new document starts there, so a reload never sees
+ * its own `localStorage` dated in the future.
+ */
+export function clockDriver({ send, js, store }) {
+  let baseScript = null;
+  const setBase = async (ms) => {
+    store.ms = Math.max(store.ms, ms);
+    const old = baseScript;
+    const r = await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__bmbClock?.base(${store.ms});` });
+    baseScript = r.result?.identifier;
+    if (old) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: old });
+  };
+  const skip = async (ms, { slice = 250, settle = 10 } = {}) => {
+    // First, so a page that reloads itself during the skip does not go back in time.
+    await setBase(store.ms + ms);
+    let lost = 0;
+    for (let left = ms; left > 0;) {
+      const step = Math.min(left, 1000);
+      const at = await js(`window.__bmbClock?.skip(${step}, ${slice}, ${settle})`);
+      if (typeof at === 'number') { left -= step; lost = 0; continue; }
+      // Between two documents. A page with no clock at all is a mistake in the script.
+      if (++lost > 100) throw new Error('page.skip: this page has no clock (launchChrome({ clock: true }))');
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+  /** Skip until `expression` is true: the page's own ms that took, or null after `ms`. */
+  const skipUntil = async (expression, ms, { step = 250, ...how } = {}) => {
+    const from = await js('Date.now()');
+    for (;;) {
+      if (await js(expression)) return await js('Date.now()') - from;
+      if (await js('Date.now()') - from >= ms) return null;
+      await skip(step, how);
+    }
+  };
+  return { skip, skipUntil };
+}
