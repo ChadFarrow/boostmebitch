@@ -13,8 +13,12 @@
 
 import { useState } from 'react';
 import { useApp } from '@/lib/store';
-import { epKey, LISTEN_QUEUE_CAP } from '@/lib/util';
+import { LISTEN_QUEUE_CAP, queuePlace, queueRowKey, syncPairOf } from '@/lib/util';
+import { pairKey } from '@/lib/queue-sync';
+import { loadQueueRows } from '@/lib/queue-sync-run';
+import { useQueueSyncState } from '@/lib/use-nostr-sync';
 import { fmtDuration } from '@/lib/format';
+import type { QueueItem } from '@/lib/types';
 import { PodcastCover } from '../podcast-cover';
 import { PlayedMark } from './played-mark';
 
@@ -28,6 +32,7 @@ export function QueueList() {
   const removeFromQueue = useApp((s) => s.removeFromQueue);
   const moveQueueItem = useApp((s) => s.moveQueueItem);
   const clearQueue = useApp((s) => s.clearQueue);
+  const { state, status } = useQueueSyncState(useApp((s) => s.identity?.npub));
   const [confirmClear, setConfirmClear] = useState(false);
 
   // No empty state, deliberately: the panel does not render at all when the
@@ -37,14 +42,16 @@ export function QueueList() {
   // nothing at all, on either of the two surfaces this mounts on.
   if (!queue.length) return null;
 
-  const currentKey = current ? epKey(current.episode) : null;
+  // Only while the queue is synced: else every row is on this device only.
+  const staysHere = (item: QueueItem) => { const p = syncPairOf(item); return state !== 'off' && (!p || status.unknown.has(pairKey(p))); };
+  const playingAt = current ? queuePlace(queue, current.episode, current.podcast) : -1;
 
   return (
     // No top rule: `<ListenPage>`'s tab strip draws the line and the count.
     <div>
       <div className="flex items-center justify-between gap-2 mb-2">
         <p className="text-[11px] uppercase tracking-widest text-muted">
-          {queue.length} of {LISTEN_QUEUE_CAP} · in play order
+          {queue.length}{queue.length > LISTEN_QUEUE_CAP ? '' : ` of ${LISTEN_QUEUE_CAP}`} · in play order
         </p>
         {/* An inline two-press confirm, the same shape <DownloadsPage>'s DELETE
             ALL uses and for the same reasons: this is the one control here that
@@ -57,9 +64,9 @@ export function QueueList() {
           onClick={() => { if (confirmClear) { clearQueue(); setConfirmClear(false); } else setConfirmClear(true); }}
           onBlur={() => setConfirmClear(false)}
           className={`btn-mini ${confirmClear ? 'border-nostr/60 text-nostr' : ''}`}
-          aria-label={confirmClear ? 'Confirm clearing the queue' : 'Clear the queue'}
+          aria-label={!confirmClear ? 'Clear the queue' : state === 'off' ? 'Confirm clearing the queue' : 'Confirm clear on all devices: the queue'}
         >
-          {confirmClear ? 'REALLY CLEAR?' : 'CLEAR'}
+          {!confirmClear ? 'CLEAR' : state === 'off' ? 'REALLY CLEAR?' : 'CLEAR ON ALL DEVICES?'}
         </button>
       </div>
 
@@ -73,21 +80,47 @@ export function QueueList() {
         </p>
       )}
 
+      {queue.some(staysHere) && (
+        <p className="text-[11px] text-muted mb-2">“This device only”: your other devices may not find that show, so it is not synced.</p>
+      )}
+
       {/* Not height-capped: this has ONE mount, the /listen route, so the page
           scrolls — an inner 320px scroll box on a page of its own hid most of
           the queue on desktop. */}
       <ul className="space-y-1 text-sm sm:space-y-0.5">
         {queue.map((item, i) => {
-          const active = currentKey === epKey(item.episode);
+          const active = i === playingAt;
+          const pair = syncPairOf(item);
+          const stays = staysHere(item);
+          const { unresolved } = item.episode;
+          const loading = !!unresolved && !!pair && status.loading.has(pairKey(pair));
           return (
             // The ACTIVE tint is on the <li>, not the tap target: the controls
             // are siblings of that button, so a tint on it stopped short of them.
             // `-mx-2 pr-2` keeps the content where the button's `-mx-2` held it.
-            <li key={epKey(item.episode)} className={`flex items-center gap-1 -mx-2 pr-2 transition ${active ? 'bg-bolt/10' : ''}`}>
+            <li key={queueRowKey(item)} className={`flex items-center gap-1 -mx-2 pr-2 transition ${active ? 'bg-bolt/10' : ''}`}>
               {/* The row's tap target is a real <button> and the three controls
                   are its SIBLINGS — a button may not contain a button, and a
                   row whose only handler sits on the <li> cannot be reached from
                   a keyboard. */}
+              {unresolved ? (
+                // Another device queued it, and its feed did not answer here (or does not hold
+                // it). The row stays: only the listener takes an episode off the queue.
+                <div data-queue-unloaded={loading ? 'loading' : unresolved} className="flex-1 min-w-0 flex items-center gap-3 py-1.5 px-2 sm:py-2.5 text-muted">
+                  <span className="tabular-nums w-5 flex-shrink-0 text-right sm:w-7 sm:text-base">{i + 1}</span>
+                  <span className="w-9 h-9 sm:w-14 sm:h-14 border border-bone/20 flex-shrink-0" aria-hidden />
+                  <span className="min-w-0 flex-1">
+                    <span className="line-clamp-2 break-words leading-tight sm:font-display sm:text-base">{item.episode.title}</span>
+                    <span className="block text-xs sm:text-sm sm:mt-0.5" role="status">{loading ? 'Loading…' : unresolved === 'not-found' ? 'Not found.' : 'Could not load.'}</span>
+                    {item.podcast.title && <span className="block truncate text-xs sm:text-sm">{item.podcast.title}</span>}
+                  </span>
+                  {!loading && (
+                    <button type="button" onClick={() => void loadQueueRows(true)} className="btn-ghost text-[11px] py-1 px-2 min-h-6 flex-shrink-0" aria-label={`Retry loading episode ${i + 1}`}>
+                      RETRY
+                    </button>
+                  )}
+                </div>
+              ) : (
               <button
                 type="button"
                 onClick={() => {
@@ -137,6 +170,8 @@ export function QueueList() {
                     <span className="truncate">{item.podcast.title}</span>
                     <PlayedMark episode={item.episode} podcast={item.podcast} />
                   </span>
+                  {/* A line of its own: beside the show, a phone cut the show's name away. */}
+                  {stays && <span data-queue-here className="block text-xs text-muted">This device only</span>}
                 </span>
                 {item.episode.duration ? (
                   <span className="text-muted tabular-nums text-xs flex-shrink-0 sm:text-sm">
@@ -144,6 +179,7 @@ export function QueueList() {
                   </span>
                 ) : null}
               </button>
+              )}
 
               {/* Each is at least 24x24 (WCAG 2.5.8) by its own min-h/min-w —
                   the glyph and the padding alone do not get there, which is how
@@ -169,7 +205,7 @@ export function QueueList() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => removeFromQueue(epKey(item.episode))}
+                  onClick={() => removeFromQueue(item.episode, item.podcast)}
                   className="min-h-[24px] min-w-[24px] sm:min-h-[36px] sm:min-w-[36px] inline-flex items-center justify-center text-xs sm:text-base text-muted hover:text-bone transition"
                   aria-label={`Remove ${item.episode.title} from the queue`}
                 >

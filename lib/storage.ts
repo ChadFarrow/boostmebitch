@@ -14,9 +14,11 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 // `lib/util.ts` imports nothing at runtime (its one import line is type-only,
 // which is what lets the check scripts load it under plain Node), so taking a
 // value import from it here cannot close a cycle.
-import { capDismissed, EARLIER_CAP, FAV_NEW_CAP, packEarlierRow, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
+import { capDismissed, EARLIER_CAP, FAV_NEW_CAP, packEarlierRow, feedUrlKey, httpUrl, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
 import type { Heard, HeardHere } from './now-sync';
+import { readLog, type Change, type RelayWord } from './queue-sync';
+import type { Event as NostrEvent } from 'nostr-tools';
 // An import-free leaf (`check:stream` runs it under plain Node).
 import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
@@ -134,6 +136,11 @@ export interface WaitingSetting { at: number; was: string | null }
 export type WaitingSettings = Partial<Record<SyncedSettingsField, WaitingSetting>>;
 /** One version of the now-playing note (`storage.nowCopy`): the event, and what it says. */
 export interface NowCopy extends Heard { id: string; created_at: number }
+/** What waits for the relays in the synced queue (`storage.queueLog`). `turn`: the switch was
+ *  pressed on and no relay has that yet. `staleSince`: since when each read was an old copy. */
+export interface QueueLog { log: Change[]; turn: 'on' | null; staleSince: number | null }
+/** The newest queue event this device read or sent, whole, and its plaintext. */
+export interface QueueMark { event: NostrEvent; text: string | null }
 /** One version of the synced app settings: the event, and what it says (`storage.settingsCopy`). */
 export interface SettingsCopy { id: string; created_at: number; railPref?: RailPref; favPrivacy?: FavoritesPrivacy }
 
@@ -156,6 +163,10 @@ const KEYS = {
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
   nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). Removed at sign-out.
+  queueSyncPrefix: 'bmb:queue_sync', // + ':<npub>' — "Sync my queue" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, 'press' = on, but only a press on SYNC QUEUE asks the signer (Amber, or a signer that asks each time), absent = OFF, the default. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
+  queueLogPrefix: 'bmb:queue_log', // + ':<npub>' — QueueLog: the changes of Up Next made here that the relays have not shown back yet, and a press of the switch that no relay has yet. Alpha only, while the switch is on. NOT a cache: evicting it brings back what the person played or deleted, or loses what they added, so deliberately absent from EVICTABLE_PREFIXES.
+  queueMarkPrefix: 'bmb:queue_mark', // + ':<npub>' — QueueMark: the newest queue event (kind 32334) this device read or sent, whole, and what is in it. It is what tells an old copy on a relay from the newest one, so deliberately absent from EVICTABLE_PREFIXES.
+  queueRelays: 'bmb:queue_relays', // { [relay]: 'yes' | 'no' | 'once' } — each relay's last word on the queue's kind (`RelayWord`, lib/queue-sync.ts). Alpha only. One per DEVICE: it says nothing about a person. Losing it costs one refused event for each relay.
   heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Written on alpha only. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
@@ -170,7 +181,7 @@ const KEYS = {
   newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /music/for-you (/new in layout E, /favorites before it) (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
   earlierPrefix: 'bmb:earlier',        // + ':<npub>' — `{ rows, filled: { [feedId]: sec }, missed }`: EARLIER on /podcasts, the last 90 days of the followed shows (`EarlierRecord` in lib/types.ts). At most EARLIER_CAP rows of about 570 characters. A CACHE, so it is in EVICTABLE_PREFIXES: evicting it costs one fill (one request per 40 shows). Never read by a badge.
   newSeenPrefix: 'bmb:new_seen',      // + ':<npub>' — `{ episodes: epKey[], music: albumKey[] }`: the New rows this device has SHOWN — episodes on /podcasts, music on /music/for-you (one page, /new, in layout E) — so each tab's number counts only the rows that came after the last look (Chad, 2026-12-07: "When I click the new tab can the notification clear?"). The halves are the two RECORDS, not the two pages: since PR 3b For you also paints the new tracks of saved albums, which are bmb:newmarks rows, so their marks sit in `episodes` with Podcasts' (a mark lives with the record that stores its row). Each page writes only the rows it paints, while it is open, against EVERY stored key of each half (lib/tabs.ts `nextSeenRecord`), and only the keys of rows still stored (lib/tabs.ts `nextNewSeen`), so the two row caps bound it. Its own key, not a field of bmb:newmarks or bmb:newmusic: a pass read-modify-writes those, and a pass that started before the visit would write the marks away. A READ MARKER like those two, so deliberately absent from EVICTABLE_PREFIXES: evicting it puts the number back over rows the reader has already looked at.
-  listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`) and capped at LISTEN_QUEUE_CAP. No migration from any global key: there has never been one.
+  listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`); an ADD is refused at LISTEN_QUEUE_CAP, and nothing here cuts a longer queue. No migration from any global key: there has never been one.
   favoritesPrefix: 'bmb:favorites',
   favoriteEpisodesPrefix: 'bmb:favepisodes', // + ':<npub>' — favorited episodes, keyed by item guid
   favClearedPrefix: 'bmb:fav_cleared', // + ':<npub>' — '1' while this device is DELIBERATELY holding no favorites. The one thing that tells "the user unfavorited everything" from "the store has not hydrated yet", which are otherwise the same bytes: an empty store beside a baseline that claims ids. Set only by a removal that empties the list; cleared by any add and by the publish that carries the removal.
@@ -2052,6 +2063,55 @@ export const storage = {
     set: (npub: string, copy: NowCopy): boolean => safeSet(`${KEYS.nowCopyPrefix}:${npub}`, JSON.stringify(copy)),
     clear: (npub: string) => safeRemove(`${KEYS.nowCopyPrefix}:${npub}`),
   },
+  /** "Sync my queue" (alpha only; lib/nostr/queue-list.ts reads it). The raw value: see
+   *  `queueSyncPrefix`. Null = off. */
+  queueSync: {
+    get: (npub: string): string | null => safeGet(`${KEYS.queueSyncPrefix}:${npub}`),
+    /** Returns whether it reached disk. Null turns it off. */
+    set: (npub: string, v: string | null): boolean => {
+      const key = `${KEYS.queueSyncPrefix}:${npub}`;
+      const landed = v === null ? (safeRemove(key), true) : safeSet(key, v);
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** What this device changed in Up Next that the relays have not shown back yet. */
+  queueLog: {
+    get: (npub: string): QueueLog => {
+      try {
+        const v = JSON.parse(safeGet(`${KEYS.queueLogPrefix}:${npub}`) ?? 'null') as Partial<QueueLog> | null;
+        return {
+          log: readLog(v?.log),
+          turn: v?.turn === 'on' ? 'on' : null,
+          staleSince: typeof v?.staleSince === 'number' ? v.staleSince : null,
+        };
+      } catch { return { log: [], turn: null, staleSince: null }; }
+    },
+    set: (npub: string, v: QueueLog): boolean => safeSet(`${KEYS.queueLogPrefix}:${npub}`, JSON.stringify(v)),
+    clear: (npub: string) => safeRemove(`${KEYS.queueLogPrefix}:${npub}`),
+  },
+  /** The newest queue event this device knows, and its plaintext (null: it did not open). */
+  queueMark: {
+    get: (npub: string): QueueMark | null => {
+      try {
+        const v = JSON.parse(safeGet(`${KEYS.queueMarkPrefix}:${npub}`) ?? 'null') as QueueMark | null;
+        const e = v?.event;
+        return e && typeof e.id === 'string' && typeof e.sig === 'string' && typeof e.created_at === 'number' && Array.isArray(e.tags)
+          ? { event: e, text: typeof v.text === 'string' ? v.text : null } : null;
+      } catch { return null; }
+    },
+    set: (npub: string, v: QueueMark): boolean => safeSet(`${KEYS.queueMarkPrefix}:${npub}`, JSON.stringify(v)),
+  },
+  /** What each relay said to the last queue event it was offered. */
+  queueRelays: {
+    get: (): Record<string, RelayWord> => {
+      try {
+        const v = JSON.parse(safeGet(KEYS.queueRelays) ?? 'null') as unknown;
+        return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, RelayWord>) : {};
+      } catch { return {}; }
+    },
+    set: (v: Record<string, RelayWord>): boolean => safeSet(KEYS.queueRelays, JSON.stringify(v)),
+  },
   /** What somebody last listened to on this device (`HeardHere`). */
   heard: {
     get: (): HeardHere | null => {
@@ -2813,11 +2873,17 @@ export const storage = {
    * `bmb:feed:*` to fit. That is the correct precedence — a cache never
    * displaces a setting — and it is why the cap in `lib/util.ts` matters.
    *
+   * **The cap is on ADDS, never here.** Two devices that join their queues
+   * ("Sync my queue") can hold more than 50 together, and a cut at 50 in this
+   * read or write deleted the rest without a word.
+   *
    * The read REFUSES a row with no audio or no show. An older schema or a
    * hand-edited value would otherwise put a dead track in the player, which
    * reports as playing and is silent — the same refusal `isPlayableRow` makes
    * one level up, kept here as well because this is the one input that does not
-   * come from the app.
+   * come from the app. One row without audio stays: an item another device queued
+   * that this one could not load yet (`unresolved`, with both its guids). It is
+   * shown as "could not load", and no walk of the queue plays it.
    */
   listenQueue: {
     get: (npub: string | null | undefined): QueueItem[] => {
@@ -2827,8 +2893,8 @@ export const storage = {
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed)) return [];
         return (parsed as QueueItem[])
-          .filter((i) => !!i?.episode?.enclosureUrl && typeof i?.podcast?.id === 'number')
-          .slice(0, LISTEN_QUEUE_CAP)
+          .filter((i) => typeof i?.podcast?.id === 'number'
+            && (!!i.episode?.enclosureUrl || (!!i.episode?.unresolved && !!i.episode.guid && !!i.episode.podcastGuid)))
           // A copy from disk names no payee: `<Player>` asks the feed on play.
           .map(withoutStoredValue);
       } catch {
@@ -2842,7 +2908,7 @@ export const storage = {
     set: (npub: string | null | undefined, v: QueueItem[]): boolean =>
       safeSet(
         identityKey(KEYS.listenQueuePrefix, npub),
-        JSON.stringify(v.slice(0, LISTEN_QUEUE_CAP)),
+        JSON.stringify(v),
       ),
     /**
      * Emptying a bucket is a REMOVAL, not a write of `[]`.
