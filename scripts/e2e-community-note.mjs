@@ -144,8 +144,9 @@ process.on('SIGINT', () => process.exit(130));
 process.on('SIGTERM', () => process.exit(143));
 const buddyLog = buddyDir ? join(buddyDir, 'e2e-buddy-server.log') : null;
 if (buddyDir) {
-  const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: REPO, encoding: 'utf8' })
-    .split('\0')
+  // A copy of `npm run e2e` is no git checkout: the runner wrote down what is in it.
+  const listed = join(REPO, '.e2e-files');
+  const files = (existsSync(listed) ? JSON.parse(readFileSync(listed, 'utf8')) : execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: REPO, encoding: 'utf8' }).split('\0'))
     .filter((f) => f && !/(^|\/)\.env/.test(f) && !f.startsWith('.next/') && !f.startsWith('node_modules/') && existsSync(join(REPO, f)));
   for (const f of files) {
     mkdirSync(dirname(join(buddyDir, f)), { recursive: true });
