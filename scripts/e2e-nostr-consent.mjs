@@ -753,7 +753,7 @@ const PARTS = {
     await go('/?podcast=e2e-show&episode=e2e-episode');
     const BOOST = `document.querySelector('button[aria-label="Boost this episode"]')`;
     const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
-    const SEND = buttonWith('/^send \\d+ sats?$/i', DIALOG);
+    const SEND = buttonWith('/^send [\\d,]+ sats?$/i', DIALOG);
     t.ok('the episode opens', await waitFor(BOOST, 40000));
     const boostOnce = async () => {
       await click(BOOST);

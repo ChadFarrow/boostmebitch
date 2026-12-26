@@ -43,7 +43,7 @@
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
-import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const OFFLINE = process.argv.includes('--offline');
@@ -216,6 +216,8 @@ const { send, js, on } = page;
 const t = checker();
 const section = (s) => console.log(`\n${s}`);
 const pageErrors = [];
+/** The page on screen, so an error in a long run names the one it came from. */
+let at = '';
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64');
 const fulfillJson = (requestId, body, responseCode = 200) => send('Fetch.fulfillRequest', {
   requestId, responseCode,
@@ -224,8 +226,10 @@ const fulfillJson = (requestId, body, responseCode = 200) => send('Fetch.fulfill
 });
 
 on(async (m) => {
+  const url = m.method === 'Page.frameNavigated' && !m.params.frame.parentId ? m.params.frame.url : m.method === 'Page.navigatedWithinDocument' ? m.params.url : null;
+  if (url) at = url.replace(APP, '');
   if (m.method === 'Runtime.exceptionThrown') {
-    pageErrors.push((m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300));
+    pageErrors.push(`${at}: ${(m.params.exceptionDetails?.exception?.description ?? 'exception').slice(0, 300)}`);
     return;
   }
   if (m.method !== 'Fetch.requestPaused') return;
@@ -272,6 +276,9 @@ on(async (m) => {
 await send('Page.enable');
 await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+// The What's new note opens over a page 1.5 s after a load, holds its scroll and takes the
+// next Back, as it must (docs/ui.md). Four checks here measured a page under it.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
 // A NIP-07 extension that knows the account in `e2e:pk` and does nothing else:
 // every sign, encrypt and decrypt is refused, so no event can leave the page.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
@@ -342,7 +349,10 @@ const pressVisible = (re) => js(`(() => {
 const mainText = () => js(`document.querySelector('main')?.innerText ?? ''`);
 const BADGE = (href) => `document.querySelector('nav[aria-label="Main"] a[href="${href}"] .bg-bolt')`;
 const episodeRows = () => js(`document.querySelectorAll('#fav-new-list li').length`);
-const trackRows = () => js(`document.querySelectorAll('#fav-new-tracks li').length`);
+/** Following is ONE list since 2026-12-25: an album row's opener is not a track's. */
+const FOLLOWING_ROWS = `[...document.querySelectorAll('[data-following-group] li')]`;
+const IS_TRACK = `(li) => /new track/.test(li.textContent)`;
+const trackRows = () => js(`${FOLLOWING_ROWS}.filter(${IS_TRACK}).length`);
 const diskTitles = () => js(`(JSON.parse(localStorage.getItem('bmb:newmarks:guest') || '{}').rows || []).map((r) => r.title)`);
 const seenOnDisk = (who = 'guest') => js(`(() => { const v = JSON.parse(localStorage.getItem('bmb:new_seen:${who}') ?? 'null'); return v && [v.episodes.length, v.music.length]; })()`);
 
@@ -432,9 +442,7 @@ if (runs(3)) {
   await js(`${FOR_YOU}?.click(); true`);
   t.equal('For you clears the Music badge', await until(`location.pathname === '/music/for-you' && !${BADGE('/music')}`, 10000), true);
   t.equal('...and its mark in the switch', [await until(`!${FOR_YOU}?.querySelector('[data-new-mark]')`, 5000), await forYouName()], [true, 'Following']);
-  t.equal('...with its 2 rows still there', await until(`document.querySelectorAll('[data-new-music] li').length === 2`, 5000), true);
-  t.ok('CLEAR the albums', await pressVisible('/^CLEAR$/'));
-  t.equal('...no row left', await until(`document.querySelectorAll('[data-new-music] li').length === 0`, 5000), true);
+  t.equal('...with its 2 rows still there', await until(`document.querySelectorAll('[data-following-group] li').length === 2`, 5000), true);
   t.equal('...no badge came back on the way', await badges(), [null, null]);
   t.equal('...all of it with no reload', await js('window.__sameDocument === true'), true);
 
@@ -444,7 +452,7 @@ if (runs(3)) {
   await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
   await go('/music/for-you');
-  await until(`!!document.querySelector('[data-new-music] li')`, 20000);
+  await until(`!!document.querySelector('[data-following-group] li')`, 20000);
   t.equal('a fresh look at both pages clears both badges', await until(`!${BADGE('/podcasts')} && !${BADGE('/music')}`, 5000), true);
   await go('/listen');
   await wait(1500);
@@ -474,7 +482,7 @@ if (runs(3)) {
   await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
   await go('/music/for-you');
-  await until(`!!document.querySelector('[data-new-music] li')`, 20000);
+  await until(`!!document.querySelector('[data-following-group] li')`, 20000);
   t.equal('...both pages opened with the switch off mark their rows seen', await until(`(() => { const v = JSON.parse(localStorage.getItem('bmb:new_seen:guest') ?? 'null'); return !!v && v.episodes.length === 4 && v.music.length === 2; })()`, 5000), true);
   await js(`localStorage.removeItem('bmb:new_badge_off'), 1`);
   await go('/listen');
@@ -493,9 +501,10 @@ if (runs(3)) {
   t.equal('an artist followed on this device, 2 albums: Music says 2',
     await until(`${BADGE('/music')}?.textContent === '2'`, 10000), true);
   await go('/music/for-you');
-  t.equal('...For you lists them and clears the badge', await until(`${BADGE('/music')} === null && document.querySelectorAll('[data-new-music] li').length === 2`, 10000), true);
-  t.ok('Stop following the artist, on For you itself', await pressVisible(`/^Stop following ${PUB.title}$/`));
-  t.ok('...and the page says how to get one back', await until(`/Follow an artist with ♡ ARTIST/.test(document.querySelector('main')?.innerText ?? '')`, 5000));
+  t.equal('...For you lists them and clears the badge', await until(`${BADGE('/music')} === null && document.querySelectorAll('[data-following-group] li').length === 2`, 10000), true);
+  await js(`localStorage.setItem('bmb:artists:guest', '{}'), 1`);
+  await go('/music/for-you');
+  t.ok('...with no artist left, the page says how to follow one', await until(`/You follow no artists yet/.test(document.querySelector('main')?.innerText ?? '')`, 5000));
 
   // PR 3b (Chad, Telegram 368): a new track of a saved album is For you's, not
   // Podcasts'. One record and one check, split at paint time — so each page
@@ -512,12 +521,9 @@ if (runs(3)) {
   t.equal('Podcasts lists its 4 episodes and not the track', [await episodeRows(), /Track T/.test(await mainText())], [4, false]);
   t.equal('...clears its own badge; Music stays 3', await until(`!${BADGE('/podcasts')}`, 5000) && await badgeOf('/music'), '3');
   await go('/music/for-you');
-  await until(`!!document.querySelector('#fav-new-tracks li') && !!document.querySelector('[data-new-music] li')`, 20000);
-  t.equal('For you lists NEW TRACKS (1) above the 2 new albums', [
-    await trackRows(),
-    await js(`document.querySelectorAll('[data-new-music] li').length`),
-    await js(`!!(document.querySelector('#fav-new-tracks').compareDocumentPosition(document.querySelector('[data-new-music]')) & Node.DOCUMENT_POSITION_FOLLOWING)`),
-  ], [1, 2, true]);
+  await until(`${FOLLOWING_ROWS}.length === 3`, 20000);
+  t.equal('For you lists the new track and the 2 new albums in one list',
+    [await trackRows(), await js(`${FOLLOWING_ROWS}.length`)], [1, 3]);
   t.equal('...and clears the Music badge', await until(`!${BADGE('/music')}`, 5000), true);
   t.equal('...the track mark sits in the episodes half (4 + 1), the albums in the music half', await seenOnDisk(), [5, 2]);
   await go('/podcasts');
@@ -531,7 +537,7 @@ if (runs(3)) {
 
   await seed(GUEST_TRACK);
   await go('/music/for-you');
-  await until(`!!document.querySelector('#fav-new-tracks li')`, 20000);
+  await until(`${FOLLOWING_ROWS}.some(${IS_TRACK})`, 20000);
   t.equal('For you first: Music clears, Podcasts stays 4', await until(`!${BADGE('/music')}`, 5000) && await badges(), [null, '4']);
   await go('/podcasts');
   await until(`!!document.querySelector('#fav-new-list li')`, 20000);
@@ -540,10 +546,8 @@ if (runs(3)) {
   await wait(1500);
   t.equal('...and both stay clear on another page', await badges(), [null, null]);
   await go('/music/for-you');
-  await until(`!!document.querySelector('#fav-new-tracks li')`, 20000);
-  t.ok('CLEAR the new tracks on For you (its own CLEAR, by name)', await pressVisible('/^Clear new tracks$/'));
-  t.equal('...the track goes; the 2 albums and the 4 episodes stay', await until(`document.querySelectorAll('#fav-new-tracks li').length === 0`, 5000)
-    && [await js(`document.querySelectorAll('[data-new-music] li').length`), (await diskTitles()).length], [2, 4]);
+  await until(`${FOLLOWING_ROWS}.some(${IS_TRACK})`, 20000);
+  t.equal('For you has no CLEAR', await js(`[...document.querySelectorAll('main button')].some((b) => /^clear/i.test(b.textContent.trim()))`), false);
 
   await seed({ ...GUEST_TRACK, 'bmb:new_seen:guest': { episodes: [TRACK.guid], music: [] } });
   await go('/listen');
@@ -575,7 +579,7 @@ if (runs(3)) {
   t.equal('signed in as the other: its own 1 album, no episodes', await until(`${BADGE('/music')}?.textContent === '1'`, 15000) && await badges(), ['1', null]);
   // A look is per account, as the lists are.
   await go('/music/for-you');
-  t.equal('...For you opened as that account clears its badge', await until(`${BADGE('/music')} === null && document.querySelectorAll('[data-new-music] li').length === 1`, 15000), true);
+  t.equal('...For you opened as that account clears its badge', await until(`${BADGE('/music')} === null && document.querySelectorAll('[data-following-group] li').length === 1`, 15000), true);
   await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(BOB.npub)}); localStorage.setItem('e2e:pk', ${JSON.stringify(BOB.pk)}); return 1; })()`);
   await go('/listen');
   t.equal('...the first account still shows its own 3', await until(`${BADGE('/podcasts')}?.textContent === '3'`, 15000) && await badgeOf('/podcasts'), '3');
@@ -611,9 +615,9 @@ if (runs(4)) {
   t.equal('...and it lands on /podcasts', await until(`location.pathname === '/podcasts' && /^following\\.$/.test(document.querySelector('h1')?.textContent ?? '')`, 10000), true);
 
   await go('/music/for-you');
-  await until(`!!document.querySelector('[data-new-music] li')`, 15000);
+  await until(`!!document.querySelector('[data-following-group] li')`, 15000);
   const album = await js(`(() => {
-    const b = [...document.querySelectorAll('[data-new-music] li button')].find((x) => /Layout Album 2/.test(x.textContent));
+    const b = [...document.querySelectorAll('[data-following-group] li button:not([data-cover-play])')].find((x) => /Layout Album 2/.test(x.textContent));
     b?.click(); return !!b; })()`);
   t.ok('open Layout Album 2 from For you', album);
   t.equal('...its page offers the way back to Following', await until(`${backTo('/^← back to following$/')}?.textContent.trim()`, 15000), '← back to following');
@@ -621,14 +625,14 @@ if (runs(4)) {
   t.equal('...back on /music/for-you, with Following current in the Music switch',
     await until(`location.pathname === '/music/for-you' && document.querySelector('nav[aria-label="Music"] a[aria-current="page"]')?.textContent.trim() === 'Following'`, 10000), true);
 
-  // PR 3b: a TRACK opens from NEW TRACKS on For you and comes back there.
+  // PR 3b: a TRACK opens from the list on For you and comes back there.
   await seed(GUEST_TRACK);
   await go('/music/for-you');
-  await until(`!!document.querySelector('#fav-new-tracks li')`, 15000);
+  await until(`${FOLLOWING_ROWS}.some(${IS_TRACK})`, 15000);
   const track = await js(`(() => {
-    const b = [...document.querySelectorAll('#fav-new-tracks li button')].find((x) => /Track T/.test(x.textContent));
+    const b = [...document.querySelectorAll('[data-following-group] li button:not([data-cover-play])')].find((x) => /Track T/.test(x.textContent));
     b?.click(); return !!b; })()`);
-  t.ok('open Track T from NEW TRACKS on For you', track);
+  t.ok('open Track T from the list on For you', track);
   t.ok('...its page opens', await until(`location.pathname === '/music/view' && !!${backTo('/^← back to episodes$/i')}`, 15000));
   await js(`${backTo('/^← back to episodes$/i')}?.click()`);
   t.equal('...its album offers the way back to Following', await until(`${backTo('/^← back to following$/')}?.textContent.trim()`, 15000), '← back to following');
@@ -645,7 +649,9 @@ if (runs(5)) {
   await seed({});
   // Each page names its own way to fill it: following an artist puts nothing on
   // /podcasts (final review of layout B).
-  for (const [path, how] of [['/podcasts', /Favorite a show, and its new episodes show up here\./], ['/music/for-you', /Favorite an album, and its new tracks show up here\. Follow an artist with ♡ ARTIST, and its new albums do too\./]]) {
+  await go('/music/for-you');
+  t.ok('/music/for-you, signed out, nothing followed: how to follow an artist', await until(`/You follow no artists yet\\.[\\s\\S]*Open an album and press/.test(document.querySelector('main')?.innerText ?? '')`, 10000), (await mainText()).slice(0, 300));
+  for (const [path, how] of [['/podcasts', /Favorite a show, and its new episodes show up here\./]]) {
     await go(path);
     t.ok(`${path}, signed out, no favorites: it says so`, await until(`/Nothing to check yet\\./.test(document.body.innerText)`, 10000));
     t.ok('...with this page\'s own way to fill it', how.test(await mainText()), (await mainText()).slice(0, 300));
@@ -689,7 +695,7 @@ if (runs(5)) {
   await seed({ 'bmb:favorites:guest': favs([PUB]), 'bmb:newmusic:guest': { ...musicRecord([]), makers: [PUB.podcastGuid] } });
   await go('/music/for-you');
   await wait(1000);
-  t.ok('signed out, the only publisher is a playlist maker: For you says how to follow an artist', /Follow an artist with ♡ ARTIST/.test(await mainText()));
+  t.ok('signed out, the only publisher is a playlist maker: For you says how to follow an artist', /You follow no artists yet/.test(await mainText()));
 }
 
 // ---------------------------------------------------------------------------
@@ -721,7 +727,7 @@ if (runs(6)) {
   await wait(1500);
   // On these pages `main li` is the rows, and e2e:favorites counts them so.
   t.equal('the switches add nothing to the page\'s `main li` rows', await js(`document.querySelectorAll('nav[aria-label="Library"] li, nav[aria-label="Music"] li, nav[aria-label="Podcasts"] li').length`), 0);
-  t.equal('/favorites holds no new-episodes or new-music list', await js(`!!document.querySelector('#fav-new-list, [data-new-music]')`), false);
+  t.equal('/favorites holds no new-episodes or new-music list', await js(`!!document.querySelector('#fav-new-list, [data-following]')`), false);
   await go('/');
   await wait(2000);
   t.equal('Home has no ♫ Music playlists section and no BROWSE DEMU: both are in the Music tab',
@@ -820,7 +826,7 @@ if (runs(8)) {
     // PRECACHED.
     await send('Page.navigate', { url: `${OFFLINE_APP}/` });
     await until(`document.readyState === "complete" && !!document.querySelector('nav[aria-label="Main"] a')`, 30000);
-    const PRECACHED = ['/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view'];
+    const PRECACHED = ['/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view', '/music/for-you', '/music/artists', '/music/artist'];
     const kept = await until(`(async () => {
       await navigator.serviceWorker.ready;
       for (const n of await caches.keys()) {
@@ -874,6 +880,30 @@ if (runs(8)) {
       t.equal(`a direct load of ${path} offline opens its own page, with the ${nav} switch`,
         await until(`location.pathname === '${path}' && document.querySelector('nav[aria-label="${nav}"] a[aria-current="page"]')?.textContent?.trim() === '${want}'`, 15000), true);
     }
+    // Music › Following and the two artist pages (2026-12-25) draw what the
+    // device holds: the follow, the album found before, the artist's name.
+    const put = (o) => js(`(() => { const s = ${JSON.stringify(o)}; for (const k in s) localStorage.setItem(k, typeof s[k] === 'string' ? s[k] : JSON.stringify(s[k])); return 1; })()`);
+    await put({ 'bmb:artists:guest': FOLLOW_PUB, 'bmb:newmusic:guest': musicRecord([album(1)]) });
+    const mainHas = (re) => `${re}.test(document.querySelector('main')?.innerText ?? '')`;
+    await send('Page.navigate', { url: `${OFFLINE_APP}/music/for-you` });
+    t.equal('Following offline: the artist, the album, and that there is no connection',
+      await until(`location.pathname === '/music/for-you' && !!document.querySelector('[data-artist-strip="1"]')
+        && document.querySelectorAll('[data-following-group] li').length === 1 && ${mainHas('/No connection\\./')}`, 15000), true);
+    const born = await js('performance.timeOrigin');
+    await js(`document.querySelector('[data-artist-strip] li a')?.click(); true`);
+    // The router has no copy of that page here, so it loads the document at the
+    // bare path. (`/api/publisher` is still answered: the harness does that.)
+    t.equal('...a press on the artist opens THEIR page, by a page load',
+      await until(`location.pathname === '/music/artist' && location.search.startsWith('?feed=')
+        && document.querySelector('h1')?.textContent === ${JSON.stringify(PUB.title)}`, 15000) && await js('performance.timeOrigin') !== born, true);
+    await js(`[...document.querySelectorAll('a')].find((e) => /back to following/.test(e.textContent))?.click(); true`);
+    t.equal('...and back returns to Following', await until(`location.pathname === '/music/for-you' && !!document.querySelector('[data-artist-strip="1"]')`, 15000), true);
+    await send('Page.navigate', { url: `${OFFLINE_APP}/music/artists` });
+    t.equal('a direct load of the artists page offline lists the artist',
+      await until(`location.pathname === '/music/artists' && document.querySelectorAll('[data-artist-row]').length === 1`, 15000), true);
+    await send('Page.navigate', { url: `${OFFLINE_APP}/music/artist?feed=${encodeURIComponent(PUB.url)}` });
+    t.equal('a direct load of an artist offline names them, with FOLLOWING',
+      await until(`document.querySelector('h1')?.textContent === ${JSON.stringify(PUB.title)} && !!document.querySelector('[data-artist-follow-button]')`, 15000), true);
     // A Saved page's ALL link carries a query, so it never matches the
     // precached '/music/saved' exactly; the worker must serve that document,
     // not the home shell. The same for '/favorites?tab=' (code review of #852).
@@ -950,7 +980,7 @@ if (runs(9)) {
   t.equal('Podcasts: all 14 rows', await until(`document.querySelectorAll('#fav-new-list li').length === 14`, 20000), true);
   t.equal('...no SHOW MORE', await js(`[...document.querySelectorAll('button')].some((b) => /^SHOW MORE/.test(b.textContent.trim()))`), false);
   await go('/music/for-you');
-  t.equal('For you: all 14 rows', await until(`document.querySelectorAll('[data-new-music] li').length === 14`, 20000), true);
+  t.equal('For you: all 14 rows', await until(`document.querySelectorAll('[data-following-group] li').length === 14`, 20000), true);
   t.equal('...no SHOW MORE', await js(`[...document.querySelectorAll('button')].some((b) => /^SHOW MORE/.test(b.textContent.trim()))`), false);
 }
 
@@ -1025,6 +1055,21 @@ if (runs(10)) {
         [listId, n, n, n, 'Library', page, false]);
     }
   }
+
+  // Catches a Library page that React draws a second time (error #418): on a slow phone the
+  // downloads are read before React takes the server's markup over. Also the list of a medium
+  // that the server has no word for.
+  await send('Emulation.setCPUThrottlingRate', { rate: 6 });
+  const AUDIOBOOK = { ...showOf('A'), id: 4242, podcastGuid: guid('book', 1), title: 'Layout Audiobook', medium: 'audiobook' };
+  for (const path of ['/music/saved', '/podcasts/saved', '/podcasts/saved?list=downloaded', '/podcasts/saved?list=audiobook&split=feeds']) {
+    await seed({ ...SAVED, 'bmb:favorites:guest': { ...SAVED['bmb:favorites:guest'], ...favs([AUDIOBOOK]) } });
+    const before = pageErrors.length;
+    await go(path);
+    const drawn = await until(`!!document.querySelector('[data-saved-page]') && !/loading your favorites|Reading your downloads/.test(document.querySelector('[data-saved-page]').innerText)`, 20000);
+    await wait(500);
+    t.equal(`${path} on a slow phone: the page is drawn, and React keeps what the server drew`, [drawn, pageErrors.slice(before)], [true, []]);
+  }
+  await send('Emulation.setCPUThrottlingRate', { rate: 1 });
 
   // A long list draws every tile at phone width: the page shows one row of 4,
   // the list all of them. Twelve more albums than the library has.
@@ -1109,9 +1154,9 @@ if (runs(10)) {
   await js(`[...document.querySelectorAll('[data-saved-section="artists"] button')].find((b) => b.textContent.trim() === '+2')?.click(); true`);
   t.equal('...+2 shows the other two in place', await until(`document.querySelectorAll('[data-saved-section="artists"] li').length === 10`, 5000) && (await chips()).slice(-2),
     ['Layout Followed 09', 'Layout Followed 10']);
-  // Under the Music tab since the tab detail routes (DETAIL_PATHS, lib/tabs.ts).
-  t.equal('...a followed artist with no resolved feed opens by its guid, under Music', await js(`document.querySelector('[data-saved-section="artists"] a')?.getAttribute('href')`),
-    `/music/view?podcast=${encodeURIComponent(guid('lart', 1))}`);
+  // The artist's own page, by feed address (2026-12-25).
+  t.equal('...a followed artist opens the artist page, under Music', await js(`document.querySelector('[data-saved-section="artists"] a')?.getAttribute('href')`),
+    `/music/artist?feed=${encodeURIComponent(FOLLOW(1).feedUrl)}`);
 
   // Nothing saved.
   await seed({});

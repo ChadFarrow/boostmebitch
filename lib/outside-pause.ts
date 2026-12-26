@@ -13,6 +13,22 @@
 /** How long an unclear pause waits for the event that explains it. */
 export const PAUSE_SETTLE_MS = 1_500;
 
+/**
+ * The hide and the pause that iOS makes for it come together, in either order. For this long
+ * after the page heard of the hide, a paused <video> belongs to the hide.
+ */
+export const LEAVE_MS = 2_000;
+
+/**
+ * The app is on its way off the screen: `document.hidden` is true, and the page did not hear
+ * of it yet (`heardMs` null), or only just. A <video> that pauses then was paused by the hide,
+ * not by another app: read as "outside", the sound stopped when the listener left (issue
+ * #1047, 2026-12-25, twice in one log).
+ */
+export function leaving(hidden: boolean, heardMs: number | null): boolean {
+  return hidden && (heardMs === null || heardMs < LEAVE_MS);
+}
+
 /** This close to its end, an element that stops may only be ending: WebKit's engine stops
  *  first, and `ended` follows. */
 export const PAUSE_NEAR_END_SEC = 1;
@@ -43,8 +59,8 @@ export interface PauseSeen {
   readyState: number;
   /** Seconds to its end; Infinity or NaN when it has none. */
   leftSec: number;
-  /** A <video> that the phone pauses when the app leaves the screen, still on screen: the
-   *  hand-over to the <audio> may be on its way (`onHide` in <Player>). */
+  /** A <video> that the phone pauses when the app leaves the screen, on screen or just now
+   *  gone (`leaving`): `onHide` in <Player> has it, or will. */
   mayHandOver: boolean;
 }
 
