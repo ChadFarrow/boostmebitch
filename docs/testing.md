@@ -107,11 +107,12 @@ the run holds the lock, and when the run ends in any way (also by `kill -9`) it 
 server and database of the run, deletes their folders, and only then lets the lock go.
 
 **Podcast Index.** The tests that load a real show say so in the map (`needs: ['pi']`), and three of
-them run at a time. A machine that asks much gets 429 for a while, and so do the tests of the other
-agents on it (2026-12-26; the live sites, with the same key, did not). So the servers of a run keep its answers for 3 hours in `.e2e/pi/`, for 10 minutes
-what is live or recent, and ask one question at a time (`scripts/pi-cache.mjs`). After a 429 none of
-these tests starts for a minute, and the refused test runs again at the end, twice at most. Every
-other test gets a server without the key: when it is red, the report says that it needs the key.
+them run at a time. Cloudflare in front of Podcast Index refuses a machine that asks much (429,
+"retry after 121 s", 2026-12-26), so also the tests of the other agents on it. The servers of a run
+therefore keep its answers for 3 hours in `.e2e/pi/`, for 10 minutes what is live or recent, and ask
+one question at a time (`scripts/pi-cache.mjs`). After a 429 they ask nothing, and none of these
+tests starts, until the time in the refusal has passed. The refused test runs again at the end, twice
+at most. Every other test gets a server without the key: when it is red, the report says so.
 
 **Red before the runner.** These tests were red on `ui-batch` on their own when the runner was made
 (2026-12-26). They still run and still count as red, and the report marks them. The list is

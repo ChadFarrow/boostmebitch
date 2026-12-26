@@ -212,7 +212,10 @@ async function startChrome({
     // closeBrowser leave it (measured 2026-11-11). Other platforms ignore the name.
     // Chrome keeps only the LAST --disable-features, so a feature passed in `args`
     // would replace this one: add it to this list instead.
-    '--disable-features=MacAppCodeSignClone',
+    // HardwareMediaKeyHandling: without it a test that plays does not enter "Now Playing" of macOS,
+    // whose widgets then took 2 to 4 cores (2026-12-26), and Chad's media keys stay his own.
+    // `navigator.mediaSession` in the page works as before.
+    '--disable-features=MacAppCodeSignClone,HardwareMediaKeyHandling',
     // A Linux space has no mouse device, so Chrome says `hover: none` at a desktop size, and a
     // test of a hover was red there alone. This is the mouse; touch emulation still turns it off.
     ...(process.platform === 'linux' ? ['--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4'] : []),

@@ -26,12 +26,13 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CANNOT, COMMUNITY_PORT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { withPiCache } from './pi-cache.mjs';
+import { heldUntil, withPiCache } from './pi-cache.mjs';
 import { SENDING_ENV, testServerEnv } from './test-server.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(SELF), '..');
 const WORK = join(ROOT, '.e2e');
+const PI_KEPT = join(WORK, 'pi');
 const TIMES = join(homedir(), '.cache', 'boostmebitch-e2e-times.json');
 const MAC = process.platform === 'darwin';
 /** The one lock of the machine for heavy tests. Other repos' agents take the same file. */
@@ -57,8 +58,6 @@ const MAC_LOAD = 10;
  *  also for the other agents' tests. Their servers keep its answers (scripts/pi-cache.mjs). The other tests
  *  get a server without the key, so they ask nothing there. */
 const PI_TESTS = 3;
-/** After a 429 none of them starts for this long. */
-const PI_REST_MS = 60_000;
 const asksPi = (t) => (t.needs ?? []).includes('pi');
 const NO_KEY = { PODCAST_INDEX_KEY: '', PODCAST_INDEX_SECRET: '' };
 /** The Mac is Chad's until its keyboard and mouse were still for this long. */
@@ -317,7 +316,7 @@ class Run {
     this.tests = tests;
     this.results = [];
     this.peak = 0;
-    this.given = new Set(); this.piRest = 0; // until then no test that asks Podcast Index starts
+    this.given = new Set();
     this.empty = { load: 0, memory: 0 }; // how long a free place stayed empty for it
     this.builds = {};
   }
@@ -420,7 +419,7 @@ class Run {
   async server(name, port, extra = {}) {
     const { cwd, env } = this.builds[name]; const dev = PROFILES[name].dev;
     const log = join(this.dir, `server-${port}-${randomBytes(2).toString('hex')}.log`);
-    const child = this.start(process.execPath, ['node_modules/next/dist/bin/next', dev ? 'dev' : 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd, log, env: withPiCache(testServerEnv({ ...process.env, NODE_ENV: dev ? 'development' : 'production', ...env, ...extra }), join(WORK, 'pi')) });
+    const child = this.start(process.execPath, ['node_modules/next/dist/bin/next', dev ? 'dev' : 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd, log, env: withPiCache(testServerEnv({ ...process.env, NODE_ENV: dev ? 'development' : 'production', ...env, ...extra }), PI_KEPT) });
     child.log = log; child.port = port;
     let over = false; child.ended.then(() => { over = true; });
     for (let i = 0; i < 300; i++) {
@@ -525,7 +524,6 @@ class Run {
       else if (end.code !== 0) why = lastWords(readFileSync(log, 'utf8')) || `exit ${end.code ?? end.sig}`;
       if (why && readFileSync(log, 'utf8').includes('no more processes or threads')) why += '  [no more processes or threads on this machine]';
       const said = server ? readFileSync(server.log).subarray(from).toString() : '';
-      if (/PI 429/.test(said)) this.piRest = Date.now() + PI_REST_MS; // also when the test is green
       if (why && server) {
         writeFileSync(log, `${readFileSync(log, 'utf8')}\n--- the app server, during this test ---\n${said}`);
         // Podcast Index had enough of this key for a moment, so the test saw an app with no data.
@@ -573,7 +571,7 @@ class Run {
         // While another run waits, nothing starts that would end long after its turn.
         const room = this.turn() + MIN;
         const askers = [...this.running.keys()].filter(asksPi).length;
-        const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (!asksPi(t) || (askers < PI_TESTS && Date.now() >= this.piRest)) && (!busy.size || (this.long(t) <= room && this.roomFor(t))));
+        const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (!asksPi(t) || (askers < PI_TESTS && Date.now() >= heldUntil(PI_KEPT))) && (!busy.size || (this.long(t) <= room && this.roomFor(t))));
         if (i >= 0) {
           const [t] = queue.splice(i, 1); if (t.lane) lanes.add(t.lane);
           this.running.set(t, 0);

@@ -169,8 +169,11 @@ async function playRow(title, guid) {
   })()`);
   return clicked && until(`(document.querySelector('audio')?.currentSrc ?? '').includes('t=${guid}')`, 10000);
 }
-/** Opens `feed` the way a listener does: the search box, then its result row. */
+/** Opens `feed` the way a listener does: back to the section (a show's page has no search box), the
+ *  search box, then its result row. All in the app, so the player plays on. */
 async function openBySearch(feed, query, firstRow) {
+  await js(`[...document.querySelectorAll('main button, main a')].find((el) => /^← BACK TO/.test(el.textContent.trim()))?.click()`);
+  await until(`!!${INPUT}`, 15000);
   await js(`(() => { const i = ${INPUT}; i.focus(); i.select(); return 1; })()`);
   await send('Input.insertText', { text: query });
   const listed = await until(`[...document.querySelectorAll('button, a')].some((el) => el.textContent.includes(${JSON.stringify(feed.title)}))`, 10000);

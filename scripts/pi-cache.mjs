@@ -4,8 +4,8 @@
 // WHY. About 80 browser tests load a real show, and they ask the same few questions. Podcast Index
 // answers a machine that asks much with 429 for a while, also the other agents' tests (2026-12-26). The
 // answers are real ones, up to 3 hours old; an older one serves only while Podcast Index refuses.
-// Refusals (429) and faults (5xx) are never kept, and after a 429 no server of the run asks anything for
-// 15 seconds. The question goes on as the app wrote it, with its headers; the key is in no file.
+// Refusals (429) and faults (5xx) are never kept, and after a 429 no server of the run asks anything until
+// the time that the refusal names has passed (2026-12-26: Cloudflare said 121 seconds). The question goes on as the app wrote it, with its headers; the key is in no file.
 //
 // It is ONE preload with the fence (scripts/no-public-relays.mjs), which it loads first: `next dev`
 // joins two `--import` options into one name and does not start. What is not kept goes through the fence.
@@ -14,14 +14,19 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'no
 import { join } from 'node:path';
 
 const MIN = 60_000;
-const HOLD_MS = 15_000;
+const HOLD_MS = 60_000; // when the refusal names no time
+const HOLD_MOST_MS = 5 * MIN;
 /** What changes by the minute (live shows, the newest episodes) is kept for a short time. */
 export const keepFor = (url) => (/\/(recent|episodes\/live|add|hub)\b/.test(new URL(url).pathname) ? 10 * MIN : 180 * MIN);
 
+/** Until then Podcast Index is asked nothing: a server of the run got a 429, and wrote this down. */
+export function heldUntil(dir) {
+  try { return Number(readFileSync(join(dir, 'refused'), 'utf8')) || 0; } catch { return 0; }
+}
+
 export function cachedFetch(realFetch, dir, now = Date.now) {
   mkdirSync(dir, { recursive: true });
-  const refused = join(dir, 'refused'); // its time: the last 429 that any server of the run got
-  const holds = () => { try { return now() - statSync(refused).mtimeMs < HOLD_MS; } catch { return false; } };
+  const holds = () => now() < heldUntil(dir);
   let line = Promise.resolve();
   return async function fetch(input, init) {
     const url = String(input?.url ?? input);
@@ -41,7 +46,8 @@ export function cachedFetch(realFetch, dir, now = Date.now) {
       const res = await realFetch(input, init);
       if (res.status === 429) {
         const text = await res.text().catch(() => '');
-        writeFileSync(refused, JSON.stringify({ headers: [...res.headers].filter(([k]) => /retry|limit|server|cf-/i.test(k)), says: text.replace(/<style[\s\S]*?<\/style>|<[^>]*>|\s+/g, ' ').trim().slice(0, 400) }));
+        const s = Number(res.headers.get('retry-after'));
+        writeFileSync(join(dir, 'refused'), String(now() + (s > 0 ? Math.min(s * 1000, HOLD_MOST_MS) : HOLD_MS)));
         return kept(true) ?? new Response(text, { status: 429 });
       }
       if (res.status >= 500) return res;

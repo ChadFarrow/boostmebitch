@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANNOT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
 import { atOnce, macRoom, plan } from './browser-tests.mjs';
-import { cachedFetch, withPiCache } from './pi-cache.mjs';
+import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
 
@@ -136,7 +136,7 @@ ok('...and never above load 10 while Chad is at the Mac', !room(50, 10.1, 0.9, f
 // ── 6. What Podcast Index answered ──
 {
   const dir = mkdtempSync(join(tmpdir(), 'bmb-pi-')); const asked = []; let status = 200; let at = Date.now(); let open = 0; let most = 0;
-  const real = async (url, init) => { asked.push(`${init?.method ?? 'GET'} ${url} ${init?.body ?? ''}`); most = Math.max(most, ++open); await new Promise((r) => { setTimeout(r, 5); }); open--; return new Response(`{"n":${asked.length}}`, { status }); };
+  const real = async (url, init) => { asked.push(`${init?.method ?? 'GET'} ${url} ${init?.body ?? ''}`); most = Math.max(most, ++open); await new Promise((r) => { setTimeout(r, 5); }); open--; return new Response(`{"n":${asked.length}}`, { status, headers: status === 429 ? { 'retry-after': '121' } : {} }); };
   const get = cachedFetch(real, dir, () => at); const PI = 'https://api.podcastindex.org/api/1.0'; const n = async (...a) => (await (await get(...a)).json()).n;
   const headers = { Authorization: 'one' };
   ok('Podcast Index: the same question at the same time and later is asked once', String(await Promise.all([n(`${PI}/podcasts/byfeedid?id=1`, { headers }), n(`${PI}/podcasts/byfeedid?id=1`, { headers: { Authorization: 'two' } })])) === '1,1' && await n(`${PI}/podcasts/byfeedid?id=1`) === 1);
@@ -144,8 +144,10 @@ ok('...and never above load 10 while Chad is at the Mac', !room(50, 10.1, 0.9, f
   ok('...different ones go one at a time', asked.length === 4 && most === 1);
   ok('...another body is another question', await n(`${PI}/podcasts/batch/byguid`, { method: 'POST', body: '["a"]' }) === 5 && await n(`${PI}/podcasts/batch/byguid`, { method: 'POST', body: '["b"]' }) === 6);
   status = 429; const refused = [await get(`${PI}/search?q=x`), await get(`${PI}/search?q=y`)]; status = 200;
-  ok('...a 429 reaches the app, and for 15 s nothing more is asked', refused.every((r) => r.status === 429) && asked.length === 7);
-  at += 16_000;
+  ok('...a 429 reaches the app, and nothing more is asked', refused.every((r) => r.status === 429) && asked.length === 7);
+  at += 120_000; await get(`${PI}/search?q=x`);
+  ok('...for as long as the refusal said', asked.length === 7 && heldUntil(dir) > at);
+  at += 2000;
   ok('...and it is not kept', (await get(`${PI}/search?q=x`)).status === 200 && asked.length === 8);
   status = 400; await get(`${PI}/podcasts/byguid?guid=none`); status = 200;
   ok('...a miss (400) is an answer, and is kept with its status', (await get(`${PI}/podcasts/byguid?guid=none`)).status === 400);
