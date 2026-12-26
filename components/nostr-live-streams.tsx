@@ -33,7 +33,7 @@ const BoostModal = dynamic(
   { ssr: false },
 );
 import { BlockButton } from './block-button';
-import { LiveCard, LIVE_ACTION, LIVE_GRID, LIVE_PLAY } from './live-card';
+import { LiveCard, LiveTabCount, LIVE_ACTION, LIVE_GRID, LIVE_PLAY, LIVE_TAB, LIVE_TABS } from './live-card';
 import { CopyLinkButton } from './copy-link-button';
 import { fmtLiveTime } from '@/lib/format';
 import type { ProfileMetadata } from '@/lib/nostr/auth';
@@ -355,7 +355,7 @@ export function NostrLiveStreams() {
           Live on Nostr
         </h3>
         {/* One row, tab-selected — saves the vertical space of stacked sections. */}
-        <div className="inline-flex gap-1">
+        <div className={LIVE_TABS}>
           {tabs.map((t) => {
             const on = active.key === t.key;
             return (
@@ -364,11 +364,10 @@ export function NostrLiveStreams() {
                 type="button"
                 onClick={() => setFilter(t.key)}
                 aria-pressed={on}
-                className={`btn-ghost hit-44 !px-2.5 !py-1 text-xs ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
+                className={`${LIVE_TAB} ${on ? '!border-nostr text-nostr' : 'text-muted'}`}
               >
                 <span aria-hidden className="mr-1">{t.icon}</span>
-                {/* Full colour: see the RSS chips in live-page.tsx. */}
-                {t.label} <span>{t.items.length}</span>
+                {t.label}<LiveTabCount tab={t.key} count={t.items.length} of="stream" />
               </button>
             );
           })}

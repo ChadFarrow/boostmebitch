@@ -1,13 +1,15 @@
 'use client';
 import dynamic from 'next/dynamic';
 import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
-import { cloneElement, useEffect, useId, useState } from 'react';
+import { cloneElement, useEffect, useId, useRef, useState } from 'react';
 import { ActionsMenu } from './actions-menu';
+import { lookForLateFix, useAsPlaying } from '@/lib/late-fix';
 import { useApp } from '@/lib/store';
 import { backOr } from '@/lib/view-history';
 import { fmt, fmtDate, fmtDuration } from '@/lib/format';
 import { useSavedPosition } from '@/lib/resume-position';
-import { episodeContentsLabel, hasValueRecipients, httpUrl, payableValue, showShareUrl, stripHtml, targetWord, transcriptWord } from '@/lib/util';
+import { askVideoSound, muteNote } from './player/video-sound';
+import { episodeContentsLabel, episodeVideo, hasValueRecipients, httpUrl, soundBeside, payableValue, showShareUrl, stripHtml, targetWord, transcriptWord } from '@/lib/util';
 import { ValueSplitRows } from './value-split-rows';
 import { useItemValue } from '@/lib/use-item-value';
 import { useChapters } from '@/lib/chapters';
@@ -103,12 +105,18 @@ export function EpisodeDetailView() {
   const selected = useApp((s) => s.selectedEpisode);
   const podcast = useApp((s) => s.selectedPodcast);
   // A row opened from a playlist reaches this page with no payee.
-  const episode = useItemValue(selected, podcast);
+  const read = useItemValue(selected, podcast);
   const closeEpisode = useApp((s) => s.closeEpisode);
   const play = useApp((s) => s.play);
   const requestSeek = useApp((s) => s.requestSeek);
   const togglePlay = useApp((s) => s.togglePlay);
   const current = useApp((s) => s.current);
+  // The item in the player: its song windows and chapters file can be newer than this page's
+  // own copy, and BOOST and BOOST ALL here pay by them (docs/feeds.md, "A late correction").
+  const episode = useAsPlaying(read);
+  const inPlayer = !!current && !!episode && current.episode.id === episode.id;
+  useEffect(() => { if (inPlayer) void lookForLateFix(); }, [inPlayer]);
+  const lateFixLook = useApp((s) => (inPlayer ? s.lateFixLook : 0));
   const isPlaying = useApp((s) => s.isPlaying);
   // Read ONLY while this page's episode is the one playing — every use below is
   // gated on `isThisPlaying`, so an ungated selector re-rendered the whole view
@@ -141,7 +149,7 @@ export function EpisodeDetailView() {
   // Lifted here (not in child components) so the tab strip below knows which
   // sections have content. Both hooks no-op on an empty url. Above the early
   // return for stable hook order.
-  const { chapters, loading: chaptersLoading } = useChapters(episode?.chaptersUrl ?? '');
+  const { chapters, loading: chaptersLoading } = useChapters(episode?.chaptersUrl ?? '', lateFixLook);
   const { cues: transcriptCues, loading: transcriptLoading } = useTranscript(
     episode?.transcriptUrl ?? '',
     episode?.transcriptType,
@@ -150,8 +158,8 @@ export function EpisodeDetailView() {
   // know whether the section has content. Fetched here rather than passed in:
   // this view is showing a *chosen* episode, which is usually not the one
   // playing, so <Player>'s copy is for a different episode entirely. The
-  // endpoint is CDN-cached for an hour and shared with both boost modals, and
-  // the hook issues nothing at all for an episode with no windows.
+  // endpoint is CDN-cached and shared with both boost modals, and the hook
+  // issues nothing at all for an episode with no windows.
   const splits = useResolvedSplits(episode ?? undefined);
   // Callback ref for the show-notes container: injects Follow buttons after each
   // npub when signed in. No-op signed out.
@@ -162,6 +170,16 @@ export function EpisodeDetailView() {
   // Listener clips of this episode (alpha only: `useEpisodeClips` asks nothing while
   // NEXT_PUBLIC_CLIPS is off). A tab only when there is at least one.
   const clips = useEpisodeClips(episode, podcast);
+
+  // Before play: can this browser play the sound of its video? Said here only for an item with
+  // no audio file. One with an audio file starts with that, and the player says why.
+  const noSoundFiles = useApp((s) => s.noSoundFiles);
+  const goneFiles = useApp((s) => s.goneFiles);
+  const video = episode && episodeVideo(episode)?.source;
+  const muteWhy = video ? noSoundFiles.get(video) : undefined;
+  const asking = useRef(episode);
+  asking.current = episode;
+  useEffect(() => { if (video && asking.current) void askVideoSound(asking.current); }, [video]);
 
   // The ⋯ menu closes itself when the episode changes (`resetKey` below).
   useEffect(() => {
@@ -501,6 +519,9 @@ export function EpisodeDetailView() {
             ) : undefined}
           />
         </div>
+        {muteWhy && !soundBeside(episode, goneFiles) && (
+          <p className="text-xs text-muted" data-video-no-sound>{muteNote('mute', muteWhy, false).full}</p>
+        )}
 
         {/* Value split — a hairline disclosure row, not a stamp. The stamp was
             the one 10px bordered thing among 38px buttons, and it read as a

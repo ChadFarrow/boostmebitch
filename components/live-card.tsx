@@ -116,6 +116,30 @@ export function LiveCard({
 }
 
 /**
+ * The row of tabs, and one tab. On a phone a tab is narrower, so three of them with
+ * two-digit numbers in brackets fit one line at 390px; where they do not (320px), they
+ * wrap, and the 18px between the lines keeps the 44px touch targets apart.
+ */
+export const LIVE_TABS = 'inline-flex flex-wrap gap-x-1 gap-y-[18px]';
+export const LIVE_TAB = 'btn-ghost hit-44 !px-1.5 sm:!px-2.5 !py-1 text-xs';
+
+/**
+ * The number on a tab of either strip: "24/7 (26)". The brackets make it a count, because
+ * "📻 24/7 26" read as one number (Chad, 2026-12-22). A screen reader gets the words.
+ * Full colour, never faded: at 60% it measured 2.6:1 (UI review, 2026-12-08).
+ */
+export function LiveTabCount({ tab, count, of }: { tab: 'live' | 'radio' | 'upcoming'; count: number; of: 'show' | 'stream' }) {
+  const noun = tab === 'radio' ? 'station' : of;
+  const words = `${count} ${noun}${count === 1 ? '' : 's'}`;
+  return (
+    <>
+      <span aria-hidden>{` (${count})`}</span>
+      <span className="sr-only normal-case">, {words}</span>
+    </>
+  );
+}
+
+/**
  * The container both sections put their cards in.
  *
  * One class string rather than two, because "the two sections should look the
