@@ -46,7 +46,6 @@ import { newPool } from './pool';
 import { storage } from '../storage';
 import {
   bunkerKeysReady,
-  clearBunkerSession,
   clearPendingPairing,
   pendingClientSk,
   readBunkerClientSk,
@@ -73,6 +72,7 @@ import {
   signerPairLine,
   signerReplyLine,
   signerTimeoutLine,
+  type SignerEndWay,
   type SignerLogLine,
   type SignerPairVia,
 } from './signer-log';
@@ -91,6 +91,12 @@ let lastSignerLine = '';
 const signerLineTimes: number[] = [];
 let heldRepliesThisPage = 0;
 export function logSigner(line: SignerLogLine): void {
+  // The line this log is read for when a person was signed out: no bound applies.
+  if (line.code === 'signer.end') {
+    lastSignerLine = '';
+    try { logPlayback(line.code, line.fields); } catch { /* as below */ }
+    return;
+  }
   if (line.code === 'signer.reply_held') {
     const first = heldRepliesThisPage === 0;
     heldRepliesThisPage += 1;
@@ -1987,42 +1993,38 @@ export function startNostrConnect(
   return { uri, ready, abandon };
 }
 
+export type StoredBunker = { kind: 'live'; adapter: BunkerAdapter } | { kind: 'gone'; way: SignerEndWay } | { kind: 'locked' };
+
 /**
  * On page reload, rebuild the BunkerSigner from the persisted URI +
  * client secret. The signer's transport (NIP-04 DMs over a relay) is
  * stateless on the wire, so passing the same clientSk lets us resume
  * without a new auth round-trip.
  *
- * Returns null if there's nothing to restore. Throws if the persisted
- * URI was nostrconnect:// (we don't have the bunker pubkey to reconnect
- * to in that case — the bunker has to initiate). In practice users
+ * `gone`: the session can never work again, and `way` says what proved it
+ * (./session-end.ts). It DELETES NOTHING: the caller ends the session, and until
+ * then the next load can find the same proof. `locked`: the client key did not open
+ * on this load, which proves nothing. Throws when the signer or its relay fails.
+ *
+ * A nostrconnect:// URI is `badpointer`: we don't have the bunker pubkey to
+ * reconnect to in that case — the bunker has to initiate. In practice users
  * paste a bunker:// or get one from the GENERATE flow's resolved
  * BunkerPointer; we persist the bunker:// form below.
  */
-export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> {
+export async function restoreBunkerFromStorage(): Promise<StoredBunker> {
   const cached = storage.bunker.get();
-  if (!cached) return null;
-  // The client key is sealed (bunker-keys.ts). A read that FAILED throws, so
-  // the caller reports `unreachable` and keeps the session and its pointer; a
-  // key PROVEN absent means the pairing can never be used again.
+  if (!cached) return { kind: 'gone', way: 'nopointer' };
+  // The client key is sealed (bunker-keys.ts).
   const sk = await readBunkerClientSk();
-  if (sk.kind === 'error') throw new Error('The signer session saved on this device could not be read.');
-  if (sk.kind === 'absent') {
-    clearBunkerSession();
-    return null;
-  }
+  if (sk.kind === 'error') return { kind: 'locked' };
+  if (sk.kind === 'gone') return { kind: 'gone', way: sk.dead ? 'deadkey' : 'nokey' };
   let pointer: BunkerPointer | null = null;
   try {
     pointer = await parseBunkerInput(cached.uri);
   } catch {
     pointer = null;
   }
-  if (!pointer) {
-    // Likely a nostrconnect:// URI we couldn't restore; clear so the user
-    // can reconnect manually.
-    clearBunkerSession();
-    return null;
-  }
+  if (!pointer) return { kind: 'gone', way: 'badpointer' };
   const clientSk = hexToBytes(sk.sk);
   const bp = pointer;
   // ONE QUESTION, NOT TWO, when the record names the user's key (Chad,
@@ -2079,12 +2081,15 @@ export async function restoreBunkerFromStorage(): Promise<BunkerAdapter | null> 
     storage.bunker.set({ uri: cached.uri, pubkey: conn.pubkey });
   }
   return {
-    inner: conn.inner,
-    pool: conn.pool,
-    pubkey: conn.pubkey,
-    nostrApi: adaptToWindowNostr(conn.inner, conn.pubkey),
-    uri: cached.uri,
-    clientSkHex: sk.sk,
+    kind: 'live',
+    adapter: {
+      inner: conn.inner,
+      pool: conn.pool,
+      pubkey: conn.pubkey,
+      nostrApi: adaptToWindowNostr(conn.inner, conn.pubkey),
+      uri: cached.uri,
+      clientSkHex: sk.sk,
+    },
   };
 }
 

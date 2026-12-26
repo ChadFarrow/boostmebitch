@@ -41,7 +41,7 @@ import type { ReactNode } from 'react';
 import { useConfirm } from '../confirm-dialog';
 import { useSavingCheck } from './saving-dialog';
 import { forgetPendingSaves } from '@/lib/nostr/debounced-publish';
-import { clearAmberSigner, clearBunkerSigner, clearLocalSigner, emptyMuteState } from '@/lib/nostr';
+import { clearAmberSigner, clearBunkerSigner, clearLocalSigner, emptyMuteState, newSession } from '@/lib/nostr';
 import { sparkDisconnect } from '@/lib/v4v/spark';
 import { clearNwcUri, loadNwcUri } from '@/lib/v4v/nwc-state';
 import { useApp } from '@/lib/store';
@@ -109,6 +109,8 @@ export function useSignOut(): [(opts?: SignOutOptions) => Promise<void>, ReactNo
       });
       if (!ok || !sameAccount()) return;
     }
+    // A restore that still reads must not end, or sign for, the next session.
+    newSession();
     const identity = useApp.getState().identity;
     if (identity) {
       storage.walletBalance.clear(identity.npub);

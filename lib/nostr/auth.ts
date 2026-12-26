@@ -21,7 +21,8 @@ import {
   getActiveBunker,
   closeStaleBunkerTransport,
 } from './signer';
-import { clearKey, getKey, putKey } from './local-key-store';
+import { clearKey, onPageSeen, pageSeen, putKey, readKey } from './local-key-store';
+import { sessionNow, tellSessionEnd, type SessionEnd } from './session-end';
 import { clearBunkerSession, saveBunkerSession } from './bunker-keys';
 import {
   bunkerBusy,
@@ -39,11 +40,12 @@ import {
   setBunkerRestorePhase,
   startNostrConnect,
   type BunkerAdapter,
+  type StoredBunker,
 } from './bunker';
 import { restoreRefusal } from './nip46-errors';
 import { storage } from '../storage';
 import type { ProfileMetadata } from './profile-metadata';
-import { signerRestoreLine, type SignerVia } from './signer-log';
+import { signerEndLine, signerLocalLine, signerRestoreLine, type SignerEndWay, type SignerVia } from './signer-log';
 
 declare global {
   interface Window {
@@ -209,8 +211,12 @@ function finalizeBunkerLogin(adapter: BunkerAdapter): NostrIdentity {
  * collapsing the last two is what made a dropped network connection sign the
  * user out of Nostr *and* disconnect their wallet.
  *
- * `no-session` is a fact about storage: nothing was persisted, or the pointer
- * does not parse. `unreachable` is a fact about the transport: the pointer is
+ * `no-session` is a PROVEN fact about storage: no pointer, a pointer that does not
+ * parse, or a client key that is gone for good (`way`; ./session-end.ts). It ends
+ * the session, through `endSession`. `locked`: the client key did not open on this
+ * load (a phone that is locked, a slow disk), or the proof was found on a page that
+ * nobody sees. It keeps everything, as `unreachable` does, and the revive reads
+ * again when the person opens the app. `unreachable` is a fact about the transport: the pointer is
  * intact and the signer did not answer within `BUNKER_CONNECT_TIMEOUT_MS`.
  * A phone that suspends a WebSocket produces the second one every time, and
  * `abandonRestoredSession` — the only thing the old `false` could lead to —
@@ -222,7 +228,7 @@ function finalizeBunkerLogin(adapter: BunkerAdapter): NostrIdentity {
  * and Clave caps a user at five. Every network drop burned a slot.
  *
  * The two cannot be told apart downstream, which is why the discrimination is
- * here: `restoreBunkerFromStorage` returns `null` for the storage fact and
+ * here: `restoreBunkerFromStorage` returns `gone` for the storage fact and
  * THROWS for the transport one. That is safe to lean on because a stored
  * pointer is always `bunker://` (`bunkerUriForRestore`), and nostr-tools'
  * `parseBunkerInput` parses that form with a regex and no network — so an
@@ -239,7 +245,8 @@ function finalizeBunkerLogin(adapter: BunkerAdapter): NostrIdentity {
  */
 export type BunkerRestoreResult =
   | { kind: 'ok' }
-  | { kind: 'no-session' }
+  | { kind: 'no-session'; way: SignerEndWay }
+  | { kind: 'locked' }
   | { kind: 'unreachable' }
   /** The signer ANSWERED and the answer was no. `message` is its own words. */
   | { kind: 'refused'; message: string };
@@ -332,11 +339,25 @@ export function restoreBunkerSigner(via: SignerVia = 'app'): Promise<BunkerResto
 }
 
 async function runBunkerRestore(storedUri: string | null, via: SignerVia): Promise<BunkerRestoreResult> {
-  const startedAt = Date.now();
+  const startedIn = sessionNow();
+  let startedAt = 0;
   // A live link at the start means this restore, if it does anything, REBUILDS
   // one (`signer.reconnect`); none means it builds the first (`signer.connect`).
-  const hadLive = getActiveBunker() !== null;
-  const r = await runBunkerRestoreSteps(storedUri);
+  let hadLive = false;
+  let r: BunkerRestoreResult;
+  try {
+    startedAt = Date.now();
+    hadLive = getActiveBunker() !== null;
+    r = await runBunkerRestoreSteps(storedUri);
+  } catch (e) {
+    // A FAULT OF OURS IS NOT A FACT ABOUT THE SESSION. A throw from here signed the
+    // person out (<NostrAuth> caught it with its teardown). It is a restore that did
+    // not work: the banner says so and the ladder tries again.
+    console.warn('[bunker] the restore failed:', (e as Error)?.message ?? 'unknown');
+    logSigner(signerRestoreLine({ rebuilt: hadLive, via, kind: 'fault', ms: 0 }));
+    markBunkerStale();
+    return { kind: 'unreachable' };
+  }
   // ONE line per restore, in fixed words (`signerRestoreLine`), and none for the
   // two that say nothing: a live link that answered its ping (every healthy wake
   // and every boost's link check — the 150-line ring is shared with playback),
@@ -344,6 +365,10 @@ async function runBunkerRestore(storedUri: string | null, via: SignerVia): Promi
   // stays on screen; the line says only `refused`.
   if (!PONGS.has(r) && !(r.kind === 'no-session' && storedUri === null)) {
     logSigner(signerRestoreLine({ rebuilt: hadLive, via, kind: r.kind, ms: Date.now() - startedAt }));
+  }
+  // Only for the pointer it read: a pairing made meanwhile is another session.
+  if (r.kind === 'no-session' && storage.signer.get() === 'bunker' && (storage.bunker.get()?.uri ?? null) === storedUri) {
+    endSession({ via: 'bunker', way: r.way }, startedIn);
   }
   return r;
 }
@@ -374,9 +399,9 @@ async function runBunkerRestoreSteps(storedUri: string | null): Promise<BunkerRe
   // and a surface that renders it would flicker for no wait at all.
   if (storedUri !== null) setBunkerRestorePhase('connecting');
 
-  let adapter: BunkerAdapter | null;
+  let stored: StoredBunker;
   try {
-    adapter = await restoreBunkerFromStorage();
+    stored = await restoreBunkerFromStorage();
   } catch (e) {
     // The signer answered. The link works, the pairing does not — say so in the
     // signer's own words. It still marks the session stale, because that flag
@@ -409,10 +434,28 @@ async function runBunkerRestoreSteps(storedUri: string | null): Promise<BunkerRe
     markBunkerStale();
     return { kind: 'unreachable' };
   }
-  if (!adapter) return { kind: 'no-session' };
-  activateBunkerSigner(adapter);
+  if (stored.kind === 'locked' || (stored.kind === 'gone' && !pageSeen())) {
+    // Stale, so the account button and the menu say that nothing can be signed now.
+    markBunkerStale();
+    return { kind: 'locked' };
+  }
+  if (stored.kind === 'gone') return { kind: 'no-session', way: stored.way };
+  activateBunkerSigner(stored.adapter);
   clearBunkerStale();
   return { kind: 'ok' };
+}
+
+/**
+ * EVERY SIGN-OUT THAT NOBODY PRESSED COMES THROUGH HERE. Call it only with a proof
+ * (./session-end.ts says what counts). `startedIn` is the session that the proof is
+ * about (`sessionNow()` when the read began). One line in the bug report's log, in
+ * fixed words, says which way it was; <NostrAuth> tears the session down. False when
+ * nothing ended (`tellSessionEnd`).
+ */
+export function endSession(end: SessionEnd, startedIn: number = sessionNow()): boolean {
+  const ended = tellSessionEnd(end, startedIn);
+  if (ended) logSigner(signerEndLine(end));
+  return ended;
 }
 
 /**
@@ -615,12 +658,10 @@ export function startBunkerRevive(): () => void {
 async function maybeReviveBunker({ throttled }: { throttled: boolean }): Promise<void> {
   if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
   if (storage.signer.get() !== 'bunker') return;
-  // Nothing to revive, and nothing to build from. `runBunkerRestore` would
-  // answer `no-session` here, which is a fact about storage that a foreground
-  // return has no business reporting.
+  // No pointer is a session that can never work: `restoreBunkerSigner` ends it, and
+  // says so. A page load on a hidden page left that to this return (issue #1077).
   const uri = storage.bunker.get()?.uri ?? null;
-  if (!uri) return;
-  if (reviveRefusedFor === uri) return;
+  if (uri && reviveRefusedFor === uri) return;
   // Offline is known, not guessed: skip rather than spend a 90 s connect on a
   // radio that is down. `navigator.onLine === true` says nothing, so only the
   // explicit false is acted on.
@@ -750,7 +791,7 @@ export async function checkSignerLink(): Promise<SignerCheck> {
     return { kind: 'unreachable' };
   }
   if (r.kind === 'refused') return r;
-  if (r.kind === 'unreachable') return r;
+  if (r.kind === 'unreachable' || r.kind === 'locked') return { kind: 'unreachable' };
   return { kind: 'ok' };
 }
 
@@ -849,19 +890,16 @@ export async function loginWithNsec(input: string): Promise<NostrIdentity> {
   return loginWithLocalKey(nsecToHex(input));
 }
 
-/**
- * Reinstall the LocalSigner on page load. Async, unlike restoreAmberSigner —
- * the key has to come back out of IndexedDB and be decrypted. Modeled on the
- * bunker restore: signing calls that race ahead of it throw, but nothing signs
- * unprompted right after load.
- *
- * Returns false when no key is stored (or storage is unreadable), so the
- * caller can drop the signer-kind sentinel and show sign-in again.
- */
-export async function restoreLocalSigner(): Promise<boolean> {
+type LocalRead = { kind: 'value'; sk: string } | { kind: 'gone'; way: SignerEndWay } | { kind: 'wait' } | { kind: 'moved' };
+
+/** The key this app holds, for the account on this page. `gone` is proven. `moved`:
+ *  another tab signed out or in meanwhile, so the key says nothing about this page. */
+async function readLocalKey(npub: string): Promise<LocalRead> {
   try {
-    const skHex = await getKey();
-    if (!skHex) return false;
+    const r = await readKey();
+    if (storage.npub.get() !== npub || storage.signer.get() !== 'local') return { kind: 'moved' };
+    if (r.kind === 'error') return { kind: 'wait' };
+    if (r.kind !== 'value') return { kind: 'gone', way: r.kind === 'absent' ? 'nokey' : 'deadkey' };
     // The stored key must match the identity the rest of the app is about to
     // paint from `bmb:npub`. These CAN disagree: putKey swallows IndexedDB
     // failures, so signing in as B on a device that already held A's key can
@@ -870,20 +908,95 @@ export async function restoreLocalSigner(): Promise<boolean> {
     // header, favorites, mutes and wallet all say B — and the resulting
     // nip44 failures are swallowed by their callers, so nothing surfaces it.
     // Refusing here sends the user back through sign-in instead.
-    const stored = storage.npub.get();
-    if (stored) {
-      const pubkey = getPublicKey(hexToBytes(skHex));
-      if (nip19.npubEncode(pubkey) !== stored) return false;
+    if (nip19.npubEncode(getPublicKey(hexToBytes(r.value))) !== npub) {
+      return pageSeen() ? { kind: 'gone', way: 'otherkey' } : { kind: 'wait' };
     }
-    activateLocalSigner(skHex);
-    return true;
+    return { kind: 'value', sk: r.value };
   } catch {
-    return false;
+    return { kind: 'wait' };
   }
+}
+
+// "The key of this account has not opened on this page." The account button and the
+// menu say so: until it opens, nothing can be signed.
+let localKeyWaiting = false;
+const localWaitListeners = new Set<(waiting: boolean) => void>();
+function setLocalKeyWaiting(v: boolean): void {
+  if (localKeyWaiting === v) return;
+  localKeyWaiting = v;
+  for (const cb of [...localWaitListeners]) { try { cb(v); } catch { /* a listener's fault is its own */ } }
+}
+export function subscribeLocalKeyWait(cb: (waiting: boolean) => void): () => void {
+  localWaitListeners.add(cb);
+  cb(localKeyWaiting);
+  return () => { localWaitListeners.delete(cb); };
+}
+
+const LOCAL_RETRY_GAPS_MS = [2_000, 8_000, 20_000];
+let stopLocalRestore: (() => void) | null = null;
+
+/**
+ * Reinstall the LocalSigner on page load. Async, unlike restoreAmberSigner —
+ * the key has to come back out of IndexedDB and be decrypted. Modeled on the
+ * bunker restore: signing calls that race ahead of it throw, but nothing signs
+ * unprompted right after load.
+ *
+ * It ends the session only on a proof (`endSession`). A key that did not open
+ * (a locked phone, a slow disk, a page that nobody sees) keeps the session, and the
+ * read runs again: on a short ladder while the page is seen, and each time the
+ * person comes back to it. `onLate` runs when such a later read brought the key.
+ */
+export function startLocalRestore(npub: string, onLate: () => void): void {
+  stopLocalRestore?.();
+  const startedIn = sessionNow();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let step = 0;
+  let late = false;
+  let reading = false;
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    if (timer !== null) clearTimeout(timer);
+    offSeen();
+    setLocalKeyWaiting(false);
+    if (stopLocalRestore === stop) stopLocalRestore = null;
+  };
+  const read = async () => {
+    // Another session owns this page now: what was read is not about it, and its
+    // signer must not be replaced by this one.
+    if (sessionNow() !== startedIn) { stop(); return; }
+    if (reading || stopped) return;
+    reading = true;
+    const r = await readLocalKey(npub);
+    reading = false;
+    if (stopped) return;
+    if (sessionNow() !== startedIn || r.kind === 'moved') { stop(); return; }
+    if (r.kind === 'value') {
+      stop();
+      activateLocalSigner(r.sk);
+      if (late) { logSigner(signerLocalLine(true)); onLate(); }
+    } else if (r.kind === 'gone') {
+      // Nobody to end it (a route without <NostrAuth>): read again on the next return.
+      if (endSession({ via: 'local', way: r.way }, startedIn)) stop();
+    } else {
+      if (!late) logSigner(signerLocalLine(false));
+      late = true;
+      setLocalKeyWaiting(true);
+      if (pageSeen() && step < LOCAL_RETRY_GAPS_MS.length) timer = setTimeout(() => { void read(); }, LOCAL_RETRY_GAPS_MS[step++]);
+    }
+  };
+  const offSeen = onPageSeen(() => {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    step = 0;
+    void read();
+  });
+  stopLocalRestore = stop;
+  void read();
 }
 
 /** Drop the local polyfill and wipe the stored key. */
 export async function clearLocalSigner() {
+  stopLocalRestore?.();
   deactivateLocalSigner();
   await clearKey();
 }

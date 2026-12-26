@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, startTransition } from 'react';
+import { useEffect, useState, startTransition } from 'react';
 import { useSignOut } from './use-sign-out';
 import { nip19 } from 'nostr-tools';
 import {
@@ -9,7 +9,10 @@ import {
   restoreAmberSigner,
   restoreBunkerSigner,
   startBunkerRevive,
-  restoreLocalSigner,
+  startLocalRestore,
+  endSession,
+  newSession,
+  onSessionEnd,
   clearAmberSigner,
   clearBunkerSigner,
   deactivateLocalSigner,
@@ -28,6 +31,7 @@ import {
   hydrateMutes,
   startMutesReadRetry,
   emptyMuteState,
+  shortNpub,
   type NostrIdentity,
 } from '@/lib/nostr';
 import { hasSpark, sparkAvailable, sparkDisconnect, sparkInitFromMnemonic, sparkSeedIsActive } from '@/lib/v4v/spark';
@@ -35,7 +39,7 @@ import { hasNwc, saveNwcUri, clearNwcUri, nwcStateReady } from '@/lib/v4v/nwc-st
 import { isWeblnChosen } from '@/lib/v4v/webln';
 import { remoteStateOf, sparkSignInVerdict } from '@/lib/nostr/spark-backup-state';
 import { useApp } from '@/lib/store';
-import { storage } from '@/lib/storage';
+import { storage, type EndedSession } from '@/lib/storage';
 import { getErrorMessage } from '@/lib/util';
 import { cancelQueuedSummaries } from '@/lib/nostr/value-playback';
 // Direct import, not the barrel: lib/nostr/follows.ts is deliberately
@@ -44,6 +48,7 @@ import { resetFollows } from '@/lib/nostr/follows';
 import { deriveSparkFromLocalKey } from './provision-spark';
 import { AccountMenu } from './account-menu';
 import { SignInModal } from './sign-in-modal';
+import { SignedOutNotice } from './signed-out-notice';
 import { markNwcRestored } from '@/lib/v4v/nwc-state';
 
 /** The rows that another app saved. A favorite made while signed out does not take their mark off. */
@@ -81,6 +86,8 @@ export function NostrAuth() {
   const setWalletRestoring = useApp((s) => s.setWalletRestoring);
   const setWalletBackupWithheld = useApp((s) => s.setWalletBackupWithheld);
   const setSparkRetiredFor = useApp((s) => s.setSparkRetiredFor);
+  // The sign-in that this app ended by itself. Read after mount: the server cannot know it.
+  const [ended, setEnded] = useState<EndedSession | null>(null);
 
   async function loadProfile(id: NostrIdentity) {
     // Dedupe across remounts (StrictMode runs effects twice in dev; Fast
@@ -441,6 +448,36 @@ export function NostrAuth() {
     await Promise.allSettled([favoritesReady, mutesPromise, sparkPromise, settingsPromise, nwcPromise]);
   }
 
+  // THE ONE PLACE WHERE A SESSION ENDS WITH NO PRESS (lib/nostr/session-end.ts says
+  // what counts as proof). Before the restore effect below, so that it listens when
+  // that one starts. The account's name is written down first: the teardown forgets
+  // it, and a blank sign-in would not say who was signed out, or why.
+  useEffect(() => {
+    setEnded(storage.sessionEnded.get());
+    return onSessionEnd(({ via }) => {
+      const id = useApp.getState().identity;
+      // Another tab signed out or in: that session is not this page's to end.
+      if (!id || via === 'other' || storage.npub.get() !== id.npub) return false;
+      const gone: EndedSession = {
+        npub: id.npub, name: id.profile?.display_name || id.profile?.name || shortNpub(id.npub, 6), via,
+      };
+      storage.sessionEnded.set(gone);
+      setEnded(gone);
+      // The extension signs as another account now, so this is a whole sign-out. It
+      // asks nothing: "Still saving" would sign this account's list with that other
+      // key (use-sign-out.tsx, "A TEARDOWN NOBODY PRESSED").
+      if (via === 'ext') void signout({ ask: false });
+      else abandonRestoredSession();
+      return true;
+    });
+    // `signout` and `abandonRestoredSession` read the store and disk, never a render.
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function forgetEnded() {
+    storage.sessionEnded.clear();
+    setEnded(null);
+  }
+
   useEffect(() => {
     // Fast-path: hydrate everything we have cached locally before any relay
     // round-trip so the page paints immediately on reload —
@@ -504,30 +541,25 @@ export function NostrAuth() {
     // If the user signed in with Amber, reinstall the AmberSigner polyfill on
     // window.nostr before any signing operation runs. Synchronous; no popup.
     const signerKindStored = storage.signer.get();
-    // Abandon ONLY the session this restore was actually for.
+    // A RESTORE ENDS ONLY THE SESSION IT WAS STARTED FOR.
     //
     // Both restores below are async, and a user can complete a whole sign-in
     // while one is still in flight — completeSignIn writes a fresh `bmb:npub`
-    // and a new identity. If the stale restore then resolves false, an
-    // unconditional abandonRestoredSession() wipes `bmb:npub`, `bmb:signer`,
-    // the identity, favorites and mutes belonging to the sign-in that JUST
-    // SUCCEEDED. Re-checking the sentinel makes the teardown a no-op once it's
-    // been superseded.
+    // and a new identity. A stale restore that then ended "the session" wiped
+    // `bmb:npub`, `bmb:signer`, the identity, favorites and mutes belonging to
+    // the sign-in that JUST SUCCEEDED. So each restore carries the number of its
+    // session (`sessionNow`, lib/nostr/session-end.ts), `completeSignIn` starts a
+    // new one, and an end for an older number does nothing.
     //
     // Found in production, and it only reproduces on an origin with a past:
     // page load must find a `bmb:npub` + `bmb:signer` to attempt a restore at
-    // all, and the restore must then FAIL — e.g. the IndexedDB key belongs to a
-    // different identity than the cached npub, which restoreLocalSigner
-    // deliberately refuses. On a clean origin the fast path returns before any
-    // of this, which is why local testing never saw it. Symptom was brutal to
-    // read: the header showed the right npub, Spark came up, favorites loaded,
-    // but no avatar and no synced settings ever arrived — because doLoadProfile
-    // bails on that same sentinel — and a reload landed you signed out.
-    const restoringFor = stored;
-    const abandonIfNotSuperseded = () => {
-      if (storage.npub.get() !== restoringFor) return; // a newer sign-in owns the session now
-      abandonRestoredSession();
-    };
+    // all, and the restore must then find the session dead — e.g. the IndexedDB
+    // key belongs to a different identity than the cached npub. On a clean origin
+    // the fast path returns before any of this, which is why local testing never
+    // saw it. Symptom was brutal to read: the header showed the right npub, Spark
+    // came up, favorites loaded, but no avatar and no synced settings ever
+    // arrived — because doLoadProfile bails on that same sentinel — and a reload
+    // landed you signed out.
     if (signerKindStored === 'amber') {
       restoreAmberSigner(pubkey);
     } else if (signerKindStored === 'bunker') {
@@ -535,8 +567,10 @@ export function NostrAuth() {
       // in the background; signing operations that race ahead of it will
       // throw, but nothing signs unprompted right after page load.
       //
-      // ONLY `no-session` may sign the user out, and the split is the whole
-      // point of `BunkerRestoreResult`. A remote signer on a phone — Clave,
+      // NOTHING HERE SIGNS ANYONE OUT, not the answer and not an error. Only a
+      // proven `no-session` ends the session, and `restoreBunkerSigner` tells the
+      // listener above itself, so that the revive and the Reconnect button end a
+      // dead session too. The split is the whole point of `BunkerRestoreResult`. A remote signer on a phone — Clave,
       // Amber-as-bunker, nsec.app's mobile mode — loses its relay socket
       // whenever the OS suspends it, so a failed reconnect is the ORDINARY
       // case, not evidence the pairing is gone. Treating it as the same fact
@@ -560,17 +594,22 @@ export function NostrAuth() {
       // dead — but it is the ONLY thing that can tell the user WHY, and
       // signing out here would replace that sentence with a blank sign-in
       // screen. <BunkerHealthBanner> renders the signer's own words instead.
-      restoreBunkerSigner().then((r) => {
-        if (r.kind === 'no-session') abandonIfNotSuperseded();
-      }).catch(abandonIfNotSuperseded);
+      //
+      // `locked` keeps them as well: the client key did not open on this load.
+      // iOS loads this page in the background on a locked phone, and one such
+      // load signed a person out for good (issue #1077). `startBunkerRevive`
+      // reads it again when they open the app.
+      void restoreBunkerSigner();
     } else if (signerKindStored === 'local') {
       // Async like the bunker path, not synchronous like Amber: the key has to
       // come back out of IndexedDB and be decrypted under the origin's
       // non-extractable wrap key. Identity still paints immediately from the
-      // cached npub below; only signing waits.
-      restoreLocalSigner().then((ok) => {
-        if (!ok) abandonIfNotSuperseded();
-      }).catch(abandonIfNotSuperseded);
+      // cached npub below; only signing waits. A key that opens LATER (the phone
+      // was locked) needs the profile load again: the wallet comes from that key.
+      startLocalRestore(stored, () => {
+        const now = useApp.getState().identity;
+        if (now?.npub === stored) void loadProfile(now);
+      });
     }
     const bare: NostrIdentity = { pubkey, npub: stored };
     const cachedProfile = storage.profile.get(pubkey);
@@ -700,11 +739,9 @@ export function NostrAuth() {
           if (!cancelled) completeSignIn(newId, 'extension');
         } catch {
           // If the second call fails (extension locked, denied), drop
-          // identity so the user can sign in fresh manually. Nobody pressed
-          // this, so it asks nothing: the extension holds another key now,
-          // and "Still saving" would sign this account's list with it
-          // (use-sign-out.tsx, "A TEARDOWN NOBODY PRESSED").
-          if (!cancelled) void signout({ ask: false });
+          // identity so the user can sign in fresh manually, and say why: the
+          // extension holds another key now (the listener above).
+          if (!cancelled) endSession({ via: 'ext', way: 'otherkey' });
         }
       } catch {
         // Extension may be locked or have transiently disconnected;
@@ -722,16 +759,17 @@ export function NostrAuth() {
   }, [identity]);
 
   /**
-   * A signer restore failed after identity already painted from the cached
-   * npub. Clearing only the `bmb:signer` sentinel isn't enough: the user looks
+   * A session was proven dead (the listener above) after identity already painted
+   * from the cached npub. Clearing only the `bmb:signer` sentinel isn't enough: the user looks
    * signed in while window.nostr is undefined, and the next thing that signs
    * dies with a generic error. Fall all the way back to signed out.
    *
    * Deliberately does NOT call clearLocalSigner(): a restore failure can be a
    * transient IndexedDB error, and wiping the wrap key would turn a bad reload
-   * into permanent key loss. Explicit sign-out is the only place that erases.
+   * into permanent key loss ("proven" is our reading of a browser, not a fact). Explicit sign-out is the only place that erases.
    */
   function abandonRestoredSession() {
+    newSession();
     const npub = storage.npub.get();
     // Wallet teardown is NOT optional here, and leaving it out was a real leak.
     // `bmb:nwc_uri` is a single global key and the Spark SDK is a module
@@ -787,6 +825,8 @@ export function NostrAuth() {
   // installed whichever polyfill it needs and persisted bmb:bunker /
   // amber state; we just propagate identity to the store and hydrate.
   function completeSignIn(id: NostrIdentity, kind: 'extension' | 'amber' | 'bunker' | 'local') {
+    newSession();
+    forgetEnded();
     // Switching to a different npub — disconnect the previous wallets so they
     // don't leak across identities. NWC's global URI is cleared here so the
     // new identity's own backup restores cleanly in loadProfile (!hasNwc()).
@@ -897,14 +937,18 @@ export function NostrAuth() {
     loadProfile(id);
   }
 
-  // Signed out: render only the modal. The visible "Sign in" trigger lives in
-  // <AuthControl> (the combined header login), which flips signInOpen in the
-  // store. Keeping the modal owned here preserves completeSignIn + all the
-  // identity-hydration effects above.
-  return modalOpen ? (
-    <SignInModal
-      onClose={() => setModalOpen(false)}
-      onSuccess={(id, kind) => completeSignIn(id, kind)}
-    />
-  ) : null;
+  // Signed out: the modal, and the notice after a sign-out that nobody pressed. The
+  // visible "Sign in" trigger lives in <AuthControl> (the combined header login),
+  // which flips signInOpen in the store. Keeping the modal owned here preserves
+  // completeSignIn + all the identity-hydration effects above.
+  if (modalOpen) {
+    return (
+      <SignInModal
+        ended={ended}
+        onClose={() => setModalOpen(false)}
+        onSuccess={(id, kind) => completeSignIn(id, kind)}
+      />
+    );
+  }
+  return ended && <SignedOutNotice ended={ended} onSignIn={() => setModalOpen(true)} onDismiss={forgetEnded} />;
 }

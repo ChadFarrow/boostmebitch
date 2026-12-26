@@ -3,7 +3,7 @@ import { CLIPS_ON } from '@/lib/clips-flag';
 import { useEffect, useRef, useState, useCallback, type ReactNode } from 'react';
 import { useMenuKeys } from '../use-menu-keys';
 import { usePathname, useRouter } from 'next/navigation';
-import { subscribeBunkerHealth, subscribeBunkerRestore, bunkerRefusal, restoreBunkerSigner, isKeyEphemeral, shortNpub, type NostrIdentity } from '@/lib/nostr';
+import { subscribeBunkerHealth, subscribeBunkerRestore, subscribeLocalKeyWait, bunkerRefusal, restoreBunkerSigner, isKeyEphemeral, shortNpub, type NostrIdentity } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
 import { getErrorMessage } from '@/lib/util';
@@ -40,11 +40,21 @@ import { ScrollCue, useScrollCue } from '../scroll-cue';
 // local key in memory only — the session works, a reload loses it. A soft
 // hint, mirroring the storage.nwcUri.isEphemeral() line in nwc-wallet.tsx,
 // rather than a banner demanding action: the Drive backup still exists, so the
-// recovery is just signing in again.
-function LocalKeyEphemeralBanner() {
-  if (storage.signer.get() !== 'local' || !isKeyEphemeral()) return null;
+// recovery is just signing in again. A FULL store does the same to every signer:
+// the sign-in is in memory only, and said nothing until it was gone.
+function EphemeralSignInBanner() {
+  const look = 'text-[11px] text-bolt/80 border border-bolt/40 bg-bolt/10 px-2 py-1.5 mb-3';
+  if (storage.signer.get() !== 'local' || !isKeyEphemeral()) {
+    if (!storage.npub.isEphemeral()) return null;
+    return (
+      <div className={look}>
+        This browser could not save your sign-in: its storage for this site is full or blocked.
+        You&apos;ll be signed out when you reload.
+      </div>
+    );
+  }
   return (
-    <div className="text-[11px] text-bolt/80 border border-bolt/40 bg-bolt/10 px-2 py-1.5 mb-3">
+    <div className={look}>
       Storage is restricted in this browser — you&apos;ll be signed out when you
       reload. {isNativeIos()
         ? 'Paste your nsec again to come back.'
@@ -89,8 +99,9 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
   // "Client not paired" want different next moves and only the reader can pick
   // between them.
   //
-  // `no-session` means the pointer is gone, and only a fresh sign-in brings it
-  // back.
+  // `locked` means this device did not open the key of the link, which says
+  // nothing about the signer: nobody asked it. `no-session` has no sentence here:
+  // it ends the session, and <SignedOutNotice> says so.
   async function reconnect() {
     setBusy(true); setErr(null);
     try {
@@ -104,8 +115,8 @@ function BunkerHealthBanner({ stale, restoring }: { stale: boolean; restoring: b
         // the first half produces. Telling someone to do what the app is about
         // to do teaches them the app does not.
         setErr('No answer from your signer. Open it — this reconnects on its own when you come back.');
-      } else if (r.kind === 'no-session') {
-        setErr('Reconnect failed. Try signing out and back in.');
+      } else if (r.kind === 'locked') {
+        setErr('This device did not open the key of your signer link. Unlock the device, then press Reconnect.');
       }
     } catch (e) {
       setErr(getErrorMessage(e, 'reconnect failed'));
@@ -372,6 +383,9 @@ export function AccountMenu({
   // the header for a socket the OS suspends whenever the user backgrounds the
   // app would be on screen more often than not.
   useEffect(() => subscribeBunkerHealth(setSignerStale), []);
+  // The same for a key this app holds that did not open yet (`startLocalRestore`).
+  const [keyWaiting, setKeyWaiting] = useState(false);
+  useEffect(() => subscribeLocalKeyWait(setKeyWaiting), []);
   useEffect(() => subscribeBunkerRestore((r) => setRestoring(r.restoring)), []);
 
   // Dismiss on click-outside / Escape so the menu doesn't trap focus.
@@ -469,7 +483,7 @@ export function AccountMenu({
           // accessible name of its own. It reads as part of the button's name
           // rather than as a `title`, because a hover tooltip is not reachable
           // on the phone this whole path exists for.
-          (signerStale ? ' — signer disconnected' : muteName)
+          (signerStale ? ' — signer disconnected' : keyWaiting ? ' — key not opened yet' : muteName)
         }
       >
         {/* THE MARKER IS AN OVERLAY, NEVER ITS OWN COLUMN. This row has no width
@@ -493,11 +507,11 @@ export function AccountMenu({
           )}
           {/* ONE dot for all of them, and it pulses for the signer alone: a dead link
               stops every signature, a shut mute list only shortens the list. */}
-          {(signerStale || muteName) && (
+          {(signerStale || keyWaiting || muteName) && (
             <span
               aria-hidden
               data-account-dot
-              className={`absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-nostr ${signerStale ? 'animate-bolt' : ''}`}
+              className={`absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-nostr ${signerStale || keyWaiting ? 'animate-bolt' : ''}`}
             />
           )}
         </span>
@@ -597,7 +611,12 @@ export function AccountMenu({
                   rather than restarting at zero. */}
               <BunkerRestoreNotice className="mb-3" />
               <BunkerHealthBanner stale={signerStale} restoring={restoring} />
-              <LocalKeyEphemeralBanner />
+              {keyWaiting && (
+                <div role="status" className="border border-nostr/40 bg-nostr/10 p-2 mb-3 text-[11px] text-bone leading-snug">
+                  This device did not open your key yet, so nothing can be signed. The app tries again by itself.
+                </div>
+              )}
+              <EphemeralSignInBanner />
               {/* Beside the mute list it is about. It renders null unless a private
                   half exists and stayed shut. */}
               <MutesSyncNotice />

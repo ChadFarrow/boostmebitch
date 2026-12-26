@@ -37,7 +37,11 @@ const check = (name, cond) => (cond ? ok(name) : fail(name));
 
 // ── the fake IndexedDB ──────────────────────────────────────────────────────
 function fakeIdb() {
-  const db = { records: new Map(), chain: Promise.resolve(), opts: { failOpen: false, failGet: false, failPut: false, slowGet: 0 } };
+  // `master`: the key WebKit wraps every stored CryptoKey under. On iOS it is in the
+  // Keychain, which a locked phone does not open. `locked: true` is that phone; `locked: n`
+  // is one that is locked for the next n reads of a key. `master: 2` is a phone whose
+  // master key is a new one (a restored phone), so the old records never open again.
+  const db = { records: new Map(), wrappedBy: new Map(), chain: Promise.resolve(), opts: { failOpen: false, failGet: false, failPut: false, slowGet: 0, locked: false, master: 1, emptyGets: 0 } };
   const later = (fn, ms = 0) => setTimeout(fn, ms);
   const clone = (v) => structuredClone(v);
   const api = {
@@ -62,16 +66,24 @@ function fakeIdb() {
             let seq = prev;
             let pending = 0;
             let aborted = false;
-            const settle = () => { if (--pending === 0 && !aborted) later(() => { finished(); tx.oncomplete?.(); }); };
+            const settle = () => { if (--pending === 0 && !aborted) later(() => { if (!pending && !aborted) { finished(); tx.oncomplete?.(); } }); };
+            // A transaction with no request completes by itself, as a real one does (a `put`
+            // that throws at once leaves one). Without this the next one waits for ever.
+            later(() => { if (!seqStarted) finished(); });
+            let seqStarted = false;
+            tx.abort = () => { if (aborted) return; aborted = true; finished(); later(() => tx.onabort?.()); };
             const request = (fn, ms = 0) => {
               const r = {};
-              pending++;
+              pending++; seqStarted = true;
               seq = seq.then(() => new Promise((done) => later(() => {
                 if (aborted) { done(); return; }
                 try { r.result = fn(); } catch (e) {
                   aborted = true; finished(); r.error = e; r.onerror?.(); tx.error = e; tx.onerror?.(); tx.onabort?.(); done(); return;
                 }
-                r.onsuccess?.();
+                // As real IndexedDB does: an exception in the handler aborts the transaction.
+                try { r.onsuccess?.(); } catch (e) {
+                  aborted = true; finished(); tx.error = e; tx.onabort?.(); done(); return;
+                }
                 settle();
                 done();
               }, ms)));
@@ -80,13 +92,24 @@ function fakeIdb() {
             tx.objectStore = () => ({
               get: (key) => request(() => {
                 if (db.opts.failGet) throw new Error('get');
-                return db.records.has(key) ? clone(db.records.get(key)) : undefined;
+                if (db.opts.emptyGets > 0) { db.opts.emptyGets--; return undefined; }
+                if (!db.records.has(key)) return undefined;
+                const v = db.records.get(key);
+                if (v instanceof CryptoKey) {
+                  // WebKit: a record it cannot deserialize reads as `null`, with no error.
+                  if (typeof db.opts.locked === 'number' && db.opts.locked > 0) { db.opts.locked--; return null; }
+                  if (db.opts.locked === true || db.wrappedBy.get(key) !== db.opts.master) return null;
+                }
+                return clone(v);
               }, db.opts.slowGet),
               put: (value, key) => {
                 if (mode !== 'readwrite') throw new Error('read-only transaction');
+                // WebKit: with no master key the clone of a CryptoKey fails, at once.
+                if (value instanceof CryptoKey && db.opts.locked === true) throw new DOMException('locked', 'DataCloneError');
                 return request(() => {
                   if (db.opts.failPut) throw new Error('put');
                   db.records.set(key, clone(value));
+                  if (value instanceof CryptoKey) db.wrappedBy.set(key, db.opts.master);
                 });
               },
               delete: (key) => {
@@ -343,6 +366,89 @@ console.log('\nthe id beside a sealed string');
   check('another wallet\'s string drops the connection and the stale string', sealedIdVerdict('value', false) === 'drop-stale');
   check('a browser that cannot seal drops an id with no string in memory (it points at nothing)', sealedIdVerdict('error', null, false) === 'drop');
   check('…but keeps one whose string this tab holds', sealedIdVerdict('value', true, false) === 'keep');
+}
+
+// ── 10. a phone that is locked: the key cannot be opened NOW, and is not gone ─
+// Issue #1077 (2026-12-26): iOS loaded the installed app in the background, the
+// sealed signer key read as gone, and the app signed the person out for good.
+console.log('\na locked phone (WebKit gives null for the wrap key)');
+{
+  const see = (visibilityState) => { globalThis.document = { visibilityState, addEventListener() {}, removeEventListener() {} }; };
+  const IDS = ['nwc-uri', 'bunker-sk', 'nc-sk'];
+  const f = fakeIdb();
+  globalThis.indexedDB = f.indexedDB;
+  const k = await loadStore();
+  await k.putKey(SK);
+  for (const id of IDS) await k.sealPut(id, `${id}-secret`);
+  const wrapBefore = f.state.records.get('wrap');
+
+  see('hidden');
+  f.state.opts.locked = true;
+  for (const id of IDS) check(`${id}: a locked read is an error, never "gone"`, (await k.sealRead(id)).kind === 'error');
+  check('the nsec: a locked read is an error, never "no key"', (await k.readKey?.())?.kind === 'error');
+  check('a save on a locked phone says it did not land', (await k.sealPut('bunker-sk', 'new')) === false);
+  see('visible');
+  check('...an error on a page that is seen too: the key did not open, so nothing is proven', (await k.sealRead('bunker-sk')).kind === 'error');
+  f.state.opts.locked = false;
+  for (const id of IDS) check(`${id}: unlocked, the same secret is back`, (await k.sealRead(id)).value === `${id}-secret`);
+  check('the nsec: unlocked, the same key is back', (await k.getKey()) === SK);
+  check('the wrap key on disk is the one from before', f.state.records.get('wrap') === wrapBefore);
+
+  // Locked for the reads, unlocked by the time of the write: the old code saw no
+  // key, wrote a new one over it, and every sealed secret was lost for good.
+  f.state.opts.locked = 2;
+  await k.sealPut('nc-sk', 'second');
+  f.state.opts.locked = false;
+  check('an unlock between the read and the save does not replace the wrap key', f.state.records.get('wrap') === wrapBefore);
+  check('...so the wallet string still opens', (await k.sealRead('nwc-uri')).value === 'nwc-uri-secret');
+  f.state.records.set('wrap', wrapBefore); // the checks below are about reads, also where this one failed
+
+  console.log('\nwhat counts as proof that a secret is gone');
+  f.state.records.delete('bunker-sk');
+  see('hidden');
+  check('a missing record on a page nobody sees is an error', (await k.sealRead('bunker-sk')).kind === 'error');
+  see('visible');
+  check('a missing record on a page that is seen, read twice, is absent', (await k.sealRead('bunker-sk')).kind === 'absent');
+  f.state.opts.emptyGets = 2; // one read (the wrap key and the record) that finds nothing
+  check('ONE read that finds nothing is not a proof: the second one answers', (await k.sealRead('nwc-uri')).value === 'nwc-uri-secret');
+  f.state.opts.emptyGets = 0;
+  let asked = 0;
+  globalThis.document = { get visibilityState() { return ++asked === 1 ? 'visible' : 'hidden'; }, addEventListener() {}, removeEventListener() {} };
+  check('a page that hides between the two reads proves nothing', (await k.sealRead('bunker-sk')).kind === 'error');
+
+  // A master key that is really another one (a phone restored from a backup).
+  f.state.opts.master = 2;
+  see('hidden');
+  check('a wrap key under a lost master key: an error while hidden', (await k.sealRead('nwc-uri')).kind === 'error');
+  see('visible');
+  check('...and unreadable (final) when seen: this browser opens a new key and not ours', (await k.sealRead('nwc-uri')).kind === 'unreadable');
+  check('...the nsec too', (await k.readKey?.())?.kind === 'unreadable');
+  check('no test key is left in the store', [...f.state.records.keys()].every((x) => ['wrap', 'nsec', ...IDS].includes(x)));
+  check('a new secret can be saved again', (await k.sealPut('bunker-sk', 'fresh')) === true && (await k.sealRead('bunker-sk')).value === 'fresh');
+  delete globalThis.document;
+}
+
+// ── 11. WHO MAY END A SESSION (lib/nostr/session-end.ts) ────────────────────
+// A restore can still read while the person signs out and in again, the SAME account
+// too. What it finds is about the old session, and must not end the new one.
+console.log('\nan old read never ends a newer session');
+{
+  const S = await import(pathToFileURL(join(process.cwd(), 'lib/nostr/session-end.ts')).href);
+  const end = { via: 'local', way: 'nokey' };
+  const heard = [];
+  const started = S.sessionNow();
+  check('nobody listens (a route without the sign-in): nothing ends', S.tellSessionEnd(end, started) === false);
+  const off = S.onSessionEnd((e) => { heard.push(e); return true; });
+  S.newSession();
+  check('a read that began before the sign-in ends nothing', S.tellSessionEnd(end, started) === false && heard.length === 0);
+  check('...and one that began in this session does', S.tellSessionEnd(end, S.sessionNow()) === true && heard.length === 1);
+  off();
+  S.onSessionEnd(() => false);
+  check('a listener that refuses (another tab changed the account): nothing ended, so no log line', S.tellSessionEnd(end, S.sessionNow()) === false);
+  for (const via of ['bunker', 'local', 'ext']) {
+    const text = S.sessionEndText(via, 'Maple');
+    check(`${via}: names the account and says what to do`, text.includes('signed out as Maple') && text.includes('Sign in again'));
+  }
 }
 
 console.log(failed ? `\n${failed} FAILED` : '\nall sealed-store checks passed');

@@ -55,7 +55,7 @@
 //      pings answer (each 30 s slice probes, and a pong keeps it waiting):
 //      `timeout ping=pong`, then `reply_late after=timeout`;
 //   7. a wake whose ping goes unanswered: `reconnect via=wake res=ok`;
-//   8. the audit: each code at least once, the first-of-page `reply_held` only,
+//   8. the audit: each code of a restore at least once, the first-of-page `reply_held` only,
 //      every signer line inside its closed word sets, and nothing in the whole
 //      ring that names a key, an npub, a relay or a signer's own words.
 
@@ -326,8 +326,11 @@ console.log('\n8. the signer lines in the ring');
 const all = await plog();
 const sl = all.filter((l) => / signer\./.test(l));
 console.log(sl.map((l) => `    ${l}`).join('\n'));
-// This run restores a session; the line of a NEW sign-in is e2e:bunkerrelays' to pin.
-for (const code of SIGNER_LOG_CODES.filter((c) => c !== 'signer.pair')) {
+// This run restores a session that works. Other tests pin the line of a NEW sign-in
+// (e2e:bunkerrelays), and of a key that did not open or a session that ended by itself
+// (e2e:lockedphone).
+const ELSEWHERE = ['signer.pair', 'signer.local', 'signer.end'];
+for (const code of SIGNER_LOG_CODES.filter((c) => !ELSEWHERE.includes(c))) {
   check(`${code} was written by the app`, sl.some((l) => codeOf(l) === code), true);
 }
 check('the restore wrote signer.connect via=app res=ok', sl.some((l) => / signer\.connect via=app res=ok ms=\d+$/.test(l)), true);

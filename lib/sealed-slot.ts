@@ -13,7 +13,9 @@
 // stored; `error` is a read that failed, and the value may well be there. A
 // caller that read `error` as "nothing stored" would sign a bunker user out or
 // drop their wallet because a disk was slow. `unreadable` (a record whose wrap
-// key is gone) reads back as `absent`: it can never be used again.
+// key is gone) reads back as `absent`: it can never be used again (`isDead` tells
+// the two apart, for the log). The store gives either answer only when it is
+// proven (`proven`, local-key-store.ts), so a caller may act on `absent`.
 //
 // A WRITE BEATS A LOAD THAT STARTED BEFORE IT. A sign-in that saves a new key
 // while the page-load read is still in flight must not have that read land
@@ -35,6 +37,8 @@ export interface SealedSlot {
   /** The value, when the last load or write left one in memory. */
   peek(): string | null;
   state(): SlotState;
+  /** The last load found a record that can never be opened again. */
+  isDead(): boolean;
   /** Read the record into memory. Joins a load in flight unless `force`. */
   load(force?: boolean): Promise<SlotState>;
   /** Hold `value` now and persist it. Resolves whether it reached disk. */
@@ -63,6 +67,7 @@ export function createSealedSlot(api: SealApi): SealedSlot {
   let st: SlotState = 'idle';
   let gen = 0;
   let ephemeral = false;
+  let dead = false;
   let inflight: Promise<SlotState> | null = null;
   const listeners = new Set<() => void>();
   const emit = () => { for (const cb of [...listeners]) { try { cb(); } catch { /* a listener's fault is its own */ } } };
@@ -77,6 +82,7 @@ export function createSealedSlot(api: SealApi): SealedSlot {
       // A write in this tab after the read started is newer than anything the
       // read can say.
       if (gen !== startedAt) return st;
+      dead = r.kind === 'unreadable';
       if (r.kind === 'value') { value = r.value; st = 'value'; }
       else if (r.kind === 'error') {
         // Keep a value this tab already holds; a failed re-read says nothing new.
@@ -139,6 +145,7 @@ export function createSealedSlot(api: SealApi): SealedSlot {
   return {
     peek: () => value,
     state: () => st,
+    isDead: () => dead,
     load,
     set,
     clear,
