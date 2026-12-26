@@ -203,7 +203,7 @@ async function listener(t) {
     await tab.until(`${AU}?.paused === true`, 5000, 50);
     await wait(1300); // the engine's next tick puts the balance on hold
   };
-  const tapRow = (k, tab = one) => tab.tap(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Held item ${k}(\\\\D|$)').test(x.textContent));
+  const tapRow = (k, tab = one) => tab.tap(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Held item ${k}(\\\\D|$)').test(x.innerText));
     return li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; })()`);
   const tapLive = () => one.tap(`[...document.querySelectorAll('button')].find((x) => /play/i.test(x.getAttribute('aria-label') ?? x.textContent) && /Held item 3/.test(x.closest('li, section, div.card, article')?.textContent ?? ''))`);
   /** Every unsent balance on the disk: one record per item and page (an older build has one key). */

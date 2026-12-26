@@ -95,7 +95,7 @@ async function world(section) {
         const s = k >= 10 ? ALBUM : SHOW;
         await d.open(`/?podcast=${s.podcastGuid}`);
         await until(`document.body.textContent.includes('Sync item ${k}')`, 20000); await wait(500);
-        await tap(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => /Sync item ${k}(\\D|$)/.test(x.textContent));
+        await tap(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => /Sync item ${k}(\\D|$)/.test(x.innerText));
           return li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; })()`);
         await until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.3; })()`, 15000);
         if (sec) await d.seek(sec);
