@@ -9,12 +9,13 @@ export type FavoritesSyncReason = PublishReason | 'private-withheld';
 export interface FavoritesSyncCount { removed?: number; total: number; named?: string[] }
 import { storage } from './storage';
 import { IS_ALPHA } from './beta';
+import { noteQueueChange, queueIsSynced } from './queue-log';
 import { resolvePublishRelays } from './nostr/relays';
 import { scheduleMuteSave, stopMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
 import { applyMuteEdits, editMutes } from './nostr/mute-state';
 import { mutedWordsOf } from './nostr/reply-spam';
 import {
-  addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
+  addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey, queuePlace,
   nextPlayableIndexBy, nextPlayableIndexRepeating,
   playingRowIndex, playingShowList, playsAsTracks, episodeIsGone, episodeSound, episodeVideo, mainFileIsVideo, soundAlternates, soundBeside, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
   withAlternatesIfAbsent, type ShowList,
@@ -289,7 +290,7 @@ interface AppState {
   /** Append, unless the row cannot be played, is already queued, is live, or
    *  the queue is full. Returns whether it was added. */
   enqueueEpisode: (episode: Episode, podcast: Podcast) => boolean;
-  removeFromQueue: (key: string) => void;
+  removeFromQueue: (episode: Episode, podcast?: Podcast | null) => void;
   moveQueueItem: (index: number, dir: -1 | 1) => void;
   clearQueue: () => void;
   /** Jump to a queued item. **Removes nothing** — see the drain rules on
@@ -342,6 +343,9 @@ interface AppState {
    * exists to say.
    */
   adoptListenQueue: (npub: string) => void;
+  /** The queue after a cycle of "Sync my queue" (lib/queue-sync-run.ts). Changes no sound:
+   *  what plays goes on, also when another device took it off the list. */
+  setSyncedQueue: (items: QueueItem[]) => void;
   /**
    * What `<Player>`'s `<audio onEnded>` asks FIRST, returning whether the
    * shuffle or the listen queue owned this ending. False changes nothing,
@@ -955,8 +959,7 @@ function dropBaselineIfWriteFailed(landed: boolean, npub: string | undefined, wh
  *  `epKey`. */
 function queueIndexOf(s: AppState): number {
   if (!s.current || !s.listenQueue.length) return -1;
-  const key = epKey(s.current.episode);
-  return s.listenQueue.findIndex((i) => epKey(i.episode) === key);
+  return queuePlace(s.listenQueue, s.current.episode, s.current.podcast);
 }
 
 /** A press on 📺 Video that changes nothing. */
@@ -1211,10 +1214,14 @@ function persistHistory(items: HistoryItem[]): boolean {
  * Write the queue through to disk, and do not drop `safeSet`'s answer.
  *
  * Same choke-point shape as `editAccountMutes` below, and the same reason: five
- * writers is five places to forget.
+ * writers is five places to forget. `s` is the state BEFORE the change: the two queues
+ * beside each other say what the listener did.
  */
-function persistQueue(identity: NostrIdentity | null, items: QueueItem[]): boolean {
-  const landed = storage.listenQueue.set(identity?.npub ?? null, items);
+function persistQueue(s: Pick<AppState, 'identity' | 'listenQueue'>, items: QueueItem[], moved?: QueueItem): boolean {
+  const npub = s.identity?.npub ?? null;
+  // "Sync my queue": what changed goes to the person's other devices (lib/queue-log.ts).
+  const logged = noteQueueChange(npub, s.listenQueue, items, moved);
+  const landed = storage.listenQueue.set(npub, items) && logged;
   if (!landed) {
     console.warn(
       '[queue] Up Next did not reach disk — it holds for this session only. '
@@ -1240,7 +1247,7 @@ function applyStep(
 ): boolean {
   if (!patch) return false;
   set(patch.listenQueue
-    ? { ...patch, listenQueueSaved: persistQueue(get().identity, patch.listenQueue) }
+    ? { ...patch, listenQueueSaved: persistQueue(get(), patch.listenQueue) }
     : patch);
   return !!patch.current;
 }
@@ -1505,14 +1512,13 @@ export const useApp = create<AppState>((set, get) => ({
     // all, and a live enclosure's relevance expires while it sits in a queue.
     if (episode.liveStatus) return false;
     if (s.listenQueue.length >= LISTEN_QUEUE_CAP) return false;
-    const key = epKey(episode);
-    if (s.listenQueue.some((i) => epKey(i.episode) === key)) return false;
+    if (queuePlace(s.listenQueue, episode, podcast) >= 0) return false;
 
     // `queueShowFor`, never the `podcast` we were handed — see its note. The
     // gate is HERE rather than in <QueueButton> because there are two enqueue
     // surfaces, and a rule applied at one of them is not applied.
     const next = [...s.listenQueue, { episode: trimForQueue(episode), podcast: queueShowFor(episode, podcast) }];
-    set({ listenQueue: next, listenQueueSaved: persistQueue(s.identity, next) });
+    set({ listenQueue: next, listenQueueSaved: persistQueue(s, next) });
     // **Adding while nothing plays SELECTS the queue's head, paused.** The
     // panel lives inside <FullscreenPlayer>, which does not mount without a
     // `current`, so without this the queue is invisible and has no way in. It
@@ -1522,11 +1528,12 @@ export const useApp = create<AppState>((set, get) => ({
     get().revealQueue();
     return true;
   },
-  removeFromQueue: (key) =>
+  removeFromQueue: (episode, podcast) =>
     set((s) => {
-      const next = s.listenQueue.filter((i) => epKey(i.episode) !== key);
-      if (next.length === s.listenQueue.length) return {};
-      return { listenQueue: next, listenQueueSaved: persistQueue(s.identity, next) };
+      const at = queuePlace(s.listenQueue, episode, podcast);
+      if (at < 0) return {};
+      const next = s.listenQueue.filter((_, i) => i !== at);
+      return { listenQueue: next, listenQueueSaved: persistQueue(s, next) };
     }),
   moveQueueItem: (index, dir) =>
     set((s) => {
@@ -1535,12 +1542,12 @@ export const useApp = create<AppState>((set, get) => ({
       if (to < 0 || to >= s.listenQueue.length) return {};
       const next = s.listenQueue.slice();
       [next[index], next[to]] = [next[to], next[index]];
-      return { listenQueue: next, listenQueueSaved: persistQueue(s.identity, next) };
+      return { listenQueue: next, listenQueueSaved: persistQueue(s, next, next[to]) };
     }),
   clearQueue: () =>
     set((s) => {
       if (!s.listenQueue.length) return {};
-      return { listenQueue: [], listenQueueSaved: persistQueue(s.identity, []) };
+      return { listenQueue: [], listenQueueSaved: persistQueue(s, []) };
     }),
   playFromQueue: (index) =>
     set((s) => {
@@ -1561,8 +1568,8 @@ export const useApp = create<AppState>((set, get) => ({
   revealQueue: () =>
     set((s) => {
       if (s.current || !s.listenQueue.length) return {};
-      const head = s.listenQueue[0];
-      if (!isPlayableRow(head.episode)) return {};
+      const head = s.listenQueue.find((i) => isPlayableRow(i.episode));
+      if (!head) return {};
       return {
         current: { episode: head.episode, podcast: head.podcast },
         // Revealed, not playing — but the press that starts it should land
@@ -1604,11 +1611,24 @@ export const useApp = create<AppState>((set, get) => ({
   // by whichever account signed in next — A's queue on B's first sign-in, on a
   // shared device. Cleared only once the account's copy LANDED, so a failed
   // write never loses the queue from both places.
+  //
+  // An account that has a queue of its own keeps that one alone, and the guest's stays
+  // where it is. With "Sync my queue" on, the two are joined, as any two devices are.
   adoptListenQueue: (npub) => set((s) => {
-    if (!s.listenQueue.length) return {};
-    const landed = storage.listenQueue.set(npub, s.listenQueue);
+    const own = storage.listenQueue.get(npub);
+    if (own.length && !queueIsSynced(npub)) return { listenQueue: own };
+    const more = s.listenQueue.filter((i) => queuePlace(own, i.episode, i.podcast) < 0);
+    if (!more.length) return { listenQueue: own };
+    const next = [...own, ...more];
+    const logged = noteQueueChange(npub, own, next);
+    const landed = storage.listenQueue.set(npub, next) && logged;
     if (landed) storage.listenQueue.clear(null);
-    return { listenQueueSaved: landed };
+    return { listenQueue: next, listenQueueSaved: landed };
+  }),
+  // Never through `persistQueue`: what came from another device is no change of this one.
+  setSyncedQueue: (items) => set((s) => {
+    if (items.length === s.listenQueue.length && items.every((i, n) => i === s.listenQueue[n])) return {};
+    return { listenQueue: items, listenQueueSaved: storage.listenQueue.set(s.identity?.npub ?? null, items) };
   }),
 
   handlePlaybackEnded: () => {
@@ -1638,13 +1658,13 @@ export const useApp = create<AppState>((set, get) => ({
       // falling through to the medium gate, which would hand the listener
       // whatever `episodeQueue` happens to hold — the episode list of a show
       // they left two items ago.
-      set({ listenQueue: rest, listenQueueSaved: persistQueue(s.identity, rest), isPlaying: false });
+      set({ listenQueue: rest, listenQueueSaved: persistQueue(s, rest), isPlaying: false });
       return true;
     }
     const item = s.listenQueue[to];
     set({
       listenQueue: rest,
-      listenQueueSaved: persistQueue(s.identity, rest),
+      listenQueueSaved: persistQueue(s, rest),
       current: { episode: item.episode, podcast: item.podcast },
       isPlaying: true,
       positionSec: savedStartSec(item.episode, item.podcast),

@@ -1,8 +1,11 @@
 'use client';
 
 import { useCallback, useState, useSyncExternalStore } from 'react';
-import { hydrateMutes, hydrateSettings, listDecryptDefault, listDecryptOnLoadOk, nowSyncState, setNowSync, testSigner, type NostrIdentity, type NowSyncState } from './nostr';
+import { hydrateMutes, hydrateSettings, listDecryptDefault, listDecryptOnLoadOk, nowSyncState, queueSwitchFor, queueSyncState, setNowSync, testQueueSigner, testSigner, type NostrIdentity, type NowSyncState, type QueueSyncState } from './nostr';
 import { storage, subscribeNostrSettings, type NostrSyncId } from './storage';
+import {
+  queueChangesWaiting, queueSyncStatus, queueSyncStatusOnServer, runQueueSync, subscribeQueueSync, switchQueueSyncOff, switchQueueSyncOn, type QueueSyncStatus,
+} from './queue-sync-run';
 
 // The switches of "Nostr settings" that decide what the app reads and sends BY ITSELF, live.
 // Each value is per account on this device. `thisVisitOnly`: the last change did not reach
@@ -71,4 +74,42 @@ export function useNowSync(identity: NostrIdentity):
     });
   };
   return { state, said, press, thisVisitOnly: lost };
+}
+
+let queueSyncTest = 0;
+export const stopQueueSyncTest = () => { queueSyncTest += 1; };
+
+/** The state of "Sync my queue", for every surface that says something about it. */
+export function useQueueSyncState(npub: string | null | undefined): { state: QueueSyncState; status: QueueSyncStatus; waiting: number } {
+  const state = useSyncExternalStore(subscribeNostrSettings, () => (npub ? queueSyncState(npub) : 'off'), () => 'off' as const);
+  const status = useSyncExternalStore(subscribeQueueSync, queueSyncStatus, queueSyncStatusOnServer);
+  const waiting = useSyncExternalStore(subscribeQueueSync, () => (npub && state !== 'off' ? queueChangesWaiting(npub) : 0), () => 0);
+  return { state, status, waiting };
+}
+
+/**
+ * "Sync my queue" (alpha only). A signer that answers by itself turns it on; one that asks
+ * each time, and Amber, get it with the SYNC QUEUE button: then only a press asks the signer.
+ * A press during the test stops it.
+ */
+export function useQueueSync(identity: NostrIdentity) {
+  const { npub } = identity;
+  const { state, status, waiting } = useQueueSyncState(npub);
+  const [said, setSaid] = useState<'testing' | 'no' | 'full' | null>(null);
+  const turnOn = (value: string) => setSaid(switchQueueSyncOn(npub, value) ? null : 'full');
+  const press = () => {
+    const id = ++queueSyncTest;
+    if (said === 'testing') { setSaid(null); return; }
+    if (state === 'on' || state === 'press') { setSaid(null); switchQueueSyncOff(npub); return; }
+    // Amber opens as its own app for each request: no test, only the button.
+    if (storage.signer.get() === 'amber') { turnOn('press'); return; }
+    setSaid('testing');
+    void testQueueSigner(identity).then((r) => {
+      if (id !== queueSyncTest || storage.npub.get() !== npub) return;
+      if (r === 'no') setSaid('no'); else turnOn(queueSwitchFor(r));
+    });
+  };
+  /** Off with no test: the way out of `stopped`, whose switch turns it on again. */
+  const off = () => { queueSyncTest += 1; setSaid(null); switchQueueSyncOff(npub); };
+  return { state, status, waiting, said, press, off, sync: () => void runQueueSync(true) };
 }

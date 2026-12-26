@@ -244,8 +244,8 @@ export function isPodcastComment(note: DiscoveredNote): boolean {
  * Ask `BOOST_NOTE_RELAY` for the same boost notes, BESIDE the main read. Returns what
  * it has answered when you call the result.
  *
- * The five boost reads below and nothing else: that relay holds boost notes only, so
- * `assembleNotes` asks it for no reply, profile, quote or deletion.
+ * The five boost reads below and nothing else: of notes that relay holds boost notes only,
+ * so `assembleNotes` asks it for no reply, profile, quote or deletion.
  *
  * Its own read, never one more relay in the main one, for the reason at
  * `LIVE_ANNOUNCEMENT_ONLY_RELAYS` (live-streams.ts): a relay that takes the socket and
