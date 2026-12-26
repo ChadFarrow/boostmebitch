@@ -39,8 +39,9 @@
 import { finalizeEvent, generateSecretKey } from 'nostr-tools';
 import { MINI_BAR, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
+import { localAppUrl } from './local-target.mjs';
 
-const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
+const APP = localAppUrl('http://127.0.0.1:3000');
 await requireApp(APP, 'Start the app first: npm run dev');
 
 const guid = (prefix, i) => `${prefix}-${String(i).padStart(4, '0')}-4000-8000-000000000000`;

@@ -73,11 +73,13 @@
      From `sm:` the wordmark is `truncate`, so it cannot wrap. Below it, it is
      clamped to two lines of 19px, the 38px of the middle term, so this stays
      exact — it was 69px against a "~36px" guess once, and a wrapping wordmark
-     then hid the whole show header behind this one. */
+     then hid the whole show header behind this one. Exact at ordinary text only:
+     `py-4` and the buttons' line grow with larger text, and this does not. */
   --app-header-h: calc(71px + env(safe-area-inset-top, 0px));
   /* A rem that does not grow past 16px: the unit of the header row on a phone
-     (logo, name, gaps, margins, the padding of its buttons). At 200% text the row has no
-     room to grow, and the name was cut to "B…" (docs/ui.md). */
+     (logo, name, gaps, margins, the padding and the glyphs of its buttons). At 200%
+     text the row has no room to grow, and the name was cut to "B…". With this it
+     has room for "Boost" at 320px and 200%, also beside a balance (docs/ui.md). */
   --header-rem: min(1rem, 16px);
   /* The pinned "← back to …" band of a show, episode or discussion view
      (components/back-band.tsx): a 34px .btn-ghost with 9px above and below.

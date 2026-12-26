@@ -578,7 +578,7 @@ function ArtistChips({ artists }: { artists: { guid: string; title: string; url?
   const [all, setAll] = useState(false);
   const shown = all ? artists : artists.slice(0, CHIPS);
   const more = artists.length - shown.length;
-  const chip = 'inline-flex max-w-full min-h-8 items-center gap-1.5 rounded border border-line px-2.5 text-xs hover:border-bone/40';
+  const chip = 'inline-flex max-w-full min-h-8 items-center gap-1.5 rounded border border-line px-2.5 text-xs [@media(hover:hover)]:hover:border-bone/40';
   return (
     <section aria-labelledby="saved-artists" data-saved-section="artists" data-saved-count={artists.length}>
       <h2 id="saved-artists" className="mb-3 font-mono text-xs uppercase tracking-widest text-muted">

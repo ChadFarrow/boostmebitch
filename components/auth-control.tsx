@@ -133,7 +133,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
       {walletConnected && !overlay && (
         <button
           onClick={() => setWalletOpen(true)}
-          className="btn-ghost flex items-center gap-[calc(0.5*var(--header-rem))] px-[var(--header-rem)]"
+          className="btn-ghost flex items-center gap-[calc(0.5*var(--header-rem))] px-[var(--header-rem)] max-sm:text-[length:calc(0.875*var(--header-rem))]"
           aria-label="Manage Lightning wallet"
         >
           <span className="text-bolt">⚡</span>
@@ -323,7 +323,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
       {!walletConnected && !needNostr && !overlay && (
         <button
           onClick={() => setWalletOpen(true)}
-          className="btn-ghost flex items-center gap-2"
+          className="btn-ghost flex items-center gap-[calc(0.5*var(--header-rem))] px-[var(--header-rem)] max-sm:text-[length:calc(0.875*var(--header-rem))]"
           aria-label={walletRestoring ? 'Wallet connecting' : 'Connect Lightning wallet'}
         >
           <span className={walletRestoring ? 'text-bolt animate-bolt' : 'text-muted'}>⚡</span>
@@ -345,7 +345,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
         <>
           <button
             onClick={() => setSignInOpen(true)}
-            className={`${trigger} gap-2`}
+            className={`${trigger} gap-2 ${overlay ? '' : 'max-sm:text-[length:calc(0.875*var(--header-rem))]'}`}
           >
             <span className="text-nostr">◆</span>
             <span className="hidden sm:inline">Sign in</span>

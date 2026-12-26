@@ -91,9 +91,9 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
       />
       {/* Below sm: a name with no room WRAPS, to two lines and no more: 38px, the
           row's own height, so `--app-header-h` holds beside a wallet's balance at
-          320px too. The 2px of padding keep the tail of a "y" out of the clamp's
-          cut. The sizes are `--header-rem`, which stops at 16px (app/globals.css). */}
-      <span data-wordmark className="min-w-0 font-display text-[length:calc(1.25*var(--header-rem))] leading-[0.95] sm:text-2xl max-sm:line-clamp-2 max-sm:pb-[2px] max-sm:-mb-[2px] sm:truncate">{BRAND.displayName}</span>
+          320px too. The 1.5px of padding keep the tail of a "y" out of the clamp's
+          cut, and end above the letters of a third line. The sizes are `--header-rem`, which stops at 16px (app/globals.css). */}
+      <span data-wordmark className="min-w-0 font-display text-[length:calc(1.25*var(--header-rem))] leading-[0.95] sm:text-2xl max-sm:line-clamp-2 max-sm:pb-[1.5px] max-sm:-mb-[1.5px] sm:truncate">{BRAND.displayName}</span>
       <span className="text-[11px] text-muted uppercase tracking-widest hidden sm:inline shrink-0">
         podcasting 2.0
       </span>

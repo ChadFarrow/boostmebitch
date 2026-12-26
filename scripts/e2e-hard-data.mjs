@@ -240,18 +240,28 @@ async function run(width) {
   await sideways('favorites');
   await shoot('favorites');
 
+  lines.push('\n--- The episode page ---');
+  await go(`/?podcast=${NAMES.podcastGuid}&episode=${encodeURIComponent(FEEDS.get(NAMES)[0].guid)}`);
+  await until(`!!document.querySelector('button[aria-label="More actions"]')`, 15000); await wait(300);
+  t.equal('a long title and a long show stay in their boxes', await js(`[...document.querySelectorAll('h1, h2, h3, main button, main a')].filter((h) => /^(Die )?Donau/.test(h.textContent) && h.getClientRects().length && over(h) > 0).map((h) => h.textContent.slice(0, 30))`), []);
+  await sideways('episode'); await shoot('episode');
+  await go(`/?podcast=${ORDINARY.podcastGuid}&episode=${encodeURIComponent(FEEDS.get(ORDINARY)[2].guid)}`);
+  await until(`!!document.querySelector('button[aria-label="More actions"]')`, 15000); await wait(300);
+  t.equal('an episode with no date: no lone 0', await js(`document.querySelector('main').innerText.split(/\\n/).filter((x) => x.trim() === '0')`), []);
+  await shoot('episode-nodate');
+
   lines.push('\n--- The header with a wallet ---');
   // With a wallet the right side is twice as wide. It is an NWC string made here, for a wallet that
   // nobody runs: the relay on this machine gives no answer, so the last known balance stays.
-  const bar = () => js(`(() => { const s = document.querySelector('[data-wordmark]'); const h = s.closest('header'); const next = [...h.querySelectorAll('button')].find((x) => /wallet/i.test(x.getAttribute('aria-label') ?? '')).getBoundingClientRect(); const r = s.getBoundingClientRect(); const c = getComputedStyle(s);
-    return [/21,000/.test(h.innerText), Math.round(h.getBoundingClientRect().height), linesOf(s) <= 2, r.right <= next.left + 1 && c.overflowX === 'hidden']; })()`);
+  const bar = () => js(`(() => { const s = document.querySelector('[data-wordmark]'); const h = s.closest('header'); const next = [...h.querySelectorAll('button')].find((x) => /wallet/i.test(x.getAttribute('aria-label') ?? '')).getBoundingClientRect(); const r = s.getBoundingClientRect(); const first = document.createRange(); first.setStart(s.firstChild, 0); first.setEnd(s.firstChild, s.textContent.indexOf(' '));
+    return [/21,000/.test(h.innerText), Math.round(h.getBoundingClientRect().height), linesOf(s) <= 2, r.right <= next.left + 1 && first.getBoundingClientRect().right <= r.right + 1]; })()`);
   await js(`localStorage.setItem('bmb:nwc_uri', ${JSON.stringify(NO_WALLET)}); localStorage.setItem('bmb:wallet_balance:guest', JSON.stringify({ rail: 'nwc', balance: 21000, ts: Date.now() })); 1`);
   await go(`/?podcast=${ORDINARY.podcastGuid}`);
   t.ok('a wallet is connected', await until(`/21,000/.test(document.querySelector('header')?.innerText)`, 10000));
   t.equal('beside a balance the header keeps its 71px, and the name its box', await bar(), [true, 71, true, true]);
   await shoot('wallet');
   await js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(300);
-  t.equal('...and at 200% the name does not paint over the balance', (await bar()).filter((_, i) => i !== 1), [true, true, true]);
+  t.equal('...and at 200% the name has room for its first word, and is not on the balance', (await bar()).filter((_, i) => i !== 1), [true, true, true]);
   await shoot('wallet-200');
 
   t.equal('no page error', errors, []);
