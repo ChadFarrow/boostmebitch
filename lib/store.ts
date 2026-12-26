@@ -1531,6 +1531,7 @@ export const useApp = create<AppState>((set, get) => ({
     // surfaces, and a rule applied at one of them is not applied.
     const next = [...s.listenQueue, { episode: trimForQueue(episode), podcast: queueShowFor(episode, podcast) }];
     set({ listenQueue: next, listenQueueSaved: persistQueue(s, next) });
+    putPlayingFirst(); // it can be what plays
     // **Adding while nothing plays SELECTS the queue's head, paused.** The
     // panel lives inside <FullscreenPlayer>, which does not mount without a
     // `current`, so without this the queue is invisible and has no way in. It
@@ -2189,11 +2190,15 @@ export function isKnownGoneEpisode(episode: Episode): boolean {
 // its order. Here and not at each place that starts one: a tap on its row, the play button on a
 // queue that was saved with it in the middle, its own show's page, ⏭ over a row with no audio.
 // Only a START, so a queue that changes under what plays is not written again.
-useApp.subscribe((s, was) => {
-  if (!s.isPlaying || !s.current) return;
-  if (was.isPlaying && was.current && (was.current === s.current || epKey(was.current.episode) === epKey(s.current.episode))) return;
-  const at = queueCurrentAt(s);
+function putPlayingFirst(): void {
+  const s = useApp.getState();
+  const at = s.isPlaying ? queueCurrentAt(s) : -1;
   if (at <= 0) return;
   const next = moveRow(s.listenQueue, at, 0);
   useApp.setState({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[0]) });
+}
+useApp.subscribe((s, was) => {
+  if (!s.isPlaying || !s.current) return;
+  if (was.isPlaying && was.current && (was.current === s.current || queuePlace([was.current], s.current.episode, s.current.podcast) === 0)) return;
+  putPlayingFirst();
 });

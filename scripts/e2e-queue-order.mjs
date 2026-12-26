@@ -101,6 +101,10 @@ async function run(width) {
   await next(3);
   t.equal('...and does that', await queue(), [3, 1, 2, 4]);
   t.ok('the other one plays on', await plays(9));
+  await js('history.back(); 1'); await until(`!!${b('More actions for Sync item 9')}`, 15000);
+  await press(b('More actions for Sync item 9')); await until(`!!${b('Add Sync item 9 to the queue')}`, 5000); await press(b('Add Sync item 9 to the queue'));
+  await tap(tab); await until(`!!document.querySelector('[data-queue-next]')`, 10000);
+  t.equal('added while it plays: it is the first', [await queue(), await words()], [[9, 3, 1, 2, 4], ['Play next', [0, 1]]]);
 
   // --- a queue from before, with the item in the middle that was in the player ---------------------
   await setup([1, 2, 3, 4, 5], { 'bmb:now_playing': JSON.stringify(rows(3)[0]) });
