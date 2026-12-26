@@ -14,7 +14,7 @@
 
 import { readFileSync } from 'node:fs';
 import { CANNOT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, plan } from './browser-tests.mjs';
+import { atOnce, macRoom, plan } from './browser-tests.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
 
 let failed = 0;
@@ -122,6 +122,11 @@ ok('the Mac, Wednesday 16:00: none', mac('2026-12-23T21:00:00Z', 600) === 0);
 ok('the Mac, Thursday 00:59: none', mac('2026-12-24T05:59:00Z', 600) === 0);
 ok('the Mac, Thursday 01:00: more than 2', mac('2026-12-24T06:00:00Z', 61) > 2);
 ok('the Mac, a Wednesday in July at 16:00: none', mac('2026-07-08T20:00:00Z', 600) === 0);
+
+const room = (memFree, load, cpuFree, away = true) => macRoom({ memFree, load, cpuFree, away }) === '';
+ok('a new test on the Mac: load 10 or less, and 30% of the memory free', room(30, 10, null) && room(30, 10, null, false) && !room(29, 1, 1));
+ok('...above load 10 only with 30% of the processor free for 10 s', room(50, 71, 0.65) && !room(50, 71, 0.29) && !room(50, 71, null) && !room(29, 71, 0.65));
+ok('...and never above load 10 while Chad is at the Mac', !room(50, 10.1, 0.9, false));
 
 console.log(failed ? `\n${failed} FAILED` : '\nall ok');
 process.exit(failed ? 1 : 0);

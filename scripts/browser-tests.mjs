@@ -120,12 +120,32 @@ function freeMb() {
   return t ? ((n('Pages free') + n('Pages inactive') + n('Pages speculative') + n('Pages purgeable')) * page) / 2 ** 20 : freemem() / 2 ** 20;
 }
 
-/** Why no new test may start now, or ''. */
-function tight(mb) {
+/**
+ * Why no new test may start on the Mac now, or ''. The load number is an average that falls slowly:
+ * one spike put it at 71, and it stood above 10 for minutes with 65 to 71% of the processor free
+ * (2026-12-26). So above 10 the free part of the processor in the last 10 s counts, `cpuFree` (0 to 1,
+ * null when it is not known). While Chad is at the Mac the load alone decides.
+ */
+export function macRoom({ memFree, load, cpuFree, away }) {
+  if (memFree < MAC_FREE) return `${memFree}% of the memory free, and a new test needs ${MAC_FREE}%`;
+  if (load <= MAC_LOAD || (away && cpuFree !== null && cpuFree >= 0.3)) return '';
+  return `load ${load.toFixed(1)}, and a new test starts at ${MAC_LOAD} or less${away ? `, or with 30% of the processor free for 10 s (now ${cpuFree === null ? 'not known' : `${Math.round(cpuFree * 100)}%`})` : ''}`;
+}
+
+/** The part of the processor that was free since the newest look that is 10 s old or more, and not older than `since`. */
+let looks = [];
+function cpuFree(since) {
+  const sum = cpus().reduce((a, { times: t }) => ({ idle: a.idle + t.idle, all: a.all + t.user + t.nice + t.sys + t.irq + t.idle }), { idle: 0, all: 0 });
+  const now = Date.now(); looks = [...looks.filter((x) => now - x.at < 30_000), { at: now, ...sum }];
+  const old = looks.findLast((x) => now - x.at >= 10_000 && x.at >= since);
+  return old ? (sum.idle - old.idle) / (sum.all - old.all) : null;
+}
+
+/** Why no new test may start now, or ''. `since` is the last start: what it costs must be in the look. */
+function tight(mb, since) {
   if (!MAC) return mb < FREE_MB ? `${Math.round(mb)} MB of memory free, and a new test needs ${FREE_MB}` : '';
-  const free = Number(ask('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) || 0; const load = loadavg()[0];
-  if (free < MAC_FREE) return `${free}% of the memory free, and a new test needs ${MAC_FREE}%`;
-  return load > MAC_LOAD ? `load ${load.toFixed(1)}, and a new test starts at ${MAC_LOAD} or less` : '';
+  const idle = idleMs();
+  return macRoom({ memFree: Number(ask('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) || 0, load: loadavg()[0], cpuFree: cpuFree(since), away: idle !== null && idle >= AWAY_MS });
 }
 
 // ── The keeper: it holds the lock, and cleans up whatever happens to the run ──
@@ -496,7 +516,7 @@ class Run {
       if (busy.size) still = 0; else still ||= Date.now();
       // One start every 2 s: at its start a Chrome takes the most, and then its need is counted.
       const may = !yielded && (toBuild.length > 0 || queue.length > 0) && Date.now() - started >= 2000;
-      const no = may ? tight(mb) : '';
+      const no = may ? tight(mb, started) : '';
       const reason = /^load/.test(no) ? 'load' : no ? 'memory' : ''; const gone = Date.now() - was;
       was = Date.now(); if (reason && busy.size - (building ? 1 : 0) + building < cap) this.held[reason] += gone;
       if (no && Date.now() - said > 5 * MIN) { console.log(`e2e: no new test now: ${no}`); said = Date.now(); }
