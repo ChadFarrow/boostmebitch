@@ -215,7 +215,6 @@ async function run(size) {
   await js(`(() => { localStorage.clear(); for (const [k, v] of Object.entries(${JSON.stringify({
     'bmb:relays': JSON.stringify([LIVE]), 'bmb:npub': viewer.npub, 'bmb:signer': 'nip07', [`bmb:fav_privacy:${viewer.npub}`]: 'off', 'bmb:webln_picked': 'balance',
   })})) localStorage.setItem(k, v); return 1; })()`);
-  errors.length = 0; // /privacy only sets the storage; its hydration error #418 is older than this test
 
   const [normal] = cards;
   lines.push(`\n--- 1. A normal receipt (${size}) ---`);
@@ -296,7 +295,6 @@ async function run(size) {
   lines.push(`\n--- 6. Signed out (${size}) ---`);
   await go('/privacy');
   await js(`(() => { for (const k of ['bmb:npub', 'bmb:signer']) localStorage.removeItem(k); return 1; })()`);
-  errors.length = 0;
   for (const [f, words, mute] of [[normal, 'sign in to reply / repost / quote / zap', sender.pk], [cards.find((f) => f.id === 'anon'), 'sign in to reply / repost / quote', null]]) {
     await openThread(f);
     const line = await js(`[...${card(f)}.querySelectorAll('span')].map((x) => x.textContent.trim()).find((x) => x.startsWith('sign in to')) ?? null`);
