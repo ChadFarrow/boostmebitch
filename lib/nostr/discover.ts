@@ -58,6 +58,8 @@ export interface DiscoveredNote {
   /** Set by `dropBoostEchoes` on an answer it moved off a hidden card: the root of its
    *  thread, null when not known. Never set on a note in hand, and never saved. */
   movedFrom?: string | null;
+  /** Set by `dropBoostEchoes` on a website's note that took a bot's place: draw no banner. */
+  noBanner?: true;
 }
 
 // Defensive caps so a single noisy thread can't blow up the relay query budget.
