@@ -120,9 +120,9 @@ export const TESTS = {
   playlistcounts: { needs: ['pi'] },
   // Each opens a real show or album, and the app server gets that from Podcast Index.
   ...Object.fromEntries(`actionsmenu addsongsart album artbytes artgate audioproxy boostclosed boostnote coverladder
-    favitemfirst favnewmedium favparentmedium favsongart lyrics notewording opml playbacklog playsource
-    queue receiptspaused recommended restorecheck resume seekhover speed stickyhover streamdialog
-    streamusd typeicons walletfirst`.split(/\s+/).map((n) => [n, { needs: ['pi'] }])),
+    favitemfirst favnewmedium favparentmedium favsongart lyrics music-hold notewording opml playbacklog
+    playsource queue receiptspaused recommended restorecheck resume seekhover speed speed-gaps
+    stickyhover streamdialog streamusd typeicons valuetotal walletfirst`.split(/\s+/).map((n) => [n, { needs: ['pi'] }])),
 
   fence: { none: true },
   playlistpicache: { none: true, needs: ['pi'] },

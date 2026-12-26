@@ -162,9 +162,7 @@ const desktop = () => send('Emulation.setDeviceMetricsOverride', { width: 1280, 
 
 /** Clear storage, seed it, then open `path`. `who` is 'guest' or the npub. */
 async function open(path, seed = {}, signedIn = false, mode = 'public') {
-  // A page of this origin with NO APP on it: on a page of the app, the step before still runs
-  // while this one sets the storage, and it published its list and wrote its mode again.
-  await send('Page.navigate', { url: `${APP}/manifest.json` });
+  await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
   await js(`(() => { localStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
