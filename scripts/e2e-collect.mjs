@@ -796,7 +796,7 @@ const hourSite = (site, asked) => async (input, init) => {
   if (site.page) return new Response(site.page, { status: 200 });
   // It knows its ETag only without `-gzip`.
   if (u === HOUR_FEED && (h.get('if-none-match') ?? '').split(', ').includes(`"${site.version}"`)) { site.unchanged = (site.unchanged ?? 0) + 1; return new Response(null, { status: 304 }); }
-  return new Response(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>${site.version}</title><podcast:guid>g-hour</podcast:guid><podcast:medium>musicL</podcast:medium><item><title>s</title></item><podcast:remoteItem feedGuid="a" itemGuid="b"/></channel></rss>`,
+  return new Response(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>${site.version}</title><podcast:guid>g-hour</podcast:guid><podcast:medium>musicL</podcast:medium><item><title>s</title><guid>s</guid></item><podcast:remoteItem feedGuid="a" itemGuid="b"/></channel></rss>`,
     { headers: u === HOUR_FEED ? { etag: `"${site.version}-gzip"` } : {} });
 };
 
@@ -818,7 +818,7 @@ if (process.argv.includes('--hour-twin')) {
 async function hourly() {
   const { spawn } = await import('node:child_process');
   const found = await import('../lib/community/found-feeds.ts');
-  const { getFeedFromRss, getPlaylistChannel } = await import('../lib/pi.ts');
+  const { getFeedFromRss, getItemPaymentFromRss, getPlaylistChannel } = await import('../lib/pi.ts');
   const { checkLists } = await import('../lib/community/collect-lists.ts');
   const { communityPool } = await import('../lib/community/store.ts');
   const db = communityPool();
@@ -848,6 +848,19 @@ async function hourly() {
     site.version = 'v2'; await back(59);
     r = await open();
     t.equal('hour: 59 minutes later it is still the copy', [r.asked, titleOf(r.r)], [0, 'v1']);
+    // A page that holds other song windows makes the app ask a feed again (#1067): never this one.
+    const clock = Date.now;
+    try {
+      r = await since(async () => {
+        const out = [];
+        for (const later of [0, 1_000, 10_000]) {
+          Date.now = () => clock() + later;
+          out.push((await getItemPaymentFromRss(HOUR_FEED, 's', '1-otherwindows')).unproven);
+        }
+        return out;
+      });
+    } finally { Date.now = clock; }
+    t.equal('hour: other song windows ask the site no sooner, and the copy never settles them', [r.asked, r.r], [0, [true, true, true]]);
     await back(2);
     r = await open();
     t.equal('hour: after the hour the visitor has the copy at once, and the site is asked behind it', [r.asked, titleOf(r.r)], [1, 'v1']);

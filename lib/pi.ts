@@ -1976,8 +1976,13 @@ async function readFeedXml(
 
   const found = await foundFeed(rssUrl);
   if (found) {
-    if (found.xml !== null) rssXmlCache.set(rssUrl, found.xml, now);
-    return found.xml ?? (found.status === 410 ? null : hit?.value ?? null);
+    // `silent`, and kept as if read a moment ago: a saved copy is up to an hour old, so it
+    // never settles which song windows are the feed's of now (`readForWindows`).
+    if (found.xml !== null) {
+      rssXmlCache.set(rssUrl, found.xml, now - SETTLED_BY_MS);
+      return { xml: found.xml, ageMs: SETTLED_BY_MS, silent: true };
+    }
+    return found.status === 410 || !hit ? null : { xml: hit.value, ageMs: hit.ageMs, silent: true };
   }
 
   let xml: string | null = null;
