@@ -60,7 +60,7 @@ export const TESTS = {
   nowsync: { profile: 'alpha' },
   favoldcopy: { profile: 'alpha' },
 
-  communityapi: { profile: 'switches', ...db, needs: ['pi'] },
+  communityapi: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   clipsapi: { profile: 'switches', ...db, needs: ['pi'] },
   clips: { profile: 'switches', ...db, needs: ['pi'] },
   clipspublic: { profile: 'switches', ...db, needs: ['pi'] },
