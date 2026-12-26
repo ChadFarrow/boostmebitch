@@ -4,7 +4,7 @@
 // add one episode (not read yet).
 //
 // `plan`, `mayPublish` and `settle` are the spec's own cycle, and `check:queuevectors` runs its
-// 52 vectors against THIS file. A change of what they do is a PR in PC20-Nostr first.
+// vectors against THIS file. A change of what they do is a PR in PC20-Nostr first.
 // Below them is this app's own half: how a change on this device becomes a line of the log
 // (`logChange`), and how a list becomes the rows on screen again (`joinRows`).
 //
@@ -172,12 +172,15 @@ export function newest<E extends ListEvent>(events: readonly E[], queue?: { pubk
 /** A relay's last word on this kind: it took an event, it did not, or it said "not now" once. */
 export type RelayWord = 'yes' | 'no' | 'once';
 
+/** "Not now", in the relay's own words. */
+export const notNow = (why: string | null): boolean => !!why && /^\s*(rate-limited|error):/i.test(why);
+
 /** That word after one more event. `why`: null when it took it, else what came back. */
 export function relayWord(before: RelayWord | undefined, why: string | null): RelayWord | undefined {
   if (why === null) return 'yes';
   // Not the relay's words but nostr-tools': no answer came. And "it has this one, or a newer one".
   if (/^\s*(publish timed out|connection |relay connection|websocket|tried to send|duplicate url|duplicate:|replaced:)/i.test(why)) return before;
-  if (/^\s*(rate-limited|error):/i.test(why)) return before === 'no' || before === 'once' ? 'no' : 'once';
+  if (notNow(why)) return before === 'no' || before === 'once' ? 'no' : 'once';
   return 'no';
 }
 

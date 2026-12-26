@@ -312,7 +312,7 @@ function heal(event: Event, look: QueueLook | null): void {
   const key = (r: string) => `${r} ${event.id}`;
   const to = (look ? look.behind : takingRelays(identity)).filter((r) => !healed.has(key(r)) && !healing.has(key(r)));
   to.forEach((r) => healing.add(key(r)));
-  void resendQueueList(event, to).then((again) => to.filter((r) => !again.includes(r)).forEach((r) => healed.add(key(r))))
+  void resendQueueList(event, to).then(({ again }) => to.filter((r) => !again.includes(r)).forEach((r) => healed.add(key(r))))
     .catch(() => { /* the next read says who is behind */ }).finally(() => to.forEach((r) => healing.delete(key(r))));
 }
 
@@ -487,7 +487,14 @@ export function removeQueueFromNostr(identity: NostrIdentity): Promise<Event | n
       const ask = (plaintext: string | null) => plan({ now: nowSec(), pubkey, read: { event, plaintext }, mark: mark?.event ?? null, turn: 'off' });
       let p = ask(!event?.content ? '' : mark?.event.id === event.id ? mark.text : null);
       if (event && p.status === 'unopened') p = ask(await openQueueList(identity, event, true));
-      if (p.status === 'closed') return null;
+      if (p.status === 'closed' && event) {
+        // Closed before, but a relay can have missed that and hold the old list. The same signed
+        // bytes go to it. An open list that stays there is no "there is none".
+        const open = read.event?.id !== event.id;
+        const { took } = await resendQueueList(event, open ? [...new Set([...read.answered, ...read.behind])] : read.behind);
+        if (open && read.event && !took.length) throw new Error('no relay took it');
+        return open && read.event ? event : null;
+      }
       if (!p.publish || !still()) throw new Error(`not now: ${p.status}`);
       try {
         const sent = await sendQueueList(identity, p.publish, { look, person: true, still, latest: () => null });

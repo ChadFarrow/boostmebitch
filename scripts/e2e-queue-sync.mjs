@@ -356,6 +356,10 @@ async function world(section) {
       t.ok('the computer stops, and keeps its queue', await till(async () => (await mac.sw()) === null, 20000) && same(await mac.queue(), [1, 3]), await mac.said());
       t.ok('...and says why', /removed from Nostr on another device/.test(await mac.js('document.body.innerText')));
       await mac.shot('queue-closed');
+      // A relay that missed the closed list and still holds an old one, and another press.
+      const closed = held(me); relay.events.clear(); const old = plant(me, [entry(1)], now() - 5000); phone.s.calls.length = 0;
+      await phone.settings(); await phone.press(`document.querySelector('[data-queue-remove] button')`);
+      t.ok('pressed again: an old list that a relay kept goes too, with no signer request', await till(() => held(me)?.id === closed.id, 20000) && phone.s.calls.length === 0, `${old?.id} ${held(me)?.id} ${phone.s.calls}`);
     },
     async accounts() {
       console.log('\naccounts: two people on one device, and a sign out');
