@@ -106,7 +106,19 @@ long or two short runs take turns of 10 minutes. Finished tests stay finished. A
 the run holds the lock, and when the run ends in any way (also by `kill -9`) it stops every Chrome,
 server and database of the run, deletes their folders, and only then lets the lock go.
 
-@@RESULTS@@
+**Podcast Index.** The tests that ask it (`needs: ['pi']` in the map) run one at a time, because the
+live sites use the same key: with several side by side it answered 429 (2026-12-26). After a 429
+none of them starts for a minute, and the refused test runs again at the end, twice at most. Every
+other test gets a server without the key, so it asks nothing there.
+
+**Red before the runner.** These tests were red on `ui-batch` on their own when the runner was made
+(2026-12-26). They still run and still count as red, and the report marks them. The list is
+`KNOWN_RED` in `scripts/browser-tests-map.mjs`; take a name off it with the fix.
+
+| Test | What it says |
+| --- | --- |
+| `devfavs` | The app publishes a public favorites list for an account that never chose public or private, when a playlist saved on the device moves over |
+| `irc` | The live bar is 102 px high with TAP TO RESUME (the check says 77), and the chat 438 px (450) |
 
 ## No test reaches a public relay, BoostBox, podping or a webhook
 
