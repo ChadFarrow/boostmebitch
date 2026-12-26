@@ -52,13 +52,19 @@ const STUCK_MS = 30 * MIN;
 /** No new test starts with less free memory than this: a test's Chrome and its share of a server take up to 1 GB. */
 const FREE_MB = 1500;
 /** The same for the Mac, where the system says it in percent, and where other agents work too. */
-const MAC_FREE = 30;
+const MAC_FREE = 35;
 const MAC_LOAD = 10;
+/** ...and with this much of the disk in use as memory none starts: on 2026-12-26 the Mac had 11.8 GB swapped
+ *  out with 22% "free", and the system stopped other agents' jobs. */
+const MAC_SWAP_MB = 8 * 1024;
+/** A server that no test took again after this ends: the next test of its build starts its own in a second. */
+const IDLE_MS = 5000;
 /** So many tests that ask Podcast Index run at the same time: a machine that asks much gets 429 for a while,
  *  also for the other agents' tests. Their servers keep its answers (scripts/pi-cache.mjs). The other tests
  *  get a server without the key, so they ask nothing there. */
 const PI_TESTS = 3;
 const asksPi = (t) => (t.needs ?? []).includes('pi');
+const keyOf = (profile, pi) => `${profile}${pi ? ' pi' : ''}`;
 const NO_KEY = { PODCAST_INDEX_KEY: '', PODCAST_INDEX_SECRET: '' };
 /** The Mac is Chad's until its keyboard and mouse were still for this long. */
 const AWAY_MS = 60 * MIN;
@@ -109,7 +115,7 @@ export function atOnce({ mac, threads, totalMb, idleMs = null, now }) {
   const { day, hour } = newYork(now);
   if ((day === 3 && hour >= 16) || (day === 4 && hour < 1)) return { n: 0, why: 'the Mac runs no test from Wednesday 16:00 to Thursday 01:00 (America/New_York)' };
   if (idleMs === null || idleMs < AWAY_MS) return { n: 2, why: 'the keyboard or the mouse was used in the last hour' };
-  return { n: 6, why: 'nobody was at the Mac for an hour' };
+  return { n: 3, why: 'nobody was at the Mac for an hour' };
 }
 
 const ask = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout : ''; };
@@ -134,8 +140,9 @@ function freeMb() {
  * (2026-12-26). So above 10 the free part of the processor in the last 10 s counts, `cpuFree` (0 to 1,
  * null when it is not known). While Chad is at the Mac the load alone decides.
  */
-export function macRoom({ memFree, load, cpuFree, away }) {
+export function macRoom({ memFree, swapMb, load, cpuFree, away }) {
   if (memFree < MAC_FREE) return `${memFree}% of the memory free, and a new test needs ${MAC_FREE}%`;
+  if (!(swapMb < MAC_SWAP_MB)) return `${(swapMb / 1024).toFixed(1)} GB of swap in use, and a new test starts below ${MAC_SWAP_MB / 1024} GB`;
   if (load <= MAC_LOAD || (away && cpuFree !== null && cpuFree >= 0.3)) return '';
   return `load ${load.toFixed(1)}, and a new test starts at ${MAC_LOAD} or less${away ? `, or with 30% of the processor free for 10 s (now ${cpuFree === null ? 'not known' : `${Math.round(cpuFree * 100)}%`})` : ''}`;
 }
@@ -153,7 +160,7 @@ function cpuFree(since) {
 function tight(mb, since) {
   if (!MAC) return mb < FREE_MB ? `${Math.round(mb)} MB of memory free, and a new test needs ${FREE_MB}` : '';
   const idle = idleMs();
-  return macRoom({ memFree: Number(ask('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) || 0, load: loadavg()[0], cpuFree: cpuFree(since), away: idle !== null && idle >= AWAY_MS });
+  return macRoom({ memFree: Number(ask('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) || 0, swapMb: Number(/used = ([\d.]+)M/.exec(ask('/usr/sbin/sysctl', ['-n', 'vm.swapusage']))?.[1] ?? NaN), load: loadavg()[0], cpuFree: cpuFree(since), away: idle !== null && idle >= AWAY_MS });
 }
 
 // ── The keeper: it holds the lock, and cleans up whatever happens to the run ──
@@ -412,6 +419,7 @@ class Run {
     const child = this.start(process.execPath, ['node_modules/next/dist/bin/next', 'build', '--no-lint'], { cwd, log, env: { ...testServerEnv({ ...process.env, ...env }), NODE_ENV: 'production' } });
     const { code } = await child.ended; this.lock.say(`done ${child.pid}`);
     if (code !== 0) { console.log(readFileSync(log, 'utf8').split('\n').slice(-30).join('\n')); throw new Error(`the build "${name}" failed (${log})`); }
+    rmSync(join(cwd, '.next/cache'), { recursive: true, force: true }); // 760 of the 790 MB, and only a next build reads it
     writeFileSync(stamp, key); ready();
     console.log(`build ${name}: ${secs(Date.now() - t0)}`);
   }
@@ -431,18 +439,24 @@ class Run {
     throw new Error(`the server "${name}" did not start: ${said}`);
   }
 
+  /** Ends each server that no test uses: at once when no test is left for it or when there is no room
+   *  (`full`), else after a few seconds in which the next test may take it. */
+  sweep(left, full) {
+    const over = this.servers.filter((x) => !x.busy && (full || Date.now() - x.since > IDLE_MS || !left.some((t) => x.key === keyOf(t.profile, asksPi(t)))));
+    this.servers = this.servers.filter((x) => !over.includes(x));
+    return Promise.all(over.map((x) => this.stop(x.child)));
+  }
+
   /** A server of this build that no test uses now: they share, one test at a time, so that a red one names
    *  its own server's words. */
   async borrow(profile, pi) {
-    const key = `${profile}${pi ? ' pi' : ''}`;
+    const key = keyOf(profile, pi);
     // One that a test brought down is not lent again.
     this.servers = this.servers.filter((x) => x.busy || (x.child.exitCode === null && x.child.signalCode === null));
     let one = this.servers.find((x) => !x.busy && x.key === key);
     if (one) { one.busy = true; return one; }
     await this.alone(profile);
     one = { key, profile, busy: true, child: { exitCode: null, signalCode: null } }; this.servers.push(one);
-    const idle = this.servers.length > this.n + 2 && this.servers.find((x) => !x.busy);
-    if (idle) { this.servers.splice(this.servers.indexOf(idle), 1); await this.stop(idle.child); }
     const mine = [];
     try { one.child = await this.server(profile, await this.port(mine), pi ? {} : NO_KEY); } catch (e) { this.servers.splice(this.servers.indexOf(one), 1); throw e; } finally { for (const p of mine) this.given.delete(p); }
     return one;
@@ -532,7 +546,7 @@ class Run {
       }
       await this.stop(child);
       for (const p of strays('\0none\0', tmp)) signal(p, 'SIGKILL');
-    } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); if (lent) lent.busy = false; for (const p of ports) this.given.delete(p); }
+    } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); if (lent) { lent.busy = false; lent.since = Date.now(); } for (const p of ports) this.given.delete(p); }
     this.running.delete(t);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
     return { ok: !why, back, late, ms: Date.now() - t0, why, log };
@@ -557,6 +571,7 @@ class Run {
       // One start every 2 s: at its start a Chrome takes the most, and then its need is counted.
       const may = !yielded && (toBuild.length > 0 || queue.length > 0) && Date.now() - started >= 2000;
       const no = may ? tight(mb, started) : '';
+      void this.sweep(queue, !!no && !/^load/.test(no));
       const reason = /^load/.test(no) ? 'load' : no ? 'memory' : ''; const gone = Date.now() - was;
       was = Date.now(); if (reason && busy.size - (building ? 1 : 0) + building < cap) this.empty[reason] += gone;
       if (no && Date.now() - said > 5 * MIN) { console.log(`e2e: no new test now: ${no}`); said = Date.now(); }

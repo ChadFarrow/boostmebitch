@@ -4,7 +4,7 @@
 // WHY. About 80 browser tests load a real show, and they ask the same few questions. Podcast Index
 // answers a machine that asks much with 429 for a while, also the other agents' tests (2026-12-26). The
 // answers are real ones, up to 3 hours old; an older one serves only while Podcast Index refuses.
-// Refusals (429) and faults (5xx) are never kept, and after a 429 no server of the run asks anything until
+// Refusals (429, 401) and faults (5xx) are never kept, and after a 429 no server of the run asks anything until
 // the time that the refusal names has passed (2026-12-26: Cloudflare said 121 seconds). The question goes on as the app wrote it, with its headers; the key is in no file.
 //
 // It is ONE preload with the fence (scripts/no-public-relays.mjs), which it loads first: `next dev`
@@ -50,7 +50,7 @@ export function cachedFetch(realFetch, dir, now = Date.now) {
         writeFileSync(join(dir, 'refused'), String(now() + (s > 0 ? Math.min(s * 1000, HOLD_MOST_MS) : HOLD_MS)));
         return kept(true) ?? new Response(text, { status: 429 });
       }
-      if (res.status >= 500) return res;
+      if (!res.ok && res.status !== 400 && res.status !== 404) return res; // 400 and 404: it does not hold this feed
       const text = await res.text();
       writeFileSync(`${file}.${process.pid}`, JSON.stringify({ status: res.status, text })); renameSync(`${file}.${process.pid}`, file);
       return new Response(text, { status: res.status, headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });

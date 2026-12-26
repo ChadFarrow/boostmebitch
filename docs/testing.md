@@ -41,7 +41,7 @@ another by hand: 28 agents of four days in December 2026 waited about 25 hours f
 
 `npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
 
-`npm run e2e -- clean` deletes its copies and builds (`.e2e/` in the worktree, about 1 GB). Do
+`npm run e2e -- clean` deletes its copies and builds (`.e2e/` in the worktree, about 30 MB a build). Do
 that when the work is merged. The output of each test is in `.e2e/logs/<test>.log`.
 
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
@@ -77,14 +77,18 @@ the number only falls (Chad comes back to the Mac), it never grows.
 
 | Machine | At a time |
 | --- | --- |
-| The Mac mini, no key and no mouse for 60 minutes, on any day | 6 |
+| The Mac mini, no key and no mouse for 60 minutes, on any day | 3 |
 | The Mac mini, while Chad is there | 2, behind his apps (the kit's `give-way.sh`) |
 | The Mac mini, Wednesday 16:00 to Thursday 01:00 (New York) | none, and it says why |
 | The laptop's closed-off space (6 threads, 15 GB) | 3 |
 | The Ubuntu sandbox (3 CPUs, 9 GB) | 1 |
 
 **Run on the Mac first**, and on the laptop or in the sandbox when the Mac runs none (Chad, 2026-12-26).
-A new test starts on the Mac with 30% of the memory free and load 10 or less, one start at a time. Above
+A new test starts on the Mac with 35% of the memory free, less than 8 GB of swap in use and load 10 or
+less, one start at a time. The free memory alone was not enough: with six tests here and two other agents
+at work, 11.8 GB were swapped out and macOS stopped other jobs (2026-12-26). **When the Mac stays full**
+the running tests end, nothing new starts, and the servers that no test uses end at once; after 30 minutes
+with no test running the run ends red and names the tests that did not run. Above
 load 10 it still starts when 30% of the processor was free for the last 10 seconds and Chad is away: one
 spike put the load at 71 with 65 to 71% of the processor free, and it stayed above 10 for minutes. On Linux
 a new test needs 1.5 GB of free memory and room for its processes and threads.

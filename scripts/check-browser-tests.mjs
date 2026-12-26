@@ -118,7 +118,7 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
 const mac = (iso, idleMin) => atOnce({ mac: true, threads: 10, totalMb: 16_384, idleMs: idleMin === null ? null : idleMin * 60_000, now: Date.parse(iso) }).n;
 ok('the Ubuntu sandbox (3 CPUs, 9 GB): 1', atOnce({ mac: false, threads: 3, totalMb: 8800, now: 0 }).n === 1);
 ok('the laptop space (6 threads, 15 GB): more than 1', atOnce({ mac: false, threads: 6, totalMb: 15_500, now: 0 }).n > 1);
-ok('the Mac, nobody there for an hour: more than 2', mac('2026-12-22T15:00:00Z', 61) > 2);
+ok('the Mac, nobody there for an hour: 3', mac('2026-12-22T15:00:00Z', 61) === 3);
 ok('...on any day and at any hour: Friday 18:00, Sunday 05:00', mac('2026-12-25T23:00:00Z', 61) > 2 && mac('2026-12-27T10:00:00Z', 61) > 2);
 ok('...but with the mouse 59 minutes ago: 2', mac('2026-12-22T15:00:00Z', 59) === 2);
 ok('...and with no answer about the mouse: 2', mac('2026-12-22T15:00:00Z', null) === 2);
@@ -128,9 +128,10 @@ ok('the Mac, Thursday 00:59: none', mac('2026-12-24T05:59:00Z', 600) === 0);
 ok('the Mac, Thursday 01:00: more than 2', mac('2026-12-24T06:00:00Z', 61) > 2);
 ok('the Mac, a Wednesday in July at 16:00: none', mac('2026-07-08T20:00:00Z', 600) === 0);
 
-const room = (memFree, load, cpuFree, away = true) => macRoom({ memFree, load, cpuFree, away }) === '';
-ok('a new test on the Mac: load 10 or less, and 30% of the memory free', room(30, 10, null) && room(30, 10, null, false) && !room(29, 1, 1));
-ok('...above load 10 only with 30% of the processor free for 10 s', room(50, 71, 0.65) && !room(50, 71, 0.29) && !room(50, 71, null) && !room(29, 71, 0.65));
+const room = (memFree, load, cpuFree, away = true, swapMb = 1000) => macRoom({ memFree, swapMb, load, cpuFree, away }) === '';
+ok('a new test on the Mac: load 10 or less, and 35% of the memory free', room(35, 10, null) && room(35, 10, null, false) && !room(34, 1, 1));
+ok('...and less than 8 GB of swap in use, also when the memory looks free', room(70, 1, 1, true, 8191) && !room(70, 1, 1, true, 8192) && !room(70, 1, 1, true, NaN));
+ok('...above load 10 only with 30% of the processor free for 10 s', room(50, 71, 0.65) && !room(50, 71, 0.29) && !room(50, 71, null) && !room(34, 71, 0.65));
 ok('...and never above load 10 while Chad is at the Mac', !room(50, 10.1, 0.9, false));
 
 // ── 6. What Podcast Index answered ──
