@@ -1,7 +1,7 @@
 // "Sync my queue" (alpha only): the rules of the shared Up Next queue, PC20-Nostr
 // `pc20-queue.md`. One private list per person and app, kind 32334 with the app's name as its
-// `d` tag, that every device of theirs reads and writes; an add note, kind 8334, will ask it to
-// add one episode (not read yet).
+// `d` tag, that every device of theirs reads and writes. An add note, kind 8334, is one press of
+// "+ Queue" in another app of the same person: it asks this list to add one episode.
 //
 // `plan`, `mayPublish` and `settle` are the spec's own cycle, and `check:queuevectors` runs its
 // vectors against THIS file. A change of what they do is a PR in PC20-Nostr first.
@@ -51,6 +51,9 @@ export interface Change {
   after?: Pair[];
   /** Unix seconds, by this device's clock. */
   at: number;
+  /** A start of the row that was the first already. It matters only for a "next" note that was
+   *  pressed before it, so it is nothing that waits to go out. */
+  still?: true;
   /** Each event it went out in that a relay accepted. */
   sent?: { id: string; created_at: number; okAt: number }[];
 }
@@ -63,6 +66,7 @@ export interface QueueRead {
   behind?: boolean;
 }
 
+/** An add note. `plaintext` null: not opened. `openedAt`: when this device first did. */
 export interface QueueNote { event: ListEvent; plaintext: string | null; openedAt?: number | null }
 
 export type PlanStatus = 'publish' | 'idle' | 'untrusted' | 'stale' | 'unopened' | 'closed' | 'ahead' | 'too-big';
@@ -83,7 +87,7 @@ export interface Plan<E extends ListEvent = ListEvent> {
 interface Slot { tag: string[]; key: string | null }
 interface Taken { tag: string[]; id: string; at: number }
 interface List { entries: Slot[]; taken: Taken[] }
-interface Add { item: Pair; via: string | null; id: string; created_at: number; at: number }
+interface Add { op: 'add' | 'next'; item: Pair; via: string | null; id: string; created_at: number; at: number }
 type Did = Map<Change | Add, boolean | null>;
 
 // --- bytes -------------------------------------------------------------------
@@ -212,16 +216,23 @@ export function mayPublish({ read, latest }: { read: ListEvent | null; latest: L
 
 // --- notes -------------------------------------------------------------------
 
-/** What an add note asks for, or null when this version does nothing with it. */
-function readNote(plaintext: string | null): Pick<Add, 'item' | 'via'> | null {
+const addressOf = (pubkey: string) => `${LIST_KIND}:${pubkey}:${LIST_D}`;
+
+/** What an add note asks of this queue, or null when this version does nothing with it. */
+function readNote(plaintext: string | null, pubkey: string): Pick<Add, 'op' | 'item' | 'via'> | null {
   const tags = plaintext === null ? null : decode(plaintext);
   if (!tags || !tags.length) return null;
   const [name, word] = tags[0];
   if (name !== 'action' || word !== 'add') return null;
+  // One queue: a note for the queue of another app is that app's to take.
+  const to = tags.filter((t) => t[0] === 'a');
+  if (to.length !== 1 || to[0][1] !== addressOf(pubkey)) return null;
   const items = tags.filter((t) => t[0] === 'i');
   const pair = items.length === 1 ? pairOf(items[0]) : null;
   if (!pair) return null;
-  return { item: pair, via: appName(tags.find((t) => t[0] === 'client')?.[1]) };
+  // Any other place, or none, is the bottom: a word never loses the episode.
+  const op = tags.find((t) => t[0] === 'position')?.[1] === 'next' ? 'next' : 'add';
+  return { op, item: pair, via: appName(tags.find((t) => t[0] === 'client')?.[1]) };
 }
 
 function expired(event: ListEvent, now: number): boolean {
@@ -230,30 +241,63 @@ function expired(event: ListEvent, now: number): boolean {
   return /^[0-9]+$/.test(e ?? '') && Number(e) <= now;
 }
 
-/** The notes this list may take: ours, in date, not taken yet, and readable. Oldest first. */
+/** When a note was pressed, among the listener's own changes: at its date, but never after the
+ *  moment this device could first show it. */
+const pressedAt = ({ event, openedAt = null }: QueueNote) => (openedAt === null ? event.created_at : Math.min(event.created_at, openedAt));
+
+const shortId = (event: ListEvent) => event.id.slice(0, 16);
+const takenAlready = (list: List, event: ListEvent) => list.taken.some((t) => t.id === shortId(event));
+const isNote = (event: ListEvent, pubkey: string) => event.kind === NOTE_KIND && event.pubkey === pubkey;
+
+/** Is there a deletion in the log from before this press? Then what the note names must be known,
+ *  also when the list has taken it: `isOutdone`. */
+const oldRemoval = (log: readonly Change[], event: ListEvent) => log.some((c) => c.op === 'remove' && c.at < event.created_at);
+
+/** The notes whose text a cycle on this list needs, oldest first: not each one that was ever
+ *  sent, because each costs one request to the signer. */
+export function notesToOpen<E extends ListEvent>({ events, text, log, pubkey, now }: {
+  events: readonly E[]; text: string | null; log: readonly Change[]; pubkey: string; now: number;
+}): E[] {
+  const list = parseList(text);
+  if (!list) return [];
+  return events.filter((e) => isNote(e, pubkey) && e.created_at <= now + AHEAD && !expired(e, now)
+    && (!takenAlready(list, e) || oldRemoval(log, e)))
+    .sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
+}
+
+/** Was this deletion made before a press for the same episode that the list has taken? Another
+ *  device took it while this one was offline. Then the press stands. */
+function isOutdone(change: Change, notes: readonly QueueNote[], list: List, pubkey: string): boolean {
+  return change.op === 'remove' && notes.some((n) => {
+    if (!isNote(n.event, pubkey) || !takenAlready(list, n.event) || change.at >= pressedAt(n)) return false;
+    const add = readNote(n.plaintext, pubkey);
+    return add !== null && pairKey(add.item) === pairKey(change.item);
+  });
+}
+
+/** The notes this list may take: ours, for this queue, in date, not taken yet, and readable. Oldest first. */
 function candidates({ notes, list, pubkey, now }: { notes: readonly QueueNote[]; list: List; pubkey: string; now: number }): Add[] {
   const takenIds = new Set(list.taken.map((t) => t.id));
   const seen = new Set<string>();
   const out: Add[] = [];
-  for (const { event, plaintext, openedAt = null } of notes) {
-    if (event.kind !== NOTE_KIND || event.pubkey !== pubkey || seen.has(event.id)) continue;
+  for (const note of notes) {
+    const { event, plaintext } = note;
+    if (!isNote(event, pubkey) || seen.has(event.id)) continue;
     seen.add(event.id);
-    if (takenIds.has(event.id.slice(0, 16))) continue;
+    if (takenIds.has(shortId(event))) continue;
     if (event.created_at > now + AHEAD || expired(event, now)) continue;
-    const add = readNote(plaintext);
+    const add = readNote(plaintext, pubkey);
     if (!add) continue;
-    // Where it stands among the listener's own changes: at the press, but never after the
-    // moment this device could first show it.
-    const at = openedAt === null ? event.created_at : Math.min(event.created_at, openedAt);
-    out.push({ ...add, id: event.id, created_at: event.created_at, at });
+    out.push({ ...add, id: event.id, created_at: event.created_at, at: pressedAt(note) });
   }
   return out.sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
 }
 
 // --- the replay --------------------------------------------------------------
 
-/** One change on one list. True when the list changed, null when it had no room. */
-function apply(entries: Slot[], change: Pick<Change, 'op' | 'item' | 'after'> & { via?: string | null }): boolean | null {
+/** One change on one list. True when the list changed, null when it had no room. `next` is a
+ *  note's: `playing` is the key of the item in this device's player. */
+function apply(entries: Slot[], change: Pick<Change, 'item' | 'after'> & { op: Change['op'] | 'next'; via?: string | null }, playing: string | null): boolean | null {
   if (!known(change.item)) return null;
   const key = pairKey(change.item);
   const from = entries.findIndex((e) => e.key === key);
@@ -262,6 +306,18 @@ function apply(entries: Slot[], change: Pick<Change, 'op' | 'item' | 'after'> & 
     if (entries.length >= MAX_ENTRIES) return null;
     entries.push({ tag: entryTag(change.item, change.via), key });
     return true;
+  }
+  if (change.op === 'next') {
+    // Under the first entry when that is the one in the player, else at the top. An entry that
+    // is there moves, whole; the one in the player stays where it is.
+    const head = entries.findIndex((e) => e.key);
+    const under = head !== -1 && entries[head].key === playing;
+    if (under && from === head) return false;
+    if (from === -1 && entries.length >= MAX_ENTRIES) return null;
+    const entry = from === -1 ? { tag: entryTag(change.item, change.via), key } : entries.splice(from, 1)[0];
+    const to = under ? head + 1 : 0;
+    entries.splice(to, 0, entry);
+    return to !== from;
   }
   if (from === -1) return false;
   if (change.op === 'remove') {
@@ -283,7 +339,7 @@ function apply(entries: Slot[], change: Pick<Change, 'op' | 'item' | 'after'> & 
  * goes in before the first change made at or after the note's time. The changes in `applied`
  * keep their place in that order and do nothing.
  */
-function replay(list: List, log: readonly Change[], applied: ReadonlySet<Change>, notes: readonly Add[]): List & { did: Did } {
+function replay(list: List, log: readonly Change[], applied: ReadonlySet<Change>, notes: readonly Add[], playing: string | null): List & { did: Did } {
   const entries = [...list.entries];
   const taken = [...list.taken];
   const did: Did = new Map();
@@ -291,11 +347,11 @@ function replay(list: List, log: readonly Change[], applied: ReadonlySet<Change>
   for (let i = 0; i <= log.length; i++) {
     for (const n of notes) {
       if (slot(n) !== i) continue;
-      did.set(n, apply(entries, { op: 'add', item: n.item, via: n.via }));
+      did.set(n, apply(entries, { op: n.op, item: n.item, via: n.via }, playing));
       const id = n.id.slice(0, 16);
       taken.push({ tag: ['taken', id, String(n.created_at)], id, at: n.created_at });
     }
-    if (i < log.length) did.set(log[i], applied.has(log[i]) ? false : apply(entries, log[i]));
+    if (i < log.length) did.set(log[i], applied.has(log[i]) ? false : apply(entries, log[i], playing));
   }
   return { entries, taken, did };
 }
@@ -304,12 +360,12 @@ const inDate = (now: number) => (t: Taken) => now - t.at < TAKEN_LIFE;
 const toTags = (list: List, now: number) => [...list.entries.map((e) => e.tag), ...list.taken.filter(inDate(now)).map((t) => t.tag)];
 
 /** Splits the notes into those this list takes now and those that wait for room. */
-function admit(list: List, log: readonly Change[], applied: ReadonlySet<Change>, notes: readonly Add[], now: number) {
+function admit(list: List, log: readonly Change[], applied: ReadonlySet<Change>, notes: readonly Add[], playing: string | null, now: number) {
   const takes: Add[] = [];
   const waiting: string[] = [];
-  let base = replay(list, log, applied, takes);
+  let base = replay(list, log, applied, takes, playing);
   for (const n of notes) {
-    const next = replay(list, log, applied, [...takes, n]);
+    const next = replay(list, log, applied, [...takes, n], playing);
     const grows = next.entries.length > base.entries.length;
     const room = !(grows && itemCount(base) >= FULL)
       && [...takes, n].every((t) => next.did.get(t) !== null)
@@ -346,7 +402,7 @@ function outerTags(event: ListEvent | null, closed: boolean): string[][] {
 }
 
 /** Steps 1 to 7 of one cycle: decided, not signed and not sent. */
-export function plan<E extends ListEvent>({ now, pubkey, read, mark = null, staleSince = null, log = [], notes = [], turn = null }: {
+export function plan<E extends ListEvent>({ now, pubkey, read, mark = null, staleSince = null, log = [], notes = [], playing = null, paused = false, turn = null }: {
   now: number;
   pubkey: string;
   /** Null means the read is not trusted. It never means "empty". */
@@ -357,6 +413,10 @@ export function plan<E extends ListEvent>({ now, pubkey, read, mark = null, stal
   staleSince?: number | null;
   log?: Change[];
   notes?: readonly QueueNote[];
+  /** The item in this device's player. `paused`: it makes no sound, so the list's order is the
+   *  screen's, also when another device put a row above it. */
+  playing?: Pair | null;
+  paused?: boolean;
   /** The listener just pressed the switch, and no relay has that press yet. */
   turn?: 'on' | 'off' | null;
 }): Plan<E> {
@@ -386,11 +446,12 @@ export function plan<E extends ListEvent>({ now, pubkey, read, mark = null, stal
   const pending = turn === 'off' ? [] : log.filter((c) => !isFinal(c, read, now));
 
   // 5. Replay the log and the notes, but no change that is in this event already: a second
-  // time it could undo what came after it.
-  const applied = new Set(pending.filter((c) => c.sent?.some((p) => p.id === event?.id)));
+  // time it could undo what came after it. And no deletion that a later press has undone.
+  const applied = new Set(pending.filter((c) => c.sent?.some((p) => p.id === event?.id) || isOutdone(c, notes, list, pubkey)));
+  const inPlayer = known(playing) ? pairKey(playing) : null;
   const { result, takes, waiting } = turn === 'off'
     ? { result: { entries: [] as Slot[], taken: list.taken, did: new Map() as Did }, takes: [] as Add[], waiting: [] as string[] }
-    : admit(list, pending, applied, candidates({ notes, list, pubkey, now }), now);
+    : admit(list, pending, applied, candidates({ notes, list, pubkey, now }), inPlayer, now);
   const kept = pending.filter((c) => c.sent?.length || result.did.get(c) !== false);
 
   const seen = new Set<string>();
@@ -398,7 +459,8 @@ export function plan<E extends ListEvent>({ now, pubkey, read, mark = null, stal
   for (const e of result.entries) {
     if (!e.key || seen.has(e.key)) continue;
     seen.add(e.key);
-    queue.push({ ...pairOf(e.tag)!, via: appName(e.tag[4]) });
+    // What plays here is shown first, wherever another device has put it.
+    queue[e.key === inPlayer && !paused ? 'unshift' : 'push']({ ...pairOf(e.tag)!, via: appName(e.tag[4]) });
   }
   const done = (status: PlanStatus, publish: Plan['publish'] = null): Plan<E> => ({
     status, publish, resend: publish ? null : heal, log: kept, queue, full: queue.length >= FULL, waiting,
@@ -457,7 +519,8 @@ const pairsBefore = (rows: readonly RowPair[], at: number): Pair[] => {
  *
  * Unsent lines that the new one makes pointless go: everything about a row that is deleted
  * now, and an earlier move of a row that moves again. A delete stays when the row is added
- * again (it goes to the bottom), and what a relay has stays until it is final.
+ * again (it goes to the bottom), and what a relay has stays until it is final. The same rows
+ * as `before` and as `after`, with `moved`: the first one started (`Change.still`).
  */
 export function logChange(log: readonly Change[], before: readonly RowPair[], after: readonly RowPair[], o: {
   now: number; newId: () => string; moved?: RowPair;
@@ -465,15 +528,16 @@ export function logChange(log: readonly Change[], before: readonly RowPair[], af
   const had = new Set(before.flatMap((p) => (p ? pairKey(p) : [])));
   const has = new Set(after.flatMap((p) => (p ? pairKey(p) : [])));
   let out = [...log];
-  const line = (op: Change['op'], item: Pair, above?: Pair[]) => {
+  const line = (op: Change['op'], item: Pair, above?: Pair[], still = false) => {
     out = out.filter((c) => op === 'add' || c.sent?.length || pairKey(c.item) !== pairKey(item) || (op === 'move' && c.op !== 'move'));
-    out.push({ id: o.newId(), op, item: { feedGuid: item.feedGuid.toLowerCase(), itemGuid: item.itemGuid }, ...(above ? { after: above } : {}), at: o.now });
+    out.push({ id: o.newId(), op, item: { feedGuid: item.feedGuid.toLowerCase(), itemGuid: item.itemGuid }, ...(above ? { after: above } : {}), ...(still ? { still } : {}), at: o.now });
   };
   for (const p of before) if (p && !has.has(pairKey(p))) line('remove', p);
   for (const p of after) if (p && !had.has(pairKey(p))) line('add', p);
   if (o.moved && had.has(pairKey(o.moved))) {
     const at = after.findIndex((p) => p && pairKey(p) === pairKey(o.moved!));
-    if (at >= 0) line('move', o.moved, pairsBefore(after, at));
+    const still = after === before;
+    if (at >= 0) line('move', o.moved, pairsBefore(after, at), still);
   }
   return out;
 }

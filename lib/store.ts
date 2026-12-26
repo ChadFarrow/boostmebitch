@@ -2193,7 +2193,9 @@ export function isKnownGoneEpisode(episode: Episode): boolean {
 function putPlayingFirst(): void {
   const s = useApp.getState();
   const at = s.isPlaying ? queueCurrentAt(s) : -1;
-  if (at <= 0) return;
+  if (at < 0) return;
+  // A start of the first one changes no row. It does say where a "next" note from another app goes.
+  if (at === 0) { noteQueueChange(s.identity?.npub, s.listenQueue, s.listenQueue, s.listenQueue[0]); return; }
   const next = moveRow(s.listenQueue, at, 0);
   useApp.setState({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[0]) });
 }

@@ -54,6 +54,9 @@ export function QueueSyncBar() {
           {closed ? 'Sync is off: the list was removed from Nostr on another device. Your queue stays here.' : queueSyncLine(state, status, waiting)}
         </p>
       </div>
+      {status.noRoom > 0 && (
+        <p data-queue-no-room>{episodes(status.noRoom)} that you added in another app {status.noRoom === 1 ? 'waits' : 'wait'}: your queue is full. Delete one to make room.</p>
+      )}
       {status.joined > 0 && (
         <p data-queue-joined className="flex items-center gap-3">
           <span>{episodes(status.joined)} from this device added below the ones from your other devices. Delete what you heard already.</span>
