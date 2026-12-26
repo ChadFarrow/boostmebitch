@@ -139,7 +139,6 @@ async function run(size, signedIn) {
     'bmb:relays': JSON.stringify([LIVE]),
     ...(signedIn ? { 'bmb:npub': viewer.npub, 'bmb:signer': 'nip07', [`bmb:fav_privacy:${viewer.npub}`]: 'off' } : {}),
   })})) localStorage.setItem(k, v); return 1; })()`);
-  errors.length = 0; // /privacy only sets the storage; it is not a page under test.
 
   const card = (id) => `document.querySelector('article[data-note-id="${id}"]')`;
   const counts = () => js(`(() => { const c = {}; for (const a of document.querySelectorAll('article[data-note-id]')) c[a.dataset.noteId] = (c[a.dataset.noteId] ?? 0) + 1; return c; })()`);

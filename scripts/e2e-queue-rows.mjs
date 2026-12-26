@@ -88,7 +88,7 @@ async function run(width) {
   t.ok(`a row that did not load: its title has ${least} px, RETRY ${phone ? 36 : 24} px`, !!lost && lost[0] >= least && lost[1] >= (phone ? 36 : 24) && lost[2], JSON.stringify(lost));
   await d.shot('queue-rows-lost');
   t.equal('no row and no page is wider than the screen', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true);
-  t.equal('no error in a page', d.errors.filter((e) => !/error #418.*args\[\]=HTML/s.test(e)), []);
+  t.equal('no error in a page', d.errors, []);
   await d.close(); console.log(lines.join('\n'));
   return t.fails;
 }
