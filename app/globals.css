@@ -339,10 +339,12 @@ body::before {
   .tile svg { @apply w-[18px] h-[18px]; }
   /* Inline follow toggle injected after an npub in show notes (components/notes-follows.ts). */
   .npub-follow-btn {
-    @apply ml-2 align-middle inline-flex items-center text-[11px] font-mono font-semibold uppercase tracking-wider
+    @apply ml-2 align-middle inline-flex items-center min-h-[28px] text-[11px] font-mono font-semibold uppercase tracking-wider
            px-1.5 py-0.5 rounded border border-bolt/50 text-bolt whitespace-nowrap
            transition;
   }
+  /* One guest a line: a press beside the button of another person must not follow them. */
+  .show-notes .npub-follow-btn { @apply my-1; }
   .npub-follow-btn.is-following {
     @apply border-bone/25 text-muted;
   }

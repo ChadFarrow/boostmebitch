@@ -99,7 +99,9 @@ export function FollowButton({ pubkey, className = '' }: { pubkey: string; class
         onClick={onClick}
         disabled={busy || loading}
         aria-pressed={on}
-        className={`npub-follow-btn${on ? ' is-following' : ''} ${className}`}
+        // `after:` is a 44px touch target round the 28px box: 12px up into the card's own padding
+        // (or the header's row gap, when a long name wraps) and 4px down to the show's name.
+        className={`npub-follow-btn relative after:absolute after:inset-x-0 after:-top-[13px] after:-bottom-[5px] after:content-['']${on ? ' is-following' : ''} ${className}`}
         title={
           failure
             ? failure.text
