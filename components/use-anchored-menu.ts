@@ -62,6 +62,8 @@ export function useAnchoredMenu({
     const el = triggerRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    // A trigger that only a phone draws has no box once the phone is turned sideways.
+    if (!r.width) { setOpen(false); return; }
     // `|| menuWidth`, not `??`: a panel that is mounted but not laid out yet
     // reads 0, and a 0-wide panel would clamp nothing.
     const width = menuRef.current?.getBoundingClientRect().width || menuWidth;

@@ -1,5 +1,5 @@
 import {
-  artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, episodeSound, mainFileIsVideo, ownFeedId, soundAlternates, valueNotRead,
+  artCandidates, deletesAfterPlay, downloadFeedId, downloadParentFeed, episodeSound, mainFileIsVideo, ownFeedId, soundAlternates, soundMayDiffer, valueNotRead,
 } from '../util';
 import type { Episode, Podcast } from '../types';
 import type { NoSpaceSubject } from './download-rules';
@@ -711,7 +711,7 @@ export class DownloadManager {
    */
   private withSoundFile(pressed: Episode, podcast?: Podcast | null): Promise<Episode | null> {
     const key = this.keyFor(pressed);
-    if (!key || !mainFileIsVideo(pressed) || pressed.alternateEnclosures !== undefined || !valueNotRead(pressed)
+    if (!key || !soundMayDiffer(pressed) || pressed.alternateEnclosures !== undefined || !valueNotRead(pressed)
       || this.recordFor(pressed)) return Promise.resolve(pressed);
     const running = this.asks.get(key);
     if (running) return running;

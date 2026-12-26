@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { listedChapters, readChapters, readsEpisodeDocs } from './util';
 import { chaptersRequestUrl } from './downloads/download-rules';
 import { fetchDoc } from './downloads/downloads-cache';
@@ -21,8 +21,12 @@ export { chapterPictureAt, chapterState } from './util';
  * short name is the filtered list on purpose: a new reader that knows nothing
  * of `toc` then shows the right rows, where the other way round it would list
  * the picture-only ones (candr 018: 33 rows for 16 chapters).
+ *
+ * `look` counts the looks for a late correction (`lateFixLook`, `lib/late-fix.ts`): a
+ * podcaster corrects this file after the episode is out, at the same address. Each new count
+ * reads it again, and what is shown stays until a different file has arrived.
  */
-export function useChapters(url: string): {
+export function useChapters(url: string, look = 0): {
   chapters: ChapterEntry[] | null;
   allChapters: ChapterEntry[] | null;
   loading: boolean;
@@ -60,6 +64,25 @@ export function useChapters(url: string): {
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [url]);
+
+  const looked = useRef(look);
+  useEffect(() => {
+    if (looked.current === look) return;
+    looked.current = look;
+    const q = chaptersRequestUrl(url);
+    if (!q) return;
+    let cancelled = false;
+    // `fetch`, not `fetchDoc`: a downloaded copy is older than what is on the screen.
+    fetch(q)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const next = data && readChapters(data);
+        if (cancelled || !next) return;
+        setAllChapters((was) => (JSON.stringify(was) === JSON.stringify(next) ? was : next));
+      })
+      .catch(() => { /* the ones on the screen stay */ });
+    return () => { cancelled = true; };
+  }, [look, url]);
 
   return { chapters, allChapters, loading };
 }

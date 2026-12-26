@@ -1,6 +1,7 @@
 'use client';
-import type { ShareNostrAs } from '@/lib/storage';
+import { storage, type ShareNostrAs } from '@/lib/storage';
 import { BRAND, type Brand } from '@/lib/brand';
+import { hasAnyWallet } from '@/lib/v4v/wallets';
 
 // The "Share boost on Nostr" chooser, shared by BoostModal and BoostAllModal.
 //
@@ -96,6 +97,12 @@ export function ShareNostrPicker({
     },
   ];
   const selected = options.find((o) => o.value === mode) ?? options[0];
+  // Until 2026-12-24 this choice hid the name on streamed sats too, so "Anonymous" here can be
+  // read as covering them (docs/streaming.md, "Whose name a streamed payment carries"). Only for
+  // somebody who can stream: streaming on, for all shows or for one, and a wallet. It is a line
+  // of its own and not part of `desc`, which must not grow.
+  const streams = mode === 'site' && hasAnyWallet()
+    && (storage.streaming.isOn() || storage.streaming.showsExplicitlyOn() > 0);
 
   function select(value: ShareMode) {
     if (value === 'off') {
@@ -128,6 +135,11 @@ export function ShareNostrPicker({
         </div>
       </div>
       <div className="text-[11px] text-muted leading-relaxed">{selected.desc}</div>
+      {streams && (
+        <div className="text-[11px] text-muted leading-relaxed" data-streamed-sats-note>
+          Streamed sats have their own choice, on your wallet’s Streaming screen.
+        </div>
+      )}
     </div>
   );
 }

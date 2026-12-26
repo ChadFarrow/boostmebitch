@@ -224,7 +224,7 @@ async function fresh(path) {
   await wait(800);
 }
 const tapLive = () => click(`[...document.querySelectorAll('button')].find((x) => /play/i.test(x.getAttribute('aria-label') ?? x.textContent) && /Cold item 3/.test(x.closest('li, section, div.card, article')?.textContent ?? ''))`);
-const tapRow = (k) => click(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Cold item ${k}(\\\\D|$)').test(x.textContent));
+const tapRow = (k) => click(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => [...x.querySelectorAll('*')].some((n) => n.textContent.trim() === 'Cold item ${k}'));
   return li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; })()`);
 const plays = () => until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.3; })()`, 15000, 100);
 async function playAt(k, sec) {
@@ -314,7 +314,7 @@ if (section(9, 'The signal was away when the app opened, and is back at the pres
 
 if (section(2, 'A downloaded episode, with no network')) {
   await fresh(`/?podcast=${SHOW.podcastGuid}`);
-  const ROW = `[...document.querySelectorAll('li')].find((li) => /Cold item 1(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = `[...document.querySelectorAll('li')].find((li) => [...li.querySelectorAll('*')].some((n) => n.textContent.trim() === 'Cold item 1') && li.querySelector('button[aria-label^="More actions for "]'))`;
   await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
   await until(`!!document.querySelector('[role="menu"]')`, 5000);
   await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
@@ -386,23 +386,12 @@ if (section(4, 'A live show stays in the player')) {
   await reopen();
   t.ok('…and the next open brings the show back', await liveBack(), await js(BAR));
 
-  // Streamed sats that were not sent: a paused show in the player would send them at the
-  // next song, with no press. Only a balance that the engine can send holds the show back
-  // (`streamedSatsWait`): this item's, under a day old, 10 sats or more in one bucket.
-  const HOUR = 3_600_000;
-  for (const [name, msat, k, age, back] of [
-    ['25 streamed sats wait for the show', 25_000, 3, 0, false],
-    ['9 sats, which are never sent', 9_900, 3, 0, true],
-    ['25 sats of another item', 25_000, 1, 0, true],
-    ['25 sats of yesterday', 25_000, 3, 25 * HOUR, true],
-  ]) {
-    await playLive();
-    await js(`localStorage.setItem('bmb:stream_pending', JSON.stringify({ key: '${SHOW.podcastGuid}::${EPISODES[k].guid}', buckets: { '': 200, 'song-a': ${msat} },
-      lastTickMs: Date.now() - ${age}, lastPositionSec: 0, lastSettleMs: Date.now() - ${age}, posCarryMs: 0, billedMs: 0 }))`);
-    await reopen();
-    if (back) t.ok(`${name}: the show comes back`, await liveBack(), await js(BAR));
-    else t.equal(`${name}: it stays out of the player, and the log says so`, [await nowK(), await paused(), / held=1/.test(await line('cold'))], [0, true, true]);
-  }
+  // Unsent streamed sats do not keep it out: they wait for the press (`e2e:heldsats`, section 4).
+  await playLive();
+  await js(`localStorage.setItem('bmb:stream_pending', JSON.stringify({ key: '${SHOW.podcastGuid}::${EPISODES[3].guid}', buckets: { '': 200, 'song-a': 25000 },
+    lastTickMs: Date.now(), lastPositionSec: 0, lastSettleMs: Date.now(), posCarryMs: 0, billedMs: 0 }))`);
+  await reopen();
+  t.ok('25 streamed sats wait for the show: it comes back', await liveBack(), await js(BAR));
 
   await playLive();
   await tapRow(1);

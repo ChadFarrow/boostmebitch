@@ -2,7 +2,7 @@
 import { memo } from 'react';
 import { shortNpub, zapSats, type ReceivedZap } from '@/lib/nostr';
 import { useApp } from '@/lib/store';
-import { linkify, timeAgo } from '@/lib/format';
+import { fmtSats, linkify, timeAgo } from '@/lib/format';
 import type { Episode, Podcast } from '@/lib/types';
 import { Avatar } from './avatar';
 import { BlockButton } from './block-button';
@@ -72,7 +72,7 @@ function ZapReceiptCardImpl({
           </a>
           <span className="text-muted">· {timeAgo(zap.createdAt)}</span>
           {sats > 0 && (
-            <span className={`stamp ${confirmed === false ? 'text-muted border-bone/20' : 'text-bolt border-bolt/60'}`}>⚡ {sats.toLocaleString()} sats</span>
+            <span className={`stamp ${confirmed === false ? 'text-muted border-bone/20' : 'text-bolt border-bolt/60'}`}>⚡ {fmtSats(sats)}</span>
           )}
           <span className="stamp text-muted border-bone/20">{confirmed === false ? 'not confirmed' : 'zap'}</span>
           {/* The zapper signed the request (`parseZapReceipt`), so this names a real sender. */}

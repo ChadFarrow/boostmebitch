@@ -7,7 +7,6 @@ import { savedEntry } from '@/lib/resume-position';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import { isMomentLink } from '@/lib/util';
 import { logPlayback } from '@/lib/playback-log';
-import { STREAM_MIN_SETTLE_SATS, accruedSats, isStaleLedger } from '@/lib/v4v/stream-ledger';
 
 /** How long a cold start asks the feed about the live show before it shows the item from
  *  before the show. The bar is empty meanwhile, so not long; the show comes back at the
@@ -37,10 +36,9 @@ const LIVE_ASK_MS = 8_000;
  * - `bmb:live_refresh`, a REFRESH of this tab (docs/ui.md, "A refresh picks a live stream
  *   back up"): it comes back playing if it played, with the full-screen player as it was.
  * - `bmb:live_last`, a COLD START: the phone ended the app. It comes back PAUSED, and only
- *   the listener's press starts it. An unanswered feed keeps the record.
- *   **Not while streamed sats wait on the disk** (`streamedSatsWait`): the streaming engine
- *   takes them over for whatever `current` names, paused or not, and a new song on air
- *   would send them before any press.
+ *   the listener's press starts it. An unanswered feed keeps the record. Its unsent streamed
+ *   sats wait for that press too (docs/streaming.md, "Nothing is sent while the player is
+ *   paused").
  * Ended, unreadable, or the listener already started something: the ordinary reveal.
  *
  * A MOMENT LINK beats it (`isMomentLink`): `?episode=…&t=90` opened in the
@@ -56,20 +54,18 @@ export function useColdStart(loadSearch: string, media: () => HTMLMediaElement |
 
   useEffect(() => {
     let logged = false;
-    const log = (held = false) => { if (!logged) logColdStart(held); logged = true; };
-    const reveal = (held = false) => {
+    const log = () => { if (!logged) logColdStart(); logged = true; };
+    const reveal = () => {
       useApp.getState().revealNowPlaying();
       useApp.getState().revealQueue();
-      log(held);
+      log();
     };
     const link = isMomentLink(loadSearch);
     const refresh = link ? null : storage.liveRefresh.get();
-    const last = refresh || link ? null : storage.liveLast.get();
-    const held = !!last && streamedSatsWait(last.guid);
-    const live = refresh ?? (held ? null : last);
-    if (!live) { reveal(held); return; }
+    const live = refresh ?? (link ? null : storage.liveLast.get());
+    if (!live) { reveal(); return; }
     let cancelled = false;
-    const timer = refresh ? undefined : setTimeout(() => reveal(), LIVE_ASK_MS);
+    const timer = refresh ? undefined : setTimeout(reveal, LIVE_ASK_MS);
     void loadEpisodeFromFeed(live.feedId, live.guid).then((r) => {
       if (cancelled) return;
       clearTimeout(timer);
@@ -77,8 +73,6 @@ export function useColdStart(loadSearch: string, media: () => HTMLMediaElement |
       const onAir = r?.episode?.liveStatus === 'live' && !!r.episode.enclosureUrl;
       if (r && !onAir) storage.liveLast.clear();
       if (app.current) return;
-      // Asked again: another tab can have streamed the show while the feed was read.
-      if (!refresh && streamedSatsWait(live.guid)) { reveal(true); return; }
       if (r?.episode && onAir) {
         app.restoreLive(r.episode, r.podcast, { playing: live.playing, expanded: live.expanded });
         log();
@@ -90,21 +84,11 @@ export function useColdStart(loadSearch: string, media: () => HTMLMediaElement |
   }, [loadSearch]);
 }
 
-/** Whether the streaming engine could send its unsent balance for this item with no press:
- *  the balance is the item's own and under a day old (else `openContext` drops it), and one
- *  bucket holds the least that `settlePlan` sends. A paused item earns nothing more. */
-function streamedSatsWait(guid: string): boolean {
-  const l = storage.streamPending.get();
-  return !!l && l.key.endsWith(`::${guid}`) && !isStaleLedger(l, Date.now())
-    && Object.keys(l.buckets).some((b) => accruedSats(l, b) >= STREAM_MIN_SETTLE_SATS);
-}
-
 /** `cold`: what came back. `at` is the place in seconds, `age` the seconds since that place
- *  was written: a large one after a long listen says that the page slept. `held=1`: a live show
- *  stayed out, because streamed sats wait for it. */
-function logColdStart(held: boolean): void {
+ *  was written: a large one after a long listen says that the page slept. */
+function logColdStart(): void {
   const s = useApp.getState();
-  if (!s.current) { logPlayback('cold', { kind: 'none', held: held ? 1 : undefined }); return; }
+  if (!s.current) { logPlayback('cold', { kind: 'none' }); return; }
   const { episode, podcast } = s.current;
   const saved = savedEntry(episode, podcast);
   logPlayback('cold', {
@@ -112,7 +96,6 @@ function logColdStart(held: boolean): void {
     at: Math.floor(s.positionSec),
     age: saved ? Math.round((Date.now() - saved.at) / 1000) : undefined,
     list: s.shuffle ? 'shuffle' : s.episodeQueue.length || s.keptQueue ? 'tracks' : s.listenQueue.length ? 'queue' : 'none',
-    held: held ? 1 : undefined,
   });
 }
 

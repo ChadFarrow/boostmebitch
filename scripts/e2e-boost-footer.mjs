@@ -208,7 +208,7 @@ async function measure(label, expectText) {
 async function cancelAndSend(width, label) {
   const b = JSON.parse(await js(`JSON.stringify((() => {
     const box = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), cy: Math.round(r.top + r.height / 2) }; };
-    return { cancel: box(${buttonIn(/^cancel$/i)}), send: box(${buttonIn(/^send \d+ sats?$/i)}) };
+    return { cancel: box(${buttonIn(/^cancel$/i)}), send: box(${buttonIn(/^send [\d,]+ sats?$/i)}) };
   })())`));
   const together = !!b.cancel && !!b.send && Math.abs(b.cancel.cy - b.send.cy) <= 2 && b.cancel.r < b.send.l;
   if (width >= ONE_LINE_FROM) t.ok(`${label}: CANCEL and SEND share one line`, together, JSON.stringify(b));
@@ -258,7 +258,7 @@ for (const [width, height] of SIZES) {
   t.ok(`${width}px: under the minimum, the field's hint says so in colour`,
     await js(`!!document.getElementById(${FIELD}?.getAttribute('aria-describedby') ?? '')?.classList.contains('text-nostr')`));
   await type('100000');
-  await measure(`${width}px idle, 100000`, 'send 100000 sat');
+  await measure(`${width}px idle, 100000`, 'send 100,000 sats');
   await type('100');
   await measure(`${width}px idle, 100`, 'send 100 sat');
   t.ok(`${width}px: at 100 the hint is plain again`,
@@ -303,11 +303,11 @@ for (const [width, height] of SIZES) {
     t.ok(`${width}px: the sheet opens with a ${digits}-sat balance`, await openBoost());
     t.ok(`${width}px: the balance arrives on the "Amount to send" line`, await until(`(${BALANCE})?.textContent.includes(${JSON.stringify(digits)})`, 15000));
     await type('100');
-    await measure(`${width}px idle, ${digits}, 100`, '^cancel.*send 100 sat$');
+    await measure(`${width}px idle, ${digits}, 100`, '^cancel.*send 100 sats$');
     await cancelAndSend(width, `${width}px idle, ${digits}, 100`);
     await balancePlace(width, `${width}px idle, ${digits}, 100`, digits, top0);
     await type('100000');
-    await measure(`${width}px idle, ${digits}, 100000`, '^cancel.*send 100000 sat$');
+    await measure(`${width}px idle, ${digits}, 100000`, '^cancel.*send 100,000 sats$');
     await cancelAndSend(width, `${width}px idle, ${digits}, 100000`);
     await balancePlace(width, `${width}px idle, ${digits}, 100000`, digits, top0);
     await press(buttonIn(/^cancel$/i));

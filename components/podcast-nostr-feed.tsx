@@ -50,7 +50,7 @@ export function PodcastNostrFeed({
       <FeedSection
         className="mt-8"
         heading={
-          <h3 className="font-display text-lg">
+          <h3 className="font-display text-lg min-w-0 break-words">
             <span className="text-nostr">#</span> Boosts &amp; comments on Nostr
             {podcastTitle ? <span className="text-muted text-sm"> · {podcastTitle}</span> : null}
           </h3>
