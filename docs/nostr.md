@@ -1893,7 +1893,7 @@ Two constructors for one persisted shape is how a field added on one side goes m
 
 ## Follows (NIP-02 kind:3)
 
-`+ Follow` / `✓ Following` on **note cards** (`<FollowButton>` in `nostr-note-card.tsx`'s author header) and on **npubs in show notes** (`notes-follows.ts`). Hidden signed-out and on the viewer's own pubkey. This is the **only** place the app touches kind:3.
+`+ Follow` / `✓ Following` on **note cards** (`<FollowButton>` in `nostr-note-card.tsx`'s author header) and on **npubs in show notes** (`notes-follows.ts`). Hidden signed-out and on the viewer's own pubkey. This is the **only** place the app touches kind:3. **The box is 28px high and on a card the finger has 44px** (`after:` in `<FollowButton>`: up into the card's padding, down to the show's name, over no other link; `e2e:follows` measures it). In show notes there is no larger target, only 4px of margin: two guests can stand on two lines, and a press beside the button of one must not follow the other.
 
 `lib/nostr/follows.ts` is the single surface:
 
