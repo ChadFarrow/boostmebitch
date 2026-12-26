@@ -1,6 +1,6 @@
 'use client';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { artCandidates, DEFAULT_ART_WIDTH, type ArtWidth } from '@/lib/util';
+import { artCandidates, DEFAULT_ART_WIDTH, initialOf, type ArtWidth } from '@/lib/util';
 import { repairCover, useRepairedCover } from '@/lib/cover-repair';
 
 // Renders the podcast's artwork with a deterministic colored-initial
@@ -34,6 +34,7 @@ function PodcastCoverImpl({
   smallFirst,
   hold,
   repairGuid,
+  playMark,
 }: {
   image?: string | null;
   artwork?: string | null;
@@ -185,6 +186,9 @@ function PodcastCoverImpl({
    * letter tile. A string, so the memo below still compares it by value.
    */
   repairGuid?: string;
+  /** The caller draws `<CoverPlayMark>` over this cover: on a touch screen the
+   *  letter tile then shows no letter, or the two read as one broken sign (`T▶`). */
+  playMark?: boolean;
 }) {
   // The proxied copy of each picture first, then its ORIGINAL third-party URL,
   // and `image` with both before `artwork`, which can be another thing's cover.
@@ -325,7 +329,7 @@ function PodcastCoverImpl({
   for (let i = 0; i < seedStr.length; i++) hash = (hash * 31 + seedStr.charCodeAt(i)) | 0;
   const hue = Math.abs(hash) % 360;
   const bg = `hsl(${hue}, 40%, 22%)`;
-  const initial = title?.trim()?.[0]?.toUpperCase() || '♪';
+  const initial = initialOf(title) || '♪';
   return (
     <div
       // The initial tile keeps its own square under `fit="contain"`: a
@@ -335,8 +339,10 @@ function PodcastCoverImpl({
       className={`${className ?? ''} ${fit === 'contain' ? 'aspect-square' : ''} flex items-center justify-center font-display text-bone/90 select-none`}
       style={{ background: bg }}
       aria-hidden="true"
+      data-cover-letter
     >
-      {initial}
+      {/* `[@media(hover:hover)]`: exactly where `<CoverPlayMark>` hides. */}
+      {playMark ? <span className="hidden [@media(hover:hover)]:inline">{initial}</span> : initial}
     </div>
   );
 }
@@ -353,7 +359,7 @@ function PodcastCoverImpl({
  * inputs had not changed.
  *
  * `image`, `artwork`, `localSrc`, `title`, `seed`, `className`, `w`, `fit`,
- * `lowPriority`, `preferOriginal`, `smallFirst`, `hold` and `repairGuid` are all strings, numbers or booleans, so the default shallow
+ * `lowPriority`, `preferOriginal`, `smallFirst`, `hold`, `repairGuid` and `playMark` are all strings, numbers or booleans, so the default shallow
  * comparison is exactly right here — there is no object or callback prop for a
  * caller to hand over a fresh reference of by accident, which is the usual way a
  * `memo` becomes decoration. A new prop has to keep that true.
