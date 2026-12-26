@@ -128,7 +128,7 @@ export function useAsPlaying<E extends Episode | null | undefined>(episode: E): 
   const kept = useRef<{ of: E; is: E } | null>(null);
   return useMemo(() => {
     const held = episode ? playingCopy(current, episode) : null;
-    if (held || kept.current?.of !== episode) kept.current = { of: episode, is: withWindowsOf(episode, held) };
+    if (held || !kept.current || kept.current.of !== episode) kept.current = { of: episode, is: withWindowsOf(episode, held) };
     return kept.current.is;
   }, [episode, current]);
 }
