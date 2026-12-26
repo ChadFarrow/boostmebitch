@@ -2712,7 +2712,15 @@ difference. **A device that streams sats, for all shows or for one, is also aske
 its own is the default** (`firm`): 10 sats a minute with the switch on is a choice about money, and the other
 number would be paid at the next press on play. Nothing is applied or sent before the answer; closed, it asks again at the next load, and CHOOSE on
 "Nostr settings" opens it. A setting that only one side has goes to the other with either answer. With no note yet,
-the device sends all it holds, so the next one has something to differ from.
+the device sends all it holds, so the next one has something to differ from; one with nothing but defaults sends nothing.
+
+**An amount that nobody agreed on here is asked about later too** (`unsettled`, `SiteRecord.settled`). A device can
+join before a note names an amount, or start to stream after it joined, and its own default stands nowhere in `doc`:
+the first note with 500 then won with no question (review of #1062). So a device that streams takes a rate, a
+per-track amount or a unit from the note only when it agreed on one before: a press here, an answer, or the same
+value. Otherwise the same window asks, for the amounts alone, and the other settings go on. After that a later change
+of the amount comes in, as for every setting, and the streaming window says so. The default that `setOn` writes at the
+press on the switch is no choice of an amount.
 
 **A read that is not complete.** A relay that stayed silent is not "no settings": no first meeting and no send,
 and two more tries. A newer note that did come is taken, because each setting has its own time.

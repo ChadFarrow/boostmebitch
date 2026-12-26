@@ -2574,8 +2574,9 @@ export const storage = {
      * as off and make the switch lie about what it just did.
      */
     setOn: (on: boolean) => {
+      // The default that stood there already: nobody chose an amount, so no other device hears of it.
       if (on && saneRate(safeGet(KEYS.streamRate)) === null) {
-        safeSet(KEYS.streamRate, String(DEFAULT_STREAM_RATE_PER_MIN));
+        quietly(() => { safeSet(KEYS.streamRate, String(DEFAULT_STREAM_RATE_PER_MIN)); });
       }
       safeSet(KEYS.streamOn, on ? '1' : '0');
       streamRateObservable.notify();

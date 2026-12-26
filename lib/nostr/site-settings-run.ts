@@ -28,7 +28,7 @@ import { NoRelayAcceptedError, SignStoppedError } from './publish';
 import { signerReady } from './quiet-signer';
 import { supersedes } from './read-trust';
 import {
-  begin, changed, fieldFinder, fieldsOf, freshRecord, join, meet, same, sentRecord, valueOf,
+  begin, changed, fieldFinder, fieldsOf, freshRecord, join, meet, same, sentRecord, unsettled, valueOf,
   type Differs, type Doc, type Here, type Limits, type SiteRecord, type Value,
 } from './site-settings';
 import { keepSignerFact, openSiteNote, SignerGoneError, readSiteNote, sendSiteNote, siteOn, siteQuiet, siteSigner, siteSignerUntested, siteStrike, testSiteSigner } from './site-settings-note';
@@ -60,8 +60,9 @@ export interface SiteState {
   /** Why the last look did not end well, for the lines on "Nostr settings". `relays`: one stayed
    *  silent. `refused`: none took the note. `link`: no signer to ask. `signer`: it gave nothing. */
   trouble: 'relays' | 'refused' | 'link' | 'signer' | 'newer' | null;
-  /** The first meeting waits for the person. `open`: the window is on the screen. */
-  question: { differs: Differs[]; open: boolean } | null;
+  /** The first meeting waits for the person, or (`amounts`) what this device streams by does.
+   *  `open`: the window is on the screen. */
+  question: { differs: Differs[]; open: boolean; amounts?: boolean } | null;
   /** Counts what another device changed here: the settings screen draws again. */
   applied: number;
 }
@@ -145,7 +146,7 @@ function write(name: string, v: Value, npub: string): void {
  */
 const STREAMING = new Set(['streamRate', 'streamAmount', 'streamUnit', 'streamName', 'rail']);
 /** The number and the unit that a device pays by. One that streams keeps its own, also a default,
- *  until the person says so in the window of the first meeting. */
+ *  until the person agreed on one here: `settled` in the record. */
 const AMOUNTS = ['streamRate', 'streamAmount', 'streamUnit'];
 const firm = () => (storage.streaming.isOn() || storage.streaming.showsExplicitlyOn() > 0 ? AMOUNTS : []);
 const engineBusy = () => { const { active, stopped } = streamingStatus(); return active || stopped || useApp.getState().isPlaying; };
@@ -163,21 +164,47 @@ function remember(npub: string): void {
   last = { npub, values: new Map(names({}).map((n) => [n, read(n, npub)])) };
 }
 
+/** The amounts that would change what this device pays, and that nobody agreed on here. */
+function openAmounts(npub: string): Differs[] {
+  const r = storage.siteSettings.get(npub);
+  return r.joined ? unsettled(r.doc, Object.fromEntries(AMOUNTS.map((n) => [n, read(n, npub)])), r.settled, firm(), find) : [];
+}
+let amounts: { npub: string; names: string[] } | null = null;
+/** Ask about them, or take the question back when it is settled. */
+function askAmounts(npub: string, rows: Differs[]): void {
+  if (!rows.length && !amounts) return;
+  amounts = rows.length ? { npub, names: rows.map((d) => d.name) } : null;
+  say({ question: amounts && { differs: rows, open: state.question?.open ?? true, amounts: true } });
+}
+const settle = (r: SiteRecord, names: string[]): SiteRecord => ({ ...r, settled: [...new Set([...r.settled, ...names.filter((n) => AMOUNTS.includes(n))])] });
+
 /** Write what the synced settings say into this device, where it differs. */
 function apply(npub: string): void {
   const r = storage.siteSettings.get(npub);
   if (!r.joined || !siteOn(npub)) return;
-  const busy = engineBusy();
+  const busy = engineBusy(); const streams = firm().length > 0;
+  const rows = openAmounts(npub);
+  const settled = new Set(r.settled);
   let n = 0;
   quietly(() => {
     for (const name of names(r.doc)) {
       const v = valueOf(r.doc, name, find);
-      if (v === undefined || same(v, read(name, npub)) || (busy && STREAMING.has(name))) continue;
+      if (v === undefined || rows.some((d) => d.name === name)) continue;
+      const amount = AMOUNTS.includes(name);
+      if (same(v, read(name, npub))) { if (amount) settled.add(name); continue; }
+      if (busy && STREAMING.has(name)) {
+        // It is not on the screen yet. Streaming that goes on here now goes on with the old one.
+        if (amount && !streams) settled.delete(name);
+        continue;
+      }
+      if (amount) settled.add(name);
       if (name === 'place' && v && !placeMayStart(npub)) continue;
       write(name, v, npub);
       n += 1;
     }
   });
+  if (settled.size !== r.settled.length || r.settled.some((s) => !settled.has(s))) storage.siteSettings.set(npub, { ...r, settled: [...settled] });
+  askAmounts(npub, rows);
   if (!n) return;
   remember(npub);
   // Never under a playing item: the next one takes the new speed.
@@ -212,7 +239,8 @@ function record(npub: string, name: string, v: Value): void {
   // Before the first meeting everything here counts as it stands. What another account left on
   // this device does not, so there the changes are kept one by one.
   if (!f?.ok(v) || (!r.joined && !r.foreign)) return;
-  storage.siteSettings.set(npub, changed(r, name, v, Date.now()));
+  storage.siteSettings.set(npub, settle(changed(r, name, v, Date.now()), [name]));
+  if (amounts) askAmounts(npub, openAmounts(npub));
   soon(npub);
 }
 
@@ -333,8 +361,9 @@ function holds(npub: string, there: Doc | null): Here {
   const here: Here = {};
   for (const name of names(r.doc)) {
     // Another account's settings stand here: only this account's own ones, and its changes.
-    // But what it streams by is asked about too: it is what the next minute costs, whoever chose it.
-    const own = !r.foreign || FIELDS[name]?.account || (there && firm().includes(name));
+    // But another amount than the one it streams by is asked about: it is what the next minute
+    // costs, whoever chose it. One that the note does not have is not sent.
+    const own = !r.foreign || FIELDS[name]?.account || (firm().includes(name) && there && valueOf(there, name, find) !== undefined);
     const v = own ? read(name, npub) : valueOf(r.doc, name, find);
     // Off because of the signer is no choice against "on".
     if (v === undefined || (name === 'place' && !v && !placeMayStart(npub))) continue;
@@ -371,23 +400,35 @@ export function siteSwitched(npub: string): void {
   if (!siteQuiet(npub)) storage.siteSigner.set(npub, null);
   refill = siteOn(npub) ? npub : null;
   if (refill) void inLine(() => look(npub, false));
-  else { asked = null; say({ question: null, trouble: null }); }
+  else { asked = null; amounts = null; say({ question: null, trouble: null }); }
 }
 
 /** The answer of the first meeting. Null: closed, so nothing changes and it asks again. */
 export function answerMeeting(use: 'there' | 'here' | null): void {
-  const q = asked;
+  const q = asked; const a = amounts;
   if (use === null) return say({ question: state.question && { ...state.question, open: false } });
-  asked = null;
+  const shown = state.question?.differs.map((d) => d.name) ?? [];
+  asked = null; amounts = null;
   say({ question: null });
+  if (a) {
+    if (!siteOn(a.npub)) return;
+    let r = storage.siteSettings.get(a.npub);
+    if (use === 'here') for (const name of a.names) r = changed(r, name, read(name, a.npub), Date.now());
+    storage.siteSettings.set(a.npub, settle(r, a.names));
+    apply(a.npub);
+    return sendAnswer(a.npub);
+  }
   if (!q || !siteOn(q.npub) || storage.siteSettings.get(q.npub).joined) return;
   const now = Date.now();
   const r = met(q.copy, begin(holds(q.npub, q.note), q.note, use === 'here', now, find), now);
-  storage.siteSettings.set(q.npub, r);
+  storage.siteSettings.set(q.npub, settle(r, shown));
   apply(q.npub);
-  // The answer is a press, so it may ask a signer that asks each time.
-  if (siteQuiet(q.npub)) soon(q.npub, 0);
-  else if (r.wait.length) void inLine(() => look(q.npub, true));
+  sendAnswer(q.npub);
+}
+/** The answer is a press, so it may ask a signer that asks each time. */
+function sendAnswer(npub: string): void {
+  if (siteQuiet(npub)) soon(npub, 0);
+  else if (storage.siteSettings.get(npub).wait.length) void inLine(() => look(npub, true));
 }
 export const askAgain = () => say({ question: state.question && { ...state.question, open: true } });
 
@@ -399,6 +440,7 @@ export function startSiteSettings(): (() => void) | undefined {
   const lookAgain = (npub: string) => { lookedAt = Date.now(); void inLine(() => look(npub, false)); };
   const signedIn = (npub: string | undefined) => {
     asked = null;
+    amounts = null;
     last = null;
     say({ question: null, trouble: null });
     if (!npub) return;
@@ -435,6 +477,7 @@ export function startSiteSettings(): (() => void) | undefined {
     const name = storage.settingOf(e.key, npub);
     if (name) last.values.set(name, read(name, npub));
     if (asked && storage.siteSettings.get(npub).joined) { asked = null; say({ question: null }); }
+    if (amounts) askAmounts(npub, openAmounts(npub));
   };
   document.addEventListener('visibilitychange', visible);
   window.addEventListener('online', visible);

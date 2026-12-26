@@ -334,6 +334,37 @@ async function world(section) {
       await mac.press(mac.button("Keep this device's settings"));
       t.ok('kept: its amount goes to the note', await till(() => val(me, 'streamRate') === 10 && val(me, 'streamUnit') === 'rate', 15000), await mac.said());
     },
+    async later() {
+      console.log('\nlater: a device that streams looked before there was a note with an amount');
+      const amount = () => mac.js(`${MEET}?.innerText.replace(/\\s+/g, ' ') ?? ''`);
+      const pays = async () => [await mac.ls('bmb:stream_rate'), await mac.ls('bmb:stream_on')];
+      const come = async (who, rate, more = {}) => { plant(who, { streamRate: rate, ...more }, { ms: Date.now(), at: now() + 1 }); await mac.front(); };
+      let me = person();
+      await mac.start(me, { extra: { 'bmb:stream_on': '1', 'bmb:stream_rate': '10' } }); await mac.joined(); await mac.quiet();
+      t.equal('it streams at the default, and had nothing to say', [notes().length, (await mac.rec()).doc], [0, {}]);
+      await come(me, 500, { theme: 'light' });
+      t.ok('an amount from another device: it asks', await mac.meeting() && /This device streams sats/.test(await amount()) && /Other device 500 sats This device 10 sats/.test(await amount()), await mac.said());
+      t.equal('...pays what it paid, and the theme came', [await pays(), await mac.theme()], [['10', '1'], 'light']);
+      await mac.escape(); await mac.open(); await mac.meeting();
+      t.equal('closed: the same at the next load', await pays(), ['10', '1']);
+      await mac.press(mac.button("Use the other device's settings"));
+      t.ok('the answer: now it pays the other one', await till(async () => (await pays())[0] === '500'), await mac.said());
+      await come(me, 200); await till(async () => (await pays())[0] === '200', 15000);
+      t.equal('a later change of an agreed amount comes in', [await pays(), await mac.asks()], [['200', '1'], false]);
+      me = person();
+      await mac.start(me); await mac.joined(); await mac.flip('spam'); await till(() => notes().some((e) => e.pubkey === me.pk), 15000); await wait(5600);
+      await mac.js(`localStorage.setItem('bmb:stream_on', '1'); localStorage.setItem('bmb:stream_rate', '10'); 1`); await mac.open();
+      await come(me, 500);
+      t.ok('streaming went on after the first look: it asks too', await mac.meeting(), await mac.said());
+      await mac.press(mac.button("Keep this device's settings"));
+      t.ok('...and "keep" sends its own amount', await till(() => val(me, 'streamRate') === 10, 15000), await mac.said());
+      t.equal('...which it still pays', await pays(), ['10', '1']);
+      me = person(); plant(me, { theme: 'light' });
+      await mac.start(me, { extra: { 'bmb:site_owner': person().npub, 'bmb:stream_on': '1', 'bmb:stream_rate': '50' } }); await mac.joined(); await wait(7000);
+      t.equal('the amount of the last account here is not sent as this one\'s', [val(me, 'streamRate') ?? null, notes().filter((e) => e.pubkey === me.pk).length], [null, 0]);
+      await come(me, 500);
+      t.ok('...and one of this account\'s own is asked about', await mac.meeting() && (await pays())[0] === '50', await mac.said());
+    },
     async answer() {
       console.log('\nanswer: a signer that asks each time, and "keep this device"');
       const me = person(); plant(me, { theme: 'light', zap: 900 });
@@ -432,7 +463,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'answer', 'signin'];
+const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'later', 'answer', 'signin'];
 const fails = await runWorlds(SHOTS ? ['there', 'here', 'closed', 'asks', 'press', 'no', 'off'] : ALL, world);
 print(fails ? `\n${fails} site settings check(s) FAILED.` : '\nAll site settings checks passed.');
 closeHost();

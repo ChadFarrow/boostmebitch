@@ -374,11 +374,10 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the App settings row says what to do instead.
-    const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub))
-      || (!!SETTINGS_SITE && storage.siteSettings.get(npub).wait.length > 0 && siteSigner(npub) === 'self');
+    const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub));
     setReset((r) => ({
       n: (r?.n ?? 0) + 1,
-      said: `Done. ${SETTINGS_SITE ? 'What syncs changes on your other devices too.' : 'Nothing was sent.'}${waits ? ' Changes that waited on this device go out later: the next time you open the app, or with your next change.' : ''}${kept.includes(false) ? VISIT_ONLY : ''}`,
+      said: `Done. ${SETTINGS_SITE ? `Settings that sync also change on your other devices.${siteSigner(npub) === 'self' ? '' : ' Press SYNC NOW to send them.'}` : 'Nothing was sent.'}${waits ? ' Changes that waited on this device go out later: the next time you open the app, or with your next change.' : ''}${kept.includes(false) ? VISIT_ONLY : ''}`,
     }));
   }
 

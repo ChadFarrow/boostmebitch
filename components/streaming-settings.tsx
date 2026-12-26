@@ -16,7 +16,7 @@ import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
 import { useBtcUsd } from '@/lib/btc-usd-client';
 import { useApp } from '@/lib/store';
 import { ModalShell } from './modal-shell';
-import { DEVICE_ONLY, DeviceOnly } from './nostr-auth/site-settings';
+import { AmountSyncs, DeviceOnly } from './nostr-auth/site-settings';
 
 /**
  * On/off switch.
@@ -693,13 +693,7 @@ export function StreamRate({
           </span>
         )}
       </div>
-      {DEVICE_ONLY && (
-        <p className="text-[11px] text-muted mt-2" data-stream-syncs>
-          {showKey && !following
-            ? 'The amount of one show stays on this device.'
-            : 'The amount syncs, on or off does not: what you set on another device is what you pay here. A new amount from there waits while an item is open here.'}
-        </p>
-      )}
+      <AmountSyncs ownAmount={!!showKey && !following} />
       {s.ephemeral && (
         <p className="text-[11px] text-bolt/80 mt-2">
           Storage is restricted or full — this setting works now but won&apos;t

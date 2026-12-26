@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs';
 import {
   CLOCK_AHEAD_MS, SHOW_CAP, TEXT_CAP, UNKNOWN_CAP,
-  begin, changeAt, changed, fieldFinder, fieldsOf, freshRecord, join, meet, noteText, readDoc, readNote, readRecord, sentRecord, valueOf,
+  begin, changeAt, changed, fieldFinder, fieldsOf, freshRecord, join, meet, noteText, readDoc, readNote, readRecord, sentRecord, unsettled, valueOf,
 } from '../lib/nostr/site-settings.ts';
 import { PLAYBACK_RATES } from '../lib/util.ts';
 import { DEFAULT_STREAM_AMOUNT_PER_TRACK, DEFAULT_STREAM_RATE_PER_MIN, STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN } from '../lib/v4v/stream-ledger.ts';
@@ -136,6 +136,12 @@ const note = { theme: ['dark', NOW - 50], zap: [900, NOW - 50], speed: [1.5, NOW
 eq('a device where nothing was changed asks nothing', meet(dfl, note, find).ask, false);
 eq('...but one that streams is asked about another amount, also at its default', meet({ ...dfl, streamRate: 10 }, { streamRate: [500, 1] }, find, ['streamRate']), { ask: true, differs: [{ name: 'streamRate', label: 'Streaming, each minute', there: '500 sats', here: '10 sats' }] });
 eq('...and not about the same one', meet({ ...dfl, streamRate: 10 }, { streamRate: [10, 1] }, find, ['streamRate']).ask, false);
+{
+  const rate = (v) => ({ ...dfl, streamRate: v }); const there = { streamRate: [500, NOW] }; const f = ['streamRate'];
+  const names = (...a) => unsettled(...a, find).map((d) => d.name);
+  eq('after the meeting too: a streaming device that agreed on no amount is asked', unsettled(there, rate(10), [], f, find), [{ name: 'streamRate', label: 'Streaming, each minute', there: '500 sats', here: '10 sats' }]);
+  eq('...not one that agreed, one that does not stream, the same amount, or another setting', [names(there, rate(10), f, f), names(there, rate(10), [], []), names(there, rate(500), [], f), names(note, dfl, [], f)], [[], [], [], []]);
+}
 eq('...takes the note, and sends nothing', begin(dfl, note, false, NOW, find), { doc: note, wait: [] });
 const phone = { ...dfl, theme: 'light', zap: 500, boost: 300 };
 eq('another value on both sides: ask, in words', meet(phone, note, find), {
@@ -158,10 +164,11 @@ eq('no note yet, nothing changed: nothing to send', begin(dfl, null, false, NOW,
 }
 
 console.log('\n7. What a device keeps');
-const rec = { joined: true, doc: { zap: [900, NOW], theme: ['light', NOW] }, wait: ['zap'], copy: { id: 'x', created_at: 5 }, synced: NOW };
+const rec = { joined: true, doc: { zap: [900, NOW], theme: ['light', NOW] }, wait: ['zap'], copy: { id: 'x', created_at: 5 }, synced: NOW, settled: ['zap'] };
 eq('it comes back from the disk', readRecord(JSON.stringify(rec)), rec);
 for (const [name, raw] of [['nothing', null], ['junk', '{'], ['a number', '5']]) eq(`${name}: a device that never met the note`, readRecord(raw), freshRecord());
 eq('a wait for a setting that is not there goes', readRecord(JSON.stringify({ ...rec, wait: ['zap', 'gone', 5] })).wait, ['zap']);
+eq('an agreement on a setting that is not there goes', readRecord(JSON.stringify({ ...rec, settled: ['zap', 'gone', 5] })).settled, ['zap']);
 eq('a change during a send still waits', sentRecord(changed(rec, 'zap', 700, NOW + 5), rec.doc, rec.copy, NOW).wait, ['zap']);
 eq('...and the others do not', sentRecord(rec, rec.doc, rec.copy, NOW).wait, []);
 
@@ -174,6 +181,7 @@ eq('no request without the site, the account and the switch', /siteOn = \(npub: 
 eq('the site\'s note has a name of its own', /SITE_SETTINGS_D_TAG = SETTINGS_SITE && `\$\{SETTINGS_D_TAG\}:\$\{SETTINGS_SITE\}`;/.test(backup), true);
 eq('the rail of the shared note is not taken there', /settings\.railPref && !SETTINGS_SITE && take\('railPref'\)/.test(backup), true);
 eq('streaming on or off, and the favorites choice, are no fields', [Object.keys(fields).filter((n) => /on$/i.test(n)), /setOn\(|setShowOn\(|favPrivacy/.test(run)], [[], false]);
+eq('streaming on with the default there already is no choice of an amount', /quietly\(\(\) => \{ safeSet\(KEYS\.streamRate, String\(DEFAULT_STREAM_RATE_PER_MIN\)\); \}\);/.test(src('lib/storage.ts')), true);
 eq('no sound starts, and nothing is paid', /setPlaying|togglePlay|\.play\(|isPlaying: true|sendBoost|payInvoice|keysend/.test(run + noteFile), false);
 eq('Amber is never asked by itself', /return kind !== 'amber' && /.test(noteFile), true);
 const problems = importFreeProblems('lib/nostr/site-settings.ts');

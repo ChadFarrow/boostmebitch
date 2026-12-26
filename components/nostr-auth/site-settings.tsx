@@ -60,7 +60,7 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
       <p className="text-[11px] text-muted mt-1">
         {on
           ? `They are the same on every device where you use ${SITE_NAME} with “App settings” on. The other versions of the app keep their own. “This device only” marks what does not sync.`
-          : '“App settings” is off on this device, so nothing syncs. What you change here goes out when you turn it on again.'}
+          : '“App settings” is off on this device, so nothing syncs. What you change here waits until you turn it on again.'}
       </p>
       {on && (
         <>
@@ -85,6 +85,18 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
         </>
       )}
     </div>
+  );
+}
+
+/** Beside a streaming amount: what another device does to it. Nothing where nothing syncs. */
+export function AmountSyncs({ ownAmount }: { ownAmount: boolean }) {
+  const syncs = useSyncExternalStore(subscribeNostrSettings, () => { const npub = storage.npub.get(); return !!npub && siteOn(npub); }, () => false);
+  return syncs && (
+    <p className="text-[11px] text-muted mt-2" data-stream-syncs>
+      {ownAmount
+        ? 'The amount of one show stays on this device.'
+        : 'The amount syncs, on or off does not: what you set on another device is what you pay here. A new amount from there waits while an item is open here.'}
+    </p>
   );
 }
 
@@ -122,7 +134,9 @@ export function SiteSettings() {
       <div data-site-meeting>
         <h2 className="font-display text-2xl leading-tight pr-10">Your devices have different settings</h2>
         <p className="text-sm text-bone/90 mt-2">
-          Your settings of {SITE_NAME} now sync. Which ones do you want on all of your devices?
+          {question.amounts
+            ? 'This device streams sats. Which amount do you want to pay on all of your devices?'
+            : `Your settings of ${SITE_NAME} now sync. Which ones do you want on all of your devices?`}
         </p>
         {/* Not a table: at a large text size the two values go under each other, and stay whole. */}
         <ul className="mt-4 border-t border-bone/15 text-sm">

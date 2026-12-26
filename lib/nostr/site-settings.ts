@@ -203,15 +203,24 @@ export type Here = Record<string, Value>;
  * pays by the amount that stands there, so another one never comes in with no question.
  */
 export function meet(here: Here, note: Doc, find: Find, firm: readonly string[] = []): { ask: boolean; differs: Differs[] } {
-  const differs: Differs[] = []; let ask = false;
-  for (const [name, v] of Object.entries(here)) {
-    const f = find(name); const there = valueOf(note, name, find);
-    if (!f || v === null || there === undefined || same(v, there)) continue;
-    differs.push({ name, label: f.label, there: f.say(there), here: f.say(v) });
-    if (!same(v, f.dflt) || firm.includes(name)) ask = true;
-  }
-  return { ask, differs };
+  const differs = differences(here, note, find);
+  return { ask: differs.some(({ name }) => !same(here[name], find(name)!.dflt) || firm.includes(name)), differs };
 }
+
+function differences(here: Here, note: Doc, find: Find): Differs[] {
+  return Object.entries(here).flatMap(([name, v]) => {
+    const f = find(name); const there = valueOf(note, name, find);
+    return !f || v === null || there === undefined || same(v, there) ? [] : [{ name, label: f.label, there: f.say(there), here: f.say(v) }];
+  });
+}
+
+/**
+ * After the first meeting: the `firm` names whose value in `doc` may not come in with no question,
+ * because this device never agreed on one (`SiteRecord.settled`). It looked before there was a
+ * note, or streaming went on here later: its own default never got an entry to stand against.
+ */
+export const unsettled = (doc: Doc, here: Here, settled: readonly string[], firm: readonly string[], find: Find): Differs[] =>
+  differences(here, doc, find).filter(({ name }) => firm.includes(name) && !settled.includes(name));
 
 /** The settings after the first meeting. `keepHere`: this device's values stand, and go out.
  *  With no note, everything here is the start, also a default: "dark" is a value that the next
@@ -246,8 +255,11 @@ export interface SiteRecord {
   copy: { id: string; created_at: number } | null;
   /** When it last agreed with the note, unix ms. */
   synced: number;
+  /** The streaming amounts that this device agreed on once: chosen here, answered, or the same.
+   *  A later change of one comes in; one that is not in this list is asked about (`unsettled`). */
+  settled: string[];
 }
-export const freshRecord = (): SiteRecord => ({ joined: false, doc: empty(), wait: [], copy: null, synced: 0 });
+export const freshRecord = (): SiteRecord => ({ joined: false, doc: empty(), wait: [], copy: null, synced: 0, settled: [] });
 
 export function readRecord(raw: string | null): SiteRecord {
   try {
@@ -260,6 +272,7 @@ export function readRecord(raw: string | null): SiteRecord {
       wait: Array.isArray(v.wait) ? [...new Set(v.wait)].filter((n) => typeof n === 'string' && !!doc[n]) : [],
       copy: typeof c?.id === 'string' && typeof c.created_at === 'number' ? { id: c.id, created_at: c.created_at } : null,
       synced: typeof v.synced === 'number' ? v.synced : 0,
+      settled: Array.isArray(v.settled) ? [...new Set(v.settled)].filter((n) => typeof n === 'string' && !!doc[n]) : [],
     };
   } catch { return freshRecord(); }
 }
