@@ -40,7 +40,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
-const APP = 'http://localhost:3000';
+const APP = process.env.APP_URL ?? 'http://localhost:3000';
 
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.
 (and \`rm -rf .next\` first if you have just run a production build)`);

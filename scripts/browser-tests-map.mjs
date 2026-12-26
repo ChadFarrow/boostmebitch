@@ -18,7 +18,9 @@ const COMMUNITY = {
  * build. `dev: true` starts `next dev` in place of a build: for values that one or two tests need.
  */
 export const PROFILES = {
-  plain: { env: { NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } }, // as on every deploy, the "Continue with Google" row is there
+  // With NO Google client id: with one, each page asks for Google's script, the fence leaves that
+  // open, and a test that waits for the end of the page load waits 30 s for each page.
+  plain: { env: {} },
   source: { dev: true, env: {} }, // the files alone: for a test that opens no app
   alpha: { env: { NEXT_PUBLIC_ALPHA: '1' } },
   // Community playlists, clips and Nostr playlists: their tests run on one build.
@@ -73,7 +75,7 @@ export const TESTS = {
   block: { profile: 'switches', ...db, needs: ['pi'] },
   admin: { profile: 'switches', ...db, server: { ADMIN_NPUBS: '$(node scripts/e2e-admin.mjs --admin-npub)' } },
   demuadmin: { profile: 'switches', ...db, needs: ['pi'], server: { ADMIN_NPUBS: TEST_ADMIN, BMB_FENCE_RELAY: 'ws://127.0.0.1:5138' } },
-  savetoplaylist: { profile: 'switches' },
+  savetoplaylist: { profile: 'switches', needs: ['pi'] },
   addalbum: { profile: 'switches' },
   addsongsart: { profile: 'switches' },
   coverpreview: { profile: 'switches' },
@@ -82,7 +84,7 @@ export const TESTS = {
 
   clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
   nostrplaylist: { profile: 'switches', needs: ['pi'] },
-  nostrmaker: { profile: 'copies', also: [{ ...db, args: '--both' }] },
+  nostrmaker: { profile: 'copies', needs: ['pi'], also: [{ ...db, args: '--both' }] },
   nostrconsent: {
     profile: 'switches', ...db, minutes: 10,
     parts: {
@@ -90,8 +92,8 @@ export const TESTS = {
       lists: ['settingsmerge,settingswait,loads,maker', 'clavesettings,ambersettings,settingsaccount', 'bunker,syncmutes,syncsettings,edit,refuse,delete,local', 'sparkbackup,away', 'googlesignup,lists,reading,boost'],
     },
   },
-  nostrmod: { profile: 'moderator' },
-  nostrpointer: { profile: 'pointer', ...db },
+  nostrmod: { profile: 'moderator', needs: ['pi'] },
+  nostrpointer: { profile: 'pointer', ...db, needs: ['pi'] },
   clipbrand: { profile: 'buddy', ...db, needs: ['pi'] },
   communitynote: { profile: 'buddyfeeds', ...db, minutes: 12, needs: ['pi'] },
 
@@ -103,8 +105,19 @@ export const TESTS = {
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
 
   pairing: { reads: true },
+  artgif: { reads: true },
+  favprivate: {
+    minutes: 8,
+    parts: { by: '--only=', found: /^if \(runs\((\d+)\)/gm, lists: ['1,2,3,4,5,6,7,8', '9,10,11,12,13,14,15', '16,17,18,19,20,21'] },
+  },
+  csp: { profile: 'switches' }, // the two tests of the Google row
+  signeradvice: { profile: 'switches' },
   iosapp: { profile: 'dev', minutes: 5 },
+  extrecheck: { profile: 'dev' }, // it looks into the store through webpack's runtime
   playlistcounts: { needs: ['pi'] },
+  // Each opens a real show or album, and the app server gets that from Podcast Index.
+  ...Object.fromEntries(`actionsmenu album artbytes artgate boostclosed boostnote coverladder favitemfirst
+    lyrics notewording resume seekhover stickyhover streamdialog streamusd walletfirst`.split(/\s+/).map((n) => [n, { needs: ['pi'] }])),
 
   fence: { none: true },
   playlistpicache: { none: true, needs: ['pi'] },
@@ -126,7 +139,7 @@ export const TESTS = {
   },
   bgvideo: { needs: ['ffmpeg'], minutes: 14 },
   livestart: { needs: ['ffmpeg'], minutes: 10 },
-  livecatchup: { needs: ['ffmpeg'], minutes: 10 },
+  livecatchup: { needs: ['ffmpeg', 'pi'], minutes: 10 },
   nativehls: { needs: ['ffmpeg'] },
   boosttrack: { needs: ['ffmpeg', 'pi'] },
   mutes: { minutes: 14 },
