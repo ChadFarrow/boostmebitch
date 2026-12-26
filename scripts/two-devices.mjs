@@ -126,8 +126,9 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
     async shot(file) { if (!SHOTS) return; await send('Page.bringToFront'); writeFileSync(`${SHOTS}/${file}-${width}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result?.data ?? '', 'base64')); },
     /** "Nostr settings", from the account menu. */
     async settings() {
-      await tap(TRIGGER);
-      await until(`!!document.querySelector('[data-menu-row="posting"]')`, 8000);
+      // The server's HTML shows the button before React answers a tap on it: tap until the menu is open.
+      const open = `!!document.querySelector('[data-menu-row="posting"]')`;
+      for (let i = 0; i < 8 && !(await js(open)); i++) { await tap(TRIGGER); await until(open, 2000); }
       await tap(`document.querySelector('[data-menu-row="posting"]')`);
       return until(`!!document.querySelector('[data-menu-screen="posting"]')`, 5000);
     },

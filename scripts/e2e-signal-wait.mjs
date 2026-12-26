@@ -431,7 +431,7 @@ if (section(7, 'A downloaded song needs no signal, and the wait goes on to it'))
   t.ok('…and waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
   t.ok('…then the downloaded one plays', (await seconds(async () => (await nowK()) === 11, 60000)) !== null, await log());
   const left = JSON.parse(await js(`localStorage.getItem('bmb:listen_queue:guest') ?? '[]'`)).map((i) => i.episode.title);
-  t.equal('the item that waited is still in Up Next', left, ['Signal item 0', 'Signal item 11']);
+  t.equal('the item that waited is still in Up Next, under the one that plays', left, ['Signal item 11', 'Signal item 0']);
 }
 
 // ---------------------------------------------------------------------------
