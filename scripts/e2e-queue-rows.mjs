@@ -51,6 +51,13 @@ async function run(width) {
   const more = b(`More actions for ${TITLES[3]}`);
   t.equal(phone ? 'the ⋯ is there, and no arrow' : 'the arrows are there, and no ⋯', [await js(seen(more)), await js(seen(b(`Move ${TITLES[3]} up`)))], [phone, !phone]);
 
+  await js(`document.documentElement.style.fontSize = '200%'; ${LI}[1].scrollIntoView({ block: 'center' }); 1`); await wait(300);
+  await d.shot('queue-rows-200');
+  const big = await js(`[Math.min(...${LI}.map((li) => li.querySelector('[class*="line-clamp"]').getBoundingClientRect().width)), document.documentElement.scrollWidth <= document.documentElement.clientWidth]`);
+  t.ok('text at 200%: each title has 90 px or more, and the page fits', big[0] >= 90 && big[1], JSON.stringify(big));
+  await js(`document.documentElement.style.fontSize = ''; scrollTo(0, 0); document.documentElement.dataset.theme = 'light'; 1`); await wait(200);
+  await d.shot('queue-rows-light'); await js(`delete document.documentElement.dataset.theme; 1`);
+
   if (phone) {
     await tap(more); await until(`!!document.querySelector('[role=menu]')`, 5000); await wait(150);
     await d.shot('queue-rows-menu');

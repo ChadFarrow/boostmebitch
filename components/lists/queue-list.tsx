@@ -113,7 +113,9 @@ export function QueueList() {
             // The ACTIVE tint is on the <li>, not the tap target: the controls
             // are siblings of that button, so a tint on it stopped short of them.
             // `-mx-2 pr-2` keeps the content where the button's `-mx-2` held it.
-            <li key={queueRowKey(item)} className={`flex items-center gap-1 -mx-2 pr-2 transition ${active ? 'bg-bolt/10' : ''}`}>
+            // On a phone with large text the controls WRAP under the words: `basis-[9.5rem]`
+            // is what the words need, and beside the controls the title had 0px at 320px and 200%.
+            <li key={queueRowKey(item)} className={`flex flex-wrap sm:flex-nowrap items-center gap-x-1 -mx-2 pr-2 transition ${active ? 'bg-bolt/10' : ''}`}>
               {/* The row's tap target is a real <button> and the controls
                   are its SIBLINGS — a button may not contain a button, and a
                   row whose only handler sits on the <li> cannot be reached from
@@ -121,7 +123,7 @@ export function QueueList() {
               {unresolved ? (
                 // Another device queued it, and its feed did not answer here (or does not hold
                 // it). The row stays: only the listener takes an episode off the queue.
-                <div data-queue-unloaded={loading ? 'loading' : unresolved} className="flex-1 min-w-0 flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-1.5 sm:gap-3 py-1.5 px-2 sm:py-2.5 text-muted">
+                <div data-queue-unloaded={loading ? 'loading' : unresolved} className="flex-1 basis-[9.5rem] sm:basis-0 min-w-0 flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-1.5 sm:gap-3 py-1.5 px-2 sm:py-2.5 text-muted">
                   <span className="tabular-nums w-5 flex-shrink-0 text-right sm:w-7 sm:text-base">{i + 1}</span>
                   <span className="w-9 h-9 sm:w-14 sm:h-14 border border-bone/20 flex-shrink-0" aria-hidden />
                   <span className="min-w-0 flex-1">
@@ -148,7 +150,7 @@ export function QueueList() {
                   if (active) togglePlay();
                   else playFromQueue(i);
                 }}
-                className={`flex-1 min-w-0 flex items-center gap-2 sm:gap-3 text-left transition py-1.5 px-2 sm:py-2.5 ${
+                className={`flex-1 basis-[9.5rem] sm:basis-0 min-w-0 flex items-center gap-2 sm:gap-3 text-left transition py-1.5 px-2 sm:py-2.5 ${
                   active ? 'text-bolt' : 'text-bone/80 hover:bg-bone/5'
                 }`}
                 // The name says what the press DOES, so it reads the same two
@@ -205,7 +207,7 @@ export function QueueList() {
               </button>
               )}
 
-              <div className="flex items-center flex-shrink-0">
+              <div className="ml-auto flex items-center flex-shrink-0">
                 {/* One press in place of many arrows (#1064). Its words are true in both cases:
                     under the queue's item that is in the player, else at the top. */}
                 <button
