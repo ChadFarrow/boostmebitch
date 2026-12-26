@@ -271,14 +271,14 @@ class Run {
   long(t) { return this.times[t.id] ?? (t.minutes ?? 1) * 40_000; }
 
   /** The processes and threads that a test needs at its peak: as the last time, else a guess. */
-  need(t) { return this.tasks[t.id] ?? 100 + 200 * (t.chromes ?? 1); }
+  need(t) { return this.tasks[t.id] ?? (t.none ? 40 : 40 + 170 * (t.chromes ?? 1)); }
 
   /** Is there room for one more test, with what the running ones still take? */
   roomFor(t) {
     const by = threadsByGroup(); let owed = 0;
     for (const [x, pid] of this.running) { const now = by.get(pid) ?? 0; x.tasks = Math.max(x.tasks ?? 0, now); owed += Math.max(0, this.need(x) - now); }
     const free = freeTasks(); this.leastTasks = Math.min(this.leastTasks ?? Infinity, free);
-    return !t || free - owed >= this.need(t) + 100;
+    return !t || free - owed >= this.need(t) + 60;
   }
 
   /** A process of the run, in a group of its own that the keeper knows. */

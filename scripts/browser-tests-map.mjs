@@ -156,9 +156,12 @@ export const NOT_TESTS = {
 };
 
 /** Tests that the runner cannot run today, each with its reason. */
+const SPARK = 'opens a real wallet on the Spark network, and the fence of the test Chrome lets nothing be sent there';
 export const CANNOT = {
   beta: 'looks at a deployed site (beta or alpha), or at a build made for one of its three modes',
-  spark: 'opens a real wallet on the Spark network, and the test Chrome reaches no Spark server',
+  spark: SPARK,
+  sparkfailure: SPARK,
+  sparkretired: SPARK,
   playlistpings: 'needs its own stub process and six values at the server: the header of the script has the commands',
 };
 

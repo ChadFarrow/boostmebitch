@@ -84,7 +84,15 @@ asks for more than the plain build and `APP_URL`.** The servers are fenced as in
 
 Away hours are Monday to Thursday 06:00 to 16:00, and each night 22:00 to 04:00, America/New_York.
 Run the full set on the Mac in the away hours, else on the laptop or the Ubuntu sandbox. No new
-test starts with less than 1.5 GB of free memory.
+test starts with less than 1.5 GB of free memory, or without room for its processes and threads.
+
+**A test space limits the processes and threads of its user** (1,650 on the laptop), and each Chrome
+takes about 170. At that limit Chrome does not fail: it opens, offers a tab, and the tab never
+answers, so a test waited until its time limit and was called slow or flaky (2026-12-26: of 8
+browsers started in the same second, 4 hung). `launchChrome` now asks the tab for an answer first
+and starts the browser again, and prints `no more processes or threads` when the limit was the
+cause. The runner measures what each test takes and keeps that room free. **Do not start a second
+set of browser tests beside a run, also not a small one.**
 
 **One run per machine.** A run holds `~/.sandbox-heavy.lock`. A second one waits as one sleeping
 process. While another run waits, this one gives the lock away after 10 minutes and queues again;
