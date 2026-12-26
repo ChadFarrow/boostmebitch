@@ -176,6 +176,7 @@ export function QueueList() {
                     <PlayedMark episode={item.episode} podcast={item.podcast} />
                   </span>
                   {/* A line of its own: beside the show, a phone cut the show's name away. */}
+                  {state !== 'off' && item.via && <span data-queue-via className="block whitespace-normal break-words text-xs text-muted">Added from {item.via}</span>}
                   {stays && <span data-queue-here className="block text-xs text-muted">This device only</span>}
                 </span>
                 {item.episode.duration ? (

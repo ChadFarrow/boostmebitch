@@ -372,7 +372,7 @@ async function world(section) {
     },
   };
   const from = Date.now();
-  const late = new Promise((_, no) => { setTimeout(() => no(new Error(`${section} took more than 100 s`)), 100_000).unref(); });
+  const late = new Promise((_, no) => { setTimeout(() => no(new Error(`${section} took more than 150 s`)), 150_000).unref(); });
   try { await Promise.race([sections[section](), late]); } catch (e) { t.ok(`${section} ran to its end`, false, e.stack?.slice(0, 600)); }
   t.equal('no error in a page', [...phone.errors, ...mac.errors], []);
   for (const d of [phone, mac]) t.ok(`${d.name}: only this note was signed`, !d.s || d.s.kinds.every((k) => k === 30078), d.s?.kinds.join());

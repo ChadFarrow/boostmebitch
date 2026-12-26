@@ -20,16 +20,19 @@ export const subscribeQueueLog = changed.subscribe;
 export const queueIsSynced = (npub: string | null | undefined): npub is string =>
   IS_ALPHA && !!npub && storage.queueSync.get(npub) !== null;
 
-/** `moved`: the row the listener moved. Nothing at all outside alpha, or with the switch off.
+/** `moved`: the row the listener moved, or the first row (`after` is `before`) when it starts.
+ *  Nothing at all outside alpha, or with the switch off.
  *  Returns false when the change did not reach disk: a reload then loses it. */
 export function noteQueueChange(npub: string | null | undefined, before: readonly QueueItem[], after: readonly QueueItem[], moved?: QueueItem): boolean {
   if (!IS_ALPHA || !queueIsSynced(npub)) return true;
   const was = storage.queueLog.get(npub);
-  const log = logChange(was.log, before.map(syncPairOf), after.map(syncPairOf), {
+  const rows = before.map(syncPairOf);
+  const log = logChange(was.log, rows, after === before ? rows : after.map(syncPairOf), {
     now: Math.floor(Date.now() / 1000), newId: randomId, moved: moved ? syncPairOf(moved) : null,
   });
   if (log.length === was.log.length && log.every((c, i) => c === was.log[i])) return true;
   const landed = storage.queueLog.set(npub, { ...was, log });
-  changed.notify();
+  // A start that moved nothing waits in the log for the next cycle, and is no reason for one.
+  if (!log.at(-1)?.still) changed.notify();
   return landed;
 }

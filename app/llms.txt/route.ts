@@ -121,7 +121,7 @@ ${feeds}${clips}
   - kind:1 notes, and boost notes. A boost note tags the show with NIP-73 \`["i", "podcast:guid:<guid>"]\` and the episode with \`["i", "podcast:item:guid:<item guid>"]\`. To find notes about a show, ask a relay for \`{"kinds":[1],"#i":["podcast:guid:<guid>"]}\`.
   - kind:17 episode likes (NIP-25 reactions to external content), with the same \`i\` tags. kind:5 removes one.
   - kind:10333 favorites: one replaceable list that several Podcasting 2.0 apps share.
-${IS_ALPHA ? '  - kind:32334 with `d` "boostmebitch": the person\'s Up Next queue in this app, encrypted to their own key. Only this app writes it; the same kind with another `d` is another app\'s queue. On this test site only.\n' : ''}  - kind:0 profiles, kind:3 follows, kind:6 reposts, kind:10000 mutes, kind:10002 relay lists.
+${IS_ALPHA ? '  - kind:32334 with `d` "boostmebitch": the person\'s Up Next queue in this app, encrypted to their own key. Only this app writes it; the same kind with another `d` is another app\'s queue. It also reads kind:8334, a private note of another app of the same person that asks this queue to add one episode, and writes none. On this test site only.\n' : ''}  - kind:0 profiles, kind:3 follows, kind:6 reposts, kind:10000 mutes, kind:10002 relay lists.
   - kind:30311 live streams and kind:1311 live chat.
   - kind:9734 zap requests and kind:9735 zap receipts, for zaps on Nostr notes.
   - kind:30078 encrypted backups of the person's own settings and wallet connection, readable only by that person.
