@@ -123,7 +123,7 @@ const item = (show, k, file, extra = {}) => ({
   title: `Signal item ${k}`, episode: k + 1, duration: SECONDS, enclosureUrl: `${HOST}/${file}?k=${k}`, enclosureType: 'audio/wav', value, ...extra,
 });
 const EPISODES = [item(SHOW, 0, 'a.wav'), item(SHOW, 1, 'a.wav'), item(SHOW, 2, 'gone.wav'), item(SHOW, 3, 'slow.wav'), item(SHOW, 4, 'weak.wav')];
-const TRACKS = [item(ALBUM, 10, 'a.wav'), item(ALBUM, 11, 'short.wav', { duration: SHORT }), item(ALBUM, 12, 'gone.wav'), item(ALBUM, 13, 'a.wav'), item(ALBUM, 14, 'text.wav'), item(ALBUM, 15, 'a.wav')];
+const TRACKS = [item(ALBUM, 10, 'a.wav'), item(ALBUM, 11, 'short.wav', { duration: SHORT }), item(ALBUM, 12, 'gone.wav'), item(ALBUM, 13, 'a.wav'), item(ALBUM, 14, 'text.wav'), item(ALBUM, 15, 'a.wav'), item(ALBUM, 16, 'short.wav', { duration: SHORT })];
 const WINDOW = { startTime: 300, duration: 590, remotePercentage: 100, remoteItem: { feedGuid: ALBUM_GUID, itemGuid: TRACKS[0].guid } };
 const LIVE = item(SHOW, 30, 'live.wav', { liveStatus: 'live', duration: 0 });
 
@@ -403,7 +403,7 @@ if (section(6, 'Every page opens during the wait')) {
 // ---------------------------------------------------------------------------
 if (section(7, 'A downloaded song needs no signal, and the wait goes on to it')) {
   await openShow(ALBUM_GUID);
-  for (const k of [13, 11]) {
+  for (const k of [16, 11]) {
     const ROW = `[...document.querySelectorAll('li')].find((li) => /Signal item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
     await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
     await until(`!!document.querySelector('[role="menu"]')`, 5000);
@@ -422,7 +422,7 @@ if (section(7, 'A downloaded song needs no signal, and the wait goes on to it'))
   // Up Next: the item that waited was not heard to its end, so it stays in the list.
   const q = (e, p) => ({ episode: e, podcast: p });
   back();
-  await js(`localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify([q(EPISODES[0], SHOW), q(TRACKS[1], ALBUM), q(TRACKS[3], ALBUM), q(EPISODES[1], SHOW)]))}); true`);
+  await js(`localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify([q(EPISODES[0], SHOW), q(TRACKS[1], ALBUM), q(TRACKS[6], ALBUM), q(EPISODES[1], SHOW)]))}); true`);
   await send('Page.navigate', { url: `${APP}/listen` });
   await until(`document.readyState === "complete"`);
   const HEAD = `[...document.querySelectorAll('button')].find((b) => /^(Play|Resume) Signal item 0$/.test(b.getAttribute('aria-label') ?? ''))`;
@@ -433,11 +433,11 @@ if (section(7, 'A downloaded song needs no signal, and the wait goes on to it'))
   t.ok('…and waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
   t.ok('…then the downloaded one plays', (await seconds(async () => (await nowK()) === 11, 60000)) !== null, await log());
   const left = async () => JSON.parse(await js(`localStorage.getItem('bmb:listen_queue:guest') ?? '[]'`)).map((i) => Number(i.episode.title.split(' ').at(-1)));
-  t.equal('the item that waited is still in Up Next, below the last downloaded one', await left(), [11, 13, 0, 1]);
+  t.equal('the item that waited is still in Up Next, below the last downloaded one', await left(), [11, 16, 0, 1]);
   await js(`(() => { const a = ${AU}; a.currentTime = a.duration - 1; return true; })()`);
-  const second = await seconds(async () => (await nowK()) === 13, 15000);
+  const second = await seconds(async () => (await nowK()) === 16, 15000);
   t.ok('…so the second downloaded one plays directly after the first, with no wait', second !== null && (await untilSounds(8000)) && !(await js(WAITS)), `${second} s; ${await log()}`);
-  t.equal('…and is on top', await left(), [13, 0, 1]);
+  t.equal('…and is on top', await left(), [16, 0, 1]);
 }
 
 // ---------------------------------------------------------------------------
