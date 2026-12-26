@@ -46,10 +46,10 @@ that when the work is merged. The output of each test is in `.e2e/logs/<test>.lo
 
 **Another disk for the builds.** With `VIBE_TEMP_DIR` set to a folder that is there and can be written, all
 that is `.e2e/` in this section is `$VIBE_TEMP_DIR/e2e/<worktree>-<mark of its path>/`, and `clean`
-deletes both. There, and only there, Next's build cache (760 MB a build) stays for the next build of changed
-code; the machine that sets the variable cleans that folder. Not set, or the disk is away: `.e2e/` in the worktree. The runner says which one it uses.
-The whole copy goes there, never a link to `.next` alone: Next looks for `node_modules` from the real
-path of the build.
+deletes both. There, and only there, Next's build cache (760 MB a build) stays for the next build of
+changed code: 15 s in place of 23 s. The machine that sets the variable cleans that folder. Not set, or
+the disk is away: `.e2e/` in the worktree. The runner says which one it uses. The whole copy goes there,
+never a link to `.next` alone: Next looks for `node_modules` from the real path of the build.
 
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
@@ -150,7 +150,7 @@ at most. Every other test gets a server without the key: when it is red, the rep
 | `playbacklog` | The first `play()` is logged with an empty element (`rs=0`), the check wants a loaded one (`rs=4`); cause not known |
 | `storagefull` | The first download is not on the device, and one that should wait is requested; cause not known |
 | `slowdl` | After a broken download, RETRY is not found in the list again; cause not known |
-| `livecatchup` | In the fullscreen player, a gap of 12 s shows no delay and GO LIVE opens no new connection; cause not known |
+| `livecatchup` | A gap of 12 s shows no delay in some runs. Likely, not proven: since #814 the player collects about 10 s before it goes on, so the gap is too short |
 | `savetoplaylist` | A letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known |
 | `nostrmaker` | The run with both switches on: no "NOSTR COPY" stamp; cause not known |
 

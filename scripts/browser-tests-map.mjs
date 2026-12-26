@@ -213,7 +213,7 @@ export const KNOWN_RED = {
   playbacklog: 'the first play() is logged with an empty element (rs=0), the check wants a loaded one (rs=4); cause not known',
   storagefull: 'the first download is not on the device, and one that should wait is requested; cause not known',
   slowdl: 'after a broken download, RETRY is not found in the list again; cause not known',
-  livecatchup: 'in the fullscreen player, a gap of 12 s shows no delay and GO LIVE opens no new connection; cause not known',
+  livecatchup: 'a gap of 12 s shows no delay in some runs; likely, not proven: since #814 the player collects about 10 s before it goes on, so the gap is too short',
   savetoplaylist: 'a letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known',
   nostrmaker: 'the run with both switches on: no "NOSTR COPY" stamp; cause not known',
 };
