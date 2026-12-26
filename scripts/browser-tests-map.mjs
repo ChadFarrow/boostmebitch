@@ -75,7 +75,7 @@ export const TESTS = {
   clippage: { profile: 'switches', ...db, needs: ['pi'] },
   cliphidename: { profile: 'switches', ...db, needs: ['pi'] },
   communityui: { profile: 'switches', ...db, needs: ['pi'] },
-  guestplaylist: { profile: 'switches', ...db, needs: ['pi'] },
+  guestplaylist: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   playlistopml: { profile: 'switches', ...db, feed: true },
   playlistarchive: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   npubplaylists: { profile: 'switches', ...db },
@@ -112,6 +112,7 @@ export const TESTS = {
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
 
   pairing: { reads: true },
+  liveurl: { args: '$APP_URL' },
   audiopieces: { reads: true }, // asks a public audio host itself whether it answers
   artgif: { reads: true },
   favprivate: {
@@ -127,8 +128,8 @@ export const TESTS = {
   // Each opens a real show or album, and the app server gets that from Podcast Index.
   ...Object.fromEntries(`actionsmenu album artbytes artgate audioproxy boostclosed boostnote coverladder
     favitemfirst favnewmedium favparentmedium favsongart lyrics music-hold notewording opml playbacklog
-    playsource queue receiptspaused recommended restorecheck resume seekhover speed speed-gaps
-    stickyhover streamdialog streamusd typeicons valuetotal walletfirst`.split(/\s+/).map((n) => [n, { needs: ['pi'] }])),
+    playsource queue receiptspaused recommended restorecheck resume seekhover slowdl speed speed-gaps
+    stickyhover storagefull streamdialog streamusd typeicons valuetotal walletfirst whatsnew`.split(/\s+/).map((n) => [n, { needs: ['pi'] }])),
 
   fence: { none: true },
   playlistpicache: { none: true, needs: ['pi'], reads: true }, // its own servers read a feed at its public host
