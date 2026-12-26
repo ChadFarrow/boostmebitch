@@ -564,8 +564,8 @@ const PICKS_CAP = 200;
 const FAILS_CAP = 20;
 /** A video that was too slow, or had no sound here, is tried again after this. */
 const FAIL_HOLD_MS = 24 * 60 * 60_000;
-/** A longer address is not kept: a feed writes it. */
-const FAIL_URL_MAX = 1000;
+/** A longer guid or address is not kept: a feed writes it. */
+const PLAY_AS_KEY_MAX = 1000;
 
 /** The two versions of an episode that has both. */
 export type PlayVersion = 'audio' | 'video';
@@ -587,6 +587,8 @@ function keptEntries<T>(raw: unknown, ok: (v: Record<string, unknown>) => T | nu
   }
   return out;
 }
+
+const shortKeys = <T>(map: Map<string, T>) => new Map([...map].filter(([k]) => k.length <= PLAY_AS_KEY_MAX));
 
 const newest = <T extends { at: number }>(map: Map<string, T>, cap: number) =>
   Object.fromEntries([...map].sort((a, b) => b[1].at - a[1].at).slice(0, cap));
@@ -2887,8 +2889,8 @@ export const storage = {
     },
     /** Returns whether the value reached disk. */
     set: ({ picks, fails }: StoredPlayAs): boolean => safeSet(KEYS.playAs, JSON.stringify({
-      picks: newest(picks, PICKS_CAP),
-      fails: newest(new Map([...fails].filter(([url]) => url.length <= FAIL_URL_MAX)), FAILS_CAP),
+      picks: newest(shortKeys(picks), PICKS_CAP),
+      fails: newest(shortKeys(fails), FAILS_CAP),
     })),
   },
 

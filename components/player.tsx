@@ -15,7 +15,7 @@ import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
 import { useClipStop } from './player/use-clip-stop';
 import { hasOwnButtons, interrupted, useOutsidePause } from './player/use-outside-pause';
-import { useResumePosition } from './player/use-resume-position';
+import { isTrailer, useResumePosition } from './player/use-resume-position';
 import { armStartSeek, END_SEC, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
@@ -242,9 +242,6 @@ const RESTORE_MAX_TRIES = 3;
 /** The item a `<PlaySource>` answer belongs to — the source effect's own deps. */
 const playSourceKey = (ep: Pick<Episode, 'id' | 'enclosureUrl'>) => `${ep.id}\n${ep.enclosureUrl}`;
 
-/** An extra video more than a minute shorter than its item says nothing about the item's end. */
-const isTrailer = (ep: Episode, el: HTMLVideoElement | null) => (ep.duration ?? 0) - (el?.duration ?? 0) > 60;
-
 /** Whether `el.currentTime` is the element's real position. Before its
  *  `loadedmetadata` an element reads 0 while `armStartSeek` still waits to seek
  *  it to the stored position, so a hide or a return in that moment would write
@@ -291,6 +288,7 @@ const SOUND_NOTES = {
   slow: { mini: 'video too slow: audio', full: 'Video was too slow: playing the audio' },
   saver: { mini: 'data saver: audio', full: 'Data saver is on: playing the audio' },
   failed: { mini: "video didn't load", full: "Video didn't load: playing the downloaded audio" },
+  failedNoCopy: { mini: "video didn't load", full: "Video didn't load" },
 };
 const NOTE_MS = 12_000;
 
@@ -579,10 +577,11 @@ export function Player() {
   const askSound = useRef(current);
   askSound.current = current;
   useEffect(() => { if (askSound.current) void askVideoSound(askSound.current.episode); }, [itemKey, itemVideo?.source]);
-  /** A press on 📺 Video that ended on the download's sound: the item, and the number of that
+  /** A picture the listener picked, now or before, that ended on the sound: the item, and the number of that
    *  failure, which is never used again: the next one is said again, also after another item. */
-  const [noPicture, setNoPicture] = useState<{ key: string; n: number } | null>(null);
+  const [noPicture, setNoPicture] = useState<{ key: string; n: number; copy: boolean } | null>(null);
   const pictureFailures = useRef(0);
+  const sayNoPicture = (ep: Episode) => setNoPicture({ key: epKey(ep), n: ++pictureFailures.current, copy: !!downloadManager.localKeyFor(ep) });
   const refusedNow = useRef<{ key: string | null; from: number }>({ key: null, from: 0 });
   // A press counts for as long as its item stays: coming back to it later, nobody pressed.
   if (refusedNow.current.key !== itemKey) refusedNow.current = { key: itemKey, from: useApp.getState().pictureRefused?.n ?? 0 };
@@ -592,12 +591,17 @@ export function Player() {
     : videoIsMute && (videoMode || !beside) ? 'mute'
     : videoMode ? null
     : videoIsMute && refused ? 'refused'
-    : noPicture?.key === itemKey ? 'failed' : soundInstead(current.episode, current.podcast);
+    : noPicture?.key === itemKey ? (noPicture.copy ? 'failed' : 'failedNoCopy') : soundInstead(current.episode, current.podcast);
   const soundNote = soundWhy === 'silent' || soundWhy === 'mute' || soundWhy === 'refused'
     ? muteNote(soundWhy, noSoundFiles.get(itemVideo!.source), !!beside)
     : soundWhy && SOUND_NOTES[soundWhy];
-  // It belongs to that press: coming back to the item later, nobody pressed Video.
-  useEffect(() => setNoPicture(null), [itemKey]);
+  // It belongs to that press: coming back to the item later, nobody pressed Video. But one that
+  // was picked and starts as sound, because there is no network, says so.
+  useEffect(() => {
+    const s = useApp.getState();
+    if (s.current && !s.videoMode && !navigator.onLine && pickOf(s.current.episode, s.current.podcast) === 'video') sayNoPicture(s.current.episode);
+    else setNoPicture(null);
+  }, [itemKey]);
   const [noteSaid, setNoteSaid] = useState<string | null>(null);
   // Said again when the item comes back after another one.
   useEffect(() => setNoteSaid(null), [itemKey]);
@@ -1234,6 +1238,7 @@ export function Player() {
             const isSound = localKey === undefined && downloadManager.holdsSound(ep);
             if (isSound && localSrc) URL.revokeObjectURL(localSrc);
             if (show && ((isSound && !startsWithPicture(ep, show)) || (!localSrc && soundInstead(ep, show)))) {
+              if (pickOf(ep, show) === 'video') sayNoPicture(ep);
               useApp.getState().playAsSound();
               return;
             }
@@ -1437,6 +1442,15 @@ export function Player() {
             // the only clue to WHAT failed — surface it so a stuck stream is
             // diagnosable from the UI instead of reading as a silent black box.
             const detail = data.details ? ` (${data.details})` : '';
+            // An extra video that came with the item and never loaded: as in `fileIsDead`.
+            if (!everBuffered && cameWithPicture.current.yes) {
+              clearRecover();
+              inst.destroy();
+              if (hls.current === inst) hls.current = null;
+              if (current) sayNoPicture(current.episode);
+              toSound('error');
+              return;
+            }
             if (data.type === HlsLib.ErrorTypes.NETWORK_ERROR && hlsJsFirst && !everBuffered
               && (data.response?.code ?? 0) === 0 && hlsJsFailedUrl.current !== url) {
               // Chrome's own player may still play it (`hlsJsFailedUrl`).
@@ -2028,7 +2042,7 @@ export function Player() {
       // THE SAME <video> FIRST, on iOS: at its place, with its data (./player/play-hidden). A
       // stream and Android keep the way to the <audio>, and so does an extra video that is much
       // shorter than its item (a trailer): the list would move on at its end.
-      const short = !mainFileIsVideo(ep) && isTrailer(ep, v);
+      const short = isTrailer(ep, v);
       if (backgroundPausesVideo() && !short && !isLiveRef.current && !isHlsRef.current && positionIsReal(v)) {
         const key = epKey(ep);
         const plays = () => { const s = useApp.getState(); return s.isPlaying && !!s.current && epKey(s.current.episode) === key && isVideoRef.current; };
@@ -2838,7 +2852,8 @@ export function Player() {
 
   /** The picture plays, and the item's sound is a download. */
   function soundOnDevice(): boolean {
-    return isVideoRef.current && downloadManager.holdsSound(episode);
+    // The copy of an item whose main file is no video is always its sound.
+    return isVideoRef.current && (mainFileIsVideo(episode) ? downloadManager.holdsSound(episode) : !!downloadManager.localKeyFor(episode));
   }
 
   /** From the picture to the sound, at the same place; the switch then says Audio. */
@@ -2850,7 +2865,7 @@ export function Player() {
 
   /** …to the download, because the picture did not load. Said, or the press looks broken. */
   function toDownload(code?: number) {
-    setNoPicture({ key: epKey(episode), n: ++pictureFailures.current });
+    sayNoPicture(episode);
     toSound('signal', code);
   }
 
@@ -2865,8 +2880,9 @@ export function Player() {
       toSound('error', code ?? 0);
       return;
     }
-    // An extra video that came with the item: nobody pressed Video now, so no message.
+    // An extra video that came with the item: nobody pressed Video now, so the sound goes on.
     if (isVideoRef.current && videoUrl && videoUrl !== episode.enclosureUrl && cameWithPicture.current.yes) {
+      sayNoPicture(episode);
       toSound('error', code ?? 0);
       return;
     }
@@ -3078,7 +3094,7 @@ export function Player() {
               if (!isVideoRef.current) return;
               // …but one that plays on, hidden, is there as the sound of its list.
               const came = cameWithPicture.current.yes;
-              if (came && !mainFileIsVideo(episode) && isTrailer(episode, video.current)) { toSound('shorter'); return; }
+              if (came && isTrailer(episode, video.current)) { toSound('shorter'); return; }
               if (came || mainFileIsVideo(episode) || hiddenPlays.current === itemKey) { moveOnFromEnd(false); return; }
               forgetRestoreBaseline(); settlePlayedOut(); setPlaying(false); setPlayerExpanded(false);
             }}

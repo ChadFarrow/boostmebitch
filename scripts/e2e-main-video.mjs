@@ -19,7 +19,7 @@
 // Sections 16 to 18: the video is too slow for the connection (Chad: "it should switch to
 // audio automatically"), with Chrome's own network slowed, and the data saver.
 //
-// Sections 22 to 26: the version he picked (Audio or Video) is remembered for the episode.
+// Sections 22 to 27: the version he picked (Audio or Video) is remembered for the episode.
 //
 // WHAT IS EMULATED. No page here can go to the background, and this Chrome starts every
 // element. So `see(false)` reports a hidden page, an iPhone or Android user agent turns the
@@ -166,14 +166,15 @@ const APPLE = { id: 900926, podcastGuid: 'bada5300-0000-4000-8000-000000000006',
 const APPLE_ITEMS = [pair(APPLE, 60, 'mp3front.mp4', 'full.mp3', 240), pair(APPLE, 61, 'mp3end.mp4', 'full.mp3', 240), pair(APPLE, 62, 'silent.mp4', 'full.mp3', 240), pair(APPLE, 63, 'nosound.mp4', 'full.mp3', 240),
   pair(APPLE, 64, 'broken.mp4', 'full.mp3', 240), item(APPLE, 65, 'mp3front.mp4', 240), pair(APPLE, 66, 'mp3end.mp4', 'full.mp3', 240), pair(APPLE, 67, 'mp3front.mp4', 'full.mp3', 240),
   item(APPLE, 68, 'long.mp3', 240, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/mp3front.mp4?k=68`, height: 180 }] }), pair(APPLE, 69, 'mp3front.mp4', 'gone.mp3', 240)];
-// Sections 22 to 26: the version the listener picked is remembered for each episode.
+// Sections 22 to 27: the version the listener picked is remembered for each episode.
 const CHOICE = { id: 900927, podcastGuid: 'bada5300-0000-4000-8000-000000000007', title: 'E2E Choice Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/choice.xml', image, value };
 const CHOICE_ALBUM = { id: 900928, podcastGuid: 'bada5300-0000-4000-8000-000000000008', title: 'E2E Choice Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/calbum.xml', image, value };
 const withVideo = (show, k, main, file, duration, extra = {}) => item(show, k, main, duration, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/${file}?k=${k}`, height: 180 }], ...extra });
 // Podcast Index built it: its extra video comes at play time.
 const LATE74 = withVideo(CHOICE, 74, 'long.mp3', 'long.mp4', 240);
 const CHOICE_ITEMS = [withVideo(CHOICE, 70, 'long.mp3', 'long.mp4', 240), withVideo(CHOICE, 73, 'long.mp3', 'short.mp4', 240), { ...LATE74, alternateEnclosures: undefined, value: undefined },
-  withVideo(CHOICE, 75, 'long.mp3', 'long.mp4', 240, { liveStatus: 'live' }), pair(CHOICE, 76, 'silent.mp4', 'full.mp3', 240), item(CHOICE, 77, 'long.mp3', 240)];
+  withVideo(CHOICE, 75, 'long.mp3', 'long.mp4', 240, { liveStatus: 'live' }), pair(CHOICE, 76, 'silent.mp4', 'full.mp3', 240), item(CHOICE, 77, 'long.mp3', 240),
+  withVideo(CHOICE, 78, 'long.mp3', 'gone.m3u8', 240), withVideo(CHOICE, 79, 'long.mp3', 'long.mp4', 240)];
 const CHOICE_TRACKS = [withVideo(CHOICE_ALBUM, 80, 'short.mp3', 'short.mp4', SHORT_SEC), withVideo(CHOICE_ALBUM, 81, 'long.mp3', 'gone.mp4', 240), item(CHOICE_ALBUM, 82, 'short.mp3', SHORT_SEC), item(CHOICE_ALBUM, 83, 'long.mp4', 240)];
 /** What `/api/video-sound` answers, by the server's own reader. Item 67's host is too slow. */
 async function soundsOf(url) {
@@ -1498,7 +1499,30 @@ if (section(23, 'In a list: Up Next goes on, and nothing stops')) {
   await tapRow(83); await untilSounds(AU);
   await tapRow(80);
   t.ok('a song he put on Video starts with its picture', (await seconds(async () => (await plays(VI)) === 'short.mp4', 5000)) !== null, await log());
+  t.ok('a video he picked before that is dead now: a line says so', (await seconds(async () => (await nowK()) === 81 && (await js(`[...document.querySelectorAll('[role="status"]')].some((e) => e.textContent === "Video didn't load")`)), 14000)) !== null, await log());
   t.ok('…and at its end the list goes on, past a video that is dead', (await seconds(async () => (await nowK()) === 81, 12000)) !== null && await untilPlays(AU, 'long.mp3', 15000), `${await js(BAR)} ${await log()}`);
+}
+
+if (section(27, 'A video he picked before starts with nobody at the screen')) {
+  const said = (text) => js(`[...document.querySelectorAll('[role="status"]')].some((e) => e.textContent === ${JSON.stringify(text)})`);
+  console.log('   a trailer that he picked before');
+  await openShow(CHOICE);
+  await tapRow(73); await untilPlays(AU, 'long.mp3');
+  await choose('Video'); await untilPlays(VI, 'short.mp4'); await closeFull();
+  await tapRow(77); await untilPlays(AU, 'long.mp3');
+  await tapRow(73);
+  t.ok('it starts with the trailer', (await seconds(async () => (await plays(VI)) === 'short.mp4', 5000)) !== null, await log());
+  t.ok('…and at its end the sound goes on', (await seconds(async () => (await plays(AU)) === 'long.mp3' && (await which()) === 'audio', 15000)) !== null && (await nowK()) === 73, await log());
+  await wait(1500);
+  t.ok('…the episode is not marked as played', !(await js(`Object.keys(JSON.parse(localStorage.getItem('bmb:played') ?? '{}')).some((k) => /73$/.test(k))`)), await js(`localStorage.getItem('bmb:played')`));
+
+  console.log('   a stream that is dead');
+  await openShow(CHOICE);
+  await tapRow(78); await untilPlays(AU, 'long.mp3');
+  await choose('Video'); await wait(1500); await closeFull();
+  await tapRow(77); await untilPlays(AU, 'long.mp3');
+  await tapRow(78);
+  t.ok('the sound goes on by itself, and a line says so', await untilPlays(AU, 'long.mp3', 15000) && (await nowK()) === 78 && (await which()) === 'audio' && await said("Video didn't load"), `${await js(BAR)} ${await log()}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1647,7 +1671,19 @@ if (section(26, 'The version he picked, with a copy on the device')) {
   await reopen();
   await press();
   t.ok('…and with no network the copy plays, as sound', await untilPlays(AU, 'blob') && (await at(AU)) > 95 && (await switchSays()) === 'Audio', await log());
+  t.ok('…and the player says why', await js(`/video didn't load/i.test(${BAR}) || [...document.querySelectorAll('[role="status"]')].some((e) => /Video didn't load: playing the downloaded audio/.test(e.textContent))`), await js(BAR));
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+
+  console.log('   an extra video, the MP3 on the device, and a signal that carries nothing');
+  await openShow(CHOICE);
+  t.ok('the MP3 is on the device', await load(79));
+  await tapRow(79); await untilPlays(AU, 'blob');
+  await choose('Video'); await untilPlays(VI, 'long.mp4'); await closeFull();
+  held = await pauseAt(VI, 100);
+  lose();
+  await reopen(); await press();
+  t.ok('▶ plays the copy, from the place', await untilPlays(AU, 'blob', 30000) && Math.abs((await at(AU)) - held) < 10, `${held} -> ${await at(AU)}; ${await log()}`);
+  back();
 }
 
 t.equal('no exception in the page', pageErrors.filter((e) => !/AbortError|NotAllowedError/.test(e)), []);
