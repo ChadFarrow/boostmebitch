@@ -1346,20 +1346,23 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
 }
 
 // ── The emu's look, all year (Chad, 2026-11-19) ──────────────────────────────
-// docs/superpowers/specs/2026-11-19-demu-holiday-year-design.md. Eleven looks in
+// docs/superpowers/specs/2026-11-19-demu-holiday-year-design.md. Twelve looks in
 // year order; each LEADS UP TO its holiday and hands over the day after (Chad:
-// "once that holiday hits, it switches over to the next holiday"), so the emu
-// always wears one, by the VISITOR'S calendar. Getting it wrong costs nothing
+// "once that holiday hits, it switches over to the next holiday"), by the
+// VISITOR'S calendar. From 2 to 31 January the emu is plain (Chad, 2026-12-26:
+// "January 2 for Valentine's Day is too early"), but on 3 January it is the
+// Bitcoin miner ("just January 3 since it's just that one day"). Getting it wrong costs nothing
 // but a costume on the wrong day, which is why it rides in this file rather
 // than a check of its own.
 //
-// `naive()` is the same table built the five obvious wrong ways, each proved by
-// its own vectors: NO YEAR WRAP (27–31 Dec bare, because New Year's "belongs" to
+// `naive()` is the same table built the six obvious wrong ways, each proved by
+// its own vectors: NO PLAIN JANUARY (Valentine's from 2 Jan, as it was until
+// 2026-12-26), NO YEAR WRAP (27–31 Dec bare, because New Year's "belongs" to
 // January), THIS YEAR'S EASTER hard-coded (5 Apr 2026), LABOR DAY by a JS `%`
 // that goes negative (`1 + ((1 - weekday) % 7)` is 0 for 2026), the LAST
 // Thursday of November (2029 has five, and the fourth is the holiday), and UTC
 // dates (a server's view, not the visitor's). The middle of each window is the
-// same under all five: must-still-work.
+// same under all six: must-still-work.
 {
   const naiveTday = (y) => { let d = 30; while (new Date(Date.UTC(y, 10, d)).getUTCDay() !== 4) d--; return d; };
   const naiveEaster = (y) => new Date(y, 3, 5);
@@ -1400,7 +1403,13 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
     { kind: 'on', label: '30 Dec 2026, noon: New Year\'s', args: [t(2026, 12, 30)], expect: 'newyear' },
     { kind: 'on', label: '1 Jan 2027, noon: New Year\'s', args: [t(2027, 1, 1)], expect: 'newyear', alsoNaive: true },
     { kind: 'on', label: '1 Jan 2027, 23:59 in New York: still New Year\'s', args: [t(2027, 1, 1, 23, 59)], expect: 'newyear' },
-    { kind: 'on', label: '2 Jan 2027, 00:00: Valentine\'s', args: [t(2027, 1, 2, 0, 0)], expect: 'valentines', alsoNaive: true },
+    { kind: 'on', label: '2 Jan 2027, 00:00: the plain emu, not Valentine\'s', args: [t(2027, 1, 2, 0, 0)], expect: null },
+    { kind: 'on', label: '2 Jan 2027, 23:59 in New York (3 Jan in UTC): still the plain emu', args: [t(2027, 1, 2, 23, 59)], expect: null },
+    { kind: 'on', label: '3 Jan 2027, 00:00: the Bitcoin miner', args: [t(2027, 1, 3, 0, 0)], expect: 'bitcoin' },
+    { kind: 'on', label: '3 Jan 2027, 23:59 in New York (4 Jan in UTC): still the miner', args: [t(2027, 1, 3, 23, 59)], expect: 'bitcoin' },
+    { kind: 'on', label: '4 Jan 2027, 00:00: the plain emu again', args: [t(2027, 1, 4, 0, 0)], expect: null },
+    { kind: 'on', label: '31 Jan 2027, 23:59 in New York (1 Feb in UTC): still the plain emu', args: [t(2027, 1, 31, 23, 59)], expect: null },
+    { kind: 'on', label: '1 Feb 2027, 00:00: Valentine\'s', args: [t(2027, 2, 1, 0, 0)], expect: 'valentines', alsoNaive: true },
     { kind: 'on', label: '14 Feb 2027, 23:59 in New York: still Valentine\'s', args: [t(2027, 2, 14, 23, 59)], expect: 'valentines' },
     { kind: 'on', label: '15 Feb 2027, 00:00: St. Patrick\'s', args: [t(2027, 2, 15, 0, 0)], expect: 'stpatricks', alsoNaive: true },
     { kind: 'on', label: '17 Mar 2027, 23:59 in New York: still St. Patrick\'s', args: [t(2027, 3, 17, 23, 59)], expect: 'stpatricks' },
@@ -1431,11 +1440,15 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
     { kind: 'on', label: '2038, Easter at its latest (25 Apr): 24 Apr is still Easter', args: [t(2038, 4, 24)], expect: 'easter' },
     { kind: 'on', label: '2285, Easter at its earliest (22 Mar): 18 Mar is already Easter', args: [t(2285, 3, 18)], expect: 'easter', alsoNaive: true },
 
-    ...['newyear', 'valentines', 'stpatricks', 'easter', 'pizzaday', 'july4', 'summer', 'podcastday', 'halloween', 'thanksgiving', 'christmas']
+    ...['newyear', 'bitcoin', 'valentines', 'stpatricks', 'easter', 'pizzaday', 'july4', 'summer', 'podcastday', 'halloween', 'thanksgiving', 'christmas']
       .filter((look) => look !== 'july4')
       .map((look) => ({ kind: 'for', label: `?holiday=${look} on 4 Jul`, args: [t(2026, 7, 4), look], expect: look })),
     { kind: 'for', label: '?holiday=july4 in November', args: [t(2026, 11, 24), 'july4'], expect: 'july4' },
     { kind: 'for', label: '?holiday=none in the turkey\'s weeks: the plain emu', args: [t(2026, 11, 24), 'none'], expect: null },
+    { kind: 'for', label: '?holiday=valentines in January: forced, as on any day', args: [t(2027, 1, 15), 'valentines'], expect: 'valentines', alsoNaive: true },
+    { kind: 'for', label: '?holiday=newyear in January', args: [t(2027, 1, 15), 'newyear'], expect: 'newyear' },
+    { kind: 'for', label: '?holiday=none in January: the plain emu', args: [t(2027, 1, 15), 'none'], expect: null },
+    { kind: 'for', label: '?holiday=birthday in January is no look: the calendar decides, the plain emu', args: [t(2027, 1, 15), 'birthday'], expect: null },
     { kind: 'for', label: '?holiday=birthday is no look: the calendar decides', args: [t(2026, 11, 24), 'birthday'], expect: 'thanksgiving', alsoNaive: true },
     { kind: 'for', label: 'no ?holiday: the calendar decides', args: [t(2026, 11, 24), null], expect: 'thanksgiving', alsoNaive: true },
     { kind: 'for', label: '?holiday=Easter (a capital) is not a look name', args: [t(2026, 7, 4), 'Easter'], expect: 'july4', alsoNaive: true },
@@ -1465,19 +1478,22 @@ for (const kind of ['group', 'age', 'date', 'sort', 'query', 'roster']) {
     if (!holidayVectors.some((v) => v.kind === kind && !v.alsoNaive)) fail(`the ${kind} holiday vectors prove nothing against naive()`);
   }
   // The table and the names must agree, and the year must run in order.
-  if (JSON.stringify(DEMU_HOLIDAYS) !== JSON.stringify(['newyear', 'valentines', 'stpatricks', 'easter', 'pizzaday', 'july4', 'summer', 'podcastday', 'halloween', 'thanksgiving', 'christmas'])) {
+  if (JSON.stringify(DEMU_HOLIDAYS) !== JSON.stringify(['newyear', 'bitcoin', 'valentines', 'stpatricks', 'easter', 'pizzaday', 'july4', 'summer', 'podcastday', 'halloween', 'thanksgiving', 'christmas'])) {
     fail(`DEMU_HOLIDAYS is ${JSON.stringify(DEMU_HOLIDAYS)}`);
-  } else ok('DEMU_HOLIDAYS names the eleven looks in year order');
-  // Every day of four years wears a look, and the looks come in DEMU_HOLIDAYS order.
+  } else ok('DEMU_HOLIDAYS names the twelve looks in year order');
+  // The looks of four years come in DEMU_HOLIDAYS order, and only 2 and 4 to 31 January have none.
   for (const year of [2026, 2027, 2028, 2038]) {
-    const seen = [];
+    const seen = []; const plain = [];
     for (let d = new Date(year, 0, 1, 12); d.getFullYear() === year; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 12)) {
       const look = demuHolidayOn(d);
+      if (look === null) plain.push(`${d.getMonth() + 1}/${d.getDate()}`);
       if (seen[seen.length - 1] !== look) seen.push(look);
     }
-    const want = [...DEMU_HOLIDAYS, 'newyear'];
+    const [newyear, bitcoin, ...rest] = DEMU_HOLIDAYS;
+    const want = [newyear, null, bitcoin, null, ...rest, 'newyear'];
     if (JSON.stringify(seen) !== JSON.stringify(want)) fail(`${year}: the looks run ${seen.join(' → ')}`);
-    else ok(`${year}: every day wears a look, in order, ending on New Year's`);
+    else if (plain.length !== 29 || plain[0] !== '1/2' || plain[1] !== '1/4' || plain[28] !== '1/31') fail(`${year}: the emu is plain on ${plain.join(' ')}`);
+    else ok(`${year}: the looks in order, ending on New Year's, and the emu plain on 2 and 4 to 31 January only`);
   }
 }
 
