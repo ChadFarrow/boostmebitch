@@ -220,7 +220,7 @@ async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Col
  * feeds' own RSS when PI fails, so a non-ok answer here is this list's read
  * failing (`upstream: 'feed'`), not PI.
  */
-async function loadCurated(): Promise<Collection | null> {
+export async function loadCurated(): Promise<Collection | null> {
   try {
     const res = await fetch('/api/curated-playlists');
     if (!res.ok) return null;
@@ -229,6 +229,30 @@ async function loadCurated(): Promise<Collection | null> {
     if (!feeds.length) return null;
     const listed: number = typeof body.listed === 'number' ? body.listed : feeds.length;
     return { feeds, listed, couldNotAskPi: body.couldNotAskPi === true };
+  } catch {
+    return null;
+  }
+}
+
+/** The playlists that other apps made and the search found, with the app or site of each. */
+export interface CollectedRows {
+  rows: { feed: Podcast; from: string }[];
+  listed: number;
+  couldNotAskPi: boolean;
+}
+
+/**
+ * The collected playlists (`/api/collected-playlists`), or null when they could not be
+ * read. Call it only where the page was told that a source is on: the route is a 404
+ * everywhere else.
+ */
+export async function loadCollected(): Promise<CollectedRows | null> {
+  try {
+    const res = await fetch('/api/collected-playlists');
+    if (!res.ok) return null;
+    const body = await res.json();
+    if (!Array.isArray(body?.rows)) return null;
+    return { rows: body.rows, listed: typeof body.listed === 'number' ? body.listed : body.rows.length, couldNotAskPi: body.couldNotAskPi === true };
   } catch {
     return null;
   }
