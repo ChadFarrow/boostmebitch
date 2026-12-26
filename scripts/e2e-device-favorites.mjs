@@ -25,9 +25,13 @@
 //      publishes NO kind:10333; the move publishes one, naming the PI guid.
 //      On an account that already HAS a list (mode not seeded: the hydrator
 //      reads it from the wire), the move publishes the old entries plus the PI
-//      guid. On an account with no list and no mode, the move WAITS: no
-//      "where do favorites go?" question opens on a page load, and nothing is
-//      published.
+//      guid. WITH NO PRESS, NOTHING ELSE IS PUBLISHED: with no list, or an empty
+//      one that states no mode, the move WAITS, on the first load and on the
+//      next (the app has stored its own default 'public' by then), and also when
+//      that 'public' came with the settings of another device. The next heart
+//      makes the list, and the move follows it. No question opens on a page load
+//      in any state, also not for a list with both halves or with an encrypted
+//      half that opens onto nothing; there a heart asks.
 //   6. No horizontal overflow at 390 (CDP phone emulation) and 1280, and the
 //      device heart clears 24×24.
 //
@@ -38,7 +42,7 @@
 
 import { readFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
@@ -55,6 +59,7 @@ if (curated.length < 4) { console.log('FAIL the curated list has fewer than 4 UR
 const [NOT_IN_PI, IN_PI, RATE_LIMITED, ALBUM] = curated;
 const PI_GUID = 'b0b0b0b0-0000-4000-8000-000000000001';
 const REAL_GUID = 'c0c0c0c0-0000-4000-8000-000000000002';
+const ALBUM_GUID = 'e1e1e1e1-0000-4000-8000-000000000003';
 const urlKey = (u) => { const x = new URL(u); return `${x.host}${x.pathname.replace(/\/+$/, '')}${x.search}`; };
 
 const searchAnswer = (q) => {
@@ -80,6 +85,8 @@ const { page } = await launchChrome({ name: 'devfavs', args: ['--disable-gpu'] }
 const { send, js, until } = page;
 await send('Page.enable');
 await send('Runtime.enable');
+// "What's new" is a dialog too, and this script counts dialogs.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW });
 const pageErrors = [];
 page.on((m) => {
   if (m.method === 'Runtime.exceptionThrown') {
@@ -278,57 +285,111 @@ t.equal('a device press publishes no kind:10333', lists().length, before);
 t.ok('the press is stored for this account', !!((await stored(`bmb:devfavs:${npub}`)) ?? {})[urlKey(NOT_IN_PI)]);
 t.equal('the device heart is filled', (await heartState('E2E not in PI'))?.pressed, 'true');
 
+const listWith = (tags, content = '') => {
+  relay.events.clear();
+  const ev = finalizeEvent({ kind: 10333, created_at: Math.floor(Date.now() / 1000) - 3600, content, tags: [['alt', 'PC 2.0 Favorites'], ...tags] }, sk);
+  relay.events.set(ev.id, ev);
+};
+const DEVICE = (addedAt) => ({ [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt } });
+const waiting = async () => !!((await stored(`bmb:devfavs:${npub}`)) ?? {})[urlKey(IN_PI)];
+const gone = () => until(`!JSON.parse(localStorage.getItem(${JSON.stringify(`bmb:devfavs:${npub}`)}) || '{}')[${JSON.stringify(urlKey(IN_PI))}]`, 20000).catch(() => {});
+const question = () => js(`document.querySelectorAll('[role="dialog"]').length`);
+const guids = (e) => (e?.tags ?? []).filter((tag) => tag[0] === 'i').map((tag) => tag[1]);
+const PI_ID = `podcast:guid:${PI_GUID}`;
+
+// An empty list that STATES its mode: the move may add to it.
+listWith([['visibility', 'public']]);
 await open('/playlists', {
   [`bmb:devfavs:${npub}`]: {
     [urlKey(NOT_IN_PI)]: { feedUrl: NOT_IN_PI, title: 'E2E not in PI', medium: 'musicl', addedAt: 1700000000001 },
-    [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt: 1700000000002 },
+    ...DEVICE(1700000000002),
   },
-}, true);
+}, true, null);
 await rowsReady('E2E in PI');
-await until(`(() => { const e = JSON.parse(localStorage.getItem(${JSON.stringify(`bmb:devfavs:${npub}`)}) || '{}'); return !e[${JSON.stringify(urlKey(IN_PI))}]; })()`, 20000).catch(() => {});
+await gone();
 await wait(6000);
 const after = lists();
-const last = after[after.length - 1];
-const named = (last?.tags ?? []).filter((tag) => tag[0] === 'i').map((tag) => tag[1]);
 t.ok('the move publishes a kind:10333', after.length > before, `before ${before}, after ${after.length}`);
-t.ok('it names the PI guid', named.includes(`podcast:guid:${PI_GUID}`), JSON.stringify(named));
-t.equal('it names nothing else (the device-only playlist stays off the list)', named.length, 1);
+t.equal('it names the PI guid and nothing else (the device-only playlist stays off the list)', guids(after.at(-1)), [PI_ID]);
 const left = (await stored(`bmb:devfavs:${npub}`)) ?? {};
 t.equal('the device keeps only the not-in-PI playlist', Object.keys(left), [urlKey(NOT_IN_PI)]);
 
 // An account that already has a list, mode NOT seeded: the hydrator reads the
 // mode from the wire, and the move keeps every entry.
-relay.events.clear();
 const OLD = ['d1d1d1d1-0000-4000-8000-000000000001', 'd1d1d1d1-0000-4000-8000-000000000002'];
-const seeded = finalizeEvent({
-  kind: 10333, created_at: Math.floor(Date.now() / 1000) - 3600, content: '',
-  tags: [['alt', 'PC 2.0 Favorites'], ['visibility', 'public'], ['medium', 'podcast'], ...OLD.map((g) => ['i', `podcast:guid:${g}`])],
-}, sk);
-relay.events.set(seeded.id, seeded);
+const OLD_TAGS = [['medium', 'podcast'], ...OLD.map((g) => ['i', `podcast:guid:${g}`])];
+listWith([['visibility', 'public'], ...OLD_TAGS]);
 const beforeList = lists().length;
-await open('/playlists', {
-  [`bmb:devfavs:${npub}`]: { [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt: 1700000000003 } },
-}, true, null);
+await open('/playlists', { [`bmb:devfavs:${npub}`]: DEVICE(1700000000003) }, true, null);
 await rowsReady('E2E in PI');
-await until(`(() => { const e = JSON.parse(localStorage.getItem(${JSON.stringify(`bmb:devfavs:${npub}`)}) || '{}'); return !e[${JSON.stringify(urlKey(IN_PI))}]; })()`, 20000);
+await gone();
 await wait(6000);
 const withList = lists().slice(beforeList);
-const keptTags = (withList.at(-1)?.tags ?? []).filter((tag) => tag[0] === 'i').map((tag) => tag[1]).sort();
-t.equal('on an account with a list, the move keeps every old entry and adds the PI guid', keptTags, [...OLD, PI_GUID].map((g) => `podcast:guid:${g}`).sort());
+t.equal('on an account with a list, the move keeps every old entry and adds the PI guid', guids(withList.at(-1)).sort(), [...OLD.map((g) => `podcast:guid:${g}`), PI_ID].sort());
 t.equal('...and keeps its visibility', (withList.at(-1)?.tags ?? []).find((tag) => tag[0] === 'visibility'), ['visibility', 'public']);
-t.equal('...and no question opened', await js(`document.querySelectorAll('[role="dialog"]').length`), 0);
+t.equal('...and no question opened', await question(), 0);
 
-// An account with no list and no mode: the move waits.
+// NOBODY PRESSED, AND NOBODY CHOSE: the move waits.
+const settingsNote = () => finalizeEvent({
+  kind: 30078, created_at: Math.floor(Date.now() / 1000) - 3600, tags: [['d', 'boostmebitch:settings']],
+  content: nip44.v2.encrypt(JSON.stringify({ railPref: 'nwc', favPrivacy: 'public' }), convo),
+}, sk);
+for (const [name, setUp] of [
+  ['no list and no mode', () => relay.events.clear()],
+  ['an empty list that states no mode', () => listWith([])],
+  ['no list, and "public" in the settings of another device', () => { relay.events.clear(); const e = settingsNote(); relay.events.set(e.id, e); }],
+]) {
+  setUp();
+  const n = lists().length;
+  await open('/playlists', { [`bmb:devfavs:${npub}`]: DEVICE(1700000000004) }, true, null);
+  await rowsReady('E2E in PI');
+  // The read has settled: the app has stored a mode. Then past the 1.5 s debounce.
+  t.ok(`${name}: the list was read`, await until(`!!localStorage.getItem(${JSON.stringify(`bmb:fav_privacy:${npub}`)})`, 20000));
+  await wait(3500);
+  t.equal(`${name}: no question opens on a page load`, await question(), 0);
+  t.equal(`${name}: nothing is published`, lists().length, n);
+  t.ok(`${name}: the device entry waits`, await waiting());
+  await send('Page.navigate', { url: `${APP}/playlists` });
+  await until('document.readyState === "complete"');
+  await rowsReady('E2E in PI');
+  await wait(4500);
+  t.equal(`${name}: nor on the next load`, [lists().length, await waiting(), await question()], [n, true, 0]);
+}
+
+// The next heart is the user asking: it makes the list, and the move follows.
 relay.events.clear();
-const beforeNone = lists().length;
+const beforeHeart = lists().length;
 await open('/playlists', {
-  [`bmb:devfavs:${npub}`]: { [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt: 1700000000004 } },
+  [`bmb:devfavs:${npub}`]: DEVICE(1700000000005),
+  [`bmb:favorites:${npub}`]: { [REAL_GUID]: { id: 7000002, podcastGuid: REAL_GUID, title: 'Local', url: 'https://example.com/a.xml', medium: 'music', addedAt: 1 } },
 }, true, null);
 await rowsReady('E2E in PI');
-await wait(8000);
-t.equal('with no list and no mode, no question opens on a page load', await js(`document.querySelectorAll('[role="dialog"]').length`), 0);
-t.equal('...nothing is published', lists().length, beforeNone);
-t.ok('...and the device entry waits', !!((await stored(`bmb:devfavs:${npub}`)) ?? {})[urlKey(IN_PI)]);
+await wait(4500);
+t.equal('with a favorite on the device too, a page load publishes nothing', [lists().length, await waiting()], [beforeHeart, true]);
+await js(`${heart('E2E in PI')}.click()`);
+await gone();
+await wait(4000);
+t.ok('the next heart publishes', lists().length > beforeHeart);
+t.equal('...the list, with both', guids(lists().at(-1)).sort(), [PI_ID, `podcast:guid:${REAL_GUID}`].sort());
+t.ok('...and the device entry is gone, now that the list is there', !(await waiting()));
+
+// No mode can be known here, and a favorite waits on the device. A page load
+// opened "Where should your favorites live?" for both; a heart does that.
+const FAV = { [`bmb:favorites:${npub}`]: { [REAL_GUID]: { id: 7000002, podcastGuid: REAL_GUID, title: 'Local', url: 'https://example.com/a.xml', medium: 'music', addedAt: 1 } } };
+for (const [name, tags, inside] of [
+  ['a list with both halves', OLD_TAGS, [['i', `podcast:guid:${ALBUM_GUID}`]]],
+  ['an encrypted half that opens onto nothing', [], []],
+]) {
+  listWith(tags, nip44.v2.encrypt(JSON.stringify(inside), convo));
+  const n = lists().length;
+  await open('/playlists', FAV, true, null);
+  await rowsReady('E2E in PI');
+  await wait(4500);
+  t.equal(`${name}: a page load opens no question and publishes nothing`, [await question(), lists().length], [0, n]);
+  await js(`${heart('E2E in PI')}.click()`);
+  t.ok(`${name}: a heart asks`, await until(`/Where should your favorites live/.test(document.querySelector('[role="dialog"]')?.textContent ?? '')`, 8000));
+  t.equal(`${name}: ...and nothing is published before the answer`, lists().length, n);
+}
 
 t.equal('no page exception', pageErrors, []);
 console.log(`\n${t.count - t.fails}/${t.count} passed`);

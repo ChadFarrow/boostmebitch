@@ -42,6 +42,9 @@
 //      new list". The relay then comes back on the port the app was failing to
 //      reach, and retry publishes an EDIT of the found list.
 
+//   G. The list is there, EMPTY, and states no mode. Nobody chose Public, so a
+//      page load asks ("save to Nostr") and the press adds the two favorites.
+
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
@@ -418,9 +421,41 @@ for (const path of ['/', '/favorites']) {
 await send('Emulation.clearDeviceMetricsOverride');
 
 // ===========================================================================
+section('G. an EMPTY list that states no mode: a page load asks before it adds to it');
+// ===========================================================================
+const emptied = await relay('emptied');
+await publishTo(emptied.url, finalizeEvent({ kind: 10333, created_at: Math.floor(Date.now() / 1000) - 600, tags: [['alt', 'PC 2.0 Favorites']], content: '' }, sk));
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+await fresh([emptied.url], `
+  localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
+  localStorage.setItem('bmb:signer', 'nip07');
+  localStorage.setItem('bmb:favorites:' + ${JSON.stringify(npub)}, ${JSON.stringify(twoShows)});`);
+const beforeG = published.length;
+const signedG = signed;
+await send('Page.navigate', { url: APP });
+const noticeG = await waitFor(async () => { const n = await notice(); return n && /list on Nostr is empty/.test(n) ? n : null; }, 40000);
+await wait(5000);
+check('G: a page load publishes nothing and asks for no signature', [published.length - beforeG, signed - signedG], [0, 0]);
+check('G: the notice says so, with the count and who can see them', noticeG,
+  'Your favorites list on Nostr is empty. The 2 favorites on this device are not in it yet. If you save them, everyone can see them. save to Nostr');
+const boxG = JSON.parse(await js(`(() => {
+  const n = [...document.querySelectorAll('[role="status"]')].find((x) => /list on Nostr is empty/.test(x.textContent));
+  const r = n?.getBoundingClientRect(); const b = n?.querySelector('button')?.getBoundingClientRect();
+  return JSON.stringify(n ? [document.documentElement.scrollWidth <= document.documentElement.clientWidth, r.left >= 0 && r.right <= document.documentElement.clientWidth, b.width >= 24 && b.height >= 24] : null);
+})()`));
+check('G: at 390 px it fits, and its button is a target', boxG, [true, true, true]);
+check('G: the two favorites are still on this device', await js(`Object.keys(JSON.parse(localStorage.getItem('bmb:favorites:' + ${JSON.stringify(npub)}) || '{}')).length`), 2);
+await press('save to Nostr');
+await waitFor(() => published.length > beforeG, 20000);
+check('G: "save to Nostr" adds the 2', published.at(-1)?.event.tags.filter((x) => x[0] === 'i').length, 2);
+check('G: and the notice goes', await waitFor(async () => (await notice()) === null, 10000), true);
+await send('Emulation.clearDeviceMetricsOverride');
+emptied.close?.();
+
+// ===========================================================================
 section('Nothing left this machine');
 // ===========================================================================
-check('every kind:10333 landed on a local relay', published.every((p) => ['holder', 'empty1', 'empty2', 'empty3', 'empty4', 'late'].includes(p.relay)), true);
+check('every kind:10333 landed on a local relay', published.every((p) => ['holder', 'empty1', 'empty2', 'empty3', 'empty4', 'late', 'emptied'].includes(p.relay)), true);
 
 if (t.fails) console.log('\n  page log:\n   ' + pageLog.slice(-25).join('\n   '));
 console.log(`\n${t.count - t.fails}/${t.count} passed`);

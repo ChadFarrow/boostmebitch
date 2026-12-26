@@ -192,6 +192,19 @@ export function FavoritesSyncNotice() {
       />
     );
   }
+  // The list is there and empty, and it does not say where favorites go. The app's own
+  // default is Public, so the words name it; with no mode at all the press asks first.
+  if (reason === 'add-pending' && count) {
+    const one = count.total === 1;
+    return (
+      <QuestionNotice
+        message={`Your favorites list on Nostr is empty. ${one ? 'The favorite' : `The ${count.total} favorites`} on this device ${one ? 'is' : 'are'} not in it yet.${favoritesMode(identity.npub) === 'public' ? ` If you save ${one ? 'it' : 'them'}, everyone can see ${one ? 'it' : 'them'}.` : ''}`}
+        busy={retrying}
+        actions={[{ label: 'save to Nostr', run: () => syncFavoritesNow(identity) }]}
+        setBusy={setRetrying}
+      />
+    );
+  }
 
   const message = privateWithheld
     ? "Your private favorites weren't opened on load — showing what's saved on this device."

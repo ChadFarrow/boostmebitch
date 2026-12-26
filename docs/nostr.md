@@ -588,7 +588,9 @@ ordering this feature exists to get right.
   actually say.** `seedFavoritesMode` reads the answer off the wire during
   hydration: the `visibility` tag first, and only then `seedModeFromWire` in the
   import-free leaf so `check:favsync` can hold it — only-public ⇒ `'public'`,
-  only-private ⇒ `'private'`, **both or neither ⇒ null, and the user is asked**. A prompt aimed
+  only-private ⇒ `'private'`, both ⇒ null, and the user is asked. **Nothing at all ⇒ `'public'`, and
+  that is a default, not a choice** (PC20-Nostr#47): see "A publish that nobody pressed for" below.
+  A prompt aimed
   at someone with 200 favorites is a question about a decision made long ago, and
   answering it wrong is a publish.
 
@@ -1176,7 +1178,7 @@ for byte what `tagsFromList` makes from two shows over an empty read — no
 `visibility`, `medium` ahead of the `i` tags — which `check:favsync`'s #600
 section asserts.
 
-Three rules, each pinned there or in `npm run e2e:signin-favorites`:
+Four rules, each pinned there or in `npm run e2e:signin-favorites`:
 
 - **A create needs `MIN_ABSENCE_ANSWERS` (2) relays to have said "no list"**
   (`absenceConfirmed`), or every relay asked when fewer were — a `bmb:relays`
@@ -1190,6 +1192,19 @@ Three rules, each pinned there or in `npm run e2e:signin-favorites`:
   rows and sets `'create-pending'`; `<FavoritesSyncNotice>` offers RETRY (first)
   and SAVE AS NEW LIST. A ♡ still creates it, because a tap is the user asking —
   on a device that never saw a list.
+- **A publish that nobody pressed for adds only to a list that says where favorites go**
+  (`mayAddUnasked`, 2026-12-26). That is a list with an entry in the open half or a stated
+  `visibility`, or an account set to Private. **The stored mode is not the test**: on an empty wire
+  this app writes `'public'` there itself, and the settings backup carries that to other devices, so
+  it cannot be told from a choice. The move of a device-only playlist tested it, from its first
+  version (#738), and a page load made a public list for an account that never chose. With an empty
+  list that states no mode, a first sign-in with favorites on the device did the same. Now the move
+  waits (`favoritesMayAdd` in the store), and `runHydrate` sets `'add-pending'`: the notice offers
+  SAVE TO NOSTR. With no known mode (both halves, or `content` that opens onto nothing) a page load
+  also opened the "where should your favorites live?" question; a ♡ opens it now. A ♡ itself is
+  unchanged. The cost, accepted: an account that chose Public and has no list yet also waits for one ♡.
+  Pinned by `check:favsync`, `npm run e2e:devfavs`, `npm run e2e:signin-favorites` G and
+  `npm run e2e:favprivate` §20.
 - **A device that SAW a list never creates one** (`'create-held'`, Chad's call
   on #601). The baseline is recorded only when this device and the relays
   agreed on a list, so `baselineSawList` — any entry in any of its four halves,

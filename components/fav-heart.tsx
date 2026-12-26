@@ -9,7 +9,7 @@ import type {
 } from '@/lib/types';
 import { BRAND } from '@/lib/brand';
 import { useApp } from '@/lib/store';
-import { favoritesMode, requestFavoritesSync } from '@/lib/nostr';
+import { requestFavoritesSync } from '@/lib/nostr';
 import { favoriteIdsFor, isPlaylistMedium, itemFavoriteMedium, targetWord, trackFavoriteMedium } from '@/lib/util';
 import { cachedPodcastByGuid, warmPodcastCache } from '@/lib/podcast-meta';
 import { looksLikeFeedGuid } from '@/lib/nostr/favorites-list';
@@ -281,6 +281,7 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   const removeFavorite = useApp((s) => s.removeFavorite);
   const identity = useApp((s) => s.identity);
   const favoritesSync = useApp((s) => s.favoritesSync);
+  const mayAdd = useApp((s) => s.favoritesMayAdd);
   const npub = identity?.npub ?? null;
 
   // **The move of a device-only favorite to the shared list.** A playlist saved
@@ -291,10 +292,12 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   // goes. Signed in it waits for a SETTLED read of the list (`ok`, or `off`,
   // where the list stays on this device anyway): a cycle started on an
   // unhydrated store is how a list gets damaged (docs/nostr.md). And it waits
-  // for the account's favorites MODE: with none (an account with no list that
-  // never chose), `requestFavoritesSync` opens the "where do favorites go?"
-  // question, which a page load must not do. The reader's first press asks it,
-  // and the move runs on a later render. A BMB-hosted
+  // until the list itself says where a favorite goes (`mayAddUnasked`): nobody
+  // pressed anything here, so the move never makes a list, and never adds to an
+  // empty one that states no mode. The account's stored mode is not the test: the
+  // app writes 'public' there by itself for an empty list, and until 2026-12-26
+  // this published a public list for an account that never chose. The reader's
+  // next ♡ makes the list, and the move follows it. A BMB-hosted
   // playlist (negative id) never moves: its rows always carry the guid, so no
   // device entry is ever made for one.
   // `!isPreview` as well as the id: a record built from RSS is never PI's
@@ -303,14 +306,13 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   const held = useDeviceFavorite(npub, moveKey);
   useEffect(() => {
     if (!held || !moveKey) return;
-    if (identity && favoritesSync !== 'ok' && favoritesSync !== 'off') return;
-    if (identity && !favoritesMode(identity.npub)) return;
+    if (identity && favoritesSync !== 'off' && !(favoritesSync === 'ok' && mayAdd)) return;
     if (!useApp.getState().favorites[guid]) {
       addFavorite(favoriteFrom(podcast, guid, held.addedAt || Date.now()));
       requestFavoritesSync(identity);
     }
     dropDeviceFavorite(npub, moveKey);
-  }, [held, moveKey, guid, identity, npub, favoritesSync, addFavorite, podcast]);
+  }, [held, moveKey, guid, identity, npub, favoritesSync, mayAdd, addFavorite, podcast]);
 
   function toggle(e: React.MouseEvent) {
     // Cards and rows that embed this heart are themselves clickable (play /
