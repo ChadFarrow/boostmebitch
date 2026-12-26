@@ -34,11 +34,18 @@
 //   8. The episode page's Clips tab lists the clip and its ▶ plays it; My clips lists
 //      the guest clip; Podcasts › Clips lists it under New clips and My clips, and DELETE
 //      (after a confirm) removes it from both, and its page says so.
+//  7d. With a transcript, the phone's sheet has two views (Chad, 2026-12-24: "the transcript
+//      box is really small and it's hard to kinda scroll through"): the form with a few lines
+//      under it, and the transcript view that a tap or a swipe on those lines opens. In the
+//      transcript view the lines have at least half of the sheet at 390 x 844 and room for
+//      at least 5 at 375 x 667, the title, START, END, the length, SAVE and the player are on the
+//      screen, and two found lines stay above a keyboard. ‹ Back and the browser's back show
+//      the form again, with everything as it was. A finger's scroll is never undone by the
+//      playback; "Now" goes back to the line playing. START and END from two lines, SAVE.
 //   9. A music album has no ✂ CLIP.
 //  10. Nothing throws.
-// Not here: a signed-in save (a real signer), the transcript lines (BAB has none; the
-// range's cues are pinned by `cuesOfRange` in check:clips and the page's lines by
-// e2e:clippage), a real iPhone.
+// Not here: a signed-in save (a real signer; e2e:clipnostr and e2e:cliphidename), the clip
+// page's lines (e2e:clippage), a real iPhone (its momentum scroll and its keyboard).
 //
 //   COMMUNITY_DB_URL=<LOCAL postgres> NEXT_PUBLIC_CLIPS=on npm run dev -- -p 3123
 //   APP_URL=http://localhost:3123 npm run e2e:clips               # --headed to watch
@@ -431,7 +438,7 @@ const gone = await (await fetch(`${APP}/clip/${id}`)).text();
 t.ok('the clip page now says it was deleted', /This clip was deleted/.test(gone));
 
 // ---------------------------------------------------------------------------
-section('7d. The transcript search (candr 017, which has a transcript)');
+section('7d. The transcript (candr 017): its own view on a phone, its search, the roll');
 // ---------------------------------------------------------------------------
 // Chad, 2026-12-12: "Would we be able to add a search box for the transcripts?"
 await send('Page.navigate', { url: `${APP}/?podcast=${CANDR}&episode=${encodeURIComponent(CANDR_017)}` });
@@ -442,9 +449,130 @@ if (await until(`!!(${playBtn})`, 30000)) {
   const b4 = await js(`(() => { const d = ${q(MINI_BAR)}; const r = d.getBoundingClientRect(); return { x: Math.round(r.x + r.width * 0.45), y: Math.round(r.y + 22) }; })()`);
   for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x: b4.x, y: b4.y, button: 'left', clickCount: 1 });
   await wait(1200);
+  await setTime(600);
+  await until(`document.querySelector('audio').currentTime > 600.5`, 20000);
+  await wait(1200);
   await openSheet();
   const cues = '[data-clip-transcript] [data-clip-cue]';
   t.ok('the sheet lists the transcript', await until(`document.querySelectorAll(${JSON.stringify(cues)}).length > 20`, 30000));
+  const phone = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
+  /** One finger, as a phone sends it: Chrome turns it into its own touch scroll. */
+  const swipe = async (dy, steps = 10, dx = 0) => {
+    const at = await js(`(() => { const r = ${q('[data-clip-transcript]')}.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+    const y0 = Math.round(at.y - dy / 2);
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: y0 }] });
+    for (let i = 1; i <= steps; i++) {
+      await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: Math.round(at.x + (dx * i) / steps), y: Math.round(y0 + (dy * i) / steps) }] });
+      await wait(16);
+    }
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  const linesOpen = () => js(`!!${q('[data-clip-lines-back]')} && !!${q('[data-clip-search]')}`);
+  const formOpen = () => js(`!!${q('[data-clip-lines-open]')} && !!${q('[data-clip-name]')} && !${q('[data-clip-search]')}`);
+  const scrollTop = () => js(`${q('[data-clip-transcript]')}.scrollTop`);
+  /** The sheet as it is on the screen. A line of this episode is 1 to 11 rows of text, so
+   *  room for N lines is N times the 44 px of a line with one row. */
+  const measure = () => js(`(() => {
+    const r = (s) => { const b = document.querySelector(s)?.getBoundingClientRect(); return b ? { top: b.top, bottom: b.bottom } : null; };
+    const sheet = ${q('[data-clip-sheet]')}, ol = ${q('[data-clip-transcript]')}.getBoundingClientRect();
+    const rows = [...document.querySelectorAll(${JSON.stringify(cues)})].map(b => b.getBoundingClientRect());
+    const order = ['[data-clip-save]', '[data-clip-title]', '[data-clip-box=start]', '[data-clip-search]', '[data-clip-transcript]', '[data-clip-length]', '[data-clip-toggle]'].map(r);
+    return { share: ol.height / sheet.getBoundingClientRect().height, low: Math.min(...rows.map(b => b.height)), list: Math.round(ol.height), top: Math.round(ol.top),
+      stacked: order.every((b, i) => b && b.top >= 0 && b.bottom <= innerHeight && (i === 0 || b.top >= order[i - 1].bottom - 1)),
+      search: r('[data-clip-search]')?.bottom ?? 9999,
+      small: [...sheet.querySelectorAll('button, input:not([type=range])')].filter(b => b.offsetParent).map(b => b.getBoundingClientRect()).filter(b => b.width < 44 || b.height < 44).length,
+      flat: document.documentElement.scrollWidth <= document.documentElement.clientWidth && sheet.scrollWidth <= sheet.clientWidth }; })()`);
+  t.ok('phone: it opens on the form, with the lines under it and no search field', await formOpen());
+  await shot('clip-form-view');
+  await js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'typed first'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  // The keyboard cannot open in headless Chrome: its height with the bar over it, on an
+  // iPhone of that size (336 and 304), is taken off the bottom of the screen.
+  for (const [w, h, keyboard] of [[390, 844, 336], [375, 667, 304]]) {
+    await phone(w, h);
+    await wait(300);
+    const form = await js(`(() => { const f = ${q('[data-clip-sheet] footer')}.getBoundingClientRect(), l = ${q('[data-clip-transcript]')}.getBoundingClientRect(); return { foot: f.bottom <= innerHeight, line: l.height >= 44 }; })()`);
+    t.ok(`${w} x ${h}: the form view has the whole player and at least one line`, form.foot && form.line, JSON.stringify(form));
+    await tap(q('[data-clip-lines-open]'));
+    await until(`!!${q('[data-clip-lines-back]')}`, 3000);
+    await wait(300);
+    const m = await measure();
+    console.log(`  ${w} x ${h}: ${JSON.stringify(m)}`);
+    if (h === 844) t.ok('...the transcript has at least half of the sheet', m.share >= 0.5, m.share);
+    t.ok(`...${w} x ${h}: room for at least 5 lines, each 44 px or more`, m.list >= 5 * 44 && m.low >= 44, JSON.stringify(m));
+    t.ok('...SAVE, the title, START / END, the length and the player are on the screen, over and under the lines', m.stacked, JSON.stringify(m));
+    t.equal('...every control is at least 44 x 44', m.small, 0);
+    t.ok('...no sideways scroll', m.flat);
+    t.ok('...the search field and room for two lines stay above a keyboard', m.search < h - keyboard && m.top + 2 * 44 <= h - keyboard, JSON.stringify(m));
+    await shot(`clip-lines-view-${w}`);
+    await tap(q('[data-clip-lines-back]'));
+    await until(`!!${q('[data-clip-lines-open]')}`, 3000);
+    t.ok('...‹ Back shows the form again, with the title typed', await formOpen() && await js(`${q('[data-clip-title]')}.value === 'typed first'`));
+  }
+  // The smallest iPhone in Safari with its bars: the card must not have to scroll.
+  await phone(375, 550);
+  await wait(400);
+  t.ok('375 x 550: the form view has the whole player with no scroll', await js(`(() => { const f = ${q('[data-clip-sheet] footer')}.getBoundingClientRect(), c = ${q('[data-clip-sheet]')}; return f.bottom <= c.getBoundingClientRect().bottom + 1 && c.scrollHeight <= c.clientHeight; })()`));
+  await shot('clip-form-view-550');
+  await phone(390, 844);
+  await wait(300);
+  await js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ''); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await swipe(-12, 10, 120);
+  await wait(300);
+  t.ok('a sideways swipe on the few lines opens nothing', await formOpen());
+  await swipe(-60);
+  t.ok('a swipe on the few lines opens the transcript', await until(`!!${q('[data-clip-lines-back]')}`, 3000) && await linesOpen());
+  await tap(q('[data-clip-save]'));
+  await wait(200);
+  t.ok('SAVE there with no title: words, and the title field on the screen with the focus', /Give the clip a title/.test(await text('[data-clip-problems]')) && await js(`document.activeElement === ${q('[data-clip-title]')}`));
+  await js('history.back()');
+  t.ok('the browser\'s back shows the form, not the page under the sheet', await until(`!!${q('[data-clip-lines-open]')}`, 3000) && await formOpen());
+  const peeked = await js(`(() => { const ol = ${q('[data-clip-transcript]')}.getBoundingClientRect(); return Number([...document.querySelectorAll(${JSON.stringify(cues)})].find(b => { const r = b.getBoundingClientRect(); return r.top >= ol.top && r.bottom <= ol.bottom + 1; })?.dataset.clipCue ?? -1); })()`);
+  await tap(q(`[data-clip-cue="${peeked}"]`));
+  t.ok('a tap on one of the few lines opens the transcript with SET START / SET END on that line', await until(`!!document.querySelector('[data-clip-cue="${peeked}"][aria-expanded=true]') && !!${q('[data-clip-cue-start]')}`, 3000) && await linesOpen());
+  await tap(q(`[data-clip-cue="${peeked}"]`)); // closes that line again
+
+  // The roll and a finger. The episode plays; the lines here are 1 to 3 s long.
+  if ((await audio()).paused) await tap(q('[data-clip-toggle]'));
+  await until(`!document.querySelector('audio').paused`, 5000);
+  await until(`(() => { const ol = ${q('[data-clip-transcript]')}.getBoundingClientRect(); const r = document.querySelector('[data-clip-cue].text-bolt')?.getBoundingClientRect(); return r && r.top >= ol.top && r.bottom <= ol.bottom; })()`, 9000);
+  t.ok('no way-back button while the list follows', await js(`!${q('[data-clip-follow]')}`));
+  const playing = () => js(`document.querySelector('[data-clip-cue].text-bolt')?.dataset.clipCue ?? null`);
+  const top0 = await scrollTop();
+  await swipe(-300);
+  await swipe(-300);
+  await wait(900); // the end of the scroll
+  const top1 = await scrollTop();
+  const line1 = await playing();
+  t.ok('a finger scrolls the lines while the audio plays', top1 > top0 + 300, `${top0} -> ${top1}`);
+  t.ok('...and not the page behind', await js(`scrollY === 0 && ${q('[data-clip-sheet]')}.getBoundingClientRect().top >= 0`));
+  await wait(6000); // longer than the 4 s that a touch alone holds the roll
+  t.ok('...the line playing moves on', !(await audio()).paused && await playing() !== line1);
+  t.ok('...and the list stays where the finger left it', Math.abs(await scrollTop() - top1) <= 1, `${top1} -> ${await scrollTop()}`);
+  const now1 = await js(`(() => { const r = ${q('[data-clip-follow]')}?.getBoundingClientRect(); return r ? { w: r.width, h: r.height } : null; })()`);
+  t.ok('...with "Now" as the way back, 44 px or more', !!now1 && now1.w >= 44 && now1.h >= 44, JSON.stringify(now1));
+  await shot('clip-lines-scrolled');
+  await tap(q('[data-clip-lines-back]'));
+  await until(`!!${q('[data-clip-lines-open]')}`, 3000);
+  await tap(q('[data-clip-lines-open]'));
+  await wait(300);
+  t.ok('‹ Back and open again: the same place in the list', Math.abs(await scrollTop() - top1) <= 2, `${top1} -> ${await scrollTop()}`);
+  // This transcript has pauses, where no line plays. The way back must not go away in one.
+  await until(`!document.querySelector('[data-clip-cue].text-bolt')`, 20000);
+  t.ok('in a pause between two lines the way back stays', await js(`!!${q('[data-clip-follow]')} && !document.querySelector('[data-clip-cue].text-bolt')`));
+  await tap(q('[data-clip-follow]'));
+  const playingInView = `(() => { const ol = ${q('[data-clip-transcript]')}.getBoundingClientRect(); const r = document.querySelector('[data-clip-cue].text-bolt')?.getBoundingClientRect(); return !!r && r.top >= ol.top - 1 && r.bottom <= ol.bottom + 1; })()`;
+  t.ok('"Now" goes back to the line playing', await until(playingInView, 9000) && await js(`!${q('[data-clip-follow]')}`));
+  const line2 = await playing();
+  await until(`(document.querySelector('[data-clip-cue].text-bolt')?.dataset.clipCue ?? ${JSON.stringify(line2)}) !== ${JSON.stringify(line2)}`, 20000);
+  t.ok('...and the list follows again', await until(playingInView, 2000) && Math.abs(await scrollTop() - top1) > 100);
+  await tap(q('[data-clip-toggle]'));
+  await until(`document.querySelector('audio').paused`, 5000);
+  // The last line of the box: its two buttons open under the edge, so the list makes room.
+  const last = await js(`(() => { const ol = ${q('[data-clip-transcript]')}.getBoundingClientRect(); return Number([...document.querySelectorAll(${JSON.stringify(cues)})].filter(b => b.getBoundingClientRect().bottom <= ol.bottom).at(-1).dataset.clipCue); })()`);
+  await tap(q(`[data-clip-cue="${last}"]`));
+  await wait(200);
+  t.ok('SET START / SET END of the last line in the box are in view', await js(`(() => { const ol = ${q('[data-clip-transcript]')}.getBoundingClientRect(); const r = ${q('[data-clip-cue-end]')}?.getBoundingClientRect(); return !!r && r.bottom <= ol.bottom + 1; })()`));
+  await tap(q(`[data-clip-cue="${last}"]`));
   const all = await js(`document.querySelectorAll(${JSON.stringify(cues)}).length`);
   // A word from one line, so the test needs no fixed text of the episode.
   const word = await js(`(() => { const b = document.querySelectorAll(${JSON.stringify(cues)})[12]; const w = b.innerText.replace(/^[\d:]+\s*/, '').split(/[^A-Za-z]+/).filter(x => x.length >= 6); return w.sort((a, b) => b.length - a.length)[0] ?? ''; })()`);
@@ -470,6 +598,26 @@ if (await until(`!!(${playBtn})`, 30000)) {
   await tap(q('[data-clip-search] ~ [data-search-clear]'));
   await wait(300);
   t.equal('clearing the search shows every line again', await js(`document.querySelectorAll(${JSON.stringify(cues)}).length`), all);
+  await typeSearch(word);
+  await tap(q('[data-clip-lines-back]'));
+  await until(`!!${q('[data-clip-lines-open]')}`, 3000);
+  t.equal('the form view shows every line, also with a search typed', await js(`document.querySelectorAll(${JSON.stringify(cues)}).length`), all);
+  await tap(q('[data-clip-lines-open]'));
+  t.ok('...and the search is there again in the transcript view', await until(`${q('[data-clip-search]')}?.value === ${JSON.stringify(word)} && document.querySelectorAll(${JSON.stringify(cues)}).length === ${shown.length}`, 3000));
+  // A word with many results: the place in them stays too, not the place of the full list.
+  await js(`(() => { ${q('[data-clip-transcript]')}.scrollTop = 9000; return true; })()`);
+  await typeSearch('the');
+  await wait(300);
+  t.equal('a new search starts at its first result', await scrollTop(), 0);
+  await js(`(() => { const ol = ${q('[data-clip-transcript]')}; ol.scrollTop = 2000; return true; })()`);
+  await wait(200);
+  await tap(q('[data-clip-lines-back]'));
+  await until(`!!${q('[data-clip-lines-open]')}`, 3000);
+  await tap(q('[data-clip-lines-open]'));
+  await until(`!!${q('[data-clip-lines-back]')}`, 3000);
+  await wait(300);
+  t.equal('...and the place in its results', Math.round(await scrollTop()), 2000);
+  await typeSearch('');
   // It rolls with playback: a seek far down the episode brings that line into the box.
   await wait(4500); // past the 4 s hold of the taps above, inside the list
   const far = Math.min(all - 1, 150);
@@ -494,6 +642,7 @@ if (await until(`!!(${playBtn})`, 30000)) {
     return { w: Math.round(sheet.width), right: list.left >= form.right, under: foot.top >= form.bottom && foot.right <= list.left + 1,
       tall: list.bottom - list.top > sheet.height * 0.6, inside: sheet.left >= 0 && sheet.right <= innerWidth && sheet.bottom <= innerHeight,
       sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }; })()`);
+  t.ok('desktop: no transcript view, the search beside the form', await js(`!${q('[data-clip-lines-back]')} && !${q('[data-clip-lines-open]')} && !!${q('[data-clip-search]')} && !!${q('[data-clip-name]')}`));
   t.ok('desktop: the sheet is 900 px wide or more, the transcript beside the form, the player under it', wide.w >= 900 && wide.right && wide.under && wide.tall && wide.inside && wide.sw === wide.cw, JSON.stringify(wide));
   if (SHOTS) {
     const { writeFileSync } = await import('node:fs');
@@ -512,6 +661,7 @@ if (await until(`!!(${playBtn})`, 30000)) {
   await until(`!!document.querySelector('[data-clip-cue-end]')`, 3000);
   await tap(q('[data-clip-cue-end]'));
   await wait(300);
+  t.equal('START and END come from two lines', [toSec(await text('[data-clip-value=start]')), toSec(await text('[data-clip-value=end]')) > farAt], [farAt, true]);
   await js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'e2e done check'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await tap(q('[data-clip-save]'));
   if (await until(`!!document.querySelector('[data-start-guest]') || !!document.querySelector('[data-clip-saved]')`, 10000) && await js(`!!document.querySelector('[data-start-guest]')`)) await tap(q('[data-start-guest]'));

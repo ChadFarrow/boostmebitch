@@ -2,9 +2,9 @@
  * An identifier that changes on every deploy, and on nothing else.
  *
  * It exists for one caller: the service worker's cache names
- * (`app/sw.js/route.ts`). `activate` deletes every `bmb-sw-*` cache whose name
- * is not the current build's, which is how a deploy's stale chunks are dropped
- * exactly and auditably rather than by a size heuristic.
+ * (`app/sw.js/route.ts`). `activate` deletes every `bmb-sw-*` cache but those
+ * of this build and of the one before it, which is how a deploy's stale chunks
+ * are dropped exactly and auditably rather than by a size heuristic.
  *
  * `NEXT_PUBLIC_BUILD_ID` is set in `next.config.mjs` at build time, so Next
  * inlines it wherever it is read. The Vercel commit SHA is preferred because it

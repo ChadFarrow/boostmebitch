@@ -32,7 +32,7 @@ import { resolveRemoteItemFromRss } from './musicl-resolver';
 import { safeFetch } from './safe-fetch';
 import { readCappedText, readPrefixThenScan, MAX_BODY_BYTES } from './capped-body';
 import { escapeHtmlAttr, safeUrlAttr } from './safe-url-attr';
-import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace } from './util';
+import { fnvHash, httpUrl, compareEpisodeOrder, listedTrackGuids, splitOnBareUrls, isPlaylistMedium, matchPlaylistsByQuery, liveBroadcastIsOver, liveStampSecs, piLiveStatus, PLAYLIST_MEDIUMS, mapLimit, PI_FANOUT, PI_FEED_IDS_MAX, episodeWithoutValue, FEED_FANOUT, feedUrlsMatchBarWhitespace, windowsKey } from './util';
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
 import { closedService, isRenumberedAlbum, movedCandidates, permanentMoveTarget, pickLiveTwin, pickMovedEntry, renumberedAlbum, type RedirectHop } from './moved-feeds';
@@ -190,6 +190,7 @@ function buildPodcast(f: any): Podcast {
     itunesId: typeof f.itunesId === 'number' ? f.itunesId : undefined,
     title: f.title,
     author: f.author,
+    episodeCount: typeof f.episodeCount === 'number' && f.episodeCount > 0 ? f.episodeCount : undefined,
     description: f.description,
     // `|| undefined` on the tail, not just between the two: PI returns "" for
     // an absent field rather than omitting it, so without this `image` is `""`
@@ -1931,16 +1932,36 @@ export const LIVE_XML_MAX_AGE_MS = 10_000;
 // shared 60 s window to match would re-fetch every publisher's RSS on every
 // page load. A successful short-TTL fetch still populates the shared cache, so
 // the two paths cooperate rather than duplicating work.
-async function fetchFeedXml(
+async function fetchFeedXml(rssUrl: string, opts?: { maxAgeMs?: number }): Promise<string | null> {
+  return (await readFeedXml(rssUrl, opts))?.xml ?? null;
+}
+
+/** A read of a feed this young settles which windows are the feed's of now (`readForWindows`).
+ *  Not 0: a stranger could then make us ask a small host with every request. */
+const SETTLED_BY_MS = 5_000;
+
+/** The settling reads under way: requests that come together share one. */
+const settling = new Map<string, ReturnType<typeof readFeedXml>>();
+function readToSettle(rssUrl: string): ReturnType<typeof readFeedXml> {
+  const running = settling.get(rssUrl);
+  if (running) return running;
+  const mine = readFeedXml(rssUrl, { maxAgeMs: SETTLED_BY_MS }).finally(() => settling.delete(rssUrl));
+  settling.set(rssUrl, mine);
+  return mine;
+}
+
+/** `fetchFeedXml`, with the age of the copy: 0 when the host itself answered. `silent`: the
+ *  host was asked for this read and did not answer, so the copy is an old one. */
+async function readFeedXml(
   rssUrl: string,
   opts?: { maxAgeMs?: number },
-): Promise<string | null> {
+): Promise<{ xml: string; ageMs: number; silent?: boolean } | null> {
   const now = Date.now();
   const freshMs = opts?.maxAgeMs ?? RSS_FRESH_MS;
   // `hit` is anything inside the 10 min horizon; `freshMs` is this caller's own
   // (possibly shorter) idea of fresh. The cache deliberately doesn't judge.
   const hit = rssXmlCache.get(rssUrl, now);
-  if (hit && hit.ageMs < freshMs) return hit.value;
+  if (hit && hit.ageMs < freshMs) return { xml: hit.value, ageMs: hit.ageMs };
 
   let xml: string | null = null;
   const hops: RedirectHop[] = [];
@@ -1968,13 +1989,36 @@ async function fetchFeedXml(
       rssXmlCache.set(movedTo, xml, now);
       feedMoveCache.set(movedTo, null, now);
     }
-    return xml;
+    return { xml, ageMs: 0 };
   }
   // Fetch failed or returned non-2xx — serve the last good copy. `hit` is
   // already bounded by the stale window (the cache's own horizon), so reaching
   // here with one in hand means it is still servable.
-  if (hit) return hit.value;
+  if (hit) return { xml: hit.value, ageMs: hit.ageMs, silent: true };
   return null;
+}
+
+/**
+ * Read one item for a page that holds the windows `asked` (`windowsKey`; null = it did not
+ * say). When our copy of the feed disagrees with the page, the host is asked again:
+ * the page or the copy is from before a correction, and only a new read says which. `fresh`
+ * is false when the host did not answer that. One request asks a silent host once, not twice.
+ */
+async function readForWindows<T>(
+  rssUrl: string,
+  asked: string | null,
+  pick: (xml: string) => T,
+  windowsOf: (item: T) => ValueTimeSplit[] | null,
+): Promise<{ item: T; same: boolean; fresh: boolean } | null> {
+  const read = async (ask: typeof readFeedXml) => {
+    const doc = await ask(rssUrl).catch(() => null);
+    if (!doc) return null;
+    const item = pick(doc.xml);
+    const windows = windowsOf(item);
+    return { item, same: asked === null || (!!windows && windowsKey(windows) === asked), fresh: doc.ageMs < SETTLED_BY_MS, silent: doc.silent };
+  };
+  const first = await read(readFeedXml);
+  return first && !first.same && !first.fresh && !first.silent ? (await read(readToSettle)) ?? first : first;
 }
 
 /**
@@ -2117,6 +2161,23 @@ export async function getLiveItemsFromRssDetailed(
     liveValueTimeSplits: r.valueTimeSplits?.length ? r.valueTimeSplits : undefined,
   }));
   return { ok: true, items };
+}
+
+/**
+ * Who a SHOW pays: the channel's own `<podcast:value>`, for a 24-hour station that is no
+ * item of the feed (lib/live-stations.ts). Never a live item's block: a broadcast on the
+ * same stream may pay its guests. Reads the copy the live read just cached. `value` is null
+ * when the feed names nobody or lists other people's items; `read: false` is no answer at all,
+ * and must not be told as "nobody to pay". Neither is a feed over 8 MB, whose copy holds its
+ * live items alone (`liveReadDocument`), with no channel to read.
+ */
+export async function getShowValueFromRss(rssUrl: string): Promise<{ read: boolean; value: ValueBlock | null }> {
+  const xml = await fetchLiveFeedXml(rssUrl);
+  if (xml == null || !/<channel[\s>]/i.test(xml)) return { read: false, value: null };
+  const channelXml = channelSlice(xml);
+  const medium = extractText(channelXml, 'podcast:medium');
+  if (isPlaylistMedium({ medium }) || medium?.toLowerCase() === 'publisher') return { read: true, value: null };
+  return { read: true, value: parseValueBlock(channelXml) };
 }
 
 export async function getLiveItemsFromRss(
@@ -3171,22 +3232,26 @@ export async function getRssEpisodesNewerThan(
  * an item `getRssEpisodesNewerThan` added — so without this, every boost inside
  * a song on a just-published episode would resolve nothing. Matched on the id
  * `episodeFromRssItem` gave it, so the two cannot drift.
+ *
+ * `asked` is the page's own windows (`readForWindows`). `unproven`: these differ from them,
+ * and the host did not answer to say which are newer.
  */
 export async function getRssItemValueTimeSplits(
   rssUrl: string,
   episodeId: number,
   itemGuid?: string,
-): Promise<{ read: false } | { read: true; splits: ValueTimeSplit[] | null }> {
-  const xml = await fetchFeedXml(rssUrl).catch(() => null);
-  if (xml == null) return { read: false };
-  for (const item of findBlocks(xml, 'item', { max: MAX_RSS_ITEMS })) {
-    const guid = extractText(item.inner, 'guid');
-    if (!guid) continue;
-    if (itemGuid ? guid === itemGuid : -fnvHash(guid) === episodeId) {
-      return { read: true, splits: itemValueTimeSplits(item.inner) };
+  asked: string | null = null,
+): Promise<{ read: false } | { read: true; splits: ValueTimeSplit[] | null; unproven: boolean }> {
+  const answer = await readForWindows(rssUrl, asked, (xml) => {
+    for (const item of findBlocks(xml, 'item', { max: MAX_RSS_ITEMS })) {
+      const guid = extractText(item.inner, 'guid');
+      if (!guid) continue;
+      if (itemGuid ? guid === itemGuid : -fnvHash(guid) === episodeId) return itemValueTimeSplits(item.inner);
     }
-  }
-  return { read: true, splits: null };
+    return null;
+  }, (splits) => splits);
+  if (!answer) return { read: false };
+  return { read: true, splits: answer.item, unproven: !answer.same && !answer.fresh };
 }
 
 /**
@@ -3198,26 +3263,41 @@ export async function getRssItemValueTimeSplits(
  * what the feed says about any item with no block of its own. **A playlist or
  * publisher feed is the exception:** its channel block belongs to the curator, so
  * it never stands in for a track it merely lists (`payableValue`).
+ *
+ * `asked` is the page's own windows (`readForWindows`). A feed that has no such item now
+ * proves nothing about its windows, so that is `unproven` too.
  */
-export async function getItemPaymentFromRss(rssUrl: string, itemGuid: string): Promise<ItemPayment> {
-  const xml = await fetchFeedXml(rssUrl).catch(() => null);
-  if (xml == null) return { read: false };
+export async function getItemPaymentFromRss(rssUrl: string, itemGuid: string, asked: string | null = null): Promise<ItemPayment> {
+  const answer = await readForWindows(
+    rssUrl, asked, (xml) => itemPaymentIn(xml, itemGuid), ({ found, payment }) => (found ? payment.valueTimeSplits : null),
+  );
+  if (!answer) return { read: false };
+  const { found, payment } = answer.item;
+  return !answer.same && !(answer.fresh && found) ? { ...payment, unproven: true } : payment;
+}
+
+function itemPaymentIn(xml: string, itemGuid: string): { found: boolean; payment: Extract<ItemPayment, { read: true }> } {
   const channelXml = channelSlice(xml);
   const medium = extractText(channelXml, 'podcast:medium');
   const listsOthers = isPlaylistMedium({ medium }) || medium?.toLowerCase() === 'publisher';
   const channel = listsOthers ? null : parseValueBlock(channelXml);
   for (const item of findBlocks(xml, 'item', { max: MAX_RSS_ITEMS })) {
     if (extractText(item.inner, 'guid') !== itemGuid) continue;
+    const chaptersTag = firstTag(item.inner, 'podcast:chapters');
     return {
-      read: true,
-      value: parseValueBlock(item.inner) ?? channel,
-      valueTimeSplits: itemValueTimeSplits(item.inner),
-      // A video rendition, for an episode Podcast Index built: this read is the
-      // only one it gets, at play time. See `ItemPayment.alternateEnclosures`.
-      alternateEnclosures: parseAlternateEnclosures(item.inner),
+      found: true,
+      payment: {
+        read: true,
+        value: parseValueBlock(item.inner) ?? channel,
+        valueTimeSplits: itemValueTimeSplits(item.inner),
+        // A video rendition, for an episode Podcast Index built: this read is the
+        // only one it gets, at play time. See `ItemPayment.alternateEnclosures`.
+        alternateEnclosures: parseAlternateEnclosures(item.inner),
+        chaptersUrl: chaptersTag ? readAttr(chaptersTag.attrs, 'url') || undefined : undefined,
+      },
     };
   }
-  return { read: true, value: channel, valueTimeSplits: [] };
+  return { found: false, payment: { read: true, value: channel, valueTimeSplits: [] } };
 }
 
 /** A `musicL` playlist's channel metadata and its track references. */

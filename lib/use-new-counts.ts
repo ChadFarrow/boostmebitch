@@ -5,7 +5,7 @@ import { storage, type NewSeen } from './storage';
 import { useApp } from './store';
 import { useArtistFollows } from './use-artist-follows';
 import { epKey, paintedNewEpisodeKeys } from './util';
-import { askableArtistGuids, favoriteArtists, newMusicArtists, paintedNewMusicKeys, rowKey } from './new-music';
+import { askableArtistGuids, favoriteArtists, inNewWindow, newMusicArtists, paintedNewMusicKeys, rowKey } from './new-music';
 import { newEpisodesAskableOn, nextSeenRecord, splitNewEpisodeRows, unseenNewCount, type NewPage } from './tabs';
 
 /**
@@ -34,7 +34,8 @@ import { newEpisodesAskableOn, nextSeenRecord, splitNewEpisodeRows, unseenNewCou
  * A BADGE CLEARS WHEN ITS PAGE OPENS (Chad, 2026-12-07: "When I click the new
  * tab can the notification clear?"; split per tab in layout B, 2026-12-08). Each
  * number is the painted rows less the ones `storage.newSeen` holds. The rows stay
- * until the reader acts on them (✕, CLEAR, the queue); only the number goes.
+ * until the reader acts on them (✕, CLEAR, the queue), on Following until 90
+ * days after their date; only the number goes.
  * `markSeen: 'podcasts'` (`<PodcastsPage>`) or `'music'` (`<MusicForYou>`) writes
  * every row THAT page paints as seen while it is open, never a row of the other
  * page (`nextSeenRecord`, with every stored key of each half, so the other
@@ -92,8 +93,11 @@ export function useNewCounts({ markSeen }: { markSeen?: NewPage } = {}): {
     const tracks = newEpisodesAskableOn(favorites, 'music');
     const { dismissed } = records.episodes;
     const episodeKeys = feeds ? paintedNewEpisodeKeys({ rows: split.podcasts, dismissed }, favorites) : [];
-    const trackKeys = tracks ? paintedNewEpisodeKeys({ rows: split.music, dismissed }, favorites) : [];
-    const musicKeys = paintedNewMusicKeys(records.music, publishers);
+    // Following drops a row 90 days after its date, tracks and albums alike.
+    const now = Date.now();
+    const liveTracks = split.music.filter((e) => inNewWindow(e.datePublished, now));
+    const trackKeys = tracks ? paintedNewEpisodeKeys({ rows: liveTracks, dismissed }, favorites) : [];
+    const musicKeys = paintedNewMusicKeys(records.music, publishers, now);
     return {
       episodeKeys,
       trackKeys,

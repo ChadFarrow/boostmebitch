@@ -299,7 +299,7 @@ const tx = (hash, extra) => ({ result: {
 const DIALOG = `document.querySelector('[role="dialog"]')`;
 const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
 const buttonIn = (re) => `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
-const SEND = buttonIn(/^send \d+ sats?$/i);
+const SEND = buttonIn(/^send [\d,]+ sats?$/i);
 const BOOST_EPISODE = `document.querySelector('button[aria-label="Boost this episode"]')`;
 const dialogText = async () => String(await js(`${DIALOG}?.innerText ?? ''`));
 const dialogOpen = async () => (await js(`!!${DIALOG}`)) === true;

@@ -1,6 +1,6 @@
 import { verifyEvent, type Event } from 'nostr-tools/pure';
 import { bolt11AmountMsat } from '../v4v/bolt11';
-import { nip73GuidsFromTags, signedZapRequest } from './zap-request';
+import { nip73GuidsFromTags, signedZapRequest, zapSender } from './zap-request';
 
 /**
  * NIP-57 kind:9735 zap receipt, parsed.
@@ -27,6 +27,8 @@ export interface ZapReceipt {
   createdAt: number;
   /** Who PAID — the kind:9734 author, not the receipt author. */
   zapper: string;
+  /** The same key when it is a person to name, or null for an anonymous zap (`zapSender`). */
+  sender: string | null;
   /** Who was paid — the receipt's own `p` tag. */
   recipient: string | null;
   /** Amount in msat, or null when neither the tags nor the invoice carry one. */
@@ -114,6 +116,14 @@ export function parseZapReceipt(e: Event): ZapReceipt | null {
 const parsedReceipts = new WeakMap<Event, ZapReceipt | null>();
 
 /**
+ * The person behind an event: whom a card names, and whom an answer to it notifies. The
+ * author, or for a zap receipt the person who sent the zap. Null when a receipt names nobody.
+ */
+export function eventPerson(e: Event): string | null {
+  return e.kind === 9735 ? parseZapReceipt(e)?.sender ?? null : e.pubkey;
+}
+
+/**
  * The usable receipts of `events`, newest first. For a list: it gives the page a
  * turn after every few signature checks, so a hundred of them do not freeze a
  * phone.
@@ -141,6 +151,7 @@ function readZapReceipt(e: Event): ZapReceipt | null {
     id: e.id,
     createdAt: e.created_at,
     zapper: req.pubkey,
+    sender: zapSender(req),
     recipient: e.tags.find((t) => t[0] === 'p')?.[1] ?? null,
     msat: zapReceiptAmountMsat(e),
     comment: req.content,
