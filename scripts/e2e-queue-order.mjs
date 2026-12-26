@@ -64,6 +64,11 @@ async function run(width) {
   t.equal('...and puts it on top, the rest in its order', await queue(), [4, 1, 2, 3, 5]);
   await d.shot('queue-order-playing');
   t.equal('no arrow goes above what plays', [await off(4, 'down'), await off(1, 'up'), await off(1, 'down'), await off(2, 'up')], [true, true, false, false]);
+  if (width < 640) {
+    const place = (k) => arrows(k, () => js(`document.querySelector('[role=menu] [role=status]')?.textContent`));
+    t.equal('...and the menu says why, on the two rows with a grey arrow only', [await place(4), await place(1), await place(2)],
+      ['Place 1 of 5. What plays now stays first.', 'Place 2 of 5. What plays now stays first.', 'Place 3 of 5']);
+  }
 
   // --- the button, while it plays: the sound goes on ------------------------------------------
   await js('window.__ev.length = 0; 1'); const from = await js(`${AU}.currentTime`);
