@@ -16,7 +16,7 @@
 import { writeFileSync } from 'node:fs';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, wait } from './cdp.mjs';
-import { SHOTS, TRIGGER, closeHost, item, makeSigner, now, openDevice, own, person, runWorlds, show, till } from './two-devices.mjs';
+import { AU, SHOTS, TRIGGER, closeHost, item, makeSigner, now, openDevice, own, person, runWorlds, show, till } from './two-devices.mjs';
 import { finalizeEvent, nip44 } from 'nostr-tools';
 
 const print = (l) => console.log(l);
@@ -87,7 +87,8 @@ async function world(section) {
       theme: () => js(`document.documentElement.dataset.theme ?? 'dark'`),
       card: () => js(`${CARD}?.innerText ?? ''`),
       state: () => js(`${CARD}?.getAttribute('data-site-settings') ?? null`),
-      meeting: (ms = 12000) => until(`!!${MEET}`, ms),
+      // A tap in its first moment answers nothing, as on every sheet that pays.
+      meeting: async (ms = 12000) => { const ok = await until(`!!${MEET}`, ms); if (ok) await until(`!!${MEET}?.querySelector('button[aria-disabled="false"]')`, 3000); return ok; },
       asks: () => js(`!!${MEET}`),
       said: async () => `${name}: ${JSON.stringify({ rec: await d.rec(), calls: d.s.calls, card: await d.card(), relay: set(d.p) })}`,
     });
@@ -373,11 +374,54 @@ async function world(section) {
       await mac.escape(); await mac.open(); await mac.meeting();
       t.ok('...also at the start of the app, where the item comes after the window', await till(async () => /An item is open here/.test(await amount())), await amount());
       await mac.press(mac.button("Use the other device's amount")); await wait(500);
-      const waits = `document.querySelector('[data-amount-waits]')?.innerText ?? ''`;
+      const waits = `document.querySelector('[data-waits-here]')?.innerText ?? ''`;
       await mac.settings();
       t.equal('...it still pays the old one, and "Nostr settings" says so', [await pays(), /starts when you load the app again/.test(await mac.js(waits))], [['10', '1'], true]);
       await mac.open(); await till(async () => (await pays())[0] === '500'); await mac.settings();
       t.equal('...and the next load pays the new one', [await pays(), await mac.js(waits)], [['500', '1'], '']);
+    },
+    async waits() {
+      console.log('\nwaits: the name and the wallet with an item open, a test that is stopped, and what stays here');
+      const waits = () => mac.js(`document.querySelector('[data-waits-here]')?.innerText ?? ''`);
+      const open1 = { 'bmb:stream_on': '1', 'bmb:stream_rate': '10', 'bmb:now_playing': JSON.stringify({ episode: EP, podcast: SHOW }) };
+      const has = async () => [await mac.ls('bmb:stream_name'), await mac.ls('bmb:rail_pref')];
+      const come = async (who, values) => { plant(who, values, { ms: Date.now(), at: now() + 1 }); await wait(5600); await mac.front(); }; // it looks at most each 5 s
+      let me = person(); plant(me, { streamName: 'name', rail: 'spark' });
+      await mac.start(me, { extra: { ...open1, 'bmb:stream_name': 'anonymous', 'bmb:rail_pref': 'nwc' } }); await mac.meeting();
+      t.ok('the window says what starts later', await till(async () => /the other device.s name on streamed sats and wallet for boosts start when you load the app again/.test(await mac.js(`${MEET}?.innerText ?? ''`))), await mac.said());
+      await mac.press(mac.button("Use the other device's settings")); await wait(500); await mac.settings();
+      t.equal('...nothing changed yet, and "Nostr settings" says it', [await has(), await waits()], [['anonymous', 'nwc'], 'The new name on streamed sats and wallet for boosts start when you load the app again. Until then this device uses the old ones.']);
+      await mac.open(); await till(async () => (await has())[1] === 'spark'); await mac.settings();
+      t.equal('...the next load has both', [await has(), await waits()], [['name', 'spark'], '']);
+      await mac.close(); await come(me, { streamName: 'anonymous', rail: 'webln' });
+      t.ok('"Anonymous" comes at once, and the wallet waits', await till(async () => same(await has(), ['anonymous', 'spark']), 15000), await mac.said());
+
+      me = person(); plant(me, { place: true });
+      await mac.start(me, { self: false, extra: { [`bmb:site_signer:${me.npub}`]: 'asks:bunker' } }); await mac.settings(); await mac.press(mac.button('SYNC NOW')); await mac.joined();
+      const row = `document.querySelector('[data-now-sync]')`;
+      mac.s.delay = 2500; await mac.press(row); await till(() => mac.js(`${row}?.getAttribute('data-now-sync') === 'testing'`), 3000); await mac.press(row); await wait(3500); mac.s.delay = 0;
+      t.equal('a signer test that is stopped does not turn "Keep my place" off elsewhere', [(await mac.rec()).doc.place?.[0], (await mac.rec()).wait, val(me, 'place')], [true, [], true]);
+
+      me = person(); const long = 'x'.repeat(120);
+      await mac.start(me); await mac.joined(); await mac.js(`localStorage.setItem('bmb:sender_name:${me.npub}', '${long}'); 1`); await mac.open();
+      await come(me, { from: 'Bob', theme: 'light' }); await till(async () => (await mac.theme()) === 'light', 15000);
+      t.equal('a name that the note cannot hold stays', await mac.ls(`bmb:sender_name:${me.npub}`), long);
+
+      me = person(); plant(me, { zap: 900 });
+      await mac.start(me, { extra: { 'bmb:zap_default': '500' } }); await mac.meeting(); await mac.escape();
+      await come(me, { zap: 500 });
+      t.ok('a newer note ends the difference: nothing to choose', await till(async () => (await mac.rec())?.joined, 15000), await mac.said()); await mac.settings();
+      t.equal('...and the box says so', await mac.state(), 'self');
+
+      me = person(); await mac.start(me, { on: false }); await mac.settings(); await mac.press(`document.querySelector('[data-nostr-reset]')`);
+      t.ok('RESET TO DEFAULTS turns "App settings" on, and reads at once', await mac.joined(), await mac.said());
+
+      me = person(); await mac.start(me, { extra: { 'bmb:now_playing': open1['bmb:now_playing'] } }); await mac.joined();
+      const rate = () => mac.js(`${AU}?.playbackRate`); const control = (l) => mac.press(`[...document.querySelectorAll('button[aria-label="${l}"]')].find((b) => b.offsetParent)`);
+      await control('Play'); t.ok('it plays', await till(() => mac.js(`${AU}?.paused === false`), 10000));
+      await come(me, { speed: 1.5 }); await till(async () => (await mac.ls('bmb:playback_rate')) === '1.5', 15000);
+      const under = await rate(); await control('Pause'); await wait(500); await control('Play'); await wait(500);
+      t.equal('a speed starts at the pause, and not under a playing item', [under, await rate()], [1, 1.5]);
     },
     async answer() {
       console.log('\nanswer: a signer that asks each time, and "keep this device"');
@@ -532,7 +576,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'later', 'answer', 'signin', 'queue'];
+const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'later', 'waits', 'answer', 'signin', 'queue'];
 const fails = await runWorlds(SHOTS ? ['there', 'here', 'closed', 'asks', 'press', 'no', 'off'] : ALL, world);
 print(fails ? `\n${fails} site settings check(s) FAILED.` : '\nAll site settings checks passed.');
 closeHost();

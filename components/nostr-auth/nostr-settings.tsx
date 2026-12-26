@@ -11,7 +11,7 @@ import { stopNowSyncTest, stopQueueSyncTest, useListUnlock, useNostrSync, useNow
 import { removeQueueFromNostr, switchQueueSyncOff } from '@/lib/queue-sync-run';
 import { QueueSyncButton, queueSyncLine } from '../lists/queue-sync-bar';
 import { IS_ALPHA, SETTINGS_SITE } from '@/lib/beta';
-import { placeChosen, siteSigner } from '@/lib/nostr/site-settings-run';
+import { placeChosen, siteSigner, siteSwitched } from '@/lib/nostr/site-settings-run';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
 import { DEVICE_ONLY, SiteSettingsHead, SWITCH_ONLY, usePlaceElsewhere, useSiteState } from './site-settings';
@@ -412,11 +412,14 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
   function resetToDefaults() {
     setShareNostr(true);
     setShareAs('self');
+    const wasOff = !storage.nostrSync.on('settings', npub);
     const kept = [
       ...(STREAM_RECEIPTS_OFFERED ? [storage.streamReceipts.set(false), storage.streamSummaries.set(false)] : []),
       ...sendTypes.filter((x) => maySendToNostr(x.id, npub)).map((x) => storage.nostrSend.set(x.id, npub, false)),
       ...(['mutes', 'settings', 'spark'] as const).filter((id) => !storage.nostrSync.on(id, npub)).map((id) => storage.nostrSync.set(id, npub, true)),
     ];
+    // As a press on that switch: read first, then send what changed here.
+    if (SETTINGS_SITE && wasOff) siteSwitched(npub);
     if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); }
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
@@ -488,7 +491,7 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
           {sparkAvailable() && (
             <SparkBackupSwitch key={`${npub}:${reset?.n ?? 0}`} identity={identity} place="menu" />
           )}
-          <OpenRow id="nwc-backup" glyph="⚡" glyphClass="text-bolt" label="NWC backup" value={nwcBackupText(npub)} dflt="off" here onClick={onWallet} />
+          <OpenRow id="nwc-backup" glyph="⚡" glyphClass="text-bolt" label="NWC backup" value={nwcBackupText(npub)} dflt="off" here="switch" onClick={onWallet} />
         </Rows>
         {/* docs/nostr.md, "What this app signs, and who asked": no second press for these. */}
         <p className="text-[11px] text-muted mt-1.5" data-posting-by-itself>

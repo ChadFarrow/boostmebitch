@@ -182,6 +182,10 @@ eq('the site\'s note has a name of its own', /SITE_SETTINGS_D_TAG = SETTINGS_SIT
 eq('the rail of the shared note is not taken there', /settings\.railPref && !SETTINGS_SITE && take\('railPref'\)/.test(backup), true);
 eq('streaming on or off, and the favorites choice, are no fields', [Object.keys(fields).filter((n) => /on$/i.test(n)), /setOn\(|setShowOn\(|favPrivacy/.test(run)], [[], false]);
 eq('streaming on with the default there already is no choice of an amount', /quietly\(\(\) => \{ safeSet\(KEYS\.streamRate, String\(DEFAULT_STREAM_RATE_PER_MIN\)\); \}\);/.test(src('lib/storage.ts')), true);
+const store = src('lib/storage.ts'); const nameWrites = [...store.matchAll(/(quietly\(\(\) => \{ )?safeSet\(KEYS\.streamName, (streamNameNow\(\)|kept)\)/g)];
+eq('...nor is the name that stays when a boost choice changes', nameWrites.map((m) => !!m[1]), [true, true]);
+eq('...nor a signer test that a person stops', /if \(state === 'on'\) placeChosen\(npub, false\);/.test(src('lib/use-nostr-sync.ts')), true);
+eq('"Anonymous" does not wait for the engine', /name in WAITS && !\(name === 'streamName' && v === 'anonymous'\)/.test(run), true);
 eq('no sound starts, and nothing is paid', /setPlaying|togglePlay|\.play\(|isPlaying: true|sendBoost|payInvoice|keysend/.test(run + noteFile), false);
 eq('Amber is never asked by itself', /return kind !== 'amber' && /.test(noteFile), true);
 const problems = importFreeProblems('lib/nostr/site-settings.ts');

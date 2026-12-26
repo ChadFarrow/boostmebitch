@@ -2,11 +2,12 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { NostrIdentity } from '@/lib/nostr';
 import type { Differs } from '@/lib/nostr/site-settings';
-import { amountWaits, amountWouldWait, answerMeeting, askAgain, placeElsewhere, siteOn, siteSigner, siteSignerUntested, siteState, siteStateOnServer, startSiteSettings, subscribeSite, syncNow } from '@/lib/nostr/site-settings-run';
+import { answerMeeting, askAgain, placeElsewhere, siteOn, siteSigner, siteSignerUntested, siteState, siteStateOnServer, startSiteSettings, subscribeSite, syncNow, waitsHere, wouldWait } from '@/lib/nostr/site-settings-run';
 import { SETTINGS_SITE } from '@/lib/beta';
 import { timeAgo } from '@/lib/format';
 import { storage, subscribeNostrSettings } from '@/lib/storage';
 import { useApp } from '@/lib/store';
+import { usePayArm } from '@/lib/use-pay-arm';
 import { subscribeStreaming } from '@/lib/v4v/streaming';
 import { ModalShell } from '../modal-shell';
 import { otherDialogOpen } from '../whats-new';
@@ -74,7 +75,7 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
           <div role="status">
             {trouble && !site.busy && <p className="text-[11px] text-nostr mt-1" data-site-trouble>{trouble}</p>}
           </div>
-          <AmountWaits npub={npub} />
+          <WaitsHere npub={npub} />
           {how && !site.question && <p className="text-[11px] text-muted mt-1">{how}</p>}
           <button
             type="button"
@@ -96,10 +97,19 @@ const subscribeAll = (fn: () => void) => {
   const off = [subscribeNostrSettings(fn), subscribeSite(fn), subscribeStreaming(fn), useApp.subscribe(fn)];
   return () => off.forEach((f) => f());
 };
-/** An amount that a person agreed on, and that does not count here yet. */
-function AmountWaits({ npub }: { npub: string }) {
-  const waits = useSyncExternalStore(subscribeAll, () => amountWaits(npub), () => false);
-  return waits && <p className="text-[11px] text-bone mt-1" data-amount-waits>The new streaming amount starts when you load the app again. Until then this device pays the old one.</p>;
+const WAITS: Record<string, string> = { amount: 'streaming amount', name: 'name on streamed sats', wallet: 'wallet for boosts' };
+/** `'amount name'` as words, with the verb and the end of the sentence that go with them. */
+function waitWords(kinds: string) {
+  const w = kinds.split(' ').map((k) => WAITS[k]);
+  const many = w.length > 1;
+  return { what: many ? `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}` : w[0], start: many ? 'start' : 'starts', old: kinds === 'amount' ? 'pays' : 'uses', ones: many ? 'old ones' : 'old one' };
+}
+/** What came from another device, and does not count here yet. */
+function WaitsHere({ npub }: { npub: string }) {
+  const kinds = useSyncExternalStore(subscribeAll, () => waitsHere(npub), () => '');
+  if (!kinds) return null;
+  const w = waitWords(kinds);
+  return <p className="text-[11px] text-bone mt-1" data-waits-here={kinds}>The new {w.what} {w.start} when you load the app again. Until then this device {w.old} the {w.ones}.</p>;
 }
 
 /** Beside a streaming amount: what another device does to it. Nothing where nothing syncs. */
@@ -109,11 +119,11 @@ export function AmountSyncs({ ownAmount }: { ownAmount: boolean }) {
   return syncs && (
     <div className="mt-2" data-stream-syncs>
       <p className="text-[11px] text-muted">
-        {ownAmount ? 'The amount of one show stays on this device.'
-          : question?.amounts ? 'Another device has another amount. This device pays the one above until you choose on “Nostr settings”.'
-            : 'The amount syncs, on or off does not: what you set on another device is what you pay here. If an item is open here, a new amount from there starts when you load the app again.'}
+        {question ? 'Another device has other settings. This device keeps what you see here until you choose on “Nostr settings”.'
+          : ownAmount ? 'The amount of one show stays on this device. The name on streamed payments syncs.'
+            : 'The amount and the name sync, on or off does not: what you set on another device counts here too. If an item is open here, it starts when you load the app again. “Anonymous” starts at once.'}
       </p>
-      {!ownAmount && <AmountWaits npub={storage.npub.get() ?? ''} />}
+      <WaitsHere npub={storage.npub.get() ?? ''} />
     </div>
   );
 }
@@ -135,20 +145,26 @@ export function SiteSettings() {
   useEffect(startSiteSettings, []);
   const { question } = useSiteState();
   const wanted = !!question?.open;
+  const pressed = !!question?.pressed;
   const [free, setFree] = useState(false);
   // Never over another dialog, and not right after one: a dialog that closed takes its step back
   // in the browser history a moment later, and that step would close this window too.
   useEffect(() => {
     if (!wanted) { setFree(false); return; }
     if (free) return;
+    // CHOOSE is a press: its window comes at once.
+    if (pressed && !otherDialogOpen()) { setFree(true); return; }
     let clear = 0;
     const t = window.setInterval(() => { clear = otherDialogOpen() ? 0 : clear + 1; if (clear >= 3) setFree(true); }, 400);
     return () => window.clearInterval(t);
-  }, [wanted, free]);
-  const later = useSyncExternalStore(subscribeAll, () => !!question && amountWouldWait(question.differs.map((d) => d.name)), () => false);
+  }, [wanted, free, pressed]);
+  const later = useSyncExternalStore(subscribeAll, wouldWait, () => '');
+  // It opens by itself, so a tap that was meant for the page answers nothing.
+  const arm = usePayArm(undefined, wanted && free);
   if (!question || !wanted || !free) return null;
   const rows = rowsOf(question.differs);
   const what = question.amounts ? 'amount' : 'settings';
+  const w = waitWords(later);
   const asks = siteSigner(storage.npub.get() ?? '') !== 'self';
   return (
     <ModalShell onClose={() => answerMeeting(null)} label="Two devices, different settings" className="w-full max-w-md p-5" closeButton>
@@ -177,12 +193,12 @@ export function SiteSettings() {
         </ul>
         {later && (
           <p className="text-sm text-bone/90 mt-4" data-site-later>
-            An item is open here. So the other device&apos;s streaming amount starts when you load the app again, and until then this device pays its old one.
+            An item is open here. So the other device&apos;s {w.what} {w.start} when you load the app again, and until then this device {w.old} its {w.ones}.
           </p>
         )}
         <div className="flex flex-col gap-3 mt-5">
-          <button type="button" onClick={() => answerMeeting('there')} className="btn-bolt w-full min-h-11">Use the other device&apos;s {what}</button>
-          <button type="button" onClick={() => answerMeeting('here')} className="btn-ghost w-full min-h-11">Keep this device&apos;s {what}</button>
+          <button type="button" aria-disabled={!arm.armed} onClick={(e) => { if (arm.allows(e)) answerMeeting('there'); }} className="btn-bolt w-full min-h-11">Use the other device&apos;s {what}</button>
+          <button type="button" aria-disabled={!arm.armed} onClick={(e) => { if (arm.allows(e)) answerMeeting('here'); }} className="btn-ghost w-full min-h-11">Keep this device&apos;s {what}</button>
         </div>
         <p className="text-[11px] text-muted mt-3">
           {asks && 'Your signer may ask you to approve this. '}

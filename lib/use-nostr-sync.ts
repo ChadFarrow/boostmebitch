@@ -67,7 +67,12 @@ export function useNowSync(identity: NostrIdentity):
   const [lost, setLost] = useState(false);
   const press = () => {
     const id = ++nowSyncTest;
-    if (said === 'testing' || state === 'on') { setSaid(null); setNowSync(npub, false); placeChosen(npub, false); return; }
+    if (said === 'testing' || state === 'on') {
+      setSaid(null); setNowSync(npub, false);
+      // A test that a person stops says nothing about the other devices.
+      if (state === 'on') placeChosen(npub, false);
+      return;
+    }
     setSaid('testing');
     void testSigner(identity).then((r) => {
       if (id !== nowSyncTest || storage.npub.get() !== npub) return;

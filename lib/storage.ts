@@ -1089,9 +1089,10 @@ const streamNameNow = () => {
   const held = safeGet(KEYS.streamName);
   return readStreamName(held === 'name' ? onDisk(KEYS.streamName) ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
 };
-/** Before a boost choice changes: what streamed payments do now stays, whatever it becomes. */
+/** Before a boost choice changes: what streamed payments do now stays, whatever it becomes.
+ *  Quietly: nobody chose a name here, and as a choice it would undo "Anonymous" of another device. */
 function keepStreamName() {
-  if (safeGet(KEYS.streamName) === null) safeSet(KEYS.streamName, streamNameNow());
+  if (safeGet(KEYS.streamName) === null) quietly(() => { safeSet(KEYS.streamName, streamNameNow()); });
 }
 
 /**
@@ -1107,7 +1108,7 @@ function setBoostShare(key: string, value: string): boolean {
   keepStreamName();
   const kept = streamNameNow();
   // There may be room by now. `kept` is never less private than what another tab stored.
-  if (isMemoryOnly(KEYS.streamName)) safeSet(KEYS.streamName, kept);
+  if (isMemoryOnly(KEYS.streamName)) quietly(() => { safeSet(KEYS.streamName, kept); });
   const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
   if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
     memoryMirror.set(key, value);

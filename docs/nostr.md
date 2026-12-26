@@ -2725,7 +2725,7 @@ per-track amount or a unit from the note only when it agreed on one before: a pr
 value. Otherwise the same window asks, for the amounts alone, and the other settings go on. An account that leaves this
 device leaves its agreement too, so a sign-in on a device that streams by another amount asks. While an item is open
 the answer starts at the next load, as every amount from another device: the window says so before the press, and
-"Nostr settings" and the streaming window after it (`amountWaits`). After that a later change
+"Nostr settings" and the streaming window after it (`waitsHere`). After that a later change
 of the amount comes in, as for every setting, and the streaming window says so. The default that `setOn` writes at the
 press on the switch is no choice of an amount.
 
@@ -2736,7 +2736,13 @@ and two more tries. A newer note that did come is taken, because each setting ha
 while the streaming engine of this tab has an item (`engineBusy`; another tab of the same browser is not seen, and the
 wallet and the name are read from the disk at each payment): a change is that engine's sign to settle and to try a failed
 payment again, and both need a press on this device. Until then the screen shows the old number, which is
-the one that is paid. Streaming on or off is no field.
+the one that is paid, and the same two lines name what waits: the amount, the name, the wallet. **"Anonymous" on
+streamed sats does not wait**: the engine reads the name at each payment, and less is shown at once. The wallet also
+waits while another window is open, because a zap takes it at the press. Streaming on or off is no field.
+
+**What is no choice.** `keepStreamName` writes the name when a boost choice changes, and a signer test that a person
+stops turns "Keep my place" off here: neither is recorded, or it would undo a choice of another device. A value that
+the note cannot hold (a "From" name of more than 100 characters) stays on its device, and nothing replaces it.
 
 **The signer.** By itself only one that answers by itself (`siteSigner`): the key this app keeps, or a remote signer
 or an extension that passed the test. The first SYNC NOW is that test. "Keep my place" had the same one, with the same

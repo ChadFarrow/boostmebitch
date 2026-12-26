@@ -61,8 +61,8 @@ export interface SiteState {
    *  silent. `refused`: none took the note. `link`: no signer to ask. `signer`: it gave nothing. */
   trouble: 'relays' | 'refused' | 'link' | 'signer' | 'newer' | null;
   /** The first meeting waits for the person, or (`amounts`) what this device streams by does.
-   *  `open`: the window is on the screen. */
-  question: { differs: Differs[]; open: boolean; amounts?: boolean } | null;
+   *  `open`: the window is on the screen. `pressed`: CHOOSE opened it. */
+  question: { differs: Differs[]; open: boolean; amounts?: boolean; pressed?: boolean } | null;
   /** Counts what another device changed here: the settings screen draws again. */
   applied: number;
 }
@@ -142,13 +142,19 @@ function write(name: string, v: Value, npub: string): void {
  * what a loaded item owes, and tries a failed payment again. Both must come from a press on
  * THIS device, so a value from another one waits while the engine has an item or gave one up.
  * At the next load it goes in before the engine starts. Until then the screens show the old
- * number, which is the one that is paid.
+ * number, which is the one that is paid, and say what waits (`waitsHere`).
  */
-const STREAMING = new Set(['streamRate', 'streamAmount', 'streamUnit', 'streamName', 'rail']);
+const WAITS: Record<string, string> = { streamRate: 'amount', streamAmount: 'amount', streamUnit: 'amount', streamName: 'name', rail: 'wallet' };
+/** "Anonymous" never waits: the engine reads the name at each payment, and less is shown at once. */
+const waitsForEngine = (name: string, v: Value | undefined) => name in WAITS && !(name === 'streamName' && v === 'anonymous');
+/** `'amount name wallet'`, or less of it, in that order. */
+const kinds = (names: string[]) => ['amount', 'name', 'wallet'].filter((k) => names.some((n) => WAITS[n] === k)).join(' ');
 /** The number and the unit that a device pays by. One that streams keeps its own, also a default,
  *  until the person agreed on one here: `settled` in the record. */
 const AMOUNTS = ['streamRate', 'streamAmount', 'streamUnit'];
 const firm = () => (storage.streaming.isOn() || storage.streaming.showsExplicitlyOn() > 0 ? AMOUNTS : []);
+/** Another window is open: the zap window takes the wallet at its press, and names none. */
+const dialogOpen = () => document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player]):not(:has([data-site-meeting]))') !== null;
 const engineBusy = () => { const { active, stopped } = streamingStatus(); return active || stopped || useApp.getState().isPlaying; };
 /** On only with a signer that answers by itself, and not again after it stopped here. */
 const placeMayStart = (npub: string) => siteQuiet(npub) && nowSyncState(npub) === 'off';
@@ -176,17 +182,21 @@ function askAmounts(npub: string, rows: Differs[]): void {
   amounts = rows.length ? { npub, names: rows.map((d) => d.name) } : null;
   say({ question: amounts && { differs: rows, open: state.question?.open ?? true, amounts: true } });
 }
-/** An amount that is agreed on, and starts only when the engine has no item: at the next load. */
-export function amountWaits(npub: string): boolean {
+/** What came from another device and starts only when the engine has no item: at the next load.
+ *  An amount that nobody agreed on here is asked about instead. */
+export function waitsHere(npub: string): string {
   const { joined, doc } = storage.siteSettings.get(npub);
-  if (!joined || !siteOn(npub)) return false;
+  if (!joined || !siteOn(npub)) return '';
   const asks = openAmounts(npub);
-  return AMOUNTS.some((n) => { const v = valueOf(doc, n, find); return v !== undefined && !same(v, read(n, npub)) && !asks.some((d) => d.name === n); });
+  return kinds(Object.keys(WAITS).filter((n) => { const v = valueOf(doc, n, find); return v !== undefined && !same(v, read(n, npub)) && !asks.some((d) => d.name === n); }));
 }
-/** Would an amount from the window wait like that? */
-export const amountWouldWait = (names: string[]) => names.some((n) => AMOUNTS.includes(n)) && engineBusy();
+/** What of the other device would wait like that after an answer in the window. */
+export const wouldWait = (): string => (!state.question || !engineBusy() ? ''
+  : kinds(state.question.differs.map((d) => d.name).filter((n) => waitsForEngine(n, asked ? valueOf(asked.note, n, find) : undefined))));
 const settle = (r: SiteRecord, names: string[]): SiteRecord => ({ ...r, settled: [...new Set([...r.settled, ...names.filter((n) => AMOUNTS.includes(n))])] });
 
+/** A speed came while an item played: it starts at the pause. */
+let speedCame = false;
 /** Write what the synced settings say into this device, where it differs. */
 function apply(npub: string): void {
   const r = storage.siteSettings.get(npub);
@@ -200,8 +210,12 @@ function apply(npub: string): void {
       const v = valueOf(r.doc, name, find);
       if (v === undefined || rows.some((d) => d.name === name)) continue;
       const amount = AMOUNTS.includes(name);
-      if (same(v, read(name, npub))) { if (amount) settled.add(name); continue; }
-      if (busy && STREAMING.has(name)) {
+      const here = read(name, npub);
+      if (same(v, here)) { if (amount) settled.add(name); continue; }
+      // Chosen here, and not a value that the note can hold (a very long name): it stays here.
+      if (here !== null && !find(name)?.ok(here)) continue;
+      if (name === 'rail' && dialogOpen()) continue;
+      if (busy && waitsForEngine(name, v)) {
         // It is not on the screen yet. Streaming that goes on here now goes on with the old one.
         if (amount && !streams) settled.delete(name);
         continue;
@@ -209,16 +223,16 @@ function apply(npub: string): void {
       if (amount) settled.add(name);
       if (name === 'place' && v && !placeMayStart(npub)) continue;
       write(name, v, npub);
+      if (name.startsWith('speed')) speedCame = true;
       n += 1;
     }
   });
   if (settled.size !== r.settled.length || r.settled.some((s) => !settled.has(s))) storage.siteSettings.set(npub, { ...r, settled: [...settled] });
   askAmounts(npub, rows);
+  const { current, isPlaying } = useApp.getState();
+  if (speedCame && !isPlaying) { speedCame = false; if (current) useApp.setState({ playbackRate: resolvePlaybackRate(current) }); }
   if (!n) return;
   remember(npub);
-  // Never under a playing item: the next one takes the new speed.
-  const { current, isPlaying } = useApp.getState();
-  if (!isPlaying && current) useApp.setState({ playbackRate: resolvePlaybackRate(current) });
   say({ applied: state.applied + 1 });
 }
 
@@ -235,7 +249,7 @@ function onWrite(key: string): void {
   // The same value is no change, unless a later one from another device waits for the engine:
   // then this press is the newest word.
   const r = storage.siteSettings.get(npub);
-  const waiting = r.joined && STREAMING.has(name) ? valueOf(r.doc, name, find) : undefined;
+  const waiting = r.joined && name in WAITS ? valueOf(r.doc, name, find) : undefined;
   if (same(v, before) && (waiting === undefined || same(waiting, v))) return;
   last.values.set(name, v);
   record(npub, name, v);
@@ -330,6 +344,9 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
         return say({ trouble: null, question: { differs, open: state.question?.open ?? true } });
       }
     }
+    // A newer note can be the end of the difference, and so of an open question.
+    asked = null;
+    if (state.question) say({ question: null });
     r = met(copy, begin(here, there, false, now, find), now);
     // Emptied by REMOVE FROM NOSTR: a device that is new here does not fill it again by itself either.
     if (event && !event.content && refill !== npub) r = { ...r, wait: [] };
@@ -415,7 +432,7 @@ export function siteSwitched(npub: string): void {
 /** The answer of the first meeting. Null: closed, so nothing changes and it asks again. */
 export function answerMeeting(use: 'there' | 'here' | null): void {
   const q = asked; const a = amounts;
-  if (use === null) return say({ question: state.question && { ...state.question, open: false } });
+  if (use === null) return say({ question: state.question && { ...state.question, open: false, pressed: false } });
   const shown = state.question?.differs.map((d) => d.name) ?? [];
   asked = null; amounts = null;
   say({ question: null });
@@ -439,7 +456,7 @@ function sendAnswer(npub: string): void {
   if (siteQuiet(npub)) soon(npub, 0);
   else if (storage.siteSettings.get(npub).wait.length) void inLine(() => look(npub, true));
 }
-export const askAgain = () => say({ question: state.question && { ...state.question, open: true } });
+export const askAgain = () => say({ question: state.question && { ...state.question, open: true, pressed: true } });
 
 // --- the start -------------------------------------------------------------------------------
 /** Mounted once, by `<SiteSettings>`. Nothing at all on a site without its own note. */
