@@ -38,8 +38,8 @@ export function videoToggleShows(episode: Episode | null | undefined, soundOnly:
 // plays HLS on the <audio> (Safari — see `canPlayNativeHlsAudio`) and does not
 // take hls.js first (desktop Chromium does: `hlsJsFirstHere`). Store-driven
 // (videoMode), so every surface renders the same state and stays in sync.
-// Defaults to Audio, except for an item whose MAIN file is a video, which starts
-// on Video (`startsWithPicture`; every play sets it again). For a live stream
+// Starts as the listener picked it for this episode; else on Audio, and on Video for an
+// item whose MAIN file is a video (`startsWithPicture`; every play sets it again). For a live stream
 // Audio is what keeps it playing with the screen off. Elsewhere an
 // HLS stream can only play on the <video>, so there is nothing to toggle.
 // Switching preserves the current playback position (<Player> re-sources the
