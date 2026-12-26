@@ -97,6 +97,19 @@ create table if not exists demu_hides (
   primary key (kind, key)
 );
 
+-- Chad's changes to the 24/7 tab of /live (lib/live-stations-store.ts, docs/feeds.md
+-- "24-hour stations"). The first save on /admin makes this itself (LIVE_STATIONS_SCHEMA, the
+-- same text, pinned by check:livestations); this copy is for a manual run.
+create table if not exists live_stations (
+  kind text not null check (kind in ('own', 'feed')),
+  id text not null check (char_length(id) between 1 and 600),
+  body jsonb not null,
+  saved_by text not null,
+  saved_at timestamptz not null default now(),
+  added_at timestamptz not null default now(),
+  primary key (kind, id)
+);
+
 -- Listener clips (lib/community/clip-store.ts, docs/feeds.md "Clips"). A clip is a REFERENCE:
 -- the episode's own feed and item guid, the enclosure it was made against, and a start and an
 -- end. No audio is stored. `/clip/<id>` is a permanent public address, so an id is never reused:

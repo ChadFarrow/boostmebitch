@@ -6,8 +6,8 @@ import {
   ensureFollowsLoaded,
   followsSnapshot,
   refToHex,
+  setFollow,
   subscribeFollows,
-  toggleFollow,
 } from '@/lib/nostr/follows';
 
 // Attaches Follow / Following buttons after each `a[data-npub]` in a show-notes
@@ -60,11 +60,13 @@ function setup(container: HTMLElement, identity: NostrIdentity): () => void {
   const toggle = async (btn: HTMLButtonElement) => {
     if (btn.dataset.busy === '1') return;
     if (!followsSnapshot().ok && btn.dataset.err !== '1') return;
+    // What the person pressed. A retry repeats it, also when the list changed meanwhile.
+    if (btn.dataset.err !== '1') btn.dataset.want = followsSnapshot().following.has(btn.dataset.hex!) ? '0' : '1';
     btn.dataset.busy = '1';
     btn.dataset.err = '0';
     paint(btn);
     try {
-      await toggleFollow(identity, btn.dataset.hex!);
+      await setFollow(identity, btn.dataset.hex!, btn.dataset.want === '1');
     } catch {
       if (!cancelled) btn.dataset.err = '1';
     } finally {

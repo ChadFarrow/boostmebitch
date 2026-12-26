@@ -54,8 +54,8 @@ export const MINI_BAR = '[data-mini-player]';
  *  puts this beside it. A script that tests the pick itself does not. */
 export const PICK_WEBLN = `try { localStorage.setItem('bmb:webln_picked', 'balance'); } catch {}`;
 
-/** The unsent streamed sats on the disk, as page code: the newest record under
- *  `bmb:stream_pending`, or null. */
+/** The unsent streamed sats on the disk, as page code: the newest record of
+ *  `bmb:stream_pending:<id>` (one per item and page), or null. */
 export const STREAM_PENDING = `(Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).map((k) => JSON.parse(localStorage.getItem(k))).sort((a, b) => b.savedMs - a.savedMs)[0] ?? null)`;
 
 /** Init-script code that marks the newest "What's new" card (`lib/whats-new.ts`)
@@ -156,7 +156,7 @@ let hooksInstalled = false;
  * already did. `--no-sandbox` only when actually running as root: an
  * unconditional one is the kind of flag that gets copied.
  *
- * Returns `{ page, openTab(url), port, profile, close() }`.
+ * Returns `{ page, openTab(url), openSpace(), port, profile, close() }`.
  */
 export async function launchChrome({
   name,
@@ -244,8 +244,38 @@ export async function launchChrome({
     if (url !== 'about:blank') await tab.send('Page.navigate', { url });
     return tab;
   };
+  // Storage of its own (localStorage, cookies, workers), as a private window has, so a
+  // script can run sections side by side in ONE browser. `openTab` opens a tab in it.
+  b.openSpace = async () => {
+    const { browserContextId } = await browserCall(b, 'Target.createBrowserContext', { disposeOnDetach: false });
+    return {
+      openTab: async () => {
+        const { targetId } = await browserCall(b, 'Target.createTarget', { url: 'about:blank', browserContextId });
+        const list = await (await fetch(`http://127.0.0.1:${b.port}/json/list`)).json();
+        return attach(b, list.find((t) => t.id === targetId));
+      },
+      close: () => browserCall(b, 'Target.disposeBrowserContext', { browserContextId }),
+    };
+  };
   b.close = () => closeBrowser(b);
   return b;
+}
+
+/** One command to the browser itself (a page's own socket may not make a context). */
+async function browserCall(b, method, params) {
+  const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${b.port}/json/version`)).json();
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  try {
+    return await new Promise((resolve, reject) => {
+      ws.addEventListener('error', () => reject(new Error('the browser socket did not open')), { once: true });
+      ws.addEventListener('message', (e) => {
+        const m = JSON.parse(e.data);
+        if (m.id !== 1) return;
+        if (m.error) reject(new Error(`${method}: ${m.error.message}`)); else resolve(m.result);
+      });
+      ws.addEventListener('open', () => ws.send(JSON.stringify({ id: 1, method, params })), { once: true });
+    });
+  } finally { ws.close(); }
 }
 
 /**
@@ -457,16 +487,17 @@ export async function exit(code) {
  * - `ok(label, cond, detail)` — a boolean, with `detail` printed on failure;
  * - `pass(label)` / `fail(label, detail)` — for a script that decides itself.
  * Every line starts `ok` or `FAIL`, which is what a before/after diff reads.
+ * `print` takes the lines of a section that runs beside others, to print them together.
  */
-export function checker() {
+export function checker(print = console.log) {
   let fails = 0;
   let count = 0;
   const report = (passed, label, detail) => {
     count++;
-    console.log(`  ${passed ? 'ok  ' : 'FAIL'} ${label}`);
+    print(`  ${passed ? 'ok  ' : 'FAIL'} ${label}`);
     if (!passed) {
       fails++;
-      if (detail) console.log(`         ${detail}`);
+      if (detail) print(`         ${detail}`);
     }
     return passed;
   };

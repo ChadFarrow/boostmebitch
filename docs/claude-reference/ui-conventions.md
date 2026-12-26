@@ -20,6 +20,7 @@ Moved word for word from `CLAUDE.md` on 2026-11-29, so the files every session l
 | `<LinkedText>` (validates each href with `httpUrl`) | bare `{description}` |
 | `<Avatar>` (`components/avatar.tsx`) / `<PodcastCover>` — **always pass both** `image` and `artwork` (PI's often disagree; its `onError` ladder is **four** deep) | a bare `<img>` |
 | `useHorizontalWheelScroll()` — it returns a **callback ref**, which is load-bearing (a `useEffect` reading `ref.current` sees null on the skeleton render and never re-runs) | nothing: a mouse has no sideways wheel, so off-screen cards are unreachable |
+| `lib/format.tsx` — `fmtSats` for an amount on a card (`1,234,567 sats`, `1 sat`) | `` `${n} sats` `` |
 | `lib/format.tsx` — `fmtClock`, `fmtLiveTime` (`fmt`/`fmtDuration` are for *durations*, `timeAgo` for relative) | re-inlining `toLocaleTimeString` |
 | `lib/nostr/live-streams.ts` — `streamIdOf`, `parseStreamId`, `isLiveStreamId` (plus `streamChatAddr` in live-chat.ts) | ad-hoc id parsing |
 | `lib/util.ts` — `isMusicMedium`, `hasValueRecipients`, `isHlsUrl`, `fnvHash`, **`authorLine`**: **boolean gates**; `hasValueRecipients` does **not** narrow, so assert `value!` after it, and a recipient *count* stays inline | inlining the checks |

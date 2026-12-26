@@ -9,6 +9,7 @@ import { sparkTurn, sparkWords } from '@/lib/v4v/spark';
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { MenuRowFrame, OnOffBox } from './menu-row';
 import { sparkIsFromKey } from './nostr-auth/provision-spark';
+import { SWITCH_ONLY } from './nostr-auth/site-settings';
 
 /**
  * "Spark wallet backup": the switch, SHOW 12 WORDS and REMOVE BACKUP FROM NOSTR (Chad,
@@ -202,7 +203,7 @@ export function SparkBackupSwitch({ identity, place, visible = true }: { identit
         label={place === 'menu' ? 'Spark wallet backup' : 'Back up this wallet to Nostr'}
         value={`${text}${lost ? ' This visit only: this browser did not keep it.' : ''}`}
         valueWarn={lost || (on && !!words && !known)}
-        note={place === 'menu' ? 'Default: on' : 'Default: on. For this account on this device.'}
+        note={place === 'menu' ? `Default: on${SWITCH_ONLY ? ` · ${SWITCH_ONLY}` : ''}` : 'Default: on. For this account on this device.'}
         trailing={<OnOffBox on={on} />}
         rowRef={(el) => { row.current = el; }}
       />
