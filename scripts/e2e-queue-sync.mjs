@@ -328,6 +328,12 @@ async function world(section) {
       t.ok('an arrow does the same', await till(() => same(list(me), up), 20000), JSON.stringify([seen, list(me)]));
       await wait(3000);
       t.equal('...and stays', await phone.queue(), up);
+      // The computer shows 2 above 3: a tap that starts another row leaves 2 directly under it.
+      await play(mac, up[2]); const tapped = [up[2], 2, 3, up[3]];
+      t.equal('a tap on the computer: what played is directly under it', await mac.queue(), tapped);
+      t.ok('...and that goes out as it shows', await till(() => same(list(me), tapped), 20000), JSON.stringify(list(me)));
+      await wait(3000);
+      t.equal('...and stays', await mac.queue(), tapped);
     },
     async notes() {
       console.log('\nnotes: "+ Queue" in another app of the same person (kind 8334)');

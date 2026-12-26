@@ -258,9 +258,10 @@ interface AppState {
   peekNextOnEnd: () => { episode: Episode; podcast: Podcast } | null;
   /**
    * Go on to `peekNextOnEnd` and KEEP the item that played in Up Next: a wait for the
-   * signal gave up on it, so it was not heard to its end. True when it moved.
+   * signal gave up on it, so it was not heard to its end. It goes below the last row that is
+   * `onDevice`, which plays with no signal. True when it moved.
    */
-  stepKeeping: () => boolean;
+  stepKeeping: (onDevice: (episode: Episode) => boolean) => boolean;
 
   /**
    * The "Up Next" listen queue — a SECOND queue, and deliberately not a
@@ -1517,12 +1518,26 @@ export const useApp = create<AppState>((set, get) => ({
     if (queueIndexOf(s) < 0 && !playsAsTracks(s.current.podcast)) return null;
     return stepTo(s, 1)?.current ?? null;
   },
-  stepKeeping: () => {
-    if (!get().peekNextOnEnd()) return false;
+  stepKeeping: (onDevice) => {
+    const waited = get().current;
+    if (!waited || !get().peekNextOnEnd()) return false;
     const patch = stepTo(get(), 1);
     if (!patch) return false;
     delete patch.listenQueue;
-    return applyStep(patch, set, get);
+    const moved = applyStep(patch, set, get);
+    // The new one is on top now (`putPlayingFirst`), and the one that waited is under it: it would
+    // be asked again after each downloaded row, with a full wait in silence each time. Below the
+    // last row that plays with no signal, it is asked once, when nothing else can play.
+    const s = get();
+    const at = queuePlace(s.listenQueue, waited.episode, waited.podcast);
+    if (moved && at === 1 && queueCurrentAt(s) === 0) {
+      const last = s.listenQueue.findLastIndex((i) => onDevice(i.episode));
+      if (last > at) {
+        const next = moveRow(s.listenQueue, at, last);
+        set({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[last]) });
+      }
+    }
+    return moved;
   },
 
   listenQueue: storage.listenQueue.get(null),
@@ -2209,17 +2224,20 @@ export function isKnownGoneEpisode(episode: Episode): boolean {
 // its order. Here and not at each place that starts one: a tap on its row, the play button on a
 // queue that was saved with it in the middle, its own show's page, ⏭ over a row with no audio.
 // Only a START, so a queue that changes under what plays is not written again.
-function putPlayingFirst(): void {
+function putPlayingFirst(was?: AppState): void {
   const s = useApp.getState();
   const at = s.isPlaying ? queueCurrentAt(s) : -1;
   if (at < 0) return;
   // A start of the first one changes no row. It does say where a "next" note from another app goes.
   if (at === 0) { noteQueueChange(s.identity?.npub, s.listenQueue, s.listenQueue, s.listenQueue[0]); return; }
+  // The one that was in the player and first may be first on this screen only (`setSyncedQueue`):
+  // it is said too, else the list puts another row between the two (`currentOnTop`).
+  if (was && queueCurrentAt(was) === 0 && s.listenQueue[0] === was.listenQueue[0]) persistQueue(s, s.listenQueue, s.listenQueue[0]);
   const next = moveRow(s.listenQueue, at, 0);
   useApp.setState({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[0]) });
 }
 useApp.subscribe((s, was) => {
   if (!s.isPlaying || !s.current) return;
   if (was.isPlaying && was.current && (was.current === s.current || queuePlace([was.current], s.current.episode, s.current.podcast) === 0)) return;
-  putPlayingFirst();
+  putPlayingFirst(was);
 });
