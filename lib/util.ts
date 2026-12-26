@@ -3288,6 +3288,19 @@ export function matchPlaylistsByQuery<T extends Pick<Podcast, 'title' | 'author'
 }
 
 /**
+ * The first letter of a name as a person sees it, for a letter tile: an emoji
+ * (a flag or a family too) stays whole, where `[0]` cuts it in half and draws `�`.
+ */
+export function initialOf(name: string | null | undefined): string {
+  const s = name?.trim() ?? '';
+  if (!s) return '';
+  const first = typeof Intl !== 'undefined' && 'Segmenter' in Intl
+    ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s.slice(0, 40))][0]?.segment
+    : Array.from(s)[0];
+  return (first ?? '').toUpperCase();
+}
+
+/**
  * What kind of thing the search box is being asked for.
  *
  * `'all'` is the default and is deliberately not a filter at all — it is the

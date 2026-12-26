@@ -137,7 +137,7 @@ async function run(size, signedIn) {
   /** The payment stamp on a card, as the eye reads it. */
   const stampOf = (id) => js(`(() => { const a = ${card(id)}; if (!a) return 'no card';
     return [...a.querySelectorAll('.stamp')].map((s) => s.textContent.trim().toLowerCase()).find((s) => s.startsWith('⚡')) ?? null; })()`);
-  const text = ({ boost, sats }) => (boost ? (sats === null ? '⚡ boost' : `⚡ ${sats} sats`) : null);
+  const text = ({ boost, sats }) => (boost ? (sats === null ? '⚡ boost' : `⚡ ${sats.toLocaleString()} ${sats === 1 ? 'sat' : 'sats'}`) : null);
   const says = (words) => js(`document.body.innerText.toLowerCase().includes(${JSON.stringify(words)})`);
 
   /** Puts `e` into a saved feed as a boost of `sats`, the way the reader before 2026-12-24 saved it. */
