@@ -38,9 +38,11 @@ const LOCK = process.env.BMB_E2E_LOCK || (MAC ? '/private/tmp/mac-full-suite.loc
 const MIN = 60_000;
 /** A run with less work left than this is short: a long one lets it go first. */
 const SHORT_MS = 10 * MIN;
-/** While another run waits, the lock is held this long at most, and then a running test may end:
- *  the first number when a long run holds it and a short one waits, else the second. */
+/** While another run waits, the lock is held this long at most: the first number when a long run holds
+ *  it and a short one waits, else the second. Then no test starts, and the running ones may end within
+ *  END_MS. One that does not is stopped and runs again in the next turn; that happens to a test once. */
 const HOLD_MS = [2 * MIN, 10 * MIN];
+const END_MS = 2 * MIN;
 /** A long run steps back for short ones this long in total, and then it takes its turn. */
 const BACK_MS = 30 * MIN;
 /** With nothing of its own running and no room for a test, a run ends after this. */
@@ -292,6 +294,7 @@ class Run {
     this.tests = tests;
     this.results = [];
     this.peak = 0;
+    this.held = { load: 0, memory: 0 }; // how long a free place stayed empty for it
     this.builds = {};
   }
 
@@ -424,7 +427,7 @@ class Run {
   async test(t, slot, shared) {
     const tmp = join(this.dir, `${this.results.length}${randomBytes(2).toString('hex')}`); mkdirSync(tmp);
     const log = join(WORK, 'logs', `${t.id.replace(' ', '-')}.log`); writeFileSync(log, '');
-    const t0 = Date.now(); let own = null; let why = '';
+    const t0 = Date.now(); let own = null; let why = ''; let back = false;
     try {
       const extra = { siteKey: this.siteKey }; const cwd = this.builds[t.profile].cwd;
       const db = t.db ? await this.database(t) : null;
@@ -456,8 +459,9 @@ class Run {
       const [cmd, ...args] = [...this.wrap.map((x) => (x === '--test' && t.reads ? '--read' : x)), 'sh', '-c', line];
       const child = this.start(cmd, args, { cwd, env, log }); this.running.set(t, child.pid);
       const limit = (t.minutes ?? 6) * MIN;
-      const end = await Promise.race([child.ended, sleep(limit).then(() => null)]);
-      if (!end) why = `over its limit of ${t.minutes ?? 6} minutes`;
+      const end = await Promise.race([child.ended, sleep(limit).then(() => null), new Promise((r) => { t.putBack = () => { t.wasBack = true; r('back'); }; })]);
+      if (end === 'back') back = true;
+      else if (!end) why = `over its limit of ${t.minutes ?? 6} minutes`;
       else if (end.code !== 0) why = lastWords(readFileSync(log, 'utf8')) || `exit ${end.code ?? end.sig}`;
       if (why && readFileSync(log, 'utf8').includes('no more processes or threads')) why += '  [no more processes or threads on this machine]';
       if (why && server) {
@@ -470,7 +474,7 @@ class Run {
     } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); }
     this.running.delete(t);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
-    return { ok: !why, ms: Date.now() - t0, why, log };
+    return { ok: !why, back, ms: Date.now() - t0, why, log };
   }
 
   /**
@@ -479,11 +483,12 @@ class Run {
    */
   async pool(queue, n, onEnd, toBuild = [], snap = null) {
     const busy = new Set(); let building = 0; let broken = null; const lanes = new Set(); const slots = Array.from({ length: n }, () => new Map());
-    const free = slots.map((_, i) => i); let yielded = false; let started = 0; let still = 0; let said = 0;
+    const free = slots.map((_, i) => i); let yielded = false; let started = 0; let still = 0; let said = 0; let was = Date.now();
     while (queue.length || busy.size) {
       if (this.stopped || broken) break;
       yielded ||= queue.length > 0 && this.turn() < 0;
       if (yielded && !busy.size) break;
+      if (yielded && this.turn() < -END_MS) for (const t of this.running.keys()) if (!t.wasBack) { console.log(`e2e: ${t.id} ends now and runs again later, because another run waits`); t.putBack(); }
       this.roomFor(null);
       const mb = freeMb(); this.peak = Math.max(this.peak, this.startMb - mb);
       let cap = n;
@@ -492,6 +497,8 @@ class Run {
       // One start every 2 s: at its start a Chrome takes the most, and then its need is counted.
       const may = !yielded && (toBuild.length > 0 || queue.length > 0) && Date.now() - started >= 2000;
       const no = may ? tight(mb) : '';
+      const reason = /^load/.test(no) ? 'load' : no ? 'memory' : ''; const gone = Date.now() - was;
+      was = Date.now(); if (reason && busy.size - (building ? 1 : 0) + building < cap) this.held[reason] += gone;
       if (no && Date.now() - said > 5 * MIN) { console.log(`e2e: no new test now: ${no}`); said = Date.now(); }
       if (still && Date.now() - still > STUCK_MS) { this.stopped = `no room for a test for ${STUCK_MS / MIN} minutes: ${no || 'not enough memory, processes or threads'}`; continue; }
       if (may && !no && toBuild.length && !building && mb >= 2 * FREE_MB) {
@@ -507,7 +514,7 @@ class Run {
         if (i >= 0) {
           const [t] = queue.splice(i, 1); const slot = free.shift(); if (t.lane) lanes.add(t.lane);
           started = Date.now();
-          const job = this.test(t, slot, slots[slot]).then((r) => { busy.delete(job); free.unshift(slot); lanes.delete(t.lane); onEnd(t, r); });
+          const job = this.test(t, slot, slots[slot]).then((r) => { busy.delete(job); free.unshift(slot); lanes.delete(t.lane); if (r.back) queue.unshift(t); else onEnd(t, r); });
           busy.add(job);
           continue;
         }
@@ -692,7 +699,7 @@ function report(run, skipped, blind) {
   const by = (s) => run.results.filter((r) => r.state === s);
   const red = by('red'); const flaky = by('flaky'); const count = countTests(run);
   const done = new Set(run.results.map((r) => r.id)); const left = run.tests.filter((t) => !done.has(t.id));
-  console.log(`\npassed ${count('pass').length}   red ${count('red').length}   red, then green alone ${count('flaky').length}   skipped ${skipped.length}   not run ${new Set(left.map((t) => t.name)).size}   ${((run.ms ?? 0) / MIN).toFixed(1)} min${run.waited > 1000 ? ` (and ${(run.waited / MIN).toFixed(1)} min waiting for the lock)` : ''}   ${run.n} at a time   up to ${Math.round(run.peak)} MB of memory${Number.isFinite(run.leastTasks) ? `, ${run.leastTasks} processes and threads left at the worst moment` : ''}`);
+  console.log(`\npassed ${count('pass').length}   red ${count('red').length}   red, then green alone ${count('flaky').length}   skipped ${skipped.length}   not run ${new Set(left.map((t) => t.name)).size}   ${((run.ms ?? 0) / MIN).toFixed(1)} min${run.waited > 1000 ? ` (and ${(run.waited / MIN).toFixed(1)} min waiting for the lock)` : ''}   ${run.n} at a time   up to ${Math.round(run.peak)} MB of memory   a place stood empty ${secs(run.held.load)} for the load and ${secs(run.held.memory)} for the memory${Number.isFinite(run.leastTasks) ? `, ${run.leastTasks} processes and threads left at the worst moment` : ''}`);
   const slow = [...run.results].sort((a, b) => b.ms - a.ms).slice(0, 10);
   if (run.results.length > 10) console.log(`slowest: ${slow.map((r) => `${r.id} ${secs(r.ms)}`).join(', ')}`);
   for (const s of skipped) console.log(`SKIPPED ${s.name}: ${s.why}`);
