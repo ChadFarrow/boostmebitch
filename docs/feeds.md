@@ -50,7 +50,7 @@ The first case on record, measured 2026-09-23 on Jimmy V – Jimmy V Collection 
 - **The date bound is the whole scope.** Past PI's newest, the gap means "not crawled yet". An OLDER item PI lacks is PI's decision or its 1000-item ceiling, and appending those would reorder an archive show's history — that is the bigger change described under "How many episodes a feed serves". **The one exception is a music album whose read vouches for its whole list** (`rssCatchUpAfter` returns 0): see "A show lists what its feed lists" below.
 - **They go through the same dedupe and `feedItemValue` merge as PI's rows.** They are in `enrichMap`, so the payee is the feed's item block, else its channel block, else none. Once PI catches up, its row wins on guid and the RSS one disappears.
 - **The id is synthetic and negative (`-fnvHash(guid)`)**, built by `episodeFromRssItem`, the builder the not-in-PI preview uses too. Favorites and the resume position key on the guid, so nothing breaks when PI's real id replaces it. A boostagram sent before that carries the negative `itemID`, as an RSS live item already does.
-- **`/api/value-splits` reads the windows from the RSS (`getRssItemValueTimeSplits`), and `resolveOneSplit` reads each window's payee from its album feed.** PI only turns a positive id into a guid, and a guid into a feed URL. A response holding a window whose album feed did not answer is cached for 60 s rather than an hour, and `loadSplits` does not cache it at all, because that gap is not a fact about the episode. A feed that did not answer at all is a `502`, never a `404`, because `loadSplits` caches a `404` as a miss for the hour.
+- **`/api/value-splits` reads the windows from the RSS (`getRssItemValueTimeSplits`), and `resolveOneSplit` reads each window's payee from its album feed.** PI only turns a positive id into a guid, and a guid into a feed URL. A response holding a window whose album feed did not answer is cached for 60 s rather than an hour, and `loadSplits` does not cache it at all, because that gap is not a fact about the episode. A feed that did not answer at all is a `502`, never a `404`, because `loadSplits` caches a `404` as a miss for the hour. **The address names the windows that the page holds (`w`)**, and only that makes the hour safe ("A late correction").
 
 **Sort order:** live (live > pending, `LIVE_RANK`) first; **music feeds** by `season` (disc) then `episode` (track) ascending; everything else by `datePublished` desc. Enrichment is best-effort — a failed RSS fetch falls back to empty values, leaving episodes unenriched rather than breaking the feed. `getRssEpisodeEnrichment` has a single caller; changing its return shape means updating that `.catch()` fallback too.
 
@@ -176,6 +176,24 @@ Three things follow, and they are the reason the number isn't simply raised and 
 **When the list is short of the feed, it says so.** The route sets `truncated` when PI returned its ceiling (unless the read vouches and every listed item was served: `piCeilingCutList`, under "A show lists what its feed lists") or the budget dropped rows, and `<EpisodeList>` renders one line under the last row: *"Older episodes exist, but this feed is longer than the app can load in one go."* A list that simply stops is indistinguishable from a show that stopped — which is exactly the report this change came from — and the two causes are indistinguishable from the reader's side, so the sentence names neither. Hitting the ceiling **exactly** is read as truncation on purpose: a feed of exactly 1000 items over-reports, which costs a sentence, while under-reporting costs the reader the answer.
 
 **The one case still truncated is a feed longer than 1000 items.** PI cannot serve past that in one call and has no way to page backwards, so the tail of a very long-running daily show is out of reach through this route. The RSS document holds it — `getRssEpisodeEnrichment` already parses every `<item>` — and RSS-derived episodes now reach this route for items NEWER than PI's newest (see "Episodes PI has not crawled yet" above). The OLD tail is still left out on purpose: unioning an archive into a PI-backed list changes its order and doubles the list's size, which is a bigger change than a number.
+
+## `/api/new-episodes/earlier` — 90 days of many shows in few calls
+
+Behind EARLIER on `/podcasts` (docs/ui.md). A route of its own, so `/api/new-episodes` keeps its 30-day clamp and its row cap. The caller names shows (40 at most, 20 requests a minute) and no `since`: the window is fixed on the server.
+
+**The trap is `max`: it is global and newest first**, so one plain call over 40 shows is filled by the daily ones and loses the monthly ones. One call per show is exact and costs 150 calls for 150 shows. `gatherEarlier` (`lib/util.ts`, `check:earlier`) does neither: it asks for all, 20 shows a call side by side, and when an answer was full it asks again only for the shows that do not have their 20 newest yet, 5 calls at most. `EARLIER_PI_MAX / EARLIER_PI_FEEDS >= EARLIER_PER_SHOW` makes each full answer satisfy at least one show. A show whose answer is not whole stays out of `covered`, and the page says it could not get it.
+
+**A bigger call is a slower call.** The first version asked for 40 shows and 800 rows in one: on alpha, 40 busy shows took more than the 8 s of `PI_TIMEOUT_MS` twice out of two cold tries, and the whole request was a 500. 40 average shows took 4 to 7 s. So the calls are small and side by side, and a call that fails loses its own 20 shows only.
+
+Computed on 2026-12-25 from 30 real days of 150 shows (search results, the busiest with 70 episodes a month), taken three times over:
+
+| Followed shows | Requests | Podcast Index calls | Answers (gzip) | Kept on the device |
+|---|---|---|---|---|
+| 5 | 1 | 1 | 31 KB (4 KB) | 59 rows, 31,000 characters |
+| 40 | 1 | 4 | 338 KB (49 KB) | 632 rows, 337,000 characters |
+| 150 | 4 | 15 | 1,200 KB (184 KB) | 800 rows, 425,000 characters |
+
+That is once per device, then once a week. The answer of each show is cached on the server for 30 minutes and shared by everybody who follows it.
 
 ## musicL playlists (`<podcast:medium>musicL`)
 
@@ -361,6 +379,8 @@ Two things had to change for that to work:
 **A 429 is not an outage, and `/api/publisher`'s probe now says so.** That probe is uncaught on purpose — `getPodcastByFeedUrl` already turns PI's 400/404 into a null, so a throw means PI is failing and the 5xx is what trips the client breaker. A rate limit was riding that path, and it should not: a 429 belongs in `COULD_NOT_ASK`, uncached and explicitly *not* breaker-tripping. One 429 was taking the whole collection to a 500, on a page whose children are plain XML on `raw.githubusercontent.com` that needs no PI at all — while `/api/playlist` served the same feeds from the same process, because `piRecordFor` already swallows this. So a **429/408 skips the PI fan-out entirely** (asking N more times cannot help, and spends quota we have been told we do not have) and every child falls through to the RSS repair. The answer is honest rather than degraded — the feed document is the authority, PI is the accelerator — and it is **`no-store`**, because those records carry no PI id or guid and caching them would serve the thinner version for five minutes after PI came back. Any other status still throws. `couldNotAskPi` rides on the response so a caller can say what happened.
 
 **Resolving NONE of them is a 502, not an empty collection.** The repair above can leave `feeds` empty — PI refused and every child's RSS read also failed — and a 200 with `feeds: []` is indistinguishable from a publisher that lists nothing, which is exactly what `<HomePage>` then prints. Before the 429 branch existed the probe threw and the reader got "couldn't load these" and a RETRY, so answering 200 would be a regression introduced by the fix. The test is `feeds.length === 0` against a non-empty `albumUrls`, not `couldNotAskPi`, because the other road to the same screen is PI answering normally while the RSS host blips. A **short** collection is `no-store` for the same reason the unasked one is: `feeds.length < listed` means children dropped out, and caching the survivors for five minutes serves that shortfall to everyone long after the blip.
+
+**`/api/publisher` also says who the feed is about**: `title`, `image` and `guid` from the channel header (`getPublisherFace`, `parseChannelFace`), read from the document it already holds. `?face=1` answers those and `listed` alone, with no album resolved and no Podcast Index call. The picture goes through `httpUrl`, as every feed address does.
 
 **`/api/publisher` reports `listed` beside `feeds`, and a surface that states a count MUST compare them.** The route drops a child it can neither find in Podcast Index nor read from RSS, which is right — one dead entry must not cost the reader the other nine — but the survivors are then indistinguishable from the whole, and a caller holding only them prints that number as a fact about the collection. Reported 2026-08-29 as **"4 playlists" over a collection of eleven** while PI was rate limiting: no error, nothing on screen saying seven were missing, and it self-corrects on the next load, which is what makes it hard to report. `listed` is `albumUrls.length`.
 
@@ -930,7 +950,7 @@ that was not already permitted.**
 |---|---|---|---|
 | `/api/by-guid` | `s-maxage=300` | `max-age=60, s-maxage=300` | See below — the deep-link preload fires ahead of the client's own two cache layers, so the request leaves the browser on every such load. |
 | `/api/feed` | `s-maxage=300` | `max-age=60, s-maxage=300` | The largest body the app serves — up to `PI_EPISODE_MAX` episodes with their show notes, trimmed only at 3.5 MB. `<EpisodeList>` unmounts whenever an episode opens, so show → episode → back → episode fetched the whole feed once per step. |
-| `/api/chapters` | `s-maxage=3600` | `max-age=3600, s-maxage=3600` | Keyed by the URL the feed names; a music show's chapters JSON is a row and an image URL per track, re-fetched on every episode open. |
+| `/api/chapters` | `s-maxage=3600` | `max-age=60, s-maxage=240, stale-if-error=86400` | It had an hour and a day of old copies until 2026-12-26: a podcaster corrects this file at the same address ("A late correction", below). |
 | `/api/transcript` | `s-maxage=3600` | `max-age=3600, s-maxage=3600` | Same, and the largest of the per-episode documents. |
 
 `/api/btc-usd` (the dollar figure after a streaming rate, display only) answers `public, s-maxage=300, stale-while-revalidate=600` and keeps its own copy for 5 minutes, so mempool.space hears from each instance at most every 5 minutes; a failure is a `no-store` 503 and the browser shows no figure. See [`streaming.md`](streaming.md).
@@ -952,6 +972,26 @@ consulted. So on every deep-link document load the request really does leave the
 browser, whether or not the client will end up wanting it. `max-age=60` is what
 bounds the repeat cost of that hint — a reload, or a second link to the same show
 inside the minute — and it is the smallest private window that does so.
+
+## A late correction — song windows and chapters that change after the episode is out
+
+**A podcaster corrects `<podcast:valueTimeSplit>` windows and the chapters file minutes or hours after the episode came out, and a correction reaches a listener in about 10 minutes.** Chad, 2026-12-26, on Into The Doerfel-Verse ep. 84: *"I forgot to add new chapters/VTS for tracks for newest DV ep before i pinged apps. So i did add them, but i podpinged but bmb still shows wrong vts for me."*
+
+**The lesson: "splits are effectively immutable per episode" was in the route as a comment, and it was wrong.** `/api/value-splits` and `/api/chapters` answered `s-maxage=3600, stale-while-revalidate=86400`, so the CDN gave out the old answer for an hour, and once more to the first person who asked in the next day. `loadSplits` kept its copy for an hour too, and an open page never asked again. A boost and a streamed sat inside an old window paid an artist whose song did not play. **`next start` has no CDN, so a test without one passes on the broken code**: `e2e:latesplits` puts one in front of it, with a clock that the test moves.
+
+**Three rules, all in `lib/util.ts` and pinned by `check:latefix`:**
+
+- **`windowsKey(windows)` names a set of windows**: times, share and song, never the payee, so the feed's windows and the resolved ones have one key. Every request for windows carries it as `w`. A corrected episode has another address, so no cache can answer for it with the songs of before. `splitsCache` allows the long copy only when the answer agrees with its address; a request with no `w` (a tab with an older build) gets 4 minutes.
+- **When our copy of a feed disagrees with `w`, the server asks the host again** (`readForWindows`, `lib/pi.ts`): the page or the copy is from before the correction, and only a new read says which. A copy under 5 seconds old counts as new, so a stranger cannot make us read a small host with every request; requests that come together share one read, and one request asks a silent host once. **When the host does not answer, the answer says `unproven`, and the page keeps its own windows** and takes only the payees (`splitsOfAnswer`). So a host that is down never turns a song into the show's block, and never brings an old window back.
+- **`mayGetLateFix`: only an episode of the last 7 days (or with no date) is asked about again**, 5 minutes apart at most. Not a live item, whose watcher reads it, and not a song on an album.
+
+**The page asks through one door, `lib/late-fix.ts`** (`useLateFix` in `<Player>`): at the first play, while it plays, at a play or a pause, and when the page comes to the front. It asks `/api/item-value?w=…`, and writes a correction into `current` in the store. Everything that shows or pays a window reads it there: the splits row, the art, the boost window (`useActiveSplit`), BOOST ALL (`newestWindows`) and the streaming engine. **A copy of the same item from another place does not undo it**: what the feed proved stands, and a second read settles it. Never the show's own value block: a correction of that waits for the next play, as before.
+
+**The chapters file is read again at each of those looks** (`lateFixLook`, `useChapters`), because it is a document of its own and its address does not change. What is on the screen stays until another file has arrived. `stale-if-error` lets the CDN keep the old copy for a day while the file's host is down; Vercel's docs do not say whether our own 502 counts as such an error.
+
+**How long, at most.** The page's look 5.5 minutes, the CDN's copy 4, the server's own 1: about 10 minutes for a page that plays. A page that loads gets the `/api/feed` copy (up to 15 minutes old), and its first look corrects that at the first play. A page that is paused asks at the next play, at BOOST, and when it comes to the front; BOOST waits for the answer, 4 seconds at most.
+
+**The load, measured by `e2e:latesplits` (`quiet`): 12 reads of the show's feed and 12 of its chapters file for one listener and one hour of play.** The CDN's copy is shared per region, so more listeners add nothing there: 15 reads an hour of each per region is the most. Nothing for an episode over a week old. Before, it was 0, which was the bug.
 
 ## Batched Podcast Index resolution
 

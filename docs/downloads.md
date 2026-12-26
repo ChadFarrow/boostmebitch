@@ -646,7 +646,9 @@ any more — so a row's DELETE is the only way those bytes ever come back.
 **The empty state is a claim.** "Nothing downloaded yet" may only be shown once
 `downloadManager.ready()` is true. `<FavoritesPage>` shipped saying "Nothing saved
 yet." over a full library because it had no in-flight state, and it self-corrected
-a moment later, which is what made it worse.
+a moment later, which is what made it worse. A surface that the SERVER draws asks
+`useDownloadsReady()` instead, which is false until React has taken the markup over
+(docs/ui.md, the Library pages).
 
 **A read that FAILED is not an empty library — `downloadManager.readError()`** (full-code
 review 2026-11-19). `hydrate()` used to catch a failed IndexedDB read and call the
@@ -811,7 +813,7 @@ would silently break the app for installed users. **That argument is against
 precaching.** Three rules make the failure it describes impossible:
 
 1. **A document is network-first.** Fetch it and serve it; use the cache only
-   when the fetch rejects, or, for the nine saved pages alone, when the network
+   when the fetch rejects, or, for the saved pages (`SAVED_PATHS`, app/sw.js/route.ts) alone, when the network
    is too slow ("A slow network" below). A page enters the cache only WITH every
    file it needs, so a saved page can never ask for a dead chunk.
 2. **`/_next/static/*` is cache-first, and that is safe by construction.** Those
@@ -822,11 +824,12 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache but those
    of the current build and of the one before it.
 
-**NINE documents are precached, and the exception is what makes rule 1 usable.**
+**TWELVE documents are precached, and the exception is what makes rule 1 usable.**
 `install` precaches `/`, `/downloads`, (since layout E) `/favorites`, (since
 the Saved pages, 2026-12-08) `/music`, `/podcasts`, `/music/saved` and
-`/podcasts/saved`, and (since the tab detail routes, the same day) `/music/view`
-and `/podcasts/view`. Without it the worker had no offline shell at
+`/podcasts/saved`, (since the tab detail routes, the same day) `/music/view`
+and `/podcasts/view`, and (since 2026-12-25) `/music/for-you`, `/music/artists`
+and `/music/artist`. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a
@@ -902,11 +905,17 @@ rejection. Measured on a production build, from the open to a usable player bar:
   always wins and the newest version opens, as before.
 - **The answer that comes too late is saved** for the next start, for up to 60 s
   (`LATE_MS`). The end is needed: a `waitUntil` that never settles holds back the
-  next worker's activation. **The worker asks again for it, and does not wait for the
-  navigation preload:** once a saved page has opened, WebKit drops the preload and
-  its promise never settles, so nothing was saved and an update waited 60 s. Chrome
-  keeps the preload and shows none of this: test a change here in Playwright's
-  WebKit too.
+  next worker's activation. **The worker asks again at the limit and saves the answer
+  that comes first**, its own or the navigation preload's. Its own, because WebKit drops
+  the preload once a saved page has opened, and its promise never settles: nothing was
+  saved, and an update waited 60 s. The preload's, because Chrome keeps it. When its
+  own request fails, the wait ends too, for the same WebKit reason. Test a change here in
+  Playwright's WebKit too.
+- **That second request needs `cache: 'no-store'`** (2026-12-25). Chrome's HTTP cache
+  holds a request behind another one for the same address, for up to 20 s. At 10 s to the
+  first byte it left after 12 s and the page was saved after 22 s; at 30 s, after 23 s and
+  53 s. Who closed the app before that kept the older page. Now the page is saved when the
+  first answer is here.
 - **A page is saved only whole: files first, document last.** "Whole" includes the
   parts that `import()` loads later, an episode's page or the BOOST window, which
   no page names. The route reads them from `react-loadable-manifest.json` (`PARTS`,
@@ -927,7 +936,7 @@ rejection. Measured on a production build, from the open to a usable player bar:
   cost of a saved page is an older build that can pay and publish on a weak signal,
   until the new worker's install gets through. The new worker is asked for on each
   start, so a phone that can load it does not wait for the 7 days.
-- **Only the nine paths.** Every other page waits for the network, as before:
+- **Only the paths of `SAVED_PATHS`.** Every other page waits for the network, as before:
   `/amber-callback` must never open as the home page, or the signer's answer is lost.
 - **A file's cache key is its path, without `?dpl=`.** Vercel puts the deploy's id on
   every file, so each deploy downloaded all 37 files again and not the 8 that changed.
@@ -935,11 +944,22 @@ rejection. Measured on a production build, from the open to a usable player bar:
 The page's `load` line in the playback log says `from=saved|network` and `ms=`, the
 time to the first byte; the worker marks a saved page with `data-from-cache` on
 `<html>`. A tap on a tab in a saved page still waits for the network's answer to
-that tap, as before. A saved Saved page with `?list=` is the bare page's copy, so
-React draws it again (#418), as it did with no network before.
+that tap, as before. A Library page with `?list=` gets the bare page's copy: its first
+render draws that copy, then the list (`drawnForAddress`, components/saved-page.tsx).
+Without that, React threw the page away and drew it again (#418).
 
 `npm run e2e:weakstart` drives all of it through a slow proxy
 (`scripts/weak-net.mjs`), with a new deploy in each case.
+
+**Three traps of that test** (2026-12-25: 5 of its 167 checks failed on a slower machine,
+since the day it was written, and only the one above was the app):
+- **One tab at a time has the front** (`turn`, `inFront`), a new tab too. Chrome loads no
+  sound in a tab that nobody has looked at, so a play hung when another phone's tab came up.
+- **A new worker answers only when its install ends**, and until then the one before it opens
+  its own page. `ready` waits for the takeover; a wait of 700 ms after the first saved page
+  was too short. A signal lost during an install opens the page of either deploy, whole.
+- **A made-up deploy needs a build id of its own.** The proxy wrote the deploy's number over
+  the id's last character, and an id that ended in `1` made deploy 1 the build itself.
 
 **A document takes the NAVIGATION PRELOAD, and no cache write sits in front of a
 response** (2026-12-13, a slow launch of the installed app on alpha and beta).
@@ -1344,16 +1364,13 @@ download, add to queue, and remove from list in that order for each episode"*).
 It is an exception to "bulk download" below, approved by Chad on
 2026-12-05, and it carries the album's two guards unchanged:
 
-**It is on two pages and takes only the rows its page paints** (PR 3b). The new
-tracks of saved albums moved from Podcasts to Music › For you (NEW TRACKS); they
-are still rows of the one `bmb:newmarks` list, split at paint time by
-`splitNewEpisodeRows` (`lib/tabs.ts`). Each section hands its own half to
-`<NewEpisodesBatch rows page>`, so QUEUE ALL on Podcasts never queues a track,
-and CLEAR removes only its own page's keys from the list on disk. A run records
-the page it was started on (`page` in the run state), and only that page's
-section shows its progress and its closing sentence: the run is a module, so
-without it a Podcasts run painted itself over NEW TRACKS after a client
-navigation. The music page counts "tracks". `e2e:newbatch` section 13c pins it.
+**It is on Podcasts only, and takes only the rows that page paints.** The new
+tracks of saved albums are Music › Following's; they are still rows of the one
+`bmb:newmarks` list, split at paint time by `splitNewEpisodeRows`
+(`lib/tabs.ts`), so QUEUE ALL never queues a track. The music page had this
+control too from PR 3b until 2026-12-25, when Chad's layout A made it one list
+of albums and tracks with no bulk control (`ui.md`, "Music › Following").
+`e2e:newbatch` section 13c pins it.
 
 - **The count and the size are on the control before the press**: `↓ DOWNLOAD +
   QUEUE ALL · 4 · 640 MB`. The cost is `albumPlan`'s (through
@@ -2007,7 +2024,6 @@ nothing. **Not measured on iOS** (Chad could not connect the iPhone on 2026-12-0
   Background Fetch would need a worker that owns the bytes, which this app's
   network-first worker does not (below).
 - **A precaching service worker.** The section above is the argument: a
-  network-first worker is not precaching. The nine exceptions are the documents at
-  `/`, `/downloads`, `/favorites`, `/music`, `/podcasts`, `/music/saved`,
-  `/podcasts/saved`, `/music/view` and `/podcasts/view`, saved with their files because a first visit otherwise leaves nothing
+  network-first worker is not precaching. The exceptions are the documents of
+  `SAVED_PATHS` (app/sw.js/route.ts), saved with their files because a first visit otherwise leaves nothing
   to open offline with — and served only when the network fails or is too slow.

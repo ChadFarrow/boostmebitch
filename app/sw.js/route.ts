@@ -87,7 +87,8 @@ const SAVED_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SAVED_AT = 'x-bmb-saved-at';
 
 // The documents this worker saves. The reasons for each are in 'install'.
-const SAVED_PATHS = ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view'];
+const SAVED_PATHS = ['/', '/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view',
+  '/music/for-you', '/music/artists', '/music/artist'];
 
 // The last resort, and it should be unreachable: install precaches '/'. Kept
 // because the alternative at this point is rejecting, and a navigation that
@@ -100,11 +101,15 @@ const OFFLINE_HTML = '<!doctype html><meta charset=utf-8>'
   + '<p>No connection, and this page was not saved.</p>';
 
 self.addEventListener('install', (event) => {
-  // NINE documents are precached, and no more: '/', '/downloads',
+  // TWELVE documents are precached, and no more: '/', '/downloads',
   // '/favorites', since the Saved pages (2026-12-08) '/music', '/podcasts',
   // '/music/saved' and '/podcasts/saved', and since the tab detail routes
-  // (UI review finding 1, 2026-12-08) '/music/view' and '/podcasts/view'
-  // (the reasons are below).
+  // (UI review finding 1, 2026-12-08) '/music/view' and '/podcasts/view', and
+  // since the Following redesign (2026-12-25) '/music/for-you',
+  // '/music/artists' and '/music/artist': they draw what the device holds (the
+  // follows, the new albums, the artists' names), and '/music/artist' reads
+  // its ?feed= in the browser, so its bare path is one shell for every artist
+  // (the reasons for the others are below).
   //
   // Each one is the SAME for every visitor, and must stay so: nothing under
   // app/ reads a cookie or a request header for its HTML. A page that ever put
@@ -331,7 +336,7 @@ async function savedPage(path, { whole = true, maxAge = Infinity } = {}) {
     if (Date.now() - Number(hit.headers.get(SAVED_AT)) > maxAge) continue;
     const html = await hit.text();
     if (whole && (await missingFiles(filesOf(html))).length) continue;
-    // The mark is for the playback log (lib/playback-log.ts), nothing on screen.
+    // The mark is for the playback log (lib/playback-log.ts), and the Library pages: this copy has no query (components/saved-page.tsx).
     return new Response(html.replace('<html', '<html data-from-cache'), { headers: hit.headers });
   }
   return undefined;
@@ -488,13 +493,26 @@ async function openPage(event, url, net) {
   // into the document too: only the bare address gives a page worth saving.
   if (!url.search) {
     event.waitUntil(Promise.race([sleep(LATE_MS), (async () => {
-      // TOO LATE, SO ASK AGAIN. WebKit drops the preload when a saved page has
-      // opened, and its promise then never settles: nothing was saved, and the
-      // wait held the next build's worker back for all of LATE_MS (measured in
-      // Playwright's WebKit, 2026-12-22; Chrome keeps the preload).
-      const { late } = await opened;
-      const { res, html } = await (late ? read(fetch(url.pathname)) : page);
-      await savePage(url.pathname, res, html);
+      const save = async (answer) => {
+        const { res, html } = await answer;
+        if (!res.ok) throw new Error('page ' + res.status);
+        await savePage(url.pathname, res, html);
+      };
+      if (!(await opened).late) return save(page);
+      // TOO LATE, SO ASK AGAIN, AND WAIT FOR THE FIRST OF THE TWO ANSWERS. WebKit
+      // drops the preload when a saved page has opened, and its promise then
+      // never settles: nothing was saved, and the wait held the next build's
+      // worker back for all of LATE_MS (measured in Playwright's WebKit,
+      // 2026-12-22). Chrome keeps the preload, so its answer is as good.
+      //
+      // 'no-store', or Chrome's HTTP cache holds this request behind the first
+      // one for the same address, for up to 20 s: at 30 s to the first byte it
+      // left after 23 s, and the page was saved after 53 s (2026-12-25).
+      //
+      // When this request fails, the wait ends with it: the preload may never
+      // settle, and it must not hold the next build's worker back.
+      const again = save(read(fetch(url.pathname, { cache: 'no-store' })));
+      await Promise.race([again, save(page).catch(() => again)]);
     })().catch(() => {})]));
   }
   return (await opened).res;

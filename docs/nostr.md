@@ -34,7 +34,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 
 **`resolvePublishRelays(identity)`** (`lib/nostr/relays.ts`) is the single source of truth for publish targets: `bmb:relays` override, else NIP-65 write relays **unioned with `DEFAULT_RELAYS`**, capped at 20. The union (not write-relays-*instead-of*) is deliberate — a user whose write relays are all dead/AUTH-gated was getting "published to 0/N relays" on a boost that paid. A manual override is used as-is.
 
-**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1) and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
+**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1), and the Up Next queue (32334, and it is read for the add notes 8334 too; "The queue on your other devices"), and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for the queue, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
 
 - **Never put it in `DEFAULT_RELAYS`.** Its policy (ReedBTC/onlyboosts, `relay/policy/policy.py`) refuses ordinary notes, reposts, clips, playlists and our zap receipts, and it would take a reply to a podcast note and keep it as a boost. Favorites (10333) do not go there either, until Reed has looked at the new format.
 - **It gets the note FIRST, and every other relay after it** (Chad, 2026-12-21: "can we send it to that relay first and then the others are sent after"; `sendBoostNote`, boost-relay.ts). "After" is: it took the note, refused it, could not be reached, or `BOOST_FIRST_WAIT_MS` (500 ms) went by. So it can delay the others and never stop them. Boost notes only: no other event has an order.
@@ -316,8 +316,8 @@ callers split the held list: what a private claim or `privateHere` names, and th
 public half does not, feeds the PRIVATE merge, which keeps it; the rest feeds the
 public one. It holds whether or not the half opened. When it did not, the
 hydrator paints nothing (the paint would drop them from this device) and says the
-half was not opened, while a ♡ still publishes the public half and carries
-`content`. The planner's wipe guard counts the hidden entries, or taking off the
+half was not opened, while a ♡ that adds nothing new still publishes the public half and
+carries `content`. The planner's wipe guard counts the hidden entries, or taking off the
 last public favorite would read as an empty store. Only a press that answers
 "Public" moves a private half to public (`chosePublic`, `licensedPublic`): the
 dialog, and "move them into my public list". The second answers only for the entries that its
@@ -328,6 +328,33 @@ It states no `visibility` that the list does not have, or another writer would m
 **The tags are read once more before the signature (`unansweredPublic`)**: a known-private entry
 that the relay did not name in public, and that no answer covers, holds the publish, whatever rule
 let it through. Each rule above closes one way in, and a new way in was found four times.
+
+**What another writer keeps private is not in any baseline, so the half itself is asked
+(`splitTheirs`, 2026-12-25).** Every guard above reads claims, and those name what this device
+put there. An entry of another app passed them all: off and on again at its heart, or held here
+before the first read, it was "new" and went out as a tag. Now:
+
+- A public cycle that would ADD something (`newlyPublic`) reads the encrypted half first: from
+  `plainCache` when the bytes are the ones this device opened before, else with one unattended
+  request, and only when the person lets their lists open by themselves (`mayAskAlone`,
+  `listDecryptOnLoadOk`). The answer only SORTS: `content` still goes back byte for byte.
+- What the half names, the public one does not, and no claim covers is that writer's. It feeds
+  neither merge, and its row is marked `carried` (`onTheirs`), also on an open page.
+- **A half that did not open says nothing, and nothing is not "public".** The cycle is held as
+  `'private-unknown'`, with a notice: unlock, or "add it as public", which answers for the entries
+  it counted (`answeredPublic`) and no other. A cycle that only removes still goes out. Rows known
+  as `carried` keep their mark through such a load. A bunker that was only late settles it with no
+  press (`onSignerAbsent`, `openFavoritesWhenSignerReturns`).
+- `unansweredPublic` counts what the half of this read names as known, for every cycle.
+- **A null mode still publishes nothing, also after a press on a notice.** "unlock" can open a list
+  with both halves and no stated mode, and the cycle after it took "no mode" for public.
+  `syncFavoritesNow` and `addAsPublic` ask "public or private?" instead (`askedFirst`).
+- Another writer's rows do not count for the wipe guard while the half that has them is open: the
+  paint draws them from there.
+
+Pinned by `check:favsync` and `e2e:favprivate` §18 to §21. `tags` that only gain a `medium` or `k`
+line are published on load as before: they name nothing new.
+
 **Moving only on a press is narrower than the spec, on purpose**: there, a writer that can read both halves converges toward the
 stated mode by itself. Only a writer that breaks the spec leaves that state, an `i` tag cannot be taken back, and a move that waits for
 a press loses nothing.
@@ -461,7 +488,7 @@ Three scripts close it:
   real state and worth testing, but it is the EASY one; the states that have
   cost this repo data need a list with history in it — another app's entries, a
   group that exists only to place a track, a non-UUID item guid.
-- **`npm run check:conformance`** — the spec's own 31 test vectors
+- **`npm run check:conformance`** — the spec's own 35 test vectors
   (`PC20-Nostr/conformance/vectors.test.mjs`, stated in prose beside it in
   `conformance/vectors.md`) run against THIS merge, through
   the thin shim in `scripts/conformance-adapter.mjs`. The suite lives in the
@@ -733,6 +760,43 @@ needs a user-visible `PublishReason`, and strfry already refuses a `created_at`
 more than 900 s ahead (`invalid: created_at too late`), which surfaces as a
 degraded publish.
 
+**An older copy on a relay (alpha only, Chad, 2026-12-25).** A relay that was down
+at a publish keeps its old copy, and an app that reads only that relay reads an old
+list. So a page load on alpha sends that relay the newest list it read: the same
+signed event (`resendList`, `lib/nostr/favorites.ts`). Nothing is signed or dated
+again, no signer is asked, and a relay that got a newer list meanwhile refuses it.
+
+**The older copy can also be the last good list.** When another app wipes a list, the
+wipe is the newest event, and this app accepts another app's removals, so nothing in
+the cycle marks it. The spec first asked for this send with only a "may" for holding
+it; Reed Bender showed two ways that it loses a list on OnlyBoosts, and the rule in
+the spec is now the one here (PC20-Nostr#59, vector 35): **send only over a copy that
+the app's own check compared with the newest list on this same read.** Here:
+
+- `fetchLatestEventDetailed` returns each relay's own copy (`copies`), so the
+  comparison and the send stand on one read. A copy from an earlier read, or this
+  device's saved list, is no evidence: an earlier read can have saved the wipe.
+- `mayReplaceCopies` (`favorites-list.ts`) compares each copy with the newest list, in
+  both halves together and in each half alone: a big removal (`massRemoval`, the
+  measure of issue #600), or nothing left of what it held, is a doubt. A move from one
+  half to the other takes nothing away.
+- **One doubt stops the send to every relay**, not to that one only. That is stricter
+  than the spec: a relay with an old copy is a small fault, a list written over is a
+  big one. A relay of the read that did not answer is a doubt too, also one that never
+  connected, so a dead relay in the person's list keeps the repair off.
+- **An older copy's encrypted half is never opened**, because that asks the signer. It
+  counts only when its bytes are the newest list's, or when it has none. So a private
+  list whose encrypted half changed is not repaired.
+- The call is in `runHydrate`, at `'unchanged'`: every refusal of the cycle has
+  returned before it, and the account and the setting were checked once more. A cycle
+  that publishes sends its own newer list to all relays and needs no repair.
+- A repair that holds back says why in the console, not on screen: the person has lost
+  nothing, and the next load looks again.
+
+Beta and the main site send nothing (`IS_ALPHA`). Pins: `check:favsync` ("An older copy
+on a relay"), `check:readtrust` (`resend`), and `npm run e2e:favoldcopy`, which runs
+with `EXPECT=off` against a build without the flag.
+
 **This app ships stages 2 and 4 of the migration; stage 3 is deliberately not
 done.** It reads and writes the three-element form, rewrites a legacy item once,
 claims the (feed, item) pair, and bands each run. A placement feed entry already
@@ -743,7 +807,7 @@ names its own feed and needs no group above it to place it.
 **A reader still on stage 0 misreads every item entry we write**, taking
 `podcast:guid:F` at position 1 and showing a followed show where one saved
 episode was meant. That is a deploy-order dependency on StableKraft rather than a
-code one. `scripts/conformance.mjs` records which vectors are red and why — 29 of 32 green, and the three reds are old ones, not this migration's.
+code one. `scripts/conformance.mjs` records which vectors are red and why: 31 of 35 green, and none of the four reds is this migration's.
 
 **Carry the whole tag, never rebuild it from the model.** A `FeedGroup` records
 the `i` tags it was read from (`feedTag`, `itemTags`) and an `ItemEntry` records
@@ -1598,7 +1662,9 @@ pending it asks nothing, and sign-out stays one press.
   favorites privacy choice — and counts from the moment it is scheduled until
   its publish settles. A signature `signAndPublish` waits for counts too, but
   **only until the signer answers**: the relays' half cannot go out under another
-  account, and a slow relay must not stand in front of every sign-out. **A new
+  account, and a slow relay must not stand in front of every sign-out. A follow
+  counts from the press until its publish settles (`setFollow`), because it reads
+  the list first. **A new
   delayed publish uses `createScheduledPublish`, never a bare `setTimeout`**, or
   sign-out cannot see it.
 - **Wait** starts every waiting save at once (`flushScheduledSaves`), then signs
@@ -1831,16 +1897,20 @@ Two constructors for one persisted shape is how a field added on one side goes m
 
 `lib/nostr/follows.ts` is the single surface:
 
-- **`fetchFollowList(identity)`** reads the latest kind:3 from a broad union (write ∪ default ∪ profile relays) and returns `{ event, following: Set<hex>, ok }`. **`ok` is the safety flag** — true only when an event arrived or every relay EOSE'd, via `collectEventsByAuthors`'s `allEosed`/`gotAnyEvent`.
-- **`publishFollow(identity, current, targetHex, follow)`** republishes a kind:3 **preserving `current.content` and every existing tag**, changing exactly one `p` tag, and returns the new signed event so the next toggle builds on the latest tags.
-- **The invariant: never publish a list you didn't reliably fetch.** Buttons stay disabled until `ok`; a failed fetch shows retry, never wipes. This is the classic kind:3 footgun — a blind republish overwrites the whole follow list.
+- **`setFollow(identity, hex, follow)`** is the one writer. `follow` is what the person PRESSED, never the opposite of what a list says: a retry repeats that press.
+- **`fetchFollowList(identity)`** reads a kind:3 TO SHOW IT, from a broad union (write ∪ default ∪ profile relays), and returns `{ event, following: Set<hex>, ok }`. It stops at the first list that arrives, so it may miss a newer one on a slow relay. `ok` is true only when an event arrived or every relay EOSE'd; the buttons stay disabled until then.
+- **The invariant: never publish over a list you did not just read.** This is the classic kind:3 footgun: the event is the whole follow list, every Nostr app writes it, and it has no history.
 
-**Nuke-guard (two layers, both gating only the empty-base publish).** The one wiping path is publishing onto an empty base (`state.event === null`) that was a *transient false-empty* — the load EOSE'd against relays that don't hold the list (classic case: right after login, before NIP-65 hydrated). `allEosed` only means "every **reachable** relay confirmed none", so empty + `ok` is not proof. `toggleFollow` therefore, **only** on that path (normal toggles pay nothing):
+**Every press reads the list again, and the change goes into THAT list** (2026-12-25, `npm run e2e:follows`). Until then a press published the list of the page load with one person more or less, and a page can be hours old: whoever made the list shorter in another app meanwhile got everybody back at the next Follow, under a newer date. The way is the mute list's ("A block is a change, put into the list the relays hold"):
 
-1. **Re-confirms** with a fresh `fetchFollowList` right before the write — a list found now **rebases**; an untrustworthy confirm **refuses** (button retries); a reliably-empty confirm **creates** the first list.
-2. **Last-known-good cache** (`storage.follows`, `bmb:follows:<npub>`, hex[]), written **only from a real kind:3**. A reliably-empty confirm contradicted by a **non-empty** cached set is treated as false-empty and **refused**. Genuine new users have no cache; a user who really emptied their list has a non-null (empty) kind:3, so `state.event !== null` and this branch isn't reached. Not used for rendering — only as this signal.
+1. **`readFollowsToReplace` reads with no grace exit** (`collectEventsDetailed`), and `mayWriteMutes` decides if that read is good enough. If not, it reads again after 2 s and after 8 s. Then nothing is published, the list on screen stays, and the button says `↻ retry`. A relay that takes the question and never answers therefore costs a press about 20 s; on the third try such a relay counts as down, as for mutes.
+2. **The base is the newest list**: the one just read, or the one this page has when every relay answered with an older one. `storage.follows` (`bmb:follows:<npub>`, `{ at, hexes }`) keeps the DATE of the newest list this device saw, so after a reload an older list from one relay is still recognized as old while the relay with the newer one is silent. An older list never replaces that record.
+3. **When the list says already what the press asks for, nothing is signed or published**; the button and the counts show the fresh list. They do so too when the signer then says no.
+4. **It is written only to the publish relays that answered**, dated later than the list it replaces, with every other tag and the `content` kept. A newer list that another tab saw while the signer had the event stops it (`beforePublish`).
 
-**Shared singleton** (also `follows.ts`): `ensureFollowsLoaded` / `subscribeFollows` / `followsSnapshot` / `toggleFollow` / `resetFollows`. **One kind:3 fetch app-wide** (a 20-card feed does 1 fetch), with **serialized toggles** (a promise `chain`) so two quick follows can't republish from stale state and drop each other. `ensureFollowsLoaded` pins `loadedFor` only when `fetched.ok`, so a degraded fetch retries instead of freezing the buttons; `<FollowButton>` surfaces retry when `!ok && !loading`. `components/follow-button.tsx` holds the hook + button; show-notes buttons use the same singleton so both stay in sync. The singleton is store-free (no zustand import) to avoid a cycle with `lib/store`.
+**Nuke-guard.** Every relay answered "none" but `storage.follows` has people, or every one answered with a list older than its date and this page does not hold the newer one: refused. The relay with the real list is then not among those asked (right after a login, before NIP-65 loaded), and a user who really emptied the list has an event with no `p` tags. Only an account with no record here may start a first list, and only once every listed relay has answered, or more than half on the third try: a relay that failed to connect may hold the list.
+
+**Shared singleton** (also `follows.ts`): `ensureFollowsLoaded` / `subscribeFollows` / `followsSnapshot` / `setFollow` / `resetFollows`. **One kind:3 fetch app-wide to show the buttons** (a 20-card feed does 1 fetch), and **presses take turns** (a promise `chain`), so two quick follows can't read the same list and drop each other. `ensureFollowsLoaded` pins `loadedFor` only when `fetched.ok`, so a degraded fetch retries instead of freezing the buttons; `<FollowButton>` surfaces retry when `!ok && !loading`. `components/follow-button.tsx` holds the hook + button; show-notes buttons use the same singleton so both stay in sync. The singleton is store-free (no zustand import) to avoid a cycle with `lib/store`.
 
 
 ## Editing the user's own profile (kind:0)
@@ -2515,6 +2585,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
 | ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
 | ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; its switch "Mute list" on "Nostr settings" (off: nothing, and the dialog says so) | nothing sent; asked again on the next load, never in a loop |
+| A page load that finds an older copy of the favorites list on a relay (alpha) | nothing: the newest signed event goes to that relay again ("An older copy on a relay") | — | no; the relays of the list hold it already | nothing sent; a console line says why |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
 | ✓ Create or connect a Spark wallet; a sign-in with a key-derived wallet that has no backup (an empty event is no missing one); the switch "Spark wallet backup" on again, BACK UP NOW | the wallet backup, kind 30078, encrypted | yes | the wallet window; its switch on "Nostr settings" (off: nothing) | "no backup" and RETRY, or the next sign-in retries |
 | ✓ REMOVE BACKUP FROM NOSTR, offered while that switch is off and after the words were shown | an empty kind 30078 `boostmebitch:wallet:spark` over the backup, which is opened and compared first | yes: one decrypt and one signature | the button, and a second press | "Not removed"; the backup stays |
@@ -2526,6 +2597,10 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | A sign-in, a hydration | decrypts: the favorites private half, the mute list, the settings, a wallet backup | yes, unless this device already opened that ciphertext | — | the half stays closed and the page says so |
 
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
+| ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
+| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
+| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
+| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 32334 `boostmebitch`, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
 
@@ -2601,6 +2676,229 @@ and "ask me again instead" under Keys & private lists is the same value.
 a refused boost note). A refusal is asked once: the remote signer's "approval pending" wait
 (`withApprovalWait`) repeats one request inside `BUNKER_APPROVAL_BUDGET_MS`, with its STOP WAITING
 banner, and a refusal it reads as final ends at once.
+
+### Now playing on another device (ALPHA ONLY)
+
+Chad, 2026-12-25: *"I was listening to Homegrown Hits on my phone in the car, and I hit pause, and now
+I'm at my Mac Mini, and it would be cool to go to boostmebitch.com and pick back up on that. Not sync
+across all episodes or whatever, just sync what you're currently listening to."* Part of #471. One item
+and its place, no list, no history, no PLAYED marks. No button and no "Continue" window: the player bar
+holds the item, PAUSED, as after a reload. The switch is "Keep my place on my other devices" on "Nostr
+settings", per account and per device, **off until it is turned on**. Everything is behind `IS_ALPHA`
+(`lib/beta.ts`): on beta and the main site nothing shows, reads, writes or signs.
+
+`lib/now-sync.ts` holds the rules (pure, `check:nowsync`), `lib/nostr/now-playing.ts` the note and the
+signer, `lib/now-sync-run.ts` the part beside the player. `e2e:nowsync` runs two devices of one account.
+
+**The note.** Kind 30078, d `boostmebitch:now-playing` at the user's pubkey (not per brand, as the
+settings backup), content NIP-44 to the person's own key:
+`{ v: 1, feed, item, t, d, at, app, end? }`: the feed guid, the item guid, the place and the length in
+seconds, when it was listened to (unix seconds), the app, and `end` for an item that played to its end
+with nothing after it. **Others cannot read it, but they can see WHEN the person listens**: the `d` tag
+names the app and the date is public. The row says so. **The two guids name the item and nothing else does**: title, art, audio address
+and value block come from the feed on the device that reads, never from the note. NIP-78 kinds are not
+for exchange between apps, so this one stays ours for the test. The fields are ones every Podcasting 2.0
+app knows, so they can move to a shared kind once PC20-Nostr has a spec for it.
+
+**Which device is newer: the time of the last LISTENING.**
+- `bmb:heard` is what this device played last (5 s of real playback, a clip does not count). Opening the
+  app, a restore and a take-over write no listening and send nothing. After a take-over the record is the
+  other device's, with ITS time.
+- **Never "further on wins".** A person who went back on purpose listened later, so the earlier place
+  wins, and `takePosition` writes it past the rewind guard of `lib/resume-position.ts`: that guard is
+  about a playhead that nobody moved.
+- **The event's `created_at` IS the time of the listening**, so a relay refuses an older place by itself
+  (NIP-01), also from a device that was offline for a day.
+- A time more than 10 minutes ahead is a wrong clock: it is ignored, and nothing is sent over it, because
+  only a date still further ahead would replace it.
+- Before a late send, or the first one of a visit, the app reads the relays. **No good answer is not
+  "nothing there"**: then it keeps what it has and sends nothing.
+
+**When it writes.** A phone can freeze the page right after a pause on the lock screen, and a remote
+signer needs two round trips. So it also writes while it plays: one note in 2 minutes (#523), about 30
+an hour, 60 requests to the signer. Two minutes is then the most that a person hears again. A pause, a page
+that hides, and an item 30 s after the last note write at once. A note that failed goes out when the app
+is in front again, if nothing newer is there.
+
+**When it reads.** At the start, after the device's own item is on screen, and when the app comes to
+the front. It takes the item over only while nothing plays, no window is open, and the person has not
+moved the playhead or picked something since the read began. **The full-screen player is not a window
+here**: it is the player, and while it blocked the take-over, a ▶ there made the old place the newest
+one. A window over it (a boost) still blocks, until the next return to the front, and so does the
+full-screen player of a live show, whose chat can hold a message that is not sent. The same item on both devices moves only its place. The old
+item keeps its own place in `bmb:resume`. A note that this device sent or opened (`bmb:now_copy`), or that is
+older than its own listening, is not opened: a return with nothing new costs the signer nothing.
+
+**Which signer.** The switch is the person's yes for this one event, so `testSigner` runs when it is
+pressed: the three requests two times, the first with time for a person to approve, the second faster
+than a person can. Nothing is published. A signer that passes may work with nobody there; afterwards each request goes out
+ONCE (`askSignerOnce`: no re-issue on "not yet", no approval banner) with a limit of 10 s for a remote
+signer. Two failures in a row stop the switch and its row says so. A failure counts only when a relay
+answers and a remote signer still answers a `ping`: no network is not a no. **Nor is a remote signer
+that is not connected yet**: the item is on screen before the page load has connected it, so a send
+waits for it (`signerReady`), and gives up with no strike when it does not come.
+
+| Signer | What it gets |
+|---|---|
+| Remote signer (NIP-46) that approves by itself | works |
+| Remote signer that asks each time | stays off, with one line that says why |
+| Amber over NIP-55 | no switch: it would open as an app each time |
+| Browser extension (Sidecar) | works when it is set to allow; else as "asks each time" |
+| The key this app keeps | works, nobody is asked |
+
+**What is not synced:** a live show, and a feed that Podcast Index does not know by its guid, whose address can be
+private. Such an item still counts as this device's listening, so an older note does not push it out. A
+song comes back alone and at 0:00 (docs/ui.md, "A resume keeps the list"), and this device's own list
+for it stays. A list that does not hold the taken item goes, as when a person picks another item: a
+shuffle that waited here is lost when the other device listened to something else later.
+
+**Streaming sats stay on the device where the listening was.** A take-over changes a paused item, as a
+reload does, and the payment code is not touched (`check:nowsync` refuses an import of it here).
+
+**Sign-out and another account** (`forgetSyncedItem`, beside `forgetPlayList`): the records go, and with
+the switch on the item leaves the player and the disk too. An item that still plays goes on, but its
+listening is written for nobody (`heardForeign`).
+
+### The queue on your other devices (ALPHA ONLY)
+
+Chad, 2026-12-25, to the plan of #523: *"yes to that plan"*, and to its order (own devices first, add
+notes from other apps last, alpha only): *"yes, send that order to bob"*. The switch is "Sync my queue"
+on "Nostr settings", per account and per device, **off until it is turned on**, behind `IS_ALPHA`: on beta
+and the main site nothing shows, reads, writes or signs. The queue screen did not change: add, move up
+and down, delete, clear.
+
+**The format is not ours alone:** PC20-Nostr `pc20-queue.md`. A change of the format or of its cycle is a
+PR there first.
+
+**One queue per app** (Reed's proposal on #523; Chad, 2026-12-25, 20:17: *"Yes"*). The list is kind 32334,
+addressable, and its `d` tag names the app that owns it: `boostmebitch` here, the same on every site of this
+app (**not per brand**, or the two sites would hold two queues). Only that app writes it. Kind 32334 with
+another `d` is another app's queue: every read, the subscription and the filter name the `d`
+(`isOwnQueue`), and one that comes in anyway is dropped.
+
+| File | What it holds |
+|---|---|
+| `lib/queue-sync.ts` | the rules, pure and import-free: `plan`, `mayPublish`, `settle` of the spec (`check:queuevectors` runs its vectors on this file), and this app's half: a change on screen as a line of the log (`logChange`), a list as rows again (`joinRows`). `check:queuesync` |
+| `lib/queue-log.ts` | the store's hook: `persistQueue` logs the change in the same step that writes the queue |
+| `lib/nostr/queue-list.ts` | the event, the relays and the signer |
+| `lib/queue-sync-run.ts` | the cycle, its timers, the rows that load, the switch |
+| `lib/nostr/quiet-signer.ts` | asking a signer with nobody there, shared with the now-playing note |
+
+**A device sends its CHANGES, never its list.** Each add, move and delete is a line in `bmb:queue_log`. A
+cycle reads the newest list from the relays, puts the lines on top, shows the result and sends it. So an
+old copy on one device cannot bring back what was played on another, and two changes at the same moment
+both hold. A line goes only when the relays have shown it back for 30 seconds. **The first time is the one
+exception**: when the switch comes on, each row of the device is an add under the list that is there. An
+old queue can bring back finished episodes then, once, and Up Next says how many came.
+
+**In doubt, the row stays and nothing is written:**
+- "None" is believed only from at least two relays that answered (one, when there is only one), and every
+  relay it reached. Else the queue stays, and the page says "No good answer from your relays".
+- A list older than the newest one this device knows (`bmb:queue_mark`) is no news. When a minute of reads
+  shows only that, the known one goes out again as its own signed bytes, with no request to the signer.
+- A list that does not open, or with a date in the future, is never written over.
+- **A newer list that only the subscription brought counts as read.** Without that, a cycle planned on the
+  older one, and the signed result was thrown away each time (`mayPublish`): two signer requests every few
+  seconds, without end (`e2e:queuesync`, `races`).
+- **REMOVE FROM NOSTR works also when the relays lost the newest list:** the closed one goes over `bmb:queue_mark`.
+- **What the queue holds is never cut.** `LISTEN_QUEUE_CAP` (50) refuses an add by hand. A join can be longer.
+- `bmb:listen_queue` on disk, not the store, is what a cycle joins with: another tab may have added a row
+  that is on this device only (`rowsNow`). The switch reads its first log from there too.
+- A row whose add has not gone out never leaves the screen, also when the list has no room for it.
+
+**An item is its show guid and its item guid.** Two shows can use the same item guid, so the queue finds its
+rows with `queuePlace` (`lib/util.ts`). `epKey` itself did not change: marks on disk are made of it.
+Titles, art, audio address and **the value block come from the feed on each device, never from the event**
+(`loadRow`). An item that does not load keeps its row, with "Could not load.", RETRY and ✕, and no walk of
+the queue plays it.
+
+**What stays on its device**, with "this device only": a live show, an item with no guids, a feed opened
+by its address (`syncPairOf`), and a show that Podcast Index does not know by its guid, which can be a
+private feed. The last is asked in the same step that makes the plan (`decide`), also for a row that came
+while the signer worked: a set that was read once at the start let such a row out. No answer is no yes: the
+item waits. An item that a list holds already needs no question. With a signer that only a press asks,
+Podcast Index is asked at each change, so the rows say it before the press.
+
+**It never touches the sound.** What plays goes on, also when another device deleted it. A list starts
+nothing and changes no payment (`check:queuesync` refuses both by source).
+
+**When.** 3 seconds after a change (several go out as one list), at the start, when the app comes to the
+front, and when the relay subscription tells of a newer list. After a send it reads again at 5 and 34
+seconds, with no signer. One cycle at a time in all tabs (`navigator.locks`), 60 lists an hour at most in each tab, and one that
+was signed and thrown away counts. The timer is a plain `setTimeout`, an exception to "a new delayed publish
+uses `createScheduledPublish`": the change is on disk by npub and goes out at the next sign-in, so a
+sign-out loses nothing and need not ask "Still saving".
+
+**Which signer.** `testQueueSigner` runs at the press on the switch, as for the now-playing note, with an
+event of THIS kind: an "always" in a signer can be for one kind. A signer that answers by itself: `on`. One
+that asks, and Amber: `press`, where only SYNC QUEUE asks and one press reads, joins and sends everything.
+Two failures in a row: `stopped`. Changes are still logged then, the button works, and TURN SYNC OFF is the
+way out that needs no test.
+
+A day of 5 finished episodes, 3 adds and 2 changes by hand is 20 requests on the device that changed, and
+one on the other device for each time it looks (`e2e:queuesync`, `day`).
+
+**Off** for one device: nothing is read or sent, and its queue stays. **REMOVE FROM NOSTR** writes a closed
+list: each other device stops, keeps its queue and says why. **Sign-out and another account:** the log, the
+mark, the switch and the queue are all by npub, so nothing goes to the next person. A guest's queue goes
+under the account's own at sign-in while the switch is on; without it, only an empty account takes it.
+
+**Relays:** the person's publish relays, with nos.lol, relay.primal.net and relay.ditto.pub. They are the same on each device, so the devices always
+meet on them. Never a relay of coinos.io.
+
+**relay.onlyboosts.social is one of them too, for kinds 32334 and 8334 only** (Chad, 2026-12-25, 20:19, to
+"Do you want to let the queue use Reed's relay?": *"Yes"*). Its policy refuses a kind that it does not know,
+until Reed allows it, and on a read it only answers "none".
+
+**A relay that does not take the kind is as if it were not in the set** (the spec, "A relay that refuses"):
+else its "none" makes an empty queue look proven, it is "behind" at each read and gets the same list again,
+and no change is ever final. `relayWord` keeps each relay's last word in `bmb:queue_relays`: any `OK false`
+is a no, `error:` and `rate-limited:` only the second time in a row, and no answer at all says nothing. **Its
+"none", its silence and its "no" do not count, an event that it holds does** (`gather`), and a read waits 1 s
+at most for it. It is offered each NEW list once, and its first yes brings it back. One that says yes and
+does not hold the list after a second send refuses too (`keepsNothing`). When all of them refuse, the next
+start of the app forgets it (`forgetNoes`). Reed's relay starts as
+one that refuses. The listener sees no error while another relay takes the list.
+
+#### Add notes from another app (kind 8334)
+
+One press of "+ Queue" in another app of the same person is one small private event, for example on
+onlyboosts.social. It asks this queue for one episode, at the bottom or **right behind what plays**. This
+app reads the notes and never writes one. Rules: the spec, "In the queue app". All in
+`lib/queue-sync.ts` (`candidates`, `apply`, `notesToOpen`), so the vectors run on them.
+
+- **They come by the subscription, 30 days of them at each opening**, and SYNC QUEUE reads them once at the
+  press. No read of them needs trust: one that is missed comes later. So a relay that refuses the kind is
+  asked too.
+- **An entry and its `taken` tag are one event.** The tag is what keeps an episode away that was played or
+  deleted after the press. A new press for the same episode is a new note, and brings it back.
+- **The signer opens each note once** (`bmb:queue_notes`), only one that this list did not take, and only one
+  that has the form of a NIP-44 text. **Only the newest 300, the number that the device remembers**: it asked
+  for the others again each second (found in review, 2026-12-26). With nobody at the screen 60 in an hour,
+  with a press ten.
+- One that does not open comes after the newer ones, and is asked again after 5 minutes, after three times
+  once a day. A press asks each time, and a signer that is not there (no answer to a ping) does not count.
+  **It is no strike and stops nothing**: else one broken note would turn the sync off. The signer's silence
+  counts at the list itself. Up Next says that something is not read yet, as long as that is so: a "Done"
+  after the third no would hide a lost episode.
+- **Only the text of an add note for this queue stays on the device** (`noteText`). The wallet backups are
+  encrypted to the same key and their ciphertext is public, so an app that may sign for the person could put
+  one into a note, and the seed words came to rest in `localStorage`. The text of a list that does not parse
+  is not kept either (`bmb:queue_mark`).
+- **A random 1 to 5 seconds before the cycle**, so a second open device finds the note taken. An add costs
+  one request to open it and two for the list, and one or two on each other device. When two take it at one
+  moment, the relay keeps one list and the entry is there once.
+- **"next" goes behind the first entry when that one is in this device's player**, playing or paused, else to
+  the top. A start is a line in the log for that reason, also when the row is the first already
+  (`Change.still`): a "next" pressed before the start of the next episode lands behind it. Such a line is no
+  change that waits: the page does not count it, and it starts no cycle.
+- **A deletion from before the press does nothing once another device took the note** (`isOutdone`, vector 65).
+  A phone that comes back online has the list before it has the note. So such a deletion waits, and its row
+  stays, until the note is read or no relay has it (`removalsInDoubt`). Without that, the old deletion went
+  out first and the episode was lost (`e2e:queuesync`, `notes2`).
+- A full queue (50) takes no more: the note waits, Up Next says how many, and a deletion lets it in (with a
+  signer that asks each time, the next press).
+- The row says "Added from" and the name that the other app gave itself: text, at most 40 characters.
 
 ## Site Nostr identity (boost notes for signed-out users)
 
@@ -2808,17 +3106,64 @@ What was measured on the relays that day, over six days of podcast-tagged kind:1
 
 An announcement is absorbed only when ALL of these hold, and each was a way to hide a second, real boost (`check:echo` replays every one against the sender-only `naive()`):
 
-- **Its `sender` names the author of a note in the same list, and that note names no other sender itself.** A `sender` naming the note's OWN author is not an echo, and an announcement is never the anchor for another announcement.
-- **They share a `podcast:item:guid`.** An announcement with none is never hidden.
+- **Its `sender` names the author of a note in the same list, and that note names no other sender itself.** A `sender` naming the note's OWN author is not an echo, and an announcement is never the anchor for another announcement (one exception, below: the listed accounts).
+- **They share a `podcast:item:guid`** (a listed account's note may leave a guid out, but it may not name another song). When NEITHER note has one (a boost to a whole show, since 2026-12-25), the same show and one known, equal amount do. One side with an episode and one without never match.
 - **They are within `ECHO_WINDOW_SEC` (600 s) of each other, in either order.**
 - **Their amounts do not DISAGREE — "unknown" is not disagreement.** A Fountain note has no `amount` tag and adopts one from its quoted kind:9735 only at the quoted-event stage, so at the first paint it is `null`; requiring equality there would show the bot's card until the enrichment pass removed it. Two KNOWN, different amounts are two payments: measured, ChadF's 333-sat note on Homegrown Hits 153 and an MSP 2.0 announcement naming ChadF for 25 sats on the same episode 349 s later.
-- **One sender note absorbs at most ONE announcement per bot, the nearest in time.** Somebody who boosts a track twice in ten minutes from an app that posts no note the second time gets two announcements and one note; absorbing both takes a payment off the feed. Two DIFFERENT bots announcing the one boost are both absorbed.
+- **One sender note absorbs at most ONE announcement per bot: the one with its message (the listed accounts below), else the nearest in time.** Somebody who boosts a track twice in ten minutes from an app that posts no note the second time gets two announcements and one note; absorbing both takes a payment off the feed. Two DIFFERENT bots announcing the one boost are both absorbed.
 
-**It runs LAST inside `visibleNotes`, on what the mute and substance filters kept** — it may only hide an announcement when the sender's own card is actually rendered. Run first, muting the sender (or the sender's note having no substance) would take the bot's card with it and the boost would leave the feed. The pass is order-independent (pairs sort by gap, then id), so the answer does not move as `mergeNotes` re-sorts.
+**It runs LAST inside `visibleNotes`, on what the mute and substance filters kept** — it may only hide an announcement when the sender's own card is actually rendered. Run first, muting the sender (or the sender's note having no substance) would take the bot's card with it and the boost would leave the feed. The pass is order-independent (pairs sort by a match of the message first, then by gap, then id), so the answer does not move as `mergeNotes` re-sorts.
 
 **A card can still change once on load, by design.** If the bot's note arrives in an earlier commit than the sender's — the index pass and the relay pass hold different sets — the announcement paints and is replaced when the sender's note lands. The reverse also holds: a Fountain note that later turns out to carry a DIFFERENT amount releases the announcement it had absorbed. Both directions converge on one card per payment.
 
-**An announcement that names nobody ALWAYS shows.** **Do not add a text match here**: it would also hide a second payment, because the same message boosted twice is two boosts.
+**An announcement that names nobody ALWAYS shows, but for the listed accounts below.** **Do not add a text match for bots in general**: it would also hide a second payment, because the same message boosted twice is two boosts.
+
+#### One boost, one card
+
+**The rule, for every show (Chad, 2026-12-25). One boost is one card, and this one stays:**
+
+1. the note the listener signed;
+2. else the note of the show's own bot (YATA, Local Bitcoiners);
+3. else ONE bot's note.
+
+**Not done yet: the note that a website signs for a visitor with no account** (our own two sites, OnlyBoosts). Chad's order puts it second, before the bots. But it says what the visitor typed, so before it may take a bot's card all of its text must be accounted for, and nothing here does that. So those accounts are not in the list: the website's note stays, and one bot's beside it (review of #1060).
+
+A boost that only a bot announced keeps its card. No real boost may vanish, and two real boosts never become one: in doubt both cards stay. The choice is made on what is on the screen, so a muted listener leaves the next card in this order.
+
+**`ACCOUNTS` in `lib/nostr/boost-echo.ts` is the list, best card first**, each account by its exact key with the reader of its fixed text (`announcedBoost`, `sameBoost`, `boostEchoes`). An account that is not on it keeps the `sender` rule above and nothing more: its text is never read, and its note never stands for another bot's.
+
+**To add a website or a bot:**
+1. Take its key from its own domain (`/.well-known/nostr.json`), or from notes that agree with listeners' own notes. Never from a profile name.
+2. Read its real notes of some weeks. If its text has one fixed form, use the reader that fits (`showBotBoost`, `cardBoost`, `lineBoost`, `v4vMusicBoost`) or write one. A text that does not fit is not read, and that note stays.
+3. Put the key in `ACCOUNTS` at its rank. Add `slow` when it posts minutes after the boost. Not a website that signs for a visitor with no account (above).
+4. Put real notes in `scripts/fixtures/boost-echo-events.json` and their rows in `GROUPS` (`scripts/boost-echo-events.mjs`), after you read each pair. `check:echo` fails for an account with no real note there.
+
+**What must agree before two notes are one boost:**
+- **The show, the episode, the app that sent it** (the note's `client`, or its `fountain.fm` link), **the time and the amount.** A boost for a song in a show names both episodes, and one note may leave one out; a different song beside the same show is another boost.
+- **And one fact that says WHO:** the payer's key, or the same message, or between two accounts the payer's name (not a name an app gives everybody, `boostmebitch.com user`). Two people do send 3,333 sats to one episode in the same minutes. Two names that differ are two boosts, unless both notes name the same key (`contradict`). A message that is on one side only, or not the same, is another boost.
+- **Words are no proof, so without the payer's key the listener's note needs Fountain's receipt** (`fountainReceipt`, `paidBefore`; reviews of #1056). Everything in a kind:1 is its writer's claim, `created_at` too: a stranger could copy the message of a boost, take the bot's card off every feed and get the answers under it. So the note must quote a kind:9735 that Fountain's server signed for a boost by the note's author, for this show, episode and amount, in the 20 minutes before the bot's note. Fountain's receipt carries the paid invoice. **Never add the keys of this app's two sites:** `/api/nostr/zap-receipt-sign` signs for anybody who asks, with no payment.
+- **A note with no amount never pairs by the key alone.** A free comment by the payer, from the same app on the same episode, would else take the boost's only card.
+- **The amount:** a show's bot states what arrived and, when a leg failed, what was sent; either may match. Some bots get a boost with a fee on top or taken off (429 for 420), so up to 3% passes, with the same message only.
+- **The time:** 600 s; with a show's own bot 1,200 s (`SHOW_BOT_WINDOW_SEC`), because it collects about every ten minutes. After it was away YATA's bot posted three boosts 19 and 45 hours late: up to three days (`LATE_WINDOW_SEC`) pass only with the payer's key, the episode, the exact amount and an equal message of 40 characters or more.
+- **Boostr_Bot gets no payer, no message and no item guid from YATA's own site**, only "📻 Episode 23". For that site alone the episode number and the exact amount are enough, and only against the show bot's card, which it posts for each boost sent there: a second boost keeps that card. Until the show bot has posted (some minutes), Boostr_Bot's card shows beside the listener's.
+
+**The pairs join into one boost, the best match first, and one boost holds at most one listener's note, one note of each account, one payer, and no two notes that contradict each other** (another name, song, episode or message). So somebody who boosts twice with the same words keeps two cards. The matches with a listener's own note go first.
+
+**A bot's note with words or a name but no key goes under a listener's own note only by its own match with that note, never by way of another bot's** (review of #1060). The `sender` and the amount a bot writes are what the payer's app sent, so for 1 sat a stranger gets their own key beside somebody else's words into a listed bot's note. By that way their free note would take the real card, and the host's answers under it.
+
+**A stranger's text is read only after the payer or the receipt fits, and with one pass over it.** The pass runs on the page's main thread on each change of a feed, and nothing limits the length of a note: `check:echo` times a note of 22,000 paragraphs, and a note with more than 20 `i` tags (`GUIDS_MAX`; real ones have five at most) is about no boost.
+
+**The figures are for pairing only.** They are never a stamp, a sum, a ranking, a zap or a payment; `check:echo` fails when another file reads `announcedBoost`. A show bot's note that stays alone gets the amountless `⚡ boost` stamp, not `💬 COMMENT` and not the figure of its text: "Whose payment is it" below allows sats for the note's own payment data only. `isBoost` stays false, so the explorer's lists and sums do not change.
+
+**Measured on 62 days (3,559 notes that pass the other filters, read 2026-12-25):** 539 notes are hidden, 368 before the list covered every show. 58 boosts still stand on two cards or more, 213 before. The new pairs were read by eye. **Known double, on purpose:**
+- `chadf_boostbot`'s notes from before 2026-11-29: the text names nobody (its `sender` tag still works);
+- a listener's own note with no Fountain receipt, beside a bot that names no key, also when another bot names it;
+- a boost by a visitor with no account: the website's note and one bot's (above);
+- a boost with no message and no key, or with a name that an app gives everybody;
+- a bot's note that names no episode, or another item than the listener's note does;
+- a bot's second note with the same words seconds after its first (10 to 18 s, three times on one day): it may be a second boost.
+
+**The answers under a hidden card of a listed account whose text is read move to the card that stays** (`dropBoostEchoes`; `e2e:onecard` drives all of this with the real notes), since 2026-12-25; before, they left the page with it. They are about the same boost, and a show's host answers under the bot's notes. Under any other account's hidden card they still go with it: anybody can write free text with a listener's key in `sender`. Each carries `movedFrom`, the root of its own thread, and `<NoteCard>` hands that down as `threadAbove`: with the root of the card it is drawn under, a new answer would sign a wrong `root` tag.
 
 **`chadf_boostbot` is absorbed beside ChadF's own note since 2026-11-08.** `chadf_boostbot` (`f3bd42a9…`) posts every boost ChadF's node sends ("⚡ 333 sats 📱 via BoostMeBitch"), with no `amount` tag, and quotes a kind:9735 **it signed itself** (`P` = the bot). Until 2026-11-08 it wrote no `sender` tag either, and on 2026-10-02 Chad wanted its notes to show beside his own. On 2026-11-08 he chose the other way, for OnlyBoosts' duplicate filter: the bot now writes `["sender", <ChadF's npub>]` on every note (Helipad-to-Nostr-BoostBot #22), so this pass absorbs it like any other announcement. `check:echo` pins both shapes: a real note from before that day still shows, and the same note with the tag is absorbed. Its notes for apps that post nothing of their own (PodcastGuru, Castamatic) have no partner here and still show.
 
@@ -3352,6 +3697,8 @@ Measured on a real account: **287 entries in the encrypted half, rendered as non
 **So the store now renders both halves and publishes one.** Entries the filter excludes are marked `carried` (`lib/types.ts`) instead of dropped, and `localFavoriteEntries()` — the single funnel from store to wire — skips them. The publish is byte-for-byte unchanged by this; only the screen changed.
 
 **A carried row gets no heart, and the absence is the answer rather than an omission.** This device does not publish the entry, so a toggle would edit the store, leave the wire untouched, and be undone by the next hydrate: a control that reports success and does nothing. `<CarriedNote>` says *saved in another app* on the row instead — on the row and not in a legend, because carried rows interleave with ordinary ones and there is no other way to tell why this one differs.
+
+**The same holds at every other heart (2026-12-25): the album page, a track, a row menu, the player.** They showed a live control, and two presses rebuilt the row as this device's own: a public entry, of what another app keeps private. `HeartButton` draws `<ElsewhereMark>` ("♥ in favorites") for a `carried` entry instead, for all six hearts, and its label says that the change belongs in the other app. At sign-in a cached `carried` row wins over the same favorite made signed out.
 
 **`carried` is set or CLEARED on every cycle, never left from last time.** An entry stops being carried the moment this device claims it, and a stale `true` would silently drop it from the next publish. An entry present in the ACTIVE half is never carried, whatever the inactive half says — a feed can be in both, and `joinPartitions` keeps only the first copy.
 

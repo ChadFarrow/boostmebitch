@@ -53,9 +53,12 @@
 // opens no socket, and this keeps it so (check:testfence).
 import './no-public-relays.mjs';
 import {
+  mayReplaceCopies,
   claimsHeldHere,
   privateStillHere,
   splitKnownPrivate,
+  splitTheirs,
+  newlyPublic,
   unansweredPublic,
   withHeldPrivate,
   withReplacedPrivate,
@@ -3647,6 +3650,36 @@ section('An emptied private half does not delete what this device still holds');
   const mixed = splitKnownPrivate(groupLocalFavorites([...held5, { id: showId(F_POD) }]), baseline, [['i', showId(F_POD)]]).open;
   check('...a public show keeps its group, without the private episodes', mixed.groups.map((g) => [g.feedGuid, g.favorited, g.itemGuids.length]), [[F_POD, true, 0]]);
 
+  // What ANOTHER writer keeps private: no baseline of this device names it, only the half does.
+  {
+    const theirs5 = (half, base = none, tags = [], entries = held5) => {
+      const s = splitTheirs(groupLocalFavorites(entries), half && parseFavoritesList(half), base, tags);
+      return [count(s.ours), count(s.theirs)];
+    };
+    const all = moved.filter((t) => t[0] === 'i');
+    check('(naive) the baseline alone: all five would go out as new', split(none), [5, 0]);
+    check('theirs: all five are in the half, and this device claims none', theirs5(all), [0, 5]);
+    check('...one that the half does not name is ours', theirs5(all, none, [], [...held5, { id: showId(F_NEW) }]), [1, 5]);
+    check('...one that the public half names already is no secret', theirs5(all, none, [['i', showId(F_MUSIC)]]), [1, 4]);
+    check('...one that this device claims as private is not theirs: `splitKnownPrivate` has it', theirs5(all, baseline), [5, 0]);
+    check('...the half did not open, or is empty: this rule says nothing', [theirs5(null), theirs5([])], [[5, 0], [5, 0]]);
+    check('...the same item guid under another show is another entry', theirs5([['i', showId(F_NEW), itemId(I_A)]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [1, 0]);
+    check('...an artist that the other app wrote as `podcast:publisher:guid:`', theirs5([['i', `podcast:publisher:guid:${F_NEW}`]], none, [], [{ id: showId(F_NEW), medium: 'publisher' }]), [0, 1]);
+    check('...a show whose guid it wrote in capitals', theirs5([['i', showId(F_NEW.toUpperCase())]], none, [], [{ id: showId(F_NEW) }]), [0, 1]);
+    check('...a show whose guid is no UUID, spelled the same with a capital', theirs5([['i', showId('Not-A-Uuid')]], none, [], [{ id: showId('Not-A-Uuid') }]), [0, 1]);
+    check('...an episode under a show guid in capitals', theirs5([['i', showId(F_POD.toUpperCase()), itemId(I_A)]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [0, 1]);
+    check('...but an item guid keeps its case: that is another episode', theirs5([['i', showId(F_POD), itemId(I_A.toUpperCase())]], none, [], [{ id: itemId(I_A), feedRef: F_POD }]), [1, 0]);
+    // Two cycles: what the first one marked must not go out in the second.
+    const added = (entries, half, tags) => newlyPublic(tagsFromList(mergeFavoritesList({ read: parseFavoritesList(tags),
+      local: splitTheirs(groupLocalFavorites(entries), half && parseFavoritesList(half), none, tags).ours, baseline: none })), tags);
+    const seen = [['i', showId(F_MUSIC2)]];
+    check('a public cycle adds the new one and none of theirs', added([...held5, { id: showId(F_NEW) }], all, seen), [showId(F_NEW)]);
+    check('...the next one, with that on the list, adds nothing', added([...held5, { id: showId(F_NEW) }], all, [...seen, ['i', showId(F_NEW)]]), []);
+    check('new in public: each entry the list does not name', newlyPublic(all, []).length, 5);
+    check('...less the ones that the user answered for', newlyPublic(all, [], newlyPublic(all, []).slice(1)).length, 1);
+    check('...none when the list names them all', newlyPublic(all, all), []);
+  }
+
   // The last look at the tags themselves, whatever rule let them through.
   const fiveTags = moved.filter((t) => t[0] === 'i');
   const known5 = [...claimed.feeds, ...claimed.items];
@@ -3799,6 +3832,43 @@ section('created_at — a write is newer than the list it read (review finding 1
   check('a list read from AHEAD of this clock: one second after it', nextCreatedAt(1_000, 1_060), 1_061);
   check('an equal time still moves forward', nextCreatedAt(1_000, 1_000), 1_001);
   check('fractions of a second are floored', nextCreatedAt(1_000.9, 0), 1_000);
+}
+
+// ---------------------------------------------------------------------------
+section('An older copy on a relay — may the newest list go over it?');
+// ---------------------------------------------------------------------------
+{
+  // Reed Bender's two cases on OnlyBoosts (2026-12-25), and the rule they gave the spec:
+  // an older copy can be the last good list, so each one is compared with the newest on
+  // the read that would overwrite it. One in doubt, and no relay gets anything.
+  const n = (count, from = 0) => Array.from({ length: count },
+    (_, i) => ['i', `podcast:guid:${String(from + i).padStart(8, '0')}-0000-4000-8000-000000000000`]);
+  const pub = (tags) => ({ tags, privateTags: [] });
+  const priv = (privateTags) => ({ tags: [], privateTags });
+  const may = mayReplaceCopies;
+
+  check('an entry added: yes', may(pub(n(6)), [pub(n(5))]), true);
+  check('an ordinary removal: yes', may(pub(n(8)), [pub(n(10))]), true);
+  check('every relay has the newest: yes, and `resend` finds nobody to send to', may(pub(n(5)), [pub(n(5))]), true);
+  check('Reed 1, 20 entries and a newer wipe to 1: no', may(pub(n(1)), [pub(n(20))]), false);
+  check('Reed 2, 81 then 2 then 3: no, the 2 included', may(pub(n(3)), [pub(n(81)), pub(n(2))]), false);
+  check('...and the same three, all private', may(priv(n(3)), [priv(n(81)), priv(n(2))]), false);
+  check('a list emptied, below the size of a "big removal": no', may(pub([]), [pub(n(2))]), false);
+  check('a small list with nothing of the copy left: no', may(pub(n(2, 50)), [pub(n(2))]), false);
+  check('more than half gone: no', may(pub(n(4)), [pub(n(10))]), false);
+  // The two halves are counted together, and each alone.
+  check('all of the private half gone, on a long public list: no',
+    may(pub(n(100)), [{ tags: n(100), privateTags: n(2, 200) }]), false);
+  check('most of the private half gone, on a long public list: no',
+    may({ tags: n(100), privateTags: n(1, 200) }, [{ tags: n(100), privateTags: n(6, 200) }]), false);
+  check('2 of 3 gone from each half, too few to count in one alone: no',
+    may({ tags: n(1), privateTags: n(1, 200) }, [{ tags: n(3), privateTags: n(3, 200) }]), false);
+  check('a move between the halves takes nothing away: yes',
+    [may(priv(n(9)), [pub(n(9))]), may(pub(n(9)), [priv(n(9))])], [true, true]);
+  check('the newest has an encrypted half that did not open: no',
+    may({ tags: n(6), privateTags: null }, [pub(n(5))]), false);
+  check('an older copy has one: no, also for the copies beside it',
+    may(pub(n(6)), [pub(n(5)), { tags: n(5), privateTags: null }]), false);
 }
 
 // ---------------------------------------------------------------------------

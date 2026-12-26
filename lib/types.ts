@@ -160,6 +160,9 @@ export interface Podcast {
   itunesId?: number;      // Apple Podcasts ID — used by pod.link smart-links
   title: string;
   author?: string;
+  /** How many episodes or tracks Podcast Index counts in the feed. Display
+   *  only ("8 tracks", "single"); absent when PI gave none. */
+  episodeCount?: number;
   description?: string;
   /** RSS channel <image><url>. Often the publisher's preferred art but may
    *  404 when self-hosted on a since-broken domain. */
@@ -600,6 +603,28 @@ export interface FavoritePodcast {
 }
 
 /**
+ * One row of EARLIER on Podcasts › Following (`packEarlierRow`): what the row
+ * draws, and what finds its episode in the feed. No show notes and no value
+ * block: a press loads the feed's own episode first, as a NEW EPISODES row does.
+ */
+export type EarlierRow = Pick<
+  Episode,
+  'id' | 'guid' | 'feedId' | 'title' | 'datePublished' | 'duration' | 'image' | 'enclosureUrl' | 'enclosureType'
+> & {
+  /** It stood in NEW EPISODES on this device, so the per-show limit never drops it. */
+  own?: true;
+};
+
+/** `bmb:earlier:<npub>` — see `storage.earlierEpisodes`. */
+export interface EarlierRecord {
+  rows: EarlierRow[];
+  /** Podcast Index feed id -> when its last 90 days were answered, unix SECONDS. */
+  filled: Record<string, number>;
+  /** Feed id -> when an ask for them last failed, unix SECONDS. */
+  missed: Record<string, number>;
+}
+
+/**
  * What this device has already SHOWN you, per favorited show.
  *
  * `marks` is `podcastGuid -> datePublished` of the newest episode already
@@ -689,6 +714,8 @@ export interface NewEpisodeMarks {
 export interface QueueItem {
   episode: Episode;
   podcast: Podcast;
+  /** The app that the person added it from, by an add note ("Sync my queue"). Text to show. */
+  via?: string;
 }
 
 /**
@@ -866,4 +893,12 @@ export type ItemPayment =
        * names none or is not in the feed.
        */
       alternateEnclosures?: AlternateEnclosure[];
+      /** The item's `<podcast:chapters>` address, as the feed has it now. */
+      chaptersUrl?: string;
+      /**
+       * Only for a page that said which windows it holds (`w`): these differ, and the feed's
+       * host did not answer just now, or its feed has no such item. So they prove no
+       * correction, and the page keeps its own (docs/feeds.md, "A late correction").
+       */
+      unproven?: true;
     };

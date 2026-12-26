@@ -4,7 +4,7 @@ import { useEffect, useRef, type RefObject } from 'react';
 import { useApp } from '@/lib/store';
 import { logPlayback } from '@/lib/playback-log';
 import { hiddenVideoStops, epKey, inPictureInPicture } from '@/lib/util';
-import { PAUSE_SETTLE_MS, pauseKind, returnStartedIt, settledKind, startKind, type PauseSeen } from '@/lib/outside-pause';
+import { PAUSE_SETTLE_MS, leaving, pauseKind, returnStartedIt, settledKind, startKind, type PauseSeen } from '@/lib/outside-pause';
 
 interface Args {
   audio: RefObject<HTMLAudioElement | null>;
@@ -84,6 +84,8 @@ export function useOutsidePause(args: Args): void {
     /** When the active element last fired `play` with no `playing` since, and `error`. */
     let startedAt: number | null = null;
     let failedAt: number | null = null;
+    /** When the page heard that it is hidden; null while it is shown. */
+    let hiddenAt: number | null = document.hidden ? -Infinity : null;
 
     const active = () => (a.current.isVideoRef.current ? a.current.video.current : a.current.audio.current);
     const clear = () => { if (timer) clearTimeout(timer); timer = null; asked = null; };
@@ -105,7 +107,7 @@ export function useOutsidePause(args: Args): void {
         startingMs: startedAt === null ? null : now - startedAt,
         readyState: el.readyState,
         leftSec: el.duration - el.currentTime,
-        mayHandOver: el === a.current.video.current && !hidden && hiddenVideoStops() && !hasOwnButtons(el),
+        mayHandOver: el === a.current.video.current && (!hidden || leaving(hidden, since(hiddenAt))) && hiddenVideoStops() && !hasOwnButtons(el),
       };
     };
 
@@ -140,7 +142,8 @@ export function useOutsidePause(args: Args): void {
       if (kind === 'system') el.pause();
     };
     const onShown = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible') { hiddenAt = performance.now(); return; }
+      hiddenAt = null;
       shownAt = performance.now();
       const el = active();
       if (returnStartedIt(since(resumedAt)) && useApp.getState().isPlaying) {

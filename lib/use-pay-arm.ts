@@ -55,6 +55,11 @@ export const PAY_ARM_MS = 700;
  * Until then the pay button renders `disabled`, so a stray tap is dropped by
  * the browser and the button shows it is not ready yet.
  *
+ * `payee` names whom the button pays. When it changes, the button is disarmed in
+ * the same render and the clock starts again: a podcaster can correct the songs of
+ * an episode while the sheet is open (docs/feeds.md, "A late correction"), and a
+ * finger on its way to SEND read the old name. A change to "no song" counts too.
+ *
  * `allows(event)` is the second check, made where the payment starts. A tap
  * queued behind a busy main thread can be dispatched after the button has
  * re-enabled, so it is judged by WHEN IT HAPPENED (`event.timeStamp`, on the
@@ -63,24 +68,23 @@ export const PAY_ARM_MS = 700;
  * far from the frame time and passes: this check may fail open, never shut,
  * because a SEND that never fires is the other way to break a payment.
  */
-export function usePayArm(ms: number = PAY_ARM_MS, active: boolean = true): {
+export function usePayArm(ms: number = PAY_ARM_MS, active: boolean = true, payee: string = ''): {
   armed: boolean;
   allows: (event?: { timeStamp?: number } | null) => boolean;
 } {
-  const [armed, setArmed] = useState(false);
+  const [armedFor, setArmedFor] = useState<string | null>(null);
+  const armed = active && armedFor === payee;
   const shownAt = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!active) {
-      shownAt.current = null;
-      setArmed(false);
-      return;
-    }
+    shownAt.current = null;
+    setArmedFor(null);
+    if (!active) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const start = (at: number) => {
       shownAt.current = at;
       if (timer !== undefined) clearTimeout(timer);
-      timer = setTimeout(() => setArmed(true), ms);
+      timer = setTimeout(() => setArmedFor(payee), ms);
     };
     // Only a page that is not visible starts from the mount: it draws no
     // frame to start from (see PAY_ARM_MS).
@@ -94,7 +98,7 @@ export function usePayArm(ms: number = PAY_ARM_MS, active: boolean = true): {
       cancelAnimationFrame(frame);
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [ms, active]);
+  }, [ms, active, payee]);
 
   const allows = useCallback((event?: { timeStamp?: number } | null) => {
     if (!armed || shownAt.current === null) return false;

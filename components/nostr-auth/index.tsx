@@ -46,6 +46,10 @@ import { AccountMenu } from './account-menu';
 import { SignInModal } from './sign-in-modal';
 import { markNwcRestored } from '@/lib/v4v/nwc-state';
 
+/** The rows that another app saved. A favorite made while signed out does not take their mark off. */
+const carriedOf = <T extends { carried?: boolean }>(rows: Record<string, T>): Record<string, T> =>
+  Object.fromEntries(Object.entries(rows).filter(([, r]) => r.carried));
+
 // Module-level promise cache keyed by pubkey, so the same loadProfile call
 // isn't fired twice when React remounts the component (StrictMode in dev,
 // Fast Refresh on every save).
@@ -817,6 +821,7 @@ export function NostrAuth() {
       // favorites shuffle must not come back on B's next load. Not on
       // abandonRestoredSession: a restore that failed is not a new person.
       useApp.getState().forgetPlayList();
+      useApp.getState().forgetSyncedItem(identity.npub);
       // The relay-health flag is per-account too: without this, B inherits A's
       // "couldn't reach the relays" notice over B's own freshly-hydrated list.
       resetFavoritesSync();
@@ -869,11 +874,11 @@ export function NostrAuth() {
     }
     const cachedFavs = storage.favorites.get(id.npub);
     if (Object.keys(cachedFavs).length > 0) {
-      setFavorites({ ...cachedFavs, ...useApp.getState().favorites });
+      setFavorites({ ...cachedFavs, ...useApp.getState().favorites, ...carriedOf(cachedFavs) });
     }
     const cachedFavEps = storage.favoriteEpisodes.get(id.npub);
     if (Object.keys(cachedFavEps).length > 0) {
-      setFavoriteEpisodes({ ...cachedFavEps, ...useApp.getState().favoriteEpisodes });
+      setFavoriteEpisodes({ ...cachedFavEps, ...useApp.getState().favoriteEpisodes, ...carriedOf(cachedFavEps) });
     }
     const cachedMuteState = storage.muted.shown(id.npub);
     if (cachedMuteState.publicPubkeys.length || cachedMuteState.privatePubkeys.length) {
@@ -884,18 +889,10 @@ export function NostrAuth() {
     // for the same reason: the user assembled it, and deleting it at the
     // moment they sign in is a loss they did not ask for. The switch block
     // above has already emptied the store when this is a switch, so A's queue
-    // can never reach B. Adoption here is cheaper than the favorites version
-    // too: it writes only to this device, since the queue has no shared event
-    // to publish to.
-    const cachedQueue = storage.listenQueue.get(id.npub);
-    if (cachedQueue.length) {
-      setListenQueue(cachedQueue);
-    } else {
-      // Through the store, so the write goes past `persistQueue`'s choke point
-      // and `listenQueueSaved` learns whether the bytes reached disk. Calling
-      // `storage.listenQueue.set` here dropped that answer.
-      useApp.getState().adoptListenQueue(id.npub);
-    }
+    // can never reach B. With "Sync my queue" on, both are kept, joined.
+    // Through the store, so `listenQueueSaved` learns whether the bytes reached
+    // disk. Calling `storage.listenQueue.set` here dropped that answer.
+    useApp.getState().adoptListenQueue(id.npub);
 
     loadProfile(id);
   }

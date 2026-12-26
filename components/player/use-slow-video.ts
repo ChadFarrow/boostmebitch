@@ -56,7 +56,8 @@ export function useSlowVideo(args: Args) {
       const ms = Math.min(now - last, 2 * TICK_MS);
       last = now;
       if (!el || asking || navigator.onLine === false) return;
-      if (a.current.lost() || shownElsewhere(el)) { picture = new SlowPicture(); return; }
+      // With no file there is nothing slow: `usePictureReturn` let it go for a while.
+      if (a.current.lost() || shownElsewhere(el) || !el.hasAttribute('src')) { picture = new SlowPicture(); return; }
       const tick: Tick = { ms, nowMs: now, clock: el.currentTime, ready: el.readyState, seeking: el.seeking };
       const why = picture.tick(tick);
       const url = a.current.soundUrl;

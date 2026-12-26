@@ -173,6 +173,7 @@ export {
   storeFavoritesBaseline,
   markHeldPrivate,
   movePrivateToPublic,
+  addAsPublic,
   syncFavoritesNow,
   syncFavoritesNowDetailed,
   withdrawThisDevice,
@@ -200,6 +201,9 @@ export {
   backupIsAnotherDevices,
   type NwcBackupHead,
 } from './wallet-backup';
+
+export { nowSyncState, removeNowPlaying, setNowSync, testSigner, type NowSyncState } from './now-playing';
+export { queueSwitchFor, queueSyncState, testQueueSigner, type QueueSyncState } from './queue-list';
 
 export {
   hydrateSettings,

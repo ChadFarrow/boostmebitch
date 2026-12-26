@@ -810,7 +810,7 @@ export function EpisodeList({
           {authorLine(data.podcast.title, data.podcast.author) && (
             <p className="text-sm text-muted mt-1">{authorLine(data.podcast.title, data.podcast.author)}</p>
           )}
-          {/* ♡ ARTIST — follow the album's artist for NEW MUSIC on /favorites,
+          {/* ♡ ARTIST — follow the album's artist for Music › Following,
               on this device only (see <ArtistFollowChip>). Under the artist's
               name, not in the tile row below: that row is measured tight at
               390px. Albums only — a playlist's channel is the curator's. */}
@@ -1303,7 +1303,7 @@ export function EpisodeList({
                   {e.guid ? <EpisodeClipMark count={clipCounts.get(e.guid) ?? 0} /> : null}
                   {e.value && <span className="text-bolt whitespace-nowrap">· ⚡ V4V</span>}
                   {/* The state of what the `⋯` menu holds, at every width. */}
-                  <EpisodeRowMarks episode={e} />
+                  <EpisodeRowMarks episode={e} podcast={data.podcast} />
                 </div>
                 {/* These were bare inline <span>s carrying `mt-0.5`, which does
                     nothing on a non-replaced inline element, and they abutted
