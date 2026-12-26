@@ -73,6 +73,9 @@ Keys (per-identity ones key on `<npub>` or `:guest`):
 | `bmb:nostr_sync:<mutes\|settings>:<npub>` | **The switches "Mute list" and "App settings" on "Nostr settings", per account on this device** (`storage.nostrSync`; `lib/use-nostr-sync.ts`). `'0'` off, `'1'` or absent ON (Chad, 2026-12-21). Off: no read, no request to the signer and no publish of that event ([`nostr.md`](nostr.md), '"Nostr settings"'). `set` notifies `subscribeNostrSettings`. **Not in `EVICTABLE_PREFIXES`:** evicting it sends again what the person stopped. |
 | `bmb:settings_copy:<npub>` | The newest copy of the app settings that this device sent or opened (`storage.settingsCopy`): `{ id, created_at, railPref?, favPrivacy? }`, the Nostr event and what it says. The same id on a relay is not opened again, which saves a remote signer or Amber one request per change. Not evictable, and small; losing it costs that one request. |
 | `bmb:settings_waiting:<npub>` | The app settings (`railPref`, `favPrivacy`) changed here that no relay has yet (`storage.settingsWaiting`): `{ field: { at, was } }`, the time of the change and the value before it. Written before the publish. `applySyncedSettings` writes over one only when another device changed the same field later. A publish that a relay took removes the key. **Not in `EVICTABLE_PREFIXES`:** without it an old copy on Nostr undoes a favorites privacy choice. |
+| `bmb:site_settings:<npub>` | ALPHA ONLY. The settings of this SITE for one account ([`nostr.md`](nostr.md), "The settings of a site"): `SiteRecord` of `lib/nostr/site-settings.ts`, `{ joined, foreign?, doc: { name: [value, ms] }, wait, copy, synced, settled }`: each setting with the time of its own last change, the ones that no relay has yet, and the newest event this device knows. Written before a send. Not evictable: without it the next load is a first meeting again. |
+| `bmb:site_signer:<npub>` | ALPHA ONLY. What is known of the signer for that note: its kind when it answered by itself, `<kind>:1` after one failure, `stopped` after two, `asks:<kind>` when a test showed that it asks each time. Absent: not tested. "App settings" off and on removes it. Not evictable. |
+| `bmb:site_owner` | ALPHA ONLY. The npub that signed in here last, whose settings the device-wide keys hold. At the first meeting of ANOTHER account they are not its own, so they are neither sent nor asked about, but for the streaming amounts on a device that streams: those are asked about. Not evictable. |
 | `bmb:now_sync:<npub>` | **ALPHA ONLY.** The switch "Keep my place on my other devices" ([`nostr.md`](nostr.md), "Now playing on another device"). **Absent = OFF**, unlike `bmb:nostr_sync:*`. On, it holds the KIND of signer that was tested (`bunker`, `local`, `extension`), so another kind of signer reads as off; `<kind>:1` after one request that the signer did not answer; `stopped` after two. A choice of the person: not evictable. |
 | `bmb:now_copy:<npub>` | ALPHA ONLY. The newest now-playing note this device sent or opened: `{ id, created_at, feed, item, t, d, at, end? }`. The same event is not opened again, one request to the signer less. Removed at sign-out. |
 | `bmb:queue_sync:<npub>` | **ALPHA ONLY.** The switch "Sync my queue" ([`nostr.md`](nostr.md), "The queue on your other devices"). Absent = OFF. The values of `bmb:now_sync`, and `press`: on, but only a press on SYNC QUEUE asks the signer (Amber, a signer that asks each time). Another kind of signer than the tested one reads as `press`. A choice of the person: not evictable. |
@@ -111,6 +114,65 @@ Keys (per-identity ones key on `<npub>` or `:guest`):
 | `bmb:launcher_dismissed` (sessionStorage) | `'1'` once that notice was dismissed in this tab. Reached through `storage.launcherNoticeDismissed`. |
 | `bmb:nwc_backup_owed:<npub>` | Set when Disconnect cleared this device but could NOT delete the account's NWC backup on Nostr (no signer, a refusal, a relay that did not take the tombstone). It blocks both automatic restores (the card's and `doLoadProfile`'s) for that account, and the connect form offers **Remove the backup**; cleared by that, by a manual restore, or by a new backup. Not evictable: losing it lets the disconnected credential restore itself. See [`wallets.md`](wallets.md). |
 | `bmb:nwc_uri_sess:<npub>` (sessionStorage) | NWC URI stashed at sign-out so a same-tab sign-back-in restores instantly without a relay query + decrypt (which hangs when iOS kills the extension's service worker mid-wait). Consumed and removed by the fast path atop `doLoadProfile`; cleared on explicit NWC disconnect so a disconnected wallet can't resurrect. Reached through `storage.nwcSessionUri`. |
+
+## Which settings follow the person, and which stay on the device
+
+Chad, 2026-12-25: *"I had a bunch of stuff on the desktop that wasn't set up the same way as it was on my
+phone."* On a site whose settings sync (`SETTINGS_SITE`, alpha only today) every key is in one of three
+groups. How it works is in [`nostr.md`](nostr.md), "The settings of a site". **A new key goes in this table,
+and "not sure" means this device only.**
+
+**1. Syncs in the site's own note** (`fieldsOf`, `lib/nostr/site-settings.ts`). A choice about how the app
+looks or works, which means the same on every device.
+
+| Key | Note |
+|---|---|
+| `bmb:theme` | |
+| `bmb:playback_rate`, `bmb:playback_rate:<showKey>` | A value from another device never changes the speed of a playing item |
+| `bmb:ep_order:<showKey>` | |
+| `bmb:boost_default`, `bmb:boost_all_default`, `bmb:zap_default` | It fills the box; it sends nothing |
+| `bmb:sender_name:<npub>` | Per account. The guest's name never syncs |
+| `bmb:stream_rate`, `bmb:stream_mode`, `bmb:stream_amount` (the default ones), `bmb:stream_name` | The amounts, never the switch. A device that streams is asked first, at the first meeting. They wait while the streaming engine has an item |
+| `bmb:share_nostr`, `bmb:share_nostr_as` | |
+| `bmb:nostr_send:playlists:<npub>`, `bmb:nostr_send:clips:<npub>` | Per account |
+| `bmb:spam_fold`, `bmb:new_badge_off` | |
+| `bmb:fav_view` | One row of controls, one value |
+| `bmb:now_sync:<npub>` | The choice only. It comes on only where the signer answers by itself |
+| `bmb:rail_pref` | On such a site in its own note; the shared note keeps the one of the other sites. It waits like the amounts of streaming |
+
+**2. Syncs in the note that all sites share** (`boostmebitch:settings`): `bmb:fav_privacy:<npub>`, on every
+site, because the favorites list is one list. A site that did not know that it is private could publish it.
+
+**3. This device only.**
+
+| Keys | Why |
+|---|---|
+| `bmb:signer`, `bmb:bunker`, `bmb:nc_pending`, `bmb:npub`, `bmb:amber_*`, `bmb:nwc_uri_sess:*` | Sign-in, signer and pairing belong to one device |
+| `bmb:nwc_*`, `bmb:webln_picked`, `bmb:spark:*`, `bmb:wallet_balance:*` | A wallet connection is a credential of this device; the encrypted backups are their own switches |
+| **`bmb:stream_on`, `bmb:stream_on:<showKey>`** | **A press on one device must never make another one send sats** |
+| `bmb:stream_rate:<showKey>`, `bmb:stream_mode:<showKey>`, `bmb:stream_amount:<showKey>` | Not sure, so no: they mean something only with that show's switch, which stays here. One that arrived unseen would be paid at the next press of that switch |
+| `bmb:stream_receipts`, `bmb:stream_summaries` | A public record of payments; parked |
+| `bmb:stream_pending:*`, `bmb:streamed:*`, `bmb:boosts:*` | What this device owes and paid |
+| `bmb:nostr_sync:*`, `bmb:site_*`, `bmb:settings_*`, `bmb:now_copy:*`, `bmb:heard` | The switches of the sync and its own records: a device can leave it |
+| `bmb:queue_sync:*` | The switch "Sync my queue"; the queue itself has its own event. The first press on a device adds its whole queue to the shared list, on every device, and it needs its own test of the signer: an event of another kind than the settings. Both belong to a press on that device |
+| `bmb:queue_log:*`, `bmb:queue_notes:*`, `bmb:queue_mark:*`, `bmb:queue_relays` | The records of that sync |
+| `bmb:list_unlock:*` | It depends on this device's signer |
+| `bmb:volume` | Another speaker |
+| `bmb:relays`, `bmb:wrelays:*` | Set by hand for this network |
+| `bmb:gif_motion` | It goes against this device's own reduced-motion setting |
+| `bmb:dl_delete_played` | The downloads are on this device |
+| `bmb:irc_nick:*` | Not sure, so no: a nick can be in use by the other device at the same moment |
+| `bmb:resume`, `bmb:played`, `bmb:play_history`, `bmb:now_playing`, `bmb:play_list`, `bmb:live_*`, `bmb:listen_queue:*` | What was played, and the queue. Not a setting ("Now playing on another device" syncs one item, "Sync my queue" the queue) |
+| `bmb:newmarks:*`, `bmb:new_seen:*`, `bmb:newmusic:*`, `bmb:earlier:*`, `bmb:whats_new`, `bmb:sect_collapsed`, `bmb:fav_collapsed`, `bmb:launcher*`, `bmb:page_step` | What was seen or folded here |
+| `bmb:artists:*`, `bmb:devfavs:*`, `bmb:playlist_draft:*`, `bmb:clip_nostr:*` | Lists and drafts, not settings; the last one is old and only read |
+| `bmb:favorites:*`, `bmb:favepisodes:*`, `bmb:favbaseline:*`, `bmb:fav_cleared:*`, `bmb:fav_private_*`, `bmb:muted:*`, `bmb:mutes_*`, `bmb:follows:*` | Lists that have their own events |
+| `bmb:profile4:*`, `bmb:pmeta:*`, `bmb:epmeta:*`, `bmb:feed:*`, `bmb:podrecs:*`, `bmb:social:*`, `bmb:artist_faces:*`, `bmb:pi:dead` | Caches |
+| `bmb:plog:device`, `bmb:irc_hold:*` | Logs and a held chat |
+
+**Device-wide keys and accounts.** Theme, speeds, amounts and the other keys with no npub hold one value for
+the device. After a sign-out they stay as they are on the screen. What is changed while signed out belongs to
+nobody: the next sign-in of an account that syncs puts that account's own values back. A second account that
+signs in here sees the first one's values until it chooses its own, and never sends them (`bmb:site_owner`).
 
 **The two `bmb:amber_*` keys are localStorage because the callback lands in a DIFFERENT TAB, and that fact costs them the right to hold a secret.**
 

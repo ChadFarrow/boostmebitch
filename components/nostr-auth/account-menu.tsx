@@ -12,6 +12,7 @@ import { NostrSettingsScreen, nostrSettingsSummary } from './nostr-settings';
 import { ExportKeySection } from './export-key';
 import { ProfileEditor } from '../profile-editor';
 import { ThemeMenuRow } from '../theme-toggle';
+import { DeviceOnly } from './site-settings';
 import { SpamMenuRow } from '../spam-toggle';
 import { NewBadgeMenuRow } from '../new-badge-toggle';
 import { MenuRowFrame, RowChevron } from '../menu-row';
@@ -191,7 +192,7 @@ function ListUnlockSection({ on, onOff }: { on: boolean; onOff: () => void }) {
     // uppercase label, the sentence, a button (Chad, 2026-12-06: "each little
     // submenu ... needs to reflect the same style").
     <div className="border-t border-bone/15 mt-4 pt-3 space-y-2">
-      <div className="text-[11px] uppercase tracking-widest text-muted">Private lists</div>
+      <div className="text-[11px] uppercase tracking-widest text-muted">Private lists <DeviceOnly /></div>
       <p className="text-[11px] text-muted leading-relaxed">
         Your private favorites and mutes open automatically on this device.
       </p>
