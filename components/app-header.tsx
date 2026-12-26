@@ -80,7 +80,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
   // a dark badge there and is unchanged on the dark header.
   const wordmark = (
     <>
-      <BoltIcon className="w-5 h-5 sm:hidden text-bolt shrink-0" />
+      <BoltIcon className="w-[min(1.25rem,20px)] h-[min(1.25rem,20px)] sm:hidden text-bolt shrink-0" />
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={`${BRAND.iconDir}/header-mark.svg`}
@@ -89,7 +89,10 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
         height={34}
         className="hidden sm:block w-[34px] h-[34px] shrink-0"
       />
-      <span className="font-display text-xl sm:text-2xl truncate">{BRAND.displayName}</span>
+      {/* Below sm: a name with no room WRAPS, and the logo keeps 20px at larger
+          text: at 200% it was cut to "B…". Two lines are 38px, the row's own
+          height, so `--app-header-h` holds. */}
+      <span data-wordmark className="min-w-0 font-display text-[min(1.25rem,20px)] leading-[0.95] sm:text-2xl sm:truncate">{BRAND.displayName}</span>
       <span className="text-[11px] text-muted uppercase tracking-widest hidden sm:inline shrink-0">
         podcasting 2.0
       </span>

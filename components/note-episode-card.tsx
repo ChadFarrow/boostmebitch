@@ -224,10 +224,11 @@ export function NoteEpisodeCard({
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); openItem(); }}
-            className="block text-left font-display text-sm text-bone hover:text-bolt leading-snug line-clamp-2"
+            className="block max-w-full text-left font-display text-sm text-bone hover:text-bolt leading-snug"
             title={item?.title ?? podcast.title}
           >
-            {item?.title ?? podcast.title}
+            {/* The clamp on a span of its own: beside it, `block` wins and nothing is cut. */}
+            <span className="line-clamp-2 break-words">{item?.title ?? podcast.title}</span>
           </button>
           {/* THIS ROW IS NO LONGER OPTIONAL, because the outbound link lives in
               it now. With no item it carries the link alone; the date and the

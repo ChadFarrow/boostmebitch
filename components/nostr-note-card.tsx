@@ -25,7 +25,7 @@ import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import type { Episode, Podcast } from '@/lib/types';
 import { episodeLinkInNote, landingLinksInNote, getErrorMessage, noteNamesClient, withoutSiteDomainLine } from '@/lib/util';
 import { BRANDS } from '@/lib/brand';
-import { extractImages, removeUrl, renderNostrText, timeAgo } from '@/lib/format';
+import { extractImages, fmtSats, removeUrl, renderNostrText, timeAgo } from '@/lib/format';
 import { isShowRoute } from '@/lib/tabs';
 import { Avatar } from './avatar';
 import { PodcastCover } from './podcast-cover';
@@ -503,7 +503,7 @@ function NoteCardImpl({
           )}
           <span className="text-muted">· {timeAgo(note.createdAt)}</span>
           {note.isBoost && sats !== null && (
-            <span className="stamp text-bolt border-bolt/60">⚡ {sats} sats</span>
+            <span className="stamp text-bolt border-bolt/60">⚡ {fmtSats(sats)}</span>
           )}
           {/* `announcedBoost`: a show bot that states the boost in its text only. Its
               figure is another note's payment, so it is never drawn as a stamp. */}
@@ -519,7 +519,7 @@ function NoteCardImpl({
           {/* Left out when the body already ends a line "via <client>" — the
               shared boost-note sentence does (noteNamesClient). */}
           {note.client && !noteNamesClient(note.content, note.client) && (
-            <span className="text-muted">via {note.client}</span>
+            <span className="text-muted min-w-0 break-words">via {note.client}</span>
           )}
         </div>
 
@@ -527,7 +527,7 @@ function NoteCardImpl({
             the same episode, with the same two click targets, in 11px grey. Two
             statements of one fact read as two different things at a glance. */}
         {podcast && !unfurl && (
-          <div className="flex items-center gap-2 mt-1.5 text-[11px] text-muted">
+          <div className="flex items-start gap-2 mt-1 text-[11px] text-muted">
             {/* Both URLs, via <PodcastCover> — a bare <img src={podcast.image}>
                 is the shape this component exists to replace. PI mirrors RSS
                 `<image><url>` as `image` and `<itunes:image>` as `artwork`, and
@@ -539,36 +539,41 @@ function NoteCardImpl({
               artwork={podcast.artwork}
               title={podcast.title}
               seed={podcast.podcastGuid ?? String(podcast.id)}
-              className="w-4 h-4 object-cover border border-bone/20 flex-shrink-0"
+              className="mt-1 w-4 h-4 object-cover border border-bone/20 flex-shrink-0"
               lowPriority
             />
-            <span className="truncate">
-              <span className="text-nostr">→</span>{' '}
-              <button
-                type="button"
-                onClick={() => openShow(podcast)}
-                className="text-bone hover:text-bolt hover:underline underline-offset-2"
-              >
-                {podcast.title}
-              </button>
+            {/* EACH NAME CUTS ITSELF, never the line: a browser replaces a whole
+                <button> with "…" when `truncate` sits on its parent, so with two
+                ordinary names the episode was gone (`e2e:harddata`). When both do
+                not fit on one line, the second name takes a line of its own. */}
+            <span data-boost-names className="min-w-0 flex-1 flex flex-wrap items-center gap-x-1.5">
+              <span className="flex min-w-0 max-w-full items-center gap-1.5">
+                <span aria-hidden className="text-nostr flex-shrink-0">→</span>
+                <button
+                  type="button"
+                  onClick={() => openShow(podcast)}
+                  className="min-h-6 min-w-0 truncate text-bone hover:text-bolt hover:underline underline-offset-2"
+                  title={podcast.title}
+                >
+                  {podcast.title}
+                </button>
+                {(episodeGuid && episode?.title) || podcast.author ? <span aria-hidden className="flex-shrink-0">·</span> : null}
+              </span>
               {/* The episode replaces the show author rather than joining it:
                   three parts on one truncating line means the episode — the
                   more specific of the two, and the only one that's a link —
                   is the part that gets cut off. */}
               {episodeGuid && episode?.title ? (
-                <>
-                  {' · '}
-                  <button
-                    type="button"
-                    onClick={() => openBoostedEpisode(podcast, episodeGuid)}
-                    className="text-muted hover:text-bolt hover:underline underline-offset-2"
-                    title={episode.title}
-                  >
-                    {episode.title}
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => openBoostedEpisode(podcast, episodeGuid)}
+                  className="min-h-6 min-w-0 max-w-full truncate text-muted hover:text-bolt hover:underline underline-offset-2"
+                  title={episode.title}
+                >
+                  {episode.title}
+                </button>
               ) : podcast.author ? (
-                <span className="text-muted"> · {podcast.author}</span>
+                <span className="min-w-0 max-w-full truncate leading-6 text-muted">{podcast.author}</span>
               ) : null}
             </span>
           </div>

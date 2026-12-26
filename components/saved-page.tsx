@@ -461,7 +461,8 @@ function Tile({ title, sub, image, artwork, seed, repairGuid, onOpen, all }: {
   const body = (
     <>
       <PodcastCover image={image} artwork={artwork} title={title} seed={seed} repairGuid={repairGuid} className="w-full aspect-square" />
-      <span className="mt-1.5 block text-xs font-display leading-tight line-clamp-2 break-words">{title}</span>
+      {/* No `block` beside a clamp: its display wins, and a title took 14 lines. */}
+      <span className="mt-1.5 text-xs font-display leading-tight line-clamp-2 break-words">{title}</span>
       {all && sub && <span className="mt-0.5 block text-[11px] text-muted truncate">{sub}</span>}
     </>
   );
@@ -553,7 +554,7 @@ function ItemRows({ rows, parents, onOpen, all }: {
           <>
             <PodcastCover image={displayImage(r, parents)} title={title} seed={r.itemGuid} repairGuid={r.feedGuid || undefined} className="w-12 h-12 flex-shrink-0" />
             <span className="min-w-0 flex-1">
-              <span className="block text-sm font-display leading-tight line-clamp-2 break-words">{title}</span>
+              <span className="text-sm font-display leading-tight line-clamp-2 break-words">{title}</span>
               {r.podcastTitle && <span className="block text-[11px] text-muted truncate">{r.podcastTitle}</span>}
             </span>
           </>
@@ -577,7 +578,7 @@ function ArtistChips({ artists }: { artists: { guid: string; title: string; url?
   const [all, setAll] = useState(false);
   const shown = all ? artists : artists.slice(0, CHIPS);
   const more = artists.length - shown.length;
-  const chip = 'inline-flex min-h-8 items-center gap-1.5 rounded border border-line px-2.5 text-xs hover:border-bone/40';
+  const chip = 'inline-flex max-w-full min-h-8 items-center gap-1.5 rounded border border-line px-2.5 text-xs hover:border-bone/40';
   return (
     <section aria-labelledby="saved-artists" data-saved-section="artists" data-saved-count={artists.length}>
       <h2 id="saved-artists" className="mb-3 font-mono text-xs uppercase tracking-widest text-muted">
@@ -585,10 +586,10 @@ function ArtistChips({ artists }: { artists: { guid: string; title: string; url?
       </h2>
       <ul className="flex flex-wrap gap-2">
         {shown.map((a) => (
-          <li key={a.guid}>
+          <li key={a.guid} className="min-w-0 max-w-full">
             {a.url ? (
               <a href={artistHref(a.url)} onClick={(e) => step(e, artistHref(a.url!))} className={chip}>
-                <span aria-hidden className="text-nostr">♡</span>{a.title}
+                <span aria-hidden className="text-nostr">♡</span><span className="min-w-0 truncate">{a.title}</span>
               </a>
             ) : (
               // A favorite nothing resolved an address for: the show page's own
@@ -596,7 +597,7 @@ function ArtistChips({ artists }: { artists: { guid: string; title: string; url?
               // page restores the last show instead), under the Music tab,
               // where artists are (`DETAIL_PATHS`, lib/tabs.ts).
               <Link href={`${DETAIL_PATHS.music}?podcast=${encodeURIComponent(a.guid)}`} onClick={clearShowSelection} className={chip}>
-                <span aria-hidden className="text-nostr">♡</span>{a.title}
+                <span aria-hidden className="text-nostr">♡</span><span className="min-w-0 truncate">{a.title}</span>
               </Link>
             )}
           </li>

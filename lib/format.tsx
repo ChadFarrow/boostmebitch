@@ -13,6 +13,11 @@ import { shortNpub, type ProfileMetadata } from './nostr/profile-metadata';
 
 // ─── Time formatting ──────────────────────────────────────────────────────────
 
+/** An amount as every card prints it: "1,234,567 sats", "1 sat". */
+export function fmtSats(sats: number): string {
+  return `${sats.toLocaleString()} ${sats === 1 ? 'sat' : 'sats'}`;
+}
+
 /** Format seconds as h:mm:ss / m:ss. Returns '' for invalid/zero values. */
 export function fmtDuration(t: number): string {
   if (!isFinite(t) || t <= 0) return '';

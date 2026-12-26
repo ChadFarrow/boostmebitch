@@ -2,7 +2,7 @@
 import type { StoredBoost } from '@/lib/types';
 import { useApp } from '@/lib/store';
 import { shortNpub } from '@/lib/nostr';
-import { linkify, timeAgo } from '@/lib/format';
+import { fmtSats, linkify, timeAgo } from '@/lib/format';
 import { Avatar } from './avatar';
 import { PodcastCover } from './podcast-cover';
 import { gifPickFromWireLine, gifPreviewUrl } from '@/lib/gifs/pick';
@@ -58,14 +58,14 @@ export function BoostCard({ boost }: { boost: StoredBoost }) {
         <div className="flex items-center gap-2 flex-wrap text-xs">
           <span className="font-display text-sm text-bone truncate">{name}</span>
           <span className="text-muted">· {timeAgo(boost.ts / 1000)}</span>
-          <span className="stamp text-bolt border-bolt/60">⚡ {sats} sats</span>
+          <span className="stamp text-bolt border-bolt/60">⚡ {fmtSats(sats)}</span>
           <span className="stamp text-muted border-bone/20">sent</span>
           {boost.noteId && (
             <span className="text-muted">· also on Nostr</span>
           )}
         </div>
 
-        <div className="flex items-center gap-2 mt-1.5 text-[11px] text-muted">
+        <div className="flex items-start gap-2 mt-1.5 text-[11px] text-muted">
           {/* Through <PodcastCover>, like every other cover: the /api/art proxy
               first, the raw URL behind it, and an initial tile rather than a
               broken-image icon when neither loads. Nothing at all when the
@@ -78,11 +78,15 @@ export function BoostCard({ boost }: { boost: StoredBoost }) {
               className="w-4 h-4 border border-bone/20 flex-shrink-0 text-[8px]"
             />
           ) : null}
-          <span className="truncate">
-            <span className="text-bolt">→</span>{' '}
-            <span className="text-bone">{boost.podcastTitle}</span>
+          {/* <NoteCard>'s line, for its reason: each name cuts itself. */}
+          <span data-boost-names className="min-w-0 flex-1 flex flex-wrap items-center gap-x-1.5">
+            <span className="flex min-w-0 max-w-full items-center gap-1.5">
+              <span aria-hidden className="text-bolt flex-shrink-0">→</span>
+              <span className="min-w-0 truncate text-bone">{boost.podcastTitle}</span>
+              {boost.episodeTitle ? <span aria-hidden className="flex-shrink-0">·</span> : null}
+            </span>
             {boost.episodeTitle ? (
-              <span className="text-muted"> · {boost.episodeTitle}</span>
+              <span className="min-w-0 max-w-full truncate text-muted">{boost.episodeTitle}</span>
             ) : null}
           </span>
         </div>
