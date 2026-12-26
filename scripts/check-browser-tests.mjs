@@ -17,7 +17,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANNOT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, macRoom, plan } from './browser-tests.mjs';
+import { atOnce, macFull, macRoom, plan } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
@@ -131,6 +131,7 @@ ok('the Mac, a Wednesday in July at 16:00: none', mac('2026-07-08T20:00:00Z', 60
 const room = (memFree, load, cpuFree, away = true, swapMb = 1000) => macRoom({ memFree, swapMb, load, cpuFree, away }) === '';
 ok('a new test on the Mac: load 10 or less, and 35% of the memory free', room(35, 10, null) && room(35, 10, null, false) && !room(34, 1, 1));
 ok('...and less than 8 GB of swap in use, also when the memory looks free', room(70, 1, 1, true, 8191) && !room(70, 1, 1, true, 8192) && !room(70, 1, 1, true, NaN));
+ok('a running test gives its memory back only when the Mac is far too full', !macFull({ memFree: 20, swapMb: 11_000 }) && macFull({ memFree: 19, swapMb: 0 }) && macFull({ memFree: 60, swapMb: 11_264 }) && !macFull({ memFree: 60, swapMb: NaN }));
 ok('...above load 10 only with 30% of the processor free for 10 s', room(50, 71, 0.65) && !room(50, 71, 0.29) && !room(50, 71, null) && !room(34, 71, 0.65));
 ok('...and never above load 10 while Chad is at the Mac', !room(50, 10.1, 0.9, false));
 

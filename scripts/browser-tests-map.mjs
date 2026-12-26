@@ -166,6 +166,7 @@ export const TESTS = {
   weblnrail: { needs: ['pi'] },
   weblnprompt: { needs: ['pi'] },
   splitsrow: { needs: ['pi'] },
+  moved: { needs: ['pi'] },
   boosttap: { needs: ['pi'] },
   boostfooter: { needs: ['pi'] },
   boostdefault: { needs: ['pi'] },

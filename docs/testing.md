@@ -87,7 +87,8 @@ the number only falls (Chad comes back to the Mac), it never grows.
 A new test starts on the Mac with 35% of the memory free, less than 8 GB of swap in use and load 10 or
 less, one start at a time. The free memory alone was not enough: with six tests here and two other agents
 at work, 11.8 GB were swapped out and macOS stopped other jobs (2026-12-26). **When the Mac stays full**
-the running tests end, nothing new starts, and the servers that no test uses end at once; after 30 minutes
+nothing new starts, and the servers that no test uses end at once. Below 20% free or from 11 GB of swap
+the newest running test ends too, one every 10 seconds, and runs again when there is room. After 30 minutes
 with no test running the run ends red and names the tests that did not run. Above
 load 10 it still starts when 30% of the processor was free for the last 10 seconds and Chad is away: one
 spike put the load at 71 with 65 to 71% of the processor free, and it stayed above 10 for minutes. On Linux

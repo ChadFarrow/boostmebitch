@@ -57,6 +57,9 @@ const MAC_LOAD = 10;
 /** ...and with this much of the disk in use as memory none starts: on 2026-12-26 the Mac had 11.8 GB swapped
  *  out with 22% "free", and the system stopped other agents' jobs. */
 const MAC_SWAP_MB = 8 * 1024;
+/** Past these the newest running test ends too, and runs again when there is room (`macFull`). */
+const FULL_FREE = 20;
+const FULL_SWAP_MB = 11 * 1024;
 /** A server that no test took again after this ends: the next test of its build starts its own in a second. */
 const IDLE_MS = 5000;
 /** So many tests that ask Podcast Index run at the same time: a machine that asks much gets 429 for a while,
@@ -147,6 +150,14 @@ export function macRoom({ memFree, swapMb, load, cpuFree, away }) {
   return `load ${load.toFixed(1)}, and a new test starts at ${MAC_LOAD} or less${away ? `, or with 30% of the processor free for 10 s (now ${cpuFree === null ? 'not known' : `${Math.round(cpuFree * 100)}%`})` : ''}`;
 }
 
+/** Is the Mac so full that a running test must give its memory back? */
+export const macFull = ({ memFree, swapMb }) => memFree < FULL_FREE || swapMb >= FULL_SWAP_MB;
+
+const macMemory = () => ({
+  memFree: Number(ask('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) || 0,
+  swapMb: Number(/used = ([\d.]+)M/.exec(ask('/usr/sbin/sysctl', ['-n', 'vm.swapusage']))?.[1] ?? NaN),
+});
+
 /** The part of the processor that was free since the newest look that is 10 s old or more, and not older than `since`. */
 let looks = [];
 function cpuFree(since) {
@@ -160,7 +171,7 @@ function cpuFree(since) {
 function tight(mb, since) {
   if (!MAC) return mb < FREE_MB ? `${Math.round(mb)} MB of memory free, and a new test needs ${FREE_MB}` : '';
   const idle = idleMs();
-  return macRoom({ memFree: Number(ask('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) || 0, swapMb: Number(/used = ([\d.]+)M/.exec(ask('/usr/sbin/sysctl', ['-n', 'vm.swapusage']))?.[1] ?? NaN), load: loadavg()[0], cpuFree: cpuFree(since), away: idle !== null && idle >= AWAY_MS });
+  return macRoom({ ...macMemory(), load: loadavg()[0], cpuFree: cpuFree(since), away: idle !== null && idle >= AWAY_MS });
 }
 
 // ── The keeper: it holds the lock, and cleans up whatever happens to the run ──
@@ -557,7 +568,7 @@ class Run {
    * The tests of a build that is ready run while the next build is made; a build takes the place of two.
    */
   async pool(queue, n, onEnd, toBuild = [], snap = null) {
-    const busy = new Set(); let building = 0; let broken = null; const lanes = new Set(); let yielded = false; let started = 0; let still = 0; let said = 0; let was = Date.now();
+    const busy = new Set(); let building = 0; let broken = null; const lanes = new Set(); let yielded = false; let started = 0; let still = 0; let said = 0; let full = 0; let was = Date.now();
     while (queue.length || busy.size) {
       if (this.stopped || broken) break;
       yielded ||= queue.length > 0 && this.turn() < 0;
@@ -567,6 +578,11 @@ class Run {
       const mb = freeMb(); this.peak = Math.max(this.peak, this.startMb - mb);
       let cap = n;
       if (MAC) { const now = atOnce(machine()); if (now.n === 0) { this.stopped = now.why; for (const t of this.running.keys()) t.putBack?.(); continue; } if (now.n < this.most) cap = Math.min(n, now.n); } // Chad came back
+      if (MAC && Date.now() - full > 10_000 && this.running.size && macFull(macMemory())) {
+        full = Date.now(); // one, then a look at what it gave back
+        const newest = [...this.running.keys()].filter((t) => t.putBack && (t.backs ?? 0) < 3).at(-1);
+        if (newest) { newest.backs = (newest.backs ?? 0) + 1; console.log(`e2e: ${newest.id} ends now and runs again later: the memory of this Mac is full`); newest.putBack(); }
+      }
       if (busy.size) still = 0; else still ||= Date.now();
       // One start every 2 s: at its start a Chrome takes the most, and then its need is counted.
       const may = !yielded && (toBuild.length > 0 || queue.length > 0) && Date.now() - started >= 2000;
@@ -677,8 +693,8 @@ export function plan(names, scripts, here = true) {
     const profile = m.profile ?? 'plain';
     const why = NOT_TESTS[name] ? `no test: ${NOT_TESTS[name]}` : CANNOT[name] ?? (here ? [...(m.needs ?? []).map((n) => HAVE[n]()), m.db ? noPostgres() : ''].find(Boolean) : '');
     if (why) { skipped.push({ name, why }); continue; }
-    // One port for the community feeds, and one `next dev` per copy.
-    const lane = m.feed ? 'feed' : PROFILES[profile].dev && !m.none ? profile : undefined;
+    // One port for the community feeds, and one `next dev` at a time: it takes up to 1 GB.
+    const lane = PROFILES[profile].dev && !m.none ? 'dev' : m.feed ? 'feed' : undefined;
     const one = { name, id: name, ...m, profile, lane, command: scripts[`e2e:${name}`] };
     if (!m.parts) [{}, ...(m.also ?? [])].forEach((x, i) => run.push({ ...one, ...x, id: i ? `${name} ${i + 1}` : name }));
     else m.parts.lists.forEach((l, i) => run.push({ ...one, id: `${name} ${i + 1}of${m.parts.lists.length}`, ...(m.parts.by.startsWith('-') ? { args: `${m.args ?? ''} ${m.parts.by}${l}` } : { env: { ...m.env, [m.parts.by]: l } }) }));

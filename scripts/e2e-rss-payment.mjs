@@ -78,8 +78,11 @@ const dialogRecipients = async () => {
   return until(`() => { const d = document.querySelector('[role="dialog"]'); return d && d.innerText.includes('RECIPIENTS') ? d.innerText : null; }`, 8000);
 };
 const closeDialog = async () => {
-  await js(`document.querySelector('[role="dialog"] button[aria-label^="Close"]')?.click()`);
-  await until(`() => !document.querySelector('[role="dialog"]')`, 5000);
+  // With no wallet the wallet sheet opens on top of the boost window: the top one goes first.
+  for (let i = 0; i < 3 && await js(`!!document.querySelector('[role="dialog"]')`); i++) {
+    await js(`[...document.querySelectorAll('[role="dialog"] button[aria-label^="Close"]')].at(-1)?.click()`);
+    await until(`() => !document.querySelector('[role="dialog"]')`, 2000);
+  }
 };
 const realAnswer = (search) => fetch(`${APP}/api/item-value${search}`).then((r) => r.json());
 const names = (a) => (a.value?.recipients ?? []).map((r) => r.name).filter(Boolean);
