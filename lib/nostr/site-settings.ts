@@ -81,8 +81,8 @@ export function fieldsOf(l: Limits): Record<string, Field> {
       say: (v) => { const [sort, split, tab] = String(v).split('/'); return [sort === 'az' ? 'A to Z' : 'newest first', ...(split === 'all' ? [] : [split === 'feeds' ? 'shows' : 'items']), ...(tab === 'all' ? [] : [tab.replace('~', '')])].join(', '); } },
     // The person's choice. Whether it works here is the signer's answer (`placeHere`).
     place: { label: 'Keep my place', dflt: false, account: true, ok: flag, say: onOff },
-    // "Sync my queue" goes here, in the same way: `queue: { …, dflt: false, account: true, ok: flag }`,
-    // with its own line in `read` and `write` of site-settings-run.ts.
+    // "Sync my queue" is NOT a field: the first press on a device adds its whole queue to the shared
+    // list, after a signer test with an event of another kind. Both belong to a press there.
   };
 }
 

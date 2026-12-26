@@ -387,6 +387,10 @@ export function guidAnsweredMissing(guid: string): boolean {
   return podcastMem.has(guid) && podcastMem.get(guid) === null;
 }
 
+/** The same for one item: `resolveEpisodeByGuid` gave null as an ANSWER, not for a 429 or no network. */
+export const episodeAnsweredMissing = (feedGuid: string, itemGuid: string): boolean =>
+  episodeMem.has(`${feedGuid}:${itemGuid}`) && episodeMem.get(`${feedGuid}:${itemGuid}`) === null;
+
 /**
  * Resolve by RSS feed URL. Used as the podroll fallback when a
  * `<podcast:remoteItem>`'s feedGuid isn't indexed by Podcast Index but the

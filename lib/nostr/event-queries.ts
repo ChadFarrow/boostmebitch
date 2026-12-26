@@ -469,3 +469,25 @@ export async function collectEventsByAuthors(
 
   return { events: Array.from(byId.values()), allEosed, gotAnyEvent: byId.size > 0 };
 }
+
+/**
+ * One replaceable event as EACH relay holds it: for a writer that must know which relay is
+ * behind (the synced queue, PC20-Nostr `pc20-queue.md`, "The cycle", step 1). Waits for every
+ * relay it reached, as `collectEventsDetailed` does. `complete`: an absence may be believed.
+ */
+export async function newestPerRelay(
+  relays: string[],
+  filter: Filter,
+  expect: ReadExpectation,
+  maxWait = FEED_QUERY_MAX_WAIT_MS,
+): Promise<{ held: Map<string, Event>; answeredRelays: string[]; complete: boolean }> {
+  return withPool(relays, async (pool) => {
+    const held = new Map<string, Event>();
+    const { reached, answered, answeredRelays } = await perRelayRead(pool, relays, filter, maxWait, 0, (e, url) => {
+      if (!acceptsEvent(expect, e)) return false;
+      if (supersedes(e, held.get(url))) held.set(url, e);
+      return true;
+    });
+    return { held, answeredRelays, complete: readIsTrustworthy({ eventInHand: false, reached, answered }) };
+  });
+}

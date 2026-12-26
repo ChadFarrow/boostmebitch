@@ -23,6 +23,8 @@ const print = (l) => console.log(l);
 const browser = await launchChrome({ name: 'sitesettings', args: ['--disable-gpu'], autoplay: true });
 const SHOW = show(1, 'podcast', 'E2E Settings Show');
 const EP = item(SHOW, 1);
+const EPS = Array.from({ length: 10 }, (_, i) => item(SHOW, i + 1));
+const LIST = 32334; // the queue of "Sync my queue", a switch of its own
 const D = 'boostmebitch:settings:alpha'; const SHARED = 'boostmebitch:settings';
 const dOf = (e) => e.tags.find((x) => x[0] === 'd')?.[1];
 const CARD = `document.querySelector('[data-site-settings]')`;
@@ -56,7 +58,7 @@ async function world(section) {
 
   async function device(name, width) {
     const answer = (path) => ({
-      '/api/by-guid': { podcast: SHOW }, '/api/feed': { podcast: SHOW, episodes: [EP] }, '/api/episode-by-guid': null, '/api/audio-probe': { status: 206 },
+      '/api/by-guid': { podcast: SHOW }, '/api/feed': { podcast: SHOW, episodes: EPS }, '/api/episode-by-guid': null, '/api/audio-probe': { status: 206 },
       '/api/value-splits': { splits: [] }, '/api/item-value': { read: true, value: null }, '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
     }[path]);
     const d = await openDevice(browser, { name, width, signerRelay: RELAY, answer });
@@ -442,6 +444,60 @@ async function world(section) {
       t.ok('all in all at most 12 requests', before[0] + before[1] + phone.s.calls.length + mac.s.calls.length <= 12, String(before));
       t.equal('both the same', [await phone.theme(), val(me, 'theme')], [await mac.theme(), await mac.theme()]);
     },
+    async queue() {
+      console.log('\nqueue: "Sync my queue" beside the settings: whose switch it is, and a day with both');
+      const me = person(); plant(me, { theme: 'dark' });
+      const Q = `document.querySelector('[data-queue-sync]')`;
+      const rows = (...ks) => ({ [`bmb:listen_queue:${me.npub}`]: JSON.stringify(ks.map((k) => ({ episode: EPS[k - 1], podcast: SHOW }))) });
+      const lists = () => arrived.filter((e) => e.kind === LIST);
+      const queue = (d) => d.js(`JSON.parse(localStorage.getItem('bmb:listen_queue:${me.npub}') ?? '[]').map((i) => Number(i.episode.guid.split('-').at(-1)))`);
+      const sw = (d) => d.ls(`bmb:queue_sync:${me.npub}`);
+      const turnOn = async (d) => { await d.settings(); await d.press(Q); const ok = await till(async () => (await sw(d)) === 'bunker', 25000); await d.close(); return ok; };
+      await phone.start(me, { self: false, extra: rows(1, 2, 3, 4, 5, 6, 7) });
+      t.ok('the switch comes on by a press on the phone', await turnOn(phone), await phone.said());
+      t.equal('...and the test for the queue is no yes for the settings', [await phone.ls(`bmb:site_signer:${me.npub}`), await phone.state(), await phone.settings() && await phone.state()], [null, null, 'press']);
+      await phone.start(me, { extra: { ...rows(1, 2, 3, 4, 5, 6, 7), [`bmb:queue_sync:${me.npub}`]: 'bunker' } }); await mac.start(me, { extra: rows(8) });
+      await phone.quiet(); await mac.quiet();
+      await phone.flip('theme');
+      t.ok('a setting of the phone reaches the computer', await till(() => val(me, 'theme') === 'light', 15000) && (await mac.front(), await till(async () => (await mac.theme()) === 'light')), await mac.said());
+      t.equal('...the switch of the queue does not, and nothing goes on the list from there', [await sw(mac), await queue(mac), Object.keys(set(me)).filter((n) => /queue/i.test(n))], [null, [8], []]);
+      await mac.settings();
+      t.ok('its row says so', /this switch: this device only/.test(await mac.js(`${Q}?.innerText ?? ''`)), await mac.js(`${Q}?.innerText ?? ''`));
+      await mac.close();
+      t.ok('it comes on there by a press there', await turnOn(mac), await mac.said());
+      t.ok('...and the queue is one', await till(async () => same(await queue(mac), [1, 2, 3, 4, 5, 6, 7, 8]), 20000) && (await phone.front(), await till(async () => same(await queue(phone), [1, 2, 3, 4, 5, 6, 7, 8]), 20000)), `${await queue(phone)} ${await queue(mac)}`);
+
+      // The settings of `day`, and the queue of `day` in e2e:queuesync.
+      await phone.open('/listen'); await phone.quiet(); await mac.quiet(); await wait(6000); await mac.hide(true);
+      arrived = []; phone.s.calls.length = 0; mac.s.calls.length = 0; phone.s.kinds.length = 0; mac.s.kinds.length = 0;
+      let calls = { phone: [], mac: [] };
+      const take = (d) => { calls[d.name].push(...d.s.calls); d.s.calls.length = 0; };
+      const go = async (d, path) => { take(d); await d.open(path); await d.until(`!!${TRIGGER}`, 20000); };
+      const label = (l) => `[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(l)})`;
+      const pressLabel = async (d, l) => { if (!(await d.until(`!!${label(l)}`, 15000))) throw new Error(`no button "${l}"`); await d.press(label(l)); };
+      const step = async (f) => { const n = lists().length; await f(); await till(() => lists().length > n, 15000); await wait(300); };
+      const look = async () => { await wait(5200); await mac.hide(false); await wait(4000); await mac.hide(true); };
+      const sit = async (d, ...ids) => { const n = notes().length; for (const r of ids) await d.flip(r); await till(() => notes().length > n, 15000); await wait(500); };
+      await sit(phone, 'theme', 'spam');
+      for (const k of [1, 2]) await step(() => pressLabel(phone, `Remove Sync item ${k} from the queue`));
+      await look();
+      for (const k of [3, 4, 5]) await step(() => pressLabel(phone, `Remove Sync item ${k} from the queue`));
+      await sit(phone, 'new-badge');
+      for (const k of [9, 10]) await step(async () => { await go(phone, `/?podcast=${SHOW.podcastGuid}`); await pressLabel(phone, `More actions for Sync item ${k}`); await pressLabel(phone, `Add Sync item ${k} to the queue`); await wait(3500); });
+      await look();
+      await step(async () => { await pressLabel(phone, 'More actions for Sync item 1'); await pressLabel(phone, 'Add Sync item 1 to the queue'); });
+      await go(phone, '/listen');
+      await step(() => pressLabel(phone, 'Move Sync item 8 up')); await step(() => pressLabel(phone, 'Remove Sync item 7 from the queue'));
+      await sit(phone, 'theme');
+      await look(); await mac.hide(false); await sit(mac, 'spam', 'new-badge');
+      await phone.front(); await wait(6000); await phone.quiet(); await mac.quiet(); take(phone); take(mac);
+      const n = { phone: calls.phone.length, mac: calls.mac.length };
+      console.log(`   ${lists().length} lists of the queue and ${notes().length} notes of the settings. To the signer: ${n.phone} from the phone and ${n.mac} from the computer, together ${n.phone + n.mac}`);
+      t.equal('ten changes of the queue and four sittings of the settings', [lists().length, notes().length], [10, 4]);
+      t.equal('both devices hold the same', [await queue(phone), await phone.theme(), await phone.ls('bmb:spam_fold')], [await queue(mac), await mac.theme(), await mac.ls('bmb:spam_fold')]);
+      // Two for each of the 14, and a decrypt for each look that finds something new of either.
+      t.ok('at most 38 requests in all', n.phone + n.mac <= 38, JSON.stringify(calls));
+    },
     async notalpha() {
       console.log('\nnotalpha: a build without the flag');
       const me = person();
@@ -469,14 +525,14 @@ async function world(section) {
   const errors = [...phone.errors, ...mac.errors]; const old = errors.filter((e) => /React error #418/.test(e));
   if (old.length) lines.push(`  known  React error #418 on ${old.length} load(s), as without this feature`);
   t.equal('no other error in a page', errors.filter((e) => !old.includes(e)), []);
-  for (const d of [phone, mac]) t.ok(`${d.name}: nothing but kind 30078 was signed`, !d.s || d.s.kinds.every((k) => k === 30078), d.s?.kinds.join());
+  for (const d of [phone, mac]) t.ok(`${d.name}: nothing but kind 30078 was signed`, !d.s || d.s.kinds.every((k) => k === 30078 || (section === 'queue' && k === LIST)), d.s?.kinds.join());
   relay.kill();
   await Promise.all([phone.shut(), mac.shut()].map((p) => p?.catch?.(() => {})));
   print(`${lines.join('\n')}\n   ${Math.round((Date.now() - from) / 1000)} s`);
   return t.fails;
 }
 
-const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'later', 'answer', 'signin'];
+const ALL = ['asks', 'change', 'stream', 'day', 'no', 'accounts', 'closed', 'off', 'both', 'bad', 'there', 'here', 'press', 'shared', 'money', 'later', 'answer', 'signin', 'queue'];
 const fails = await runWorlds(SHOTS ? ['there', 'here', 'closed', 'asks', 'press', 'no', 'off'] : ALL, world);
 print(fails ? `\n${fails} site settings check(s) FAILED.` : '\nAll site settings checks passed.');
 closeHost();
