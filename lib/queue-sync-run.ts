@@ -51,10 +51,11 @@ export const queueSyncStatusOnServer = () => IDLE;
 const say = (p: Partial<QueueSyncStatus>) => { status = { ...status, ...p }; statusChanged.notify(); };
 export const forgetQueueJoin = () => say({ joined: 0 });
 
-/** Changes that no relay has yet: what the SYNC QUEUE button is for. */
+/** Changes that no relay has yet: what the SYNC QUEUE button is for. Not those of a row that
+ *  stays on this device: they never go out. */
 export const queueChangesWaiting = (npub: string): number => {
   const { log, turn } = storage.queueLog.get(npub);
-  return log.filter((c) => !c.sent?.length).length || (turn ? 1 : 0);
+  return log.filter((c) => !c.sent?.length && !(c.op !== 'remove' && status.here.has(pairKey(c.item)))).length || (turn ? 1 : 0);
 };
 
 // --- timers and turns ----------------------------------------------------------

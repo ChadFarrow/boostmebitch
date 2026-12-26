@@ -162,8 +162,9 @@ export function QueueList() {
                   <span className="flex min-w-0 items-baseline gap-1 text-xs text-muted sm:text-sm sm:mt-0.5">
                     <span className="truncate">{item.podcast.title}</span>
                     <PlayedMark episode={item.episode} podcast={item.podcast} />
-                    {stays && <span data-queue-here className="flex-shrink-0 whitespace-nowrap">· this device only</span>}
                   </span>
+                  {/* A line of its own: beside the show, a phone cut the show's name away. */}
+                  {stays && <span data-queue-here className="block text-xs text-muted">This device only</span>}
                 </span>
                 {item.episode.duration ? (
                   <span className="text-muted tabular-nums text-xs flex-shrink-0 sm:text-sm">
