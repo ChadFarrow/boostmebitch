@@ -153,8 +153,11 @@ interface AppState {
   /** The LISTENER's press on 🎧 Audio or 📺 Video, which is remembered for the episode. */
   setVideoMode: (b: boolean) => void;
   /** The APP goes to the sound (a picture that failed or may not start): no choice, so
-   *  nothing is remembered. */
-  playAsSound: () => void;
+   *  nothing is remembered. `failed`: the video that did not load. */
+  playAsSound: (failed?: string) => void;
+  /** Videos that did not load in this tab. A picked one stays the sound until the next press
+   *  on 📺 Video, or a reload: the host or the signal may be back. */
+  failedPictures: ReadonlySet<string>;
   /** The version the listener picked, by `resumeKey` (`bmb:play_as`). It wins over the main
    *  file, the data saver and a slow picture, also after a reload. */
   picks: ReadonlyMap<string, PlayVersion>;
@@ -1025,7 +1028,7 @@ export function startsWithPicture(episode: Episode, podcast: Podcast): boolean {
   if (!video || useApp.getState().soundOnlyFiles.has(video)) return false;
   const pick = pickOf(episode, podcast);
   if (pick === 'audio') return false;
-  if (pick === 'video') return !pictureHasNoSound(episode) && !pictureOutOfReach(episode);
+  if (pick === 'video') return !pictureHasNoSound(episode) && !useApp.getState().failedPictures.has(video) && !pictureOutOfReach(episode);
   return mainFileIsVideo(episode) && !downloadManager.holdsSound(episode) && !soundInstead(episode, podcast);
 }
 
@@ -1444,9 +1447,15 @@ export const useApp = create<AppState>((set, get) => ({
     const key = resumeKey(current.episode, current.podcast);
     const v = b ? 'video' : 'audio';
     editPlayAs((p) => p.picks.set(key, { v, at: Date.now() }));
-    set((s) => ({ videoMode: b, picks: new Map(s.picks).set(key, v) }));
+    const video = episodeVideo(current.episode)?.source;
+    set((s) => ({
+      videoMode: b,
+      picks: new Map(s.picks).set(key, v),
+      ...(b && s.failedPictures.size ? { failedPictures: new Set([...s.failedPictures].filter((url) => url !== video)) } : {}),
+    }));
   },
-  playAsSound: () => set({ videoMode: false }),
+  playAsSound: (failed) => set((s) => ({ videoMode: false, ...(failed ? { failedPictures: new Set(s.failedPictures).add(failed) } : {}) })),
+  failedPictures: new Set<string>(),
   picks: new Map<string, PlayVersion>(),
   slowPictures: new Set<string>(),
   pictureTooSlow: () => {

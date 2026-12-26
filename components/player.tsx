@@ -2845,7 +2845,7 @@ export function Player() {
   function toSound(why: string, code?: number) {
     logPlayback('video.sound', { why, err: code });
     setAudioErr(null);
-    useApp.getState().playAsSound();
+    useApp.getState().playAsSound(why === 'shorter' ? undefined : itemVideo?.source);
   }
 
   /** …to the download, because the picture did not load. Said, or the press looks broken. */
