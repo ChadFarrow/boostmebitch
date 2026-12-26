@@ -113,18 +113,15 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
 const mac = (iso, idleMin) => atOnce({ mac: true, threads: 10, totalMb: 16_384, idleMs: idleMin === null ? null : idleMin * 60_000, now: Date.parse(iso) }).n;
 ok('the Ubuntu sandbox (3 CPUs, 9 GB): 1', atOnce({ mac: false, threads: 3, totalMb: 8800, now: 0 }).n === 1);
 ok('the laptop space (6 threads, 15 GB): more than 1', atOnce({ mac: false, threads: 6, totalMb: 15_500, now: 0 }).n > 1);
-ok('the Mac, Tuesday 10:00, nobody there: more than 1', mac('2026-12-22T15:00:00Z', 11) > 1);
-ok('...but with the mouse 9 minutes ago: 1', mac('2026-12-22T15:00:00Z', 9) === 1);
-ok('...and with no answer about the mouse: 1', mac('2026-12-22T15:00:00Z', null) === 1);
-ok('the Mac, Tuesday 16:00: 1', mac('2026-12-22T21:00:00Z', 60) === 1);
-ok('the Mac, Friday 10:00 is no away hour: 1', mac('2026-12-25T15:00:00Z', 60) === 1);
-ok('the Mac, Saturday 23:00: more than 1', mac('2026-12-27T04:00:00Z', 60) > 1);
-ok('the Mac, Sunday 04:00: 1', mac('2026-12-27T09:00:00Z', 60) === 1);
-ok('the Mac, Wednesday 15:59: more than 1', mac('2026-12-23T20:59:00Z', 60) > 1);
-ok('the Mac, Wednesday 16:00: none', mac('2026-12-23T21:00:00Z', 60) === 0);
-ok('the Mac, Thursday 00:59: none', mac('2026-12-24T05:59:00Z', 60) === 0);
-ok('the Mac, Thursday 01:00: more than 1', mac('2026-12-24T06:00:00Z', 60) > 1);
-ok('the Mac, a Wednesday in July at 16:00: none', mac('2026-07-08T20:00:00Z', 60) === 0);
+ok('the Mac, nobody there for an hour: more than 2', mac('2026-12-22T15:00:00Z', 61) > 2);
+ok('...on any day and at any hour: Friday 18:00, Sunday 05:00', mac('2026-12-25T23:00:00Z', 61) > 2 && mac('2026-12-27T10:00:00Z', 61) > 2);
+ok('...but with the mouse 59 minutes ago: 2', mac('2026-12-22T15:00:00Z', 59) === 2);
+ok('...and with no answer about the mouse: 2', mac('2026-12-22T15:00:00Z', null) === 2);
+ok('the Mac, Wednesday 15:59: more than 2', mac('2026-12-23T20:59:00Z', 61) > 2);
+ok('the Mac, Wednesday 16:00: none', mac('2026-12-23T21:00:00Z', 600) === 0);
+ok('the Mac, Thursday 00:59: none', mac('2026-12-24T05:59:00Z', 600) === 0);
+ok('the Mac, Thursday 01:00: more than 2', mac('2026-12-24T06:00:00Z', 61) > 2);
+ok('the Mac, a Wednesday in July at 16:00: none', mac('2026-07-08T20:00:00Z', 600) === 0);
 
 console.log(failed ? `\n${failed} FAILED` : '\nall ok');
 process.exit(failed ? 1 : 0);

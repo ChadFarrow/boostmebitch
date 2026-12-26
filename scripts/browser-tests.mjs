@@ -10,7 +10,8 @@
 //
 // It builds each state of the code once, in a copy under .e2e/ (so an edit during the run, or a
 // dev server in the worktree, changes nothing), starts fenced servers from that build, and runs
-// a fixed number of tests at a time. One run per machine: the lock is ~/.sandbox-heavy.lock.
+// a fixed number of tests at a time. One run per machine: the lock is `LOCK`; a long run gives
+// it away when another run waits, and a short run goes before a long one.
 // What it knows about single tests is in browser-tests-map.mjs, how `changed` picks in
 // browser-tests-pick.mjs. Exit code: 0 all green; 1 something is red or did not run to its
 // end; 3 nothing stayed red, but a test was red first and green alone; 2 no run.
@@ -20,7 +21,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { cpus, freemem, homedir, totalmem } from 'node:os';
+import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -30,14 +31,27 @@ import { testServerEnv } from './test-server.mjs';
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(SELF), '..');
 const WORK = join(ROOT, '.e2e');
-const LOCK = process.env.BMB_E2E_LOCK || join(homedir(), '.sandbox-heavy.lock');
 const TIMES = join(homedir(), '.cache', 'boostmebitch-e2e-times.json');
 const MAC = process.platform === 'darwin';
+/** The one lock of the machine for heavy tests. Other repos' agents take the same file. */
+const LOCK = process.env.BMB_E2E_LOCK || (MAC ? '/private/tmp/mac-full-suite.lock' : join(homedir(), '.sandbox-heavy.lock'));
 const MIN = 60_000;
-/** While another run waits, the lock is held this long at most, and then a running test may end. */
-const HOLD_MS = 10 * MIN;
+/** A run with less work left than this is short: a long one lets it go first. */
+const SHORT_MS = 10 * MIN;
+/** While another run waits, the lock is held this long at most, and then a running test may end:
+ *  the first number when a long run holds it and a short one waits, else the second. */
+const HOLD_MS = [2 * MIN, 10 * MIN];
+/** A long run steps back for short ones this long in total, and then it takes its turn. */
+const BACK_MS = 30 * MIN;
+/** With nothing of its own running and no room for a test, a run ends after this. */
+const STUCK_MS = 30 * MIN;
 /** No new test starts with less free memory than this: a test's Chrome and its share of a server take up to 1 GB. */
 const FREE_MB = 1500;
+/** The same for the Mac, where the system says it in percent, and where other agents work too. */
+const MAC_FREE = 30;
+const MAC_LOAD = 10;
+/** The Mac is Chad's until its keyboard and mouse were still for this long. */
+const AWAY_MS = 60 * MIN;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const secs = (ms) => `${Math.round(ms / 1000)}s`;
 
@@ -84,10 +98,8 @@ export function atOnce({ mac, threads, totalMb, idleMs = null, now }) {
   }
   const { day, hour } = newYork(now);
   if ((day === 3 && hour >= 16) || (day === 4 && hour < 1)) return { n: 0, why: 'the Mac runs no test from Wednesday 16:00 to Thursday 01:00 (America/New_York)' };
-  const away = hour >= 22 || hour < 4 || (day >= 1 && day <= 4 && hour >= 6 && hour < 16);
-  if (!away) return { n: 1, why: 'not in the away hours' };
-  if (idleMs === null || idleMs < 10 * MIN) return { n: 1, why: 'the keyboard or the mouse was used in the last 10 minutes' };
-  return { n: 3, why: 'away hours, and nobody at the Mac for 10 minutes' };
+  if (idleMs === null || idleMs < AWAY_MS) return { n: 2, why: 'the keyboard or the mouse was used in the last hour' };
+  return { n: 5, why: 'nobody was at the Mac for an hour' };
 }
 
 const ask = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout : ''; };
@@ -106,9 +118,17 @@ function freeMb() {
   return t ? ((n('Pages free') + n('Pages inactive') + n('Pages speculative') + n('Pages purgeable')) * page) / 2 ** 20 : freemem() / 2 ** 20;
 }
 
+/** Why no new test may start now, or ''. */
+function tight(mb) {
+  if (!MAC) return mb < FREE_MB ? `${Math.round(mb)} MB of memory free, and a new test needs ${FREE_MB}` : '';
+  const free = Number(ask('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) || 0; const load = loadavg()[0];
+  if (free < MAC_FREE) return `${free}% of the memory free, and a new test needs ${MAC_FREE}%`;
+  return load > MAC_LOAD ? `load ${load.toFixed(1)}, and a new test starts at ${MAC_LOAD} or less` : '';
+}
+
 // ── The keeper: it holds the lock, and cleans up whatever happens to the run ──
 //
-// `flock <lock> node browser-tests.mjs --keeper` runs in its own session, with the run's pipe as
+// `flock <lock> node browser-tests.mjs --keeper <mark> <folder> <short|long>` (`lockf` on a Mac) runs in its own session, with the run's pipe as
 // stdin. A waiting keeper is one sleeping `flock` process. When the pipe closes (the run ended,
 // crashed, got Ctrl-C or SIGKILL), the keeper stops every process of the run, deletes its
 // folders and its database, and ends. Only then is the lock free.
@@ -159,24 +179,33 @@ async function keeper([mark, dir]) {
   process.stdout.write(left ? `left ${left}\n` : 'clean\n');
 }
 
-/** Is another run waiting for the lock? Looked at every 5 s at most. */
-let look = { at: 0, waits: false };
-function someoneWaits() {
-  if (Date.now() - look.at > 5000) look = { at: Date.now(), waits: waiters() };
-  return look.waits;
+/** Who waits for the lock: 'short' or 'long' for each, looked at every 5 s at most. The word stands at
+ *  the end of a keeper's command line, so nothing is left to clean up. A waiter that is not this runner
+ *  (`lockf <lock> npm run ...` of another agent) counts as short. */
+let look = { at: 0, who: [] };
+function waiting(mark) {
+  if (Date.now() - look.at > 5000) look = { at: Date.now(), who: waiters(mark) };
+  return look.who;
 }
-function waiters() {
-  if (!MAC) {
+function waiters(mark) {
+  if (!existsSync(LOCK)) return [];
+  let lines;
+  if (MAC) {
+    // `lockf` has the file open while it waits and while it holds; the command that it runs has not.
+    const pids = ask('/usr/sbin/lsof', ['-t', LOCK]).trim().split('\n').filter(Boolean);
+    lines = pids.length ? ask('/bin/ps', ['-o', 'command=', '-p', pids.join(',')]).split('\n').filter(Boolean) : [];
+  } else {
     const ino = statSync(LOCK).ino;
-    return readFileSync('/proc/locks', 'utf8').split('\n').some((l) => l.includes('->') && l.includes(`:${ino} `));
+    lines = readFileSync('/proc/locks', 'utf8').split('\n').filter((l) => l.includes('->') && l.includes(`:${ino} `))
+      .map((l) => { try { return readFileSync(`/proc/${/(?:READ|WRITE)\s+(\d+)/.exec(l)[1]}/cmdline`, 'utf8').split('\0').join(' ').trim(); } catch { return ''; } });
   }
-  return ask('/usr/sbin/lsof', ['-t', LOCK]).trim().split('\n').filter(Boolean).length > 1;
+  return lines.filter((l) => !l.includes(` --keeper ${mark} `)).map((l) => (/ --keeper \S+ \S+ long$/.test(l.trim()) ? 'long' : 'short'));
 }
 
-async function takeLock(mark, dir) {
+async function takeLock(mark, dir, kind) {
   if (!existsSync(LOCK)) closeSync(openSync(LOCK, 'a'));
   const cmd = MAC ? ['/usr/bin/lockf', '-k', LOCK] : ['flock', '-o', LOCK];
-  const child = spawn(cmd[0], [...cmd.slice(1), process.execPath, SELF, '--keeper', mark, dir], { detached: true, stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, NODE_OPTIONS: '' } });
+  const child = spawn(cmd[0], [...cmd.slice(1), process.execPath, SELF, '--keeper', mark, dir, kind], { detached: true, stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, NODE_OPTIONS: '' } });
   child.stdin.on('error', () => {});
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const ended = new Promise((r) => { child.on('exit', () => r(null)); child.on('error', (e) => { console.error(`e2e: no lock: ${e.message}`); r(null); }); });
@@ -256,7 +285,7 @@ class Run {
     this.dir = mkdtempSync(`/tmp/be-${this.id}-`); // short: a socket path in it may hold 104 characters
     this.siteKey = randomBytes(32).toString('hex');
     this.n = n;
-    this.nextPort = MAC ? 5210 : 4000;
+    this.nextPort = 4000;
     ({ ms: this.times = {}, tasks: this.tasks = {} } = existsSync(TIMES) ? JSON.parse(readFileSync(TIMES, 'utf8')) : {});
     this.running = new Map();
     this.tests = tests;
@@ -265,10 +294,20 @@ class Run {
     this.builds = {};
   }
 
-  async port() { const p = await freePort(this.nextPort); this.nextPort = p + 1 >= (MAC ? 5700 : 4078) ? (MAC ? 5210 : 4000) : p + 1; return p; }
+  async port() { const p = await freePort(this.nextPort); this.nextPort = p + 1 >= COMMUNITY_PORT ? 4000 : p + 1; return p; }
 
   /** How long a test takes: as it did the last time on this machine, else a guess. */
   long(t) { return this.times[t.id] ?? (t.minutes ?? 1) * 40_000; }
+
+  /** 'short' when what is left takes a few minutes, else 'long'. */
+  kind(left) { return left.reduce((sum, t) => sum + this.long(t), 0) / this.n < SHORT_MS ? 'short' : 'long'; }
+
+  /** How long this run may still hold the lock: no end while nobody waits. */
+  turn() {
+    const who = waiting(this.id);
+    if (!who.length) return Infinity;
+    return HOLD_MS[this.lock.kind === 'long' && who.includes('short') ? 0 : 1] - (Date.now() - this.lock.at);
+  }
 
   /** The processes and threads that a test needs at its peak: as the last time, else a guess. */
   need(t) { return this.tasks[t.id] ?? (t.none ? 40 : 40 + 170 * (t.chromes ?? 1)); }
@@ -284,6 +323,8 @@ class Run {
   /** A process of the run, in a group of its own that the keeper knows. */
   start(cmd, args, { cwd, env, log }) {
     const out = openSync(log, 'a');
+    // While Chad is at the Mac, all of it runs behind his apps. (`local-only.sh` does that by itself.)
+    if (this.giveWay && cmd !== this.wrap[0]) { args = [cmd, ...args]; cmd = this.giveWay; }
     const child = spawn(cmd, args, { cwd, env: { ...env, BMB_E2E_RUN: this.id }, detached: true, stdio: ['ignore', out, out] });
     closeSync(out);
     child.on('error', () => {});
@@ -344,15 +385,26 @@ class Run {
     throw new Error(`the server "${name}" did not start: ${said}`);
   }
 
-  /** The Postgres of this run: started once, also when two tests ask at the same moment. */
+  /** The Postgres of this run: started once, also when two tests ask at the same moment. The programs of
+   *  this machine when it has them (a Mac: no virtual machine for one database), else a container. */
   async startPostgres() {
+    const { default: pg } = await import('pg');
+    const at = (port) => async (db, sql) => { const c = new pg.Client({ connectionString: `postgres://postgres:test@localhost:${port}/${db}` }); c.on('error', () => {}); await c.connect(); try { await c.query(sql); } finally { await c.end(); } };
+    if (PG_BIN) {
+      const data = join(this.dir, 'pg'); const log = join(this.dir, 'pg.log'); const port = await this.port();
+      const env = { ...process.env, LC_ALL: 'C' };
+      execFileSync(join(PG_BIN, 'initdb'), ['-D', data, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--no-sync'], { stdio: 'ignore', env });
+      this.start(join(PG_BIN, 'postgres'), ['-D', data, '-p', String(port), '-c', 'listen_addresses=localhost', '-c', 'unix_socket_directories=', '-c', 'fsync=off', '-c', 'shared_buffers=32MB'], { cwd: this.dir, env, log });
+      const query = at(port);
+      for (let i = 0; i < 100; i++) { try { await query('postgres', 'select 1'); return { port, query }; } catch { await sleep(200); } }
+      throw new Error(`the Postgres of this run did not start: ${readFileSync(log, 'utf8').slice(-300)}`);
+    }
     const box = `bmb-e2e-${this.id}`;
     this.lock.say(`box ${box}`);
     const docker = (...args) => { const r = spawnSync('docker', args, { encoding: 'utf8' }); if (r.status !== 0) throw new Error(`no Postgres: ${r.stderr.trim().split('\n')[0]}`); return r.stdout; };
     docker('run', '--rm', '-d', '--name', box, '--memory', '512m', '--cpus', '1', '-e', 'POSTGRES_PASSWORD=test', '-p', '127.0.0.1::5432', 'postgres:17-alpine');
     const port = Number(/:(\d+)\s*$/.exec(docker('port', box, '5432/tcp').trim())[1]);
-    const { default: pg } = await import('pg');
-    const query = async (db, sql) => { const c = new pg.Client({ connectionString: `postgres://postgres:test@localhost:${port}/${db}` }); c.on('error', () => {}); await c.connect(); try { await c.query(sql); } finally { await c.end(); } };
+    const query = at(port);
     // The image starts the server twice: the first one, for its set-up, answers no TCP.
     for (let i = 0; i < 100; i++) { try { await query('postgres', 'select 1'); return { port, query }; } catch { await sleep(300); } }
     throw new Error('the Postgres of this run did not start');
@@ -394,6 +446,7 @@ class Run {
         ...(port ? { APP_URL: url, BMB_APP: url, E2E_APP: url } : {}),
         ...(db ? { COMMUNITY_DB_URL: db } : {}),
         ...(own ? { SERVER_LOG: own.log } : {}),
+        ...(PG_BIN ? { PG_BIN } : {}),
         ...(await this.values(t.env ?? {}, extra, cwd)),
       };
       for (const k of ['AUDIO_PORT', 'MEDIA_PORT', 'HOST_PORT', 'E2E_PORT', 'BUDDY_PORT']) { env[k] = String(await this.port()); if (k === 'E2E_PORT') await this.port(); }
@@ -425,39 +478,37 @@ class Run {
    */
   async pool(queue, n, onEnd, toBuild = [], snap = null) {
     const busy = new Set(); let building = 0; let broken = null; const lanes = new Set(); const slots = Array.from({ length: n }, () => new Map());
-    const free = slots.map((_, i) => i); let low = 0; let yielded = false; let started = 0;
+    const free = slots.map((_, i) => i); let yielded = false; let started = 0; let still = 0; let said = 0;
     while (queue.length || busy.size) {
       if (this.stopped || broken) break;
-      yielded ||= Date.now() - this.lock.at > HOLD_MS && queue.length > 0 && someoneWaits();
+      yielded ||= queue.length > 0 && this.turn() < 0;
       if (yielded && !busy.size) break;
       this.roomFor(null);
       const mb = freeMb(); this.peak = Math.max(this.peak, this.startMb - mb);
       let cap = n;
       if (MAC) { const now = atOnce(machine()); if (now.n === 0) { this.stopped = now.why; continue; } cap = Math.min(n, now.n); }
-      if (!yielded && toBuild.length && !building && mb >= 2 * FREE_MB) {
-        const name = toBuild.shift(); building = n >= 3 ? 2 : 1;
+      if (busy.size) still = 0; else still ||= Date.now();
+      // One start every 2 s: at its start a Chrome takes the most, and then its need is counted.
+      const may = !yielded && (toBuild.length > 0 || queue.length > 0) && Date.now() - started >= 2000;
+      const no = may ? tight(mb) : '';
+      if (no && Date.now() - said > 5 * MIN) { console.log(`e2e: no new test now: ${no}`); said = Date.now(); }
+      if (still && Date.now() - still > STUCK_MS) { this.stopped = `no room for a test for ${STUCK_MS / MIN} minutes: ${no || 'not enough memory, processes or threads'}`; continue; }
+      if (may && !no && toBuild.length && !building && mb >= 2 * FREE_MB) {
+        const name = toBuild.shift(); building = n >= 3 ? 2 : 1; started = Date.now();
         const job = this.build(name, snap).catch((e) => { broken = e; }).then(() => { busy.delete(job); building = 0; });
         busy.add(job);
         continue;
       }
-      // One start every 2 s: at its start a Chrome takes the most, and then its need is counted.
-      if (!yielded && free.length && queue.length && Date.now() - started >= 2000 && busy.size - (building ? 1 : 0) + building < cap) {
-        if (mb < FREE_MB) {
-          if (!low) console.log(`e2e: ${Math.round(mb)} MB free: no new test until there are ${FREE_MB}`);
-          low ||= Date.now();
-          if (!busy.size && Date.now() - low > 10 * MIN) { this.stopped = `less than ${FREE_MB} MB of memory was free for 10 minutes`; continue; }
-        } else {
-          low = 0;
-          // While another run waits, nothing starts that would end long after its turn.
-          const room = someoneWaits() ? HOLD_MS + MIN - (Date.now() - this.lock.at) : Infinity;
-          const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (!busy.size || (this.long(t) <= room && this.roomFor(t))));
-          if (i >= 0) {
-            const [t] = queue.splice(i, 1); const slot = free.shift(); if (t.lane) lanes.add(t.lane);
-            started = Date.now();
-            const job = this.test(t, slot, slots[slot]).then((r) => { busy.delete(job); free.unshift(slot); lanes.delete(t.lane); onEnd(t, r); });
-            busy.add(job);
-            continue;
-          }
+      if (may && !no && free.length && queue.length && busy.size - (building ? 1 : 0) + building < cap) {
+        // While another run waits, nothing starts that would end long after its turn.
+        const room = this.turn() + MIN;
+        const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (!busy.size || (this.long(t) <= room && this.roomFor(t))));
+        if (i >= 0) {
+          const [t] = queue.splice(i, 1); const slot = free.shift(); if (t.lane) lanes.add(t.lane);
+          started = Date.now();
+          const job = this.test(t, slot, slots[slot]).then((r) => { busy.delete(job); free.unshift(slot); lanes.delete(t.lane); onEnd(t, r); });
+          busy.add(job);
+          continue;
         }
       }
       await Promise.race([...busy, sleep(1000)]);
@@ -470,7 +521,7 @@ class Run {
   async all(snap) {
     mkdirSync(join(WORK, 'logs'), { recursive: true }); mkdirSync(dirname(TIMES), { recursive: true });
     let queue = [...this.tests].sort((a, b) => this.long(b) - this.long(a)); let again = []; let alone = false; let done = 0;
-    const t0 = Date.now(); let waited = 0;
+    const t0 = Date.now(); let waited = 0; let back = 0;
     const onEnd = (t, r) => {
       this.times[t.id] = r.ok || !this.times[t.id] ? r.ms : this.times[t.id];
       if (t.tasks) this.tasks[t.id] = Math.max(t.tasks, r.ok ? 0 : this.tasks[t.id] ?? 0);
@@ -482,7 +533,13 @@ class Run {
     };
     const profiles = [...new Set(this.tests.map((t) => t.profile))];
     while (queue.length || again.length) {
-      this.lock = await takeLock(this.id, this.dir); waited += this.lock.waited;
+      const kind = this.kind([...queue, ...again]);
+      this.lock = await takeLock(this.id, this.dir, kind); waited += this.lock.waited; this.lock.kind = kind; look.at = 0;
+      if (kind === 'long' && back < BACK_MS && waiting(this.id).includes('short')) {
+        console.log('e2e: a short run waits: it goes first');
+        await this.lock.release(); await sleep(3000); waited += 3000; back += this.lock.waited + 3000;
+        continue;
+      }
       mkdirSync(this.dir, { recursive: true }); this.pg = null;
       try {
         this.startMb = freeMb();
@@ -520,10 +577,12 @@ const has = (cmd) => (process.env.PATH ?? '').split(delimiter).some((d) => exist
 const HAVE = {
   ffmpeg: () => (has('ffmpeg') ? '' : 'needs ffmpeg, which is not on this machine'),
   pi: () => (existsSync(join(ROOT, '.env.local')) || process.env.PODCAST_INDEX_KEY ? '' : 'needs a Podcast Index key (.env.local), and this machine has none'),
-  pgbin: () => (process.env.PG_BIN ? '' : 'needs the programs of Postgres 17: set PG_BIN to their folder'),
+  pgbin: () => (PG_BIN ? '' : 'needs the programs of Postgres 17: set PG_BIN to their folder'),
 };
+/** The programs of Postgres 17: `PG_BIN`, or where Homebrew and Debian put them. */
+const PG_BIN = [process.env.PG_BIN, '/opt/homebrew/opt/postgresql@17/bin', '/usr/lib/postgresql/17/bin'].find((d) => d && existsSync(join(d, 'initdb'))) ?? '';
 let docker;
-const noDocker = () => (docker ??= spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 15_000 }).status === 0 ? '' : 'needs a Postgres, and Docker does not run here');
+const noPostgres = () => (docker ??= PG_BIN ? '' : spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 15_000 }).status === 0 ? '' : 'needs a Postgres, and Docker does not run here');
 
 /** The tests with all that the map says, and the ones that cannot run here with the reason. */
 export function plan(names, scripts, here = true) {
@@ -531,7 +590,7 @@ export function plan(names, scripts, here = true) {
   for (const name of names) {
     const m = TESTS[name] ?? {};
     const profile = m.profile ?? 'plain';
-    const why = NOT_TESTS[name] ? `no test: ${NOT_TESTS[name]}` : CANNOT[name] ?? (here ? [...(m.needs ?? []).map((n) => HAVE[n]()), m.db ? noDocker() : ''].find(Boolean) : '');
+    const why = NOT_TESTS[name] ? `no test: ${NOT_TESTS[name]}` : CANNOT[name] ?? (here ? [...(m.needs ?? []).map((n) => HAVE[n]()), m.db ? noPostgres() : ''].find(Boolean) : '');
     if (why) { skipped.push({ name, why }); continue; }
     // One port for the community feeds, and one `next dev` per copy.
     const lane = m.feed ? 'feed' : PROFILES[profile].dev && !m.none ? profile : undefined;
@@ -593,6 +652,7 @@ async function main(argv) {
   const kit = join(homedir(), 'Vibe', 'vibe-kit', 'test-net');
   run.chrome = !process.env.CHROME_PATH && existsSync(join(kit, 'test-chrome')) ? { CHROME_PATH: join(kit, 'test-chrome') } : {};
   run.wrap = existsSync(join(kit, 'local-only.sh')) ? [join(kit, 'local-only.sh'), '--test'] : [];
+  run.giveWay = MAC && existsSync(join(kit, 'give-way.sh')) ? join(kit, 'give-way.sh') : '';
   // Ctrl-C and a kill: the pipe to the keeper closes with this process, and the keeper cleans up.
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { console.log(`\ne2e: stopped (${s}); the clean-up runs now`); process.exit(130); });
   try { await run.all(snap); } catch (e) { console.error(`e2e: ${e.message}`); run.stopped ??= e.message; run.left ??= []; }
