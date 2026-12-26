@@ -583,6 +583,9 @@ const NOW = { created_at: Date.UTC(2026, 10, 24) / 1000 };
 pinned('…or with a podcastindex.org address, which our site does not write in a note of now', [r('04e3f78a', NOW), r('50b77b4e', NOW)], []);
 pinned(`…or ${ECHO_WINDOW_SEC + 1} s apart`, [r('04e3f78a', at('50b77b4e', ECHO_WINDOW_SEC + 1)), BOOSTR], []);
 pinned('…and OnlyBoosts’ with more words', [r('16fda62a', said('16fda62a', '👤 From Testr\n', `👤 From Testr\nMore words ${EVIL}\n`)), r('8d2543e6')], []);
+pinned('…or with a word in the picture’s file name', [r('16fda62a', said('16fda62a', 'note-banner-boost-2026-12.png', 'more-words.example')), r('8d2543e6')], []);
+pinned('…or with a word before its end', [r('16fda62a', said('16fda62a', 'boost-2026-12.png', 'boost-2026-12-more-words.png')), r('8d2543e6')], []);
+pinned('…but the picture of another month is the site’s own', [r('16fda62a', said('16fda62a', 'boost-2026-12.png', 'boost-2027-01.png')), r('8d2543e6')], [r('8d2543e6')], MUST_WORK);
 pinned('…or with a name that the bot does not have', [r('16fda62a', said('16fda62a', 'From Testr', 'From example.com')), r('8d2543e6')], []);
 // The banner's picture and text are free, so the card that took a bot's place does not draw it.
 {
