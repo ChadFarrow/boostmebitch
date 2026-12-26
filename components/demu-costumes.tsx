@@ -8,8 +8,8 @@ import { EMU_BAND, EMU_HEAD, EmuShapes } from './icons';
  * drawing from drafts on 2026-11-19: THANKSGIVING is tail feathers and a
  * pilgrim hat, with no wattle ("Remove the turkey beard from b and just leave
  * the feathers and hat"); CHRISTMAS is a Santa hat ("That also works for Xmas
- * for a Santa hat"); the other nine are the draft he picked on the picker page,
- * shape for shape.
+ * for a Santa hat"); BITCOIN is the miner, his "2" of four drafts (2026-12-26);
+ * the other nine are the draft he picked on the picker page, shape for shape.
  * Design: docs/superpowers/specs/2026-11-19-demu-holiday-year-design.md, and
  * the drawing rules in 2026-11-19-demu-holiday-hats-design.md.
  *
@@ -150,6 +150,40 @@ const newyear: Costume = {
         <path d={PARTY_CONE} />
         <circle cx="13.6" cy="-5.6" r="1.3" />
       </g>
+    </Gap>
+  ),
+};
+
+/** 3 January, the first Bitcoin block: a miner's helmet with a lamp, and a pickaxe under the beak. */
+const HELMET_DOME = 'M8.5 5.2C8.4-.4 10.4-3 13.8-3S19.2-.4 19.1 5.2Z';
+const PICKAXE = 'M15.6 17.6C16.9 14.4 19.4 13 21 13.4 22.8 13.9 24.1 16.2 24.2 19 23 16.8 21.7 15.8 20.3 15.6 18.9 15.4 17.3 16 15.6 17.6Z';
+const bitcoin: Costume = {
+  front: (
+    <>
+      <g transform={TILT}>
+        <path d={HELMET_DOME} fill="#f7931a" {...EDGE} />
+        <rect x="7.2" y="4.4" width="14.2" height="1.8" rx="0.9" fill="#c96f0c" {...EDGE} />
+        {/* The Bitcoin sign: a B of strokes, with two ticks above and below. */}
+        <path
+          transform="translate(12.6 .9) scale(1.75)"
+          d="M-.75-.98H.12a.48.48 0 0 1 0 .97H-.45M.12 0H.22a.49.49 0 0 1 0 .98H-.75M-.45-.98V.98M-.2-1.42V-.98M.22-1.42V-.98M-.2.98V1.42M.22.98V1.42"
+          fill="none" stroke="#ffffff" strokeWidth="0.42" strokeLinejoin="round"
+        />
+        <circle cx="18.6" cy="1.6" r="1.75" fill="#fff6c9" stroke="#4a4f59" strokeWidth="0.7" />
+        <path d="M21.6.2 24.2-1M22 1.8H24.8M21.6 3.3 24 4.5" stroke="#ffd166" strokeWidth="0.7" strokeLinecap="round" />
+      </g>
+      <path d="M18.4 24.6 20 15.4" stroke="#a4672f" strokeWidth="1.25" strokeLinecap="round" />
+      <path d={PICKAXE} fill="#b8bec9" {...EDGE} />
+    </>
+  ),
+  gap: (
+    <Gap>
+      <g transform={TILT}>
+        <path d={HELMET_DOME} />
+        <rect x="7.2" y="4.4" width="14.2" height="1.8" rx="0.9" />
+        <circle cx="18.6" cy="1.6" r="1.9" />
+      </g>
+      <path d={PICKAXE} />
     </Gap>
   ),
 };
@@ -350,5 +384,5 @@ const christmas: Costume = {
 };
 
 const COSTUMES: Record<DemuHoliday, Costume> = {
-  newyear, valentines, stpatricks, easter, pizzaday, july4, summer, podcastday, halloween, thanksgiving, christmas,
+  newyear, bitcoin, valentines, stpatricks, easter, pizzaday, july4, summer, podcastday, halloween, thanksgiving, christmas,
 };
