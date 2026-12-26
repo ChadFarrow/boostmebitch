@@ -34,7 +34,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 
 **`resolvePublishRelays(identity)`** (`lib/nostr/relays.ts`) is the single source of truth for publish targets: `bmb:relays` override, else NIP-65 write relays **unioned with `DEFAULT_RELAYS`**, capped at 20. The union (not write-relays-*instead-of*) is deliberate — a user whose write relays are all dead/AUTH-gated was getting "published to 0/N relays" on a boost that paid. A manual override is used as-is.
 
-**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1), and the Up Next queue (32334, and 8334 later; "The queue on your other devices"), and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for the queue, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
+**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1), and the Up Next queue (32334, and it is read for the add notes 8334 too; "The queue on your other devices"), and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for the queue, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
 
 - **Never put it in `DEFAULT_RELAYS`.** Its policy (ReedBTC/onlyboosts, `relay/policy/policy.py`) refuses ordinary notes, reposts, clips, playlists and our zap receipts, and it would take a reply to a podcast note and keep it as a boost. Favorites (10333) do not go there either, until Reed has looked at the new format.
 - **It gets the note FIRST, and every other relay after it** (Chad, 2026-12-21: "can we send it to that relay first and then the others are sent after"; `sendBoostNote`, boost-relay.ts). "After" is: it took the note, refused it, could not be reached, or `BOOST_FIRST_WAIT_MS` (500 ms) went by. So it can delay the others and never stop them. Boost notes only: no other event has an order.
@@ -2599,7 +2599,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
-| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
+| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 32334 `boostmebitch`, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
@@ -2860,8 +2860,45 @@ does not hold the list after a second send refuses too (`keepsNothing`). When al
 start of the app forgets it (`forgetNoes`). Reed's relay starts as
 one that refuses. The listener sees no error while another relay takes the list.
 
-**Not built yet:** add notes from another app (kind 8334). `plan` takes only an older form of
-them, with no address of their queue. The `taken` tags of the list are kept and carried.
+#### Add notes from another app (kind 8334)
+
+One press of "+ Queue" in another app of the same person is one small private event, for example on
+onlyboosts.social. It asks this queue for one episode, at the bottom or **right behind what plays**. This
+app reads the notes and never writes one. Rules: the spec, "In the queue app". All in
+`lib/queue-sync.ts` (`candidates`, `apply`, `notesToOpen`), so the vectors run on them.
+
+- **They come by the subscription, 30 days of them at each opening**, and SYNC QUEUE reads them once at the
+  press. No read of them needs trust: one that is missed comes later. So a relay that refuses the kind is
+  asked too.
+- **An entry and its `taken` tag are one event.** The tag is what keeps an episode away that was played or
+  deleted after the press. A new press for the same episode is a new note, and brings it back.
+- **The signer opens each note once** (`bmb:queue_notes`), only one that this list did not take, and only one
+  that has the form of a NIP-44 text. **Only the newest 300, the number that the device remembers**: it asked
+  for the others again each second (found in review, 2026-12-26). With nobody at the screen 60 in an hour,
+  with a press ten.
+- One that does not open comes after the newer ones, and is asked again after 5 minutes, after three times
+  once a day. A press asks each time, and a signer that is not there (no answer to a ping) does not count.
+  **It is no strike and stops nothing**: else one broken note would turn the sync off. The signer's silence
+  counts at the list itself. Up Next says that something is not read yet, as long as that is so: a "Done"
+  after the third no would hide a lost episode.
+- **Only the text of an add note for this queue stays on the device** (`noteText`). The wallet backups are
+  encrypted to the same key and their ciphertext is public, so an app that may sign for the person could put
+  one into a note, and the seed words came to rest in `localStorage`. The text of a list that does not parse
+  is not kept either (`bmb:queue_mark`).
+- **A random 1 to 5 seconds before the cycle**, so a second open device finds the note taken. An add costs
+  one request to open it and two for the list, and one or two on each other device. When two take it at one
+  moment, the relay keeps one list and the entry is there once.
+- **"next" goes behind the first entry when that one is in this device's player**, playing or paused, else to
+  the top. A start is a line in the log for that reason, also when the row is the first already
+  (`Change.still`): a "next" pressed before the start of the next episode lands behind it. Such a line is no
+  change that waits: the page does not count it, and it starts no cycle.
+- **A deletion from before the press does nothing once another device took the note** (`isOutdone`, vector 65).
+  A phone that comes back online has the list before it has the note. So such a deletion waits, and its row
+  stays, until the note is read or no relay has it (`removalsInDoubt`). Without that, the old deletion went
+  out first and the episode was lost (`e2e:queuesync`, `notes2`).
+- A full queue (50) takes no more: the note waits, Up Next says how many, and a deletion lets it in (with a
+  signer that asks each time, the next press).
+- The row says "Added from" and the name that the other app gave itself: text, at most 40 characters.
 
 ## Site Nostr identity (boost notes for signed-out users)
 

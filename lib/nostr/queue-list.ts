@@ -12,18 +12,21 @@
 // Two ways to ask the signer. `quiet`: nobody is at the screen, only with a signer that
 // `testQueueSigner` saw answer by itself (quiet-signer.ts). `person`: a press on SYNC QUEUE or
 // REMOVE FROM NOSTR, for Amber and every signer that asks each time.
+//
+// An add note, kind 8334, is one press of "+ Queue" in ANOTHER app of the same person. This app
+// reads them and never writes one.
 
 import { FEED_QUERY_MAX_WAIT_MS, withPool } from './pool';
 import { askSignerOnce } from './bunker';
 import { BOOST_NOTE_RELAY } from './boost-relay';
 import { encryptForOwner, publishSignedEvent, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
 import { answeredOn, askQuietly, quietMs, signerKind, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
-import { newestPerRelay } from './event-queries';
+import { collectEventsDetailed, newestPerRelay } from './event-queries';
 import { resolvePublishRelays, sanitizeRelays } from './relays';
 import { decryptWithTimeout, requireNip44 } from './signer';
 import { storage } from '../storage';
 import { IS_ALPHA } from '../beta';
-import { LIST_D, LIST_KIND, gather, isOwnQueue, mayPublish, newest, notNow, relayWord, type Plan, type RelayWord } from '../queue-sync';
+import { LIST_D, LIST_KIND, NOTE_KIND, gather, isOwnQueue, mayPublish, newest, notNow, relayWord, type Plan, type RelayWord } from '../queue-sync';
 import type { NostrIdentity } from './auth';
 import type { Event } from 'nostr-tools';
 
@@ -117,17 +120,35 @@ export async function readQueueList(identity: NostrIdentity): Promise<QueueLook 
   return { event, behind, answered, beside };
 }
 
-/** Tells of each newer list while the app is on screen. Returns its stop. */
-export function watchQueueList(identity: NostrIdentity, onEvent: (e: Event) => void): () => void {
+/** The add notes of 30 days: one press of "+ Queue" in another app each. No read of them needs
+ *  trust, one that is missed now comes later, so relays that refuse the kind are asked too. */
+const notesOf = (pubkey: string, between?: { since: number; until: number }) =>
+  ({ kinds: [NOTE_KIND], authors: [pubkey], since: Math.floor(Date.now() / 1000) - 30 * 86_400, limit: 500, ...between });
+const isMyNote = (e: Event, pubkey: string) => e.kind === NOTE_KIND && e.pubkey === pubkey;
+
+/** For a press on SYNC QUEUE, which holds no subscription, and for a deletion in doubt: that one
+ *  asks `between` two dates only, because a relay can cut a long answer. `complete`: a note of
+ *  those dates that is not here is on no relay. Null when no relay answered. */
+export async function readQueueNotes(identity: NostrIdentity, between?: { since: number; until: number }): Promise<{ events: Event[]; complete: boolean } | null> {
+  const { pubkey } = identity;
+  const got = await collectEventsDetailed(queueRelays(identity), notesOf(pubkey, between), 4_000, { pubkey, kinds: [NOTE_KIND] }).catch(() => null);
+  return got?.answered ? got : null;
+}
+
+/** Tells of each newer list, and of each add note, also those that are there already, while the
+ *  app is on screen. Returns its stop. */
+export function watchQueueList(identity: NostrIdentity, onEvent: (e: Event) => void, onNote: (e: Event) => void): () => void {
   let closed = false;
-  let sub: { close: () => void } | null = null;
+  let subs: { close: () => void }[] = [];
   void withPool([], async (pool) => {
     if (closed) return;
-    sub = pool.subscribeMany(queueRelays(identity), filterFor(identity.pubkey), {
-      onevent: (e: Event) => { if (!closed && isOwnQueue(e, identity.pubkey)) onEvent(e); },
-    });
+    const relays = queueRelays(identity);
+    subs = [
+      pool.subscribeMany(relays, filterFor(identity.pubkey), { onevent: (e: Event) => { if (!closed && isOwnQueue(e, identity.pubkey)) onEvent(e); } }),
+      pool.subscribeMany(relays, notesOf(identity.pubkey), { onevent: (e: Event) => { if (!closed && isMyNote(e, identity.pubkey)) onNote(e); } }),
+    ];
   }).catch(() => { /* the next return to the app opens it again */ });
-  return () => { closed = true; try { sub?.close(); } catch { /* closed already */ } };
+  return () => { closed = true; for (const s of subs) try { s.close(); } catch { /* closed already */ } };
 }
 
 /** The plaintext of `event`. Quiet: throws `SignerQuietError`. */
@@ -135,6 +156,19 @@ export async function openQueueList({ npub, pubkey }: NostrIdentity, event: Even
   if (!event.content) return '';
   if (person) return decryptWithTimeout(pubkey, event.content, 'user-initiated', { bunkerApproval: true, amberTrip: true });
   const text = await askQuietly(() => decryptWithTimeout(pubkey, event.content, 'unattended'));
+  if (queueSyncOn(npub)) answeredOn(storage.queueSync, npub);
+  return text;
+}
+
+/** Could this open at all? What is no NIP-44 text is not worth a request: a signer that must say
+ *  no to it would look like one that does not answer. */
+const isSealed = (content: string) => content.length >= 132 && content.length <= 87_472 && /^A[A-Za-z0-9+/]+=*$/.test(content);
+
+/** What an add note says, or '' for one that nobody can open. Quiet: throws `SignerQuietError`. */
+export async function openQueueNote({ npub, pubkey }: NostrIdentity, note: Event, person: boolean): Promise<string> {
+  if (!isSealed(note.content)) return '';
+  if (person) return decryptWithTimeout(pubkey, note.content, 'user-initiated', { bunkerApproval: true, amberTrip: true });
+  const text = await askQuietly(() => decryptWithTimeout(pubkey, note.content, 'unattended'));
   if (queueSyncOn(npub)) answeredOn(storage.queueSync, npub);
   return text;
 }

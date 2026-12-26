@@ -714,6 +714,8 @@ export interface NewEpisodeMarks {
 export interface QueueItem {
   episode: Episode;
   podcast: Podcast;
+  /** The app that the person added it from, by an add note ("Sync my queue"). Text to show. */
+  via?: string;
 }
 
 /**
