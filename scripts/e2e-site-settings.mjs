@@ -572,11 +572,7 @@ async function world(section) {
   const from = Date.now();
   const late = new Promise((_, no) => { setTimeout(() => no(new Error(`${section} took more than 170 s`)), 170_000).unref(); });
   try { await Promise.race([sections[section](), late]); } catch (e) { t.ok(`${section} ran to its end`, false, e.stack?.slice(0, 600)); }
-  // React #418 (hydration) on a first load with an empty cache is an old fault of the app: about one
-  // load in ten, on a build of ui-batch without this feature too (PR #1062). Said, and not counted.
-  const errors = [...phone.errors, ...mac.errors]; const old = errors.filter((e) => /React error #418/.test(e));
-  if (old.length) lines.push(`  known  React error #418 on ${old.length} load(s), as without this feature`);
-  t.equal('no other error in a page', errors.filter((e) => !old.includes(e)), []);
+  t.equal('no error in a page', [...phone.errors, ...mac.errors], []);
   for (const d of [phone, mac]) t.ok(`${d.name}: nothing but kind 30078 was signed`, !d.s || d.s.kinds.every((k) => k === 30078 || (section === 'queue' && k === LIST)), d.s?.kinds.join());
   relay.kill();
   await Promise.all([phone.shut(), mac.shut()].map((p) => p?.catch?.(() => {})));

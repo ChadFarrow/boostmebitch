@@ -154,9 +154,6 @@ async function run(size, signedIn) {
     'bmb:relays': JSON.stringify([LIVE]),
     ...(signedIn ? { 'bmb:npub': nip19.npubEncode(friend.pk), 'bmb:signer': 'nip07', [`bmb:fav_privacy:${nip19.npubEncode(friend.pk)}`]: 'off' } : {}),
   })})) localStorage.setItem(k, v); return 1; })()`);
-  // /privacy is only the place where the storage is set. On the phone it gives React's
-  // hydration error #418, on the build before this test too; it is not a page under test.
-  errors.length = 0;
 
   lines.push(`\n--- 1. The show page (${size}, signed ${signedIn ? 'in' : 'out'}) ---`);
   // A receipt is no kind:1, so the form that opens a thread, and what stands under it, is part 3.
