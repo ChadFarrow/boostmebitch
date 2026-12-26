@@ -2098,6 +2098,24 @@ export function paintedNewEpisodeKeys(
   return (record.rows ?? []).map(epKey).filter((k) => !gone.has(k));
 }
 
+/** `rows` with the one at `from` at `to`; the others keep their order. */
+export function moveRow<T>(rows: readonly T[], from: number, to: number): T[] {
+  const out = rows.slice();
+  out.splice(to, 0, ...out.splice(from, 1));
+  return out;
+}
+
+/**
+ * Where the button "Play next" / "Move to top" of Up Next puts the row at `index`: directly
+ * under the item of the queue that is in the player (`currentAt`, playing or paused), or at the
+ * top when that is not one of them (-1). Null when the row is there already, or is that item.
+ */
+export function queueNextPlace(index: number, currentAt: number): number | null {
+  if (index < 0 || index === currentAt) return null;
+  const to = index < currentAt ? currentAt : currentAt + 1;
+  return to === index ? null : to;
+}
+
 /**
  * The same walk, over a list whose rows are not episodes themselves.
  *

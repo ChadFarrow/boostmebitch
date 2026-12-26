@@ -103,7 +103,7 @@ import {
   epKey,
   LISTEN_QUEUE_CAP,
   listenStep,
-  nextPlayableIndexBy,
+  nextPlayableIndexBy, moveRow, queueNextPlace,
   PLAY_HISTORY_CAP,
   playsAsTracks,
   queueShowFor,
@@ -250,6 +250,20 @@ section('queuePlace: an item of Up Next is the pair of its show and its episode'
   const src = readFileSync(new URL('../lib/storage.ts', import.meta.url), 'utf8');
   const body = src.slice(src.indexOf('\n  listenQueue: {'), src.indexOf('\n  playHistory: {'));
   compare('storage never cuts the queue', [body.length > 500, /\.slice\(|LISTEN_QUEUE_CAP/.test(body)], [true, false]);
+}
+
+// ---------------------------------------------------------------------------
+section('queueNextPlace: "Play next" is under the item in the player, "Move to top" at the top (#1064)');
+// ---------------------------------------------------------------------------
+{
+  /** The rows after the press on `k`, with `playing` in the player. */
+  const press = (rows, k, playing) => { const i = rows.indexOf(k); const to = queueNextPlace(i, rows.indexOf(playing)); return to === null ? null : moveRow(rows, i, to).join(''); };
+  const Q = ['a', 'b', 'c', 'd'];
+  compare('the last one, while the first plays', press(Q, 'd', 'a'), 'adbc');
+  compare('nothing of the queue plays: the top', press(Q, 'd', 'x'), 'dabc');
+  compare('the item in the player is in the middle: from below, and from above', [press(Q, 'd', 'b'), press(Q, 'a', 'b'), press(Q, 'a', 'c')], ['abdc', 'bacd', 'bcad']);
+  compare('there already, the item itself, the top one with nothing playing: off', [press(Q, 'b', 'a'), press(Q, 'a', 'a'), press(Q, 'a', 'x'), queueNextPlace(-1, 0)], [null, null, null, null]);
+  compare('moveRow changes no list it was given', [moveRow(Q, 2, 0).join(''), Q.join('')], ['cabd', 'abcd']);
 }
 
 // ---------------------------------------------------------------------------
