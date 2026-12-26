@@ -72,19 +72,22 @@ playlists on) and `alpha`. `scripts/browser-tests-map.mjs` holds what the runner
 build, a database, a server value, a time limit. **A new test needs a line there only when it
 asks for more than the plain build and `APP_URL`.** The servers are fenced as in `e2e:server`.
 
-**How many at a time, and where.** Decided once, at the start of a run, by `atOnce()`:
+**How many at a time, and where.** `atOnce()` decides it once, at the start of a run. During the run
+the number only falls (Chad comes back to the Mac), it never grows.
 
 | Machine | At a time |
 | --- | --- |
+| The Mac mini, no key and no mouse for 60 minutes, on any day | @@M@@ |
+| The Mac mini, while Chad is there | 2, behind his apps (the kit's `give-way.sh`) |
+| The Mac mini, Wednesday 16:00 to Thursday 01:00 (New York) | none, and it says why |
+| The laptop's closed-off space (6 threads, 15 GB) | 3 |
 | The Ubuntu sandbox (3 CPUs, 9 GB) | 1 |
-| The laptop's closed-off space (6 threads, 15 GB) | @@N@@ |
-| The Mac mini, away hours and nobody at it for 10 minutes | 3 (not measured yet) |
-| The Mac mini, else | 1 |
-| The Mac mini, Wednesday 16:00 to Thursday 01:00 | none, and it says why |
 
-Away hours are Monday to Thursday 06:00 to 16:00, and each night 22:00 to 04:00, America/New_York.
-Run the full set on the Mac in the away hours, else on the laptop or the Ubuntu sandbox. No new
-test starts with less than 1.5 GB of free memory, or without room for its processes and threads.
+**Run on the Mac first**, and on the laptop or in the sandbox when the Mac runs none (Chad, 2026-12-26).
+A new test starts on the Mac with 30% of the memory free and load 10 or less, one start at a time. Above
+load 10 it still starts when 30% of the processor was free for the last 10 seconds and Chad is away: one
+spike put the load at 71 with 65 to 71% of the processor free, and it stayed above 10 for minutes. On Linux
+a new test needs 1.5 GB of free memory and room for its processes and threads.
 
 **A test space limits the processes and threads of its user** (1,650 on the laptop), and each Chrome
 takes about 170. At that limit Chrome does not fail: it opens, offers a tab, and the tab never
@@ -94,11 +97,14 @@ and starts the browser again, and prints `no more processes or threads` when the
 cause. The runner measures what each test takes and keeps that room free. **Do not start a second
 set of browser tests beside a run, also not a small one.**
 
-**One run per machine.** A run holds `~/.sandbox-heavy.lock`. A second one waits as one sleeping
-process. While another run waits, this one gives the lock away after 10 minutes and queues again;
-its finished tests stay finished. A small process beside the run holds the lock, and when the run
-ends in any way (also by `kill -9`) it stops every Chrome, server and database of the run, deletes
-their folders, and only then lets the lock go.
+**One run per machine, and nobody waits long.** A run holds the machine's lock:
+`/private/tmp/mac-full-suite.lock` on the Mac (the lock of the other repos' heavy tests too),
+`~/.sandbox-heavy.lock` on Linux. A second run waits as one sleeping process. **A run with less than 10
+minutes of work goes before a long one:** the long run stops starting tests after 2 minutes, a test
+that still runs 2 minutes later is put back (once per test), and then the short run has the lock. Two
+long or two short runs take turns of 10 minutes. Finished tests stay finished. A small process beside
+the run holds the lock, and when the run ends in any way (also by `kill -9`) it stops every Chrome,
+server and database of the run, deletes their folders, and only then lets the lock go.
 
 @@RESULTS@@
 

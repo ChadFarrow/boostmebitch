@@ -314,7 +314,7 @@ class Run {
     this.tests = tests;
     this.results = [];
     this.peak = 0;
-    this.held = { load: 0, memory: 0 }; // how long a free place stayed empty for it
+    this.empty = { load: 0, memory: 0 }; // how long a free place stayed empty for it
     this.builds = {};
   }
 
@@ -518,7 +518,7 @@ class Run {
       const may = !yielded && (toBuild.length > 0 || queue.length > 0) && Date.now() - started >= 2000;
       const no = may ? tight(mb, started) : '';
       const reason = /^load/.test(no) ? 'load' : no ? 'memory' : ''; const gone = Date.now() - was;
-      was = Date.now(); if (reason && busy.size - (building ? 1 : 0) + building < cap) this.held[reason] += gone;
+      was = Date.now(); if (reason && busy.size - (building ? 1 : 0) + building < cap) this.empty[reason] += gone;
       if (no && Date.now() - said > 5 * MIN) { console.log(`e2e: no new test now: ${no}`); said = Date.now(); }
       if (still && Date.now() - still > STUCK_MS) { this.stopped = `no room for a test for ${STUCK_MS / MIN} minutes: ${no || 'not enough memory, processes or threads'}`; continue; }
       if (may && !no && toBuild.length && !building && mb >= 2 * FREE_MB) {
@@ -719,7 +719,7 @@ function report(run, skipped, blind) {
   const by = (s) => run.results.filter((r) => r.state === s);
   const red = by('red'); const flaky = by('flaky'); const count = countTests(run);
   const done = new Set(run.results.map((r) => r.id)); const left = run.tests.filter((t) => !done.has(t.id));
-  console.log(`\npassed ${count('pass').length}   red ${count('red').length}   red, then green alone ${count('flaky').length}   skipped ${skipped.length}   not run ${new Set(left.map((t) => t.name)).size}   ${((run.ms ?? 0) / MIN).toFixed(1)} min${run.waited > 1000 ? ` (and ${(run.waited / MIN).toFixed(1)} min waiting for the lock)` : ''}   ${run.n} at a time   up to ${Math.round(run.peak)} MB of memory   a place stood empty ${secs(run.held.load)} for the load and ${secs(run.held.memory)} for the memory${Number.isFinite(run.leastTasks) ? `, ${run.leastTasks} processes and threads left at the worst moment` : ''}`);
+  console.log(`\npassed ${count('pass').length}   red ${count('red').length}   red, then green alone ${count('flaky').length}   skipped ${skipped.length}   not run ${new Set(left.map((t) => t.name)).size}   ${((run.ms ?? 0) / MIN).toFixed(1)} min${run.waited > 1000 ? ` (and ${(run.waited / MIN).toFixed(1)} min waiting for the lock)` : ''}   ${run.n} at a time   up to ${Math.round(run.peak)} MB of memory   a place stood empty ${secs(run.empty.load)} for the load and ${secs(run.empty.memory)} for the memory${Number.isFinite(run.leastTasks) ? `, ${run.leastTasks} processes and threads left at the worst moment` : ''}`);
   const slow = [...run.results].sort((a, b) => b.ms - a.ms).slice(0, 10);
   if (run.results.length > 10) console.log(`slowest: ${slow.map((r) => `${r.id} ${secs(r.ms)}`).join(', ')}`);
   for (const s of skipped) console.log(`SKIPPED ${s.name}: ${s.why}`);
