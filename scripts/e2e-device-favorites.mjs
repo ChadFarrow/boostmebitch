@@ -327,7 +327,7 @@ await open('/playlists', {
 await rowsReady('E2E in PI');
 await wait(8000);
 t.equal('with no list and no mode, no question opens on a page load', await js(`document.querySelectorAll('[role="dialog"]').length`), 0);
-t.equal('...nothing is published', lists().length, beforeNone);
+t.equal('...nothing is published', lists().slice(beforeNone).map((e) => e.tags), []);
 t.ok('...and the device entry waits', !!((await stored(`bmb:devfavs:${npub}`)) ?? {})[urlKey(IN_PI)]);
 
 t.equal('no page exception', pageErrors, []);

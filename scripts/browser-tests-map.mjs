@@ -177,4 +177,7 @@ export const CANNOT = {
 };
 
 /** Tests that were red on `ui-batch` on their own when the runner was made. They still run, and still count as red. */
-export const KNOWN_RED = {};
+export const KNOWN_RED = {
+  devfavs: 'the app publishes a public favorites list for an account that never chose public or private, when a playlist saved on the device moves over; Chad decides which is right',
+  irc: 'the live bar is 102 px high with TAP TO RESUME, not 77, and the chat 438 px, not 450; cause not known',
+};

@@ -508,7 +508,7 @@ class Run {
         writeFileSync(log, `${readFileSync(log, 'utf8')}\n--- the app server, during this test ---\n${said}`);
         // Podcast Index had enough of this key for a moment, so the test saw an app with no data.
         if (/PI 429/.test(said)) { why += '  [Podcast Index answered 429, too many requests]'; this.piRest = Date.now() + PI_REST_MS; if (asksPi(t) && (t.limited = (t.limited ?? 0) + 1) <= 2) late = true; }
-        if (/Missing PODCAST_INDEX_KEY/.test(said)) why += '  [the server asked Podcast Index, and this machine has no key]';
+        if (/Missing PODCAST_INDEX_KEY/.test(said)) why += `  [the server asked Podcast Index and had no key${asksPi(t) ? '' : ": if the test needs it, give it needs: ['pi'] in browser-tests-map.mjs"}]`;
       }
       await this.stop(child);
       for (const p of strays('\0none\0', tmp)) signal(p, 'SIGKILL');

@@ -193,18 +193,27 @@ const control = () => js(`(() => {
   };
 })()`).then((v) => v ?? {}, () => ({}));
 
-/** A real pointer press on the first button in the playlist row whose text matches. */
+/** A real pointer press on the first button in the playlist row whose text matches. It waits until
+ *  the button stands still under the point: on a busy machine the row still moved, and the press hit
+ *  a track, which then played (2026-12-26). */
 const press = async (re) => {
-  const at = await js(`(() => {
+  const find = (scroll) => js(`(() => {
     const root = document.querySelector('[data-playlist-actions]');
     const b = root && [...root.querySelectorAll('button')].find((x) => ${re}.test((x.textContent || '').trim()));
     if (!b) return null;
-    b.scrollIntoView({ block: 'center' });
+    if (${scroll}) b.scrollIntoView({ block: 'center', behavior: 'instant' });
     const r = b.getBoundingClientRect();
-    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+    const x = Math.round(r.x + r.width / 2); const y = Math.round(r.y + r.height / 2);
+    return { x, y, on: b.contains(document.elementFromPoint(x, y)) };
   })()`);
+  let at = await find(true);
+  for (let i = 0; at && i < 30; i++) {
+    await wait(300);
+    const now = await find(false);
+    if (now?.on && now.x === at.x && now.y === at.y) break;
+    at = await find(true);
+  }
   if (!at) return false;
-  await wait(300);
   for (const type of ['mousePressed', 'mouseReleased']) {
     await send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
   }
