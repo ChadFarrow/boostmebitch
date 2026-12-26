@@ -315,7 +315,8 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
     // 'off' as the MODE too: the settings of another device can make it 'public'
     // under a status that still says 'off', and then the cycle would publish.
     const local = !identity || (favoritesSync === 'off' && favoritesMode(identity.npub) === 'off');
-    if (!local && !(favoritesSync === 'ok' && mayAdd)) return;
+    // And a yes under another setting is no yes: see `favoritesMayAdd`.
+    if (!local && !(favoritesSync === 'ok' && mayAdd && mayAdd === favoritesMode(identity.npub))) return;
     if (!useApp.getState().favorites[guid]) {
       addFavorite(favoriteFrom(podcast, guid, held.addedAt || Date.now()));
       requestFavoritesSync(identity);
