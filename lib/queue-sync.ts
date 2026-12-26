@@ -253,16 +253,53 @@ const isNote = (event: ListEvent, pubkey: string) => event.kind === NOTE_KIND &&
  *  also when the list has taken it: `isOutdone`. */
 const oldRemoval = (log: readonly Change[], event: ListEvent) => log.some((c) => c.op === 'remove' && c.at < event.created_at);
 
-/** The notes whose text a cycle on this list needs, oldest first: not each one that was ever
- *  sent, because each costs one request to the signer. */
-export function notesToOpen<E extends ListEvent>({ events, text, log, pubkey, now }: {
-  events: readonly E[]; text: string | null; log: readonly Change[]; pubkey: string; now: number;
+/** What this device knows of one add note. `text` null: the signer did not open it, `fails` times,
+ *  the last time at `openedAt` (unix seconds). '' is a text that asks nothing of this queue. */
+export interface OpenedNote { at: number; text: string | null; openedAt: number; fails?: number }
+
+/** So many notes a device remembers, the newest, for 31 days. */
+const NOTES_KEPT = 300;
+/** With nobody at the screen the signer opens at most so many notes in an hour. */
+const OPENS_AN_HOUR = 60;
+
+export function keepNotes(said: Record<string, OpenedNote>, now: number): Record<string, OpenedNote> {
+  return Object.fromEntries(Object.entries(said).filter(([, n]) => n.at > now - 31 * 86_400)
+    .sort(([a, x], [b, y]) => y.at - x.at || (a < b ? 1 : -1)).slice(0, NOTES_KEPT));
+}
+
+/**
+ * What of an opened note stays on this device: only a text that asks something of this queue. The
+ * wallet backups are encrypted to the same key, and their ciphertext is public: whoever may sign
+ * for the person can put one into a note. Its words must not come to rest in the storage.
+ */
+export const noteText = (opened: string, pubkey: string): string => (opened.length <= 4_000 && readNote(opened, pubkey) ? opened : '');
+
+/**
+ * The notes to ask the signer for, because a cycle on this list needs their text. One that did not
+ * open comes after those that were never asked, or it would keep each newer one away; after three
+ * times it waits a day. Never one that this device could not remember: it would be asked for again
+ * and again.
+ */
+export function notesToOpen<E extends ListEvent>({ events, text, log, pubkey, now, said = {} }: {
+  events: readonly E[]; text: string | null; log: readonly Change[]; pubkey: string; now: number; said?: Record<string, OpenedNote>;
 }): E[] {
   const list = parseList(text);
   if (!list) return [];
+  const kept = Object.values(said);
+  const from = kept.length < NOTES_KEPT ? -Infinity : Math.min(...kept.map((n) => n.at));
+  const fails = (e: E) => said[e.id]?.fails ?? 0;
   return events.filter((e) => isNote(e, pubkey) && e.created_at <= now + AHEAD && !expired(e, now)
     && (!takenAlready(list, e) || oldRemoval(log, e)))
-    .sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
+    .sort((a, b) => b.created_at - a.created_at).slice(0, NOTES_KEPT)
+    .filter((e) => (said[e.id] ? said[e.id].text === null && (fails(e) < 3 || now - said[e.id].openedAt >= 86_400) : e.created_at > from))
+    .sort((a, b) => fails(a) - fails(b) || a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
+}
+
+/** Those of them that may go to the signer with nobody at the screen: one that did not open waits
+ *  5 minutes, and an hour has its limit. */
+export function opensQuietly<E extends ListEvent>(todo: readonly E[], said: Record<string, OpenedNote>, now: number): E[] {
+  const asked = Object.values(said).filter((n) => now - n.openedAt < 3_600).length;
+  return todo.filter((e) => !said[e.id] || now - said[e.id].openedAt >= 300).slice(0, Math.max(0, OPENS_AN_HOUR - asked));
 }
 
 /** Was this deletion made before a press for the same episode that the list has taken? Another
@@ -279,17 +316,19 @@ function isOutdone(change: Change, notes: readonly QueueNote[], list: List, pubk
  * Deletions that must wait: the episode is on the list, and the list took a note after the
  * deletion that this device has not read. That press can be for this very episode, and then the
  * deletion does nothing (`isOutdone`). `gone`: the tags whose note no relay has any more.
+ * `since`: the oldest press of them.
  */
 export function removalsInDoubt({ log, text, event, notes, gone, now }: {
   log: readonly Change[]; text: string | null; event: ListEvent | null; notes: readonly QueueNote[]; gone: ReadonlySet<string>; now: number;
-}): { changes: Set<Change>; tags: string[] } {
+}): { changes: Set<Change>; tags: string[]; since: number } {
   const list = event && parseList(text);
   const old = list ? log.filter((c) => c.op === 'remove' && !c.sent?.some((p) => p.id === event.id) && list.entries.some((e) => e.key === pairKey(c.item))) : [];
-  if (!list || !old.length) return { changes: new Set(), tags: [] };
+  if (!list || !old.length) return { changes: new Set(), tags: [], since: now };
   const read = new Set(notes.filter((n) => n.plaintext !== null).map((n) => shortId(n.event)));
   const unread = list.taken.filter((t) => now - t.at < NOTE_LIFE && !read.has(t.id) && !gone.has(t.id));
   const changes = new Set(old.filter((c) => unread.some((t) => t.at > c.at)));
-  return { changes, tags: unread.filter((t) => [...changes].some((c) => t.at > c.at)).map((t) => t.id) };
+  const tags = unread.filter((t) => [...changes].some((c) => t.at > c.at));
+  return { changes, tags: tags.map((t) => t.id), since: Math.min(now, ...tags.map((t) => t.at)) };
 }
 
 /** The notes this list may take: ours, for this queue, in date, not taken yet, and readable. Oldest first. */
@@ -553,7 +592,8 @@ export function logChange(log: readonly Change[], before: readonly RowPair[], af
   for (const p of after) if (p && !had.has(pairKey(p))) line('add', p);
   if (o.moved && had.has(pairKey(o.moved))) {
     const at = after.findIndex((p) => p && pairKey(p) === pairKey(o.moved!));
-    const still = after === before;
+    // Unless it takes the place of a move that has not gone out: then it is that move.
+    const still = after === before && !log.some((c) => c.op === 'move' && !c.still && !c.sent?.length && pairKey(c.item) === pairKey(o.moved!));
     if (at >= 0) line('move', o.moved, pairsBefore(after, at), still);
   }
   return out;

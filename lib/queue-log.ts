@@ -32,6 +32,7 @@ export function noteQueueChange(npub: string | null | undefined, before: readonl
   });
   if (log.length === was.log.length && log.every((c, i) => c === was.log[i])) return true;
   const landed = storage.queueLog.set(npub, { ...was, log });
-  changed.notify();
+  // A start that moved nothing waits in the log for the next cycle, and is no reason for one.
+  if (!log.at(-1)?.still) changed.notify();
   return landed;
 }

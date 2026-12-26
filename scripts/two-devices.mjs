@@ -73,7 +73,7 @@ export async function makeSigner(RELAY, p) {
     else if (q.method === 'get_public_key') a.result = p.pk;
     else if (q.method === 'ping') a.result = 'pong';
     else if (q.method === 'nip44_encrypt') a.result = nip44.v2.encrypt(q.params[1], own(p));
-    else if (q.method === 'nip44_decrypt') a.result = nip44.v2.decrypt(q.params[1], own(p));
+    else if (q.method === 'nip44_decrypt') try { a.result = nip44.v2.decrypt(q.params[1], own(p)); } catch { a.error = 'invalid MAC'; }
     else a.error = `unsupported: ${q.method}`;
     if (work && s.delay) await wait(s.delay);
     ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: now(), tags: [['p', client]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, sk)]));

@@ -1,5 +1,6 @@
 // The adapter for PC20-Nostr's queue vectors (`npm run check:queuevectors`): the SHIPPING
-// module, nothing around it. This app reads and writes the list; it sends no add notes, so
+// module, but for `start`, which says what `putPlayingFirst` in lib/store.ts does (the store does
+// not load here; `e2e:queuesync` drives the real one). This app reads and writes the list; it sends no add notes, so
 // the vectors of an add app (46, 47, 54) are not ours.
 import { logChange, pairKey } from '../../lib/queue-sync.ts';
 

@@ -13,12 +13,12 @@
 
 import { IS_ALPHA } from './beta';
 import { queueCurrentAt, useApp } from './store';
-import { storage, subscribeNostrSettings, type OpenedNote, type QueueLog } from './storage';
+import { storage, subscribeNostrSettings, type QueueLog } from './storage';
 import { createObservable } from './pubsub';
 import { subscribeQueueLog } from './queue-log';
 import { episodeAnsweredMissing, guidAnsweredMissing, loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from './podcast-meta';
 import { isPlayableRow, mapLimit, queueRowKey, queueShowFor, randomId, syncPairOf, trimForQueue } from './util';
-import { addedTo, entriesOf, firstLog, joinRows, newer, notesToOpen, pairKey, plan, removalsInDoubt, settle, wholeLog, type Change, type Pair, type PlanStatus } from './queue-sync';
+import { addedTo, entriesOf, firstLog, joinRows, newer, notesToOpen, noteText, opensQuietly, pairKey, plan, removalsInDoubt, settle, wholeLog, type Change, type Pair, type PlanStatus } from './queue-sync';
 import {
   forgetNoes, keepsNothing, openQueueList, openQueueNote, queueStrike, queueSyncState, QueueMovedError, readQueueList, readQueueNotes, resendQueueList, sendQueueList, takingRelays, watchQueueList,
   type QueueLook,
@@ -44,10 +44,14 @@ export interface QueueSyncStatus {
   fresh: boolean;
   /** Episodes that another app added and the full queue has no room for. */
   noRoom: number;
+  /** Something that another app added is not read: the signer did not open it, or a press left some. */
+  unread: boolean;
+  /** Deletions that stay back until such a note is read. */
+  held: number;
   /** Rows that are being loaded from their feed now. */
   loading: ReadonlySet<string>;
 }
-const IDLE: QueueSyncStatus = { busy: false, why: null, joined: 0, here: new Set(), unknown: new Set(), fresh: false, noRoom: 0, loading: new Set() };
+const IDLE: QueueSyncStatus = { busy: false, why: null, joined: 0, here: new Set(), unknown: new Set(), fresh: false, noRoom: 0, unread: false, held: 0, loading: new Set() };
 let status = IDLE;
 const statusChanged = createObservable();
 export const subscribeQueueSync = statusChanged.subscribe;
@@ -159,26 +163,32 @@ function notesNow(npub: string) {
 }
 
 /** Opens the notes that the list (`text`) did not take, each one once. True when it left some. */
-async function openNotes({ npub, pubkey, ...rest }: NostrIdentity, text: string | null, person: boolean, allowed: () => boolean): Promise<boolean> {
-  const identity = { npub, pubkey, ...rest };
-  // A signer that did not open one is asked again after 5 minutes, and after three times a day later.
-  const asked = (n: OpenedNote | undefined) => !!n && (n.text !== null || (!person && nowSec() - n.openedAt < ((n.fails ?? 0) < 3 ? 300 : 86_400)));
-  const said = storage.queueNotes.get(npub);
-  const todo = notesToOpen({ events: [...notes.values()], text, log: storage.queueLog.get(npub).log, pubkey, now: nowSec() }).filter((e) => !asked(said[e.id]));
-  if (!todo.length) return false;
-  if (!person && (nowSec() - quietAt < 30 || !(await signerReady()))) { wake('retry', 30_000); return true; }
-  const some = person ? todo : todo.slice(0, 20);
+async function openNotes(identity: NostrIdentity, text: string | null, person: boolean, allowed: () => boolean): Promise<boolean> {
+  const { npub, pubkey } = identity;
+  const said = () => storage.queueNotes.get(npub);
+  const wanted = () => notesToOpen({ events: [...notes.values()], text, log: storage.queueLog.get(npub).log, pubkey, now: nowSec(), said: said() });
+  const quietly = (some: Event[]) => opensQuietly(some, said(), nowSec());
+  // A press with Amber is one trip to Amber for each note: not more than ten.
+  const some = person ? wanted().slice(0, 10) : quietly(wanted()).slice(0, 20);
+  if (some.length && !person && (nowSec() - quietAt < 30 || !(await signerReady()))) { wake('retry', 30_000); return true; }
+  let no = false;
   for (const e of some) {
     if (!allowed()) return true;
-    const one = await openQueueNote(identity, e, person).catch(() => null);
-    const before = storage.queueNotes.get(npub);
-    // A text this long is no note of the format: nothing of it is kept.
-    const n: OpenedNote = { at: e.created_at, text: one !== null && one.length > 4_000 ? '' : one, openedAt: nowSec(), ...(one === null ? { fails: (before[e.id]?.fails ?? 0) + 1 } : {}) };
-    storage.queueNotes.set(npub, { ...before, [e.id]: n });
-    if (one === null) { wake('retry', 300_000); return true; }
+    const opened = await openQueueNote(identity, e, person).catch(() => null);
+    // Switched off or signed out meanwhile: nothing of it stays.
+    if (!allowed()) return true;
+    const before = said();
+    storage.queueNotes.set(npub, { ...before, [e.id]: {
+      at: e.created_at, text: opened === null ? null : noteText(opened, pubkey), openedAt: nowSec(), ...(opened === null ? { fails: (before[e.id]?.fails ?? 0) + 1 } : {}),
+    } });
+    if (opened === null) { no = true; break; }
   }
-  if (some.length < todo.length) wake('note', 1_000);
-  return some.length < todo.length;
+  const rest = wanted();
+  // Said on a press for each that is left, else only for one that did not open.
+  const unread = person ? rest.length > 0 : rest.some((e) => said()[e.id]);
+  if (status.unread !== unread) say({ unread });
+  if (rest.length && !person) { if (!no && quietly(rest).length) wake('note', 1_000); else wake('retry', 300_000); }
+  return rest.length > 0;
 }
 
 /** The row of the queue that this device has in its player, for the place of a "next" note. */
@@ -280,13 +290,16 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
       const got = await readQueueNotes(identity).catch(() => null);
       if (!allowed()) return false;
       for (const e of got?.events ?? []) notes.set(e.id, e);
-      if (got?.complete) for (const t of now.doubt.tags) if (![...notes.keys()].some((id) => id.startsWith(t))) goneNotes.add(t);
+      // A relay can cut a long answer: a short one, or one that goes back further, has it or not.
+      const { tags, since } = now.doubt;
+      if (got?.complete && (got.events.length < 50 || got.events.some((e) => e.created_at < since))) for (const t of tags) if (![...notes.keys()].some((id) => id.startsWith(t))) goneNotes.add(t);
     }
     left = await openNotes(identity, now.text ?? '', person, allowed);
     if (!allowed()) return false;
     now = await decide();
     if (!now) return false;
     if (now.doubt.changes.size) { left = true; wake('retry', 300_000); }
+    if (status.held !== now.doubt.changes.size) say({ held: now.doubt.changes.size });
   }
   // From here to the send nothing waits: the log and the queue are those of this moment.
   const { p, state, mark, text, goes } = now;
@@ -306,7 +319,7 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
     storage.queueSync.set(npub, null);
     storage.queueLog.clear(npub);
     storage.queueNotes.clear(npub);
-    say({ why: 'closed', joined: 0, noRoom: 0 });
+    say({ why: 'closed', joined: 0, noRoom: 0, unread: false, held: 0 });
     return false;
   }
   if (p.status === 'unopened') { say({ why: 'unopened' }); return false; }
@@ -315,10 +328,11 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
   const rest: QueueLog = { log: state.log.filter((c) => !goes(c) || planned.has(c.id)), turn: state.turn, staleSince: null };
   if (!p.publish && p.status === 'idle') rest.turn = null;
   if (rest.log.length !== state.log.length || rest.turn !== state.turn || state.staleSince !== null) storage.queueLog.set(npub, rest);
+  const mine = new Set(rowsNow().flatMap((r) => { const k = syncPairOf(r); return k ? [pairKey(k)] : []; }));
   if (p.queue) show(p.queue, rest.log);
   if (status.noRoom !== p.waiting.length) say({ noRoom: p.waiting.length });
   if (state.turn === 'on' && event && p.queue) {
-    const joined = addedTo(entriesOf(text) ?? [], p.queue.filter((e) => !e.via));
+    const joined = addedTo(entriesOf(text) ?? [], p.queue.filter((e) => mine.has(pairKey(e))));
     if (joined && entriesOf(text)?.length) say({ joined });
   }
   if (p.status === 'ahead' || p.status === 'too-big') { say({ why: p.status }); return false; }
@@ -539,7 +553,7 @@ export function switchQueueSyncOff(npub: string): void {
   storage.queueSync.set(npub, null);
   storage.queueLog.clear(npub);
   storage.queueNotes.clear(npub);
-  say({ why: null, joined: 0, noRoom: 0, here: new Set(), unknown: new Set(), fresh: false });
+  say({ why: null, joined: 0, noRoom: 0, unread: false, held: 0, here: new Set(), unknown: new Set(), fresh: false });
 }
 
 /**

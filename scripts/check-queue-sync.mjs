@@ -12,7 +12,7 @@
 // becomes a line of the log, and how a list becomes the rows again.
 // The wiring (relays, the signer, the store) is `npm run e2e:queuesync`.
 import { readFileSync } from 'node:fs';
-import { addedTo, entriesOf, firstLog, gather, isOwnQueue, joinRows, logChange, mayPublish, newest, notesToOpen, pairKey, plan, readLog, removalsInDoubt, relayWord, settle, wholeLog } from '../lib/queue-sync.ts';
+import { addedTo, entriesOf, firstLog, gather, isOwnQueue, joinRows, keepNotes, logChange, mayPublish, newest, notesToOpen, noteText, opensQuietly, pairKey, plan, readLog, removalsInDoubt, relayWord, settle, wholeLog } from '../lib/queue-sync.ts';
 import { explainImportFree, importFreeProblems } from './import-free.mjs';
 
 let failures = 0;
@@ -218,6 +218,30 @@ console.log('\n9. By source');
   eq('a list that did not open says nothing about its notes', open([n('1')], [], [], null), '');
   const gone = (at) => [{ id: 'x', op: 'remove', item: { feedGuid: 'f', itemGuid: 'x' }, at }];
   eq('a taken one only for a deletion from before its press', [open([n('1')], ['1'], gone(now - 100)), open([n('1')], ['1'], gone(now - 50))], ['1', '']);
+  // The signer is asked for each note one time, however many there are: 500, none of them for this queue.
+  const many = Array.from({ length: 500 }, (_, i) => n('0', { id: String(i).padStart(64, '0'), created_at: now - 5000 + i }));
+  const todo = (said, events = many) => notesToOpen({ events, text: '[]', log: [], pubkey, now, said });
+  let said = {}; const asked = [];
+  for (let i = 0; i < 100; i++) {
+    const some = todo(said).slice(0, 20);
+    if (!some.length) break;
+    for (const e of some) { asked.push(e.id); said = keepNotes({ ...said, [e.id]: { at: e.created_at, text: '', openedAt: now } }, now); }
+  }
+  eq('500 notes for another queue: the newest 300 are opened, each one time, and then none', [asked.length, new Set(asked).size, asked.includes(many[199].id), todo(said).length], [300, 300, false, 0]);
+  const older = many.map((e) => ({ ...e, id: `f${e.id.slice(1)}`, created_at: e.created_at - 9000 }));
+  eq('...nor one that is too old to be remembered beside them', todo(said, older).length, 0);
+  const some = todo({});
+  eq('with nobody at the screen 60 in an hour, and what did not open waits 5 minutes', [
+    opensQuietly(some, {}, now).length,
+    opensQuietly(some, Object.fromEntries(many.slice(0, 50).map((e) => [e.id, { at: e.created_at, text: '', openedAt: now - 10 }])), now).length,
+    ...[299, 300].map((s) => opensQuietly([n('1')], { [n('1').id]: { at: now, text: null, openedAt: now - s, fails: 1 } }, now).length),
+  ], [60, 10, 0, 1]);
+  const failed = (fails, s = 400) => ({ [n('1').id]: { at: now - 60, text: null, openedAt: now - s, fails } });
+  const ids = (events, s) => notesToOpen({ events, text: '[]', log: [], pubkey, now, said: s }).map((e) => e.id[0]).join('');
+  eq('one that did not open comes after the newer ones, and after three times once a day',
+    [ids([n('1'), n('2', { created_at: now - 9 })], failed(1)), ids([n('1')], failed(3)), ids([n('1')], failed(3, DAY))], ['21', '', '1']);
+  const add = JSON.stringify([['action', 'add'], ['a', `32334:${pubkey}:boostmebitch`], ['i', 'podcast:item:guid:x', '', 'podcast:guid:917393e3-1b1e-5cef-ace4-edaa54e1f810']]);
+  eq('only the text of an add note for this queue stays on the device', [add, add.replace('boostmebitch', 'other'), 'twelve words of a wallet', '["not","tags"]', add + ' '.repeat(4000)].map((x) => noteText(x, pubkey) === x), [true, false, false, false, false]);
   const P = { ...n('9'), kind: 32334 }; const T = JSON.stringify([['i', 'podcast:item:guid:x', '', 'podcast:guid:f'], ['taken', '1'.repeat(16), String(now - 60)]]);
   const doubt = (o = {}) => { const r = removalsInDoubt({ log: gone(now - 100), text: T, event: P, notes: [], gone: new Set(), now, ...o }); return [r.changes.size, r.tags.length]; };
   const read = (plaintext) => [{ event: n('1'), plaintext, openedAt: null }];
@@ -229,6 +253,8 @@ console.log('\n9. By source');
   const line = logChange([], rows, rows, o);
   eq('a start of the first row is one line that is no change', line.map((c) => [c.op, c.after, c.still]), [['move', [], true]]);
   eq('...and a second start does not make two', logChange(line, rows, rows, o).length, 1);
+  const moved = logChange([], ['b', 'a'].map(pair), rows, o);
+  eq('...and one after a move that waits is still that move', logChange(moved, rows, rows, o).map((c) => [c.op, c.after, c.still]), [['move', [], undefined]]);
   eq('a start from the middle is a change', logChange([], ['b', 'a'].map(pair), rows, o).map((c) => [c.op, c.after, c.still]), [['move', [], undefined]]);
 }
 const src = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');

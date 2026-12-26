@@ -17,7 +17,7 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 import { capDismissed, EARLIER_CAP, FAV_NEW_CAP, packEarlierRow, feedUrlKey, httpUrl, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
 import type { Heard, HeardHere } from './now-sync';
-import { readLog, type Change, type RelayWord } from './queue-sync';
+import { keepNotes, readLog, type Change, type OpenedNote, type RelayWord } from './queue-sync';
 import type { Event as NostrEvent } from 'nostr-tools';
 // An import-free leaf (`check:stream` runs it under plain Node).
 import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName } from './v4v/stream-ledger';
@@ -141,9 +141,6 @@ export interface NowCopy extends Heard { id: string; created_at: number }
 export interface QueueLog { log: Change[]; turn: 'on' | null; staleSince: number | null }
 /** The newest queue event this device read or sent, whole, and its plaintext. */
 export interface QueueMark { event: NostrEvent; text: string | null }
-/** What this device knows of one add note. `text` null: the signer did not open it, `fails` times,
- *  the last time at `openedAt` (unix seconds, as every time here). */
-export interface OpenedNote { at: number; text: string | null; openedAt: number; fails?: number }
 /** One version of the synced app settings: the event, and what it says (`storage.settingsCopy`). */
 export interface SettingsCopy { id: string; created_at: number; railPref?: RailPref; favPrivacy?: FavoritesPrivacy }
 
@@ -169,7 +166,7 @@ const KEYS = {
   queueSyncPrefix: 'bmb:queue_sync', // + ':<npub>' — "Sync my queue" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, 'press' = on, but only a press on SYNC QUEUE asks the signer (Amber, or a signer that asks each time), absent = OFF, the default. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   queueLogPrefix: 'bmb:queue_log', // + ':<npub>' — QueueLog: the changes of Up Next made here that the relays have not shown back yet, and a press of the switch that no relay has yet. Alpha only, while the switch is on. NOT a cache: evicting it brings back what the person played or deleted, or loses what they added, so deliberately absent from EVICTABLE_PREFIXES.
   queueMarkPrefix: 'bmb:queue_mark', // + ':<npub>' — QueueMark: the newest queue event (kind 32334) this device read or sent, whole, and what is in it. It is what tells an old copy on a relay from the newest one, so deliberately absent from EVICTABLE_PREFIXES.
-  queueNotesPrefix: 'bmb:queue_notes', // + ':<npub>' — { [note id]: OpenedNote }: what each add note (kind 8334, "+ Queue" in another app) says, so the signer opens each one once and not once per load. Alpha only, while the switch is on. Losing it costs one request per note that is not on the list yet, so it is a cache; it is small (300 at most, 31 days) and stays out of EVICTABLE_PREFIXES.
+  queueNotesPrefix: 'bmb:queue_notes', // + ':<npub>' — { [note id]: OpenedNote }: what each add note (kind 8334, "+ Queue" in another app) says, so the signer opens each one once and not once per load. Alpha only, while the switch is on. Only the text of a note for this queue is kept (`noteText`): one that turns out to be something else, a wallet backup, is ''. Losing it costs one request per note that is not on the list yet, so it is a cache; it is small (300 at most, 31 days) and stays out of EVICTABLE_PREFIXES.
   queueRelays: 'bmb:queue_relays', // { [relay]: 'yes' | 'no' | 'once' } — each relay's last word on the queue's kind (`RelayWord`, lib/queue-sync.ts). Alpha only. One per DEVICE: it says nothing about a person. Losing it costs one refused event for each relay.
   heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Written on alpha only. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
@@ -2115,12 +2112,8 @@ export const storage = {
         return Object.fromEntries(Object.entries(v).filter(([, n]) => typeof n?.at === 'number' && typeof n.openedAt === 'number' && (n.text === null || typeof n.text === 'string')));
       } catch { return {}; }
     },
-    /** A note older than 31 days is dropped: no list takes it any more. */
-    set: (npub: string, v: Record<string, OpenedNote>): boolean => {
-      const from = Date.now() / 1000 - 31 * 86_400;
-      const kept = Object.entries(v).filter(([, n]) => n.at > from).sort(([, a], [, b]) => b.at - a.at).slice(0, 300);
-      return safeSet(`${KEYS.queueNotesPrefix}:${npub}`, JSON.stringify(Object.fromEntries(kept)));
-    },
+    set: (npub: string, v: Record<string, OpenedNote>): boolean =>
+      safeSet(`${KEYS.queueNotesPrefix}:${npub}`, JSON.stringify(keepNotes(v, Date.now() / 1000))),
     clear: (npub: string) => safeRemove(`${KEYS.queueNotesPrefix}:${npub}`),
   },
   /** What each relay said to the last queue event it was offered. */
