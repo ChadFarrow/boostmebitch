@@ -122,6 +122,7 @@ at most. Every other test gets a server without the key: when it is red, the rep
 | --- | --- |
 | `devfavs` | The app publishes a public favorites list for an account that never chose public or private, when a playlist saved on the device moves over |
 | `irc` | The live bar is 102 px high with TAP TO RESUME (the check says 77), and the chat 438 px (450) |
+| `playlist` | A show link asks `/api/by-guid` twice: the page moves from `/` to `/music/view`, which puts in its own preload hint |
 
 ## No test reaches a public relay, BoostBox, podping or a webhook
 

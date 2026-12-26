@@ -93,9 +93,13 @@ async function openSignIn() {
   await wait(600); // the cue is set one frame after the content settles
   return true;
 }
+// What takes the tap: a sign-in row's button holds the title only, and its `::after` covers the row
+// (<MethodRow>). `signer` is a link inside the sentence below a title, not a row (WCAG 2.5.8 exempts it).
 const controls = () => js(`(() => { const c = ${CARD}.getBoundingClientRect();
-  return [...${CARD}.querySelectorAll('a, button')].filter((b) => b.offsetParent !== null).map((b) => { const r = b.getBoundingClientRect();
-    return { t: (b.innerText || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim(), top: Math.round(r.top), bottom: Math.round(r.bottom), h: Math.round(r.height),
+  return [...${CARD}.querySelectorAll('a, button')].filter((b) => b.offsetParent !== null).map((b) => {
+    const wide = getComputedStyle(b, '::after').position === 'absolute' && getComputedStyle(b, '::after').content !== 'none';
+    const r = (wide ? b.offsetParent : b).getBoundingClientRect();
+    return { signer: b.tagName === 'A' && getComputedStyle(b).display === 'inline', t: (b.innerText || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim(), top: Math.round(r.top), bottom: Math.round(r.bottom), h: Math.round(r.height),
       inside: r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5 && r.bottom <= innerHeight + 0.5 }; }); })()`);
 
 // ---------------------------------------------------------------------------
@@ -106,7 +110,7 @@ t.ok('the sign-in box opens', await openSignIn());
   const rows = await controls();
   t.ok('Continue with Google is listed', rows.some((r) => /Continue with Google/.test(r.t)), JSON.stringify(rows.map((r) => r.t)));
   t.ok('every row and CANCEL is fully inside the card and the screen', rows.length > 3 && rows.every((r) => r.inside), JSON.stringify(rows));
-  t.ok('every method row is at least 44px tall', rows.filter((r) => !/^(×|cancel)$/i.test(r.t)).every((r) => r.h >= 44), JSON.stringify(rows));
+  t.ok('every method row is at least 44px tall', rows.filter((r) => !r.signer && !/^(×|cancel)$/i.test(r.t)).length >= 4 && rows.filter((r) => !r.signer && !/^(×|cancel)$/i.test(r.t)).every((r) => r.h >= 44), JSON.stringify(rows));
   t.equal('no cue: nothing is below the edge', await js(CUE), 'hidden');
 }
 
