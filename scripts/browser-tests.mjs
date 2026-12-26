@@ -106,7 +106,7 @@ export function atOnce({ mac, threads, totalMb, idleMs = null, now }) {
   const { day, hour } = newYork(now);
   if ((day === 3 && hour >= 16) || (day === 4 && hour < 1)) return { n: 0, why: 'the Mac runs no test from Wednesday 16:00 to Thursday 01:00 (America/New_York)' };
   if (idleMs === null || idleMs < AWAY_MS) return { n: 2, why: 'the keyboard or the mouse was used in the last hour' };
-  return { n: 8, why: 'nobody was at the Mac for an hour' };
+  return { n: 6, why: 'nobody was at the Mac for an hour' };
 }
 
 const ask = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout : ''; };

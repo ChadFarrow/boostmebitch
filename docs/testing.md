@@ -77,7 +77,7 @@ the number only falls (Chad comes back to the Mac), it never grows.
 
 | Machine | At a time |
 | --- | --- |
-| The Mac mini, no key and no mouse for 60 minutes, on any day | @@M@@ |
+| The Mac mini, no key and no mouse for 60 minutes, on any day | 6 |
 | The Mac mini, while Chad is there | 2, behind his apps (the kit's `give-way.sh`) |
 | The Mac mini, Wednesday 16:00 to Thursday 01:00 (New York) | none, and it says why |
 | The laptop's closed-off space (6 threads, 15 GB) | 3 |
