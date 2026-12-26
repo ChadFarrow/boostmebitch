@@ -86,7 +86,7 @@ export const TESTS = {
   addalbum: { profile: 'switches' },
   addsongsart: { profile: 'switches' },
   coverpreview: { profile: 'switches' },
-  playlistzap: { profile: 'switches' },
+  playlistzap: { profile: 'pointer' }, // its playlists have the default feed address
   playlisttrackids: { profile: 'switches' },
 
   clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
