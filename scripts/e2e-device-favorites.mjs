@@ -28,7 +28,8 @@
 //      guid. WITH NO PRESS, NOTHING ELSE IS PUBLISHED: with no list, or an empty
 //      one that states no mode, the move WAITS, on the first load and on the
 //      next (the app has stored its own default 'public' by then), and also when
-//      that 'public' came with the settings of another device. Its heart is
+//      that 'public' came with the settings of another device, also when they
+//      arrive after the list was read under Private. Its heart is
 //      filled while it waits, and a press takes it off the device and publishes
 //      nothing. The next heart makes the list, and the move follows it. No question opens on a page load
 //      in any state, also not for a list with both halves or with an encrypted
@@ -104,11 +105,17 @@ await send('Fetch.enable', { patterns: [
   { urlPattern: '*/api/community-playlists*', requestStage: 'Request' },
   { urlPattern: '*/api/publisher?*', requestStage: 'Request' },
   { urlPattern: '*/api/playlist-counts?*', requestStage: 'Request' },
+  { urlPattern: '*/api/by-guid*', requestStage: 'Request' },
 ] });
 page.on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
   const { requestId, request } = m.params;
   const u = new URL(request.url);
+  if (u.pathname.startsWith('/api/by-guid')) {
+    await wait(guidHoldMs);
+    await send('Fetch.continueRequest', { requestId }).catch(() => { /* the page navigated away */ });
+    return;
+  }
   let status = 200;
   let body;
   if (u.pathname === '/api/curated-playlists') {
@@ -131,6 +138,10 @@ page.on(async (m) => {
   });
 });
 
+/** The signer holds the decrypt of the settings this long, and Podcast Index a guid: for an order of two answers. */
+let decryptHoldMs = 0;
+let guidHoldMs = 0;
+
 // A window.nostr indistinguishable from an extension (the e2e:favorites signer).
 await send('Runtime.addBinding', { name: 'bmbSigner' });
 page.on(async (m) => {
@@ -141,7 +152,7 @@ page.on(async (m) => {
     if (fn === 'getPublicKey') out = pk;
     else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
     else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
-    else if (fn === 'nip44.decrypt') out = nip44.v2.decrypt(args[1], convo);
+    else if (fn === 'nip44.decrypt') { out = nip44.v2.decrypt(args[1], convo); if (/favPrivacy/.test(out)) await wait(decryptHoldMs); }
     else if (fn === 'nip04.encrypt') out = await nip04.encrypt(sk, args[0], args[1]);
     else if (fn === 'nip04.decrypt') out = await nip04.decrypt(sk, args[0], args[1]);
     else err = `no such method ${fn}`;
@@ -174,7 +185,8 @@ const desktop = () => send('Emulation.setDeviceMetricsOverride', { width: 1280, 
 async function open(path, seed = {}, signedIn = false, mode = 'public') {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear();
+  // `sessionStorage` too: an earlier part can have left the app's Podcast Index breaker open.
+  await js(`(() => { localStorage.clear(); sessionStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     ${signedIn ? `
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
@@ -363,6 +375,61 @@ for (const [name, setUp] of [
   await rowsReady('E2E in PI');
   await wait(4500);
   t.equal(`${name}: nor on the next load`, [lists().length, await waiting(), await question()], [n, true, 0]);
+}
+
+const SAVE_NOTICE = `[...document.querySelectorAll('[role="status"] button')].find((b) => /save to nostr/i.test(b.textContent))`;
+// THE SETTING CHANGES WHILE THE PAGE LOADS. Private here, an empty list, and the
+// settings of another device say public, after the list was read (the signer holds
+// them). The list was read under Private, and that answer is no answer for Public.
+for (const [name, seed, path, hold] of [
+  ['the playlist', DEVICE_SEED, '/', 0],
+  // The sign-in upload waits for the titles; the setting arrives in that time.
+  ['a favorite of this device', { [`bmb:favorites:${npub}`]: { [REAL_GUID]: { id: 0, podcastGuid: REAL_GUID, addedAt: 1 } } }, '/', 6000],
+]) {
+  listWith([]);
+  const e = settingsNote(); relay.events.set(e.id, e);
+  const n = lists().length;
+  decryptHoldMs = 3000; guidHoldMs = hold;
+  await open(path, seed, true, 'private');
+  await wait(1500);
+  t.equal(`the setting changes during the load, ${name}: Private at first`, await js(`localStorage.getItem(${JSON.stringify(`bmb:fav_privacy:${npub}`)})`), 'private');
+  t.ok(`...${name}: then it is public`, await until(`localStorage.getItem(${JSON.stringify(`bmb:fav_privacy:${npub}`)}) === 'public'`, 20000));
+  t.equal(`...${name}: and nothing went out before that`, lists().length, n);
+  decryptHoldMs = 0;
+  if (!hold) { await js(`window.next.router.push('/playlists')`); await rowsReady('E2E in PI'); }
+  await wait(4500 + hold);
+  guidHoldMs = 0;
+  t.equal(`...${name}: nor after it`, lists().slice(n).map((l) => [guids(l), l.content.length > 0]), []);
+  t.ok(`...${name}: it is still on this device`, hold
+    ? !!((await stored(`bmb:favorites:${npub}`)) ?? {})[REAL_GUID]
+    : await waiting());
+  if (!hold) continue;
+  // Held, so the page says it, and a press on the notice saves it.
+  t.ok(`...${name}: the notice says that it is not on Nostr yet`, await until(`/list on Nostr is empty\\. The favorite on this device is not in it yet/.test(document.querySelector('[role="status"]:has(button)')?.textContent ?? '') && !!${SAVE_NOTICE}`, 8000));
+  await js(`${SAVE_NOTICE}?.click()`);
+  await wait(4000);
+  t.equal(`...${name}: its button saves it`, lists().slice(n).map(guids), [[`podcast:guid:${REAL_GUID}`]]);
+}
+
+// The same change, on a private list that HAS an entry: that list says Private
+// itself, so the page reads it again, and the favorite goes into the private half.
+{
+  const INSIDE = 'podcast:guid:c0c0c0c0-0000-4000-8000-0000000000aa';
+  listWith([], nip44.v2.encrypt(JSON.stringify([['i', INSIDE]]), convo));
+  const e = settingsNote(); relay.events.set(e.id, e);
+  const n = lists().length;
+  decryptHoldMs = 3000; guidHoldMs = 6000;
+  await open('/', { [`bmb:favorites:${npub}`]: { [REAL_GUID]: { id: 0, podcastGuid: REAL_GUID, addedAt: 1 } } }, true, 'private');
+  t.ok('a private list with an entry: the setting becomes public during the load', await until(`localStorage.getItem(${JSON.stringify(`bmb:fav_privacy:${npub}`)}) === 'public'`, 20000));
+  decryptHoldMs = 0;
+  for (let k = 0; k < 100 && lists().length === n; k++) await wait(250);
+  guidHoldMs = 0;
+  await wait(2500);
+  const out = lists().slice(n);
+  t.equal('...nothing goes into the open half', out.flatMap(guids), []);
+  t.equal('...and the private half holds both', out.length
+    ? JSON.parse(nip44.v2.decrypt(out.at(-1).content, convo)).filter((x) => x[0] === 'i').map((x) => x[1]).sort() : 'no list',
+  [INSIDE, `podcast:guid:${REAL_GUID}`].sort());
 }
 
 // "Not on Nostr" here, and another device's settings say public: the status still
