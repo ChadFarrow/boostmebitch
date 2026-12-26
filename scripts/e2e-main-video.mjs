@@ -166,7 +166,7 @@ const APPLE = { id: 900926, podcastGuid: 'bada5300-0000-4000-8000-000000000006',
 const APPLE_ITEMS = [pair(APPLE, 60, 'mp3front.mp4', 'full.mp3', 240), pair(APPLE, 61, 'mp3end.mp4', 'full.mp3', 240), pair(APPLE, 62, 'silent.mp4', 'full.mp3', 240), pair(APPLE, 63, 'nosound.mp4', 'full.mp3', 240),
   pair(APPLE, 64, 'broken.mp4', 'full.mp3', 240), item(APPLE, 65, 'mp3front.mp4', 240), pair(APPLE, 66, 'mp3end.mp4', 'full.mp3', 240), pair(APPLE, 67, 'mp3front.mp4', 'full.mp3', 240),
   item(APPLE, 68, 'long.mp3', 240, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/mp3front.mp4?k=68`, height: 180 }] }), pair(APPLE, 69, 'mp3front.mp4', 'gone.mp3', 240)];
-// Sections 22 to 25: the version the listener picked is remembered for each episode.
+// Sections 22 to 26: the version the listener picked is remembered for each episode.
 const CHOICE = { id: 900927, podcastGuid: 'bada5300-0000-4000-8000-000000000007', title: 'E2E Choice Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/choice.xml', image, value };
 const CHOICE_ALBUM = { id: 900928, podcastGuid: 'bada5300-0000-4000-8000-000000000008', title: 'E2E Choice Album', author: 'e2e', medium: 'music', url: 'https://feeds.example.invalid/calbum.xml', image, value };
 const withVideo = (show, k, main, file, duration, extra = {}) => item(show, k, main, duration, { alternateEnclosures: [{ type: 'video/mp4', title: 'Video', source: `${HOST}/${file}?k=${k}`, height: 180 }], ...extra });
@@ -1546,6 +1546,11 @@ if (section(24, 'What is no choice, and what has none')) {
     await tapRow(20);
     t.ok(`${bad}: the picture, as with none`, await untilPlays(VI, 'silent.mp4'), await log());
   }
+  const now = Date.now();
+  await openShow(PAIRS, { seed: { 'bmb:play_as': JSON.stringify({ picks: Object.fromEntries(Array.from({ length: 230 }, (_, i) => [`feed::old${i}`, { v: 'audio', at: now - 1e6 + i }])) }) } });
+  await tapRow(20); await untilPlays(VI, 'silent.mp4');
+  await choose('Audio'); await untilPlays(AU, 'full.mp3'); await closeFull();
+  t.equal('230 choices and a new one: the newest 200 stay', await js(`(() => { const k = Object.keys(JSON.parse(localStorage.getItem('bmb:play_as')).picks); return [k.length, k.includes('feed::old229'), k.includes('feed::old30'), k.some((x) => !x.startsWith('feed::old'))]; })()`), [200, true, false, true]);
   const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'bmb:play_as') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()` })).result;
   await openShow(PAIRS);
   await tapRow(20); await untilPlays(VI, 'silent.mp4');
@@ -1570,7 +1575,7 @@ if (section(24, 'What is no choice, and what has none')) {
   await closeFull();
   const held = await pauseAt(AU, 110);
   const back2 = await reopen();
-  t.ok('…a reload keeps the place', Math.abs(back2.place - held) < 3, `${held} -> ${back2.place}`);
+  t.ok('…a reload keeps the place, with no sound by itself', Math.abs(back2.place - held) < 3 && back2.sound === 'none', `${held} -> ${back2.place}, ${back2.sound}`);
   await press();
   t.ok('…and ▶ goes on from there', await untilPlays(AU, 'long.mp3', 8000) && Math.abs((await at(AU)) - held) < 10, `${held} -> ${await at(AU)}; ${await log()}`);
 }

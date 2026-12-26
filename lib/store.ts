@@ -1016,9 +1016,10 @@ function editPlayAs(edit: (p: StoredPlayAs) => void): void {
 
 /** The start value of `videoMode`, for every place that sets `current`: does this item
  *  start with the picture? As the listener picked for it (Chad, 2026-12-26: "remember which
- *  version was being played"). With no pick: its main file is a video. Not when its download is the SOUND: the listener put that on
- *  the device to play it with no network, and the picture would stream over it. Never a file
- *  this tab played and found to hold only sound. */
+ *  version was being played"). With no pick: when its main file is a video, but not when its
+ *  download is the SOUND: the listener put that on the device to play it with no network, and
+ *  the picture would stream over it. Never a file this tab played and found to hold only
+ *  sound. */
 export function startsWithPicture(episode: Episode, podcast: Podcast): boolean {
   const video = episodeVideo(episode)?.source;
   if (!video || useApp.getState().soundOnlyFiles.has(video)) return false;
@@ -1040,8 +1041,8 @@ function pictureOutOfReach(episode: Episode): boolean {
  * cannot play the sound of its video (`noSoundFiles`, also of a copy on the device, but not
  * with no network: that copy is then all there is), its picture
  * was too slow (`slowPictures`), or the browser's data saver is on. Only an item that has an
- * audio file beside its video, never over the version the listener picked, and not one with a copy on the
- * device: its sound is the listener's own choice, and its picture costs no data. The press does
+ * audio file beside its video, never over the version the listener picked, and not one with a
+ * copy on the device: its sound is the listener's own choice, and its picture costs no data. The press does
  * not win over a video with no sound here (`pictureHasNoSound`). With the
  * downloads not read yet nothing is decided; `<Player>` asks again. The surfaces say it while
  * it holds.

@@ -16,7 +16,7 @@ import { useMediaSession } from './player/use-media-session';
 import { useClipStop } from './player/use-clip-stop';
 import { hasOwnButtons, interrupted, useOutsidePause } from './player/use-outside-pause';
 import { useResumePosition } from './player/use-resume-position';
-import { armStartSeek, type StartSeek } from './player/start-seek';
+import { armStartSeek, END_SEC, type StartSeek } from './player/start-seek';
 import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
 import { useColdStart } from './player/use-cold-start';
@@ -3062,6 +3062,9 @@ export function Player() {
             onLoadedMetadata={(e) => {
               if (!isVideoRef.current) return; // it loads behind the sound
               const d = e.currentTarget.duration;
+              // Paused, so the seek still waits for ▶, but this extra video ends before the
+              // place: the bar would show the video's end as the place.
+              if ((startSeekV.current?.target() ?? 0) > d - END_SEC && !mainFileIsVideo(episode)) { toSound('shorter'); return; }
               if (isFinite(d)) setDuration(d);
               setAudioErr(null);
             }}

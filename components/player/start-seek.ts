@@ -12,7 +12,7 @@ const NOW_SEC = 0.1;
 const HAVE_METADATA = 1;
 /** A place this close to the end of the file is not a place in it: the seek would only fire
  *  `ended`. The item then goes on this long before the end instead. */
-const END_SEC = 1;
+export const END_SEC = 1;
 const BEFORE_END_SEC = 5;
 
 /**
