@@ -117,7 +117,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]')].find((d) => d.querySelector('input[inputmode="numeric"], input[type="number"]'))`;
 const buttonIn = (re) =>
   `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
-const SEND = buttonIn(/^send \d+ sats?$/i);
+const SEND = buttonIn(/^send [\d,]+ sats?$/i);
 // The opener a finger would hit: the topmost visible match.
 const topmost = (selector, textRe) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find((b) => {
   if (!b.getClientRects().length || b.disabled) return false;

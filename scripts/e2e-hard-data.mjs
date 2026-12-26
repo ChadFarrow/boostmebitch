@@ -41,7 +41,12 @@ const NAMES = show(2, `${WORD} ${WORD}`, { value: pays(2) });
 const EMPTY = show(3, 'A Show With Nothing In It');
 const EMPTY_ALBUM = show(4, 'An Album With Nothing On It', { medium: 'music' });
 const EMOJI = show(5, '🎸 Emoji First');
+// A show and songs of one word each, for BOOST ALL.
+const SONGS = show(6, LONG, { value: pays(2) });
+const WINDOWS = [0, 1, 2].map((i) => ({ startTime: i * 100, duration: 100, remotePercentage: 90, title: `${LONG}${i}`,
+  remoteItem: { feedGuid: guid(30 + i), itemGuid: `song-${i}` }, value: pays(2) }));
 const FEEDS = new Map([
+  [SONGS, [ep(SONGS, 1, `Die ${LONG} und drei Lieder`, { value: pays(2), valueTimeSplits: WINDOWS })]],
   [ORDINARY, [
     ep(ORDINARY, 1, 'Episode 212: A New Way to Think About Value'),
     ep(ORDINARY, 2, 'No length', { duration: 0 }),
@@ -58,7 +63,7 @@ const api = (u) => {
     case '/api/by-guid': return hit ? { podcast: hit[0] } : null;
     case '/api/feed': return hit ? { podcast: hit[0], episodes: hit[1] } : null;
     case '/api/episode-by-guid': { const e = hit?.[1].find((x) => x.guid === q('itemGuid')); return e ? { episode: e } : null; }
-    case '/api/value-splits': return { splits: [] };
+    case '/api/value-splits': return { splits: [...FEEDS.values()].flat().find((e) => String(e.id) === q('episodeId'))?.valueTimeSplits ?? [] };
     case '/api/live-shows': return { items: [], unverifiedFeeds: 0, truncated: false };
     default: return null;
   }
@@ -263,6 +268,52 @@ async function run(width) {
   await js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(300);
   t.equal('...and at 200% the name has room for its first word, and is not on the balance', (await bar()).filter((_, i) => i !== 1), [true, true, true]);
   await shoot('wallet-200');
+
+  lines.push('\n--- The boost window ---');
+  // Opened with that wallet, never sent: nobody runs it, and SEND is not pressed.
+  const D = `document.querySelector('[role="dialog"]')`;
+  const SEND = `[...(${D}?.querySelectorAll('button') ?? [])].find((b) => /^send /i.test(b.textContent.trim()))`;
+  const type = async (n) => { await js(`(() => { const e = ${D}.querySelector('input[inputmode="numeric"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '${n}'); e.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`); await wait(200); };
+  const inside = () => js(`(() => { const d = ${D}; return [d.scrollWidth <= d.clientWidth, [...d.querySelectorAll('h3, p, div, button:not([data-modal-close])')].filter((x) => x.getClientRects().length && (x.tagName !== 'DIV' || !x.childElementCount) && !/truncate|sr-only/.test(x.className) && over(x) > 0).map((x) => x.textContent.slice(0, 40))]; })()`);
+  await go(`/?podcast=${NAMES.podcastGuid}&episode=${encodeURIComponent(FEEDS.get(NAMES)[0].guid)}`);
+  await until(`!!document.querySelector('button[aria-label="Boost this episode"]')`, 15000); await wait(300);
+  await js(`document.querySelector('button[aria-label="Boost this episode"]').click()`);
+  t.ok('it opens', await until(`!!${D}?.querySelector('input[inputmode="numeric"]')`, 10000)); await wait(300);
+  t.equal('an empty amount: it does not say that nothing goes to the show', await js(`/Nothing goes to/.test(${D}.innerText)`), false);
+  t.equal('a long title and a long show stay inside the window', await inside(), [true, []]);
+  await shoot('boost-empty');
+  await type('1');
+  t.ok('1 sat for two hosts: the window says who it does not reach', await js(`/1 sat reaches 1 of 2 in/.test(${D}.innerText)`), await js(`${D}.innerText`));
+  await type('1234567');
+  t.equal('a large amount has separators on the button', await js(`${SEND}?.textContent.trim()`), 'Send 1,234,567 sats');
+  t.ok('...and in the list of who gets it', await js(`/617,284 sats/.test(${D}.innerText) && /617,283 sats/.test(${D}.innerText)`), await js(`${D}.innerText`));
+  t.equal('...and still nothing is wider than the window', await inside(), [true, []]);
+  await shoot('boost-amount');
+  await js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(300);
+  t.equal('text at 200%: the button shows the whole amount', await js(`(() => { const d = ${D}.getBoundingClientRect(), b = ${SEND}, r = b.getBoundingClientRect(); return [r.right <= d.right && r.left >= d.left, over(b) <= 0]; })()`), [true, true]);
+  await shoot('boost-200');
+
+  lines.push('\n--- BOOST ALL ---');
+  await go(`/?podcast=${SONGS.podcastGuid}&episode=${encodeURIComponent(FEEDS.get(SONGS)[0].guid)}`);
+  await until(`!!document.querySelector('button[aria-label="Boost this episode"]')`, 15000); await wait(400);
+  await js(`document.querySelector('button[aria-label="Boost this episode"]').click()`);
+  await until(`!!${D}?.querySelector('input[inputmode="numeric"]')`, 10000); await wait(300);
+  await type('1');
+  t.ok('BOOST, 1 sat for two hosts: it says who gets nothing', await js(`/Nothing goes to|reaches 1 of/.test(${D}.innerText)`), await js(`${D}.innerText`));
+  t.equal('...and a show name of one word stays inside the window', await inside(), [true, []]);
+  await go(`/?podcast=${SONGS.podcastGuid}&episode=${encodeURIComponent(FEEDS.get(SONGS)[0].guid)}`);
+  const ITEM = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /boost all 3 tracks/i.test(b.textContent))`;
+  await until(`!!document.querySelector('button[aria-label="More actions"]')`, 15000); await wait(400);
+  await js(`document.querySelector('button[aria-label="More actions"]').click()`);
+  await until(`!!${ITEM}`, 10000);
+  await js(`${ITEM}?.click()`);
+  t.ok('BOOST ALL opens with its three tracks', await until(`/Boost 3 tracks/i.test(${D}?.innerText ?? '')`, 10000), await js(`${D}?.innerText`)); await wait(300);
+  await type('100000');
+  t.ok('BOOST ALL: the total has separators', await js(`/3 × 100,000 = 300,000 sats/.test(${D}.innerText)`), await js(`${D}.innerText`));
+  t.equal('BOOST ALL: long words stay inside the window', await inside(), [true, []]);
+  await shoot('boostall');
+  await js(`${D}.scrollTop = 0; ${D}.querySelector('ul')?.scrollIntoView({ block: 'center' }); 1`);
+  await shoot('boostall-tracks');
 
   t.equal('no page error', errors, []);
   console.log(lines.join('\n'));
