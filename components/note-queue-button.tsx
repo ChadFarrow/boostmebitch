@@ -17,7 +17,7 @@
 
 import { useState } from 'react';
 import { useApp } from '@/lib/store';
-import { epKey, LISTEN_QUEUE_CAP } from '@/lib/util';
+import { LISTEN_QUEUE_CAP, queuePlace } from '@/lib/util';
 import type { Episode } from '@/lib/types';
 
 type State = 'idle' | 'busy' | 'failed';
@@ -34,11 +34,10 @@ export function NoteQueueButton({
    *  its title. The aria-label and title carry the word. */
   compact?: boolean;
 }) {
-  const key = epKey(episode);
   // A boolean, never the array: <NoteCard> is memoized and a feed renders
   // hundreds of them, so selecting `listenQueue` itself would re-render every
   // card on every press.
-  const queued = useApp((s) => s.listenQueue.some((i) => epKey(i.episode) === key));
+  const queued = useApp((s) => queuePlace(s.listenQueue, episode) >= 0);
   const full = useApp((s) => s.listenQueue.length >= LISTEN_QUEUE_CAP);
   const removeFromQueue = useApp((s) => s.removeFromQueue);
   const [state, setState] = useState<State>('idle');
@@ -49,7 +48,7 @@ export function NoteQueueButton({
     // The card body around this is a tap target that navigates.
     e.stopPropagation();
     e.preventDefault();
-    if (queued) { removeFromQueue(key); return; }
+    if (queued) { removeFromQueue(episode); return; }
     if (state === 'busy') return;
     setState('busy');
     // A network failure here has to be VISIBLE. The alternative is a button
@@ -83,8 +82,8 @@ export function NoteQueueButton({
         compact ? 'w-9 h-9 p-0' : 'gap-1.5 px-2.5 py-2 text-sm sm:gap-2 sm:px-4'
       } ${
         queued
-          ? 'border-bolt text-bolt hover:bg-bolt/10'
-          : 'border-bone/40 text-bone/70 hover:border-bolt/70 hover:text-bolt'
+          ? 'border-bolt text-bolt [@media(hover:hover)]:hover:bg-bolt/10'
+          : 'border-bone/40 text-bone/70 [@media(hover:hover)]:hover:border-bolt/70 [@media(hover:hover)]:hover:text-bolt'
       } ${atCap || state === 'busy' ? 'opacity-50' : ''}`}
     >
       {/* Fixed-width glyph box, same reason as the heart's: these four glyphs

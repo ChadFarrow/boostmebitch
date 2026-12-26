@@ -9,7 +9,7 @@
 //
 // `everyPause` is the obvious version, kept here because it looks right: it stops a list
 // at the end of every song, since a browser fires `pause` before `ended`.
-import { PAUSE_SETTLE_MS, REFUSED_START_MS, RETURN_RACE_MS, pauseKind, returnStartedIt, settledKind, startKind } from '../lib/outside-pause.ts';
+import { LEAVE_MS, PAUSE_SETTLE_MS, REFUSED_START_MS, RETURN_RACE_MS, leaving, pauseKind, returnStartedIt, settledKind, startKind } from '../lib/outside-pause.ts';
 
 let fails = 0;
 let count = 0;
@@ -56,6 +56,16 @@ eq('later, no data: from outside', settledKind(seen({ readyState: 2 })), 'outsid
 eq('later, it ended', settledKind(seen({ leftSec: 0, ended: true })), 'own');
 eq('later, it failed', settledKind(seen({ readyState: 0, failedMs: 900 })), 'own');
 eq('later, the <audio> has it', settledKind(seen({ mayHandOver: true, active: false })), 'own');
+
+// Issue #1047 (Chad's iPhone, 2026-12-25), 12:05:32.567 and 12:05:38.955: `pause.outside el=v
+// why=now hid=1`, and in the same millisecond `vis state=hidden`. The sound stopped.
+console.log('\nThe pause that iOS makes for a hide');
+eq('on screen: nobody leaves', leaving(false, null), false);
+eq('hidden, and the page did not hear of it yet: it leaves', leaving(true, null), true);
+eq('…or heard it just now (the pause came second)', leaving(true, 30), true);
+eq('hidden for a while: another app or a call', leaving(true, LEAVE_MS), false);
+eq('a <video> that pauses while the app leaves waits for the hand-over', P({ hidden: true, mayHandOver: leaving(true, null) }), 'unclear');
+eq('…and later it is a pause from outside', P({ hidden: true, mayHandOver: leaving(true, LEAVE_MS) }), 'outside');
 
 console.log('\nA start that the app did not ask for');
 const S = (o) => startKind({ wantsPlay: false, active: true, paused: false, ownButtons: false, chromium: false, interrupted: false, ...o });

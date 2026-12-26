@@ -1,6 +1,6 @@
 'use client';
 import { useWalletChange } from '@/lib/use-wallet-change';
-import { usePayArm } from '@/lib/use-pay-arm';
+import { PAY_ARM_MS, usePayArm } from '@/lib/use-pay-arm';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModalShell } from '../modal-shell';
 import type { Episode, Podcast, Boostagram, StoredBoost, ValueBlock, ValueRecipient, ValueTimeSplit } from '@/lib/types';
@@ -10,10 +10,10 @@ import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, record
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
-import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg } from '@/lib/util';
+import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
-import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
+import { fireConfetti, fmtSats, playBoostSound, primeBoostSound } from '@/lib/format';
 import { BoltIcon } from '../icons';
 import { BoostModalBalance, WalletRelayNotice, useWalletBalance } from '../wallet-balance';
 import { RailPicker, availableRails } from '../rail-picker';
@@ -256,13 +256,6 @@ export function BoostModal(props: Props) {
   // the owner's choice for a boost nobody has set (dd98f78), so a default is
   // opt-in and this surface's own — never boost-all's per-track number.
   const [sats, setSats] = useState(() => readAmountDefault('boost') ?? 0);
-  // SEND is disarmed for PAY_ARM_MS after the sheet first paints. With a
-  // saved default and a wallet, SEND is live the moment the sheet opens, and on
-  // a phone it can sit exactly where the BOOST that opened it was (a track
-  // row's, the fullscreen player's): the next tap of the same finger paid
-  // (Chad, iPhone, 2026-12-16). Checked twice — `disabled` on the button and
-  // `allows(event)` in `go()` — see lib/use-pay-arm.ts.
-  const sendArm = usePayArm();
   // A boostagram typed and not sent comes back when the sheet opens again for
   // the same item, signed in as the same account (./draft.ts; HIG check,
   // finding 3). Read once, at mount, from the PROPS: the item the sheet was
@@ -541,7 +534,7 @@ export function BoostModal(props: Props) {
   // useActiveSplit. Null on every other path, so an ordinary boost's wire bytes
   // and UI are unchanged. Ignored while a live block is on air: a live item has
   // no timeline, and the detail view passes a real position for one.
-  const active = useActiveSplit(episode, positionSec);
+  const active = useActiveSplit(episode, positionSec, running || paymentDone);
   const redirect = !liveSplit && active.state === 'ready' ? active.split : null;
 
   // The track this boost pays, from either source. A live block redirects
@@ -624,6 +617,22 @@ export function BoostModal(props: Props) {
   // target is not, so a tap landing here would pay the show while the modal was
   // a moment away from promising the artist.
   const resolvingSplit = !liveSplit && active.state === 'loading';
+  // SEND is disarmed for PAY_ARM_MS after the sheet first paints. With a
+  // saved default and a wallet, SEND is live the moment the sheet opens, and on
+  // a phone it can sit exactly where the BOOST that opened it was (a track
+  // row's, the fullscreen player's): the next tap of the same finger paid
+  // (Chad, iPhone, 2026-12-16). Checked twice — `disabled` on the button and
+  // `allows(event)` in `go()` — see lib/use-pay-arm.ts. The time counts from
+  // when the payee is KNOWN, and again when it changes: a late correction can
+  // do that under a finger that is on its way to SEND (`useActiveSplit`).
+  const payee = useMemo(() => windowsKey(trackSplit ? [trackSplit] : []), [trackSplit]);
+  const sendArm = usePayArm(PAY_ARM_MS, !resolvingSplit, payee);
+  // The heading scrolls away with the sheet, so another payee is said beside SEND too. Not for
+  // a live show, whose songs change by themselves.
+  const payeeName = trackSplit ? splitTargetLabel(trackSplit) : podcast.title;
+  const firstPayee = useRef<string | null>(null);
+  if (!resolvingSplit && firstPayee.current === null) firstPayee.current = payeeName;
+  const songsChanged = !episode?.liveStatus && !liveTarget && !running && !paymentDone && !resolvingSplit && firstPayee.current !== payeeName;
 
   // WHO this boost pays, for the header — display only, from the same
   // `trackSplit`, `primaryLeg` and `hostLeg` the legs go out with (./boost-target).
@@ -1404,16 +1413,16 @@ export function BoostModal(props: Props) {
               <div className="stamp text-bolt border-bolt/60 mb-2">
                 {isShowBoost ? '⚡ BOOST SHOW' : '⚡ BOOST'}
               </div>
-              <h3 className="font-display text-2xl leading-tight">
+              <h3 className="font-display text-2xl leading-tight break-words">
                 {episode?.title ?? podcast.title}
               </h3>
               {episode && (
-                <p className="text-xs text-muted mt-1">{podcast.title} · @ {Math.floor(positionSec)}s</p>
+                <p className="text-xs text-muted mt-1 break-words">{podcast.title} · @ {Math.floor(positionSec)}s</p>
               )}
               {/* Here and not under the form: they say who this boost pays. */}
               {resolvingSplit && (
                 <p className="text-xs text-muted mt-2" role="status">
-                  ♪ A track is playing here — checking who this boost pays…
+                  ♪ Checking who this boost pays…
                 </p>
               )}
               {/* An unresolvable remote item is ordinary, not an error: Podcast
@@ -1459,8 +1468,8 @@ export function BoostModal(props: Props) {
             onClick={() => setWalletOpen(true)}
             className={`btn-mini w-full justify-center ${
               rail
-                ? 'border-bone/25 text-muted hover:border-bone/50 hover:text-bone'
-                : 'border-nostr/60 text-nostr hover:border-nostr hover:text-nostr'
+                ? 'border-bone/25 text-muted [@media(hover:hover)]:hover:border-bone/50 [@media(hover:hover)]:hover:text-bone'
+                : 'border-nostr/60 text-nostr [@media(hover:hover)]:hover:border-nostr'
             }`}
           >
             {rail ? '⚡ WALLET' : '⚡ NO WALLET — CONNECT ONE'}
@@ -1495,7 +1504,7 @@ export function BoostModal(props: Props) {
             aside={!paymentDone && rail ? <BoostModalBalance amountSats={sats} wallet={wallet} /> : null}
           />
           {/* Until the press; then each leg's own result is the answer. */}
-          {!running && !paymentDone && (
+          {!running && !paymentDone && !resolvingSplit && (
             <KeysendNotice rail={rail} legs={hostLeg ? [primaryLeg, hostLeg] : [primaryLeg]} totalSats={sats} />
           )}
           <MessageInput
@@ -1538,7 +1547,9 @@ export function BoostModal(props: Props) {
               `listed` is the FEED's list — the percentages are the authored
               shares, so their denominator must be the authored weight total
               even when the rows are trimmed. */}
-          {primaryLeg.recipients.length > 0 && (
+          {/* No rows while the payee is being checked: they would name the show,
+              which is not the answer yet. */}
+          {!resolvingSplit && primaryLeg.recipients.length > 0 && (
             <SplitsPreview
               recipients={value.recipients}
               splits={splits}
@@ -1551,13 +1562,16 @@ export function BoostModal(props: Props) {
               the moment a redirect made this a DERIVED amount: the 100-sat
               minimum gates what the user typed, not what
               floor(sats × remotePercentage / 100) leaves for the artists. */}
-          <DroppedPayees
-            leg={primaryLeg}
-            label={trackSplit ? splitTargetLabel(trackSplit) : podcast.title}
-            className={primaryLeg.recipients.length > 0
-              ? 'text-[11px] text-muted -mt-2'
-              : 'text-[11px] text-muted'}
-          />
+          {!resolvingSplit && (
+            <DroppedPayees
+              leg={primaryLeg}
+              amount={sats}
+              label={trackSplit ? splitTargetLabel(trackSplit) : podcast.title}
+              className={primaryLeg.recipients.length > 0
+                ? 'text-[11px] text-muted -mt-2'
+                : 'text-[11px] text-muted'}
+            />
+          )}
           {showsHostLeg && (
             <>
               <SplitsPreview
@@ -1571,7 +1585,7 @@ export function BoostModal(props: Props) {
                   the recipient is simply absent from a list the user is reading
                   to check where their money went, and a silent omission on a
                   payment screen is indistinguishable from a bug. */}
-              <DroppedPayees leg={hostLeg!} label={podcast.title} />
+              <DroppedPayees leg={hostLeg!} amount={sats} label={podcast.title} />
               {/* The thrown-host-leg case. The artist's legs above may show ✓
                   while this one never went out at all, so it has to say so
                   rather than just be missing from the count. */}
@@ -1646,14 +1660,20 @@ export function BoostModal(props: Props) {
             while the amount is under it.
 
             `flex-wrap` and `ml-auto` on the right group, `whitespace-nowrap`
-            on every button: the press turns one CANCEL into HIDE + CANCEL, and
+            on every button but SEND (its amount wraps when it fills the line
+            alone: at 200% text "SEND 100,000" was cut to "SEND 100"): the press turns one CANCEL into HIDE + CANCEL, and
             a row that could neither wrap nor shrink pushed ⚡ SENDING off the
             sheet (Chad, iPhone, 2026-12-15). Below `sm:` the buttons are
             `btn-compact` and the gaps `gap-2`, so HIDE + CANCEL + SENDING…
-            fit one line from 360 px; at 320 SENDING drops to a second line,
+            fit one line from 360 px (and CANCEL + SEND 100,000 SATS, with
+            `px-2`); at 320 SENDING drops to a second line,
             still at the right. Pinned by `npm run e2e:boostfooter`, every
             footer state at 320–430 px. */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
+          {/* Always there, so a screen reader hears it when it fills. */}
+          <p role="status" data-songs-changed className={songsChanged ? 'basis-full text-xs text-bone' : 'sr-only'}>
+            {songsChanged && `The podcaster changed the songs. This boost now pays ${payeeName}.`}
+          </p>
           {/* While the legs go out, two controls with two meanings. "Cancel"
               alone used to close the panel and let every leg go out behind it
               — the word promised a stop the button never made (Chad,
@@ -1669,7 +1689,7 @@ export function BoostModal(props: Props) {
               </button>
             </div>
           ) : (
-            <button onClick={onClose} className="btn-ghost btn-compact whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
+            <button onClick={onClose} className="btn-ghost btn-compact max-sm:px-2 whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
           )}
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
             {!paymentDone && (
@@ -1686,17 +1706,17 @@ export function BoostModal(props: Props) {
                 // sheet first paints, a tap here is the same finger that opened
                 // it, not a decision to pay (lib/use-pay-arm.ts).
                 disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
-                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
+                className="btn-bolt btn-compact max-sm:px-2 flex-wrap justify-center disabled:opacity-40"
               >
                 <BoltIcon />
-                {running ? 'sending…' : `Send ${sats} sat`}
+                {running ? 'sending…' : `Send ${fmtSats(sats)}`}
               </button>
             )}
             {paymentDone && retryCount > 0 && (
               <button
                 onClick={retryFailed}
                 disabled={running || !rail}
-                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
+                className="btn-bolt btn-compact flex-wrap justify-center disabled:opacity-40"
               >
                 <BoltIcon />
                 {running ? 'retrying…' : `Retry ${retryCount} unsent`}

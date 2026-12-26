@@ -142,7 +142,7 @@ const DIALOG = `document.querySelector('[role="dialog"][aria-modal="true"]:not([
 const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
 const TEXT = `${DIALOG}?.querySelector('textarea')`;
 const buttonIn = (re) => `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
-const SEND = buttonIn(/^send \d+ sats?$/i);
+const SEND = buttonIn(/^send [\d,]+ sats?$/i);
 const BOOST_EPISODE = `document.querySelector('button[aria-label="Boost this episode"]')`;
 const SESSION = `localStorage.clear();
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(RELAYS))});

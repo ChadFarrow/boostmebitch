@@ -212,8 +212,11 @@ const read = (await import('node:fs/promises')).readFile;
   if (!/mergeUpcomingSeen\(/.test(page)) fail('components/live-page.tsx does not merge Upcoming through mergeUpcomingSeen');
   else ok('components/live-page.tsx merges Upcoming through mergeUpcomingSeen');
   const leads = (page.match(/favoritesFirst\(/g) ?? []).length;
-  if (leads < 3) fail(`components/live-page.tsx puts favorites first in ${leads} of its 3 lists (Live, 24/7, Upcoming)`);
-  else ok('components/live-page.tsx puts favorites first in Live, 24/7 and Upcoming');
+  // The 24/7 tab has its own order since 2026-12-22 (`orderStations`, check:livestations).
+  if (leads < 2) fail(`components/live-page.tsx puts favorites first in ${leads} of its 2 plain lists (Live, Upcoming)`);
+  else ok('components/live-page.tsx puts favorites first in Live and Upcoming');
+  if (!/orderStations\([^;]*favoriteShowTest\(/.test(page)) fail('components/live-page.tsx does not order the 24/7 tab through orderStations with the favorites test');
+  else ok('components/live-page.tsx orders the 24/7 tab through orderStations');
 }
 
 console.log(failures

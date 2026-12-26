@@ -6,6 +6,7 @@ import {
   sinceForBatch,
 } from './util';
 import { readCappedJson } from './capped-body';
+import { noteFetchedEpisodes } from './earlier-episodes';
 import type { Episode, NewEpisodeMarks } from './types';
 
 /**
@@ -303,6 +304,8 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
      * computed once, against the FINAL list — see below.
      */
     const advanceable: string[] = [];
+    /** Every row the answers held, for EARLIER (`noteFetchedEpisodes`). */
+    const fetched: Episode[] = [];
     // Whether ANY request answered. It is what separates "we checked and there
     // is nothing" from "we could not check" — a pass where every request failed
     // is the `failed` phase, and a pass where one of three failed is a `done`
@@ -330,6 +333,7 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
           const covered: number[] = Array.isArray(data.covered) ? data.covered : [];
           const truncated = !!data.truncated;
           answered = true;
+          fetched.push(...episodes);
           coveredIds.push(...covered);
           if (!truncated) {
             advanceable.push(...covered.map((id) => guidByFeedId[id]).filter(Boolean));
@@ -380,6 +384,7 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
           const nowSec = Math.floor(Date.now() / 1000);
           answered = true;
           seedEpisodes.push(...episodes);
+          fetched.push(...episodes);
           for (const id of covered) {
             const g = guidByFeedId[id];
             if (!g) continue;
@@ -495,6 +500,8 @@ export async function runNewEpisodesCheck(npub: string | null, force: boolean): 
       };
       const saved = storage.newEpisodeMarks.set(npub, next);
       out.setMarksSaved(saved);
+      // After the marks: this one is a cache, and it must not take their room.
+      noteFetchedEpisodes(npub, fetched);
       out.setRecord(next);
       // Keep whatever is painted on a total failure. A failed check is not an
       // empty library.
