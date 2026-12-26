@@ -22,6 +22,7 @@ function page({ fetch, source = PAGE_CLOCK } = {}) {
   w.performance = { now: () => performance.now() };
   w.AbortSignal = { timeout: (ms) => AbortSignal.timeout(ms) };
   w.WebSocket = class extends EventTarget { constructor(url) { super(); this.url = url; this.sent = []; } send(d) { this.sent.push(d); } };
+  w.Event = class { at = performance.now(); get timeStamp() { return this.at; } };
   w.window = w;
   vm.createContext(w);
   vm.runInContext('window.Date = Date;', w);
@@ -90,6 +91,8 @@ const even = (w, ms) => w.__bmbClock.skip(ms, 100, 10);
   same('the arguments of a timer arrive', got, ['x', 'y']);
   const frame = await new Promise((r) => { w.requestAnimationFrame(r); });
   near('requestAnimationFrame hands over the same clock', w.performance.now() - frame, 0);
+  const tap = new w.Event();
+  near('an event is dated on the same clock: a tap after a skip is not older than its button', w.performance.now() - tap.timeStamp, 0);
 }
 { // At the real speed when nobody skips.
   const w = page();

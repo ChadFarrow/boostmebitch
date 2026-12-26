@@ -581,11 +581,17 @@ again and its cached bytes played. At an even 10 times the speed it passes (`qui
 - **The script dates its own events.** After a skip the page is ahead, so an event with
   `created_at` from the script's clock is older than one of the page. Add `page.ahead()`.
 - **More than one tab must agree on the time.** A skip moves one tab; the others get the
-  new time at their next load.
+  new time at their next load. Two devices of one person take `worldTime()`
+  (`scripts/two-devices.mjs`): its `wait` and `till` move both together, and its `now` dates
+  what the script sends. `e2e:queuesync` and `e2e:sitesettings` do so; `e2e:nowsync` does not,
+  because it measures how far a song played.
 - **A payment.** The sats sections of `e2e:signalwait` (8 and 13) count in real time.
 
 A script that moves to `skip` runs before and after, and the two lists of `ok` lines must be
 the same. Then plant a real fault in the app: the faster test must still go red.
+Run it more than once: a skip also shows races of the TEST that slow sleeps hid. Two in
+`e2e:queuesync` (2026-12-26): a tap before the rows were there, and a page left while the app
+still read a feed. Wait for the sign, do not put the sleep back.
 
 **NOT CDP virtual time** (`Emulation.setVirtualTimePolicy`): it does not know the relay, the
 signer and the audio host in the script's process, which run on the real clock.

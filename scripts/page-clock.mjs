@@ -16,9 +16,9 @@
 // NOT CDP `Emulation.setVirtualTimePolicy`: it knows nothing of the relay, signer and
 // audio host that live in the script's own process, and those run on the real clock.
 //
-// It moves `setTimeout`, `setInterval`, `Date`, `performance.now`, `AbortSignal.timeout`
-// and the time a `requestAnimationFrame` callback gets. It does not move media, CSS
-// animations, `event.timeStamp`, workers, the server or this process.
+// It moves `setTimeout`, `setInterval`, `Date`, `performance.now`, `AbortSignal.timeout`,
+// `event.timeStamp` and the time a `requestAnimationFrame` callback gets. It does not move
+// media, CSS animations, workers, the server or this process.
 
 /** A request or a load that hangs this long (real ms) no longer holds a skip: a script
  *  that never answers one on purpose must still get to the app's timeout. */
@@ -84,6 +84,10 @@ export function installPageClock(holdMaxMs) {
   });
   RealDate.prototype.constructor = window.Date; // `new d.constructor()` is on this clock too
   performance.now = now;
+  // An event's own time is compared with `performance.now()`: a pay button refuses a tap that is
+  // older than itself (lib/use-pay-arm.ts), and after a skip that was every tap.
+  const stamp = window.Event && Object.getOwnPropertyDescriptor(window.Event.prototype, 'timeStamp');
+  if (stamp?.get) Object.defineProperty(window.Event.prototype, 'timeStamp', { ...stamp, get() { return stamp.get.call(this) + offset; } });
   if (window.AbortSignal?.timeout) {
     AbortSignal.timeout = (ms) => {
       const c = new AbortController();
