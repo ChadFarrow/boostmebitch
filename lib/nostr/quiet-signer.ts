@@ -1,9 +1,10 @@
 'use client';
 
-// Asking a signer with NOBODY AT THE SCREEN, for the two things that may do so, both ALPHA
-// ONLY: the now-playing note (now-playing.ts) and the synced queue (queue-list.ts). Each has
-// a switch of its own, off until the person turns it on, and a yes for one is no yes for the
-// other. docs/claude-reference/signer-rules.md: nothing else uses this file.
+// Asking a signer with NOBODY AT THE SCREEN, for the three things that may do so, all ALPHA
+// ONLY: the now-playing note (now-playing.ts), the synced queue (queue-list.ts) and the settings
+// of a site (site-settings-note.ts). The first two have a switch of their own, off until the
+// person turns it on; the third has "App settings". A yes for one is no yes for another.
+// docs/claude-reference/signer-rules.md: nothing else uses this file.
 //
 //   - `testQuietSigner` when a switch comes on: only a signer that answers by itself.
 //   - `askQuietly` for each request: once, for a short time, with no approval banner.
