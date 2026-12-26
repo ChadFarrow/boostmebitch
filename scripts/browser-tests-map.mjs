@@ -23,6 +23,7 @@ export const PROFILES = {
   plain: { env: {} },
   source: { dev: true, env: {} }, // the files alone: for a test that opens no app
   alpha: { env: { NEXT_PUBLIC_ALPHA: '1' } },
+  alphafull: { env: { NEXT_PUBLIC_ALPHA: '1', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on' } }, // every switch is on the screen
   // Community playlists, clips and Nostr playlists: their tests run on one build.
   switches: { env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on', NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } },
   moderator: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST: '$(node scripts/e2e-nostr-playlist-mod.mjs --print-moderator)' } },
@@ -58,6 +59,10 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
 export const TESTS = {
   queuesync: { profile: 'alpha', minutes: 10 },
   nowsync: { profile: 'alpha' },
+  sitesettings: {
+    profile: 'alphafull', minutes: 12,
+    parts: { by: 'ONLY', found: /^ {4}async (?!notalpha)([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue'] },
+  },
   favoldcopy: { profile: 'alpha' },
 
   communityapi: { profile: 'switches', ...db, needs: ['pi'], feed: true },
