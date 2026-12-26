@@ -243,7 +243,8 @@ export function QueueList() {
                     </button>
                   ))}
                   // The menu stays open for a second step and may cover the row, so it says where the row is.
-                  rows={() => <p role="status" className="px-1 py-1 text-xs text-muted">Place {i + 1} of {queue.length}</p>}
+                  // On the row that plays both tiles are grey, and the row under it has no UP: this says why.
+                  rows={() => <p role="status" className="px-1 py-1 text-xs text-muted">Place {i + 1} of {queue.length}{topIsTaken && i < 2 && queue.length > 1 && '. What plays now stays first.'}</p>}
                 />
                 <button type="button" onClick={() => removeFromQueue(item.episode, item.podcast)} className={CONTROL} aria-label={`Remove ${title} from the queue`}>
                   ✕

@@ -10,11 +10,22 @@
 // Each vector also runs against `naive`, the code that looks right: the key that counts the
 // windows, the list that keeps an old window whole, the rule that asks about everything.
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { createElement, useState } from 'react';
+import { renderToString } from 'react-dom/server';
 import {
   LATE_FIX_CACHE, LATE_FIX_DAYS, LATE_FIX_EVERY_MS, knownWindows, mayGetLateFix, readWindowsKey, splitsCache, splitsOfAnswer, windowsKey,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
 import { HOST_BUCKET, createLedger, songGone } from '../lib/v4v/stream-ledger.ts';
+
+// `useAsPlaying` is the shipping hook, in the real React. Only its two neighbours that need a
+// browser are stand-ins: the store is an object with the item in the player, and nothing asks a feed.
+const STORE = `data:text/javascript,${encodeURIComponent('export const app = { current: null }; export const useApp = (pick) => pick(app);')}`;
+const STAND_INS = { './util': new URL('../lib/util.ts', import.meta.url).href, './store': STORE, './podcast-meta': 'data:text/javascript,export const loadItemValue = null;' };
+registerHooks({ resolve: (name, ctx, next) => next((ctx.parentURL?.endsWith('/lib/late-fix.ts') && STAND_INS[name]) || name, ctx) });
+const { useAsPlaying } = await import('../lib/late-fix.ts');
+const { app } = await import(STORE);
 
 let fails = 0;
 let count = 0;
@@ -150,6 +161,36 @@ const may = { real: (i) => mayGetLateFix(i, NOW), naive: () => true };
 for (const v of MAY) eq(v.label, may.real(...v.args), v.want);
 replayVectors({ vectors: MAY, invoke: (which, v) => may[which](...v.args), fail });
 eq('every 5 minutes at most: 12 looks in an hour of play', (60 * 60_000) / LATE_FIX_EVERY_MS, 12);
+
+console.log('\nuseAsPlaying: a window about no episode, and one that gets an episode while it is open');
+// The show's own BOOST opens its window with no episode. The hook threw on that first render,
+// and the page was gone for everybody who pressed it (#1067, 2026-12-26).
+const MINE = { id: 84, feedId: 6590182, guid: 'ep-84', value: payee('show'), valueTimeSplits: OLD };
+const CORRECTED = { ...MINE, valueTimeSplits: [raw('C', 10, 290), OLD[1]] };
+/** What one window that stays open gets, render after render: the songs, or the value itself. */
+function openWindow(turns) {
+  const got = [];
+  const Window = () => {
+    const [n, setN] = useState(0);
+    app.current = turns[n].plays ? { episode: turns[n].plays, podcast: {} } : null;
+    const is = useAsPlaying(turns[n].of);
+    got.push(is ? is.valueTimeSplits.map((w) => w.remoteItem.itemGuid.slice(-1)).join('') : is === undefined ? 'undefined' : is);
+    if (n + 1 < turns.length) setN(n + 1);
+    return null;
+  };
+  try { renderToString(createElement(Window)); } catch (e) { got.push(`threw: ${e.message}`); }
+  return got;
+}
+for (const [label, turns, want] of [
+  ['undefined, and nothing plays', [{ of: undefined }], ['undefined']],
+  ['undefined, and an episode plays', [{ of: undefined, plays: CORRECTED }], ['undefined']],
+  ['null', [{ of: null }], [null]],
+  ['undefined, then an episode', [{ of: undefined }, { of: MINE }], ['undefined', 'AB']],
+  ['null, then an episode', [{ of: null }, { of: MINE }], [null, 'AB']],
+  ['undefined, then the episode that plays: the player\'s windows', [{ of: undefined, plays: CORRECTED }, { of: MINE, plays: CORRECTED }], ['undefined', 'CB']],
+  ['an episode, then none', [{ of: MINE, plays: CORRECTED }, { of: undefined, plays: CORRECTED }], ['CB', 'undefined']],
+  ['the player moves on: the window keeps the last windows it had there', [{ of: MINE, plays: CORRECTED }, { of: MINE }], ['CB', 'CB']],
+]) eq(label, openWindow(turns), want);
 
 console.log(fails ? `\n${fails} late-fix check(s) FAILED.` : `\nAll ${count} late-fix checks passed.`);
 process.exit(fails ? 1 : 0);

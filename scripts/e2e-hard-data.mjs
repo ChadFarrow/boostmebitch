@@ -291,6 +291,9 @@ async function run(width) {
   await shoot('boost-amount');
   await js(`document.documentElement.style.fontSize = '200%'; 1`); await wait(300);
   t.equal('text at 200%: the button shows the whole amount', await js(`(() => { const d = ${D}.getBoundingClientRect(), b = ${SEND}, r = b.getBoundingClientRect(); return [r.right <= d.right && r.left >= d.left, over(b) <= 0]; })()`), [true, true]);
+  // Signed out: one box with the site's address in it, which is one long word.
+  const share = await js(`(() => { const d = ${D}, x = [...d.querySelectorAll('label')].find((l) => /share boost on nostr/i.test(l.textContent)); if (!x) return null; const r = x.getBoundingClientRect(), o = d.getBoundingClientRect(); return [x.scrollWidth <= x.clientWidth, r.left >= o.left && r.right <= o.right, d.scrollWidth <= d.clientWidth]; })()`);
+  t.equal('...and "Share boost on Nostr" stays in its box, and the box in the window', share, [true, true, true]);
   await shoot('boost-200');
 
   lines.push('\n--- BOOST ALL ---');

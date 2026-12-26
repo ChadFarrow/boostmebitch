@@ -282,8 +282,11 @@ function NoteCardImpl({
    * time, directly above a card carrying all four and a favorite heart. On a
    * note whose show did not resolve there is no card, so the banner stays: it
    * is then the only thing on screen naming what was boosted.
+   *
+   * It goes also from a website's note that stands in for a bot's (`noBanner`,
+   * `dropBoostEchoes`): anybody can have an address with another picture signed.
    */
-  const images = unfurl ? contentImages.filter((u) => !isBoostBanner(u)) : contentImages;
+  const images = unfurl || note.noBanner ? contentImages.filter((u) => !isBoostBanner(u)) : contentImages;
 
   // A STRING, so a nested card's memo holds. Handed to the replies below: a
   // reply this app wrote before 2026-12-24 names its parent only, and the tree
@@ -483,7 +486,7 @@ function NoteCardImpl({
         className="w-9 h-9 rounded-full border border-bone/20 flex-shrink-0 text-sm"
       />
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2 flex-wrap text-xs">
+        <div className="flex items-center gap-x-2 gap-y-3 flex-wrap text-xs">
           {person ? (
             <>
               <a
