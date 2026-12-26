@@ -295,7 +295,6 @@ async function run(size) {
   lines.push(`\n--- 6. Signed out (${size}) ---`);
   await go('/privacy');
   await js(`(() => { for (const k of ['bmb:npub', 'bmb:signer']) localStorage.removeItem(k); return 1; })()`);
-  errors.length = 0;
   for (const [f, words, mute] of [[normal, 'sign in to reply / repost / quote / zap', sender.pk], [cards.find((f) => f.id === 'anon'), 'sign in to reply / repost / quote', null]]) {
     await openThread(f);
     const line = await js(`[...${card(f)}.querySelectorAll('span')].map((x) => x.textContent.trim()).find((x) => x.startsWith('sign in to')) ?? null`);

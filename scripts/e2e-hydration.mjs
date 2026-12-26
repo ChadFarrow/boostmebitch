@@ -104,7 +104,8 @@ async function load(space, path, k) {
   const ready = await tab.until(LIVE, 15000, 100);
   await wait(300);
   await tab.close();
-  return { held, ready, errors };
+  // Held means both: React reached the step, and the file really waited for it.
+  return { held: held && !!release, ready, errors };
 }
 const STEPS = 14;
 await Promise.all(['/downloads', '/podcasts', '/?podcast=e2e-no-show'].map(async (path) => {
