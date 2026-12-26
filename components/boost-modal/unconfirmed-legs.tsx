@@ -1,5 +1,6 @@
 'use client';
 import type { BoostResult } from '@/lib/v4v/boost';
+import { fmtSats } from '@/lib/format';
 import { explainPaymentError } from '@/lib/util';
 import { PENDING_RECHECK_MS, PENDING_RECHECKS, type LegKey, type LegView } from './use-unconfirmed-legs';
 
@@ -41,7 +42,7 @@ export function UnconfirmedLegs({
         const retryError = retryErrors[key];
         return (
           <li key={key} data-leg={key} data-leg-state={view?.state ?? (r.nwcCheck ? 'waiting' : 'plain')} className="leading-snug">
-            · {name} ({r.sats} sat)
+            · {name} ({fmtSats(r.sats)})
             {view && (
               <div className="pl-3 flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span>

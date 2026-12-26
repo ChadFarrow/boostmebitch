@@ -3,6 +3,8 @@ import { signAndPublish, type PublishedNote } from './publish';
 import { mentionParts, type MentionNpub } from './mention-tags';
 import { clientTag } from '../brand';
 import { siteLandingUrl } from './boost-notes';
+import { replyThreadTags } from './thread-tags';
+import { eventPerson } from './zap-receipt';
 
 /**
  * NIP-89 attribution, the same tag a boost note and a live chat message carry.
@@ -46,10 +48,19 @@ function inheritPodcastTags(parent: Event): string[][] {
 }
 
 /**
+ * The `p` tag of the person that an answer or a quote is about. On a zap receipt that is who
+ * sent the zap, not the Lightning server that signed the receipt; with nobody to name, none.
+ */
+function personTag(parent: Event): { person: string | undefined; pTag: string[][] } {
+  const person = eventPerson(parent) ?? undefined;
+  return { person, pTag: person ? [['p', person]] : [] };
+}
+
+/**
  * Publish a NIP-10 reply to `parent`. The reply inherits the parent's NIP-73
  * `i`/`k` podcast tags so the same `podcast:guid:` discovery query surfaces
- * both the original note and its replies. Marks the parent with the modern
- * `reply` marker per NIP-10's "marked tags" recommendation.
+ * both the original note and its replies. The `e` tags (the thread's `root`,
+ * and the parent as `reply` when it is not the root) are `replyThreadTags`'.
  */
 export async function publishReply(args: {
   parent: Event;
@@ -57,14 +68,20 @@ export async function publishReply(args: {
   relays: string[];
   /** People the sender picked with `@`. See `mentionParts`. */
   mentions?: readonly MentionNpub[];
+  /** The root of the thread `parent` stands in, when the screen it was read on
+   *  knows it, or null when that screen does not. It wins over the `root` tag in
+   *  `parent`, which anyone can write; left out, that tag is all there is. See
+   *  `threadRootId`. */
+  threadAbove?: string | null;
 }): Promise<PublishedNote> {
-  const { parent, content, relays, mentions } = args;
+  const { parent, content, relays, mentions, threadAbove } = args;
   const relayHint = relays[0] ?? '';
-  const { content: body, pTags } = mentionParts(content, mentions, true, parent.pubkey);
+  const { person, pTag } = personTag(parent);
+  const { content: body, pTags } = mentionParts(content, mentions, true, person);
 
   const tags: string[][] = [
-    ['e', parent.id, relayHint, 'reply'],
-    ['p', parent.pubkey],
+    ...replyThreadTags(parent, relayHint, threadAbove),
+    ...pTag,
     ...pTags,
     ...inheritPodcastTags(parent),
     CLIENT_TAG,
@@ -165,11 +182,12 @@ export async function publishQuoteRepost(args: {
     author: parent.pubkey,
   });
 
-  const { content: commentBody, pTags } = mentionParts(comment, mentions, true, parent.pubkey);
+  const { person, pTag } = personTag(parent);
+  const { content: commentBody, pTags } = mentionParts(comment, mentions, true, person);
 
   const tags: string[][] = [
     ['q', parent.id, relayHint, parent.pubkey],
-    ['p', parent.pubkey],
+    ...pTag,
     ...pTags,
     ...inheritPodcastTags(parent),
     CLIENT_TAG,

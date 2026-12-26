@@ -1,5 +1,6 @@
 'use client';
 import type { ValueTimeSplit } from '@/lib/types';
+import { fmtSats } from '@/lib/format';
 import { PodcastCover } from '../podcast-cover';
 
 /**
@@ -153,7 +154,7 @@ function ShareRow({ dot, name, pct: share, sats }: { dot: string; name: string; 
         <span className="text-bone truncate" title={name}>{name}</span>
         <span className="shrink-0 whitespace-pre"> gets {pct(share)}</span>
       </span>
-      {sats !== null && <span className="tabular-nums text-bone shrink-0">{sats} sat</span>}
+      {sats !== null && <span className="tabular-nums text-bone shrink-0">{fmtSats(sats)}</span>}
     </li>
   );
 }

@@ -282,7 +282,7 @@ async function pass(name, metrics, insets) {
       // once the artist is known (Chad, 2026-12-15), the title alone before.
       const by = /^by (.+)$/.exec(head?.artist ?? '')?.[1];
       t.equal(`${name} @${s.t}: the header's shares are the row's, with the sats of 100, the song named`, head?.shares,
-        [`${s.song}${by ? ` by ${by}` : ''} gets 99% 99 sat`, `${SHOW_TITLE} gets 1% 1 sat`]);
+        [`${s.song}${by ? ` by ${by}` : ''} gets 99% 99 sats`, `${SHOW_TITLE} gets 1% 1 sat`]);
       t.ok(`${name} @${s.t}: each share is one line inside the card`, head?.sharesFit, JSON.stringify(head?.shares));
     } else {
       t.equal(`${name} @${s.t}: no song in the header`, head?.target, null);

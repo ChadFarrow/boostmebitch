@@ -930,6 +930,28 @@ export const EMPTY_PARSED: ParsedList = {
   foreignKinds: [],
 };
 
+/**
+ * May a publish that NOBODY PRESSED FOR (a page load, a sign-in, a retry, the move
+ * of a device-only playlist) add to the list just read?
+ *
+ * Only when the list itself says where a favorite goes: it names an entry in the
+ * open half, or states its `visibility`. Or this account is set to Private.
+ *
+ * **A stored 'public' is no proof that a person chose it**: `seedModeFromWire`
+ * answers 'public' for an empty list, and that answer is stored, and can come from
+ * another device with the settings. It is for a press, which is the user asking.
+ * Until 2026-12-26 a page load took it as a choice, and made a public list for an
+ * account that never chose. No list at all: never (issue #600).
+ */
+export function mayAddUnasked({ exists, tags, mode }: {
+  exists: boolean;
+  tags: string[][];
+  mode: FavoritesPrivacy | null;
+}): boolean {
+  if (!exists || !mode || mode === 'off') return false;
+  return mode === 'private' || statedVisibility(tags) !== null || tags.some((t) => t[0] === 'i');
+}
+
 /** Which half of the event a list lives in. */
 export type ListHalf = 'public' | 'private';
 
@@ -2420,6 +2442,9 @@ export type PublishReason =
   // holds favorites, so publishing would CREATE one. A page load or a sign-in
   // never does that on its own: it asks. Issue #600, and see `runHydrate`.
   | 'create-pending'
+  // The hydrator's too. The list is there and holds nothing, and it does not say
+  // where favorites go. A page load does not add to it: it asks. `mayAddUnasked`.
+  | 'add-pending'
   // The same "no list on the relays", on a device whose baseline says it SAW
   // one (`sawList`, from `baselineSawList`). Then the read missed the list
   // rather than found its absence, so no create runs — not from a page load,
@@ -2515,6 +2540,38 @@ export function massRemoval(count: RemovalCount, confirmed?: number): boolean {
   if (count.removed < MASS_REMOVAL_MIN) return false;
   if (count.removed * 2 <= count.total) return false;
   return !(confirmed !== undefined && count.removed <= confirmed);
+}
+
+/** One copy of the list. `privateTags` is null when its encrypted half did not open. */
+export interface ListCopy {
+  tags: string[][];
+  privateTags: string[][] | null;
+}
+
+/**
+ * May the newest list go to the relays that still hold one of these older copies?
+ *
+ * THE OLDER COPY CAN BE THE LAST GOOD LIST. When another app wipes a list, the
+ * relay that was down for it is the only one with the entries, and nothing marks
+ * the wipe: the app that reads it accepts another app's removals. So each copy is
+ * compared with the newest on the read that would overwrite it, in both halves
+ * together and in each half alone, with the measure of a big removal
+ * (`massRemoval`) and, for a list too small for that, "nothing of it is left". A
+ * move between the halves takes nothing away. A half that did not open cannot be
+ * compared.
+ *
+ * ONE COPY IN DOUBT STOPS THE SEND TO ALL OF THEM. A relay with an old copy is a
+ * small fault, a list written over is a big one.
+ */
+export function mayReplaceCopies(newest: ListCopy, copies: ListCopy[]): boolean {
+  const { tags, privateTags } = newest;
+  if (privateTags === null) return false;
+  const lost = (from: string[][]) => {
+    const n = countRemoval(from, [], tags, privateTags);
+    return massRemoval(n) || (n.removed > 0 && n.removed === n.total);
+  };
+  return copies.every((c) => c.privateTags !== null
+    && ![[...c.tags, ...c.privateTags], c.tags, c.privateTags].some(lost));
 }
 
 /**

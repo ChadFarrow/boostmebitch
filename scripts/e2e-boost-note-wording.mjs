@@ -209,7 +209,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 const DIALOG = `document.querySelector('[role="dialog"]')`;
 const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
 const buttonIn = (re) => `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
-const SEND = buttonIn(/^send \d+ sats?$/i);
+const SEND = buttonIn(/^send [\d,]+ sats?$/i);
 const BOOST_ALL = buttonIn(/^boost \d+ tracks?$/i);
 const SESSION = `localStorage.clear();
   localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(RELAYS))});

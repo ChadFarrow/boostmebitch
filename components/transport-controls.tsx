@@ -1,6 +1,6 @@
 'use client';
 import { listenerPassesOver, openedList, useApp } from '@/lib/store';
-import { epKey, listKey, nextPlayableIndexBy, nextPlayableIndexRepeating, playingRowIndex, playingShowList, shuffleIndexOf } from '@/lib/util';
+import { listKey, nextPlayableIndexBy, nextPlayableIndexRepeating, playingRowIndex, playingShowList, queuePlace, shuffleIndexOf } from '@/lib/util';
 import type { Episode, QueueItem } from '@/lib/types';
 import { SkipBackIcon, SkipForwardIcon } from './icons';
 
@@ -113,7 +113,7 @@ export function TransportControls({
   // -1 whenever the listen queue is empty or does not hold what is playing,
   // which is what collapses every expression below back to the two lines it
   // replaced. The `.length` short-circuit means an empty queue does not even
-  // run `epKey`.
+  // run `queuePlace`.
   // The favorites shuffle, when it holds what is playing, OWNS ⏮/⏭ ahead of
   // the listen queue — the order `stepTo` asks them in, so the two cannot
   // disagree. With no shuffle `sIdx` is -1 and the listen queue is the owner,
@@ -124,7 +124,7 @@ export function TransportControls({
   const qIdx = inShuffle
     ? sIdx
     : listenQueue.length
-      ? listenQueue.findIndex((i) => epKey(i.episode) === epKey(current.episode))
+      ? queuePlace(listenQueue, current.episode, current.podcast)
       : -1;
   const shuffleRepeats = inShuffle && !!repeatList && shuffle!.source === repeatList;
   const qNext = nextPlayableIndexRepeating(owner, qIdx, 1, queuedEpisode, passItem, shuffleRepeats);

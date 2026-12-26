@@ -25,6 +25,7 @@
 //      disagree about what this device is asserting.
 
 import { useApp } from '@/lib/store';
+import { IS_ALPHA } from '@/lib/beta';
 import { storage } from '@/lib/storage';
 import {
   piMaybeUp,
@@ -49,8 +50,10 @@ import {
   showId,
   type ListHalf,
   fetchFavoritesList,
+  resendList,
   groupLocalFavorites,
   looksLikeFeedGuid,
+  mayAddUnasked,
   mayAdoptRefusedRead,
   mergeFavoritesList,
   missingPrivateEntries,
@@ -450,6 +453,9 @@ async function runHydrate(
     && read.tags.some((t) => t[0] === 'i')
     && (read.privateUnreadable || read.privateTags.some((t) => t[0] === 'i'));
   const mode = seeded ?? recorded ?? 'public';
+  // Before the status turns 'ok' below: the move of a device-only playlist waits for both.
+  const mayAdd = mayAddUnasked({ exists: read.exists, tags: read.tags, mode: favoritesMode(identity.npub) });
+  useApp.getState().setFavoritesMayAdd(mayAdd);
 
   // First sign-in on a device that already has local favorites: adopt them and
   // push them up. This is why nostr-auth must clear favorites on an account
@@ -1014,6 +1020,17 @@ async function runHydrate(
       total: plan.tags.filter((t) => t[0] === 'i').length,
     });
     console.info('[favorites] no list on the relays — asking before creating one (issue #600)');
+  } else if (plan.publish && !mayAdd) {
+    // THE LIST DOES NOT SAY WHERE FAVORITES GO, AND NOBODY PRESSED ANYTHING.
+    //
+    // It is empty with no stated mode, where 'public' is this app's own default
+    // and no choice; or no mode is known at all, and `requestFavoritesSync` would
+    // open the question on a page load. So nothing goes out and nothing opens:
+    // the rows are painted above, the notice says so, and the next ♡ does what a
+    // ♡ does. A list with both halves has a notice of its own already.
+    const total = plan.tags.filter((t) => t[0] === 'i').length;
+    if (!modeAmbiguous && total > 0) setFavoritesSync('degraded', 'add-pending', { total });
+    console.info('[favorites] the list does not say where favorites go — asking before adding to it');
   } else if (plan.publish && unsure.length > 0) {
     // The cycle would ask the signer once more and hold it: see `'private-unknown'`.
     setFavoritesSync('degraded', 'private-unknown', { removed: unsure.length, total: unsure.length, named: unsure });
@@ -1050,6 +1067,13 @@ async function runHydrate(
     recordFavoritesBaseline(identity, plan.baseline);
     // Agreeing with the relay is no answer to "public or private?": the notice stays.
     if (modeAmbiguous) setFavoritesSync('degraded', 'mode-ambiguous');
+    // ALPHA ONLY (Chad, 2026-12-25). Here, because every refusal above has
+    // returned, the account is still this one, and a cycle that publishes sends its
+    // own newer list to all relays. Not awaited: a ♡ must not wait for a slow relay.
+    else if (IS_ALPHA) {
+      void resendList(read, relays.length)
+        .catch((e) => console.warn('[favorites] could not repair an older copy:', (e as Error)?.message ?? e));
+    }
   } else {
     // A REFUSAL. Record nothing, and say so.
     //
