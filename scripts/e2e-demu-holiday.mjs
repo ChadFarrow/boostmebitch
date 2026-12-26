@@ -12,7 +12,7 @@
  * What it drives, under phone emulation (390×844 and 320×640, `mobile: true`),
  * in New York time:
  * - `?holiday=none`: the plain emu, the same SVG as the search menu's DEMU glyph;
- * - `?holiday=<look>` for each of the eleven looks: the costume replaces it
+ * - `?holiday=<look>` for each of the twelve looks: the costume replaces it
  *   after hydration — a part behind the emu and a part over it exactly where
  *   the look has them, the same emu inside it, bolt yellow, one em square, its
  *   gaps masks and never the page colour painted, the emu's eye still open
@@ -147,6 +147,7 @@ async function shot(name) {
 // DEMU_HOLIDAYS; plain Node cannot import a .ts file, so they are listed here.
 const LOOKS = {
   newyear: { back: true, front: true }, // confetti; a party hat
+  bitcoin: { back: false, front: true }, // a miner's helmet with a lamp, and a pickaxe
   valentines: { back: true, front: true }, // floating hearts; a heart over the ear cup
   stpatricks: { back: false, front: true }, // a leprechaun hat
   easter: { back: false, front: true }, // bunny ears
@@ -169,7 +170,7 @@ for (const [w, h] of [[390, 844], [320, 640]]) {
   const plain = await readTitle();
   const plainEye = await eyePixel();
   t.equal(`${at} ?holiday=none: the plain emu`, plain.holiday, null);
-  t.equal(`${at} ?holiday=none: the title reads DeMu`, plain.text, 'DeMu');
+  t.equal(`${at} ?holiday=none: the title reads DeMu.`, plain.text, 'DeMu.');
   if (w === 390) await shot('plain');
 
   for (const [holiday, want] of Object.entries(LOOKS)) {
@@ -200,7 +201,7 @@ for (const [w, h] of [[390, 844], [320, 640]]) {
       JSON.stringify({ colour: c.colour, bolt: c.bolt, gw: c.gw, gh: c.gh, fs: c.fs }));
     t.equal(`${at} ${holiday}: the title's box does not move`, c.box, plain.box);
     t.equal(`${at} ${holiday}: the word does not move`, c.wordX, plain.wordX);
-    t.equal(`${at} ${holiday}: the title reads DeMu`, c.text, 'DeMu');
+    t.equal(`${at} ${holiday}: the title reads DeMu.`, c.text, 'DeMu.');
     t.ok(`${at} ${holiday}: no horizontal overflow`, await noOverflow());
     if (w === 390) await shot(holiday);
   }
@@ -213,6 +214,10 @@ const NOV_24 = Date.UTC(2026, 10, 24, 17, 0); // 12:00 in New York
 const BLACK_FRIDAY = Date.UTC(2026, 10, 27, 17, 0); // 12:00 in New York
 const DEC_27 = Date.UTC(2026, 11, 27, 17, 0); // 12:00 in New York
 const JUL_4 = Date.UTC(2026, 6, 4, 16, 0);
+const JAN_2 = Date.UTC(2027, 0, 2, 17, 0); // 12:00 in New York
+const JAN_3 = Date.UTC(2027, 0, 3, 17, 0);
+const JAN_4 = Date.UTC(2027, 0, 4, 17, 0);
+const FEB_1 = Date.UTC(2027, 1, 1, 17, 0); // 12:00 in New York
 await fakeNow(NOV_24);
 t.equal('faked clock: the page reads 24 Nov 2026', (await (async () => { await go('/demu'); return js('new Date().toDateString()'); })()), 'Tue Nov 24 2026');
 t.ok('24 Nov 2026, no parameter: the turkey', await until(`!!document.querySelector('${TITLE} svg[data-holiday="thanksgiving"]')`, 5000));
@@ -231,6 +236,28 @@ await fakeNow(DEC_27);
 await go('/demu');
 t.equal('faked clock: the page reads 27 Dec 2026', await js('new Date().toDateString()'), 'Sun Dec 27 2026');
 t.ok('27 Dec 2026, no parameter: the New Year\'s hat', await until(`!!document.querySelector('${TITLE} svg[data-holiday="newyear"]')`, 5000));
+// In January the emu is plain; Valentine's starts on 1 February (Chad, 2026-12-26).
+for (const [when, reads, day] of [[JAN_2, 'Sat Jan 02 2027', '2 Jan 2027'], [JAN_4, 'Mon Jan 04 2027', '4 Jan 2027']]) {
+  await fakeNow(when);
+  await go('/demu');
+  t.equal(`faked clock: the page reads ${day}`, await js('new Date().toDateString()'), reads);
+  await new Promise((r) => setTimeout(r, 1000)); // a costume would come right after hydration
+  const jan = await readTitle();
+  t.equal(`${day}, no parameter: the plain emu`, [jan.holiday, jan.text], [null, 'DeMu.']);
+}
+await shot('january');
+// The one day between them: the first Bitcoin block, 3 January 2009.
+await fakeNow(JAN_3);
+await go('/demu');
+t.equal('faked clock: the page reads 3 Jan 2027', await js('new Date().toDateString()'), 'Sun Jan 03 2027');
+t.ok('3 Jan 2027, no parameter: the miner', await until(`!!document.querySelector('${TITLE} svg[data-holiday="bitcoin"]')`, 5000));
+await fakeNow(JAN_4);
+await go('/demu?holiday=valentines');
+t.ok('4 Jan 2027, ?holiday=valentines: still forced', await until(`!!document.querySelector('${TITLE} svg[data-holiday="valentines"]')`, 5000));
+await fakeNow(FEB_1);
+await go('/demu');
+t.equal('faked clock: the page reads 1 Feb 2027', await js('new Date().toDateString()'), 'Mon Feb 01 2027');
+t.ok('1 Feb 2027, no parameter: the heart', await until(`!!document.querySelector('${TITLE} svg[data-holiday="valentines"]')`, 5000));
 await fakeNow(JUL_4);
 await go('/demu');
 t.equal('faked clock: the page reads 4 Jul 2026', await js('new Date().toDateString()'), 'Sat Jul 04 2026');
