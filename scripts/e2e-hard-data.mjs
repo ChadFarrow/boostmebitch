@@ -53,11 +53,11 @@ const FEEDS = new Map([
 ]);
 const api = (u) => {
   const q = (name) => u.searchParams.get(name);
-  const hit = [...FEEDS].find(([s]) => [q('guid'), q('podcastguid'), q('url')].some((v) => v === s.podcastGuid || v === s.url) || q('id') === String(s.id));
+  const hit = [...FEEDS].find(([s]) => [q('guid'), q('feedGuid'), q('url')].some((v) => v === s.podcastGuid || v === s.url) || q('id') === String(s.id));
   switch (u.pathname) {
     case '/api/by-guid': return hit ? { podcast: hit[0] } : null;
     case '/api/feed': return hit ? { podcast: hit[0], episodes: hit[1] } : null;
-    case '/api/episode-by-guid': { const e = hit?.[1].find((x) => x.guid === q('episodeguid')); return e ? { episode: e } : null; }
+    case '/api/episode-by-guid': { const e = hit?.[1].find((x) => x.guid === q('itemGuid')); return e ? { episode: e } : null; }
     case '/api/value-splits': return { splits: [] };
     case '/api/live-shows': return { items: [], unverifiedFeeds: 0, truncated: false };
     default: return null;
@@ -192,8 +192,9 @@ async function run(width) {
   await js(`document.documentElement.style.fontSize = '200%'; scrollTo(0, 0); 1`); await wait(300);
   const h2 = `[...document.querySelectorAll('h2')].find((h) => h.textContent.trim() === ${JSON.stringify(ORDINARY.title)})`;
   t.ok('text at 200%: the show title has room for a word', await js(`${h2}.getBoundingClientRect().width >= innerWidth * (innerWidth < 500 ? 0.5 : 0.1)`), await js(`${h2}?.getBoundingClientRect().width`));
-  // At 320px with text at 200% SIGN IN leaves the name 60px: it may lose a letter there.
-  if (width > 320) t.equal('...and the name in the header is whole, inside its bar', await js(`(() => { const s = document.querySelector('[data-wordmark]') ?? document.querySelector('header a span'); const r = s.getBoundingClientRect(); const h = s.closest('header').getBoundingClientRect(); return [s.scrollWidth <= s.clientWidth + 1, r.top >= h.top && r.bottom <= h.bottom + 1]; })()`), [true, true]);
+  t.equal('...and the name in the header is whole, inside its bar, and not on SIGN IN', await js(`(() => { const s = document.querySelector('[data-wordmark]') ?? document.querySelector('header a span, header button span'); const r = s.getBoundingClientRect(); const h = s.closest('header'); const b = h.getBoundingClientRect();
+    const next = [...h.querySelectorAll('button')].find((x) => /sign in/i.test(x.textContent)).getBoundingClientRect(); const ink = document.createRange(); ink.selectNodeContents(s);
+    return [s.scrollWidth <= s.clientWidth + 1, r.top >= b.top && r.bottom <= b.bottom + 1, ink.getBoundingClientRect().right <= next.left]; })()`), [true, true, true]);
   await sideways('show at 200%');
   await shoot('show-200');
 

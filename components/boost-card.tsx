@@ -79,11 +79,11 @@ export function BoostCard({ boost }: { boost: StoredBoost }) {
             />
           ) : null}
           {/* <NoteCard>'s line, for its reason: each name cuts itself. */}
-          <span data-boost-names className="min-w-0 flex-1 flex flex-wrap items-center gap-x-1.5">
+          <span data-boost-names className="min-w-0 flex-1 flex flex-col items-start sm:flex-row sm:items-center sm:gap-x-1.5">
             <span className="flex min-w-0 max-w-full items-center gap-1.5">
               <span aria-hidden className="text-bolt flex-shrink-0">→</span>
               <span className="min-w-0 truncate text-bone">{boost.podcastTitle}</span>
-              {boost.episodeTitle ? <span aria-hidden className="flex-shrink-0">·</span> : null}
+              {boost.episodeTitle ? <span aria-hidden className="hidden sm:inline flex-shrink-0">·</span> : null}
             </span>
             {boost.episodeTitle ? (
               <span className="min-w-0 max-w-full truncate text-muted">{boost.episodeTitle}</span>

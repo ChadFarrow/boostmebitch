@@ -56,10 +56,12 @@ const TALKS = [0, 1].map((k) => ({
 }));
 
 // The pages with on/off buttons, with data of our own.
-const GUID = { show: guid('toggles', 1), album: guid('toggles', 2) };
+// Real UUIDs: the app draws no heart for a guid that is not one.
+const uuid = (n) => `bada5501-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const GUID = { show: uuid(1), album: uuid(2) };
 const PODCAST = { id: 900901, podcastGuid: GUID.show, title: 'E2E Toggles', author: 'e2e', medium: 'podcast', url: 'https://feeds.e2e.invalid/toggles.xml' };
 const RECORD = { ...PODCAST, id: 900902, podcastGuid: GUID.album, title: 'E2E Record', medium: 'music', url: 'https://feeds.e2e.invalid/record.xml',
-  publisherFeed: { feedGuid: guid('toggles', 3), feedUrl: 'https://feeds.e2e.invalid/artist.xml' } };
+  publisherFeed: { feedGuid: uuid(3), feedUrl: 'https://feeds.e2e.invalid/artist.xml' } };
 const talk = (feed, i) => ({ id: feed.id * 10 + i, guid: `toggle-${feed.id}-${i}`, podcastGuid: feed.podcastGuid, feedId: feed.id, title: `Item ${i}`, description: 'e2e',
   enclosureUrl: `https://img.e2e.invalid/${i}.mp3`, enclosureType: 'audio/mpeg', duration: 600, datePublished: 1760000000 - i * 86400 });
 const FEEDS = [PODCAST, RECORD].map((feed) => [feed, [0, 1, 2].map((i) => talk(feed, i))]);
@@ -180,21 +182,22 @@ async function sharedLooks() {
 const press = (sel) => `document.querySelector(${JSON.stringify(sel)})?.click()`;
 const TOGGLES = [
   { name: 'a feed card', path: '/', ready: `[data-note-id="${NOTE.id}"] button[aria-pressed][aria-label*="queue"]`, must: ['QUEUE', 'FAVORITE'] },
-  { name: 'a show, with a row’s ⋯ open', path: `/?podcast=${GUID.show}`, ready: 'li button[aria-label^="More actions for"]', open: press('li button[aria-label^="More actions for"]'), then: '[role="menu"] button[aria-pressed]', must: ['QUEUE', 'FAVORITE'] },
+  { name: 'a show, with a row’s ⋯ open', path: `/?podcast=${GUID.show}`, ready: 'li button[aria-label^="More actions for"]', open: press('li button[aria-label^="More actions for"]'), then: '[role="menu"] button[aria-pressed]', must: ['QUEUE', 'FAV'] },
   { name: 'an album', path: `/?podcast=${GUID.album}`, ready: '[data-artist-follow] button', must: ['ARTIST'] },
-  { name: 'an episode', path: `/?podcast=${GUID.show}&episode=${EP.guid}`, ready: 'button.tile[aria-pressed]', must: ['QUEUE', 'FAVORITE', 'LIKE'] },
+  { name: 'an episode', path: `/?podcast=${GUID.show}&episode=${EP.guid}`, ready: 'button[aria-label="More actions"]', open: press('button[aria-label="More actions"]'), then: '[role="menu"] button[aria-pressed]', must: ['QUEUE', 'FAV', 'LIKE'] },
   { name: 'an artist', path: `/music/artist?feed=${encodeURIComponent(RECORD.publisherFeed.feedUrl)}`, ready: '[data-artist-follow-button]', must: ['FOLLOW'] },
-  { name: 'the player', path: `/?podcast=${GUID.show}`, ready: 'li [data-row-play]', open: press('li [data-row-play]'), then: MINI_BAR, open2: press(MINI_BAR), then2: '[data-fullscreen-player] button[aria-pressed]', must: ['FAVORITE'] },
+  { name: 'the player', path: `/?podcast=${GUID.show}`, ready: 'li [data-row-play]', open: press('li [data-row-play]'), then: MINI_BAR, open2: press(MINI_BAR), then2: '[data-fullscreen-player] button[aria-label="More actions for this episode"]', open3: press('[data-fullscreen-player] button[aria-label="More actions for this episode"]'), then3: '[role="menu"] button[aria-pressed]', must: ['SHOW', 'EPISODE', 'LIKE'] },
 ];
 const ON_OFF = 'button[aria-pressed]:not(:disabled), [data-artist-follow-button]';
 /** Every on/off button of the page: its word, its state, and its look without and with a held hover. */
-async function toggleLooks({ path, ready, open, then, open2, then2 }) {
+async function toggleLooks({ path, ready, open, then, open2, then2, open3, then3 }) {
   await send('Page.navigate', { url: `${APP}${path}` });
   await until('document.readyState === "complete"');
   const see = (sel) => until(`!!document.querySelector(${JSON.stringify(sel)})`, 15000);
   await see(ready); await wait(300);
   if (open) { await js(`${open}; 1`); await see(then); await wait(300); }
   if (open2) { await js(`${open2}; 1`); await see(then2); await wait(400); }
+  if (open3) { await js(`${open3}; 1`); await see(then3); await wait(300); }
   const looks = () => js(`[...document.querySelectorAll('[data-e2e-onoff]')].map((b) => { const c = getComputedStyle(b);
     return { word: b.innerText.replace(/[^\\p{L}\\p{N} ]/gu, '').trim().toUpperCase(), on: b.getAttribute('aria-pressed'), look: [c.borderTopColor, c.color, c.backgroundColor].join(' ') }; })`);
   await js(`[...document.querySelectorAll('${ON_OFF}')].filter((b) => b.getClientRects().length).forEach((b, i) => { b.dataset.e2eOnoff = i; }); 1`);
@@ -242,7 +245,7 @@ for (const r of await sharedLooks()) {
 const missing = (page, found) => page.must.filter((w) => !found.some((b) => b.word.startsWith(w)));
 for (const p of TOGGLES) {
   const found = await toggleLooks(p);
-  t.equal(`${p.name}: its on/off buttons are there (${found.length})`, missing(p, found), []);
+  t.equal(`${p.name}: its on/off buttons are there (${found.map((b) => b.word).join(', ')})`, missing(p, found), []);
   t.equal('...and none of them looks different under a held hover', found.filter((b) => b.look !== b.held), []);
 }
 

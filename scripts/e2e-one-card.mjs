@@ -172,7 +172,7 @@ async function run(size, signedIn) {
     t.equal(`${name}: none of the ${gone.length} repeated notes is on the page`, names(gone.filter((id) => c[id])), []);
     t.equal(`${name}: each of the ${stay.length} other notes is there once`, names(stay.filter((id) => c[id] !== 1)), []);
     if (stay.includes(byId(BOT_ONLY).id)) {
-      t.equal(`${name}: a boost only the bot announced keeps its card and the amount of its own tag`, await stamps(byId(BOT_ONLY).id), ['⚡ 3333 sats']);
+      t.equal(`${name}: a boost only the bot announced keeps its card and the amount of its own tag`, await stamps(byId(BOT_ONLY).id), ['⚡ 3,333 sats']);
     }
     // A listener's page reads their own notes only, so no bot's note and no answer to one.
     if (gone.includes(BOT.id)) {

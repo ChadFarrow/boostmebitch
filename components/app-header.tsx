@@ -91,14 +91,15 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
       />
       {/* Below sm: a name with no room WRAPS, and the logo keeps 20px at larger
           text: at 200% it was cut to "B…". Two lines are 38px, the row's own
-          height, so `--app-header-h` holds. */}
+          height, so `--app-header-h` holds. The gap here and SIGN IN's padding
+          stop at their size at 100% too, or at 320px the name runs into it. */}
       <span data-wordmark className="min-w-0 font-display text-[min(1.25rem,20px)] leading-[0.95] sm:text-2xl sm:truncate">{BRAND.displayName}</span>
       <span className="text-[11px] text-muted uppercase tracking-widest hidden sm:inline shrink-0">
         podcasting 2.0
       </span>
     </>
   );
-  const wordmarkClass = 'hit-44 flex items-center gap-2 min-w-0 hover:opacity-80 transition';
+  const wordmarkClass = 'hit-44 flex items-center gap-[min(0.5rem,8px)] min-w-0 hover:opacity-80 transition';
 
   // SOLID `bg-ink`, no `backdrop-blur` (Chad, 2026-12-05: "that should be solid
   // across the top"). It was `bg-ink/90 backdrop-blur`, and the page photo in
@@ -114,7 +115,7 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
           sub-pixel shortfall eats three characters, not a hair. Between two
           items this is worth 4px; the chip gives back the rest by shedding its
           word and count below sm:. Unchanged from sm: up. */}
-      <div className="max-w-7xl mx-auto px-safe py-4 flex items-center gap-1 sm:gap-4">
+      <div className="max-w-7xl mx-auto px-safe [--px-floor:min(1rem,16px)] py-4 flex items-center gap-[min(0.25rem,4px)] sm:gap-4">
         {/* A button on the home page, because "home" there means clearing the
             search and the selection in place — a <Link href="/"> would leave
             all of it standing.

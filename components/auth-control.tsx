@@ -103,7 +103,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
   // 16 + 8 + 2 = 26, the same arithmetic ← BACK does.
   // The overlay's lg: half is the fullscreen player's BAR_CHIP_LG, written out
   // here because that file imports this one.
-  const trigger = `btn-ghost flex items-center ${overlay ? 'px-2 py-1 text-xs lg:h-[38px] lg:px-3 lg:text-sm' : ''}`;
+  const trigger = `btn-ghost flex items-center ${overlay ? 'px-2 py-1 text-xs lg:h-[38px] lg:px-3 lg:text-sm' : 'px-[min(1rem,16px)]'}`;
 
 
   const walletConnected = mounted && hasAnyWallet();
@@ -168,7 +168,7 @@ export function AuthControl({ overlay = false }: { overlay?: boolean } = {}) {
               if (googleConfigured) preloadGis();
               setMenuOpen((o) => !o);
             }}
-            className={`${trigger} gap-1${overlay ? '' : ' hit-44'}`}
+            className={`${trigger} gap-[min(0.25rem,4px)]${overlay ? '' : ' hit-44'}`}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
           >

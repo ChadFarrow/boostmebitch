@@ -544,9 +544,9 @@ function NoteCardImpl({
             />
             {/* EACH NAME CUTS ITSELF, never the line: a browser replaces a whole
                 <button> with "…" when `truncate` sits on its parent, so with two
-                ordinary names the episode was gone (`e2e:harddata`). When both do
-                not fit on one line, the second name takes a line of its own. */}
-            <span data-boost-names className="min-w-0 flex-1 flex flex-wrap items-center gap-x-1.5">
+                ordinary names the episode was gone (`e2e:harddata`). On a phone the
+                second name has a line of its own; from sm: they share one. */}
+            <span data-boost-names className="min-w-0 flex-1 flex flex-col items-start sm:flex-row sm:items-center sm:gap-x-1.5">
               <span className="flex min-w-0 max-w-full items-center gap-1.5">
                 <span aria-hidden className="text-nostr flex-shrink-0">→</span>
                 <button
@@ -557,7 +557,7 @@ function NoteCardImpl({
                 >
                   {podcast.title}
                 </button>
-                {(episodeGuid && episode?.title) || podcast.author ? <span aria-hidden className="flex-shrink-0">·</span> : null}
+                {(episodeGuid && episode?.title) || podcast.author ? <span aria-hidden className="hidden sm:inline flex-shrink-0">·</span> : null}
               </span>
               {/* The episode replaces the show author rather than joining it:
                   three parts on one truncating line means the episode — the
