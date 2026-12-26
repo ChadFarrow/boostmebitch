@@ -745,11 +745,7 @@ async function world(section) {
   const from = Date.now();
   const late = new Promise((_, no) => { setTimeout(() => no(new Error(`${section} took more than 170 s`)), 170_000).unref(); });
   try { await Promise.race([sections[section](), late]); } catch (e) { t.ok(`${section} ran to its end`, false, e.stack?.slice(0, 600)); }
-  // React #418 ("HTML") comes now and then on the first pages of a cold browser, on every route
-  // (measured on /downloads and /podcasts/saved too, 2026-12-26): said, and no fault of a section.
-  const errors = [...phone.errors, ...mac.errors]; const cold = errors.filter((e) => /error #418.*args\[\]=HTML/s.test(e));
-  if (cold.length) console.log(`   (React #418 on the first page: ${cold.length})`);
-  t.equal('no error in a page', errors.filter((e) => !cold.includes(e)), []);
+  t.equal('no error in a page', [...phone.errors, ...mac.errors], []);
   for (const d of [phone, mac]) t.ok(`${d.name}: only this list was signed`, !d.s || d.s.kinds.every((k) => k === LIST), d.s?.kinds.join());
   relay.kill(); boosts.kill();
   await Promise.all([phone.close(), mac.close()].map((p) => p?.catch?.(() => {})));
