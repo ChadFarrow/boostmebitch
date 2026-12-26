@@ -57,6 +57,16 @@ function edit(path, from, to) {
 }
 const touch = (path, before = null) => pick({ files, history, changes: [{ path, before, added: [[1, 1e9]], removed: [] }] });
 
+// ── 2. Planted faults: an old fix taken out. Each was also built, and its test turned red (2026-12-26). ──
+for (const [what, path, from, to, want] of [
+  ['#1064, what plays is on top of Up Next', 'lib/store.ts', 'const rows = moveRow(s.listenQueue, at, 0);', 'const rows = s.listenQueue;', 'queueorder'],
+  ['a zap on a zap receipt pays the Lightning server', 'lib/nostr/zap-receipt.ts', 'return e.kind === 9735 ? parseZapReceipt(e)?.sender ?? null : e.pubkey;', 'return e.pubkey;', 'zappayee'],
+  ['#600, a sign-in makes a new favorites list with no question', 'lib/nostr/favorites-hydrator.ts', 'if (plan.publish && !read.exists) {', 'if (plan.publish && !read) {', 'signin-favorites'],
+]) {
+  const r = edit(path, from, to);
+  ok(`the fix of "${what}" taken out picks ${want} (${r.picked.size} of ${r.total})`, r.picked.has(want));
+}
+
 // ── 3. More, never fewer ──
 for (const p of ['scripts/cdp.mjs', 'scripts/no-public-relays.mjs', 'next.config.mjs', 'package-lock.json', 'middleware.ts', 'app/globals.css']) ok(`${p} picks every test`, touch(p).picked.size === total);
 {

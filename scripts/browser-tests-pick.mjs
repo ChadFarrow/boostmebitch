@@ -51,7 +51,12 @@ export const AREAS = [
     files: /^(app\/sw\.js\/|components\/sw-register\.tsx|lib\/build-id\.ts)/ },
   { name: 'the store', tests: STORE_CODE, files: /^lib\/store\.ts$/ },
   { name: 'sign-in', tests: SIGN_IN_CODE,
-    files: /^(components\/nostr-auth\/|components\/auth-control\.tsx|lib\/nostr\/(auth|signer|amber[\w-]*|bunker[\w-]*|local-signer|local-key-store|google-auth|relay-reach)\.ts)/ },
+    files: /^(components\/nostr-auth\/|components\/auth-control\.tsx|lib\/nostr\/(auth|signer|signer-log|quiet-signer|amber[\w-]*|bunker[\w-]*|nip46-[\w-]*|clave|local-signer|local-key-store|google-auth|drive-backup|backup-crypto|wallet-backup|settings-backup|relay-reach)\.ts)/ },
+  // An account's lists: one event that replaces the last one, with no undo.
+  { name: 'the favorites list', tests: /\b10333\b|bmb:favorites/,
+    files: /^(lib\/nostr\/favorites[\w-]*\.ts|components\/(favorites-(sync-notice|privacy|settings)|fav-heart)\.tsx)/ },
+  { name: 'mutes, follows and the profile', tests: /kinds?: ?\[?(0|3|10000)\b|kind === (0|3|10000)\b|kind:(0|3|10000)\b|bmb:(mut|follow)/,
+    files: /^lib\/nostr\/(mute[\w-]*|follows|profile|profile-metadata|generated-profile)\.ts/ },
 ];
 
 /** A change of these alone cannot change what a browser shows. */

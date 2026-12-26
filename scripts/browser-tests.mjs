@@ -158,10 +158,15 @@ async function takeLock(mark, dir) {
   const ended = new Promise((r) => { child.on('exit', () => r(null)); child.on('error', (e) => { console.error(`e2e: no lock: ${e.message}`); r(null); }); });
   const first = lines.next();
   const since = Date.now();
+  // A run that is stopped while it waits leaves no waiter in the line behind it. (After kill -9
+  // the waiter stays, gets the lock once, sees that its run is gone, cleans and lets go.)
+  const giveUp = () => { signal(-child.pid, 'SIGTERM'); rmSync(dir, { recursive: true, force: true }); };
+  process.once('exit', giveUp);
   if (!(await Promise.race([first.then(() => true), sleep(700).then(() => false), ended.then(() => true)]))) {
     console.log(`e2e: another run holds ${LOCK}. This one waits for it.`);
   }
   const got = await Promise.race([first, ended]);
+  process.off('exit', giveUp);
   if (got?.value !== 'locked') throw new Error('could not take the machine lock');
   if (Date.now() - since > 700) console.log(`e2e: got the lock after ${secs(Date.now() - since)}`);
   return {
