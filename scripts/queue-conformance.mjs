@@ -11,7 +11,8 @@
 // MEASURED AGAINST PC20-Nostr@10db8ee (the draft PC20-Nostr#55, 2026-12-25, 65 vectors): 53
 // pass and 3 are skipped, 46, 47 and 54, which are for an app that only SENDS add notes.
 // RED, not built yet: 55 to 59, 64 and 65 (add notes, kind 8334, which this app does not read)
-// and 61 and 62 (what plays is first, #1064). Any other red against this revision is a
+// and 61 and 62: what plays is first is done in the store (lib/store.ts, `e2e:queueorder`),
+// not in `plan`. Any other red against this revision is a
 // regression; a red against a later one is the spec moving (a PR there, then a commit here).
 
 import { existsSync } from 'node:fs';

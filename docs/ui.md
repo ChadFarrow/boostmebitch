@@ -1614,13 +1614,21 @@ Pinned by `npm run e2e:signalwait` (a real audio server that is cut and restored
 
 **`epKey`, not `id`.** `stepTo` locates a row in `episodeQueue` by `e.id`, which is sound only because that array holds one feed's rows — a Podcast Index episode id is unique *within* its feed and not between feeds, and a cross-show queue puts two feeds' rows in one array. So the item guid is the key, with `feedId:id` as the floor. **The queue itself finds a row with `queuePlace`** (since 2026-12-25): the same `epKey` in two shows that are known to differ is two items. Deliberately not named `episodeKey`: `lib/pi-batch.ts` already exports one of those, keyed on `{feedGuid, itemGuid}`, server-side.
 
+#### What plays is first (#1064)
+
+**An item of the queue that starts goes to the top, and the rest keeps its order** (Chad, 2026-12-25). One store subscription does it, at the end of `lib/store.ts`, and not each place that starts one: a tap on its row, ▶ in the player on a queue that was saved with it in the middle, its show's page, ⏭ over a row with no audio. **Only a START moves it** (paused to playing, or another item). A reveal does not, so an old queue keeps its order until the listener presses play. Playing something that is not in the queue adds nothing and moves nothing, and so does the favorites shuffle or a preview (`queueCurrentAt`).
+
+**One button per row, "Play next" or "Move to top"** (`queueNextPlace`): under the queue's item that is in the player, playing or paused, else at the top. The words change with it, so they are true in both cases. While the first row plays, no arrow puts a row above it. No move touches the player: `e2e:queueorder` counts the events of the audio element.
+
+**With "Sync my queue" a start is one `move` on the list.** When another device puts a row above the one that plays here, `setSyncedQueue` shows what plays here first and sends nothing: two devices that play would answer each other for ever (`e2e:queuesync`, `top`).
+
 #### The four motions
 
 | Motion | What happens to the queue |
 | --- | --- |
-| Tap a row (`playFromQueue`) | jumps, **removes nothing** — the row is a destination, not a completion |
+| Tap a row (`playFromQueue`) | jumps, **removes nothing** — the row is a destination, not a completion. It goes to the top, and the one that played is under it |
 | ⏭ (`playNext`) | **drains the item you leave**, plays the next; **disabled on the last item** |
-| ⏮ (`playPrev`) | moves back, removes nothing |
+| ⏮ (`playPrev`) | moves back, removes nothing. What plays is first, so there is a row before it only when it was paused and the listener put one there |
 | the item **ends** (`handlePlaybackEnded`) | drains it and plays the next; on the last item, drains it and stops |
 
 Forward drains and back does not, because a skip is a completion and a return is a correction. Without the drain the only way to empty a queue is to listen to all of it, and a skipped item comes round forever.
