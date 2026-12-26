@@ -84,7 +84,7 @@ export const TESTS = {
   demuadmin: { profile: 'switches', ...db, needs: ['pi'], server: { ADMIN_NPUBS: TEST_ADMIN, BMB_FENCE_RELAY: 'ws://127.0.0.1:5138' } },
   savetoplaylist: { profile: 'switches', needs: ['pi'] },
   addalbum: { profile: 'switches' },
-  addsongsart: { profile: 'switches' },
+  addsongsart: { profile: 'switches', needs: ['pi'] },
   coverpreview: { profile: 'switches' },
   playlistzap: { profile: 'pointer' }, // its playlists have the default feed address
   playlisttrackids: { profile: 'switches' },
@@ -100,7 +100,7 @@ export const TESTS = {
     },
   },
   nostrmod: { profile: 'moderator', needs: ['pi'] },
-  nostrpointer: { profile: 'pointer', ...db, needs: ['pi'] },
+  nostrpointer: { profile: 'pointer', ...db, needs: ['pi'], reads: true }, // follows a redirect of a public host
   clipbrand: { profile: 'buddy', ...db, needs: ['pi'] },
   communitynote: { profile: 'buddyfeeds', ...db, minutes: 12, needs: ['pi'] },
 
@@ -124,7 +124,7 @@ export const TESTS = {
   extrecheck: { profile: 'dev' }, // it looks into the store through webpack's runtime
   playlistcounts: { needs: ['pi'] },
   // Each opens a real show or album, and the app server gets that from Podcast Index.
-  ...Object.fromEntries(`actionsmenu addsongsart album artbytes artgate audioproxy boostclosed boostnote coverladder
+  ...Object.fromEntries(`actionsmenu album artbytes artgate audioproxy boostclosed boostnote coverladder
     favitemfirst favnewmedium favparentmedium favsongart lyrics music-hold notewording opml playbacklog
     playsource queue receiptspaused recommended restorecheck resume seekhover speed speed-gaps
     stickyhover streamdialog streamusd typeicons valuetotal walletfirst`.split(/\s+/).map((n) => [n, { needs: ['pi'] }])),
