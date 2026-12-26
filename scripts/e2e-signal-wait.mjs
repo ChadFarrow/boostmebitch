@@ -17,16 +17,16 @@
 // question to our server (`/api/audio-probe`); `navigator.onLine` stays TRUE, which is
 // what a weak cell connection looks like. Section 9 uses the browser's own offline mode.
 //
-// THE CLOCK. Section 2 waits the 45 s in real time, and sections 8 and 13 (sats) are all in
-// real time. Where another section only needs the app's own time to pass, in silence, the
-// page's clock runs 10 times faster (`clock`, scripts/page-clock.mjs): each tick and each
-// try still comes. What sounds, and what waits for the browser's own network, is real.
+// THE CLOCK (scripts/page-clock.mjs). Where a section only needs the app's own time to pass,
+// in silence, the page's clock is skipped: each tick and each try still comes. Where the app
+// loads the file again in that time it goes at an even 10 times the speed (`quiet`), since
+// the media element needs real time to answer. Sections 8 and 13 (sats) are all in real
+// time, and so is what sounds and what waits for the browser's own network.
 //
 // NO MONEY: the wallet is a WebLN stand-in that records each keysend and pays nothing.
 import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, STREAM_PENDING, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
-import { pageClock } from './page-clock.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:4010';
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
@@ -133,9 +133,8 @@ const TRACKS = [item(ALBUM, 10, 'a.wav'), item(ALBUM, 11, 'short.wav', { duratio
 const WINDOW = { startTime: 300, duration: 590, remotePercentage: 100, remoteItem: { feedGuid: ALBUM_GUID, itemGuid: TRACKS[0].guid } };
 const LIVE = item(SHOW, 30, 'live.wav', { liveStatus: 'live', duration: 0 });
 
-const { page } = await launchChrome({ name: 'signalwait', autoplay: true, args: ['--disable-gpu'] });
+const { page } = await launchChrome({ name: 'signalwait', autoplay: true, clock: true, args: ['--disable-gpu'] });
 const { send, js, until, on } = page;
-const clock = await pageClock(page);
 const pageErrors = [];
 let probes = 0;
 let liveItem = false;
@@ -220,6 +219,12 @@ const sounds = async (ms = 1500) => {
 };
 const untilSounds = async (ms) => { for (let i = 0; i < ms; i += 700) if (await sounds(700)) return true; return false; };
 const log = () => js(`JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').slice(-45).join('\\n         ')`);
+/** `ms` of the page's clock in silence, while the app may load the file again. */
+const EVEN = { rate: 10 };
+const quiet = (ms) => page.skip(ms, EVEN);
+/** Seconds on the PAGE's clock until `test`, skipped: only where no sound loads or plays; else with `EVEN`. */
+const skipSeconds = async (test, max, how) => { const ms = await page.skipUntil(test, max, how); return ms === null ? null : ms / 1000; };
+const GAVE_UP = `${TOGGLE}?.getAttribute('aria-label') !== 'Pause'`;
 const seconds = async (fn, max) => { const t0 = Date.now(); while (Date.now() - t0 < max) { if (await fn()) return (Date.now() - t0) / 1000; await wait(200); } return null; };
 
 async function shot(name) {
@@ -291,7 +296,7 @@ if (section(2, 'The signal does not come back: the wait ends after 45 s, and one
   const shown = await seconds(() => js(WAITS), 20000);
   t.ok('it waits', shown !== null, await log());
   const held = await place();
-  const ended = await seconds(async () => !(await wantsPlay()), 60000);
+  const ended = await skipSeconds(GAVE_UP, 60000);
   t.ok('the wait ends, about 45 s after it started', ended !== null && ended > 36 && ended < 50, `after ${ended} s`);
   t.ok('…and says why', await js(NO_SIGNAL), await js(BAR));
   await shot('bar-no-signal');
@@ -300,7 +305,7 @@ if (section(2, 'The signal does not come back: the wait ends after 45 s, and one
   t.ok('no tight loop: at most 10 questions and 10 loads of the file', probes - p0 <= 10 && asked.length - from <= 40, `${probes - p0} questions, ${asked.length - from} requests`);
   console.log(`         (${probes - p0} questions to our server, ${asked.length - from} requests of the browser to the audio host)`);
   back();
-  await clock.wait(7000);
+  await quiet(7000);
   t.equal('the signal is back, and nothing starts by itself', [await wantsPlay(), await sounds()], [false, false]);
   await press();
   t.ok('one press on Play goes on', await untilSounds(15000), await log());
@@ -318,7 +323,7 @@ if (section(3, 'A dead file is handled at once: no 45 s of silence')) {
   t.equal('…and the button reads Play', await wantsPlay(), false);
   // The file is known gone now: a press loads it once, and must not wait for a signal.
   await press();
-  await clock.wait(6000);
+  await quiet(6000);
   t.equal('Play on a file known gone: no wait, the same words, and Play again',
     [await js(WAITS), await js(`/Episode not found/.test(${BAR})`), await wantsPlay()], [false, true, false], await log());
   await openShow(ALBUM_GUID);
@@ -338,14 +343,14 @@ if (section(4, 'Pause ends the wait, and nothing starts by itself later')) {
   lose();
   t.ok('it waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
   const held = await place();
-  await clock.wait(3000);
+  await quiet(3000);
   await press();
   await wait(200);
   t.equal('the line is gone at once, ▶ shows', [await js(WAITS), await wantsPlay()], [false, false]);
   await wait(1500);
   back();
   await js(`window.dispatchEvent(new Event('online'))`);
-  await clock.wait(8000);
+  await quiet(8000);
   t.equal('the signal is back: still paused', [await wantsPlay(), await sounds()], [false, false]);
   t.ok('the place is kept', Math.abs((await place()) - held) <= 1, `${held} -> ${await place()}`);
   await press();
@@ -420,9 +425,7 @@ if (section(7, 'A downloaded song needs no signal, and the wait goes on to it'))
   await playAt(10, 200);
   lose();
   t.ok('song 10 waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
-  await clock.fast();
-  const moved = await clock.seconds(async () => (await nowK()) === 11, 60000);
-  await clock.real();
+  const moved = await skipSeconds(async () => (await nowK()) === 11, 60000);
   t.ok('after the wait the list goes on with the downloaded song 11', moved !== null && moved > 35, `${moved} s; ${await log()}`);
   t.ok('…which plays with no signal', (await untilSounds(8000)) && await js(`${AU}.currentSrc.startsWith('blob:')`), await log());
   await wait(6000);
@@ -440,9 +443,7 @@ if (section(7, 'A downloaded song needs no signal, and the wait goes on to it'))
   t.ok('the head of Up Next plays', await untilSounds(15000), await log());
   lose();
   t.ok('…and waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
-  await clock.fast();
-  const then = await clock.seconds(async () => (await nowK()) === 11, 60000);
-  await clock.real();
+  const then = await skipSeconds(async () => (await nowK()) === 11, 60000);
   t.ok('…then the downloaded one plays', then !== null, await log());
   const left = async () => JSON.parse(await js(`localStorage.getItem('bmb:listen_queue:guest') ?? '[]'`)).map((i) => Number(i.episode.title.split(' ').at(-1)));
   t.equal('the item that waited is still in Up Next, below the last downloaded one', await left(), [11, 16, 0, 1]);
@@ -547,7 +548,7 @@ if (section(10, 'The next song starts with no signal: it waits too, and is not c
   t.ok('the list moved to song 14', (await seconds(async () => (await nowK()) === 14, 5000)) !== null, await log());
   await tapRow(15);
   t.ok('a song tapped with no signal waits', (await seconds(() => js(WAITS), 12000)) !== null, await log());
-  await clock.wait(6000);
+  await quiet(6000);
   back();
   t.ok('it plays when the signal is back', await untilSounds(20000), await log());
   t.equal('…the same song', await nowK(), 15);
@@ -567,7 +568,7 @@ if (section(11, 'A hidden page that may not start audio tries again when it is b
   t.ok('the browser gave up on the file', failed !== null, await log());
   console.log(`         (after ${failed} s of waiting)`);
   back();
-  await clock.wait(9500);
+  await quiet(9500);
   t.equal('refused while hidden: it still means to play, and still waits', [await wantsPlay(), await js(WAITS)], [true, true]);
   await js(`window.__hidden = false; document.dispatchEvent(new Event('visibilitychange')); true`);
   const s = await seconds(() => sounds(500), 10000);
@@ -583,7 +584,7 @@ if (section(12, 'A live show on a plain audio stream connects again')) {
   t.ok('the live show plays', await untilSounds(15000), await log());
   lose();
   t.ok('it waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
-  await clock.wait(3000);
+  await quiet(3000);
   back();
   t.ok('it plays again by itself', await untilSounds(20000), await log());
   t.ok('…and the line is gone within a second', await until(`!${WAITS}`, 1000));
@@ -600,7 +601,7 @@ if (section(14, 'A load that fails on a PAUSED player drops nothing and starts n
   await send('Page.navigate', { url: `${APP}/listen` });
   t.ok('the head of Up Next is in the bar', (await seconds(async () => (await nowK()) === 0, 15000)) !== null, await js(BAR));
   t.ok('…and its load failed', await until(`!!${AU}?.error`, 40000), await log());
-  await clock.wait(8000);
+  await quiet(8000);
   t.equal('Up Next is whole, and nothing started', [await queue(), await nowK(), await wantsPlay()], [['Signal item 0', 'Signal item 10'], 0, false]);
   back();
   await press();
@@ -616,7 +617,7 @@ if (section(14, 'A load that fails on a PAUSED player drops nothing and starts n
   hang = false;
   lose();
   t.ok('the load fails after the pause', await until(`!!${AU}.error`, 40000), await log());
-  await clock.wait(4000);
+  await quiet(4000);
   t.equal('the same song, paused, with no error text', [await nowK(), await wantsPlay(), await js(`/⚠/.test(${BAR})`)], [13, false, false]);
   back();
 }
@@ -628,9 +629,7 @@ if (section(15, 'The network works and the host does not: the text blames the ep
   hostDown = true;
   for (const s of open) s.destroy();
   t.ok('it waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
-  await clock.fast();
-  const ended = await clock.seconds(async () => !(await wantsPlay()), 60000);
-  await clock.real();
+  const ended = await skipSeconds(GAVE_UP, 60000, EVEN);
   t.ok('the wait ends', ended !== null, await log());
   t.ok('…and names the episode', await js(`/Couldn.t load this episode\\. Press play to try again/.test(${BAR})`), await js(BAR));
   hostDown = false;
@@ -660,12 +659,12 @@ if (section(17, 'A signal that comes and goes: a second loss gets a wait of its 
   await playAt(0, 300);
   lose();
   t.ok('it waits', (await seconds(() => js(WAITS), 20000)) !== null, await log());
-  await clock.wait(28000);
+  await quiet(28000);
   back();
   t.ok('the signal is back late, and it goes on', (await seconds(() => js(`!${WAITS}`), 15000)) !== null, await log());
   lose(); // with less than 5 s played since
   t.ok('it waits again', (await seconds(() => js(WAITS), 15000)) !== null, await log());
-  await clock.wait(20000);
+  await quiet(20000);
   t.equal('…and does not give up on the clock of the first loss', [await wantsPlay(), await js(WAITS)], [true, true], await log());
   back();
   t.ok('it goes on once more', await untilSounds(15000), await log());

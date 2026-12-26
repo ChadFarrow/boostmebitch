@@ -154,33 +154,6 @@ at most. Every other test gets a server without the key: when it is red, the rep
 | `savetoplaylist` | A letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known |
 | `nostrmaker` | The run with both switches on: no "NOSTR COPY" stamp; cause not known |
 
-## A test that waits for a time limit of the app
-
-Some tests are slow because the APP waits: 45 s for a lost signal, 2, 8 and 20 s between tries, 30 s
-for a signer. `scripts/page-clock.mjs` lets the page's own clock run 10 times faster while that goes
-on. The app is not changed, and no limit is shorter in a build.
-
-- **Faster, not a jump.** Every tick and every try still comes, in order. A jump over 45 s runs a 1 s
-  tick once, and a loop that asks our server at each tick then looks clean (`check:pageclock`).
-- **Only in silence.** Sound, video, the network, Chrome's own retries, a worker and the server stay in
-  real time. So never use it while something must sound, and never to measure those.
-- **Not where two real events race.** The app then sees 0.1 s between a pause and a start as 1 s.
-  `e2e:outsidepause` tests limits of 1 to 2 s between such events, so it stays in real time.
-- **Each limit keeps one check in real time.** For the 45 s that is section 2 of `e2e:signalwait`.
-- **Not in a test of a payment, a key or a sign-in** (the trial of 2026-12-26 left those out).
-
-**Seed the storage on `/robots.txt`, not on a page of the app.** It has the same origin and runs no
-code, so nothing writes over the seed, and the test needs no wait and no second seed.
-
-**Where every second must be real, run the cases side by side, not faster.** `e2e:livestart` plays a
-live stream, so its cases run in two lanes in ONE Chrome, each in a storage of its own
-(`browser.openSpace()`). Each lane collects its lines and prints them at its end; a throw in a lane is
-a red check. Cases that share a stream or a page stay in one lane, in order.
-
-**A page load ends at its sign, not after a sleep** (`loaded()` in `e2e:downloads`). The check after
-it stays, so a sign that never comes is still red. Keep the sleep where the check is that something
-does NOT happen.
-
 ## No test reaches a public relay, BoostBox, podping or a webhook
 
 Chad, 2026-12-19, for every project: also not with a throwaway key. Test notes were counted as
@@ -574,6 +547,59 @@ strip) and `Play album` (album results). The
 exact word `"Play"` now means the transport (mini bar, fullscreen) only. And a
 script that counts sheets skips the open fullscreen player, which is a dialog too:
 `[role="dialog"]:not([data-fullscreen-player])`.
+
+## Skip a wait: `page.skip(ms)` in place of `wait(ms)`
+
+Most of the time of a slow `e2e:*` script is `wait(20000)` while the APP's own timers run
+out. `launchChrome({ clock: true })` gives every tab a clock the script can move
+(`scripts/page-clock.mjs`): `await page.skip(20_000)` fires every page timer of those 20 s,
+in order, in about 1 to 2 s. `page.skipUntil(test, ms)` skips until `test` is true and returns
+the PAGE's ms that took, for a check such as "the wait ends after about 45 s". Between
+skips the clock runs at the real speed, so turning it on changes no other step.
+
+A skip holds while the page loads, a fetch is out (2 s at most), a socket opens or a socket
+just spoke, so a local relay that answers in 5 ms still beats the app's 4 s timeout. Every
+tick and every try still comes, so a count of requests keeps its meaning (`check:pageclock`).
+
+**Where the app loads a sound file again and again in that time, skip evenly:**
+`page.skip(ms, { rate: 10 })`. The media element needs real time to answer, and a plain skip
+gives it none: `e2e:signalwait` section 15 failed under one, because the app loaded the file
+again and its cached bytes played. At an even 10 times the speed it passes (`quiet`).
+
+**Keep `wait` when the time is not the page's:**
+
+- **The script's process delays something** (a relay or bunker answer held by a Node
+  `setTimeout`: `replyDelayMs`, `connectDelayMs`), or measures with its own `Date.now()`.
+- **Audio or video must sound in that time.** Media runs at the real speed. For the end of a
+  song, seek (`a.currentTime = a.duration - 0.3`); do not raise `playbackRate`, which the
+  app owns and streaming sats counts with.
+- **Two real events race.** The app then sees 0.1 s between a pause and a start as 1 s.
+  `e2e:outsidepause` tests limits of 1 to 2 s between such events, so it stays in real time.
+- **The server counts the time** (the 60 s rate window in `e2e:audiopieces`), or Chrome
+  does (`SPACE_FIGURE_MS`).
+- **The script dates its own events.** After a skip the page is ahead, so an event with
+  `created_at` from the script's clock is older than one of the page. Add `page.ahead()`.
+- **More than one tab must agree on the time.** A skip moves one tab; the others get the
+  new time at their next load.
+- **A payment.** The sats sections of `e2e:signalwait` (8 and 13) count in real time.
+
+A script that moves to `skip` runs before and after, and the two lists of `ok` lines must be
+the same. Then plant a real fault in the app: the faster test must still go red.
+
+**NOT CDP virtual time** (`Emulation.setVirtualTimePolicy`): it does not know the relay, the
+signer and the audio host in the script's process, which run on the real clock.
+
+**Seed the storage on `/robots.txt`, not on a page of the app.** It has the same origin and runs no
+code, so nothing writes over the seed, and the test needs no wait and no second seed.
+
+**Where every second must be real, run the cases side by side, not faster.** `e2e:livestart` plays a
+live stream, so its cases run in two lanes in ONE Chrome, each in a storage of its own
+(`browser.openSpace()`). Each lane collects its lines and prints them at its end; a throw in a lane is
+a red check. Cases that share a stream or a page stay in one lane, in order.
+
+**A page load ends at its sign, not after a sleep** (`loaded()` in `e2e:downloads`). The check after
+it stays, so a sign that never comes is still red. Keep the sleep where the check is that something
+does NOT happen.
 
 ## Chad's iPhone is not a stock iPhone: test UI with the accessibility settings on AND off
 

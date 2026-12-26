@@ -37,6 +37,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRelay } from './local-relay.mjs';
+import { PAGE_CLOCK, clockDriver } from './page-clock.mjs';
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -155,6 +156,8 @@ let hooksInstalled = false;
  *
  * `outsideRelay` is a relay on this machine that takes the page's outside sockets in
  * place of the empty one.
+ * `clock` gives every tab a clock the script can move: `page.skip(ms)` in place of
+ * `wait(ms)`, and `page.skipUntil(expr, ms)` (scripts/page-clock.mjs).
  * `--headed` and `--keep` are read from argv by default, as every script
  * already did. `--no-sandbox` only when actually running as root: an
  * unconditional one is the kind of flag that gets copied.
@@ -188,6 +191,7 @@ async function startChrome({
   name,
   args = [],
   autoplay = false,
+  clock = false,
   outsideRelay = undefined,
   whatsNew = false,
   headed = process.argv.includes('--headed'),
@@ -224,7 +228,7 @@ async function startChrome({
     'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-  const b = { name, child, profile, keep, outsideRelay, whatsNew, port: 0, tabs: new Set(), closed: false };
+  const b = { name, child, profile, keep, outsideRelay, whatsNew, clock: clock ? { ms: 0 } : null, port: 0, tabs: new Set(), closed: false };
   live.add(b);
   start.browser = b;
 
@@ -420,6 +424,16 @@ async function attach(b, target) {
     if (set.error) throw new Error(`could not install the ${what}: ${set.error.message}`);
   }
 
+  // After the fence, so the clock watches the fence's sockets, and before every script's own.
+  let time = null;
+  if (b.clock) {
+    const set = await send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_CLOCK });
+    if (set.error) throw new Error(`could not install the page clock: ${set.error.message}`);
+    time = clockDriver({ send, js, store: b.clock });
+    if (b.clock.ms) await time.skip(0); // a later tab starts where the first one is
+  }
+  const noClock = () => { throw new Error('this browser has no page clock: launchChrome({ clock: true })'); };
+
   const tab = {
     targetId: target.id,
     ws,
@@ -431,6 +445,9 @@ async function attach(b, target) {
     finger,
     historyRoom,
     until,
+    skip: time?.skip ?? noClock,
+    skipUntil: time?.skipUntil ?? noClock,
+    ahead: time?.ahead ?? (() => 0),
     close: async () => {
       b.tabs.delete(tab);
       await fetch(`http://127.0.0.1:${b.port}/json/close/${target.id}`).catch(() => {});
