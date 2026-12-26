@@ -36,12 +36,12 @@ async function world(section) {
   const lines = [];
   const t = checker((l) => lines.push(l));
   const console = { log: (l) => lines.push(l) };
-  let arrived = []; let reads = 0; let relayDown = false; let refuse = false;
+  let arrived = []; let reads = 0; let relayDown = false; let refuse = false; let noNotes = false;
   const relay = createRelay({
     port: 0, log: null,
     onEvent: (e) => { if (e.kind === LIST) arrived.push(e); },
     refuse: (e) => ((relayDown || refuse) && e.kind !== 24133 ? 'error: e2e' : null),
-    reqDelay: (fs) => { if (fs.some((f) => f.kinds?.includes(LIST))) reads += 1; return relayDown && !fs.some((f) => f.kinds?.includes(24133)) ? Infinity : 0; },
+    reqDelay: (fs) => { if (fs.some((f) => f.kinds?.includes(LIST))) reads += 1; if (noNotes && fs.some((f) => f.kinds?.includes(8334))) return Infinity; return relayDown && !fs.some((f) => f.kinds?.includes(24133)) ? Infinity : 0; },
   });
   const RELAY = `ws://127.0.0.1:${await relay.ready}`;
   // Reed's relay, by name only: a second one on this machine. `reed.takes`: he allowed the kind.
@@ -353,8 +353,11 @@ async function world(section) {
       await phone.net(false); await phone.del(3); await wait(1500);
       await note(me, 3); // pressed after that deletion
       t.ok('the computer takes the note for one that is there', await till(() => tagsOf(me).some((x) => x[0] === 'taken'), 20000), await mac.said());
-      await phone.net(true); await phone.front();
-      t.ok('back: the press is later than the deletion, and stands', await shows(phone, [1, 2, 3], 25000), await phone.said());
+      noNotes = true; await phone.net(true); await phone.front();
+      t.ok('back, and the relays do not give the note: the episode stays, on the list and on the screen', await shows(phone, [1, 2, 3], 25000) && same(list(me), [1, 2, 3]), await phone.said());
+      await wait(6000); t.equal('...and the deletion waits', [await phone.log(), list(me)], [1, [1, 2, 3]]);
+      noNotes = false; await phone.front();
+      t.ok('the note is there: the press is later than the deletion, and stands', await till(async () => (await phone.log()) === 0, 30000) && await shows(phone, [1, 2, 3], 5000), await phone.said());
       t.ok('...on the list too', await till(async () => (await phone.log()) === 0, 40000) && same(list(me), [1, 2, 3]), await phone.said());
 
       const you = await pair(seq(50));

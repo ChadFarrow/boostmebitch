@@ -125,10 +125,11 @@ export async function readQueueList(identity: NostrIdentity): Promise<QueueLook 
 const notesOf = (pubkey: string) => ({ kinds: [NOTE_KIND], authors: [pubkey], since: Math.floor(Date.now() / 1000) - 30 * 86_400, limit: 500 });
 const isMyNote = (e: Event, pubkey: string) => e.kind === NOTE_KIND && e.pubkey === pubkey;
 
-/** For a press on SYNC QUEUE, which holds no subscription. */
-export async function readQueueNotes(identity: NostrIdentity): Promise<Event[]> {
+/** For a press on SYNC QUEUE, which holds no subscription, and for a deletion in doubt.
+ *  `complete`: a note that is not here is on no relay. */
+export async function readQueueNotes(identity: NostrIdentity): Promise<{ events: Event[]; complete: boolean }> {
   const { pubkey } = identity;
-  return (await collectEventsDetailed(queueRelays(identity), notesOf(pubkey), 4_000, { pubkey, kinds: [NOTE_KIND] })).events;
+  return collectEventsDetailed(queueRelays(identity), notesOf(pubkey), 4_000, { pubkey, kinds: [NOTE_KIND] });
 }
 
 /** Tells of each newer list, and of each add note, also those that are there already, while the

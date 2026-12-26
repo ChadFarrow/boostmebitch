@@ -18,7 +18,7 @@ import { createObservable } from './pubsub';
 import { subscribeQueueLog } from './queue-log';
 import { episodeAnsweredMissing, guidAnsweredMissing, loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from './podcast-meta';
 import { isPlayableRow, mapLimit, queueRowKey, queueShowFor, randomId, syncPairOf, trimForQueue } from './util';
-import { addedTo, entriesOf, firstLog, joinRows, newer, notesToOpen, pairKey, plan, settle, wholeLog, type Change, type Pair, type PlanStatus } from './queue-sync';
+import { addedTo, entriesOf, firstLog, joinRows, newer, notesToOpen, pairKey, plan, removalsInDoubt, settle, wholeLog, type Change, type Pair, type PlanStatus } from './queue-sync';
 import {
   forgetNoes, keepsNothing, openQueueList, openQueueNote, queueStrike, queueSyncState, QueueMovedError, readQueueList, readQueueNotes, resendQueueList, sendQueueList, takingRelays, watchQueueList,
   type QueueLook,
@@ -89,6 +89,8 @@ function inLine<T>(npub: string, job: () => Promise<T>): Promise<T> {
 let seen: Event | null = null;
 /** The add notes of 30 days that the relays gave in this visit, by id. */
 const notes = new Map<string, Event>();
+/** `taken` tags whose note no relay has any more. */
+const goneNotes = new Set<string>();
 /** What was opened in this visit and did not make a list: the signer is not asked again. */
 let openedId = ''; let openedText = '';
 /** Unix seconds of the last request that the signer left without an answer. */
@@ -103,7 +105,7 @@ const SENDS_AN_HOUR = 60;
 function forgetAll(): void {
   stopTimers();
   seen = null; openedId = ''; openedText = ''; quietAt = 0; tries = 0; sentAt = [];
-  healed.clear(); healing.clear(); notes.clear();
+  healed.clear(); healing.clear(); notes.clear(); goneNotes.clear();
   status = IDLE;
   statusChanged.notify();
 }
@@ -244,13 +246,16 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
         if (!allowed()) return null;
         continue;
       }
-      const goes = (c: Change) => !unsure.has(c) || !!knows.get(c.item.feedGuid);
-      sayHere(state.log.filter((c) => !goes(c)));
+      // A deletion in doubt stays back, and the row stays on the screen until the note is read.
+      const doubt = removalsInDoubt({ log: state.log, text, event, notes: notesNow(npub), gone: goneNotes, now: nowSec() });
+      const known = (c: Change) => !unsure.has(c) || !!knows.get(c.item.feedGuid);
+      const goes = (c: Change) => known(c) && !doubt.changes.has(c);
+      sayHere(state.log.filter((c) => !known(c)));
       const p = plan({
         now: nowSec(), pubkey, mark: mark?.event ?? null, staleSince: state.staleSince, turn: state.turn,
         log: state.log.filter(goes), notes: notesNow(npub), ...inPlayer(), read: { event, plaintext: text, behind: look.behind.length > 0 },
       });
-      return { mark, state, text, goes, p };
+      return { mark, state, text, goes, doubt, p };
     }
   };
   let now = await decide();
@@ -271,12 +276,17 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
   }
   let left = false;
   if (now.p.queue) {
-    if (person) for (const e of await readQueueNotes(identity).catch(() => [])) notes.set(e.id, e);
-    if (!allowed()) return false;
+    if (person || now.doubt.tags.length) {
+      const got = await readQueueNotes(identity).catch(() => null);
+      if (!allowed()) return false;
+      for (const e of got?.events ?? []) notes.set(e.id, e);
+      if (got?.complete) for (const t of now.doubt.tags) if (![...notes.keys()].some((id) => id.startsWith(t))) goneNotes.add(t);
+    }
     left = await openNotes(identity, now.text ?? '', person, allowed);
     if (!allowed()) return false;
     now = await decide();
     if (!now) return false;
+    if (now.doubt.changes.size) { left = true; wake('retry', 300_000); }
   }
   // From here to the send nothing waits: the log and the queue are those of this moment.
   const { p, state, mark, text, goes } = now;

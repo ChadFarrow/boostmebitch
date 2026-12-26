@@ -12,7 +12,7 @@
 // becomes a line of the log, and how a list becomes the rows again.
 // The wiring (relays, the signer, the store) is `npm run e2e:queuesync`.
 import { readFileSync } from 'node:fs';
-import { addedTo, entriesOf, firstLog, gather, isOwnQueue, joinRows, logChange, mayPublish, newest, notesToOpen, pairKey, plan, readLog, relayWord, settle, wholeLog } from '../lib/queue-sync.ts';
+import { addedTo, entriesOf, firstLog, gather, isOwnQueue, joinRows, logChange, mayPublish, newest, notesToOpen, pairKey, plan, readLog, removalsInDoubt, relayWord, settle, wholeLog } from '../lib/queue-sync.ts';
 import { explainImportFree, importFreeProblems } from './import-free.mjs';
 
 let failures = 0;
@@ -218,6 +218,13 @@ console.log('\n9. By source');
   eq('a list that did not open says nothing about its notes', open([n('1')], [], [], null), '');
   const gone = (at) => [{ id: 'x', op: 'remove', item: { feedGuid: 'f', itemGuid: 'x' }, at }];
   eq('a taken one only for a deletion from before its press', [open([n('1')], ['1'], gone(now - 100)), open([n('1')], ['1'], gone(now - 50))], ['1', '']);
+  const P = { ...n('9'), kind: 32334 }; const T = JSON.stringify([['i', 'podcast:item:guid:x', '', 'podcast:guid:f'], ['taken', '1'.repeat(16), String(now - 60)]]);
+  const doubt = (o = {}) => { const r = removalsInDoubt({ log: gone(now - 100), text: T, event: P, notes: [], gone: new Set(), now, ...o }); return [r.changes.size, r.tags.length]; };
+  const read = (plaintext) => [{ event: n('1'), plaintext, openedAt: null }];
+  eq('a deletion waits while a note that was taken after it is not read', [doubt(), doubt({ notes: read(null) })], [[1, 1], [1, 1]]);
+  eq('...and no longer when it is read, when no relay has it, when the deletion is later, or in this list already',
+    [doubt({ notes: read('[]') }), doubt({ gone: new Set(['1'.repeat(16)]) }), doubt({ log: gone(now - 50) }), doubt({ log: [{ ...gone(now - 100)[0], sent: [{ id: P.id, created_at: P.created_at, okAt: now }] }] })], [[0, 0], [0, 0], [0, 0], [0, 0]]);
+  eq('one for an episode that is not on the list needs no wait', doubt({ text: JSON.stringify([['taken', '1'.repeat(16), String(now - 60)]]) }), [0, 0]);
   const rows = ['a', 'b'].map(pair); const o = { now, newId, moved: rows[0] };
   const line = logChange([], rows, rows, o);
   eq('a start of the first row is one line that is no change', line.map((c) => [c.op, c.after, c.still]), [['move', [], true]]);

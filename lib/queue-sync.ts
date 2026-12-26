@@ -275,6 +275,23 @@ function isOutdone(change: Change, notes: readonly QueueNote[], list: List, pubk
   });
 }
 
+/**
+ * Deletions that must wait: the episode is on the list, and the list took a note after the
+ * deletion that this device has not read. That press can be for this very episode, and then the
+ * deletion does nothing (`isOutdone`). `gone`: the tags whose note no relay has any more.
+ */
+export function removalsInDoubt({ log, text, event, notes, gone, now }: {
+  log: readonly Change[]; text: string | null; event: ListEvent | null; notes: readonly QueueNote[]; gone: ReadonlySet<string>; now: number;
+}): { changes: Set<Change>; tags: string[] } {
+  const list = event && parseList(text);
+  const old = list ? log.filter((c) => c.op === 'remove' && !c.sent?.some((p) => p.id === event.id) && list.entries.some((e) => e.key === pairKey(c.item))) : [];
+  if (!list || !old.length) return { changes: new Set(), tags: [] };
+  const read = new Set(notes.filter((n) => n.plaintext !== null).map((n) => shortId(n.event)));
+  const unread = list.taken.filter((t) => now - t.at < NOTE_LIFE && !read.has(t.id) && !gone.has(t.id));
+  const changes = new Set(old.filter((c) => unread.some((t) => t.at > c.at)));
+  return { changes, tags: unread.filter((t) => [...changes].some((c) => t.at > c.at)).map((t) => t.id) };
+}
+
 /** The notes this list may take: ours, for this queue, in date, not taken yet, and readable. Oldest first. */
 function candidates({ notes, list, pubkey, now }: { notes: readonly QueueNote[]; list: List; pubkey: string; now: number }): Add[] {
   const takenIds = new Set(list.taken.map((t) => t.id));

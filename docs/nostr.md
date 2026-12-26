@@ -2883,6 +2883,9 @@ app reads the notes and never writes one. Rules: the spec, "In the queue app". A
   (`Change.still`): a "next" pressed before the start of the next episode lands behind it. Such a line is no
   change that waits, so the page does not count it.
 - **A deletion from before the press does nothing once another device took the note** (`isOutdone`, vector 65).
+  A phone that comes back online has the list before it has the note. So such a deletion waits, and its row
+  stays, until the note is read or no relay has it (`removalsInDoubt`). Without that, the old deletion went
+  out first and the episode was lost (`e2e:queuesync`, `notes2`).
 - A full queue (50) takes no more: the note waits, Up Next says how many, and a deletion lets it in.
 - The row says "Added from" and the name that the other app gave itself: text, at most 40 characters.
 
