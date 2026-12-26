@@ -21,6 +21,7 @@ import { backupReadRelays, resolvePublishRelays } from './relays';
 import { requireNip44, getNip44, decryptWithTimeout, unattendedDecryptOk, type DecryptPurpose } from './signer';
 import { createScheduledPublish } from './debounced-publish';
 import { storage, type RailPref, type SyncedSettingsField } from '../storage';
+import { SETTINGS_SITE } from '../beta';
 import type { FavoritesPrivacy } from './favorites-list';
 import type { NostrIdentity } from './auth';
 import type { Event } from 'nostr-tools';
@@ -42,6 +43,13 @@ export const SETTINGS_KIND = 30078;
  * legacy branch exists to prevent, arriving from a different direction.
  */
 export const SETTINGS_D_TAG = 'boostmebitch:settings';
+/**
+ * The settings of ONE SITE, in a note of its own (docs/nostr.md, "The settings of a site"),
+ * null where that is not on. There the rail lives in that note. In the shared one it is then
+ * another site's: never applied here, never changed here, and carried as it stands. The
+ * FAVORITES choice stays in the shared note on every site, because the list is one list.
+ */
+export const SITE_SETTINGS_D_TAG = SETTINGS_SITE && `${SETTINGS_D_TAG}:${SETTINGS_SITE}`;
 
 export interface SyncedSettings {
   railPref?: RailPref;
@@ -82,7 +90,7 @@ const favPrivacyOf = (npub: string) => (trying?.npub === npub ? trying.was : sto
 
 /** What this device holds. It goes out whole only where the relays hold no copy. */
 function localSettings(npub: string): SyncedSettings {
-  return { railPref: storage.railPref.get() ?? undefined, favPrivacy: favPrivacyOf(npub) ?? undefined };
+  return { railPref: (SETTINGS_SITE ? null : storage.railPref.get()) ?? undefined, favPrivacy: favPrivacyOf(npub) ?? undefined };
 }
 
 const STRICT: Record<FavoritesPrivacy, number> = { public: 0, private: 1, off: 2 };
@@ -118,7 +126,7 @@ function applySyncedSettings(
     if (mine) { delete waiting[field]; storage.settingsWaiting.set(npub, waiting); }
     return true;
   };
-  if (settings.railPref && take('railPref')) storage.railPref.set(settings.railPref);
+  if (settings.railPref && !SETTINGS_SITE && take('railPref')) storage.railPref.set(settings.railPref);
   const theirs = settings.favPrivacy;
   const here = favPrivacyOf(npub);
   if (!theirs || theirs === here) return true;
@@ -134,23 +142,23 @@ function applySyncedSettings(
   return true;
 }
 
-const settingsRead = (identity: NostrIdentity): Parameters<typeof collectEventsDetailed> => [
+const settingsRead = (identity: NostrIdentity, dTag: string): Parameters<typeof collectEventsDetailed> => [
   backupReadRelays(identity),
-  { kinds: [SETTINGS_KIND], authors: [identity.pubkey], '#d': [SETTINGS_D_TAG], limit: 1 },
+  { kinds: [SETTINGS_KIND], authors: [identity.pubkey], '#d': [dTag], limit: 1 },
   FEED_QUERY_MAX_WAIT_MS,
-  { pubkey: identity.pubkey, kinds: [SETTINGS_KIND], dTag: SETTINGS_D_TAG },
+  { pubkey: identity.pubkey, kinds: [SETTINGS_KIND], dTag },
 ];
 
 /** This app's settings event, without opening it. For a reader: it may miss a slow relay. */
-const readSettingsEvent = (identity: NostrIdentity) => fetchLatestEventDetailed(...settingsRead(identity));
+const readSettingsEvent = (identity: NostrIdentity, dTag = SETTINGS_D_TAG) => fetchLatestEventDetailed(...settingsRead(identity, dTag));
 
 /**
  * The same for a PUBLISH over it: it waits for every relay, because a slow one may hold the
  * newest copy. `targets`: the publish relays that answered, or null when one did not, and
  * then nothing may go out (docs/claude-reference/relay-publishing.md).
  */
-async function readSettingsToReplace(identity: NostrIdentity) {
-  const { events, complete, answeredRelays } = await collectEventsDetailed(...settingsRead(identity));
+export async function readSettingsToReplace(identity: NostrIdentity, dTag = SETTINGS_D_TAG) {
+  const { events, complete, answeredRelays } = await collectEventsDetailed(...settingsRead(identity, dTag));
   const targets = resolvePublishRelays(identity).filter((r) => answeredRelays.includes(r));
   return {
     event: events.reduce<Event | null>((best, e) => (supersedes(e, best) ? e : best), null),
@@ -172,6 +180,12 @@ async function openSettings(identity: NostrIdentity, content: string, purpose: D
   } catch {
     return null;
   }
+}
+
+/** A rail that a build from before the site's own note marked as waiting. */
+function dropRailMark(npub: string): void {
+  const { railPref, ...left } = storage.settingsWaiting.get(npub);
+  if (railPref) storage.settingsWaiting.set(npub, left);
 }
 
 /** The waits before the second and the third read of a change, when a relay did not answer. */
@@ -213,6 +227,7 @@ export async function hydrateSettings(identity: NostrIdentity, why: 'load' | 'on
   if (storage.npub.get() !== npub) return;
   const run = ++latestRun;
   if (!mayAsk(npub)) return;
+  if (SETTINGS_SITE) dropRailMark(npub);
   const privacyBefore = favPrivacyOf(npub);
   const waits = () => storage.settingsWaiting.any(npub);
   // A load with nothing to send only reads, and a new device's favorites wait for it.
@@ -313,18 +328,19 @@ const REMOVE_WAIT_MS = 120_000;
 
 /**
  * Replace this app's settings event with an empty one: REMOVE FROM NOSTR on "Nostr
- * settings", on a press only. Null when the relays answered and hold none. Throws when the
+ * settings", on a press only. On a site with a note of its own, that one: the shared one stays. Null when the relays answered and hold none. Throws when the
  * signer says no or does not answer, or when no relay took it.
  *
  * The read before it is that press's own, and gives the date to beat: on a tie the relays
  * keep the lower id, which may be the old copy.
  */
 export async function removeSettingsFromNostr(identity: NostrIdentity): Promise<PublishedNote | null> {
+  const dTag = SITE_SETTINGS_D_TAG ?? SETTINGS_D_TAG;
   // Turned on again meanwhile: the copy is wanted after all. Signed out: nobody is asked.
   const beforePublish = async () => {
     if (syncOn(identity.npub) || storage.npub.get() !== identity.npub) throw new SignStoppedError();
   };
-  const { event, trustworthy } = await readSettingsEvent(identity);
+  const { event, trustworthy } = await readSettingsEvent(identity, dTag);
   if (trustworthy && !event?.content) return null;
   await beforePublish();
   return assertPublished(
@@ -332,7 +348,7 @@ export async function removeSettingsFromNostr(identity: NostrIdentity): Promise<
       {
         kind: SETTINGS_KIND,
         created_at: Math.max(Math.floor(Date.now() / 1000), (event?.created_at ?? 0) + 1),
-        tags: [['d', SETTINGS_D_TAG]],
+        tags: [['d', dTag]],
         content: '',
       },
       resolvePublishRelays(identity),
@@ -363,7 +379,8 @@ function settingChanged(npub: string, identity: NostrIdentity | null, field: Syn
 export function recordLastRail(rail: RailPref, identity: NostrIdentity | null): void {
   const previous = storage.railPref.get();
   storage.railPref.set(rail);
-  if (previous !== rail && identity) settingChanged(identity.npub, identity, 'railPref', previous);
+  // On a site with a note of its own, that write is what its runner hears of.
+  if (previous !== rail && identity && !SETTINGS_SITE) settingChanged(identity.npub, identity, 'railPref', previous);
 }
 
 /**
