@@ -562,6 +562,10 @@ for (const [what, copy] of Object.entries({
   'text that `new URL` drops, a tab in the host': site('www.boostmebuddy.com/?podcast', 'www.boostmebuddy.co\tm/?podcast'),
   'text after the link': site(/(\?podcast=[\w-]+)/, '$1#more-words-at-example.com'),
   'text after the banner': site(/&sats=100\n/, '&sats=100"more-words\n'),
+  'text in the banner’s line, before a second `?`': site(/&sats=100\n/, '&sats=100 More words https://example.com/a.png ?x\n'),
+  '…also on a line of its own': site(/&sats=100\n/, '&sats=100\nMore words https://example.com/a.png ?x\n'),
+  'an address that is a piece of the bot’s, as a title': site('to Chad and Reeds Podcast via', 'to https://tardbox.co from Chad and Reeds Podcast via'),
+  'lines that only hold a U+200B in the message': site('https://media.giphy.com', '\u200b\n\u200b\n\u200b\nhttps://media.giphy.com'),
   'text before a person': site(/\n\nnostr:nevent1/, `\nMOREWO${LISTED.slice(6)}\n\nnostr:nevent1`),
   'one person twice': site(/\n\nnostr:nevent1/, `\n${LISTED}\n\nnostr:nevent1`),
   'a space inside an address of the message': site('https://media.giphy.com', 'https://media.giphy.co m'),
@@ -588,6 +592,18 @@ pinned('…or with a name that the bot does not have', [r('16fda62a', said('16fd
   if (got.join(' ') !== 'true true false false false') fail(`the banner of a website's note that took a bot's place: ${got.join(' ')}`);
   else ok('a website’s note that took a bot’s place has no banner, and every other card keeps its own');
 }
+// No line of the form may have a door: a text or an address at ANY place of a real note, and both cards stay.
+for (const [id, bot] of [['04e3f78a', BOOSTR], ['ccbc8b6f', r('31425a4b')], ['16fda62a', r('8d2543e6')]]) {
+  const { content } = real(id);
+  const doors = [];
+  for (const text of [' More words ', '\nMore words\n', ' https://example.com/a.png ?x', '\nhttps://example.com/a.png?x\n', '\n\nhttps://example.com\n\n', 'https://example.co']) {
+    for (let i = 0; i <= content.length; i++) {
+      if (boostEchoes([r(id, { content: content.slice(0, i) + text + content.slice(i) }), bot]).size) doors.push(`${JSON.stringify(text)} at ${i}`);
+    }
+  }
+  if (doors.length) fail(`${id}: ${doors.length} places take a stranger's text and still hide the bot's card: ${doors.slice(0, 3).join(', ')}`);
+  else ok(`${id}: a stranger's text at each of ${content.length + 1} places, in 6 forms, hides no card`);
+}
 pinned('a visitor with no name and no words: two people can do that in one minute', [r('1aa0292f'), r('9a9eaa2f')], []);
 // The site's note as its own builder writes it now (`formatContent`), from the bot's facts.
 const written = (id, brand, { name, sats, message = '', title }, over = {}) => {
@@ -597,6 +613,7 @@ const written = (id, brand, { name, sats, message = '', title }, over = {}) => {
     content: ['⚡ Boost ⚡', ...(message ? [message] : []),
       boostSentence({ sender: name, sats, show: { title: 'Chad and Reeds Podcast', podcastGuid: 'x' }, item: { title }, via: brand.wireName }),
       notePageLine(brand.origin, { podcastGuid: show[1].slice('podcast:guid:'.length) }, id && real(id).tags.find((t) => t[1]?.startsWith('podcast:item:guid:'))?.[1].slice('podcast:item:guid:'.length)),
+      `${brand.origin}/api/og/boost.png?${new URLSearchParams({ art: 'https://example.com/a (1).jpg?x=~1&y=*', title: 'It’s 100% "A & B" + ñ!', ep: title, sats: String(sats) })}`,
     ].join('\n\n'), ...over });
 };
 const WRATHFUL = { name: 'Wrathful-T', sats: 777, title: '016. vibing it into the site', message: 'Does streaming sats to a song count as something/anything on onlyboosts music charts? Why or why not?' };

@@ -304,7 +304,8 @@ function ourSiteBoost(note: EchoNote, host: string, app: string): AnnouncedBoost
   if (new Set(people).size !== people.length || people.some((key) => !key || !hasTag(note, 'p', key))) return null;
   // The picture and the text in it are whatever the browser sent, and no bot confirms them:
   // the card does not draw the banner once it took a bot's place (`dropBoostEchoes`).
-  if (blocks.at(-1)?.startsWith(`https://${host}/api/og/boost.png?`) && !/\?[\w.*%=&+-]+$/.test(blocks.pop()!)) return null;
+  const banner = `https://${host}/api/og/boost.png?`;
+  if (blocks.at(-1)?.startsWith(banner) && !/^[\w.*%=&+-]+$/.test(blocks.pop()!.slice(banner.length))) return null;
   const links = blocks.pop()?.split('\n') ?? [];
   if (links.length > 1 && (note.createdAt >= PI_LINK_UNTIL || !/^https:\/\/podcastindex\.org\/podcast\/\d+(?:\?episode=\d+)?$/.test(links.shift()!))) return null;
   if (links.length !== 1 || !isOwnLink(note, links[0], host)) return null;
@@ -347,7 +348,9 @@ function siteSaid(note: EchoNote, figure: string, app: string, name: string | un
   // The card shows the `amount` tag, and a person reads the sentence.
   if (note.amountMsat !== sats * 1000) return null;
   // Empty lines are words that `squash` does not see, and a hundred of them push the rest away.
-  if (/\s{4}/.test(message ?? '')) return null;
+  if (/[\s\u200b]{4}/.test(message ?? '')) return null;
+  // A piece of an address in the bot's text is the address of somebody else.
+  if (titles.some((t) => t.includes('://'))) return null;
   return { sats: [sats], app, sender: null, name: name ?? null, message: messageOf(message), episodeNumber: null, titles, people };
 }
 
