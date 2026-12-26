@@ -105,11 +105,11 @@ function waitWords(kinds: string) {
   return { what: many ? `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}` : w[0], start: many ? 'start' : 'starts', old: kinds === 'amount' ? 'pays' : 'uses', ones: many ? 'old ones' : 'old one' };
 }
 /** What came from another device, and does not count here yet. */
-function WaitsHere({ npub }: { npub: string }) {
+function WaitsHere({ npub, ownAmount }: { npub: string; ownAmount?: boolean }) {
   const kinds = useSyncExternalStore(subscribeAll, () => waitsHere(npub), () => '');
   if (!kinds) return null;
   const w = waitWords(kinds);
-  return <p className="text-[11px] text-bone mt-1" data-waits-here={kinds}>The new {w.what} {w.start} when you load the app again. Until then this device {w.old} the {w.ones}.</p>;
+  return <p className="text-[11px] text-bone mt-1" data-waits-here={kinds}>The new {ownAmount && kinds.startsWith('amount') ? 'default ' : ''}{w.what} {w.start} when you load the app again. Until then this device {w.old} the {w.ones}.</p>;
 }
 
 /** Beside a streaming amount: what another device does to it. Nothing where nothing syncs. */
@@ -123,7 +123,7 @@ export function AmountSyncs({ ownAmount }: { ownAmount: boolean }) {
           : ownAmount ? 'The amount of one show stays on this device. The name on streamed payments syncs.'
             : 'The amount and the name sync, on or off does not: what you set on another device counts here too. If an item is open here, it starts when you load the app again. “Anonymous” starts at once.'}
       </p>
-      <WaitsHere npub={storage.npub.get() ?? ''} />
+      <WaitsHere npub={storage.npub.get() ?? ''} ownAmount={ownAmount} />
     </div>
   );
 }

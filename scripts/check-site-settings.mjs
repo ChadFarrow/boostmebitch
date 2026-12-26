@@ -186,6 +186,7 @@ const store = src('lib/storage.ts'); const nameWrites = [...store.matchAll(/(qui
 eq('...nor is the name that stays when a boost choice changes', nameWrites.map((m) => !!m[1]), [true, true]);
 eq('...nor a signer test that a person stops', /if \(state === 'on'\) placeChosen\(npub, false\);/.test(src('lib/use-nostr-sync.ts')), true);
 eq('"Anonymous" does not wait for the engine', /name in WAITS && !\(name === 'streamName' && v === 'anonymous'\)/.test(run), true);
+eq('no :has in a selector: an older Firefox throws on it', /:has\(\[/.test(run + src('components/nostr-auth/site-settings.tsx')), false);
 eq('no sound starts, and nothing is paid', /setPlaying|togglePlay|\.play\(|isPlaying: true|sendBoost|payInvoice|keysend/.test(run + noteFile), false);
 eq('Amber is never asked by itself', /return kind !== 'amber' && /.test(noteFile), true);
 const problems = importFreeProblems('lib/nostr/site-settings.ts');

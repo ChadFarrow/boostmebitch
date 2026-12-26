@@ -153,8 +153,10 @@ const kinds = (names: string[]) => ['amount', 'name', 'wallet'].filter((k) => na
  *  until the person agreed on one here: `settled` in the record. */
 const AMOUNTS = ['streamRate', 'streamAmount', 'streamUnit'];
 const firm = () => (storage.streaming.isOn() || storage.streaming.showsExplicitlyOn() > 0 ? AMOUNTS : []);
-/** Another window is open: the zap window takes the wallet at its press, and names none. */
-const dialogOpen = () => document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player]):not(:has([data-site-meeting]))') !== null;
+/** Another window than ours is open: the zap window takes the wallet at its press, and names
+ *  none. Without `:has`: Firefox before 121 throws on it. */
+const dialogOpen = () => [...document.querySelectorAll('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')]
+  .some((d) => !d.querySelector('[data-site-meeting]'));
 const engineBusy = () => { const { active, stopped } = streamingStatus(); return active || stopped || useApp.getState().isPlaying; };
 /** On only with a signer that answers by itself, and not again after it stopped here. */
 const placeMayStart = (npub: string) => siteQuiet(npub) && nowSyncState(npub) === 'off';
