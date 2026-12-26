@@ -129,7 +129,7 @@ async function run(width) {
 
   t.equal('no row and no page is wider than the screen', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true);
   t.equal('each control is 24 px or more', await js(`[...document.querySelectorAll('ul > li')].filter((li) => li.querySelector('[data-queue-next]')).flatMap((li) => [...li.querySelectorAll('button')]).filter((x) => { const r = x.getBoundingClientRect(); return r.width && (r.width < 24 || r.height < 24); }).length`), 0);
-  t.equal('no error in a page', d.errors.filter((e) => !/error #418.*args\[\]=HTML/s.test(e)), []);
+  t.equal('no error in a page', d.errors, []);
   t.equal('nothing was signed', d.s.calls.filter((c) => c !== 'nip44_decrypt'), []);
   await d.close(); console.log(lines.join('\n'));
   return t.fails;
