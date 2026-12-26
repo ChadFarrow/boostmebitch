@@ -283,6 +283,47 @@ async function world(section) {
       t.equal('the computer made no sound', await mac.js('window.__played'), 0);
       await holds(me, [2, 3]);
     },
+    async top() {
+      console.log('\ntop: what plays is first, on each device (#1064)');
+      const me = await pair([1, 2, 3, 4]);
+      const play = async (d, k) => { await d.press(`(${d.button(`Play Sync item ${k}`)} ?? ${d.button(`Resume Sync item ${k}`)})`); return d.until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.2 && /k=${k}(\\D|$)/.test(a.currentSrc); })()`, 15000); };
+      await play(phone, 3);
+      t.equal('the phone plays item 3: it is on top there', await phone.queue(), [3, 1, 2, 4]);
+      t.ok('...and the order comes to the computer', await shows(mac, [3, 1, 2, 4], 20000), await mac.said());
+      t.equal('...as one list', arrived.length, 1);
+      await mac.press(mac.button('Play next: Sync item 4'));
+      t.ok('PLAY NEXT on the computer comes to the phone', await shows(phone, [3, 4, 1, 2], 20000) || same(await phone.queue(), [3, 1, 4, 2]), await phone.said());
+      await holds(me, await phone.queue()); await wait(1000); arrived = []; const played = await phone.js('window.__played');
+      await play(mac, 2);
+      t.ok('the computer plays item 2: it is the first of the list', await till(() => list(me)[0] === 2, 20000), await mac.said());
+      await wait(3000);
+      t.equal('the phone still shows first what plays there, and says nothing of it', [(await phone.queue()).slice(0, 2), arrived.length], [[3, 2], 1]);
+      t.equal('...and plays on with no new start', [await phone.js(`!${AU}.paused && /k=3/.test(${AU}.currentSrc)`), await phone.js('window.__played')], [true, played]);
+      await wait(8000);
+      t.equal('two devices that play do not answer each other', arrived.length, 1);
+      // The list has 2 above 3, the phone shows 3 first: a press there counts from its screen.
+      const rest = list(me).filter((k) => k !== 2 && k !== 3); const last = rest.at(-1);
+      arrived = []; await phone.press(phone.button(`Play next: Sync item ${last}`));
+      const want = [3, last, 2, ...rest.slice(0, -1)];
+      t.equal('PLAY NEXT on the phone, over an order that only its screen has', await phone.queue(), want);
+      t.ok('...goes out as it shows', await till(() => same(list(me), want), 20000), JSON.stringify(list(me)));
+      await wait(3000);
+      t.equal('...and stays on the phone', await phone.queue(), want);
+      await mac.press(mac.button(`Play next: Sync item ${rest[0]}`));
+      t.ok('the computer, which plays 2, does so too', await till(() => same(list(me), [2, rest[0], 3, last]), 20000), JSON.stringify(list(me)));
+      t.ok('...and the phone shows 3 above it', await shows(phone, [3, 2, rest[0], last], 20000), JSON.stringify(await phone.queue()));
+      const seen = await phone.queue(); await phone.press(phone.button(`Move Sync item ${seen[3]} up`));
+      const up = [seen[0], seen[1], seen[3], seen[2]];
+      t.ok('an arrow does the same', await till(() => same(list(me), up), 20000), JSON.stringify([seen, list(me)]));
+      await wait(3000);
+      t.equal('...and stays', await phone.queue(), up);
+      // The computer shows 2 above 3: a tap that starts another row leaves 2 directly under it.
+      await play(mac, up[2]); const tapped = [up[2], 2, 3, up[3]];
+      t.equal('a tap on the computer: what played is directly under it', await mac.queue(), tapped);
+      t.ok('...and that goes out as it shows', await till(() => same(list(me), tapped), 20000), JSON.stringify(list(me)));
+      await wait(3000);
+      t.equal('...and stays', await mac.queue(), tapped);
+    },
     async no() {
       console.log('\nno: the signer says no, then does not answer');
       const me = await pair([1, 2, 3, 4]);
@@ -580,7 +621,7 @@ async function world(section) {
 }
 
 // The long ones first: they wait for a minute that the format asks for.
-const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs', 'races', 'reed'];
+const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs', 'races', 'reed', 'top'];
 const fails = await runWorlds(SHOTS ? ['first', 'joined', 'silent', 'no', 'asks', 'off', 'here'] : ALL, world);
 print(fails ? `\n${fails} queue sync check(s) FAILED.` : '\nAll queue sync checks passed.');
 closeHost();

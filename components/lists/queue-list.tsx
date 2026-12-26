@@ -12,8 +12,8 @@
 // they were heard for a minute, which is where they can be boosted.
 
 import { useState } from 'react';
-import { useApp } from '@/lib/store';
-import { LISTEN_QUEUE_CAP, queuePlace, queueRowKey, syncPairOf } from '@/lib/util';
+import { queueCurrentAt, useApp } from '@/lib/store';
+import { LISTEN_QUEUE_CAP, queueNextPlace, queuePlace, queueRowKey, syncPairOf } from '@/lib/util';
 import { pairKey } from '@/lib/queue-sync';
 import { loadQueueRows } from '@/lib/queue-sync-run';
 import { useQueueSyncState } from '@/lib/use-nostr-sync';
@@ -31,6 +31,8 @@ export function QueueList() {
   const playFromQueue = useApp((s) => s.playFromQueue);
   const removeFromQueue = useApp((s) => s.removeFromQueue);
   const moveQueueItem = useApp((s) => s.moveQueueItem);
+  const queueItemNext = useApp((s) => s.queueItemNext);
+  const currentAt = useApp(queueCurrentAt);
   const clearQueue = useApp((s) => s.clearQueue);
   const { state, status } = useQueueSyncState(useApp((s) => s.identity?.npub));
   const [confirmClear, setConfirmClear] = useState(false);
@@ -44,6 +46,9 @@ export function QueueList() {
 
   // Only while the queue is synced: else every row is on this device only.
   const staysHere = (item: QueueItem) => { const p = syncPairOf(item); return state !== 'off' && (!p || status.unknown.has(pairKey(p))); };
+  // What plays is first (#1064), so the arrows do not put a row above it.
+  const topIsTaken = isPlaying && currentAt === 0;
+  const nextWords = currentAt >= 0 ? 'Play next' : 'Move to top';
   const playingAt = current ? queuePlace(queue, current.episode, current.podcast) : -1;
 
   return (
@@ -185,10 +190,26 @@ export function QueueList() {
                   the glyph and the padding alone do not get there, which is how
                   a control passes review looking right and cannot be hit. */}
               <div className="flex items-center flex-shrink-0">
+                {/* One press in place of many arrows (#1064). Its words are true in both cases:
+                    under the queue's item that is in the player, else at the top. */}
+                <button
+                  type="button"
+                  data-queue-next
+                  onClick={() => queueItemNext(i)}
+                  disabled={queueNextPlace(i, currentAt) === null}
+                  className="min-h-[24px] min-w-[24px] sm:min-h-[36px] sm:min-w-[36px] inline-flex items-center justify-center gap-1.5 text-xs text-muted hover:text-bone disabled:opacity-30 transition"
+                  aria-label={`${nextWords}: ${item.episode.title}`}
+                  title={nextWords}
+                >
+                  <svg viewBox="0 0 12 12" className="w-3 h-3 sm:w-3.5 sm:h-3.5" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden>
+                    <path d="M1.5 1h9M6 11.5V3.5M3 6.5l3-3 3 3" />
+                  </svg>
+                  <span className="hidden lg:inline whitespace-nowrap">{nextWords}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => moveQueueItem(i, -1)}
-                  disabled={i === 0}
+                  disabled={i === 0 || (i === 1 && topIsTaken)}
                   className="min-h-[24px] min-w-[24px] sm:min-h-[36px] sm:min-w-[36px] inline-flex items-center justify-center text-xs sm:text-base text-muted hover:text-bone disabled:opacity-30 transition"
                   aria-label={`Move ${item.episode.title} up`}
                 >
@@ -197,7 +218,7 @@ export function QueueList() {
                 <button
                   type="button"
                   onClick={() => moveQueueItem(i, 1)}
-                  disabled={i === queue.length - 1}
+                  disabled={i === queue.length - 1 || (i === 0 && topIsTaken)}
                   className="min-h-[24px] min-w-[24px] sm:min-h-[36px] sm:min-w-[36px] inline-flex items-center justify-center text-xs sm:text-base text-muted hover:text-bone disabled:opacity-30 transition"
                   aria-label={`Move ${item.episode.title} down`}
                 >

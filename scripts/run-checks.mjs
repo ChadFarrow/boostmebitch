@@ -10,12 +10,12 @@
 // scripts/conformance.mjs), and it exits 2 when the sibling checkout is absent.
 // Gating on it would make this command red on every run, which teaches people
 // to stop reading it. `check:playlistconformance` (the kind 32333 vectors) is
-// reported the same way: its suite is on an open spec branch. So is `check:queuevectors`
-// (the kind 32334 queue, PC20-Nostr#55).
+// reported the same way: its suite is on an open spec branch.
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
+// `check:queuevectors` (the kind 32334 queue, PC20-Nostr#55) is reported only too.
 const REPORTED_ONLY = new Set(['check:conformance', 'check:playlistconformance', 'check:queuevectors']);
 
 const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
