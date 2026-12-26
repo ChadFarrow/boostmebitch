@@ -1,0 +1,190 @@
+'use client';
+
+// The synced queue's EVENT: kind 32334 with `d` "boostmebitch", one private list per person that
+// every device of theirs reads and writes ("Sync my queue", ALPHA ONLY, off until the person
+// turns it on). The same kind with another `d` is the queue of another app: not ours to touch.
+// The format is PC20-Nostr `pc20-queue.md`; its rules are lib/queue-sync.ts, the cycle that
+// uses both is lib/queue-sync-run.ts. docs/nostr.md, "The queue on your other devices".
+//
+// `content` is NIP-44 to the person's own key and holds pairs of guids only. Never a title, an
+// address or a payee: every device reads those from the feed.
+//
+// Two ways to ask the signer. `quiet`: nobody is at the screen, only with a signer that
+// `testQueueSigner` saw answer by itself (quiet-signer.ts). `person`: a press on SYNC QUEUE or
+// REMOVE FROM NOSTR, for Amber and every signer that asks each time.
+
+import { FEED_QUERY_MAX_WAIT_MS, withPool } from './pool';
+import { askSignerOnce } from './bunker';
+import { BOOST_NOTE_RELAY } from './boost-relay';
+import { encryptForOwner, publishSignedEvent, signAndPublish, SignStoppedError, type PublishedNote } from './publish';
+import { answeredOn, askQuietly, quietMs, signerKind, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
+import { newestPerRelay } from './event-queries';
+import { resolvePublishRelays, sanitizeRelays } from './relays';
+import { decryptWithTimeout, requireNip44 } from './signer';
+import { storage } from '../storage';
+import { IS_ALPHA } from '../beta';
+import { LIST_D, LIST_KIND, gather, isOwnQueue, mayPublish, newest, notNow, relayWord, type Plan, type RelayWord } from '../queue-sync';
+import type { NostrIdentity } from './auth';
+import type { Event } from 'nostr-tools';
+
+/** `press`: on, but only a press asks the signer. `stopped`: it no longer answered by itself. */
+export type QueueSyncState = 'on' | 'press' | 'stopped' | 'off';
+
+/** The switch of `npub` on this device, for the signer in use now. */
+export function queueSyncState(npub: string): QueueSyncState {
+  if (!IS_ALPHA) return 'off';
+  const v = storage.queueSync.get(npub);
+  if (v === null) return 'off';
+  if (v === 'stopped') return 'stopped';
+  // Another kind of signer than the one that was tested: it is asked with a press.
+  const kind = signerKind();
+  return kind !== 'amber' && v.split(':')[0] === kind ? 'on' : 'press';
+}
+
+const queueSyncOn = (npub: string) => storage.npub.get() === npub && queueSyncState(npub) === 'on';
+/** One request more that the signer did not answer, or refused. */
+export const queueStrike = (npub: string) => { if (queueSyncOn(npub)) strikeOn(storage.queueSync, npub); };
+
+const template = (content: string, created_at: number) => ({ kind: LIST_KIND, created_at, tags: [['d', LIST_D], ['alt', 'PC 2.0 Up Next queue (private)']], content });
+const filterFor = (pubkey: string) => ({ kinds: [LIST_KIND], authors: [pubkey], '#d': [LIST_D], limit: 1 });
+/** Asked when the switch comes on. Nothing is published. */
+export const testQueueSigner = (identity: NostrIdentity) => testQuietSigner(identity, template);
+/** The value that the switch gets after that test. */
+export const queueSwitchFor = (tested: 'ok' | 'asks') => (tested === 'ok' ? signerKind() : 'press');
+
+// The devices of one person meet on these, beside the person's own. `BOOST_NOTE_RELAY` is
+// Reed's: this kind and 8334 may go there and to no other list of ours (Chad, 2026-12-25).
+const SHARED = ['wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.ditto.pub', BOOST_NOTE_RELAY];
+// Chad's word.
+const NEVER = /(^|\.)coinos\.io$/i;
+
+/** Written to and read from, all of them. An override (`bmb:relays`, a test) stands alone. */
+export function queueRelays(identity: NostrIdentity): string[] {
+  const own = resolvePublishRelays(identity);
+  return (storage.relays.get() ? own : sanitizeRelays([...SHARED, ...own]))
+    .filter((r) => !NEVER.test(new URL(r).hostname)).slice(0, 20);
+}
+
+// A relay that does not take this kind is as if it were not in the set, until it takes one:
+// nobody waits for it, its "none" is no answer, and it is never behind. It is offered each new
+// list, once. Reed's starts so: he must allow the kinds, and a read of it only answers "none".
+const wordOf = (r: string): RelayWord | undefined =>
+  storage.queueRelays.get()[r] ?? (new URL(r).hostname === new URL(BOOST_NOTE_RELAY).hostname ? 'no' : undefined);
+const refuses = (r: string) => wordOf(r) === 'no';
+export const takingRelays = (identity: NostrIdentity) => queueRelays(identity).filter((r) => !refuses(r));
+
+/** Returns the relays that said "not now" to this one, for the first time. */
+function noteWords({ acceptedRelays, failedRelays, failedReasons }: PublishedNote): string[] {
+  const said = [...acceptedRelays.map((r) => [r, null] as const), ...failedRelays.map((r, i) => [r, failedReasons[i] ?? ''] as const)];
+  const words = { ...storage.queueRelays.get() };
+  for (const [r, why] of said) { const w = relayWord(wordOf(r), why); if (w) words[r] = w; }
+  storage.queueRelays.set(words);
+  return said.flatMap(([r, why]) => (notNow(why) && words[r] === 'once' ? [r] : []));
+}
+
+/** One that said yes to a list and does not hold it: some do. Until the next new list it refuses. */
+export const keepsNothing = (relays: readonly string[]) =>
+  storage.queueRelays.set({ ...storage.queueRelays.get(), ...Object.fromEntries(relays.map((r) => [r, 'no' as const])) });
+/** At the start of the app: when every relay refuses, each one gets a new chance. */
+export function forgetNoes(identity: NostrIdentity): void {
+  if (!takingRelays(identity).length) storage.queueRelays.set({});
+}
+
+/** What the relays hold. `event` null means "none", and is only said when it may be believed.
+ *  `beside`: the relays that refused until now. A yes of theirs counts as one of `answered`. */
+export interface QueueLook { event: Event | null; behind: string[]; answered: string[]; beside: string[] }
+
+/** The most that a list on a relay that refuses may add to a read. */
+const BESIDE_WAIT_MS = 1_000;
+
+/** The newest list on the relays, or null for a read that proves nothing. No signer. */
+export async function readQueueList(identity: NostrIdentity): Promise<QueueLook | null> {
+  const { pubkey } = identity;
+  const set = takingRelays(identity);
+  const beside = queueRelays(identity).filter((r) => !set.includes(r));
+  const read = (from: string[], ms: number) => (!from.length ? null
+    : newestPerRelay(from, filterFor(pubkey), { pubkey, kinds: [LIST_KIND], dTag: LIST_D }, ms));
+  const [main, more] = await Promise.all([read(set, FEED_QUERY_MAX_WAIT_MS), read(beside, BESIDE_WAIT_MS)?.catch(() => null) ?? null]);
+  const answered = main?.answeredRelays ?? [];
+  const said = (r: string, got: typeof main, no: boolean) =>
+    ({ relay: r, events: [got?.held.get(r)].filter((e) => !!e), done: !!got?.answeredRelays.includes(r), refuses: no });
+  const { event, resendTo: behind } = gather({
+    answers: [...set.map((r) => said(r, main, false)), ...beside.map((r) => said(r, more, true))], pubkey, d: LIST_D,
+  });
+  // One relay alone that says "none" is not the word of all of them: a list this device has
+  // never seen would be written over by its own. (`complete`: each one that was reached did answer.)
+  if (!event && !(main?.complete && answered.length >= Math.min(2, set.length))) return null;
+  return { event, behind, answered, beside };
+}
+
+/** Tells of each newer list while the app is on screen. Returns its stop. */
+export function watchQueueList(identity: NostrIdentity, onEvent: (e: Event) => void): () => void {
+  let closed = false;
+  let sub: { close: () => void } | null = null;
+  void withPool([], async (pool) => {
+    if (closed) return;
+    sub = pool.subscribeMany(queueRelays(identity), filterFor(identity.pubkey), {
+      onevent: (e: Event) => { if (!closed && isOwnQueue(e, identity.pubkey)) onEvent(e); },
+    });
+  }).catch(() => { /* the next return to the app opens it again */ });
+  return () => { closed = true; try { sub?.close(); } catch { /* closed already */ } };
+}
+
+/** The plaintext of `event`. Quiet: throws `SignerQuietError`. */
+export async function openQueueList({ npub, pubkey }: NostrIdentity, event: Event, person: boolean): Promise<string> {
+  if (!event.content) return '';
+  if (person) return decryptWithTimeout(pubkey, event.content, 'user-initiated', { bunkerApproval: true, amberTrip: true });
+  const text = await askQuietly(() => decryptWithTimeout(pubkey, event.content, 'unattended'));
+  if (queueSyncOn(npub)) answeredOn(storage.queueSync, npub);
+  return text;
+}
+
+/** Another device wrote while the signer worked: the signed event is thrown away. */
+export class QueueMovedError extends Error {
+  constructor(readonly event: Event | null) { super('a newer queue arrived'); this.name = 'QueueMovedError'; }
+}
+
+/** What the plan says goes out: encrypted, signed and sent. `okAt`: when a relay that was read
+ *  took it, else null. `latest`: the newest list this device has seen by now. */
+export async function sendQueueList(identity: NostrIdentity, publish: NonNullable<Plan['publish']>, o: {
+  look: QueueLook; person: boolean; still: () => boolean; latest: () => Event | null;
+}): Promise<{ event: Event; okAt: number | null }> {
+  const { npub, pubkey } = identity;
+  const from = Date.now();
+  const mayStill = () => { if (!o.still()) throw new SignStoppedError(); };
+  const seal = async () => await encryptForOwner(pubkey, requireNip44(), publish.plaintext);
+  const content = !publish.plaintext ? '' : o.person ? await seal() : await askQuietly(seal);
+  mayStill();
+  let signed = false;
+  const beforePublish = async () => {
+    signed = true;
+    mayStill();
+    // A signer can hold a request for minutes: then the relays are asked again.
+    const again = Date.now() - from > 4_000 ? await readQueueList(identity) : null;
+    const latest = newest([o.latest(), again?.event ?? null].filter((e) => e !== null));
+    if (!mayPublish({ read: o.look.event, latest })) throw new QueueMovedError(latest);
+    mayStill();
+  };
+  const ms = quietMs();
+  const at = Date.now();
+  const send = () => signAndPublish(
+    { kind: publish.kind, created_at: publish.created_at, tags: publish.tags, content },
+    queueRelays(identity),
+    { owner: pubkey, signal: AbortSignal.timeout(o.person ? 120_000 : ms), beforePublish },
+  );
+  const note = await (o.person ? send() : askSignerOnce(send)).catch((e: unknown) => {
+    throw signed || o.person ? e : new SignerQuietError(Date.now() - at > ms * 2 + 5_000);
+  });
+  noteWords(note);
+  if (!o.person && queueSyncOn(npub)) answeredOn(storage.queueSync, npub);
+  const ok = note.acceptedRelays.some((r) => o.look.answered.includes(r) || o.look.beside.includes(r));
+  return { event: note.event, okAt: ok ? Math.floor(Date.now() / 1000) : null };
+}
+
+/** The same signed bytes again, for relays that hold an older list or none. No signer.
+ *  `again`: those that said "not now" to it, and may be asked once more. */
+export async function resendQueueList(event: Event, relays: string[]): Promise<{ took: string[]; again: string[] }> {
+  if (!relays.length) return { took: [], again: [] };
+  const note = await publishSignedEvent(event, relays);
+  return { took: note.acceptedRelays, again: noteWords(note) };
+}

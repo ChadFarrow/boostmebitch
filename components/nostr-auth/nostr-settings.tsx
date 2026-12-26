@@ -1,13 +1,15 @@
 'use client';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
-import { listDecryptDefault, nowSyncState, removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
+import { listDecryptDefault, nowSyncState, queueSyncState, removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
 import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { sparkAvailable } from '@/lib/v4v/spark';
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
 import { useNostrSend } from '@/lib/use-nostr-send';
-import { stopNowSyncTest, useListUnlock, useNostrSync, useNowSync } from '@/lib/use-nostr-sync';
+import { stopNowSyncTest, stopQueueSyncTest, useListUnlock, useNostrSync, useNowSync, useQueueSync } from '@/lib/use-nostr-sync';
+import { removeQueueFromNostr, switchQueueSyncOff } from '@/lib/queue-sync-run';
+import { QueueSyncButton, queueSyncLine } from '../lists/queue-sync-bar';
 import { IS_ALPHA } from '@/lib/beta';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
@@ -53,7 +55,7 @@ export function nostrSettingsSummary(identity: NostrIdentity): string {
     ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => onOff(x.label.toLowerCase(), maySendToNostr(x.id, npub))),
     onOff('mutes', storage.nostrSync.on('mutes', npub)),
     onOff('settings', storage.nostrSync.on('settings', npub)),
-    ...(IS_ALPHA ? [onOff('my place', nowSyncState(npub) === 'on')] : []),
+    ...(IS_ALPHA ? [onOff('my place', nowSyncState(npub) === 'on'), onOff('queue', ['on', 'press'].includes(queueSyncState(npub)))] : []),
     ...(sparkAvailable() ? [onOff('wallet backup', storage.nostrSync.on('spark', npub))] : []),
   ].join(' · ');
 }
@@ -193,10 +195,10 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
 }
 
 /**
- * REMOVE FROM NOSTR, for App settings and for the now-playing note, only while the switch is off: with it on, the next change sends a new
+ * REMOVE FROM NOSTR, for App settings, the now-playing note and the queue, only while the switch is off: with it on, the next change sends a new
  * copy. The signer is asked by this press alone, and a no or a silence ends in a line here.
  */
-function RemoveCopy({ id, remove: removeIt, after }: { id: 'settings' | 'now'; remove: () => Promise<unknown>; after: string }) {
+function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy on Nostr with an empty one.' }: { id: 'settings' | 'now' | 'queue'; remove: () => Promise<unknown>; after: string; before?: string }) {
   const [state, setState] = useState<'idle' | 'busy' | 'removed' | 'none' | 'failed'>('idle');
   async function remove() {
     setState('busy');
@@ -207,7 +209,7 @@ function RemoveCopy({ id, remove: removeIt, after }: { id: 'settings' | 'now'; r
     }
   }
   const said = {
-    idle: 'Replaces the copy on Nostr with an empty one.',
+    idle: before,
     busy: 'Your signer may ask you to approve this.',
     removed: `Removed: the copy on Nostr is empty now. ${after}`,
     none: 'There is no copy on Nostr.',
@@ -216,7 +218,7 @@ function RemoveCopy({ id, remove: removeIt, after }: { id: 'settings' | 'now'; r
   return (
     <div className="pl-7 py-2 border-b border-bone/15" {...{ [`data-${id}-remove`]: state }}>
       {state !== 'removed' && state !== 'none' && (
-        <button type="button" onClick={() => void remove()} disabled={state === 'busy'} aria-label={state === 'busy' ? undefined : `Remove from Nostr: ${id === 'now' ? 'my place' : 'app settings'}`} className="btn-ghost text-[11px] py-1 px-2 min-h-6">
+        <button type="button" onClick={() => void remove()} disabled={state === 'busy'} aria-label={state === 'busy' ? undefined : `Remove from Nostr: ${{ now: 'my place', queue: 'my queue', settings: 'app settings' }[id]}`} className="btn-ghost text-[11px] py-1 px-2 min-h-6">
           {state === 'busy' ? 'REMOVING…' : 'REMOVE FROM NOSTR'}
         </button>
       )}
@@ -262,6 +264,50 @@ function NowSyncRow({ identity }: { identity: NostrIdentity }) {
       />
       {!on && said !== 'testing' && (
         <RemoveCopy id="now" remove={() => removeNowPlaying(identity)} after="Another device with this switch on sends a new one when you listen there." />
+      )}
+    </>
+  );
+}
+
+/** "Sync my queue" (alpha only, `lib/queue-sync-run.ts`). */
+function QueueSyncRow({ identity }: { identity: NostrIdentity }) {
+  const { state, status, waiting, said, press, off, sync } = useQueueSync(identity);
+  const on = state === 'on' || state === 'press';
+  const what = 'your queue is one private list, the same on each device where this switch is on. Only you can read it, but others can see when it changes.';
+  const text = said === 'testing' ? 'Testing your signer. If it asks, approve it, and choose “always” if you can.'
+    : said === 'no' ? 'Still off: your signer said no, did not answer, or cannot encrypt.'
+      : said === 'full' ? 'Still off: the storage of this device is full or blocked.'
+      : state === 'stopped' ? 'Stopped: your signer no longer answers by itself. Turn this on to test it again, or press SYNC QUEUE.'
+        : state === 'press' ? `On, with a button: ${what} Your signer is asked only when you press SYNC QUEUE, here or on Up Next. Nothing goes out before that.`
+          : on ? `On: ${what} ${queueSyncLine(state, status, waiting) ?? ''}`
+            : status.why === 'closed' ? 'Off: the list was removed from Nostr on another device. The queue on this device stays.'
+              : `Off. When it is on, ${what}`;
+  return (
+    <>
+      <SwitchRow
+        id="sync-queue"
+        data={{ 'data-queue-sync': said ?? state }}
+        glyph="☰"
+        label="Sync my queue"
+        on={on || said === 'testing'}
+        onChange={press}
+        text={text}
+        visitOnly={false}
+        dflt="off"
+      />
+      {(state === 'press' || state === 'stopped') && (
+        <div className="pl-7 py-2 border-b border-bone/15">
+          <span className="flex flex-wrap gap-2">
+            <QueueSyncButton busy={status.busy} onPress={sync} />
+            {state === 'stopped' && said !== 'testing' && (
+              <button type="button" onClick={off} data-queue-sync-off className="btn-ghost text-[11px] py-1 px-2 min-h-6">TURN SYNC OFF</button>
+            )}
+          </span>
+          <p role="status" className="text-[11px] text-muted mt-1">{queueSyncLine(state, status, waiting)}</p>
+        </div>
+      )}
+      {state === 'off' && said !== 'testing' && (
+        <RemoveCopy id="queue" remove={() => removeQueueFromNostr(identity)} before="Empties the list on Nostr. Your other devices stop syncing, and each keeps its queue." after="Your other devices stop syncing, and each keeps its queue. Turning this on again makes a new list." />
       )}
     </>
   );
@@ -339,7 +385,7 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
       ...sendTypes.filter((x) => maySendToNostr(x.id, npub)).map((x) => storage.nostrSend.set(x.id, npub, false)),
       ...(['mutes', 'settings', 'spark'] as const).filter((id) => !storage.nostrSync.on(id, npub)).map((id) => storage.nostrSync.set(id, npub, true)),
     ];
-    if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); }
+    if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); }
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the App settings row says what to do instead.
@@ -405,6 +451,7 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
         <Rows>
           <AppSettingsRow identity={identity} />
           {IS_ALPHA && <NowSyncRow key={`now:${npub}:${reset?.n ?? 0}`} identity={identity} />}
+          {IS_ALPHA && <QueueSyncRow key={`queue:${npub}:${reset?.n ?? 0}`} identity={identity} />}
           {/* Not in the iOS app, which has no Spark wallet. */}
           {sparkAvailable() && (
             <SparkBackupSwitch key={`${npub}:${reset?.n ?? 0}`} identity={identity} place="menu" />

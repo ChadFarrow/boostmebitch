@@ -9,14 +9,15 @@ export type FavoritesSyncReason = PublishReason | 'private-withheld';
 export interface FavoritesSyncCount { removed?: number; total: number; named?: string[] }
 import { storage } from './storage';
 import { IS_ALPHA } from './beta';
+import { noteQueueChange, queueIsSynced } from './queue-log';
 import { resolvePublishRelays } from './nostr/relays';
 import { scheduleMuteSave, stopMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
 import { applyMuteEdits, editMutes } from './nostr/mute-state';
 import { mutedWordsOf } from './nostr/reply-spam';
 import {
-  addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
-  nextPlayableIndexBy, nextPlayableIndexRepeating,
-  playingRowIndex, playingShowList, playsAsTracks, episodeIsGone, episodeSound, episodeVideo, mainFileIsVideo, soundAlternates, soundBeside, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
+  addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey, queuePlace,
+  moveRow, nextPlayableIndexBy, nextPlayableIndexRepeating,
+  playingRowIndex, playingShowList, playsAsTracks, episodeIsGone, episodeSound, episodeVideo, mainFileIsVideo, soundAlternates, soundBeside, queueNextPlace, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
   withAlternatesIfAbsent, type ShowList,
 } from './util';
 import { dataSaverOn } from './slow-video';
@@ -257,9 +258,10 @@ interface AppState {
   peekNextOnEnd: () => { episode: Episode; podcast: Podcast } | null;
   /**
    * Go on to `peekNextOnEnd` and KEEP the item that played in Up Next: a wait for the
-   * signal gave up on it, so it was not heard to its end. True when it moved.
+   * signal gave up on it, so it was not heard to its end. It goes below the last row that is
+   * `onDevice`, which plays with no signal. True when it moved.
    */
-  stepKeeping: () => boolean;
+  stepKeeping: (onDevice: (episode: Episode) => boolean) => boolean;
 
   /**
    * The "Up Next" listen queue — a SECOND queue, and deliberately not a
@@ -289,8 +291,10 @@ interface AppState {
   /** Append, unless the row cannot be played, is already queued, is live, or
    *  the queue is full. Returns whether it was added. */
   enqueueEpisode: (episode: Episode, podcast: Podcast) => boolean;
-  removeFromQueue: (key: string) => void;
+  removeFromQueue: (episode: Episode, podcast?: Podcast | null) => void;
   moveQueueItem: (index: number, dir: -1 | 1) => void;
+  /** Up Next: this row plays after the one in the player, which goes on top with it, or goes to the top (`queueNextPlace`). */
+  queueItemNext: (index: number) => void;
   clearQueue: () => void;
   /** Jump to a queued item. **Removes nothing** — see the drain rules on
    *  `stepTo`. */
@@ -342,6 +346,9 @@ interface AppState {
    * exists to say.
    */
   adoptListenQueue: (npub: string) => void;
+  /** The queue after a cycle of "Sync my queue" (lib/queue-sync-run.ts). Changes no sound:
+   *  what plays goes on, also when another device took it off the list. */
+  setSyncedQueue: (items: QueueItem[]) => void;
   /**
    * What `<Player>`'s `<audio onEnded>` asks FIRST, returning whether the
    * shuffle or the listen queue owned this ending. False changes nothing,
@@ -955,13 +962,36 @@ function dropBaselineIfWriteFailed(landed: boolean, npub: string | undefined, wh
  *  `epKey`. */
 function queueIndexOf(s: AppState): number {
   if (!s.current || !s.listenQueue.length) return -1;
-  const key = epKey(s.current.episode);
-  return s.listenQueue.findIndex((i) => epKey(i.episode) === key);
+  return queuePlace(s.listenQueue, s.current.episode, s.current.podcast);
 }
 
 /** A press on 📺 Video that changes nothing. */
 const refusePicture = (s: AppState): Partial<AppState> =>
   (s.current ? { pictureRefused: { key: epKey(s.current.episode), n: (s.pictureRefused?.n ?? 0) + 1 } } : {});
+
+/**
+ * Where the row of Up Next that the player has now is, playing or paused, or -1. Not when the
+ * item plays from the favorites shuffle, which is asked before the queue (`stepTo`), or as a
+ * preview: the queue then does not go on after it, and its order stays as it is.
+ */
+export function queueCurrentAt(s: AppState): number {
+  if (!s.listenQueue.length || !s.current || shuffleIndex(s) >= 0 || s.previewKey === epKey(s.current.episode)) return -1;
+  return queueIndexOf(s);
+}
+
+/**
+ * The queue with the item that the player has on top, and that move said to the other devices.
+ * **Also when it is on top already**: the list can hold a row above it that `setSyncedQueue` shows
+ * below it, and what the listener moves next counts from the screen. A move that the list has
+ * already goes nowhere (`plan`).
+ */
+function currentOnTop(s: AppState): QueueItem[] {
+  const at = queueCurrentAt(s);
+  if (at < 0) return s.listenQueue;
+  const rows = moveRow(s.listenQueue, at, 0);
+  persistQueue(s, rows, rows[0]);
+  return rows;
+}
 
 const queuedEpisode = (i: QueueItem) => i.episode;
 
@@ -1157,7 +1187,7 @@ function stepTo(
  * with, so it leaves — otherwise the only way to empty a queue is to listen to
  * all of it and a skipped item comes round forever. Going back is a
  * correction, not a completion, so it moves and removes nothing. Tapping a row
- * (`playFromQueue`) is the third motion and removes nothing either.
+ * (`playFromQueue`) is the third motion and removes nothing either: it puts that row on top.
  *
  * **It returns `null` at the end rather than clearing and stopping**, which is
  * where this departs from the design PR #132 shipped. `nextPlayableIndexBy`
@@ -1211,10 +1241,14 @@ function persistHistory(items: HistoryItem[]): boolean {
  * Write the queue through to disk, and do not drop `safeSet`'s answer.
  *
  * Same choke-point shape as `editAccountMutes` below, and the same reason: five
- * writers is five places to forget.
+ * writers is five places to forget. `s` is the state BEFORE the change: the two queues
+ * beside each other say what the listener did.
  */
-function persistQueue(identity: NostrIdentity | null, items: QueueItem[]): boolean {
-  const landed = storage.listenQueue.set(identity?.npub ?? null, items);
+function persistQueue(s: Pick<AppState, 'identity' | 'listenQueue'>, items: QueueItem[], moved?: QueueItem): boolean {
+  const npub = s.identity?.npub ?? null;
+  // "Sync my queue": what changed goes to the person's other devices (lib/queue-log.ts).
+  const logged = noteQueueChange(npub, s.listenQueue, items, moved);
+  const landed = storage.listenQueue.set(npub, items) && logged;
   if (!landed) {
     console.warn(
       '[queue] Up Next did not reach disk — it holds for this session only. '
@@ -1240,7 +1274,7 @@ function applyStep(
 ): boolean {
   if (!patch) return false;
   set(patch.listenQueue
-    ? { ...patch, listenQueueSaved: persistQueue(get().identity, patch.listenQueue) }
+    ? { ...patch, listenQueueSaved: persistQueue(get(), patch.listenQueue) }
     : patch);
   return !!patch.current;
 }
@@ -1484,12 +1518,26 @@ export const useApp = create<AppState>((set, get) => ({
     if (queueIndexOf(s) < 0 && !playsAsTracks(s.current.podcast)) return null;
     return stepTo(s, 1)?.current ?? null;
   },
-  stepKeeping: () => {
-    if (!get().peekNextOnEnd()) return false;
+  stepKeeping: (onDevice) => {
+    const waited = get().current;
+    if (!waited || !get().peekNextOnEnd()) return false;
     const patch = stepTo(get(), 1);
     if (!patch) return false;
     delete patch.listenQueue;
-    return applyStep(patch, set, get);
+    const moved = applyStep(patch, set, get);
+    // The new one is on top now (`putPlayingFirst`), and the one that waited is under it: it would
+    // be asked again after each downloaded row, with a full wait in silence each time. Below the
+    // last row that plays with no signal, it is asked once, when nothing else can play.
+    const s = get();
+    const at = queuePlace(s.listenQueue, waited.episode, waited.podcast);
+    if (moved && at === 1 && queueCurrentAt(s) === 0) {
+      const last = s.listenQueue.findLastIndex((i) => onDevice(i.episode));
+      if (last > at) {
+        const next = moveRow(s.listenQueue, at, last);
+        set({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[last]) });
+      }
+    }
+    return moved;
   },
 
   listenQueue: storage.listenQueue.get(null),
@@ -1505,14 +1553,14 @@ export const useApp = create<AppState>((set, get) => ({
     // all, and a live enclosure's relevance expires while it sits in a queue.
     if (episode.liveStatus) return false;
     if (s.listenQueue.length >= LISTEN_QUEUE_CAP) return false;
-    const key = epKey(episode);
-    if (s.listenQueue.some((i) => epKey(i.episode) === key)) return false;
+    if (queuePlace(s.listenQueue, episode, podcast) >= 0) return false;
 
     // `queueShowFor`, never the `podcast` we were handed — see its note. The
     // gate is HERE rather than in <QueueButton> because there are two enqueue
     // surfaces, and a rule applied at one of them is not applied.
     const next = [...s.listenQueue, { episode: trimForQueue(episode), podcast: queueShowFor(episode, podcast) }];
-    set({ listenQueue: next, listenQueueSaved: persistQueue(s.identity, next) });
+    set({ listenQueue: next, listenQueueSaved: persistQueue(s, next) });
+    putPlayingFirst(); // it can be what plays
     // **Adding while nothing plays SELECTS the queue's head, paused.** The
     // panel lives inside <FullscreenPlayer>, which does not mount without a
     // `current`, so without this the queue is invisible and has no way in. It
@@ -1522,25 +1570,39 @@ export const useApp = create<AppState>((set, get) => ({
     get().revealQueue();
     return true;
   },
-  removeFromQueue: (key) =>
+  removeFromQueue: (episode, podcast) =>
     set((s) => {
-      const next = s.listenQueue.filter((i) => epKey(i.episode) !== key);
-      if (next.length === s.listenQueue.length) return {};
-      return { listenQueue: next, listenQueueSaved: persistQueue(s.identity, next) };
+      const at = queuePlace(s.listenQueue, episode, podcast);
+      if (at < 0) return {};
+      const next = s.listenQueue.filter((_, i) => i !== at);
+      return { listenQueue: next, listenQueueSaved: persistQueue(s, next) };
     }),
   moveQueueItem: (index, dir) =>
     set((s) => {
       const to = index + dir;
       if (index < 0 || index >= s.listenQueue.length) return {};
       if (to < 0 || to >= s.listenQueue.length) return {};
-      const next = s.listenQueue.slice();
-      [next[index], next[to]] = [next[to], next[index]];
-      return { listenQueue: next, listenQueueSaved: persistQueue(s.identity, next) };
+      // What plays is first, and the arrows are off there too (`<QueueList>`).
+      if (s.isPlaying && Math.min(index, to) === 0 && queueCurrentAt(s) === 0) return {};
+      if (queueCurrentAt(s) === 0) currentOnTop(s);
+      const next = moveRow(s.listenQueue, index, to);
+      return { listenQueue: next, listenQueueSaved: persistQueue(s, next, next[to]) };
+    }),
+  queueItemNext: (index) =>
+    set((s) => {
+      const row = s.listenQueue[index];
+      const to = row ? queueNextPlace(index, queueCurrentAt(s)) : null;
+      if (to === null) return {};
+      // The item in the player goes on top with it: else its start would move it away from the
+      // row that was to play after it, and the rows that were above it would come in between.
+      const rows = currentOnTop(s);
+      const next = moveRow(rows, rows.indexOf(row), to);
+      return { listenQueue: next, listenQueueSaved: persistQueue({ ...s, listenQueue: rows }, next, row) };
     }),
   clearQueue: () =>
     set((s) => {
       if (!s.listenQueue.length) return {};
-      return { listenQueue: [], listenQueueSaved: persistQueue(s.identity, []) };
+      return { listenQueue: [], listenQueueSaved: persistQueue(s, []) };
     }),
   playFromQueue: (index) =>
     set((s) => {
@@ -1561,8 +1623,8 @@ export const useApp = create<AppState>((set, get) => ({
   revealQueue: () =>
     set((s) => {
       if (s.current || !s.listenQueue.length) return {};
-      const head = s.listenQueue[0];
-      if (!isPlayableRow(head.episode)) return {};
+      const head = s.listenQueue.find((i) => isPlayableRow(i.episode));
+      if (!head) return {};
       return {
         current: { episode: head.episode, podcast: head.podcast },
         // Revealed, not playing — but the press that starts it should land
@@ -1604,11 +1666,28 @@ export const useApp = create<AppState>((set, get) => ({
   // by whichever account signed in next — A's queue on B's first sign-in, on a
   // shared device. Cleared only once the account's copy LANDED, so a failed
   // write never loses the queue from both places.
+  //
+  // An account that has a queue of its own keeps that one alone, and the guest's stays
+  // where it is. With "Sync my queue" on, the two are joined, as any two devices are.
   adoptListenQueue: (npub) => set((s) => {
-    if (!s.listenQueue.length) return {};
-    const landed = storage.listenQueue.set(npub, s.listenQueue);
+    const own = storage.listenQueue.get(npub);
+    if (own.length && !queueIsSynced(npub)) return { listenQueue: own };
+    const more = s.listenQueue.filter((i) => queuePlace(own, i.episode, i.podcast) < 0);
+    if (!more.length) return { listenQueue: own };
+    const next = [...own, ...more];
+    const logged = noteQueueChange(npub, own, next);
+    const landed = storage.listenQueue.set(npub, next) && logged;
     if (landed) storage.listenQueue.clear(null);
-    return { listenQueueSaved: landed };
+    return { listenQueue: next, listenQueueSaved: landed };
+  }),
+  // Never through `persistQueue`: what came from another device is no change of this one.
+  setSyncedQueue: (rows) => set((s) => {
+    // Another device can put a row above the one that plays here. It is shown first all the same,
+    // and nothing goes out for it: two devices that play would answer each other for ever.
+    const at = s.isPlaying ? queueCurrentAt({ ...s, listenQueue: rows }) : -1;
+    const items = at > 0 ? moveRow(rows, at, 0) : rows;
+    if (items.length === s.listenQueue.length && items.every((i, n) => i === s.listenQueue[n])) return {};
+    return { listenQueue: items, listenQueueSaved: storage.listenQueue.set(s.identity?.npub ?? null, items) };
   }),
 
   handlePlaybackEnded: () => {
@@ -1638,13 +1717,13 @@ export const useApp = create<AppState>((set, get) => ({
       // falling through to the medium gate, which would hand the listener
       // whatever `episodeQueue` happens to hold — the episode list of a show
       // they left two items ago.
-      set({ listenQueue: rest, listenQueueSaved: persistQueue(s.identity, rest), isPlaying: false });
+      set({ listenQueue: rest, listenQueueSaved: persistQueue(s, rest), isPlaying: false });
       return true;
     }
     const item = s.listenQueue[to];
     set({
       listenQueue: rest,
-      listenQueueSaved: persistQueue(s.identity, rest),
+      listenQueueSaved: persistQueue(s, rest),
       current: { episode: item.episode, podcast: item.podcast },
       isPlaying: true,
       positionSec: savedStartSec(item.episode, item.podcast),
@@ -2140,3 +2219,23 @@ export function isKnownGoneFile(url: string | undefined): boolean {
 export function isKnownGoneEpisode(episode: Episode): boolean {
   return episodeIsGone(useApp.getState().goneFiles, episode);
 }
+
+// WHAT PLAYS IS FIRST (#1064). An item of Up Next that starts goes to the top, and the rest keeps
+// its order. Here and not at each place that starts one: a tap on its row, the play button on a
+// queue that was saved with it in the middle, its own show's page, ⏭ over a row with no audio.
+// Only a START, so a queue that changes under what plays is not written again.
+function putPlayingFirst(was?: AppState): void {
+  const s = useApp.getState();
+  const at = s.isPlaying ? queueCurrentAt(s) : -1;
+  if (at <= 0) return;
+  // The one that was in the player and first may be first on this screen only (`setSyncedQueue`):
+  // it is said too, else the list puts another row between the two (`currentOnTop`).
+  if (was && queueCurrentAt(was) === 0 && s.listenQueue[0] === was.listenQueue[0]) persistQueue(s, s.listenQueue, s.listenQueue[0]);
+  const next = moveRow(s.listenQueue, at, 0);
+  useApp.setState({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[0]) });
+}
+useApp.subscribe((s, was) => {
+  if (!s.isPlaying || !s.current) return;
+  if (was.isPlaying && was.current && (was.current === s.current || queuePlace([was.current], s.current.episode, s.current.podcast) === 0)) return;
+  putPlayingFirst(was);
+});

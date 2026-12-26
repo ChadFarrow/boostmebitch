@@ -1,7 +1,7 @@
 import { keepAsEarlier } from './earlier-episodes';
 import { useSyncExternalStore } from 'react';
 import type { Episode, NewEpisodeMarks } from './types';
-import { capDismissed, epKey, LISTEN_QUEUE_CAP } from './util';
+import { capDismissed, epKey, LISTEN_QUEUE_CAP, queuePlace } from './util';
 import { storage } from './storage';
 import { useApp } from './store';
 import { loadEpisodeFromFeed } from './podcast-meta';
@@ -192,8 +192,7 @@ export function removeNewEpisodeRow(
  */
 export function planNewEpisodesBatch(rows: Episode[]): BatchPlan {
   const q = queue();
-  const inQ = new Set(q.map((i) => epKey(i.episode)));
-  return downloadManager.planNewEpisodes(rows, Math.max(0, LISTEN_QUEUE_CAP - q.length), (e) => inQ.has(epKey(e)));
+  return downloadManager.planNewEpisodes(rows, Math.max(0, LISTEN_QUEUE_CAP - q.length), (e) => queuePlace(q, e) >= 0);
 }
 
 export async function startNewEpisodesBatch(
@@ -262,10 +261,7 @@ export function viewNewEpisodesBatch(): () => void {
 
 const accountNow = () => useApp.getState().identity?.npub ?? null;
 const queue = () => useApp.getState().listenQueue;
-const inQueue = (e: Episode) => {
-  const k = epKey(e);
-  return queue().some((i) => epKey(i.episode) === k);
-};
+const inQueue = (e: Episode) => queuePlace(queue(), e) >= 0;
 const queueFull = () => queue().length >= LISTEN_QUEUE_CAP;
 
 const MESSAGE: Record<'leave-not-loaded' | 'leave-download-failed' | 'leave-not-queued', string> = {

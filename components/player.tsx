@@ -44,6 +44,7 @@ import { settlePlayedOut, startStreamingEngine, stopStreamingEngine } from '@/li
 import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-value';
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { noteHeard, startNowSync } from '@/lib/now-sync-run';
+import { startQueueSync } from '@/lib/queue-sync-run';
 import { isLikelyIOS } from '@/lib/nostr';
 import type { Episode, Podcast } from '@/lib/types';
 import { logPlayback, playbackItemId, startPlaybackLog, watchMediaElement } from '@/lib/playback-log';
@@ -2448,6 +2449,8 @@ export function Player() {
   useColdStart(LOAD_SEARCH, () => (isVideoRef.current ? video.current : audio.current));
   // Last: it may put a newer item of another device over what the start showed (alpha only).
   useEffect(() => startNowSync(LOAD_SEARCH), []);
+  // Here because the player is mounted on every page.
+  useEffect(() => startQueueSync(), []);
 
   if (!current) return null;
   const { episode, podcast } = current;
@@ -2870,7 +2873,7 @@ export function Player() {
   /**
    * The wait for the signal is over and there is none. A list goes on with its next item
    * when that one is DOWNLOADED: music is better than silence, and it needs no signal.
-   * The item that waited stays in Up Next (`stepKeeping`). Never out of a clip or a
+   * The item that waited stays in Up Next, below the last downloaded one (`stepKeeping`). Never out of a clip or a
    * preview, which are one item by definition. Else the player stops here, at its
    * place, and one press on Play goes on.
    */
@@ -2878,7 +2881,7 @@ export function Player() {
     if (soundOnDevice()) { toDownload(); return; }
     const s = useApp.getState();
     const next = s.clip || s.previewKey ? null : s.peekNextOnEnd();
-    if (next && downloadManager.localKeyFor(next.episode) && s.stepKeeping()) {
+    if (next && downloadManager.localKeyFor(next.episode) && s.stepKeeping((e) => !!downloadManager.localKeyFor(e))) {
       logPlayback('advance', { via: 'signal' });
       return;
     }

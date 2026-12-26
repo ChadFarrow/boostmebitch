@@ -1600,7 +1600,7 @@ Pinned by `npm run e2e:shuffle` section 9 (a dead middle track in a real shuffle
 
 **The place.** An element that loads again reads 0:00 until its start seek lands. `onTime` drops those readings (`holdsPosition`): written, the 0 is where the NEXT load starts from, moves a `valueTimeSplit` window and leaves a clip. The wait ends when the item gives 0.4 s of sound at its place, or 3 s anywhere (a host that refuses ranges).
 
-**After 45 s with no signal.** A list goes on with its next item when that one is DOWNLOADED; the item that waited stays in Up Next (`stepKeeping`, which moves and drains nothing). Never out of a clip or a preview. Else the player pauses at its place with "No signal. Press play to try again.", and one press loads it again from there. When our server did answer, the signal works and the text names the item: "Couldn't load this episode. Press play to try again." The 45 s are wall-clock time: a phone that froze the page past them finds the wait over when it wakes. A file that breaks at the same second each time stays in ONE wait (`continuesWait`), or its half second of sound per load would start the 45 s again without end. Only when our server answered every question of the wait before: a signal that comes and goes gets 45 s for each loss (review of #1018).
+**After 45 s with no signal.** A list goes on with its next item when that one is DOWNLOADED; the item that waited stays in Up Next (`stepKeeping`, which drains nothing). What plays is first, so the item that waited goes below the last DOWNLOADED row: directly under the new one, it would be asked again after each downloaded item, with 45 s of silence each time (review of #1065). Never out of a clip or a preview. Else the player pauses at its place with "No signal. Press play to try again.", and one press loads it again from there. When our server did answer, the signal works and the text names the item: "Couldn't load this episode. Press play to try again." The 45 s are wall-clock time: a phone that froze the page past them finds the wait over when it wakes. A file that breaks at the same second each time stays in ONE wait (`continuesWait`), or its half second of sound per load would start the 45 s again without end. Only when our server answered every question of the wait before: a signal that comes and goes gets 45 s for each loss (review of #1018).
 
 **No money for silence.** The streaming engine counts nothing and sends nothing while `signalWait` is true, and the wait is not a settle edge (docs/streaming.md).
 
@@ -1610,21 +1610,29 @@ Pinned by `npm run e2e:signalwait` (a real audio server that is cut and restored
 
 ### The listen queue ("Up Next")
 
-**Two queues, one player, and they answer different questions.** `episodeQueue` is one feed's display order: a single writer (`<EpisodeList>`) sets it on every mount, nobody chose its contents, and it dies with the tab. `listenQueue` is a list the listener assembles by hand, across shows, and it persists per npub in `bmb:listen_queue:<npub>`. Ported from PR #132, whose Inbox half had no host component left.
+**Two queues, one player, and they answer different questions.** `episodeQueue` is one feed's display order: a single writer (`<EpisodeList>`) sets it on every mount, nobody chose its contents, and it dies with the tab. `listenQueue` is a list the listener assembles by hand, across shows, and it persists per npub in `bmb:listen_queue:<npub>`. Ported from PR #132, whose Inbox half had no host component left. On alpha it can be the same list on each device of the person ([`nostr.md`](nostr.md), "The queue on your other devices"): `<QueueSyncBar>` above the rows says how that goes.
 
 **Each item carries its own podcast, and that pair is the whole reason for `QueueItem`.** `stepTo` can reuse `current.podcast` when it walks `episodeQueue`, because every row there belongs to one feed — the sentence its comment used to end on. A cross-show queue breaks it: the next item is usually a different show, so its artwork, its title and **its value block** have to travel with it. Carrying the previous podcast forward would point BOOST and the streaming engine at the artist who was playing a moment ago.
 
 **The precedence is stated once, in `stepTo`, and it is guarded rather than global.** `queueIndexOf` answers `-1` for anything that was never queued, so every line below that guard is the code that shipped before the queue existed, reached on exactly the states it was reached on before. Its `.length` short-circuit makes "an empty listen queue costs nothing" literally true, down to not running `epKey`. **That is the property to protect when editing here**, and the acceptance test for the whole feature is that a user with no queue sees no behaviour change at all.
 
-**`epKey`, not `id`.** `stepTo` locates a row in `episodeQueue` by `e.id`, which is sound only because that array holds one feed's rows — a Podcast Index episode id is unique *within* its feed and not between feeds, and a cross-show queue puts two feeds' rows in one array. So the item guid is the key, with `feedId:id` as the floor. Deliberately not named `episodeKey`: `lib/pi-batch.ts` already exports one of those, keyed on `{feedGuid, itemGuid}`, server-side.
+**`epKey`, not `id`.** `stepTo` locates a row in `episodeQueue` by `e.id`, which is sound only because that array holds one feed's rows — a Podcast Index episode id is unique *within* its feed and not between feeds, and a cross-show queue puts two feeds' rows in one array. So the item guid is the key, with `feedId:id` as the floor. **The queue itself finds a row with `queuePlace`** (since 2026-12-25): the same `epKey` in two shows that are known to differ is two items. Deliberately not named `episodeKey`: `lib/pi-batch.ts` already exports one of those, keyed on `{feedGuid, itemGuid}`, server-side.
+
+#### What plays is first (#1064)
+
+**An item of the queue that starts goes to the top, and the rest keeps its order** (Chad, 2026-12-25). One store subscription does it, at the end of `lib/store.ts`, and not each place that starts one: a tap on its row, ▶ in the player on a queue that was saved with it in the middle, its show's page, ⏭ over a row with no audio. **Only a START moves it** (paused to playing, or another item). A reveal does not, so an old queue keeps its order until the listener presses play. An episode that is added while it plays goes on top too. Playing something that is not in the queue adds nothing and moves nothing, and so does the favorites shuffle or a preview (`queueCurrentAt`). A clip counts as its episode.
+
+**One button per row, "Play next" or "Move to top"** (`queueNextPlace`): under the queue's item that is in the player, playing or paused, else at the top. **An item that waits further down goes on top with it** (`currentOnTop`): its start would else move it away from the row that was to play next. The words change with it, so they are true in both cases. While the first row plays, no arrow puts a row above it. No move touches the player: `e2e:queueorder` counts the events of the audio element.
+
+**With "Sync my queue" a start is one `move` on the list.** When another device puts a row above the one that plays here, `setSyncedQueue` shows what plays here first and sends nothing: two devices that play would answer each other for ever (`e2e:queuesync`, `top`). **A press there, also a tap that starts another row, says the move of the item in the player first**: it counts from the order on the screen, which the list does not have.
 
 #### The four motions
 
 | Motion | What happens to the queue |
 | --- | --- |
-| Tap a row (`playFromQueue`) | jumps, **removes nothing** — the row is a destination, not a completion |
+| Tap a row (`playFromQueue`) | jumps, **removes nothing** — the row is a destination, not a completion. It goes to the top, and the one that played is under it |
 | ⏭ (`playNext`) | **drains the item you leave**, plays the next; **disabled on the last item** |
-| ⏮ (`playPrev`) | moves back, removes nothing |
+| ⏮ (`playPrev`) | moves back, removes nothing. What plays is first, so there is a row before it only when it was paused and the listener put one there |
 | the item **ends** (`handlePlaybackEnded`) | drains it and plays the next; on the last item, drains it and stops |
 
 Forward drains and back does not, because a skip is a completion and a return is a correction. Without the drain the only way to empty a queue is to listen to all of it, and a skipped item comes round forever.

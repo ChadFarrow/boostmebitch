@@ -462,13 +462,52 @@ export function epKey(e: Pick<Episode, 'guid' | 'feedId' | 'id'>): string {
 }
 
 /**
+ * Where `episode` sits in the listen queue, or -1. An item of the queue is the PAIR of its
+ * show and its episode: a `<guid>` is only unique inside its feed, and two shows numbering
+ * their episodes `1`, `2`, `3` made the second one "already queued".
+ *
+ * The show is `favoriteIdsFor`'s feed guid, never a playlist's. **A show that one side does
+ * not know matches**: the same episode from a feed read and from a Podcast Index record can
+ * differ in exactly that, and taking them for two would queue it twice. An item whose show
+ * is known to be the same one comes first.
+ *
+ * `epKey` stays the key of everything else, and must: marks on disk are made of it.
+ */
+export function queuePlace(
+  queue: readonly QueueItem[],
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'>,
+  podcast?: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null,
+): number {
+  const key = epKey(episode);
+  let show: string | undefined | null = null;
+  let maybe = -1;
+  for (let i = 0; i < queue.length; i++) {
+    if (epKey(queue[i].episode) !== key) continue;
+    if (show === null) show = queueShowGuid(episode, podcast);
+    const theirs = queueShowGuid(queue[i].episode, queue[i].podcast);
+    if (show && show === theirs) return i;
+    if (maybe < 0 && (!show || !theirs)) maybe = i;
+  }
+  return maybe;
+}
+
+const queueShowGuid = (
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'>,
+  podcast?: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null,
+) => favoriteIdsFor(episode, podcast)?.feedGuid.toLowerCase();
+
+/** A React key for one row of the queue: two shows may use one `<guid>`. */
+export const queueRowKey = ({ episode, podcast }: QueueItem) => `${queueShowGuid(episode, podcast) ?? ''}|${epKey(episode)}`;
+
+/**
  * How many items the listen queue holds.
  *
  * **At the cap the queue REFUSES the add; it never drops the oldest.**
  * `bmb:boosts:*` (200) and `bmb:streamed:*` (100) are logs, where the newest
  * entry is the valuable one and shedding the tail loses nothing anybody chose.
  * A queue is an ordered decision whose HEAD is the valuable end — evicting
- * item 1 to fit item 51 deletes the thing that was about to play.
+ * item 1 to fit item 51 deletes the thing that was about to play. A queue can be longer than
+ * this (two devices joined, "Sync my queue"): nothing may cut it, not on screen and not on disk.
  *
  * 50 rather than 200 because a queue is a session's intent, not a history:
  * fifty episodes is well over a day of listening.
@@ -896,12 +935,11 @@ export function shuffleIndexOf(
 export function listHolding(
   shuffle: readonly QueueItem[] | null,
   listenQueue: readonly QueueItem[],
-  episode: Pick<Episode, 'guid' | 'feedId' | 'id'>,
+  episode: Pick<Episode, 'guid' | 'feedId' | 'id' | 'podcastGuid'>,
+  podcast?: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null,
 ): 'shuffle' | 'queue' | null {
   if (shuffleIndexOf(shuffle, episode) >= 0) return 'shuffle';
-  if (!listenQueue.length) return null;
-  const key = epKey(episode);
-  return listenQueue.some((i) => epKey(i.episode) === key) ? 'queue' : null;
+  return queuePlace(listenQueue, episode, podcast) >= 0 ? 'queue' : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -962,7 +1000,7 @@ export function playListOf(s: PlayListState): PlayList | null {
     const source = s.shuffle.source ?? null;
     return { kind: 'shuffle', items: s.shuffle.items, source, repeat: !!source && s.repeatList === source };
   }
-  if (listHolding(null, s.listenQueue, current.episode)) return null;
+  if (listHolding(null, s.listenQueue, current.episode, current.podcast)) return null;
   if (!playsAsTracks(current.podcast)) return null;
   const list = playingShowList(
     current,
@@ -1192,7 +1230,7 @@ export function albumHoldsCurrent(
   if (!current) return false;
   const sameShow = (!!album.podcastGuid && current.podcast.podcastGuid === album.podcastGuid)
     || current.podcast.id === album.id;
-  return sameShow && listHolding(shuffle, listenQueue, current.episode) === null;
+  return sameShow && listHolding(shuffle, listenQueue, current.episode, current.podcast) === null;
 }
 
 /**
@@ -2058,6 +2096,25 @@ export function paintedNewEpisodeKeys(
   if (!newEpisodesAskable(favorites)) return [];
   const gone = new Set(record.dismissed ?? []);
   return (record.rows ?? []).map(epKey).filter((k) => !gone.has(k));
+}
+
+/** `rows` with the one at `from` at `to`; the others keep their order. */
+export function moveRow<T>(rows: readonly T[], from: number, to: number): T[] {
+  const out = rows.slice();
+  out.splice(to, 0, ...out.splice(from, 1));
+  return out;
+}
+
+/**
+ * Where the button "Play next" / "Move to top" of Up Next puts the row at `index`: second, under
+ * the item of the queue that is in the player (`currentAt`, playing or paused) and goes on top
+ * with it, or at the top when the player has none of them (-1). Null when there is nothing to do:
+ * the row is that item, or both are in their place.
+ */
+export function queueNextPlace(index: number, currentAt: number): number | null {
+  if (index < 0 || index === currentAt) return null;
+  const to = currentAt < 0 ? 0 : 1;
+  return to === index && currentAt <= 0 ? null : to;
 }
 
 /**
@@ -6692,6 +6749,17 @@ export function favoriteIdsFor(
     feedId: ownFeedId(episode, podcast) || undefined,
     containerIsParent,
   };
+}
+
+/**
+ * The two guids by which an item may go to the person's other devices (the now-playing note,
+ * the synced queue), or null: a live show, an item with no guids, and a feed opened by its own
+ * address (a negative id), which can be private.
+ */
+export function syncPairOf({ episode, podcast }: QueueItem): { feedGuid: string; itemGuid: string } | null {
+  const ids = episode.liveStatus ? null : favoriteIdsFor(episode, podcast);
+  const byAddress = episode.feedId < 0 || (!!ids?.containerIsParent && (podcast.id < 0 || !!podcast.isPreview));
+  return ids && !byAddress ? { feedGuid: ids.feedGuid, itemGuid: ids.itemGuid } : null;
 }
 
 /**

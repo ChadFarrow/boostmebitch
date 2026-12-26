@@ -1,3 +1,4 @@
+import { IS_ALPHA } from '@/lib/beta';
 import { BRAND, type Brand } from '@/lib/brand';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
 import { CLIPS_ON, CLIP_EVENTS_ON } from '@/lib/clips-flag';
@@ -120,11 +121,11 @@ ${feeds}${clips}
   - kind:1 notes, and boost notes. A boost note tags the show with NIP-73 \`["i", "podcast:guid:<guid>"]\` and the episode with \`["i", "podcast:item:guid:<item guid>"]\`. To find notes about a show, ask a relay for \`{"kinds":[1],"#i":["podcast:guid:<guid>"]}\`.
   - kind:17 episode likes (NIP-25 reactions to external content), with the same \`i\` tags. kind:5 removes one.
   - kind:10333 favorites: one replaceable list that several Podcasting 2.0 apps share.
-  - kind:0 profiles, kind:3 follows, kind:6 reposts, kind:10000 mutes, kind:10002 relay lists.
+${IS_ALPHA ? '  - kind:32334 with `d` "boostmebitch": the person\'s Up Next queue in this app, encrypted to their own key. Only this app writes it; the same kind with another `d` is another app\'s queue. On this test site only.\n' : ''}  - kind:0 profiles, kind:3 follows, kind:6 reposts, kind:10000 mutes, kind:10002 relay lists.
   - kind:30311 live streams and kind:1311 live chat.
   - kind:9734 zap requests and kind:9735 zap receipts, for zaps on Nostr notes.
   - kind:30078 encrypted backups of the person's own settings and wallet connection, readable only by that person.
-- **Relays:** ${list(DEFAULT_RELAYS)}, and the signed-in person's own NIP-65 write relays. Profiles also come from ${list(PROFILE_RELAYS)}. Live streams also come from ${list([...LIVE_EXTRA_RELAYS, ...LIVE_READ_ONLY_RELAYS])}; nothing is ever published to ${list(LIVE_READ_ONLY_RELAYS)}. Boost notes, and nothing else, are also sent to ${list([BOOST_NOTE_RELAY, OWNER_RELAY])}, and are also read from ${list([BOOST_NOTE_RELAY])}.
+- **Relays:** ${list(DEFAULT_RELAYS)}, and the signed-in person's own NIP-65 write relays. Profiles also come from ${list(PROFILE_RELAYS)}. Live streams also come from ${list([...LIVE_EXTRA_RELAYS, ...LIVE_READ_ONLY_RELAYS])}; nothing is ever published to ${list(LIVE_READ_ONLY_RELAYS)}. Boost notes, and nothing else${IS_ALPHA ? ` (on this test site the Up Next queue too, to the first one, and to ${list(['wss://relay.ditto.pub'])})` : ''}, are also sent to ${list([BOOST_NOTE_RELAY, OWNER_RELAY])}, and are also read from ${list([BOOST_NOTE_RELAY])}.
 - **This site's Nostr identity:** [NIP-05](${o}/.well-known/nostr.json) for \`_@${brand.domain}\`, npub \`${brand.siteNpub}\`. It signs the boost note of a person who is signed out or boosts anonymously. Such a note costs a stamp: 1% of the boost it states, at least 1 sat, paid to this site. A boost note for a song played from a community playlist hosted on ${COMMUNITY_FEED_ORIGIN} uses that site's identity, key and stamp instead.
 
 ## Payments

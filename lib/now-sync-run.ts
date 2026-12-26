@@ -18,11 +18,12 @@ import { useApp } from './store';
 import { storage, subscribeNostrSettings } from './storage';
 import { canResume, deliberateSeekAt, savedEntry, takePosition } from './resume-position';
 import { loadEpisodeFromFeed, resolvePodcastByGuid } from './podcast-meta';
-import { epKey, favoriteIdsFor, isMomentLink, isPlayableRow, playsAsTracks } from './util';
+import { epKey, isMomentLink, isPlayableRow, playsAsTracks, syncPairOf } from './util';
 import {
   HEARD_MIN_SEC, TAIL_SEC, decide, heardNow, maySend, sendDue, startOf, worthOpening, type Heard,
 } from './now-sync';
-import { nowSyncOn, openNowPlaying, readNowPlaying, sendNowPlaying, signerIsThere, signerReady, SignerQuietError, strike } from './nostr/now-playing';
+import { nowSyncOn, openNowPlaying, readNowPlaying, sendNowPlaying, strike } from './nostr/now-playing';
+import { signerIsThere, signerReady, SignerQuietError } from './nostr/quiet-signer';
 import type { Episode, Podcast } from './types';
 
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -52,12 +53,10 @@ const inLine = (job: () => Promise<void>) => {
   line = line.then(job).catch((e: unknown) => { console.warn('[now-sync]', (e as Error)?.message ?? e); });
 };
 
-/** The ids the note may name, or blanks: a live show, an item with no ids, and a feed opened
- *  by its own address (a negative id), which can be private. */
-function idsOf({ episode, podcast }: Item): { feed: string; item: string } {
-  const ids = episode.liveStatus ? null : favoriteIdsFor(episode, podcast);
-  const byAddress = episode.feedId < 0 || (!!ids?.containerIsParent && (podcast.id < 0 || !!podcast.isPreview));
-  return ids && !byAddress ? { feed: ids.feedGuid, item: ids.itemGuid } : { feed: '', item: '' };
+/** The ids the note may name, or blanks (`syncPairOf`). */
+function idsOf(item: Item): { feed: string; item: string } {
+  const pair = syncPairOf(item);
+  return { feed: pair?.feedGuid ?? '', item: pair?.itemGuid ?? '' };
 }
 
 /** From `useResumePosition`, after each write of the place. */
