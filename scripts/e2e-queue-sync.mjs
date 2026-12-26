@@ -385,7 +385,7 @@ async function world(section) {
       noNotes = true; await phone.net(true); await phone.front();
       t.ok('back, and the relays do not give the note: the episode stays, on the list and on the screen', await shows(phone, [1, 2, 3], 25000) && same(list(me), [1, 2, 3]), await phone.said());
       await wait(6000); t.equal('...and the deletion waits', [await phone.log(), list(me)], [1, [1, 2, 3]]);
-      t.ok('...and the app says why', /A deletion waits until what you added in another app is read/.test(await phone.bar() ?? ''), String(await phone.bar()));
+      t.ok('...and the app says why', await till(async () => /A deletion waits until what you added in another app is read/.test(await phone.bar() ?? ''), 8000), String(await phone.bar()));
       noNotes = false; await phone.front();
       t.ok('the note is there: the press is later than the deletion, and stands', await till(async () => (await phone.log()) === 0, 30000) && await shows(phone, [1, 2, 3], 5000), await phone.said());
       t.ok('...on the list too', await till(async () => (await phone.log()) === 0, 40000) && same(list(me), [1, 2, 3]), await phone.said());
@@ -418,7 +418,7 @@ async function world(section) {
       await phone.until(`!document.querySelector('[data-queue-sync-press]').disabled`, 10000);
       await phone.press(`document.querySelector('[data-queue-sync-press]')`);
       t.ok('after three times it waits a day, and the line goes', await till(async () => (await line(phone, 'unread')) === '' && /Done: up to date/.test(await phone.bar() ?? ''), 20000), String(await phone.bar()));
-      // A full queue with this signer: after a deletion the line does not ask for one more.
+      // A full queue with this signer, pressed while the page still connects to it: after a deletion the line does not ask for one more.
       const full = person(); plant(full, seq(50).map(entry), now() - 100); await note(full, 60);
       await phone.setup(full, { queue: rows(...seq(50)), extra: { [`bmb:queue_sync:${full.npub}`]: 'press', [`bmb:queue_log:${full.npub}`]: JSON.stringify({ log: [], turn: null, staleSince: null }) } });
       await phone.listen(); await phone.press(`document.querySelector('[data-queue-sync-press]')`);

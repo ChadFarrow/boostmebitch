@@ -134,6 +134,9 @@ export function runQueueSync(person = false): Promise<boolean> {
     if (!allowed()) return false;
     say({ busy: true, fresh: false });
     try {
+      // Just after a load a remote signer still connects: a press waits for it, as each quiet request does.
+      if (person) await signerReady();
+      if (!allowed()) return false;
       // Another device wrote meanwhile: from the start, a few times.
       for (let i = 0; i < 4; i++) {
         const done = await cycle(identity, person, allowed);
