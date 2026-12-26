@@ -1303,7 +1303,7 @@ export function EpisodeList({
                   {e.guid ? <EpisodeClipMark count={clipCounts.get(e.guid) ?? 0} /> : null}
                   {e.value && <span className="text-bolt whitespace-nowrap">· ⚡ V4V</span>}
                   {/* The state of what the `⋯` menu holds, at every width. */}
-                  <EpisodeRowMarks episode={e} />
+                  <EpisodeRowMarks episode={e} podcast={data.podcast} />
                 </div>
                 {/* These were bare inline <span>s carrying `mt-0.5`, which does
                     nothing on a non-replaced inline element, and they abutted

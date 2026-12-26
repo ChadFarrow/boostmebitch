@@ -92,7 +92,7 @@ async function world(section) {
       up: (k) => press(button(`Move Sync item ${k} up`)),
       down: (k) => press(button(`Move Sync item ${k} down`)),
       del: (k) => press(button(`Remove Sync item ${k} from the queue`)),
-      async clear() { await press(button('Clear the queue')); await press(button('Confirm clearing the queue')); },
+      async clear() { await press(button('Clear the queue')); await press(`(${button('Confirm clear on all devices: the queue')} ?? ${button('Confirm clearing the queue')})`); },
       /** Adds from the show's page, then Up Next again. */
       async add(...ks) {
         await open(`/?podcast=${ROWS.get(ks[0]).podcastGuid}`);
@@ -286,6 +286,9 @@ async function world(section) {
       await mac.del(3); await holds(me, [1, 2, 4]);
       await phone.press(`document.querySelector('[data-queue-sync-press]')`);
       t.ok('SYNC QUEUE sends what waited, and nothing comes back', await shows(phone, [4], 20000) && await holds(me, [4]), await phone.said());
+      await phone.settings(); phone.s.calls.length = 0;
+      await phone.press(`document.querySelector('[data-queue-sync-off]')`);
+      t.ok('TURN SYNC OFF is a way out that asks the signer nothing', await till(async () => (await phone.sw()) === null, 5000) && phone.s.calls.length === 0 && same(await phone.queue(), [4]), await phone.said());
     },
     async asks() {
       console.log('\nasks: a signer that asks its person each time');
@@ -446,6 +449,41 @@ async function world(section) {
       await phone.front();
       t.ok('the cycle of this tab keeps it', await till(async () => same([...(await phone.disk())].sort((a, b) => a - b), [1, 2, 3, 90]), 20000), await phone.said());
     },
+    async races() {
+      console.log('\nraces: a change while the signer works, a row of another tab, a list that no read shows');
+      const other = (k, item, sw) => phone.js(`(() => { const add = (key, f) => localStorage.setItem(key, JSON.stringify(f(JSON.parse(localStorage.getItem(key) ?? 'null'))));
+        add('bmb:listen_queue:${phone.p.npub}', (q) => [...(q ?? []), ${JSON.stringify(row(item))}]);
+        if (${sw}) add('bmb:queue_log:${phone.p.npub}', (v) => ({ ...v, log: [...v.log, { id: 'other-${k}', op: 'add', item: { feedGuid: '${row(item).podcast.podcastGuid}', itemGuid: '${item.guid}' }, at: ${now()} }] })); return 1; })()`);
+      const alone = async () => {
+        const p = person(); plant(p, [1, 2].map(entry), now() - 100);
+        await phone.setup(p, { queue: rows(1, 2), on: true }); await phone.listen();
+        await till(async () => /Up to date/.test(await phone.bar() ?? ''), 20000); arrived = [];
+        return p;
+      };
+      let me = await alone();
+      await phone.hide(true); await wait(5200);
+      phone.s.delay = 4000; phone.s.calls.length = 0; plant(me, [1, 2, 3].map(entry), now()); await phone.hide(false);
+      t.ok('the signer is asked to open the new list', await till(() => phone.s.calls.includes('nip44_decrypt'), 10000)); await other(90, SECRET, true); phone.s.delay = 0;
+      t.ok('the new list is there', await till(async () => (await phone.queue()).includes(3), 15000), await phone.said());
+      await phone.del(1); await holds(me, [2, 3], 20000); await wait(1000);
+      t.equal('a row of an unknown show, added while the signer opened a list, never goes out', [list(me), JSON.stringify(arrived.map((e) => tagsOf(me, e))).includes(PRIVATE.podcastGuid)], [[2, 3], false]);
+      t.ok('...and stays on screen', (await phone.queue()).includes(90), await phone.said());
+
+      me = await alone();
+      await phone.settings(); await phone.flip(); await till(async () => (await phone.sw()) === null);
+      await other(5, ROWS.get(5), false); await phone.flip();
+      t.ok('the switch comes on again: a row that another tab added goes along', await holds(me, [1, 2, 5], 25000) && same(await phone.disk(), [1, 2, 5]), await phone.said());
+
+      me = await alone(); const old = held(me);
+      // It comes in by the subscription only: the relay that brought it holds it no more.
+      const newer = finalizeEvent({ kind: LIST, created_at: now() + 1, tags: [['alt', 'PC 2.0 Up Next queue (private)'], ['previous', old.id.slice(0, 8)]], content: nip44.v2.encrypt(JSON.stringify([1, 2, 3].map(entry)), own(me)) }, me.sk);
+      const ws = new WebSocket(RELAY); await new Promise((r) => { ws.onopen = r; });
+      phone.s.calls.length = 0; ws.send(JSON.stringify(['EVENT', newer])); await till(() => relay.events.has(newer.id)); relay.events.delete(newer.id); relay.events.set(old.id, old); ws.close();
+      await wait(1500); await phone.del(1);
+      t.ok('a change goes on top of the newest list, also when no read shows it', await holds(me, [2, 3], 20000), await phone.said());
+      await wait(6000);
+      t.ok('...with few requests to the signer', phone.s.kinds.length <= 2 && phone.s.calls.length <= 5, String(phone.s.calls));
+    },
     async day() {
       console.log('\nday: 5 finished, 3 added, 2 changes by hand, and the other device looks 3 times');
       await pair(seq(12, 1));
@@ -496,7 +534,7 @@ async function world(section) {
 }
 
 // The long ones first: they wait for a minute that the format asks for.
-const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs'];
+const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs', 'races'];
 const fails = await runWorlds(SHOTS ? ['first', 'joined', 'silent', 'no', 'asks', 'off', 'here'] : ALL, world);
 print(fails ? `\n${fails} queue sync check(s) FAILED.` : '\nAll queue sync checks passed.');
 closeHost();

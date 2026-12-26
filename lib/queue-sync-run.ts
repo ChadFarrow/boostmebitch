@@ -16,7 +16,7 @@ import { useApp } from './store';
 import { storage, subscribeNostrSettings, type QueueLog } from './storage';
 import { createObservable } from './pubsub';
 import { subscribeQueueLog } from './queue-log';
-import { guidAnsweredMissing, loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from './podcast-meta';
+import { episodeAnsweredMissing, guidAnsweredMissing, loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from './podcast-meta';
 import { isPlayableRow, mapLimit, queueRowKey, queueShowFor, randomId, syncPairOf, trimForQueue } from './util';
 import { addedTo, entriesOf, firstLog, joinRows, newer, pairKey, plan, settle, wholeLog, type Change, type Pair, type PlanStatus } from './queue-sync';
 import {
@@ -33,7 +33,7 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 /** What the row on "Nostr settings" and Up Next say. `closed`: another device removed the list. */
 export interface QueueSyncStatus {
   busy: boolean;
-  why: 'offline' | 'signer' | 'relays' | 'closed' | Extract<PlanStatus, 'unopened' | 'ahead' | 'too-big'> | null;
+  why: 'offline' | 'signer' | 'relays' | 'limit' | 'closed' | Extract<PlanStatus, 'unopened' | 'ahead' | 'too-big'> | null;
   /** How many episodes of this device the first join put on the list. */
   joined: number;
   /** Pairs that Podcast Index does not know: they stay here (`pairKey`). */
@@ -159,34 +159,48 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
     return false;
   };
   if (navigator.onLine === false) return offline();
-  const look = await readQueueList(identity).catch(() => null);
+  const read = await readQueueList(identity).catch(() => null);
   if (!allowed()) return false;
-  if (!look) return offline();
+  if (!read) return offline();
+  if (read.event && (!seen || newer(read.event, seen))) seen = read.event;
+  // A newer one that only the subscription brought is the list too. On top of the older one the
+  // signer would sign for nothing, again and again: such a list is never sent (`mayPublish`).
+  // Our own last list has rules of its own (`stale`).
+  const look = seen && seen.id !== read.event?.id && seen.id !== storage.queueMark.get(npub)?.event.id
+    ? { event: seen, behind: read.answered, answered: read.answered } : read;
   const { event } = look;
-  if (event && (!seen || newer(event, seen))) seen = event;
 
-  if (!storage.queueMark.get(npub)) await askWhichStayHere(npub, rowsNow().flatMap((i) => syncPairOf(i) ?? []));
-  else await askWhichStayHere(npub);
-  if (!allowed()) return false;
-
-  const decide = () => {
-    const mark = storage.queueMark.get(npub);
-    const state = storage.queueLog.get(npub);
-    if (!mark) {
-      const log = wholeLog(state.log, rowsNow().map(syncPairOf), { now: nowSec(), newId: randomId });
-      if (log.length !== state.log.length) { state.log = log; storage.queueLog.set(npub, state); }
+  /** What Podcast Index said about a show in this cycle. */
+  const knows = new Map<string, boolean>();
+  /** The plan of this moment. A show that came into the log meanwhile is asked about first. */
+  const decide = async () => {
+    for (;;) {
+      const mark = storage.queueMark.get(npub);
+      const state = storage.queueLog.get(npub);
+      if (!mark) {
+        const log = wholeLog(state.log, rowsNow().map(syncPairOf), { now: nowSec(), newId: randomId });
+        if (log.length !== state.log.length) { state.log = log; storage.queueLog.set(npub, state); }
+      }
+      const text = !event ? null : !event.content ? ''
+        : mark?.event.id === event.id ? mark.text : openedId === event.id ? openedText : null;
+      const unsure = new Set(notOnAList(state.log, [text, mark?.text ?? null]));
+      const ask = [...unsure].map((c) => c.item.feedGuid).filter((g) => !knows.has(g));
+      if (ask.length) {
+        await askPodcastIndex(ask, knows);
+        if (!allowed()) return null;
+        continue;
+      }
+      const goes = (c: Change) => !unsure.has(c) || !!knows.get(c.item.feedGuid);
+      sayHere(state.log.filter((c) => !goes(c)));
+      const p = plan({
+        now: nowSec(), pubkey, mark: mark?.event ?? null, staleSince: state.staleSince, turn: state.turn,
+        log: state.log.filter(goes), read: { event, plaintext: text, behind: look.behind.length > 0 },
+      });
+      return { mark, state, text, goes, p };
     }
-    const text = !event ? null : !event.content ? ''
-      : mark?.event.id === event.id ? mark.text : openedId === event.id ? openedText : null;
-    const { here } = status;
-    const goes = (c: Change) => c.op === 'remove' || !here.has(pairKey(c.item));
-    const p = plan({
-      now: nowSec(), pubkey, mark: mark?.event ?? null, staleSince: state.staleSince, turn: state.turn,
-      log: state.log.filter(goes), read: { event, plaintext: text, behind: look.behind.length > 0 },
-    });
-    return { mark, state, text, goes, p };
   };
-  let now = decide();
+  let now = await decide();
+  if (!now) return false;
   if (now.p.status === 'unopened' && now.text === null) {
     // The one request of a cycle that only reads, once for each new list.
     if (!person && (nowSec() - quietAt < 30 || !(await signerReady()))) {
@@ -198,7 +212,8 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
     openedText = await openQueueList(identity, event!, person);
     openedId = event!.id;
     if (!allowed()) return false;
-    now = decide();
+    now = await decide();
+    if (!now) return false;
   }
   // From here to the send nothing waits: the log and the queue are those of this moment.
   const { p, state, mark, text, goes } = now;
@@ -226,7 +241,7 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
   const left: QueueLog = { log: state.log.filter((c) => !goes(c) || planned.has(c.id)), turn: state.turn, staleSince: null };
   if (!p.publish && p.status === 'idle') left.turn = null;
   if (left.log.length !== state.log.length || left.turn !== state.turn || state.staleSince !== null) storage.queueLog.set(npub, left);
-  if (p.queue) show(p.queue);
+  if (p.queue) show(p.queue, left.log);
   if (state.turn === 'on' && event && p.queue) {
     const joined = addedTo(entriesOf(text) ?? [], p.queue);
     if (joined && entriesOf(text)?.length) say({ joined });
@@ -234,13 +249,15 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
   if (p.status === 'ahead' || p.status === 'too-big') { say({ why: p.status }); return false; }
   if (!p.publish) {
     say({ why: null });
-    // A change is final only after it stood for a while (the spec, step 4).
-    if (left.log.some((c) => c.sent?.some((s) => nowSec() - s.okAt < 35))) wake('later', 33_000);
+    // A change is final only after it stood for a while (the spec, step 4): 34 s after the last send,
+    // not after this look, or each look in between would put it off.
+    const wait = Math.max(...left.log.flatMap((c) => c.sent ?? []).map((x) => x.okAt)) + 34 - nowSec();
+    if (wait >= 0) wake('later', wait * 1000 + 500);
     return true;
   }
   if (!person) {
     sentAt = sentAt.filter((t) => nowSec() - t < 3600);
-    if (sentAt.length >= SENDS_AN_HOUR) { say({ why: 'relays' }); wake('retry', 600_000); return false; }
+    if (sentAt.length >= SENDS_AN_HOUR) { say({ why: 'limit' }); wake('retry', 600_000); return false; }
     if (nowSec() - quietAt < 30 || !(await signerReady())) { say({ why: 'signer' }); wake('retry', 30_000); return false; }
     if (!allowed()) return false;
   }
@@ -249,18 +266,22 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
 
 async function send(identity: NostrIdentity, publish: NonNullable<ReturnType<typeof plan>['publish']>, look: QueueLook, person: boolean, allowed: () => boolean): Promise<boolean | 'again'> {
   const { npub } = identity;
+  // Before the signer is asked: a list that is signed and thrown away counts too.
+  sentAt.push(nowSec());
   try {
     const { event, okAt } = await sendQueueList(identity, publish, { look, person, still: allowed, latest: () => seen });
-    sentAt.push(nowSec());
-    quietAt = 0;
-    if (okAt === null) { say({ why: 'relays' }); wake('retry', 60_000); return false; }
-    if (!seen || newer(event, seen)) seen = event;
+    // Another person may be signed in by now. What is on disk is by npub; the rest is theirs.
+    const mine = signedIn(npub);
+    if (okAt === null) { if (mine) { say({ why: 'relays' }); wake('retry', 60_000); } return false; }
     // The log of NOW: the listener may have changed the queue while the signer worked.
     const state = storage.queueLog.get(npub);
     const mark = storage.queueMark.get(npub);
     const after = settle({ log: state.log, mark: mark?.event ?? null, event, changes: publish.changes, okAt });
-    storage.queueLog.set(npub, { log: after.log, turn: null, staleSince: null });
+    if (storage.queueSync.get(npub) !== null) storage.queueLog.set(npub, { log: after.log, turn: null, staleSince: null });
     if (after.mark === event) storage.queueMark.set(npub, { event, text: publish.plaintext });
+    if (!mine) return true;
+    quietAt = 0;
+    if (!seen || newer(event, seen)) seen = event;
   } catch (e) {
     if (e instanceof QueueMovedError) return 'again';
     throw e;
@@ -281,18 +302,32 @@ function heal(event: Event, look: QueueLook | null): void {
   void resendQueueList(event, to).catch(() => { /* the next read says who is behind */ });
 }
 
-/**
- * Which rows of this device may not go: a show that Podcast Index does not know by its guid can
- * be a private feed, and no other device could load it. No answer is no yes: it waits.
- */
-async function askWhichStayHere(npub: string, also: Pair[] = []): Promise<void> {
-  const asks = [...storage.queueLog.get(npub).log.filter((c) => c.op !== 'remove' && !c.sent?.length).map((c) => c.item), ...also];
-  const feeds = [...new Set(asks.map((i) => i.feedGuid))];
-  const knows = new Map<string, boolean>();
-  await mapLimit(feeds, 4, async (g) => { knows.set(g, ((await resolvePodcastByGuid(g).catch(() => null))?.id ?? 0) > 0); });
-  const here = new Set(asks.filter((i) => !knows.get(i.feedGuid)).map(pairKey));
-  if (here.size !== status.here.size || [...here].some((k) => !status.here.has(k))) say({ here });
+// Which rows of this device may not go: a show that Podcast Index does not know by its guid can
+// be a private feed, and no other device could load it. No answer is no yes: it waits. An item
+// that is on a list already, or was sent, needs no question.
+
+/** The adds and moves whose item no list holds yet, by the lists that this device opened. */
+function notOnAList(log: readonly Change[], texts: readonly (string | null)[]): Change[] {
+  const listed = new Set(texts.flatMap((t) => entriesOf(t) ?? []).map(pairKey));
+  return log.filter((c) => c.op !== 'remove' && !c.sent?.length && !listed.has(pairKey(c.item)));
+}
+
+async function askPodcastIndex(feeds: readonly string[], knows: Map<string, boolean>): Promise<void> {
+  await mapLimit([...new Set(feeds)], 4, async (g) => { knows.set(g, ((await resolvePodcastByGuid(g).catch(() => null))?.id ?? 0) > 0); });
   if (feeds.some((g) => !knows.get(g) && !guidAnsweredMissing(g))) wake('retry', 60_000);
+}
+
+function sayHere(changes: readonly Change[]): void {
+  const here = new Set(changes.map((c) => pairKey(c.item)));
+  if (here.size !== status.here.size || [...here].some((k) => !status.here.has(k))) say({ here });
+}
+
+/** The same for a signer that only a press asks, so that the rows say it before the press. */
+async function sayWhatStays(npub: string): Promise<void> {
+  const unsure = () => notOnAList(storage.queueLog.get(npub).log, [storage.queueMark.get(npub)?.text ?? null]);
+  const knows = new Map<string, boolean>();
+  await askPodcastIndex(unsure().map((c) => c.item.feedGuid), knows);
+  if (signedIn(npub) && queueSyncState(npub) !== 'off') sayHere(unsure().filter((c) => knows.get(c.item.feedGuid) === false));
 }
 
 // --- the rows --------------------------------------------------------------------
@@ -320,22 +355,30 @@ function rowsNow(): QueueItem[] {
   });
 }
 
-function show(entries: Parameters<typeof joinRows>[1]): void {
-  useApp.getState().setSyncedQueue(joinRows(rowsNow().map((row) => ({ row, pair: rowPair(row) })), entries, blank));
+/** `log`: what still has to go out. A row whose add found no room on the list stays on screen. */
+function show(entries: Parameters<typeof joinRows>[1], log: readonly Change[]): void {
+  const listed = new Set(entries.map(pairKey));
+  const owed = new Set(log.filter((c) => c.op === 'add' && !c.sent?.length).map((c) => pairKey(c.item)).filter((k) => !listed.has(k)));
+  const pairOf = (row: QueueItem) => { const p = rowPair(row); return p && owed.has(pairKey(p)) ? null : p; };
+  useApp.getState().setSyncedQueue(joinRows(rowsNow().map((row) => ({ row, pair: pairOf(row) })), entries, blank));
   void loadQueueRows();
 }
 
 const sameItem = (a: QueueItem, key: string) => { const p = syncPairOf(a); return !!p && pairKey(p) === key; };
 
+/** An episode that did not load, with the name of its show when that is known. */
+interface Missing { why: 'not-found' | 'could-not-ask'; show?: string }
+
 /** The two guids only. Title, art, address and payee come from the feed, on this device. */
-async function loadRow(pair: Pair): Promise<QueueItem | 'not-found' | 'could-not-ask'> {
+async function loadRow(pair: Pair): Promise<QueueItem | Missing> {
   const podcast = await resolvePodcastByGuid(pair.feedGuid);
-  if (!podcast?.id) return guidAnsweredMissing(pair.feedGuid) ? 'not-found' : 'could-not-ask';
+  if (!podcast?.id) return { why: guidAnsweredMissing(pair.feedGuid) ? 'not-found' : 'could-not-ask' };
   const loaded = await loadEpisodeFromFeed(podcast.id, pair.itemGuid);
   // The feed's own item first. An item that is no longer in it can still be on Podcast Index.
   const episode = loaded?.episode ?? await resolveEpisodeByGuid(pair.feedGuid, pair.itemGuid);
-  if (!episode) return loaded ? 'not-found' : 'could-not-ask';
-  if (!isPlayableRow(episode) || episode.liveStatus) return 'not-found';
+  const show = podcast.title;
+  if (!episode) return { why: loaded && episodeAnsweredMissing(pair.feedGuid, pair.itemGuid) ? 'not-found' : 'could-not-ask', show };
+  if (!isPlayableRow(episode) || episode.liveStatus) return { why: 'not-found', show };
   // Under the guid it was queued by: that pair is the item, here and on every other device.
   const own = { ...trimForQueue(episode), guid: pair.itemGuid, podcastGuid: pair.feedGuid, feedId: episode.feedId || podcast.id };
   return { episode: own, podcast: queueShowFor(own, { ...(loaded?.podcast ?? podcast), podcastGuid: pair.feedGuid }) };
@@ -350,15 +393,23 @@ export async function loadQueueRows(all = false): Promise<void> {
     .flatMap((i) => syncPairOf(i) ?? []).filter((p) => !status.loading.has(pairKey(p)));
   if (!pairs.length) return;
   say({ loading: new Set([...status.loading, ...pairs.map(pairKey)]) });
-  await mapLimit(pairs, 3, async (pair) => {
+  const load = async (pair: Pair) => {
     const key = pairKey(pair);
-    const got = await loadRow(pair).catch(() => 'could-not-ask' as const);
+    const got = await loadRow(pair).catch((): Missing => ({ why: 'could-not-ask' }));
     if (!signedIn(npub)) return;
     say({ loading: new Set([...status.loading].filter((k) => k !== key)) });
-    useApp.getState().setSyncedQueue(rowsNow().map((i) => (!i.episode.unresolved || !sameItem(i, key) ? i
-      : typeof got !== 'string' ? got
-        : i.episode.unresolved === got ? i : { ...i, episode: { ...i.episode, unresolved: got } })));
-  });
+    useApp.getState().setSyncedQueue(rowsNow().map((i) => {
+      if (!i.episode.unresolved || !sameItem(i, key)) return i;
+      if ('episode' in got) return got;
+      const title = got.show || i.podcast.title;
+      return i.episode.unresolved === got.why && i.podcast.title === title ? i
+        : { episode: { ...i.episode, unresolved: got.why }, podcast: { ...i.podcast, title } };
+    }));
+  };
+  // The episodes of one show together: `loadFeed` then reads that feed once.
+  const shows = new Map<string, Pair[]>();
+  for (const p of pairs) shows.set(p.feedGuid, [...(shows.get(p.feedGuid) ?? []), p]);
+  await mapLimit([...shows.values()], 3, async (of) => { await Promise.all(of.map(load)); });
 }
 
 // --- the switch ------------------------------------------------------------------
@@ -371,7 +422,8 @@ export async function loadQueueRows(all = false): Promise<void> {
  */
 export function switchQueueSyncOn(npub: string, value: string): boolean {
   if (storage.queueSync.get(npub) === null) {
-    const rows = useApp.getState().listenQueue.map(syncPairOf);
+    // From disk: a row that another tab added is on the queue, and this tab may not know it.
+    const rows = rowsNow().map(syncPairOf);
     if (!storage.queueLog.set(npub, { log: firstLog(rows, { now: nowSec(), newId: randomId }), turn: 'on', staleSince: null })) {
       storage.queueLog.clear(npub);
       return false;
@@ -431,6 +483,7 @@ export function startQueueSync(): (() => void) | undefined {
   let lookedAt = 0;
   const me = () => useApp.getState().identity;
   const isOn = () => { const i = me(); return !!i && signedIn(i.npub) && queueSyncState(i.npub) === 'on'; };
+  const onlyByPress = () => { const i = me(); if (i && signedIn(i.npub) && !isOn() && queueSyncState(i.npub) !== 'off') void sayWhatStays(i.npub); };
   const watch = () => {
     const should = isOn() && document.visibilityState === 'visible';
     if (!should) { stopWatch?.(); stopWatch = null; return; }
@@ -445,7 +498,7 @@ export function startQueueSync(): (() => void) | undefined {
     lookedAt = Date.now();
     tries = 0;
     void loadQueueRows();
-    if (isOn()) void runQueueSync();
+    if (isOn()) void runQueueSync(); else onlyByPress();
     // A subscription that slept with the phone delivers nothing: a new one.
     stopWatch?.(); stopWatch = null;
     watch();
@@ -456,7 +509,7 @@ export function startQueueSync(): (() => void) | undefined {
     if (timers.has('change')) void runQueueSync();
     watch();
   };
-  const stopLog = subscribeQueueLog(() => { if (isOn()) wake('change', 3_000); statusChanged.notify(); });
+  const stopLog = subscribeQueueLog(() => { if (isOn()) wake('change', 3_000); else onlyByPress(); statusChanged.notify(); });
   const unsubscribe = useApp.subscribe((s, prev) => {
     if (s.identity?.npub === prev.identity?.npub) return;
     stopWatch?.(); stopWatch = null;
@@ -468,6 +521,7 @@ export function startQueueSync(): (() => void) | undefined {
   const stopSettings = subscribeNostrSettings(() => {
     const now = isOn();
     if (now !== on) { on = now; if (now) lookAgain(); else watch(); }
+    onlyByPress();
   });
   if (me()) lookAgain();
   const events = [[document, 'visibilitychange'], [window, 'pageshow'], [window, 'focus'], [window, 'online']] as const;

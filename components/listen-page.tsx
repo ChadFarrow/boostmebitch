@@ -27,6 +27,7 @@ import { useEffect, useId, useState } from 'react';
 import Link from 'next/link';
 import { clearShowSelection, useApp } from '@/lib/store';
 import { useQueueSyncState } from '@/lib/use-nostr-sync';
+import type { QueueSyncState } from '@/lib/nostr';
 import { QueueList } from './lists/queue-list';
 import { HistoryList } from './lists/history-list';
 import { QueueSyncBar } from './lists/queue-sync-bar';
@@ -39,7 +40,7 @@ export function ListenPage() {
   const heard = useApp((s) => s.playHistory.length);
   const [mounted, setMounted] = useState(false);
   const { state } = useQueueSyncState(useApp((s) => s.identity?.npub));
-  const synced = mounted && state !== 'off';
+  const sync = mounted ? state : 'off';
   const [tab, setTab] = useState<Tab>('next');
   const idBase = useId();
   useEffect(() => { setMounted(true); }, []);
@@ -55,7 +56,9 @@ export function ListenPage() {
         <h1 className="headline text-3xl sm:text-5xl">up next<span className="text-bolt">.</span></h1>
         <p className="text-muted text-sm mt-2">
           What plays next, and what you already heard — so you can go back and boost it.
-          {synced ? ' Up Next is on your other devices too; History stays on this one.' : ' Kept on this device.'}
+          {sync === 'on' ? ' Up Next is on your other devices too; History stays on this one.'
+            : sync === 'off' ? ' Kept on this device.'
+              : ' Up Next goes to your other devices when you press SYNC QUEUE; History stays on this one.'}
         </p>
       </div>
 
@@ -75,14 +78,14 @@ export function ListenPage() {
             neither branch below may run: an empty page is wrong for anybody
             holding a queue, and the empty state is a claim. */}
         {!mounted ? null
-          : tab === 'next' ? <><QueueSyncBar />{count > 0 ? <QueueList /> : <EmptyQueue synced={synced} />}</>
+          : tab === 'next' ? <><QueueSyncBar />{count > 0 ? <QueueList /> : <EmptyQueue sync={sync} />}</>
             : heard > 0 ? <HistoryList /> : <EmptyHistory />}
       </div>
     </div>
   );
 }
 
-function EmptyQueue({ synced }: { synced: boolean }) {
+function EmptyQueue({ sync }: { sync: QueueSyncState }) {
   return (
     <div className="card p-6">
       <p className="font-display text-xl">Nothing queued.</p>
@@ -92,9 +95,9 @@ function EmptyQueue({ synced }: { synced: boolean }) {
         keeps its own show — so you can mix them.
       </p>
       <p className="text-muted text-xs mt-3">
-        {synced
-          ? 'The queue is the same on each device where “Sync my queue” is on. It is not part of your favorites.'
-          : 'The queue lives on this device only, and it is not part of your favorites.'}
+        {sync === 'on' ? 'The queue is the same on each device where “Sync my queue” is on. It is not part of your favorites.'
+          : sync === 'off' ? 'The queue lives on this device only, and it is not part of your favorites.'
+            : 'SYNC QUEUE gets what your other devices queued. The queue is not part of your favorites.'}
       </p>
       {/* `clearShowSelection`, like every other page's home link. The store is
           module-level and outlives the route change, so without it somebody who

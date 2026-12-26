@@ -18,6 +18,7 @@ import { pairKey } from '@/lib/queue-sync';
 import { loadQueueRows } from '@/lib/queue-sync-run';
 import { useQueueSyncState } from '@/lib/use-nostr-sync';
 import { fmtDuration } from '@/lib/format';
+import type { QueueItem } from '@/lib/types';
 import { PodcastCover } from '../podcast-cover';
 import { PlayedMark } from './played-mark';
 
@@ -41,6 +42,8 @@ export function QueueList() {
   // nothing at all, on either of the two surfaces this mounts on.
   if (!queue.length) return null;
 
+  // Only while the queue is synced: else every row is on this device only.
+  const staysHere = (item: QueueItem) => { const p = syncPairOf(item); return state !== 'off' && (!p || status.here.has(pairKey(p))); };
   const playingAt = current ? queuePlace(queue, current.episode, current.podcast) : -1;
 
   return (
@@ -61,9 +64,9 @@ export function QueueList() {
           onClick={() => { if (confirmClear) { clearQueue(); setConfirmClear(false); } else setConfirmClear(true); }}
           onBlur={() => setConfirmClear(false)}
           className={`btn-mini ${confirmClear ? 'border-nostr/60 text-nostr' : ''}`}
-          aria-label={confirmClear ? 'Confirm clearing the queue' : 'Clear the queue'}
+          aria-label={!confirmClear ? 'Clear the queue' : state === 'off' ? 'Confirm clearing the queue' : 'Confirm clear on all devices: the queue'}
         >
-          {confirmClear ? 'REALLY CLEAR?' : 'CLEAR'}
+          {!confirmClear ? 'CLEAR' : state === 'off' ? 'REALLY CLEAR?' : 'CLEAR ON ALL DEVICES?'}
         </button>
       </div>
 
@@ -77,6 +80,10 @@ export function QueueList() {
         </p>
       )}
 
+      {queue.some(staysHere) && (
+        <p className="text-[11px] text-muted mb-2">“This device only”: your other devices may not find that show, so it is not synced.</p>
+      )}
+
       {/* Not height-capped: this has ONE mount, the /listen route, so the page
           scrolls — an inner 320px scroll box on a page of its own hid most of
           the queue on desktop. */}
@@ -84,8 +91,7 @@ export function QueueList() {
         {queue.map((item, i) => {
           const active = i === playingAt;
           const pair = syncPairOf(item);
-          // Only while the queue is synced: else every row is on this device only.
-          const stays = state !== 'off' && (!pair || status.here.has(pairKey(pair)));
+          const stays = staysHere(item);
           const { unresolved } = item.episode;
           const loading = !!unresolved && !!pair && status.loading.has(pairKey(pair));
           return (
@@ -106,9 +112,10 @@ export function QueueList() {
                   <span className="min-w-0 flex-1">
                     <span className="line-clamp-2 break-words leading-tight sm:font-display sm:text-base">{item.episode.title}</span>
                     <span className="block text-xs sm:text-sm sm:mt-0.5" role="status">{loading ? 'Loading…' : 'Could not load.'}</span>
+                    {item.podcast.title && <span className="block truncate text-xs sm:text-sm">{item.podcast.title}</span>}
                   </span>
                   {!loading && (
-                    <button type="button" onClick={() => void loadQueueRows(true)} className="btn-ghost text-[11px] py-1 px-2 min-h-6 flex-shrink-0" aria-label="Try to load this episode again">
+                    <button type="button" onClick={() => void loadQueueRows(true)} className="btn-ghost text-[11px] py-1 px-2 min-h-6 flex-shrink-0" aria-label={`Retry loading episode ${i + 1}`}>
                       RETRY
                     </button>
                   )}

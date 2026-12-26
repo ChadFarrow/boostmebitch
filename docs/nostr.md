@@ -2791,9 +2791,13 @@ old queue can bring back finished episodes then, once, and Up Next says how many
 - A list older than the newest one this device knows (`bmb:queue_mark`) is no news. When a minute of reads
   shows only that, the known one goes out again as its own signed bytes, with no request to the signer.
 - A list that does not open, or with a date in the future, is never written over.
+- **A newer list that only the subscription brought counts as read.** Without that, a cycle planned on the
+  older one, and the signed result was thrown away each time (`mayPublish`): two signer requests every few
+  seconds, without end (`e2e:queuesync`, `races`).
 - **What the queue holds is never cut.** `LISTEN_QUEUE_CAP` (50) refuses an add by hand. A join can be longer.
 - `bmb:listen_queue` on disk, not the store, is what a cycle joins with: another tab may have added a row
-  that is on this device only (`rowsNow`).
+  that is on this device only (`rowsNow`). The switch reads its first log from there too.
+- A row whose add has not gone out never leaves the screen, also when the list has no room for it.
 
 **An item is its show guid and its item guid.** Two shows can use the same item guid, so the queue finds its
 rows with `queuePlace` (`lib/util.ts`). `epKey` itself did not change: marks on disk are made of it.
@@ -2803,19 +2807,24 @@ the queue plays it.
 
 **What stays on its device**, with "this device only": a live show, an item with no guids, a feed opened
 by its address (`syncPairOf`), and a show that Podcast Index does not know by its guid, which can be a
-private feed. The last is asked before the first send. No answer is no yes: the item waits.
+private feed. The last is asked in the same step that makes the plan (`decide`), also for a row that came
+while the signer worked: a set that was read once at the start let such a row out. No answer is no yes: the
+item waits. An item that a list holds already needs no question. With a signer that only a press asks,
+Podcast Index is asked at each change, so the rows say it before the press.
 
 **It never touches the sound.** What plays goes on, also when another device deleted it. A list starts
 nothing and changes no payment (`check:queuesync` refuses both by source).
 
 **When.** 3 seconds after a change (several go out as one list), at the start, when the app comes to the
 front, and when the relay subscription tells of a newer list. After a send it reads again at 5 and 34
-seconds, with no signer. One cycle at a time in all tabs (`navigator.locks`), 60 lists an hour at most.
+seconds, with no signer. One cycle at a time in all tabs (`navigator.locks`), 60 lists an hour at most, and one that
+was signed and thrown away counts.
 
 **Which signer.** `testQueueSigner` runs at the press on the switch, as for the now-playing note, with an
 event of THIS kind: an "always" in a signer can be for one kind. A signer that answers by itself: `on`. One
 that asks, and Amber: `press`, where only SYNC QUEUE asks and one press reads, joins and sends everything.
-Two failures in a row: `stopped`. Changes are still logged then, and the button works.
+Two failures in a row: `stopped`. Changes are still logged then, the button works, and TURN SYNC OFF is the
+way out that needs no test.
 
 A day of 5 finished episodes, 3 adds and 2 changes by hand is 20 requests on the device that changed, and
 one on the other device for each time it looks (`e2e:queuesync`, `day`).

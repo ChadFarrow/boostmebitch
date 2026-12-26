@@ -109,5 +109,7 @@ export function useQueueSync(identity: NostrIdentity) {
       if (r === 'no') setSaid('no'); else turnOn(queueSwitchFor(r));
     });
   };
-  return { state, status, waiting, said, press, sync: () => void runQueueSync(true) };
+  /** Off with no test: the way out of `stopped`, whose switch turns it on again. */
+  const off = () => { queueSyncTest += 1; setSaid(null); switchQueueSyncOff(npub); };
+  return { state, status, waiting, said, press, off, sync: () => void runQueueSync(true) };
 }

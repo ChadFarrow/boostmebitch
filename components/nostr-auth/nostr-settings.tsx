@@ -198,7 +198,7 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
  * REMOVE FROM NOSTR, for App settings, the now-playing note and the queue, only while the switch is off: with it on, the next change sends a new
  * copy. The signer is asked by this press alone, and a no or a silence ends in a line here.
  */
-function RemoveCopy({ id, remove: removeIt, after }: { id: 'settings' | 'now' | 'queue'; remove: () => Promise<unknown>; after: string }) {
+function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy on Nostr with an empty one.' }: { id: 'settings' | 'now' | 'queue'; remove: () => Promise<unknown>; after: string; before?: string }) {
   const [state, setState] = useState<'idle' | 'busy' | 'removed' | 'none' | 'failed'>('idle');
   async function remove() {
     setState('busy');
@@ -209,7 +209,7 @@ function RemoveCopy({ id, remove: removeIt, after }: { id: 'settings' | 'now' | 
     }
   }
   const said = {
-    idle: 'Replaces the copy on Nostr with an empty one.',
+    idle: before,
     busy: 'Your signer may ask you to approve this.',
     removed: `Removed: the copy on Nostr is empty now. ${after}`,
     none: 'There is no copy on Nostr.',
@@ -271,14 +271,14 @@ function NowSyncRow({ identity }: { identity: NostrIdentity }) {
 
 /** "Sync my queue" (alpha only, `lib/queue-sync-run.ts`). */
 function QueueSyncRow({ identity }: { identity: NostrIdentity }) {
-  const { state, status, waiting, said, press, sync } = useQueueSync(identity);
+  const { state, status, waiting, said, press, off, sync } = useQueueSync(identity);
   const on = state === 'on' || state === 'press';
   const what = 'your queue is one private list, the same on each device where this switch is on. Only you can read it, but others can see when it changes.';
   const text = said === 'testing' ? 'Testing your signer. If it asks, approve it, and choose “always” if you can.'
     : said === 'no' ? 'Still off: your signer said no, did not answer, or cannot encrypt.'
       : said === 'full' ? 'Still off: the storage of this device is full or blocked.'
       : state === 'stopped' ? 'Stopped: your signer no longer answers by itself. Turn this on to test it again, or press SYNC QUEUE.'
-        : state === 'press' ? `On, with a button: ${what} Your signer asks you each time, so nothing goes out until you press SYNC QUEUE, here or on Up Next.`
+        : state === 'press' ? `On, with a button: ${what} Your signer is asked only when you press SYNC QUEUE, here or on Up Next. Nothing goes out before that.`
           : on ? `On: ${what} ${queueSyncLine(state, status, waiting) ?? ''}`
             : status.why === 'closed' ? 'Off: the list was removed from Nostr on another device. The queue on this device stays.'
               : `Off. When it is on, ${what}`;
@@ -297,12 +297,17 @@ function QueueSyncRow({ identity }: { identity: NostrIdentity }) {
       />
       {(state === 'press' || state === 'stopped') && (
         <div className="pl-7 py-2 border-b border-bone/15">
-          <QueueSyncButton busy={status.busy} onPress={sync} />
+          <span className="flex flex-wrap gap-2">
+            <QueueSyncButton busy={status.busy} onPress={sync} />
+            {state === 'stopped' && said !== 'testing' && (
+              <button type="button" onClick={off} data-queue-sync-off className="btn-ghost text-[11px] py-1 px-2 min-h-6">TURN SYNC OFF</button>
+            )}
+          </span>
           <p role="status" className="text-[11px] text-muted mt-1">{queueSyncLine(state, status, waiting)}</p>
         </div>
       )}
       {state === 'off' && said !== 'testing' && (
-        <RemoveCopy id="queue" remove={() => removeQueueFromNostr(identity)} after="Your other devices stop syncing, and each keeps its queue. Turning this on again makes a new list." />
+        <RemoveCopy id="queue" remove={() => removeQueueFromNostr(identity)} before="Empties the list on Nostr. Your other devices stop syncing, and each keeps its queue." after="Your other devices stop syncing, and each keeps its queue. Turning this on again makes a new list." />
       )}
     </>
   );
