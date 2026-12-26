@@ -81,7 +81,7 @@
 //      sorts it with one request; "add it as public" sends that one and no other.
 //  20. No answer of the user: with "Open my private lists by themselves" off, a heart
 //      and a page load send no request; a list with no stated mode gets nothing before
-//      "public or private?", also after "unlock"; a browser that holds only another
+//      "public or private?", which a heart opens and a page load does not; a browser that holds only another
 //      app's entries paints them.
 //  21. A bunker that comes back late: the favorites that waited are settled by themselves.
 //   E2E_SHOTS=<dir> also saves the notices and the size line (`shots` below).
@@ -1647,12 +1647,12 @@ if (runs(20)) {
   await open('/favorites');
   await wait(3000 + CYCLE);
   check('no mode is known: nothing goes out on the load', [await storedMode(), published.length], [null, before]);
-  console.log(`        notice: ${await seen()}`);
+  // Until 2026-12-26 the question opened here by itself.
+  check('...and no question opens by itself: a notice says where to choose', [await js(`document.querySelectorAll('[role="dialog"]').length`), /choose one in favorites settings/.test(await seen())], [0, true]);
   decryptFails = false;
-  await press('unlock');
-  await wait(3000 + CYCLE);
-  check('...nor after "unlock"', published.slice(before).filter((e) => tagged(e, FRESH.podcastGuid)).length, 0);
-  check('..."public or private?" is asked', await until(`[...document.querySelectorAll('[role="dialog"]')].some((d) => /public/i.test(d.innerText) && /private/i.test(d.innerText))`, 8000), true);
+  await heart(SEEN);
+  check('...nor does a heart send anything', published.length, before);
+  check('...it asks "public or private?"', await until(`[...document.querySelectorAll('[role="dialog"]')].some((d) => /public/i.test(d.innerText) && /private/i.test(d.innerText))`, 8000), true);
   check('...and the favorite is still here', !!await saved(FRESH), true);
 
   // The public half is empty, and this browser holds only what another app keeps private:

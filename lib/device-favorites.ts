@@ -22,9 +22,9 @@ import { feedUrlKey, fnvHash, httpUrl, isPlaylistMedium } from './util';
  * Podcast Index record (a real feed id and a guid) whose feed URL this device
  * holds here, it adds the real favorite through the same `addFavorite` +
  * `requestFavoritesSync` a press uses, then drops this entry. Signed in, it
- * waits for a settled read of the list (`favoritesSync` `ok` or `off`) AND for
- * the account's favorites mode: with no mode, `requestFavoritesSync` asks the
- * reader where favorites go, and a page load must not open that question.
+ * waits for a settled read of the list (`favoritesSync` `ok` or `off`) AND for a
+ * list that says where favorites go (`mayAddUnasked`): a page load never makes a
+ * list, and never opens the question. The next ♡ does, and the move follows it.
  */
 
 /**
