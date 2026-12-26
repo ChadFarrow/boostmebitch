@@ -130,7 +130,7 @@ export const TESTS = {
     stickyhover streamdialog streamusd typeicons valuetotal walletfirst`.split(/\s+/).map((n) => [n, { needs: ['pi'] }])),
 
   fence: { none: true },
-  playlistpicache: { none: true, needs: ['pi'] },
+  playlistpicache: { none: true, needs: ['pi'], reads: true }, // its own servers read a feed at its public host
   renumbered: { none: true },
   livestations: { none: true },
   adminstations: { none: true, db: true },
