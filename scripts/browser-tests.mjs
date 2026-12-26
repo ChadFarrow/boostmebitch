@@ -52,6 +52,11 @@ const FREE_MB = 1500;
 /** The same for the Mac, where the system says it in percent, and where other agents work too. */
 const MAC_FREE = 30;
 const MAC_LOAD = 10;
+/** So many tests that ask Podcast Index run at the same time: with more it answers 429, and the live sites
+ *  ask with the same key. The other tests get a server without the key, so they ask nothing there. */
+const PI_TESTS = 2;
+const asksPi = (t) => (t.needs ?? []).includes('pi');
+const NO_KEY = { PODCAST_INDEX_KEY: '', PODCAST_INDEX_SECRET: '' };
 /** The Mac is Chad's until its keyboard and mouse were still for this long. */
 const AWAY_MS = 60 * MIN;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -409,6 +414,21 @@ class Run {
     throw new Error(`the server "${name}" did not start: ${said}`);
   }
 
+  /** A server of this build that no test uses now: they share, one test at a time, so that a red one names
+   *  its own server's words. `giveBack` ends the loan. */
+  async borrow(profile, pi) {
+    const key = `${profile}${pi ? ' pi' : ''}`;
+    // One that a test brought down is not lent again.
+    this.servers = this.servers.filter((x) => x.busy || (x.child.exitCode === null && x.child.signalCode === null));
+    let one = this.servers.find((x) => !x.busy && x.key === key);
+    if (one) { one.busy = true; return one; }
+    one = { key, busy: true, child: { exitCode: null, signalCode: null } }; this.servers.push(one);
+    const idle = this.servers.length > this.n + 2 && this.servers.find((x) => !x.busy);
+    if (idle) { this.servers.splice(this.servers.indexOf(idle), 1); await this.stop(idle.child); }
+    try { one.child = await this.server(profile, await this.port(), pi ? {} : NO_KEY); } catch (e) { this.servers.splice(this.servers.indexOf(one), 1); throw e; }
+    return one;
+  }
+
   /** The Postgres of this run: started once, also when two tests ask at the same moment. The programs of
    *  this machine when it has them (a Mac: no virtual machine for one database), else a container. */
   async startPostgres() {
@@ -444,10 +464,10 @@ class Run {
   }
 
   /** Runs one test to its end: `{ ok, ms, why, log }`. */
-  async test(t, slot, shared) {
+  async test(t) {
     const tmp = join(this.dir, `${this.results.length}${randomBytes(2).toString('hex')}`); mkdirSync(tmp);
     const log = join(WORK, 'logs', `${t.id.replace(' ', '-')}.log`); writeFileSync(log, '');
-    const t0 = Date.now(); let own = null; let why = ''; let back = false;
+    const t0 = Date.now(); let own = null; let why = ''; let back = false; let lent = null;
     try {
       const extra = { siteKey: this.siteKey }; const cwd = this.builds[t.profile].cwd;
       const db = t.db ? await this.database(t) : null;
@@ -455,15 +475,12 @@ class Run {
       if (!t.none) {
         if (t.db || t.server) {
           port = t.feed ? COMMUNITY_PORT : await this.port();
-          own = await this.server(t.profile, port, { ...(await this.values(t.server ?? {}, extra, cwd)), ...(db ? { COMMUNITY_DB_URL: db } : {}) });
+          own = await this.server(t.profile, port, { ...(asksPi(t) ? {} : NO_KEY), ...(await this.values(t.server ?? {}, extra, cwd)), ...(db ? { COMMUNITY_DB_URL: db } : {}) });
         } else {
-          const have = shared.get(t.profile);
-          // A server that a test brought down is started again for the next one.
-          if (!have || have.exitCode !== null || have.signalCode !== null) shared.set(t.profile, await this.server(t.profile, await this.port()));
-          port = shared.get(t.profile).port;
+          lent = await this.borrow(t.profile, asksPi(t)); port = lent.child.port;
         }
       }
-      const server = own ?? (port ? shared.get(t.profile) : null); const from = server ? statSync(server.log).size : 0;
+      const server = own ?? lent?.child ?? null; const from = server ? statSync(server.log).size : 0;
       const url = port === COMMUNITY_PORT ? `http://localhost:${port}` : `http://127.0.0.1:${port}`;
       const env = {
         ...process.env, TMPDIR: tmp, ...this.chrome,
@@ -491,7 +508,7 @@ class Run {
       }
       await this.stop(child);
       for (const p of strays('\0none\0', tmp)) signal(p, 'SIGKILL');
-    } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); }
+    } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); if (lent) lent.busy = false; }
     this.running.delete(t);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
     return { ok: !why, back, ms: Date.now() - t0, why, log };
@@ -502,13 +519,12 @@ class Run {
    * The tests of a build that is ready run while the next build is made; a build takes the place of two.
    */
   async pool(queue, n, onEnd, toBuild = [], snap = null) {
-    const busy = new Set(); let building = 0; let broken = null; const lanes = new Set(); const slots = Array.from({ length: n }, () => new Map());
-    const free = slots.map((_, i) => i); let yielded = false; let started = 0; let still = 0; let said = 0; let was = Date.now();
+    const busy = new Set(); let building = 0; let broken = null; const lanes = new Set(); let yielded = false; let started = 0; let still = 0; let said = 0; let was = Date.now();
     while (queue.length || busy.size) {
       if (this.stopped || broken) break;
       yielded ||= queue.length > 0 && this.turn() < 0;
       if (yielded && !busy.size) break;
-      if (yielded && this.turn() < -END_MS) for (const t of this.running.keys()) if (!t.wasBack) { console.log(`e2e: ${t.id} ends now and runs again later, because another run waits`); t.putBack(); }
+      if (yielded && this.turn() < -END_MS) for (const t of this.running.keys()) if (t.putBack && !t.wasBack) { console.log(`e2e: ${t.id} ends now and runs again later, because another run waits`); t.putBack(); }
       this.roomFor(null);
       const mb = freeMb(); this.peak = Math.max(this.peak, this.startMb - mb);
       let cap = n;
@@ -527,14 +543,16 @@ class Run {
         busy.add(job);
         continue;
       }
-      if (may && !no && free.length && queue.length && busy.size - (building ? 1 : 0) + building < cap) {
+      if (may && !no && queue.length && busy.size - (building ? 1 : 0) + building < cap) {
         // While another run waits, nothing starts that would end long after its turn.
         const room = this.turn() + MIN;
-        const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (!busy.size || (this.long(t) <= room && this.roomFor(t))));
+        const askers = [...this.running.keys()].filter(asksPi).length;
+        const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (askers < PI_TESTS || !asksPi(t)) && (!busy.size || (this.long(t) <= room && this.roomFor(t))));
         if (i >= 0) {
-          const [t] = queue.splice(i, 1); const slot = free.shift(); if (t.lane) lanes.add(t.lane);
+          const [t] = queue.splice(i, 1); if (t.lane) lanes.add(t.lane);
+          this.running.set(t, 0);
           started = Date.now();
-          const job = this.test(t, slot, slots[slot]).then((r) => { busy.delete(job); free.unshift(slot); lanes.delete(t.lane); if (r.back) queue.unshift(t); else onEnd(t, r); });
+          const job = this.test(t).then((r) => { busy.delete(job); lanes.delete(t.lane); if (r.back) queue.unshift(t); else onEnd(t, r); });
           busy.add(job);
           continue;
         }
@@ -568,7 +586,7 @@ class Run {
         await this.lock.release(); await sleep(3000); waited += 3000; back += this.lock.waited + 3000;
         continue;
       }
-      mkdirSync(this.dir, { recursive: true }); this.pg = null;
+      mkdirSync(this.dir, { recursive: true }); this.pg = null; this.servers = [];
       try {
         this.startMb = freeMb();
         const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';

@@ -233,7 +233,7 @@ async function openShow(guid, seed = {}) {
   await until(`[...document.querySelectorAll('ul > li')].some((li) => li.textContent.includes('Signal item'))`, 20000);
   await wait(800);
 }
-const tapRow = (k) => js(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Signal item ${k}(\\\\D|$)').test(x.textContent));
+const tapRow = (k) => js(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Signal item ${k}(\\\\D|$)').test(x.innerText));
   const b = li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; b?.click(); return !!b; })()`);
 /** Play item k and move to `sec`, well past where a lost place would show. */
 async function playAt(k, sec) {
@@ -404,7 +404,7 @@ if (section(6, 'Every page opens during the wait')) {
 if (section(7, 'A downloaded song needs no signal, and the wait goes on to it')) {
   await openShow(ALBUM_GUID);
   for (const k of [16, 11]) {
-    const ROW = `[...document.querySelectorAll('li')].find((li) => /Signal item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+    const ROW = `[...document.querySelectorAll('li')].find((li) => /Signal item ${k}(\\D|$)/.test(li.innerText) && li.querySelector('button[aria-label^="More actions for "]'))`;
     await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
     await until(`!!document.querySelector('[role="menu"]')`, 5000);
     await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);

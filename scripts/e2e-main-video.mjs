@@ -291,7 +291,7 @@ async function openShow(show, { ua = chromeUA, seed = {} } = {}) {
   await until(`[...document.querySelectorAll('ul > li')].some((li) => li.textContent.includes('Video item'))`, 20000);
   await wait(600);
 }
-const tapRow = (k, press = false) => (press ? pressed : js)(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Video item ${k}(\\\\D|$)').test(x.textContent));
+const tapRow = (k, press = false) => (press ? pressed : js)(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Video item ${k}(\\\\D|$)').test(x.innerText));
   const b = li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; b?.click(); return !!b; })()`);
 /** A row of /downloads, whose show may be folded. */
 const tapDownload = async (k) => {
@@ -582,7 +582,7 @@ if (section(11, 'Paused, locked, and Play on the lock screen; the place never fa
 // ---------------------------------------------------------------------------
 if (section(8, 'A download: the picture comes from the phone, also with no signal')) {
   await openShow(SHOW);
-  const ROW = `[...document.querySelectorAll('li')].find((li) => /Video item 0(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = `[...document.querySelectorAll('li')].find((li) => /Video item 0(\\D|$)/.test(li.innerText) && li.querySelector('button[aria-label^="More actions for "]'))`;
   await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
   await until(`!!document.querySelector('[role="menu"]')`, 5000);
   await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
@@ -789,7 +789,7 @@ if (section(14, 'An episode that Podcast Index built: its MP3 is known only afte
 
 // ---------------------------------------------------------------------------
 if (section(15, 'A download takes the MP3, and plays it with no signal')) {
-  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.innerText) && li.querySelector('button[aria-label^="More actions for "]'))`;
   const BUTTON = `[...document.querySelectorAll('[role="menu"] button')].find((b) => /DOWNLOAD/.test(b.textContent))`;
   const says = () => js(`${BUTTON}?.getAttribute('aria-label') ?? ''`);
   // A press closes the menu.
@@ -1094,7 +1094,7 @@ if (section(19, 'A YouTube page as the "video" of an audio episode')) {
   t.equal('…and there is no Video button', await video(), false);
   await shot('youtube-only');
   await closeFull();
-  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = (k) => `[...document.querySelectorAll('li')].find((li) => /Video item ${k}(\\D|$)/.test(li.innerText) && li.querySelector('button[aria-label^="More actions for "]'))`;
   asked = [];
   await js(`${ROW(47)}.querySelector('button[aria-label^="More actions for "]').click()`);
   await until(`!!document.querySelector('[role="menu"]')`, 5000);
