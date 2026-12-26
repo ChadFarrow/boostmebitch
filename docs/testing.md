@@ -568,8 +568,9 @@ again and its cached bytes played. At an even 10 times the speed it passes (`qui
 
 **Keep `wait` when the time is not the page's:**
 
-- **The script's process delays something** (a relay or bunker answer held by a Node
-  `setTimeout`: `replyDelayMs`, `connectDelayMs`), or measures with its own `Date.now()`.
+- **The script's process delays something** with a Node `setTimeout`, or measures with its own
+  `Date.now()`. Hold the answer with `await page.hold(ms)` instead: that counts on the page's
+  clock, so a signer that answers "15 s late" is skipped too, and still comes in its place.
 - **Audio or video must sound in that time.** Media runs at the real speed. For the end of a
   song, seek (`a.currentTime = a.duration - 0.3`); do not raise `playbackRate`, which the
   app owns and streaming sats counts with.

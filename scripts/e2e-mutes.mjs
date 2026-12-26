@@ -255,14 +255,16 @@ async function blank() {
 }
 // Load the app and wait until it is done with the mute list: it has read it, and for 4 s
 // nothing was read, asked of the signer or published. (A publish waits 1.5 s, then reads.)
+// Those 4 s are the app's, so they are skipped, evenly: the relay and the signer answer in between.
 async function loadApp() {
   const had = muteReads;
   await send('Page.navigate', { url: APP });
-  let last = ''; let since = Date.now();
-  for (const end = Date.now() + 40000; Date.now() < end; await wait(200)) {
+  const time = () => Date.now() + page.ahead();
+  let last = ''; let since = time();
+  for (const end = time() + 40000; time() < end; await page.skip(200, { rate: 10 })) {
     const now = [muteReads, calls.length, published.length].join();
-    if (now !== last) { last = now; since = Date.now(); }
-    if (muteReads > had && Date.now() - since > 4000) return;
+    if (now !== last) { last = now; since = time(); }
+    if (muteReads > had && time() - since > 4000) return;
   }
 }
 /** What this device changed and no relay has: the app's own record beside its saved list. */
@@ -583,14 +585,14 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
 
     const out = finalizeEvent({
       kind: 24133,
-      created_at: Math.floor(Date.now() / 1000),
+      created_at: Math.floor((Date.now() + page.ahead()) / 1000),
       tags: [['p', clientPk]],
       content: nip44.v2.encrypt(JSON.stringify(reply), rpcKey),
     }, bunkerSk);
     const emit = () => relayWs.send(JSON.stringify(['EVENT', out]));
     const holdMs = req.method === 'connect' && connectDelayMs > 0 ? connectDelayMs : replyDelayMs;
     if (req.method === 'connect') connectDelayMs = 0;
-    if (holdMs > 0) setTimeout(emit, holdMs); else emit();
+    if (holdMs > 0) page.hold(holdMs).then(emit); else emit(); // on the page's clock, so a skip skips it too
   });
 
   const nip44Content = nip44.v2.encrypt(privateJson, convo);
@@ -696,7 +698,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   const readMuted = async () => { const raw = await js(mutedKey); return raw ? JSON.parse(raw) : null; };
 
   await pressLoad();
-  await wait(12000);
+  await page.skip(12000, { rate: 10 });
 
   check('the half opened, so the notice is gone', await noticeText(), null);
   check('...and the dot and the name went with it', await closedSigns(), { dot: false, named: false, onPage: false });
@@ -831,6 +833,8 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   //    about a signer nobody had asked.
   // Each load seeds a NEW ciphertext, so the device has not opened it before
   // and the permission from 5c must spend a real decrypt.
+  // The late answers and these waits run on the page's clock, evenly at 10 times the speed.
+  const EVEN = { rate: 10 };
   // LIST_SIGNER_WAIT_MS in lib/nostr/signer.ts: how long the read waits for a
   // restore still on the wire. A plain .mjs cannot import the .ts constant.
   const SIGNER_WAIT_MS = 20000;
@@ -852,7 +856,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
 
   // A. An extension in the page, and the bunker 5 s late.
   let lateContent = await lateLoad({ ext: true, delayMs: 5000, at: T0 + 900 });
-  await wait(18000);
+  await page.skip(18000, EVEN);
   check('A: no decrypt reached the page\'s own window.nostr',
     calls.some((c) => c.endsWith('.decrypt')), false);
   check('A: the BUNKER was asked, once it answered', seen.includes('nip44_decrypt'), true);
@@ -862,7 +866,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
 
   // B. No extension (an iPhone with Clave), the bunker 5 s late.
   lateContent = await lateLoad({ ext: false, delayMs: 5000, at: T0 + 950 });
-  await wait(18000);
+  await page.skip(18000, EVEN);
   check('B: the bunker was asked', seen.includes('nip44_decrypt'), true);
   check('B: the new ciphertext is the one remembered', (await readMuted())?.knownPrivateContent, lateContent);
   check('B: no notice, and no "couldn\'t open" claim', await noticeText(), null);
@@ -879,13 +883,14 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // answered — not at the navigation — so the notice is polled for rather than
   // read at a guessed moment.
   const lateDelay = SIGNER_WAIT_MS + 15000;
-  const lateStarted = Date.now();
+  const time = () => Date.now() + page.ahead();
+  const lateStarted = time();
   lateContent = await lateLoad({ ext: false, delayMs: lateDelay, at: T0 + 1000 });
-  await wait(SIGNER_WAIT_MS - 2000);
+  await page.skip(SIGNER_WAIT_MS - 2000, EVEN);
   let lateNotice = null;
-  while (lateNotice === null && Date.now() - lateStarted < lateDelay - 2000) {
+  while (lateNotice === null && time() - lateStarted < lateDelay - 2000) {
     lateNotice = await noticeText();
-    if (lateNotice === null) await wait(1000);
+    if (lateNotice === null) await page.skip(1000, EVEN);
   }
   check('C: while the signer is away, the calm wording', /wasn/i.test(lateNotice ?? ''), true);
   check('...never the "couldn\'t open" one', /couldn/i.test(lateNotice ?? ''), false);
@@ -893,11 +898,11 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // Polled, not a fixed wait: the half opens on the reconnect ladder's retry,
   // a few seconds after the held answer, and a fixed 10 s margin failed once
   // on a busy machine with nothing wrong.
-  await wait(Math.max(0, lateDelay - (Date.now() - lateStarted)));
+  await page.skip(Math.max(0, lateDelay - (time() - lateStarted)), EVEN);
   for (let i = 0; i < 30; i++) {
     if (seen.includes('nip44_decrypt') && (await readMuted())?.knownPrivateContent === lateContent
       && decrypted.includes(lateFav) && (await noticeText()) === null) break;
-    await wait(1000);
+    await page.skip(1000, EVEN);
   }
   check('C: once it answered, the bunker was asked', seen.includes('nip44_decrypt'), true);
   check('C: the half opened with no press', (await readMuted())?.knownPrivateContent, lateContent);
@@ -928,11 +933,11 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // wake together when the bunker is back. A run that read the list before
   // its wait signs the list as it was before the unmute, in the same second
   // as the newer one, so the relay may keep either.
-  await wait(7000);
+  await page.skip(7000, EVEN);
   const dUnmuteAt = published.length;
   const unmuted = await unmuteViaMenu(PUBLIC_MUTE);
   check('D: the unmute was pressed while the bunker was still away', unmuted && !seen.includes('nip44_decrypt') && published.length === dUnmuteAt, true);
-  await wait(16000);
+  await page.skip(16000, EVEN);
   const dPublished = published.slice(publishedBefore);
   const dAfterUnmute = published.slice(dUnmuteAt);
   check('D: lists were published after the unmute', dAfterUnmute.length > 0, true);
@@ -966,10 +971,10 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   calls.length = 0;
   seen.length = 0;
   await send('Page.navigate', { url: APP });
-  await wait(7000);
+  await page.skip(7000, EVEN);
   check('E: while the bunker is away, no favorites list was published', favPublished.length, favBefore);
   check('E: ...and the page\'s own signer was not used', calls.filter((c) => /signEvent|crypt/.test(c)), []);
-  await wait(20000);
+  await page.skip(20000, EVEN);
   const ePublished = favPublished.slice(favBefore);
   check('E: once it answered, the favorite added here was published, in the private half',
     ePublished.some((e) => { try { return nip44.v2.decrypt(e.content, convo).includes(E_GUID); } catch { return false; } }), true);
@@ -1291,7 +1296,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
     // scenario 5b uses, and require that a decrypt actually arrived.
     seen.length = 0;
     await pressLoad();
-    await wait(12000);
+    await page.skip(12000, { rate: 10 });
     check('...and the app can still USE it — the unlock reached the bunker',
       seen.some((m) => m.endsWith('_decrypt')), true);
 

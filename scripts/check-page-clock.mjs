@@ -4,7 +4,7 @@
 // fails on that. No browser: the shipped source runs in a bare context with the few
 // globals it reads.
 import vm from 'node:vm';
-import { HOLD_MAX_MS, PAGE_CLOCK, clockDriver, installPageClock } from './page-clock.mjs';
+import { HOLD_MAX_MS, PAGE_CLOCK, clockDriver, installPageClock, newClock } from './page-clock.mjs';
 
 let fails = 0;
 let count = 0;
@@ -149,7 +149,7 @@ const even = (w, ms) => w.__bmbClock.skip(ms, 100, 10);
     return { ...clockDriver({ send, js: async (code) => vm.runInContext(code, w), store }), next: () => { const n = page(); for (const s of scripts.values()) vm.runInContext(s, n); return n; } };
   };
   const lead = (w) => w.Date.now() - Date.now();
-  const store = { ms: 0 };
+  const store = newClock();
   const w = page(); const one = tab(w, store);
   await one.skip(3000);
   ok('ahead() is what the page is ahead, not more', Math.abs(one.ahead() - lead(w)) <= 3, `${one.ahead()} against ${lead(w)}`);
@@ -158,6 +158,19 @@ const even = (w, ms) => w.__bmbClock.skip(ms, 100, 10);
   const took = await one.skipUntil(() => { looks += 1; return looks > 4; }, 5000);
   near('skipUntil gives the page ms that a function took', took, 990, 200);
   same('…and null when it never comes', await one.skipUntil('false', 600), null);
+  { // An answer that the script holds back comes at its place among the app's timers.
+    const order = [];
+    for (const s of [2, 4, 6, 8]) w.setTimeout(() => order.push(s), s * 1000);
+    const real = performance.now();
+    const held = one.hold(5000).then(() => order.push('answer'));
+    await one.skip(9000, { rate: 10 });
+    await held;
+    same('hold(5000): the answer comes between the timers of 4 and 6 s', order, [2, 4, 'answer', 6, 8]);
+    ok('…in the time of the skip', performance.now() - real < 4000, `${performance.now() - real} ms`);
+    const alone = performance.now();
+    await one.hold(120);
+    near('…and with no skip it takes its real time', performance.now() - alone, 119, 100);
+  }
   const v = page(); const two = tab(v, store);
   await Promise.all([one.skip(500), two.skip(2500)]);
   ok('two tabs that skip together: the lead is not below either', store.ms >= Math.max(lead(w), lead(v)) - 3, `${store.ms} against ${lead(w)} and ${lead(v)}`);

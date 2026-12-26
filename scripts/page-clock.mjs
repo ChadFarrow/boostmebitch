@@ -154,10 +154,13 @@ export function installPageClock(holdMaxMs) {
 export const PAGE_CLOCK = `(${installPageClock.toString()})(${HOLD_MAX_MS});`;
 
 /**
- * The script's side of one tab: `{ skip(ms), skipUntil(expr, ms), ahead() }`. `store.ms` is how far
- * this BROWSER's pages are ahead; each new document starts there, so a reload never sees
- * its own `localStorage` dated in the future.
+ * The time that some tabs share, all of a browser's by default: `at` is how far they are ahead,
+ * `ms` where each new document starts, so a reload never sees its own `localStorage` dated in
+ * the future, and `holds` how many answers wait in `hold`.
  */
+export const newClock = () => ({ ms: 0, at: 0, holds: 0 });
+
+/** The script's side of one tab: `{ skip(ms), skipUntil(expr, ms), hold(ms), ahead() }`; `store` is a `newClock()`. */
 export function clockDriver({ send, js, store }) {
   let baseScript = null;
   const setBase = async (ms) => {
@@ -174,9 +177,9 @@ export function clockDriver({ send, js, store }) {
     await setBase(before + ms);
     let lost = 0; let ahead = before;
     for (let left = ms; left > 0;) {
-      const step = Math.min(left, 1000);
+      const step = Math.min(left, store.holds ? 250 : 1000); // a hold looks at the time between two steps
       const at = await js(`window.__bmbClock?.skip(${step}, ${slice}, ${settle})`);
-      if (typeof at === 'number') { left -= step; lost = 0; ahead = Math.max(ahead, at); continue; }
+      if (typeof at === 'number') { left -= step; lost = 0; ahead = Math.max(ahead, at); store.at = Math.max(store.at, at); continue; }
       // Between two documents. A page with no clock at all is a mistake in the script.
       if (++lost > 100) throw new Error('page.skip: this page has no clock (launchChrome({ clock: true }))');
       await new Promise((r) => setTimeout(r, 50));
@@ -195,6 +198,13 @@ export function clockDriver({ send, js, store }) {
     }
   };
   /** How many ms the pages are ahead: a script that dates its own events adds it to `Date.now()`. */
-  const ahead = () => store.ms;
-  return { skip, skipUntil, ahead };
+  const ahead = () => store.at;
+  /** `ms` of the PAGE's time in this process: how long a signer or a relay of the script holds
+   *  an answer back. A skip then brings the answer in at its place among the app's timers. */
+  const hold = async (ms) => {
+    const end = Date.now() + store.at + ms;
+    store.holds += 1;
+    try { while (Date.now() + store.at < end) await new Promise((r) => setTimeout(r, 5)); } finally { store.holds -= 1; }
+  };
+  return { skip, skipUntil, hold, ahead };
 }

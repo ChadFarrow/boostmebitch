@@ -37,7 +37,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRelay } from './local-relay.mjs';
-import { PAGE_CLOCK, clockDriver } from './page-clock.mjs';
+import { PAGE_CLOCK, clockDriver, newClock } from './page-clock.mjs';
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -228,7 +228,7 @@ async function startChrome({
     'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-  const b = { name, child, profile, keep, outsideRelay, whatsNew, clock: clock ? { ms: 0 } : null, port: 0, tabs: new Set(), closed: false };
+  const b = { name, child, profile, keep, outsideRelay, whatsNew, clock: clock ? newClock() : null, port: 0, tabs: new Set(), closed: false };
   live.add(b);
   start.browser = b;
 
@@ -290,14 +290,15 @@ async function startChrome({
     return tab;
   };
   // Storage of its own (localStorage, cookies, workers), as a private window has, so a
-  // script can run sections side by side in ONE browser. `openTab` opens a tab in it.
-  b.openSpace = async () => {
+  // script can run sections side by side in ONE browser. `openTab` opens a tab in it. `clock`:
+  // a `newClock()` that some spaces share, two devices of one person (scripts/two-devices.mjs).
+  b.openSpace = async ({ clock = b.clock } = {}) => {
     const { browserContextId } = await browserCall(b, 'Target.createBrowserContext', { disposeOnDetach: false });
     return {
       openTab: async () => {
         const { targetId } = await browserCall(b, 'Target.createTarget', { url: 'about:blank', browserContextId });
         const list = await (await fetch(`http://127.0.0.1:${b.port}/json/list`)).json();
-        return attach(b, list.find((t) => t.id === targetId));
+        return attach(b, list.find((t) => t.id === targetId), clock);
       },
       close: () => browserCall(b, 'Target.disposeBrowserContext', { browserContextId }),
     };
@@ -331,7 +332,7 @@ async function browserCall(b, method, params) {
  * the page's own error. `on(fn)` sees every CDP event and returns its remover.
  * Every tab carries `pageFence` and `BUG_REPORT_DRY_RUN`; no script may remove them.
  */
-async function attach(b, target) {
+async function attach(b, target, clock = b.clock) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     ws.addEventListener('open', resolve, { once: true });
@@ -426,11 +427,11 @@ async function attach(b, target) {
 
   // After the fence, so the clock watches the fence's sockets, and before every script's own.
   let time = null;
-  if (b.clock) {
+  if (clock) {
     const set = await send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_CLOCK });
     if (set.error) throw new Error(`could not install the page clock: ${set.error.message}`);
-    time = clockDriver({ send, js, store: b.clock });
-    if (b.clock.ms) await time.skip(0); // a later tab starts where the first one is
+    time = clockDriver({ send, js, store: clock });
+    if (clock.ms) await time.skip(0); // a later tab starts where the first one is
   }
   const noClock = () => { throw new Error('this browser has no page clock: launchChrome({ clock: true })'); };
 
@@ -447,6 +448,7 @@ async function attach(b, target) {
     until,
     skip: time?.skip ?? noClock,
     skipUntil: time?.skipUntil ?? noClock,
+    hold: time?.hold ?? wait,
     ahead: time?.ahead ?? (() => 0),
     close: async () => {
       b.tabs.delete(tab);
