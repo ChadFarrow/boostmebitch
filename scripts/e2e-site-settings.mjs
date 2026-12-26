@@ -368,6 +368,8 @@ async function world(section) {
       await mac.start(me, { extra: { 'bmb:stream_on': '1', 'bmb:stream_rate': '10', 'bmb:now_playing': JSON.stringify({ episode: EP, podcast: SHOW }) } }); await mac.joined(); await wait(5600); // it looks at most each 5 s
       await come(me, 500); await mac.meeting();
       t.ok('an item is open: the window says when the other amount starts', /An item is open here/.test(await amount()), await mac.said());
+      await mac.escape(); await mac.open(); await mac.meeting();
+      t.ok('...also at the start of the app, where the item comes after the window', await till(async () => /An item is open here/.test(await amount())), await amount());
       await mac.press(mac.button("Use the other device's amount")); await wait(500);
       const waits = `document.querySelector('[data-amount-waits]')?.innerText ?? ''`;
       await mac.settings();

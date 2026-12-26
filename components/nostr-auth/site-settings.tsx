@@ -6,6 +6,8 @@ import { amountWaits, amountWouldWait, answerMeeting, askAgain, placeElsewhere, 
 import { SETTINGS_SITE } from '@/lib/beta';
 import { timeAgo } from '@/lib/format';
 import { storage, subscribeNostrSettings } from '@/lib/storage';
+import { useApp } from '@/lib/store';
+import { subscribeStreaming } from '@/lib/v4v/streaming';
 import { ModalShell } from '../modal-shell';
 import { otherDialogOpen } from '../whats-new';
 
@@ -89,7 +91,11 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
   );
 }
 
-const subscribeAll = (fn: () => void) => { const a = subscribeNostrSettings(fn); const b = subscribeSite(fn); return () => { a(); b(); }; };
+/** The record, the runner, and the streaming engine: at the start of the app its item comes last. */
+const subscribeAll = (fn: () => void) => {
+  const off = [subscribeNostrSettings(fn), subscribeSite(fn), subscribeStreaming(fn), useApp.subscribe(fn)];
+  return () => off.forEach((f) => f());
+};
 /** An amount that a person agreed on, and that does not count here yet. */
 function AmountWaits({ npub }: { npub: string }) {
   const waits = useSyncExternalStore(subscribeAll, () => amountWaits(npub), () => false);
@@ -139,6 +145,7 @@ export function SiteSettings() {
     const t = window.setInterval(() => { clear = otherDialogOpen() ? 0 : clear + 1; if (clear >= 3) setFree(true); }, 400);
     return () => window.clearInterval(t);
   }, [wanted, free]);
+  const later = useSyncExternalStore(subscribeAll, () => !!question && amountWouldWait(question.differs.map((d) => d.name)), () => false);
   if (!question || !wanted || !free) return null;
   const rows = rowsOf(question.differs);
   const what = question.amounts ? 'amount' : 'settings';
@@ -168,7 +175,7 @@ export function SiteSettings() {
             </li>
           ))}
         </ul>
-        {amountWouldWait(question.differs.map((d) => d.name)) && (
+        {later && (
           <p className="text-sm text-bone/90 mt-4" data-site-later>
             An item is open here. So the other device&apos;s streaming amount starts when you load the app again, and until then this device pays its old one.
           </p>
