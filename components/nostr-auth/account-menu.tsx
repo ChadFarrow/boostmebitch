@@ -614,6 +614,7 @@ export function AccountMenu({
               {keyWaiting && (
                 <div role="status" className="border border-nostr/40 bg-nostr/10 p-2 mb-3 text-[11px] text-bone leading-snug">
                   This device did not open your key yet, so nothing can be signed. The app tries again by itself.
+                  If this stays, close the app and open it again.
                 </div>
               )}
               <EphemeralSignInBanner />

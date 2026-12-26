@@ -41,7 +41,7 @@ function fakeIdb() {
   // Keychain, which a locked phone does not open. `locked: true` is that phone; `locked: n`
   // is one that is locked for the next n reads of a key. `master: 2` is a phone whose
   // master key is a new one (a restored phone), so the old records never open again.
-  const db = { records: new Map(), wrappedBy: new Map(), chain: Promise.resolve(), opts: { failOpen: false, failGet: false, failPut: false, slowGet: 0, locked: false, master: 1, emptyGets: 0 } };
+  const db = { records: new Map(), wrappedBy: new Map(), chain: Promise.resolve(), opts: { failOpen: false, failGet: false, failPut: false, slowGet: 0, locked: false, master: 1, emptyGets: 0, wrapShut: 0 } };
   const later = (fn, ms = 0) => setTimeout(fn, ms);
   const clone = (v) => structuredClone(v);
   const api = {
@@ -95,6 +95,7 @@ function fakeIdb() {
                 if (db.opts.emptyGets > 0) { db.opts.emptyGets--; return undefined; }
                 if (!db.records.has(key)) return undefined;
                 const v = db.records.get(key);
+                if (key === 'wrap' && db.opts.wrapShut > 0) { db.opts.wrapShut--; return null; }
                 if (v instanceof CryptoKey) {
                   // WebKit: a record it cannot deserialize reads as `null`, with no error.
                   if (typeof db.opts.locked === 'number' && db.opts.locked > 0) { db.opts.locked--; return null; }
@@ -401,7 +402,14 @@ console.log('\na locked phone (WebKit gives null for the wrap key)');
   f.state.opts.locked = false;
   check('an unlock between the read and the save does not replace the wrap key', f.state.records.get('wrap') === wrapBefore);
   check('...so the wallet string still opens', (await k.sealRead('nwc-uri')).value === 'nwc-uri-secret');
-  f.state.records.set('wrap', wrapBefore); // the checks below are about reads, also where this one failed
+  f.state.records.set('wrap', wrapBefore); // each check begins with the good key, also where the one before failed
+  // One look that says "dead" (this browser opens a new key and not ours), on a page
+  // that is seen. The put cannot be taken back, so it needs the second look too.
+  f.state.opts.wrapShut = 3;
+  await k.sealPut('nc-sk', 'third');
+  f.state.opts.wrapShut = 0;
+  check('one look that finds the wrap key dead does not replace it', f.state.records.get('wrap') === wrapBefore);
+  f.state.records.set('wrap', wrapBefore); // the checks below are about reads
 
   console.log('\nwhat counts as proof that a secret is gone');
   f.state.records.delete('bunker-sk');

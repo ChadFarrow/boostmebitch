@@ -538,6 +538,10 @@ export function NostrAuth() {
       if (decoded.type !== 'npub') return;
       pubkey = decoded.data;
     } catch { return; }
+    // A session is painted, so an older end is over. Not only in `completeSignIn`: a
+    // sign-in that comes back by navigation (Amber, above) does not go through it.
+    // Before the restores below, which can end THIS session and write it again.
+    forgetEnded();
     // If the user signed in with Amber, reinstall the AmberSigner polyfill on
     // window.nostr before any signing operation runs. Synchronous; no popup.
     const signerKindStored = storage.signer.get();
@@ -606,9 +610,13 @@ export function NostrAuth() {
       // non-extractable wrap key. Identity still paints immediately from the
       // cached npub below; only signing waits. A key that opens LATER (the phone
       // was locked) needs the profile load again: the wallet comes from that key.
+      // AFTER the load that ran without it: `loadProfile` hands back a load that is
+      // still running, so a call now would add nothing.
       startLocalRestore(stored, () => {
-        const now = useApp.getState().identity;
-        if (now?.npub === stored) void loadProfile(now);
+        void (pendingProfileLoad.get(pubkey) ?? Promise.resolve()).catch(() => {}).then(() => {
+          const now = useApp.getState().identity;
+          if (now?.npub === stored) void loadProfile(now);
+        });
       });
     }
     const bare: NostrIdentity = { pubkey, npub: stored };

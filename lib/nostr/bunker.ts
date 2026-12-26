@@ -2039,7 +2039,7 @@ export async function restoreBunkerFromStorage(): Promise<StoredBunker> {
   // ONLY WHEN IT IS THE SIGNED-IN USER'S KEY. The record is a second copy of
   // the key `bmb:npub` already holds; when the two disagree, neither is trusted
   // and the signer is asked, as the local-key restore refuses the same
-  // mismatch (`restoreLocalSigner`).
+  // mismatch (`readLocalKey`, ./auth.ts).
   const knownPubkey = cached.pubkey && nip19.npubEncode(cached.pubkey) === storage.npub.get() ? cached.pubkey : null;
   // Same ownership and same teardown as `connectBunker`'s attempt above — and
   // this is the one the Reconnect button actually calls.

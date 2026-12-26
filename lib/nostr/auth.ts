@@ -18,7 +18,9 @@ import {
   revokeBunkerSession,
   deactivateLocalSigner,
   extensionNostr,
+  ownSignerMissing,
   getActiveBunker,
+  closeBunkerAdapter,
   closeStaleBunkerTransport,
 } from './signer';
 import { clearKey, onPageSeen, pageSeen, putKey, readKey } from './local-key-store';
@@ -348,7 +350,7 @@ async function runBunkerRestore(storedUri: string | null, via: SignerVia): Promi
   try {
     startedAt = Date.now();
     hadLive = getActiveBunker() !== null;
-    r = await runBunkerRestoreSteps(storedUri);
+    r = await runBunkerRestoreSteps(storedUri, startedIn);
   } catch (e) {
     // A FAULT OF OURS IS NOT A FACT ABOUT THE SESSION. A throw from here signed the
     // person out (<NostrAuth> caught it with its teardown). It is a restore that did
@@ -376,7 +378,7 @@ async function runBunkerRestore(storedUri: string | null, via: SignerVia): Promi
 // The `ok` a live link's PONG produced, as opposed to one a rebuild produced.
 const PONGS = new WeakSet<BunkerRestoreResult>();
 
-async function runBunkerRestoreSteps(storedUri: string | null): Promise<BunkerRestoreResult> {
+async function runBunkerRestoreSteps(storedUri: string | null, startedIn: number): Promise<BunkerRestoreResult> {
   // The transport this session already has, if any. Null on a page-load
   // restore, which is the path with nothing to probe and nothing to close.
   const live = getActiveBunker();
@@ -440,6 +442,12 @@ async function runBunkerRestoreSteps(storedUri: string | null): Promise<BunkerRe
     return { kind: 'locked' };
   }
   if (stored.kind === 'gone') return { kind: 'no-session', way: stored.way };
+  // A restore can take 90 s. A sign-out or a sign-in made meanwhile owns this page now,
+  // so the signer of the session before it must not be put over that one.
+  if (sessionNow() !== startedIn) {
+    closeBunkerAdapter(stored.adapter);
+    return { kind: 'unreachable' };
+  }
   activateBunkerSigner(stored.adapter);
   clearBunkerStale();
   return { kind: 'ok' };
@@ -733,6 +741,8 @@ async function maybeReviveBunker({ throttled }: { throttled: boolean }): Promise
 export type SignerCheck =
   | { kind: 'ok' }
   | { kind: 'unreachable' }
+  /** This device did not open the key: nobody asked a signer. */
+  | { kind: 'locked' }
   | { kind: 'refused'; message: string };
 
 /**
@@ -768,7 +778,8 @@ export type SignerCheck =
  *
  * `ok` FOR EVERYTHING THAT IS NOT A BUNKER. An extension, Amber over NIP-55
  * and a local key sign in-process or by intent; there is no link to probe, and
- * their own failures still report through the signature as they always did.
+ * their own failures still report through the signature as they always did. The
+ * one exception is a local key that this device did not open: `locked`.
  *
  * `ok` WHILE THE SESSION IS BUSY, unprobed — the revive's first guard, for the
  * revive's reason: a failed probe closes the transport and every request
@@ -778,7 +789,7 @@ export type SignerCheck =
  * its own failure.
  */
 export async function checkSignerLink(): Promise<SignerCheck> {
-  if (storage.signer.get() !== 'bunker') return { kind: 'ok' };
+  if (storage.signer.get() !== 'bunker') return { kind: ownSignerMissing() ? 'locked' : 'ok' };
   // A 'bunker' session with no stored pointer has nothing to rebuild FROM, and
   // `restoreBunkerSigner` would answer `no-session` — a storage fact, not a
   // link fact. The signature reports whatever is wrong there.
@@ -791,7 +802,7 @@ export async function checkSignerLink(): Promise<SignerCheck> {
     return { kind: 'unreachable' };
   }
   if (r.kind === 'refused') return r;
-  if (r.kind === 'unreachable' || r.kind === 'locked') return { kind: 'unreachable' };
+  if (r.kind === 'unreachable' || r.kind === 'locked') return { kind: r.kind };
   return { kind: 'ok' };
 }
 

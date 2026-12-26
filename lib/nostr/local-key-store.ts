@@ -223,7 +223,13 @@ function wrapKeyOrPut(db: IDBDatabase, fresh: CryptoKey, replaceDead: boolean): 
 /** Load the existing wrap key, or mint one. Throws when the key is there and does
  *  not open now: the caller then keeps the value in memory and says so. */
 async function getOrCreateWrapKey(db: IDBDatabase): Promise<CryptoKey> {
-  const existing = await readWrapKey(db);
+  let existing = await readWrapKey(db);
+  // Two looks on a page that a person sees, as `proven` does for a read: the put
+  // below cannot be taken back, and it loses every value sealed under the old key.
+  if (existing === 'dead' && pageSeen()) {
+    await secondLook();
+    existing = await readWrapKey(db);
+  }
   if (typeof existing === 'object') return existing;
   if (existing === 'locked') throw new Error('The key store of this device is locked');
   return wrapKeyOrPut(db, await newWrapKey(), existing === 'dead' && pageSeen());
@@ -384,6 +390,7 @@ export function onPageSeen(cb: () => void): () => void {
 }
 
 const SECOND_LOOK_MS = 500;
+const secondLook = () => new Promise<void>((r) => setTimeout(r, SECOND_LOOK_MS));
 
 /**
  * "GONE" COUNTS ONLY WHEN IT IS PROVEN: two reads with a pause between them, both
@@ -397,7 +404,7 @@ async function proven(read: () => Promise<SealedRead>): Promise<SealedRead> {
   const first = await read();
   if (!final(first)) return first;
   if (!pageSeen()) return { kind: 'error' };
-  await new Promise((r) => setTimeout(r, SECOND_LOOK_MS));
+  await secondLook();
   const second = await read();
   return final(second) && !pageSeen() ? { kind: 'error' } : second;
 }

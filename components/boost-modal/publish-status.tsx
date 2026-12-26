@@ -30,8 +30,9 @@ export type PublishState =
  * paired" want different next moves, and only the reader can pick.
  */
 export function signerCheckMessage(check: Exclude<SignerCheck, { kind: 'ok' }>): string {
-  return check.kind === 'refused'
-    ? `your signer refused: “${check.message}”`
+  if (check.kind === 'refused') return `your signer refused: “${check.message}”`;
+  return check.kind === 'locked'
+    ? 'this device did not open your key, so nothing was signed. Unlock the device, then try again'
     : 'your signer did not answer, so nothing was signed';
 }
 

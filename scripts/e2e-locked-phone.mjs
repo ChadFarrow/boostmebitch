@@ -27,6 +27,11 @@
 //   5. An error thrown in the restore signs nobody out, and the app tries again.
 //   6. A full localStorage signs nobody out, and a sign-in made while it is full says
 //      in the account menu that it will not last.
+//   7. A key that did not open, on a page with another signer: that one is asked for
+//      nothing, and the app signs again when the key opens.
+//   8. A key that opens while the first profile load still runs: the profile loads again.
+//   9. The sentence of an old end goes with a sign-in that comes back by navigation.
+//  10. A signer that answers after the person signed out and in as somebody else.
 //
 // A new sign-in while an old restore still reads is `check:sealedstore`, section 11.
 //
@@ -40,19 +45,27 @@ import { localAppUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:3000');
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run e2e:server -- dev\` in another terminal.`);
-const only = process.argv.slice(2).filter((a) => /^\d$/.test(a));
+const only = process.argv.slice(2).filter((a) => /^\d+$/.test(a));
 const hex = (b) => Buffer.from(b).toString('hex');
-const relay = createRelay({ port: 0, log: null });
+// The profile of an account in `slow` comes late; `asked` counts the profile loads.
+const slow = new Set(); const asked = new Map();
+const relay = createRelay({
+  port: 0, log: null,
+  reqDelay: (filters) => {
+    for (const f of filters) if (f.kinds?.includes(10002)) for (const a of f.authors ?? []) asked.set(a, (asked.get(a) ?? 0) + 1);
+    return filters.some((f) => f.kinds?.includes(0) && f.authors?.some((a) => slow.has(a))) ? 6000 : 0;
+  },
+});
 const RELAY = `ws://127.0.0.1:${await relay.ready}`;
 
 // ---- the stubs: one signer (NIP-46) or one wallet (NIP-47) per call -----------
-function stub({ kind, answerKind, tagRequest, reply, sk = generateSecretKey() }) {
+function stub({ kind, answerKind, tagRequest, reply, gate, sk = generateSecretKey() }) {
   const pk = getPublicKey(sk);
   const seen = [];
   const ws = new WebSocket(RELAY);
   const put = (tmpl) => ws.send(JSON.stringify(['EVENT', finalizeEvent({ created_at: Math.floor(Date.now() / 1000), ...tmpl }, sk)]));
   const ready = new Promise((r) => { ws.onopen = () => { ws.send(JSON.stringify(['REQ', 's', { kinds: [kind], '#p': [pk] }])); r(); }; });
-  ws.onmessage = (m) => {
+  ws.onmessage = async (m) => {
     const msg = JSON.parse(m.data);
     if (msg[0] !== 'EVENT' || msg[1] !== 's') return;
     const e = msg[2];
@@ -60,6 +73,7 @@ function stub({ kind, answerKind, tagRequest, reply, sk = generateSecretKey() })
     let req;
     try { req = JSON.parse(nip44.decrypt(e.content, key)); } catch { return; }
     seen.push(req.method);
+    await gate;
     put({
       kind: answerKind, tags: [['p', e.pubkey], ...(tagRequest ? [['e', e.id]] : [])],
       content: nip44.encrypt(JSON.stringify(reply(req)), key),
@@ -67,9 +81,9 @@ function stub({ kind, answerKind, tagRequest, reply, sk = generateSecretKey() })
   };
   return { pk, seen, ready, put };
 }
-function signerStub(userSk) {
+function signerStub(userSk, gate) {
   const s = stub({
-    kind: 24133, answerKind: 24133, tagRequest: false,
+    kind: 24133, answerKind: 24133, tagRequest: false, gate,
     reply: (req) => ({
       id: req.id,
       ...(req.method === 'connect' ? { result: 'ack' }
@@ -93,6 +107,12 @@ function walletStub() {
   return { ...s, uri: `nostr+walletconnect://${s.pk}?relay=${encodeURIComponent(RELAY)}&secret=${hex(generateSecretKey())}` };
 }
 
+/** Another signer in the page, as a browser extension puts it there. It notes each call. */
+const extensionScript = (pk) => `(() => { const asked = window.__extAsked = [];
+  const no = (what) => async () => { asked.push(what); throw new Error('no'); };
+  window.nostr = { getPublicKey: async () => { asked.push('getPublicKey'); return ${JSON.stringify(pk)}; }, signEvent: no('signEvent'),
+    nip04: { encrypt: no('nip04.encrypt'), decrypt: no('nip04.decrypt') }, nip44: { encrypt: no('nip44.encrypt'), decrypt: no('nip44.decrypt') } }; })()`;
+
 // ---- the phone ----------------------------------------------------------------
 const phoneScript = ({ locked, hidden }) => `(() => {
   const P = window.__phone = { locked: ${!!locked}, hidden: ${!!hidden} };
@@ -111,6 +131,7 @@ const phoneScript = ({ locked, hidden }) => `(() => {
 
 const browser = await launchChrome({
   name: 'locked-phone',
+  outsideRelay: `${RELAY}/`,
   args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
 });
 let fails = 0; let count = 0;
@@ -122,7 +143,7 @@ const turn = () => (free > 0 ? (free -= 1, Promise.resolve()) : new Promise((r) 
 const done = () => { const next = queue.shift(); if (next) next(); else free += 1; };
 
 async function section(id, title, body) {
-  if (only.length && !only.includes(id[0])) return;
+  if (only.length && !only.includes(String(parseInt(id, 10)))) return;
   await turn();
   const lines = [`\n${id}. ${title}`];
   const t = checker((l) => lines.push(l));
@@ -181,6 +202,9 @@ async function section(id, title, body) {
         r.onsuccess = () => { q.result.close(); res(r.result.sort().join(',')); }; }; q.onerror = () => res('(no store)'); })`),
     account: (ms = 30000) => until(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].some((b) => /^Account:/.test(b.getAttribute('aria-label') || ''))`, ms),
     notice: () => js(`document.querySelector('[data-signed-out-notice]')?.innerText ?? null`),
+    press: (re) => until(`(() => { const b = [...document.querySelectorAll('button')].filter((x) => x.offsetParent).find((x) => ${re}.test(x.innerText.trim())); if (!b) return false; b.click(); return true; })()`, 8000),
+    /** Sign in with the extension of `extensionScript`, from the signed-out home page. */
+    signInWithExtension: async () => { for (const re of ['/^sign in/i', '/^◆?\\s*sign in with nostr/i', '/browser extension/i']) await h.press(re); },
     signs: () => js(`(async () => { try { return JSON.stringify(await window.nostr.signEvent({ kind: 1, created_at: 1, tags: [], content: 'e2e' })); } catch (e) { return 'no: ' + e.message; } })()`),
   };
   try { await body(h); } catch (e) { t.fail('the section ran to its end', String(e?.message ?? e)); }
@@ -339,12 +363,102 @@ await Promise.all([
     await h.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.nostr = { getPublicKey: async () => ${JSON.stringify(other.pk)}, signEvent: async () => { throw new Error('no'); } };` });
     await h.load();
     await h.until(`[...document.querySelectorAll('button')].some((b) => /^sign in/i.test(b.innerText.trim()))`, 20000);
-    const press = (re) => h.until(`(() => { const b = [...document.querySelectorAll('button')].filter((x) => x.offsetParent).find((x) => ${re}.test(x.innerText.trim())); if (!b) return false; b.click(); return true; })()`, 8000);
-    await press('/^sign in/i'); await press('/^◆?\\s*sign in with nostr/i'); await press('/browser extension/i');
+    await h.signInWithExtension();
     t.ok('a new sign-in works', await h.account(10000));
     t.equal('...in memory only: nothing reached the disk', await h.ls('bmb:npub'), null);
     await h.js(`document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]').click(), 1`);
     t.ok('the account menu says that it will not last', await h.until(`/could not save your sign-in[\\s\\S]*signed out when you reload/i.test(document.querySelector('[role="menu"]')?.innerText ?? '')`, 5000));
+  }),
+
+  section('7', 'a key that did not open, on a page with another signer', async (h) => {
+    const { t } = h;
+    const who = person('Linden');
+    const now = Math.floor(Date.now() / 1000);
+    const put = (e) => relay.events.set(e.id, e);
+    const own = nip44.getConversationKey(who.sk, who.pk);
+    put(finalizeEvent({ kind: 10000, created_at: now - 60, tags: [], content: nip44.encrypt(JSON.stringify([['p', person('x').pk]]), own) }, who.sk));
+    const host = person('Host');
+    put(finalizeEvent({ kind: 30311, created_at: now - 60, content: '', tags: [['d', 'show'], ['title', 'A live show'], ['status', 'live'], ['streaming', 'https://stream.example.test/live.m3u8'], ['starts', String(now - 600)]] }, host.sk));
+    await h.seed({ 'bmb:npub': who.npub, 'bmb:signer': 'local', ...who.profile }, { nsec: hex(who.sk) });
+    await h.send('Page.addScriptToEvaluateOnNewDocument', { source: extensionScript(person('Thorn').pk) });
+    await h.phone({ locked: true });
+    await h.load(`/stream/${nip19.naddrEncode({ kind: 30311, pubkey: host.pk, identifier: 'show' })}`);
+    const BOX = `document.querySelector('textarea[placeholder^="Send a message"]')`;
+    t.ok('the live chat shows its box: the person is signed in', await h.until(`!!${BOX}`, 30000));
+    const say = async (text) => {
+      await h.js(`(() => { const x = ${BOX}; x.focus(); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(x, ${JSON.stringify(text)}); x.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await h.press('/^send$/i');
+    };
+    const chat = () => [...relay.events.values()].filter((e) => e.kind === 1311 && e.tags.some((x) => x[1]?.includes(host.pk)));
+    await say('hello one');
+    t.ok('a message that nothing can sign says so', await h.until(`/⚠/.test(${BOX}.closest('.border-t')?.innerText ?? '')`, 8000));
+    await wait(3000); // the lists of the page load are read by now
+    t.equal('the other signer of the page is asked for nothing', await h.js('JSON.stringify(window.__extAsked)'), '[]');
+    t.equal('...and nothing is published', chat().length, 0);
+    await h.open();
+    t.ok('the key opens: the app signs again', await until(async () => { try { return JSON.parse(await h.signs()).pubkey === who.pk; } catch { return false; } }, 6000));
+    await say('hello two');
+    t.ok('...and the message goes out, by this account', await until(() => chat().some((e) => e.pubkey === who.pk && e.content === 'hello two'), 8000), JSON.stringify(chat().map((e) => e.content)));
+  }),
+
+  section('8', 'a key that opens while the first profile load still runs', async (h) => {
+    const { t } = h;
+    const who = person('Willow');
+    slow.add(who.pk);
+    await h.seed({ 'bmb:npub': who.npub, 'bmb:signer': 'local', ...who.profile }, { nsec: hex(who.sk) });
+    await h.phone({ locked: true });
+    await h.load();
+    t.ok('signed in from the saved account', await h.account());
+    t.ok('the first profile load asks the relay', await until(() => asked.get(who.pk) > 0, 8000));
+    const first = asked.get(who.pk);
+    await wait(300);
+    await h.open();
+    t.ok('the key opens, and the app signs', await until(async () => { try { return JSON.parse(await h.signs()).pubkey === who.pk; } catch { return false; } }, 4000));
+    t.equal('...while that load still runs', asked.get(who.pk), first);
+    t.ok('the profile loads again, now with the key (the wallet comes from it)', await until(() => asked.get(who.pk) > first, 15000));
+  }),
+
+  section('9', 'the sentence of an old end, and a sign-in that comes back by navigation', async (h) => {
+    const { t } = h;
+    const who = person('Aspen');
+    await h.seed({
+      'bmb:session_ended': JSON.stringify({ npub: person('x').npub, name: 'Rowan', via: 'bunker', at: Date.now() }),
+      'bmb:amber_result': JSON.stringify({ rid: 'e2'.repeat(16), type: 'get_public_key', value: who.pk, ts: Date.now() }),
+      ...who.profile,
+    });
+    await h.phone({});
+    await h.load();
+    t.ok('Amber gave its answer: signed in', await h.account());
+    t.equal('...as that account', await h.ls('bmb:npub'), who.npub);
+    t.equal('the old sentence is gone', await h.ls('bmb:session_ended'), null);
+    await h.js(`document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]').click(), 1`);
+    await h.press('/^sign out$/i');
+    t.ok('a press on Sign out signs out', await until(async () => (await h.ls('bmb:npub')) === null, 6000));
+    await wait(500);
+    t.equal('...and nothing says that the app did it', await h.notice(), null);
+  }),
+
+  section('10', 'a signer that answers after the person signed out and in as somebody else', async (h) => {
+    const { t } = h;
+    const who = person('Maple');
+    const other = person('Cedar');
+    let answer; const gate = new Promise((r) => { answer = r; });
+    const signer = signerStub(who.sk, gate);
+    await signer.ready;
+    await h.seed(bunkerSession(who, signer), { 'bunker-sk': hex(generateSecretKey()) });
+    await h.send('Page.addScriptToEvaluateOnNewDocument', { source: extensionScript(other.pk) });
+    await h.phone({});
+    await h.load();
+    t.ok('the restore waits for the signer', await until(() => signer.seen.includes('connect'), 30000));
+    await h.js(`document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]').click(), 1`);
+    await h.press('/^sign out$/i');
+    t.ok('the person signs out', await until(async () => (await h.ls('bmb:npub')) === null, 6000));
+    await h.signInWithExtension();
+    t.ok('...and in with the extension', await until(async () => (await h.ls('bmb:npub')) === other.npub, 10000));
+    answer();
+    await wait(2500);
+    t.equal('the late answer puts no signer over this session', await h.js('window.nostr.getPublicKey()'), other.pk);
+    t.equal('...which stays signed in', await h.ls('bmb:npub'), other.npub);
   }),
 ]);
 
