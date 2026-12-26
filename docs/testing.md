@@ -172,6 +172,15 @@ on. The app is not changed, and no limit is shorter in a build.
 **Seed the storage on `/robots.txt`, not on a page of the app.** It has the same origin and runs no
 code, so nothing writes over the seed, and the test needs no wait and no second seed.
 
+**Where every second must be real, run the cases side by side, not faster.** `e2e:livestart` plays a
+live stream, so its cases run in two lanes in ONE Chrome, each in a storage of its own
+(`browser.openSpace()`). Each lane collects its lines and prints them at its end; a throw in a lane is
+a red check. Cases that share a stream or a page stay in one lane, in order.
+
+**A page load ends at its sign, not after a sleep** (`loaded()` in `e2e:downloads`). The check after
+it stays, so a sign that never comes is still red. Keep the sleep where the check is that something
+does NOT happen.
+
 ## No test reaches a public relay, BoostBox, podping or a webhook
 
 Chad, 2026-12-19, for every project: also not with a throwaway key. Test notes were counted as
