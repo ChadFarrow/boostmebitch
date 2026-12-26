@@ -138,6 +138,20 @@ at most. Every other test gets a server without the key: when it is red, the rep
 | `boostdraft` | BOOST on a show crashes the page (`useAsPlaying`, `lib/late-fix.ts`, from #1067); its own PR fixes it |
 | `irc` | The live bar is 102 px high with TAP TO RESUME (the check says 77), and the chat 438 px (450) |
 | `playlist` | A show link asks `/api/by-guid` twice: the page moves from `/` to `/music/view`, which puts in its own preload hint |
+| `history` | back from a show does not reach the show view, and the account menu check finds no "Sign in with Nostr"; one part is the crash of `boostdraft` |
+| `splitsrow` | While the splits are still being read, BOOST does not open in the check; cause not known |
+| `lyrics` | Its real album has 20 tracks now, not 19, and its playlist row has no lyrics any more: it needs fixtures |
+| `communityui` | One song of its real playlist lost its cover, the artist line is not found, and an album search finds nothing; cause not known |
+| `favnewmedium` | A real episode does not list its tracks with hearts; cause not known |
+| `playsource` | The rows of a real show do not come (Homegrown Hits); cause not known |
+| `resume` | A chapter tap plays from another second than the chapter, and the finish is not recorded; cause not known |
+| `speed-gaps` | After "next in queue" the speed is that of the other show; cause not known |
+| `playbacklog` | The first `play()` is logged with an empty element (`rs=0`), the check wants a loaded one (`rs=4`); cause not known |
+| `storagefull` | The first download is not on the device, and one that should wait is requested; cause not known |
+| `slowdl` | After a broken download, RETRY is not found in the list again; cause not known |
+| `livecatchup` | In the fullscreen player, a gap of 12 s shows no delay and GO LIVE opens no new connection; cause not known |
+| `savetoplaylist` | A letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known |
+| `nostrmaker` | The run with both switches on: no "NOSTR COPY" stamp; cause not known |
 
 ## No test reaches a public relay, BoostBox, podping or a webhook
 
