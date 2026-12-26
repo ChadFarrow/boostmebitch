@@ -364,9 +364,9 @@ section('5. DOWNLOAD, then STOP: what finished stays, nothing more is asked');
   await until(async () => requests.length >= 3, 10000);
   await press('/^STOP$/');
   await wait(1500);
-  const n = requests.length;
   await wait(2000);
-  t.equal('after STOP no further enclosure is requested', requests.length, n);
+  // Only the held fourth one may have been asked for: a fifth means that STOP ended one download and not the list.
+  t.ok('after STOP no further enclosure is requested', requests.length <= answerOnly + 1, JSON.stringify(requests));
   answerOnly = Infinity;
   inFlight -= unanswered; // STOP ended them
   const rec = await stored();

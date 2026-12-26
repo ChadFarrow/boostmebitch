@@ -26,7 +26,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CANNOT, COMMUNITY_PORT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { testServerEnv } from './test-server.mjs';
+import { SENDING_ENV, testServerEnv } from './test-server.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(SELF), '..');
@@ -301,13 +301,7 @@ function syncCopy(snap, profile) {
 
 // ── One run ──────────────────────────────────────────────────────────────────
 
-const freePort = async (from) => {
-  for (let p = from; p < from + 400; p++) {
-    if (p === 4045) continue; // browsers and Next refuse it
-    if (await new Promise((r) => { const s = createServer().once('error', () => r(false)); s.listen(p, '127.0.0.1', () => s.close(() => r(true))); })) return p;
-  }
-  throw new Error(`no free port from ${from}`);
-};
+const isFree = (p) => new Promise((r) => { const s = createServer().once('error', () => r(false)); s.listen(p, '127.0.0.1', () => s.close(() => r(true))); });
 
 class Run {
   constructor(tests, n) {
@@ -321,11 +315,31 @@ class Run {
     this.tests = tests;
     this.results = [];
     this.peak = 0;
+    this.given = new Set(); this.piRest = 0; // until then no test that asks Podcast Index starts
     this.empty = { load: 0, memory: 0 }; // how long a free place stayed empty for it
     this.builds = {};
   }
 
-  async port() { const p = await freePort(this.nextPort); this.nextPort = p + 1 >= COMMUNITY_PORT ? 4000 : p + 1; return p; }
+  /** A port from 4000 to 4077 that nothing listens on and that no other test has. `mine` collects it for `test`,
+   *  which gives it back at its end: a test can take minutes until it opens a port that it was given. */
+  async port(mine = []) {
+    for (let i = 0; i < COMMUNITY_PORT - 4000; i++) {
+      const p = this.nextPort; this.nextPort = p + 1 >= COMMUNITY_PORT ? 4000 : p + 1;
+      if (p === 4045 || this.given.has(p)) continue; // browsers and Next refuse 4045
+      this.given.add(p);
+      if (await isFree(p)) { mine.push(p); return p; }
+      this.given.delete(p);
+    }
+    throw new Error('no free port from 4000 to 4077');
+  }
+
+  /** Two `next dev` in one copy write over each other's `.next`: the idle ones of this copy end first. */
+  async alone(profile) {
+    if (!PROFILES[profile].dev) return;
+    const idle = this.servers.filter((x) => !x.busy && x.profile === profile);
+    this.servers = this.servers.filter((x) => !idle.includes(x));
+    await Promise.all(idle.map((x) => this.stop(x.child)));
+  }
 
   /** How long a test takes: as it did the last time on this machine, else a guess. */
   long(t) { return this.times[t.id] ?? (t.minutes ?? 1) * 40_000; }
@@ -386,7 +400,7 @@ class Run {
     const profile = PROFILES[name];
     const cwd = syncCopy(snap, name);
     const env = await this.values(profile.env, { siteKey: '' }, cwd);
-    const key = createHash('sha256').update(snap.code).update(JSON.stringify(env)).update(profile.dev ? 'dev' : 'build').digest('hex').slice(0, 16);
+    const key = createHash('sha256').update(snap.code).update(JSON.stringify([env, Object.entries(process.env).filter(([k]) => k.startsWith('NEXT_PUBLIC_')).sort()])).update(profile.dev ? 'dev' : 'build').digest('hex').slice(0, 16);
     const ready = () => { this.builds[name] = { cwd, env }; };
     const stamp = join(cwd, '.e2e-build');
     if (existsSync(stamp) && readFileSync(stamp, 'utf8') === key) { ready(); if (!profile.dev && !this.results.length) console.log(`build ${name}: the same code as last time, not built again`); return; }
@@ -417,17 +431,19 @@ class Run {
   }
 
   /** A server of this build that no test uses now: they share, one test at a time, so that a red one names
-   *  its own server's words. `giveBack` ends the loan. */
+   *  its own server's words. */
   async borrow(profile, pi) {
     const key = `${profile}${pi ? ' pi' : ''}`;
     // One that a test brought down is not lent again.
     this.servers = this.servers.filter((x) => x.busy || (x.child.exitCode === null && x.child.signalCode === null));
     let one = this.servers.find((x) => !x.busy && x.key === key);
     if (one) { one.busy = true; return one; }
-    one = { key, busy: true, child: { exitCode: null, signalCode: null } }; this.servers.push(one);
+    await this.alone(profile);
+    one = { key, profile, busy: true, child: { exitCode: null, signalCode: null } }; this.servers.push(one);
     const idle = this.servers.length > this.n + 2 && this.servers.find((x) => !x.busy);
     if (idle) { this.servers.splice(this.servers.indexOf(idle), 1); await this.stop(idle.child); }
-    try { one.child = await this.server(profile, await this.port(), pi ? {} : NO_KEY); } catch (e) { this.servers.splice(this.servers.indexOf(one), 1); throw e; }
+    const mine = [];
+    try { one.child = await this.server(profile, await this.port(mine), pi ? {} : NO_KEY); } catch (e) { this.servers.splice(this.servers.indexOf(one), 1); throw e; } finally { for (const p of mine) this.given.delete(p); }
     return one;
   }
 
@@ -435,11 +451,13 @@ class Run {
    *  this machine when it has them (a Mac: no virtual machine for one database), else a container. */
   async startPostgres() {
     const { default: pg } = await import('pg');
-    const at = (port) => async (db, sql) => { const c = new pg.Client({ connectionString: `postgres://postgres:test@localhost:${port}/${db}` }); c.on('error', () => {}); await c.connect(); try { await c.query(sql); } finally { await c.end(); } };
+    this.pgword = randomBytes(12).toString('hex'); // of this run only: other programs of this machine reach the port too
+    const at = (port) => async (db, sql) => { const c = new pg.Client({ connectionString: `postgres://postgres:${this.pgword}@localhost:${port}/${db}` }); c.on('error', () => {}); await c.connect(); try { await c.query(sql); } finally { await c.end(); } };
     if (PG_BIN) {
       const data = join(this.dir, 'pg'); const log = join(this.dir, 'pg.log'); const port = await this.port();
       const env = { ...process.env, LC_ALL: 'C' };
-      execFileSync(join(PG_BIN, 'initdb'), ['-D', data, '-U', 'postgres', '-A', 'trust', '-E', 'UTF8', '--no-sync'], { stdio: 'ignore', env });
+      const word = join(this.dir, 'pg.pw'); writeFileSync(word, this.pgword, { mode: 0o600 });
+      execFileSync(join(PG_BIN, 'initdb'), ['-D', data, '-U', 'postgres', '-A', 'scram-sha-256', `--pwfile=${word}`, '-E', 'UTF8', '--no-sync'], { stdio: 'ignore', env });
       this.start(join(PG_BIN, 'postgres'), ['-D', data, '-p', String(port), '-c', 'listen_addresses=localhost', '-c', 'unix_socket_directories=', '-c', 'fsync=off', '-c', 'shared_buffers=32MB'], { cwd: this.dir, env, log });
       const query = at(port);
       for (let i = 0; i < 100; i++) { try { await query('postgres', 'select 1'); return { port, query }; } catch { await sleep(200); } }
@@ -448,7 +466,7 @@ class Run {
     const box = `bmb-e2e-${this.id}`;
     this.lock.say(`box ${box}`);
     const docker = (...args) => { const r = spawnSync('docker', args, { encoding: 'utf8' }); if (r.status !== 0) throw new Error(`no Postgres: ${r.stderr.trim().split('\n')[0]}`); return r.stdout; };
-    docker('run', '--rm', '-d', '--name', box, '--memory', '512m', '--cpus', '1', '-e', 'POSTGRES_PASSWORD=test', '-p', '127.0.0.1::5432', 'postgres:17-alpine');
+    docker('run', '--rm', '-d', '--name', box, '--memory', '512m', '--cpus', '1', '-e', `POSTGRES_PASSWORD=${this.pgword}`, '-p', '127.0.0.1::5432', 'postgres:17-alpine');
     const port = Number(/:(\d+)\s*$/.exec(docker('port', box, '5432/tcp').trim())[1]);
     const query = at(port);
     // The image starts the server twice: the first one, for its set-up, answers no TCP.
@@ -462,21 +480,22 @@ class Run {
     const name = `t_${test.name.replace(/\W/g, '_')}_${randomBytes(2).toString('hex')}`.toLowerCase();
     await query('postgres', `create database ${name}`);
     await query(name, readFileSync(join(ROOT, 'scripts/community-schema.sql'), 'utf8'));
-    return `postgres://postgres:test@localhost:${port}/${name}`;
+    return `postgres://postgres:${this.pgword}@localhost:${port}/${name}`;
   }
 
   /** Runs one test to its end: `{ ok, ms, why, log }`. */
   async test(t) {
     const tmp = join(this.dir, `${this.results.length}${randomBytes(2).toString('hex')}`); mkdirSync(tmp);
     const log = join(WORK, 'logs', `${t.id.replace(' ', '-')}.log`); writeFileSync(log, '');
-    const t0 = Date.now(); let own = null; let why = ''; let back = false; let late = false; let lent = null;
+    const t0 = Date.now(); let own = null; let why = ''; let back = false; let late = false; let lent = null; const ports = [];
     try {
       const extra = { siteKey: this.siteKey }; const cwd = this.builds[t.profile].cwd;
       const db = t.db ? await this.database(t) : null;
       let port = null;
       if (!t.none) {
         if (t.db || t.server) {
-          port = t.feed ? COMMUNITY_PORT : await this.port();
+          await this.alone(t.profile);
+          port = t.feed ? COMMUNITY_PORT : await this.port(ports);
           own = await this.server(t.profile, port, { ...(asksPi(t) ? {} : NO_KEY), ...(await this.values(t.server ?? {}, extra, cwd)), ...(db ? { COMMUNITY_DB_URL: db } : {}) });
         } else {
           lent = await this.borrow(t.profile, asksPi(t)); port = lent.child.port;
@@ -492,7 +511,7 @@ class Run {
         ...(PG_BIN ? { PG_BIN } : {}),
         ...(await this.values(t.env ?? {}, extra, cwd)),
       };
-      for (const k of ['AUDIO_PORT', 'MEDIA_PORT', 'HOST_PORT', 'E2E_PORT', 'BUDDY_PORT']) { env[k] = String(await this.port()); if (k === 'E2E_PORT') await this.port(); }
+      for (const k of ['AUDIO_PORT', 'MEDIA_PORT', 'HOST_PORT', 'E2E_PORT', 'BUDDY_PORT']) { let p = await this.port(ports); if (k === 'E2E_PORT') for (let q; (q = await this.port(ports)) !== p + 1;) p = q; env[k] = String(p); } // a test takes the port after E2E_PORT too
       // The command of package.json itself, so its own flags count here too.
       const line = `exec ${t.command.replace(/^node /, `"${process.execPath}" `)} ${(t.args ?? '').replace('$APP_URL', url)}`;
       const [cmd, ...args] = [...this.wrap.map((x) => (x === '--test' && t.reads ? '--read' : x)), 'sh', '-c', line];
@@ -503,16 +522,17 @@ class Run {
       else if (!end) why = `over its limit of ${t.minutes ?? 6} minutes`;
       else if (end.code !== 0) why = lastWords(readFileSync(log, 'utf8')) || `exit ${end.code ?? end.sig}`;
       if (why && readFileSync(log, 'utf8').includes('no more processes or threads')) why += '  [no more processes or threads on this machine]';
+      const said = server ? readFileSync(server.log).subarray(from).toString() : '';
+      if (/PI 429/.test(said)) this.piRest = Date.now() + PI_REST_MS; // also when the test is green
       if (why && server) {
-        const said = readFileSync(server.log).subarray(from).toString();
         writeFileSync(log, `${readFileSync(log, 'utf8')}\n--- the app server, during this test ---\n${said}`);
         // Podcast Index had enough of this key for a moment, so the test saw an app with no data.
-        if (/PI 429/.test(said)) { why += '  [Podcast Index answered 429, too many requests]'; this.piRest = Date.now() + PI_REST_MS; if (asksPi(t) && (t.limited = (t.limited ?? 0) + 1) <= 2) late = true; }
+        if (/PI 429/.test(said)) { why += '  [Podcast Index answered 429, too many requests]'; if (asksPi(t) && (t.limited = (t.limited ?? 0) + 1) <= 2) late = true; }
         if (/Missing PODCAST_INDEX_KEY/.test(said)) why += `  [the server asked Podcast Index and had no key${asksPi(t) ? '' : ": if the test needs it, give it needs: ['pi'] in browser-tests-map.mjs"}]`;
       }
       await this.stop(child);
       for (const p of strays('\0none\0', tmp)) signal(p, 'SIGKILL');
-    } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); if (lent) lent.busy = false; }
+    } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); if (lent) lent.busy = false; for (const p of ports) this.given.delete(p); }
     this.running.delete(t);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
     return { ok: !why, back, late, ms: Date.now() - t0, why, log };
@@ -532,7 +552,7 @@ class Run {
       this.roomFor(null);
       const mb = freeMb(); this.peak = Math.max(this.peak, this.startMb - mb);
       let cap = n;
-      if (MAC) { const now = atOnce(machine()); if (now.n === 0) { this.stopped = now.why; continue; } if (now.n < this.most) cap = Math.min(n, now.n); } // Chad came back
+      if (MAC) { const now = atOnce(machine()); if (now.n === 0) { this.stopped = now.why; for (const t of this.running.keys()) t.putBack?.(); continue; } if (now.n < this.most) cap = Math.min(n, now.n); } // Chad came back
       if (busy.size) still = 0; else still ||= Date.now();
       // One start every 2 s: at its start a Chrome takes the most, and then its need is counted.
       const may = !yielded && (toBuild.length > 0 || queue.length > 0) && Date.now() - started >= 2000;
@@ -590,7 +610,7 @@ class Run {
         await this.lock.release(); await sleep(3000); waited += 3000; back += this.lock.waited + 3000;
         continue;
       }
-      mkdirSync(this.dir, { recursive: true }); this.pg = null; this.servers = []; this.piRest = 0;
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 }); this.pg = null; this.servers = [];
       try {
         this.startMb = freeMb();
         const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
@@ -656,6 +676,8 @@ export function plan(names, scripts, here = true) {
 const usage = () => { console.error('Usage: npm run e2e -- changed [--base <commit>] | all | only <name,name> | clean   [--list] [--at-once <n>]'); process.exit(2); };
 
 async function main(argv) {
+  // What this shell holds to send or to sign reaches no build, server or test: each gets the runner's own values.
+  for (const k of SENDING_ENV) delete process.env[k];
   const opt = (k) => { const i = argv.indexOf(k); if (i < 0) return null; const [, v] = argv.splice(i, 2); if (v === undefined) usage(); return v; };
   const flag = (k) => { const i = argv.indexOf(k); if (i >= 0) argv.splice(i, 1); return i >= 0; };
   const base = opt('--base') ?? 'origin/ui-batch'; const force = opt('--at-once'); const list = flag('--list');

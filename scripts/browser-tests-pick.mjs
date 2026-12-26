@@ -377,6 +377,8 @@ export function pick({ files, changes, history = new Map() }) {
   for (const { path, before, added, removed } of changes) {
     if (path === 'package.json') {
       const rest = (t) => { const p = JSON.parse(t); delete p.scripts; return JSON.stringify(p); };
+      const commands = (t) => (t === null ? {} : JSON.parse(t).scripts ?? {});
+      for (const n of names) if (commands(before)[`e2e:${n}`] !== commands(files.get(path))[`e2e:${n}`]) add(n, 'its command changed');
       if (before !== null && rest(before) === rest(files.get(path))) quiet.push(path);
       else area(AREAS.find((a) => a.name === 'the build and the packages'), path);
       continue;
@@ -431,7 +433,7 @@ export function pick({ files, changes, history = new Map() }) {
       layer = inFile(users); for (const u of layer) seen.add(u);
     }
     if (found) continue;
-    if (path.startsWith('scripts/') || path.startsWith('public/')) quiet.push(path); else unknown.push(path);
+    if (path.startsWith('scripts/')) quiet.push(path); else unknown.push(path);
   }
   if (unknown.length) for (const t of tests) add(t.name, `cannot tell what ${unknown[0]} touches`);
   return { picked, unknown, quiet, groups: [...groups], total: tests.length };
