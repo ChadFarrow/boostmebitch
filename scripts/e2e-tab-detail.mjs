@@ -63,7 +63,7 @@ const { page } = await launchChrome({
   name: 'tab-detail',
   args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
 });
-const { send, js, on } = page;
+const { send, js, on, tap } = page;
 const t = checker();
 const section = (s) => console.log(`\n${s}`);
 const pageErrors = [];
@@ -152,6 +152,10 @@ const detailState = () => js(`(() => {
 const showTitleOnScreen = (title) => `[...document.querySelectorAll('main h2, main h1')].some((h) => h.textContent.includes(${JSON.stringify(title)}) && h.getBoundingClientRect().width > 0)`;
 const rowButton = (side, title) => `[...document.querySelectorAll('[data-most-favorited="${side}"] li button')].find((b) => (b.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(title)}))`;
 
+const MENU = `[...document.querySelectorAll('header button')].find((b) => /^Sign in/.test(b.textContent))`;
+const REPORT = `[...document.querySelectorAll('[role="menu"] button, [role="menuitem"]')].find((b) => /Report a bug/.test(b.textContent))`;
+const WINDOW = `document.querySelector('[role="dialog"][aria-modal="true"]:not([data-fullscreen-player])')`;
+
 /**
  * Sections 1 and 2: open a row deep in a Top list, check the detail view, open
  * an episode, and come back with the browser's Back to the list at its place.
@@ -218,6 +222,30 @@ async function driveTop({ side, tab, listPath, detailPath, item, kind, episode }
   await wait(1200);
   const followY = await js('Math.round(scrollY)');
   t.ok(`scrolled to ${movedY}px, Home, Back: the list at ${movedY}px, not the old place (${followY}px)`, Math.abs(followY - movedY) <= 40, `expected ~${movedY}, got ${followY}`);
+  await js(`window.scrollTo(0, ${backY}); true`);
+  await wait(500);
+
+  // A window that closes on the list steps back in the history too (components/use-modal-history.ts).
+  // That is no arrival: the place still follows the reader after it.
+  await js(`${MENU}?.click(); true`);
+  await until(`!!${REPORT}`, 5000);
+  await js(`${REPORT}?.click(); true`);
+  t.ok('a window opens over the list', await until(`!!${WINDOW}`, 10000));
+  await wait(400);
+  await js(`${WINDOW}?.querySelector('button[aria-label="Close"]')?.click(); true`);
+  t.ok('...and closes', await until(`!${WINDOW}`, 5000));
+  await wait(600);
+  await js(`window.scrollTo(0, ${backY} - 250); true`);
+  await wait(500);
+  const readOn = await js('Math.round(scrollY)');
+  await tap(`document.querySelector('nav[aria-label="Main"] a[href="/"]')`);
+  await until(`location.pathname === '/'`, 15000);
+  await wait(800);
+  await js('history.back(); true');
+  await until(`location.pathname === ${JSON.stringify(listPath)} && document.querySelectorAll('[data-most-favorited="${side}"] li').length === ${N}`, 15000);
+  await wait(1200);
+  const readOnY = await js('Math.round(scrollY)');
+  t.ok(`...scrolled on to ${readOn}px, Home, Back: the list at ${readOn}px (${readOnY}px)`, Math.abs(readOnY - readOn) <= 40, `expected ~${readOn}, got ${readOnY}`);
   await js(`window.scrollTo(0, ${backY}); true`);
   await wait(500);
 
@@ -368,7 +396,49 @@ t.ok('the address of a detail route is a link too', await until(`location.pathna
 t.equal('...Podcasts lit', await lit(), 'Podcasts');
 
 // ---------------------------------------------------------------------------
-section('7. 1440px');
+section('7. The fullscreen player opened and closed on a list, then Back to that list');
+// ---------------------------------------------------------------------------
+// The player's close steps off its own history entry, as a window's does (`lib/list-place.ts`).
+{
+  await fresh();
+  const LIST = `location.pathname === '/music/most-favorited' && document.querySelectorAll('[data-most-favorited="music"] li').length === ${N}`;
+  const album = ALBUMS[12];
+  await go('/music/most-favorited');
+  await until(LIST, 20000);
+  await js(`${rowButton('music', album.title)}.scrollIntoView({ block: 'center' }); true`);
+  await wait(500);
+  const left = await js('Math.round(scrollY)');
+  await tap(rowButton('music', album.title));
+  await until(`location.pathname === '/music/view' && !!document.querySelector('li button[data-row-play]')`, 20000);
+  await tap(`document.querySelector('li button[data-row-play]')`);
+  const BAR = `document.querySelector('[aria-label^="Open fullscreen player"]')`;
+  t.ok('a track plays from the album', await until(`!!${BAR}`, 10000));
+  await js('history.back(); true');
+  await until(LIST, 15000);
+  await wait(1200);
+  await tap(BAR);
+  const CLOSE = `document.querySelector('[data-fullscreen-player] [aria-label="Close fullscreen player"]')`;
+  const OPEN = `!!${CLOSE} && getComputedStyle(${CLOSE}).visibility !== 'hidden'`;
+  t.ok('the player opens over the list', await until(OPEN, 8000));
+  await wait(600);
+  await tap(CLOSE);
+  t.ok('...and closes', await until(`!(${OPEN})`, 8000));
+  await wait(600);
+  await js(`window.scrollTo(0, ${left} - 250); true`);
+  await wait(500);
+  const readOn = await js('Math.round(scrollY)');
+  await tap(`document.querySelector('nav[aria-label="Main"] a[href="/"]')`);
+  await until(`location.pathname === '/'`, 15000);
+  await wait(800);
+  await js('history.back(); true');
+  await until(LIST, 15000);
+  await wait(1200);
+  const y = await js('Math.round(scrollY)');
+  t.ok(`scrolled on to ${readOn}px, Home, Back: the list at ${readOn}px (${y}px)`, readOn > 300 && Math.abs(y - readOn) <= 40, `expected ~${readOn}, got ${y}`);
+}
+
+// ---------------------------------------------------------------------------
+section('8. 1440px');
 // ---------------------------------------------------------------------------
 await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 t.ok('an album opens from Music › Top', await openFromTop('music', ALBUMS[1]));

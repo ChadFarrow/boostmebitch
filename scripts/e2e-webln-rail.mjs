@@ -183,7 +183,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 // --- helpers ------------------------------------------------------------------------
 const DIALOG = `document.querySelector('[role="dialog"]')`;
 const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
-const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send \\d+ sats?$/i.test(b.textContent.trim()))`;
+const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send [\\d,]+ sats?$/i.test(b.textContent.trim()))`;
 const BOOST_EPISODE = `document.querySelector('button[aria-label="Boost this episode"]')`;
 const RAILS = ['NWC', 'Spark', 'WebLN'];
 const railButton = (label) => `[...(${DIALOG}?.querySelectorAll('button[aria-pressed]') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;

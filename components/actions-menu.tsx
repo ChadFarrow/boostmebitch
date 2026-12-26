@@ -5,7 +5,7 @@ import { useAnchoredMenu } from './use-anchored-menu';
 
 /**
  * The `⋯` beside a page's primary buttons, and the menu of `.tile`s it opens.
- * The episode page and the show header use it; the fullscreen player's `⋯` is
+ * The episode page, the show header and Up Next's rows on a phone use it; the fullscreen player's `⋯` is
  * the model (Chad, 2026-12-05, on the episode page: "let's see what just a play
  * and boost button looks like, and then put queue, favorite, like, download
  * and everything else behind the 3 dots"). A TRIAL on ui-batch: docs/ui.md.
@@ -49,6 +49,7 @@ export function ActionsMenu({
   tiles,
   rows,
   className = '',
+  quiet = false,
 }: {
   /** The trigger's accessible name. */
   label: string;
@@ -63,6 +64,8 @@ export function ActionsMenu({
   rows?: (close: () => void) => ReactNode;
   /** Extra classes for the trigger (its place in the caller's grid). */
   className?: string;
+  /** No box of its own: `className` is the whole look, for a ⋯ among a list row's plain glyphs. */
+  quiet?: boolean;
 }) {
   // 256px is `w-64`, and 320px the panel's height with nine tiles and two
   // rows: below that much room it opens upward. Both are first guesses that
@@ -93,7 +96,7 @@ export function ActionsMenu({
         onClick={() => setOpen((v) => !v)}
         // The primaries' 44px height, a square-ish 48px wide, and the glyph at
         // the size the player's top-bar ⋯ uses from lg:.
-        className={`btn-ghost min-h-[44px] w-12 p-0 text-xl leading-none ${open ? 'border-bone bg-bone/5 text-bone' : ''} ${className}`}
+        className={quiet ? `${className} ${open ? 'bg-bone/10' : ''}` : `btn-ghost min-h-[44px] w-12 p-0 text-xl leading-none ${open ? 'border-bone bg-bone/5 text-bone' : ''} ${className}`}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={label}

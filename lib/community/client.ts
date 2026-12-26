@@ -21,6 +21,8 @@ export interface CommunitySigner {
 export interface SignOptions {
   timeoutMs?: number;
   signer?: CommunitySigner;
+  /** `?a=b`, sent and NOT signed: the server compares the address without it (`authUrl`). */
+  query?: string;
 }
 const DEFAULT_SIGN_TIMEOUT_MS = 90_000;
 
@@ -102,7 +104,7 @@ export async function signedFetch(
     getToken(url, method, (e) => nostr.signEvent(e), true, body as Record<string, unknown> | undefined),
     o,
   );
-  return fetch(url, {
+  return fetch(`${url}${o?.query ?? ''}`, {
     method,
     headers: {
       Authorization: token,
