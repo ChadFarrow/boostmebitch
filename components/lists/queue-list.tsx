@@ -43,7 +43,7 @@ export function QueueList() {
   if (!queue.length) return null;
 
   // Only while the queue is synced: else every row is on this device only.
-  const staysHere = (item: QueueItem) => { const p = syncPairOf(item); return state !== 'off' && (!p || status.here.has(pairKey(p))); };
+  const staysHere = (item: QueueItem) => { const p = syncPairOf(item); return state !== 'off' && (!p || status.unknown.has(pairKey(p))); };
   const playingAt = current ? queuePlace(queue, current.episode, current.podcast) : -1;
 
   return (
@@ -111,7 +111,7 @@ export function QueueList() {
                   <span className="w-9 h-9 sm:w-14 sm:h-14 border border-bone/20 flex-shrink-0" aria-hidden />
                   <span className="min-w-0 flex-1">
                     <span className="line-clamp-2 break-words leading-tight sm:font-display sm:text-base">{item.episode.title}</span>
-                    <span className="block text-xs sm:text-sm sm:mt-0.5" role="status">{loading ? 'Loading…' : 'Could not load.'}</span>
+                    <span className="block text-xs sm:text-sm sm:mt-0.5" role="status">{loading ? 'Loading…' : unresolved === 'not-found' ? 'Not found.' : 'Could not load.'}</span>
                     {item.podcast.title && <span className="block truncate text-xs sm:text-sm">{item.podcast.title}</span>}
                   </span>
                   {!loading && (

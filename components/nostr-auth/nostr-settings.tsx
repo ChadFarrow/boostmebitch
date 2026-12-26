@@ -55,7 +55,7 @@ export function nostrSettingsSummary(identity: NostrIdentity): string {
     ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => onOff(x.label.toLowerCase(), maySendToNostr(x.id, npub))),
     onOff('mutes', storage.nostrSync.on('mutes', npub)),
     onOff('settings', storage.nostrSync.on('settings', npub)),
-    ...(IS_ALPHA ? [onOff('my place', nowSyncState(npub) === 'on'), onOff('queue', queueSyncState(npub) !== 'off')] : []),
+    ...(IS_ALPHA ? [onOff('my place', nowSyncState(npub) === 'on'), onOff('queue', ['on', 'press'].includes(queueSyncState(npub)))] : []),
     ...(sparkAvailable() ? [onOff('wallet backup', storage.nostrSync.on('spark', npub))] : []),
   ].join(' · ');
 }

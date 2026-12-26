@@ -34,7 +34,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 
 **`resolvePublishRelays(identity)`** (`lib/nostr/relays.ts`) is the single source of truth for publish targets: `bmb:relays` override, else NIP-65 write relays **unioned with `DEFAULT_RELAYS`**, capped at 20. The union (not write-relays-*instead-of*) is deliberate — a user whose write relays are all dead/AUTH-gated was getting "published to 0/N relays" on a boost that paid. A manual override is used as-is.
 
-**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1) and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
+**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1), and the Up Next queue (32334, and 8334 later; "The queue on your other devices"), and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
 
 - **Never put it in `DEFAULT_RELAYS`.** Its policy (ReedBTC/onlyboosts, `relay/policy/policy.py`) refuses ordinary notes, reposts, clips, playlists and our zap receipts, and it would take a reply to a podcast note and keep it as a boost. Favorites (10333) do not go there either, until Reed has looked at the new format.
 - **It gets the note FIRST, and every other relay after it** (Chad, 2026-12-21: "can we send it to that relay first and then the others are sent after"; `sendBoostNote`, boost-relay.ts). "After" is: it took the note, refused it, could not be reached, or `BOOST_FIRST_WAIT_MS` (500 ms) went by. So it can delay the others and never stop them. Boost notes only: no other event has an order.
@@ -2599,8 +2599,8 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ REMOVE FROM NOSTR beside "App settings", offered while it is off | an empty kind 30078 `boostmebitch:settings` over the old copy; nothing when the relays hold none | yes | the button | "Not removed"; the old copy stays |
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
-| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 10334, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
-| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 10334, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
+| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
+| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 32334 `boostmebitch`, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
 
@@ -2767,8 +2767,14 @@ on "Nostr settings", per account and per device, **off until it is turned on**, 
 and the main site nothing shows, reads, writes or signs. The queue screen did not change: add, move up
 and down, delete, clear.
 
-**The format is not ours.** One private list per person, kind 10334, that every queue app of theirs reads
-and writes: PC20-Nostr `pc20-queue.md`. A change of the format or of its cycle is a PR there first.
+**The format is not ours alone:** PC20-Nostr `pc20-queue.md`. A change of the format or of its cycle is a
+PR there first.
+
+**One queue per app** (Reed's proposal on #523; Chad, 2026-12-25, 20:17: *"Yes"*). The list is kind 32334,
+addressable, and its `d` tag names the app that owns it: `boostmebitch` here, the same on every site of this
+app (**not per brand**, or the two sites would hold two queues). Only that app writes it. Kind 32334 with
+another `d` is another app's queue: every read, the subscription and the filter name the `d`
+(`isOwnQueue`), and one that comes in anyway is dropped.
 
 | File | What it holds |
 |---|---|
@@ -2794,6 +2800,7 @@ old queue can bring back finished episodes then, once, and Up Next says how many
 - **A newer list that only the subscription brought counts as read.** Without that, a cycle planned on the
   older one, and the signed result was thrown away each time (`mayPublish`): two signer requests every few
   seconds, without end (`e2e:queuesync`, `races`).
+- **REMOVE FROM NOSTR works also when the relays lost the newest list:** the closed one goes over `bmb:queue_mark`.
 - **What the queue holds is never cut.** `LISTEN_QUEUE_CAP` (50) refuses an add by hand. A join can be longer.
 - `bmb:listen_queue` on disk, not the store, is what a cycle joins with: another tab may have added a row
   that is on this device only (`rowsNow`). The switch reads its first log from there too.
@@ -2817,8 +2824,10 @@ nothing and changes no payment (`check:queuesync` refuses both by source).
 
 **When.** 3 seconds after a change (several go out as one list), at the start, when the app comes to the
 front, and when the relay subscription tells of a newer list. After a send it reads again at 5 and 34
-seconds, with no signer. One cycle at a time in all tabs (`navigator.locks`), 60 lists an hour at most, and one that
-was signed and thrown away counts.
+seconds, with no signer. One cycle at a time in all tabs (`navigator.locks`), 60 lists an hour at most in each tab, and one that
+was signed and thrown away counts. The timer is a plain `setTimeout`, an exception to "a new delayed publish
+uses `createScheduledPublish`": the change is on disk by npub and goes out at the next sign-in, so a
+sign-out loses nothing and need not ask "Still saving".
 
 **Which signer.** `testQueueSigner` runs at the press on the switch, as for the now-playing note, with an
 event of THIS kind: an "always" in a signer can be for one kind. A signer that answers by itself: `on`. One
@@ -2834,8 +2843,22 @@ list: each other device stops, keeps its queue and says why. **Sign-out and anot
 mark, the switch and the queue are all by npub, so nothing goes to the next person. A guest's queue goes
 under the account's own at sign-in while the switch is on; without it, only an empty account takes it.
 
-**Relays:** the person's publish relays, with nos.lol, relay.primal.net and relay.ditto.pub, which every queue
-app shares. Never relay.onlyboosts.social (boost notes only) and never a relay of coinos.io.
+**Relays:** the person's publish relays, with nos.lol, relay.primal.net and relay.ditto.pub. They are the same on each device, so the devices always
+meet on them. Never a relay of coinos.io.
+
+**relay.onlyboosts.social is one of them too, for kinds 32334 and 8334 only** (Chad, 2026-12-25, 20:19, to
+"Do you want to let the queue use Reed's relay?": *"Yes"*). Its policy refuses a kind that it does not know,
+until Reed allows it, and on a read it only answers "none".
+
+**A relay that does not take the kind is as if it were not in the set** (the spec, "A relay that refuses"):
+else its "none" makes an empty queue look proven, it is "behind" at each read and gets the same list again,
+and no change is ever final. `relayWord` keeps each relay's last word in `bmb:queue_relays`: any `OK false`
+is a no, `error:` and `rate-limited:` only the second time in a row, and no answer at all says nothing. **Its
+"none", its silence and its "no" do not count, an event that it holds does** (`gather`), and a read waits 1 s
+at most for it. It is offered each NEW list once, and its first yes brings it back. One that says yes and
+does not hold the list after a second send refuses too (`keepsNothing`). When all of them refuse, the next
+start of the app forgets it (`forgetNoes`). Reed's relay starts as
+one that refuses. The listener sees no error while another relay takes the list.
 
 **Not built yet:** add notes from another app (kind 8334). `plan` takes them already, and the `taken` tags
 of the list are kept and carried.

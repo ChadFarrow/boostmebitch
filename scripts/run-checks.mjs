@@ -11,7 +11,7 @@
 // Gating on it would make this command red on every run, which teaches people
 // to stop reading it. `check:playlistconformance` (the kind 32333 vectors) is
 // reported the same way: its suite is on an open spec branch. So is `check:queuevectors`
-// (the kind 10334 queue, PC20-Nostr#55).
+// (the kind 32334 queue, PC20-Nostr#55).
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';

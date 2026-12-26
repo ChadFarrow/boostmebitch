@@ -12,7 +12,7 @@
 // becomes a line of the log, and how a list becomes the rows again.
 // The wiring (relays, the signer, the store) is `npm run e2e:queuesync`.
 import { readFileSync } from 'node:fs';
-import { addedTo, entriesOf, firstLog, joinRows, logChange, mayPublish, newest, pairKey, plan, readLog, settle, wholeLog } from '../lib/queue-sync.ts';
+import { addedTo, entriesOf, firstLog, gather, isOwnQueue, joinRows, logChange, mayPublish, newest, pairKey, plan, readLog, relayWord, settle, wholeLog } from '../lib/queue-sync.ts';
 import { explainImportFree, importFreeProblems } from './import-free.mjs';
 
 let failures = 0;
@@ -78,7 +78,8 @@ console.log('\n1. The first join');
 }
 {
   const r = relay(); const phone = on(device()); sync(phone, r);
-  eq('an empty queue is sent too: another app looks for the event', [r.event?.kind, r.plaintext], [10334, '']);
+  eq('an empty queue is sent too: another app looks for the event', [r.event?.kind, r.plaintext], [32334, '']);
+  eq('its address is this app\'s own queue', r.event?.tags[0], ['d', 'boostmebitch']);
   const mac = on(device('a')); clock += 5; sync(mac, r); clock += 5; sync(phone, r);
   eq('...and what the other device has comes', phone.rows, ['a']);
 }
@@ -183,6 +184,30 @@ eq('a good one comes back whole', readLog(JSON.parse(JSON.stringify(step([], ['a
   eq('...and one that it names is not doubled', wholeLog(all, ['b', 'a'].map(pair), { now: clock, newId }).length, 2); }
 
 console.log('\n9. By source');
+{
+  const me = 'a'.repeat(64); const e = (o) => ({ kind: 32334, pubkey: me, tags: [['d', 'boostmebitch']], ...o });
+  eq('its own queue goes by kind, author and d', [e({}), e({ kind: 10334 }), e({ pubkey: 'b' }), e({ tags: [['d', 'onlyboosts-radio']] }), e({ tags: [] })].map((x) => isOwnQueue(x, me)), [true, false, false, false, false]);
+}
+{
+  const words = (...whys) => whys.reduce((w, why) => relayWord(w, why), undefined);
+  eq('a no of a relay is a no, whatever its words', ['blocked: kind 32334 is not taken here', 'restricted: x', 'auth-required: x', 'kinds not supported', ''].map((w) => words(w)), ['no', 'no', 'no', 'no', 'no']);
+  eq('"not now" is a no the second time in a row', [words('error: x'), words('error: x', 'rate-limited: x'), words('error: x', null, 'error: x')], ['once', 'no', 'once']);
+  eq('no answer, and "I have it", say nothing', [words('publish timed out'), words('relay connection closed'), words('connection timed out'), words('replaced: have newer event'), words('blocked: x', 'publish timed out'), words(null, 'duplicate: x')], [undefined, undefined, undefined, undefined, 'no', 'yes']);
+  eq('a yes brings it back', words('blocked: x', null), 'yes');
+  const q = { pubkey: 'a'.repeat(64), d: 'boostmebitch' };
+  const e = (id, created_at) => ({ id, created_at, kind: 32334, pubkey: q.pubkey, tags: [['d', q.d]] });
+  const say = (relay, events, refuses = false) => ({ relay, events, done: true, refuses });
+  eq('one that refuses is never behind, and what it holds counts', [gather({ ...q, answers: [say('a', [e('1', 2)]), say('no', [], true)] }).resendTo, gather({ ...q, answers: [say('a', [e('1', 2)]), say('no', [e('2', 3)], true)] })], [[], { event: e('2', 3), trusted: true, resendTo: ['a'] }]);
+  eq('its "none" proves no empty queue', [gather({ ...q, answers: [say('no', [], true)] }).trusted, gather({ ...q, answers: [say('a', []), say('no', [], true)] }).trusted], [false, true]);
+}
+{
+  const pubkey = 'a'.repeat(64); const x = { feedGuid: 'f', itemGuid: 'x' };
+  const tag = ['i', 'podcast:item:guid:x', '', 'podcast:guid:f'];
+  const P = { id: 'b'.repeat(64), sig: '', content: 'x', kind: 32334, pubkey, created_at: 1000, tags: [['d', 'boostmebitch']] };
+  const log = [{ id: '1', op: 'remove', item: x, at: 900, sent: [{ id: P.id, created_at: 1000, okAt: 1000 }] }];
+  const r = plan({ now: 1005, pubkey, mark: P, log, read: { event: P, plaintext: JSON.stringify([tag]) } });
+  eq('a removal that is in the event just read does not remove again what came back in it', [r.status, r.queue.length, r.log.length], ['idle', 1, 1]);
+}
 const src = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 const run = src('lib/queue-sync-run.ts');
 const event = src('lib/nostr/queue-list.ts');
@@ -192,7 +217,8 @@ eq('...and no change is logged', /if \(!IS_ALPHA/.test(fn(src('lib/queue-log.ts'
 eq('outside alpha no switch reads as on', /if \(!IS_ALPHA\) return 'off';/.test(event), true);
 eq('it starts, stops and changes no sound', /setPlaying|togglePlay|\.play\(|isPlaying: true|current:|requestSeek/.test(run), false);
 eq('...and never touches the payment code', /v4v/.test(run + event), false);
-eq('never on the relays that are for boosts only', /NEVER = .*onlyboosts.*coinos/.test(event) && /filter\(\(r\) => !NEVER\.test/.test(event) && !/wss:\/\/[^'"]*(onlyboosts|coinos)/.test(event), true);
+eq('never on a relay of coinos.io', /NEVER = .*coinos/.test(event) && /filter\(\(r\) => !NEVER\.test/.test(event) && !/wss:\/\/[^'"]*coinos/.test(event), true);
+eq('the boost relay is named by this list only, and no other list of ours', ['favorites', 'mutes', 'settings-backup', 'wallet-backup', 'now-playing', 'follows', 'profile', 'playlists'].filter((f) => /BOOST_NOTE_RELAY|onlyboosts\.social/.test(src(`lib/nostr/${f}.ts`))), []);
 eq('two pairs match in any letter case of the show', pairKey({ feedGuid: 'AB', itemGuid: 'A' }), 'ab\nA');
 const problems = importFreeProblems('lib/queue-sync.ts');
 if (problems.length) { failures += 1; console.error(explainImportFree('lib/queue-sync.ts', problems)); } else console.log('  ok    lib/queue-sync.ts imports nothing');

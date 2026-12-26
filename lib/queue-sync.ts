@@ -1,6 +1,7 @@
 // "Sync my queue" (alpha only): the rules of the shared Up Next queue, PC20-Nostr
-// `pc20-queue.md`. One private list per person, kind 10334, that every device of theirs
-// reads and writes; an add note, kind 8334, will ask it to add one episode (not read yet).
+// `pc20-queue.md`. One private list per person and app, kind 32334 with the app's name as its
+// `d` tag, that every device of theirs reads and writes; an add note, kind 8334, will ask it to
+// add one episode (not read yet).
 //
 // `plan`, `mayPublish` and `settle` are the spec's own cycle, and `check:queuevectors` runs its
 // 52 vectors against THIS file. A change of what they do is a PR in PC20-Nostr first.
@@ -10,7 +11,10 @@
 // Pure and import-free: no relay, no signer, no clock, no storage. The wiring is
 // lib/queue-sync-run.ts, the event and the signer lib/nostr/queue-list.ts.
 
-export const LIST_KIND = 10334;
+export const LIST_KIND = 32334;
+/** Whose queue: this app's, the same on every site of it. NOT per brand (CLAUDE.md, "Names"):
+ *  another value is another queue. Only the app that `d` names may write one. */
+export const LIST_D = 'boostmebitch';
 export const NOTE_KIND = 8334;
 
 const SHOW = 'podcast:guid:';
@@ -144,6 +148,9 @@ function parseList(plaintext: string | null): List | null {
 
 /** Item entries, a pair that is there twice counted once. */
 const itemCount = (list: Pick<List, 'entries'>) => new Set(list.entries.flatMap((e) => e.key ?? [])).size;
+/** This app's queue of `pubkey`. Another `d` is another app's: never read into this one. */
+export const isOwnQueue = (e: Pick<ListEvent, 'kind' | 'pubkey' | 'tags'>, pubkey: string, d = LIST_D) =>
+  e.kind === LIST_KIND && e.pubkey === pubkey && e.tags.find((t) => t[0] === 'd')?.[1] === d;
 const isClosed = (event: ListEvent) => event.tags.some((t) => t[0] === 'deleted' && t[1] === '1');
 
 // --- which event is newer ----------------------------------------------------
@@ -154,9 +161,41 @@ export function newer(a: ListEvent, b: ListEvent): boolean {
   return a.id < b.id;
 }
 
-/** The queue among the events every relay returned, in any order. Null for none. */
-export function newest<E extends ListEvent>(events: readonly E[]): E | null {
-  return events.reduce<E | null>((best, e) => (!best || newer(e, best) ? e : best), null);
+/** The newest of these events, in any order. With `queue`: of that one only. Null for none. */
+export function newest<E extends ListEvent>(events: readonly E[], queue?: { pubkey: string; d: string }): E | null {
+  return events.filter((e) => !queue || isOwnQueue(e, queue.pubkey, queue.d))
+    .reduce<E | null>((best, e) => (!best || newer(e, best) ? e : best), null);
+}
+
+// --- what the relays say ------------------------------------------------------
+
+/** A relay's last word on this kind: it took an event, it did not, or it said "not now" once. */
+export type RelayWord = 'yes' | 'no' | 'once';
+
+/** That word after one more event. `why`: null when it took it, else what came back. */
+export function relayWord(before: RelayWord | undefined, why: string | null): RelayWord | undefined {
+  if (why === null) return 'yes';
+  // Not the relay's words but nostr-tools': no answer came. And "it has this one, or a newer one".
+  if (/^\s*(publish timed out|connection |relay connection|websocket|tried to send|duplicate url|duplicate:|replaced:)/i.test(why)) return before;
+  if (/^\s*(rate-limited|error):/i.test(why)) return before === 'no' || before === 'once' ? 'no' : 'once';
+  return 'no';
+}
+
+/**
+ * Step 1, from what each relay said. A relay that refuses the kind is not in the set: its
+ * "nothing" is no answer, and it is never behind. An event that it returns is still an event.
+ */
+export function gather<E extends ListEvent>({ answers, pubkey, d }: {
+  answers: readonly { relay: string; events: readonly E[]; done: boolean; refuses: boolean }[]; pubkey: string; d: string;
+}): { event: E | null; trusted: boolean; resendTo: string[] } {
+  const queue = { pubkey, d };
+  const event = newest(answers.flatMap((a) => a.events), queue);
+  const set = answers.filter((a) => !a.refuses);
+  return {
+    event,
+    trusted: event !== null || (set.length > 0 && set.every((a) => a.done)),
+    resendTo: event ? set.filter((a) => a.done && newest(a.events, queue)?.id !== event.id).map((a) => a.relay) : [],
+  };
 }
 
 /**
@@ -238,9 +277,10 @@ function apply(entries: Slot[], change: Pick<Change, 'op' | 'item' | 'after'> & 
 
 /**
  * The log and the notes, applied to what was read. The log keeps its own order; each note
- * goes in before the first change made at or after the note's time.
+ * goes in before the first change made at or after the note's time. The changes in `applied`
+ * keep their place in that order and do nothing.
  */
-function replay(list: List, log: readonly Change[], notes: readonly Add[]): List & { did: Did } {
+function replay(list: List, log: readonly Change[], applied: ReadonlySet<Change>, notes: readonly Add[]): List & { did: Did } {
   const entries = [...list.entries];
   const taken = [...list.taken];
   const did: Did = new Map();
@@ -252,7 +292,7 @@ function replay(list: List, log: readonly Change[], notes: readonly Add[]): List
       const id = n.id.slice(0, 16);
       taken.push({ tag: ['taken', id, String(n.created_at)], id, at: n.created_at });
     }
-    if (i < log.length) did.set(log[i], apply(entries, log[i]));
+    if (i < log.length) did.set(log[i], applied.has(log[i]) ? false : apply(entries, log[i]));
   }
   return { entries, taken, did };
 }
@@ -261,12 +301,12 @@ const inDate = (now: number) => (t: Taken) => now - t.at < TAKEN_LIFE;
 const toTags = (list: List, now: number) => [...list.entries.map((e) => e.tag), ...list.taken.filter(inDate(now)).map((t) => t.tag)];
 
 /** Splits the notes into those this list takes now and those that wait for room. */
-function admit(list: List, log: readonly Change[], notes: readonly Add[], now: number) {
+function admit(list: List, log: readonly Change[], applied: ReadonlySet<Change>, notes: readonly Add[], now: number) {
   const takes: Add[] = [];
   const waiting: string[] = [];
-  let base = replay(list, log, takes);
+  let base = replay(list, log, applied, takes);
   for (const n of notes) {
-    const next = replay(list, log, [...takes, n]);
+    const next = replay(list, log, applied, [...takes, n]);
     const grows = next.entries.length > base.entries.length;
     const room = !(grows && itemCount(base) >= FULL)
       && [...takes, n].every((t) => next.did.get(t) !== null)
@@ -296,9 +336,9 @@ function isFinal(change: Change, { event, behind = false }: QueueRead, now: numb
 
 function outerTags(event: ListEvent | null, closed: boolean): string[][] {
   const chain = event ? [event.id.slice(0, 8), ...(event.tags.find((t) => t[0] === 'previous')?.slice(1) ?? [])] : [];
-  const head = [['alt', LIST_ALT], ...(chain.length ? [['previous', ...chain.slice(0, CHAIN)]] : [])];
+  const head = [['d', LIST_D], ['alt', LIST_ALT], ...(chain.length ? [['previous', ...chain.slice(0, CHAIN)]] : [])];
   if (closed) return [...head, ['deleted', '1']];
-  const ours = new Set(['alt', 'previous', 'deleted']);
+  const ours = new Set(['d', 'alt', 'previous', 'deleted']);
   return [...head, ...(event?.tags.filter((t) => !ours.has(t[0])) ?? [])];
 }
 
@@ -342,10 +382,12 @@ export function plan<E extends ListEvent>({ now, pubkey, read, mark = null, stal
   // 4. Drop what is final.
   const pending = turn === 'off' ? [] : log.filter((c) => !isFinal(c, read, now));
 
-  // 5. Replay the log and the notes.
+  // 5. Replay the log and the notes, but no change that is in this event already: a second
+  // time it could undo what came after it.
+  const applied = new Set(pending.filter((c) => c.sent?.some((p) => p.id === event?.id)));
   const { result, takes, waiting } = turn === 'off'
     ? { result: { entries: [] as Slot[], taken: list.taken, did: new Map() as Did }, takes: [] as Add[], waiting: [] as string[] }
-    : admit(list, pending, candidates({ notes, list, pubkey, now }), now);
+    : admit(list, pending, applied, candidates({ notes, list, pubkey, now }), now);
   const kept = pending.filter((c) => c.sent?.length || result.did.get(c) !== false);
 
   const seen = new Set<string>();

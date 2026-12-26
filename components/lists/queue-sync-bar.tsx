@@ -10,7 +10,7 @@ import { useApp } from '@/lib/store';
 const episodes = (n: number) => `${n} episode${n === 1 ? '' : 's'}`;
 
 /** One line, or null when there is nothing to say. A failure never sounds like a lost queue. */
-export function queueSyncLine(state: QueueSyncState, { busy, why }: QueueSyncStatus, waiting: number): string | null {
+export function queueSyncLine(state: QueueSyncState, { busy, why, fresh }: QueueSyncStatus, waiting: number): string | null {
   if (state === 'off') return null;
   if (busy && state !== 'on') return 'Syncing… If your signer asks, approve it.';
   // By itself it tries again and again: what is wrong stays on screen meanwhile.
@@ -23,9 +23,10 @@ export function queueSyncLine(state: QueueSyncState, { busy, why }: QueueSyncSta
     case 'signer': return `Your signer did not answer, or said no.${waits}`;
     case 'unopened': return 'The list on Nostr could not be read. Your queue stays as it is.';
     case 'ahead': return `The list on Nostr has a date in the future: check the clocks of your devices.${waits}`;
-    case 'too-big': return `Your queue is too long to send.${waits}`;
+    case 'too-big': return `Your queue is too long to send. Delete some episodes.${waits}`;
     default: break;
   }
+  if (fresh && !waiting) return 'Done: up to date with your other devices.';
   if (state === 'on') return waiting ? 'Your changes go out in a moment.' : 'Up to date with your other devices.';
   return waiting ? `${waiting === 1 ? '1 change is' : `${waiting} changes are`} not sent yet.` : 'Press to get what your other devices changed.';
 }

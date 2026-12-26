@@ -1,4 +1,4 @@
-// Run the PC20-Nostr kind 10334 queue vectors against this app's reader and writer.
+// Run the PC20-Nostr kind 32334 queue vectors against this app's reader and writer.
 //
 //   npm run check:queuevectors
 //
@@ -8,10 +8,11 @@
 //
 // REPORTED, never gating (scripts/run-checks.mjs), and it exits 2 when the suite is absent.
 //
-// MEASURED AGAINST PC20-Nostr@8523c8a (the draft PC20-Nostr#55, 2026-12-25, 52 vectors): 50
-// pass and 2 are skipped, 46 and 47, which are for an app that only SENDS add notes. A red
-// against a later revision is the spec moving (a PR there, then a commit here); a red
-// against this one is a regression.
+// MEASURED AGAINST PC20-Nostr@10db8ee (the draft PC20-Nostr#55, 2026-12-25, 65 vectors): 53
+// pass and 3 are skipped, 46, 47 and 54, which are for an app that only SENDS add notes.
+// RED, not built yet: 55 to 59, 64 and 65 (add notes, kind 8334, which this app does not read)
+// and 61 and 62 (what plays is first, #1064). Any other red against this revision is a
+// regression; a red against a later one is the spec moving (a PR there, then a commit here).
 
 import { existsSync } from 'node:fs';
 import path from 'node:path';

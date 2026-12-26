@@ -24,7 +24,8 @@ const OTHER = show(2, 'podcast', 'E2E Other Show');
 const PRIVATE = show(3, 'podcast', 'E2E Private Show');
 const ROWS = new Map([...Array(80).keys()].map((k) => [k, item(k < 70 ? SHOW : OTHER, k)]));
 const SECRET = item(PRIVATE, 90);
-const LIST = 10334;
+const LIST = 32334;
+const D = ['d', 'boostmebitch'];
 const row = (e, s = [SHOW, OTHER, PRIVATE].find((x) => x.id === e.feedId)) => ({ episode: e, podcast: s });
 const rows = (...ks) => ks.map((k) => row(ROWS.get(k)));
 const seq = (n, from = 0) => [...Array(n).keys()].map((k) => k + from);
@@ -43,18 +44,23 @@ async function world(section) {
     reqDelay: (fs) => { if (fs.some((f) => f.kinds?.includes(LIST))) reads += 1; return relayDown && !fs.some((f) => f.kinds?.includes(24133)) ? Infinity : 0; },
   });
   const RELAY = `ws://127.0.0.1:${await relay.ready}`;
-  const held = (p) => [...relay.events.values()].find((e) => e.kind === LIST && e.pubkey === p.pk);
+  // Reed's relay, by name only: a second one on this machine. `reed.takes`: he allowed the kind.
+  const reed = { takes: false, tried: [], why: 'blocked: not a boost' };
+  const boosts = createRelay({ port: 0, log: null, refuse: (e) => { reed.tried.push(e.kind); return reed.takes ? null : reed.why; } });
+  const REED = `ws://127.0.0.1:${await boosts.ready}`;
+  const held = (p) => [...relay.events.values()].find((e) => e.kind === LIST && e.pubkey === p.pk && e.tags.some((x) => x[0] === 'd' && x[1] === D[1]));
   const tagsOf = (p, e = held(p)) => { try { return JSON.parse(nip44.v2.decrypt(e.content, own(p))); } catch { return []; } };
   /** The items of the list on the relay, by number. */
   const list = (p) => tagsOf(p).filter((x) => x[0] === 'i').map((x) => Number(x[1].split('-').at(-1)));
-  const store = (e) => { for (const [id, o] of relay.events) if (o.kind === LIST && o.pubkey === e.pubkey) relay.events.delete(id); relay.events.set(e.id, e); return e; };
+  const store = (e) => { for (const [id, o] of relay.events) if (o.kind === LIST && o.pubkey === e.pubkey && same(o.tags.find((x) => x[0] === 'd'), e.tags.find((x) => x[0] === 'd'))) relay.events.delete(id); relay.events.set(e.id, e); return e; };
   /** What another app of `p` sent, on top of what the relay holds. */
-  const plant = (p, tags, at = now(), outer = [['alt', 'PC 2.0 Up Next queue (private)'], ...(held(p) ? [['previous', held(p).id.slice(0, 8), ...(held(p).tags.find((x) => x[0] === 'previous')?.slice(1, 10) ?? [])]] : [])]) =>
+  const plant = (p, tags, at = now(), outer = [D, ['alt', 'PC 2.0 Up Next queue (private)'], ...(held(p) ? [['previous', held(p).id.slice(0, 8), ...(held(p).tags.find((x) => x[0] === 'previous')?.slice(1, 10) ?? [])]] : [])]) =>
     store(finalizeEvent({ kind: LIST, created_at: at, tags: outer, content: typeof tags === 'string' ? tags : nip44.v2.encrypt(JSON.stringify(tags), own(p)) }, p.sk));
 
   async function device(name, width) {
-    const state = { feedDown: false, unknown: new Set() };
+    const state = { feedDown: false, unknown: new Set(), asked: {} };
     const answer = (path, q) => {
+      state.asked[path] = (state.asked[path] ?? 0) + 1;
       const all = [SHOW, OTHER];
       const of = all.find((s) => q.includes(s.podcastGuid) || q.includes(String(s.id)));
       if (path === '/api/by-guid') return of && !state.unknown.has(of.id) ? { podcast: of } : null;
@@ -68,8 +74,9 @@ async function world(section) {
       window.__played = 0; window.__off = sessionStorage.getItem('e2e:off') === '1'; window.__sockets = [];
       { const { play } = HTMLMediaElement.prototype; HTMLMediaElement.prototype.play = function () { window.__played += 1; return play.call(this); }; }
       // No network, as a phone in a tunnel: the sockets close and none opens.
-      { const Real = window.WebSocket;
-        window.WebSocket = class extends Real { constructor(u, p) { super(window.__off ? 'ws://127.0.0.1:9/' : u, p); window.__sockets.push(this); } };
+      // 'e2e:names': the app uses its own list of relays, and each name is one on this machine.
+      { const Real = window.WebSocket; const named = (u) => { const m = localStorage.getItem('e2e:names'); return !m || !/^wss:/.test(u) ? u : /relay\\.onlyboosts\\.social/.test(u) ? m : '${RELAY}'; };
+        window.WebSocket = class extends Real { constructor(u, p) { super(window.__off ? 'ws://127.0.0.1:9/' : named(u), p); window.__sockets.push(this); } };
         Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => !window.__off }); }` });
     const { js, until, tap, setup, open } = d;
     const press = async (el) => { await js(`${el}?.scrollIntoView({ block: 'center' }); 1`); await tap(el); };
@@ -78,7 +85,7 @@ async function world(section) {
       state,
       /** `queue`: what is on the device already. `on`: the switch was on before. */
       async setup(p, { queue = [], on = false, extra = {}, ...o } = {}) {
-        state.feedDown = false; state.unknown.clear();
+        state.feedDown = false; state.unknown.clear(); state.asked = {};
         return setup(p, { ...o, extra: { ...(queue.length ? { [`bmb:listen_queue:${p.npub}`]: JSON.stringify(queue) } : {}), ...(on ? { [`bmb:queue_sync:${p.npub}`]: o.kind ?? 'bunker' } : {}), ...extra } });
       },
       async listen() { await open('/listen'); return until(`!!document.querySelector('[data-queue-sync-bar]') || /Up Next/i.test(document.body.innerText)`, 20000); },
@@ -145,7 +152,7 @@ async function world(section) {
       t.ok('the list goes out, in the order of the phone', await holds(me, [1, 2, 3]), await phone.said());
       await phone.shot('switch-on');
       const e = held(me);
-      t.equal('the open part names nothing', [e.kind, e.tags], [10334, [['alt', 'PC 2.0 Up Next queue (private)']]]);
+      t.equal('the open part names nothing', [e.kind, e.tags], [LIST, [D, ['alt', 'PC 2.0 Up Next queue (private)']]]);
       t.equal('the private part holds pairs of guids only', tagsOf(me), [1, 2, 3].map(entry));
       const tested = phone.s.calls.length;
       t.equal('the test is six requests, the first list two', tested, 8);
@@ -165,6 +172,7 @@ async function world(section) {
     async joined() {
       console.log('\njoined: the app says how many a device brought');
       const me = person(); plant(me, [1, 2].map(entry), now() - 50);
+      const theirs = store(finalizeEvent({ kind: LIST, created_at: now(), tags: [['d', 'onlyboosts-radio']], content: nip44.v2.encrypt(JSON.stringify([entry(50)]), own(me)) }, me.sk));
       await mac.setup(me, { queue: rows(2, 7, 8) }); await mac.listen(); await mac.turnOn();
       await holds(me, [1, 2, 7, 8]);
       await mac.js(`document.querySelector('[data-menu-screen="posting"]') && document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`);
@@ -173,6 +181,7 @@ async function world(section) {
       await mac.shot('queue-joined');
       await mac.press(`document.querySelector('[data-queue-joined] button')`);
       t.equal('OK takes the line away', await said(), '');
+      t.equal('the queue of another app stays as it is, and is not read into this one', [relay.events.has(theirs.id), list(me)], [true, [1, 2, 7, 8]]);
     },
     async change() {
       console.log('\nchange: add on the phone, move and delete on the computer');
@@ -241,6 +250,9 @@ async function world(section) {
       t.equal('"none" is not believed either', await phone.queue(), [2, 3]);
       t.ok('after a minute of it, the same signed list goes back', await till(() => held(me)?.id === mine.id, 85000), JSON.stringify(held(me)));
       t.equal('...with no request to the signer', phone.s.calls, []);
+      await phone.settings(); await phone.flip(); await till(async () => (await phone.sw()) === null); plant(me, [1, 2].map(entry), now() - 5000);
+      await phone.press(`document.querySelector('[data-queue-remove] button')`);
+      t.ok('REMOVE FROM NOSTR also goes over an old list, when the newest is lost', await till(() => held(me)?.tags.some((x) => x[0] === 'deleted'), 20000), JSON.stringify(held(me)?.tags));
     },
     async back() {
       console.log('\nback: what was played or deleted does not come back');
@@ -322,6 +334,7 @@ async function world(section) {
       await mac.setup(me); await mac.listen(); await mac.turnOn(); await mac.listen();
       t.ok('the computer gets all 60', await shows(mac, all, 20000), String((await mac.queue()).length));
       t.ok('...and loads them', await till(async () => !(await mac.js(`!!document.querySelector('[data-queue-unloaded]')`)), 20000));
+      t.ok('...with one question and one read for the show, not one for each row', mac.state.asked['/api/by-guid'] <= 3 && mac.state.asked['/api/feed'] <= 3 && !mac.state.asked['/api/episode-by-guid'], JSON.stringify(mac.state.asked));
       await mac.add(71);
       t.equal('only a new add is refused', [(await mac.disk()).length, (await mac.disk()).includes(71)], [60, false]);
       await mac.del(0); await phone.listen();
@@ -476,13 +489,42 @@ async function world(section) {
 
       me = await alone(); const old = held(me);
       // It comes in by the subscription only: the relay that brought it holds it no more.
-      const newer = finalizeEvent({ kind: LIST, created_at: now() + 1, tags: [['alt', 'PC 2.0 Up Next queue (private)'], ['previous', old.id.slice(0, 8)]], content: nip44.v2.encrypt(JSON.stringify([1, 2, 3].map(entry)), own(me)) }, me.sk);
+      const newer = finalizeEvent({ kind: LIST, created_at: now() + 1, tags: [D, ['alt', 'PC 2.0 Up Next queue (private)'], ['previous', old.id.slice(0, 8)]], content: nip44.v2.encrypt(JSON.stringify([1, 2, 3].map(entry)), own(me)) }, me.sk);
       const ws = new WebSocket(RELAY); await new Promise((r) => { ws.onopen = r; });
       phone.s.calls.length = 0; ws.send(JSON.stringify(['EVENT', newer])); await till(() => relay.events.has(newer.id)); relay.events.delete(newer.id); relay.events.set(old.id, old); ws.close();
       await wait(1500); await phone.del(1);
       t.ok('a change goes on top of the newest list, also when no read shows it', await holds(me, [2, 3], 20000), await phone.said());
       await wait(6000);
       t.ok('...with few requests to the signer', phone.s.kinds.length <= 2 && phone.s.calls.length <= 5, String(phone.s.calls));
+    },
+    async reed() {
+      console.log('\nreed: relay.onlyboosts.social refuses the queue, is gone, and takes it');
+      const names = (to = REED) => ({ 'bmb:relays': '', 'e2e:names': to });
+      let me = person(); await phone.setup(me, { queue: rows(1, 2, 3), extra: names('ws://127.0.0.1:9') });
+      await phone.listen(); await phone.turnOn(); await phone.listen();
+      t.ok('it is gone: a first list goes out all the same', await holds(me, [1, 2, 3]) && await till(async () => /Up to date/.test(await phone.bar() ?? '')), await phone.said());
+      me = person(); await phone.setup(me, { queue: rows(1, 2, 3), extra: names() });
+      await phone.listen(); await phone.turnOn(); await holds(me, [1, 2, 3]); await phone.listen();
+      t.ok('it refuses: the app says up to date', await till(async () => /Up to date/.test(await phone.bar() ?? '')), await phone.said());
+      await phone.del(1); await holds(me, [2, 3]); await phone.del(2); await holds(me, [3]);
+      t.ok('...each change is closed after its 30 seconds', await till(async () => (await phone.log()) === 0, 45000), await phone.said());
+      const n = reed.tried.length;
+      t.equal('...it was offered each of the three lists once', n, 3);
+      await phone.listen(); await phone.front(); await wait(3000);
+      t.equal('...and a new visit sends it nothing again', reed.tried.length, n);
+      reed.takes = true; await phone.add(5); await holds(me, [3, 5]);
+      t.ok('it takes it now: it gets the next list', await till(() => [...boosts.events.values()].some((e) => e.id === held(me)?.id), 10000), String(reed.tried));
+      relay.events.clear(); await mac.setup(me, { on: true, extra: names() }); await mac.listen();
+      t.ok('...and a device that finds the list only there reads it', await shows(mac, [3, 5], 20000), await mac.said());
+      t.equal('nothing but the queue went there', [...new Set(reed.tried)], [LIST]);
+      // One of the person's own relays that says "error:" each time.
+      Object.assign(reed, { takes: false, tried: [], why: 'error: no such kind' }); boosts.events.clear();
+      me = person(); await phone.setup(me, { queue: rows(1, 2), extra: { 'bmb:relays': JSON.stringify([RELAY, REED]) } });
+      await phone.listen(); await phone.turnOn(); await holds(me, [1, 2]); await phone.listen(); await phone.del(1); await holds(me, [2]);
+      t.ok('a relay of the person refuses with "error:": the change is closed too', await till(async () => (await phone.log()) === 0, 50000), await phone.said());
+      t.ok('...and it does not get the same list again and again', reed.tried.length >= 2 && reed.tried.length <= 4, String(reed.tried.length));
+      await phone.listen(); await phone.front(); await wait(2000); const m = reed.tried.length; await phone.listen(); await phone.front(); await wait(2000);
+      t.equal('...also not in a new visit', reed.tried.length, m);
     },
     async day() {
       console.log('\nday: 5 finished, 3 added, 2 changes by hand, and the other device looks 3 times');
@@ -527,14 +569,14 @@ async function world(section) {
   if (cold.length) console.log(`   (React #418 on the first page: ${cold.length})`);
   t.equal('no error in a page', errors.filter((e) => !cold.includes(e)), []);
   for (const d of [phone, mac]) t.ok(`${d.name}: only this list was signed`, !d.s || d.s.kinds.every((k) => k === LIST), d.s?.kinds.join());
-  relay.kill();
+  relay.kill(); boosts.kill();
   await Promise.all([phone.close(), mac.close()].map((p) => p?.catch?.(() => {})));
   print(`${lines.join('\n')}\n   ${Math.round((Date.now() - from) / 1000)} s`);
   return t.fails;
 }
 
 // The long ones first: they wait for a minute that the format asks for.
-const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs', 'races'];
+const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs', 'races', 'reed'];
 const fails = await runWorlds(SHOTS ? ['first', 'joined', 'silent', 'no', 'asks', 'off', 'here'] : ALL, world);
 print(fails ? `\n${fails} queue sync check(s) FAILED.` : '\nAll queue sync checks passed.');
 closeHost();
