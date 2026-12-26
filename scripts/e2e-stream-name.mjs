@@ -181,7 +181,7 @@ async function listener(t, n) {
     await until(`!localStorage.getItem('bmb:npub') || !!document.querySelector('button[aria-label^="Account"], button[aria-haspopup="menu"]')`, 10000);
     await wait(900);
   }
-  const row = (k) => tap(`[...document.querySelectorAll('ul > li')].find((x) => /Name item ${k}(\\D|$)/.test(x.innerText))?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]')`);
+  const row = (k) => tap(`[...document.querySelectorAll('ul > li')].find((x) => [...x.querySelectorAll('*')].some((n) => n.textContent.trim() === 'Name item ${k}'))?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]')`);
   const plays = () => until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.2; })()`, 15000, 50);
   const owed = () => js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).buckets)).reduce((a, b) => a + b, 0) / 1000`);
   const pause = async () => {
