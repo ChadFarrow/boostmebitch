@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 
 /**
@@ -34,6 +34,12 @@ import { usePathname } from 'next/navigation';
  * taken for the reader's place. A PUSH to the address (a tab, a switch link, a
  * "← back to …" that had nothing behind it) opens the page at the top as before
  * and drops the record, so an old place never comes back on a later visit.
+ *
+ * A BACK THAT CHANGES NO PAGE IS NO ARRIVAL. A window or the fullscreen player
+ * that closes steps off its own history entry (components/use-modal-history.ts),
+ * and that is a `popstate` at the list's own address. Taken for an arrival it
+ * held the record for good, so the reader who then scrolled on, left and came
+ * Back landed at the old place (measured 2026-12-25: 1505px for 1255px).
  */
 let saved: { url: string; y: number } | null = null;
 /** The address the last Back or Forward arrived at. An address, not a flag: a
@@ -54,11 +60,19 @@ export function rememberListPlace(): void {
 /** The other half: mount ONCE, in a component that is on every route. */
 export function useListPlace(): void {
   const pathname = usePathname();
+  /** The page on screen, for the listener below, which outlives it. */
+  const shown = useRef(pathname);
   useEffect(() => {
     // Next's listener and this one both run during the one dispatch, before
     // React renders the page the event names, so the address is set in time,
     // and before any scroll event of the page that arrives.
     const onPop = () => {
+      if (window.location.pathname === shown.current) {
+        // The effect below runs on a change of page only, so nothing would end a restore.
+        poppedTo = null;
+        restoring = false;
+        return;
+      }
       poppedTo = here();
       if (saved && poppedTo === saved.url) restoring = true;
     };
@@ -73,12 +87,15 @@ export function useListPlace(): void {
     };
   }, []);
   useEffect(() => {
+    shown.current = pathname;
     const wasPop = poppedTo === here();
     poppedTo = null;
     const s = saved;
     if (!s || here() !== s.url) { restoring = false; return; }
     if (!wasPop) { saved = null; restoring = false; return; }
-    if (s.y <= 0) { restoring = false; return; }
+    // Read once: a scroll that the short page clamps may move the record while this runs.
+    const y = s.y;
+    if (y <= 0) { restoring = false; return; }
     let done = false;
     const stop = () => {
       if (done) return;
@@ -90,9 +107,9 @@ export function useListPlace(): void {
     };
     const put = () => {
       if (done) return;
-      if (document.documentElement.scrollHeight - window.innerHeight < s.y - 2) return;
-      window.scrollTo({ top: s.y, behavior: 'instant' });
-      if (Math.abs(window.scrollY - s.y) <= 2) stop();
+      if (document.documentElement.scrollHeight - window.innerHeight < y - 2) return;
+      window.scrollTo({ top: y, behavior: 'instant' });
+      if (Math.abs(window.scrollY - y) <= 2) stop();
     };
     const ro = new ResizeObserver(put);
     ro.observe(document.body);

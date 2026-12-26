@@ -6,6 +6,8 @@ import { logPlayback } from '@/lib/playback-log';
 const SEEK_EVENTS = ['loadedmetadata', 'canplay', 'play', 'playing'] as const;
 /** Close enough to count as there: a seek lands on a packet, not the second. */
 const LANDED_SEC = 2;
+/** …for `now`: the element stood at its last place, and two seconds would be heard again. */
+const NOW_SEC = 0.1;
 /** `HTMLMediaElement.HAVE_METADATA`: below it a seek has no timeline to land on. */
 const HAVE_METADATA = 1;
 /** A place this close to the end of the file is not a place in it: the seek would only fire
@@ -34,8 +36,12 @@ const BEFORE_END_SEC = 5;
  * played before), or once disarmed: then the caller assigns `currentTime`.
  * `target()` is the place a pending seek will go to, else null: `skipBy` counts
  * from it, because `currentTime` has not moved yet.
+ *
+ * `now` makes the start seek in the caller's own task, for an element that just got its `play()`
+ * and had its timeline before that (./use-sound-ready): the `play` event comes a task later, and
+ * a moment of the old place would be heard.
  */
-export type StartSeek = (() => void) & { retarget: (t: number) => boolean; target: () => number | null };
+export type StartSeek = (() => void) & { retarget: (t: number) => boolean; target: () => number | null; now: () => void };
 
 /**
  * Put a NEW source at its start position — once it PLAYS, never before — and
@@ -99,7 +105,7 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
     for (const ev of SEEK_EVENTS) el.removeEventListener(ev, seekToStart);
     el.removeEventListener('seeking', onSeeking);
   };
-  function seekToStart(e: Event) {
+  function seekToStart(e: { type: string }) {
     if (landed) return;
     // Paused, or no timeline yet: wait for the next event, which `play` brings.
     if (el.paused || el.readyState < HAVE_METADATA) return;
@@ -107,7 +113,7 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
       startAt = Math.max(0, el.duration - BEFORE_END_SEC);
       onShorter(startAt);
     }
-    if (Math.abs(el.currentTime - startAt) < LANDED_SEC) return done();
+    if (Math.abs(el.currentTime - startAt) < (e.type === 'now' ? NOW_SEC : LANDED_SEC)) return done();
     ours = true;
     logPlayback('seek.start', { el: tag, ev: e.type, from: Math.floor(el.currentTime || 0), to: Math.floor(startAt) });
     el.currentTime = startAt;
@@ -149,5 +155,5 @@ export function armStartSeek(el: HTMLMediaElement, startAt: number, tag: 'a' | '
   // seek made while playing reads its target at once), and a pending start that lands
   // inside the buffer may fire no `canplay`/`playing` to mark it landed (review of #931).
   const target = () => (disposed || landed || (!el.paused && el.readyState >= HAVE_METADATA) ? null : startAt);
-  return Object.assign(dispose, { retarget, target });
+  return Object.assign(dispose, { retarget, target, now: () => seekToStart({ type: 'now' }) });
 }

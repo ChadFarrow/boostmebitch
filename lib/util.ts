@@ -1,7 +1,7 @@
 import type {
   Podcast, ValueBlock, ValueRecipient, Episode, AlternateEnclosure,
   BoostResult, StoredBoostLeg, ChapterEntry, ValueTimeSplit, LiveShow,
-  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks,
+  QueueItem, HistoryItem, StoredBoost, FavoriteEpisode, NewEpisodeMarks, EarlierRow,
 } from './types';
 import type { CommunityPlaylistSummary } from './community/rules';
 
@@ -462,13 +462,52 @@ export function epKey(e: Pick<Episode, 'guid' | 'feedId' | 'id'>): string {
 }
 
 /**
+ * Where `episode` sits in the listen queue, or -1. An item of the queue is the PAIR of its
+ * show and its episode: a `<guid>` is only unique inside its feed, and two shows numbering
+ * their episodes `1`, `2`, `3` made the second one "already queued".
+ *
+ * The show is `favoriteIdsFor`'s feed guid, never a playlist's. **A show that one side does
+ * not know matches**: the same episode from a feed read and from a Podcast Index record can
+ * differ in exactly that, and taking them for two would queue it twice. An item whose show
+ * is known to be the same one comes first.
+ *
+ * `epKey` stays the key of everything else, and must: marks on disk are made of it.
+ */
+export function queuePlace(
+  queue: readonly QueueItem[],
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'>,
+  podcast?: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null,
+): number {
+  const key = epKey(episode);
+  let show: string | undefined | null = null;
+  let maybe = -1;
+  for (let i = 0; i < queue.length; i++) {
+    if (epKey(queue[i].episode) !== key) continue;
+    if (show === null) show = queueShowGuid(episode, podcast);
+    const theirs = queueShowGuid(queue[i].episode, queue[i].podcast);
+    if (show && show === theirs) return i;
+    if (maybe < 0 && (!show || !theirs)) maybe = i;
+  }
+  return maybe;
+}
+
+const queueShowGuid = (
+  episode: Pick<Episode, 'id' | 'guid' | 'feedId' | 'podcastGuid'>,
+  podcast?: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null,
+) => favoriteIdsFor(episode, podcast)?.feedGuid.toLowerCase();
+
+/** A React key for one row of the queue: two shows may use one `<guid>`. */
+export const queueRowKey = ({ episode, podcast }: QueueItem) => `${queueShowGuid(episode, podcast) ?? ''}|${epKey(episode)}`;
+
+/**
  * How many items the listen queue holds.
  *
  * **At the cap the queue REFUSES the add; it never drops the oldest.**
  * `bmb:boosts:*` (200) and `bmb:streamed:*` (100) are logs, where the newest
  * entry is the valuable one and shedding the tail loses nothing anybody chose.
  * A queue is an ordered decision whose HEAD is the valuable end — evicting
- * item 1 to fit item 51 deletes the thing that was about to play.
+ * item 1 to fit item 51 deletes the thing that was about to play. A queue can be longer than
+ * this (two devices joined, "Sync my queue"): nothing may cut it, not on screen and not on disk.
  *
  * 50 rather than 200 because a queue is a session's intent, not a history:
  * fifty episodes is well over a day of listening.
@@ -896,12 +935,11 @@ export function shuffleIndexOf(
 export function listHolding(
   shuffle: readonly QueueItem[] | null,
   listenQueue: readonly QueueItem[],
-  episode: Pick<Episode, 'guid' | 'feedId' | 'id'>,
+  episode: Pick<Episode, 'guid' | 'feedId' | 'id' | 'podcastGuid'>,
+  podcast?: Pick<Podcast, 'id' | 'podcastGuid' | 'medium'> | null,
 ): 'shuffle' | 'queue' | null {
   if (shuffleIndexOf(shuffle, episode) >= 0) return 'shuffle';
-  if (!listenQueue.length) return null;
-  const key = epKey(episode);
-  return listenQueue.some((i) => epKey(i.episode) === key) ? 'queue' : null;
+  return queuePlace(listenQueue, episode, podcast) >= 0 ? 'queue' : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -962,7 +1000,7 @@ export function playListOf(s: PlayListState): PlayList | null {
     const source = s.shuffle.source ?? null;
     return { kind: 'shuffle', items: s.shuffle.items, source, repeat: !!source && s.repeatList === source };
   }
-  if (listHolding(null, s.listenQueue, current.episode)) return null;
+  if (listHolding(null, s.listenQueue, current.episode, current.podcast)) return null;
   if (!playsAsTracks(current.podcast)) return null;
   const list = playingShowList(
     current,
@@ -1192,7 +1230,7 @@ export function albumHoldsCurrent(
   if (!current) return false;
   const sameShow = (!!album.podcastGuid && current.podcast.podcastGuid === album.podcastGuid)
     || current.podcast.id === album.id;
-  return sameShow && listHolding(shuffle, listenQueue, current.episode) === null;
+  return sameShow && listHolding(shuffle, listenQueue, current.episode, current.podcast) === null;
 }
 
 /**
@@ -1853,6 +1891,168 @@ export function pruneNewRows(
   return rows.filter((e) => live.has(e.feedId));
 }
 
+/*
+ * EARLIER — the list under NEW EPISODES on Podcasts › Following (Chad,
+ * 2026-12-25: "I have a hard time going back and finding past episodes that are
+ * new of shows I follow"). The last 90 days of the shows the reader follows,
+ * also what they cleared, queued or played. The rows are what this device was
+ * already sent, plus one fill per show (`/api/new-episodes/earlier`).
+ */
+
+/** Newest episodes one fill brings per show: a weekly show's 90 days are 13. */
+export const EARLIER_PER_SHOW = 20;
+/** Rows one device keeps. Measured 2026-12-25: a row is about 570 characters. */
+export const EARLIER_CAP = 800;
+/** Shows one fill request may name. */
+export const EARLIER_MAX_FEEDS = 40;
+/**
+ * Shows and rows of ONE Podcast Index call. The time of a call grows with both:
+ * on 2026-12-25 one call for 40 busy shows and 800 rows took more than the 8 s
+ * we wait. `EARLIER_PI_MAX / EARLIER_PI_FEEDS >= EARLIER_PER_SHOW` is
+ * load-bearing: a FULL answer then always holds at least one show's whole
+ * share, so asking again without the satisfied shows makes progress.
+ */
+export const EARLIER_PI_FEEDS = 20;
+export const EARLIER_PI_MAX = 400;
+/** Podcast Index calls one fill request may cost. */
+export const EARLIER_PI_CALLS = 5;
+
+/** A longer address is not artwork or a file; it would only fill the store. */
+const EARLIER_URL_MAX = 2000;
+
+/** What EARLIER keeps of an episode, or null for one it cannot list. */
+export function packEarlierRow(e: Episode | EarlierRow, own = false): EarlierRow | null {
+  if (typeof e.datePublished !== 'number' || !(e.feedId > 0)) return null;
+  const kept = own || (e as EarlierRow).own;
+  const enclosureUrl = e.enclosureUrl ?? '';
+  // A row from NEW EPISODES moves here whatever it is; its press then says why it cannot play.
+  if (!kept && (!isPlayableRow(e as Episode) || (e as Episode).liveStatus)) return null;
+  if (enclosureUrl.length > EARLIER_URL_MAX || (e.guid?.length ?? 0) > EARLIER_URL_MAX) return null;
+  return {
+    id: e.id,
+    ...(e.guid && { guid: e.guid }),
+    feedId: e.feedId,
+    title: (e.title ?? '').slice(0, 300),
+    datePublished: e.datePublished,
+    ...(e.duration && { duration: e.duration }),
+    ...(e.image && e.image.length <= EARLIER_URL_MAX && { image: e.image }),
+    enclosureUrl,
+    ...(e.enclosureType && { enclosureType: e.enclosureType.slice(0, 100) }),
+    ...(kept && { own: true as const }),
+  };
+}
+
+const newestFirst = (a: EarlierRow, b: EarlierRow) => (b.datePublished ?? 0) - (a.datePublished ?? 0);
+
+/**
+ * The rows to keep: `found` over `prev`, 90 days, newest first.
+ *
+ * **ONE DAILY SHOW NEVER PUSHES A MONTHLY SHOW OUT.** Each show keeps its newest
+ * `EARLIER_PER_SHOW`, and over the total cap the DEEPEST rows go first (a
+ * show's 20th before any show's 19th), never the oldest: by date alone the
+ * daily shows would fill the list. A row that stood in NEW EPISODES (`own`) is
+ * past the per-show limit: CLEAR moves a row here, it never makes it vanish.
+ * Over the total cap it counts as its show's third row at the deepest, so a
+ * cleared daily show still leaves every other show its newest two.
+ */
+export function mergeEarlierRows(
+  prev: readonly EarlierRow[],
+  found: readonly EarlierRow[],
+  nowMs: number,
+): EarlierRow[] {
+  const floor = Math.floor((nowMs - FAV_NEW_SEED_WINDOW_MS) / 1000);
+  const byKey = new Map<string, EarlierRow>();
+  for (const r of [...prev, ...found]) {
+    // With the show: feeds use guids like "1", and many shows meet here.
+    const k = `${r.feedId}|${epKey(r)}`;
+    byKey.set(k, byKey.get(k)?.own && !r.own ? { ...r, own: true } : r);
+  }
+  const depth = new Map<number, number>();
+  const ranked: { row: EarlierRow; rank: number }[] = [];
+  for (const row of [...byKey.values()].sort(newestFirst)) {
+    // A date far ahead would hold the top of the list for months.
+    if ((row.datePublished ?? 0) < floor || (row.datePublished ?? 0) > nowMs / 1000 + 86_400) continue;
+    const rank = depth.get(row.feedId) ?? 0;
+    if (rank >= EARLIER_PER_SHOW && !row.own) continue;
+    depth.set(row.feedId, rank + 1);
+    ranked.push({ row, rank: row.own ? Math.min(rank, 2) : rank });
+  }
+  if (ranked.length > EARLIER_CAP) {
+    ranked.sort((a, b) => a.rank - b.rank || newestFirst(a.row, b.row));
+    ranked.length = EARLIER_CAP;
+  }
+  return ranked.map((r) => r.row).sort(newestFirst);
+}
+
+/**
+ * The rows EARLIER paints: `followed` shows only (Podcast Index id -> guid),
+ * and never a row NEW EPISODES holds. A row newer than its show's MARK is one
+ * the check has not taken yet, so it waits for that list — unless it stood
+ * there already (`own`, or in `removed`, the keys `bmb:newmarks` remembers), or
+ * is past the window the check asks for (`sinceForBatch`): no check will ever
+ * bring that one, and it would stand in neither list.
+ */
+export function paintedEarlierRows(
+  rows: readonly EarlierRow[],
+  inNew: ReadonlySet<string>,
+  removed: ReadonlySet<string>,
+  marks: Readonly<Record<string, number>>,
+  followed: ReadonlyMap<number, string>,
+  nowMs: number,
+): EarlierRow[] {
+  const floor = Math.floor((nowMs - FAV_NEW_SEED_WINDOW_MS) / 1000);
+  const checkFloor = Math.floor((nowMs - FAV_NEW_WINDOW_MS) / 1000);
+  return rows.filter((r) => {
+    const guid = followed.get(r.feedId);
+    const key = epKey(r);
+    if (guid === undefined || (r.datePublished ?? 0) < floor || inNew.has(key)) return false;
+    return !!r.own || removed.has(key) || !(guid in marks) || (r.datePublished ?? 0) <= Math.max(marks[guid], checkFloor);
+  });
+}
+
+/**
+ * One fill: the newest `EARLIER_PER_SHOW` rows of each show, with FEW calls.
+ *
+ * `ask` is the batch call, whose `max` is global and newest first, so a full
+ * answer holds the daily shows and drops the monthly ones. Asking one call per
+ * show would be exact and cost 150 calls for 150 shows. So: ask all, in lots of
+ * `EARLIER_PI_FEEDS` side by side, and when an answer was full, ask again
+ * WITHOUT the shows that have their share, within `EARLIER_PI_CALLS`. A show is `covered` only when its answer is whole. When
+ * every first call fails, the error is the caller's (an outage); any other
+ * failure only leaves its shows out of `covered`.
+ */
+export async function gatherEarlier<E extends { feedId: number }>(
+  feeds: readonly number[],
+  ask: (ids: number[]) => Promise<{ episodes: E[]; truncated: boolean }>,
+): Promise<{ byFeed: Map<number, E[]>; covered: number[]; calls: number }> {
+  const byFeed = new Map<number, E[]>();
+  const covered: number[] = [];
+  let left = [...feeds];
+  let calls = 0;
+  while (left.length && calls < EARLIER_PI_CALLS) {
+    // Even lots: 20 + 5 fills the first one again, 13 + 12 fills none.
+    const n = Math.min(Math.ceil(left.length / EARLIER_PI_FEEDS), EARLIER_PI_CALLS - calls);
+    const size = Math.min(Math.ceil(left.length / n), EARLIER_PI_FEEDS);
+    const lots = Array.from({ length: n }, (_, i) => left.slice(i * size, (i + 1) * size));
+    const answers = await Promise.allSettled(lots.map((ids) => ask(ids)));
+    const failed = answers.find((a) => a.status === 'rejected');
+    if (!calls && failed && answers.every((a) => a.status === 'rejected')) throw failed.reason;
+    calls += lots.length;
+    left = answers.flatMap((a, i) => {
+      if (a.status === 'rejected') return [];
+      const got = new Map<number, E[]>(lots[i].map((id) => [id, []]));
+      for (const e of a.value.episodes) got.get(e.feedId)?.push(e);
+      return [...got].filter(([id, rows]) => {
+        byFeed.set(id, rows.slice(0, EARLIER_PER_SHOW));
+        const whole = !a.value.truncated || rows.length >= EARLIER_PER_SHOW;
+        if (whole) covered.push(id);
+        return !whole;
+      }).map(([id]) => id);
+    });
+  }
+  return { byFeed, covered, calls };
+}
+
 /**
  * Whether NEW EPISODES has a show to ask about: a favorite with a Podcast Index
  * feed id. A favorite whose `id` is still 0 has none, so the section hides
@@ -1896,6 +2096,25 @@ export function paintedNewEpisodeKeys(
   if (!newEpisodesAskable(favorites)) return [];
   const gone = new Set(record.dismissed ?? []);
   return (record.rows ?? []).map(epKey).filter((k) => !gone.has(k));
+}
+
+/** `rows` with the one at `from` at `to`; the others keep their order. */
+export function moveRow<T>(rows: readonly T[], from: number, to: number): T[] {
+  const out = rows.slice();
+  out.splice(to, 0, ...out.splice(from, 1));
+  return out;
+}
+
+/**
+ * Where the button "Play next" / "Move to top" of Up Next puts the row at `index`: second, under
+ * the item of the queue that is in the player (`currentAt`, playing or paused) and goes on top
+ * with it, or at the top when the player has none of them (-1). Null when there is nothing to do:
+ * the row is that item, or both are in their place.
+ */
+export function queueNextPlace(index: number, currentAt: number): number | null {
+  if (index < 0 || index === currentAt) return null;
+  const to = currentAt < 0 ? 0 : 1;
+  return to === index && currentAt <= 0 ? null : to;
 }
 
 /**
@@ -2173,6 +2392,7 @@ export function liveShowToEpisode(s: LiveShow): Episode {
     liveStartTime: s.liveStartTime,
     datePublished: s.liveStartTime,
     value: s.value ?? null,
+    liveValueState: s.valueUnread ? 'unread' : undefined,
     // The watcher opens the Split Kit socket from this field alone.
     liveValue: s.liveValue,
     // <VideoToggle> offers 📺 Video from this field alone.
@@ -2657,11 +2877,19 @@ export function favoritesFirst<T extends { podcastGuid?: string; feedId?: number
   favGuids: ReadonlySet<string>,
   favIds: ReadonlySet<number>,
 ): T[] {
+  const isFav = favoriteShowTest(favGuids, favIds);
+  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
+}
+
+/** The match `favoritesFirst` sorts by, for the 24/7 tab, which has an order of its own (`orderStations`). */
+export function favoriteShowTest(
+  favGuids: ReadonlySet<string>,
+  favIds: ReadonlySet<number>,
+): (s: { podcastGuid?: string; feedId?: number }) => boolean {
   const guids = new Set([...favGuids].map((g) => g.toLowerCase()));
-  const isFav = (s: T) =>
+  return (s) =>
     (!!s.podcastGuid && guids.has(s.podcastGuid.toLowerCase()))
     || (typeof s.feedId === 'number' && s.feedId > 0 && favIds.has(s.feedId));
-  return [...shows.filter(isFav), ...shows.filter((s) => !isFav(s))];
 }
 
 export function compareLiveShows(a: LiveShow, b: LiveShow): number {
@@ -3644,6 +3872,24 @@ export function boostGate(
   if (hasValueRecipients(value)) return { value, hasValue: true, reason: 'ok' };
   const reason = episode?.liveValueState ?? (episode && valueNotRead(episode) ? 'pending' : 'none');
   return { value, hasValue: false, reason };
+}
+
+/**
+ * A 24-hour station with no feed at all (an entry of lib/live-stations.ts with no show).
+ * BOOST is not drawn for it: there is no feed that could ever name a payee, so a closed
+ * button would only say "no value block in this feed" about a feed that does not exist.
+ * A Nostr stream has a guid, and a show's station has its feed id.
+ */
+export function isFeedlessStation(e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'> | null | undefined): boolean {
+  return !!e && e.liveStatus === 'live' && !e.guid && !((e.feedId ?? 0) > 0);
+}
+
+/** The line under a title in either player: the show, or what a station with no show is. */
+export function showLine(
+  e: Pick<Episode, 'guid' | 'feedId' | 'liveStatus'>,
+  p: Pick<Podcast, 'title'>,
+): string {
+  return isFeedlessStation(e) ? '24-hour station' : p.title;
 }
 
 /** The BOOST button's title for a gate. `noun` names what has no value block —
@@ -5058,6 +5304,108 @@ export function splitAtPosition<T extends { startTime: number; duration: number 
     if (positionSec >= start && positionSec < start + dur) return s;
   }
   return null;
+}
+
+// ── A LATE CORRECTION: a podcaster changes an episode's song windows, or its chapters file,
+// after listeners have read them (docs/feeds.md, "A late correction"). The rules are here,
+// pinned by `check:latefix`; `lib/late-fix.ts` and the two routes do the reading.
+
+/** The fields of a window that say WHEN and WHO, as its feed wrote them. */
+function windowFacts(w: ValueTimeSplit): Pick<ValueTimeSplit, 'startTime' | 'duration' | 'remotePercentage' | 'remoteStartTime' | 'remoteItem'> {
+  return { startTime: w.startTime, duration: w.duration, remotePercentage: w.remotePercentage, remoteStartTime: w.remoteStartTime, remoteItem: w.remoteItem };
+}
+
+/**
+ * A short name for a set of song windows: equal for two reads of the same windows, different
+ * after a correction. `'0'` for none.
+ *
+ * It names what decides a payment: times, share, song, and the receivers of a window that
+ * names no song but lists them itself. **A RESOLVED list has the same key as the raw windows
+ * it came from**, or a page would take each answer for a correction; so the payee of a song is
+ * left out. A number that a feed wrote wrong is NaN on the server and `null` after JSON, so
+ * both count as absent.
+ */
+export function windowsKey(windows: readonly ValueTimeSplit[] | null | undefined): string {
+  if (!windows?.length) return '0';
+  const n = (x: number | null | undefined) => (Number.isFinite(x) ? String(x) : '');
+  const text = windows.map((w) => [
+    n(w.startTime), n(w.duration), n(w.remotePercentage), n(w.remoteStartTime), w.remoteItem?.feedGuid ?? '', w.remoteItem?.itemGuid ?? '',
+    songOf(w) === null ? JSON.stringify(w.value?.recipients) ?? '' : '',
+  ].join('\u001f')).join('\u001e');
+  return `${windows.length}.${fnvHash(text).toString(36)}`;
+}
+
+/** The `w` parameter of a request, or null for a page of an older build, which sends none. */
+export function readWindowsKey(raw: string | null): string | null {
+  return raw && /^(?:0|[1-9]\d{0,4}\.[0-9a-z]{1,7})$/.test(raw) ? raw : null;
+}
+
+/** The song of a window, equal for two windows that play it at different times. Null for a
+ *  window that names none: its receivers are the ones it lists (`resolveOneSplit`). */
+function songOf({ remoteItem: r }: ValueTimeSplit): string | null {
+  return r?.feedGuid && r.itemGuid ? `${r.feedGuid} ${r.itemGuid}` : null;
+}
+
+/**
+ * `windows`, with what an OLDER list knew of the same songs: payee, title, art. A song that
+ * the older list did not have stays with no payee, so it is the show's until it is read.
+ * **The times and the shares are always those of `windows`.**
+ */
+export function knownWindows(
+  windows: readonly ValueTimeSplit[] | null | undefined,
+  older: readonly ValueTimeSplit[],
+): ValueTimeSplit[] {
+  const known = new Map(older.flatMap((w) => { const song = songOf(w); return song ? [[song, w] as const] : []; }));
+  return (windows ?? []).map((w) => ({ value: w.value, ...known.get(songOf(w) ?? ''), ...windowFacts(w) }));
+}
+
+/**
+ * The windows in an answer of `/api/value-splits`, for a page that holds `held`. Null when it
+ * has none. `unproven`: the feed's host did not answer, and what our server still had does not
+ * agree with the page. Nobody can say which is newer, so the page keeps its own windows and
+ * takes only the payees.
+ */
+export function splitsOfAnswer(
+  data: { splits?: unknown; unproven?: unknown } | null | undefined,
+  held: readonly ValueTimeSplit[] | null | undefined,
+): ValueTimeSplit[] | null {
+  if (!Array.isArray(data?.splits)) return null;
+  const list = data.splits as ValueTimeSplit[];
+  return data.unproven ? knownWindows(held, list) : list;
+}
+
+/** How long our answers about windows and chapters may be kept: 4 minutes at the CDN, with no
+ *  old copy after that, and one minute in the browser. */
+export const LATE_FIX_CACHE = 'public, max-age=60, s-maxage=240';
+
+/**
+ * How long an answer of `/api/value-splits` may be kept.
+ *
+ * `asked` is the page's `w`, and `found` the key of the windows in the answer. **A long copy
+ * is safe only at an address that changes with the windows**, so only for `asked === found`.
+ * With no `w` the address stays the same after a correction. An answer that differs from its
+ * address is one page's news, and never kept. `complete`: every song's payee is known.
+ */
+export function splitsCache(asked: string | null, found: string, complete: boolean): string {
+  if (asked !== null && asked !== found) return 'no-store';
+  if (!complete) return 'public, max-age=60, s-maxage=60';
+  return asked === null ? LATE_FIX_CACHE : 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400';
+}
+
+/** How often the item in the player is asked about again. */
+export const LATE_FIX_EVERY_MS = 5 * 60_000;
+/** A correction comes in the first days: an older episode is not asked about again. */
+export const LATE_FIX_DAYS = 7;
+
+/** Can a late correction still come for this item? Not for a live item (its own watcher reads
+ *  it), a song, or an item whose feed nobody has read yet. An episode with no date can. */
+export function mayGetLateFix(
+  item: { episode: Pick<Episode, 'liveStatus' | 'datePublished' | 'value' | 'guid' | 'unresolved'>; podcast: Pick<Podcast, 'medium'> } | null,
+  nowMs: number,
+): boolean {
+  if (!item || !readsEpisodeDocs(item) || item.episode.liveStatus || !item.episode.guid || valueNotRead(item.episode)) return false;
+  const at = item.episode.datePublished;
+  return !at || nowMs - at * 1000 < LATE_FIX_DAYS * 24 * 60 * 60_000;
 }
 
 /**
@@ -6486,6 +6834,17 @@ export function favoriteIdsFor(
 }
 
 /**
+ * The two guids by which an item may go to the person's other devices (the now-playing note,
+ * the synced queue), or null: a live show, an item with no guids, and a feed opened by its own
+ * address (a negative id), which can be private.
+ */
+export function syncPairOf({ episode, podcast }: QueueItem): { feedGuid: string; itemGuid: string } | null {
+  const ids = episode.liveStatus ? null : favoriteIdsFor(episode, podcast);
+  const byAddress = episode.feedId < 0 || (!!ids?.containerIsParent && (podcast.id < 0 || !!podcast.isPreview));
+  return ids && !byAddress ? { feedGuid: ids.feedGuid, itemGuid: ids.itemGuid } : null;
+}
+
+/**
  * The parent-feed `<podcast:medium>` a NEW item favorite may record, or
  * undefined. An item's medium is its parent feed's (Podcasting 2.0 has no
  * per-item one), and an item never lives in a `publisher` feed or a list feed
@@ -6691,8 +7050,9 @@ export function canPlayNativeHlsAudio(): boolean {
  * Is a hidden `<video>` stopped here: iOS and iPadOS (`backgroundPausesVideo`), and
  * Android, where Chromium suspends a hidden `<video>` with sound until the listener
  * starts it from the notification (docs/ui.md, "Start depth and the rebuffer hold").
- * `<Player>` moves the item to the `<audio>` there when the app leaves the screen, and
- * starts nothing on a hidden `<video>`. Not a desktop browser: it plays on.
+ * When the app leaves the screen, `<Player>` starts the same `<video>` again on iOS
+ * (`playHidden`), and else moves the item to the `<audio>`. Another item never starts on a
+ * hidden `<video>`. Not a desktop browser: it plays on.
  */
 export function hiddenVideoStops(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -6700,12 +7060,26 @@ export function hiddenVideoStops(): boolean {
 }
 
 /**
- * Is this file a video? An `audio/…` or `video/…` type decides; with no type, or an
+ * A page of YouTube, by exact host or a subdomain of it. Podhome writes such links into
+ * `<podcast:alternateEnclosure type="video/mp4">`: of 40,700 random feeds (December 2026) 878
+ * used the tag, and 221 of those had no other video. It is a web page, and no element plays it.
+ */
+export function isYoutubePage(url: string | null | undefined): boolean {
+  try {
+    return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)\.?$/i.test(new URL(url ?? '').hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is this file a video? A page of YouTube is not, whatever its type says. An `audio/…` or `video/…` type decides; with no type, or an
  * unhelpful one, the file name does. `isVideoEnclosure` (lib/downloads/download-rules.ts)
  * is the same rule in a file that may import nothing: `check:mainvideo` holds the two
- * together. An HLS manifest is not answered here (`isHlsUrl`).
+ * together, but for YouTube: there "a video" only keeps a row out of a playlist's download. An HLS manifest is not answered here (`isHlsUrl`).
  */
 export function isVideoFile(url: string | null | undefined, type?: string | null): boolean {
+  if (isYoutubePage(url)) return false;
   const t = (type ?? '').trim().toLowerCase();
   if (t.startsWith('audio/')) return false;
   if (t.startsWith('video/')) return true;
@@ -6723,7 +7097,7 @@ export function isVideoFile(url: string | null | undefined, type?: string | null
 // for some video feeds), and an untyped `.m3u8` source. Excludes anything
 // explicitly tagged `audio/…`.
 function isVideoAlternate(a: AlternateEnclosure): boolean {
-  if (!a.source) return false;
+  if (!a.source || isYoutubePage(a.source)) return false;
   const t = a.type?.trim().toLowerCase() ?? '';
   if (/^(audio|image|text)\//.test(t)) return false;
   return t.includes('mpegurl') || isHlsUrl(a.source) || isVideoFile(a.source, t);
@@ -6798,9 +7172,14 @@ export function soundAlternates(alternates: readonly AlternateEnclosure[] | unde
   return (alternates ?? []).filter((a) => {
     const type = a.type?.trim().toLowerCase() ?? '';
     const rel = a.rel?.trim().toLowerCase();
-    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source)
+    return type.startsWith('audio/') && !type.includes('mpegurl') && !!a.source && !isHlsUrl(a.source) && !isYoutubePage(a.source)
       && /^https?:\/\//i.test(a.source) && (!rel || rel === 'default');
   });
+}
+
+/** Is the main file one whose SOUND may be another file: a video, or a page of YouTube? */
+export function soundMayDiffer(ep: Pick<Episode, 'enclosureUrl' | 'enclosureType' | 'liveStatus'>): boolean {
+  return mainFileIsVideo(ep) || isYoutubePage(ep.enclosureUrl);
 }
 
 /**
@@ -6824,11 +7203,23 @@ export function episodeSound(
   canPlay: (type: string) => boolean = canPlaySound,
 ): AlternateEnclosure {
   const main = { source: ep.enclosureUrl, type: ep.enclosureType, length: ep.enclosureLength };
-  if (!ep.alternateEnclosures?.length || !mainFileIsVideo(ep)) return main;
+  if (!ep.alternateEnclosures?.length || !soundMayDiffer(ep)) return main;
   const files = soundAlternates(ep.alternateEnclosures).filter((a) => !gone?.has(a.source) && canPlay(a.type!));
   const rank = (a: AlternateEnclosure) => (!a.bitrate ? 0 : a.bitrate > SOUND_BITRATE_MAX ? -1 : a.bitrate);
   const best = (list: AlternateEnclosure[]) => list.find((a) => a.default) ?? [...list].sort((a, b) => rank(b) - rank(a))[0];
   return best(files.filter((a) => /^https:/i.test(a.source))) ?? best(files) ?? main;
+}
+
+/** The item's own audio file, where it can go when its video is no good here. Undefined when
+ *  the only other file is a video too (a main video with a second size). */
+export function soundBeside(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'enclosureLength' | 'liveStatus'>,
+  gone?: ReadonlySet<string>,
+  canPlay?: (type: string) => boolean,
+): string | undefined {
+  const sound = episodeSound(ep, gone, canPlay).source;
+  if (sound === episodeVideo(ep)?.source || (mainFileIsVideo(ep) && sound === ep.enclosureUrl)) return undefined;
+  return sound;
 }
 
 /** Is every file of this episode dead? A dead video with a live audio file still plays. */
@@ -6840,11 +7231,9 @@ export function episodeIsGone(
 }
 
 // Picture-in-Picture across the two web APIs: the standard `requestPictureInPicture`
-// (Android Chrome, desktop Chrome/Edge/Firefox/Safari) and WebKit's
-// `webkitSetPresentationMode` (iOS Safari, which doesn't implement the standard
-// one). Only matters for the HLS <video> path — the native <audio> the rest of
-// the app uses can't go into PiP. PiP also keeps a stream's audio playing while
-// the app is backgrounded on mobile, so it doubles as background audio for video.
+// (Chrome, Edge) and WebKit's `webkitSetPresentationMode` (Safari, iPhone and Mac).
+// Only for a picture on the <video>: the <audio> has none. A video there keeps playing with
+// the app in the background.
 type WebkitVideo = HTMLVideoElement & {
   webkitSupportsPresentationMode?: (mode: string) => boolean;
   webkitSetPresentationMode?: (mode: string) => void;
@@ -6858,44 +7247,49 @@ export function inPictureInPicture(el: HTMLVideoElement): boolean {
   return (el as WebkitVideo).webkitPresentationMode === 'picture-in-picture';
 }
 
+/**
+ * Which API really opens picture-in-picture for `el` now; null: none does, so no button.
+ *
+ * WEBKIT'S OWN ANSWER FIRST, where the element has it. In an iPhone Home Screen app
+ * `document.pictureInPictureEnabled` is true and `requestPictureInPicture()` rejects with
+ * NotSupportedError (WebKit bugs 280627 and 303885, both open on 2026-12-25);
+ * `webkitSupportsPresentationMode` is false there and true in Safari. So this asks for the
+ * ability and never for "an installed app": the button comes back by itself with Apple's fix.
+ * That call is also false until the file's picture is known, so ask again when it is.
+ */
+function pipApi(el: HTMLVideoElement | null): 'webkit' | 'standard' | null {
+  if (!el || typeof document === 'undefined') return null;
+  const w = el as WebkitVideo;
+  if (typeof w.webkitSupportsPresentationMode === 'function') {
+    return w.webkitSupportsPresentationMode('picture-in-picture') ? 'webkit' : null;
+  }
+  return document.pictureInPictureEnabled && !el.disablePictureInPicture ? 'standard' : null;
+}
+
 export function pipSupported(el: HTMLVideoElement | null): boolean {
-  if (!el || typeof document === 'undefined') return false;
-  if (document.pictureInPictureEnabled && !el.disablePictureInPicture) return true;
-  const w = el as WebkitVideo;
-  return (
-    typeof w.webkitSupportsPresentationMode === 'function' &&
-    w.webkitSupportsPresentationMode('picture-in-picture')
-  );
+  return pipApi(el) !== null;
 }
 
-// Toggle PiP for the given <video>. Prefers the standard API, falls back to
-// WebKit. Swallows errors (a missing user gesture / not-allowed throws and is
-// not worth surfacing).
-export async function togglePip(el: HTMLVideoElement | null): Promise<void> {
-  if (!el || typeof document === 'undefined') return;
-  if (document.pictureInPictureEnabled && !el.disablePictureInPicture) {
-    try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else await el.requestPictureInPicture();
-    } catch { /* user gesture / not-allowed — silent */ }
-    return;
-  }
-  const w = el as WebkitVideo;
-  if (typeof w.webkitSetPresentationMode === 'function') {
-    try {
-      w.webkitSetPresentationMode(
-        w.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture',
-      );
-    } catch { /* silent */ }
+/** Into picture-in-picture, or out of it. Answers the name of the error when the browser
+ *  refuses; null when it did it. */
+export async function togglePip(el: HTMLVideoElement | null): Promise<string | null> {
+  const api = pipApi(el);
+  if (!el || !api) return 'none';
+  try {
+    if (api === 'webkit') {
+      (el as WebkitVideo).webkitSetPresentationMode?.(inPictureInPicture(el) ? 'inline' : 'picture-in-picture');
+    } else if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await el.requestPictureInPicture();
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.name : 'error';
   }
 }
 
-// Whether WE need to draw a PiP button over a large <video>. Chrome and Firefox
-// paint their OWN Picture-in-Picture control on hover over any sizeable video —
-// both implement the standard API, and both paint that overlay whether or not
-// the element carries `controls` — so our button lands as a second, identical
-// icon in the same corner. Safari (desktop and iOS) implements only
-// webkitSetPresentationMode and paints nothing without `controls`, so there the
+// Whether WE need to draw a PiP button over a large <video>. Desktop Chrome and Firefox
+// paint their OWN Picture-in-Picture control on hover over any sizeable video, with or
+// without `controls`, so ours lands as a second, identical icon in the same corner. Safari
+// paints nothing without `controls`, and a touch screen (Android) has no hover: there the
 // button is the only way in.
 //
 // `disablepictureinpicture` would suppress the browser's overlay, but it also
@@ -6905,13 +7299,8 @@ export async function togglePip(el: HTMLVideoElement | null): Promise<void> {
 // below the size at which browsers paint their overlay, so it keeps using
 // `pipSupported`.
 export function pipNeedsOwnButton(el: HTMLVideoElement | null): boolean {
-  if (!el || typeof document === 'undefined') return false;
-  if (document.pictureInPictureEnabled && !el.disablePictureInPicture) return false;
-  const w = el as WebkitVideo;
-  return (
-    typeof w.webkitSupportsPresentationMode === 'function' &&
-    w.webkitSupportsPresentationMode('picture-in-picture')
-  );
+  const api = pipApi(el);
+  return api === 'webkit' || (api === 'standard' && !window.matchMedia('(hover: hover)').matches);
 }
 
 // Native fullscreen for the video stage. Two APIs again: the standard

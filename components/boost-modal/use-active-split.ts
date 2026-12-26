@@ -1,7 +1,8 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Episode, ValueTimeSplit } from '@/lib/types';
-import { hasValueRecipients, splitAtPosition } from '@/lib/util';
+import { hasValueRecipients, splitAtPosition, windowsKey } from '@/lib/util';
+import { lateFixPending, lateFixSettled, useAsPlaying } from '@/lib/late-fix';
 import { loadValueSplits } from '@/lib/podcast-meta';
 
 /**
@@ -10,9 +11,10 @@ import { loadValueSplits } from '@/lib/podcast-meta';
  *
  * `'idle'`       — no window covers this position; boost the show as usual.
  * `'loading'`    — a window covers it, but the artist's value block hasn't
- *                  arrived yet. The caller MUST NOT let a boost go out in this
- *                  state: the window is known synchronously and the target is
- *                  not, so a fast tap would pay the show while the modal was
+ *                  arrived yet; or the feed is being asked whether its windows
+ *                  were corrected. The caller MUST NOT let a boost go out in
+ *                  this state: the window is known synchronously and the target
+ *                  is not, so a fast tap would pay the show while the modal was
  *                  about to say it was paying the artist.
  * `'ready'`      — resolved; `split.value` has the artist's recipients.
  * `'unresolved'` — a window covers it and the remote item could not be resolved
@@ -46,54 +48,71 @@ export type ActiveSplit =
  * `isThisPlaying ? positionSec : 0`, and `<Lists>` doesn't pass it at all. A
  * split authored at `startTime: 0` would otherwise redirect a boost pressed
  * from a list row by someone who isn't listening to anything.
+ *
+ * **The SECOND is frozen; the windows are not.** A podcaster can correct them after this
+ * page read them, and then the old window names an artist whose song never played (docs/
+ * feeds.md, "A late correction"). So they are the player's copy, which `lib/late-fix.ts`
+ * looks after, and not the copy in the page that opened the sheet; and a sheet that opens on
+ * an answer over 5 minutes old asks the feed first, for 4 seconds at most (`'loading'`). When
+ * a correction lands while the sheet is open, SEND closes, the sheet names the new song (or
+ * the show, when no song is left there), and the tap guard starts again: it knows whom SEND
+ * pays (`usePayArm`). `sent` stops that: a boost under way keeps what it pays.
  */
-export function useActiveSplit(episode: Episode | undefined, positionSec: number): ActiveSplit {
+export function useActiveSplit(episode: Episode | undefined, positionSec: number, sent = false): ActiveSplit {
   // Frozen on first render — see above. Deliberately not a dependency of the
   // effect below, so a re-render at a later position can't re-target.
   const [frozen] = useState(() => positionSec);
 
-  const windows = episode?.valueTimeSplits;
+  const [asking, setAsking] = useState(() => frozen > 0 && !episode?.liveStatus && lateFixPending());
+  useEffect(() => {
+    if (!asking) return;
+    let cancelled = false;
+    void lateFixSettled().then(() => { if (!cancelled) setAsking(false); });
+    return () => { cancelled = true; };
+  }, [asking]);
+
+  const now = useAsPlaying(episode)?.valueTimeSplits;
+  const kept = useRef(now);
+  if (!sent) kept.current = now;
+  const windows = kept.current;
   const covering = frozen > 0 ? splitAtPosition(windows, frozen) : null;
   const feedId = episode?.feedId;
   const episodeId = episode?.id;
+  const key = covering && feedId && episodeId ? `${feedId}:${episodeId}:${windowsKey(windows)}` : null;
 
-  const [resolved, setResolved] = useState<ActiveSplit>(() =>
-    covering ? { state: 'loading' } : { state: 'idle' },
-  );
+  // Carries the windows it was read for: a list of before a correction must not be payable
+  // for even one render after it.
+  const [resolved, setResolved] = useState<{ key: string; split: ActiveSplit } | null>(null);
 
   useEffect(() => {
-    if (!covering || !feedId || !episodeId) {
-      setResolved({ state: 'idle' });
-      return;
-    }
+    if (!key || !feedId || !episodeId) return;
     let cancelled = false;
-    setResolved({ state: 'loading' });
     // Same endpoint <BoostAllModal> and the track art use, through the one
     // coalescing loader, so opening the modal while the art is asking costs
-    // one request (and the route answers with a one-hour CDN cache anyway).
-    loadValueSplits(feedId, episodeId)
+    // one request.
+    loadValueSplits({ feedId, id: episodeId, valueTimeSplits: kept.current })
       .then((list) => {
         if (cancelled) return;
         // Re-run the SAME window rule over the resolved list rather than
         // matching the unresolved window against it by guid: one rule, one
         // place, and no second definition of "which split is this" to drift.
         const split = splitAtPosition(list ?? [], frozen);
-        setResolved(
-          split && hasValueRecipients(split.value)
-            ? { state: 'ready', split }
-            : { state: 'unresolved' },
-        );
+        // A list that is newer than the player's copy can have no song at this second: then
+        // the show is paid because no song plays, not because one could not be looked up.
+        const none: ActiveSplit = list && !split ? IDLE : { state: 'unresolved' };
+        setResolved({ key, split: split && hasValueRecipients(split.value) ? { state: 'ready', split } : none });
       })
       .catch(() => {
-        if (!cancelled) setResolved({ state: 'unresolved' });
+        if (!cancelled) setResolved({ key, split: { state: 'unresolved' } });
       });
     return () => { cancelled = true; };
-    // `covering` is an element of the episode prop's own array, so its identity
-    // is as stable as the episode is. The window's coordinates are listed
-    // alongside it so the intent survives a future change that rebuilds the
-    // array — and a spurious refire costs one request against a URL the CDN
-    // holds for an hour, then sets the same state.
-  }, [feedId, episodeId, frozen, covering, covering?.startTime, covering?.duration]);
+    // `key` names the windows, so an array that is rebuilt with the same ones asks nothing.
+  }, [key, feedId, episodeId, frozen]);
 
-  return covering ? resolved : { state: 'idle' };
+  if (asking) return LOADING;
+  if (!key) return IDLE;
+  return resolved?.key === key ? resolved.split : LOADING;
 }
+
+const IDLE: ActiveSplit = { state: 'idle' };
+const LOADING: ActiveSplit = { state: 'loading' };
