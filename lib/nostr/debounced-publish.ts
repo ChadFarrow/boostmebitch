@@ -10,7 +10,8 @@
 // settles. A signature that `signAndPublish` waits for counts too
 // (`trackPending`), but only until the signer answers: the relays' half cannot
 // go out under another account, and a slow relay must not stand in front of
-// every sign-out.
+// every sign-out. A follow counts from the press (`setFollow`): it reads the list
+// first, and a sign-out in that time would drop it.
 
 const busy = new Set<object>();
 const settledWaiters = new Set<() => void>();

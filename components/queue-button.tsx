@@ -9,7 +9,7 @@
 // control does when the queue is full.
 
 import { useApp } from '@/lib/store';
-import { epKey, isPlayableRow, LISTEN_QUEUE_CAP } from '@/lib/util';
+import { isPlayableRow, LISTEN_QUEUE_CAP, queuePlace } from '@/lib/util';
 import type { Episode, Podcast } from '@/lib/types';
 
 type Size = 'sm' | 'tile';
@@ -39,9 +39,8 @@ export function canQueueEpisode(episode: Episode, podcast?: Podcast | null): pod
   return !!podcast && isPlayableRow(episode) && !episode.liveStatus;
 }
 
-export function useEpisodeQueued(episode: Episode): boolean {
-  const key = epKey(episode);
-  return useApp((s) => s.listenQueue.some((i) => epKey(i.episode) === key));
+export function useEpisodeQueued(episode: Episode, podcast?: Podcast | null): boolean {
+  return useApp((s) => queuePlace(s.listenQueue, episode, podcast) >= 0);
 }
 
 export function QueueButton({
@@ -56,8 +55,7 @@ export function QueueButton({
   /** What the aria-label names. Defaults to the episode title. */
   label?: string;
 }) {
-  const key = epKey(episode);
-  const queued = useEpisodeQueued(episode);
+  const queued = useEpisodeQueued(episode, podcast);
   // A boolean for the same reason as `queued` — see `useEpisodeQueued`.
   const full = useApp((s) => s.listenQueue.length >= LISTEN_QUEUE_CAP);
   const enqueueEpisode = useApp((s) => s.enqueueEpisode);
@@ -79,7 +77,7 @@ export function QueueButton({
     // call sites is the point of the shared component.
     e.stopPropagation();
     e.preventDefault();
-    if (queued) removeFromQueue(key);
+    if (queued) removeFromQueue(episode, podcast);
     else enqueueEpisode(episode, podcast);
   };
 

@@ -190,6 +190,7 @@ function buildPodcast(f: any): Podcast {
     itunesId: typeof f.itunesId === 'number' ? f.itunesId : undefined,
     title: f.title,
     author: f.author,
+    episodeCount: typeof f.episodeCount === 'number' && f.episodeCount > 0 ? f.episodeCount : undefined,
     description: f.description,
     // `|| undefined` on the tail, not just between the two: PI returns "" for
     // an absent field rather than omitting it, so without this `image` is `""`
@@ -2117,6 +2118,23 @@ export async function getLiveItemsFromRssDetailed(
     liveValueTimeSplits: r.valueTimeSplits?.length ? r.valueTimeSplits : undefined,
   }));
   return { ok: true, items };
+}
+
+/**
+ * Who a SHOW pays: the channel's own `<podcast:value>`, for a 24-hour station that is no
+ * item of the feed (lib/live-stations.ts). Never a live item's block: a broadcast on the
+ * same stream may pay its guests. Reads the copy the live read just cached. `value` is null
+ * when the feed names nobody or lists other people's items; `read: false` is no answer at all,
+ * and must not be told as "nobody to pay". Neither is a feed over 8 MB, whose copy holds its
+ * live items alone (`liveReadDocument`), with no channel to read.
+ */
+export async function getShowValueFromRss(rssUrl: string): Promise<{ read: boolean; value: ValueBlock | null }> {
+  const xml = await fetchLiveFeedXml(rssUrl);
+  if (xml == null || !/<channel[\s>]/i.test(xml)) return { read: false, value: null };
+  const channelXml = channelSlice(xml);
+  const medium = extractText(channelXml, 'podcast:medium');
+  if (isPlaylistMedium({ medium }) || medium?.toLowerCase() === 'publisher') return { read: true, value: null };
+  return { read: true, value: parseValueBlock(channelXml) };
 }
 
 export async function getLiveItemsFromRss(
