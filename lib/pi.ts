@@ -1940,11 +1940,22 @@ async function fetchFeedXml(rssUrl: string, opts?: { maxAgeMs?: number }): Promi
  *  Not 0: a stranger could then make us ask a small host with every request. */
 const SETTLED_BY_MS = 5_000;
 
-/** `fetchFeedXml`, with the age of the copy: 0 when the host itself answered. */
+/** The settling reads under way: requests that come together share one. */
+const settling = new Map<string, ReturnType<typeof readFeedXml>>();
+function readToSettle(rssUrl: string): ReturnType<typeof readFeedXml> {
+  const running = settling.get(rssUrl);
+  if (running) return running;
+  const mine = readFeedXml(rssUrl, { maxAgeMs: SETTLED_BY_MS }).finally(() => settling.delete(rssUrl));
+  settling.set(rssUrl, mine);
+  return mine;
+}
+
+/** `fetchFeedXml`, with the age of the copy: 0 when the host itself answered. `silent`: the
+ *  host was asked for this read and did not answer, so the copy is an old one. */
 async function readFeedXml(
   rssUrl: string,
   opts?: { maxAgeMs?: number },
-): Promise<{ xml: string; ageMs: number } | null> {
+): Promise<{ xml: string; ageMs: number; silent?: boolean } | null> {
   const now = Date.now();
   const freshMs = opts?.maxAgeMs ?? RSS_FRESH_MS;
   // `hit` is anything inside the 10 min horizon; `freshMs` is this caller's own
@@ -1983,7 +1994,7 @@ async function readFeedXml(
   // Fetch failed or returned non-2xx — serve the last good copy. `hit` is
   // already bounded by the stale window (the cache's own horizon), so reaching
   // here with one in hand means it is still servable.
-  if (hit) return { xml: hit.value, ageMs: hit.ageMs };
+  if (hit) return { xml: hit.value, ageMs: hit.ageMs, silent: true };
   return null;
 }
 
@@ -1991,7 +2002,7 @@ async function readFeedXml(
  * Read one item for a page that holds the windows `asked` (`windowsKey`; null = it did not
  * say). When our copy of the feed disagrees with the page, the host is asked again:
  * the page or the copy is from before a correction, and only a new read says which. `fresh`
- * is false when the host did not answer that.
+ * is false when the host did not answer that. One request asks a silent host once, not twice.
  */
 async function readForWindows<T>(
   rssUrl: string,
@@ -1999,15 +2010,15 @@ async function readForWindows<T>(
   pick: (xml: string) => T,
   windowsOf: (item: T) => ValueTimeSplit[] | null,
 ): Promise<{ item: T; same: boolean; fresh: boolean } | null> {
-  const read = async (maxAgeMs?: number) => {
-    const doc = await readFeedXml(rssUrl, maxAgeMs === undefined ? undefined : { maxAgeMs }).catch(() => null);
+  const read = async (ask: typeof readFeedXml) => {
+    const doc = await ask(rssUrl).catch(() => null);
     if (!doc) return null;
     const item = pick(doc.xml);
     const windows = windowsOf(item);
-    return { item, same: asked === null || (!!windows && windowsKey(windows) === asked), fresh: doc.ageMs < SETTLED_BY_MS };
+    return { item, same: asked === null || (!!windows && windowsKey(windows) === asked), fresh: doc.ageMs < SETTLED_BY_MS, silent: doc.silent };
   };
-  const first = await read();
-  return first && !first.same && !first.fresh ? (await read(SETTLED_BY_MS)) ?? first : first;
+  const first = await read(readFeedXml);
+  return first && !first.same && !first.fresh && !first.silent ? (await read(readToSettle)) ?? first : first;
 }
 
 /**

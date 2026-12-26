@@ -54,8 +54,9 @@ export type ActiveSplit =
  * feeds.md, "A late correction"). So they are the player's copy, which `lib/late-fix.ts`
  * looks after, and not the copy in the page that opened the sheet; and a sheet that opens on
  * an answer over 5 minutes old asks the feed first, for 4 seconds at most (`'loading'`). When
- * a correction lands while the sheet is open, SEND closes, the sheet names the new song, and
- * the tap guard starts again. `sent` stops that: a boost under way keeps what it pays.
+ * a correction lands while the sheet is open, SEND closes, the sheet names the new song (or
+ * the show, when no song is left there), and the tap guard starts again: it knows whom SEND
+ * pays (`usePayArm`). `sent` stops that: a boost under way keeps what it pays.
  */
 export function useActiveSplit(episode: Episode | undefined, positionSec: number, sent = false): ActiveSplit {
   // Frozen on first render — see above. Deliberately not a dependency of the
@@ -96,10 +97,10 @@ export function useActiveSplit(episode: Episode | undefined, positionSec: number
         // matching the unresolved window against it by guid: one rule, one
         // place, and no second definition of "which split is this" to drift.
         const split = splitAtPosition(list ?? [], frozen);
-        setResolved({
-          key,
-          split: split && hasValueRecipients(split.value) ? { state: 'ready', split } : { state: 'unresolved' },
-        });
+        // A list that is newer than the player's copy can have no song at this second: then
+        // the show is paid because no song plays, not because one could not be looked up.
+        const none: ActiveSplit = list && !split ? IDLE : { state: 'unresolved' };
+        setResolved({ key, split: split && hasValueRecipients(split.value) ? { state: 'ready', split } : none });
       })
       .catch(() => {
         if (!cancelled) setResolved({ key, split: { state: 'unresolved' } });

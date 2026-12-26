@@ -356,7 +356,7 @@ async function listener(t, S, px = 390) {
       const real = Date.now.bind(Date);
       Date.now = () => { let s = 0; try { s = Number(localStorage.getItem('e2e:skew') ?? 0); } catch {} return real() + s; };
       const every = window.setInterval.bind(window);
-      window.setInterval = (f, ms, ...a) => every(f, ms === 30000 ? 1500 : ms, ...a);
+      window.setInterval = (f, ms, ...a) => every((...x) => { if (!window.__asleep) f(...x); }, ms === 30000 ? 1500 : ms, ...a);
     })();
     window.__legs = [];
     ${PICK_WEBLN}
@@ -365,7 +365,7 @@ async function listener(t, S, px = 390) {
       enable: async () => {}, isEnabled: async () => true,
       getInfo: async () => ({ node: { alias: 'e2e' }, methods: ['getInfo', 'getBalance', 'keysend'] }),
       getBalance: async () => ({ balance: 1000000 }),
-      keysend: async (a) => { window.__legs.push({ to: a.destination, sats: Number(a.amount), b: JSON.parse((a.customRecords || {})['7629169'] ?? 'null') }); return { preimage: '00'.repeat(32) }; },
+      keysend: async (a) => { if (window.__slowMs) await new Promise((r) => setTimeout(r, window.__slowMs)); window.__legs.push({ to: a.destination, sats: Number(a.amount), b: JSON.parse((a.customRecords || {})['7629169'] ?? 'null') }); return { preimage: '00'.repeat(32) }; },
       sendPayment: async () => { throw new Error('e2e: keysend only'); },
       makeInvoice: async () => { throw new Error('e2e: keysend only'); },
     };` });
@@ -556,18 +556,63 @@ for (const px of [390, 1280]) {
   });
 }
 
-section('boostwait', 'The boost window is open while the correction comes', async (t) => {
+// The song changes, or the correction leaves no song at this second: then the show is paid.
+for (const [name, windows, now] of [['boostwait', FIXED, 'Song C'], ['boostnone', [w('C', 200, 100)], 'Late Show']]) {
+  section(name, `The boost window is open while the correction comes: ${now} is paid now`, async (t) => {
+    const { S, L } = await hearsSongA(t);
+    await L.openBoost();
+    const names = (k) => `(${DIALOG}?.querySelector('[data-boost-target]')?.innerText ?? '').includes('${k}')`;
+    t.ok('it names Song A', await L.until(names('Song A'), 8000, 50));
+    t.ok('SEND is open', await L.until(`(${SEND})?.disabled === false`, 5000, 50));
+    S.correct(windows);
+    // SEND must shut when the payee changes: a finger can be on its way to it.
+    await L.js(`(() => { window.__shut = null; new MutationObserver(() => { if (window.__shut === null && ${DIALOG} && !${names('Song A')}) { const b = ${SEND}; window.__shut = !b || b.disabled; } }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true }); return 1; })()`);
+    await L.later(6 * MIN);
+    const said = `(${DIALOG}?.querySelector('[data-songs-changed]')?.textContent ?? '')`;
+    t.ok(`a line beside SEND says that it pays ${now} now`, await L.until(`${said}.includes('now pays ${now}')`, 8000, 50), await L.js(said));
+    t.equal('SEND is shut in the moment that Song A goes', await L.js('window.__shut'), true);
+    await L.shot(`${name}-changed`);
+    t.equal('the boost pays who the window names', (await L.sendBoost()).paid, now === 'Song C' ? 'C 90, show 10' : 'show 100');
+  });
+}
+
+section('slept', 'The page slept while another page sent its sats, and wakes into the correction', async (t) => {
   const { S, L } = await hearsSongA(t);
-  await L.openBoost();
-  const names = (k) => `/Song ${k}/.test(${DIALOG}?.querySelector('[data-boost-target]')?.innerText ?? '')`;
-  t.ok('it names Song A', await L.until(names('A'), 8000, 50));
+  const mark = await L.legCount();
+  const all = (o) => Object.values(o).reduce((n, v) => n + v, 0);
+  for (let n = 0; n < 60 && all(await L.streamed(mark)) < 60; n++) await wait(250); // the engine writes every 10 s
+  await L.js('window.__asleep = true, 1');
+  const had = all(await L.streamed(mark));
+  // Another page takes the record and pays it: here the record is gone.
+  await L.js(`(Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).forEach((k) => localStorage.removeItem(k)), 1)`);
   S.correct();
-  // SEND must shut when the name changes: a finger can be on its way to it.
-  await L.js(`(() => { window.__shut = null; new MutationObserver(() => { if (window.__shut === null && ${names('C')}) { const b = ${SEND}; window.__shut = !b || b.disabled; } }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true }); return 1; })()`);
   await L.later(6 * MIN);
-  t.ok('it names Song C', await L.until(names('C'), 8000, 50));
-  t.equal('SEND is shut in the moment that the name changes', await L.js('window.__shut'), true);
-  t.equal('the boost pays its artist and the show', (await L.sendBoost()).paid, 'C 90, show 10');
+  await L.js(`document.dispatchEvent(new Event('visibilitychange')), 1`);
+  t.ok('it wakes, and the correction is there before the engine looks', await L.sees('C'), JSON.stringify(await L.screen()));
+  await L.js('window.__asleep = false, 1');
+  await wait(1500);
+  const now = all(await L.streamed(mark));
+  t.ok(`the ${had} sats that are gone do not come back`, had >= 60 && now < had / 2, `${now} on the disk or sent`);
+});
+
+section('pausedline', 'Paused for two hours; the correction lands while the payments of the press stand in line', async (t) => {
+  const { S, L } = await hearsSongA(t);
+  await L.earns('A');
+  await wait(9000); // the show's share must be over the floor too: it is paid first
+  await L.pause();
+  const waits = await L.streamed(await L.legCount());
+  S.correct();
+  await L.later(120 * MIN);
+  const mark = await L.legCount();
+  // The wallet needs 4 s for a payment, and the answer about the windows comes in between.
+  await L.js(`(() => { window.__slowMs = 4000; const f = window.fetch.bind(window); window.fetch = async (u, o) => { if (/item-value/.test(String(u))) await new Promise((r) => setTimeout(r, 2000)); return f(u, o); }; return 1; })()`);
+  await L.play();
+  t.ok('the show is paid first', await L.until(`window.__legs.length > ${mark}`, 12000, 50) && (await L.legs(mark))[0].to === 'show', JSON.stringify(await L.legs(mark)));
+  t.ok('by then the player names Song C', await L.sees('C'), JSON.stringify(await L.screen()));
+  await L.until(`window.__legs.length > ${mark + 1}`, 12000, 100);
+  const [host, song] = await L.legs(mark);
+  t.ok(`the sats of before the pause go to the receivers saved with them: ${JSON.stringify(waits)}`,
+    waits.show >= 10 && waits.A >= 10 && Math.abs(host.sats - waits.show) <= 1 && song?.to === 'A' && Math.abs(song.sats - waits.A) <= 1, JSON.stringify([host, song]));
 });
 
 // Twice: the page has the correction before the press; and (`slow`) the CDN still has the old
@@ -615,6 +660,22 @@ section('late', 'The page is loaded a moment after the correction: the CDN still
   t.equal('the boost pays its artist', (await L.boost()).paid, 'C 90, show 10');
 });
 
+const ALL = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /^boost [1-9]\\d* tracks?$/i.test(b.textContent.trim()))`;
+async function opensBoostAll(L) {
+  const ITEM = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /boost all \\d+ tracks/i.test(b.textContent))`;
+  await L.tap(`document.querySelector('button[aria-label="More actions"]')`);
+  await L.until(`!!(${ITEM})`, 10000, 100);
+  await L.tap(ITEM);
+  return L.until(`!!(${ALL}) && !(${ALL}).disabled`, 15000, 100);
+}
+async function paysAll(L) {
+  await wait(900);
+  await L.tap(ALL);
+  await L.until(`window.__legs.filter((l) => l.b?.action === 'boost').length >= 6`, 15000);
+  await wait(500);
+  return [...new Set((await L.legs()).filter((l) => l.action === 'boost').map((l) => l.to))].sort();
+}
+
 section('boostall', 'The episode page is open and does not play; BOOST ALL two hours later', async (t) => {
   const S = makeShow();
   S.publish(FIRST);
@@ -623,17 +684,30 @@ section('boostall', 'The episode page is open and does not play; BOOST ALL two h
   await wait(800);
   S.correct();
   await L.later(120 * MIN);
-  const ITEM = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /boost all \\d+ tracks/i.test(b.textContent))`;
-  await L.tap(`document.querySelector('button[aria-label="More actions"]')`);
-  await L.until(`!!(${ITEM})`, 10000, 100);
-  await L.tap(ITEM);
-  const ALL = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /^boost [1-9]\\d* tracks?$/i.test(b.textContent.trim()))`;
-  t.ok('the window is ready', await L.until(`!!(${ALL}) && !(${ALL}).disabled`, 15000, 100));
-  await wait(900);
-  await L.tap(ALL);
-  await L.until('window.__legs.length >= 6', 15000);
-  await wait(500);
-  t.equal('it pays the songs of today', [...new Set((await L.legs()).map((l) => l.to))].sort(), ['B', 'C', 'D', 'show']);
+  t.ok('the window is ready', await opensBoostAll(L));
+  t.equal('it pays the songs of today', await paysAll(L), ['B', 'C', 'D', 'show']);
+});
+
+section('boostallopen', 'BOOST ALL is open, and somebody types, while the correction comes', async (t) => {
+  const S = makeShow();
+  S.publish(FIRST);
+  const L = await listener(t, S);
+  await L.start();
+  await L.until(`!!(${PLAY})`, 20000);
+  await L.tap(PLAY);
+  await L.ready();
+  await L.seek(100);
+  t.ok('the window is ready, with the two songs of the first version', await opensBoostAll(L) && await L.js(`/2 tracks/i.test((${ALL}).textContent)`));
+  const BOX = `document.querySelector('[role="dialog"] textarea')`;
+  await L.js(`(() => { window.__box = ${BOX}; window.__box.focus(); window.__open = []; new MutationObserver(() => { if (/The podcaster changed the songs/.test(document.body.innerText)) { const b = ${ALL}; window.__open.push(!!b && !b.disabled); } }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true }); return 1; })()`);
+  await L.send('Input.insertText', { text: 'great show' });
+  S.correct();
+  await L.later(6 * MIN);
+  t.ok('the list has the three songs of now', await L.until(`/3 tracks/i.test((${ALL})?.textContent ?? '')`, 15000, 50));
+  t.equal('nothing could be sent while the list was read', await L.js('[window.__open.length > 0, window.__open.includes(true)]'), [true, false]);
+  t.equal('the box kept its text and the keyboard', await L.js(`[window.__box === ${BOX}, document.activeElement === window.__box, window.__box.value]`), [true, true, 'great show']);
+  t.ok('BOOST opens again', await L.until(`!(${ALL}).disabled`, 8000, 50));
+  t.equal('it pays the songs of now', await paysAll(L), ['B', 'C', 'D', 'show']);
 });
 
 section('download', 'A downloaded episode, played after the correction', async (t) => {

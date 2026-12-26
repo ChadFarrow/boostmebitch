@@ -24,7 +24,9 @@ type Asked = {
   chaptersUrl?: string;
 };
 
-const itemKey = (episode: Pick<Episode, 'feedId' | 'guid' | 'id'>) => `${episode.feedId} ${epKey(episode)}`;
+/** A guid is unique inside its feed only, and a feed ID of 0 is "not known". */
+export const itemKey = (episode: Pick<Episode, 'feedId' | 'podcastGuid' | 'guid' | 'id'>) =>
+  `${episode.feedId > 0 ? episode.feedId : episode.podcastGuid ?? ''} ${epKey(episode)}`;
 /** Two copies of the item that disagree are settled by a new read of the feed, this often at most. */
 const SETTLE_EVERY_MS = 20_000;
 /** A payment waits this long for the answer, and then goes by what is known. */

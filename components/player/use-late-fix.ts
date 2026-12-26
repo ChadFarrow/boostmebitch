@@ -1,8 +1,8 @@
 'use client';
 import { useEffect, useMemo } from 'react';
-import { lookForLateFix } from '@/lib/late-fix';
+import { itemKey, lookForLateFix } from '@/lib/late-fix';
 import { useApp } from '@/lib/store';
-import { epKey, valueNotRead, windowsKey } from '@/lib/util';
+import { valueNotRead, windowsKey } from '@/lib/util';
 
 /** How often a page that plays looks at the clock. `lookForLateFix` decides whether it is time to ask. */
 const LOOK_EVERY_MS = 30_000;
@@ -14,7 +14,7 @@ const LOOK_EVERY_MS = 30_000;
  * 5 minutes old, so together they cost what the timer alone does.
  */
 export function useLateFix(): void {
-  const item = useApp((s) => (s.current && !valueNotRead(s.current.episode) ? `${s.current.episode.feedId} ${epKey(s.current.episode)}` : null));
+  const item = useApp((s) => (s.current && !valueNotRead(s.current.episode) ? itemKey(s.current.episode) : null));
   const windows = useApp((s) => s.current?.episode.valueTimeSplits);
   const key = useMemo(() => windowsKey(windows), [windows]);
   const isPlaying = useApp((s) => s.isPlaying);

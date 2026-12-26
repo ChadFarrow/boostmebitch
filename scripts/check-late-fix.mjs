@@ -14,6 +14,7 @@ import {
   LATE_FIX_CACHE, LATE_FIX_DAYS, LATE_FIX_EVERY_MS, knownWindows, mayGetLateFix, readWindowsKey, splitsCache, splitsOfAnswer, windowsKey,
 } from '../lib/util.ts';
 import { replayVectors } from './replay-vectors.mjs';
+import { HOST_BUCKET, createLedger, moveToHost } from '../lib/v4v/stream-ledger.ts';
 
 let fails = 0;
 let count = 0;
@@ -106,6 +107,24 @@ const splits = src('app/api/value-splits/route.ts');
 eq('/api/value-splits asks splitsCache, and writes no s-maxage of its own', [/splitsCache\(asked, windowsKey\(raw\), complete\)/.test(splits), /s-maxage/.test(splits)], [true, false]);
 const askers = ['lib/podcast-meta.ts', 'lib/v4v/streaming.ts'].map((f) => src(f).match(/\/api\/value-splits\?[^`]*`/g) ?? []);
 eq('no page asks /api/value-splits without the windows that it holds', askers.map((urls) => [urls.length, urls.every((u) => u.includes('&w=${'))]), [[1, true], [1, true]]);
+
+console.log('\nmoveToHost: sats counted for a song that a correction took away');
+const heard = (buckets, anonMsat = {}) => ({ ...createLedger('ep', 0), buckets, anonMsat });
+const sats = (l) => [l.buckets[HOST_BUCKET] ?? 0, l.buckets.a ?? 0, l.buckets.b ?? 0, l.anonMsat[HOST_BUCKET] ?? 0, l.anonMsat.a ?? 0];
+const MOVED = [
+  { label: 'heard now: all of it is the show\'s', args: [heard({ [HOST_BUCKET]: 1000, a: 9000, b: 500 }), 'a', 0], want: [10000, 0, 500, 0, 0] },
+  { label: 'saved before the pause: it stays with the song', args: [heard({ a: 9000 }), 'a', 9000], want: [0, 9000, 0, 0, 0] },
+  { label: 'a saved rest and sats heard now part', args: [heard({ a: 9000 }), 'a', 4000], want: [5000, 4000, 0, 0, 0] },
+  { label: 'more saved than there is left: only what is there', args: [heard({ a: 3000 }), 'a', 9000], want: [0, 3000, 0, 0, 0] },
+  { label: 'heard as Anonymous: anonymous on both sides', args: [heard({ a: 9000 }, { a: 9000 }), 'a', 4000], want: [5000, 4000, 0, 5000, 4000] },
+  { label: 'the show\'s own bucket is never touched', args: [heard({ [HOST_BUCKET]: 7000 }), HOST_BUCKET, 0], want: [7000, 0, 0, 0, 0] },
+];
+for (const v of MOVED) {
+  const total = (l) => Object.values(l.buckets).reduce((n, m) => n + m, 0);
+  const after = moveToHost(...v.args);
+  eq(v.label, sats(after), v.want);
+  eq('…and the sum is the same', total(after), total(v.args[0]));
+}
 
 console.log('\nmayGetLateFix: which item is asked about again, and how often');
 const NOW = Date.UTC(2026, 11, 26, 9, 30);

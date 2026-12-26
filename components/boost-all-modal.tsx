@@ -107,7 +107,9 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   // not the sheet's: it renders only once the splits are read, which can take
   // longer than the guard, and a button that appeared already armed would take
   // a tap that was aimed at the sheet's place a moment before.
-  const sendArm = usePayArm(PAY_ARM_MS, loadState === 'ready' && splits.length > 0);
+  // The list is being read again after a correction: the form stays, and nothing can be sent.
+  const [rereading, setRereading] = useState(false);
+  const sendArm = usePayArm(PAY_ARM_MS, loadState === 'ready' && !rereading && splits.length > 0, windowsKey(splits));
 
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState(false);
@@ -198,14 +200,19 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   startedRef.current = running || done;
   const itemRef = useRef({ episode, podcast });
   itemRef.current = { episode, podcast };
+  const loadedFor = useRef<number | null>(null);
   useEffect(() => {
     if (startedRef.current) return;
     // `cancelled`, like the two sibling readers of this endpoint: closing the
     // modal mid-flight, or switching episodes with it open, otherwise writes a
     // stale answer into whatever is mounted now.
     let cancelled = false;
-    setLoadState('loading');
     const item = itemRef.current;
+    // The form of the same episode stays on the screen, so a person who types keeps the field
+    // and the keyboard.
+    const again = loadedFor.current === item.episode.id;
+    if (!again) setLoadState('loading');
+    setRereading(again);
     newestWindows(item.episode, item.podcast)
       .then((valueTimeSplits) => loadValueSplits({ feedId: item.episode.feedId, id: item.episode.id, valueTimeSplits }))
       .then((list) => {
@@ -214,7 +221,9 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         const resolved = all.filter((s) => hasValueRecipients(s.value));
         setSplits(resolved);
         setTotalSplits(all.length);
+        loadedFor.current = item.episode.id;
         setLoadState('ready');
+        setRereading(false);
       })
       .catch(() => { if (!cancelled) setLoadState('error'); });
     return () => { cancelled = true; };
@@ -709,6 +718,9 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           {loadState === 'loading' && (
             <p className="text-muted text-sm">Loading tracks…</p>
           )}
+          {loadState === 'ready' && rereading && (
+            <p role="status" className="text-muted text-sm">The podcaster changed the songs. Loading tracks…</p>
+          )}
           {loadState === 'error' && (
             <p className="text-nostr/80 text-sm">Could not load track data. Try again later.</p>
           )}
@@ -889,7 +901,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
                 )}
                 <button
                   onClick={go}
-                  disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || splits.length === 0 || msgTooLong}
+                  disabled={!sendArm.armed || rereading || running || !rail || sats < MIN_BOOST_SATS || splits.length === 0 || msgTooLong}
                   className="btn-bolt disabled:opacity-40"
                 >
                   <BoltIcon />

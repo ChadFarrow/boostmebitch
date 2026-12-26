@@ -10,7 +10,7 @@ import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, record
 import { storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
-import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg } from '@/lib/util';
+import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -623,9 +623,14 @@ export function BoostModal(props: Props) {
   // row's, the fullscreen player's): the next tap of the same finger paid
   // (Chad, iPhone, 2026-12-16). Checked twice — `disabled` on the button and
   // `allows(event)` in `go()` — see lib/use-pay-arm.ts. The time counts from
-  // when the payee is KNOWN: a late correction can change them under a finger
-  // that is on its way to SEND (`useActiveSplit`).
-  const sendArm = usePayArm(PAY_ARM_MS, !resolvingSplit);
+  // when the payee is KNOWN, and again when it changes: a late correction can
+  // do that under a finger that is on its way to SEND (`useActiveSplit`).
+  const payee = useMemo(() => windowsKey(trackSplit ? [trackSplit] : []), [trackSplit]);
+  const sendArm = usePayArm(PAY_ARM_MS, !resolvingSplit, payee);
+  // The heading scrolls away with the sheet, so a change is said beside SEND too.
+  const firstPayee = useRef<string | null>(null);
+  if (!resolvingSplit && firstPayee.current === null) firstPayee.current = payee;
+  const songsChanged = !liveTarget && !running && !paymentDone && !resolvingSplit && firstPayee.current !== payee;
 
   // WHO this boost pays, for the header — display only, from the same
   // `trackSplit`, `primaryLeg` and `hostLeg` the legs go out with (./boost-target).
@@ -1497,7 +1502,7 @@ export function BoostModal(props: Props) {
             aside={!paymentDone && rail ? <BoostModalBalance amountSats={sats} wallet={wallet} /> : null}
           />
           {/* Until the press; then each leg's own result is the answer. */}
-          {!running && !paymentDone && (
+          {!running && !paymentDone && !resolvingSplit && (
             <KeysendNotice rail={rail} legs={hostLeg ? [primaryLeg, hostLeg] : [primaryLeg]} totalSats={sats} />
           )}
           <MessageInput
@@ -1540,7 +1545,9 @@ export function BoostModal(props: Props) {
               `listed` is the FEED's list — the percentages are the authored
               shares, so their denominator must be the authored weight total
               even when the rows are trimmed. */}
-          {primaryLeg.recipients.length > 0 && (
+          {/* No rows while the payee is being checked: they would name the show,
+              which is not the answer yet. */}
+          {!resolvingSplit && primaryLeg.recipients.length > 0 && (
             <SplitsPreview
               recipients={value.recipients}
               splits={splits}
@@ -1553,13 +1560,15 @@ export function BoostModal(props: Props) {
               the moment a redirect made this a DERIVED amount: the 100-sat
               minimum gates what the user typed, not what
               floor(sats × remotePercentage / 100) leaves for the artists. */}
-          <DroppedPayees
-            leg={primaryLeg}
-            label={trackSplit ? splitTargetLabel(trackSplit) : podcast.title}
-            className={primaryLeg.recipients.length > 0
-              ? 'text-[11px] text-muted -mt-2'
-              : 'text-[11px] text-muted'}
-          />
+          {!resolvingSplit && (
+            <DroppedPayees
+              leg={primaryLeg}
+              label={trackSplit ? splitTargetLabel(trackSplit) : podcast.title}
+              className={primaryLeg.recipients.length > 0
+                ? 'text-[11px] text-muted -mt-2'
+                : 'text-[11px] text-muted'}
+            />
+          )}
           {showsHostLeg && (
             <>
               <SplitsPreview
@@ -1656,6 +1665,10 @@ export function BoostModal(props: Props) {
             still at the right. Pinned by `npm run e2e:boostfooter`, every
             footer state at 320–430 px. */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
+          {/* Always there, so a screen reader hears it when it fills. */}
+          <p role="status" data-songs-changed className={songsChanged ? 'basis-full text-xs text-bone' : 'sr-only'}>
+            {songsChanged && `The podcaster changed the songs. This boost now pays ${trackSplit ? splitTargetLabel(trackSplit) : podcast.title}.`}
+          </p>
           {/* While the legs go out, two controls with two meanings. "Cancel"
               alone used to close the panel and let every leg go out behind it
               — the word promised a stop the button never made (Chad,

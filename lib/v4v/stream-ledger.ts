@@ -720,6 +720,31 @@ export function fundedBuckets(ledger: StreamLedger): string[] {
     .sort((a, b) => (a === HOST_BUCKET ? -1 : b === HOST_BUCKET ? 1 : a.localeCompare(b)));
 }
 
+/**
+ * Everything in `bucket` above `keepMsat` moves to the show's own bucket: the podcaster took
+ * the song out of the windows, so what was heard under its name was the show's, and only what
+ * an earlier record holds for the song stays there (`correct`, lib/v4v/streaming.ts). The sum
+ * does not change. Sats heard as Anonymous keep that on both sides.
+ */
+export function moveToHost(ledger: StreamLedger, bucket: string, keepMsat: number): StreamLedger {
+  const held = ledger.buckets[bucket] ?? 0;
+  const keep = Math.min(held, Math.max(0, keepMsat));
+  if (bucket === HOST_BUCKET || held <= keep) return ledger;
+  const moved = held - keep;
+  const anon = ledger.anonMsat[bucket] ?? 0;
+  const put = (from: Record<string, number>, kept: number, more: number) => {
+    const next = { ...from };
+    if (kept > 0) next[bucket] = kept; else delete next[bucket];
+    if (more > 0) next[HOST_BUCKET] = (next[HOST_BUCKET] ?? 0) + more;
+    return next;
+  };
+  return {
+    ...ledger,
+    buckets: put(ledger.buckets, keep, moved),
+    anonMsat: put(ledger.anonMsat, Math.min(anon, keep), Math.min(anon, moved)),
+  };
+}
+
 /** One bucket's payment, produced by settleBatch. */
 export interface SettleRun {
   bucket: string;
