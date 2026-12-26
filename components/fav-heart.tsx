@@ -51,11 +51,11 @@ type Size = 'sm' | 'md' | 'tile' | 'quiet';
 // rows) and podroll.tsx, where it is `self-center` and ~18px tall.
 function heartClasses(isFav: boolean, size: Size) {
   if (size === 'tile') {
-    return `tile ${isFav ? 'border-nostr text-nostr hover:border-nostr hover:bg-nostr/10' : 'hover:border-nostr/70 hover:text-nostr'}`;
+    return `tile ${isFav ? 'border-nostr text-nostr [@media(hover:hover)]:hover:border-nostr [@media(hover:hover)]:hover:bg-nostr/10' : '[@media(hover:hover)]:hover:border-nostr/70 [@media(hover:hover)]:hover:text-nostr'}`;
   }
   if (size === 'quiet') {
     return `inline-flex items-center gap-1 px-1 font-mono uppercase tracking-wider text-xs leading-none min-h-11 sm:min-h-6 flex-shrink-0 transition active:translate-y-px ${
-      isFav ? 'text-nostr' : 'text-muted hover:text-nostr'
+      isFav ? 'text-nostr' : 'text-muted [@media(hover:hover)]:hover:text-nostr'
     }`;
   }
   return `inline-flex items-center justify-center font-mono uppercase tracking-wider border transition active:translate-y-px flex-shrink-0 ${
@@ -64,8 +64,8 @@ function heartClasses(isFav: boolean, size: Size) {
       : 'gap-1.5 px-3 text-xs leading-none min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0'
   } ${
     isFav
-      ? 'border-nostr text-nostr hover:bg-nostr/10'
-      : 'border-bone/40 text-bone/70 hover:border-nostr/70 hover:text-nostr'
+      ? 'border-nostr text-nostr [@media(hover:hover)]:hover:bg-nostr/10'
+      : 'border-bone/40 text-bone/70 [@media(hover:hover)]:hover:border-nostr/70 [@media(hover:hover)]:hover:text-nostr'
   }`;
 }
 

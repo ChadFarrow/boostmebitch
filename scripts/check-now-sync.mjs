@@ -134,7 +134,7 @@ eq('outside alpha the player is not watched', /if \(!IS_ALPHA\) return;/.test(fn
 eq('...and nothing is written', /if \(!IS_ALPHA \|\| !listening\) return;/.test(fn('noteHeard')), true);
 eq('outside alpha no switch reads as on', /if \(!IS_ALPHA \|\| kind === 'amber'\) return 'cannot';/.test(src('lib/nostr/now-playing.ts')), true);
 eq('taking an item over starts no sound', /setPlaying|togglePlay|\.play\(|isPlaying: true/.test(run), false);
-eq('...and never touches the payment code', /v4v/.test(run + src('lib/nostr/now-playing.ts')), false);
+eq('...and never touches the payment code', /v4v/.test(run + src('lib/nostr/now-playing.ts') + src('lib/nostr/quiet-signer.ts')), false);
 const problems = importFreeProblems('lib/now-sync.ts');
 if (problems.length) { failures += 1; console.error(explainImportFree('lib/now-sync.ts', problems)); } else console.log('  ok    lib/now-sync.ts imports nothing');
 
