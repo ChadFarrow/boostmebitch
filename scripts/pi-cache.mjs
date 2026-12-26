@@ -1,39 +1,46 @@
 // Preloaded by scripts/browser-tests.mjs into each app server of a run: it keeps what Podcast Index
 // answered on the disk (`BMB_PI_CACHE`, a folder in `.e2e/`) and asks one question at a time.
 //
-// WHY. About 80 browser tests load a real show, and they ask the same few questions. The live sites use
-// the same key: with some tests side by side Podcast Index answered 429 (2026-12-26). The answers are
-// real ones, up to 3 hours old. Refusals (429) and faults (5xx) are never kept. The question goes on
-// as the app wrote it, with its headers; the key is in no file.
+// WHY. About 80 browser tests load a real show, and they ask the same few questions. Podcast Index
+// answers a machine that asks much with 429 for a while, also the other agents' tests (2026-12-26). The
+// answers are real ones, up to 3 hours old; an older one serves only while Podcast Index refuses.
+// Refusals (429) and faults (5xx) are never kept, and after a 429 no server of the run asks anything for
+// 15 seconds. The question goes on as the app wrote it, with its headers; the key is in no file.
 //
-// It is loaded BEFORE scripts/no-public-relays.mjs, whose fence wraps it and so decides first.
+// It is ONE preload with the fence (scripts/no-public-relays.mjs), which it loads first: `next dev`
+// joins two `--import` options into one name and does not start. What is not kept goes through the fence.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MIN = 60_000;
+const HOLD_MS = 15_000;
 /** What changes by the minute (live shows, the newest episodes) is kept for a short time. */
 export const keepFor = (url) => (/\/(recent|episodes\/live|add|hub)\b/.test(new URL(url).pathname) ? 10 * MIN : 180 * MIN);
 
 export function cachedFetch(realFetch, dir, now = Date.now) {
   mkdirSync(dir, { recursive: true });
+  const refused = join(dir, 'refused'); // its time: the last 429 that any server of the run got
+  const holds = () => { try { return now() - statSync(refused).mtimeMs < HOLD_MS; } catch { return false; } };
   let line = Promise.resolve();
   return async function fetch(input, init) {
     const url = String(input?.url ?? input);
     const body = init?.body ?? '';
     if (!/^https:\/\/api\.podcastindex\.org\//.test(url) || typeof body !== 'string' || input?.method) return realFetch(input, init);
     const file = join(dir, `${createHash('sha256').update(`${init?.method ?? 'GET'} ${url} ${body}`).digest('hex')}.json`);
-    const kept = () => {
+    const kept = (old = false) => {
       try {
-        if (now() - statSync(file).mtimeMs > keepFor(url)) return null;
+        if (!old && now() - statSync(file).mtimeMs > keepFor(url)) return null;
         const { status, text } = JSON.parse(readFileSync(file, 'utf8'));
         return new Response(text, { status, headers: { 'content-type': 'application/json' } });
       } catch { return null; }
     };
     const ask = async () => {
       const hit = kept(); if (hit) return hit; // also when the question before this one was the same
+      if (holds()) return kept(true) ?? new Response('refused a moment ago (scripts/pi-cache.mjs)', { status: 429 });
       const res = await realFetch(input, init);
-      if (res.status === 429 || res.status >= 500) return res;
+      if (res.status === 429) { writeFileSync(refused, ''); return kept(true) ?? res; }
+      if (res.status >= 500) return res;
       const text = await res.text();
       writeFileSync(`${file}.${process.pid}`, JSON.stringify({ status: res.status, text })); renameSync(`${file}.${process.pid}`, file);
       return new Response(text, { status: res.status, headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });
@@ -44,7 +51,14 @@ export function cachedFetch(realFetch, dir, now = Date.now) {
   };
 }
 
-/** The value of NODE_OPTIONS that loads this file. */
-export const PI_CACHE = `--import ${import.meta.url}`;
+/** `env` of `testServerEnv` with this file in the place of the fence that it loads. */
+export function withPiCache(env, dir) {
+  const fence = new URL('./no-public-relays.mjs', import.meta.url).href;
+  if (!env.NODE_OPTIONS.includes(fence)) throw new Error('this server has no fence');
+  return { ...env, BMB_PI_CACHE: dir, NODE_OPTIONS: env.NODE_OPTIONS.replace(fence, import.meta.url) };
+}
 
-if (process.env.BMB_PI_CACHE && process.env.BMB_TEST_SERVER) globalThis.fetch = cachedFetch(globalThis.fetch, process.env.BMB_PI_CACHE);
+if (process.env.BMB_TEST_SERVER && process.env.BMB_PI_CACHE) {
+  await import('./no-public-relays.mjs');
+  globalThis.fetch = cachedFetch(globalThis.fetch, process.env.BMB_PI_CACHE);
+}

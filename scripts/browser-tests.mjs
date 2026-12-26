@@ -26,7 +26,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CANNOT, COMMUNITY_PORT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { PI_CACHE } from './pi-cache.mjs';
+import { withPiCache } from './pi-cache.mjs';
 import { SENDING_ENV, testServerEnv } from './test-server.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -53,11 +53,11 @@ const FREE_MB = 1500;
 /** The same for the Mac, where the system says it in percent, and where other agents work too. */
 const MAC_FREE = 30;
 const MAC_LOAD = 10;
-/** So many tests that ask Podcast Index run at the same time: with more it answers 429, and the live sites
- *  ask with the same key. Their servers keep its answers (scripts/pi-cache.mjs). The other tests get a
- *  server without the key, so they ask nothing there. */
+/** So many tests that ask Podcast Index run at the same time: a machine that asks much gets 429 for a while,
+ *  also for the other agents' tests. Their servers keep its answers (scripts/pi-cache.mjs). The other tests
+ *  get a server without the key, so they ask nothing there. */
 const PI_TESTS = 3;
-/** After a 429 none of them starts for this long: the live sites need the key more than a test does. */
+/** After a 429 none of them starts for this long. */
 const PI_REST_MS = 60_000;
 const asksPi = (t) => (t.needs ?? []).includes('pi');
 const NO_KEY = { PODCAST_INDEX_KEY: '', PODCAST_INDEX_SECRET: '' };
@@ -420,7 +420,7 @@ class Run {
   async server(name, port, extra = {}) {
     const { cwd, env } = this.builds[name]; const dev = PROFILES[name].dev;
     const log = join(this.dir, `server-${port}-${randomBytes(2).toString('hex')}.log`);
-    const child = this.start(process.execPath, ['node_modules/next/dist/bin/next', dev ? 'dev' : 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd, log, env: testServerEnv({ ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} ${PI_CACHE}`.trim(), BMB_PI_CACHE: join(WORK, 'pi'), NODE_ENV: dev ? 'development' : 'production', ...env, ...extra }) });
+    const child = this.start(process.execPath, ['node_modules/next/dist/bin/next', dev ? 'dev' : 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd, log, env: withPiCache(testServerEnv({ ...process.env, NODE_ENV: dev ? 'development' : 'production', ...env, ...extra }), join(WORK, 'pi')) });
     child.log = log; child.port = port;
     let over = false; child.ended.then(() => { over = true; });
     for (let i = 0; i < 300; i++) {
