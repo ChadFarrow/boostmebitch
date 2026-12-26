@@ -224,7 +224,7 @@ async function fresh(path) {
   await wait(800);
 }
 const tapLive = () => click(`[...document.querySelectorAll('button')].find((x) => /play/i.test(x.getAttribute('aria-label') ?? x.textContent) && /Cold item 3/.test(x.closest('li, section, div.card, article')?.textContent ?? ''))`);
-const tapRow = (k) => click(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Cold item ${k}(\\\\D|$)').test(x.textContent));
+const tapRow = (k) => click(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => new RegExp('Cold item ${k}(\\\\D|$)').test(x.innerText));
   return li?.querySelector('button[data-row-play], button[aria-label^="Play "], button[aria-label^="Resume "]') ?? li; })()`);
 const plays = () => until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.3; })()`, 15000, 100);
 async function playAt(k, sec) {
@@ -314,7 +314,7 @@ if (section(9, 'The signal was away when the app opened, and is back at the pres
 
 if (section(2, 'A downloaded episode, with no network')) {
   await fresh(`/?podcast=${SHOW.podcastGuid}`);
-  const ROW = `[...document.querySelectorAll('li')].find((li) => /Cold item 1(\\D|$)/.test(li.textContent) && li.querySelector('button[aria-label^="More actions for "]'))`;
+  const ROW = `[...document.querySelectorAll('li')].find((li) => /Cold item 1(\\D|$)/.test(li.innerText) && li.querySelector('button[aria-label^="More actions for "]'))`;
   await js(`${ROW}.querySelector('button[aria-label^="More actions for "]').click()`);
   await until(`!!document.querySelector('[role="menu"]')`, 5000);
   await js(`[...document.querySelectorAll('[role="menu"] button[aria-label^="Download "]')][0]?.click()`);
