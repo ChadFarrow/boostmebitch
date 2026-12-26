@@ -527,16 +527,22 @@ section('removed', 'The feed takes all song windows away', async (t) => {
   const { S, L } = await hearsSongA(t);
   // First the engine counts: with no tick yet, the jump of the clock below and the seek make
   // one tick of 90 seconds for Song A, paid before the page can know of the correction.
-  await L.earns('A');
+  const first = await L.earns('A');
+  t.ok('sats are counted for Song A', first.A > 0, JSON.stringify(first));
   S.correct([]);
   const mark = await L.legCount();
+  const held = await L.streamed(mark);
   await L.later(6 * MIN);
   const show = { row: 'Splits to 1 recipient', art: null, chapters: 'New' };
   t.equal('6 minutes later the row names the show', await L.shows(show), show);
   // The record on the disk is up to 10 seconds old, and has the show's share of Song A in it.
   let sent = {};
   for (const end = Date.now() + 14000; Date.now() < end; await wait(400)) { sent = await L.streamed(mark); if (sent.show > 0 && !sent.A) break; }
-  t.ok('no streamed sat goes to Song A: the show has them', sent.show > 0 && !sent.A, JSON.stringify(sent));
+  // Once more: a payment leaves the disk before the wallet has it, and one look can fall in between.
+  await wait(1500);
+  sent = await L.streamed(mark);
+  t.ok('no streamed sat goes to Song A', !sent.A, JSON.stringify(sent));
+  t.ok('the show has what was counted for it', sent.show + 1 >= (held.A ?? 0) + (held.show ?? 0), JSON.stringify({ held, sent }));
   t.equal('the boost pays the show', (await L.boost()).paid, 'show 100');
 });
 
