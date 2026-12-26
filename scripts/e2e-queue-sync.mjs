@@ -323,7 +323,10 @@ async function world(section) {
       t.ok('it goes to the bottom, on both devices', await shows(phone, [1, 2, 3, 7], 20000) && await shows(mac, [1, 2, 3, 7], 20000), `${await phone.said()} ${await mac.said()}`);
       await wait(6000);
       const asked = [...phone.s.calls, ...mac.s.calls];
-      t.ok('one device takes it: one list, and four requests in all (six when both opened it)', arrived.length === 1 && asked.length <= 6, `${arrived.length} ${asked}`);
+      // Each waits a random 1 to 5 s first. Now and then both take it at one moment: then the relay
+      // keeps one list, and the other device reads that one. Never more than eight requests.
+      console.log(`   requests: ${asked.length}, lists: ${arrived.length}`);
+      t.ok('it is on the list one time, and the two devices asked their signers eight times at most', list(me).filter((k) => k === 7).length === 1 && arrived.length <= 2 && asked.length <= 8, `${arrived.length} ${asked}`);
       t.equal('the entry names the app, and nothing of it stands outside', [tagsOf(me).filter((x) => x[0] === 'i').at(-1), tagsOf(me).filter((x) => x[0] === 'taken').length, held(me).tags.some((x) => x[0] === 'taken' || x[0] === 'i')], [[...entry(7), 'E2E Radio'], 1, false]);
       t.ok('the row loads from its feed, and says where it comes from', await phone.until(`/Sync item 7[\\s\\S]*Added from E2E Radio/.test(document.body.innerText)`, 15000), await phone.js('document.body.innerText'));
       await phone.shot('queue-note'); await mac.shot('queue-note');

@@ -2877,7 +2877,8 @@ app reads the notes and never writes one. Rules: the spec, "In the queue app". A
   times once a day. **It is no strike and stops nothing**: else one broken note would turn the sync off. The
   signer's silence counts at the list itself.
 - **A random 1 to 5 seconds before the cycle**, so a second open device finds the note taken. An add costs
-  one request to open it and two for the list, and one on each other device.
+  one request to open it and two for the list, and one or two on each other device. When two take it at one
+  moment, the relay keeps one list and the entry is there once.
 - **"next" goes behind the first entry when that one is in this device's player**, playing or paused, else to
   the top. A start is a line in the log for that reason, also when the row is the first already
   (`Change.still`): a "next" pressed before the start of the next episode lands behind it. Such a line is no
