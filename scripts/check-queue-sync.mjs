@@ -12,7 +12,7 @@
 // becomes a line of the log, and how a list becomes the rows again.
 // The wiring (relays, the signer, the store) is `npm run e2e:queuesync`.
 import { readFileSync } from 'node:fs';
-import { addedTo, entriesOf, firstLog, gather, isOwnQueue, joinRows, logChange, mayPublish, newest, pairKey, plan, readLog, relayWord, settle, wholeLog } from '../lib/queue-sync.ts';
+import { addedTo, entriesOf, firstLog, gather, isOwnQueue, joinRows, logChange, mayPublish, newest, notesToOpen, pairKey, plan, readLog, relayWord, settle, wholeLog } from '../lib/queue-sync.ts';
 import { explainImportFree, importFreeProblems } from './import-free.mjs';
 
 let failures = 0;
@@ -207,6 +207,22 @@ console.log('\n9. By source');
   const log = [{ id: '1', op: 'remove', item: x, at: 900, sent: [{ id: P.id, created_at: 1000, okAt: 1000 }] }];
   const r = plan({ now: 1005, pubkey, mark: P, log, read: { event: P, plaintext: JSON.stringify([tag]) } });
   eq('a removal that is in the event just read does not remove again what came back in it', [r.status, r.queue.length, r.log.length], ['idle', 1, 1]);
+}
+{
+  // Each note costs one request to the signer. Which ones are worth it, and what a start is.
+  const pubkey = 'a'.repeat(64); const now = 2_000_000; const DAY = 86_400;
+  const n = (c, o = {}) => ({ id: c.repeat(64), sig: '', content: 'x', kind: 8334, pubkey, created_at: now - 60, tags: [], ...o });
+  const open = (events, taken = [], log = [], text = JSON.stringify(taken.map((c) => ['taken', c.repeat(16), '1000000']))) => notesToOpen({ events, text, log, pubkey, now }).map((e) => e.id[0]).join('');
+  eq('a note is opened when the list did not take it, the oldest first', open([n('1'), n('2', { created_at: now - 90 }), n('3')], ['3']), '21');
+  eq('not one of another person or kind, an old one, or one from the future', open([n('1', { pubkey: 'b' }), n('2', { kind: 1 }), n('3', { created_at: now - 30 * DAY }), n('4', { tags: [['expiration', String(now)]] }), n('5', { created_at: now + 601 })]), '');
+  eq('a list that did not open says nothing about its notes', open([n('1')], [], [], null), '');
+  const gone = (at) => [{ id: 'x', op: 'remove', item: { feedGuid: 'f', itemGuid: 'x' }, at }];
+  eq('a taken one only for a deletion from before its press', [open([n('1')], ['1'], gone(now - 100)), open([n('1')], ['1'], gone(now - 50))], ['1', '']);
+  const rows = ['a', 'b'].map(pair); const o = { now, newId, moved: rows[0] };
+  const line = logChange([], rows, rows, o);
+  eq('a start of the first row is one line that is no change', line.map((c) => [c.op, c.after, c.still]), [['move', [], true]]);
+  eq('...and a second start does not make two', logChange(line, rows, rows, o).length, 1);
+  eq('a start from the middle is a change', logChange([], ['b', 'a'].map(pair), rows, o).map((c) => [c.op, c.after, c.still]), [['move', [], undefined]]);
 }
 const src = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 const run = src('lib/queue-sync-run.ts');
