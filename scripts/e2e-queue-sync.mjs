@@ -364,6 +364,39 @@ async function world(section) {
       const before = arrived.length; reads = 0; await phone.listen(); await wait(4000);
       t.equal('the next person sees nothing of it, and nothing is read or sent', [await phone.queue(), reads, arrived.length - before, await phone.bar()], [[], 0, 0, null]);
     },
+    async guest() {
+      console.log('\nguest: a queue from before the sign-in, with a browser extension as signer');
+      await phone.send('Runtime.addBinding', { name: '__ask' });
+      let who = null;
+      phone.on(async (m) => {
+        if (m.method !== 'Runtime.bindingCalled' || m.params.name !== '__ask') return;
+        const { id, op, a } = JSON.parse(m.params.payload);
+        const v = { pk: () => who.pk, sign: () => { const e = finalizeEvent(a[0], who.sk); phone.s.kinds.push(e.kind); return e; }, enc: () => nip44.v2.encrypt(a[1], own(who)), dec: () => nip44.v2.decrypt(a[1], own(who)) }[op]();
+        await phone.js(`window.__said[${id}](${JSON.stringify(v)}); 1`);
+      });
+      await phone.send('Page.addScriptToEvaluateOnNewDocument', { source: `{ window.__said = {}; let n = 0; const ask = (op, ...a) => new Promise((r) => { n += 1; window.__said[n] = r; window.__ask(JSON.stringify({ id: n, op, a })); });
+        window.nostr = { getPublicKey: () => ask('pk'), signEvent: (e) => ask('sign', e), nip44: { encrypt: (p, t) => ask('enc', p, t), decrypt: (p, t) => ask('dec', p, t) } }; }` });
+      const signIn = async (p, extra) => {
+        who = p; await phone.setup(p, { extra: { 'bmb:listen_queue:guest': JSON.stringify(rows(7, 1)), ...extra } });
+        await phone.js(`['bmb:npub', 'bmb:signer', 'bmb:bunker'].forEach((k) => localStorage.removeItem(k)); 1`);
+        await phone.listen(); await shows(phone, [7, 1]);
+        for (const el of [`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /sign in/i.test((b.textContent || '') + (b.getAttribute('aria-label') ?? '')))`,
+          `[...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr'))`, `[...document.querySelectorAll('button')].find((b) => b.textContent.includes('Browser Extension'))`]) {
+          if (!(await phone.until(`!!${el}`, 8000))) throw new Error(`no ${el}`);
+          await phone.press(el);
+        }
+        await phone.until(`localStorage.getItem('bmb:npub') === '${p.npub}'`, 10000);
+      };
+      const mine = (p, ...ks) => ({ [`bmb:listen_queue:${p.npub}`]: JSON.stringify(rows(...ks)) });
+      const a = person(); await signIn(a, mine(a, 1, 2));
+      t.ok('switch off, an account with a queue: it shows its own', await shows(phone, [1, 2]), await phone.said());
+      t.equal('...and the guest keeps the other one', await phone.disk('guest'), [7, 1]);
+      const b = person(); await signIn(b, {});
+      t.ok('switch off, an account with none: it takes the one of the guest', await shows(phone, [7, 1]) && same(await phone.disk(), [7, 1]) && same(await phone.disk('guest'), []), await phone.said());
+      t.equal('nothing was sent for either', arrived.length, 0);
+      const c = person(); plant(c, [1, 2].map(entry), now() - 100); await signIn(c, { ...mine(c, 1, 2), [`bmb:queue_sync:${c.npub}`]: 'extension' });
+      t.ok('switch on: the guest\'s goes under the queue of the account, with no doubles', await holds(c, [1, 2, 7], 25000) && await shows(phone, [1, 2, 7]), await phone.said());
+    },
     async here() {
       console.log('\nhere: rows that stay on their device, and rows that do not load');
       const me = person(); await phone.setup(me, { queue: [...rows(1), row(SECRET), ...rows(2)] });
@@ -458,7 +491,7 @@ async function world(section) {
 }
 
 // The long ones first: they wait for a minute that the format asks for.
-const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs'];
+const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs'];
 const fails = await runWorlds(SHOTS ? ['first', 'joined', 'silent', 'no', 'asks', 'off', 'here'] : ALL, world);
 print(fails ? `\n${fails} queue sync check(s) FAILED.` : '\nAll queue sync checks passed.');
 closeHost();
