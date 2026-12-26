@@ -48,6 +48,7 @@ import { GROUPS, REAL } from './boost-echo-events.mjs';
 import { parseQuoteRefs } from '../lib/nostr/note-payment.ts';
 import { BRANDS } from '../lib/brand.ts';
 import { nip73GuidsFromTags } from '../lib/nostr/zap-request.ts';
+import { boostSentence, notePageLine } from '../lib/util.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
 
@@ -530,14 +531,57 @@ pinned('…another episode', [THREE_BOTS[0], again('0b000cef', 0, { tags: withIt
 pinned(`…${ECHO_WINDOW_SEC + 1} s apart`, [THREE_BOTS[0], again('54a11461', ECHO_WINDOW_SEC + 1, { pubkey: real('120cab4e').pubkey })], []);
 pinned('a bot’s own text under another key hides nothing and is not hidden',
   [THREE_BOTS[0], again('0b000cef', 0, { pubkey: STRANGER }), again('30fba9d0', 0, { pubkey: STRANGER })], []);
-// A website signs for a visitor with no account, so its note says what that visitor typed: it
-// stays, and it takes no bot's place.
-const SITE_COPY = r('04e3f78a', { content: `${real('04e3f78a').content}\n\nMore words https://example.com/a.png` });
-pinned('OnlyBoosts’ note for a visitor stays, and of the bots’ one', ['16fda62a', '8d2543e6', 'e7a4325e'].map((id) => r(id)),
-  [r('e7a4325e')]);
-pinned('our own site’s note for a visitor stays, and of the bots’ one', [SITE_COPY, r('50b77b4e'), r('38a1ee15')],
-  [r('38a1ee15')]);
-pinned('…and hides no other website’s note', [r('04e3f78a'), { ...SITE_COPY, ...at('04e3f78a', 5), pubkey: real('9a9eaa2f').pubkey }], [], MUST_WORK);
+// A website signs for a visitor with no account. Its note takes a bot's card only when it says
+// nothing that the bot does not say: for a sat a stranger gets any text signed by our key.
+const [SITE, BOOSTR, CANDR] = [r('04e3f78a'), r('50b77b4e'), r('38a1ee15')];
+const site = (from, to, tags) => r('04e3f78a', { ...said('04e3f78a', from, to), ...(tags && { tags: tags(real('04e3f78a').tags) }) });
+const OTHER_SITE = real('9a9eaa2f').pubkey;
+pinned('OnlyBoosts’ note for a visitor stays, and no bot’s', ['16fda62a', '8d2543e6', 'e7a4325e'].map((id) => r(id)),
+  [r('8d2543e6'), r('e7a4325e')], MUST_WORK);
+pinned('our own site’s note for a visitor stays, and no bot’s', [SITE, BOOSTR, CANDR], [BOOSTR, CANDR], MUST_WORK);
+pinned('…also in today’s form, with a link that has no scheme', [r('ccbc8b6f'), r('31425a4b')], [r('31425a4b')], MUST_WORK);
+pinned('…and each bot’s note alone keeps its card', [CANDR], [], MUST_WORK);
+pinned('two visitors, the same sats and words in the same minute, one bot’s note: two cards',
+  [SITE, r('04e3f78a', at('04e3f78a', 20)), BOOSTR], [BOOSTR], MUST_WORK);
+pinned('a site’s note under another key hides nothing', [r('04e3f78a', { pubkey: STRANGER }), BOOSTR], []);
+pinned('…and under the key of our other site it is not that site’s form', [r('04e3f78a', { pubkey: OTHER_SITE }), BOOSTR], []);
+const [EVIL, SOMEBODY] = ['https://example.com/a.png', nip19.npubEncode(STRANGER)];
+const LISTED = real('04e3f78a').content.match(/nostr:npub1\w+/)[0];
+for (const [what, copy] of Object.entries({
+  'more words at its end': site(/$/, `\n\nMore words ${EVIL}`),
+  'more words before the sentence': site('ChadF boosted', `More words ${EVIL}\n\nChadF boosted`),
+  'another name': site('ChadF boosted', 'example.com boosted'),
+  'more words in a title': site('Chad and Reeds Podcast via', 'Chad and Reeds Podcast at example.com via'),
+  'a title of its own': site('to Chad and Reeds Podcast via', 'to example.com from Chad and Reeds Podcast via'),
+  'another amount in the sentence than in the tag': site('boosted 100 sats', 'boosted 100000 sats'),
+  'a link to another site': site(/\nhttps:\/\/www\.boostmebuddy\.com\/\?podcast/, '\nhttps://example.com/?podcast'),
+  'a link to another show': site(/\?podcast=\w+/, '?podcast=another'),
+  'another page of the site': site('www.boostmebuddy.com/?podcast', 'www.boostmebuddy.com/npub/?podcast'),
+  'a picture of another site': site('https://www.boostmebuddy.com/api', 'https://example.com/api'),
+  'a person that the bot does not name': site(LISTED, `${LISTED}\nnostr:${SOMEBODY}`, (t) => [...t, ['p', STRANGER]]),
+  'a person with no `p` tag': site(LISTED, `${LISTED}\nnostr:${SOMEBODY}`),
+  'a receipt of somebody else': site(/nostr:nevent1\w+/, `nostr:${nip19.neventEncode({ id: STRANGER, author: STRANGER })}`),
+  'a show that the bot does not name': site('', '', (t) => [...t, ['i', 'podcast:guid:another']]),
+  'an episode that the bot does not name': site('', '', (t) => [...t, ['i', 'podcast:item:guid:another']]),
+})) pinned(`a website’s note stays beside the bot’s: ${what}`, [copy, BOOSTR], []);
+pinned(`…or ${ECHO_WINDOW_SEC + 1} s apart`, [r('04e3f78a', at('50b77b4e', ECHO_WINDOW_SEC + 1)), BOOSTR], []);
+pinned('…and OnlyBoosts’ with more words', [r('16fda62a', said('16fda62a', '👤 From Testr\n', `👤 From Testr\nMore words ${EVIL}\n`)), r('8d2543e6')], []);
+pinned('…or with a name that the bot does not have', [r('16fda62a', said('16fda62a', 'From Testr', 'From example.com')), r('8d2543e6')], []);
+pinned('a visitor with no name and no words: two people can do that in one minute', [r('1aa0292f'), r('9a9eaa2f')], []);
+// The site's note as its own builder writes it now (`formatContent`), from the bot's facts.
+const written = (id, brand, { name, sats, message = '', title }, over = {}) => {
+  const [show] = real(id).tags.filter((t) => t[1]?.startsWith('podcast:guid:'));
+  return r(id, { id: `${id.slice(0, 7)}${'5'.repeat(57)}`, pubkey: nip19.decode(brand.siteNpub).data,
+    tags: [...real(id).tags.filter((t) => t[0] === 'i'), ['amount', String(sats * 1000)], ['client', brand.wireName]],
+    content: ['⚡ Boost ⚡', ...(message ? [message] : []),
+      boostSentence({ sender: name, sats, show: { title: 'Chad and Reeds Podcast', podcastGuid: 'x' }, item: { title }, via: brand.wireName }),
+      notePageLine(brand.origin, { podcastGuid: show[1].slice('podcast:guid:'.length) }, id && real(id).tags.find((t) => t[1]?.startsWith('podcast:item:guid:'))?.[1].slice('podcast:item:guid:'.length)),
+    ].join('\n\n'), ...over });
+};
+const WRATHFUL = { name: 'Wrathful-T', sats: 777, title: '016. vibing it into the site', message: 'Does streaming sats to a song count as something/anything on onlyboosts music charts? Why or why not?' };
+pinned('a note from today’s builder takes the bot’s card', [written('649e6cfa', BRANDS.buddy, WRATHFUL), r('649e6cfa')], [r('649e6cfa')], MUST_WORK);
+pinned('…but not from the listener’s own note: that one keeps the bot’s, and the copy stands alone',
+  [r('fec1ae10'), written('649e6cfa', BRANDS.buddy, WRATHFUL), r('649e6cfa')], [r('649e6cfa')]);
 pinned('a stranger’s `sender` note with another song keeps no bot’s card from its listener’s note', [r('fc14a97f'), r('b266bbf0'),
   r('b266bbf0', { ...at('fc14a97f', 1), pubkey: STRANGER, tags: real('b266bbf0').tags.map((t) => (t[1]?.startsWith('podcast:item:guid:8c476302') ? ['i', 'podcast:item:guid:another'] : t)) })], null, { cards: 1 });
 pinned('a note that names 5,000 episodes is about no boost', [r('fc14a97f', { tags: [...real('fc14a97f').tags,
@@ -623,12 +667,18 @@ console.log('\nProperties:');
   const silent = [...ACCOUNTS.keys()].filter((key) => !posts.some((e) => e.pubkey === key));
   if (posts.length < 75 || unread.length || silent.length) fail(`of ${posts.length} posts not read: ${unread.map((e) => e.id.slice(0, 8))}; accounts with no real note here: ${silent}`);
   else ok(`the text of all ${posts.length} real posts of the ${ACCOUNTS.size} accounts is read`);
-  const sites = Object.values(BRANDS).map((b) => nip19.decode(b.siteNpub).data);
-  if (sites.some((key) => ACCOUNTS.has(key))) fail('our own site is in the list: it signs for a visitor with no account, so its note proves no boost');
-  else ok('our two sites, which sign for a visitor, are not in the list');
+  const order = [...ACCOUNTS.values()].map((a) => (a.slow ? 'show' : a.site ? 'site' : 'bot'));
+  if (order.join() !== [...order].sort((a, b) => ['show', 'site', 'bot'].indexOf(a) - ['show', 'site', 'bot'].indexOf(b)).join()) fail(`the order of the accounts is ${order}`);
+  else ok('the shows stand before the websites, and the websites before the bots');
+  for (const b of Object.values(BRANDS)) {
+    const key = nip19.decode(b.siteNpub).data;
+    if (!ACCOUNTS.get(key)?.site) fail(`the site key of ${b.wireName} is not marked as a website: its note says what a visitor typed`);
+    else if (!announcedBoost(written('649e6cfa', b, WRATHFUL))) fail(`the note of ${b.wireName} is not read: its host or name is not the one of lib/brand.ts`);
+    else ok(`${b.wireName} signs for a visitor, and its note is read as such`);
+  }
   // A stranger writes as much as a relay takes. None of it may hold the page.
-  const marks = ['[a] ', '[', '" via ', 'x boosted 1 sats ', 'x boosted 1 sats saying "" via ', '\n', '"\n'];
-  const slowText = marks.flatMap((x) => ['⚡ ', '⚡ x boosted 1 sats saying "', '⚡ Boost ⚡\n\nx boosted 1 sats '].map((head) => (head + x.repeat(5000)).slice(0, 4900)));
+  const marks = ['[a] ', '[', '" via ', 'x boosted 1 sats to x via ', ' by ', '"\n\n', 'x boosted 1 sats ', 'x boosted 1 sats saying "" via ', '\n', '"\n'];
+  const slowText = marks.flatMap((x) => ['⚡ ', '⚡ x boosted 1 sats saying "', '⚡ Boost ⚡\n\nx boosted 1 sats ', '⚡Just boosted 1 sats 📱 via onlyboosts.social\n💬 "'].map((head) => (head + x.repeat(5000)).slice(0, 4900)));
   // Three marks that multiply, a third of the text each: 25 seconds with any number of titles.
   const THIRDS = ['[] ', 'a boosted 1 sats saying "', '" via '].map((x) => x.repeat(5000).slice(0, 1600));
   const slow = (what, limit, run) => {
