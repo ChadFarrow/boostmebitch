@@ -720,6 +720,36 @@ export function fundedBuckets(ledger: StreamLedger): string[] {
     .sort((a, b) => (a === HOST_BUCKET ? -1 : b === HOST_BUCKET ? 1 : a.localeCompare(b)));
 }
 
+/**
+ * The podcaster took a song out of the windows, so it never played (`correct`,
+ * lib/v4v/streaming.ts). `keepMsat`, what an earlier record holds for it, stays. The rest was
+ * counted now:
+ *
+ * - **per minute** it is time that was heard, so it moves to the show's own bucket;
+ * - **per track** it is the amount for that song, which nobody earned. It is not sent: the
+ *   song that did play earns its own, and the listener would pay two amounts for one song.
+ *
+ * Sats heard as Anonymous keep that on both sides.
+ */
+export function songGone(ledger: StreamLedger, bucket: string, keepMsat: number, mode: 'rate' | 'track'): StreamLedger {
+  const held = ledger.buckets[bucket] ?? 0;
+  const keep = Math.min(held, Math.max(0, keepMsat));
+  if (bucket === HOST_BUCKET || held <= keep) return ledger;
+  const moved = mode === 'track' ? 0 : held - keep;
+  const anon = ledger.anonMsat[bucket] ?? 0;
+  const put = (from: Record<string, number>, kept: number, more: number) => {
+    const next = { ...from };
+    if (kept > 0) next[bucket] = kept; else delete next[bucket];
+    if (more > 0) next[HOST_BUCKET] = (next[HOST_BUCKET] ?? 0) + more;
+    return next;
+  };
+  return {
+    ...ledger,
+    buckets: put(ledger.buckets, keep, moved),
+    anonMsat: put(ledger.anonMsat, Math.min(anon, keep), Math.min(anon, moved)),
+  };
+}
+
 /** One bucket's payment, produced by settleBatch. */
 export interface SettleRun {
   bucket: string;

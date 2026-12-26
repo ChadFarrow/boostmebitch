@@ -191,6 +191,10 @@ interface AppState {
    */
   refreshCurrentAlternates: (guid: string, alts: AlternateEnclosure[] | undefined) => void;
   refreshCurrentValue: (guid: string, value: ValueBlock | null | undefined, vts: ValueTimeSplit[] | undefined) => void;
+  /** The playing item's chapters file has this address now (`lib/late-fix.ts`). */
+  refreshCurrentChapters: (guid: string, chaptersUrl: string) => void;
+  /** Counts the looks for a late correction of the item in the player, for `useChapters`. */
+  lateFixLook: number;
   /** `complete` is false while the list has rows still to load — a playlist
    *  page with a next page. REPEAT wraps only a complete list: wrapping a
    *  prefix would restart the playlist at track 50 of 300. */
@@ -1461,6 +1465,12 @@ export const useApp = create<AppState>((set, get) => ({
       if (vts !== undefined && ep.valueTimeSplits !== vts) { ep.valueTimeSplits = vts; changed = true; }
       return changed ? { current: { ...s.current, episode: ep } } : {};
     }),
+  refreshCurrentChapters: (guid, chaptersUrl) =>
+    set((s) => {
+      if (!s.current || !guid || s.current.episode.guid !== guid || s.current.episode.chaptersUrl === chaptersUrl) return {};
+      return { current: { ...s.current, episode: { ...s.current.episode, chaptersUrl } } };
+    }),
+  lateFixLook: 0,
   refreshCurrentAlternates: (guid, read) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
@@ -2227,7 +2237,9 @@ export function isKnownGoneEpisode(episode: Episode): boolean {
 function putPlayingFirst(was?: AppState): void {
   const s = useApp.getState();
   const at = s.isPlaying ? queueCurrentAt(s) : -1;
-  if (at <= 0) return;
+  if (at < 0) return;
+  // A start of the first one changes no row. It does say where a "next" note from another app goes.
+  if (at === 0) { noteQueueChange(s.identity?.npub, s.listenQueue, s.listenQueue, s.listenQueue[0]); return; }
   // The one that was in the player and first may be first on this screen only (`setSyncedQueue`):
   // it is said too, else the list puts another row between the two (`currentOnTop`).
   if (was && queueCurrentAt(was) === 0 && s.listenQueue[0] === was.listenQueue[0]) persistQueue(s, s.listenQueue, s.listenQueue[0]);

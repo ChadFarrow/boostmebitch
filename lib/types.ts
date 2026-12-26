@@ -714,6 +714,8 @@ export interface NewEpisodeMarks {
 export interface QueueItem {
   episode: Episode;
   podcast: Podcast;
+  /** The app that the person added it from, by an add note ("Sync my queue"). Text to show. */
+  via?: string;
 }
 
 /**
@@ -891,4 +893,12 @@ export type ItemPayment =
        * names none or is not in the feed.
        */
       alternateEnclosures?: AlternateEnclosure[];
+      /** The item's `<podcast:chapters>` address, as the feed has it now. */
+      chaptersUrl?: string;
+      /**
+       * Only for a page that said which windows it holds (`w`): these differ, and the feed's
+       * host did not answer just now, or its feed has no such item. So they prove no
+       * correction, and the page keeps its own (docs/feeds.md, "A late correction").
+       */
+      unproven?: true;
     };
