@@ -265,10 +265,9 @@ again, `'locked'` says unlock the device, `'refused'` quotes the signer
 and says pair again. Telling the first user to sign out costs them a pairing for
 nothing.
 
-This is the same rule `clearBunkerSigner` already stated one function away —
-*"A FAILED RESTORE is the opposite case: the socket was suspended or a relay did
-not answer, the user asked for nothing"* — applied for the pairing and not for
-the session or the wallet. **No `check:*` pins it**, for the same reason as the
+This is the same rule `clearBunkerSigner` already had one function away (never
+revoke a pairing when the user asked for nothing), applied for the pairing and not
+for the session or the wallet. **No `check:*` pins it**, for the same reason as the
 section above: `bunker.ts` will not load under `node --experimental-strip-types`.
 
 ### A session ends on a press, or on a proof

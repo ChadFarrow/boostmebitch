@@ -217,7 +217,7 @@ export function NostrAuth() {
     const derivedSparkPromise = shouldRestoreSpark
       ? (async () => {
           const m = await deriveSparkFromLocalKey(id).catch(() => null);
-          // A failed signer restore (abandonRestoredSession) runs sparkDisconnect(),
+          // A session proven dead (abandonRestoredSession) runs sparkDisconnect(),
           // but if it fired before this init landed the wallet would outlive the
           // session it belongs to — and the next account would inherit it. In
           // practice getKey() fails for both, so this is the belt to that braces.
@@ -279,7 +279,7 @@ export function NostrAuth() {
     // Apply profile + relay list as soon as both land. Both feed the
     // identity object, so we wait for them together to avoid two re-renders.
     const [profile, relayList] = await Promise.all([profilePromise, relayListPromise]);
-    // A failed signer restore (see abandonRestoredSession) can sign the user
+    // A session proven dead (see abandonRestoredSession) can sign the user
     // out while these queries are in flight. Re-applying the enriched identity
     // would resurrect a session with no window.nostr — the exact state that
     // path exists to fix — and the wallet/settings restores below would then
@@ -389,7 +389,7 @@ export function NostrAuth() {
           //    own seed in that window, theirs is the live wallet and publishing
           //    the derived one would replace their real backup. Same guard, same
           //    reason, as provisionSparkFromKey.
-          //  - the npub re-check — a failed signer restore runs
+          //  - the npub re-check — a session proven dead runs
           //    abandonRestoredSession(); don't publish under a session that has
           //    already been torn down.
           //
@@ -859,7 +859,7 @@ export function NostrAuth() {
       setListenQueue([]);
       // Same reason as sign-out: the stored play list is device-wide, and A's
       // favorites shuffle must not come back on B's next load. Not on
-      // abandonRestoredSession: a restore that failed is not a new person.
+      // abandonRestoredSession: a session that the app ended is not a new person.
       useApp.getState().forgetPlayList();
       useApp.getState().forgetSyncedItem(identity.npub);
       // The relay-health flag is per-account too: without this, B inherits A's

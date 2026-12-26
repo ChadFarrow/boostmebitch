@@ -22,8 +22,8 @@
 // ./saving-dialog.tsx). Nothing pending: no question, one press, as before.
 //
 // A SIGN-OUT BELONGS TO THE ACCOUNT THAT PRESSED IT. Every `await` below (the
-// question, the erase confirm) can outlast that account: a failed restore
-// (`abandonRestoredSession`) or a sign-in can change it meanwhile. Run on, the
+// question, the erase confirm) can outlast that account: the app's own end of a
+// dead session (`abandonRestoredSession`) or a sign-in can change it meanwhile. Run on, the
 // old sign-out stashed account B's NWC URI under A's npub — handed to A at
 // A's next sign-in in this tab — signed B out and revoked B's bunker pairing,
 // with no press from B (review gate, PR #787). So after each wait it stops
@@ -174,8 +174,8 @@ export function useSignOut(): [(opts?: SignOutOptions) => Promise<void>, ReactNo
     // said they are done with this signer, so it is the one moment we may ask it
     // to forget us — which matters because a NIP-46 pairing lives on the
     // signer's side too, and Clave caps a user at five connections. The other
-    // caller, abandonRestoredSession, deliberately does not: a restore that
-    // failed on a suspended socket is not a decision to disconnect.
+    // caller, abandonRestoredSession, deliberately does not: a session that the
+    // app ended is not a decision to disconnect.
     clearBunkerSigner({ revoke: true });
     // Wipes the ciphertext AND the wrap key, so nothing left behind can
     // decrypt a later blob.

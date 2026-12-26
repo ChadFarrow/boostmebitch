@@ -307,10 +307,9 @@ export function activateBunkerSigner(adapter: BunkerAdapter) {
  * of that is a few seconds where an abandoned pool is still open, which is
  * bounded and is the price of the pairing not outliving the session.
  *
- * NOT for `abandonRestoredSession`. That path runs when a restore FAILED — a
- * suspended socket, a relay that did not answer — and the user has not asked to
- * disconnect anything. Revoking there would burn a working pairing over a
- * transient fault and make them pair again from scratch.
+ * NOT for `abandonRestoredSession`. The APP ended that session, on a proof
+ * (./session-end.ts), and the user has not asked to disconnect anything. A
+ * revoke cannot be taken back, so it needs a press.
  */
 export function revokeBunkerSession() {
   const adapter = bunkerInstance;

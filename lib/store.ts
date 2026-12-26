@@ -402,8 +402,8 @@ interface AppState {
   playListForeignShuffle: number | null;
   /**
    * Sign-out and an account switch: remove `bmb:play_list` and keep the
-   * running shuffle off disk. NOT on a failed restore (`abandonRestoredSession`):
-   * that is no new person.
+   * running shuffle off disk. NOT when the app ended a dead session
+   * (`abandonRestoredSession`): that is no new person.
    */
   forgetPlayList: () => void;
 

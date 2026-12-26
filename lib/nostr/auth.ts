@@ -804,10 +804,9 @@ export async function checkSignerLink(): Promise<SignerCheck> {
  * ends — a NIP-46 pairing is state on the signer's side that closing our socket
  * does not touch, and **Clave caps a user at five connections**, so dead entries
  * from old sessions are a real cost the user can only clear by hand in another
- * app. A FAILED RESTORE is the opposite case: the socket was suspended or a
- * relay did not answer, the user asked for nothing, and burning a working
- * pairing over a transient fault would make them pair again from scratch. So it
- * is opt-in, and `abandonRestoredSession` does not opt in.
+ * app. A session that THE APP ended is the opposite case: the user asked for
+ * nothing, and a revoke cannot be taken back. So it is opt-in, and
+ * `abandonRestoredSession` does not opt in.
  *
  * Still synchronous. `revokeBunkerSession` detaches the adapter immediately and
  * lets the round trip finish on its own — see its header.
