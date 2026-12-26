@@ -15,7 +15,8 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
-const REPORTED_ONLY = new Set(['check:conformance', 'check:playlistconformance']);
+// `check:queuevectors` (the kind 32334 queue, PC20-Nostr#55) is reported only too.
+const REPORTED_ONLY = new Set(['check:conformance', 'check:playlistconformance', 'check:queuevectors']);
 
 const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const names = Object.keys(scripts).filter((n) => n.startsWith('check:'));

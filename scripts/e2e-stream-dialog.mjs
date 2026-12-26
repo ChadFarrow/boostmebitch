@@ -62,7 +62,8 @@ const tap = async (find) => {
 /** What a person would see of the dialog: is there one, is it all on screen,
  *  is it the thing on top, what does it name, and does it hold focus. */
 const dialog = () => js(`(() => {
-  const ds = [...document.querySelectorAll('[role=dialog]')];
+  // The fullscreen player is a dialog too (#798), under this one.
+  const ds = [...document.querySelectorAll('[role=dialog]:not([data-fullscreen-player])')];
   const d = ds[0];
   if (!d) return { count: 0 };
   const card = d.querySelector('[tabindex="-1"]') || d;
