@@ -245,7 +245,7 @@ export function DownloadButton({
             onClick={onClick}
             data-download-retry
             aria-label={saved ? `Retry the download of ${episode.title}, ${saved}` : `Retry the download of ${episode.title}`}
-            className="flex-shrink-0 min-h-[24px] min-w-[24px] px-1.5 border border-stop/60 font-mono uppercase tracking-wider text-stop hover:bg-stop/10"
+            className="flex-shrink-0 min-h-[24px] min-w-[24px] px-1.5 border border-stop/60 font-mono uppercase tracking-wider text-stop [@media(hover:hover)]:hover:bg-stop/10"
           >
             RETRY
           </button>
@@ -347,7 +347,7 @@ function present(
  * would say something false — and `bone`/`ink` swap with the theme, so the
  * inversion holds in light mode too. A background changes no box size.
  */
-const DONE = 'border-bone bg-bone text-ink hover:border-bone hover:bg-bone/85';
+const DONE = 'border-bone bg-bone text-ink [@media(hover:hover)]:hover:border-bone [@media(hover:hover)]:hover:bg-bone/85';
 
 function classesFor(size: Size, tone: Tone): string {
   if (size === 'tile') {
@@ -356,23 +356,23 @@ function classesFor(size: Size, tone: Tone): string {
     // tile branch, which is why these two sit level in an action row.
     const tile =
       tone === 'error'
-        ? 'border-stop/60 text-stop hover:border-stop hover:bg-stop/10'
+        ? 'border-stop/60 text-stop [@media(hover:hover)]:hover:border-stop [@media(hover:hover)]:hover:bg-stop/10'
         : tone === 'done'
           ? DONE
           : tone === 'busy'
-            ? 'border-bone text-bone hover:border-bone hover:bg-bone/10'
+            ? 'border-bone text-bone [@media(hover:hover)]:hover:border-bone [@media(hover:hover)]:hover:bg-bone/10'
             : '';
     return `tile ${tile}`;
   }
 
   const colour =
     tone === 'error'
-      ? 'border-stop/60 text-stop hover:bg-stop/10'
+      ? 'border-stop/60 text-stop [@media(hover:hover)]:hover:bg-stop/10'
       : tone === 'done'
         ? DONE
         : tone === 'busy'
-          ? 'border-bone text-bone hover:bg-bone/10'
-          : 'border-bone/40 text-bone/70 hover:border-bone hover:text-bone';
+          ? 'border-bone text-bone [@media(hover:hover)]:hover:bg-bone/10'
+          : 'border-bone/40 text-bone/70 [@media(hover:hover)]:hover:border-bone [@media(hover:hover)]:hover:text-bone';
 
   // Touch target comes from min-h/min-w rather than padding, so the desktop chip
   // stays slim while the mobile one clears WCAG 2.5.8's 24px floor with room to
