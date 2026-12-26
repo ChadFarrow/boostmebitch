@@ -3217,8 +3217,9 @@ An announcement is absorbed only when ALL of these hold, and each was a way to h
 4. else ONE bot's note.
 
 **A website's note takes a bot's card only when it says nothing that the bot does not say** (`site` in `ACCOUNTS`, `saysNoMore`; 2026-12-26). Such a note says what the visitor's browser sent, and for a sat anybody gets any text signed by our key (`/api/nostr/site-sign`). A copy of a real boost with an advertisement in it would else take the place of the bot's card, which has its facts from the payment. So:
-- **Every line must be one of the site's own form** (`ourSiteBoost`, `onlyBoostsBoost`): its link names this site and a show or episode of the note's own tags, the picture is this site's, each person has a `p` tag, the receipt is the note's own `q`, and the sentence states the sats of the `amount` tag. One other line, and the note is not read.
-- **The bot must say it all too:** the same words, the same name, the exact sats, and each show, episode, title and person.
+- **Every line must be one of the site's own form, matched as it stands** (`ourSiteBoost`, `onlyBoostsBoost`): the link is this site and a show or episode of the note's own tags, each person has a `p` tag and stands once, the receipt is the note's own `q`, and the sentence states the sats of the `amount` tag. One other line, and the note is not read. Never test the link with `new URL`: it drops a `/../`, a password and a tab, the card draws them, and a review found an advertisement in each (2026-12-26).
+- **The bot must say it all too:** the same words with the same web addresses, the same name, the exact sats, and each show, episode, title and person.
+- **The banner can not be confirmed, so it is not drawn** on a website's card that took a bot's place (`noBanner`): its address holds any picture and any text.
 - Then the rules below hold as for each account: the app, the time, and the words or a person's name. **The site's signature proves no payment here**, and nothing takes it for that.
 - **`check:echo` writes a note with today's `boostSentence` and `notePageLine` and must read it.** A change of the form that forgets the reader leaves two cards, never a lost one.
 

@@ -300,26 +300,35 @@ function ourSiteBoost(note: EchoNote, host: string, app: string): AnnouncedBoost
   const blocks = (note.rawEvent?.content ?? '').split('\n\n');
   if (blocks.length < 3 || blocks.shift() !== '⚡ Boost ⚡' || tagOf(note, 'client') !== app) return null;
   if (blocks.at(-1)!.startsWith('nostr:nevent1') && !isOwnReceipt(note, blocks.pop()!)) return null;
-  const people = blocks.at(-1)?.startsWith('nostr:npub1') ? blocks.pop()!.split('\n').map((l) => pubkeyOf(l.slice('nostr:'.length))) : [];
-  if (people.some((key) => !key || !hasTag(note, 'p', key))) return null;
-  const banner = `https://${host}/api/og/boost.png?`;
-  if (blocks.at(-1)?.startsWith(banner) && /\s/.test(blocks.pop()!)) return null;
+  const people = blocks.at(-1)?.startsWith('nostr:npub1') ? blocks.pop()!.split('\n').map((l) => (l.startsWith('nostr:') ? pubkeyOf(l.slice('nostr:'.length)) : null)) : [];
+  if (new Set(people).size !== people.length || people.some((key) => !key || !hasTag(note, 'p', key))) return null;
+  // The picture and the text in it are whatever the browser sent, and no bot confirms them:
+  // the card does not draw the banner once it took a bot's place (`dropBoostEchoes`).
+  if (blocks.at(-1)?.startsWith(`https://${host}/api/og/boost.png?`) && !/\?[\w.*%=&+-]+$/.test(blocks.pop()!)) return null;
   const links = blocks.pop()?.split('\n') ?? [];
-  if (links.length > 1 && !/^https:\/\/podcastindex\.org\/podcast\/\d+(?:\?episode=\d+)?$/.test(links.shift()!)) return null;
+  if (links.length > 1 && (note.createdAt >= PI_LINK_UNTIL || !/^https:\/\/podcastindex\.org\/podcast\/\d+(?:\?episode=\d+)?$/.test(links.shift()!))) return null;
   if (links.length !== 1 || !isOwnLink(note, links[0], host)) return null;
-  const m = blocks.pop()?.match(/^(?:(.+) b|B)oosted (\d+) sats to (.+) via (\S+)$/);
+  const m = blocks.pop()?.match(/^(?:(.+) b|B)oosted ([1-9]\d*) sats to (.+) via (\S+)$/);
   if (!m || m[4] !== app) return null;
   return siteSaid(note, m[2], app, m[1], blocks.join('\n\n'), m[3].split(/ (?:by|from|of) /), people as string[]);
 }
 
-/** Is this the address of the show or the episode that the note's own `i` tags name? */
-function isOwnLink(note: EchoNote, link: string, host: string): boolean {
-  let url: URL;
-  try { url = new URL(link.startsWith('https://') ? link : `https://${link}`); } catch { return false; }
-  if (url.host !== host || url.pathname !== '/' || url.hash || url.username) return false;
-  return [...url.searchParams].every(([name, value]) => (name === 'podcast' || name === 'album' ? hasTag(note, 'i', `podcast:guid:${value}`)
-    : name === 'episode' && hasTag(note, 'i', `podcast:item:guid:${value}`)));
+/**
+ * Is this line the address of the show or the episode that the note's own `i` tags name?
+ * The card draws the line as it stands, so it is matched as it stands: `new URL` drops a
+ * `/../`, a password and a tab, and any text can hide in those.
+ */
+const OWN_LINK = /^(?:https:\/\/)?([\w.-]+)(?:\/\?(?:podcast|album|playlist)=([\w.~%+!*'()-]+)(?:&episode=([\w.~%+!*'()-]+))?)?$/;
+function isOwnLink(note: EchoNote, line: string, host: string): boolean {
+  const m = line.match(OWN_LINK);
+  const names = (raw: string | undefined, kind: string) => {
+    if (raw === undefined) return true;
+    try { return hasTag(note, 'i', kind + decodeURIComponent(raw.replace(/\+/g, ' '))); } catch { return false; }
+  };
+  return m?.[1] === host && names(m[2], 'podcast:guid:') && names(m[3], 'podcast:item:guid:');
 }
+/** Our builder wrote the podcastindex.org address until 2026-11-22, and a site signs a note of now only. */
+const PI_LINK_UNTIL = Date.UTC(2026, 10, 23) / 1000;
 
 /**
  * OnlyBoosts: <picture of the site>, "⚡Just boosted 100 sats 📱 via onlyboosts.social",
@@ -337,6 +346,8 @@ function siteSaid(note: EchoNote, figure: string, app: string, name: string | un
   const sats = satsOf(figure);
   // The card shows the `amount` tag, and a person reads the sentence.
   if (note.amountMsat !== sats * 1000) return null;
+  // Empty lines are words that `squash` does not see, and a hundred of them push the rest away.
+  if (/\s{4}/.test(message ?? '')) return null;
   return { sats: [sats], app, sender: null, name: name ?? null, message: messageOf(message), episodeNumber: null, titles, people };
 }
 
@@ -350,21 +361,26 @@ function isOwnReceipt(note: EchoNote, address: string): boolean {
   } catch { return false; }
 }
 
+const TITLES_MAX = 8;
+/** `squash` drops the spaces, and a space inside an address makes it another address. */
+const addressesOf = (message: string | null): string => (message?.match(/https?:\/\/\S+/gi) ?? []).join(' ');
+
 /**
  * Does the website's note say nothing that the bot's note does not say too? For a sat a
  * stranger gets any text signed by our site (`/api/nostr/site-sign`), so without this a
  * copy of a real boost with an advertisement in it would take the place of the bot's card.
- * The bot had its facts from the payment. The same words, name and amount; and no show,
- * episode, title or person that the bot does not name.
+ * The bot had its facts from the payment. The same words, web addresses, name and amount;
+ * and no show, episode, title or person that the bot does not name.
  */
 function saysNoMore(bot: EchoNote, said: AnnouncedBoost, site: EchoNote, its: AnnouncedBoost): boolean {
   const text = squash(bot.rawEvent?.content ?? '');
   return squash(said.message ?? '') === squash(its.message ?? '')
+    && addressesOf(said.message) === addressesOf(its.message)
     && (its.name === null || its.name === said.name)
     && its.sats.every((n) => said.sats.includes(n))
     && guidsOf(site).every((g) => guidsOf(bot).includes(g))
     && site.episodeGuids.every((g) => bot.episodeGuids.includes(g))
-    && !!its.titles?.every((t) => text.includes(squash(t)))
+    && !!its.titles && its.titles.length <= TITLES_MAX && its.titles.every((t) => squash(t) && text.includes(squash(t)))
     && !!its.people?.every((key) => hasTag(bot, 'p', key));
 }
 
@@ -682,8 +698,12 @@ export function boostEchoIds(notes: readonly EchoNote[]): Set<string> {
  * one, or null when that is itself an answer and the root is not known. The card needs
  * it, because an answer to a moved answer must name THAT root and not the card it is
  * drawn under (`threadRootId`, ./thread-tags.ts).
+ *
+ * A website's note that takes a bot's place carries `noBanner`: `<NoteCard>` does not draw
+ * the site's banner on it. The banner's picture and text are in its address, which anybody
+ * can have signed, and the bot's note cannot confirm a picture.
  */
-export function dropBoostEchoes<T extends EchoNote & { replies?: T[]; movedFrom?: string | null }>(notes: readonly T[]): T[] {
+export function dropBoostEchoes<T extends EchoNote & { replies?: T[]; movedFrom?: string | null; noBanner?: true }>(notes: readonly T[]): T[] {
   const kept = boostEchoes(notes);
   if (!kept.size) return [...notes];
   const moved = new Map<string, T[]>();
@@ -693,7 +713,9 @@ export function dropBoostEchoes<T extends EchoNote & { replies?: T[]; movedFrom?
     const movedFrom = n.rawEvent.tags.some((t) => t[0] === 'e') ? null : n.id;
     moved.set(to, [...(moved.get(to) ?? []), ...n.replies.map((r) => ({ ...r, movedFrom }))]);
   }
-  return notes.filter((n) => !kept.has(n.id)).map((n) => {
+  const tookPlace = new Set(kept.values());
+  return notes.filter((n) => !kept.has(n.id)).map((note) => {
+    const n = tookPlace.has(note.id) && ACCOUNTS.get(note.pubkey)?.site ? { ...note, noBanner: true as const } : note;
     const more = moved.get(n.id);
     if (!more) return n;
     const replies = [...(n.replies ?? []), ...more].sort((a, b) => a.createdAt - b.createdAt || cmp(a.id, b.id));

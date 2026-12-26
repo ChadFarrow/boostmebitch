@@ -557,6 +557,17 @@ for (const [what, copy] of Object.entries({
   'a link to another site': site(/\nhttps:\/\/www\.boostmebuddy\.com\/\?podcast/, '\nhttps://example.com/?podcast'),
   'a link to another show': site(/\?podcast=\w+/, '?podcast=another'),
   'another page of the site': site('www.boostmebuddy.com/?podcast', 'www.boostmebuddy.com/npub/?podcast'),
+  'text that `new URL` drops, before a `/../`': site('.com/?podcast', '.com/ More words https://example.com/a.png /../../../../../../?podcast'),
+  'text that `new URL` drops, as a password': site('https://www.boostmebuddy.com/?podcast', 'https://:More words at example.com@www.boostmebuddy.com/?podcast'),
+  'text that `new URL` drops, a tab in the host': site('www.boostmebuddy.com/?podcast', 'www.boostmebuddy.co\tm/?podcast'),
+  'text after the link': site(/(\?podcast=[\w-]+)/, '$1#more-words-at-example.com'),
+  'text after the banner': site(/&sats=100\n/, '&sats=100"more-words\n'),
+  'text before a person': site(/\n\nnostr:nevent1/, `\nMOREWO${LISTED.slice(6)}\n\nnostr:nevent1`),
+  'one person twice': site(/\n\nnostr:nevent1/, `\n${LISTED}\n\nnostr:nevent1`),
+  'a space inside an address of the message': site('https://media.giphy.com', 'https://media.giphy.co m'),
+  'many empty lines in the message': site('https://media.giphy.com', '\n\n\n\n\nhttps://media.giphy.com'),
+  'an empty title': site('to Chad and Reeds Podcast via', 'to   by Chad and Reeds Podcast via'),
+  'many pieces of a title': site('to Chad and Reeds Podcast via', `to ${Array(9).fill('Reeds').join(' of ')} via`),
   'a picture of another site': site('https://www.boostmebuddy.com/api', 'https://example.com/api'),
   'a person that the bot does not name': site(LISTED, `${LISTED}\nnostr:${SOMEBODY}`, (t) => [...t, ['p', STRANGER]]),
   'a person with no `p` tag': site(LISTED, `${LISTED}\nnostr:${SOMEBODY}`),
@@ -564,9 +575,19 @@ for (const [what, copy] of Object.entries({
   'a show that the bot does not name': site('', '', (t) => [...t, ['i', 'podcast:guid:another']]),
   'an episode that the bot does not name': site('', '', (t) => [...t, ['i', 'podcast:item:guid:another']]),
 })) pinned(`a website’s note stays beside the bot’s: ${what}`, [copy, BOOSTR], []);
+const NOW = { created_at: Date.UTC(2026, 10, 24) / 1000 };
+pinned('…or with a podcastindex.org address, which our site does not write in a note of now', [r('04e3f78a', NOW), r('50b77b4e', NOW)], []);
 pinned(`…or ${ECHO_WINDOW_SEC + 1} s apart`, [r('04e3f78a', at('50b77b4e', ECHO_WINDOW_SEC + 1)), BOOSTR], []);
 pinned('…and OnlyBoosts’ with more words', [r('16fda62a', said('16fda62a', '👤 From Testr\n', `👤 From Testr\nMore words ${EVIL}\n`)), r('8d2543e6')], []);
 pinned('…or with a name that the bot does not have', [r('16fda62a', said('16fda62a', 'From Testr', 'From example.com')), r('8d2543e6')], []);
+// The banner's picture and text are free, so the card that took a bot's place does not draw it.
+{
+  const forged = r('04e3f78a', said('04e3f78a', /art=[^&]+/, 'art=https%3A%2F%2Fexample.com%2Fa.png'));
+  const flags = (notes) => dropBoostEchoes(notes).map((n) => !!n.noBanner).join();
+  const got = [flags([forged, BOOSTR]), flags([SITE, BOOSTR, CANDR]), flags([SITE]), flags([BOOSTR, CANDR]), flags([r('fec1ae10'), r('649e6cfa')])];
+  if (got.join(' ') !== 'true true false false false') fail(`the banner of a website's note that took a bot's place: ${got.join(' ')}`);
+  else ok('a website’s note that took a bot’s place has no banner, and every other card keeps its own');
+}
 pinned('a visitor with no name and no words: two people can do that in one minute', [r('1aa0292f'), r('9a9eaa2f')], []);
 // The site's note as its own builder writes it now (`formatContent`), from the bot's facts.
 const written = (id, brand, { name, sats, message = '', title }, over = {}) => {
