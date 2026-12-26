@@ -61,7 +61,8 @@ export const STREAM_PENDING = `(Object.keys(localStorage).filter((k) => k.starts
 /** Init-script code that marks the newest "What's new" card (`lib/whats-new.ts`)
  *  as seen. Unmarked, the card opens 1.5 s after a load, over the page, and IS
  *  the first `[role="dialog"]`: two boost scripts looked for the boost sheet,
- *  found the card, and were red with nothing pointing at the cause (2026-12-18). */
+ *  found the card, and were red with nothing pointing at the cause (2026-12-18).
+ *  Every tab gets it, unless the script asks for the card: `launchChrome({ whatsNew: true })`. */
 const WHATS_NEW_ID = /id: '([^']+)'/.exec(readFileSync(new URL('../lib/whats-new.ts', import.meta.url), 'utf8'))?.[1] ?? '';
 export const SEEN_WHATS_NEW = `try { localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); } catch {}`;
 
@@ -150,6 +151,8 @@ let hooksInstalled = false;
  * `args` carries the script's own flags (window size, `--disable-gpu`, host
  * resolver rules …) and is appended as given. `autoplay` adds
  * `--autoplay-policy=no-user-gesture-required`; the tab is muted either way.
+ * `whatsNew: true` leaves the "What's new" card as a listener gets it.
+ *
  * `outsideRelay` is a relay on this machine that takes the page's outside sockets in
  * place of the empty one.
  * `--headed` and `--keep` are read from argv by default, as every script
@@ -163,6 +166,7 @@ export async function launchChrome({
   args = [],
   autoplay = false,
   outsideRelay = undefined,
+  whatsNew = false,
   headed = process.argv.includes('--headed'),
   keep = process.argv.includes('--keep'),
 } = {}) {
@@ -191,7 +195,7 @@ export async function launchChrome({
     'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-  const b = { name, child, profile, keep, outsideRelay, port: 0, tabs: new Set(), closed: false };
+  const b = { name, child, profile, keep, outsideRelay, whatsNew, port: 0, tabs: new Set(), closed: false };
   live.add(b);
 
   // Chrome writes to stderr for its whole life, so the pipe has to be drained
@@ -361,6 +365,7 @@ async function attach(b, target) {
     ['test fence\'s binding', 'Runtime.addBinding', { name: FENCE_BINDING }],
     ['test fence', 'Page.addScriptToEvaluateOnNewDocument', { source: pageFence(b.outsideRelay ?? fenceRelay.url) }],
     ['bug-report dry-run guard', 'Page.addScriptToEvaluateOnNewDocument', { source: BUG_REPORT_DRY_RUN }],
+    ...(b.whatsNew ? [] : [['"What\'s new" note', 'Page.addScriptToEvaluateOnNewDocument', { source: SEEN_WHATS_NEW }]]),
   ]) {
     const set = await send(method, params);
     if (set.error) throw new Error(`could not install the ${what}: ${set.error.message}`);

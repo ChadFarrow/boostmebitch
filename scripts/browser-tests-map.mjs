@@ -25,6 +25,7 @@ export const PROFILES = {
   switches: { env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on', NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } },
   moderator: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST: '$(node scripts/e2e-nostr-playlist-mod.mjs --print-moderator)' } },
   pointer: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on' } },
+  dev: { dev: true, env: {} }, // a chunk keeps the name of its package
   copies: { dev: true, env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on' } },
   buddy: { dev: true, env: { ...COMMUNITY, NEXT_PUBLIC_BRAND: 'buddy' } },
   buddyfeeds: { dev: true, env: { ...COMMUNITY, NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN: 'https://www.boostmebuddy.com' } },
@@ -71,7 +72,7 @@ export const TESTS = {
   npubplaylists: { profile: 'switches', ...db },
   block: { profile: 'switches', ...db, needs: ['pi'] },
   admin: { profile: 'switches', ...db, server: { ADMIN_NPUBS: '$(node scripts/e2e-admin.mjs --admin-npub)' } },
-  demuadmin: { profile: 'switches', ...db, server: { ADMIN_NPUBS: TEST_ADMIN, BMB_FENCE_RELAY: 'ws://127.0.0.1:5138' } },
+  demuadmin: { profile: 'switches', ...db, needs: ['pi'], server: { ADMIN_NPUBS: TEST_ADMIN, BMB_FENCE_RELAY: 'ws://127.0.0.1:5138' } },
   savetoplaylist: { profile: 'switches' },
   addalbum: { profile: 'switches' },
   addsongsart: { profile: 'switches' },
@@ -102,6 +103,7 @@ export const TESTS = {
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
 
   pairing: { reads: true },
+  iosapp: { profile: 'dev', minutes: 5 },
   playlistcounts: { needs: ['pi'] },
 
   fence: { none: true },
