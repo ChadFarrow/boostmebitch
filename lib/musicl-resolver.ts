@@ -15,10 +15,10 @@
 import type { ValueBlock, ValueRecipient } from './types';
 import { safeFetch } from './safe-fetch';
 import { readCappedText } from './capped-body';
-import { readAttr, decodeXmlEntities, findTags, firstTag, findBlocks, firstBlock, parsePublisherMediums } from './feed-xml';
+import { readAttr, decodeXmlEntities, findTags, firstTag, findBlocks, firstBlock, parseChannelFace, parsePublisherMediums } from './feed-xml';
 import { createBoundedCache } from './bounded-cache';
 import { serverUserAgent } from './user-agent';
-import { mapLimit, FEED_FANOUT } from './util';
+import { httpUrl, mapLimit, FEED_FANOUT } from './util';
 
 const FETCH_TIMEOUT_MS = 5000;
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -210,6 +210,22 @@ export async function getPublisherAlbumUrls(feedUrl: string): Promise<string[] |
   if (!xml) return null;
   if (!isPublisherFeed(xml)) return [];
   return publisherRemoteItemUrls(xml);
+}
+
+/**
+ * The publisher feed's own guid, name and picture (`parseChannelFace`), or null when
+ * the feed could not be READ. Through the same `fetchFeedXml`, so beside
+ * `getPublisherAlbumUrls` it is a cache hit and costs no request. The picture
+ * is an http(s) address or absent: it is feed-supplied text that a device
+ * stores and draws.
+ */
+export async function getPublisherFace(feedUrl: string): Promise<{ guid?: string; title?: string; image?: string } | null> {
+  const xml = await fetchFeedXml(feedUrl);
+  if (!xml) return null;
+  const { title, image } = parseChannelFace(xml);
+  const src = httpUrl(image);
+  const guid = channelGuid(xml);
+  return { ...(guid ? { guid } : {}), ...(title ? { title } : {}), ...(src ? { image: src } : {}) };
 }
 
 /**

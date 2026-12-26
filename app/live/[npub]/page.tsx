@@ -32,7 +32,7 @@ export default function LivePage() {
   const params = useParams();
   const router = useRouter();
   const npub = Array.isArray(params.npub) ? params.npub[0] : (params.npub ?? '');
-  const play = useApp((s) => s.play);
+  const playFromLink = useApp((s) => s.playFromLink);
   const setPlayerExpanded = useApp((s) => s.setPlayerExpanded);
   const playerExpanded = useApp((s) => s.playerExpanded);
 
@@ -102,7 +102,7 @@ export default function LivePage() {
       setHost({ profile, stream });
 
       if (stream?.status === 'live' && stream.streamUrl) {
-        play(streamToEpisode(stream, null), streamToPodcast(stream, profile));
+        playFromLink(streamToEpisode(stream, null), streamToPodcast(stream, profile));
         setPlayerExpanded(true);
         setStatus('open');
         // Enrich boost value in the background — episode.id is stable so the
@@ -114,17 +114,17 @@ export default function LivePage() {
         // and BOOST would sit under "Checking for a value block…" for the rest
         // of the broadcast. A settled read is worth painting whatever it says.
         const v4v = await resolveStreamV4VRetrying(stream, { cancelled: () => cancelled });
-        // Not after a block of the publisher during that read: `play()` would start it again.
+        // Not after a block of the publisher during that read: this would start it again.
         // (A block of the host cancels the read.)
         if (!cancelled && useApp.getState().current?.episode.guid === stream.id && !useApp.getState().isMuted(stream.pubkey)) {
-          play(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
+          playFromLink(streamToEpisode(stream, v4v), streamToPodcast(stream, profile));
         }
       } else {
         setStatus(believed ? 'offline' : 'unreachable');
       }
     })();
     return () => { cancelled = true; };
-  }, [pubkey, blocked, play, setPlayerExpanded, attempt]);
+  }, [pubkey, blocked, playFromLink, setPlayerExpanded, attempt]);
 
   // When the user collapses the fullscreen player, leave this page and go home —
   // the stream keeps playing in the mini-bar (the Player lives in the layout).

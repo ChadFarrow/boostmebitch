@@ -542,6 +542,9 @@ faster build saves nothing. Nov 13 - Dec 12 was 2,776 builds (about $26), and
 - **A branch that `deploymentEnabled` turns off gets no Vercel deployment and
   no Vercel status at all**, so a PR shows only the Actions checks of
   `.github/workflows/build.yml`: `next build` of both brands, with no secret.
+  **Vercel can refuse a build that is green there:** a route packed the build
+  cache into `/sw.js` (4.79 GB, limit 250 MB; #1021, 2026-12-22). After a change to
+  a route that reads a file, run `node scripts/function-files.mjs` after the build.
   That workflow must run on every `pull_request`, to `main` and to `ui-batch`:
   the push guard keeps the box for a PR with no check while `main` has checks.
 - **The Ignored Build Step is the dearer tool, so it covers only what
@@ -730,9 +733,10 @@ stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
   `CLAUDE.md`.
 - **`NEXT_PUBLIC_ALPHA=1`** (`lib/beta.ts`, `SITE_STAGE`) marks the build as
   `NEXT_PUBLIC_BETA=1` marks beta: an `ALPHA` tag, `noindex`, and
-  `alpha.boostmebitch.com` as the bug report's `site`. It is set on the
-  `boostmebitch` project, Preview, **scoped to the branch `alpha` only**, and it
-  must exist before an `alpha` build: Next inlines it. `BETA_EXPECT=alpha npm run
+  `alpha.boostmebitch.com` as the bug report's `site`. It also turns on the repair of
+  old favorites copies (`docs/nostr.md`, "An older copy on a relay"), alpha only. The flag
+  is set on the `boostmebitch` project, Preview, **scoped to the branch `alpha` only**, and
+  it must exist before an `alpha` build: Next inlines it. `BETA_EXPECT=alpha npm run
   e2e:beta` checks a build.
 - **Alpha shows every screen `www` has (Chad, 2026-12-08: "add all the UI
   items to the site so I can see them. I don't really need that to work right
@@ -782,8 +786,25 @@ stuff"). It follows **`ui-batch`** since 2026-12-06. The domain is bound to
   origin from `lib/cross-brand-cors.ts` (with its `check:brand` vector and the alpha
   mentions in `docs/security.md` and `docs/nostr.md`), and wait until Buddy's
   production deploy of it is live. Then remove the Vercel domain and the DNS record
-  together. A record left behind lets another party claim the host, and a listed
+  together, but only when no old link needs its redirect any more (the next
+  section). A record left behind lets another party claim the host, and a listed
   origin would then read Buddy's signing routes from it.
+
+## A feature moves to another site: its old links redirect
+
+Chad, 2026-12-24: "anytime we move a feature but shares a link or has a link to the site
+baked into it. We set up a redirect for it". When a feature goes from alpha or beta to
+another site:
+
+- **Find every link that it already gave out:** a share link, a link inside a Nostr event
+  (its author signed it, so we cannot change it), an RSS feed, a boost note.
+- **In the same change**, the new links use the new address, and the old address redirects
+  to the same page there, with the same path and id. The old host stays alive for that.
+- **A new feature that gives out a link has its origin in ONE constant**, as
+  `lib/clip-links.ts` does, so that the move is one line.
+- **The example is clips:** `CLIP_EVENT_ORIGIN` becomes `CLIP_LINK_ORIGIN`, and alpha's
+  `/clip/<id>` redirects there. Not built yet: clips stay on alpha until Chad says so. They
+  can then go straight to the main site, with no stop on beta (Chad, same message).
 
 ## Re-landing a reverted feature: the merge will not tell you what it dropped
 
