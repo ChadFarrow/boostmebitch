@@ -33,6 +33,15 @@ async function run(width) {
   const { js, until, tap, open } = d;
   const press = async (el) => { await js(`${el}?.scrollIntoView({ block: 'center' }); 1`); await tap(el); await wait(150); };
   const b = (label) => `[...document.querySelectorAll('button')].find((x) => x.getAttribute('aria-label') === ${JSON.stringify(label)})`;
+  /** The arrows: on the row at 1280, behind the row's ⋯ on a phone, whose menu stays open. */
+  const arrows = async (k, act) => {
+    if (width >= 640) return act();
+    await press(b(`More actions for Sync item ${k}`)); await until(`!!document.querySelector('[role=menu]')`, 5000);
+    const got = await act(); await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); 1`); await wait(150); return got;
+  };
+  const shown = (label) => `[...document.querySelectorAll('button')].find((x) => x.getAttribute('aria-label') === ${JSON.stringify(label)} && x.getBoundingClientRect().width)`;
+  const move = (k, way) => arrows(k, async () => { await tap(shown(`Move Sync item ${k} ${way}`)); await wait(150); });
+  const off = (k, way) => arrows(k, () => js(`${shown(`Move Sync item ${k} ${way}`)}.disabled`));
   const row = (k) => press(`(${b(`Play Sync item ${k}`)} ?? ${b(`Resume Sync item ${k}`)} ?? ${b(`Pause Sync item ${k}`)})`);
   const next = (k) => press(`(${b(`Play next: Sync item ${k}`)} ?? ${b(`Move to top: Sync item ${k}`)})`);
   /** The rows on screen, and the same from disk: they may never differ. */
@@ -42,7 +51,6 @@ async function run(width) {
   };
   /** The words of the button, and the rows where it is off. */
   const words = () => js(`(() => { const all = [...document.querySelectorAll('[data-queue-next]')]; return [[...new Set(all.map((x) => x.getAttribute('aria-label').split(':')[0]))].join('|'), all.flatMap((x, i) => (x.disabled ? [i] : []))]; })()`);
-  const off = (label) => js(`!!${b(label)}?.disabled`);
   const plays = (k) => until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.2 && new RegExp('[?&]k=${k}(\\\\D|$)').test(a.currentSrc); })()`, 15000);
   const listen = async () => { await open('/listen'); await until(`!!document.querySelector('[data-queue-next]')`, 20000); await wait(400); };
   const setup = async (ks, extra = {}) => { const p = person(); await d.setup(p, { extra: { [`bmb:listen_queue:${p.npub}`]: JSON.stringify(rows(...ks)), ...extra } }); await listen(); };
@@ -55,13 +63,13 @@ async function run(width) {
   t.ok('a press on the row in the middle plays it', await plays(4), await js(`${AU}?.currentSrc`));
   t.equal('...and puts it on top, the rest in its order', await queue(), [4, 1, 2, 3, 5]);
   await d.shot('queue-order-playing');
-  t.equal('no arrow goes above what plays', [await off('Move Sync item 4 down'), await off('Move Sync item 1 up'), await off('Move Sync item 1 down'), await off('Move Sync item 2 up')], [true, true, false, false]);
+  t.equal('no arrow goes above what plays', [await off(4, 'down'), await off(1, 'up'), await off(1, 'down'), await off(2, 'up')], [true, true, false, false]);
 
   // --- the button, while it plays: the sound goes on ------------------------------------------
   await js('window.__ev.length = 0; 1'); const from = await js(`${AU}.currentTime`);
   await next(5);
   t.equal('PLAY NEXT puts the last one directly under it', await queue(), [4, 5, 1, 2, 3]);
-  await press(b('Move Sync item 2 down')); await press(b('Move Sync item 1 up')); await next(3); await press(b('Remove Sync item 2 from the queue'));
+  await move(2, 'down'); await move(1, 'up'); await next(3); await press(b('Remove Sync item 2 from the queue'));
   t.equal('arrows, the button and a delete, one after the other', await queue(), [4, 3, 1, 5]);
   await wait(1200);
   t.equal('none of it touched the sound', [await js('window.__ev'), await js(`!${AU}.paused && ${AU}.currentTime > ${from} + 0.8`)], [[], true]);
@@ -71,12 +79,12 @@ async function run(width) {
   await row(4); await until(`${AU}.paused`, 5000);
   await next(5);
   t.equal('paused, it still goes under the item in the player', await queue(), [4, 5, 3, 1]);
-  await press(b('Move Sync item 5 up'));
+  await move(5, 'up');
   t.equal('paused, the arrows may put a row above it', await queue(), [5, 4, 3, 1]);
   t.equal('...and PLAY NEXT is off on it alone: no other row is next when it starts', await words(), ['Play next', [1]]);
   await next(5);
   t.equal('...the row above it: the item in the player goes on top, and this one is next', await queue(), [4, 5, 3, 1]);
-  await press(b('Move Sync item 5 up')); await row(4); await plays(4);
+  await move(5, 'up'); await row(4); await plays(4);
   t.equal('it plays again: on top again', await queue(), [4, 5, 3, 1]);
 
   // --- the end, and ⏭ -----------------------------------------------------------------------------
@@ -120,7 +128,7 @@ async function run(width) {
   t.equal('a reload keeps the order', await queue(), [3, 1, 5, 2, 4]);
 
   t.equal('no row and no page is wider than the screen', await js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true);
-  t.equal('each control is 24 px or more', await js(`[...document.querySelectorAll('ul > li')].filter((li) => li.querySelector('[data-queue-next]')).flatMap((li) => [...li.querySelectorAll('button')]).filter((x) => { const r = x.getBoundingClientRect(); return r.width < 24 || r.height < 24; }).length`), 0);
+  t.equal('each control is 24 px or more', await js(`[...document.querySelectorAll('ul > li')].filter((li) => li.querySelector('[data-queue-next]')).flatMap((li) => [...li.querySelectorAll('button')]).filter((x) => { const r = x.getBoundingClientRect(); return r.width && (r.width < 24 || r.height < 24); }).length`), 0);
   t.equal('no error in a page', d.errors.filter((e) => !/error #418.*args\[\]=HTML/s.test(e)), []);
   t.equal('nothing was signed', d.s.calls.filter((c) => c !== 'nip44_decrypt'), []);
   await d.close(); console.log(lines.join('\n'));
