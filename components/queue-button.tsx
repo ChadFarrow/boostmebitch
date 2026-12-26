@@ -9,7 +9,7 @@
 // control does when the queue is full.
 
 import { useApp } from '@/lib/store';
-import { epKey, isPlayableRow, LISTEN_QUEUE_CAP } from '@/lib/util';
+import { isPlayableRow, LISTEN_QUEUE_CAP, queuePlace } from '@/lib/util';
 import type { Episode, Podcast } from '@/lib/types';
 
 type Size = 'sm' | 'tile';
@@ -39,9 +39,8 @@ export function canQueueEpisode(episode: Episode, podcast?: Podcast | null): pod
   return !!podcast && isPlayableRow(episode) && !episode.liveStatus;
 }
 
-export function useEpisodeQueued(episode: Episode): boolean {
-  const key = epKey(episode);
-  return useApp((s) => s.listenQueue.some((i) => epKey(i.episode) === key));
+export function useEpisodeQueued(episode: Episode, podcast?: Podcast | null): boolean {
+  return useApp((s) => queuePlace(s.listenQueue, episode, podcast) >= 0);
 }
 
 export function QueueButton({
@@ -56,8 +55,7 @@ export function QueueButton({
   /** What the aria-label names. Defaults to the episode title. */
   label?: string;
 }) {
-  const key = epKey(episode);
-  const queued = useEpisodeQueued(episode);
+  const queued = useEpisodeQueued(episode, podcast);
   // A boolean for the same reason as `queued` — see `useEpisodeQueued`.
   const full = useApp((s) => s.listenQueue.length >= LISTEN_QUEUE_CAP);
   const enqueueEpisode = useApp((s) => s.enqueueEpisode);
@@ -79,7 +77,7 @@ export function QueueButton({
     // call sites is the point of the shared component.
     e.stopPropagation();
     e.preventDefault();
-    if (queued) removeFromQueue(key);
+    if (queued) removeFromQueue(episode, podcast);
     else enqueueEpisode(episode, podcast);
   };
 
@@ -120,13 +118,13 @@ export function QueueButton({
 // slim beside a heart that is ~18px tall in the same rows.
 function classes(queued: boolean, atCap: boolean, size: Size) {
   if (size === 'tile') {
-    return `tile ${queued ? 'border-bolt text-bolt hover:border-bolt hover:bg-bolt/10' : 'hover:border-bolt/70 hover:text-bolt'} ${
+    return `tile ${queued ? 'border-bolt text-bolt [@media(hover:hover)]:hover:border-bolt [@media(hover:hover)]:hover:bg-bolt/10' : '[@media(hover:hover)]:hover:border-bolt/70 [@media(hover:hover)]:hover:text-bolt'} ${
       atCap ? 'opacity-40' : ''
     }`;
   }
   return `inline-flex items-center justify-center font-mono uppercase tracking-wider border transition active:translate-y-px flex-shrink-0 gap-1.5 px-3 text-xs leading-none min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 ${
     queued
-      ? 'border-bolt text-bolt hover:bg-bolt/10'
-      : 'border-bone/40 text-bone/70 hover:border-bolt/70 hover:text-bolt'
+      ? 'border-bolt text-bolt [@media(hover:hover)]:hover:bg-bolt/10'
+      : 'border-bone/40 text-bone/70 [@media(hover:hover)]:hover:border-bolt/70 [@media(hover:hover)]:hover:text-bolt'
   } ${atCap ? 'opacity-40' : ''}`;
 }

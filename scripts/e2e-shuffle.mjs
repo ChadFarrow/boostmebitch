@@ -739,7 +739,7 @@ console.log('\n10. The track list follows the playing row');
       (li?.querySelector('button') ?? li)?.click(); return !!li; })()`);
     t.ok(`${name}: the long album opens`, await until(`document.body.textContent.includes('Long track 39')`, 10000));
     await wait(500);
-    await js(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => /Long track 25(\\D|$)/.test(x.textContent));
+    await js(`(() => { const li = [...document.querySelectorAll('ul > li')].find((x) => [...x.querySelectorAll('*')].some((n) => n.textContent.trim() === 'Long track 25'));
       li?.click(); return !!li; })()`);
     t.ok(`${name}: a tap on track 26 plays it`, await waitSrc((s) => /long(=|%3D)25(\D|$)/.test(s)));
     await openSheet(ALBUM_UL);

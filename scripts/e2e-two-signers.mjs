@@ -326,7 +326,8 @@ console.log('\n8. the signer lines in the ring');
 const all = await plog();
 const sl = all.filter((l) => / signer\./.test(l));
 console.log(sl.map((l) => `    ${l}`).join('\n'));
-for (const code of SIGNER_LOG_CODES) {
+// This run restores a session; the line of a NEW sign-in is e2e:bunkerrelays' to pin.
+for (const code of SIGNER_LOG_CODES.filter((c) => c !== 'signer.pair')) {
   check(`${code} was written by the app`, sl.some((l) => codeOf(l) === code), true);
 }
 check('the restore wrote signer.connect via=app res=ok', sl.some((l) => / signer\.connect via=app res=ok ms=\d+$/.test(l)), true);
@@ -339,8 +340,10 @@ const notClosed = sl.filter((l) => !isPlaybackLogLine(l) || Object.entries(field
 check('every signer line passes isPlaybackLogLine and holds closed words or numbers only', notClosed, []);
 const text = all.join('\n');
 const LEAKS = [pk, clientPk, npub, npub.slice(0, 20), `_${PORT}`, `:${PORT}`, '127_0_0_1', '127.0.0.1', 'ws_', 'wss', 'bunker',
-  'nostrconnect', 'permission', 'rejected', 'unsupported', 'probe', 'kind'];
+  'nostrconnect', 'permission', 'rejected', 'unsupported', 'probe'];
 check('the WHOLE ring names no key, npub, relay or signer text', LEAKS.filter((w) => text.includes(w)), []);
+// `kind` is a field of a playback line too (`cold kind=episode`), so it is asked of the signer lines.
+check('no signer line names the kind of an event', sl.filter((l) => l.includes('kind')), []);
 
 console.log(t.fails === 0 ? '\nAll two-signer checks passed.\n' : `\n${t.fails} FAILED\n`);
 await exit(t.fails === 0 ? 0 : 1);

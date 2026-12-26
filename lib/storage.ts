@@ -5,7 +5,7 @@
 // raw key strings live in exactly one file and SSR/quota guards aren't
 // duplicated across components.
 
-import type { DeviceFavorite, Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, Podcast, QueueItem, StoredBoost } from './types';
+import type { DeviceFavorite, EarlierRecord, EarlierRow, Episode, NewEpisodeMarks, FavoriteEpisode, FavoritePodcast, HistoryItem, Podcast, QueueItem, StoredBoost } from './types';
 import type { DiscoveredNote, FavoritesBaseline, FavoritesPrivacy, MuteListState, ProfileMetadata } from './nostr';
 // Value import, so it must come from the import-free leaf rather than the
 // './nostr' barrel: the barrel pulls in relays.ts, which imports this module,
@@ -14,14 +14,18 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 // `lib/util.ts` imports nothing at runtime (its one import line is type-only,
 // which is what lets the check scripts load it under plain Node), so taking a
 // value import from it here cannot close a cycle.
-import { capDismissed, FAV_NEW_CAP, feedUrlKey, httpUrl, LISTEN_QUEUE_CAP, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
+import { capDismissed, EARLIER_CAP, FAV_NEW_CAP, packEarlierRow, feedUrlKey, httpUrl, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
-import type { StreamLedger } from './v4v/stream-ledger';
+import type { Heard, HeardHere } from './now-sync';
+import { keepNotes, readLog, type Change, type OpenedNote, type RelayWord } from './queue-sync';
+import type { Event as NostrEvent } from 'nostr-tools';
+// An import-free leaf (`check:stream` runs it under plain Node).
+import { parseStreamBalance, readStreamName, type StreamBalance, type StreamName } from './v4v/stream-ledger';
 // An import-free leaf (`check:newmusic` scans it), so a value import here
 // cannot close a cycle.
 import {
-  capKeys, NEW_MUSIC_CAP, NEW_MUSIC_DISMISSED_CAP, NEW_MUSIC_SEEN_CAP,
-  type ArtistFollow, type NewMusicRecord, type NewMusicRow,
+  capKeys, followId, NEW_MUSIC_CAP, NEW_MUSIC_DISMISSED_CAP, NEW_MUSIC_SEEN_CAP,
+  type ArtistFace, type ArtistFollow, type NewMusicRecord, type NewMusicRow,
 } from './new-music';
 import {
   DEFAULT_STREAM_AMOUNT_PER_TRACK,
@@ -35,6 +39,8 @@ import { parsePodrollCache, type PodrollCache } from './podroll-recs';
 import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
+// An import-free leaf (`check:sitesettings`).
+import { readRecord, type SiteRecord } from './nostr/site-settings';
 import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
 
 // Rail-pref changes need to reach live UI (account-menu summary, balance
@@ -64,6 +70,19 @@ export const subscribeFavPrivacy = favPrivacyObservable.subscribe;
 // reasoning as railPrefObservable — notify from the setter, not the callers.
 const streamRateObservable = createObservable();
 export const subscribeStreamRate = streamRateObservable.subscribe;
+
+// Not `streamRateObservable`: a rate change is the user's "try again", so the engine drops
+// its give-up state on it (`onRateChange`). A choice about the name must not start a payment.
+const streamNameObservable = createObservable();
+/** This tab, and another tab (the `storage` event): the engine reads the disk, so a screen that
+ *  stays open must not say Anonymous while the payments carry the name. */
+export const subscribeStreamName = (fn: () => void): (() => void) => {
+  const off = streamNameObservable.subscribe(fn);
+  if (typeof window === 'undefined') return off;
+  const onStorage = (e: StorageEvent) => { if (e.key === KEYS.streamName || e.key === null) fn(); };
+  window.addEventListener('storage', onStorage);
+  return () => { off(); window.removeEventListener('storage', onStorage); };
+};
 
 /** The community-playlist maker's saved draft (`storage.playlistDraft`). */
 export interface PlaylistDraftCache {
@@ -117,6 +136,13 @@ export type SyncedSettingsField = 'railPref' | 'favPrivacy';
 /** A change of one field that has not gone out: when (unix seconds), and the value before it. */
 export interface WaitingSetting { at: number; was: string | null }
 export type WaitingSettings = Partial<Record<SyncedSettingsField, WaitingSetting>>;
+/** One version of the now-playing note (`storage.nowCopy`): the event, and what it says. */
+export interface NowCopy extends Heard { id: string; created_at: number }
+/** What waits for the relays in the synced queue (`storage.queueLog`). `turn`: the switch was
+ *  pressed on and no relay has that yet. `staleSince`: since when each read was an old copy. */
+export interface QueueLog { log: Change[]; turn: 'on' | null; staleSince: number | null }
+/** The newest queue event this device read or sent, whole, and its plaintext. */
+export interface QueueMark { event: NostrEvent; text: string | null }
 /** One version of the synced app settings: the event, and what it says (`storage.settingsCopy`). */
 export interface SettingsCopy { id: string; created_at: number; railPref?: RailPref; favPrivacy?: FavoritesPrivacy }
 
@@ -137,18 +163,31 @@ const KEYS = {
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
   nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
+  nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). Removed at sign-out.
+  queueSyncPrefix: 'bmb:queue_sync', // + ':<npub>' — "Sync my queue" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, 'press' = on, but only a press on SYNC QUEUE asks the signer (Amber, or a signer that asks each time), absent = OFF, the default. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
+  queueLogPrefix: 'bmb:queue_log', // + ':<npub>' — QueueLog: the changes of Up Next made here that the relays have not shown back yet, and a press of the switch that no relay has yet. Alpha only, while the switch is on. NOT a cache: evicting it brings back what the person played or deleted, or loses what they added, so deliberately absent from EVICTABLE_PREFIXES.
+  queueMarkPrefix: 'bmb:queue_mark', // + ':<npub>' — QueueMark: the newest queue event (kind 32334) this device read or sent, whole, and what is in it. It is what tells an old copy on a relay from the newest one, so deliberately absent from EVICTABLE_PREFIXES.
+  queueNotesPrefix: 'bmb:queue_notes', // + ':<npub>' — { [note id]: OpenedNote }: what each add note (kind 8334, "+ Queue" in another app) says, so the signer opens each one once and not once per load. Alpha only, while the switch is on. Only the text of a note for this queue is kept (`noteText`): one that turns out to be something else, a wallet backup, is ''. Losing it costs one request per note that is not on the list yet, so it is a cache; it is small (300 at most, 31 days) and stays out of EVICTABLE_PREFIXES.
+  queueRelays: 'bmb:queue_relays', // { [relay]: 'yes' | 'no' | 'once' } — each relay's last word on the queue's kind (`RelayWord`, lib/queue-sync.ts). Alpha only. One per DEVICE: it says nothing about a person. Losing it costs one refused event for each relay.
+  heard: 'bmb:heard', // HeardHere (lib/now-sync.ts) — what somebody last LISTENED to on this device, the place, when, and for which account: what decides whether this device or another one is newer. DEVICE-wide like bmb:now_playing. Written on alpha only. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   settingsWaitingPrefix: 'bmb:settings_waiting', // + ':<npub>' — { [field]: { at, was } }: app-settings fields changed on this device that no relay has yet, written before the publish. `applySyncedSettings` decides by them whether the copy on Nostr or this device is newer. Absent = none. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it lets an old backup undo a favorites privacy choice.
   settingsCopyPrefix: 'bmb:settings_copy', // + ':<npub>' — { id, created_at, railPref?, favPrivacy? }: the newest settings event this device sent or opened, so the same one on a relay is not opened again (one request less on a remote signer or Amber). Losing it costs that request.
+  siteSettingsPrefix: 'bmb:site_settings', // + ':<npub>' — SiteRecord (lib/nostr/site-settings.ts), alpha only: the synced settings of this SITE, each with the time of its last change, which of them wait for a relay, and the newest event this device knows. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
+  siteSignerPrefix: 'bmb:site_signer', // + ':<npub>' — alpha only: the KIND of signer that was seen to answer by itself, so the site settings may go out with no press. The shape of `nowSyncPrefix`. Not evictable.
+  siteOwner: 'bmb:site_owner', // alpha only: the npub last signed in here, whose settings the device-wide keys hold. Another account never sends them as its own. Not evictable.
   favCollapsed: 'bmb:fav_collapsed',  // string[] of COLLAPSED favorites group headings ('show:<medium>' / 'ep:<medium>'). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   sectionCollapsed: 'bmb:sect_collapsed', // string[] of COLLAPSED section keys: <FeedSection>'s 'npub:sent' / 'npub:recv', and <NpubPlaylists>' 'npub:playlists'. Same sense and same reasoning as favCollapsed below — a section this device has never seen must default to VISIBLE. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playlistDraftPrefix: 'bmb:playlist_draft', // + ':<npub>' (new playlist), ':<npub>:<id>' (editing that playlist), ':<npub>:new-<id>' (a further unpublished draft, started from the player's "+ PLAYLIST") and ':guest' (a new playlist made signed out, MOVED to the account at sign-in) — the community-playlist maker's unsent draft, with the song labels. A user's unsent WORK, so a setting: deliberately absent from EVICTABLE_PREFIXES.
   favView: 'bmb:fav_view',            // JSON {tab,sort,split} — the /favorites control row. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES. (Replaced 'bmb:fav_panel_open', which described a home-page panel that no longer exists; stale values there are inert.)
   newMarksPrefix: 'bmb:newmarks',     // + ':<npub>' — `{ checkedAt, marks: { [podcastGuid]: datePublished }, rows, uncovered, failed }`: the "new episodes" list on /podcasts (/new in layout E, /favorites before it) AND what this device has already shown you of it. The rows are the persisted thing and the marks describe them — holding the rows in React state alone made the CHECK consume the list rather than the reader. Seconds, because that is the unit Podcast Index's `since` takes back. A user-facing READ MARKER, not a cache — nothing on any wire records what this device showed somebody — so deliberately absent from EVICTABLE_PREFIXES, same class as bmb:listen_queue and bmb:ep_order. Evicting it does not cost a refetch, it re-announces a week of episodes as new. Pruned to the current favorites on every write (lib/util.ts `pruneMarks`).
   artistFollowsPrefix: 'bmb:artists', // + ':<npub>' — `{ [feedGuid]: { feedGuid, feedUrl, title, addedAt } }`: artists followed with ♡ ARTIST on an album page, for NEW MUSIC. ON THIS DEVICE ONLY and on purpose: never on the shared kind:10333 list until cross-app artist favorites are decided (owner, 2026-11-15) — see `ArtistFollow` in lib/new-music.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
+  artistFacesPrefix: 'bmb:artist_faces', // + ':<npub>' — `{ [feedGuid, lowercase]: { title, image, cover, at } }`: the name and the picture of each followed artist, as the artist's own feed states them (`ArtistFace` in lib/new-music.ts), for Music › Following. Written by the new-music check, which reads that feed anyway, so the page asks for no picture at an open. A CACHE, so it is in EVICTABLE_PREFIXES: evicting it costs one feed read per artist, once.
   deviceFavoritesPrefix: 'bmb:devfavs', // + ':<npub>' — `{ [feedUrlKey]: { feedUrl, title, author, image, medium, addedAt } }`: playlists favorited ON THIS DEVICE (until PI lists them) because Podcast Index does not hold them, so no guid can go on the shared kind:10333 list (Chad, 2026-11-29). Moved to the real favorites by `<FavHeart>` once PI answers with a record — see `DeviceFavorite` in lib/types.ts. A user DECISION, not a cache, so deliberately absent from EVICTABLE_PREFIXES.
   newMusicPrefix: 'bmb:newmusic',     // + ':<npub>' — `{ checkedAt, seen: { [publisherGuid]: albumKey[] }, checked, rows, dismissed, uncovered, makers }`: the "new music" list on /music/for-you (/new in layout E, /favorites before it) (new albums from favorited PUBLISHER feeds) AND which albums this device has seen each artist list. `makers` names the publisher feeds that list only playlists — a playlist maker's, never an artist's (lib/new-music.ts `splitListing`). A user-facing READ MARKER like bmb:newmarks, not a cache, so deliberately absent from EVICTABLE_PREFIXES: evicting it makes every artist a first look again and drops the list the reader has not read. Pruned to the current publisher favorites on every pass (lib/new-music.ts `pruneNewMusic`).
+  earlierPrefix: 'bmb:earlier',        // + ':<npub>' — `{ rows, filled: { [feedId]: sec }, missed }`: EARLIER on /podcasts, the last 90 days of the followed shows (`EarlierRecord` in lib/types.ts). At most EARLIER_CAP rows of about 570 characters. A CACHE, so it is in EVICTABLE_PREFIXES: evicting it costs one fill (one request per 40 shows). Never read by a badge.
   newSeenPrefix: 'bmb:new_seen',      // + ':<npub>' — `{ episodes: epKey[], music: albumKey[] }`: the New rows this device has SHOWN — episodes on /podcasts, music on /music/for-you (one page, /new, in layout E) — so each tab's number counts only the rows that came after the last look (Chad, 2026-12-07: "When I click the new tab can the notification clear?"). The halves are the two RECORDS, not the two pages: since PR 3b For you also paints the new tracks of saved albums, which are bmb:newmarks rows, so their marks sit in `episodes` with Podcasts' (a mark lives with the record that stores its row). Each page writes only the rows it paints, while it is open, against EVERY stored key of each half (lib/tabs.ts `nextSeenRecord`), and only the keys of rows still stored (lib/tabs.ts `nextNewSeen`), so the two row caps bound it. Its own key, not a field of bmb:newmarks or bmb:newmusic: a pass read-modify-writes those, and a pass that started before the visit would write the marks away. A READ MARKER like those two, so deliberately absent from EVICTABLE_PREFIXES: evicting it puts the number back over rows the reader has already looked at.
-  listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`) and capped at LISTEN_QUEUE_CAP. No migration from any global key: there has never been one.
+  listenQueuePrefix: 'bmb:listen_queue', // + ':<npub>' — the "Up Next" cross-show listen queue. An ORDERED ARRAY, never a keyed object: the order IS the data. A user DECISION, not a network-regenerable cache — deliberately absent from EVICTABLE_PREFIXES, same class as bmb:ep_order and bmb:list_unlock. Items are trimmed at ENQUEUE (lib/util.ts `trimForQueue`); an ADD is refused at LISTEN_QUEUE_CAP, and nothing here cuts a longer queue. No migration from any global key: there has never been one.
   favoritesPrefix: 'bmb:favorites',
   favoriteEpisodesPrefix: 'bmb:favepisodes', // + ':<npub>' — favorited episodes, keyed by item guid
   favClearedPrefix: 'bmb:fav_cleared', // + ':<npub>' — '1' while this device is DELIBERATELY holding no favorites. The one thing that tells "the user unfavorited everything" from "the store has not hydrated yet", which are otherwise the same bytes: an empty store beside a baseline that claims ids. Set only by a removal that empties the list; cleared by any add and by the publish that carries the removal.
@@ -173,7 +212,7 @@ const KEYS = {
   walletBalancePrefix: 'bmb:wallet_balance', // last-known balance + rail per npub, used to paint the header chip instantly while the SDK / NWC client reconnects on page load
   nwcBackupOwedPrefix: 'bmb:nwc_backup_owed', // per-npub '1' while a Disconnect still owes the tombstone of this account's NWC backup: the local connection is gone, the backup on Nostr is not (no signer, or the delete failed). Stops every automatic restore of that backup until the delete lands or the user restores it by hand. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
-  followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set (hex[]) — a nuke-guard signal, see lib/nostr/follows.ts
+  followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set ({ at, hexes }) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
   listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, '0' once it pressed "ask me again instead". Either lets or stops the two hydrators decrypting those two coordinates on load. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "never chosen", and the signer kind then decides (`listDecryptOnLoadOk`): a NIP-46 bunker opens them, Amber does not. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently undoes a choice the user made, which reads as the setting not sticking.
   favPrivatePlainPrefix: 'bmb:fav_private_plain', // + ':<npub>' — `{ content, plaintext }`: the private half of this account's kind:10333 as this device last opened or wrote it. Reused only for a `content` byte-identical to the one on the wire, so an unchanged list asks the signer nothing on the next load. A CACHE: evicting it costs one decrypt, so it is in EVICTABLE_PREFIXES.
@@ -204,6 +243,7 @@ const KEYS = {
   piDead: 'bmb:pi:dead',              // '1' while the Podcast Index breaker is tripped. Survives a reload (an outage doesn't end because someone refreshed), not the tab.
   launcher: 'bmb:launcher',           // the `android-app://<package>/` package that opened this tab at `/`, per lib/launcher.ts. A package NAME and nothing else; tab-scoped because the referrer belongs to the first document.
   launcherDismissed: 'bmb:launcher_dismissed', // '1' once the unofficial-app notice was dismissed in this tab.
+  pageStep: 'bmb:page_step',          // the step from a Music page to an artist page that is under way: the address and the page it came from (lib/page-step.ts). Taken by the page that arrives.
   liveRefresh: 'bmb:live_refresh',    // the LIVE item in this tab's player when the page hid: feed id, item guid, playing, full screen open, time. A refresh within 5 min reads the item from its feed again and picks it back up (docs/ui.md). Ids only, never the episode. Tab-scoped: a new tab is a fresh load.
   // Streaming rate and streaming on/off are SEPARATE keys, at both scopes, so
   // switching streaming off doesn't destroy the number the user typed. Also the
@@ -211,11 +251,12 @@ const KEYS = {
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
   streamMode: 'bmb:stream_mode',      // 'track' when the unit picker is on "per track"; absent/'rate' = per minute. Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
+  streamName: 'bmb:stream_name',      // 'name' | 'anonymous': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   streamOn: 'bmb:stream_on',          // '1' on | '0' off | absent = no opinion. Absent at global scope means OFF (streaming is opt-in); absent at show scope means "follow the global rate", while an explicit '0' means "never stream this show" and outranks a global rate raised later.
-  streamPending: 'bmb:stream_pending', // unsent StreamLedger, so closing the tab mid-accrual doesn't silently discard sats the user already owes
+  streamPending: 'bmb:stream_pending', // + ':<id>' — one StreamBalance per item and page: the unsent streamed sats, with the item and the receivers they belong to. They wait here while the player is paused, for a press on play. NOT a cache: deliberately absent from EVICTABLE_PREFIXES.
   streamedPrefix: 'bmb:streamed',     // + ':<npub>' — settled-stream log. Deliberately NOT bmb:boosts (see the accessor note).
   // The amount each boost surface OPENS with, saved by its SET AS DEFAULT control. Three keys, never one: boost-all multiplies its number by the track count, so a single-boost default read there is an album spend N times larger. Digits only; absent = the surface's own start (blank for the single boost, 100 for the other two). Device settings, not caches — deliberately absent from EVICTABLE_PREFIXES.
   boostDefault: 'bmb:boost_default',        // the single boost modal
@@ -229,6 +270,7 @@ const KEYS = {
   resume: 'bmb:resume',               // Record<resumeKey, ResumeEntry> — where each unfinished podcast episode was left, capped at RESUME_CAP newest. DEVICE-wide, not per-npub. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   played: 'bmb:played',               // Record<resumeKey, epoch ms> — podcast episodes this device played to the end, capped at PLAYED_CAP newest. DEVICE-wide like bmb:resume, and for the same reason not a cache.
   nowPlaying: 'bmb:now_playing',      // QueueItem — the episode last in the player, so a reload reopens IT (paused) rather than the queue's head. DEVICE-wide like bmb:resume; the place inside it is bmb:resume's job. Not a cache: nothing can rebuild what was in the player, so deliberately absent from EVICTABLE_PREFIXES.
+  playAs: 'bmb:play_as',             // StoredPlayAs — which VERSION the listener picked, Audio or Video, for each episode that has both (`picks`, by resumeKey, PICKS_CAP newest), and the video files that failed here in the last day (`fails`, by URL, FAILS_CAP newest). DEVICE-wide like bmb:resume; never sent anywhere. Not a cache: nothing can rebuild a choice, so deliberately absent from EVICTABLE_PREFIXES.
   liveLast: 'bmb:live_last',          // the LIVE item last in the player: feed id, item guid, time. A cold start within 6 h reads it from its feed again and shows it PAUSED (docs/ui.md). Ids only, as above. Removed when anything else plays, or when the feed says it is over.
   playList: 'bmb:play_list',          // StoredPlayList (lib/util.ts) — the LIST that owned the episode in bmb:now_playing: the shuffle, or the playing album's or playlist's rows in order, so a load puts ⏮/⏭ back with the song (Chad, iPhone, 2026-11-30: "I can't continue my shuffle"). DEVICE-wide like bmb:now_playing. No value block on disk. Capped at PLAY_LIST_CAP rows. Not a cache: nothing can rebuild a shuffle's order, so deliberately absent from EVICTABLE_PREFIXES.
   playHistory: 'bmb:play_history',    // HistoryItem[] newest first — podcast episodes this device played for a minute, for the Listen tab's HISTORY (boost them later). A LOG capped at PLAY_HISTORY_CAP: the oldest goes. DEVICE-wide like bmb:resume, and not a cache: nothing on the network can rebuild what somebody listened to, so deliberately absent from EVICTABLE_PREFIXES.
@@ -402,6 +444,9 @@ function coerceNewMusicRow(r: unknown): NewMusicRow | null {
     const v = str(a[f]);
     if (v) album[f] = v;
   }
+  if (typeof a.episodeCount === 'number' && Number.isInteger(a.episodeCount) && a.episodeCount > 0) {
+    album.episodeCount = a.episodeCount;
+  }
   if (!guid && !url && !album.id) return null;
   const row: NewMusicRow = { album, publisherGuid: o.publisherGuid, foundAt: o.foundAt };
   const title = str(o.publisherTitle);
@@ -412,8 +457,10 @@ function coerceNewMusicRow(r: unknown): NewMusicRow | null {
 
 /** Artists followed on this device. Read and written per ENTRY: one bad
  *  entry must not unfollow the rest. The address must be http(s) — it is the
- *  feed NEW MUSIC reads — and the guid a short string with no spaces. */
+ *  feed NEW MUSIC reads — and the key a short guid with no spaces, or the
+ *  address itself (`followId`). */
 const MAX_ARTIST_FOLLOWS = 500;
+const artistKeyOk = (k: string) => !!k && k.length <= (k.startsWith('at:') ? 2100 : 100) && !/\s/.test(k);
 function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
   const out: Record<string, ArtistFollow> = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
@@ -421,9 +468,10 @@ function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
     if (Object.keys(out).length >= MAX_ARTIST_FOLLOWS) break;
     if (!v || typeof v !== 'object') continue;
     const o = v as Record<string, unknown>;
-    const feedGuid = typeof o.feedGuid === 'string' ? o.feedGuid.trim() : '';
     const feedUrl = httpUrl(typeof o.feedUrl === 'string' ? o.feedUrl : undefined);
-    if (!feedGuid || feedGuid.length > 100 || /\s/.test(feedGuid) || !feedUrl) continue;
+    if (typeof o.feedGuid !== 'string' || !o.feedGuid.trim() || !feedUrl) continue;
+    const feedGuid = followId({ feedGuid: o.feedGuid, feedUrl });
+    if (!artistKeyOk(feedGuid)) continue;
     const f: ArtistFollow = {
       feedGuid,
       feedUrl,
@@ -435,6 +483,33 @@ function coerceArtistFollows(raw: unknown): Record<string, ArtistFollow> {
   return out;
 }
 const artistFollowsChanged = createObservable();
+
+/** Artist names and pictures, by lowercased feed guid. Read and written per
+ *  ENTRY. A picture must be http(s): it is feed-supplied. The oldest answers
+ *  go first past the cap. */
+const MAX_ARTIST_FACES = 500;
+function coerceArtistFaces(raw: unknown): Record<string, ArtistFace> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const list: [string, ArtistFace][] = [];
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!artistKeyOk(k) || !v || typeof v !== 'object') continue;
+    const o = v as Record<string, unknown>;
+    if (typeof o.at !== 'number' || !Number.isFinite(o.at)) continue;
+    const f: ArtistFace = { at: o.at };
+    if (typeof o.title === 'string' && o.title.trim()) f.title = o.title.trim().slice(0, 300);
+    for (const s of ['image', 'cover'] as const) {
+      const src = httpUrl(typeof o[s] === 'string' ? (o[s] as string) : undefined);
+      if (src && src.length <= 2048) f[s] = src;
+    }
+    list.push([k.toLowerCase(), f]);
+  }
+  if (list.length > MAX_ARTIST_FACES) {
+    list.sort((a, b) => b[1].at - a[1].at);
+    list.length = MAX_ARTIST_FACES;
+  }
+  return Object.fromEntries(list);
+}
+const artistFacesChanged = createObservable();
 /** The two NEW lists — the New tab's badge counts them (`lib/use-new-counts.ts`). Notified
  *  from the setters, so every writer is covered: a check pass, ✕, CLEAR, and the
  *  DOWNLOAD + QUEUE ALL run in `lib/new-episodes-batch.ts`. */
@@ -490,6 +565,38 @@ function coerceStoredBoost(b: StoredBoost): StoredBoost {
 }
 const RESUME_CAP = 200;
 const PLAYED_CAP = 1000;
+const PICKS_CAP = 200;
+const FAILS_CAP = 20;
+/** A video that was too slow, or had no sound here, is tried again after this. */
+const FAIL_HOLD_MS = 24 * 60 * 60_000;
+/** A longer guid or address is not kept: a feed writes it. */
+const PLAY_AS_KEY_MAX = 1000;
+
+/** The two versions of an episode that has both. */
+export type PlayVersion = 'audio' | 'video';
+/** Why a video gave way to the sound by itself: too slow, or no sound here (`MuteWhy` in lib/store.ts). */
+export type VideoFail = 'slow' | 'kind' | 'none' | 'heard';
+/** `bmb:play_as`. `at` is epoch ms. */
+export interface StoredPlayAs {
+  picks: Map<string, { v: PlayVersion; at: number }>;
+  fails: Map<string, { why: VideoFail; at: number }>;
+}
+
+/** The entries of `raw` that pass `ok`; anything else in it is dropped, not the rest. */
+function keptEntries<T>(raw: unknown, ok: (v: Record<string, unknown>) => T | null): Map<string, T> {
+  const out = new Map<string, T>();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const kept = v && typeof v === 'object' && Number.isFinite((v as { at?: unknown }).at) ? ok(v as Record<string, unknown>) : null;
+    if (kept) out.set(k, kept);
+  }
+  return out;
+}
+
+const shortKeys = <T>(map: Map<string, T>) => new Map([...map].filter(([k]) => k.length <= PLAY_AS_KEY_MAX));
+
+const newest = <T extends { at: number }>(map: Map<string, T>, cap: number) =>
+  Object.fromEntries([...map].sort((a, b) => b[1].at - a[1].at).slice(0, cap));
 
 /** Where one episode was left. `t` and `d` are seconds, `at` is epoch ms. `d`
  *  is 0 when neither the media element nor the feed gave a duration. The rules
@@ -548,6 +655,10 @@ const EVICTABLE_PREFIXES = [
   KEYS.feedNotesPrefix,
   // One feed read per saved show to rebuild, so after the note caches.
   KEYS.podrollRecsPrefix,
+  // The largest of these, and one request per 40 followed shows to rebuild.
+  KEYS.earlierPrefix,
+  // One feed read per followed artist to rebuild, once.
+  KEYS.artistFacesPrefix,
   KEYS.profilePrefix,
   KEYS.podcastMetaPrefix,
   KEYS.episodeMetaPrefix,
@@ -586,6 +697,11 @@ function safeGet(key: string): string | null {
   // data on disk.
   const held = memoryMirror.get(key);
   if (held !== undefined) return held;
+  return onDisk(key);
+}
+
+/** What a reload finds: the disk alone, without `memoryMirror`. */
+function onDisk(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
 }
 
@@ -599,6 +715,30 @@ function safeGet(key: string): string | null {
  * to fit one more cache is thrash, and the cost of skipping it is a refetch.
  */
 function safeSet(key: string, value: string): boolean {
+  const landed = safeSetOnly(key, value);
+  settingWritten?.(key);
+  return landed;
+}
+
+/**
+ * The synced settings of a site (lib/nostr/site-settings-run.ts, alpha only) hear of each
+ * write HERE, the one place that every setter passes, so a new control cannot forget it. It
+ * gets the key and reads the value back through the typed accessor. Nobody else listens, and
+ * with no listener nothing happens.
+ */
+let settingWritten: ((key: string) => void) | null = null;
+export function watchSettingWrites(fn: (key: string) => void): () => void {
+  settingWritten = fn;
+  return () => { if (settingWritten === fn) settingWritten = null; };
+}
+/** Writes that no person chose: what another device sent, a speed that this browser refused. */
+export function quietly(write: () => void): void {
+  const fn = settingWritten;
+  settingWritten = null;
+  try { write(); } finally { settingWritten = fn; }
+}
+
+function safeSetOnly(key: string, value: string): boolean {
   if (!isBrowser()) return false;
   if (writeThrough(key, value)) {
     memoryMirror.delete(key);
@@ -626,6 +766,7 @@ function safeRemove(key: string) {
   memoryMirror.delete(key);
   if (!isBrowser()) return;
   try { localStorage.removeItem(key); } catch { /* ignore */ }
+  settingWritten?.(key);
 }
 
 function safeKeys(): string[] {
@@ -750,6 +891,14 @@ function saneAmount(raw: string | null): number | null {
   if (!Number.isFinite(n) || n < 1 || n > STREAM_AMOUNT_MAX_SATS) return null;
   return Math.max(STREAM_AMOUNT_MIN_SATS, Math.floor(n));
 }
+
+/** The device-wide keys that sync, by the name of their setting (lib/nostr/site-settings.ts). */
+const SETTING_KEYS: Record<string, string> = {
+  [KEYS.theme]: 'theme', [KEYS.playbackRate]: 'speed', [KEYS.boostDefault]: 'boost', [KEYS.boostAllDefault]: 'boostAll',
+  [KEYS.zapDefault]: 'zap', [KEYS.railPref]: 'rail', [KEYS.streamRate]: 'streamRate', [KEYS.streamAmount]: 'streamAmount',
+  [KEYS.streamMode]: 'streamUnit', [KEYS.shareNostr]: 'postBoosts', [KEYS.shareNostrAs]: 'postAs', [KEYS.streamName]: 'streamName',
+  [KEYS.spamFold]: 'hideSpam', [KEYS.newBadgeOff]: 'newCount', [KEYS.favView]: 'favView',
+};
 
 const AMOUNT_DEFAULT_KEYS: Record<AmountDefaultKind, string> = {
   boost: KEYS.boostDefault,
@@ -963,6 +1112,45 @@ function collapsedKeys(key: string) {
  * clean-up"). A build that offers the feature again reads them back as stored.
  */
 export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_RECEIPTS === '1';
+
+/**
+ * A "name" that only memory holds (a store too full for it) gives way to whatever the disk has:
+ * another tab stored that later. This tab's own "name" is the shorter text, so over a stored
+ * "anonymous" it always fits. An "anonymous" in memory gives way to nothing.
+ */
+const streamNameNow = () => {
+  const held = safeGet(KEYS.streamName);
+  return readStreamName(held === 'name' ? onDisk(KEYS.streamName) ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
+};
+/** Before a boost choice changes: what streamed payments do now stays, whatever it becomes.
+ *  Quietly: nobody chose a name here, and as a choice it would undo "Anonymous" of another device. */
+function keepStreamName() {
+  if (safeGet(KEYS.streamName) === null) quietly(() => { safeSet(KEYS.streamName, streamNameNow()); });
+}
+
+/**
+ * The one way to write a boost share key.
+ *
+ * On a store too full for `bmb:stream_name`, a kept "Anonymous" lives in memory only, and the
+ * two boost keys on disk can be all that says so after a reload. A boost choice that would undo
+ * that stays in memory with it: on disk alone it would put the name back on streamed payments.
+ * **Only that one.** Any other boost choice goes to the disk as ever, or a listener on a full
+ * store who picks "Don't post" is back on "My feed" after a reload.
+ */
+function setBoostShare(key: string, value: string): boolean {
+  keepStreamName();
+  const kept = streamNameNow();
+  // There may be room by now. `kept` is never less private than what another tab stored.
+  if (isMemoryOnly(KEYS.streamName)) quietly(() => { safeSet(KEYS.streamName, kept); });
+  const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
+  if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
+    memoryMirror.set(key, value);
+    return false;
+  }
+  return safeSet(key, value);
+}
+
+const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);
 
 export const storage = {
   npub: {
@@ -1422,23 +1610,24 @@ export const storage = {
   },
 
   /**
-   * Per-npub last-known-good follow set (hex pubkeys) — a nuke-guard signal for
-   * kind:3, NOT used for rendering. Written only from a REAL kind:3 (never a
-   * possibly-false-empty fetch), so a non-empty value here that contradicts a
-   * live empty read is strong evidence of a transient false-empty; toggleFollow
-   * then refuses to publish onto it rather than overwrite the real list.
+   * Per-npub last-known-good follow set (hex pubkeys) and the `created_at` of its
+   * event — a nuke-guard signal for kind:3, NOT used for rendering. Written only
+   * from a REAL kind:3 (never a possibly-false-empty fetch), so a value here that
+   * contradicts a live empty or OLDER read is strong evidence that the relay with
+   * the real list did not answer; setFollow then refuses to publish over it.
    */
   follows: {
-    get: (npub: string | null | undefined): string[] | null => {
+    get: (npub: string | null | undefined): { at: number; hexes: string[] } | null => {
       const raw = safeGet(identityKey(KEYS.followsPrefix, npub));
       if (!raw) return null;
       try {
-        const arr = JSON.parse(raw);
-        return Array.isArray(arr) ? (arr as string[]) : null;
+        const v = JSON.parse(raw);
+        if (Array.isArray(v)) return { at: 0, hexes: v }; // saved before 2026-12-25, with no date
+        return Array.isArray(v?.hexes) && Number.isFinite(v.at) ? v : null;
       } catch { return null; }
     },
-    set: (npub: string | null | undefined, hexes: string[]) =>
-      safeSet(identityKey(KEYS.followsPrefix, npub), JSON.stringify(hexes)),
+    set: (npub: string | null | undefined, v: { at: number; hexes: string[] }) =>
+      safeSet(identityKey(KEYS.followsPrefix, npub), JSON.stringify(v)),
     clear: (npub: string | null | undefined) =>
       safeRemove(identityKey(KEYS.followsPrefix, npub)),
   },
@@ -1842,7 +2031,7 @@ export const storage = {
    */
   shareNostr: {
     get: (): boolean => safeGet(KEYS.shareNostr) !== '0',
-    set: (v: boolean) => safeSet(KEYS.shareNostr, v ? '1' : '0'),
+    set: (v: boolean) => setBoostShare(KEYS.shareNostr, v ? '1' : '0'),
   },
 
   /**
@@ -1853,7 +2042,7 @@ export const storage = {
    */
   shareNostrAs: {
     get: (): ShareNostrAs => (safeGet(KEYS.shareNostrAs) === 'site' ? 'site' : 'self'),
-    set: (v: ShareNostrAs) => safeSet(KEYS.shareNostrAs, v),
+    set: (v: ShareNostrAs) => setBoostShare(KEYS.shareNostrAs, v),
   },
 
   /**
@@ -1923,6 +2112,104 @@ export const storage = {
     },
   },
   /**
+   * "Keep my place on my other devices" (alpha only; lib/nostr/now-playing.ts reads it).
+   * The raw value: see `nowSyncPrefix`. Null = off.
+   */
+  nowSync: {
+    get: (npub: string): string | null => safeGet(`${KEYS.nowSyncPrefix}:${npub}`),
+    /** Returns whether it reached disk. Null turns it off. */
+    set: (npub: string, v: string | null): boolean => {
+      const key = `${KEYS.nowSyncPrefix}:${npub}`;
+      const landed = v === null ? (safeRemove(key), true) : safeSet(key, v);
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** The newest now-playing note that this device sent or opened. */
+  nowCopy: {
+    get: (npub: string): NowCopy | null => {
+      try {
+        const v = JSON.parse(safeGet(`${KEYS.nowCopyPrefix}:${npub}`) ?? 'null') as NowCopy | null;
+        return typeof v?.id === 'string' && typeof v.created_at === 'number' && typeof v.at === 'number' && typeof v.item === 'string' ? v : null;
+      } catch { return null; }
+    },
+    set: (npub: string, copy: NowCopy): boolean => safeSet(`${KEYS.nowCopyPrefix}:${npub}`, JSON.stringify(copy)),
+    clear: (npub: string) => safeRemove(`${KEYS.nowCopyPrefix}:${npub}`),
+  },
+  /** "Sync my queue" (alpha only; lib/nostr/queue-list.ts reads it). The raw value: see
+   *  `queueSyncPrefix`. Null = off. */
+  queueSync: {
+    get: (npub: string): string | null => safeGet(`${KEYS.queueSyncPrefix}:${npub}`),
+    /** Returns whether it reached disk. Null turns it off. */
+    set: (npub: string, v: string | null): boolean => {
+      const key = `${KEYS.queueSyncPrefix}:${npub}`;
+      const landed = v === null ? (safeRemove(key), true) : safeSet(key, v);
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** What this device changed in Up Next that the relays have not shown back yet. */
+  queueLog: {
+    get: (npub: string): QueueLog => {
+      try {
+        const v = JSON.parse(safeGet(`${KEYS.queueLogPrefix}:${npub}`) ?? 'null') as Partial<QueueLog> | null;
+        return {
+          log: readLog(v?.log),
+          turn: v?.turn === 'on' ? 'on' : null,
+          staleSince: typeof v?.staleSince === 'number' ? v.staleSince : null,
+        };
+      } catch { return { log: [], turn: null, staleSince: null }; }
+    },
+    set: (npub: string, v: QueueLog): boolean => safeSet(`${KEYS.queueLogPrefix}:${npub}`, JSON.stringify(v)),
+    clear: (npub: string) => safeRemove(`${KEYS.queueLogPrefix}:${npub}`),
+  },
+  /** The newest queue event this device knows, and its plaintext (null: it did not open). */
+  queueMark: {
+    get: (npub: string): QueueMark | null => {
+      try {
+        const v = JSON.parse(safeGet(`${KEYS.queueMarkPrefix}:${npub}`) ?? 'null') as QueueMark | null;
+        const e = v?.event;
+        return e && typeof e.id === 'string' && typeof e.sig === 'string' && typeof e.created_at === 'number' && Array.isArray(e.tags)
+          ? { event: e, text: typeof v.text === 'string' ? v.text : null } : null;
+      } catch { return null; }
+    },
+    set: (npub: string, v: QueueMark): boolean => safeSet(`${KEYS.queueMarkPrefix}:${npub}`, JSON.stringify(v)),
+  },
+  /** The add notes this device opened, by id. */
+  queueNotes: {
+    get: (npub: string): Record<string, OpenedNote> => {
+      try {
+        const v = JSON.parse(safeGet(`${KEYS.queueNotesPrefix}:${npub}`) ?? 'null') as Record<string, OpenedNote> | null;
+        if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+        return Object.fromEntries(Object.entries(v).filter(([, n]) => typeof n?.at === 'number' && typeof n.openedAt === 'number' && (n.text === null || typeof n.text === 'string')));
+      } catch { return {}; }
+    },
+    set: (npub: string, v: Record<string, OpenedNote>): boolean =>
+      safeSet(`${KEYS.queueNotesPrefix}:${npub}`, JSON.stringify(keepNotes(v, Date.now() / 1000))),
+    clear: (npub: string) => safeRemove(`${KEYS.queueNotesPrefix}:${npub}`),
+  },
+  /** What each relay said to the last queue event it was offered. */
+  queueRelays: {
+    get: (): Record<string, RelayWord> => {
+      try {
+        const v = JSON.parse(safeGet(KEYS.queueRelays) ?? 'null') as unknown;
+        return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, RelayWord>) : {};
+      } catch { return {}; }
+    },
+    set: (v: Record<string, RelayWord>): boolean => safeSet(KEYS.queueRelays, JSON.stringify(v)),
+  },
+  /** What somebody last listened to on this device (`HeardHere`). */
+  heard: {
+    get: (): HeardHere | null => {
+      try {
+        const v = JSON.parse(safeGet(KEYS.heard) ?? 'null') as HeardHere | null;
+        return typeof v?.at === 'number' && typeof v.t === 'number' && typeof v.item === 'string' ? v : null;
+      } catch { return null; }
+    },
+    set: (v: HeardHere): boolean => safeSet(KEYS.heard, JSON.stringify(v)),
+    clear: () => safeRemove(KEYS.heard),
+  },
+  /**
    * The app-settings fields this account changed here that no relay has yet. Written BEFORE
    * the publish and removed after a relay accepted it (lib/nostr/settings-backup.ts), so a
    * refusal, a reload or "App settings" off loses nothing. A field goes out after a read of
@@ -1966,6 +2253,46 @@ export const storage = {
       } catch { return null; }
     },
     set: (npub: string, copy: SettingsCopy): boolean => safeSet(`${KEYS.settingsCopyPrefix}:${npub}`, JSON.stringify(copy)),
+  },
+  /** The synced settings of this site, for one account (alpha only; lib/nostr/site-settings.ts). */
+  siteSettings: {
+    get: (npub: string): SiteRecord => readRecord(safeGet(`${KEYS.siteSettingsPrefix}:${npub}`)),
+    set: (npub: string, r: SiteRecord): boolean => {
+      const landed = safeSet(`${KEYS.siteSettingsPrefix}:${npub}`, JSON.stringify(r));
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** The signer that may be asked for them with no press: the values of `nowSync` above. */
+  siteSigner: {
+    get: (npub: string): string | null => safeGet(`${KEYS.siteSignerPrefix}:${npub}`),
+    set: (npub: string, v: string | null): boolean => {
+      const key = `${KEYS.siteSignerPrefix}:${npub}`;
+      const landed = v === null ? (safeRemove(key), true) : safeSet(key, v);
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** Whose settings the device-wide keys hold. */
+  siteOwner: {
+    get: (): string | null => safeGet(KEYS.siteOwner),
+    set: (npub: string): boolean => safeSet(KEYS.siteOwner, npub),
+  },
+  /** The shows with a speed or an order of their own, for the first send of the site settings. */
+  perShowKeys: (): { speed: string[]; order: string[] } => {
+    const after = (p: string) => safeKeys().filter((k) => k.startsWith(`${p}:`)).map((k) => k.slice(p.length + 1));
+    return { speed: after(KEYS.playbackRate), order: after(KEYS.epOrder) };
+  },
+  /** The synced setting that `key` holds (`fieldsOf`), or null. For `watchSettingWrites`. */
+  settingOf: (key: string, npub: string): string | null => {
+    const fixed = SETTING_KEYS[key];
+    if (fixed) return fixed;
+    for (const [prefix, name] of [[KEYS.playbackRate, 'speed'], [KEYS.epOrder, 'order']]) {
+      if (key.startsWith(`${prefix}:`)) return `${name}:${key.slice(prefix.length + 1)}`;
+    }
+    return key === `${KEYS.senderNamePrefix}:${npub}` ? 'from'
+      : key === `${KEYS.nostrSendPrefix}:playlists:${npub}` ? 'sendPlaylists'
+        : key === `${KEYS.nostrSendPrefix}:clips:${npub}` ? 'sendClips' : null;
   },
   /**
    * Whether a finished listen also publishes a kind:33369 running total.
@@ -2355,8 +2682,9 @@ export const storage = {
      * as off and make the switch lie about what it just did.
      */
     setOn: (on: boolean) => {
+      // The default that stood there already: nobody chose an amount, so no other device hears of it.
       if (on && saneRate(safeGet(KEYS.streamRate)) === null) {
-        safeSet(KEYS.streamRate, String(DEFAULT_STREAM_RATE_PER_MIN));
+        quietly(() => { safeSet(KEYS.streamRate, String(DEFAULT_STREAM_RATE_PER_MIN)); });
       }
       safeSet(KEYS.streamOn, on ? '1' : '0');
       streamRateObservable.notify();
@@ -2496,70 +2824,56 @@ export const storage = {
   },
 
   /**
-   * The unsent accrual, mirrored to disk every tick.
+   * Do streamed payments carry the listener's name and Nostr key, or neither? One choice for
+   * the device, as the streaming default is, and for every show. It is about the PAYMENT; the
+   * boost share choice (`shareNostr`, `shareNostrAs`) is about boosts and decided this too
+   * until 2026-12-24 (`readStreamName` has what each device kept).
    *
-   * Without it, closing the tab nine minutes into a ten-minute settle window
-   * silently discards sats the listener already earned the host — invisible to
-   * both sides. The engine restores this on the next play of the same item and
-   * either settles or keeps accruing. Reads reject a ledger that isn't
-   * structurally intact: this value is turned into a payment, so a half-written
-   * or foreign-shaped record must read as "nothing pending", never as a partial
-   * ledger with a plausible-looking balance.
+   * `get` stores the kept value only where a boost choice is stored: on a new device it would
+   * be a setting that nobody made, and `hasPastUse` would greet a first visit.
+   */
+  streamName: {
+    get: (): StreamName => {
+      if (safeGet(KEYS.shareNostr) !== null || safeGet(KEYS.shareNostrAs) !== null) keepStreamName();
+      return streamNameNow();
+    },
+    set: (v: StreamName) => {
+      safeSet(KEYS.streamName, v);
+      streamNameObservable.notify();
+    },
+    /** Held in memory only, so a reload loses it — as `streaming.isEphemeral`. */
+    isEphemeral: (): boolean => isMemoryOnly(KEYS.streamName) && onDisk(KEYS.streamName) !== streamNameNow(),
+  },
+
+  /**
+   * The unsent streamed sats: one record per item and page, `bmb:stream_pending:<id>`.
+   *
+   * While the player plays, its record is a mirror of the ledger in memory (every ~10 s and
+   * on every edge). While it is paused, closed or ended, the record IS the balance, and it
+   * waits for a press on play. **Take a record before you pay it** (`take`): whoever removes
+   * it owns the sats, so two tabs can never send the same ones.
+   *
+   * A key per record and not one list: two tabs write at the same time, and a list read and
+   * written back would lose the other's entry. The bare key is the record of a version
+   * before 2026-12-22. `parseStreamBalance` refuses a record that is not whole: this value
+   * becomes a payment.
    */
   streamPending: {
-    get: (): StreamLedger | null => {
-      const raw = safeGet(KEYS.streamPending);
-      if (!raw) return null;
-      try {
-        const v = JSON.parse(raw);
-        if (!v || typeof v !== 'object') return null;
-        const nums = ['lastTickMs', 'lastPositionSec', 'lastSettleMs'] as const;
-        if (typeof v.key !== 'string' || !v.key) return null;
-        if (nums.some((f) => typeof v[f] !== 'number' || !Number.isFinite(v[f]))) return null;
-        if (!v.buckets || typeof v.buckets !== 'object' || Array.isArray(v.buckets)) return null;
-        // Every balance is validated, not just the shape: each one becomes a
-        // payment amount, and a single NaN or negative entry would either
-        // poison the total or read as a credit.
-        const buckets: Record<string, number> = {};
-        for (const [bucket, msat] of Object.entries(v.buckets)) {
-          if (typeof msat !== 'number' || !Number.isFinite(msat) || msat < 0) return null;
-          buckets[bucket] = msat;
-        }
-        // posCarryMs is normalized rather than rejected: it's sub-second
-        // billing dust, not a balance, so a record written before the field
-        // existed (or with junk in it) should start fresh rather than throw
-        // away real accrued sats sitting in `buckets`.
-        const posCarryMs =
-          typeof v.posCarryMs === 'number' && Number.isFinite(v.posCarryMs) && v.posCarryMs >= 0
-            ? v.posCarryMs
-            : 0;
-        // billedMs — the payout clock — is normalized on exactly the same terms
-        // and for the same reason. Every ledger written before it existed lacks
-        // the field, and rejecting those would discard real accrued sats in
-        // `buckets` on the first load after the update. Starting the clock at 0
-        // costs at most one deferred payout; dropping the ledger costs money.
-        const billedMs =
-          typeof v.billedMs === 'number' && Number.isFinite(v.billedMs) && v.billedMs >= 0
-            ? v.billedMs
-            : 0;
-        // The per-track double-pay guards. Normalized like posCarryMs rather
-        // than rejected — a record predating them must not throw away real sats
-        // in `buckets`. Losing them errs toward paying a track twice, so they
-        // are read defensively but never treated as a reason to drop the ledger.
-        const creditedRun = typeof v.creditedRun === 'string' ? v.creditedRun : undefined;
-        const creditedAt: Record<string, number> = {};
-        if (v.creditedAt && typeof v.creditedAt === 'object' && !Array.isArray(v.creditedAt)) {
-          for (const [bucket, ms] of Object.entries(v.creditedAt)) {
-            if (typeof ms === 'number' && Number.isFinite(ms)) creditedAt[bucket] = ms;
-          }
-        }
-        return { ...v, buckets, posCarryMs, billedMs, creditedRun, creditedAt } as StreamLedger;
-      } catch {
-        return null;
-      }
+    list: (): Array<{ id: string; balance: StreamBalance }> => safeKeys()
+      .filter((k) => k === KEYS.streamPending || k.startsWith(`${KEYS.streamPending}:`))
+      .flatMap((k) => {
+        const balance = parseStreamBalance(safeGet(k));
+        return balance ? [{ id: k.slice(KEYS.streamPending.length + 1), balance }] : [];
+      }),
+    has: (id: string): boolean => safeGet(streamPendingKey(id)) !== null,
+    set: (id: string, b: StreamBalance) => safeSet(streamPendingKey(id), JSON.stringify(b)),
+    /** Remove it, and say whether it was there and is gone. On false, pay nothing. */
+    take: (id: string): boolean => {
+      const key = streamPendingKey(id);
+      if (safeGet(key) === null) return false;
+      safeRemove(key);
+      return safeGet(key) === null;
     },
-    set: (v: StreamLedger) => safeSet(KEYS.streamPending, JSON.stringify(v)),
-    clear: () => safeRemove(KEYS.streamPending),
   },
 
   /**
@@ -2635,6 +2949,32 @@ export const storage = {
   },
 
   /**
+   * Which version of an episode plays here: what the listener PICKED with the Audio | Video
+   * switch, and which videos failed by themselves. The rules are in lib/store.ts
+   * (`startsWithPicture`, `soundInstead`), the only caller; this layer validates, caps, and
+   * drops a failure after a day. Written at the press, never on the way out: iOS throws a
+   * page away with no `pagehide`.
+   */
+  playAs: {
+    get: (): StoredPlayAs => {
+      let raw: { picks?: unknown; fails?: unknown } | null = null;
+      try { raw = JSON.parse(safeGet(KEYS.playAs) ?? 'null'); } catch { /* as none */ }
+      const now = Date.now();
+      return {
+        picks: keptEntries(raw?.picks, ({ v, at }) => (v === 'audio' || v === 'video' ? { v, at: at as number } : null)),
+        fails: keptEntries(raw?.fails, ({ why, at }) => (
+          (why === 'slow' || why === 'kind' || why === 'none' || why === 'heard') && Math.abs(now - (at as number)) < FAIL_HOLD_MS
+            ? { why, at: at as number } : null)),
+      };
+    },
+    /** Returns whether the value reached disk. */
+    set: ({ picks, fails }: StoredPlayAs): boolean => safeSet(KEYS.playAs, JSON.stringify({
+      picks: newest(shortKeys(picks), PICKS_CAP),
+      fails: newest(shortKeys(fails), FAILS_CAP),
+    })),
+  },
+
+  /**
    * Podcast episodes this device played to the end: `resumeKey` → epoch ms of
    * the finish. Written by lib/resume-position.ts when it drops a finished
    * episode's resume entry, and read only to draw a PLAYED mark.
@@ -2686,11 +3026,17 @@ export const storage = {
    * `bmb:feed:*` to fit. That is the correct precedence — a cache never
    * displaces a setting — and it is why the cap in `lib/util.ts` matters.
    *
+   * **The cap is on ADDS, never here.** Two devices that join their queues
+   * ("Sync my queue") can hold more than 50 together, and a cut at 50 in this
+   * read or write deleted the rest without a word.
+   *
    * The read REFUSES a row with no audio or no show. An older schema or a
    * hand-edited value would otherwise put a dead track in the player, which
    * reports as playing and is silent — the same refusal `isPlayableRow` makes
    * one level up, kept here as well because this is the one input that does not
-   * come from the app.
+   * come from the app. One row without audio stays: an item another device queued
+   * that this one could not load yet (`unresolved`, with both its guids). It is
+   * shown as "could not load", and no walk of the queue plays it.
    */
   listenQueue: {
     get: (npub: string | null | undefined): QueueItem[] => {
@@ -2700,8 +3046,8 @@ export const storage = {
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed)) return [];
         return (parsed as QueueItem[])
-          .filter((i) => !!i?.episode?.enclosureUrl && typeof i?.podcast?.id === 'number')
-          .slice(0, LISTEN_QUEUE_CAP)
+          .filter((i) => typeof i?.podcast?.id === 'number'
+            && (!!i.episode?.enclosureUrl || (!!i.episode?.unresolved && !!i.episode.guid && !!i.episode.podcastGuid)))
           // A copy from disk names no payee: `<Player>` asks the feed on play.
           .map(withoutStoredValue);
       } catch {
@@ -2715,7 +3061,7 @@ export const storage = {
     set: (npub: string | null | undefined, v: QueueItem[]): boolean =>
       safeSet(
         identityKey(KEYS.listenQueuePrefix, npub),
-        JSON.stringify(v.slice(0, LISTEN_QUEUE_CAP)),
+        JSON.stringify(v),
       ),
     /**
      * Emptying a bucket is a REMOVAL, not a write of `[]`.
@@ -2827,6 +3173,8 @@ export const storage = {
       }
     },
     set: (v: QueueItem): boolean => safeSet(KEYS.nowPlaying, JSON.stringify(v)),
+    /** Sign-out on alpha only, with a synced item (`forgetSyncedItem`). */
+    clear: () => safeRemove(KEYS.nowPlaying),
   },
 
   /**
@@ -3091,6 +3439,56 @@ export const storage = {
       return ok;
     },
     subscribe: (fn: () => void) => artistFollowsChanged.subscribe(fn),
+  },
+
+  /** EARLIER on /podcasts — see `bmb:earlier` in KEYS. `set` returns whether it
+   *  reached disk; lib/earlier-episodes.ts keeps the list when it did not. */
+  earlierEpisodes: {
+    get: (npub: string | null | undefined): EarlierRecord => {
+      const empty: EarlierRecord = { rows: [], filled: {}, missed: {} };
+      const raw = safeGet(identityKey(KEYS.earlierPrefix, npub));
+      if (!raw) return empty;
+      try {
+        const p = JSON.parse(raw);
+        const times = (o: unknown) => Object.fromEntries(
+          Object.entries(o && typeof o === 'object' ? o : {}).filter(([, v]) => typeof v === 'number' && v > 0),
+        ) as Record<string, number>;
+        const text = (v: unknown) => v === undefined || typeof v === 'string';
+        const rows: EarlierRow[] = [];
+        for (const r of Array.isArray(p?.rows) ? p.rows : []) {
+          if (!r || typeof r !== 'object' || typeof r.title !== 'string') continue;
+          if (![r.guid, r.image, r.enclosureUrl, r.enclosureType].every(text)) continue;
+          const row = packEarlierRow(r as EarlierRow);
+          if (row) rows.push(row);
+          if (rows.length >= EARLIER_CAP) break;
+        }
+        return { rows, filled: times(p?.filled), missed: times(p?.missed) };
+      } catch { return empty; }
+    },
+    set: (npub: string | null | undefined, v: EarlierRecord): boolean =>
+      safeSet(identityKey(KEYS.earlierPrefix, npub), JSON.stringify(v)),
+  },
+
+  /** Names and pictures of followed artists — see `bmb:artist_faces` in KEYS.
+   *  `put` merges over what is on DISK, field by field, so a page and a check
+   *  pass that both write keep each other's answers. */
+  artistFaces: {
+    get: (npub: string | null | undefined): Record<string, ArtistFace> => {
+      const raw = safeGet(identityKey(KEYS.artistFacesPrefix, npub));
+      if (!raw) return {};
+      try { return coerceArtistFaces(JSON.parse(raw)); } catch { return {}; }
+    },
+    put: (npub: string | null | undefined, faces: Record<string, ArtistFace>): boolean => {
+      const next = storage.artistFaces.get(npub);
+      for (const [g, f] of Object.entries(faces)) {
+        const k = g.toLowerCase();
+        next[k] = { ...next[k], ...f };
+      }
+      const ok = safeSet(identityKey(KEYS.artistFacesPrefix, npub), JSON.stringify(coerceArtistFaces(next)));
+      artistFacesChanged.notify();
+      return ok;
+    },
+    subscribe: (fn: () => void) => artistFacesChanged.subscribe(fn),
   },
 
   /** Playlists favorited on THIS device until PI lists them — see `bmb:devfavs` in KEYS.
@@ -3581,6 +3979,28 @@ export const storage = {
     set: (pkg: string) => {
       if (!isBrowser()) return;
       try { sessionStorage.setItem(KEYS.launcher, pkg); } catch { /* blocked */ }
+    },
+  },
+  /** The step to an artist page that is under way (lib/page-step.ts).
+   *  sessionStorage: offline the router loads a DOCUMENT for it, and it belongs
+   *  to this tab. `take` reads it once. */
+  pageStep: {
+    put: (v: { url: string; from: { path: string; label: string } }) => {
+      if (!isBrowser()) return;
+      try { sessionStorage.setItem(KEYS.pageStep, JSON.stringify({ ...v, at: Date.now() })); } catch { /* blocked */ }
+    },
+    take: (): { url: string; from: { path: string; label: string } } | null => {
+      if (!isBrowser()) return null;
+      try {
+        const v = JSON.parse(sessionStorage.getItem(KEYS.pageStep) ?? 'null') as
+          { url?: unknown; from?: { path?: unknown; label?: unknown }; at?: unknown } | null;
+        sessionStorage.removeItem(KEYS.pageStep);
+        // Same-origin paths only, and a step that never arrived goes stale.
+        const local = (s: unknown): s is string => typeof s === 'string' && /^\/(?![/\\])/.test(s);
+        if (!v || typeof v.at !== 'number' || Math.abs(Date.now() - v.at) > 60_000) return null;
+        if (!local(v.url) || !local(v.from?.path) || typeof v.from?.label !== 'string') return null;
+        return { url: v.url, from: { path: v.from.path, label: v.from.label } };
+      } catch { return null; }
     },
   },
   launcherNoticeDismissed: {
