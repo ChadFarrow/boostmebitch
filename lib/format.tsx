@@ -13,6 +13,15 @@ import { shortNpub, type ProfileMetadata } from './nostr/profile-metadata';
 
 // ─── Time formatting ──────────────────────────────────────────────────────────
 
+/** Every sat there can be: 21 million bitcoin. */
+const ALL_SATS = 21e14;
+
+/** An amount as every card prints it: "1,234,567 sats", "1 sat". A stranger's note can name any
+ *  number, and past `ALL_SATS` it stays in its short form: 1e300 has 400 letters with separators. */
+export function fmtSats(sats: number): string {
+  return `${Math.abs(sats) > ALL_SATS ? sats : sats.toLocaleString()} ${sats === 1 ? 'sat' : 'sats'}`;
+}
+
 /** Format seconds as h:mm:ss / m:ss. Returns '' for invalid/zero values. */
 export function fmtDuration(t: number): string {
   if (!isFinite(t) || t <= 0) return '';

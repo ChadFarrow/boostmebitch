@@ -21,7 +21,7 @@
 
 import { storage } from './storage';
 import type { Episode, ItemPayment, MovedAnswer, PlayGroup, Podcast, ValueTimeSplit } from './types';
-import { isNostrPlaylistRef, isPlaylistMedium } from './util';
+import { isNostrPlaylistRef, isPlaylistMedium, splitsOfAnswer, windowsKey } from './util';
 import { closedService, itemOnClosedHost } from './moved-feeds';
 
 /**
@@ -387,6 +387,10 @@ export function guidAnsweredMissing(guid: string): boolean {
   return podcastMem.has(guid) && podcastMem.get(guid) === null;
 }
 
+/** The same for one item: `resolveEpisodeByGuid` gave null as an ANSWER, not for a 429 or no network. */
+export const episodeAnsweredMissing = (feedGuid: string, itemGuid: string): boolean =>
+  episodeMem.has(`${feedGuid}:${itemGuid}`) && episodeMem.get(`${feedGuid}:${itemGuid}`) === null;
+
 /**
  * Resolve by RSS feed URL. Used as the podroll fallback when a
  * `<podcast:remoteItem>`'s feedGuid isn't indexed by Podcast Index but the
@@ -737,22 +741,24 @@ const feedInFlight = new Map<string, Promise<FeedResponse & { status: number }>>
  * BOOST ALL — and each built the URL by hand, so opening the boost modal during
  * a song with art issued two identical requests. Same in-flight map, same rule:
  * the entry is dropped the moment the promise settles, so nothing is cached
- * past that (the route already answers with a one-hour CDN cache).
+ * past that.
+ *
+ * The address names the windows that the caller holds (`w`, `windowsKey`), so a corrected
+ * episode has another address and no cache can answer it with the songs of before
+ * (docs/feeds.md, "A late correction"). The answer can hold NEWER windows than the caller's.
  *
  * `null` means the route answered non-2xx or without a `splits` array; a
  * rejection means the fetch or the parse failed. Callers decide what each
  * means for them — the art falls back, the modal says "unresolved".
  */
-export function loadValueSplits(feedId: number, episodeId: number): Promise<ValueTimeSplit[] | null> {
-  const key = `${feedId}:${episodeId}`;
+export function loadValueSplits(
+  { feedId, id, valueTimeSplits }: Pick<Episode, 'feedId' | 'id' | 'valueTimeSplits'>,
+): Promise<ValueTimeSplit[] | null> {
+  const key = `/api/value-splits?feedId=${feedId}&episodeId=${id}&w=${windowsKey(valueTimeSplits)}`;
   const existing = valueSplitsInFlight.get(key);
   if (existing) return existing;
-  const p = fetch(`/api/value-splits?feedId=${feedId}&episodeId=${episodeId}`)
-    .then(async (r) => {
-      if (!r.ok) return null;
-      const data = (await r.json()) as { splits?: unknown };
-      return Array.isArray(data.splits) ? (data.splits as ValueTimeSplit[]) : null;
-    })
+  const p = fetch(key)
+    .then(async (r) => (r.ok ? splitsOfAnswer(await r.json(), valueTimeSplits) : null))
     .finally(() => { valueSplitsInFlight.delete(key); });
   valueSplitsInFlight.set(key, p);
   return p;
@@ -768,17 +774,23 @@ const valueSplitsInFlight = new Map<string, Promise<ValueTimeSplit[] | null>>();
  * playlist row's `feedId` can be the PLAYLIST's, and that channel block belongs to
  * the curator, so a row with no guid on a playlist is not asked at all.
  *
+ * `check` is a look for a late correction (`lib/late-fix.ts`): `w` names the windows that the
+ * caller holds, and `fresh` asks for a read of the feed made now.
+ *
  * Never rejects: a failure is `{ read: false }`.
  */
 export function loadItemValue(
   episode: Pick<Episode, 'guid' | 'podcastGuid' | 'feedId'>,
   podcast: Pick<Podcast, 'medium'> | null | undefined,
+  check?: { w: string } | { fresh: true },
 ): Promise<ItemPayment> {
   if (!episode.guid) return Promise.resolve({ read: false });
   const params = new URLSearchParams({ itemGuid: episode.guid });
   if (episode.podcastGuid) params.set('feedGuid', episode.podcastGuid);
   else if (episode.feedId > 0 && !(podcast && isPlaylistMedium(podcast))) params.set('feedId', String(episode.feedId));
   else return Promise.resolve({ read: false });
+  if (check && 'w' in check) params.set('w', check.w);
+  else if (check) params.set('fresh', '1');
   const url = `/api/item-value?${params}`;
   const existing = itemValueInFlight.get(url);
   if (existing) return existing;

@@ -40,12 +40,14 @@ import {
   summaryRequestTemplateFromSpec, signedZapRequest, SUMMARY_MAX_MSAT,
   zapConfirmed,
   zapSignerFromPayDocument,
+  zapSender, offersZap,
 } from '../lib/nostr/zap-request.ts';
 import { encodeLnurl, decodeLnurl } from '../lib/v4v/lnurl-bech32.ts';
 import { bech32 } from '@scure/base';
 import { finalizeEvent, verifyEvent } from 'nostr-tools/pure';
 import './no-public-relays.mjs';
 import { importFreeProblems } from './import-free.mjs';
+import { zapSenderForms } from './zap-sender-forms.mjs';
 import { readFileSync } from 'node:fs';
 
 let failures = 0;
@@ -658,6 +660,50 @@ if (!/'q',/.test(noteSrc) || !/nostr:\$\{/.test(noteSrc)) {
   eq('it pays somebody this surface is not about', zapConfirmed(by(server, other), known), false);
   eq('it names two payees', zapConfirmed(by(server, host, other), known), false);
   eq('it names no payee', zapConfirmed(by(server), known), false);
+}
+
+// WHOM a card with a receipt on it names and pays: `zapSender` and `offersZap`.
+// WHAT BREAKS: the receipt is signed by the payee's Lightning server. A card that takes that
+// key for the author names the server, and its ⚡ zap pays it (until 2026-12-24). The forms
+// are shared with `e2e:zappayee`, which looks at the card and at the invoice request.
+console.log('\nzapSender / offersZap — whom a card with a receipt names and pays');
+{
+  const { forms, server, sender, poor, once, artist } = zapSenderForms();
+  const profiles = new Map([server, sender, poor, once, artist].map((p) => [p.pk, JSON.parse(p.profile.content)]));
+  const withProfile = (pubkey) => (pubkey === null ? null : { pubkey, profile: profiles.get(pubkey) ?? null });
+  const real = (e) => {
+    const pubkey = zapSender(signedZapRequest(e.tags, verifyEvent));
+    return [pubkey, offersZap(e, withProfile(pubkey))];
+  };
+  // `naive()`: the card before. The key of the event is the person, and there is always a ZAP.
+  const naive = (e) => [e.pubkey, true];
+  let caught = 0;
+  for (const f of forms) {
+    const want = [f.person?.pk ?? null, f.zap];
+    eq(f.label, JSON.stringify(real(f.receipt)), JSON.stringify(want));
+    if (JSON.stringify(naive(f.receipt)) !== JSON.stringify(want)) caught += 1;
+  }
+  eq('(naive) the old card is wrong on every form', caught, forms.length);
+  for (const [name, r] of [['1', RECEIPT_1], ['2', RECEIPT_2]]) {
+    eq(`real receipt ${name}: the sender is the \`P\` that Fountain names`, zapSender(signedZapRequest(r.tags, verifyEvent)), tagOf(r, 'P')[1]);
+  }
+  const { receipt } = forms[0];
+  eq('the sender\'s profile is not read yet: no ZAP', offersZap(receipt, { pubkey: sender.pk, profile: null }), false);
+  eq('an address in `lud06` only is enough', offersZap(receipt, { pubkey: sender.pk, profile: { lud06: 'lnurl1x' } }), true);
+  eq('a normal note always offers ZAP, with or without an address', [
+    offersZap({ kind: 1, pubkey: artist.pk }, withProfile(artist.pk)), offersZap({ kind: 1, pubkey: poor.pk }, withProfile(poor.pk)), offersZap(undefined, null),
+  ].join(), 'true,true,true');
+
+  // The wiring: nobody reads the key of an event as a person where a receipt can stand.
+  const code = (file) => readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\/|(?<!:)\/\/.*$/gm, '');
+  const card = code('components/nostr-note-card.tsx');
+  const talk = code('lib/nostr/interactions.ts');
+  for (const [name, good] of [
+    ['the card reads its person from notePerson, and its ZAP from offersZap', /notePerson\(note\)/.test(card) && /offersZap\(note\.rawEvent, person\)/.test(card)],
+    ['the card pays and names no `note.author`, `note.npub` or `rawEvent.pubkey`', !/note\.(author|npub)\b|rawEvent\??\.pubkey/.test(card)],
+    ['an answer and a quote take their `p` from personTag', (talk.match(/\.\.\.pTag,/g) ?? []).length === 2],
+    ['only a repost names the key of the event itself (NIP-18)', (talk.match(/\['p', parent\.pubkey\]/g) ?? []).length === 1],
+  ]) (good ? ok : fail)(name);
 }
 
 console.log(failures

@@ -101,6 +101,14 @@ function SearchTypeMenu({ type, onChange }: { type: SearchType; onChange: (t: Se
   );
 }
 
+/**
+ * What the box says while it is empty. Short, because the selector beside it names
+ * what is searched and at 320px the box has room for 13 letters: the long text
+ * (`SEARCH_TYPES.placeholder`, now only its accessible name) ran out of the box on
+ * every phone (`search podcasts, music and playl`).
+ */
+const searchHint = (type: SearchType) => (type === 'npub' ? 'paste npub…' : 'search…');
+
 export function SearchBar({ onResults, onLoading, onQueryChange, type, onTypeChange, retryKey = 0 }: Props) {
   const [q, setQ] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
@@ -337,14 +345,14 @@ export function SearchBar({ onResults, onLoading, onQueryChange, type, onTypeCha
           value={q}
           onChange={(e) => edit(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && npubHit) { e.preventDefault(); openBoosts(); } }}
-          placeholder={active.placeholder}
+          placeholder={searchHint(type)}
           // Not `type="search"`: WebKit paints its own cancel control on one,
           // beside the clear button below (`<SearchClear>`, the app's one ×).
           // The keyboard hint is the useful half.
           enterKeyHint="search"
-          // The placeholder verbatim, not `Search ${noun}`. An aria-label
-          // REPLACES the placeholder as the accessible name, so a shorter one
-          // loses the instruction — and under NPUB "Search people" would promise
+          // The LONG text, which the box itself has no room for on a phone, not
+          // `Search ${noun}`: an aria-label REPLACES the placeholder as the
+          // accessible name, so a shorter one loses the instruction — and under NPUB "Search people" would promise
           // a name search this app does not have, to the one user who cannot see
           // the explainer row saying otherwise.
           aria-label={active.placeholder}

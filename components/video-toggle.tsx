@@ -1,8 +1,11 @@
 'use client';
-import { useApp } from '@/lib/store';
+import { useId } from 'react';
+import { pictureHasNoSound, useApp } from '@/lib/store';
+import { useOnline } from '@/lib/use-online';
 import { backgroundPausesVideo, canPlayNativeHlsAudio, episodeVideo, isHlsUrl } from '@/lib/util';
 import { liveHlsPrefersHlsJs } from '@/lib/live-start';
 import type { Episode } from '@/lib/types';
+import { muteNote } from './player/video-sound';
 
 /**
  * Whether this browser plays a live HLS enclosure through hls.js on the
@@ -35,13 +38,17 @@ export function videoToggleShows(episode: Episode | null | undefined, soundOnly:
 // plays HLS on the <audio> (Safari — see `canPlayNativeHlsAudio`) and does not
 // take hls.js first (desktop Chromium does: `hlsJsFirstHere`). Store-driven
 // (videoMode), so every surface renders the same state and stays in sync.
-// Defaults to Audio, except for an item whose MAIN file is a video, which starts
-// on Video (`startsWithPicture`; every play sets it again). For a live stream
+// Starts as the listener picked it for this episode; else on Audio, and on Video for an
+// item whose MAIN file is a video (`startsWithPicture`; every play sets it again). For a live stream
 // Audio is what keeps it playing with the screen off. Elsewhere an
 // HLS stream can only play on the <video>, so there is nothing to toggle.
 // Switching preserves the current playback position (<Player> re-sources the
 // media element and seeks back to positionSec); a live stream rejoins at the
 // live edge.
+//
+// GREY when this browser cannot play the video's sound (`pictureHasNoSound`; Chad, 2026-12-24:
+// "maybe we still show the video button but we just kind of maybe gray it out"). `aria-disabled`,
+// not `disabled`: a press still gets its answer, the line that says why (`pictureRefused`).
 //
 // The caller owns the `display` utility via className (e.g. `inline-flex`, or
 // `hidden sm:inline-flex` to drop it on a cramped mobile mini-bar) — the base
@@ -52,12 +59,19 @@ export function VideoToggle({ className = 'inline-flex' }: { className?: string 
   const setVideoMode = useApp((s) => s.setVideoMode);
 
   const soundOnly = useApp((s) => s.soundOnlyFiles);
+  const noSoundFiles = useApp((s) => s.noSoundFiles);
+  // Read by `pictureHasNoSound`: a change of one draws the switch again.
+  useApp((s) => s.goneFiles);
+  useOnline();
+  const whyId = useId();
 
   if (!current || !videoToggleShows(current.episode, soundOnly)) return null;
 
-  const seg = (on: boolean) =>
+  // Not while the picture is on: then it is the listener's way in, and Audio the way out.
+  const grey = !videoMode && pictureHasNoSound(current.episode);
+  const seg = (on: boolean, off = false) =>
     `px-3 py-1.5 text-xs font-semibold uppercase tracking-widest rounded-full transition ${
-      on ? 'bg-bolt text-on-bolt shadow-sm' : 'text-bone/70 hover:text-bone'
+      on ? 'bg-bolt text-on-bolt shadow-sm' : off ? 'text-muted cursor-not-allowed' : 'text-bone/70 [@media(hover:hover)]:hover:text-bone'
     }`;
 
   return (
@@ -78,11 +92,14 @@ export function VideoToggle({ className = 'inline-flex' }: { className?: string 
       <button
         type="button"
         onClick={() => setVideoMode(true)}
-        className={seg(videoMode)}
+        className={seg(videoMode, grey)}
         aria-pressed={videoMode}
+        aria-disabled={grey || undefined}
+        aria-describedby={grey ? whyId : undefined}
       >
-        📺 Video
+        <span className={grey ? 'grayscale opacity-40' : undefined}>📺</span> <span className={grey ? 'line-through' : undefined}>Video</span>
       </button>
+      {grey && <span id={whyId} hidden>{muteNote('mute', noSoundFiles.get(episodeVideo(current.episode)!.source), false).full}</span>}
     </div>
   );
 }

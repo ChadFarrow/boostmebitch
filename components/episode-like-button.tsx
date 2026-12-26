@@ -155,8 +155,8 @@ export function EpisodeLikeButton({ episode, podcast }: { episode: Episode; podc
             // Bone until liked, then `bolt` yellow with the thumb filled — the
             // site's own accent, rather than the heart's Nostr magenta.
             : liked
-              ? 'border-bolt text-bolt hover:border-bolt hover:bg-bolt/10'
-              : 'hover:border-bolt/70 hover:text-bolt'
+              ? 'border-bolt text-bolt [@media(hover:hover)]:hover:border-bolt [@media(hover:hover)]:hover:bg-bolt/10'
+              : '[@media(hover:hover)]:hover:border-bolt/70 [@media(hover:hover)]:hover:text-bolt'
         }`}
       >
         <span className="flex items-center gap-1 leading-none">
