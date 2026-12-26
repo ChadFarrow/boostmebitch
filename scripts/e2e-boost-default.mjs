@@ -79,7 +79,7 @@ const buttonIn = (re) =>
   `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
 const SET = buttonIn(/^set as default$/i);
 const CLEAR = buttonIn(/^clear$/i);
-const SEND = buttonIn(/^send \d+ sats?$/i);
+const SEND = buttonIn(/^send [\d,]+ sats?$/i);
 const fieldValue = () => js(`${FIELD}?.value ?? null`);
 const stored = (key) => js(`localStorage.getItem(${JSON.stringify(key)})`);
 const dialogText = () => js(`${DIALOG}?.innerText ?? ''`);
@@ -175,7 +175,7 @@ t.ok('and the control reads ✓ default', await marked());
 await empty();
 t.equal('an emptied field is blank', await fieldValue(), '');
 const sendText = await js(`${SEND}?.textContent.trim() ?? ''`);
-t.ok('and Send no longer names the old amount', !/1000/.test(sendText), sendText);
+t.ok('and Send no longer names the old amount', !/1,?000/.test(sendText), sendText);
 t.ok('a blank field is not marked ✓ default', !(await marked()));
 
 await type('1000');

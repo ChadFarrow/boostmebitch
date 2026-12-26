@@ -127,9 +127,9 @@ export function EpisodeRowMenu({
  * Nothing for an episode in none of those states — a mark on every row would
  * be noise.
  */
-export function EpisodeRowMarks({ episode }: { episode: Episode }) {
+export function EpisodeRowMarks({ episode, podcast }: { episode: Episode; podcast?: Podcast | null }) {
   const fav = useEpisodeFavorited(episode);
-  const queued = useEpisodeQueued(episode);
+  const queued = useEpisodeQueued(episode, podcast);
   return (
     <>
       {fav && (

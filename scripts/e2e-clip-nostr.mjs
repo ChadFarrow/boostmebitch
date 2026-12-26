@@ -391,6 +391,12 @@ t.equal('the next sheet is still off', await page.js(`${box}.checked`), false);
 await page.js(`${box}.click(), 1`);
 t.ok('checked, it says what that means', await waitFor(`/your Nostr name/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
 await shotBoth('sheet-checkbox-on');
+// This is the tallest form there is. The smallest iPhone in Safari with its bars shows it whole.
+await page.send('Emulation.setDeviceMetricsOverride', { ...PHONE, width: 375, height: 550 });
+await wait(400);
+t.ok('375 x 550: the form with the Nostr words has the whole player with no scroll', await page.js(`(() => { const c = document.querySelector('[data-clip-sheet]'); return c.querySelector('footer').getBoundingClientRect().bottom <= c.getBoundingClientRect().bottom + 1 && c.scrollHeight <= c.clientHeight; })()`));
+await page.send('Emulation.setDeviceMetricsOverride', PHONE);
+await wait(300);
 const S2 = await saveSheet('E2E sheet on');
 t.ok('SAVE with it on: the saved view says it is on Nostr', await waitFor(`document.querySelector('[data-clip-saved] [data-clip-nostr="saved"]')`, 30000));
 t.ok('...and it is', tag(stored(S2)[0], 'title') === 'E2E sheet on');

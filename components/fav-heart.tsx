@@ -14,6 +14,7 @@ import { favoriteIdsFor, isPlaylistMedium, itemFavoriteMedium, targetWord, track
 import { cachedPodcastByGuid, warmPodcastCache } from '@/lib/podcast-meta';
 import { looksLikeFeedGuid } from '@/lib/nostr/favorites-list';
 import { communityIdFromFeedUrl } from '@/lib/curated-playlists';
+import { followAt, sameFeedAddress } from '@/lib/new-music';
 import { setArtistFollow, useArtistFollows } from '@/lib/use-artist-follows';
 import { deviceFeedKey, deviceHeartKey, dropDeviceFavorite, setDeviceFavorite, useDeviceFavorite } from '@/lib/device-favorites';
 
@@ -50,11 +51,11 @@ type Size = 'sm' | 'md' | 'tile' | 'quiet';
 // rows) and podroll.tsx, where it is `self-center` and ~18px tall.
 function heartClasses(isFav: boolean, size: Size) {
   if (size === 'tile') {
-    return `tile ${isFav ? 'border-nostr text-nostr hover:border-nostr hover:bg-nostr/10' : 'hover:border-nostr/70 hover:text-nostr'}`;
+    return `tile ${isFav ? 'border-nostr text-nostr [@media(hover:hover)]:hover:border-nostr [@media(hover:hover)]:hover:bg-nostr/10' : '[@media(hover:hover)]:hover:border-nostr/70 [@media(hover:hover)]:hover:text-nostr'}`;
   }
   if (size === 'quiet') {
     return `inline-flex items-center gap-1 px-1 font-mono uppercase tracking-wider text-xs leading-none min-h-11 sm:min-h-6 flex-shrink-0 transition active:translate-y-px ${
-      isFav ? 'text-nostr' : 'text-muted hover:text-nostr'
+      isFav ? 'text-nostr' : 'text-muted [@media(hover:hover)]:hover:text-nostr'
     }`;
   }
   return `inline-flex items-center justify-center font-mono uppercase tracking-wider border transition active:translate-y-px flex-shrink-0 ${
@@ -63,8 +64,8 @@ function heartClasses(isFav: boolean, size: Size) {
       : 'gap-1.5 px-3 text-xs leading-none min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0'
   } ${
     isFav
-      ? 'border-nostr text-nostr hover:bg-nostr/10'
-      : 'border-bone/40 text-bone/70 hover:border-nostr/70 hover:text-nostr'
+      ? 'border-nostr text-nostr [@media(hover:hover)]:hover:bg-nostr/10'
+      : 'border-bone/40 text-bone/70 [@media(hover:hover)]:hover:border-nostr/70 [@media(hover:hover)]:hover:text-nostr'
   }`;
 }
 
@@ -120,6 +121,7 @@ function HeartButton({
   label,
   word,
   deviceOnly = false,
+  waiting = false,
   elsewhere = false,
 }: {
   isFav: boolean;
@@ -133,6 +135,9 @@ function HeartButton({
    *  (`bmb:devfavs`): the title says so instead of claiming a sync. See
    *  `DeviceFavHeart`. */
   deviceOnly?: boolean;
+  /** Saved on this device, and Podcast Index lists it, but nobody has said yet
+   *  that it may go on the account's list. See the move in `GuidFavHeart`. */
+  waiting?: boolean;
   /** Another app's entry (`carried`): said, never offered as a control. */
   elsewhere?: boolean;
 }) {
@@ -143,7 +148,9 @@ function HeartButton({
       aria-pressed={isFav}
       aria-label={isFav ? `Unfavorite ${label}` : `Favorite ${label}`}
       title={
-        deviceOnly
+        waiting
+          ? 'Unfavorite (saved on this device, not on your Nostr list yet)'
+          : deviceOnly
           // "Until", not "only": the favorite moves to the account's list
           // once Podcast Index holds the playlist (`GuidFavHeart`).
           ? (isFav ? 'Unfavorite (saved on this device until Podcast Index lists this playlist)' : 'Favorite on this device (until Podcast Index lists this playlist)')
@@ -280,6 +287,7 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   const removeFavorite = useApp((s) => s.removeFavorite);
   const identity = useApp((s) => s.identity);
   const favoritesSync = useApp((s) => s.favoritesSync);
+  const mayAdd = useApp((s) => s.favoritesMayAdd);
   const npub = identity?.npub ?? null;
 
   // **The move of a device-only favorite to the shared list.** A playlist saved
@@ -290,10 +298,12 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   // goes. Signed in it waits for a SETTLED read of the list (`ok`, or `off`,
   // where the list stays on this device anyway): a cycle started on an
   // unhydrated store is how a list gets damaged (docs/nostr.md). And it waits
-  // for the account's favorites MODE: with none (an account with no list that
-  // never chose), `requestFavoritesSync` opens the "where do favorites go?"
-  // question, which a page load must not do. The reader's first press asks it,
-  // and the move runs on a later render. A BMB-hosted
+  // until the list itself says where a favorite goes (`mayAddUnasked`): nobody
+  // pressed anything here, so the move never makes a list, and never adds to an
+  // empty one that states no mode. The account's stored mode is not the test: the
+  // app writes 'public' there by itself for an empty list, and until 2026-12-26
+  // this published a public list for an account that never chose. The reader's
+  // next ♡ makes the list, and the move follows it. A BMB-hosted
   // playlist (negative id) never moves: its rows always carry the guid, so no
   // device entry is ever made for one.
   // `!isPreview` as well as the id: a record built from RSS is never PI's
@@ -302,20 +312,30 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   const held = useDeviceFavorite(npub, moveKey);
   useEffect(() => {
     if (!held || !moveKey) return;
-    if (identity && favoritesSync !== 'ok' && favoritesSync !== 'off') return;
-    if (identity && !favoritesMode(identity.npub)) return;
+    // 'off' as the MODE too: the settings of another device can make it 'public'
+    // under a status that still says 'off', and then the cycle would publish.
+    const local = !identity || (favoritesSync === 'off' && favoritesMode(identity.npub) === 'off');
+    if (!local && !(favoritesSync === 'ok' && mayAdd)) return;
     if (!useApp.getState().favorites[guid]) {
       addFavorite(favoriteFrom(podcast, guid, held.addedAt || Date.now()));
       requestFavoritesSync(identity);
     }
     dropDeviceFavorite(npub, moveKey);
-  }, [held, moveKey, guid, identity, npub, favoritesSync, addFavorite, podcast]);
+  }, [held, moveKey, guid, identity, npub, favoritesSync, mayAdd, addFavorite, podcast]);
+
+  // While the move waits, the playlist IS saved: an empty heart would read as a
+  // lost save. A press takes it off this device and publishes nothing.
+  const waiting = !!held && !isFav;
 
   function toggle(e: React.MouseEvent) {
     // Cards and rows that embed this heart are themselves clickable (play /
     // open the show), so the toggle must not bubble.
     e.stopPropagation();
     e.preventDefault();
+    if (waiting && moveKey) {
+      dropDeviceFavorite(npub, moveKey);
+      return;
+    }
     if (isFav) {
       removeFavorite(guid);
     } else {
@@ -326,11 +346,12 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
 
   return (
     <HeartButton
-      isFav={isFav}
+      isFav={isFav || waiting}
       size={size}
-      synced={!!identity}
+      synced={!!identity && !waiting}
+      waiting={waiting}
       onToggle={toggle}
-      label={heartLabel(podcast)}
+      label={waiting ? 'playlist on this device' : heartLabel(podcast)}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
       elsewhere={elsewhere}
     />
@@ -411,8 +432,8 @@ function DeviceFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size:
 }
 
 /**
- * ♡ ARTIST — follow the album's artist (its publisher feed) for NEW MUSIC on
- * /favorites. **A Boost Me Bitch follow, on this device only — never a
+ * ♡ ARTIST — follow the album's artist (its publisher feed) for Music ›
+ * Following. **A Boost Me Bitch follow, on this device only — never a
  * favorite** (the owner's choice, 2026-11-15, until cross-app artist
  * favorites are decided): it writes `bmb:artists:<npub>` and nothing reaches
  * Nostr, so an artist feed Podcast Index does not hold (every Wavlake artist,
@@ -420,10 +441,15 @@ function DeviceFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size:
  * on the shared kind:10333 list. That is also why it needs no Podcast Index
  * lookup: it stores the feed URL the album names.
  *
+ * **The artist is that ADDRESS, never the guid the album names beside it**
+ * (`followAt`, `withArtistFollow`). A guid here is the album's word about
+ * another feed: a wrong or copied one lit this chip for an artist the reader
+ * does not follow, and two presses put that artist in place of the real one.
+ *
  * Same chip as `<FavHeart>` (`heartClasses`, the fixed glyph box), so the
  * album page's two hearts look alike; the title and label say where it goes.
  * An artist already in the reader's FAVORITES (a publisher feed hearted from
- * search) is shown as a stamp instead: NEW MUSIC already follows it, and this
+ * search) is shown as a stamp instead: Music › Following has it already, and this
  * chip must not remove a shared favorite.
  */
 export function ArtistFollowChip({
@@ -437,18 +463,22 @@ export function ArtistFollowChip({
 }) {
   const npub = useApp((s) => s.identity?.npub ?? null);
   const inFavorites = useApp((s) =>
-    Object.values(s.favorites).some(
-      (f) => f.podcastGuid?.toLowerCase() === feedGuid.toLowerCase() && f.medium?.toLowerCase() === 'publisher',
-    ),
+    // By the address too, once this device knows it. The guid alone is the album's word.
+    Object.values(s.favorites).some((f) => f.medium?.toLowerCase() === 'publisher'
+      && (f.url ? sameFeedAddress(f.url, feedUrl) : f.podcastGuid?.toLowerCase() === feedGuid.toLowerCase())),
   );
   const follows = useArtistFollows(npub);
   const [unsaved, setUnsaved] = useState(false);
-  const following = !!follows[feedGuid];
+  const own = followAt(follows, feedUrl);
+  const following = !!own;
+  // The key the follow had, so a slip and a second press put the same one back:
+  // what Music › Following has seen of an artist is kept under it.
+  const [had, setHad] = useState<string>();
   const who = artistName || 'this artist';
 
   if (inFavorites) {
     return (
-      <span className="stamp text-nostr border-nostr/60" title={`${who} is in your favorites. NEW MUSIC follows it.`}>
+      <span className="stamp text-nostr border-nostr/60" title={`${who} is in your favorites. Music › Following shows the new albums.`}>
         ♥ ARTIST IN FAVORITES
       </span>
     );
@@ -460,14 +490,15 @@ export function ArtistFollowChip({
         onClick={(e) => {
           e.stopPropagation();
           e.preventDefault();
-          setUnsaved(!setArtistFollow(npub, { feedGuid, feedUrl, title: artistName }, !following));
+          if (own) setHad(own.feedGuid);
+          setUnsaved(!setArtistFollow(npub, { feedGuid: had, feedUrl, title: artistName }, !own));
         }}
         aria-pressed={following}
         aria-label={following ? `Stop following ${who}` : `Follow ${who} for new music`}
         title={
           following
-            ? 'Stop following. New albums from this artist show under NEW MUSIC on Favorites.'
-            : `Follow for NEW MUSIC on Favorites. Kept in ${BRAND.displayName} on this device; not added to your shared favorites.`
+            ? 'Stop following. New albums from this artist show on Music › Following.'
+            : `Follow for new albums on Music › Following. Kept in ${BRAND.displayName} on this device; not added to your shared favorites.`
         }
         className={heartClasses(following, 'sm')}
       >

@@ -53,6 +53,7 @@
 // opens no socket, and this keeps it so (check:testfence).
 import './no-public-relays.mjs';
 import {
+  mayReplaceCopies,
   claimsHeldHere,
   privateStillHere,
   splitKnownPrivate,
@@ -95,6 +96,7 @@ import {
   partitionList,
   claimedByBaseline,
   seedModeFromWire,
+  mayAddUnasked,
   baselineIsTrustworthy,
   planFavoritesPublish,
   showId,
@@ -3334,6 +3336,32 @@ section('Issue #600 — a sign-in replaced an 81-entry list with 2');
 }
 
 // ---------------------------------------------------------------------------
+section('A publish that nobody pressed for adds only to a list that says where favorites go');
+// ---------------------------------------------------------------------------
+{
+  const alt = ['alt', LIST_ALT];
+  const entry = ['i', 'podcast:guid:55b53584-4219-4fb0-b916-075ce23f714e'];
+  const may = (tags, mode, exists = true) => mayAddUnasked({ exists, tags, mode });
+  // What an account with no list, that never chose, looks like after one page load:
+  // the app itself has stored 'public'. This published a list for it (2026-12-26).
+  check('no list, and the stored \'public\' is this app\'s own default', may([], seedModeFromWire(false, false, false), false), false);
+  check('no list, never chosen', may([], null, false), false);
+  check('no list, set to Private: a page load makes no list either (#600)', may([], 'private', false), false);
+  check('an empty list with no stated mode', may([alt], 'public'), false);
+  check('entries in both halves, so no mode is known', may([alt, entry], null), false);
+  check('Not on Nostr', may([alt, entry], 'off'), false);
+  // must still work
+  check('a list that names an entry keeps its own visibility', may([alt, entry], 'public'), true);
+  check('an empty list that STATES public', may([alt, [VISIBILITY_TAG, 'public']], 'public'), true);
+  check('an account set to Private, whatever the open half holds', may([alt], 'private'), true);
+  // (naive) "is a mode stored?", the test that shipped with the move.
+  const naive = (mode) => !!mode;
+  check('(naive) a stored mode says yes for the account that never chose',
+    naive(seedModeFromWire(false, false, false)), true);
+  check('the question about it waits for the user, not for a retry', favoritesReadRetryable('add-pending'), false);
+}
+
+// ---------------------------------------------------------------------------
 section('Item first — the NIP-73 item layout the 2026-11-29 review proposes (finding 2)');
 // ---------------------------------------------------------------------------
 {
@@ -3831,6 +3859,43 @@ section('created_at — a write is newer than the list it read (review finding 1
   check('a list read from AHEAD of this clock: one second after it', nextCreatedAt(1_000, 1_060), 1_061);
   check('an equal time still moves forward', nextCreatedAt(1_000, 1_000), 1_001);
   check('fractions of a second are floored', nextCreatedAt(1_000.9, 0), 1_000);
+}
+
+// ---------------------------------------------------------------------------
+section('An older copy on a relay — may the newest list go over it?');
+// ---------------------------------------------------------------------------
+{
+  // Reed Bender's two cases on OnlyBoosts (2026-12-25), and the rule they gave the spec:
+  // an older copy can be the last good list, so each one is compared with the newest on
+  // the read that would overwrite it. One in doubt, and no relay gets anything.
+  const n = (count, from = 0) => Array.from({ length: count },
+    (_, i) => ['i', `podcast:guid:${String(from + i).padStart(8, '0')}-0000-4000-8000-000000000000`]);
+  const pub = (tags) => ({ tags, privateTags: [] });
+  const priv = (privateTags) => ({ tags: [], privateTags });
+  const may = mayReplaceCopies;
+
+  check('an entry added: yes', may(pub(n(6)), [pub(n(5))]), true);
+  check('an ordinary removal: yes', may(pub(n(8)), [pub(n(10))]), true);
+  check('every relay has the newest: yes, and `resend` finds nobody to send to', may(pub(n(5)), [pub(n(5))]), true);
+  check('Reed 1, 20 entries and a newer wipe to 1: no', may(pub(n(1)), [pub(n(20))]), false);
+  check('Reed 2, 81 then 2 then 3: no, the 2 included', may(pub(n(3)), [pub(n(81)), pub(n(2))]), false);
+  check('...and the same three, all private', may(priv(n(3)), [priv(n(81)), priv(n(2))]), false);
+  check('a list emptied, below the size of a "big removal": no', may(pub([]), [pub(n(2))]), false);
+  check('a small list with nothing of the copy left: no', may(pub(n(2, 50)), [pub(n(2))]), false);
+  check('more than half gone: no', may(pub(n(4)), [pub(n(10))]), false);
+  // The two halves are counted together, and each alone.
+  check('all of the private half gone, on a long public list: no',
+    may(pub(n(100)), [{ tags: n(100), privateTags: n(2, 200) }]), false);
+  check('most of the private half gone, on a long public list: no',
+    may({ tags: n(100), privateTags: n(1, 200) }, [{ tags: n(100), privateTags: n(6, 200) }]), false);
+  check('2 of 3 gone from each half, too few to count in one alone: no',
+    may({ tags: n(1), privateTags: n(1, 200) }, [{ tags: n(3), privateTags: n(3, 200) }]), false);
+  check('a move between the halves takes nothing away: yes',
+    [may(priv(n(9)), [pub(n(9))]), may(pub(n(9)), [priv(n(9))])], [true, true]);
+  check('the newest has an encrypted half that did not open: no',
+    may({ tags: n(6), privateTags: null }, [pub(n(5))]), false);
+  check('an older copy has one: no, also for the copies beside it',
+    may(pub(n(6)), [pub(n(5)), { tags: n(5), privateTags: null }]), false);
 }
 
 // ---------------------------------------------------------------------------
