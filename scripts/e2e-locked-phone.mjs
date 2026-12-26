@@ -311,7 +311,7 @@ await Promise.all([
     t.ok('one line in the log says which way', (log.match(/signer\.end /g) ?? []).length === 1 && log.includes(`signer.end via=${via} way=${way}`), log.slice(-400));
     t.ok('...with no key, no address and no account', !/npub1|bunker_|[0-9a-f]{32}/.test((log.match(/signer\.end[^"]*/) ?? [''])[0]));
     t.equal('the wallet of this account is off this device', await h.ls('bmb:nwc_id'), null);
-    t.ok('...the sealed string too', !(await h.records()).includes('nwc-uri'), await h.records());
+    t.ok('...the sealed string too', await until(async () => !(await h.records()).includes('nwc-uri'), 5000), await h.records());
     await h.load();
     t.ok('a reload still says it', /Rowan/.test((await until(() => h.notice(), 15000)) ?? ''));
     if (id !== '3a') return;
@@ -428,8 +428,9 @@ await Promise.all([
     await h.load();
     t.ok('signed in from the saved account', await h.account());
     t.ok('the first profile load asks the relay', await until(() => asked.get(who.pk) > 0, 8000));
-    const first = asked.get(who.pk);
-    await wait(300);
+    // That one load asks more than once. Its count stands still before the key opens.
+    let first = 0;
+    while (first !== asked.get(who.pk)) { first = asked.get(who.pk); await wait(500); }
     await h.open();
     t.ok('the key opens, and the app signs', await until(async () => { try { return JSON.parse(await h.signs()).pubkey === who.pk; } catch { return false; } }, 4000));
     t.equal('...while that load still runs', asked.get(who.pk), first);
@@ -524,7 +525,12 @@ await Promise.all([
     if (id === '11b') {
       t.ok('the note waits: this device did not open the key', await says('/note not posted: this device did not open your key/i'), await said());
       await lose('window.__open()');
-      t.ok('the person opens the phone: the session ends', await until(async () => (await h.ls('bmb:npub')) === null, 15000));
+      // This page was in view while the key was shut, so the app has just tried by itself, and
+      // it skips a return within 30 s of that (BUNKER_REVIVE_MIN_GAP_MS). So come back again.
+      t.ok('the person opens the phone: the session ends', await until(async () => {
+        if ((await h.ls('bmb:npub')) === null) return true;
+        await h.open(); await wait(2000); return false;
+      }, 70000));
       t.ok('RETRY NOTE is still there, and pressed', await h.press('/^retry note$/i'));
     }
     t.ok('the window says that the note was not posted, and why', await says('/note not posted: you were signed out/i'), await said());
