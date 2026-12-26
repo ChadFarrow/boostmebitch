@@ -1,6 +1,6 @@
 'use client';
-import { useEffect, useState } from 'react';
-import { splitAtPosition } from './util';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { splitAtPosition, windowsKey } from './util';
 import { loadValueSplits } from './podcast-meta';
 import type { Episode, ValueTimeSplit } from './types';
 
@@ -37,9 +37,10 @@ import type { Episode, ValueTimeSplit } from './types';
  * paid, and it is the only one of the two carrying a `feedGuid`/`itemGuid` pair,
  * which is exactly what naming a track on another device takes.
  *
- * One fetch per episode. The endpoint is the same one both boost modals use and
- * it answers with a one-hour CDN cache, so opening a played-before episode
- * costs nothing. Resolution is best-effort by design: Podcast Index hasn't
+ * One fetch per episode AND SET OF WINDOWS: a podcaster can correct them while the
+ * page is open, and the list of before then names the wrong songs (docs/feeds.md,
+ * "A late correction"). The endpoint is the same one both boost modals use, and the
+ * CDN keeps its answer, so opening a played-before episode costs nothing. Resolution is best-effort by design: Podcast Index hasn't
  * crawled every album feed, so an unresolved window keeps its `remoteItem` and
  * loses only its title/art — still seekable, still favoritable.
  *
@@ -67,7 +68,12 @@ export function useResolvedSplitsRead(episode: Episode | undefined): ValueTimeSp
   // never issue a request.
   const hasWindows =
     episode?.liveStatus !== 'live' && !!episode?.valueTimeSplits?.length && !!feedId && !!episodeId;
-  const key = hasWindows ? `${feedId}:${episodeId}` : null;
+  const windows = episode?.valueTimeSplits;
+  const windowsNow = useMemo(() => windowsKey(windows), [windows]);
+  const key = hasWindows ? `${feedId}:${episodeId}:${windowsNow}` : null;
+  // Read by the effect, which runs for a new `key` and not for a new array that says the same.
+  const windowsRef = useRef(windows);
+  windowsRef.current = windows;
 
   // Carries the episode it was loaded for. An effect clears nothing until after
   // the commit, so a bare list is the PREVIOUS episode's for the first render of
@@ -78,7 +84,7 @@ export function useResolvedSplitsRead(episode: Episode | undefined): ValueTimeSp
   useEffect(() => {
     if (!key) return;
     let cancelled = false;
-    loadValueSplits(feedId!, episodeId!)
+    loadValueSplits({ feedId: feedId!, id: episodeId!, valueTimeSplits: windowsRef.current })
       .then((list) => {
         if (!cancelled) setLoaded({ key, list });
       })

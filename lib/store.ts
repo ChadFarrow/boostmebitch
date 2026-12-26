@@ -7,18 +7,21 @@ import type { NostrIdentity, PublishReason } from './nostr';
 export type FavoritesSyncReason = PublishReason | 'private-withheld';
 /** See `favoritesSyncCount`. `removed` is absent for 'create-pending'. */
 export interface FavoritesSyncCount { removed?: number; total: number; named?: string[] }
-import { storage } from './storage';
+import { quietly, storage, type PlayVersion, type StoredPlayAs } from './storage';
+import { IS_ALPHA } from './beta';
+import { noteQueueChange, queueIsSynced } from './queue-log';
 import { resolvePublishRelays } from './nostr/relays';
 import { scheduleMuteSave, stopMuteSave, unionMutedPubkeys, type MuteListState, type MuteSaveJob, type MuteUnsaved } from './nostr/mutes';
 import { applyMuteEdits, editMutes } from './nostr/mute-state';
 import { mutedWordsOf } from './nostr/reply-spam';
 import {
-  addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey,
-  nextPlayableIndexBy, nextPlayableIndexRepeating,
-  playingRowIndex, playingShowList, playsAsTracks, episodeIsGone, episodeVideo, mainFileIsVideo, soundAlternates, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
+  addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey, queuePlace,
+  moveRow, nextPlayableIndexBy, nextPlayableIndexRepeating,
+  playingRowIndex, playingShowList, playsAsTracks, episodeIsGone, episodeSound, episodeVideo, isHlsUrl, mainFileIsVideo, soundAlternates, soundBeside, queueNextPlace, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
   withAlternatesIfAbsent, type ShowList,
 } from './util';
-import { savedStartSec } from './resume-position';
+import { dataSaverOn } from './slow-video';
+import { resumeKey, savedStartSec } from './resume-position';
 import { downloadManager } from './downloads/download-manager';
 
 /** Which view the sign-in modal opens on. See `signInIntent` below. */
@@ -46,6 +49,9 @@ export type FavoritesSyncStatus = 'idle' | 'loading' | 'ok' | 'degraded' | 'off'
 
 /** See `favoritesPrivateHalf` below. */
 export type FavoritesPrivateHalf = 'unknown' | 'none' | 'present';
+
+/** How it is known that a video has no sound here: see `noSoundFiles`. */
+export type MuteWhy = 'kind' | 'none' | 'heard';
 
 interface AppState {
   identity: NostrIdentity | null;
@@ -75,6 +81,13 @@ interface AppState {
    *  if it never resumes — see lib/resume-position.ts). An explicit start, 0
    *  included, always wins: a chapter tap or a `?t=` link names its second. */
   play: (episode: Episode, podcast: Podcast, startSec?: number) => void;
+  /**
+   * `play`, for a start that a LINK makes (`?t=`, `/stream/…`, `/live/…`), with no press by
+   * the listener. `linkStarts` counts them: the streaming engine lets waiting sats out at a
+   * press only, and anyone can post a link (docs/streaming.md).
+   */
+  playFromLink: (episode: Episode, podcast: Podcast, startSec?: number) => void;
+  linkStarts: number;
   /**
    * Play ONE song from its start and stop at its end — the playlist maker's
    * preview. `previewKey` is that song's `epKey`; `<Player>`'s `ended` handler
@@ -132,16 +145,38 @@ interface AppState {
   // sound. <VideoToggle> sets it; <Player> reads it to route the shared <video>.
   //
   // EVERY place that sets `current` to an item writes the start value again, with
-  // `startsWithPicture(episode)`: true when the item's MAIN file is a video, false for
-  // everything else. So the listener's own choice lasts until the next play, and is
-  // never stored. Miss one and the next item inherits the last one's switch: a video
+  // `startsWithPicture(episode, podcast)`: the version the listener picked for that
+  // episode (`picks`), else true when its MAIN file is a video, false for
+  // everything else. Miss one and the next item inherits the last one's switch: a video
   // starts as sound, or an audio item says "Video". `check:mainvideo` counts the sites.
   videoMode: boolean;
+  /** The LISTENER's press on 🎧 Audio or 📺 Video, which is remembered for the episode. */
   setVideoMode: (b: boolean) => void;
+  /** The APP goes to the sound (a picture that failed or may not start): no choice, so
+   *  nothing is remembered. `failed`: the video that did not load. */
+  playAsSound: (failed?: string) => void;
+  /** Videos that did not load in this tab. A picked one stays the sound until the next press
+   *  on 📺 Video, or a reload: the host or the signal may be back. */
+  failedPictures: ReadonlySet<string>;
+  /** The version the listener picked, by `resumeKey` (`bmb:play_as`). It wins over the main
+   *  file, the data saver and a slow picture, also after a reload. */
+  picks: ReadonlyMap<string, PlayVersion>;
   /** Files a feed calls a video that hold no picture, found by playing them (`<Player>`).
    *  This tab only. They get no Video button and start as sound. */
   soundOnlyFiles: ReadonlySet<string>;
   markSoundOnly: (url: string) => void;
+  /** Video files whose sound this browser cannot play, and how that is known: by the `kind` of
+   *  sound in the file, because it holds `none` (both before play,
+   *  components/player/video-sound.ts), or `heard` in the player
+   *  (components/player/use-silent-video.ts). This tab, and for a day after a reload. */
+  noSoundFiles: ReadonlyMap<string, MuteWhy>;
+  /** `toSound`: when that file is the current item's picture, its audio file plays now. */
+  markNoSound: (url: string, toSound: boolean, why?: MuteWhy) => void;
+  /** The host has another file at that address now. Not over what the player `heard`. */
+  clearNoSound: (url: string) => void;
+  /** A press on 📺 Video that stayed on the audio file, because the video has no sound here:
+   *  the item, and a number, so that each press is said. */
+  pictureRefused: { key: string; n: number } | null;
 
   // A seek request for the CURRENT episode, consumed by <Player> (which owns the
   // audio element). The nonce lets the same target fire twice. Surfaces that
@@ -166,6 +201,10 @@ interface AppState {
    */
   refreshCurrentAlternates: (guid: string, alts: AlternateEnclosure[] | undefined) => void;
   refreshCurrentValue: (guid: string, value: ValueBlock | null | undefined, vts: ValueTimeSplit[] | undefined) => void;
+  /** The playing item's chapters file has this address now (`lib/late-fix.ts`). */
+  refreshCurrentChapters: (guid: string, chaptersUrl: string) => void;
+  /** Counts the looks for a late correction of the item in the player, for `useChapters`. */
+  lateFixLook: number;
   /** `complete` is false while the list has rows still to load — a playlist
    *  page with a next page. REPEAT wraps only a complete list: wrapping a
    *  prefix would restart the playlist at track 50 of 300. */
@@ -213,6 +252,12 @@ interface AppState {
    * rows left are dead.
    */
   goneFiles: ReadonlySet<string>;
+  /** Video files that were too slow for the connection: their items play as sound from then
+   *  on, also when they come back, and for a day after a reload. Only a press shows the
+   *  picture before that. */
+  slowPictures: ReadonlySet<string>;
+  /** The current item's picture is too slow: play its audio file. */
+  pictureTooSlow: () => void;
   markFileGone: (url: string) => void;
   /**
    * What a track ENDING would move to, without moving — or null.
@@ -225,9 +270,10 @@ interface AppState {
   peekNextOnEnd: () => { episode: Episode; podcast: Podcast } | null;
   /**
    * Go on to `peekNextOnEnd` and KEEP the item that played in Up Next: a wait for the
-   * signal gave up on it, so it was not heard to its end. True when it moved.
+   * signal gave up on it, so it was not heard to its end. It goes below the last row that is
+   * `onDevice`, which plays with no signal. True when it moved.
    */
-  stepKeeping: () => boolean;
+  stepKeeping: (onDevice: (episode: Episode) => boolean) => boolean;
 
   /**
    * The "Up Next" listen queue — a SECOND queue, and deliberately not a
@@ -257,8 +303,10 @@ interface AppState {
   /** Append, unless the row cannot be played, is already queued, is live, or
    *  the queue is full. Returns whether it was added. */
   enqueueEpisode: (episode: Episode, podcast: Podcast) => boolean;
-  removeFromQueue: (key: string) => void;
+  removeFromQueue: (episode: Episode, podcast?: Podcast | null) => void;
   moveQueueItem: (index: number, dir: -1 | 1) => void;
+  /** Up Next: this row plays after the one in the player, which goes on top with it, or goes to the top (`queueNextPlace`). */
+  queueItemNext: (index: number) => void;
   clearQueue: () => void;
   /** Jump to a queued item. **Removes nothing** — see the drain rules on
    *  `stepTo`. */
@@ -286,6 +334,17 @@ interface AppState {
    * played a feed row or a later queue row.
    */
   revealNowPlaying: () => void;
+  /** Another device of this account listened later: its item, paused, at the place that
+   *  `takePosition` just saved. Nothing happens while something plays. */
+  revealTaken: (item: QueueItem) => void;
+  /**
+   * An account signs out, or another one signs in, on alpha: with "Keep my place on my other
+   * devices" on, its item leaves the player and the disk (while it plays, the disk only).
+   * What still plays is not the next person's listening (`heardForeign`).
+   */
+  forgetSyncedItem: (npub: string) => void;
+  /** `epKey` of the item that was in the player when an account left. */
+  heardForeign: string | null;
   setListenQueue: (items: QueueItem[]) => void;
   /**
    * Carry a signed-out queue onto an account that has none, at sign-in.
@@ -299,6 +358,9 @@ interface AppState {
    * exists to say.
    */
   adoptListenQueue: (npub: string) => void;
+  /** The queue after a cycle of "Sync my queue" (lib/queue-sync-run.ts). Changes no sound:
+   *  what plays goes on, also when another device took it off the list. */
+  setSyncedQueue: (items: QueueItem[]) => void;
   /**
    * What `<Player>`'s `<audio onEnded>` asks FIRST, returning whether the
    * shuffle or the listen queue owned this ending. False changes nothing,
@@ -912,19 +974,109 @@ function dropBaselineIfWriteFailed(landed: boolean, npub: string | undefined, wh
  *  `epKey`. */
 function queueIndexOf(s: AppState): number {
   if (!s.current || !s.listenQueue.length) return -1;
-  const key = epKey(s.current.episode);
-  return s.listenQueue.findIndex((i) => epKey(i.episode) === key);
+  return queuePlace(s.listenQueue, s.current.episode, s.current.podcast);
+}
+
+/** A press on 📺 Video that changes nothing. */
+const refusePicture = (s: AppState): Partial<AppState> =>
+  (s.current ? { pictureRefused: { key: epKey(s.current.episode), n: (s.pictureRefused?.n ?? 0) + 1 } } : {});
+
+/**
+ * Where the row of Up Next that the player has now is, playing or paused, or -1. Not when the
+ * item plays from the favorites shuffle, which is asked before the queue (`stepTo`), or as a
+ * preview: the queue then does not go on after it, and its order stays as it is.
+ */
+export function queueCurrentAt(s: AppState): number {
+  if (!s.listenQueue.length || !s.current || shuffleIndex(s) >= 0 || s.previewKey === epKey(s.current.episode)) return -1;
+  return queueIndexOf(s);
+}
+
+/**
+ * The queue with the item that the player has on top, and that move said to the other devices.
+ * **Also when it is on top already**: the list can hold a row above it that `setSyncedQueue` shows
+ * below it, and what the listener moves next counts from the screen. A move that the list has
+ * already goes nowhere (`plan`).
+ */
+function currentOnTop(s: AppState): QueueItem[] {
+  const at = queueCurrentAt(s);
+  if (at < 0) return s.listenQueue;
+  const rows = moveRow(s.listenQueue, at, 0);
+  persistQueue(s, rows, rows[0]);
+  return rows;
 }
 
 const queuedEpisode = (i: QueueItem) => i.episode;
 
+/** The version the listener picked for this episode, or undefined. A live item and a stream
+ *  have none: they start with the sound each time (`hlsOnAudio` in `<Player>`). */
+export function pickOf(episode: Episode, podcast: Podcast): PlayVersion | undefined {
+  return takesPick(episode) ? useApp.getState().picks.get(resumeKey(episode, podcast)) : undefined;
+}
+const takesPick = (e: Episode) => e.liveStatus !== 'live' && e.liveStatus !== 'pending' && !isHlsUrl(e.enclosureUrl);
+
+/** Change what `bmb:play_as` holds. Read again first: another tab may have written. */
+function editPlayAs(edit: (p: StoredPlayAs) => void): void {
+  const p = storage.playAs.get();
+  edit(p);
+  if (!storage.playAs.set(p)) console.warn('[player] Audio or Video did not reach disk: it holds for this session only.');
+}
+
 /** The start value of `videoMode`, for every place that sets `current`: does this item
- *  start with the picture? Its main file is a video, and not one this tab played and
- *  found to hold only sound. Not when its download is the SOUND: the listener put that on
- *  the device to play it with no network, and the picture would stream over it. */
-export function startsWithPicture(episode: Episode): boolean {
-  return mainFileIsVideo(episode) && !useApp.getState().soundOnlyFiles.has(episodeVideo(episode)!.source)
-    && !downloadManager.holdsSound(episode);
+ *  start with the picture? As the listener picked for it (Chad, 2026-12-26: "remember which
+ *  version was being played"). With no pick: when its main file is a video, but not when its
+ *  download is the SOUND: the listener put that on the device to play it with no network, and
+ *  the picture would stream over it. Never a file this tab played and found to hold only
+ *  sound. */
+export function startsWithPicture(episode: Episode, podcast: Podcast): boolean {
+  const video = episodeVideo(episode)?.source;
+  if (!video || useApp.getState().soundOnlyFiles.has(video)) return false;
+  const pick = pickOf(episode, podcast);
+  if (pick === 'audio') return false;
+  if (pick === 'video') return !pictureHasNoSound(episode) && !useApp.getState().failedPictures.has(video) && !pictureOutOfReach(episode);
+  return mainFileIsVideo(episode) && !downloadManager.holdsSound(episode) && !soundInstead(episode, podcast);
+}
+
+/** No network, and the video is not on the device. Downloads that are not read yet say
+ *  nothing, and `<Player>` asks again when they are. */
+function pictureOutOfReach(episode: Episode): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+    && (!mainFileIsVideo(episode) || downloadManager.holdsSound(episode) || downloadManager.localKeyFor(episode) === null);
+}
+
+/**
+ * Why the app plays this item as sound when nobody asked for that, or null: this browser
+ * cannot play the sound of its video (`noSoundFiles`, also of a copy on the device, but not
+ * with no network: that copy is then all there is), its picture
+ * was too slow (`slowPictures`), or the browser's data saver is on. Only an item that has an
+ * audio file beside its video, never over the version the listener picked, and not one with a
+ * copy on the device: its sound is the listener's own choice, and its picture costs no data. The press does
+ * not win over a video with no sound here (`pictureHasNoSound`). With the
+ * downloads not read yet nothing is decided; `<Player>` asks again. The surfaces say it while
+ * it holds.
+ */
+export function soundInstead(episode: Episode, podcast: Podcast): 'silent' | 'slow' | 'saver' | null {
+  const { goneFiles, noSoundFiles, slowPictures } = useApp.getState();
+  if (!mainFileIsVideo(episode) || episodeSound(episode, goneFiles).source === episode.enclosureUrl) return null;
+  const video = episodeVideo(episode)!.source;
+  if (downloadManager.holdsSound(episode)) return null;
+  if (noSoundFiles.has(video)) return pictureHasNoSound(episode) ? 'silent' : null;
+  if (pickOf(episode, podcast)) return null;
+  if (downloadManager.localKeyFor(episode) !== null) return null;
+  return slowPictures.has(video) ? 'slow' : dataSaverOn() ? 'saver' : null;
+}
+
+/**
+ * This browser cannot play the sound of the item's video, and the item has an audio file: the
+ * app never goes to that picture, also not at a press on 📺 Video (Chad, 2026-12-24: "when they
+ * click on the video, we just say that it doesn't have sound"). With no network a copy of the
+ * video on the device is all there is, so that one plays.
+ */
+export function pictureHasNoSound(episode: Episode): boolean {
+  const { goneFiles, noSoundFiles } = useApp.getState();
+  const video = episodeVideo(episode)?.source;
+  if (!video || !noSoundFiles.has(video) || !soundBeside(episode, goneFiles)) return false;
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  return !offline || downloadManager.localKeyFor(episode) === null || downloadManager.holdsSound(episode);
 }
 
 /** Where `current` sits in the shuffle, or -1 — with no shuffle, -1 before
@@ -942,7 +1094,7 @@ function shuffleRow(item: QueueItem): Partial<AppState> {
     current: { episode: item.episode, podcast: item.podcast },
     isPlaying: true,
     positionSec: savedStartSec(item.episode, item.podcast),
-    videoMode: startsWithPicture(item.episode),
+    videoMode: startsWithPicture(item.episode, item.podcast),
     // A left-over preview stops playback when the song it names ends — which
     // would stop the shuffle the day it reaches that song.
     previewKey: null,
@@ -1063,7 +1215,7 @@ function stepTo(
     isPlaying: true,
     // Same resume rule as `play()`. A `playsAsTracks` queue gets 0 from it.
     positionSec: savedStartSec(episode, s.current.podcast),
-    videoMode: startsWithPicture(episode),
+    videoMode: startsWithPicture(episode, s.current.podcast),
   };
 }
 
@@ -1074,7 +1226,7 @@ function stepTo(
  * with, so it leaves — otherwise the only way to empty a queue is to listen to
  * all of it and a skipped item comes round forever. Going back is a
  * correction, not a completion, so it moves and removes nothing. Tapping a row
- * (`playFromQueue`) is the third motion and removes nothing either.
+ * (`playFromQueue`) is the third motion and removes nothing either: it puts that row on top.
  *
  * **It returns `null` at the end rather than clearing and stopping**, which is
  * where this departs from the design PR #132 shipped. `nextPlayableIndexBy`
@@ -1108,7 +1260,7 @@ function queueStepTo(
     // Same resume rule as `play()` and the episode-list `stepTo`. Each item
     // carries its own show, so the saved place is looked up against THAT.
     positionSec: savedStartSec(item.episode, item.podcast),
-    videoMode: startsWithPicture(item.episode),
+    videoMode: startsWithPicture(item.episode, item.podcast),
   };
 }
 
@@ -1128,10 +1280,14 @@ function persistHistory(items: HistoryItem[]): boolean {
  * Write the queue through to disk, and do not drop `safeSet`'s answer.
  *
  * Same choke-point shape as `editAccountMutes` below, and the same reason: five
- * writers is five places to forget.
+ * writers is five places to forget. `s` is the state BEFORE the change: the two queues
+ * beside each other say what the listener did.
  */
-function persistQueue(identity: NostrIdentity | null, items: QueueItem[]): boolean {
-  const landed = storage.listenQueue.set(identity?.npub ?? null, items);
+function persistQueue(s: Pick<AppState, 'identity' | 'listenQueue'>, items: QueueItem[], moved?: QueueItem): boolean {
+  const npub = s.identity?.npub ?? null;
+  // "Sync my queue": what changed goes to the person's other devices (lib/queue-log.ts).
+  const logged = noteQueueChange(npub, s.listenQueue, items, moved);
+  const landed = storage.listenQueue.set(npub, items) && logged;
   if (!landed) {
     console.warn(
       '[queue] Up Next did not reach disk — it holds for this session only. '
@@ -1157,10 +1313,44 @@ function applyStep(
 ): boolean {
   if (!patch) return false;
   set(patch.listenQueue
-    ? { ...patch, listenQueueSaved: persistQueue(get().identity, patch.listenQueue) }
+    ? { ...patch, listenQueueSaved: persistQueue(get(), patch.listenQueue) }
     : patch);
   return !!patch.current;
 }
+
+/** The player's state when `play` or `playFromLink` starts an item. */
+const started = (episode: Episode, podcast: Podcast, startSec?: number) => ({
+  current: { episode, podcast },
+  isPlaying: true,
+  positionSec: startSec ?? savedStartSec(episode, podcast),
+  videoMode: startsWithPicture(episode, podcast),
+  shuffle: null,
+  previewKey: null,
+  clip: null,
+});
+
+/** `item` in the player, PAUSED, at its saved place (`revealNowPlaying`, `revealTaken`). */
+const revealed = (s: AppState, item: QueueItem) => {
+  const current = { episode: item.episode, podcast: item.podcast };
+  // The LIST that owned it comes back in the same `set` (docs/ui.md, "A
+  // resume keeps the list"): the shuffle, or the album's or playlist's rows,
+  // only when it holds this item (`restorePlayList`). Never through
+  // `startShuffle` or `shuffleRow`, which PLAY — this is a reveal, paused.
+  const back = restorePlayList(storage.playList.get(), current, s.episodeQueueOwner);
+  return {
+    current,
+    positionSec: savedStartSec(item.episode, item.podcast),
+    videoMode: startsWithPicture(item.episode, item.podcast),
+    ...(back?.shuffle ? { shuffle: { id: ++shuffleSeq, ...back.shuffle } } : {}),
+    ...(back?.episodeQueue ? {
+      episodeQueue: [...back.episodeQueue.episodes],
+      episodeQueueOwner: back.episodeQueue.owner,
+      episodeQueueComplete: back.episodeQueue.complete,
+    } : {}),
+    ...(back?.keptQueue ? { keptQueue: back.keptQueue } : {}),
+    ...(back?.repeatList ? { repeatList: back.repeatList } : {}),
+  };
+};
 
 export const useApp = create<AppState>((set, get) => ({
   identity: null,
@@ -1192,7 +1382,7 @@ export const useApp = create<AppState>((set, get) => ({
       current: { episode, podcast },
       isPlaying: true,
       positionSec: c.startSec,
-      videoMode: startsWithPicture(episode),
+      videoMode: startsWithPicture(episode, podcast),
       shuffle: null,
       previewKey: null,
       clip,
@@ -1202,23 +1392,17 @@ export const useApp = create<AppState>((set, get) => ({
   // `play` and `cue` END a shuffle: they are how the listener picks something
   // else, and a list left behind would wake up the day one of its tracks plays
   // again. The shuffle's own moves set `current` directly and never call these.
-  play: (episode, podcast, startSec) =>
-    set({
-      current: { episode, podcast },
-      isPlaying: true,
-      positionSec: startSec ?? savedStartSec(episode, podcast),
-      videoMode: startsWithPicture(episode),
-      shuffle: null,
-      previewKey: null,
-      clip: null,
-    }),
+  play: (episode, podcast, startSec) => set(started(episode, podcast, startSec)),
+  // One `set`, so a subscriber sees the start and its mark together.
+  playFromLink: (episode, podcast, startSec) => set((s) => ({ ...started(episode, podcast, startSec), linkStarts: s.linkStarts + 1 })),
+  linkStarts: 0,
   // A preview is a choice made outside the shuffle, so it ends it, as `play` does.
   playPreview: (episode, podcast) =>
     set({
       current: { episode, podcast },
       isPlaying: true,
       positionSec: 0,
-      videoMode: startsWithPicture(episode),
+      videoMode: startsWithPicture(episode, podcast),
       previewKey: epKey(episode),
       shuffle: null,
       clip: null,
@@ -1230,7 +1414,7 @@ export const useApp = create<AppState>((set, get) => ({
       current: { episode, podcast },
       isPlaying: false,
       positionSec: startSec ?? savedStartSec(episode, podcast),
-      videoMode: startsWithPicture(episode),
+      videoMode: startsWithPicture(episode, podcast),
       shuffle: null,
     }),
   restoreLive: (episode, podcast, o) =>
@@ -1239,7 +1423,7 @@ export const useApp = create<AppState>((set, get) => ({
       isPlaying: o.playing,
       // A live item has no place to come back to: it starts at the live edge.
       positionSec: 0,
-      videoMode: startsWithPicture(episode),
+      videoMode: startsWithPicture(episode, podcast),
       shuffle: null,
       previewKey: null,
       clip: null,
@@ -1260,7 +1444,53 @@ export const useApp = create<AppState>((set, get) => ({
   setPosition: (s) => set({ positionSec: s }),
 
   videoMode: false,
-  setVideoMode: (b) => set({ videoMode: b }),
+  setVideoMode: (b) => {
+    const { current } = get();
+    if (b && current && pictureHasNoSound(current.episode)) { set((s) => refusePicture(s)); return; }
+    if (!current || !takesPick(current.episode)) { set({ videoMode: b }); return; }
+    const key = resumeKey(current.episode, current.podcast);
+    const v = b ? 'video' : 'audio';
+    editPlayAs((p) => p.picks.set(key, { v, at: Date.now() }));
+    const video = episodeVideo(current.episode)?.source;
+    set((s) => ({
+      videoMode: b,
+      picks: new Map(s.picks).set(key, v),
+      ...(b && s.failedPictures.size ? { failedPictures: new Set([...s.failedPictures].filter((url) => url !== video)) } : {}),
+    }));
+  },
+  playAsSound: (failed) => set((s) => ({ videoMode: false, ...(failed ? { failedPictures: new Set(s.failedPictures).add(failed) } : {}) })),
+  failedPictures: new Set<string>(),
+  picks: new Map<string, PlayVersion>(),
+  slowPictures: new Set<string>(),
+  pictureTooSlow: () => {
+    const { current } = get();
+    const video = current && episodeVideo(current.episode)?.source;
+    if (!video) return;
+    editPlayAs((p) => p.fails.set(video, { why: 'slow', at: Date.now() }));
+    set((s) => ({ videoMode: false, slowPictures: new Set(s.slowPictures).add(video) }));
+  },
+  noSoundFiles: new Map<string, MuteWhy>(),
+  pictureRefused: null,
+  markNoSound: (url, toSound, why = 'heard') => {
+    const s = get();
+    const now = s.noSoundFiles.get(url);
+    const known = now === why || (now && why === 'heard');
+    if (!known) editPlayAs((p) => p.fails.set(url, { why, at: Date.now() }));
+    const leaves = toSound && s.videoMode && !!s.current && episodeVideo(s.current.episode)?.source === url;
+    set({
+      ...(known ? {} : { noSoundFiles: new Map(s.noSoundFiles).set(url, why) }),
+      // The press on 📺 Video that led here gets its answer.
+      ...(leaves ? { videoMode: false, ...(pickOf(s.current!.episode, s.current!.podcast) === 'video' ? refusePicture(s) : {}) } : {}),
+    });
+  },
+  clearNoSound: (url) => {
+    const { noSoundFiles } = get();
+    if (!noSoundFiles.has(url) || noSoundFiles.get(url) === 'heard') return;
+    const left = new Map(noSoundFiles);
+    left.delete(url);
+    editPlayAs((p) => p.fails.delete(url));
+    set({ noSoundFiles: left });
+  },
   soundOnlyFiles: new Set<string>(),
   markSoundOnly: (url) =>
     set((s) => (s.soundOnlyFiles.has(url) ? {} : { soundOnlyFiles: new Set(s.soundOnlyFiles).add(url) })),
@@ -1285,6 +1515,12 @@ export const useApp = create<AppState>((set, get) => ({
       if (vts !== undefined && ep.valueTimeSplits !== vts) { ep.valueTimeSplits = vts; changed = true; }
       return changed ? { current: { ...s.current, episode: ep } } : {};
     }),
+  refreshCurrentChapters: (guid, chaptersUrl) =>
+    set((s) => {
+      if (!s.current || !guid || s.current.episode.guid !== guid || s.current.episode.chaptersUrl === chaptersUrl) return {};
+      return { current: { ...s.current, episode: { ...s.current.episode, chaptersUrl } } };
+    }),
+  lateFixLook: 0,
   refreshCurrentAlternates: (guid, read) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
@@ -1292,7 +1528,15 @@ export const useApp = create<AppState>((set, get) => ({
       // change what plays. Its audio file is wanted (`episodeSound`).
       const alts = mainFileIsVideo(s.current.episode) ? soundAlternates(read) : read;
       const ep = withAlternatesIfAbsent(s.current.episode, alts);
-      return ep === s.current.episode ? {} : { current: { ...s.current, episode: ep } };
+      if (ep === s.current.episode) return {};
+      const { podcast } = s.current;
+      return {
+        current: { podcast, episode: ep },
+        // Its audio file is known only now, and the data saver is on: no more of the video.
+        ...(s.videoMode && soundInstead(ep, podcast) ? { videoMode: false } : {}),
+        // Its extra video is known only now, and the listener picked that.
+        ...(!s.videoMode && !episodeVideo(s.current.episode) ? { videoMode: startsWithPicture(ep, podcast) } : {}),
+      };
     }),
   // The feed did not answer, so BOOST says that rather than "no value block".
   markCurrentValueUnread: (guid) =>
@@ -1324,20 +1568,43 @@ export const useApp = create<AppState>((set, get) => ({
   goneFiles: new Set<string>(),
   // A NEW set on each addition, so a subscriber redraws; the same one when the
   // URL is already there, so nothing redraws for nothing.
-  markFileGone: (url) =>
-    set((s) => (s.goneFiles.has(url) ? {} : { goneFiles: new Set(s.goneFiles).add(url) })),
+  markFileGone: (url) => {
+    const { current, goneFiles, noSoundFiles, videoMode } = get();
+    if (goneFiles.has(url)) return;
+    // The audio file that stands in for a video with no sound here?
+    const stoodIn = !!current && !videoMode && soundBeside(current.episode, goneFiles) === url
+      && noSoundFiles.has(episodeVideo(current.episode)?.source ?? '');
+    set({ goneFiles: new Set(goneFiles).add(url) });
+    // Then the picture comes back, unless another audio file is left. Also when the listener
+    // picked Audio: there is no other sound.
+    if (stoodIn) set({ videoMode: mainFileIsVideo(current.episode) && !pictureHasNoSound(current.episode) });
+  },
   peekNextOnEnd: () => {
     const s = get();
     if (!s.current) return null;
     if (queueIndexOf(s) < 0 && !playsAsTracks(s.current.podcast)) return null;
     return stepTo(s, 1)?.current ?? null;
   },
-  stepKeeping: () => {
-    if (!get().peekNextOnEnd()) return false;
+  stepKeeping: (onDevice) => {
+    const waited = get().current;
+    if (!waited || !get().peekNextOnEnd()) return false;
     const patch = stepTo(get(), 1);
     if (!patch) return false;
     delete patch.listenQueue;
-    return applyStep(patch, set, get);
+    const moved = applyStep(patch, set, get);
+    // The new one is on top now (`putPlayingFirst`), and the one that waited is under it: it would
+    // be asked again after each downloaded row, with a full wait in silence each time. Below the
+    // last row that plays with no signal, it is asked once, when nothing else can play.
+    const s = get();
+    const at = queuePlace(s.listenQueue, waited.episode, waited.podcast);
+    if (moved && at === 1 && queueCurrentAt(s) === 0) {
+      const last = s.listenQueue.findLastIndex((i) => onDevice(i.episode));
+      if (last > at) {
+        const next = moveRow(s.listenQueue, at, last);
+        set({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[last]) });
+      }
+    }
+    return moved;
   },
 
   listenQueue: storage.listenQueue.get(null),
@@ -1353,14 +1620,14 @@ export const useApp = create<AppState>((set, get) => ({
     // all, and a live enclosure's relevance expires while it sits in a queue.
     if (episode.liveStatus) return false;
     if (s.listenQueue.length >= LISTEN_QUEUE_CAP) return false;
-    const key = epKey(episode);
-    if (s.listenQueue.some((i) => epKey(i.episode) === key)) return false;
+    if (queuePlace(s.listenQueue, episode, podcast) >= 0) return false;
 
     // `queueShowFor`, never the `podcast` we were handed — see its note. The
     // gate is HERE rather than in <QueueButton> because there are two enqueue
     // surfaces, and a rule applied at one of them is not applied.
     const next = [...s.listenQueue, { episode: trimForQueue(episode), podcast: queueShowFor(episode, podcast) }];
-    set({ listenQueue: next, listenQueueSaved: persistQueue(s.identity, next) });
+    set({ listenQueue: next, listenQueueSaved: persistQueue(s, next) });
+    putPlayingFirst(); // it can be what plays
     // **Adding while nothing plays SELECTS the queue's head, paused.** The
     // panel lives inside <FullscreenPlayer>, which does not mount without a
     // `current`, so without this the queue is invisible and has no way in. It
@@ -1370,25 +1637,39 @@ export const useApp = create<AppState>((set, get) => ({
     get().revealQueue();
     return true;
   },
-  removeFromQueue: (key) =>
+  removeFromQueue: (episode, podcast) =>
     set((s) => {
-      const next = s.listenQueue.filter((i) => epKey(i.episode) !== key);
-      if (next.length === s.listenQueue.length) return {};
-      return { listenQueue: next, listenQueueSaved: persistQueue(s.identity, next) };
+      const at = queuePlace(s.listenQueue, episode, podcast);
+      if (at < 0) return {};
+      const next = s.listenQueue.filter((_, i) => i !== at);
+      return { listenQueue: next, listenQueueSaved: persistQueue(s, next) };
     }),
   moveQueueItem: (index, dir) =>
     set((s) => {
       const to = index + dir;
       if (index < 0 || index >= s.listenQueue.length) return {};
       if (to < 0 || to >= s.listenQueue.length) return {};
-      const next = s.listenQueue.slice();
-      [next[index], next[to]] = [next[to], next[index]];
-      return { listenQueue: next, listenQueueSaved: persistQueue(s.identity, next) };
+      // What plays is first, and the arrows are off there too (`<QueueList>`).
+      if (s.isPlaying && Math.min(index, to) === 0 && queueCurrentAt(s) === 0) return {};
+      if (queueCurrentAt(s) === 0) currentOnTop(s);
+      const next = moveRow(s.listenQueue, index, to);
+      return { listenQueue: next, listenQueueSaved: persistQueue(s, next, next[to]) };
+    }),
+  queueItemNext: (index) =>
+    set((s) => {
+      const row = s.listenQueue[index];
+      const to = row ? queueNextPlace(index, queueCurrentAt(s)) : null;
+      if (to === null) return {};
+      // The item in the player goes on top with it: else its start would move it away from the
+      // row that was to play after it, and the rows that were above it would come in between.
+      const rows = currentOnTop(s);
+      const next = moveRow(rows, rows.indexOf(row), to);
+      return { listenQueue: next, listenQueueSaved: persistQueue({ ...s, listenQueue: rows }, next, row) };
     }),
   clearQueue: () =>
     set((s) => {
       if (!s.listenQueue.length) return {};
-      return { listenQueue: [], listenQueueSaved: persistQueue(s.identity, []) };
+      return { listenQueue: [], listenQueueSaved: persistQueue(s, []) };
     }),
   playFromQueue: (index) =>
     set((s) => {
@@ -1398,7 +1679,7 @@ export const useApp = create<AppState>((set, get) => ({
         current: { episode: item.episode, podcast: item.podcast },
         isPlaying: true,
         positionSec: savedStartSec(item.episode, item.podcast),
-        videoMode: startsWithPicture(item.episode),
+        videoMode: startsWithPicture(item.episode, item.podcast),
         // A tap on an Up Next row is the listener picking something else — see `play`.
         shuffle: null,
         // And a left-over preview would stop Up Next the day it reaches the
@@ -1409,14 +1690,14 @@ export const useApp = create<AppState>((set, get) => ({
   revealQueue: () =>
     set((s) => {
       if (s.current || !s.listenQueue.length) return {};
-      const head = s.listenQueue[0];
-      if (!isPlayableRow(head.episode)) return {};
+      const head = s.listenQueue.find((i) => isPlayableRow(i.episode));
+      if (!head) return {};
       return {
         current: { episode: head.episode, podcast: head.podcast },
         // Revealed, not playing — but the press that starts it should land
         // where the listener left it, like any other `play()`.
         positionSec: savedStartSec(head.episode, head.podcast),
-        videoMode: startsWithPicture(head.episode),
+        videoMode: startsWithPicture(head.episode, head.podcast),
         shuffle: null,
       };
     }),
@@ -1425,26 +1706,23 @@ export const useApp = create<AppState>((set, get) => ({
       if (s.current) return {};
       const last = storage.nowPlaying.get();
       if (!last || !isPlayableRow(last.episode) || last.episode.liveStatus) return {};
-      const current = { episode: last.episode, podcast: last.podcast };
-      // The LIST that owned it comes back in the same `set` (docs/ui.md, "A
-      // resume keeps the list"): the shuffle, or the album's or playlist's rows,
-      // only when it holds this item (`restorePlayList`). Never through
-      // `startShuffle` or `shuffleRow`, which PLAY — this is a reveal, paused.
-      const back = restorePlayList(storage.playList.get(), current, s.episodeQueueOwner);
-      return {
-        current,
-        positionSec: savedStartSec(last.episode, last.podcast),
-        videoMode: startsWithPicture(last.episode),
-        ...(back?.shuffle ? { shuffle: { id: ++shuffleSeq, ...back.shuffle } } : {}),
-        ...(back?.episodeQueue ? {
-          episodeQueue: [...back.episodeQueue.episodes],
-          episodeQueueOwner: back.episodeQueue.owner,
-          episodeQueueComplete: back.episodeQueue.complete,
-        } : {}),
-        ...(back?.keptQueue ? { keptQueue: back.keptQueue } : {}),
-        ...(back?.repeatList ? { repeatList: back.repeatList } : {}),
-      };
+      return revealed(s, last);
     }),
+  revealTaken: (item) =>
+    set((s) => (s.isPlaying ? {} : { shuffle: null, previewKey: null, clip: null, ...revealed(s, item) })),
+  heardForeign: null,
+  forgetSyncedItem: (npub) => {
+    if (!IS_ALPHA) return;
+    const synced = storage.nowSync.get(npub) !== null;
+    storage.heard.clear();
+    storage.nowCopy.clear(npub);
+    if (synced) { storage.nowPlaying.clear(); storage.liveLast.clear(); }
+    set((s) => {
+      if (!s.current) return {};
+      if (!synced || s.isPlaying) return { heardForeign: epKey(s.current.episode) };
+      return { current: null, positionSec: 0, shuffle: null, keptQueue: null, previewKey: null, clip: null, playerExpanded: false };
+    });
+  },
   // Replaces, never unions. An order nobody chose is worse than either order,
   // so a queue arriving from another account's cache does not get merged into
   // the one on screen.
@@ -1455,11 +1733,28 @@ export const useApp = create<AppState>((set, get) => ({
   // by whichever account signed in next — A's queue on B's first sign-in, on a
   // shared device. Cleared only once the account's copy LANDED, so a failed
   // write never loses the queue from both places.
+  //
+  // An account that has a queue of its own keeps that one alone, and the guest's stays
+  // where it is. With "Sync my queue" on, the two are joined, as any two devices are.
   adoptListenQueue: (npub) => set((s) => {
-    if (!s.listenQueue.length) return {};
-    const landed = storage.listenQueue.set(npub, s.listenQueue);
+    const own = storage.listenQueue.get(npub);
+    if (own.length && !queueIsSynced(npub)) return { listenQueue: own };
+    const more = s.listenQueue.filter((i) => queuePlace(own, i.episode, i.podcast) < 0);
+    if (!more.length) return { listenQueue: own };
+    const next = [...own, ...more];
+    const logged = noteQueueChange(npub, own, next);
+    const landed = storage.listenQueue.set(npub, next) && logged;
     if (landed) storage.listenQueue.clear(null);
-    return { listenQueueSaved: landed };
+    return { listenQueue: next, listenQueueSaved: landed };
+  }),
+  // Never through `persistQueue`: what came from another device is no change of this one.
+  setSyncedQueue: (rows) => set((s) => {
+    // Another device can put a row above the one that plays here. It is shown first all the same,
+    // and nothing goes out for it: two devices that play would answer each other for ever.
+    const at = s.isPlaying ? queueCurrentAt({ ...s, listenQueue: rows }) : -1;
+    const items = at > 0 ? moveRow(rows, at, 0) : rows;
+    if (items.length === s.listenQueue.length && items.every((i, n) => i === s.listenQueue[n])) return {};
+    return { listenQueue: items, listenQueueSaved: storage.listenQueue.set(s.identity?.npub ?? null, items) };
   }),
 
   handlePlaybackEnded: () => {
@@ -1489,17 +1784,17 @@ export const useApp = create<AppState>((set, get) => ({
       // falling through to the medium gate, which would hand the listener
       // whatever `episodeQueue` happens to hold — the episode list of a show
       // they left two items ago.
-      set({ listenQueue: rest, listenQueueSaved: persistQueue(s.identity, rest), isPlaying: false });
+      set({ listenQueue: rest, listenQueueSaved: persistQueue(s, rest), isPlaying: false });
       return true;
     }
     const item = s.listenQueue[to];
     set({
       listenQueue: rest,
-      listenQueueSaved: persistQueue(s.identity, rest),
+      listenQueueSaved: persistQueue(s, rest),
       current: { episode: item.episode, podcast: item.podcast },
       isPlaying: true,
       positionSec: savedStartSec(item.episode, item.podcast),
-      videoMode: startsWithPicture(item.episode),
+      videoMode: startsWithPicture(item.episode, item.podcast),
     });
     return true;
   },
@@ -1974,8 +2269,11 @@ export function isMusicItem(current: { episode: Episode; podcast: Podcast } | nu
 export function dropRefusedPlaybackRate(refused: number): void {
   const current = useApp.getState().current;
   const showKey = speedKeyFor(current);
-  if (showKey && storage.playbackRate.getShow(showKey) === refused) storage.playbackRate.clearShow(showKey);
-  if (storage.playbackRate.get() === refused) storage.playbackRate.set(1);
+  // What this browser cannot play is not the person's choice for another device.
+  quietly(() => {
+    if (showKey && storage.playbackRate.getShow(showKey) === refused) storage.playbackRate.clearShow(showKey);
+    if (storage.playbackRate.get() === refused) storage.playbackRate.set(1);
+  });
   const next = resolvePlaybackRate(current);
   // A refused speed held by neither key (it cannot be today) must still leave
   // the store, or the tile names a speed the element is not playing.
@@ -1991,3 +2289,37 @@ export function isKnownGoneFile(url: string | undefined): boolean {
 export function isKnownGoneEpisode(episode: Episode): boolean {
   return episodeIsGone(useApp.getState().goneFiles, episode);
 }
+
+// What this device knows from before (`bmb:play_as`). Now and not in an effect: a page can put an
+// item in the player before `<Player>` has mounted. Not in the initial state, which the server and
+// React's hydration use.
+if (typeof window !== 'undefined') {
+  const { picks, fails } = storage.playAs.get();
+  useApp.setState({
+    picks: new Map([...picks].map(([key, { v }]) => [key, v])),
+    slowPictures: new Set([...fails].filter(([, f]) => f.why === 'slow').map(([url]) => url)),
+    noSoundFiles: new Map([...fails].flatMap(([url, { why }]) => (why === 'slow' ? [] : [[url, why] as const]))),
+  });
+}
+
+// WHAT PLAYS IS FIRST (#1064). An item of Up Next that starts goes to the top, and the rest keeps
+// its order. Here and not at each place that starts one: a tap on its row, the play button on a
+// queue that was saved with it in the middle, its own show's page, ⏭ over a row with no audio.
+// Only a START, so a queue that changes under what plays is not written again.
+function putPlayingFirst(was?: AppState): void {
+  const s = useApp.getState();
+  const at = s.isPlaying ? queueCurrentAt(s) : -1;
+  if (at < 0) return;
+  // A start of the first one changes no row. It does say where a "next" note from another app goes.
+  if (at === 0) { noteQueueChange(s.identity?.npub, s.listenQueue, s.listenQueue, s.listenQueue[0]); return; }
+  // The one that was in the player and first may be first on this screen only (`setSyncedQueue`):
+  // it is said too, else the list puts another row between the two (`currentOnTop`).
+  if (was && queueCurrentAt(was) === 0 && s.listenQueue[0] === was.listenQueue[0]) persistQueue(s, s.listenQueue, s.listenQueue[0]);
+  const next = moveRow(s.listenQueue, at, 0);
+  useApp.setState({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[0]) });
+}
+useApp.subscribe((s, was) => {
+  if (!s.isPlaying || !s.current) return;
+  if (was.isPlaying && was.current && (was.current === s.current || queuePlace([was.current], s.current.episode, s.current.podcast) === 0)) return;
+  putPlayingFirst(was);
+});

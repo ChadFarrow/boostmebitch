@@ -74,7 +74,7 @@ export function PublishStatus({ state }: { state: PublishState }) {
           {state.step !== 'stamp'
             ? '◆ Publishing to nostr…'
             : state.sats
-              ? `◆ Paying the ${state.sats}-sat stamp (1%)…`
+              ? `◆ Paying the ${state.sats.toLocaleString()}-sat stamp (1%)…`
               : '◆ Paying the stamp (1%)…'}
         </div>
         <BunkerApprovalNotice />

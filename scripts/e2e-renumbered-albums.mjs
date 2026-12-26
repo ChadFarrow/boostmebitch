@@ -291,7 +291,7 @@ if (runs('browser')) {
   const said = await dialogText();
   t.ok('the window names the song', /Rule The World/.test(said), said.slice(0, 300));
   t.ok('and does not say it could not look the track up', !/look up the track/.test(said), said.slice(0, 300));
-  await boost(buttonIn(/^send \d+ sats?$/i));
+  await boost(buttonIn(/^send [\d,]+ sats?$/i));
   t.equal('90 sats go to the artist and 10 to the show, both naming the album of today', (await legs()).map(paid),
     [[NODES.them, 90, THEM.now, 'song-them'], [NODES.show, 10, THEM.now, 'song-them']]);
   for (let i = 0; i < 60 && !nostr.some((n) => n.post.includes('podcast:item:guid:')); i++) await wait(250);
@@ -320,7 +320,12 @@ if (runs('browser')) {
   t.ok('the player is inside the song', (await parkAt(30)) >= 10);
   await wait(9000);
   t.ok('the player\'s Pause is there', await until(`!!(${PAUSE})`, 10000));
+  const before = await js('window.__legs.length'); // the show's own, paid as the song began
   await js(`(${PAUSE})?.click()`);
+  await wait(2500);
+  t.equal('the pause pays nobody', (await js('window.__legs.length')) - before, 0);
+  // The press on play sends them (Chad, 2026-12-22; `e2e:heldsats`).
+  await js(`([...document.querySelectorAll('button[aria-label="Play"]')].find((b) => b.offsetParent !== null))?.click()`);
   const streamed = (await legs()).filter((l) => l.b?.remote_item_guid === 'song-them');
   t.ok('the song\'s sats go to the artist', streamed.length > 0 && streamed.every((l) => l.to === NODES.them && l.sats > 0), JSON.stringify(await js('JSON.stringify(window.__legs)')).slice(0, 500));
   t.ok('naming the album of today, like the boost', streamed.every((l) => l.b.remote_feed_guid === THEM.now));

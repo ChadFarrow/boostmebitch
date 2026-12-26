@@ -240,8 +240,8 @@ export function splitNewEpisodeRows<R extends { feedId?: number }>(
 /**
  * Whether a page's new-episode list has anything to ask about: a favorite with
  * a Podcast Index id on that page. An artist feed (`publisher`) is on the
- * Music side but has no tracks of its own, so it does not put NEW TRACKS on
- * For you, where its albums already have a section. The per-page form of
+ * Music side but has no tracks of its own, so it alone starts no track check
+ * for Music › Following. The per-page form of
  * `newEpisodesAskable` (lib/util.ts): a page whose list hides shows no number.
  */
 export function newEpisodesAskableOn(

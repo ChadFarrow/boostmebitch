@@ -64,6 +64,8 @@ import {
   SIGNER_LOG_CODES,
   SIGNER_LOG_MAX_MS,
   SIGNER_METHOD_WORDS,
+  SIGNER_PAIR_RESULT_WORDS,
+  SIGNER_PAIR_VIA_WORDS,
   SIGNER_PING_WORDS,
   SIGNER_RESULT_WORDS,
   SIGNER_VIA_WORDS,
@@ -74,6 +76,7 @@ import {
   signerLineFits,
   signerMethodWord,
   signerNotYetLine,
+  signerPairLine,
   signerReplyLine,
   signerRestoreLine,
   signerTimeoutLine,
@@ -758,6 +761,7 @@ section('Signer lines in the bug report: closed words only, never what the line 
   const AT = new Date('2026-11-29T12:00:00.000Z');
   const int = 'int';
   const SCHEMA = {
+    'signer.pair': { via: SIGNER_PAIR_VIA_WORDS, res: SIGNER_PAIR_RESULT_WORDS, rel: int, up: int, ms: int },
     'signer.connect': { via: SIGNER_VIA_WORDS, res: SIGNER_RESULT_WORDS, ms: int },
     'signer.reconnect': { via: SIGNER_VIA_WORDS, res: SIGNER_RESULT_WORDS, ms: int },
     'signer.timeout': { m: SIGNER_METHOD_WORDS, ping: SIGNER_PING_WORDS },
@@ -789,6 +793,12 @@ section('Signer lines in the bug report: closed words only, never what the line 
 
   // THE SHAPES, exactly, so a field rename is a visible change here.
   const shapes = [
+    [signerPairLine({ via: 'link', failure: undefined, relays: 2, up: 2, ms: 3120 }), '12:00:00.000 signer.pair via=link res=ok rel=2 up=2 ms=3120'],
+    [signerPairLine({ via: 'link', failure: new AggregateError(['connection timed out']), relays: 1, up: 0, ms: 4412 }), '12:00:00.000 signer.pair via=link res=norelay rel=1 up=0 ms=4412'],
+    [signerPairLine({ via: 'code', failure: new Error('Subscription closed before connection was established.'), relays: 2, up: 0, ms: 9 }), '12:00:00.000 signer.pair via=code res=norelay rel=2 up=0 ms=9'],
+    [signerPairLine({ via: 'code', failure: new Error('Connection timed out after 120 seconds'), relays: 1, up: 1, ms: 120_000 }), '12:00:00.000 signer.pair via=code res=timeout rel=1 up=1 ms=120000'],
+    [signerPairLine({ via: 'link', failure: 'Invalid or used secret', relays: 1, up: 1, ms: 300 }), '12:00:00.000 signer.pair via=link res=refused rel=1 up=1 ms=300'],
+    [signerPairLine({ via: 'link', failure: new Error('bunker://abc is wrong'), relays: 500, up: 1, ms: 300 }), '12:00:00.000 signer.pair via=link res=other rel=99 up=1 ms=300'],
     [signerRestoreLine({ rebuilt: false, via: 'app', kind: 'ok', ms: 812.4 }), '12:00:00.000 signer.connect via=app res=ok ms=812'],
     [signerRestoreLine({ rebuilt: true, via: 'wake', kind: 'unreachable', ms: 90_012 }), '12:00:00.000 signer.reconnect via=wake res=unreach ms=90012'],
     [signerRestoreLine({ rebuilt: true, via: 'check', kind: 'refused', ms: 300 }), '12:00:00.000 signer.reconnect via=check res=refused ms=300'],
@@ -826,6 +836,8 @@ section('Signer lines in the bug report: closed words only, never what the line 
   const LEAKS = ['://', 'npub1', 'relay', 'powr', 'offchain', 'secret', 'aaaaaaaa', 'bbbbbbbb', 'ffffffff',
     'Pairing', 'Unpair', 'permission', 'no_perm', 'hello', 'kind', 'evil', 'qqqqqqqq'];
   const builders = (h) => [
+    signerPairLine({ via: h, failure: h, relays: h, up: h, ms: h }),
+    signerPairLine({ via: h, failure: new Error(String(h)), relays: h, up: h, ms: h }),
     signerRestoreLine({ rebuilt: h, via: h, kind: h, ms: h }),
     signerTimeoutLine(h, h),
     signerNotYetLine(h, h, h),
@@ -857,6 +869,9 @@ section('Signer lines in the bug report: closed words only, never what the line 
   // the test — and fail set membership. One naive builder per slot, so a slot
   // the membership test forgot is a visible failure here.
   const NAIVE = [
+    (h) => ({ code: 'signer.pair', fields: { via: h, res: 'ok', rel: 1, up: 1, ms: 1 } }),
+    (h) => ({ code: 'signer.pair', fields: { via: 'link', res: h, rel: 1, up: 1, ms: 1 } }),
+    (h) => ({ code: 'signer.pair', fields: { via: 'link', res: 'ok', rel: h, up: 1, ms: 1 } }),
     (h) => ({ code: 'signer.connect', fields: { via: h, res: 'ok', ms: 1 } }),
     (h) => ({ code: 'signer.connect', fields: { via: 'app', res: h, ms: 1 } }),
     (h) => ({ code: 'signer.reconnect', fields: { via: h, res: 'ok', ms: 1 } }),

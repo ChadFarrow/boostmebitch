@@ -344,7 +344,7 @@ async function sendBoost() {
   })()`);
   if (!typed) return null;
   await send('Input.insertText', { text: '100' });
-  const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send \\d+ sats?$/i.test(b.textContent.trim()))`;
+  const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send [\\d,]+ sats?$/i.test(b.textContent.trim()))`;
   if (!(await until(`!!(${SEND}) && !(${SEND}).disabled`, 20000))) return null;
   const mark = await js('window.__legs.length');
   await js(`(${SEND}).click()`);
