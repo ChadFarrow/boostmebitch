@@ -467,7 +467,7 @@ class Run {
   async test(t) {
     const tmp = join(this.dir, `${this.results.length}${randomBytes(2).toString('hex')}`); mkdirSync(tmp);
     const log = join(WORK, 'logs', `${t.id.replace(' ', '-')}.log`); writeFileSync(log, '');
-    const t0 = Date.now(); let own = null; let why = ''; let back = false; let lent = null;
+    const t0 = Date.now(); let own = null; let why = ''; let back = false; let late = false; let lent = null;
     try {
       const extra = { siteKey: this.siteKey }; const cwd = this.builds[t.profile].cwd;
       const db = t.db ? await this.database(t) : null;
@@ -504,6 +504,8 @@ class Run {
       if (why && server) {
         const said = readFileSync(server.log).subarray(from).toString();
         writeFileSync(log, `${readFileSync(log, 'utf8')}\n--- the app server, during this test ---\n${said}`);
+        // Podcast Index had enough of this key for a moment, so the test saw an app with no data.
+        if (/PI 429/.test(said)) { why += '  [Podcast Index answered 429, too many requests]'; if (asksPi(t) && (t.limited = (t.limited ?? 0) + 1) <= 2) late = true; }
         if (/Missing PODCAST_INDEX_KEY/.test(said)) why += '  [the server asked Podcast Index, and this machine has no key]';
       }
       await this.stop(child);
@@ -511,7 +513,7 @@ class Run {
     } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); if (lent) lent.busy = false; }
     this.running.delete(t);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
-    return { ok: !why, back, ms: Date.now() - t0, why, log };
+    return { ok: !why, back, late, ms: Date.now() - t0, why, log };
   }
 
   /**
@@ -552,7 +554,7 @@ class Run {
           const [t] = queue.splice(i, 1); if (t.lane) lanes.add(t.lane);
           this.running.set(t, 0);
           started = Date.now();
-          const job = this.test(t).then((r) => { busy.delete(job); lanes.delete(t.lane); if (r.back) queue.unshift(t); else onEnd(t, r); });
+          const job = this.test(t).then((r) => { busy.delete(job); lanes.delete(t.lane); if (r.back) queue.unshift(t); else if (r.late) { queue.push(t); console.log(`e2e: ${t.id} runs again at the end: Podcast Index answered 429, too many requests`); } else onEnd(t, r); });
           busy.add(job);
           continue;
         }
