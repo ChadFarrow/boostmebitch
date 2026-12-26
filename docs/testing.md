@@ -106,10 +106,12 @@ long or two short runs take turns of 10 minutes. Finished tests stay finished. A
 the run holds the lock, and when the run ends in any way (also by `kill -9`) it stops every Chrome,
 server and database of the run, deletes their folders, and only then lets the lock go.
 
-**Podcast Index.** The tests that ask it (`needs: ['pi']` in the map) run one at a time, because the
-live sites use the same key: with several side by side it answered 429 (2026-12-26). After a 429
-none of them starts for a minute, and the refused test runs again at the end, twice at most. Every
-other test gets a server without the key, so it asks nothing there.
+**Podcast Index.** The tests that load a real show say so in the map (`needs: ['pi']`), and three of
+them run at a time. The live sites use the same key: with more side by side it answered 429
+(2026-12-26). So the servers of a run keep its answers for 3 hours in `.e2e/pi/`, for 10 minutes
+what is live or recent, and ask one question at a time (`scripts/pi-cache.mjs`). After a 429 none of
+these tests starts for a minute, and the refused test runs again at the end, twice at most. Every
+other test gets a server without the key: when it is red, the report says that it needs the key.
 
 **Red before the runner.** These tests were red on `ui-batch` on their own when the runner was made
 (2026-12-26). They still run and still count as red, and the report marks them. The list is

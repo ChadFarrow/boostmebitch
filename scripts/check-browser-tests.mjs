@@ -9,12 +9,16 @@
 //   4. NAMES   Every name in browser-tests-map.mjs is a test of package.json, so a renamed test
 //              cannot keep a skip or lose its server.
 //   5. AT ONCE How many tests at a time, and when the Mac runs none.
+//   6. CACHE   Podcast Index is asked once for one question, and a refusal is never kept.
 //
 // It needs the commits below in the clone (they are on `main`); a shallow clone fails here.
 
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { CANNOT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
 import { atOnce, macRoom, plan } from './browser-tests.mjs';
+import { cachedFetch } from './pi-cache.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
 
 let failed = 0;
@@ -127,6 +131,29 @@ const room = (memFree, load, cpuFree, away = true) => macRoom({ memFree, load, c
 ok('a new test on the Mac: load 10 or less, and 30% of the memory free', room(30, 10, null) && room(30, 10, null, false) && !room(29, 1, 1));
 ok('...above load 10 only with 30% of the processor free for 10 s', room(50, 71, 0.65) && !room(50, 71, 0.29) && !room(50, 71, null) && !room(29, 71, 0.65));
 ok('...and never above load 10 while Chad is at the Mac', !room(50, 10.1, 0.9, false));
+
+// ── 6. What Podcast Index answered ──
+{
+  const dir = mkdtempSync(join(tmpdir(), 'bmb-pi-')); const asked = []; let status = 200; let at = Date.now(); let open = 0; let most = 0;
+  const real = async (url, init) => { asked.push(`${init?.method ?? 'GET'} ${url} ${init?.body ?? ''}`); most = Math.max(most, ++open); await new Promise((r) => { setTimeout(r, 5); }); open--; return new Response(`{"n":${asked.length}}`, { status }); };
+  const get = cachedFetch(real, dir, () => at); const PI = 'https://api.podcastindex.org/api/1.0'; const n = async (...a) => (await (await get(...a)).json()).n;
+  const headers = { Authorization: 'one' };
+  ok('Podcast Index: the same question at the same time and later is asked once', String(await Promise.all([n(`${PI}/podcasts/byfeedid?id=1`, { headers }), n(`${PI}/podcasts/byfeedid?id=1`, { headers: { Authorization: 'two' } })])) === '1,1' && await n(`${PI}/podcasts/byfeedid?id=1`) === 1);
+  await Promise.all([2, 3, 4].map((i) => get(`${PI}/podcasts/byfeedid?id=${i}`)));
+  ok('...different ones go one at a time', asked.length === 4 && most === 1);
+  ok('...another body is another question', await n(`${PI}/podcasts/batch/byguid`, { method: 'POST', body: '["a"]' }) === 5 && await n(`${PI}/podcasts/batch/byguid`, { method: 'POST', body: '["b"]' }) === 6);
+  status = 429; await get(`${PI}/search?q=x`); const refused = await get(`${PI}/search?q=x`); status = 200;
+  ok('...a 429 reaches the app, and is not kept', refused.status === 429 && asked.length === 8 && (await get(`${PI}/search?q=x`)).status === 200);
+  status = 400; await get(`${PI}/podcasts/byguid?guid=none`); status = 200;
+  ok('...a miss (400) is an answer, and is kept with its status', (await get(`${PI}/podcasts/byguid?guid=none`)).status === 400);
+  await n(`${PI}/episodes/live`); at += 11 * 60_000; const before = asked.length; await n(`${PI}/episodes/live`); await n(`${PI}/podcasts/byfeedid?id=1`);
+  ok('...the live list is asked again after 10 minutes, a show is not', asked.length === before + 1);
+  at += 180 * 60_000; await n(`${PI}/podcasts/byfeedid?id=1`);
+  ok('...a show is asked again after 3 hours', asked.length === before + 2);
+  const here = asked.length; await get('http://127.0.0.1:1/api'); await get('http://127.0.0.1:1/api');
+  ok('any other host is asked each time', asked.length === here + 2);
+  rmSync(dir, { recursive: true, force: true });
+}
 
 console.log(failed ? `\n${failed} FAILED` : '\nall ok');
 process.exit(failed ? 1 : 0);
