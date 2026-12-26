@@ -191,9 +191,10 @@ function waiters(mark) {
   if (!existsSync(LOCK)) return [];
   let lines;
   if (MAC) {
-    // `lockf` has the file open while it waits and while it holds; the command that it runs has not.
-    const pids = ask('/usr/sbin/lsof', ['-t', LOCK]).trim().split('\n').filter(Boolean);
-    lines = pids.length ? ask('/bin/ps', ['-o', 'command=', '-p', pids.join(',')]).split('\n').filter(Boolean) : [];
+    // `lockf` waits inside its open of the file, so `lsof` names only the one that holds it.
+    const holds = new Set(ask('/usr/sbin/lsof', ['-t', LOCK]).split('\n').filter(Boolean));
+    lines = ask('/bin/ps', ['-axo', 'pid=,command=']).split('\n').map((l) => /^\s*(\d+)\s+(\S*lockf\s.*)$/.exec(l))
+      .filter((m) => m && !holds.has(m[1]) && m[2].includes(LOCK.replace(/^\/private/, ''))).map((m) => m[2]);
   } else {
     const ino = statSync(LOCK).ino;
     lines = readFileSync('/proc/locks', 'utf8').split('\n').filter((l) => l.includes('->') && l.includes(`:${ino} `))
