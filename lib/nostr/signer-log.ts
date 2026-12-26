@@ -28,6 +28,7 @@
 // Import-free on purpose: the check loads it under plain Node.
 
 export const SIGNER_LOG_CODES = [
+  'signer.pair', // a NEW sign-in with a remote signer ended, well or not
   'signer.connect', // a restore with no live link built one (page load, or after a close)
   'signer.reconnect', // a restore found the live link dead (no pong) and rebuilt it
   'signer.timeout', // a session request gave up with no answer
@@ -58,10 +59,20 @@ export type SignerPing = (typeof SIGNER_PING_WORDS)[number];
 export const SIGNER_AFTER_WORDS = ['grace', 'timeout'] as const;
 export type SignerAfter = (typeof SIGNER_AFTER_WORDS)[number];
 
+/** Where a new sign-in came from: the signer's link (paste, scan, `name@domain`)
+ *  or this app's own code (Clave, Amber, Primal, the QR screen). */
+export const SIGNER_PAIR_VIA_WORDS = ['link', 'code'] as const;
+export type SignerPairVia = (typeof SIGNER_PAIR_VIA_WORDS)[number];
+
+/** How it ended. `norelay`: no relay took the request (#1042). */
+export const SIGNER_PAIR_RESULT_WORDS = ['ok', 'norelay', 'timeout', 'refused', 'other'] as const;
+export type SignerPairResult = (typeof SIGNER_PAIR_RESULT_WORDS)[number];
+
 /** The largest `ms` a line carries: an hour. A wait longer than that is a page
  *  that slept, and the exact number tells nobody anything. */
 export const SIGNER_LOG_MAX_MS = 3_600_000;
 const MAX_ATTEMPTS = 99;
+const MAX_RELAYS = 99;
 
 // Only the builders below make a `SignerLogLine`: the brand cannot be written
 // outside this file, so `logSigner` cannot be handed hand-made fields.
@@ -111,6 +122,35 @@ export function signerRestoreLine(o: { rebuilt: boolean; via: unknown; kind: unk
     res: signerResultWord(o.kind),
     ms: boundedInt(o.ms, SIGNER_LOG_MAX_MS),
   });
+}
+
+/**
+ * One new sign-in. Chad's reports #1042 and #1043 (2026-12-24) were a scan that
+ * failed and one that worked, and neither carried a line about it.
+ *
+ * `failure`: what it threw, or undefined when it worked. Only its KIND is read:
+ * an `errors` list is nostr-tools' "no relay took it" (`AggregateError`), a bare
+ * string is the signer's own refusal. `rel` is how many relays the link or the
+ * code names and `up` how many were connected at the end: numbers, never the
+ * names, which can be a person's own server.
+ */
+export function signerPairLine(o: { via: unknown; failure: unknown; relays: unknown; up: unknown; ms: unknown }): SignerLogLine {
+  return line('signer.pair', {
+    via: member(SIGNER_PAIR_VIA_WORDS, o.via, 'link'),
+    res: signerPairResult(o.failure),
+    rel: boundedInt(o.relays, MAX_RELAYS),
+    up: boundedInt(o.up, MAX_RELAYS),
+    ms: boundedInt(o.ms, SIGNER_LOG_MAX_MS),
+  });
+}
+
+function signerPairResult(failure: unknown): SignerPairResult {
+  if (failure === undefined) return 'ok';
+  if (typeof failure === 'string') return 'refused';
+  if (!(failure instanceof Error)) return 'other';
+  // The second is nostr-tools' words for "every relay closed the subscription".
+  if (Array.isArray((failure as { errors?: unknown }).errors) || /subscription closed/i.test(failure.message)) return 'norelay';
+  return /timed out/i.test(failure.message) ? 'timeout' : 'other';
 }
 
 /** A session request that gave up with no answer. `ping`: what the probe after

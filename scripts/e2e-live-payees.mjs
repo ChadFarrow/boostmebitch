@@ -162,7 +162,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 
 const FIELD = `document.querySelector('[role="dialog"] input[inputmode="numeric"], [role="dialog"] input[type="number"]')`;
 const BOOST = `[...document.querySelectorAll('button')].filter((b) => /BOOST$/.test(b.textContent.trim()) && b.getClientRects().length && !b.closest('[data-mini-player]')).at(-1)`;
-const SEND = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /^send \\d+ sats?$/i.test(b.textContent.trim()))`;
+const SEND = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /^send [\\d,]+ sats?$/i.test(b.textContent.trim()))`;
 const CLOSED = `document.querySelector('[data-boost-closed]')?.textContent.trim() ?? null`;
 const text = async () => String(await js('document.body.innerText')).replace(/\s+/g, ' ').slice(0, 300);
 const shot = async (name) => {

@@ -2517,6 +2517,38 @@ export function massRemoval(count: RemovalCount, confirmed?: number): boolean {
   return !(confirmed !== undefined && count.removed <= confirmed);
 }
 
+/** One copy of the list. `privateTags` is null when its encrypted half did not open. */
+export interface ListCopy {
+  tags: string[][];
+  privateTags: string[][] | null;
+}
+
+/**
+ * May the newest list go to the relays that still hold one of these older copies?
+ *
+ * THE OLDER COPY CAN BE THE LAST GOOD LIST. When another app wipes a list, the
+ * relay that was down for it is the only one with the entries, and nothing marks
+ * the wipe: the app that reads it accepts another app's removals. So each copy is
+ * compared with the newest on the read that would overwrite it, in both halves
+ * together and in each half alone, with the measure of a big removal
+ * (`massRemoval`) and, for a list too small for that, "nothing of it is left". A
+ * move between the halves takes nothing away. A half that did not open cannot be
+ * compared.
+ *
+ * ONE COPY IN DOUBT STOPS THE SEND TO ALL OF THEM. A relay with an old copy is a
+ * small fault, a list written over is a big one.
+ */
+export function mayReplaceCopies(newest: ListCopy, copies: ListCopy[]): boolean {
+  const { tags, privateTags } = newest;
+  if (privateTags === null) return false;
+  const lost = (from: string[][]) => {
+    const n = countRemoval(from, [], tags, privateTags);
+    return massRemoval(n) || (n.removed > 0 && n.removed === n.total);
+  };
+  return copies.every((c) => c.privateTags !== null
+    && ![[...c.tags, ...c.privateTags], c.tags, c.privateTags].some(lost));
+}
+
 /**
  * How many private favorites this device holds that the list we read has LOST:
  * the private half came back empty, the baseline says this device agreed with

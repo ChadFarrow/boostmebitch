@@ -241,7 +241,8 @@ export async function replyForest(db: Db, rootIds: string[]): Promise<StoredEven
   return rows;
 }
 
-/** Events quoted by `q` tag or by a marked `mention` e-tag. */
+/** Events that a `q` or an `e` tag names. More than the notes QUOTE: a thread tag is no
+ *  quote, and the client decides which one is (lib/nostr/note-payment.ts). */
 export async function quotedEvents(db: Db, sourceIds: string[]): Promise<StoredEvent[]> {
   if (!sourceIds.length) return [];
   const { rows } = await db.query<StoredEvent>(

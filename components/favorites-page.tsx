@@ -574,7 +574,7 @@ export function FavoritesPage() {
               A quick button lands HERE, under the pinned row: 60px is that
               row's 52px plus the page's own 8px of air. Landing on the first
               heading instead would hide the menu that names the filter. */}
-          <div ref={controlsRef} data-fav-controls className="flex items-center gap-2 scroll-mt-[calc(var(--app-header-h)+60px)]">
+          <div ref={controlsRef} data-fav-controls className="flex flex-wrap items-center gap-2 scroll-mt-[calc(var(--app-header-h)+60px)]">
             {/* One menu naming the current one of up to sixteen (medium, half)
                 states. See `filterOptions` above for what is in it, and
                 `<SelectMenu>` for why it is a menu rather than the strip of
@@ -593,17 +593,23 @@ export function FavoritesPage() {
               // secondary; this row is the one people actually use.
               triggerClassName="h-11 px-3"
             />
-            <div className="relative min-w-0 flex-1">
+            {/* 7.75rem is the hint and the ✕ beside it. A narrow phone has less
+                (320px had nothing at all), so there the row wraps and the sort takes a
+                line of its own. */}
+            <div className="relative min-w-[7.75rem] flex-1">
               <input
                 ref={filterRef}
                 type="text"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="filter by title, show or artist…"
+                // Seven letters: at 390px the box has room for eight.
+                placeholder="filter…"
                 aria-label="Filter favorites"
+                aria-describedby="fav-filter-finds"
                 enterKeyHint="search"
                 className={`input h-11 ${SEARCH_CLEAR_PAD}`}
               />
+              <span id="fav-filter-finds" className="sr-only">Finds a title, a show or an artist.</span>
               <SearchClear value={q} onClear={() => setQ('')} inputRef={filterRef} label="Clear the filter" />
             </div>
             {/* One toggle, not two chips: the sort has exactly two states

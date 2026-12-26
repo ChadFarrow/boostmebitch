@@ -135,7 +135,7 @@ async function ensureResults(page) {
   const row = resultRow(page);
   if (await row.count()) return row;
   await page.goto(base, { waitUntil: 'domcontentloaded' });
-  const search = page.getByPlaceholder(/search podcasts/i);
+  const search = page.getByLabel(/search podcasts/i);
   await search.waitFor({ timeout: 30_000 });
   // Results resolve through /api/search and then per-podcast metadata. Waiting
   // for the row is what says the search came back; `networkidle` would never

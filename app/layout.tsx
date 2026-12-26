@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import type { Metadata, Viewport } from 'next';
 import Image from 'next/image';
 import { headers } from 'next/headers';
@@ -41,13 +42,14 @@ import { TabBar } from '@/components/tab-bar';
 import { NewCheckOnOpen } from '@/components/new-check-on-open';
 import { TopBlurGuard } from '@/components/top-blur-guard';
 import { WhatsNew } from '@/components/whats-new';
+import { SiteSettings } from '@/components/nostr-auth/site-settings';
 import { WalletModalHost } from '@/components/wallet-modal-host';
 import { BlockHost, BlockedFooterLink } from '@/components/block-host';
 import { FavoritesPrivacyPrompt } from '@/components/favorites-privacy';
 import { FavoritesSettingsHost } from '@/components/favorites-settings';
 import { ErrorBoundary } from '@/components/error-boundary';
 import { BRAND, siteTitle } from '@/lib/brand';
-import { SITE_STAGE } from '@/lib/beta';
+import { SETTINGS_SITE, SITE_STAGE } from '@/lib/beta';
 
 export const metadata: Metadata = {
   // The canonical origin, and it must be the `www` form: the apex 307-redirects
@@ -318,7 +320,14 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           {/* Names an Android wrapper that is not ours, when one opened the
               site. A notice and never a gate — see lib/launcher.ts. */}
           <UnofficialAppNotice />
-          {children}
+          {/* The keyed Fragment stops React error #418, a page that is drawn twice. The page
+              waits for the script file of app/error.tsx. When that file comes between two steps
+              of React, React begins the PARENT of the page again, and the React in Next 15.5
+              does not move a host element's place in the HTML back: this <div> then looked for
+              itself inside itself. A Fragment has no place in the HTML. The key is needed:
+              without one the server leaves the Fragment out. React 19.3 repairs it.
+              docs/ui.md; `npm run e2e:hydration`. */}
+          <Fragment key="page">{children}</Fragment>
           {/* Google OAuth verification requires the privacy policy to be linked
               from the homepage, with the same URL entered on the consent
               screen. Living in the layout means it's on every page including
@@ -374,6 +383,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             returning visitor, never over another dialog. Portals to
             document.body through <ModalShell>, so it adds no layout here. */}
         <WhatsNew />
+        {/* The same settings on every device (docs/nostr.md, "The settings of a site"). */}
+        {SETTINGS_SITE && <SiteSettings />}
         {/* The beta and alpha sites only (`SITE_STAGE`): an installed app has no
             address bar to say which site this is. On the screen edge and not in <AppHeader>, which has a
             38px height limit and no spare width at 390px. `z-[65]` keeps it in
