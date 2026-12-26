@@ -398,7 +398,8 @@ async function world(section) {
 
       me = person(); await mac.start(me, { extra: { 'bmb:rail_pref': 'nwc' } }); await mac.joined();
       await mac.js(`document.body.insertAdjacentHTML('beforeend', '<div role="dialog" aria-modal="true" id="e2e-open"></div>'); 1`);
-      await come(me, { rail: 'webln', theme: 'light' }); await till(async () => (await mac.theme()) === 'light', 15000);
+      await come(me, { rail: 'webln', theme: 'light' });
+      t.ok('while another window is open the theme comes', await till(async () => (await mac.theme()) === 'light', 15000), await mac.said());
       t.equal('the wallet waits while another window is open', await mac.ls('bmb:rail_pref'), 'nwc');
       await mac.js(`document.querySelector('#e2e-open').remove(); 1`); await wait(5600); await mac.front();
       t.ok('...and comes after it', await till(async () => (await mac.ls('bmb:rail_pref')) === 'webln', 15000), await mac.said());

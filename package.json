@@ -15,6 +15,7 @@
     "e2e:sitesettings": "node scripts/e2e-site-settings.mjs",
     "e2e": "node scripts/browser-tests.mjs",
     "e2e:queuesync": "node scripts/e2e-queue-sync.mjs",
+    "e2e:queuerows": "node scripts/e2e-queue-rows.mjs",
     "e2e:queueorder": "node scripts/e2e-queue-order.mjs",
     "e2e:nowsync": "node scripts/e2e-now-sync.mjs",
     "e2e:server": "node scripts/test-server.mjs",

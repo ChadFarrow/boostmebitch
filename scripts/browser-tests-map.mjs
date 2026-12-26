@@ -140,7 +140,7 @@ export const TESTS = {
 
   mainvideo: {
     needs: ['ffmpeg'], minutes: 12,
-    parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,11,12,13,14', '15,16', '17,18,19,20,21'] },
+    parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,11,12,13,14', '15,16', '17,18,19,20,21', '22,23,24,25,26,27'] },
   },
   bgvideo: {
     needs: ['ffmpeg'], minutes: 12,
