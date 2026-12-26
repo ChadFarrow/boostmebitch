@@ -1583,6 +1583,11 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   const asked = tickBody.indexOf('ledger = stillOurs(ledger)');
   check('a tick asks "is the record still ours" before it takes or sends anything',
     asked > 0 && asked < tickBody.indexOf('claim(') && asked < tickBody.indexOf('sweep(') && asked < tickBody.indexOf('maybeSettle('), true);
+  // `correct` writes the record again too, and a late correction can land before the tick
+  // (review of #1067). Behaviour: `e2e:latesplits` section `slept`.
+  const correctBody = /\nfunction correct\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? '';
+  check('a late correction asks it too, before it writes the record',
+    correctBody.indexOf('stillOurs(ledger)') > 0 && correctBody.indexOf('stillOurs(ledger)') < correctBody.indexOf('persist('), true);
   // Whose name a payment carries. The ledger marks the sats (pinned above); these are the lines
   // that read the mark. Lose one and a name goes out in silence. Behaviour: `e2e:streamname`.
   check('a payment has no name if the choice is Anonymous OR any of its sats were heard so',

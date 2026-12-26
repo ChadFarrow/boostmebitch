@@ -5306,6 +5306,108 @@ export function splitAtPosition<T extends { startTime: number; duration: number 
   return null;
 }
 
+// ── A LATE CORRECTION: a podcaster changes an episode's song windows, or its chapters file,
+// after listeners have read them (docs/feeds.md, "A late correction"). The rules are here,
+// pinned by `check:latefix`; `lib/late-fix.ts` and the two routes do the reading.
+
+/** The fields of a window that say WHEN and WHO, as its feed wrote them. */
+function windowFacts(w: ValueTimeSplit): Pick<ValueTimeSplit, 'startTime' | 'duration' | 'remotePercentage' | 'remoteStartTime' | 'remoteItem'> {
+  return { startTime: w.startTime, duration: w.duration, remotePercentage: w.remotePercentage, remoteStartTime: w.remoteStartTime, remoteItem: w.remoteItem };
+}
+
+/**
+ * A short name for a set of song windows: equal for two reads of the same windows, different
+ * after a correction. `'0'` for none.
+ *
+ * It names what decides a payment: times, share, song, and the receivers of a window that
+ * names no song but lists them itself. **A RESOLVED list has the same key as the raw windows
+ * it came from**, or a page would take each answer for a correction; so the payee of a song is
+ * left out. A number that a feed wrote wrong is NaN on the server and `null` after JSON, so
+ * both count as absent.
+ */
+export function windowsKey(windows: readonly ValueTimeSplit[] | null | undefined): string {
+  if (!windows?.length) return '0';
+  const n = (x: number | null | undefined) => (Number.isFinite(x) ? String(x) : '');
+  const text = windows.map((w) => [
+    n(w.startTime), n(w.duration), n(w.remotePercentage), n(w.remoteStartTime), w.remoteItem?.feedGuid ?? '', w.remoteItem?.itemGuid ?? '',
+    songOf(w) === null ? JSON.stringify(w.value?.recipients) ?? '' : '',
+  ].join('\u001f')).join('\u001e');
+  return `${windows.length}.${fnvHash(text).toString(36)}`;
+}
+
+/** The `w` parameter of a request, or null for a page of an older build, which sends none. */
+export function readWindowsKey(raw: string | null): string | null {
+  return raw && /^(?:0|[1-9]\d{0,4}\.[0-9a-z]{1,7})$/.test(raw) ? raw : null;
+}
+
+/** The song of a window, equal for two windows that play it at different times. Null for a
+ *  window that names none: its receivers are the ones it lists (`resolveOneSplit`). */
+function songOf({ remoteItem: r }: ValueTimeSplit): string | null {
+  return r?.feedGuid && r.itemGuid ? `${r.feedGuid} ${r.itemGuid}` : null;
+}
+
+/**
+ * `windows`, with what an OLDER list knew of the same songs: payee, title, art. A song that
+ * the older list did not have stays with no payee, so it is the show's until it is read.
+ * **The times and the shares are always those of `windows`.**
+ */
+export function knownWindows(
+  windows: readonly ValueTimeSplit[] | null | undefined,
+  older: readonly ValueTimeSplit[],
+): ValueTimeSplit[] {
+  const known = new Map(older.flatMap((w) => { const song = songOf(w); return song ? [[song, w] as const] : []; }));
+  return (windows ?? []).map((w) => ({ value: w.value, ...known.get(songOf(w) ?? ''), ...windowFacts(w) }));
+}
+
+/**
+ * The windows in an answer of `/api/value-splits`, for a page that holds `held`. Null when it
+ * has none. `unproven`: the feed's host did not answer, and what our server still had does not
+ * agree with the page. Nobody can say which is newer, so the page keeps its own windows and
+ * takes only the payees.
+ */
+export function splitsOfAnswer(
+  data: { splits?: unknown; unproven?: unknown } | null | undefined,
+  held: readonly ValueTimeSplit[] | null | undefined,
+): ValueTimeSplit[] | null {
+  if (!Array.isArray(data?.splits)) return null;
+  const list = data.splits as ValueTimeSplit[];
+  return data.unproven ? knownWindows(held, list) : list;
+}
+
+/** How long our answers about windows and chapters may be kept: 4 minutes at the CDN, with no
+ *  old copy after that, and one minute in the browser. */
+export const LATE_FIX_CACHE = 'public, max-age=60, s-maxage=240';
+
+/**
+ * How long an answer of `/api/value-splits` may be kept.
+ *
+ * `asked` is the page's `w`, and `found` the key of the windows in the answer. **A long copy
+ * is safe only at an address that changes with the windows**, so only for `asked === found`.
+ * With no `w` the address stays the same after a correction. An answer that differs from its
+ * address is one page's news, and never kept. `complete`: every song's payee is known.
+ */
+export function splitsCache(asked: string | null, found: string, complete: boolean): string {
+  if (asked !== null && asked !== found) return 'no-store';
+  if (!complete) return 'public, max-age=60, s-maxage=60';
+  return asked === null ? LATE_FIX_CACHE : 'public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400';
+}
+
+/** How often the item in the player is asked about again. */
+export const LATE_FIX_EVERY_MS = 5 * 60_000;
+/** A correction comes in the first days: an older episode is not asked about again. */
+export const LATE_FIX_DAYS = 7;
+
+/** Can a late correction still come for this item? Not for a live item (its own watcher reads
+ *  it), a song, or an item whose feed nobody has read yet. An episode with no date can. */
+export function mayGetLateFix(
+  item: { episode: Pick<Episode, 'liveStatus' | 'datePublished' | 'value' | 'guid' | 'unresolved'>; podcast: Pick<Podcast, 'medium'> } | null,
+  nowMs: number,
+): boolean {
+  if (!item || !readsEpisodeDocs(item) || item.episode.liveStatus || !item.episode.guid || valueNotRead(item.episode)) return false;
+  const at = item.episode.datePublished;
+  return !at || nowMs - at * 1000 < LATE_FIX_DAYS * 24 * 60 * 60_000;
+}
+
 /**
  * The longest marker believed when nothing says how long its track is. Of 169
  * sampled markers under it, 162 matched their track within 30 s, and all 18 `music`
