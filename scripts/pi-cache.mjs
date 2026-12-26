@@ -39,7 +39,11 @@ export function cachedFetch(realFetch, dir, now = Date.now) {
       const hit = kept(); if (hit) return hit; // also when the question before this one was the same
       if (holds()) return kept(true) ?? new Response('refused a moment ago (scripts/pi-cache.mjs)', { status: 429 });
       const res = await realFetch(input, init);
-      if (res.status === 429) { writeFileSync(refused, ''); return kept(true) ?? res; }
+      if (res.status === 429) {
+        const text = await res.text().catch(() => '');
+        writeFileSync(refused, JSON.stringify({ headers: [...res.headers].filter(([k]) => /retry|limit|server|cf-/i.test(k)), says: text.replace(/<style[\s\S]*?<\/style>|<[^>]*>|\s+/g, ' ').trim().slice(0, 400) }));
+        return kept(true) ?? new Response(text, { status: 429 });
+      }
       if (res.status >= 500) return res;
       const text = await res.text();
       writeFileSync(`${file}.${process.pid}`, JSON.stringify({ status: res.status, text })); renameSync(`${file}.${process.pid}`, file);
