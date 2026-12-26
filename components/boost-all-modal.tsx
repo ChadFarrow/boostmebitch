@@ -16,7 +16,7 @@ import { loadValueSplits } from '@/lib/podcast-meta';
 import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
-import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
+import { fireConfetti, fmtSats, playBoostSound, primeBoostSound } from '@/lib/format';
 import { BoltIcon } from './icons';
 import { AmountInput, MIN_BOOST_SATS, readAmountDefault } from './boost-modal/amount-input';
 import { MessageInput, BOOSTAGRAM_MAX } from './message-input';
@@ -671,8 +671,8 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
 
         <div className="p-5 border-b border-bone/15">
           <div className="stamp text-bolt border-bolt/60 mb-2">⚡ BOOST ALL TRACKS</div>
-          <h3 className="font-display text-2xl leading-tight">{episode.title}</h3>
-          <p className="text-xs text-muted mt-1">{podcast.title}</p>
+          <h3 className="font-display text-2xl leading-tight break-words">{episode.title}</h3>
+          <p className="text-xs text-muted mt-1 break-words">{podcast.title}</p>
         </div>
 
         <OutcomeLine outcome={outcome} />
@@ -775,6 +775,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
                             text. */}
                         <DroppedPayees
                           leg={trackLegs[i].track}
+                          amount={sats}
                           label={split.title ?? `track ${i + 1}`}
                           className="text-[11px] text-muted"
                         />
@@ -798,8 +799,8 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
                             artist put three recipient counts on one row. */}
                         {trackLegs[i].host.payable && (
                           <div className="text-[11px] text-muted truncate">
-                            {trackLegs[i].track.sats} → {targetWord('item', podcast).toLowerCase()}
-                            {' '}· {trackLegs[i].host.sats} → {podcast.title}
+                            {trackLegs[i].track.sats.toLocaleString()} → {targetWord('item', podcast).toLowerCase()}
+                            {' '}· {trackLegs[i].host.sats.toLocaleString()} → {podcast.title}
                           </div>
                         )}
                         {/* The show's own dropped payees. Its share is the
@@ -812,6 +813,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
                         {trackLegs[i].host.payable && (
                           <DroppedPayees
                             leg={trackLegs[i].host}
+                            amount={sats}
                             label={podcast.title}
                             className="text-[11px] text-muted"
                           />
@@ -897,7 +899,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
                 <>
                   {total > 0 && (
                     <span className="text-bolt text-sm font-mono">
-                      {splits.length} × {sats} = {total} sats
+                      {splits.length} × {sats.toLocaleString()} = <span className="whitespace-nowrap">{fmtSats(total)}</span>
                     </span>
                   )}
                   {/* `total`, never `sats`. The single modal's chip tests the
