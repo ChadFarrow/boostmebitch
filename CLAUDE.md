@@ -59,17 +59,17 @@ cp .env.example .env.local       # PI key + secret (Spark rail needs no key)
 npm run dev / build / start / lint
 ```
 
-**No test runner, no formatter.** Checks are `npm run typecheck` (`tsc --noEmit`, strict), `npm run lint` (ESLint 9, `eslint.config.mjs`), and `next build`. Path alias `@/*` → repo root.
+**No formatter.** Checks are `npm run typecheck` (`tsc --noEmit`, strict), `npm run lint` (ESLint 9, `eslint.config.mjs`), and `next build`. Path alias `@/*` → repo root.
 
 **The `check:*` scripts are this repo's tests: treat a failure as a stop, and read a script's header before you edit the module it pins. If a vector fails, fix the code — never edit the vector to match.** What each script pins, and the rules for writing one, are in [`docs/claude-reference/check-scripts.md`](docs/claude-reference/check-scripts.md). **Read it before you add or change a `check:*` script, a module one pins, or an import in a leaf module.** `check:claudemd` fails when a script is missing from that table, or a `docs/` file from this one.
 
-**They are PURE-FUNCTION pins, and the wiring BETWEEN them is where this repo's bugs live.** No `check:*` sees a cycle that never decrypts, a planner answering "nothing changed" about a half it could not read, or a hydrator recording a baseline for a publish it refused: all three shipped on one branch and were found only by driving the real app against a real signer and relay — `npm run e2e:favorites`. Reach for it when a change spans modules.
+**They are PURE-FUNCTION pins, and the wiring BETWEEN them is where this repo's bugs live.** No `check:*` sees a cycle that never decrypts, a planner answering "nothing changed" about a half it could not read, or a hydrator recording a baseline for a publish it refused: all three shipped on one branch and were found only by driving the real app against a real signer and relay — `npm run e2e:favorites`.
 
 **`services/nostr-index` has its own checks and this repo's `check:*` do not run them** — `cd services/nostr-index && npm run typecheck && DATABASE_URL=... npm run verify`. → [`docs/nostr-index.md`](docs/nostr-index.md)
 
-**`npm run check:claudemd`** guards this file's size and completeness, and **`check:conformance`** runs the spec's 35 vectors against the favorites merge (needs `../PC20-Nostr` or `PC20_NOSTR_DIR`). Neither pins a pure function. **`npm run check` runs every `check:*`** (conformance reported, never gating); **run it with typecheck/lint/build before shipping.**
+**`npm run check:claudemd`** guards this file's size and completeness, and **`check:conformance`** runs the spec's 35 vectors against the favorites merge (needs `../PC20-Nostr` or `PC20_NOSTR_DIR`). **`npm run check` runs every `check:*`** (conformance reported, never gating); **run it with typecheck/lint/build before shipping.**
 
-**Browser tests: `npm run e2e -- changed` after a fix, `npm run e2e -- all` once on the final code**, never one by one. → [`docs/testing.md`](docs/testing.md)
+**Browser tests: `npm run e2e -- changed` after a fix, `npm run e2e -- all` once on the final code**. → [`docs/testing.md`](docs/testing.md)
 
 **Stop the dev server before `npm run build`, and `rm -rf .next` before starting `dev` again** — the collision runs BOTH ways, and the dev-side symptom is a React Refresh error that reads as an application bug.
 

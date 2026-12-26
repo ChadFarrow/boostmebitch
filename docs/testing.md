@@ -27,6 +27,73 @@ this costs a session every time it happens rather than a minute.
 a plain reload does not evict them. Retest in a private tab, or you will debug a
 fix that already landed.
 
+## The test runner: `npm run e2e`
+
+One command runs the browser tests (`e2e:*`), several at a time. Do not run them one after
+another by hand: 28 agents of four days in December 2026 waited about 25 hours for tests and builds.
+
+| When | Command |
+| --- | --- |
+| After a change, and after each fix of a review round | `npm run e2e -- changed` (`--base <commit>`: only what differs from the last commit you tested) |
+| Once, on the final code, before the merge | `npm run e2e -- all`, on a clean commit |
+| One test that you work on | `npm run e2e -- only queue,mutes` |
+| To see what would run, and why | any of them with `--list` |
+
+`npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
+
+`npm run e2e -- clean` deletes its copies and builds (`.e2e/` in the worktree, about 1 GB). Do
+that when the work is merged. The output of each test is in `.e2e/logs/<test>.log`.
+
+**Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
+test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
+last lines name each test that was skipped, red, or not run.
+
+**The proof of a full run.** `all` on a clean commit that goes to its end writes
+`~/.local/state/vibe-kit/e2e/boostmebitch/<commit>.json` with what passed, was red, was red and
+then green, and was skipped. With a changed file in the checkout, or after a stop, it writes none.
+
+**How `changed` picks** (`scripts/browser-tests-pick.mjs`, whose header has the list): it lays the
+change over the pieces of a file (a function, a component, one member of `storage`) and looks for
+what a test says about them: an import, a name, a label, an address, a note in these docs, a
+commit that changed both. There is no list of tests to keep by hand. The small written map is
+`AREAS` in that file: the harness, the packages, the Next config and the global styles pick every
+test; the player, the store and sign-in pick their whole group; **a file on a money path picks
+every money test**, and so does a helper that `lib/v4v/` uses. When nothing links a file it says
+`CANNOT TELL` and picks every test. A change of comments, types or docs alone picks none.
+`check:e2epick` replays ten real merged PRs against it.
+
+**`changed` is not the proof for a merge.** It can miss a test that nothing in the text links. The
+full run on the final code is what finds that.
+
+**One build for many tests.** Each state of the code is built once per profile, in a copy under
+`.e2e/`, so your own `.next` and dev server are not touched and an edit during the run changes
+nothing. Two builds serve nearly all tests: `plain`, and `switches`, which has the switches of the
+alpha site. `scripts/browser-tests-map.mjs` holds what the runner cannot read from a test: a
+build, a database, a server value, a time limit. **A new test needs a line there only when it
+asks for more than the plain build and `APP_URL`.** The servers are fenced as in `e2e:server`.
+
+**How many at a time, and where.** Decided once, at the start of a run, by `atOnce()`:
+
+| Machine | At a time |
+| --- | --- |
+| The Ubuntu sandbox (3 CPUs, 9 GB) | 1 |
+| The laptop's closed-off space (6 threads, 15 GB) | @@N@@ |
+| The Mac mini, away hours and nobody at it for 10 minutes | 3 (not measured yet) |
+| The Mac mini, else | 1 |
+| The Mac mini, Wednesday 16:00 to Thursday 01:00 | none, and it says why |
+
+Away hours are Monday to Thursday 06:00 to 16:00, and each night 22:00 to 04:00, America/New_York.
+Run the full set on the Mac in the away hours, else on the laptop or the Ubuntu sandbox. No new
+test starts with less than 1.5 GB of free memory.
+
+**One run per machine.** A run holds `~/.sandbox-heavy.lock`. A second one waits as one sleeping
+process. While another run waits, this one gives the lock away after 10 minutes and queues again;
+its finished tests stay finished. A small process beside the run holds the lock, and when the run
+ends in any way (also by `kill -9`) it stops every Chrome, server and database of the run, deletes
+their folders, and only then lets the lock go.
+
+@@RESULTS@@
+
 ## No test reaches a public relay, BoostBox, podping or a webhook
 
 Chad, 2026-12-19, for every project: also not with a throwaway key. Test notes were counted as

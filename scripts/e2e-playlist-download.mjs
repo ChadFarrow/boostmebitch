@@ -44,6 +44,9 @@ const SHOTS = process.env.SHOTS ?? null;
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start it with \`npm start\` (after \`npm run build\`).`);
 
 const HOLD_MS = 400;
+/** Section 5: the enclosures after this many get no answer, so STOP always comes DURING a download. */
+let answerOnly = Infinity;
+let unanswered = 0;
 /** 0.25 s of 8 kHz mono 16-bit silence: a 44-byte header + 4052 bytes = 4096. */
 const BODY = (() => {
   const n = 2026;
@@ -129,6 +132,7 @@ on((m) => {
     requests.push(n);
     inFlight += 1;
     maxInFlight = Math.max(maxInFlight, inFlight);
+    if (requests.length > answerOnly) { unanswered += 1; return; }
     setTimeout(() => {
       inFlight -= 1;
       void send('Fetch.fulfillRequest', {
@@ -342,6 +346,9 @@ section('5. DOWNLOAD, then STOP: what finished stays, nothing more is asked');
   await open();
   await press('/DOWNLOAD PLAYLIST/');
   await until(async () => (await control()).ask, 20000);
+  // The fourth track never ends by itself. With an answer after 400 ms, a busy machine
+  // finished it before the press on STOP arrived, and "2 or 3 are stored" was red (2026-12).
+  answerOnly = requests.length + 3;
   await press('/^DOWNLOAD$/');
   const prog = await until(async () => (await control()).progress, 5000);
   t.ok('a progress line counts the playlist', /Playlist: \d+ of 6 downloaded/.test(prog ?? ''), prog);
@@ -351,6 +358,8 @@ section('5. DOWNLOAD, then STOP: what finished stays, nothing more is asked');
   const n = requests.length;
   await wait(2000);
   t.equal('after STOP no further enclosure is requested', requests.length, n);
+  answerOnly = Infinity;
+  inFlight -= unanswered; // STOP ended them
   const rec = await stored();
   t.ok('what finished stays on the device', rec && rec.length >= 2 && rec.length <= 3, JSON.stringify(rec));
   const c = await control();

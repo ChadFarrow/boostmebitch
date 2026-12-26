@@ -40,8 +40,10 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  *   db        an empty Postgres with scripts/community-schema.sql, and a server of its own
  *   needs     `ffmpeg`, `pi` (a Podcast Index key), `pgbin`: no such thing on this machine, no run
  *   minutes   its time limit (default 6)
- *   parts     a long script that takes `ONLY=<section,…>`: one run per list, side by side. `found`
- *             finds the sections in the script, and `check:e2epick` compares them with the lists
+ *   parts     a long script that can run some of its sections: one run per list, side by side. `by` is
+ *             how it takes the list (a value, or a flag); `found` finds the sections in the
+ *             script, and `check:e2epick` compares them with the lists
+ *   feed      it reads a community feed at its address, so its server is at COMMUNITY_PORT
  *   none      it opens no app server of the runner (it starts its own, or needs none)
  */
 export const TESTS = {
@@ -76,17 +78,23 @@ export const TESTS = {
   clipnostr: { profile: 'switches', ...db },
   nostrplaylist: { profile: 'switches' },
   nostrmaker: { profile: 'switches', ...db, args: '--both' },
-  nostrconsent: { profile: 'switches', ...db, minutes: 12 },
+  nostrconsent: {
+    profile: 'switches', ...db, minutes: 10,
+    parts: {
+      by: '--only=', found: /^ {2}async (?!shots)([a-z]+)\(\) \{|^ {2}([a-z]+): \(\) => settingsThrough/gm,
+      lists: ['settingsmerge,settingswait,loads,maker', 'clavesettings,ambersettings,settingsaccount', 'bunker,syncmutes,syncsettings,edit,refuse,delete,local', 'sparkbackup,away', 'googlesignup,lists,reading,boost'],
+    },
+  },
   nostrmod: { profile: 'moderator' },
   nostrpointer: { profile: 'pointer', ...db },
   clipbrand: { profile: 'buddy', ...db, needs: ['pi'] },
-  communitynote: { profile: 'buddyfeeds', ...db, minutes: 12 },
+  communitynote: { profile: 'buddyfeeds', ...db, minutes: 12, needs: ['pi'] },
 
   sitestamp: {
     server: { SITE_NOSTR_SK: '$SITE_KEY', SITE_STAMP_LNADDRESS: 'stamp@127.0.0.1:3418', SITE_SIGN_REQUIRE_STAMP: 'on' },
     env: { E2E_SITE_SK: '$SITE_KEY', E2E_REQUIRE_STAMP: 'on', E2E_LOCAL_SHOW: '1' }, minutes: 12,
   },
-  unconfirmed: { server: { SITE_NOSTR_SK: '$SITE_KEY' }, minutes: 14 },
+  unconfirmed: { server: { SITE_NOSTR_SK: '$SITE_KEY' }, minutes: 14, needs: ['pi'] },
   irc: { profile: 'irc', args: '--browser $APP_URL', minutes: 12 },
 
   fence: { none: true },
@@ -105,9 +113,9 @@ export const TESTS = {
 
   mainvideo: {
     needs: ['ffmpeg'], minutes: 12,
-    parts: { found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,11,12,13,14', '15,16,17,18,19,20,21'] },
+    parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,11,12,13,14', '15,16', '17,18,19,20,21'] },
   },
-  bgvideo: { needs: ['ffmpeg'], minutes: 10 },
+  bgvideo: { needs: ['ffmpeg'], minutes: 14 },
   livestart: { needs: ['ffmpeg'], minutes: 10 },
   livecatchup: { needs: ['ffmpeg'], minutes: 10 },
   nativehls: { needs: ['ffmpeg'] },

@@ -90,7 +90,7 @@ for (const [what, map] of Object.entries({ TESTS, NOT_TESTS, CANNOT, KNOWN_RED }
 ok('every profile that a test asks for exists', Object.values(TESTS).every((t) => !t.profile || PROFILES[t.profile]));
 for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   const src = files.get(testsOf(files).find((x) => x.name === name).script);
-  const want = [...new Set([...src.matchAll(m.parts.found)].map((x) => x[1]))].sort().join(); const have = m.parts.lists.join(',').split(',').sort().join();
+  const want = [...new Set([...src.matchAll(m.parts.found)].map((x) => x[1] ?? x[2]))].sort().join(); const have = m.parts.lists.join(',').split(',').sort().join();
   ok(`the parts of ${name} hold each section once`, want.length > 0 && want === have, `the script has ${want}, the map has ${have}`);
 }
 {

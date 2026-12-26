@@ -135,8 +135,13 @@ async function keeper([mark, dir]) {
   process.stdout.write(left ? `left ${left}\n` : 'clean\n');
 }
 
-/** Is another run waiting for the lock? */
+/** Is another run waiting for the lock? Looked at every 5 s at most. */
+let look = { at: 0, waits: false };
 function someoneWaits() {
+  if (Date.now() - look.at > 5000) look = { at: Date.now(), waits: waiters() };
+  return look.waits;
+}
+function waiters() {
   if (!MAC) {
     const ino = statSync(LOCK).ino;
     return readFileSync('/proc/locks', 'utf8').split('\n').some((l) => l.includes('->') && l.includes(`:${ino} `));
@@ -230,6 +235,9 @@ class Run {
   }
 
   async port() { const p = await freePort(this.nextPort); this.nextPort = p + 1 >= (MAC ? 5700 : 4078) ? (MAC ? 5210 : 4000) : p + 1; return p; }
+
+  /** How long a test takes: as it did the last time on this machine, else a guess. */
+  long(t) { return this.times[t.id] ?? (t.minutes ?? 1) * 40_000; }
 
   /** A process of the run, in a group of its own that the keeper knows. */
   start(cmd, args, { cwd, env, log }) {
@@ -328,7 +336,7 @@ class Run {
       let port = null;
       if (!t.none) {
         if (t.db || t.server) {
-          port = PROFILES[t.profile].env.NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN?.endsWith(`:${COMMUNITY_PORT}`) ? COMMUNITY_PORT : await this.port();
+          port = t.feed ? COMMUNITY_PORT : await this.port();
           own = await this.server(t.profile, port, { ...(await this.values(t.server ?? {}, extra, cwd)), ...(db ? { COMMUNITY_DB_URL: db } : {}) });
         } else {
           const have = shared.get(t.profile);
@@ -388,7 +396,9 @@ class Run {
           if (!busy.size && Date.now() - low > 10 * MIN) { this.stopped = `less than ${FREE_MB} MB of memory was free for 10 minutes`; continue; }
         } else {
           low = 0;
-          const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane));
+          // While another run waits, nothing starts that would end long after its turn.
+          const room = someoneWaits() ? HOLD_MS + MIN - (Date.now() - this.lock.at) : Infinity;
+          const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (this.long(t) <= room || !busy.size));
           if (i >= 0) {
             const [t] = queue.splice(i, 1); const slot = free.shift(); if (t.lane) lanes.add(t.lane);
             const job = this.test(t, slot, slots[slot]).then((r) => { busy.delete(job); free.unshift(slot); lanes.delete(t.lane); onEnd(t, r); });
@@ -406,8 +416,7 @@ class Run {
 
   async all(snap) {
     mkdirSync(join(WORK, 'logs'), { recursive: true }); mkdirSync(dirname(TIMES), { recursive: true });
-    const long = (t) => this.times[t.id] ?? (t.minutes ?? 1) * 40_000;
-    let queue = [...this.tests].sort((a, b) => long(b) - long(a)); let again = []; let alone = false; let done = 0;
+    let queue = [...this.tests].sort((a, b) => this.long(b) - this.long(a)); let again = []; let alone = false; let done = 0;
     const t0 = Date.now(); let waited = 0;
     const onEnd = (t, r) => {
       this.times[t.id] = r.ok || !this.times[t.id] ? r.ms : this.times[t.id];
@@ -471,11 +480,10 @@ export function plan(names, scripts, here = true) {
     const why = NOT_TESTS[name] ? `no test: ${NOT_TESTS[name]}` : CANNOT[name] ?? (here ? [...(m.needs ?? []).map((n) => HAVE[n]()), m.db ? noDocker() : ''].find(Boolean) : '');
     if (why) { skipped.push({ name, why }); continue; }
     // One port for the community feeds, and one `next dev` per copy.
-    const env = PROFILES[profile].env;
-    const lane = (m.db || m.server) && !m.none && env.NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN?.endsWith(`:${COMMUNITY_PORT}`) ? 'community' : PROFILES[profile].dev && !m.none ? profile : undefined;
+    const lane = m.feed ? 'feed' : PROFILES[profile].dev && !m.none ? profile : undefined;
     const one = { name, id: name, ...m, profile, lane, command: scripts[`e2e:${name}`] };
     if (!m.parts) run.push(one);
-    else m.parts.lists.forEach((l, i) => run.push({ ...one, id: `${name} ${i + 1}of${m.parts.lists.length}`, env: { ...m.env, ONLY: l } }));
+    else m.parts.lists.forEach((l, i) => run.push({ ...one, id: `${name} ${i + 1}of${m.parts.lists.length}`, ...(m.parts.by.startsWith('-') ? { args: `${m.args ?? ''} ${m.parts.by}${l}` } : { env: { ...m.env, [m.parts.by]: l } }) }));
   }
   return { run, skipped };
 }
