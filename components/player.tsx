@@ -9,7 +9,7 @@ import {
   type HtmlPortalNode,
 } from 'react-reverse-portal';
 import type Hls from 'hls.js';
-import { dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, resolvePlaybackRate, soundInstead, useApp } from '@/lib/store';
+import { dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
@@ -241,6 +241,9 @@ const RESTORE_MAX_TRIES = 3;
 
 /** The item a `<PlaySource>` answer belongs to — the source effect's own deps. */
 const playSourceKey = (ep: Pick<Episode, 'id' | 'enclosureUrl'>) => `${ep.id}\n${ep.enclosureUrl}`;
+
+/** An extra video more than a minute shorter than its item says nothing about the item's end. */
+const isTrailer = (ep: Episode, el: HTMLVideoElement | null) => (ep.duration ?? 0) - (el?.duration ?? 0) > 60;
 
 /** Whether `el.currentTime` is the element's real position. Before its
  *  `loadedmetadata` an element reads 0 while `armStartSeek` still waits to seek
@@ -496,6 +499,14 @@ export function Player() {
   // starts it again after a call. A press on play after a pause starts the <audio>, which has a
   // way on when the phone refuses, and so does an item that the list comes back to.
   const hiddenPlays = useRef<string | null>(null);
+  // The item came in with its picture, and nobody pressed the switch in this play. An EXTRA
+  // video does so when the listener picked Video for it before (`picks`). Nobody watches over
+  // it, so it does what its sound would: a dead one gives way, and its end moves the list on.
+  // Keyed on the video too: that of an episode Podcast Index built comes later.
+  const cameWithPicture = useRef({ key: '', yes: false });
+  const pictureKey = `${itemKey} ${!!(current && episodeVideo(current.episode))}`;
+  if (cameWithPicture.current.key !== pictureKey) cameWithPicture.current = { key: pictureKey, yes: videoMode };
+  else if (!videoMode) cameWithPicture.current.yes = false;
   const [route, setRoute] = useState({ key: null as string | null, video: false, playing: false });
   if (route.key !== itemKey || route.video !== wantVideo || route.playing !== isPlaying) {
     const playsOn = hiddenPlays.current === itemKey && video.current?.paused === false;
@@ -555,7 +566,7 @@ export function Player() {
   const goneFiles = useApp((s) => s.goneFiles);
   const soundUrl = current ? episodeSound(current.episode, goneFiles).source : undefined;
   // Both are read by `soundInstead` too, below.
-  const pictureAsked = useApp((s) => s.pictureAsked);
+  useApp((s) => s.picks);
   useApp((s) => s.slowPictures);
   const noSoundFiles = useApp((s) => s.noSoundFiles);
   /** This browser cannot play the sound of the item's video. */
@@ -581,7 +592,7 @@ export function Player() {
     : videoIsMute && (videoMode || !beside) ? 'mute'
     : videoMode ? null
     : videoIsMute && refused ? 'refused'
-    : noPicture?.key === itemKey ? 'failed' : soundInstead(current.episode);
+    : noPicture?.key === itemKey ? 'failed' : soundInstead(current.episode, current.podcast);
   const soundNote = soundWhy === 'silent' || soundWhy === 'mute' || soundWhy === 'refused'
     ? muteNote(soundWhy, noSoundFiles.get(itemVideo!.source), !!beside)
     : soundWhy && SOUND_NOTES[soundWhy];
@@ -604,7 +615,9 @@ export function Player() {
    *  download's blob lives on, and `picture` is the <video> that plays already. */
   const handOver = useRef<{ picture?: StartSeek } | null>(null);
   /** For `armStartSeek`: the two files of a video item can differ in length. */
-  const onShorter = current && soundUrl !== current.episode.enclosureUrl ? (t: number) => setPosition(t) : undefined;
+  const onShorter = current && itemVideo && soundUrl !== itemVideo.source ? (t: number) => setPosition(t) : undefined;
+  /** …and for an EXTRA video, which can be a trailer: the sound goes on at its place. */
+  const onShorterVideo = !current || mainFileIsVideo(current.episode) ? onShorter : () => { toSound('shorter'); return false; };
   /**
    * What the <video> shows, for a FILE (an HLS stream keeps the box it always had):
    * - `wait`: no frame yet. The surfaces draw the cover over it, never a black box.
@@ -1153,7 +1166,7 @@ export function Player() {
       // resume, so it never seeked and the picture started at 0:00 (#485).
       // Why the seek waits for the element to play, and is checked more than
       // once: `armStartSeek`. The audio branch below arms the same helper.
-      const doneSeeking = taken ?? armStartSeek(el, startAt, 'v', onShorter);
+      const doneSeeking = taken ?? armStartSeek(el, startAt, 'v', onShorterVideo);
       startSeekV.current = doneSeeking;
 
       // A plain progressive video (mp4/webm) — an alternateEnclosure rendition —
@@ -1173,7 +1186,7 @@ export function Player() {
           const a = audio.current;
           if (a && (gaveSound.current.has(a) || unlocked.current.has(a))) {
             logPlayback('video.sound', { why: 'refused' });
-            useApp.getState().setVideoMode(false);
+            useApp.getState().playAsSound();
           } else setPlaying(false);
         };
         const attach = (src: string) => {
@@ -1214,14 +1227,17 @@ export function Player() {
               return;
             }
             // The app opened with this item before it knew its downloads
-            // (`startsWithPicture` had no answer): the copy here is the sound, so play that.
+            // (`startsWithPicture` had no answer): the copy here is the sound, so play that,
+            // unless the listener picked Video for it: then the picture streams.
             // With no copy after all, the data saver has its say now (`soundInstead`).
-            if ((localKey === undefined && downloadManager.holdsSound(ep)) || (!localSrc && soundInstead(ep))) {
-              if (localSrc) URL.revokeObjectURL(localSrc);
-              useApp.getState().setVideoMode(false);
+            const show = useApp.getState().current?.podcast;
+            const isSound = localKey === undefined && downloadManager.holdsSound(ep);
+            if (isSound && localSrc) URL.revokeObjectURL(localSrc);
+            if (show && ((isSound && !startsWithPicture(ep, show)) || (!localSrc && soundInstead(ep, show)))) {
+              useApp.getState().playAsSound();
               return;
             }
-            attach(localSrc ?? url);
+            attach(isSound ? url : localSrc ?? url);
           });
         }
         return () => {
@@ -1682,8 +1698,9 @@ export function Player() {
     if (!other || (held && held !== soundReady.current?.url) || gaveSound.current.has(other) || unlocked.current.has(other)) return;
     if (other === video.current) {
       const s = useApp.getState();
-      const lists = [...s.episodeQueue, ...[...s.listenQueue, ...(s.shuffle?.items ?? [])].map((i) => i.episode)];
-      if (!lists.some(mainFileIsVideo)) return;
+      const show = s.current?.podcast;
+      const lists = [...s.episodeQueue.map((episode) => ({ episode, podcast: show! })), ...s.listenQueue, ...(s.shuffle?.items ?? [])];
+      if (!show || !lists.some((i) => mainFileIsVideo(i.episode) || pickOf(i.episode, i.podcast) === 'video')) return;
     }
     // With a file, this `play()` could pause the picture (`ConcurrentPlaybackNotPermitted`).
     // `useSoundReady` gets it again.
@@ -1784,7 +1801,7 @@ export function Player() {
   // listener asked for the picture (./player/use-slow-video, lib/slow-video.ts).
   // Also while it loads behind the sound: then only the loading stops.
   const mayGoToSound = !!current && (isVideo || !!warmUrl) && mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl
-    && !pictureAsked.has(epKey(current.episode)) && !downloadManager.localKeyFor(current.episode);
+    && pickOf(current.episode, current.podcast) !== 'video' && !downloadManager.localKeyFor(current.episode);
   useSlowVideo({
     media: () => video.current,
     // The wait behind the sound was not heard, so it does not count against the picture later.
@@ -1843,12 +1860,12 @@ export function Player() {
       const a = audio.current;
       return startSeekA.current?.target() ?? (a && positionIsReal(a) ? a.currentTime : useApp.getState().positionSec);
     },
-    onShorter,
+    onShorter: current && mainFileIsVideo(current.episode) ? onShorter : undefined,
     onTake: takePicture,
     onStop: (why) => {
       logPlayback('video.sound', { why });
       if (why === 'dry' && mayGoToSound) useApp.getState().pictureTooSlow();
-      else useApp.getState().setVideoMode(false);
+      else useApp.getState().playAsSound();
     },
   });
 
@@ -2011,7 +2028,7 @@ export function Player() {
       // THE SAME <video> FIRST, on iOS: at its place, with its data (./player/play-hidden). A
       // stream and Android keep the way to the <audio>, and so does an extra video that is much
       // shorter than its item (a trailer): the list would move on at its end.
-      const short = !mainFileIsVideo(ep) && (ep.duration ?? 0) - v.duration > 60;
+      const short = !mainFileIsVideo(ep) && isTrailer(ep, v);
       if (backgroundPausesVideo() && !short && !isLiveRef.current && !isHlsRef.current && positionIsReal(v)) {
         const key = epKey(ep);
         const plays = () => { const s = useApp.getState(); return s.isPlaying && !!s.current && epKey(s.current.episode) === key && isVideoRef.current; };
@@ -2828,7 +2845,7 @@ export function Player() {
   function toSound(why: string, code?: number) {
     logPlayback('video.sound', { why, err: code });
     setAudioErr(null);
-    useApp.getState().setVideoMode(false);
+    useApp.getState().playAsSound();
   }
 
   /** …to the download, because the picture did not load. Said, or the press looks broken. */
@@ -2845,6 +2862,11 @@ export function Player() {
     if (isVideoRef.current && mainFileIsVideo(episode) && !isKnownGoneEpisode(episode)) {
       // The switch goes with it: a press on it could only come back here, with no word.
       if (videoUrl) useApp.getState().markSoundOnly(videoUrl);
+      toSound('error', code ?? 0);
+      return;
+    }
+    // An extra video that came with the item: nobody pressed Video now, so no message.
+    if (isVideoRef.current && videoUrl && videoUrl !== episode.enclosureUrl && cameWithPicture.current.yes) {
       toSound('error', code ?? 0);
       return;
     }
@@ -3046,12 +3068,15 @@ export function Player() {
             // The picture can arrive after the sound: a track that starts late.
             onResize={(e) => notePicture(e.currentTarget)}
             // An item whose MAIN file is a video ends as every item does: the album, the
-            // queue or the shuffle goes on. An extra video that the listener switched on
+            // queue or the shuffle goes on. So does an extra video that came with the item;
+            // after a trailer, the sound. One that the listener switched on in this play
             // just stops (docs/ui.md, "The listen queue"). Live HLS never fires this.
             onEnded={() => {
               if (!isVideoRef.current) return;
               // …but one that plays on, hidden, is there as the sound of its list.
-              if (mainFileIsVideo(episode) || hiddenPlays.current === itemKey) { moveOnFromEnd(false); return; }
+              const came = cameWithPicture.current.yes;
+              if (came && !mainFileIsVideo(episode) && isTrailer(episode, video.current)) { toSound('shorter'); return; }
+              if (came || mainFileIsVideo(episode) || hiddenPlays.current === itemKey) { moveOnFromEnd(false); return; }
               forgetRestoreBaseline(); settlePlayedOut(); setPlaying(false); setPlayerExpanded(false);
             }}
             // THIS IS WHERE A LIVE-STREAM RECONNECT BECOMES VISIBLE, and the

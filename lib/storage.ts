@@ -265,6 +265,7 @@ const KEYS = {
   resume: 'bmb:resume',               // Record<resumeKey, ResumeEntry> — where each unfinished podcast episode was left, capped at RESUME_CAP newest. DEVICE-wide, not per-npub. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   played: 'bmb:played',               // Record<resumeKey, epoch ms> — podcast episodes this device played to the end, capped at PLAYED_CAP newest. DEVICE-wide like bmb:resume, and for the same reason not a cache.
   nowPlaying: 'bmb:now_playing',      // QueueItem — the episode last in the player, so a reload reopens IT (paused) rather than the queue's head. DEVICE-wide like bmb:resume; the place inside it is bmb:resume's job. Not a cache: nothing can rebuild what was in the player, so deliberately absent from EVICTABLE_PREFIXES.
+  playAs: 'bmb:play_as',             // StoredPlayAs — which VERSION the listener picked, Audio or Video, for each episode that has both (`picks`, by resumeKey, PICKS_CAP newest), and the video files that failed here in the last day (`fails`, by URL, FAILS_CAP newest). DEVICE-wide like bmb:resume; never sent anywhere. Not a cache: nothing can rebuild a choice, so deliberately absent from EVICTABLE_PREFIXES.
   liveLast: 'bmb:live_last',          // the LIVE item last in the player: feed id, item guid, time. A cold start within 6 h reads it from its feed again and shows it PAUSED (docs/ui.md). Ids only, as above. Removed when anything else plays, or when the feed says it is over.
   playList: 'bmb:play_list',          // StoredPlayList (lib/util.ts) — the LIST that owned the episode in bmb:now_playing: the shuffle, or the playing album's or playlist's rows in order, so a load puts ⏮/⏭ back with the song (Chad, iPhone, 2026-11-30: "I can't continue my shuffle"). DEVICE-wide like bmb:now_playing. No value block on disk. Capped at PLAY_LIST_CAP rows. Not a cache: nothing can rebuild a shuffle's order, so deliberately absent from EVICTABLE_PREFIXES.
   playHistory: 'bmb:play_history',    // HistoryItem[] newest first — podcast episodes this device played for a minute, for the Listen tab's HISTORY (boost them later). A LOG capped at PLAY_HISTORY_CAP: the oldest goes. DEVICE-wide like bmb:resume, and not a cache: nothing on the network can rebuild what somebody listened to, so deliberately absent from EVICTABLE_PREFIXES.
@@ -559,6 +560,36 @@ function coerceStoredBoost(b: StoredBoost): StoredBoost {
 }
 const RESUME_CAP = 200;
 const PLAYED_CAP = 1000;
+const PICKS_CAP = 200;
+const FAILS_CAP = 20;
+/** A video that was too slow, or had no sound here, is tried again after this. */
+const FAIL_HOLD_MS = 24 * 60 * 60_000;
+/** A longer address is not kept: a feed writes it. */
+const FAIL_URL_MAX = 1000;
+
+/** The two versions of an episode that has both. */
+export type PlayVersion = 'audio' | 'video';
+/** Why a video gave way to the sound by itself: too slow, or no sound here (`MuteWhy` in lib/store.ts). */
+export type VideoFail = 'slow' | 'kind' | 'none' | 'heard';
+/** `bmb:play_as`. `at` is epoch ms. */
+export interface StoredPlayAs {
+  picks: Map<string, { v: PlayVersion; at: number }>;
+  fails: Map<string, { why: VideoFail; at: number }>;
+}
+
+/** The entries of `raw` that pass `ok`; anything else in it is dropped, not the rest. */
+function keptEntries<T>(raw: unknown, ok: (v: Record<string, unknown>) => T | null): Map<string, T> {
+  const out = new Map<string, T>();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const kept = v && typeof v === 'object' && Number.isFinite((v as { at?: unknown }).at) ? ok(v as Record<string, unknown>) : null;
+    if (kept) out.set(k, kept);
+  }
+  return out;
+}
+
+const newest = <T extends { at: number }>(map: Map<string, T>, cap: number) =>
+  Object.fromEntries([...map].sort((a, b) => b[1].at - a[1].at).slice(0, cap));
 
 /** Where one episode was left. `t` and `d` are seconds, `at` is epoch ms. `d`
  *  is 0 when neither the media element nor the feed gave a duration. The rules
@@ -2833,6 +2864,32 @@ export const storage = {
         : entries;
       return safeSet(KEYS.resume, JSON.stringify(Object.fromEntries(kept)));
     },
+  },
+
+  /**
+   * Which version of an episode plays here: what the listener PICKED with the Audio | Video
+   * switch, and which videos failed by themselves. The rules are in lib/store.ts
+   * (`startsWithPicture`, `soundInstead`), the only caller; this layer validates, caps, and
+   * drops a failure after a day. Written at the press, never on the way out: iOS throws a
+   * page away with no `pagehide`.
+   */
+  playAs: {
+    get: (): StoredPlayAs => {
+      let raw: { picks?: unknown; fails?: unknown } | null = null;
+      try { raw = JSON.parse(safeGet(KEYS.playAs) ?? 'null'); } catch { /* as none */ }
+      const now = Date.now();
+      return {
+        picks: keptEntries(raw?.picks, ({ v, at }) => (v === 'audio' || v === 'video' ? { v, at: at as number } : null)),
+        fails: keptEntries(raw?.fails, ({ why, at }) => (
+          (why === 'slow' || why === 'kind' || why === 'none' || why === 'heard') && Math.abs(now - (at as number)) < FAIL_HOLD_MS
+            ? { why, at: at as number } : null)),
+      };
+    },
+    /** Returns whether the value reached disk. */
+    set: ({ picks, fails }: StoredPlayAs): boolean => safeSet(KEYS.playAs, JSON.stringify({
+      picks: newest(picks, PICKS_CAP),
+      fails: newest(new Map([...fails].filter(([url]) => url.length <= FAIL_URL_MAX)), FAILS_CAP),
+    })),
   },
 
   /**
