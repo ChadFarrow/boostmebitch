@@ -54,7 +54,9 @@ const MAC_FREE = 30;
 const MAC_LOAD = 10;
 /** So many tests that ask Podcast Index run at the same time: with more it answers 429, and the live sites
  *  ask with the same key. The other tests get a server without the key, so they ask nothing there. */
-const PI_TESTS = 2;
+const PI_TESTS = 1;
+/** After a 429 none of them starts for this long: the live sites need the key more than a test does. */
+const PI_REST_MS = 60_000;
 const asksPi = (t) => (t.needs ?? []).includes('pi');
 const NO_KEY = { PODCAST_INDEX_KEY: '', PODCAST_INDEX_SECRET: '' };
 /** The Mac is Chad's until its keyboard and mouse were still for this long. */
@@ -505,7 +507,7 @@ class Run {
         const said = readFileSync(server.log).subarray(from).toString();
         writeFileSync(log, `${readFileSync(log, 'utf8')}\n--- the app server, during this test ---\n${said}`);
         // Podcast Index had enough of this key for a moment, so the test saw an app with no data.
-        if (/PI 429/.test(said)) { why += '  [Podcast Index answered 429, too many requests]'; if (asksPi(t) && (t.limited = (t.limited ?? 0) + 1) <= 2) late = true; }
+        if (/PI 429/.test(said)) { why += '  [Podcast Index answered 429, too many requests]'; this.piRest = Date.now() + PI_REST_MS; if (asksPi(t) && (t.limited = (t.limited ?? 0) + 1) <= 2) late = true; }
         if (/Missing PODCAST_INDEX_KEY/.test(said)) why += '  [the server asked Podcast Index, and this machine has no key]';
       }
       await this.stop(child);
@@ -549,7 +551,7 @@ class Run {
         // While another run waits, nothing starts that would end long after its turn.
         const room = this.turn() + MIN;
         const askers = [...this.running.keys()].filter(asksPi).length;
-        const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (askers < PI_TESTS || !asksPi(t)) && (!busy.size || (this.long(t) <= room && this.roomFor(t))));
+        const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (!asksPi(t) || (askers < PI_TESTS && Date.now() >= this.piRest)) && (!busy.size || (this.long(t) <= room && this.roomFor(t))));
         if (i >= 0) {
           const [t] = queue.splice(i, 1); if (t.lane) lanes.add(t.lane);
           this.running.set(t, 0);
@@ -588,7 +590,7 @@ class Run {
         await this.lock.release(); await sleep(3000); waited += 3000; back += this.lock.waited + 3000;
         continue;
       }
-      mkdirSync(this.dir, { recursive: true }); this.pg = null; this.servers = [];
+      mkdirSync(this.dir, { recursive: true }); this.pg = null; this.servers = []; this.piRest = 0;
       try {
         this.startMb = freeMb();
         const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
