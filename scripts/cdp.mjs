@@ -384,6 +384,18 @@ async function attach(b, target) {
     returnByValue: true,
     userGesture: true,
   })).result?.result?.value === true;
+  /**
+   * One finger: down, sideways by `dx`, up; with no `dx` it is a tap, and Chrome makes the click.
+   * Never `Input.synthesizeTapGesture` or `synthesizeScrollGesture`: Chrome on Linux answers
+   * both with success and does nothing (2026-12-26).
+   */
+  const finger = async (x, y, dx = 0) => {
+    const at = (px) => [{ x: Math.round(px), y: Math.round(y) }];
+    await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(x) });
+    if (!dx) await wait(50);
+    for (let i = 1; dx && i <= 10; i++) { await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(x + (dx * i) / 10) }); await wait(16); }
+    await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
   /** How many entries the tab can still add before Chrome's 50-entry cap. */
   const historyRoom = async () => 50 - ((await send('Page.getNavigationHistory')).result?.entries?.length ?? 0);
   const until = async (expression, ms = 20000, step = 250) => {
@@ -413,6 +425,7 @@ async function attach(b, target) {
     js,
     jsOrThrow,
     tap,
+    finger,
     historyRoom,
     until,
     close: async () => {

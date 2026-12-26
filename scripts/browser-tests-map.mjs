@@ -151,7 +151,7 @@ export const TESTS = {
   nativehls: { needs: ['ffmpeg'] },
   boosttrack: { needs: ['ffmpeg', 'pi'] },
   mutes: { minutes: 14, parts: { by: '--only=', found: /\bsection\('(\w+)',/g, lists: ['1,2,2b,3,4,6,7', '5'] } },
-  signalwait: { minutes: 8, parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,11,12,13,14,15,16,17'] } },
+  signalwait: { minutes: 8, parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,13', '11,12,14,15,16,17'] } },
 };
 
 /** Scripts that measure or look, and fail on nothing. They are not in the full set. */

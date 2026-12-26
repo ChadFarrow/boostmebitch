@@ -103,7 +103,7 @@ page.on((m) => {
   }
   if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
     const text = (m.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-    if (/hydrat/i.test(text)) hydrationErrors.push(text.slice(0, 200));
+    if (/hydrat/i.test(text)) hydrationErrors.push([text.slice(0, 80), ...text.split('\n').filter((l) => /^[+-] /.test(l))].join('\n').slice(0, 900)); // React marks what differs with + and -
   }
 });
 
