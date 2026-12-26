@@ -175,7 +175,12 @@ async function openNotes(identity: NostrIdentity, text: string | null, person: b
   const quietly = (some: Event[]) => { openedAt = openedAt.filter((t) => nowSec() - t < 3600); return opensQuietly(some, said(), nowSec(), openedAt.length); };
   // A press with Amber is one trip to Amber for each note: not more than ten.
   const some = person ? wanted().slice(0, 10) : quietly(wanted()).slice(0, 20);
-  if (some.length && !person && (nowSec() - quietAt < 30 || !(await signerReady()))) { wake('retry', 30_000); return true; }
+  const sayUnread = (unread: boolean) => { if (status.unread !== unread) say({ unread }); };
+  if (some.length && !person && (nowSec() - quietAt < 30 || !(await signerReady()))) {
+    if (allowed()) sayUnread(true);
+    wake('retry', 30_000);
+    return true;
+  }
   let no = false;
   for (const e of some) {
     if (!allowed()) return true;
@@ -195,11 +200,11 @@ async function openNotes(identity: NostrIdentity, text: string | null, person: b
     if (opened === null) { no = true; break; }
   }
   const rest = wanted();
-  // Said on a press for each that is left, else only for one that did not open. It stays as long
-  // as that note is not read: a done that hides it would be a lost episode.
-  const unread = rest.some((e) => person || said()[e.id]);
-  if (status.unread !== unread) say({ unread });
-  if (!person && !no && quietly(rest).length) wake('note', 1_000);
+  // Said for each that is left, but for one that is opened in a moment. It stays as long as that
+  // note is not read: a done that hides it would be a lost episode.
+  const soon = !person && !no && quietly(rest).length > 0;
+  sayUnread(rest.length > 0 && (!soon || rest.some((e) => said()[e.id])));
+  if (soon) wake('note', 1_000);
   else if (!person && rest.some((e) => (said()[e.id]?.fails ?? 0) < 3)) wake('retry', 300_000);
   return rest.length > 0;
 }

@@ -437,6 +437,22 @@ async function world(section) {
       await phone.press(`document.querySelector('[data-queue-sync-press]')`);
       t.ok('...and the button gets it', await till(async () => (await phone.queue()).at(-1) === 60 && (await line(phone, 'no-room')) === '', 20000), String(await phone.bar()));
     },
+    async notes3() {
+      console.log('\nnotes3: a signer that answers by itself is gone when a note comes');
+      const me = person(); plant(me, [1, 2].map(entry), now() - 100);
+      await phone.setup(me, { queue: rows(1, 2), on: true }); await phone.listen();
+      await phone.until(`/Up to date/.test(document.querySelector('[data-queue-sync-bar]')?.innerText ?? '')`, 20000);
+      phone.s.mode = 'dead'; await note(me, 4);
+      const line = `document.querySelector('[data-queue-unread]')?.innerText ?? ''`;
+      t.ok('the app says that something is not read, and does not call it done', await till(async () => /not read yet\. The app tries again/.test(await phone.js(line)), 45000), await phone.said());
+      const key = `bmb:queue_notes:${me.npub}`;
+      t.equal('...and a signer that is not there says nothing about the note', await phone.js(`(Object.values(JSON.parse(localStorage.getItem('${key}') ?? '{}'))[0]?.fails ?? 0)`), 0);
+      phone.s.mode = 'ok';
+      // Five minutes later, by the clock of the record.
+      await phone.js(`(() => { const v = JSON.parse(localStorage.getItem('${key}') ?? '{}'); for (const n of Object.values(v)) n.openedAt -= 400; localStorage.setItem('${key}', JSON.stringify(v)); return 1; })()`);
+      await phone.listen();
+      t.ok('the signer is back: the episode comes, and the line goes', await shows(phone, [1, 2, 4], 45000) && await till(async () => (await phone.js(line)) === '', 10000), await phone.said());
+    },
     async no() {
       console.log('\nno: the signer says no, then does not answer');
       const me = await pair([1, 2, 3, 4]);
@@ -735,7 +751,7 @@ async function world(section) {
 }
 
 // The long ones first: they wait for a minute that the format asks for.
-const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs', 'races', 'reed', 'top', 'notes', 'notes2'];
+const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs', 'races', 'reed', 'top', 'notes', 'notes2', 'notes3'];
 const fails = await runWorlds(SHOTS ? ['first', 'joined', 'silent', 'no', 'asks', 'off', 'here'] : ALL, world);
 print(fails ? `\n${fails} queue sync check(s) FAILED.` : '\nAll queue sync checks passed.');
 closeHost();
