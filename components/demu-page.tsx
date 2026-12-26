@@ -33,7 +33,7 @@ const DEMU_ORIGIN = { path: '/demu', label: 'DeMu' };
 
 /**
  * The title emu's look for the day, from the VISITOR'S clock (lib/demu-holiday.ts);
- * there is one for every day of the year. The page is prerendered, so the server
+ * on 2 and 4 to 31 January there is none. The page is prerendered, so the server
  * snapshot is `null` — the plain emu — and React swaps the costume in right
  * after hydration, with no mismatch. The costume keeps the emu's box
  * (`HolidayEmuIcon`, components/demu-costumes.tsx), so the swap moves nothing.
