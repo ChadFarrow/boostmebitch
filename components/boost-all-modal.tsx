@@ -11,8 +11,9 @@ import { storage } from '@/lib/storage';
 import { activeNostr } from '@/lib/nostr/signer';
 import { useSharePicker } from './boost-modal/use-share-picker';
 import { useWalletFirst } from './boost-modal/use-wallet-first';
+import { newestWindows, useAsPlaying } from '@/lib/late-fix';
 import { loadValueSplits } from '@/lib/podcast-meta';
-import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
+import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -106,11 +107,19 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   // not the sheet's: it renders only once the splits are read, which can take
   // longer than the guard, and a button that appeared already armed would take
   // a tap that was aimed at the sheet's place a moment before.
-  const sendArm = usePayArm(PAY_ARM_MS, loadState === 'ready' && splits.length > 0);
+  // The list is being read again after a correction: the form stays, and nothing can be sent.
+  const [rereading, setRereading] = useState(false);
+  const sendArm = usePayArm(PAY_ARM_MS, loadState === 'ready' && !rereading && splits.length > 0, windowsKey(splits));
 
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState(false);
   const [progress, setProgress] = useState<TrackProgress[]>([]);
+  // A late correction that came while the sheet was open: said beside the button.
+  const firstSongs = useRef<string | null>(null);
+  const songsLine = loadState !== 'ready' || running || done ? ''
+    : rereading ? 'The podcaster changed the songs. Loading tracks…'
+      : splits.length > 0 && firstSongs.current !== null && firstSongs.current !== windowsKey(splits)
+        ? `The podcaster changed the songs. This boost now pays ${splits.length} track${splits.length === 1 ? '' : 's'}.` : '';
 
   // Share picker + the `anonymous` flag derived from it, shared with
   // <BoostModal>. It used to be a second copy of the same state, handlers and
@@ -188,25 +197,46 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   // identity and finding the previous one's real name) is what this fixes.
   }, [identity?.npub, identity?.profile?.display_name, identity?.profile?.name]);
 
-  // Fetch resolved value splits for this episode.
+  // Fetch resolved value splits for this episode. Its windows can have been corrected since
+  // the page read them, an hour ago perhaps, so the feed is asked for them first
+  // (docs/feeds.md, "A late correction"). `late` is a correction that the player finds while
+  // this sheet is open: the list loads again, but never under a payment.
+  const late = windowsKey(useAsPlaying(episode).valueTimeSplits);
+  const startedRef = useRef(false);
+  startedRef.current = running || done;
+  const itemRef = useRef({ episode, podcast });
+  itemRef.current = { episode, podcast };
+  const loadedFor = useRef<number | null>(null);
   useEffect(() => {
+    if (startedRef.current) return;
     // `cancelled`, like the two sibling readers of this endpoint: closing the
     // modal mid-flight, or switching episodes with it open, otherwise writes a
     // stale answer into whatever is mounted now.
     let cancelled = false;
-    setLoadState('loading');
-    loadValueSplits(episode.feedId, episode.id)
+    const item = itemRef.current;
+    // The form of the same episode stays on the screen, so a person who types keeps the field
+    // and the keyboard.
+    const again = loadedFor.current === item.episode.id;
+    if (!again) { setLoadState('loading'); firstSongs.current = null; }
+    setRereading(again);
+    newestWindows(item.episode, item.podcast)
+      .then((valueTimeSplits) => loadValueSplits({ feedId: item.episode.feedId, id: item.episode.id, valueTimeSplits }))
       .then((list) => {
         if (cancelled) return;
-        const all: ValueTimeSplit[] = list ?? [];
+        // `null` is a request that failed, not an episode with no songs.
+        if (!list) throw new Error('no list');
+        const all: ValueTimeSplit[] = list;
         const resolved = all.filter((s) => hasValueRecipients(s.value));
+        firstSongs.current ??= windowsKey(resolved);
         setSplits(resolved);
         setTotalSplits(all.length);
+        loadedFor.current = item.episode.id;
         setLoadState('ready');
+        setRereading(false);
       })
       .catch(() => { if (!cancelled) setLoadState('error'); });
     return () => { cancelled = true; };
-  }, [episode.feedId, episode.id]);
+  }, [episode.feedId, episode.id, late]);
 
   // One lookup per row rather than a `find` inside the map: `progress` grows
   // by one entry per settled leg during a boost-all, and the list re-renders on
@@ -851,42 +881,47 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
 
         </div>
 
-        <div className="flex justify-between items-center gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
-          <button onClick={onClose} className="btn-ghost">{done ? 'Close' : 'Cancel'}</button>
-          {/* `flex-wrap`, unlike the single modal's otherwise identical footer:
-              this one carries a fourth item, the `n × sats = total` line, and
-              the balance chip is `whitespace-nowrap` so nothing here can shrink.
-              At 390px the four would overflow a modal that cannot scroll
-              sideways, putting the BOOST button off-screen. */}
-          <div className="flex flex-wrap justify-end items-center gap-3">
-            {!done && loadState === 'ready' && splits.length > 0 && (
-              <>
-                {total > 0 && (
-                  <span className="text-bolt text-sm font-mono">
-                    {splits.length} × {sats} = {total} sats
-                  </span>
-                )}
-                {/* `total`, never `sats`. The single modal's chip tests the
-                    number the user typed because that IS its spend; here the
-                    spend is that number times the track count, so a chip on
-                    `sats` would clear a boost the wallet goes on to refuse
-                    part-way through — after some artists are already paid. */}
-                {rail && <BoostModalBalance amountSats={total} wallet={wallet} />}
-                {sats < MIN_BOOST_SATS && (
-                  <span className="text-[11px] text-muted">min {MIN_BOOST_SATS} sats</span>
-                )}
-                <button
-                  onClick={go}
-                  disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || splits.length === 0 || msgTooLong}
-                  className="btn-bolt disabled:opacity-40"
-                >
-                  <BoltIcon />
-                  {running
-                    ? `${progress.length}/${splits.length}…`
-                    : `Boost ${splits.length} tracks`}
-                </button>
-              </>
-            )}
+        <div className="p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
+          {/* Beside the button that it shuts, and always there, so a screen reader hears it when
+              it fills: <BoostModal>'s line. */}
+          <p role="status" data-songs-changed className={songsLine ? 'mb-3 text-xs text-bone' : 'sr-only'}>{songsLine}</p>
+          <div className="flex justify-between items-center gap-3">
+            <button onClick={onClose} className="btn-ghost">{done ? 'Close' : 'Cancel'}</button>
+            {/* `flex-wrap`, unlike the single modal's otherwise identical footer:
+                this one carries a fourth item, the `n × sats = total` line, and
+                the balance chip is `whitespace-nowrap` so nothing here can shrink.
+                At 390px the four would overflow a modal that cannot scroll
+                sideways, putting the BOOST button off-screen. */}
+            <div className="flex flex-wrap justify-end items-center gap-3">
+              {!done && loadState === 'ready' && splits.length > 0 && (
+                <>
+                  {total > 0 && (
+                    <span className="text-bolt text-sm font-mono">
+                      {splits.length} × {sats} = {total} sats
+                    </span>
+                  )}
+                  {/* `total`, never `sats`. The single modal's chip tests the
+                      number the user typed because that IS its spend; here the
+                      spend is that number times the track count, so a chip on
+                      `sats` would clear a boost the wallet goes on to refuse
+                      part-way through — after some artists are already paid. */}
+                  {rail && <BoostModalBalance amountSats={total} wallet={wallet} />}
+                  {sats < MIN_BOOST_SATS && (
+                    <span className="text-[11px] text-muted">min {MIN_BOOST_SATS} sats</span>
+                  )}
+                  <button
+                    onClick={go}
+                    disabled={!sendArm.armed || rereading || running || !rail || sats < MIN_BOOST_SATS || splits.length === 0 || msgTooLong}
+                    className="btn-bolt disabled:opacity-40"
+                  >
+                    <BoltIcon />
+                    {running
+                      ? `${progress.length}/${splits.length}…`
+                      : `Boost ${splits.length} tracks`}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
     </ModalShell>

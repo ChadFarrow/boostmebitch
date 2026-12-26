@@ -21,6 +21,7 @@ import { usePlayHistory } from './player/use-play-history';
 import { useNowPlaying } from './player/use-now-playing';
 import { useColdStart } from './player/use-cold-start';
 import { useShowSpeed } from './player/use-show-speed';
+import { useLateFix } from './player/use-late-fix';
 import { useMusicHold } from './player/use-music-hold';
 import { usePlayerHotkeys } from './player/use-player-hotkeys';
 import { useSilentVideo } from './player/use-silent-video';
@@ -2252,7 +2253,7 @@ export function Player() {
   // so it isn't fetched twice. No-ops on an empty url (music/live/no tag). Above
   // the early return (and the lock-screen metadata effect below, which reads the
   // active chapter's art) for hook order.
-  const { chapters, allChapters, loading: chaptersLoading } = useChapters(chapterUrlFor(current));
+  const { chapters, allChapters, loading: chaptersLoading } = useChapters(chapterUrlFor(current), useApp((s) => s.lateFixLook));
 
   // Single transcript fetch for the whole player — passed down to
   // <FullscreenPlayer>. Mirrors the chapters fetch (no-ops when there's no
@@ -2298,6 +2299,9 @@ export function Player() {
     });
     return () => { cancelled = true; };
   }, [valueUnread, valueGuid, valueFeedGuid, valueFeedId, valueMedium]);
+
+  // Its song windows can be corrected while it plays (docs/feeds.md, "A late correction").
+  useLateFix();
 
   const liveBlockImage = useLiveBlockImage(current?.episode.guid);
 
