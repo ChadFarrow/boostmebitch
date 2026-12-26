@@ -49,7 +49,7 @@ import { createBoundedCache } from '@/lib/bounded-cache';
 // resolveSenderName lives in lib/brand.ts, NOT in the boost modal that owns the
 // "From" field — importing it from `components/` here would invert the v4v
 // swap-out boundary and pull a 'use client' React module into the engine.
-import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, needsKeysend, payableValue, settleMayHavePaid, splitAtPosition, showStorageKey, randomId, streamAction } from '@/lib/util';
+import { boostagramFeedUrl, boostFeedId, getErrorMessage, hasValueRecipients, needsKeysend, payableValue, settleMayHavePaid, splitAtPosition, splitsOfAnswer, showStorageKey, randomId, streamAction, knownWindows, windowsKey } from '@/lib/util';
 import { BRAND, resolveSenderName } from '@/lib/brand';
 import { isLiveStreamId } from '@/lib/nostr/live-streams';
 import { canSignUnattended } from '@/lib/nostr/signer';
@@ -115,6 +115,10 @@ interface StreamContext {
    * whose payment target changes track by track.
    */
   splits: Map<string, ValueTimeSplit>;
+  /** `windowsKey` of the windows the page held when this context opened. Absent on a live item. */
+  windows?: string;
+  /** The context that took over when the podcaster corrected the windows (`correct`). */
+  correctedTo?: StreamContext;
   /**
    * Who the sats of an EARLIER context belong to, per bucket, as its record on the disk
    * names them. Apart from `splits`, because it says nothing about now: it must not take a
@@ -219,6 +223,10 @@ type LiveEventIds = NonNullable<LiveTarget['event']>;
  * get `-fnvHash(guid)` ids, and fnvHash is 31-bit, so two episodes from
  * different feeds can collide. A collision here doesn't render wrong — it pays
  * ANOTHER SHOW'S ARTISTS. One extra field on a money path.
+ *
+ * And on the WINDOWS (`windowsKey`): a podcaster corrects them after the episode is
+ * out, and the songs of before the correction must not come back out of here
+ * (docs/feeds.md, "A late correction").
  */
 /**
  * BOUNDED, because a music playlist makes every TRACK an episode.
@@ -250,7 +258,7 @@ const splitCache = createBoundedCache<Map<string, ValueTimeSplit> | null>({
 });
 
 function splitCacheKey(episode: Episode): string {
-  return `${episode.feedId}:${episode.id}`;
+  return `${episode.feedId}:${episode.id}:${windowsKey(episode.valueTimeSplits)}`;
 }
 
 /**
@@ -263,8 +271,11 @@ function splitCacheKey(episode: Episode): string {
  * window's sats have already been accrued from the listener. That is also the
  * spec-correct default: a valueTimeSplit *redirects* part of the show's value
  * for a window, so anything that can't be redirected is still the show's.
+ *
+ * `corrected` is the answer when the feed has OTHER windows now than the page. It is
+ * not cached: the address and the cache key name the page's own.
  */
-async function loadSplits(episode: Episode): Promise<{ map: Map<string, ValueTimeSplit>; state: SplitLoadState }> {
+async function loadSplits(episode: Episode): Promise<{ map: Map<string, ValueTimeSplit>; state: SplitLoadState; corrected?: ValueTimeSplit[] }> {
   const cacheKey = splitCacheKey(episode);
   // `undefined` (absent or aged out) and a stored `null` ("asked, nothing
   // usable") stay distinguishable — that distinction is what stops a show
@@ -280,7 +291,8 @@ async function loadSplits(episode: Episode): Promise<{ map: Map<string, ValueTim
     // A DEADLINE, because the context retries only when no load is in flight
     // (`splitRetryDue`): one fetch that never settles would otherwise end every
     // retry for the life of the context — finding 8 again, from the other side.
-    const res = await fetch(`/api/value-splits?feedId=${episode.feedId}&episodeId=${episode.id}`, {
+    const asked = windowsKey(episode.valueTimeSplits);
+    const res = await fetch(`/api/value-splits?feedId=${episode.feedId}&episodeId=${episode.id}&w=${asked}`, {
       signal: AbortSignal.timeout(SPLITS_FETCH_TIMEOUT_MS),
     });
     // A 429 or 500 still carries a JSON `{ error }` body, which parsed to "no
@@ -294,14 +306,14 @@ async function loadSplits(episode: Episode): Promise<{ map: Map<string, ValueTim
       return { map: new Map(), state: 'none' };
     }
     const data = await res.json();
-    const splits = (data.splits as ValueTimeSplit[]) ?? [];
-    const map = new Map<string, ValueTimeSplit>();
-    for (const s of splits) {
-      if (hasValueRecipients(s.value)) map.set(trackBucket(s), s);
-    }
+    const splits = splitsOfAnswer(data, episode.valueTimeSplits) ?? [];
+    const map = songsIn(splits);
     // A window whose album feed did not answer has no payee YET. Not cached, or
     // that artist's windows stream to the show for the hour after the host is back.
     const complete = splits.every((s) => !s.remoteItem?.itemGuid || hasValueRecipients(s.value));
+    // `unproven`: the show's host did not answer. The payees are used, and asked for again.
+    if (data.unproven) return { map, state: 'incomplete' };
+    if (windowsKey(splits) !== asked) return { map, state: complete ? 'ok' : 'incomplete', corrected: splits };
     if (complete) splitCache.set(cacheKey, map.size ? map : null, Date.now());
     return { map, state: complete ? 'ok' : 'incomplete' };
   } catch {
@@ -310,6 +322,11 @@ async function loadSplits(episode: Episode): Promise<{ map: Map<string, ValueTim
     // (`startSplitLoad`).
     return { map: new Map(), state: 'failed' };
   }
+}
+
+/** The windows with a payee, by bucket. */
+function songsIn(windows: readonly ValueTimeSplit[]): Map<string, ValueTimeSplit> {
+  return new Map(windows.flatMap((w) => (hasValueRecipients(w.value) ? [[trackBucket(w), w] as const] : [])));
 }
 
 /** How long one `/api/value-splits` request may take. */
@@ -327,13 +344,15 @@ const SPLITS_FETCH_TIMEOUT_MS = 15_000;
  *
  * Bound to the context OBJECT, not its key: a context reopened for the same
  * item runs its own load and its own schedule, and an older load landing after
- * it must not reschedule the new one.
+ * it must not reschedule the new one. An answer with other windows than the page's is a
+ * correction, so it opens a context too (`correct`).
  */
-function startSplitLoad(c: StreamContext, retriesMade: number) {
-  c.splitsLoading = true;
-  void loadSplits(c.episode).then(({ map, state }) => {
-    c.splitsLoading = false;
-    if (ctx !== c) return;
+function startSplitLoad(asking: StreamContext, retriesMade: number) {
+  asking.splitsLoading = true;
+  void loadSplits(asking.episode).then(({ map, state, corrected }) => {
+    asking.splitsLoading = false;
+    if (ctx !== asking) return;
+    const c = corrected ? correct(asking, corrected) : asking;
     for (const [bucket, split] of map) {
       if (!c.splits.has(bucket)) c.splits.set(bucket, split);
     }
@@ -344,6 +363,39 @@ function startSplitLoad(c: StreamContext, retriesMade: number) {
     }
     notifyIfChanged();
   });
+}
+
+/**
+ * The podcaster CORRECTED the song windows while the item was in the player: `windows` are
+ * the feed's of now (docs/feeds.md, "A late correction").
+ *
+ * A NEW context with the same ledger, for the same reason `startSplitLoad` only merges: the
+ * songs of one context never change under it. The song of an old window that is in no window
+ * now never played, so it has no payee here, and what was counted for it is the show's, as
+ * for every window that redirects nothing (`targetFor`). A song that both lists have keeps
+ * its payee and its sats, whatever its times. Sats that waited on the disk keep the receivers
+ * saved with them (`owe`; docs/claude-reference/boost-invariants.md, 3).
+ */
+function correct(c: StreamContext, windows: readonly ValueTimeSplit[], of: Partial<StreamContext> = {}): StreamContext {
+  const songs = new Set(windows.map((w) => trackBucket(w)));
+  // One map for the receipts of both, so the summary at the end names every feed of the listen.
+  c.summarizedFeeds ??= new Map();
+  const next: StreamContext = {
+    ...c, ...of,
+    splits: songsIn(knownWindows(windows, [...c.splits.values()]).map((w, i) => (hasValueRecipients(windows[i].value) ? windows[i] : w))),
+    owedTo: new Map([...c.owedTo ?? []].filter(([bucket]) => songs.has(bucket))),
+    splitRetry: null,
+    splitsLoading: false,
+  };
+  c.correctedTo = next;
+  ctx = next;
+  if (ledger) persist(next, ledger);
+  return next;
+}
+
+/** `c`, or the context that a correction put in its place while a payment stood in line. */
+function newest(c: StreamContext): StreamContext {
+  return c.correctedTo ? newest(c.correctedTo) : c;
 }
 
 /**
@@ -1258,7 +1310,8 @@ interface SettleRun {
  * it always did. So an item that is left behind gets one try, at the next press, and a wallet
  * that is topped up in the evening does not pay a day of listening at once.
  */
-function refund(c: StreamContext, run: SettleRun, tried = true) {
+function refund(from: StreamContext, run: SettleRun, tried = true) {
+  const c = newest(from);
   const { bucket, sats, anonMsat } = run;
   if (ctx?.key === c.key && owned && ledger) {
     const split = splitOf(c, bucket);
@@ -1580,7 +1633,7 @@ function maybeSettle(c: StreamContext, l: StreamLedger, force: boolean, atEnd = 
   for (const { bucket, sats, anonMsat } of runs) {
     pendingSettles++;
     chain = chain
-      .then(() => runSettle(c, { bucket, sats, anonMsat, atPositionSec, windowStartMs, heardMs, atEnd }))
+      .then(() => runSettle(newest(c), { bucket, sats, anonMsat, atPositionSec, windowStartMs, heardMs, atEnd }))
       .finally(() => {
         pendingSettles--;
         notifyIfChanged();
@@ -1798,7 +1851,9 @@ function tick() {
       && hasValueRecipients(value);
     if (rate > 0 && !hasValueRecipients(value)) unread = key;
     if (eligible) {
+      const windows = cur.episode.liveStatus ? undefined : windowsKey(cur.episode.valueTimeSplits);
       next = {
+        windows,
         key,
         episode: cur.episode,
         podcast: cur.podcast,
@@ -1820,6 +1875,11 @@ function tick() {
   // Rate, unit and amount can all change mid-listen; keep the context's copies
   // live so the meter and the accrual agree.
   if (ctx && next) {
+    if (ctx.windows !== undefined && next.windows !== undefined && ctx.windows !== next.windows) {
+      const { episode, windows, splits } = next;
+      const c = correct(ctx, splits.size ? [...splits.values()] : episode.valueTimeSplits ?? [], { episode, windows });
+      if (episode.valueTimeSplits?.length) startSplitLoad(c, 0);
+    }
     ctx.ratePerMin = next.ratePerMin;
     ctx.mode = next.mode;
     ctx.amountPerTrack = next.amountPerTrack;

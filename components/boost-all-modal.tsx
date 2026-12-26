@@ -11,8 +11,9 @@ import { storage } from '@/lib/storage';
 import { activeNostr } from '@/lib/nostr/signer';
 import { useSharePicker } from './boost-modal/use-share-picker';
 import { useWalletFirst } from './boost-modal/use-wallet-first';
+import { newestWindows, useAsPlaying } from '@/lib/late-fix';
 import { loadValueSplits } from '@/lib/podcast-meta';
-import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord } from '@/lib/util';
+import { boostAllLines, boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostFeedId, boostOutcome, boostOutcomeSats, getErrorMessage, railAfterWalletChange, hasValueRecipients, payableValue, playlistBoostContext, redirectLegs, storedBoostLegs, randomId, targetWord, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
 import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
@@ -188,14 +189,25 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
   // identity and finding the previous one's real name) is what this fixes.
   }, [identity?.npub, identity?.profile?.display_name, identity?.profile?.name]);
 
-  // Fetch resolved value splits for this episode.
+  // Fetch resolved value splits for this episode. Its windows can have been corrected since
+  // the page read them, an hour ago perhaps, so the feed is asked for them first
+  // (docs/feeds.md, "A late correction"). `late` is a correction that the player finds while
+  // this sheet is open: the list loads again, but never under a payment.
+  const late = windowsKey(useAsPlaying(episode).valueTimeSplits);
+  const startedRef = useRef(false);
+  startedRef.current = running || done;
+  const itemRef = useRef({ episode, podcast });
+  itemRef.current = { episode, podcast };
   useEffect(() => {
+    if (startedRef.current) return;
     // `cancelled`, like the two sibling readers of this endpoint: closing the
     // modal mid-flight, or switching episodes with it open, otherwise writes a
     // stale answer into whatever is mounted now.
     let cancelled = false;
     setLoadState('loading');
-    loadValueSplits(episode.feedId, episode.id)
+    const item = itemRef.current;
+    newestWindows(item.episode, item.podcast)
+      .then((valueTimeSplits) => loadValueSplits({ feedId: item.episode.feedId, id: item.episode.id, valueTimeSplits }))
       .then((list) => {
         if (cancelled) return;
         const all: ValueTimeSplit[] = list ?? [];
@@ -206,7 +218,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       })
       .catch(() => { if (!cancelled) setLoadState('error'); });
     return () => { cancelled = true; };
-  }, [episode.feedId, episode.id]);
+  }, [episode.feedId, episode.id, late]);
 
   // One lookup per row rather than a `find` inside the map: `progress` grows
   // by one entry per settled leg during a boost-all, and the list re-renders on

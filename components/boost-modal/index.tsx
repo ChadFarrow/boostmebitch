@@ -1,6 +1,6 @@
 'use client';
 import { useWalletChange } from '@/lib/use-wallet-change';
-import { usePayArm } from '@/lib/use-pay-arm';
+import { PAY_ARM_MS, usePayArm } from '@/lib/use-pay-arm';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ModalShell } from '../modal-shell';
 import type { Episode, Podcast, Boostagram, StoredBoost, ValueBlock, ValueRecipient, ValueTimeSplit } from '@/lib/types';
@@ -256,13 +256,6 @@ export function BoostModal(props: Props) {
   // the owner's choice for a boost nobody has set (dd98f78), so a default is
   // opt-in and this surface's own — never boost-all's per-track number.
   const [sats, setSats] = useState(() => readAmountDefault('boost') ?? 0);
-  // SEND is disarmed for PAY_ARM_MS after the sheet first paints. With a
-  // saved default and a wallet, SEND is live the moment the sheet opens, and on
-  // a phone it can sit exactly where the BOOST that opened it was (a track
-  // row's, the fullscreen player's): the next tap of the same finger paid
-  // (Chad, iPhone, 2026-12-16). Checked twice — `disabled` on the button and
-  // `allows(event)` in `go()` — see lib/use-pay-arm.ts.
-  const sendArm = usePayArm();
   // A boostagram typed and not sent comes back when the sheet opens again for
   // the same item, signed in as the same account (./draft.ts; HIG check,
   // finding 3). Read once, at mount, from the PROPS: the item the sheet was
@@ -541,7 +534,7 @@ export function BoostModal(props: Props) {
   // useActiveSplit. Null on every other path, so an ordinary boost's wire bytes
   // and UI are unchanged. Ignored while a live block is on air: a live item has
   // no timeline, and the detail view passes a real position for one.
-  const active = useActiveSplit(episode, positionSec);
+  const active = useActiveSplit(episode, positionSec, running || paymentDone);
   const redirect = !liveSplit && active.state === 'ready' ? active.split : null;
 
   // The track this boost pays, from either source. A live block redirects
@@ -624,6 +617,15 @@ export function BoostModal(props: Props) {
   // target is not, so a tap landing here would pay the show while the modal was
   // a moment away from promising the artist.
   const resolvingSplit = !liveSplit && active.state === 'loading';
+  // SEND is disarmed for PAY_ARM_MS after the sheet first paints. With a
+  // saved default and a wallet, SEND is live the moment the sheet opens, and on
+  // a phone it can sit exactly where the BOOST that opened it was (a track
+  // row's, the fullscreen player's): the next tap of the same finger paid
+  // (Chad, iPhone, 2026-12-16). Checked twice — `disabled` on the button and
+  // `allows(event)` in `go()` — see lib/use-pay-arm.ts. The time counts from
+  // when the payee is KNOWN: a late correction can change them under a finger
+  // that is on its way to SEND (`useActiveSplit`).
+  const sendArm = usePayArm(PAY_ARM_MS, !resolvingSplit);
 
   // WHO this boost pays, for the header — display only, from the same
   // `trackSplit`, `primaryLeg` and `hostLeg` the legs go out with (./boost-target).

@@ -191,6 +191,10 @@ interface AppState {
    */
   refreshCurrentAlternates: (guid: string, alts: AlternateEnclosure[] | undefined) => void;
   refreshCurrentValue: (guid: string, value: ValueBlock | null | undefined, vts: ValueTimeSplit[] | undefined) => void;
+  /** The playing item's chapters file has this address now (`lib/late-fix.ts`). */
+  refreshCurrentChapters: (guid: string, chaptersUrl: string) => void;
+  /** Counts the looks for a late correction of the item in the player, for `useChapters`. */
+  lateFixLook: number;
   /** `complete` is false while the list has rows still to load — a playlist
    *  page with a next page. REPEAT wraps only a complete list: wrapping a
    *  prefix would restart the playlist at track 50 of 300. */
@@ -1461,6 +1465,12 @@ export const useApp = create<AppState>((set, get) => ({
       if (vts !== undefined && ep.valueTimeSplits !== vts) { ep.valueTimeSplits = vts; changed = true; }
       return changed ? { current: { ...s.current, episode: ep } } : {};
     }),
+  refreshCurrentChapters: (guid, chaptersUrl) =>
+    set((s) => {
+      if (!s.current || !guid || s.current.episode.guid !== guid || s.current.episode.chaptersUrl === chaptersUrl) return {};
+      return { current: { ...s.current, episode: { ...s.current.episode, chaptersUrl } } };
+    }),
+  lateFixLook: 0,
   refreshCurrentAlternates: (guid, read) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
