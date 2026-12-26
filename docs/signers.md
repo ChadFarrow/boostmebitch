@@ -1342,6 +1342,9 @@ dead one the 10 s probe runs while the sats move. That is safe only because no
 payment rail touches the signer: `lib/v4v/boost.ts` imports nothing from
 `lib/nostr`, so the rebuild's `closeStaleBunkerTransport` cannot reach a leg.
 **Keep it that way** — a rail that signs would put a payment under the close.
+One answer does reach the wallet: a session that the check PROVES dead ends at once,
+and `abandonRestoredSession` disconnects its wallet. A leg that had not started is not
+sent, and one that waits for its answer reads "unconfirmed", which no RETRY pays again.
 
 | `checkSignerLink` answers | When | The boost does |
 | --- | --- | --- |

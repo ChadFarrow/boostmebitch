@@ -776,7 +776,10 @@ export type SignerCheck =
  * link it has finished before the wallet has, and on a dead one the 10 s probe
  * runs while the sats move instead of after. No payment rail touches the
  * signer (lib/v4v/boost.ts imports nothing from lib/nostr), so the rebuild's
- * `closeStaleBunkerTransport` cannot take a payment down with it.
+ * `closeStaleBunkerTransport` cannot take a payment down with it. A session PROVEN
+ * dead by the check is the one exception: `abandonRestoredSession` disconnects its
+ * wallet, so a leg that had not started is not sent, and one that waits for its
+ * answer reads "unconfirmed", which no RETRY pays again.
  *
  * `ok` FOR EVERYTHING THAT IS NOT A BUNKER. An extension, Amber over NIP-55
  * and a local key sign in-process or by intent; there is no link to probe, and
