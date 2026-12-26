@@ -185,7 +185,8 @@ const desktop = () => send('Emulation.setDeviceMetricsOverride', { width: 1280, 
 async function open(path, seed = {}, signedIn = false, mode = 'public') {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear();
+  // `sessionStorage` too: an earlier part can have left the app's Podcast Index breaker open.
+  await js(`(() => { localStorage.clear(); sessionStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     ${signedIn ? `
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
@@ -392,11 +393,12 @@ for (const [name, seed, path, hold] of [
   await wait(1500);
   t.equal(`the setting changes during the load, ${name}: Private at first`, await js(`localStorage.getItem(${JSON.stringify(`bmb:fav_privacy:${npub}`)})`), 'private');
   t.ok(`...${name}: then it is public`, await until(`localStorage.getItem(${JSON.stringify(`bmb:fav_privacy:${npub}`)}) === 'public'`, 20000));
+  t.equal(`...${name}: and nothing went out before that`, lists().length, n);
   decryptHoldMs = 0;
   if (!hold) { await js(`window.next.router.push('/playlists')`); await rowsReady('E2E in PI'); }
   await wait(4500 + hold);
   guidHoldMs = 0;
-  t.equal(`...${name}: nothing is published`, lists().length, n);
+  t.equal(`...${name}: nor after it`, lists().slice(n).map((l) => [guids(l), l.content.length > 0]), []);
   t.ok(`...${name}: it is still on this device`, hold
     ? !!((await stored(`bmb:favorites:${npub}`)) ?? {})[REAL_GUID]
     : await waiting());
