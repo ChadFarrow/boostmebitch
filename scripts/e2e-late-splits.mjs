@@ -861,11 +861,7 @@ await Promise.all(Array.from({ length: Math.max(1, SIDE) }, async () => {
   }
 }));
 const all = checker();
-// React #418 (the server's HTML was not what the page drew, so it draws again) comes in about one
-// page of 30 here, on the build before this work too. It is said, and it is no failure of this test.
-const redrawn = pageErrors.filter((e) => /#418\b/.test(e));
-if (redrawn.length) console.log(`  note ${redrawn.length} page(s) with React #418`);
-all.equal('no other exception in the page', pageErrors.filter((e) => !redrawn.includes(e)), []);
+all.equal('no exception in the page', pageErrors, []);
 fails += all.fails;
 console.log(fails ? `\n${fails} late-splits check(s) FAILED.` : '\nAll late-splits checks passed.');
 await exit(fails ? 1 : 0);
