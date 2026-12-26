@@ -161,6 +161,7 @@ export function useSignOut(): [(opts?: SignOutOptions) => Promise<void>, ReactNo
     // and its ⏮/⏭ stay until the page goes, as they did before it was stored;
     // `forgetPlayList` also keeps that shuffle off disk if it changes later.
     forgetPlayList();
+    if (identity) useApp.getState().forgetSyncedItem(identity.npub);
     // Same reason as the identity-switch path: useFollows resets this when
     // identity goes null, but not until a FollowButton's effect runs.
     resetFollows();

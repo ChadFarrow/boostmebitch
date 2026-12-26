@@ -17,9 +17,24 @@ interface Args {
   /** The item whose source the element holds. While the next one's is on its way (a
    *  download being read, a list that just moved on) its clock is not `current`'s place. */
   sourced: RefObject<{ key: string } | null>;
+  /** Told of each write, after it. */
+  onPlace: (p: Place) => void;
 }
 
 type Item = { episode: Episode; podcast: Podcast };
+
+/** One write, as `useResumePosition` saw it. */
+export interface Place {
+  item: Item;
+  t: number;
+  /** The media element's own, NaN when it has none. */
+  duration: number;
+  ended: boolean;
+  /** It was playing: not a scrub while paused, and not a page that hides beside silence. */
+  listening: boolean;
+  /** A pause, or the page hides: the page may not run again. */
+  stopped: boolean;
+}
 
 /**
  * Writes where the listener is in the current episode, so the next `play()` of
@@ -50,7 +65,7 @@ type Item = { episode: Episode; podcast: Podcast };
  * the page does is that pause, with a store that stopped minutes ago. Only ahead: an
  * element that loads again, or lost its buffer, reads less than the place.
  */
-export function useResumePosition({ audio, video, isVideoRef, sourced }: Args): void {
+export function useResumePosition({ audio, video, isVideoRef, sourced, onPlace }: Args): void {
   useEffect(() => {
     const media = () => (isVideoRef.current ? video.current : audio.current);
     let lastWritten = NaN;
@@ -59,12 +74,13 @@ export function useResumePosition({ audio, video, isVideoRef, sourced }: Args): 
     // when no duration was ever known to put `t` in the finished tail.
     // A clip in play holds the place: playing a clip never moves where the listener
     // was in the episode (docs/feeds.md, "Clips").
-    const write = (item: Item, t: number, clip: ClipPlay | null = useApp.getState().clip) => {
+    const write = (item: Item, t: number, { listening, stopped = false }: Partial<Place>, clip: ClipPlay | null = useApp.getState().clip) => {
       if (clipHolds(clip, item.episode)) return;
       const el = media();
       if (el?.ended) forgetPosition(item.episode, item.podcast);
       else recordPosition(item.episode, item.podcast, t, el?.duration);
       lastWritten = t;
+      onPlace({ item, t, duration: el?.duration ?? NaN, ended: !!el?.ended, listening: !!listening, stopped });
     };
 
     /** The element's clock when it plays THIS item, else NaN. */
@@ -73,19 +89,19 @@ export function useResumePosition({ audio, video, isVideoRef, sourced }: Args): 
 
     const unsubscribe = useApp.subscribe((s, prev) => {
       if (s.current?.episode.id !== prev.current?.episode.id) {
-        if (prev.current) write(prev.current, newest(prev.current, prev.positionSec), prev.clip);
+        if (prev.current) write(prev.current, newest(prev.current, prev.positionSec), { listening: prev.isPlaying }, prev.clip);
         // The new episode's start IS its saved point; nothing to write yet.
         lastWritten = s.positionSec;
         return;
       }
       if (!s.current) return;
       if (prev.isPlaying && !s.isPlaying) {
-        write(s.current, newest(s.current, s.positionSec));
+        write(s.current, newest(s.current, s.positionSec), { listening: true, stopped: true });
         return;
       }
       if (s.positionSec !== prev.positionSec
         && !(Math.abs(s.positionSec - lastWritten) < WRITE_EVERY_SEC)) {
-        write(s.current, s.positionSec);
+        write(s.current, s.positionSec, { listening: s.isPlaying });
       }
     });
 
@@ -96,7 +112,7 @@ export function useResumePosition({ audio, video, isVideoRef, sourced }: Args): 
       const s = useApp.getState();
       if (!s.current || sourced.current?.key !== epKey(s.current.episode)) return;
       const t = clockOf(s.current);
-      write(s.current, t > 0 ? t : s.positionSec);
+      write(s.current, t > 0 ? t : s.positionSec, { listening: s.isPlaying, stopped: true });
     };
     // The element's own pause, because the store may hear of it 1.5 s later
     // (`useOutsidePause`) and a phone puts the page to sleep once the sound stops. An end
@@ -105,7 +121,7 @@ export function useResumePosition({ audio, video, isVideoRef, sourced }: Args): 
       const el = e.target as HTMLMediaElement;
       const s = useApp.getState();
       if (el !== media() || el.ended || !s.current || !(clockOf(s.current) > 0)) return;
-      write(s.current, newest(s.current, s.positionSec));
+      write(s.current, newest(s.current, s.positionSec), { listening: s.isPlaying, stopped: true });
     };
     const onVisibility = () => { if (document.visibilityState === 'hidden') flushNow(); };
     window.addEventListener('pagehide', flushNow);
@@ -117,5 +133,5 @@ export function useResumePosition({ audio, video, isVideoRef, sourced }: Args): 
       document.removeEventListener('pause', onPause, true);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [audio, video, isVideoRef, sourced]);
+  }, [audio, video, isVideoRef, sourced, onPlace]);
 }
