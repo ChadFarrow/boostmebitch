@@ -356,7 +356,7 @@ async function world(section) {
       console.log('\nnotalpha: a build without the flag');
       const me = person();
       plant(me, { theme: 'light' }); plant(me, { railPref: 'spark', favPrivacy: 'private' }, { d: SHARED });
-      await phone.start(me, { extra: { [`bmb:settings_waiting:${me.npub}`]: JSON.stringify({ railPref: { at: now(), was: null } }), 'bmb:rail_pref': 'nwc' } });
+      await phone.start(me, { self: false, extra: { [`bmb:settings_waiting:${me.npub}`]: JSON.stringify({ railPref: { at: now(), was: null } }), 'bmb:rail_pref': 'nwc' } });
       reads = 0; await phone.open(); await phone.flip('theme'); await phone.flip('spam'); await phone.flip('new-badge'); await wait(8000);
       t.equal('no read and no note of alpha, and no window', [reads, notes().length, await phone.asks()], [0, 0, false]);
       const sw = `document.querySelector('[data-nostr-sync="settings"]')`;
