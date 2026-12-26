@@ -57,6 +57,17 @@ async function world(section) {
   const plant = (p, tags, at = now(), outer = [D, ['alt', 'PC 2.0 Up Next queue (private)'], ...(held(p) ? [['previous', held(p).id.slice(0, 8), ...(held(p).tags.find((x) => x[0] === 'previous')?.slice(1, 10) ?? [])]] : [])]) =>
     store(finalizeEvent({ kind: LIST, created_at: at, tags: outer, content: typeof tags === 'string' ? tags : nip44.v2.encrypt(JSON.stringify(tags), own(p)) }, p.sk));
 
+  /** One press of "+ Queue" in another app of `p`: an add note, sent to the relay as an app does.
+   *  `inner` and `content` for one that is wrong. */
+  async function note(p, k, { position, at = now(), to = `32334:${p.pk}:boostmebitch`, inner, content } = {}) {
+    const tags = inner ?? [['action', 'add'], ['a', to], entry(k), ...(position ? [['position', position]] : []), ['client', 'E2E Radio']];
+    const e = finalizeEvent({ kind: 8334, created_at: at, tags: [['alt', 'PC 2.0 Up Next queue note (private)'], ['expiration', String(at + 2_592_000)]], content: content ?? nip44.v2.encrypt(JSON.stringify(tags), own(p)) }, p.sk);
+    const ws = new WebSocket(RELAY);
+    await new Promise((ok, no) => { ws.onopen = () => ws.send(JSON.stringify(['EVENT', e])); ws.onmessage = ok; ws.onerror = no; });
+    ws.close();
+    return e;
+  }
+
   async function device(name, width) {
     const state = { feedDown: false, unknown: new Set(), asked: {} };
     const answer = (path, q) => {
@@ -301,6 +312,67 @@ async function world(section) {
       t.equal('...and plays on with no new start', [await phone.js(`!${AU}.paused && /k=3/.test(${AU}.currentSrc)`), await phone.js('window.__played')], [true, played]);
       await wait(8000);
       t.equal('two devices that play do not answer each other', arrived.length, 1);
+    },
+    async notes() {
+      console.log('\nnotes: "+ Queue" in another app of the same person (kind 8334)');
+      const me = await pair([1, 2, 3]);
+      await phone.press(`(${phone.button('Play Sync item 1')} ?? ${phone.button('Resume Sync item 1')})`);
+      await phone.until(`(() => { const a = ${AU}; return !!a && !a.paused && a.currentTime > 0.3; })()`, 15000);
+      const played = await phone.js('window.__played'); await wait(5000); arrived = []; phone.s.calls.length = 0; mac.s.calls.length = 0;
+      await note(me, 7);
+      t.ok('it goes to the bottom, on both devices', await shows(phone, [1, 2, 3, 7], 20000) && await shows(mac, [1, 2, 3, 7], 20000), `${await phone.said()} ${await mac.said()}`);
+      await wait(6000);
+      const asked = [...phone.s.calls, ...mac.s.calls];
+      t.ok('one device takes it: one list, and four requests in all (six when both opened it)', arrived.length === 1 && asked.length <= 6, `${arrived.length} ${asked}`);
+      t.equal('the entry names the app, and nothing of it stands outside', [tagsOf(me).filter((x) => x[0] === 'i').at(-1), tagsOf(me).filter((x) => x[0] === 'taken').length, held(me).tags.some((x) => x[0] === 'taken' || x[0] === 'i')], [[...entry(7), 'E2E Radio'], 1, false]);
+      t.ok('the row loads from its feed, and says where it comes from', await phone.until(`/Sync item 7[\\s\\S]*Added from E2E Radio/.test(document.body.innerText)`, 15000), await phone.js('document.body.innerText'));
+      await phone.shot('queue-note'); await mac.shot('queue-note');
+      await note(me, 8, { position: 'next' });
+      t.ok('"next" goes right behind what plays', await shows(phone, [1, 8, 2, 3, 7], 20000) && await shows(mac, [1, 8, 2, 3, 7], 20000), `${await phone.said()} ${await mac.said()}`);
+      await note(me, 3, { position: 'next' });
+      t.ok('"next" for one that is there moves it', await shows(phone, [1, 3, 8, 2, 7], 20000), await phone.said());
+      t.equal('no note touched the sound', [await phone.js(`!${AU}.paused && /k=1/.test(${AU}.currentSrc)`), await phone.js('window.__played')], [true, played]);
+      await phone.del(8); await holds(me, [1, 3, 2, 7]); await wait(1000);
+      // Nothing for this queue in any of them.
+      arrived = []; phone.s.calls.length = 0; mac.s.calls.length = 0;
+      await note(me, 9, { to: `32334:${me.pk}:onlyboosts-radio` });
+      await note(me, 9, { inner: [['action', 'remove'], ['a', `32334:${me.pk}:boostmebitch`], entry(1)] });
+      await note(me, 9, { content: 'no text of ours' });
+      await note(me, 9, { at: now() - 31 * 86_400 });
+      await wait(9000);
+      t.equal('one for another queue, another word, a broken one, an old one: nothing changes', [await phone.queue(), arrived.length, await phone.sw(), await mac.sw()], [[1, 3, 2, 7], 0, 'bunker', 'bunker']);
+      t.ok('...and only the two that could open were opened, one time each', [phone, mac].every((d) => d.s.calls.length <= 3 && d.s.calls.every((c) => c === 'nip44_decrypt')), `${phone.s.calls} / ${mac.s.calls}`);
+      await phone.listen(); await wait(5000);
+      t.equal('after a reload no note is opened again, and what was deleted stays away', [phone.s.calls, await phone.queue()], [[], [1, 3, 2, 7]]);
+      await note(me, 8);
+      t.ok('a new press for it brings it back', await shows(phone, [1, 3, 2, 7, 8], 20000), await phone.said());
+    },
+    async notes2() {
+      console.log('\nnotes2: a note and a device with no network, a full queue, and a signer that asks each time');
+      const me = await pair([1, 2, 3]);
+      await phone.net(false); await phone.del(3); await wait(1500);
+      await note(me, 3); // pressed after that deletion
+      t.ok('the computer takes the note for one that is there', await till(() => tagsOf(me).some((x) => x[0] === 'taken'), 20000), await mac.said());
+      await phone.net(true); await phone.front();
+      t.ok('back: the press is later than the deletion, and stands', await shows(phone, [1, 2, 3], 25000), await phone.said());
+      t.ok('...on the list too', await till(async () => (await phone.log()) === 0, 40000) && same(list(me), [1, 2, 3]), await phone.said());
+
+      const you = await pair(seq(50));
+      await note(you, 60);
+      t.ok('a full queue: it waits, and the app says so', await phone.until(`/1 episode that you added in another app waits: your queue is full/.test(document.querySelector('[data-queue-no-room]')?.innerText ?? '')`, 20000), await phone.bar());
+      t.equal('...and nothing is pushed off', [(await phone.queue()).length, list(you).length], [50, 50]);
+      await phone.shot('queue-note-full'); await mac.shot('queue-note-full');
+      await phone.del(5);
+      t.ok('one deleted makes room', await till(async () => (await phone.queue()).at(-1) === 60 && (await phone.queue()).length === 50, 20000), await phone.said());
+      t.equal('...and the line is gone', await phone.js(`!!document.querySelector('[data-queue-no-room]')`), false);
+
+      const she = person(); plant(she, [1, 2].map(entry), now() - 100); await note(she, 4, { position: 'next' });
+      await phone.setup(she, { queue: rows(1, 2), extra: { [`bmb:queue_sync:${she.npub}`]: 'press', [`bmb:queue_log:${she.npub}`]: JSON.stringify({ log: [], turn: null, staleSince: null }) } });
+      await phone.listen(); await wait(4000);
+      t.equal('a signer that asks: nothing by itself', [phone.s.calls, await phone.queue()], [[], [1, 2]]);
+      await phone.press(`document.querySelector('[data-queue-sync-press]')`);
+      t.ok('one press gets the note too', await shows(phone, [1, 4, 2], 20000) && await holds(she, [1, 4, 2]), await phone.said());
+      t.equal('...with four requests', phone.s.calls, ['nip44_decrypt', 'nip44_decrypt', 'nip44_encrypt', 'sign_event']);
     },
     async no() {
       console.log('\nno: the signer says no, then does not answer');
@@ -599,7 +671,7 @@ async function world(section) {
 }
 
 // The long ones first: they wait for a minute that the format asks for.
-const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs', 'races', 'reed', 'top'];
+const ALL = ['lost', 'back', 'no', 'old', 'day', 'same', 'offline', 'accounts', 'here', 'guest', 'asks', 'silent', 'first', 'off', 'change', 'odd', 'sound', 'joined', 'tabs', 'races', 'reed', 'top', 'notes', 'notes2'];
 const fails = await runWorlds(SHOTS ? ['first', 'joined', 'silent', 'no', 'asks', 'off', 'here'] : ALL, world);
 print(fails ? `\n${fails} queue sync check(s) FAILED.` : '\nAll queue sync checks passed.');
 closeHost();
