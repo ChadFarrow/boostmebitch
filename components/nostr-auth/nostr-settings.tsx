@@ -9,10 +9,10 @@ import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTyp
 import { useNostrSend } from '@/lib/use-nostr-send';
 import { stopNowSyncTest, useListUnlock, useNostrSync, useNowSync } from '@/lib/use-nostr-sync';
 import { IS_ALPHA, SETTINGS_SITE } from '@/lib/beta';
-import { placeChosen } from '@/lib/nostr/site-settings-run';
+import { placeChosen, siteSigner } from '@/lib/nostr/site-settings-run';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
-import { DEVICE_ONLY, SiteSettingsHead, usePlaceElsewhere } from './site-settings';
+import { DEVICE_ONLY, SiteSettingsHead, SWITCH_ONLY, usePlaceElsewhere, useSiteState } from './site-settings';
 import { ScissorsIcon } from '../icons';
 import { SparkBackupSwitch } from '../spark-backup-switch';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
@@ -60,8 +60,9 @@ export function nostrSettingsSummary(identity: NostrIdentity): string {
   ].join(' · ');
 }
 
-/** The default, and whether the setting stays on this device. */
-const noteOf = (dflt: string, here?: boolean) => `Default: ${dflt}${here && DEVICE_ONLY ? ` · ${DEVICE_ONLY}` : ''}`;
+/** The default, and what stays on this device: the setting, or only its switch (`'switch'`). */
+type Here = boolean | 'switch';
+const noteOf = (dflt: string, here?: Here) => `Default: ${dflt}${here && DEVICE_ONLY ? ` · ${here === 'switch' ? SWITCH_ONLY : DEVICE_ONLY}` : ''}`;
 
 const VISIT_ONLY = ' This visit only: this browser did not keep it.';
 
@@ -76,7 +77,7 @@ function SwitchRow({ id, glyph, label, on, onChange, text, visitOnly, dflt, here
   visitOnly: boolean;
   dflt: string;
   /** It does not sync, on a site where others do. */
-  here?: boolean;
+  here?: Here;
   data?: Record<`data-${string}`, string>;
 }) {
   return (
@@ -97,8 +98,8 @@ function SwitchRow({ id, glyph, label, on, onChange, text, visitOnly, dflt, here
 }
 
 /** A row that opens the control which owns the setting. */
-function OpenRow({ id, glyph, glyphClass, label, value, warn, dflt, onClick }: {
-  id: string; glyph: ReactNode; glyphClass?: string; label: string; value: string | null; warn?: boolean; dflt: string; onClick: () => void;
+function OpenRow({ id, glyph, glyphClass, label, value, warn, dflt, here, onClick }: {
+  id: string; glyph: ReactNode; glyphClass?: string; label: string; value: string | null; warn?: boolean; dflt: string; here?: Here; onClick: () => void;
 }) {
   return (
     <MenuRowFrame
@@ -108,7 +109,7 @@ function OpenRow({ id, glyph, glyphClass, label, value, warn, dflt, onClick }: {
       label={label}
       value={value}
       valueWarn={warn}
-      note={`Default: ${dflt}`}
+      note={noteOf(dflt, here)}
       onClick={onClick}
       trailing={<RowChevron />}
     />
@@ -162,7 +163,7 @@ function MuteListRow({ identity }: { identity: NostrIdentity }) {
         : 'Off: a mute here works on this device only. Your list on Nostr stays as it is.'}
       visitOnly={visitOnly}
       dflt="on"
-      here
+      here="switch"
     />
   );
 }
@@ -191,13 +192,13 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
           : 'Off: they stay on this device. The copy on Nostr is not read or changed.'}
         visitOnly={visitOnly}
         dflt="on"
-        here
+        here="switch"
       />
       {!on && (
         <RemoveCopy
           id="settings"
           remove={() => removeSettingsFromNostr(identity)}
-          after={`Turning this on again sends one new copy. Another device with this switch on can send one too.${SETTINGS_SITE ? ' Your choice about your favorites stays on Nostr, because every version of the app uses it.' : ''}`}
+          after={`${SETTINGS_SITE && siteSigner(identity.npub) !== 'self' ? 'Turn this on again and press SYNC NOW to send a new copy.' : 'Turning this on again sends one new copy.'} Another device with this switch on can send one too.${SETTINGS_SITE ? ' Your choice about your favorites stays on Nostr, because every version of the app uses it.' : ''}`}
         />
       )}
     </>
@@ -249,7 +250,7 @@ function NowSyncRow({ identity }: { identity: NostrIdentity }) {
         data={{ 'data-now-sync': 'cannot' }}
         glyph="⏯"
         label={label}
-        value={`Not with Amber: it would open again and again while you listen.${elsewhere ? ' It is on on your other devices.' : ''}`}
+        value={`Not with Amber: it would open again and again while you listen.${elsewhere ? ' Your other devices have it on.' : ''}`}
         note="Default: off"
       />
     );
@@ -259,7 +260,7 @@ function NowSyncRow({ identity }: { identity: NostrIdentity }) {
     : said === 'asks' ? 'Still off: your signer asks you each time. This works only with a signer that answers by itself.'
       : said === 'no' ? 'Still off: your signer said no, did not answer, or cannot encrypt.'
         : state === 'stopped' ? 'Stopped: your signer no longer answers by itself. Turn this on to test it again.'
-          : elsewhere ? 'Off here, on on your other devices: this works only with a signer that answers by itself. Turn this on to test yours.' : null;
+          : elsewhere ? 'Off here. Your other devices have it on: this works only with a signer that answers by itself. Turn this on to test yours.' : null;
   const what = 'a private note says what you are listening to and where you are in it. Only you can read it, but others can see when you listen.';
   return (
     <>
@@ -296,7 +297,7 @@ function ReadingRow({ npub }: { npub: string }) {
         glyph="⚿"
         label={label}
         value="Not with Amber: your private favorites and mutes open when you press “load”."
-        note="Default: off for Amber"
+        note={noteOf('off for Amber', true)}
       />
     );
   }
@@ -328,11 +329,26 @@ function nwcBackupText(npub: string): string {
   return `${nwc} Opens the wallet.`;
 }
 
-export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
+interface ScreenProps {
   identity: NostrIdentity;
   onFavorites: () => void;
   onWallet: () => void;
-}) {
+}
+
+export function NostrSettingsScreen(props: ScreenProps) {
+  const { applied } = useSiteState();
+  return (
+    // The id stays "posting": the menu's screen and row were named so before.
+    <div data-menu-screen="posting">
+      <SiteSettingsHead identity={props.identity} />
+      {/* Another device changed a setting: every control reads its value again. Not the head,
+          which holds the button that a person just pressed. */}
+      <Controls key={applied} {...props} />
+    </div>
+  );
+}
+
+function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
   const { npub } = identity;
   const { shareNostr, setShareNostr, shareAs, setShareAs } = useSharePicker(identity);
   const sendTypes = NOSTR_SEND_TYPES.filter((x) => x.offered);
@@ -358,7 +374,8 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the App settings row says what to do instead.
-    const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub));
+    const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub))
+      || (!!SETTINGS_SITE && storage.siteSettings.get(npub).wait.length > 0 && siteSigner(npub) === 'self');
     setReset((r) => ({
       n: (r?.n ?? 0) + 1,
       said: `Done. ${SETTINGS_SITE ? 'What syncs changes on your other devices too.' : 'Nothing was sent.'}${waits ? ' Changes that waited on this device go out later: the next time you open the app, or with your next change.' : ''}${kept.includes(false) ? VISIT_ONLY : ''}`,
@@ -366,9 +383,7 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
   }
 
   return (
-    // The id stays "posting": the menu's screen and row were named so before.
-    <div data-menu-screen="posting">
-      <SiteSettingsHead identity={identity} />
+    <>
       <p className="text-[11px] text-muted">
         {SETTINGS_SITE
           ? 'Everything this app sends to Nostr in your name.'
@@ -426,7 +441,7 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
           {sparkAvailable() && (
             <SparkBackupSwitch key={`${npub}:${reset?.n ?? 0}`} identity={identity} place="menu" />
           )}
-          <OpenRow id="nwc-backup" glyph="⚡" glyphClass="text-bolt" label="NWC backup" value={nwcBackupText(npub)} dflt="off" onClick={onWallet} />
+          <OpenRow id="nwc-backup" glyph="⚡" glyphClass="text-bolt" label="NWC backup" value={nwcBackupText(npub)} dflt="off" here onClick={onWallet} />
         </Rows>
         {/* docs/nostr.md, "What this app signs, and who asked": no second press for these. */}
         <p className="text-[11px] text-muted mt-1.5" data-posting-by-itself>
@@ -462,6 +477,6 @@ export function NostrSettingsScreen({ identity, onFavorites, onWallet }: {
         </p>
         <p role="status" className="text-[11px] text-bone" data-nostr-reset-said>{reset?.said}</p>
       </div>
-    </div>
+    </>
   );
 }

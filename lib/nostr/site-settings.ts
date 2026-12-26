@@ -199,14 +199,16 @@ export type Here = Record<string, Value>;
  * The first meeting of this device with the note. `ask`: something that was CHOSEN here stands
  * against the note, so the person decides. A device where nothing was changed asks nothing.
  * A setting that only one side has is no conflict: it goes to the other side with either answer.
+ * `firm`: names that count as chosen here also at their default. A device that streams sats
+ * pays by the amount that stands there, so another one never comes in with no question.
  */
-export function meet(here: Here, note: Doc, find: Find): { ask: boolean; differs: Differs[] } {
+export function meet(here: Here, note: Doc, find: Find, firm: readonly string[] = []): { ask: boolean; differs: Differs[] } {
   const differs: Differs[] = []; let ask = false;
   for (const [name, v] of Object.entries(here)) {
     const f = find(name); const there = valueOf(note, name, find);
     if (!f || v === null || there === undefined || same(v, there)) continue;
     differs.push({ name, label: f.label, there: f.say(there), here: f.say(v) });
-    if (!same(v, f.dflt)) ask = true;
+    if (!same(v, f.dflt) || firm.includes(name)) ask = true;
   }
   return { ask, differs };
 }

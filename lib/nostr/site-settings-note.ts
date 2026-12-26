@@ -11,7 +11,7 @@
 
 import { escapeJsonForAmber } from './amber-safe-text';
 import { askSignerOnce } from './bunker';
-import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError } from './publish';
+import { assertPublished, encryptForOwner, signAndPublish, SignStoppedError, unlessStopped } from './publish';
 import { answeredOn, askQuietly, quietMs, signerIsThere, signerKind, signerReady, SignerQuietError, strikeOn, testQuietSigner } from './quiet-signer';
 import { readSettingsToReplace, SETTINGS_KIND, SITE_SETTINGS_D_TAG } from './settings-backup';
 import { decryptWithTimeout, requireNip44 } from './signer';
@@ -22,6 +22,16 @@ import { BRAND } from '../brand';
 import { storage } from '../storage';
 import type { NostrIdentity } from './auth';
 import type { Event } from 'nostr-tools';
+
+/** No signer to ask: a remote one that is not connected, an extension that is gone. */
+export class SignerGoneError extends SignStoppedError {}
+/** How long a press waits for one answer. A person may have to find the phone first, but an
+ *  extension that went away never answers, and the next look must not wait for it for ever. */
+const PRESS_MS = 120_000;
+const pressed = <T>(ask: Promise<T>): Promise<T> => {
+  const end = AbortSignal.timeout(PRESS_MS);
+  return unlessStopped(ask, end).catch((e: unknown) => { throw end.aborted ? new SignerQuietError(false) : e; });
+};
 
 const D_TAG = SITE_SETTINGS_D_TAG ?? '';
 const template = (content: string, created_at: number) => ({ kind: SETTINGS_KIND, created_at, tags: [['d', D_TAG]], content });
@@ -72,9 +82,9 @@ export async function siteStrike(identity: NostrIdentity, e: unknown): Promise<v
 
 /** Open a note: null for a text that this version cannot read. Throws when the signer did not. */
 export async function openSiteNote({ npub, pubkey }: NostrIdentity, event: Event, press: boolean): Promise<Doc | null> {
-  if (!(await signerReady())) throw new SignStoppedError();
+  if (!(await signerReady())) throw new SignerGoneError();
   const raw = press
-    ? await decryptWithTimeout(pubkey, event.content, 'user-initiated', { bunkerApproval: true, amberTrip: true })
+    ? await pressed(decryptWithTimeout(pubkey, event.content, 'user-initiated', { bunkerApproval: true, amberTrip: true }))
     : await askQuietly(() => decryptWithTimeout(pubkey, event.content, 'unattended'));
   if (!press) answered(npub);
   return readNote(raw);
@@ -85,19 +95,21 @@ export async function openSiteNote({ npub, pubkey }: NostrIdentity, event: Event
 export async function sendSiteNote(identity: NostrIdentity, doc: Doc, after: number, relays: string[], press: boolean): Promise<{ id: string; created_at: number }> {
   const { npub, pubkey } = identity;
   const mayStill = async () => { if (!siteOn(npub)) throw new SignStoppedError(); };
-  if (!(await signerReady())) throw new SignStoppedError();
+  if (!(await signerReady())) throw new SignerGoneError();
   await mayStill();
   // A name can hold a `?`, which cuts a request to Amber (lib/nostr/amber-safe-text.ts).
   const plain = escapeJsonForAmber(noteText(doc, SETTINGS_SITE!, BRAND.wireName));
   const seal = async () => { const sealed = await encryptForOwner(pubkey, requireNip44(), plain); return sealed; };
-  const content = press ? await seal() : await askQuietly(seal);
+  const content = press ? await pressed(seal()) : await askQuietly(seal);
   await mayStill();
   const event = template(content, Math.max(Math.floor(Date.now() / 1000), after + 1));
   const from = Date.now();
   let signed = false;
   const beforePublish = async () => { signed = true; await mayStill(); };
-  const go = (signal?: AbortSignal) => signAndPublish(event, relays, { owner: pubkey, signal, beforePublish });
-  const note = press ? await go() : await askSignerOnce(() => go(AbortSignal.timeout(quietMs()))).catch((e: unknown) => { throw signed ? e : new SignerQuietError(Date.now() - from > quietMs() * 2 + 5_000); });
+  const go = (ms: number) => signAndPublish(event, relays, { owner: pubkey, signal: AbortSignal.timeout(ms), beforePublish });
+  const note = await (press ? go(PRESS_MS) : askSignerOnce(() => go(quietMs()))).catch((e: unknown) => {
+    throw signed ? e : new SignerQuietError(!press && Date.now() - from > quietMs() * 2 + 5_000);
+  });
   const { event: out } = assertPublished(note, 'site settings');
   if (!press) answered(npub);
   return { id: out.id, created_at: out.created_at };

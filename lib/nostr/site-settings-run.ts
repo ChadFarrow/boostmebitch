@@ -24,13 +24,14 @@ import { streamingStatus } from '../v4v/streaming';
 import { applyTheme } from '../theme';
 import { createScheduledPublish } from './debounced-publish';
 import { nowSyncState, setNowSync } from './now-playing';
-import { SignStoppedError } from './publish';
+import { NoRelayAcceptedError, SignStoppedError } from './publish';
+import { signerReady } from './quiet-signer';
 import { supersedes } from './read-trust';
 import {
   begin, changed, fieldFinder, fieldsOf, freshRecord, join, meet, same, sentRecord, valueOf,
-  type Differs, type Doc, type Here, type Limits, type Value,
+  type Differs, type Doc, type Here, type Limits, type SiteRecord, type Value,
 } from './site-settings';
-import { keepSignerFact, openSiteNote, readSiteNote, sendSiteNote, siteOn, siteQuiet, siteSigner, siteSignerUntested, siteStrike, testSiteSigner } from './site-settings-note';
+import { keepSignerFact, openSiteNote, SignerGoneError, readSiteNote, sendSiteNote, siteOn, siteQuiet, siteSigner, siteSignerUntested, siteStrike, testSiteSigner } from './site-settings-note';
 import type { StreamName } from '../v4v/stream-ledger';
 import type { NostrIdentity } from './auth';
 
@@ -54,14 +55,17 @@ const FRONT_MS = 5_000;
 // --- what the screens show -------------------------------------------------------------------
 export interface SiteState {
   busy: boolean;
-  /** Why the last look did not end well, for the lines on "Nostr settings". */
-  trouble: 'relays' | 'signer' | 'newer' | null;
+  /** The first SYNC NOW tests the signer, which can ask some times in a row. */
+  testing: boolean;
+  /** Why the last look did not end well, for the lines on "Nostr settings". `relays`: one stayed
+   *  silent. `refused`: none took the note. `link`: no signer to ask. `signer`: it gave nothing. */
+  trouble: 'relays' | 'refused' | 'link' | 'signer' | 'newer' | null;
   /** The first meeting waits for the person. `open`: the window is on the screen. */
   question: { differs: Differs[]; open: boolean } | null;
   /** Counts what another device changed here: the settings screen draws again. */
   applied: number;
 }
-const IDLE: SiteState = { busy: false, trouble: null, question: null, applied: 0 };
+const IDLE: SiteState = { busy: false, testing: false, trouble: null, question: null, applied: 0 };
 let state = IDLE;
 const stateChanged = createObservable();
 export const subscribeSite = stateChanged.subscribe;
@@ -140,6 +144,10 @@ function write(name: string, v: Value, npub: string): void {
  * number, which is the one that is paid.
  */
 const STREAMING = new Set(['streamRate', 'streamAmount', 'streamUnit', 'streamName', 'rail']);
+/** The number and the unit that a device pays by. One that streams keeps its own, also a default,
+ *  until the person says so in the window of the first meeting. */
+const AMOUNTS = ['streamRate', 'streamAmount', 'streamUnit'];
+const firm = () => (storage.streaming.isOn() || storage.streaming.showsExplicitlyOn() > 0 ? AMOUNTS : []);
 const engineBusy = () => { const { active, stopped } = streamingStatus(); return active || stopped || useApp.getState().isPlaying; };
 /** On only with a signer that answers by itself, and not again after it stopped here. */
 const placeMayStart = (npub: string) => siteQuiet(npub) && nowSyncState(npub) === 'off';
@@ -188,7 +196,11 @@ function onWrite(key: string): void {
   const v = read(name, npub);
   if (last?.npub !== npub) return;
   const before = last.values.get(name) ?? null;
-  if (same(v, before)) return;
+  // The same value is no change, unless a later one from another device waits for the engine:
+  // then this press is the newest word.
+  const r = storage.siteSettings.get(npub);
+  const waiting = r.joined && STREAMING.has(name) ? valueOf(r.doc, name, find) : undefined;
+  if (same(v, before) && (waiting === undefined || same(waiting, v))) return;
   last.values.set(name, v);
   record(npub, name, v);
 }
@@ -237,8 +249,9 @@ async function look(npub: string, press: boolean, tries = 0): Promise<void> {
   try {
     await lookOnce(identity, press, tries);
   } catch (e) {
+    if (e instanceof SignerGoneError) return say({ trouble: 'link' });
     if (e instanceof SignStoppedError) return;
-    say({ trouble: 'signer' });
+    say({ trouble: e instanceof NoRelayAcceptedError ? 'refused' : 'signer' });
     if (!press) await siteStrike(identity, e);
     throw e;
   } finally {
@@ -252,7 +265,8 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
   if (!siteOn(npub)) return;
   // A relay that stayed silent is not "no settings": nothing starts and nothing goes out.
   if (!targets) {
-    if (tries < READ_AGAIN_MS.length) setTimeout(() => void inLine(() => look(npub, false, tries + 1)), READ_AGAIN_MS[tries]);
+    // Plain timers, here and after a send: nothing is lost with them, so a sign-out asks nothing.
+    if (tries < READ_AGAIN_MS.length && siteQuiet(npub)) setTimeout(() => void inLine(() => look(npub, false, tries + 1)), READ_AGAIN_MS[tries]);
     if (!event || !storage.siteSettings.get(npub).joined) return say({ trouble: 'relays' });
   }
   // The question about this same note is open, or was closed: not again before the next load.
@@ -270,16 +284,18 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
   let r = storage.siteSettings.get(npub);
   const now = Date.now();
   if (!r.joined) {
-    const here = holds(npub);
     const there = event?.content ? note : null;
+    const here = holds(npub, there);
     if (there) {
-      const { ask, differs } = meet(here, there, find);
+      const { ask, differs } = meet(here, there, find, firm());
       if (ask) {
         asked = { npub, note: there, copy: copy! };
         return say({ trouble: null, question: { differs, open: state.question?.open ?? true } });
       }
     }
-    r = { ...freshRecord(), joined: true, copy, synced: now, ...begin(here, there, false, now, find) };
+    r = met(copy, begin(here, there, false, now, find), now);
+    // Emptied by REMOVE FROM NOSTR: a device that is new here does not fill it again by itself either.
+    if (event && !event.content && refill !== npub) r = { ...r, wait: [] };
   } else if (event && !event.content) {
     // Emptied by REMOVE FROM NOSTR. It fills again with the next change, or when the switch
     // comes on, and not by itself because another device looked.
@@ -292,7 +308,7 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
   storage.siteSettings.set(npub, r);
   if (targets) refill = null;
   apply(npub);
-  if (targets) say({ trouble: null });
+  say({ trouble: !targets && r.wait.length ? 'relays' : null });
   if (r.wait.length && targets) await send(identity, targets, press, Math.max(event?.created_at ?? 0, r.copy?.created_at ?? 0));
 }
 
@@ -307,13 +323,19 @@ async function send(identity: NostrIdentity, targets: string[], press: boolean, 
   else if (siteQuiet(npub)) setTimeout(() => void inLine(() => look(npub, false)), CONFIRM_MS);
 }
 
-/** What this device brings to the first meeting. */
-function holds(npub: string): Here {
+/** The record after the first meeting. Synced only when nothing is left to send. */
+const met = (copy: SiteRecord['copy'], b: Pick<SiteRecord, 'doc' | 'wait'>, now: number): SiteRecord =>
+  ({ ...freshRecord(), joined: true, copy, synced: b.wait.length ? 0 : now, ...b });
+
+/** What this device brings to the first meeting with `there`. */
+function holds(npub: string, there: Doc | null): Here {
   const r = storage.siteSettings.get(npub);
   const here: Here = {};
   for (const name of names(r.doc)) {
     // Another account's settings stand here: only this account's own ones, and its changes.
-    const v = !r.foreign || FIELDS[name]?.account ? read(name, npub) : valueOf(r.doc, name, find);
+    // But what it streams by is asked about too: it is what the next minute costs, whoever chose it.
+    const own = !r.foreign || FIELDS[name]?.account || (there && firm().includes(name));
+    const v = own ? read(name, npub) : valueOf(r.doc, name, find);
     // Off because of the signer is no choice against "on".
     if (v === undefined || (name === 'place' && !v && !placeMayStart(npub))) continue;
     here[name] = v;
@@ -327,9 +349,19 @@ function holds(npub: string): Here {
 export async function syncNow(identity: NostrIdentity): Promise<void> {
   const { npub } = identity;
   say({ busy: true, trouble: null });
-  if (siteSignerUntested(npub)) await testSiteSigner(identity).catch(() => 'no');
-  await inLine(() => look(npub, !siteQuiet(npub)));
-  say({ busy: false });
+  try {
+    if (siteSignerUntested(npub)) {
+      if (!(await signerReady())) return say({ trouble: 'link' });
+      say({ testing: true });
+      const answer = await testSiteSigner(identity).catch(() => 'no');
+      say({ testing: false });
+      // It said no just now. Two requests more would only ask the same.
+      if (answer === 'no') return say({ trouble: 'signer' });
+    }
+    await inLine(() => look(npub, !siteQuiet(npub)));
+  } finally {
+    say({ busy: false, testing: false });
+  }
 }
 
 /** The switch "App settings" came on: read first, and send what waited. */
@@ -350,10 +382,12 @@ export function answerMeeting(use: 'there' | 'here' | null): void {
   say({ question: null });
   if (!q || !siteOn(q.npub) || storage.siteSettings.get(q.npub).joined) return;
   const now = Date.now();
-  const from = holds(q.npub);
-  storage.siteSettings.set(q.npub, { ...freshRecord(), joined: true, copy: q.copy, synced: now, ...begin(from, q.note, use === 'here', now, find) });
+  const r = met(q.copy, begin(holds(q.npub, q.note), q.note, use === 'here', now, find), now);
+  storage.siteSettings.set(q.npub, r);
   apply(q.npub);
-  soon(q.npub, 0);
+  // The answer is a press, so it may ask a signer that asks each time.
+  if (siteQuiet(q.npub)) soon(q.npub, 0);
+  else if (r.wait.length) void inLine(() => look(q.npub, true));
 }
 export const askAgain = () => say({ question: state.question && { ...state.question, open: true } });
 
@@ -379,7 +413,11 @@ export function startSiteSettings(): (() => void) | undefined {
   };
   const stopWrites = watchSettingWrites(onWrite);
   const unsubscribe = useApp.subscribe((s, prev) => {
-    if (s.identity?.npub !== prev.identity?.npub) signedIn(s.identity?.npub);
+    if (s.identity?.npub !== prev.identity?.npub) {
+      last = null;
+      // A sign-in tells the store first and the disk a line later, and all here reads the disk.
+      queueMicrotask(() => { const npub = useApp.getState().identity?.npub; if (npub === s.identity?.npub) signedIn(npub); });
+    }
     else if (prev.isPlaying && !s.isPlaying && s.identity) apply(s.identity.npub);
   });
   signedIn(useApp.getState().identity?.npub);
@@ -409,4 +447,4 @@ export function startSiteSettings(): (() => void) | undefined {
   };
 }
 
-export { siteOn, siteSigner };
+export { siteOn, siteSigner, siteSignerUntested };

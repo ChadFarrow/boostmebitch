@@ -134,6 +134,8 @@ console.log('\n6. The first meeting');
 const dfl = Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.dflt]));
 const note = { theme: ['dark', NOW - 50], zap: [900, NOW - 50], speed: [1.5, NOW - 50] };
 eq('a device where nothing was changed asks nothing', meet(dfl, note, find).ask, false);
+eq('...but one that streams is asked about another amount, also at its default', meet({ ...dfl, streamRate: 10 }, { streamRate: [500, 1] }, find, ['streamRate']), { ask: true, differs: [{ name: 'streamRate', label: 'Streaming, each minute', there: '500 sats', here: '10 sats' }] });
+eq('...and not about the same one', meet({ ...dfl, streamRate: 10 }, { streamRate: [10, 1] }, find, ['streamRate']).ask, false);
 eq('...takes the note, and sends nothing', begin(dfl, note, false, NOW, find), { doc: note, wait: [] });
 const phone = { ...dfl, theme: 'light', zap: 500, boost: 300 };
 eq('another value on both sides: ask, in words', meet(phone, note, find), {

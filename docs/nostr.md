@@ -2666,7 +2666,8 @@ account menu"). Two switches stop what the app sends AND reads by itself, each p
 
 **A third switch, "Spark wallet backup", stops the sends only** (`docs/wallets.md`, "The backup
 switch"): the sign-in still reads the backup, because it opens the wallet. The three switches are
-per account on one device, and the screen's first line says so.
+per account on one device, and the screen says so: in its first line, and on a site with its own settings
+note beside each switch ("this switch: this device only").
 
 "Open my private lists by themselves" on the same screen is `storage.listUnlock` (docs/signers.md),
 and "ask me again instead" under Keys & private lists is the same value.
@@ -2707,7 +2708,9 @@ place" alone is told by its switch (`placeChosen`), because it also stops by its
 
 **The first meeting.** A device with nothing changed takes the note with no question. Where a value that was CHOSEN
 here stands against another one there, one window asks: the other device's settings, or this one's. It lists every
-difference. Nothing is applied or sent before the answer; closed, it asks again at the next load, and CHOOSE on
+difference. **A device that streams sats, for all shows or for one, is also asked about another amount or unit when
+its own is the default** (`firm`): 10 sats a minute with the switch on is a choice about money, and the other
+number would be paid at the next press on play. Nothing is applied or sent before the answer; closed, it asks again at the next load, and CHOOSE on
 "Nostr settings" opens it. A setting that only one side has goes to the other with either answer. With no note yet,
 the device sends all it holds, so the next one has something to differ from.
 
@@ -2715,25 +2718,29 @@ the device sends all it holds, so the next one has something to differ from.
 and two more tries. A newer note that did come is taken, because each setting has its own time.
 
 **What arrives never acts.** No sound, and no speed under a playing item. The amounts of streaming, and the wallet that pays, wait
-while the streaming engine has an item (`engineBusy`): a change is that engine's sign to settle and to try a failed
+while the streaming engine of this tab has an item (`engineBusy`; another tab of the same browser is not seen, and the
+wallet and the name are read from the disk at each payment): a change is that engine's sign to settle and to try a failed
 payment again, and both need a press on this device. Until then the screen shows the old number, which is
 the one that is paid. Streaming on or off is no field.
 
 **The signer.** By itself only one that answers by itself (`siteSigner`): the key this app keeps, or a remote signer
 or an extension that passed the test. The first SYNC NOW is that test. "Keep my place" had the same one, with the same
 kind of event, so its yes counts. Every other signer, and Amber always, is asked by SYNC NOW alone: a decrypt when
-another device wrote, an encrypt and a signature when something waits. Two failures in a row stop the asking by
+another device wrote, an encrypt and a signature when something waits. The answer in the window of the first
+meeting is a press too, so what it chose goes out with it. Each failure has its own line: no signer to ask, a signer
+that gave nothing, a relay that stayed silent, relays that did not take the note. Two failures in a row stop the asking by
 itself, and SYNC NOW stays. When the app comes to the front it reads the relays (not two times in 5 s), and the
 signer hears of it only when the note is new.
 
 **The shared note on such a site.** `boostmebitch:settings` still carries the favorites choice, with every rule of
 the section above. Its `railPref` is the one of the other sites: not applied, not changed, and carried as it stands
 (`SETTINGS_SITE` in `settings-backup.ts`). REMOVE FROM NOSTR beside "App settings" empties the site's note and leaves
-the shared one, and says so. Another device that finds it empty sends nothing for that: the note fills again with
+the shared one, and says so. Another device that finds it empty, also one that is new here, sends nothing for that: the note fills again with
 the next change of a setting, or when the switch comes on.
 
 **Another account.** The records are per npub, and a send names its owner. See "Device-wide keys and accounts" in
-[`storage.md`](storage.md). RESET TO DEFAULTS is a change like any other here, so it reaches the other devices, and
+[`storage.md`](storage.md). The store hears of a sign-in before `storage.npub` has the account, so the runner starts
+a microtask later: at once, it found nobody signed in and left the last person's settings. RESET TO DEFAULTS is a change like any other here, so it reaches the other devices, and
 its text says so.
 
 ### Now playing on another device (ALPHA ONLY)
