@@ -17,7 +17,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANNOT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, macFull, macRoom, plan, workDirs } from './browser-tests.mjs';
+import { atOnce, goesFirst, macFull, macRoom, mayHold, plan, waiterOf, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
@@ -123,6 +123,16 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   ok('...not set, relative, a file or away: .e2e in the worktree', [undefined, '', 'tmp', file, away].every((t) => workDirs('/w/one/app', t ?? '').used === '/w/one/app/.e2e'));
   ok('...and a disk that is away does not become a folder, but `clean` still knows its place', !existsSync(away) && workDirs('/w/one/app', away).there !== null);
   rmSync(temp, { recursive: true, force: true });
+}
+{
+  const line = (end) => waiterOf(`/usr/bin/lockf -k /tmp/lock /bin/node /w/scripts/browser-tests.mjs --keeper ab12cd /tmp/be-ab12cd-x ${end}`);
+  const short = line('short 5000'); const long = line('long 2000'); const plain = waiterOf('/usr/bin/lockf -k /tmp/lock npm run test');
+  ok('the lock: a waiter says what it is and when it began', long.kind === 'long' && long.begun === 2000 && short.kind === 'short' && plain.kind === 'short');
+  ok('...a long run keeps it while another long run waits', mayHold('long', [long], 9e9) === Infinity);
+  ok('...and gives it to a short one after 2 minutes, also with a long one in the line', mayHold('long', [long, short], 0) === 120_000 && mayHold('long', [long, short], 120_001) < 0 && mayHold('long', [plain], 120_001) < 0);
+  ok('...a short run gives it to nobody', mayHold('short', [short, long], 9e9) === Infinity && goesFirst('short', [short, long], 3000, 0) === '');
+  ok('...a long run that gets it lets a short one go first, for 30 minutes in all', goesFirst('long', [short], 3000, 0) === 'short' && goesFirst('long', [short], 3000, 1_800_000) === '');
+  ok('...and a long one that began earlier, never one that began later', goesFirst('long', [long], 3000, 0) === 'older' && goesFirst('long', [long], 1000, 0) === '' && goesFirst('long', [line('long')], 1000, 0) === '');
 }
 const mac = (iso, idleMin) => atOnce({ mac: true, threads: 10, totalMb: 16_384, idleMs: idleMin === null ? null : idleMin * 60_000, now: Date.parse(iso) }).n;
 ok('the Ubuntu sandbox (3 CPUs, 9 GB): 1', atOnce({ mac: false, threads: 3, totalMb: 8800, now: 0 }).n === 1);
