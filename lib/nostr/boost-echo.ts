@@ -332,11 +332,11 @@ function isOwnLink(note: EchoNote, line: string, host: string): boolean {
 const PI_LINK_UNTIL = Date.UTC(2026, 10, 23) / 1000;
 
 /**
- * OnlyBoosts: <picture of the site>, "⚡Just boosted 100 sats 📱 via onlyboosts.social",
+ * OnlyBoosts: <picture of the site, by its own name>, "⚡Just boosted 100 sats 📱 via onlyboosts.social",
  * "👤 From <name>", `💬 "<message>"`, an empty line, "🎙️ <show> • <episode>", <link to the
  * site's page of the episode>, nostr:nevent1….
  */
-const ONLYBOOSTS = /^(?:https:\/\/onlyboosts\.social\/assets\/[\w.-]+\n)?⚡Just boosted ([\d,]+) sats 📱 via onlyboosts\.social\n(?:👤 From (.+)\n)?(?:💬 "([\s\S]*)"\n)?\n🎙️ (.+)\n(?:https:\/\/onlyboosts\.social\/episode\/(\S+)\n)?(nostr:nevent1\w+)$/;
+const ONLYBOOSTS = /^(?:https:\/\/onlyboosts\.social\/assets\/note-banner-boost-\d{4}-\d{2}\.png\n)?⚡Just boosted ([\d,]+) sats 📱 via onlyboosts\.social\n(?:👤 From (.+)\n)?(?:💬 "([\s\S]*)"\n)?\n🎙️ (.+)\n(?:https:\/\/onlyboosts\.social\/episode\/(\S+)\n)?(nostr:nevent1\w+)$/;
 function onlyBoostsBoost(note: EchoNote): AnnouncedBoost | null {
   const m = note.rawEvent?.content?.match(ONLYBOOSTS);
   if (!m || (m[5] && !hasTag(note, 'i', `podcast:item:guid:${m[5]}`)) || !isOwnReceipt(note, m[6])) return null;
