@@ -291,7 +291,7 @@ if (runs('browser')) {
   const said = await dialogText();
   t.ok('the window names the song', /Rule The World/.test(said), said.slice(0, 300));
   t.ok('and does not say it could not look the track up', !/look up the track/.test(said), said.slice(0, 300));
-  await boost(buttonIn(/^send \d+ sats?$/i));
+  await boost(buttonIn(/^send [\d,]+ sats?$/i));
   t.equal('90 sats go to the artist and 10 to the show, both naming the album of today', (await legs()).map(paid),
     [[NODES.them, 90, THEM.now, 'song-them'], [NODES.show, 10, THEM.now, 'song-them']]);
   for (let i = 0; i < 60 && !nostr.some((n) => n.post.includes('podcast:item:guid:')); i++) await wait(250);

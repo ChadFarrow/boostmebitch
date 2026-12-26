@@ -317,7 +317,7 @@ const OPEN_PLAYER = `[...document.querySelectorAll('${MINI_BAR} button')].find((
 const AU = `document.querySelector('${MINI_BAR} audio, audio')`;
 const FULL = `document.querySelector('[data-fullscreen-player]')`;
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].find((d) => d.querySelector('input[inputmode="numeric"], input[type="number"]'))`;
-const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send \\d+ sats?$/i.test(b.textContent.trim()))`;
+const SEND = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /^send [\\d,]+ sats?$/i.test(b.textContent.trim()))`;
 const ROW = `(${FULL}?.querySelector('[data-splits-row] button')?.innerText ?? '')`;
 const songOnScreen = (k) => `${ROW}.includes('Song ${k}')`;
 
