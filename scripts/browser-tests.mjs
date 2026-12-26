@@ -20,7 +20,7 @@
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -35,11 +35,12 @@ const ROOT = resolve(dirname(SELF), '..');
 /** Where the copies, the builds and the logs may be: `here`, and `there` in the folder for temporary files that
  *  the machine names (another disk, for example). `there` has the name of the worktree and a mark of its full
  *  path, so two worktrees never share one. `used` is `there` only when that folder exists and can be written:
- *  the runner never makes the folder itself, because a disk that is away would then become a plain folder. */
+ *  the runner never makes `temp` itself, because a disk that is away would then become a plain folder. The
+ *  machine may delete `there` when nobody used it for some days: the next run makes it again. */
 export function workDirs(root, temp = process.env.VIBE_TEMP_DIR) {
   const here = join(root, '.e2e');
   if (!temp || !isAbsolute(temp)) return { here, there: null, used: here };
-  const there = join(temp, `e2e-${basename(root)}-${createHash('sha256').update(root).digest('hex').slice(0, 8)}`);
+  const there = join(temp, 'e2e', `${basename(root)}-${createHash('sha256').update(root).digest('hex').slice(0, 8)}`);
   try { accessSync(temp, constants.W_OK | constants.X_OK); return { here, there, used: statSync(temp).isDirectory() ? there : here }; } catch { return { here, there, used: here }; }
 }
 const DIRS = workDirs(ROOT);
@@ -681,6 +682,7 @@ class Run {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 }); this.pg = null; this.servers = [];
       try {
         this.startMb = freeMb();
+        utimesSync(WORK, new Date(), new Date()); // in use: the machine cleans that place by age
         const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
         if (this.held && now !== snap.tree) throw new Error(`another run in this worktree changed ${WORK_NAME}/ while this one waited for the lock: start it again`);
         writeFileSync(mark, snap.tree); this.held = true;

@@ -45,7 +45,7 @@ another by hand: 28 agents of four days in December 2026 waited about 25 hours f
 that when the work is merged. The output of each test is in `.e2e/logs/<test>.log`.
 
 **Another disk for the builds.** With `VIBE_TEMP_DIR` set to a folder that is there and can be written, all
-that is `.e2e/` in this section is `$VIBE_TEMP_DIR/e2e-<worktree>-<mark of its path>/`, and `clean`
+that is `.e2e/` in this section is `$VIBE_TEMP_DIR/e2e/<worktree>-<mark of its path>/`, and `clean`
 deletes both. There, and only there, Next's build cache (760 MB a build) stays for the next build of changed
 code; the machine that sets the variable cleans that folder. Not set, or the disk is away: `.e2e/` in the worktree. The runner says which one it uses.
 The whole copy goes there, never a link to `.next` alone: Next looks for `node_modules` from the real
