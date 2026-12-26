@@ -264,6 +264,27 @@ async function run(width) {
   t.equal('...and at 200% the name has room for its first word, and is not on the balance', (await bar()).filter((_, i) => i !== 1), [true, true, true]);
   await shoot('wallet-200');
 
+  lines.push('\n--- The boost window ---');
+  // Opened with that wallet, never sent: nobody runs it, and SEND is not pressed.
+  const D = `document.querySelector('[role="dialog"]')`;
+  const SEND = `[...(${D}?.querySelectorAll('button') ?? [])].find((b) => /^send /i.test(b.textContent.trim()))`;
+  const type = async (n) => { await js(`(() => { const e = ${D}.querySelector('input[inputmode="numeric"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '${n}'); e.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`); await wait(200); };
+  const inside = () => js(`(() => { const d = ${D}; return [d.scrollWidth <= d.clientWidth, [...d.querySelectorAll('h3, p, button:not([data-modal-close])')].filter((x) => x.getClientRects().length && !/truncate|sr-only/.test(x.className) && over(x) > 0).map((x) => x.textContent.slice(0, 40))]; })()`);
+  await go(`/?podcast=${NAMES.podcastGuid}&episode=${encodeURIComponent(FEEDS.get(NAMES)[0].guid)}`);
+  await until(`!!document.querySelector('button[aria-label="Boost this episode"]')`, 15000); await wait(300);
+  await js(`document.querySelector('button[aria-label="Boost this episode"]').click()`);
+  t.ok('it opens', await until(`!!${D}?.querySelector('input[inputmode="numeric"]')`, 10000)); await wait(300);
+  t.equal('an empty amount: it does not say that nothing goes to the show', await js(`/Nothing goes to/.test(${D}.innerText)`), false);
+  t.equal('a long title and a long show stay inside the window', await inside(), [true, []]);
+  await shoot('boost-empty');
+  await type('1');
+  t.ok('1 sat for two hosts: the window says who it does not reach', await js(`/1 sat reaches 1 of 2 in/.test(${D}.innerText)`), await js(`${D}.innerText`));
+  await type('1234567');
+  t.equal('a large amount has separators on the button', await js(`${SEND}?.textContent.trim()`), 'Send 1,234,567 sats');
+  t.ok('...and in the list of who gets it', await js(`/617,284 sats/.test(${D}.innerText) && /617,283 sats/.test(${D}.innerText)`), await js(`${D}.innerText`));
+  t.equal('...and still nothing is wider than the window', await inside(), [true, []]);
+  await shoot('boost-amount');
+
   t.equal('no page error', errors, []);
   console.log(lines.join('\n'));
   return [t.count, t.fails];

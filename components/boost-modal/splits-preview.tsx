@@ -1,6 +1,7 @@
 'use client';
 import type { ValueRecipient, BoostResult } from '@/lib/types';
 import type { ReactNode } from 'react';
+import { fmtSats } from '@/lib/format';
 import { explainPaymentError, feeNote, recipientAddress, recipientOrder, type PaymentErrorExplanation } from '@/lib/util';
 import { LegStatusGlyph } from '../leg-status-glyph';
 
@@ -91,7 +92,7 @@ export function SplitsPreview({
               <span className="tabular-nums flex items-center gap-2 flex-shrink-0">
                 {/* Three states, not two — see <LegStatusGlyph>. */}
                 {res && <LegStatusGlyph ok={res.ok} indeterminate={res.indeterminate} stopped={res.stopped} />}
-                {splits[i]} sat
+                {fmtSats(splits[i])}
               </span>
             </li>
           );
@@ -143,7 +144,7 @@ export function LightningStatus({
           {unconfirmed ?? (
             <ul className="mt-1 space-y-0.5">
               {unknown.map((r, i) => (
-                <li key={i}>· {r.recipient.name || 'recipient'} ({r.sats} sat)</li>
+                <li key={i}>· {r.recipient.name || 'recipient'} ({fmtSats(r.sats)})</li>
               ))}
             </ul>
           )}

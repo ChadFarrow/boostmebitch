@@ -13,7 +13,7 @@ import { useWalletFirst } from './use-wallet-first';
 import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg, windowsKey } from '@/lib/util';
 import { BRAND, noteBrandFor, resolveSenderName, type Brand } from '@/lib/brand';
 import { COMMUNITY_FEED_ORIGIN, COMMUNITY_FEED_PATH } from '@/lib/curated-playlists';
-import { fireConfetti, playBoostSound, primeBoostSound } from '@/lib/format';
+import { fireConfetti, fmtSats, playBoostSound, primeBoostSound } from '@/lib/format';
 import { BoltIcon } from '../icons';
 import { BoostModalBalance, WalletRelayNotice, useWalletBalance } from '../wallet-balance';
 import { RailPicker, availableRails } from '../rail-picker';
@@ -1413,11 +1413,11 @@ export function BoostModal(props: Props) {
               <div className="stamp text-bolt border-bolt/60 mb-2">
                 {isShowBoost ? '⚡ BOOST SHOW' : '⚡ BOOST'}
               </div>
-              <h3 className="font-display text-2xl leading-tight">
+              <h3 className="font-display text-2xl leading-tight break-words">
                 {episode?.title ?? podcast.title}
               </h3>
               {episode && (
-                <p className="text-xs text-muted mt-1">{podcast.title} · @ {Math.floor(positionSec)}s</p>
+                <p className="text-xs text-muted mt-1 break-words">{podcast.title} · @ {Math.floor(positionSec)}s</p>
               )}
               {/* Here and not under the form: they say who this boost pays. */}
               {resolvingSplit && (
@@ -1468,7 +1468,7 @@ export function BoostModal(props: Props) {
             onClick={() => setWalletOpen(true)}
             className={`btn-mini w-full justify-center ${
               rail
-                ? 'border-bone/25 text-muted hover:border-bone/50 hover:text-bone'
+                ? 'border-bone/25 text-muted [@media(hover:hover)]:hover:border-bone/50 [@media(hover:hover)]:hover:text-bone'
                 : 'border-nostr/60 text-nostr hover:border-nostr hover:text-nostr'
             }`}
           >
@@ -1565,6 +1565,7 @@ export function BoostModal(props: Props) {
           {!resolvingSplit && (
             <DroppedPayees
               leg={primaryLeg}
+              amount={sats}
               label={trackSplit ? splitTargetLabel(trackSplit) : podcast.title}
               className={primaryLeg.recipients.length > 0
                 ? 'text-[11px] text-muted -mt-2'
@@ -1584,7 +1585,7 @@ export function BoostModal(props: Props) {
                   the recipient is simply absent from a list the user is reading
                   to check where their money went, and a silent omission on a
                   payment screen is indistinguishable from a bug. */}
-              <DroppedPayees leg={hostLeg!} label={podcast.title} />
+              <DroppedPayees leg={hostLeg!} amount={sats} label={podcast.title} />
               {/* The thrown-host-leg case. The artist's legs above may show ✓
                   while this one never went out at all, so it has to say so
                   rather than just be missing from the count. */}
@@ -1663,7 +1664,8 @@ export function BoostModal(props: Props) {
             a row that could neither wrap nor shrink pushed ⚡ SENDING off the
             sheet (Chad, iPhone, 2026-12-15). Below `sm:` the buttons are
             `btn-compact` and the gaps `gap-2`, so HIDE + CANCEL + SENDING…
-            fit one line from 360 px; at 320 SENDING drops to a second line,
+            fit one line from 360 px (and CANCEL + SEND 100,000 SATS, with
+            `px-2`); at 320 SENDING drops to a second line,
             still at the right. Pinned by `npm run e2e:boostfooter`, every
             footer state at 320–430 px. */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 p-5 border-t border-bone/15 sticky bottom-0 bg-ink">
@@ -1686,7 +1688,7 @@ export function BoostModal(props: Props) {
               </button>
             </div>
           ) : (
-            <button onClick={onClose} className="btn-ghost btn-compact whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
+            <button onClick={onClose} className="btn-ghost btn-compact max-sm:px-2 whitespace-nowrap">{paymentDone ? 'Close' : 'Cancel'}</button>
           )}
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
             {!paymentDone && (
@@ -1703,10 +1705,10 @@ export function BoostModal(props: Props) {
                 // sheet first paints, a tap here is the same finger that opened
                 // it, not a decision to pay (lib/use-pay-arm.ts).
                 disabled={!sendArm.armed || running || !rail || sats < MIN_BOOST_SATS || resolvingSplit || nothingPayable || msgTooLong}
-                className="btn-bolt btn-compact whitespace-nowrap disabled:opacity-40"
+                className="btn-bolt btn-compact max-sm:px-2 whitespace-nowrap disabled:opacity-40"
               >
                 <BoltIcon />
-                {running ? 'sending…' : `Send ${sats} sat`}
+                {running ? 'sending…' : `Send ${fmtSats(sats)}`}
               </button>
             )}
             {paymentDone && retryCount > 0 && (

@@ -289,7 +289,7 @@ async function stubWallet({ methods = ALL_METHODS, keysend = {}, lookup = null }
 const DIALOG = `document.querySelector('[role="dialog"]')`;
 const button = (re) => `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
 const FIELD = `${DIALOG}?.querySelector('input[inputmode="numeric"]')`;
-const SEND = button(/^(send \d+ sats?|boost \d+ tracks?)$/i);
+const SEND = button(/^(send [\d,]+ sats?|boost \d+ tracks?)$/i);
 const text = async (sel) => String(await js(`(${DIALOG}?.querySelector(${JSON.stringify(sel)})?.innerText ?? '').trim()`));
 const line = () => text('[data-boost-outcome]');
 const notice = () => text('[data-keysend-notice]');
@@ -382,9 +382,18 @@ if (section(1, 'everyone paid: it closes itself')) {
   t.ok('...and with everyone else paid, it closes itself', await closed(30000), await line());
 
   await open(w, { episode: 5, play: true });
-  t.ok('a show whose 5 sats cannot reach its 7 payees: the sheet says so', await until(`/5 sat reach 5 of 7 in/.test(${DIALOG}?.innerText ?? '')`, 10000), await sheet());
+  t.ok('a show whose 5 sats cannot reach its 7 payees: the sheet says so', await until(`/5 sats reach 5 of 7 in/.test(${DIALOG}?.innerText ?? '')`, 10000), await sheet());
   await js(`(${SEND}).click()`);
   t.ok('...and with the song and the 5 paid, it closes itself', await closed(30000), await line());
+
+  // "This boost leaves it 0 sats" is an answer about an amount: 1 sat of which the song's share is
+  // under one. Before an amount is typed there is nothing to say (2026-12-26).
+  await open(w, { episode: 5, play: true });
+  await until(`/of 7 in/.test(${DIALOG}?.innerText ?? '')`, 10000);
+  const typed = async (n) => { await js(`(() => { const e = ${FIELD}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '${n}'); e.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`); await wait(300); };
+  const nothing = async () => /Nothing goes to .*this boost leaves it 0 sats/.test(await sheet());
+  await typed('1'); t.equal('1 sat: the window says that nothing goes to the song', await nothing(), true);
+  await typed(''); t.equal('an empty amount: it does not', await nothing(), false);
 
   t.ok('a song that takes 100% of the boost is playing', await open(w, { episode: 3, play: true }));
   t.ok('...the sheet pays the song', await until(`/Song 1/.test(${DIALOG}?.innerText ?? '')`, 10000), await sheet());
