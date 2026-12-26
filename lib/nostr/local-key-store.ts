@@ -377,7 +377,8 @@ export const pageSeen = (): boolean => typeof document === 'undefined' || docume
 /** Call `cb` each time the person comes back to this page. Returns its remover.
  *  Three events, because iOS does not send each of them on every return. */
 export function onPageSeen(cb: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
+  // Both: the scripts that load this module in Node have a `window` of their own and no `document`.
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
   const on = () => { if (pageSeen()) cb(); };
   document.addEventListener('visibilitychange', on);
   window.addEventListener('focus', on);
