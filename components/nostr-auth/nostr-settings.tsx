@@ -273,7 +273,7 @@ function NowSyncRow({ identity }: { identity: NostrIdentity }) {
 function QueueSyncRow({ identity }: { identity: NostrIdentity }) {
   const { state, status, waiting, said, press, off, sync } = useQueueSync(identity);
   const on = state === 'on' || state === 'press';
-  const what = 'your queue is one private list, the same on each device where this switch is on. Only you can read it, but others can see when it changes.';
+  const what = 'your queue is one private list, the same on each device where this switch is on. Only you can read it, but others can see when it changes. An episode that you add to it in another app comes in too.';
   const text = said === 'testing' ? 'Testing your signer. If it asks, approve it, and choose “always” if you can.'
     : said === 'no' ? 'Still off: your signer said no, did not answer, or cannot encrypt.'
       : said === 'full' ? 'Still off: the storage of this device is full or blocked.'
