@@ -71,7 +71,7 @@ export function VideoToggle({ className = 'inline-flex' }: { className?: string 
   const grey = !videoMode && pictureHasNoSound(current.episode);
   const seg = (on: boolean, off = false) =>
     `px-3 py-1.5 text-xs font-semibold uppercase tracking-widest rounded-full transition ${
-      on ? 'bg-bolt text-on-bolt shadow-sm' : off ? 'text-muted cursor-not-allowed' : 'text-bone/70 hover:text-bone'
+      on ? 'bg-bolt text-on-bolt shadow-sm' : off ? 'text-muted cursor-not-allowed' : 'text-bone/70 [@media(hover:hover)]:hover:text-bone'
     }`;
 
   return (

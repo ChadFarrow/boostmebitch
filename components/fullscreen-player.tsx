@@ -1659,11 +1659,11 @@ export function FullscreenPlayer({
   // The title, the show, the author line and, unless the caller shows them
   // elsewhere (the phone pager's bar), a playback error or the wait for the signal.
   const titleBlock = (withErr = true) => (
-    <div>
-      <h1 className="font-display text-2xl lg:text-3xl leading-tight">{episode.title}</h1>
-      <p className="text-sm text-muted mt-1.5">{waiting && withErr ? '⋯ waiting for signal' : showLine(episode, podcast)}</p>
+    <div className="min-w-0">
+      <h1 className="font-display text-2xl lg:text-3xl leading-tight break-words">{episode.title}</h1>
+      <p className="text-sm text-muted mt-1.5 break-words">{waiting && withErr ? '⋯ waiting for signal' : showLine(episode, podcast)}</p>
       {authorLine(podcast.title, podcast.author) && (
-        <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
+        <p className="text-xs text-muted mt-0.5 break-words">{authorLine(podcast.title, podcast.author)}</p>
       )}
       {soundNote && !audioErr && <p className="text-xs text-muted mt-2">{soundNote}</p>}
       {withErr && audioErr && (
@@ -2097,12 +2097,12 @@ export function FullscreenPlayer({
             <div className="flex-shrink-0 flex flex-col gap-3 min-w-0">
               <div>
                 <LiveEdge variant="full" className="flex-wrap" behindSec={liveBehindSec} onGoLive={onGoLive} onResume={onResume} />
-                <h1 className="font-display text-xl sm:text-2xl lg:text-3xl leading-tight mt-2">{episode.title}</h1>
+                <h1 className="font-display text-xl sm:text-2xl lg:text-3xl leading-tight mt-2 break-words">{episode.title}</h1>
                 {podcast.title && podcast.title !== episode.title && (
-                  <p className="text-sm text-muted mt-1">{podcast.title}</p>
+                  <p className="text-sm text-muted mt-1 break-words">{podcast.title}</p>
                 )}
                 {authorLine(podcast.title, podcast.author) && (
-                  <p className="text-xs text-muted mt-0.5">{authorLine(podcast.title, podcast.author)}</p>
+                  <p className="text-xs text-muted mt-0.5 break-words">{authorLine(podcast.title, podcast.author)}</p>
                 )}
               </div>
               {/* Play/pause now lives on the video; prev/next aren't meaningful
@@ -2244,7 +2244,9 @@ export function FullscreenPlayer({
                   </button>
                 </div>
               )}
-              <div ref={controlsRef} className="flex flex-wrap items-center justify-center gap-3">
+              {/* Under 360px the five buttons and four 12px gaps are 296px of a 288px
+                  row, and ⏭ dropped to a line of its own. */}
+              <div ref={controlsRef} className="flex flex-wrap items-center justify-center gap-3 max-[359px]:gap-x-2">
                 <TransportControls
                   size="lg"
                   prev={chapterNav?.prev}

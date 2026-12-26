@@ -68,7 +68,7 @@ export function ThemeToggle() {
       onClick={toggle}
       aria-label={goingLight ? 'Switch to light mode' : 'Switch to dark mode'}
       title={goingLight ? 'Light mode' : 'Dark mode'}
-      className="p-2 text-bone hover:text-bolt transition"
+      className="p-[calc(0.5*var(--header-rem))] text-bone hover:text-bolt transition"
     >
       {goingLight ? <SunIcon /> : <MoonIcon />}
     </button>

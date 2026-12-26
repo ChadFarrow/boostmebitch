@@ -82,8 +82,8 @@ export function NoteQueueButton({
         compact ? 'w-9 h-9 p-0' : 'gap-1.5 px-2.5 py-2 text-sm sm:gap-2 sm:px-4'
       } ${
         queued
-          ? 'border-bolt text-bolt hover:bg-bolt/10'
-          : 'border-bone/40 text-bone/70 hover:border-bolt/70 hover:text-bolt'
+          ? 'border-bolt text-bolt [@media(hover:hover)]:hover:bg-bolt/10'
+          : 'border-bone/40 text-bone/70 [@media(hover:hover)]:hover:border-bolt/70 [@media(hover:hover)]:hover:text-bolt'
       } ${atCap || state === 'busy' ? 'opacity-50' : ''}`}
     >
       {/* Fixed-width glyph box, same reason as the heart's: these four glyphs

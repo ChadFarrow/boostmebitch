@@ -6,7 +6,7 @@ import { ActionsMenu } from './actions-menu';
 import { lookForLateFix, useAsPlaying } from '@/lib/late-fix';
 import { useApp } from '@/lib/store';
 import { backOr } from '@/lib/view-history';
-import { fmt, fmtDate, fmtDuration } from '@/lib/format';
+import { fmt, fmtDate, fmtDuration, fmtSats } from '@/lib/format';
 import { useSavedPosition } from '@/lib/resume-position';
 import { askVideoSound, muteNote } from './player/video-sound';
 import { episodeContentsLabel, episodeVideo, hasValueRecipients, httpUrl, soundBeside, payableValue, showShareUrl, stripHtml, targetWord, transcriptWord } from '@/lib/util';
@@ -57,7 +57,7 @@ function ValueSplitSection({ value }: { value: ValueBlock }) {
       <div className="text-[11px] text-muted mb-2">
         {value.type} · {value.method}
         {suggestedSats !== null && (
-          <span className="text-bolt ml-3">suggested: {suggestedSats} sats/min</span>
+          <span className="text-bolt ml-3">suggested: {fmtSats(suggestedSats)}/min</span>
         )}
       </div>
       <ValueSplitRows value={value} />
@@ -309,7 +309,7 @@ export function EpisodeDetailView() {
             className="w-28 h-28 sm:w-40 sm:h-40 border border-bone/20 text-3xl sm:text-4xl"
           />
           <div className="min-w-0">
-            <h2 className="font-display text-xl sm:text-3xl font-semibold leading-tight">
+            <h2 className="font-display text-xl sm:text-3xl font-semibold leading-tight break-words">
               {episode.title}
             </h2>
             {/* The show name opens the show — on a music feed, the album page.
@@ -339,9 +339,7 @@ export function EpisodeDetailView() {
               </button>
             ) : null}
             <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted ${podcast.title ? 'mt-1' : 'mt-2'}`}>
-              {episode.datePublished && (
-                <span>{fmtDate(episode.datePublished)}</span>
-              )}
+              {episode.datePublished ? <span>{fmtDate(episode.datePublished)}</span> : null}
               {episode.duration ? <span>{fmtDuration(episode.duration)}</span> : null}
               {episode.episode ? <span>Episode {episode.episode}</span> : null}
               {episode.season ? <span>Season {episode.season}</span> : null}
