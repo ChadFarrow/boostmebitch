@@ -358,7 +358,7 @@ async function world(section) {
       await mac.shot('queue-closed');
       // A relay that missed the closed list and still holds an old one, and another press.
       const closed = held(me); relay.events.clear(); const old = plant(me, [entry(1)], now() - 5000); phone.s.calls.length = 0;
-      await phone.settings(); await phone.press(`document.querySelector('[data-queue-remove] button')`);
+      await phone.listen(); await phone.settings(); await phone.press(`document.querySelector('[data-queue-remove] button')`);
       t.ok('pressed again: an old list that a relay kept goes too, with no signer request', await till(() => held(me)?.id === closed.id, 20000) && phone.s.calls.length === 0, `${old?.id} ${held(me)?.id} ${phone.s.calls}`);
     },
     async accounts() {
