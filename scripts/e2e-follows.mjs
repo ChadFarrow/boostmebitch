@@ -32,7 +32,8 @@ const until2 = async (fn, ms = 15000) => { for (const end = Date.now() + ms; Dat
 // ---- the note with the button --------------------------------------------------------------
 const S = key(); // the person to follow
 const feed = createRelay({ port: 0, log: null });
-const note = finalizeEvent({ kind: 1, created_at: T0, tags: [['t', 'boostagram'], ['amount', '21000']], content: 'e2e boost note' }, S.sk);
+const SHOW = { id: 900792, podcastGuid: 'c0de4000-0000-4000-8000-0000000c4b91', title: 'E2E Follow Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/f.xml' };
+const note = finalizeEvent({ kind: 1, created_at: T0, tags: [['t', 'boostagram'], ['amount', '21000'], ['i', `podcast:guid:${SHOW.podcastGuid}`]], content: 'e2e boost note' }, S.sk);
 feed.events.set(note.id, note);
 
 const browser = await launchChrome({ name: 'follows', args: ['--disable-gpu'], outsideRelay: `ws://127.0.0.1:${await feed.ready}` });
@@ -115,7 +116,7 @@ async function world() {
     me, one, two, js, signer, path: `/npub/${S.npub}`,
     /** An episode whose show notes name the person: the script answers for Podcast Index. */
     async showNotes() {
-      const show = { id: 900792, podcastGuid: 'c0de4000-0000-4000-8000-0000000c4b91', title: 'E2E Follow Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/f.xml' };
+      const show = SHOW;
       const episode = { id: 8911, guid: 'c0de4000-0000-4000-8000-0000000c4b92', podcastGuid: show.podcastGuid, feedId: show.id, title: 'Follow episode',
         enclosureUrl: 'https://a.example.invalid/a.mp3', duration: 120, datePublished: T0,
         contentEncoded: `<p>With <a href="https://njump.me/${S.npub}" data-npub="${S.npub}">the guest</a></p>` };
@@ -181,6 +182,16 @@ async function world() {
       for (const find of finds) if (!await until(`(() => { const el = ${find}; if (!el) return false; el.click(); return true; })()`, 8000)) throw new Error(`nothing to press: ${find}`);
     },
     title: () => js(`${BTN}?.title ?? null`),
+    /** Does the button's card show the line of its show, a link right under the button? */
+    namesShow: () => until2(() => js(`!!${BTN}?.closest('article')?.textContent.includes('${SHOW.title}')`)),
+    /** On a phone: its height, and how far up and down from its middle a press still hits it. */
+    async reach() {
+      await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await js(`${BTN}.scrollIntoView({ block: 'center' }); 1`); await wait(300);
+      const got = await js(`(() => { const b = ${BTN}, r = b.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; const far = (s) => { let n = 0; while (n < 60 && document.elementFromPoint(x, y + s * (n + 1)) === b) n++; return n; }; const small = [...(b.closest('article')?.querySelectorAll('a, button') ?? [])].filter((e) => e !== b && !e.closest('p')).map((e) => { const q = e.getBoundingClientRect(), at = Math.min(q.right - 1, Math.max(q.left + 1, x)); let n = 0; for (let k = q.top + .5; k < q.bottom; k++) if (e.contains(document.elementFromPoint(at, k))) n++; return [e.textContent.trim().slice(0, 20), n]; }).filter(([, n]) => n < 24); return { high: Math.round(r.height), target: far(-1) + far(1) + 1, small }; })()`);
+      await send('Emulation.clearDeviceMetricsOverride');
+      return got;
+    },
     /** The line under the button, or null. */
     said: () => js(`${BTN}?.nextElementSibling?.matches('span.basis-full') ? ${BTN}.nextElementSibling.textContent : null`),
     /** SHOTS_DIR=<dir>: the button and what is around it, at both widths. */
@@ -214,7 +225,12 @@ const SAVING = `[...document.querySelectorAll('[role="dialog"]')].find((d) => d.
 const cases = {
   a: ['another app made the list shorter: Follow adds one to THAT list', async (t, w) => {
     w.put([w.one, w.two], T0, people(6));
+    const card = w.path; await w.showNotes(); w.path = card; // only for the show's line, a link right under the button
     t.ok('the button is ready', await w.open([w.one, w.two]));
+    t.ok('the card names its show', await w.namesShow());
+    const size = await w.reach();
+    t.ok('a phone: 28 px high, and 43 px or more for a finger', size.high >= 28 && size.target >= 43, JSON.stringify(size));
+    t.equal('...and it takes no room from the links around it', size.small, []);
     const theirs = w.put([w.one, w.two], T0 + 500, people(2), '{"wss://relay.example":{"read":true}}');
     await w.press();
     t.equal('the button says so', await w.settled(), FOLLOWING);
@@ -369,6 +385,8 @@ const cases = {
     w.put(w.one, T0, people(6));
     t.ok('the button is ready', await w.open([w.one]));
     await w.shot('show-notes-idle');
+    const { high } = await w.reach();
+    t.equal('28 px high in the notes too', high, 28);
     w.put(w.one, T0 + 500, people(2));
     w.signer.deny = true;
     await w.press();

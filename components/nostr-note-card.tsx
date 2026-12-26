@@ -483,7 +483,7 @@ function NoteCardImpl({
         className="w-9 h-9 rounded-full border border-bone/20 flex-shrink-0 text-sm"
       />
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2 flex-wrap text-xs">
+        <div className="flex items-center gap-x-2 gap-y-3 flex-wrap text-xs">
           {person ? (
             <>
               <a
