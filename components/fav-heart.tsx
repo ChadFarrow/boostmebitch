@@ -121,6 +121,7 @@ function HeartButton({
   label,
   word,
   deviceOnly = false,
+  waiting = false,
   elsewhere = false,
 }: {
   isFav: boolean;
@@ -134,6 +135,9 @@ function HeartButton({
    *  (`bmb:devfavs`): the title says so instead of claiming a sync. See
    *  `DeviceFavHeart`. */
   deviceOnly?: boolean;
+  /** Saved on this device, and Podcast Index lists it, but nobody has said yet
+   *  that it may go on the account's list. See the move in `GuidFavHeart`. */
+  waiting?: boolean;
   /** Another app's entry (`carried`): said, never offered as a control. */
   elsewhere?: boolean;
 }) {
@@ -144,7 +148,9 @@ function HeartButton({
       aria-pressed={isFav}
       aria-label={isFav ? `Unfavorite ${label}` : `Favorite ${label}`}
       title={
-        deviceOnly
+        waiting
+          ? 'Unfavorite (saved on this device, not on your Nostr list yet)'
+          : deviceOnly
           // "Until", not "only": the favorite moves to the account's list
           // once Podcast Index holds the playlist (`GuidFavHeart`).
           ? (isFav ? 'Unfavorite (saved on this device until Podcast Index lists this playlist)' : 'Favorite on this device (until Podcast Index lists this playlist)')
@@ -281,6 +287,7 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   const removeFavorite = useApp((s) => s.removeFavorite);
   const identity = useApp((s) => s.identity);
   const favoritesSync = useApp((s) => s.favoritesSync);
+  const mayAdd = useApp((s) => s.favoritesMayAdd);
   const npub = identity?.npub ?? null;
 
   // **The move of a device-only favorite to the shared list.** A playlist saved
@@ -291,10 +298,12 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   // goes. Signed in it waits for a SETTLED read of the list (`ok`, or `off`,
   // where the list stays on this device anyway): a cycle started on an
   // unhydrated store is how a list gets damaged (docs/nostr.md). And it waits
-  // for the account's favorites MODE: with none (an account with no list that
-  // never chose), `requestFavoritesSync` opens the "where do favorites go?"
-  // question, which a page load must not do. The reader's first press asks it,
-  // and the move runs on a later render. A BMB-hosted
+  // until the list itself says where a favorite goes (`mayAddUnasked`): nobody
+  // pressed anything here, so the move never makes a list, and never adds to an
+  // empty one that states no mode. The account's stored mode is not the test: the
+  // app writes 'public' there by itself for an empty list, and until 2026-12-26
+  // this published a public list for an account that never chose. The reader's
+  // next ♡ makes the list, and the move follows it. A BMB-hosted
   // playlist (negative id) never moves: its rows always carry the guid, so no
   // device entry is ever made for one.
   // `!isPreview` as well as the id: a record built from RSS is never PI's
@@ -303,20 +312,30 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
   const held = useDeviceFavorite(npub, moveKey);
   useEffect(() => {
     if (!held || !moveKey) return;
-    if (identity && favoritesSync !== 'ok' && favoritesSync !== 'off') return;
-    if (identity && !favoritesMode(identity.npub)) return;
+    // 'off' as the MODE too: the settings of another device can make it 'public'
+    // under a status that still says 'off', and then the cycle would publish.
+    const local = !identity || (favoritesSync === 'off' && favoritesMode(identity.npub) === 'off');
+    if (!local && !(favoritesSync === 'ok' && mayAdd)) return;
     if (!useApp.getState().favorites[guid]) {
       addFavorite(favoriteFrom(podcast, guid, held.addedAt || Date.now()));
       requestFavoritesSync(identity);
     }
     dropDeviceFavorite(npub, moveKey);
-  }, [held, moveKey, guid, identity, npub, favoritesSync, addFavorite, podcast]);
+  }, [held, moveKey, guid, identity, npub, favoritesSync, mayAdd, addFavorite, podcast]);
+
+  // While the move waits, the playlist IS saved: an empty heart would read as a
+  // lost save. A press takes it off this device and publishes nothing.
+  const waiting = !!held && !isFav;
 
   function toggle(e: React.MouseEvent) {
     // Cards and rows that embed this heart are themselves clickable (play /
     // open the show), so the toggle must not bubble.
     e.stopPropagation();
     e.preventDefault();
+    if (waiting && moveKey) {
+      dropDeviceFavorite(npub, moveKey);
+      return;
+    }
     if (isFav) {
       removeFavorite(guid);
     } else {
@@ -327,11 +346,12 @@ function GuidFavHeart({ podcast, size, nameTarget }: { podcast: Podcast; size: S
 
   return (
     <HeartButton
-      isFav={isFav}
+      isFav={isFav || waiting}
       size={size}
-      synced={!!identity}
+      synced={!!identity && !waiting}
+      waiting={waiting}
       onToggle={toggle}
-      label={heartLabel(podcast)}
+      label={waiting ? 'playlist on this device' : heartLabel(podcast)}
       word={nameTarget ? targetWord('feed', podcast) : undefined}
       elsewhere={elsewhere}
     />

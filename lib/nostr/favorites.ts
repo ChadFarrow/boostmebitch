@@ -22,6 +22,7 @@ import {
   effectiveListMode,
   foldHalves,
   mayReplaceCopies,
+  mayAddUnasked,
   mergeFavoritesList,
   nextCreatedAt,
   parseFavoritesList,
@@ -460,6 +461,8 @@ export interface SyncOptions {
   sawList?: () => boolean;
   /** Called with the new baseline once the event lands. */
   onSynced: (baseline: FavoritesBaseline) => void;
+  /** Called just before `onSynced`: may a later publish that nobody pressed for add to this list (`mayAddUnasked`)? */
+  onMayAdd?: (may: boolean) => void;
   /**
    * Called instead of publishing when the read came back untrustworthy. The
    * skip is correct but invisible, and a heart-tap that never propagates looks
@@ -981,6 +984,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // Nothing to say: the relay already holds exactly these bytes. Still record
     // the baseline — without it the first unfavorite on this device has nothing
     // to diff against and silently fails to propagate.
+    opts.onMayAdd?.(mayAddUnasked({ exists: read.exists, tags: read.tags, mode }));
     opts.onSynced(claims);
     return null;
   }
@@ -1058,6 +1062,7 @@ export async function syncFavorites(opts: SyncOptions): Promise<PublishedNote | 
     // This line is why `assertPublished` exists: the baseline is a promise that
     // `local` will keep asserting these ids, and it may only be made about an
     // event that actually landed.
+    opts.onMayAdd?.(mayAddUnasked({ exists: true, tags: plan.tags, mode }));
     opts.onSynced(claims);
     // Our own write: the next load reads these exact bytes back, and must not
     // spend a signer request to learn what it just encrypted.

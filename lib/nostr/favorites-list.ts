@@ -930,6 +930,28 @@ export const EMPTY_PARSED: ParsedList = {
   foreignKinds: [],
 };
 
+/**
+ * May a publish that NOBODY PRESSED FOR (a page load, a sign-in, a retry, the move
+ * of a device-only playlist) add to the list just read?
+ *
+ * Only when the list itself says where a favorite goes: it names an entry in the
+ * open half, or states its `visibility`. Or this account is set to Private.
+ *
+ * **A stored 'public' is no proof that a person chose it**: `seedModeFromWire`
+ * answers 'public' for an empty list, and that answer is stored, and can come from
+ * another device with the settings. It is for a press, which is the user asking.
+ * Until 2026-12-26 a page load took it as a choice, and made a public list for an
+ * account that never chose. No list at all: never (issue #600).
+ */
+export function mayAddUnasked({ exists, tags, mode }: {
+  exists: boolean;
+  tags: string[][];
+  mode: FavoritesPrivacy | null;
+}): boolean {
+  if (!exists || !mode || mode === 'off') return false;
+  return mode === 'private' || statedVisibility(tags) !== null || tags.some((t) => t[0] === 'i');
+}
+
 /** Which half of the event a list lives in. */
 export type ListHalf = 'public' | 'private';
 
@@ -2420,6 +2442,9 @@ export type PublishReason =
   // holds favorites, so publishing would CREATE one. A page load or a sign-in
   // never does that on its own: it asks. Issue #600, and see `runHydrate`.
   | 'create-pending'
+  // The hydrator's too. The list is there and holds nothing, and it does not say
+  // where favorites go. A page load does not add to it: it asks. `mayAddUnasked`.
+  | 'add-pending'
   // The same "no list on the relays", on a device whose baseline says it SAW
   // one (`sawList`, from `baselineSawList`). Then the read missed the list
   // rather than found its absence, so no create runs — not from a page load,
