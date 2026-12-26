@@ -196,6 +196,7 @@ export const CANNOT = {
 /** Tests that were red on `ui-batch` on their own when the runner was made. They still run, and still count as red. */
 export const KNOWN_RED = {
   devfavs: 'the app publishes a public favorites list for an account that never chose public or private, when a playlist saved on the device moves over; Chad decides which is right',
+  boostdraft: 'BOOST on a show crashes the page (useAsPlaying in lib/late-fix.ts, from #1067); its own PR fixes it',
   irc: 'the live bar is 102 px high with TAP TO RESUME, not 77, and the chat 438 px, not 450; cause not known',
   playlist: 'a show link asks /api/by-guid twice: the page moves from / to /music/view, and that page puts in its own preload hint; one request too many, a fault of the app',
 };
