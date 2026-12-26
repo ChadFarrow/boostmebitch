@@ -743,6 +743,8 @@ export type SignerCheck =
   | { kind: 'unreachable' }
   /** This device did not open the key: nobody asked a signer. */
   | { kind: 'locked' }
+  /** Nobody is signed in any more: the session ended while the caller's window was open. */
+  | { kind: 'ended' }
   | { kind: 'refused'; message: string };
 
 /**
@@ -781,6 +783,10 @@ export type SignerCheck =
  * their own failures still report through the signature as they always did. The
  * one exception is a local key that this device did not open: `locked`.
  *
+ * `ended` WHEN THE SESSION IS GONE, found by this check or before it (RETRY NOTE). The
+ * caller still holds the account it started with, and what signs in the page now is not
+ * that account's signer. Callers ask only for a signed-in person.
+ *
  * `ok` WHILE THE SESSION IS BUSY, unprobed — the revive's first guard, for the
  * revive's reason: a failed probe closes the transport and every request
  * pending on it, and a pending one may be an earlier boost's note waiting on
@@ -789,6 +795,7 @@ export type SignerCheck =
  * its own failure.
  */
 export async function checkSignerLink(): Promise<SignerCheck> {
+  if (!storage.npub.get()) return { kind: 'ended' };
   if (storage.signer.get() !== 'bunker') return { kind: ownSignerMissing() ? 'locked' : 'ok' };
   // A 'bunker' session with no stored pointer has nothing to rebuild FROM, and
   // `restoreBunkerSigner` would answer `no-session` — a storage fact, not a
@@ -803,7 +810,7 @@ export async function checkSignerLink(): Promise<SignerCheck> {
   }
   if (r.kind === 'refused') return r;
   if (r.kind === 'unreachable' || r.kind === 'locked') return { kind: r.kind };
-  return { kind: 'ok' };
+  return { kind: r.kind === 'no-session' ? 'ended' : 'ok' };
 }
 
 /**

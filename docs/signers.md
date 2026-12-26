@@ -1349,6 +1349,8 @@ payment rail touches the signer: `lib/v4v/boost.ts` imports nothing from
 | `ok` | `bunkerBusy()` — a probe that fails would close a pending request, maybe an earlier boost's note awaiting approval | Signs, as before |
 | `ok` | Pong, or a rebuild that connected | Signs |
 | `unreachable` / `refused` | Nothing answered, or the signer said no | Signs NOTHING; "Note not posted" with the reason and RETRY NOTE |
+| `locked` | This device did not open the key (a local key, or the client key of a bunker) | The same |
+| `ended` | Nobody is signed in any more: the check found the session dead, or it ended while the window was open | Signs NOTHING, and no RETRY NOTE: the window belongs to the account that is gone |
 
 **Skipping the signature on a no is the point, not a shortcut.** After a failed
 check the transport is closed, so a signature would fail at once with "this

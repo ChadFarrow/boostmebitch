@@ -49,7 +49,7 @@ function EphemeralSignInBanner() {
     return (
       <div className={look}>
         This browser could not save your sign-in: its storage for this site is full or blocked.
-        You&apos;ll be signed out when you reload, and can then sign in again.
+        You&apos;ll be signed out when you reload. Free some of that storage, then sign in again.
       </div>
     );
   }

@@ -5,6 +5,7 @@
 //   npm run e2e:server -- dev -p 4042                    # in another terminal
 //   APP_URL=http://127.0.0.1:4042 npm run e2e:lockedphone
 //   … -- 1 3                                              # these sections only
+//   SHOTS=<dir> also saves the review-gate pictures of sections 6, 11 and 12.
 //
 // THE BUG. iOS loads an installed web app in the background, also while the phone
 // is locked. WebKit keeps the key that opens a stored CryptoKey in the Keychain, and
@@ -32,12 +33,18 @@
 //   8. A key that opens while the first profile load still runs: the profile loads again.
 //   9. The sentence of an old end goes with a sign-in that comes back by navigation.
 //  10. A signer that answers after the person signed out and in as somebody else.
+//  11. A session that ends while a boost window is open (at SEND, and between SEND and
+//      RETRY NOTE): another signer in the page signs no note. The show, its answers and
+//      the wallet are invented here: the wallet pays nobody.
+//  12. A key that did not open: the wallet card says so, and not that the signer is
+//      too old or that the person must sign in again.
 //
 // A new sign-in while an old restore still reads is `check:sealedstore`, section 11.
 //
 // NOTHING LEAVES THE MACHINE: throwaway keys, and Chrome resolves no host but this
 // one. No payment is made.
 import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, verifyEvent } from 'nostr-tools';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
@@ -192,7 +199,17 @@ async function section(id, title, body) {
     })()`);
   };
   const h = {
-    t, send, js, until, phone, load, seed,
+    t, send, js, until, phone, load, seed, on: page.on,
+    /** The page as it is now, on a phone and on a desktop. */
+    shot: async (name) => {
+      if (!process.env.SHOTS) return;
+      for (const [size, width, height, mobile] of [['desktop', 1280, 800, false], ['phone', 390, 844, true]]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+        await wait(500);
+        const { result } = await send('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(`${process.env.SHOTS}/${name}-${size}.png`, Buffer.from(result.data, 'base64'));
+      }
+    },
     open: () => js('window.__open(), 1'),
     ls: (k) => js(`localStorage.getItem(${JSON.stringify(k)})`),
     log: () => js(`localStorage.getItem('bmb:plog:device') ?? ''`),
@@ -210,7 +227,7 @@ async function section(id, title, body) {
   try { await body(h); } catch (e) { t.fail('the section ran to its end', String(e?.message ?? e)); }
   if (t.fails && process.env.SHOT) {
     const { result } = await send('Page.captureScreenshot', { format: 'png' });
-    (await import('node:fs')).writeFileSync(`${process.env.SHOT}-${id}.png`, Buffer.from(result.data, 'base64'));
+    writeFileSync(`${process.env.SHOT}-${id}.png`, Buffer.from(result.data, 'base64'));
   }
   console.log(lines.join('\n'));
   fails += t.fails; count += t.count;
@@ -367,7 +384,8 @@ await Promise.all([
     t.ok('a new sign-in works', await h.account(10000));
     t.equal('...in memory only: nothing reached the disk', await h.ls('bmb:npub'), null);
     await h.js(`document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]').click(), 1`);
-    t.ok('the account menu says that it will not last', await h.until(`/could not save your sign-in[\\s\\S]*signed out when you reload/i.test(document.querySelector('[role="menu"]')?.innerText ?? '')`, 5000));
+    t.ok('the account menu says that it will not last', await h.until(`/could not save your sign-in[\\s\\S]*signed out when you reload[\\s\\S]*storage/i.test(document.querySelector('[role="menu"]')?.innerText ?? '')`, 5000));
+    await h.shot('full-storage');
   }),
 
   section('7', 'a key that did not open, on a page with another signer', async (h) => {
@@ -459,6 +477,81 @@ await Promise.all([
     await wait(2500);
     t.equal('the late answer puts no signer over this session', await h.js('window.nostr.getPublicKey()'), other.pk);
     t.equal('...which stays signed in', await h.ls('bmb:npub'), other.npub);
+  }),
+
+  ...[['11a', 'at SEND'], ['11b', 'between SEND and RETRY NOTE']].map(([id, when]) => section(id, `a session that ends while a boost window is open: ${when}`, async (h) => {
+    const { t } = h;
+    const who = person('Hazel');
+    const signer = signerStub(who.sk);
+    await signer.ready;
+    await h.seed({ ...bunkerSession(who, signer), 'bmb:share_nostr': '1', 'bmb:rail_pref': 'webln', 'bmb:webln_picked': 'balance' }, { 'bunker-sk': hex(generateSecretKey()) });
+    const guid = 'c0de5000-0000-4000-8000-0000000c4c11';
+    const value = { type: 'lightning', method: 'keysend', suggested: '0.00000005000', recipients: [{ name: 'e2e payee', type: 'node', address: `02${person('x').pk}`, split: 100 }] };
+    const show = { id: 900811, podcastGuid: guid, title: 'E2E Ended Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.e2e.invalid/ended.xml', value };
+    const episode = { id: 8951, guid: 'ended-1', podcastGuid: guid, feedId: show.id, title: 'One episode', description: 'e2e', enclosureUrl: 'https://img.e2e.invalid/a.mp3', enclosureType: 'audio/mpeg', duration: 600, datePublished: 1763800000, value };
+    const answers = { '/api/by-guid': { podcast: show }, '/api/feed': { podcast: show, episodes: [episode] }, '/api/episode-by-guid': { episode }, '/api/value-splits': { splits: [] }, '/api/item-value': { read: true, value, valueTimeSplits: [] }, '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false } };
+    h.on(async (m) => {
+      if (m.method !== 'Fetch.requestPaused') return;
+      const body = answers[new URL(m.params.request.url).pathname];
+      await h.send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: body ? 200 : 404, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from(JSON.stringify(body ?? { error: 'e2e: not here' })).toString('base64') });
+    });
+    await h.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }] });
+    await h.send('Page.addScriptToEvaluateOnNewDocument', { source: `${extensionScript(person('Thorn').pk)}
+      window.__paid = 0; window.webln = { enable: async () => {}, isEnabled: async () => true, getInfo: async () => ({ node: { alias: 'e2e' }, methods: ['getInfo', 'getBalance', 'keysend'] }),
+        getBalance: async () => ({ balance: 1000000 }), keysend: async () => { window.__paid += 1; return { preimage: '00'.repeat(32) }; },
+        sendPayment: async () => { throw new Error('no'); }, makeInvoice: async () => { throw new Error('no'); } };` });
+    await h.phone({ locked: true });
+    await h.load(`/?podcast=${guid}&episode=ended-1`);
+    t.ok('the episode is open', await h.until(`!!document.querySelector('button[aria-label="Boost this episode"]')`, 30000));
+    t.ok('signed in, and the key did not open', await until(async () => /signer\.connect via=app res=nokey/.test(await h.log()), 15000));
+    await h.js(`document.querySelector('button[aria-label="Boost this episode"]').click(), 1`);
+    const BOX = `document.querySelector('[role="dialog"]')`;
+    const AMOUNT = `${BOX}?.querySelector('input[inputmode="numeric"], input[type="number"]')`;
+    t.ok('the boost window opens', await h.until(`!!${AMOUNT}`, 15000));
+    await h.js(`(() => { const x = ${AMOUNT}; x.focus(); x.select(); })()`);
+    await h.send('Input.insertText', { text: '100' });
+    const SEND = `[...(${BOX}?.querySelectorAll('button') ?? [])].find((b) => /^send 100 sats$/i.test(b.innerText.trim()) && !b.disabled)`;
+    t.ok('...with SEND for 100 sats', await h.until(`!!${SEND}`, 8000)); // it is off for the first 0.7 s (use-pay-arm.ts)
+    await h.js('window.__extAsked.length = 0, 1');
+    /** The phone opens its keys again, the key of the link is not there, and the page goes on with `then`. */
+    const lose = (then) => h.js(`new Promise((res) => { const q = indexedDB.open('bmb-keys', 1); q.onsuccess = () => { const tx = q.result.transaction('keys', 'readwrite');
+      tx.objectStore('keys').delete('bunker-sk'); tx.oncomplete = () => { q.result.close(); window.__phone.locked = false; ${then}; res(1); }; }; })`);
+    const says = (re) => h.until(`${re}.test(${BOX}?.innerText ?? '')`, 45000);
+    const said = () => h.js(`(${BOX}?.innerText ?? '').slice(-300)`);
+    if (id === '11a') await lose(`${SEND}.click()`);
+    else await h.js(`${SEND}.click(), 1`);
+    t.ok('the pretend wallet pays', await h.until('window.__paid > 0', 10000));
+    if (id === '11b') {
+      t.ok('the note waits: this device did not open the key', await says('/note not posted: this device did not open your key/i'), await said());
+      await lose('window.__open()');
+      t.ok('the person opens the phone: the session ends', await until(async () => (await h.ls('bmb:npub')) === null, 15000));
+      t.ok('RETRY NOTE is still there, and pressed', await h.press('/^retry note$/i'));
+    }
+    t.ok('the window says that the note was not posted, and why', await says('/note not posted: you were signed out/i'), await said());
+    t.ok('...with no RETRY NOTE, which could not work', !/retry note/i.test(await said()), await said());
+    await h.js(`[...${BOX}.querySelectorAll('[role="status"]')].pop()?.scrollIntoView({ block: 'center' }), 1`);
+    if (id === '11a') await h.shot('boost-ended');
+    t.equal('the session ended', await h.ls('bmb:npub'), null);
+    await wait(1500);
+    t.equal('the other signer of the page signs nothing', JSON.parse(await h.js('JSON.stringify(window.__extAsked)')).filter((x) => x === 'signEvent').length, 0);
+    t.equal('no note is on the relay', [...relay.events.values()].filter((e) => e.kind === 1 && e.tags.some((x) => x[1]?.includes(guid))).length, 0);
+  })),
+
+  section('12', 'the wallet card while the key did not open', async (h) => {
+    const { t } = h;
+    const who = person('Alder');
+    await h.seed({ 'bmb:npub': who.npub, 'bmb:signer': 'local', ...who.profile }, { nsec: hex(who.sk) });
+    await h.phone({ locked: true });
+    await h.load();
+    t.ok('signed in from the saved account', await h.account());
+    await h.js(`[...document.querySelectorAll('button')].filter((b) => b.offsetParent).find((b) => /wallet/i.test(b.getAttribute('aria-label') ?? '')).click(), 1`);
+    await h.press('/NWC/');
+    const card = () => h.js(`document.querySelector('[role="dialog"]')?.innerText ?? ''`);
+    t.ok('the backup line says that the key did not open yet', await h.until(`/did not open your key yet/i.test(document.querySelector('[role="dialog"]')?.innerText ?? '')`, 8000), (await card()).slice(-500));
+    await h.shot('wallet-key');
+    t.ok('...and nothing about a signer that cannot do it', !/support NIP-44/i.test(await card()));
+    await h.open();
+    t.ok('the key opens: the line goes', await h.until(`/restores automatically/i.test(document.querySelector('[role="dialog"]')?.innerText ?? '')`, 8000), (await card()).slice(-500));
   }),
 ]);
 

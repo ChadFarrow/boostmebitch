@@ -227,7 +227,8 @@ export function deactivateAmberSigner() {
 }
 
 /** Does this TAB sign with the browser's extension? The stored signer kind is
- *  shared by every tab, and another tab can change it. */
+ *  shared by every tab. When another tab signs in with a signer of its own, this
+ *  tab has none until it loads again (`ownSignerMissing`): it signs nothing. */
 export function isExtensionSigner(): boolean {
   return !amberInstance && !bunkerInstance && !localInstance && !ownSignerMissing();
 }

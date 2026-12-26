@@ -31,6 +31,8 @@ export type PublishState =
  */
 export function signerCheckMessage(check: Exclude<SignerCheck, { kind: 'ok' }>): string {
   if (check.kind === 'refused') return `your signer refused: “${check.message}”`;
+  // No RETRY NOTE with this one: the window still belongs to the account that is gone.
+  if (check.kind === 'ended') return 'you were signed out, so nothing was signed. Sign in again to post notes';
   return check.kind === 'locked'
     ? 'this device did not open your key, so nothing was signed. Unlock the device, then try again'
     : 'your signer did not answer, so nothing was signed';

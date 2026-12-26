@@ -598,7 +598,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         const c = await check;
         if (cancelled.current) return;
         if (c.kind !== 'ok') {
-          setPubState({ kind: 'error', message: signerCheckMessage(c), retry });
+          setPubState({ kind: 'error', message: signerCheckMessage(c), retry: c.kind === 'ended' ? undefined : retry });
           return;
         }
       }

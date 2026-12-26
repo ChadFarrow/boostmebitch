@@ -751,7 +751,7 @@ export function BoostModal(props: Props) {
     if (self) {
       const check = await (sent.signerCheck ??= checkSignerLink());
       if (check.kind !== 'ok') {
-        setPubState({ kind: 'error', message: signerCheckMessage(check), retry });
+        setPubState({ kind: 'error', message: signerCheckMessage(check), retry: check.kind === 'ended' ? undefined : retry });
         return false;
       }
     }
