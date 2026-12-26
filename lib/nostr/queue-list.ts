@@ -23,7 +23,7 @@ import { resolvePublishRelays, sanitizeRelays } from './relays';
 import { decryptWithTimeout, requireNip44 } from './signer';
 import { storage } from '../storage';
 import { IS_ALPHA } from '../beta';
-import { LIST_D, LIST_KIND, gather, isOwnQueue, mayPublish, newest, relayWord, type Plan, type RelayWord } from '../queue-sync';
+import { LIST_D, LIST_KIND, gather, isOwnQueue, mayPublish, newest, notNow, relayWord, type Plan, type RelayWord } from '../queue-sync';
 import type { NostrIdentity } from './auth';
 import type { Event } from 'nostr-tools';
 
@@ -73,11 +73,13 @@ const wordOf = (r: string): RelayWord | undefined =>
 const refuses = (r: string) => wordOf(r) === 'no';
 export const takingRelays = (identity: NostrIdentity) => queueRelays(identity).filter((r) => !refuses(r));
 
-function noteWords({ acceptedRelays, failedRelays, failedReasons }: PublishedNote): void {
+/** Returns the relays that said "not now" to this one, for the first time. */
+function noteWords({ acceptedRelays, failedRelays, failedReasons }: PublishedNote): string[] {
   const said = [...acceptedRelays.map((r) => [r, null] as const), ...failedRelays.map((r, i) => [r, failedReasons[i] ?? ''] as const)];
   const words = { ...storage.queueRelays.get() };
   for (const [r, why] of said) { const w = relayWord(wordOf(r), why); if (w) words[r] = w; }
   storage.queueRelays.set(words);
+  return said.flatMap(([r, why]) => (notNow(why) && words[r] === 'once' ? [r] : []));
 }
 
 /** One that said yes to a list and does not hold it: some do. Until the next new list it refuses. */
@@ -180,9 +182,9 @@ export async function sendQueueList(identity: NostrIdentity, publish: NonNullabl
 }
 
 /** The same signed bytes again, for relays that hold an older list or none. No signer.
- *  Returns those that said "not now": they may be asked once more. */
-export async function resendQueueList(event: Event, relays: string[]): Promise<string[]> {
-  if (!relays.length) return [];
-  noteWords(await publishSignedEvent(event, relays));
-  return relays.filter((r) => wordOf(r) === 'once');
+ *  `again`: those that said "not now" to it, and may be asked once more. */
+export async function resendQueueList(event: Event, relays: string[]): Promise<{ took: string[]; again: string[] }> {
+  if (!relays.length) return { took: [], again: [] };
+  const note = await publishSignedEvent(event, relays);
+  return { took: note.acceptedRelays, again: noteWords(note) };
 }

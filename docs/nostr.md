@@ -34,7 +34,7 @@ NIP-07 perms ever requested: `getPublicKey`, `signEvent`, `nip04.{en,de}crypt` a
 
 **`resolvePublishRelays(identity)`** (`lib/nostr/relays.ts`) is the single source of truth for publish targets: `bmb:relays` override, else NIP-65 write relays **unioned with `DEFAULT_RELAYS`**, capped at 20. The union (not write-relays-*instead-of*) is deliberate — a user whose write relays are all dead/AUTH-gated was getting "published to 0/N relays" on a boost that paid. A manual override is used as-is.
 
-**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1), and the Up Next queue (32334, and 8334 later; "The queue on your other devices"), and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
+**`BOOST_NOTE_RELAY` (`lib/nostr/boost-relay.ts`) is `wss://relay.onlyboosts.social`, and it gets boost notes (kind:1), and the Up Next queue (32334, and 8334 later; "The queue on your other devices"), and nothing else** (Chad and Reed, 2026-12-19: a note sent there shows on onlyboosts.social sooner, and the relay is a central store of boosts). **It is asked for boost notes too, and for the queue, and for nothing else** (Chad, 2026-12-22: "we should also be checking the only boost.social relay now for Nostr boost as well").
 
 - **Never put it in `DEFAULT_RELAYS`.** Its policy (ReedBTC/onlyboosts, `relay/policy/policy.py`) refuses ordinary notes, reposts, clips, playlists and our zap receipts, and it would take a reply to a podcast note and keep it as a boost. Favorites (10333) do not go there either, until Reed has looked at the new format.
 - **It gets the note FIRST, and every other relay after it** (Chad, 2026-12-21: "can we send it to that relay first and then the others are sent after"; `sendBoostNote`, boost-relay.ts). "After" is: it took the note, refused it, could not be reached, or `BOOST_FIRST_WAIT_MS` (500 ms) went by. So it can delay the others and never stop them. Boost notes only: no other event has an order.
@@ -2778,7 +2778,7 @@ another `d` is another app's queue: every read, the subscription and the filter 
 
 | File | What it holds |
 |---|---|
-| `lib/queue-sync.ts` | the rules, pure and import-free: `plan`, `mayPublish`, `settle` of the spec (`check:queuevectors` runs its 52 vectors on this file), and this app's half: a change on screen as a line of the log (`logChange`), a list as rows again (`joinRows`). `check:queuesync` |
+| `lib/queue-sync.ts` | the rules, pure and import-free: `plan`, `mayPublish`, `settle` of the spec (`check:queuevectors` runs its vectors on this file), and this app's half: a change on screen as a line of the log (`logChange`), a list as rows again (`joinRows`). `check:queuesync` |
 | `lib/queue-log.ts` | the store's hook: `persistQueue` logs the change in the same step that writes the queue |
 | `lib/nostr/queue-list.ts` | the event, the relays and the signer |
 | `lib/queue-sync-run.ts` | the cycle, its timers, the rows that load, the switch |
@@ -2860,8 +2860,8 @@ does not hold the list after a second send refuses too (`keepsNothing`). When al
 start of the app forgets it (`forgetNoes`). Reed's relay starts as
 one that refuses. The listener sees no error while another relay takes the list.
 
-**Not built yet:** add notes from another app (kind 8334). `plan` takes them already, and the `taken` tags
-of the list are kept and carried.
+**Not built yet:** add notes from another app (kind 8334). `plan` takes only an older form of
+them, with no address of their queue. The `taken` tags of the list are kept and carried.
 
 ## Site Nostr identity (boost notes for signed-out users)
 
