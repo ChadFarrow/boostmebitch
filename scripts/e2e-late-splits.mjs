@@ -55,7 +55,7 @@ const FIRST = [w('A', 10, 290), w('B', 310, 290)];
 const FIXED = [w('C', 10, 290), w('B', 330, 290), w('D', 700, 200)];
 const chaptersOf = (name) => ({ version: '1.2.0', chapters: [{ startTime: 0, title: `${name} intro` }, { startTime: 10, title: `${name} first song` }, { startTime: 310, title: `${name} second song` }] });
 const valueBlock = (name, address) => `<podcast:value type="lightning" method="keysend"><podcast:valueRecipient name="${name}" type="node" address="${address}" split="100"/>`;
-const rss = (o) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>${o.title}</title><podcast:guid>${o.guid}</podcast:guid><itunes:author>${o.author}</itunes:author><podcast:medium>${o.medium}</podcast:medium>${o.items.join('')}</channel></rss>`;
+const rss = (o) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>${o.title}</title><podcast:guid>${o.guid}</podcast:guid><itunes:author>${o.author}</itunes:author><podcast:medium>${o.medium}</podcast:medium>${o.value ?? ''}${o.items.join('')}</channel></rss>`;
 
 const worlds = [];
 /** Writes what the hosts and Podcast Index answer now: every show at once. */
@@ -88,7 +88,7 @@ function makeShow() {
   S.chaptersUrl = `https://${S.host}/chapters.json`;
   const published = Math.floor(Date.now() / 1000) - 10 * 3600;
   /** The feed as it is from now on. */
-  S.publish = (windows, { chapters = 'Old', chaptersTag = true, chaptersInIndex = true } = {}) => {
+  S.publish = (windows, { chapters = 'Old', chaptersTag = true, chaptersInIndex = true, showPays = false } = {}) => {
     const splits = windows.map(({ song, at, len }) => `<podcast:valueTimeSplit startTime="${at}" duration="${len}" remotePercentage="90"><podcast:remoteItem feedGuid="${S.songs[song].feed}" itemGuid="${S.songs[song].item}"/></podcast:valueTimeSplit>`).join('');
     const item = `<item><guid isPermaLink="false">${S.ep}</guid><title>Late Episode</title><pubDate>${new Date(published * 1000).toUTCString()}</pubDate><itunes:duration>1200</itunes:duration>`
       + `<enclosure url="https://media.e2e.example/${S.ep}.wav" type="audio/wav" length="9600044"/>${chaptersTag ? `<podcast:chapters url="${S.chaptersUrl}" type="application/json+chapters"/>` : ''}`
@@ -97,7 +97,7 @@ function makeShow() {
     const feed = (id, guid, title, author, medium, host) => ({ id, podcastGuid: guid, title, author, medium, url: `https://${host}/feed.xml`, image: '', artwork: '', dead: 0, lastHttpStatus: 200, episodeCount: 1 });
     S.now = {
       docs: {
-        [`${S.host}/feed.xml`]: rss({ title: 'Late Show', guid: S.guid, author: 'Late Host', medium: 'podcast', items: [item] }),
+        [`${S.host}/feed.xml`]: rss({ title: 'Late Show', guid: S.guid, author: 'Late Host', medium: 'podcast', value: showPays ? `${valueBlock('Late Show', S.node)}</podcast:value>` : '', items: [item] }),
         [`${S.host}/chapters.json`]: JSON.stringify(chaptersOf(chapters)),
         ...Object.fromEntries(songs.map((s) => [`${s.host}/feed.xml`, rss({
           title: `Album ${s.key}`, guid: s.feed, author: s.artist, medium: 'music',
@@ -794,6 +794,35 @@ section('download', 'A downloaded episode, played after the correction', async (
   t.equal('it shows the new song, its art and the new chapters', await L.shows(NEW_SCREEN, 12000), NEW_SCREEN);
   t.equal('the boost pays its artist', (await L.boost()).paid, 'C 90, show 10');
 });
+
+// The show's own BOOST is about no episode. From #1067 the window asked `useAsPlaying` about
+// `undefined`, which threw on its first render, and the whole page was gone (2026-12-26).
+for (const px of [390, 1280]) {
+  section(`showboost${px}`, `${px} px: BOOST in the header of the show, with no episode chosen`, async (t) => {
+    const S = makeShow();
+    S.publish(FIRST, { showPays: true });
+    const L = await listener(t, S, px);
+    const SHOW_BOOST = `document.querySelector('button[title="Boost the show"]')`;
+    const boostShow = async () => {
+      await L.send('Page.navigate', { url: `${APP}/?podcast=${S.guid}` });
+      if (!await L.until(`!!${SHOW_BOOST}`, 15000, 100)) return 'the show has no BOOST';
+      await wait(500);
+      await L.tap(SHOW_BOOST);
+      if (!await L.until(`!!${DIALOG}`, 6000, 100)) return `no window; the page says: ${String(await L.js('document.body.innerText')).replace(/\s+/g, ' ').slice(0, 160)}`;
+      await L.shot('showboost');
+      await L.js(`(() => { const f = ${DIALOG}.querySelector('input[inputmode="numeric"], input[type="number"]'); f.focus(); f.select(); return 1; })()`);
+      await L.send('Input.insertText', { text: '100' });
+      const b = await L.sendBoost();
+      return /Song/.test(b.said) ? b.said : b.paid;
+    };
+    await L.start();
+    t.equal('with an empty player: the window opens, and the boost pays the show', await boostShow(), 'show 100');
+    await L.openEpisode();
+    await L.playAt(100);
+    t.ok('Song A plays', await L.sees('A'), JSON.stringify(await L.screen()));
+    t.equal('with Song A in the player: the same', await boostShow(), 'show 100');
+  });
+}
 
 section('down', 'The hosts of the show and of its songs stop to answer', async (t) => {
   const { S, L } = await hearsSongA(t);
