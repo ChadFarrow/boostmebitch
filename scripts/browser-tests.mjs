@@ -53,6 +53,30 @@ export function newYork(ms) {
  * How many tests at a time: `{ n, why }`, and n = 0 for "not now". Decided once, at the start of
  * a run. `idleMs` is how long the Mac's keyboard and mouse are still, null when nothing says so.
  */
+/** How many more processes and threads this user may start. A test space sets a limit (1,650 on the
+ *  laptop): at the limit Chrome does not fail, its pages just stop (2026-12-26). */
+function freeTasks() {
+  if (MAC) return Infinity;
+  let least = Infinity;
+  try {
+    let at = join('/sys/fs/cgroup', /^0::(.*)$/m.exec(readFileSync('/proc/self/cgroup', 'utf8'))[1]);
+    for (; at.startsWith('/sys/fs/cgroup'); at = dirname(at)) {
+      const [max, now] = ['pids.max', 'pids.current'].map((f) => { try { return Number(readFileSync(join(at, f), 'utf8')); } catch { return NaN; } });
+      if (max - now < least) least = max - now;
+    }
+  } catch { /* no limit that we can read */ }
+  return least;
+}
+
+/** The threads of each process group, now. */
+function threadsByGroup() {
+  const by = new Map();
+  if (!MAC) for (const p of readdirSync('/proc')) if (/^\d+$/.test(p)) {
+    try { const f = readFileSync(`/proc/${p}/stat`, 'utf8').split(') ').pop().split(' '); by.set(Number(f[2]), (by.get(Number(f[2])) ?? 0) + Number(f[17])); } catch { /* it ended */ }
+  }
+  return by;
+}
+
 export function atOnce({ mac, threads, totalMb, idleMs = null, now }) {
   if (!mac) {
     if (threads <= 4 || totalMb < 12_000) return { n: 1, why: `${threads} threads and ${Math.round(totalMb / 1024)} GB` };
@@ -233,7 +257,8 @@ class Run {
     this.siteKey = randomBytes(32).toString('hex');
     this.n = n;
     this.nextPort = MAC ? 5210 : 4000;
-    this.times = existsSync(TIMES) ? JSON.parse(readFileSync(TIMES, 'utf8')) : {};
+    ({ ms: this.times = {}, tasks: this.tasks = {} } = existsSync(TIMES) ? JSON.parse(readFileSync(TIMES, 'utf8')) : {});
+    this.running = new Map();
     this.tests = tests;
     this.results = [];
     this.peak = 0;
@@ -244,6 +269,17 @@ class Run {
 
   /** How long a test takes: as it did the last time on this machine, else a guess. */
   long(t) { return this.times[t.id] ?? (t.minutes ?? 1) * 40_000; }
+
+  /** The processes and threads that a test needs at its peak: as the last time, else a guess. */
+  need(t) { return this.tasks[t.id] ?? 350; }
+
+  /** Is there room for one more test, with what the running ones still take? */
+  roomFor(t) {
+    const by = threadsByGroup(); let owed = 0;
+    for (const [x, pid] of this.running) { const now = by.get(pid) ?? 0; x.tasks = Math.max(x.tasks ?? 0, now); owed += Math.max(0, this.need(x) - now); }
+    const free = freeTasks(); this.leastTasks = Math.min(this.leastTasks ?? Infinity, free);
+    return !t || free - owed >= this.need(t) + 100;
+  }
 
   /** A process of the run, in a group of its own that the keeper knows. */
   start(cmd, args, { cwd, env, log }) {
@@ -364,11 +400,12 @@ class Run {
       // The command of package.json itself, so its own flags count here too.
       const line = `exec ${t.command.replace(/^node /, `"${process.execPath}" `)} ${(t.args ?? '').replace('$APP_URL', url)}`;
       const [cmd, ...args] = [...this.wrap.map((x) => (x === '--test' && t.reads ? '--read' : x)), 'sh', '-c', line];
-      const child = this.start(cmd, args, { cwd, env, log });
+      const child = this.start(cmd, args, { cwd, env, log }); this.running.set(t, child.pid);
       const limit = (t.minutes ?? 6) * MIN;
       const end = await Promise.race([child.ended, sleep(limit).then(() => null)]);
       if (!end) why = `over its limit of ${t.minutes ?? 6} minutes`;
       else if (end.code !== 0) why = lastWords(readFileSync(log, 'utf8')) || `exit ${end.code ?? end.sig}`;
+      if (why && /pthread_create: Resource temporarily|fork: retry|EAGAIN/.test(readFileSync(log, 'utf8'))) why += '  [no more processes or threads on this machine]';
       if (why && server) {
         const said = readFileSync(server.log).subarray(from).toString();
         writeFileSync(log, `${readFileSync(log, 'utf8')}\n--- the app server, during this test ---\n${said}`);
@@ -377,6 +414,7 @@ class Run {
       await this.stop(child);
       for (const p of strays('\0none\0', tmp)) signal(p, 'SIGKILL');
     } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); }
+    this.running.delete(t);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
     return { ok: !why, ms: Date.now() - t0, why, log };
   }
@@ -392,6 +430,7 @@ class Run {
       if (this.stopped || broken) break;
       yielded ||= Date.now() - this.lock.at > HOLD_MS && queue.length > 0 && someoneWaits();
       if (yielded && !busy.size) break;
+      this.roomFor(null);
       const mb = freeMb(); this.peak = Math.max(this.peak, this.startMb - mb);
       let cap = n;
       if (MAC) { const now = atOnce(machine()); if (now.n === 0) { this.stopped = now.why; continue; } cap = Math.min(n, now.n); }
@@ -410,7 +449,7 @@ class Run {
           low = 0;
           // While another run waits, nothing starts that would end long after its turn.
           const room = someoneWaits() ? HOLD_MS + MIN - (Date.now() - this.lock.at) : Infinity;
-          const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (this.long(t) <= room || !busy.size));
+          const i = queue.findIndex((t) => this.builds[t.profile] && !lanes.has(t.lane) && (!busy.size || (this.long(t) <= room && this.roomFor(t))));
           if (i >= 0) {
             const [t] = queue.splice(i, 1); const slot = free.shift(); if (t.lane) lanes.add(t.lane);
             const job = this.test(t, slot, slots[slot]).then((r) => { busy.delete(job); free.unshift(slot); lanes.delete(t.lane); onEnd(t, r); });
@@ -432,7 +471,8 @@ class Run {
     const t0 = Date.now(); let waited = 0;
     const onEnd = (t, r) => {
       this.times[t.id] = r.ok || !this.times[t.id] ? r.ms : this.times[t.id];
-      writeFileSync(TIMES, JSON.stringify(this.times, null, 1));
+      if (t.tasks) this.tasks[t.id] = Math.max(t.tasks, r.ok ? 0 : this.tasks[t.id] ?? 0);
+      writeFileSync(TIMES, JSON.stringify({ ms: this.times, tasks: this.tasks }, null, 1));
       if (alone) { const first = this.results.find((x) => x.id === t.id); Object.assign(first, { state: r.ok ? 'flaky' : 'red', alone: r }); console.log(`${r.ok ? 'GREEN ALONE' : 'RED AGAIN'} ${t.id} ${secs(r.ms)}${r.ok ? '' : `: ${r.why}`}`); return; }
       this.results.push({ id: t.id, name: t.name, state: r.ok ? 'pass' : 'red', ms: r.ms, why: r.why });
       if (!r.ok) { again.push(t); writeFileSync(`${r.log}.first`, readFileSync(r.log)); }
