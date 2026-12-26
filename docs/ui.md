@@ -1626,6 +1626,8 @@ Pinned by `npm run e2e:signalwait` (a real audio server that is cut and restored
 
 **With "Sync my queue" a start is one `move` on the list.** When another device puts a row above the one that plays here, `setSyncedQueue` shows what plays here first and sends nothing: two devices that play would answer each other for ever (`e2e:queuesync`, `top`). **A press there, also a tap that starts another row, says the move of the item in the player first**: it counts from the order on the screen, which the list does not have.
 
+**On a phone the row is: number, cover, words, then "play next", `⋯` and ✕** (Chad, 2026-12-26: *"the time under the show name"*, the arrows in a `⋯`). Four buttons and the length at the right left a title 38px at 320. The length and `✓ PLAYED` have a line of their own under the show, the title takes three lines, and each control is 44px high and `clamp(32px, 10vw, 44px)` wide: three at 44 would leave a title 60px at 320. The `⋯` is `<ActionsMenu quiet>` with ↑ and ↓ as tiles; it stays open for a second step and says "Place 4 of 12", because it can cover the row that moves. RETRY of a row that did not load stands under its words. With large text the controls wrap under the words (`basis-[9.5rem]`): beside them the title had 0px at 320px and 200%. From `sm:` the row keeps its two arrows and has no `⋯`: a phone turned sideways closes the menu (`useAnchoredMenu`: a trigger with no box). Pinned by `e2e:queuerows`.
+
 #### The four motions
 
 | Motion | What happens to the queue |
