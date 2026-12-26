@@ -1,5 +1,6 @@
 node_modules
 .next
+.e2e
 out
 .env
 # Every local env file, not just .env.local. The second deploy needs its own

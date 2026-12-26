@@ -46,6 +46,7 @@ const SHOW = '7c6f7875-2b73-491e-b32c-e2c8d6e91d53';
 
 const { page } = await launchChrome({
   name: 'whatsnew',
+  whatsNew: true,
   args: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
 });
 const { send, js, until } = page;
