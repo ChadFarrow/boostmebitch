@@ -313,6 +313,7 @@
     "check:relayreq": "node --experimental-strip-types scripts/check-relay-req.mjs",
     "check:audiowire": "node --experimental-strip-types scripts/check-audio-wire.mjs",
     "check:signalwait": "node --experimental-strip-types scripts/check-signal-wait.mjs",
+    "check:pageclock": "node scripts/check-page-clock.mjs",
     "check:outsidepause": "node --experimental-strip-types scripts/check-outside-pause.mjs",
     "check:queue": "node --experimental-strip-types scripts/check-queue.mjs",
     "check:earlier": "node --experimental-strip-types scripts/check-earlier.mjs",

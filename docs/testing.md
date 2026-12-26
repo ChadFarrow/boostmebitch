@@ -154,6 +154,24 @@ at most. Every other test gets a server without the key: when it is red, the rep
 | `savetoplaylist` | A letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known |
 | `nostrmaker` | The run with both switches on: no "NOSTR COPY" stamp; cause not known |
 
+## A test that waits for a time limit of the app
+
+Some tests are slow because the APP waits: 45 s for a lost signal, 2, 8 and 20 s between tries, 30 s
+for a signer. `scripts/page-clock.mjs` lets the page's own clock run 10 times faster while that goes
+on. The app is not changed, and no limit is shorter in a build.
+
+- **Faster, not a jump.** Every tick and every try still comes, in order. A jump over 45 s runs a 1 s
+  tick once, and a loop that asks our server at each tick then looks clean (`check:pageclock`).
+- **Only in silence.** Sound, video, the network, Chrome's own retries, a worker and the server stay in
+  real time. So never use it while something must sound, and never to measure those.
+- **Not where two real events race.** The app then sees 0.1 s between a pause and a start as 1 s.
+  `e2e:outsidepause` tests limits of 1 to 2 s between such events, so it stays in real time.
+- **Each limit keeps one check in real time.** For the 45 s that is section 2 of `e2e:signalwait`.
+- **Not in a test of a payment, a key or a sign-in** (the trial of 2026-12-26 left those out).
+
+**Seed the storage on `/robots.txt`, not on a page of the app.** It has the same origin and runs no
+code, so nothing writes over the seed, and the test needs no wait and no second seed.
+
 ## No test reaches a public relay, BoostBox, podping or a webhook
 
 Chad, 2026-12-19, for every project: also not with a throwaway key. Test notes were counted as
