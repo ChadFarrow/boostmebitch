@@ -128,9 +128,11 @@ ok('the Mac, Thursday 00:59: none', mac('2026-12-24T05:59:00Z', 600) === 0);
 ok('the Mac, Thursday 01:00: more than 2', mac('2026-12-24T06:00:00Z', 61) > 2);
 ok('the Mac, a Wednesday in July at 16:00: none', mac('2026-07-08T20:00:00Z', 600) === 0);
 
-const room = (memFree, load, cpuFree, away = true, swapMb = 1000) => macRoom({ memFree, swapMb, load, cpuFree, away }) === '';
+const room = (memFree, load, cpuFree, away = true, swapMb = 1000, outMb = 0) => macRoom({ memFree, swapMb, outMb, load, cpuFree, away }) === '';
 ok('a new test on the Mac: load 10 or less, and 35% of the memory free', room(35, 10, null) && room(35, 10, null, false) && !room(34, 1, 1));
-ok('...and less than 8 GB of swap in use, also when the memory looks free', room(70, 1, 1, true, 8191) && !room(70, 1, 1, true, 8192) && !room(70, 1, 1, true, NaN));
+ok('...below 8 GB of swap in use, whatever went out', room(35, 1, 1, true, 8191, 900) && room(35, 1, 1, true, 8191, null));
+ok('...from 8 GB with 50% free and less than 100 MB out in 30 s', room(50, 1, 1, true, 8192, 99) && !room(49, 1, 1, true, 8192, 0) && !room(70, 1, 1, true, 8192, 100) && !room(70, 1, 1, true, 8192, null));
+ok('...and never from 11 GB, or with no answer about the swap', !room(90, 1, 1, true, 11_264, 0) && !room(90, 1, 1, true, NaN, 0));
 ok('a running test gives its memory back only when the Mac is far too full', !macFull({ memFree: 20, swapMb: 11_000 }) && macFull({ memFree: 19, swapMb: 0 }) && macFull({ memFree: 60, swapMb: 11_264 }) && !macFull({ memFree: 60, swapMb: NaN }));
 ok('...above load 10 only with 30% of the processor free for 10 s', room(50, 71, 0.65) && !room(50, 71, 0.29) && !room(50, 71, null) && !room(34, 71, 0.65));
 ok('...and never above load 10 while Chad is at the Mac', !room(50, 10.1, 0.9, false));

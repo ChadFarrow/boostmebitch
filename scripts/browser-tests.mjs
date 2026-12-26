@@ -54,9 +54,14 @@ const FREE_MB = 1500;
 /** The same for the Mac, where the system says it in percent, and where other agents work too. */
 const MAC_FREE = 35;
 const MAC_LOAD = 10;
-/** ...and with this much of the disk in use as memory none starts: on 2026-12-26 the Mac had 11.8 GB swapped
- *  out with 22% "free", and the system stopped other agents' jobs. */
+/** The free memory alone was not enough: on 2026-12-26 the Mac had 11.8 GB swapped out with 22% "free", and
+ *  macOS stopped other agents' jobs. So from 8 GB of swap a new test needs more: half of the memory free, and
+ *  next to nothing swapped OUT in the last 30 s. The swap in use alone would stop a run for nothing: macOS
+ *  gives it back slowly. Measured the same day: it stood at 8.7 to 9.0 GB for two minutes in which only 83 MB
+ *  went out, with up to 61% of the memory free. */
 const MAC_SWAP_MB = 8 * 1024;
+const SWAPPED_FREE = 50;
+const SWAPPED_OUT_MB = 100;
 /** Past these the newest running test ends too, and runs again when there is room (`macFull`). */
 const FULL_FREE = 20;
 const FULL_SWAP_MB = 11 * 1024;
@@ -143,9 +148,11 @@ function freeMb() {
  * (2026-12-26). So above 10 the free part of the processor in the last 10 s counts, `cpuFree` (0 to 1,
  * null when it is not known). While Chad is at the Mac the load alone decides.
  */
-export function macRoom({ memFree, swapMb, load, cpuFree, away }) {
+export function macRoom({ memFree, swapMb, outMb, load, cpuFree, away }) {
   if (memFree < MAC_FREE) return `${memFree}% of the memory free, and a new test needs ${MAC_FREE}%`;
-  if (!(swapMb < MAC_SWAP_MB)) return `${(swapMb / 1024).toFixed(1)} GB of swap in use, and a new test starts below ${MAC_SWAP_MB / 1024} GB`;
+  const swap = `${(swapMb / 1024).toFixed(1)} GB of swap in use`;
+  if (!(swapMb < FULL_SWAP_MB)) return `${swap}, and no test starts from ${FULL_SWAP_MB / 1024} GB`;
+  if (swapMb >= MAC_SWAP_MB && !(memFree >= SWAPPED_FREE && outMb !== null && outMb < SWAPPED_OUT_MB)) return `${swap}: from ${MAC_SWAP_MB / 1024} GB a new test needs ${SWAPPED_FREE}% of the memory free (now ${memFree}%) and less than ${SWAPPED_OUT_MB} MB swapped out in 30 s (now ${outMb === null ? 'not known' : Math.round(outMb)})`;
   if (load <= MAC_LOAD || (away && cpuFree !== null && cpuFree >= 0.3)) return '';
   return `load ${load.toFixed(1)}, and a new test starts at ${MAC_LOAD} or less${away ? `, or with 30% of the processor free for 10 s (now ${cpuFree === null ? 'not known' : `${Math.round(cpuFree * 100)}%`})` : ''}`;
 }
@@ -153,10 +160,20 @@ export function macRoom({ memFree, swapMb, load, cpuFree, away }) {
 /** Is the Mac so full that a running test must give its memory back? */
 export const macFull = ({ memFree, swapMb }) => memFree < FULL_FREE || swapMb >= FULL_SWAP_MB;
 
-const macMemory = () => ({
-  memFree: Number(ask('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) || 0,
-  swapMb: Number(/used = ([\d.]+)M/.exec(ask('/usr/sbin/sysctl', ['-n', 'vm.swapusage']))?.[1] ?? NaN),
-});
+/** `memFree` in percent, `swapMb` in use, and `outMb`: what went out to swap in the last 30 s, null until
+ *  the runner has looked for that long. */
+let outs = [];
+function macMemory() {
+  const now = Date.now(); const vm = ask('/usr/bin/vm_stat', []);
+  const mb = Number(/Swapouts:\s+(\d+)/.exec(vm)?.[1] ?? NaN) * Number(/page size of (\d+)/.exec(vm)?.[1] ?? NaN) / 2 ** 20;
+  outs = [...outs.filter((x) => now - x.at < 60_000), ...(Number.isNaN(mb) ? [] : [{ at: now, mb }])];
+  const old = outs.findLast((x) => now - x.at >= 30_000);
+  return {
+    memFree: Number(ask('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_level'])) || 0,
+    swapMb: Number(/used = ([\d.]+)M/.exec(ask('/usr/sbin/sysctl', ['-n', 'vm.swapusage']))?.[1] ?? NaN),
+    outMb: old && !Number.isNaN(mb) ? mb - old.mb : null,
+  };
+}
 
 /** The part of the processor that was free since the newest look that is 10 s old or more, and not older than `since`. */
 let looks = [];
