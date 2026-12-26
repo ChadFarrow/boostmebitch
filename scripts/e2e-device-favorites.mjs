@@ -138,7 +138,7 @@ page.on(async (m) => {
   });
 });
 
-/** The signer holds a decrypt this long, and Podcast Index a guid: for an order of two answers. */
+/** The signer holds the decrypt of the settings this long, and Podcast Index a guid: for an order of two answers. */
 let decryptHoldMs = 0;
 let guidHoldMs = 0;
 
@@ -152,7 +152,7 @@ page.on(async (m) => {
     if (fn === 'getPublicKey') out = pk;
     else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
     else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
-    else if (fn === 'nip44.decrypt') { await wait(decryptHoldMs); out = nip44.v2.decrypt(args[1], convo); }
+    else if (fn === 'nip44.decrypt') { out = nip44.v2.decrypt(args[1], convo); if (/favPrivacy/.test(out)) await wait(decryptHoldMs); }
     else if (fn === 'nip04.encrypt') out = await nip04.encrypt(sk, args[0], args[1]);
     else if (fn === 'nip04.decrypt') out = await nip04.decrypt(sk, args[0], args[1]);
     else err = `no such method ${fn}`;
@@ -377,6 +377,7 @@ for (const [name, setUp] of [
   t.equal(`${name}: nor on the next load`, [lists().length, await waiting(), await question()], [n, true, 0]);
 }
 
+const SAVE_NOTICE = `[...document.querySelectorAll('[role="status"] button')].find((b) => /save to nostr/i.test(b.textContent))`;
 // THE SETTING CHANGES WHILE THE PAGE LOADS. Private here, an empty list, and the
 // settings of another device say public, after the list was read (the signer holds
 // them). The list was read under Private, and that answer is no answer for Public.
@@ -402,6 +403,33 @@ for (const [name, seed, path, hold] of [
   t.ok(`...${name}: it is still on this device`, hold
     ? !!((await stored(`bmb:favorites:${npub}`)) ?? {})[REAL_GUID]
     : await waiting());
+  if (!hold) continue;
+  // Held, so the page says it, and a press on the notice saves it.
+  t.ok(`...${name}: the notice says that it is not on Nostr yet`, await until(`/list on Nostr is empty\\. The favorite on this device is not in it yet/.test(document.querySelector('[role="status"]:has(button)')?.textContent ?? '') && !!${SAVE_NOTICE}`, 8000));
+  await js(`${SAVE_NOTICE}?.click()`);
+  await wait(4000);
+  t.equal(`...${name}: its button saves it`, lists().slice(n).map(guids), [[`podcast:guid:${REAL_GUID}`]]);
+}
+
+// The same change, on a private list that HAS an entry: that list says Private
+// itself, so the page reads it again, and the favorite goes into the private half.
+{
+  const INSIDE = 'podcast:guid:c0c0c0c0-0000-4000-8000-0000000000aa';
+  listWith([], nip44.v2.encrypt(JSON.stringify([['i', INSIDE]]), convo));
+  const e = settingsNote(); relay.events.set(e.id, e);
+  const n = lists().length;
+  decryptHoldMs = 3000; guidHoldMs = 6000;
+  await open('/', { [`bmb:favorites:${npub}`]: { [REAL_GUID]: { id: 0, podcastGuid: REAL_GUID, addedAt: 1 } } }, true, 'private');
+  t.ok('a private list with an entry: the setting becomes public during the load', await until(`localStorage.getItem(${JSON.stringify(`bmb:fav_privacy:${npub}`)}) === 'public'`, 20000));
+  decryptHoldMs = 0;
+  for (let k = 0; k < 100 && lists().length === n; k++) await wait(250);
+  guidHoldMs = 0;
+  await wait(2500);
+  const out = lists().slice(n);
+  t.equal('...nothing goes into the open half', out.flatMap(guids), []);
+  t.equal('...and the private half holds both', out.length
+    ? JSON.parse(nip44.v2.decrypt(out.at(-1).content, convo)).filter((x) => x[0] === 'i').map((x) => x[1]).sort() : 'no list',
+  [INSIDE, `podcast:guid:${REAL_GUID}`].sort());
 }
 
 // "Not on Nostr" here, and another device's settings say public: the status still

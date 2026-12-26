@@ -1032,8 +1032,13 @@ async function runHydrate(
     // ♡ does. A list with both halves has a notice of its own already.
     // Asked with the setting of NOW: the rows above waited for Podcast Index, and
     // the settings of another device can have arrived in that time.
-    const total = plan.tags.filter((t) => t[0] === 'i').length;
-    if (!modeAmbiguous && total > 0) setFavoritesSync('degraded', 'add-pending', { total });
+    // The plan is for the setting of the read, so a Private one holds them in its
+    // private half. When that half had entries already, the list is not empty and
+    // it says Private itself: read again, as the next page load would.
+    const isEntry = (t: string[]) => t[0] === 'i';
+    const total = ((mode === 'private' ? plan.privateTags : null) ?? plan.tags).filter(isEntry).length;
+    if (mode === 'private' && read.privateTags.some(isEntry)) setFavoritesSync('degraded', 'degraded');
+    else if (!modeAmbiguous && total > 0) setFavoritesSync('degraded', 'add-pending', { total });
     console.info('[favorites] the list does not say where favorites go — asking before adding to it');
   } else if (plan.publish && unsure.length > 0) {
     // The cycle would ask the signer once more and hold it: see `'private-unknown'`.
