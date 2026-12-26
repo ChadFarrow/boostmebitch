@@ -106,7 +106,7 @@ export function atOnce({ mac, threads, totalMb, idleMs = null, now }) {
   const { day, hour } = newYork(now);
   if ((day === 3 && hour >= 16) || (day === 4 && hour < 1)) return { n: 0, why: 'the Mac runs no test from Wednesday 16:00 to Thursday 01:00 (America/New_York)' };
   if (idleMs === null || idleMs < AWAY_MS) return { n: 2, why: 'the keyboard or the mouse was used in the last hour' };
-  return { n: 5, why: 'nobody was at the Mac for an hour' };
+  return { n: 8, why: 'nobody was at the Mac for an hour' };
 }
 
 const ask = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout : ''; };
@@ -528,7 +528,7 @@ class Run {
       this.roomFor(null);
       const mb = freeMb(); this.peak = Math.max(this.peak, this.startMb - mb);
       let cap = n;
-      if (MAC) { const now = atOnce(machine()); if (now.n === 0) { this.stopped = now.why; continue; } cap = Math.min(n, now.n); }
+      if (MAC) { const now = atOnce(machine()); if (now.n === 0) { this.stopped = now.why; continue; } if (now.n < this.most) cap = Math.min(n, now.n); } // Chad came back
       if (busy.size) still = 0; else still ||= Date.now();
       // One start every 2 s: at its start a Chrome takes the most, and then its need is counted.
       const may = !yielded && (toBuild.length > 0 || queue.length > 0) && Date.now() - started >= 2000;
@@ -691,7 +691,7 @@ async function main(argv) {
   if (!existsSync(join(ROOT, 'node_modules'))) { console.error('e2e: no node_modules: run npm ci first'); return 2; }
   console.log(`e2e: ${names.length - skipped.length} tests, ${n} at a time (${force ? '--at-once' : at.why})`);
 
-  const run = new Run(tests, n);
+  const run = new Run(tests, n); run.most = at.n;
   const head = cleanHead(); const snap = snapshot();
   run.started = new Date().toISOString();
   // The kit of this machine, when it is there: a Chrome that posts nowhere, and a guard around each script.
