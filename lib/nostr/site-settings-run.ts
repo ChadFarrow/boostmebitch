@@ -176,6 +176,15 @@ function askAmounts(npub: string, rows: Differs[]): void {
   amounts = rows.length ? { npub, names: rows.map((d) => d.name) } : null;
   say({ question: amounts && { differs: rows, open: state.question?.open ?? true, amounts: true } });
 }
+/** An amount that is agreed on, and starts only when the engine has no item: at the next load. */
+export function amountWaits(npub: string): boolean {
+  const { joined, doc } = storage.siteSettings.get(npub);
+  if (!joined || !siteOn(npub)) return false;
+  const asks = openAmounts(npub);
+  return AMOUNTS.some((n) => { const v = valueOf(doc, n, find); return v !== undefined && !same(v, read(n, npub)) && !asks.some((d) => d.name === n); });
+}
+/** Would an amount from the window wait like that? */
+export const amountWouldWait = (names: string[]) => names.some((n) => AMOUNTS.includes(n)) && engineBusy();
 const settle = (r: SiteRecord, names: string[]): SiteRecord => ({ ...r, settled: [...new Set([...r.settled, ...names.filter((n) => AMOUNTS.includes(n))])] });
 
 /** Write what the synced settings say into this device, where it differs. */
@@ -457,6 +466,10 @@ export function startSiteSettings(): (() => void) | undefined {
   const unsubscribe = useApp.subscribe((s, prev) => {
     if (s.identity?.npub !== prev.identity?.npub) {
       last = null;
+      // While this account is away, its agreement on an amount is too: at its next sign-in a
+      // device that streams by another one asks.
+      const gone = prev.identity?.npub; const r = gone && storage.siteSettings.get(gone);
+      if (r && r.settled.length) storage.siteSettings.set(gone, { ...r, settled: [] });
       // A sign-in tells the store first and the disk a line later, and all here reads the disk.
       queueMicrotask(() => { const npub = useApp.getState().identity?.npub; if (npub === s.identity?.npub) signedIn(npub); });
     }

@@ -2718,7 +2718,10 @@ the device sends all it holds, so the next one has something to differ from; one
 join before a note names an amount, or start to stream after it joined, and its own default stands nowhere in `doc`:
 the first note with 500 then won with no question (review of #1062). So a device that streams takes a rate, a
 per-track amount or a unit from the note only when it agreed on one before: a press here, an answer, or the same
-value. Otherwise the same window asks, for the amounts alone, and the other settings go on. After that a later change
+value. Otherwise the same window asks, for the amounts alone, and the other settings go on. An account that leaves this
+device leaves its agreement too, so a sign-in on a device that streams by another amount asks. While an item is open
+the answer starts at the next load, as every amount from another device: the window says so before the press, and
+"Nostr settings" and the streaming window after it (`amountWaits`). After that a later change
 of the amount comes in, as for every setting, and the streaming window says so. The default that `setOn` writes at the
 press on the switch is no choice of an amount.
 

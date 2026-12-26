@@ -2,7 +2,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { NostrIdentity } from '@/lib/nostr';
 import type { Differs } from '@/lib/nostr/site-settings';
-import { answerMeeting, askAgain, placeElsewhere, siteOn, siteSigner, siteSignerUntested, siteState, siteStateOnServer, startSiteSettings, subscribeSite, syncNow } from '@/lib/nostr/site-settings-run';
+import { amountWaits, amountWouldWait, answerMeeting, askAgain, placeElsewhere, siteOn, siteSigner, siteSignerUntested, siteState, siteStateOnServer, startSiteSettings, subscribeSite, syncNow } from '@/lib/nostr/site-settings-run';
 import { SETTINGS_SITE } from '@/lib/beta';
 import { timeAgo } from '@/lib/format';
 import { storage, subscribeNostrSettings } from '@/lib/storage';
@@ -72,6 +72,7 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
           <div role="status">
             {trouble && !site.busy && <p className="text-[11px] text-nostr mt-1" data-site-trouble>{trouble}</p>}
           </div>
+          <AmountWaits npub={npub} />
           {how && !site.question && <p className="text-[11px] text-muted mt-1">{how}</p>}
           <button
             type="button"
@@ -88,15 +89,26 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
   );
 }
 
+const subscribeAll = (fn: () => void) => { const a = subscribeNostrSettings(fn); const b = subscribeSite(fn); return () => { a(); b(); }; };
+/** An amount that a person agreed on, and that does not count here yet. */
+function AmountWaits({ npub }: { npub: string }) {
+  const waits = useSyncExternalStore(subscribeAll, () => amountWaits(npub), () => false);
+  return waits && <p className="text-[11px] text-bone mt-1" data-amount-waits>The new streaming amount starts when you load the app again. Until then this device pays the old one.</p>;
+}
+
 /** Beside a streaming amount: what another device does to it. Nothing where nothing syncs. */
 export function AmountSyncs({ ownAmount }: { ownAmount: boolean }) {
   const syncs = useSyncExternalStore(subscribeNostrSettings, () => { const npub = storage.npub.get(); return !!npub && siteOn(npub); }, () => false);
+  const { question } = useSiteState();
   return syncs && (
-    <p className="text-[11px] text-muted mt-2" data-stream-syncs>
-      {ownAmount
-        ? 'The amount of one show stays on this device.'
-        : 'The amount syncs, on or off does not: what you set on another device is what you pay here. A new amount from there waits while an item is open here.'}
-    </p>
+    <div className="mt-2" data-stream-syncs>
+      <p className="text-[11px] text-muted">
+        {ownAmount ? 'The amount of one show stays on this device.'
+          : question?.amounts ? 'Another device has another amount. This device pays the one above until you choose on “Nostr settings”.'
+            : 'The amount syncs, on or off does not: what you set on another device is what you pay here. If an item is open here, a new amount from there starts when you load the app again.'}
+      </p>
+      {!ownAmount && <AmountWaits npub={storage.npub.get() ?? ''} />}
+    </div>
   );
 }
 
@@ -118,16 +130,18 @@ export function SiteSettings() {
   const { question } = useSiteState();
   const wanted = !!question?.open;
   const [free, setFree] = useState(false);
-  // Never over another dialog: it waits until that one closes.
+  // Never over another dialog, and not right after one: a dialog that closed takes its step back
+  // in the browser history a moment later, and that step would close this window too.
   useEffect(() => {
     if (!wanted) { setFree(false); return; }
     if (free) return;
-    if (!otherDialogOpen()) { setFree(true); return; }
-    const t = window.setInterval(() => { if (!otherDialogOpen()) setFree(true); }, 1000);
+    let clear = 0;
+    const t = window.setInterval(() => { clear = otherDialogOpen() ? 0 : clear + 1; if (clear >= 3) setFree(true); }, 400);
     return () => window.clearInterval(t);
   }, [wanted, free]);
   if (!question || !wanted || !free) return null;
   const rows = rowsOf(question.differs);
+  const what = question.amounts ? 'amount' : 'settings';
   const asks = siteSigner(storage.npub.get() ?? '') !== 'self';
   return (
     <ModalShell onClose={() => answerMeeting(null)} label="Two devices, different settings" className="w-full max-w-md p-5" closeButton>
@@ -154,9 +168,14 @@ export function SiteSettings() {
             </li>
           ))}
         </ul>
+        {amountWouldWait(question.differs.map((d) => d.name)) && (
+          <p className="text-sm text-bone/90 mt-4" data-site-later>
+            An item is open here. So the other device&apos;s streaming amount starts when you load the app again, and until then this device pays its old one.
+          </p>
+        )}
         <div className="flex flex-col gap-3 mt-5">
-          <button type="button" onClick={() => answerMeeting('there')} className="btn-bolt w-full min-h-11">Use the other device&apos;s settings</button>
-          <button type="button" onClick={() => answerMeeting('here')} className="btn-ghost w-full min-h-11">Keep this device&apos;s settings</button>
+          <button type="button" onClick={() => answerMeeting('there')} className="btn-bolt w-full min-h-11">Use the other device&apos;s {what}</button>
+          <button type="button" onClick={() => answerMeeting('here')} className="btn-ghost w-full min-h-11">Keep this device&apos;s {what}</button>
         </div>
         <p className="text-[11px] text-muted mt-3">
           {asks && 'Your signer may ask you to approve this. '}

@@ -347,7 +347,7 @@ async function world(section) {
       t.equal('...pays what it paid, and the theme came', [await pays(), await mac.theme()], [['10', '1'], 'light']);
       await mac.escape(); await mac.open(); await mac.meeting();
       t.equal('closed: the same at the next load', await pays(), ['10', '1']);
-      await mac.press(mac.button("Use the other device's settings"));
+      await mac.press(mac.button("Use the other device's amount"));
       t.ok('the answer: now it pays the other one', await till(async () => (await pays())[0] === '500'), await mac.said());
       await come(me, 200); await till(async () => (await pays())[0] === '200', 15000);
       t.equal('a later change of an agreed amount comes in', [await pays(), await mac.asks()], [['200', '1'], false]);
@@ -356,7 +356,7 @@ async function world(section) {
       await mac.js(`localStorage.setItem('bmb:stream_on', '1'); localStorage.setItem('bmb:stream_rate', '10'); 1`); await mac.open();
       await come(me, 500);
       t.ok('streaming went on after the first look: it asks too', await mac.meeting(), await mac.said());
-      await mac.press(mac.button("Keep this device's settings"));
+      await mac.press(mac.button("Keep this device's amount"));
       t.ok('...and "keep" sends its own amount', await till(() => val(me, 'streamRate') === 10, 15000), await mac.said());
       t.equal('...which it still pays', await pays(), ['10', '1']);
       me = person(); plant(me, { theme: 'light' });
@@ -364,6 +364,16 @@ async function world(section) {
       t.equal('the amount of the last account here is not sent as this one\'s', [val(me, 'streamRate') ?? null, notes().filter((e) => e.pubkey === me.pk).length], [null, 0]);
       await come(me, 500);
       t.ok('...and one of this account\'s own is asked about', await mac.meeting() && (await pays())[0] === '50', await mac.said());
+      me = person();
+      await mac.start(me, { extra: { 'bmb:stream_on': '1', 'bmb:stream_rate': '10', 'bmb:now_playing': JSON.stringify({ episode: EP, podcast: SHOW }) } }); await mac.joined(); await wait(5600); // it looks at most each 5 s
+      await come(me, 500); await mac.meeting();
+      t.ok('an item is open: the window says when the other amount starts', /An item is open here/.test(await amount()), await mac.said());
+      await mac.press(mac.button("Use the other device's amount")); await wait(500);
+      const waits = `document.querySelector('[data-amount-waits]')?.innerText ?? ''`;
+      await mac.settings();
+      t.equal('...it still pays the old one, and "Nostr settings" says so', [await pays(), /starts when you load the app again/.test(await mac.js(waits))], [['10', '1'], true]);
+      await mac.open(); await till(async () => (await pays())[0] === '500'); await mac.settings();
+      t.equal('...and the next load pays the new one', [await pays(), await mac.js(waits)], [['500', '1'], '']);
     },
     async answer() {
       console.log('\nanswer: a signer that asks each time, and "keep this device"');
@@ -382,7 +392,7 @@ async function world(section) {
     },
     async signin() {
       console.log('\nsignin: out and in again on the same page');
-      const me = person(); plant(me, { theme: 'light', postAs: 'site' });
+      const me = person(); plant(me, { theme: 'light', postAs: 'site', streamRate: 500 });
       // The browser has an extension too, never tested: nothing may ask it, so only the disk has the settings.
       await phone.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.nostr = { getPublicKey: async () => ${JSON.stringify(me.pk)}, signEvent: () => new Promise(() => {}), nip44: { encrypt: () => new Promise(() => {}), decrypt: () => new Promise(() => {}) } };` });
       await phone.start(me); await phone.quiet(); await wait(300);
@@ -391,12 +401,13 @@ async function world(section) {
       await phone.tap(TRIGGER);
       await find(`[...document.querySelectorAll('button')].find((b) => /^sign out$/i.test(b.textContent.trim()))`);
       await till(async () => !(await phone.ls('bmb:npub')));
-      await phone.js(`localStorage.setItem('bmb:theme', 'dark'); localStorage.setItem('bmb:share_nostr_as', 'self'); delete document.documentElement.dataset.theme; 1`);
+      await phone.js(`localStorage.setItem('bmb:theme', 'dark'); localStorage.setItem('bmb:share_nostr_as', 'self'); localStorage.setItem('bmb:stream_on', '1'); localStorage.setItem('bmb:stream_rate', '10'); delete document.documentElement.dataset.theme; 1`);
       await find(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Sign in/.test(b.textContent.trim()) || /sign in/i.test(b.getAttribute('aria-label') ?? ''))`);
       await find(`[...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr'))`);
       await find(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Browser Extension') && !b.disabled)`);
       t.ok('signed in', await till(async () => (await phone.ls('bmb:npub')) === me.npub, 15000), await phone.js(`document.querySelector('[role="dialog"]')?.innerText ?? ''`));
       t.ok('its own settings are back, with no reload', await till(async () => (await phone.theme()) === 'light' && (await phone.ls('bmb:share_nostr_as')) === 'site', 4000), await phone.said());
+      t.equal('but the device streams by another amount now: it asks before its own comes back', [await phone.meeting(), await phone.ls('bmb:stream_rate')], [true, '10']);
     },
     async bad() {
       console.log('\nbad: a note with values that no control writes, a silent relay, a newer format');
