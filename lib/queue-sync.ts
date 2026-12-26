@@ -276,9 +276,8 @@ export const noteText = (opened: string, pubkey: string): string => (opened.leng
 
 /**
  * The notes to ask the signer for, because a cycle on this list needs their text. One that did not
- * open comes after those that were never asked, or it would keep each newer one away; after three
- * times it waits a day. Never one that this device could not remember: it would be asked for again
- * and again.
+ * open comes after those that were never asked, or it would keep each newer one away. Never one
+ * that this device could not remember: it would be asked for again and again.
  */
 export function notesToOpen<E extends ListEvent>({ events, text, log, pubkey, now, said = {} }: {
   events: readonly E[]; text: string | null; log: readonly Change[]; pubkey: string; now: number; said?: Record<string, OpenedNote>;
@@ -291,15 +290,16 @@ export function notesToOpen<E extends ListEvent>({ events, text, log, pubkey, no
   return events.filter((e) => isNote(e, pubkey) && e.created_at <= now + AHEAD && !expired(e, now)
     && (!takenAlready(list, e) || oldRemoval(log, e)))
     .sort((a, b) => b.created_at - a.created_at).slice(0, NOTES_KEPT)
-    .filter((e) => (said[e.id] ? said[e.id].text === null && (fails(e) < 3 || now - said[e.id].openedAt >= 86_400) : e.created_at > from))
+    .filter((e) => (said[e.id] ? said[e.id].text === null : e.created_at > from))
     .sort((a, b) => fails(a) - fails(b) || a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
 }
 
 /** Those of them that may go to the signer with nobody at the screen: one that did not open waits
- *  5 minutes, and an hour has its limit. */
-export function opensQuietly<E extends ListEvent>(todo: readonly E[], said: Record<string, OpenedNote>, now: number): E[] {
-  const asked = Object.values(said).filter((n) => now - n.openedAt < 3_600).length;
-  return todo.filter((e) => !said[e.id] || now - said[e.id].openedAt >= 300).slice(0, Math.max(0, OPENS_AN_HOUR - asked));
+ *  5 minutes, after three times a day, and an hour has its limit. `inVisit`: the requests of the last
+ *  hour in this visit. A press waits for none of that. */
+export function opensQuietly<E extends ListEvent>(todo: readonly E[], said: Record<string, OpenedNote>, now: number, inVisit = 0): E[] {
+  const asked = Math.max(inVisit, Object.values(said).filter((n) => now - n.openedAt < 3_600).length);
+  return todo.filter((e) => !said[e.id] || now - said[e.id].openedAt >= ((said[e.id].fails ?? 0) < 3 ? 300 : 86_400)).slice(0, Math.max(0, OPENS_AN_HOUR - asked));
 }
 
 /** Was this deletion made before a press for the same episode that the list has taken? Another
@@ -316,19 +316,19 @@ function isOutdone(change: Change, notes: readonly QueueNote[], list: List, pubk
  * Deletions that must wait: the episode is on the list, and the list took a note after the
  * deletion that this device has not read. That press can be for this very episode, and then the
  * deletion does nothing (`isOutdone`). `gone`: the tags whose note no relay has any more.
- * `since`: the oldest press of them.
+ * `tags`: those that were taken, by id and time.
  */
 export function removalsInDoubt({ log, text, event, notes, gone, now }: {
   log: readonly Change[]; text: string | null; event: ListEvent | null; notes: readonly QueueNote[]; gone: ReadonlySet<string>; now: number;
-}): { changes: Set<Change>; tags: string[]; since: number } {
+}): { changes: Set<Change>; tags: { id: string; at: number }[] } {
   const list = event && parseList(text);
   const old = list ? log.filter((c) => c.op === 'remove' && !c.sent?.some((p) => p.id === event.id) && list.entries.some((e) => e.key === pairKey(c.item))) : [];
-  if (!list || !old.length) return { changes: new Set(), tags: [], since: now };
+  if (!list || !old.length) return { changes: new Set(), tags: [] };
   const read = new Set(notes.filter((n) => n.plaintext !== null).map((n) => shortId(n.event)));
   const unread = list.taken.filter((t) => now - t.at < NOTE_LIFE && !read.has(t.id) && !gone.has(t.id));
   const changes = new Set(old.filter((c) => unread.some((t) => t.at > c.at)));
   const tags = unread.filter((t) => [...changes].some((c) => t.at > c.at));
-  return { changes, tags: tags.map((t) => t.id), since: Math.min(now, ...tags.map((t) => t.at)) };
+  return { changes, tags: tags.map(({ id, at }) => ({ id, at })) };
 }
 
 /** The notes this list may take: ours, for this queue, in date, not taken yet, and readable. Oldest first. */

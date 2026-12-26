@@ -2876,12 +2876,15 @@ app reads the notes and never writes one. Rules: the spec, "In the queue app". A
   that has the form of a NIP-44 text. **Only the newest 300, the number that the device remembers**: it asked
   for the others again each second (found in review, 2026-12-26). With nobody at the screen 60 in an hour,
   with a press ten.
-- One that does not open comes after the newer ones, is asked again after 5 minutes, and after three times
-  once a day. **It is no strike and stops nothing**: else one broken note would turn the sync off. The
-  signer's silence counts at the list itself. Up Next says that something is not read yet.
+- One that does not open comes after the newer ones, and is asked again after 5 minutes, after three times
+  once a day. A press asks each time, and a signer that is not there (no answer to a ping) does not count.
+  **It is no strike and stops nothing**: else one broken note would turn the sync off. The signer's silence
+  counts at the list itself. Up Next says that something is not read yet, as long as that is so: a "Done"
+  after the third no would hide a lost episode.
 - **Only the text of an add note for this queue stays on the device** (`noteText`). The wallet backups are
   encrypted to the same key and their ciphertext is public, so an app that may sign for the person could put
-  one into a note, and the seed words came to rest in `localStorage`.
+  one into a note, and the seed words came to rest in `localStorage`. The text of a list that does not parse
+  is not kept either (`bmb:queue_mark`).
 - **A random 1 to 5 seconds before the cycle**, so a second open device finds the note taken. An add costs
   one request to open it and two for the list, and one or two on each other device. When two take it at one
   moment, the relay keeps one list and the entry is there once.

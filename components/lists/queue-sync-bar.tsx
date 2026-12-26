@@ -57,7 +57,7 @@ export function QueueSyncBar() {
           {closed ? 'Sync is off: the list was removed from Nostr on another device. Your queue stays here.' : queueSyncLine(state, status, waiting)}
         </p>
       </div>
-      <div role="status">
+      <div role="status" className="empty:!mt-0">
         {status.noRoom > 0 && (
           <p data-queue-no-room>
             {episodes(status.noRoom)} that you added in another app {status.noRoom === 1 ? 'waits' : 'wait'}

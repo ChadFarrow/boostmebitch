@@ -390,6 +390,15 @@ async function world(section) {
       t.ok('the note is there: the press is later than the deletion, and stands', await till(async () => (await phone.log()) === 0, 30000) && await shows(phone, [1, 2, 3], 5000), await phone.said());
       t.ok('...on the list too', await till(async () => (await phone.log()) === 0, 40000) && same(list(me), [1, 2, 3]), await phone.said());
 
+      // The same, but the relays have lost the note: nothing says that the press was for this one.
+      const him = await pair([1, 2, 3]);
+      await phone.net(false); await phone.del(2); await wait(1500);
+      const lost = await note(him, 2);
+      t.ok('the computer takes another one', await till(() => tagsOf(him).some((x) => x[0] === 'taken'), 20000), await mac.said());
+      for (const [k, e] of relay.events) if (e.id === lost.id) relay.events.delete(k);
+      await phone.net(true); await phone.front();
+      t.ok('no relay has the note any more: the deletion goes out', await holds(him, [1, 3], 30000) && await shows(phone, [1, 3], 5000), await phone.said());
+
       const you = await pair(seq(50));
       await note(you, 60);
       t.ok('a full queue: it waits, and the app says so', await phone.until(`/1 episode that you added in another app waits: your queue is full/.test(document.querySelector('[data-queue-no-room]')?.innerText ?? '')`, 20000), await phone.bar());
@@ -415,9 +424,8 @@ async function world(section) {
       await phone.shot('queue-note-unread');
       await phone.press(`document.querySelector('[data-queue-sync-press]')`);
       t.ok('...and the next press gets the one behind it', await shows(phone, [1, 4, 2, 6], 20000) && await holds(she, [1, 4, 2, 6]), await phone.said());
-      await phone.until(`!document.querySelector('[data-queue-sync-press]').disabled`, 10000);
-      await phone.press(`document.querySelector('[data-queue-sync-press]')`);
-      t.ok('after three times it waits a day, and the line goes', await till(async () => (await line(phone, 'unread')) === '' && /Done: up to date/.test(await phone.bar() ?? ''), 20000), String(await phone.bar()));
+      for (let i = 0; i < 2; i++) { await phone.until(`!document.querySelector('[data-queue-sync-press]').disabled`, 10000); phone.s.calls.length = 0; await phone.press(`document.querySelector('[data-queue-sync-press]')`); await till(() => phone.s.calls.length > 0, 10000); await wait(1500); }
+      t.equal('however often: each press asks for it one time, and the app never says that all is done', [phone.s.calls, /not read yet/.test(await line(phone, 'unread')), /Done|Up to date/.test(await phone.bar() ?? '')], [['nip44_decrypt'], true, false]);
       // A full queue with this signer, pressed while the page still connects to it: after a deletion the line does not ask for one more.
       const full = person(); plant(full, seq(50).map(entry), now() - 100); await note(full, 60);
       await phone.setup(full, { queue: rows(...seq(50)), extra: { [`bmb:queue_sync:${full.npub}`]: 'press', [`bmb:queue_log:${full.npub}`]: JSON.stringify({ log: [], turn: null, staleSince: null }) } });
@@ -595,6 +603,7 @@ async function world(section) {
       t.ok('it does not open: the queue stays, and the app says so', await till(async () => /could not be read/.test(await phone.bar() ?? ''), 20000) && same(await phone.queue(), [1, 2]), await phone.said());
       await phone.del(1); await wait(6000);
       t.equal('nothing is written over it', [arrived.length, phone.s.kinds], [0, []]);
+      t.equal('...and its text, which can be a wallet backup, is not kept', await phone.js(`Object.values(localStorage).some((v) => v.includes('not a list'))`), false);
       const asked = phone.s.calls.length; await phone.front(); await wait(3000);
       t.ok('...and it is opened once, not at each look', phone.s.calls.length === 0 && asked === 1, `${asked} ${phone.s.calls}`);
       plant(me, [entry(3)], now() + 5000); await phone.front(); await shows(phone, [3, 2]); await phone.del(3);

@@ -105,10 +105,12 @@ const healed = new Set<string>(); const healing = new Set<string>();
 /** When this app sent, unix seconds. Two devices that undo each other would never stop. */
 let sentAt: number[] = [];
 const SENDS_AN_HOUR = 60;
+/** When this visit asked the signer to open a note, for the limit of `opensQuietly`. */
+let openedAt: number[] = [];
 
 function forgetAll(): void {
   stopTimers();
-  seen = null; openedId = ''; openedText = ''; quietAt = 0; tries = 0; sentAt = [];
+  seen = null; openedId = ''; openedText = ''; quietAt = 0; tries = 0; sentAt = []; openedAt = [];
   healed.clear(); healing.clear(); notes.clear(); goneNotes.clear();
   status = IDLE;
   statusChanged.notify();
@@ -170,27 +172,35 @@ async function openNotes(identity: NostrIdentity, text: string | null, person: b
   const { npub, pubkey } = identity;
   const said = () => storage.queueNotes.get(npub);
   const wanted = () => notesToOpen({ events: [...notes.values()], text, log: storage.queueLog.get(npub).log, pubkey, now: nowSec(), said: said() });
-  const quietly = (some: Event[]) => opensQuietly(some, said(), nowSec());
+  const quietly = (some: Event[]) => { openedAt = openedAt.filter((t) => nowSec() - t < 3600); return opensQuietly(some, said(), nowSec(), openedAt.length); };
   // A press with Amber is one trip to Amber for each note: not more than ten.
   const some = person ? wanted().slice(0, 10) : quietly(wanted()).slice(0, 20);
   if (some.length && !person && (nowSec() - quietAt < 30 || !(await signerReady()))) { wake('retry', 30_000); return true; }
   let no = false;
   for (const e of some) {
     if (!allowed()) return true;
-    const opened = await openQueueNote(identity, e, person).catch(() => null);
+    openedAt.push(nowSec());
+    let silent = false;
+    const opened = await openQueueNote(identity, e, person).catch(async (err) => {
+      // A signer that is not there says nothing about the note: that does not count.
+      silent = !person && ((err instanceof SignerQuietError && err.slept) || !(await signerIsThere()));
+      return null;
+    });
     // Switched off or signed out meanwhile: nothing of it stays.
     if (!allowed()) return true;
     const before = said();
     storage.queueNotes.set(npub, { ...before, [e.id]: {
-      at: e.created_at, text: opened === null ? null : noteText(opened, pubkey), openedAt: nowSec(), ...(opened === null ? { fails: (before[e.id]?.fails ?? 0) + 1 } : {}),
+      at: e.created_at, text: opened === null ? null : noteText(opened, pubkey), openedAt: nowSec(), ...(opened === null ? { fails: (before[e.id]?.fails ?? 0) + (silent ? 0 : 1) } : {}),
     } });
     if (opened === null) { no = true; break; }
   }
   const rest = wanted();
-  // Said on a press for each that is left, else only for one that did not open.
-  const unread = person ? rest.length > 0 : rest.some((e) => said()[e.id]);
+  // Said on a press for each that is left, else only for one that did not open. It stays as long
+  // as that note is not read: a done that hides it would be a lost episode.
+  const unread = rest.some((e) => person || said()[e.id]);
   if (status.unread !== unread) say({ unread });
-  if (rest.length && !person) { if (!no && quietly(rest).length) wake('note', 1_000); else wake('retry', 300_000); }
+  if (!person && !no && quietly(rest).length) wake('note', 1_000);
+  else if (!person && rest.some((e) => (said()[e.id]?.fails ?? 0) < 3)) wake('retry', 300_000);
   return rest.length > 0;
 }
 
@@ -289,15 +299,16 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
   }
   let left = false;
   if (now.p.queue) {
-    if (person || now.doubt.tags.length) {
-      const got = await readQueueNotes(identity).catch(() => null);
-      if (!allowed()) return false;
-      for (const e of got?.events ?? []) notes.set(e.id, e);
-      // A relay can cut a long answer: a short one, or one that goes back further, has it or not.
-      const { tags, since } = now.doubt;
-      if (got?.complete && (got.events.length < 50 || got.events.some((e) => e.created_at < since))) for (const t of tags) if (![...notes.keys()].some((id) => id.startsWith(t))) goneNotes.add(t);
-    }
-    left = await openNotes(identity, now.text ?? '', person, allowed);
+    const { tags } = now.doubt; const dates = tags.map((t) => t.at);
+    const [all, old] = await Promise.all([
+      person ? readQueueNotes(identity) : null,
+      tags.length ? readQueueNotes(identity, { since: Math.min(...dates), until: Math.max(...dates) }) : null,
+    ]);
+    if (!allowed()) return false;
+    for (const e of [...all?.events ?? [], ...old?.events ?? []]) notes.set(e.id, e);
+    if (old?.complete) for (const t of tags) if (![...notes.keys()].some((id) => id.startsWith(t.id))) goneNotes.add(t.id);
+    // A press that could not look for notes is not done.
+    left = await openNotes(identity, now.text ?? '', person, allowed) || (person && !all);
     if (!allowed()) return false;
     now = await decide();
     if (!now) return false;
@@ -314,7 +325,8 @@ async function cycle(identity: NostrIdentity, person: boolean, allowed: () => bo
     return false;
   }
   tries = 0;
-  if (event && (!mark || event.id === mark.event.id || newer(event, mark.event)) && (text !== null || p.status === 'closed')) {
+  // A text that is no list is not kept: the wallet backups open with the same key (`noteText`).
+  if (event && (!mark || event.id === mark.event.id || newer(event, mark.event)) && ((text !== null && p.status !== 'unopened') || p.status === 'closed')) {
     if (event.id !== mark?.event.id || mark.text !== text) storage.queueMark.set(npub, { event, text });
   }
   if (p.status === 'closed') {

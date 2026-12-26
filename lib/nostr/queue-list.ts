@@ -122,14 +122,17 @@ export async function readQueueList(identity: NostrIdentity): Promise<QueueLook 
 
 /** The add notes of 30 days: one press of "+ Queue" in another app each. No read of them needs
  *  trust, one that is missed now comes later, so relays that refuse the kind are asked too. */
-const notesOf = (pubkey: string) => ({ kinds: [NOTE_KIND], authors: [pubkey], since: Math.floor(Date.now() / 1000) - 30 * 86_400, limit: 500 });
+const notesOf = (pubkey: string, between?: { since: number; until: number }) =>
+  ({ kinds: [NOTE_KIND], authors: [pubkey], since: Math.floor(Date.now() / 1000) - 30 * 86_400, limit: 500, ...between });
 const isMyNote = (e: Event, pubkey: string) => e.kind === NOTE_KIND && e.pubkey === pubkey;
 
-/** For a press on SYNC QUEUE, which holds no subscription, and for a deletion in doubt.
- *  `complete`: a note that is not here is on no relay. */
-export async function readQueueNotes(identity: NostrIdentity): Promise<{ events: Event[]; complete: boolean }> {
+/** For a press on SYNC QUEUE, which holds no subscription, and for a deletion in doubt: that one
+ *  asks `between` two dates only, because a relay can cut a long answer. `complete`: a note of
+ *  those dates that is not here is on no relay. Null when no relay answered. */
+export async function readQueueNotes(identity: NostrIdentity, between?: { since: number; until: number }): Promise<{ events: Event[]; complete: boolean } | null> {
   const { pubkey } = identity;
-  return collectEventsDetailed(queueRelays(identity), notesOf(pubkey), 4_000, { pubkey, kinds: [NOTE_KIND] });
+  const got = await collectEventsDetailed(queueRelays(identity), notesOf(pubkey, between), 4_000, { pubkey, kinds: [NOTE_KIND] }).catch(() => null);
+  return got?.answered ? got : null;
 }
 
 /** Tells of each newer list, and of each add note, also those that are there already, while the

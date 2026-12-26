@@ -234,12 +234,14 @@ console.log('\n9. By source');
   eq('with nobody at the screen 60 in an hour, and what did not open waits 5 minutes', [
     opensQuietly(some, {}, now).length,
     opensQuietly(some, Object.fromEntries(many.slice(0, 50).map((e) => [e.id, { at: e.created_at, text: '', openedAt: now - 10 }])), now).length,
+    opensQuietly(some, {}, now, 55).length,
     ...[299, 300].map((s) => opensQuietly([n('1')], { [n('1').id]: { at: now, text: null, openedAt: now - s, fails: 1 } }, now).length),
-  ], [60, 10, 0, 1]);
+  ], [60, 10, 5, 0, 1]);
   const failed = (fails, s = 400) => ({ [n('1').id]: { at: now - 60, text: null, openedAt: now - s, fails } });
   const ids = (events, s) => notesToOpen({ events, text: '[]', log: [], pubkey, now, said: s }).map((e) => e.id[0]).join('');
-  eq('one that did not open comes after the newer ones, and after three times once a day',
-    [ids([n('1'), n('2', { created_at: now - 9 })], failed(1)), ids([n('1')], failed(3)), ids([n('1')], failed(3, DAY))], ['21', '', '1']);
+  eq('one that did not open comes after the newer ones, however often, and a press asks for it again',
+    [1, 3, 9].map((k) => ids([n('1'), n('2', { created_at: now - 9 })], failed(k))), ['21', '21', '21']);
+  eq('...with nobody at the screen after three times once a day', [failed(2), failed(3), failed(3, DAY)].map((s) => opensQuietly([n('1')], s, now).length), [1, 0, 1]);
   const add = JSON.stringify([['action', 'add'], ['a', `32334:${pubkey}:boostmebitch`], ['i', 'podcast:item:guid:x', '', 'podcast:guid:917393e3-1b1e-5cef-ace4-edaa54e1f810']]);
   eq('only the text of an add note for this queue stays on the device', [add, add.replace('boostmebitch', 'other'), 'twelve words of a wallet', '["not","tags"]', add + ' '.repeat(4000)].map((x) => noteText(x, pubkey) === x), [true, false, false, false, false]);
   const P = { ...n('9'), kind: 32334 }; const T = JSON.stringify([['i', 'podcast:item:guid:x', '', 'podcast:guid:f'], ['taken', '1'.repeat(16), String(now - 60)]]);
