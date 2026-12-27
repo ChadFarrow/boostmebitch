@@ -64,9 +64,9 @@ const NONE: Record<string, DeviceFavorite> = {};
 /**
  * The device favorites of one account (`null` = signed out), kept current.
  *
- * The map is kept WITH ITS ACCOUNT. The effect reads after the render, so on the
- * first render after a sign-out or a sign-in the state still holds the entries
- * of the account before, and the move in `<FavHeart>` acts on what it gets here.
+ * The map is kept WITH ITS ACCOUNT: the effect reads after the render, so on the
+ * first render after a sign-out or a sign-in the state is still that of the
+ * account before. Keep the `held.npub` test.
  */
 export function useDeviceFavorites(npub: string | null): Record<string, DeviceFavorite> {
   const [held, setHeld] = useState<{ npub: string | null; map: Record<string, DeviceFavorite> } | null>(null);

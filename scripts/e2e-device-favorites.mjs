@@ -35,10 +35,10 @@
 //      in any state, also not for a list with both halves or with an encrypted
 //      half that opens onto nothing; there a heart asks.
 //   6. A waiting playlist belongs to its account. After "sign out" it waits on
-//      the device under that account: it is not among the signed-out favorites,
-//      and the next account's favorites and list do not have it, whatever list
-//      that account has (public, private or none), with or without a page load
-//      between. When the first account comes back, its heart says that it waits.
+//      the device under that account: the signed-out favorites and the next
+//      account (a public list, a private one or none, with or without a page load
+//      between) have only their own. When the first account comes back, its heart
+//      says that it waits.
 //      A favorite made while signed out still joins the account that signs in.
 //   7. No horizontal overflow at 390 (CDP phone emulation) and 1280, and the
 //      device heart clears 24×24.
