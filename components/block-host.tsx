@@ -67,12 +67,12 @@ export function BlockHost() {
             {npub && !storage.nostrSync.on('mutes', npub) ? (
               <p>
                 Your mute list on Nostr is turned off here, so the mute is kept on this device only.
-                You can unmute them in your account menu, under Muted accounts.
+                You can unmute them in Settings, General, under Muted accounts.
               </p>
             ) : npub ? (
               <p>
                 Your mute list on Nostr is updated too, signed with your key. You can unmute them in
-                your account menu, under Muted accounts.
+                Settings, General, under Muted accounts.
               </p>
             ) : (
               <p>

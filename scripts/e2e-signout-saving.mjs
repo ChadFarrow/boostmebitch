@@ -49,6 +49,7 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { REST_MS } from './page-clock.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { goSettings, settingsStep } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:3000'); // APP_URL overrides it, on this machine only
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -202,8 +203,8 @@ async function freshBrowser() {
 
 // ---- the page --------------------------------------------------------------
 const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '') && !b.closest('[role="dialog"]:not([data-fullscreen-player])'))`;
-// The account menu: "Sign out" on its first screen, "← Account" on the others.
-const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || '') || !!m.querySelector('[data-menu-back]'))`;
+// The account menu.
+const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || ''))`;
 const signedIn = () => js(`localStorage.getItem('bmb:npub')`);
 
 const press = (steps, ms = 12000) => js(`(async () => {
@@ -217,9 +218,8 @@ const press = (steps, ms = 12000) => js(`(async () => {
   return Date.now();
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
-// "Sign out" is on the menu's first screen. After an unmute the menu is on its
-// "Muted accounts" screen, so this step presses "← Account" first and waits.
-const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
+// After an unmute, on Settings › General, the menu is closed: this step opens it first.
+const signOutBtn = `() => { if (!${MENU}) { ${TRIGGER}?.click(); return null; }
   return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].find((d) => d.textContent.includes('Still saving'))`;
 const dialogBtn = (label) => `() => [...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
@@ -244,7 +244,7 @@ async function openPlayer() {
 // A feed heart names what it saves (UI review, 2026-12-08): this fixture is an album.
 const heart = `() => [...document.querySelectorAll('button[aria-label]')].find((b) => b.getAttribute('aria-label') === 'Favorite album')
   ?? (document.querySelector('button[aria-label="More for this show"][aria-expanded="false"]')?.click(), null)`;
-const unmute = (pk) => `() => [...(${MENU}?.querySelectorAll('li') ?? [])].find((li) => li.querySelector('span[title="${nip19.npubEncode(pk)}"]'))?.querySelector('button')`;
+const unmute = (pk) => `() => [...document.querySelectorAll("[data-muted-list] li")].find((li) => li.querySelector('span[title="${nip19.npubEncode(pk)}"]'))?.querySelector('button')`;
 const until2 = async (fn, ms = 15000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await fn()) return true; await wait(50); }
@@ -256,18 +256,17 @@ const dialogState = () => js(`JSON.stringify((() => { const d = ${DIALOG}; if (!
     countdown: d.querySelector('[data-countdown]')?.textContent ?? null }; })())`).then(JSON.parse);
 const lists = (kind, who) => published.filter((e) => e.kind === kind && e.pubkey === who.pk);
 
-/** Open the account menu on its "Muted accounts" screen (a row of the first screen). */
+/** The accounts of the list "Muted accounts", on Settings › General. */
 async function mutedOnScreen() {
-  await press([openMenu]);
-  await wait(300);
+  await goSettings(js, 'general');
   return js(`(async () => {
-    if (!${MENU}?.querySelector('[data-muted-list]')) {
-      const b = ${MENU}?.querySelector('[data-menu-row="muted"]');
+    if (!document.querySelector('[data-muted-list]')) {
+      const b = document.querySelector('button[data-menu-row="muted"]');
       if (!b) return [];
       b.click();
     }
     await new Promise((r) => setTimeout(r, 300));
-    return [...${MENU}.querySelectorAll('li span[title^="npub"]')].map((s) => s.title).sort();
+    return [...document.querySelectorAll('[data-muted-list] li span[title^="npub"]')].map((s) => s.title).sort();
   })()`);
 }
 
@@ -358,11 +357,9 @@ if (want(11)) {
   console.log('\n11. "Mute list" is off: an unmute waits for nothing, so sign-out asks nothing, and it goes out when the switch is on again');
   const A = account();
   await loadAs(A);
-  const SWITCH = `${MENU}?.querySelector('[data-nostr-sync="mutes"]')`;
-  const settings = `() => ${SWITCH} ? document.createElement('i') : (${MENU}?.querySelector('[data-menu-back]')?.click(), ${MENU}?.querySelector('[data-menu-row="posting"]'))`;
-  await press([openMenu, settings, `() => ${SWITCH}`]);
+  const SWITCH = `document.querySelector('[data-nostr-sync="mutes"]')`;
+  await press([settingsStep('nostr'), `() => ${SWITCH}`]);
   t.equal('it is off', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'false');
-  await press([`() => ${MENU}?.querySelector('[data-menu-back]')`]);
   await mutedOnScreen();
   await press([unmute(X), signOutBtn]);
   t.ok('signed out at once', await until2(async () => !(await signedIn()), 3000));

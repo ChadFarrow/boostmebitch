@@ -92,6 +92,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, SEEN_WHATS_NEW, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
+import { favModeButton } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:3000');
 const ONLY = (process.argv.find((a) => a.startsWith('--only=')) ?? '').slice(7).split(',').filter(Boolean);
@@ -210,14 +211,11 @@ const bootstrap = (extra = '') => (dropSettings(), `(() => { localStorage.clear(
   ${extra}
   return 1; })()`);
 
-/** On /favorites: "Your favorites", the mode menu, `label`, and the confirmation. */
+/** On /favorites: its settings button, "Who can see them", `label`, and the confirmation. */
 const switchMode = async (label = 'Private') => {
   await js(`document.querySelector('[data-fav-settings-open]').click()`);
-  const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
-  await until(`!!${TRIGGER}`, 8000);
-  await js(`${TRIGGER}.click()`);
-  const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === ${JSON.stringify(label)})`;
-  await until(`!!(${ITEM})`, 5000);
+  const ITEM = favModeButton(label);
+  await until(`!!(${ITEM})`, 8000);
   await js(`${ITEM}.click()`);
   const OK = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Switch')`;
   const up = await until(`!!(${OK})`, 5000);
@@ -1060,7 +1058,7 @@ if (runs(14)) {
   await pause(4000);
   before = published.length;
   await js(`document.querySelector('[data-fav-settings-open]').click()`);
-  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
+  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button, [data-fav-settings] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   check('"check private favorites" is there', await until(`!!(${B('/check private favorites/')})`, 10000), true);
   await js(`${B('/check private favorites/')}.click()`);
   check('...and offers the move', await until(`!!(${B('/^move them into my public list$/')})`, 20000), true);
@@ -1122,10 +1120,8 @@ if (runs(15)) {
   before = published.length;
   await reload();
   await js(`document.querySelector('[data-fav-settings-open]').click()`);
-  const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
-  await until(`!!${TRIGGER}`, 8000);
-  await js(`${TRIGGER}.click()`);
-  await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr').click()`);
+  await until(`!!(${favModeButton('Not on Nostr')})`, 8000);
+  await js(`${favModeButton('Not on Nostr')}.click()`);
   await until(`document.querySelectorAll('input[name="fav-withdraw"]').length === 2`, 5000);
   await js(`document.querySelectorAll('input[name="fav-withdraw"]')[1].click()`);
   await js(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Switch').click()`);
@@ -1145,7 +1141,7 @@ if (runs(16)) {
   const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length)).sort();
   const FOUR = FEEDS.slice(0, 4);
   const [FIFTH, OTHERS, SIXTH] = [FEEDS[4], uuid(8), uuid(9)];
-  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
+  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button, [data-fav-settings] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   const list = (mode, priv, at, pub = []) => seed({ tags: [['alt', LIST_ALT], ['visibility', mode], ...pub.map((f) => ['i', `podcast:guid:${f}`])], privateTags: privateList(priv), createdAt: at });
   const TITLED = JSON.stringify(JSON.stringify({ [FIFTH]: { id: 0, podcastGuid: FIFTH, title: 'The Fifth', addedAt: 1 } }));
   const fresh = async (extra) => {
@@ -1266,9 +1262,7 @@ if (runs(16)) {
     }
     await js(`${B('/^move$/')}.click()`);
     if (!queued) check('the move waits for the signer', await untilAsync(async () => calls.includes(HOLDS[how] ?? 'nip44.decrypt'), 15000), true);
-    const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
-    await js(`${TRIGGER}.click()`);
-    await js(`[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr').click()`);
+    await js(`${favModeButton('Not on Nostr')}.click()`);
     await until(`document.querySelectorAll('input[name="fav-withdraw"]').length === 2`, 5000);
     if (keep) await js(`document.querySelectorAll('input[name="fav-withdraw"]')[1].click()`);
     await js(`${B('/^Switch$/')}.click()`);
@@ -1291,7 +1285,7 @@ if (runs(17)) {
   const guids = (tags) => tags.filter((x) => x[0] === 'i').map((x) => x[1].slice('podcast:guid:'.length)).sort();
   const OTHER = uuid(8);
   const HEART = `document.querySelector('main [aria-label^="Unfavorite"]')`;
-  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button')].find((b) => ${re}.test(b.textContent.trim()))`;
+  const B = (re) => `[...document.querySelectorAll('[role="dialog"] button, [data-fav-settings] button')].find((b) => ${re}.test(b.textContent.trim()))`;
   const opened = async (at) => {
     // Off the app first: its page sends the setting of the step before to the relay half a second
     // after it starts, and on a busy machine that landed after `bootstrap` had cleared it.

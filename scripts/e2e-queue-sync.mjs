@@ -138,6 +138,12 @@ async function world(section) {
       row: () => js(`${SWITCH}?.getAttribute('data-queue-sync') ?? null`),
       rowText: () => js(`${SWITCH}?.textContent ?? ''`),
       flip: () => press(SWITCH),
+      /** "Copies on Nostr", and REMOVE FROM NOSTR of the queue. */
+      async removeCopy() {
+        const b = `document.querySelector('[data-queue-remove] button')`;
+        if (!(await js(`!!${b}`))) { await press(`document.querySelector('[data-menu-row="copies"]')`); await until(`!!${b}`, 5000); }
+        await press(b);
+      },
       async turnOn() {
         const opened = await d.settings(); await d.flip();
         const ok = await till(async () => ['on', 'press'].includes(await d.row()), 25000);
@@ -198,7 +204,7 @@ async function world(section) {
       const theirs = store(finalizeEvent({ kind: LIST, created_at: now(), tags: [['d', 'onlyboosts-radio']], content: nip44.v2.encrypt(JSON.stringify([entry(50)]), own(me)) }, me.sk));
       await mac.setup(me, { queue: rows(2, 7, 8) }); await mac.listen(); await mac.turnOn();
       await holds(me, [1, 2, 7, 8]);
-      await mac.js(`document.querySelector('[data-menu-screen="posting"]') && document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); 1`);
+      await mac.leave();
       const said = () => mac.js(`document.querySelector('[data-queue-joined]')?.innerText ?? ''`);
       t.ok('two went under the queue that was there', await till(async () => /^2 episodes/.test(await said())), await said());
       await mac.shot('queue-joined');
@@ -274,7 +280,7 @@ async function world(section) {
       t.ok('after a minute of it, the same signed list goes back', await till(() => held(me)?.id === mine.id, 85000), JSON.stringify(held(me)));
       t.equal('...with no request to the signer', phone.s.calls, []);
       await phone.settings(); await phone.flip(); await till(async () => (await phone.sw()) === null); plant(me, [1, 2].map(entry), now() - 5000);
-      await phone.press(`document.querySelector('[data-queue-remove] button')`);
+      await phone.removeCopy();
       t.ok('REMOVE FROM NOSTR also goes over an old list, when the newest is lost', await till(() => held(me)?.tags.some((x) => x[0] === 'deleted'), 20000), JSON.stringify(held(me)?.tags));
     },
     async back() {
@@ -538,14 +544,14 @@ async function world(section) {
       t.equal('the computer goes on, and the phone keeps its own', [await mac.queue(), await phone.queue()], [[1, 3], [2, 3]]);
       // Off is also what "remove" needs.
       await phone.settings();
-      await phone.press(`document.querySelector('[data-queue-remove] button')`);
+      await phone.removeCopy();
       t.ok('REMOVE FROM NOSTR writes a closed list', await till(() => held(me)?.tags.some((x) => x[0] === 'deleted' && x[1] === '1') && held(me).content === '', 20000), JSON.stringify(held(me)?.tags));
       t.ok('the computer stops, and keeps its queue', await till(async () => (await mac.sw()) === null, 20000) && same(await mac.queue(), [1, 3]), await mac.said());
       t.ok('...and says why', /removed from Nostr on another device/.test(await mac.js('document.body.innerText')));
       await mac.shot('queue-closed');
       // A relay that missed the closed list and still holds an old one, and another press.
       const closed = held(me); relay.events.clear(); const old = plant(me, [entry(1)], now() - 5000); phone.s.calls.length = 0;
-      await phone.listen(); await phone.settings(); await phone.press(`document.querySelector('[data-queue-remove] button')`);
+      await phone.listen(); await phone.settings(); await phone.removeCopy();
       t.ok('pressed again: an old list that a relay kept goes too, with no signer request', await till(() => held(me)?.id === closed.id, 20000) && phone.s.calls.length === 0, `${old?.id} ${held(me)?.id} ${phone.s.calls}`);
     },
     async accounts() {

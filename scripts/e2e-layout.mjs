@@ -850,7 +850,7 @@ if (runs(8)) {
     // PRECACHED.
     await send('Page.navigate', { url: `${OFFLINE_APP}/` });
     await until(`document.readyState === "complete" && !!document.querySelector('nav[aria-label="Main"] a')`, 30000);
-    const PRECACHED = ['/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view', '/music/for-you', '/music/artists', '/music/artist'];
+    const PRECACHED = ['/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view', '/music/for-you', '/music/artists', '/music/artist', '/settings'];
     const kept = await until(`(async () => {
       await navigator.serviceWorker.ready;
       for (const n of await caches.keys()) {

@@ -39,6 +39,7 @@ import { WEBLN_PRESENT, checker, exit, launchChrome, requireApp, wait } from './
 import { createRelay } from './local-relay.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
 import { existsSync, readFileSync } from 'node:fs';
+import { goSettings, leaveSettings } from './settings-nav.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 // The newest "What's new" entry, marked seen, or its dialog (ui-batch) opens
@@ -402,10 +403,9 @@ await send('Emulation.clearDeviceMetricsOverride');
 await relay.close();
 
 // ---------------------------------------------------------------------------
-section('5. Wallet modal: a Default amounts screen for all three');
-// The screen opens from a row of the CONNECTED view, so the test
-// needs a connected wallet. A WebLN stand-in that can enable and report a
-// balance and CAN PAY NOTHING: every payment method rejects.
+section('5. Settings › Wallet and payments: the amounts to start with, all three');
+// Signed out and with no wallet too. The WebLN stand-in can enable and report a balance and
+// CAN PAY NOTHING: every payment method rejects.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   window.webln = {
     enable: async () => {},
@@ -417,11 +417,9 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     makeInvoice: async () => { throw new Error('e2e: this wallet pays nothing'); },
   };
 ` });
-// The wallet modal opens ON TOP of the boost modal, so it is the LAST dialog.
-const TOP = `[...document.querySelectorAll('[role="dialog"]')].at(-1)`;
-const dialogs = () => js(`document.querySelectorAll('[role="dialog"]').length`);
+const AMOUNTS = `document.querySelector('[data-default-amounts]')`;
 const settingsField = (label) =>
-  `[...(${TOP}?.querySelectorAll('label') ?? [])].find((l) => l.textContent.trim() === ${JSON.stringify(label)})?.control`;
+  `[...(${AMOUNTS}?.querySelectorAll('label') ?? [])].find((l) => l.textContent.trim() === ${JSON.stringify(label)})?.control`;
 const settingsValue = (label) => js(`${settingsField(label)}?.value ?? null`);
 /** Type into a settings field and commit it with Enter, as a user does. */
 async function setSetting(label, text) {
@@ -435,33 +433,14 @@ async function setSetting(label, text) {
   }
   await key('Enter');
 }
-/** From an open boost modal: its wallet button. The WebLN stand-in is enabled
- *  in module memory only, so after a page load the picker shows first; picking
- *  WebLN connects it and CLOSES the wallet (wallet-modal.tsx,
- *  handleWeblnPickerClick), and the next open is the connected view. Its first
- *  screen lists rows; the Default amounts row opens the three fields. */
-async function openWallet() {
-  await press(buttonIn(/wallet/i));
-  const connected = `!!${TOP}?.querySelector('[data-wallet-row="amounts"]')`;
-  await until(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent)) || ${connected}`, 10000);
-  if (!(await js(connected))) {
-    await js(`[...${TOP}.querySelectorAll('button')].find((b) => /webln/i.test(b.textContent))?.click()`);
-    await until(`document.querySelectorAll('[role="dialog"]').length === 1`, 10000);
-    await press(buttonIn(/wallet/i));
-    await until(connected, 10000);
-  }
-  await js(`${TOP}?.querySelector('[data-wallet-row="amounts"]')?.click()`);
-  return until(`!!(${settingsField('Boost')})`, 5000);
-}
-async function closeTop() {
-  await js(`${TOP}?.querySelector('button[aria-label="Close"]')?.click()`);
-  return until(`document.querySelectorAll('[role="dialog"]').length === 1`, 5000);
+/** Settings › Wallet and payments, from the page under the boost modal. */
+async function openAmounts() {
+  await closeDialog();
+  return (await goSettings(js, 'wallet')) && until(`!!(${settingsField('Boost')})`, 5000);
 }
 
 t.ok('the episode offers BOOST', await openEpisode());
-t.ok('the boost modal opens', await openBoost());
-t.ok('its wallet button opens the wallet, connected, and its Default amounts row opens the three fields', await openWallet());
-t.equal('two dialogs are open: the wallet is over the boost modal', await dialogs(), 2);
+t.ok('the page has the three fields', await openAmounts());
 t.equal('with nothing saved, the Boost field is blank', await settingsValue('Boost'), '');
 t.equal('so is Boost all, per track', await settingsValue('Boost all, per track'), '');
 t.equal('so is Zap', await settingsValue('Zap'), '');
@@ -479,21 +458,15 @@ t.equal('Zap 2100 saves bmb:zap_default', await stored('bmb:zap_default'), '2100
 await setSetting('Zap', '');
 t.equal('an emptied Zap field clears the default', await stored('bmb:zap_default'), null);
 
-t.ok('the wallet closes, back to the boost modal', await closeTop());
-t.equal('the open boost modal keeps what it opened with (blank)', await fieldValue(), '');
-await type('1500');
-t.ok('typing the new default shows ✓ default at once — the control heard the change', await marked());
-await closeDialog();
+t.ok('back to the episode', await leaveSettings(js) && await openEpisode());
 await openBoost();
-t.equal('reopened, the boost modal opens with 1500', await fieldValue(), '1500');
+t.equal('the boost modal opens with 1500', await fieldValue(), '1500');
 
 await type('1800');
 await press(SET);
 t.equal('SET AS DEFAULT in the modal saves 1800', await stored('bmb:boost_default'), '1800');
-await openWallet();
-t.equal('and the wallet\'s Default amounts screen shows 1800', await settingsValue('Boost'), '1800');
-await closeTop();
-await closeDialog();
+await openAmounts();
+t.equal('and the settings page shows 1800', await settingsValue('Boost'), '1800');
 
 for (const [width, height] of [[390, 844], [320, 640]]) {
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });

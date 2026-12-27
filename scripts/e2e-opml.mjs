@@ -50,6 +50,7 @@ import { join } from 'node:path';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
+import { FAV_MODE_SAYS, leaveSettings } from './settings-nav.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -157,8 +158,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 
 const t = checker();
 const text = () => js('document.body.innerText');
-// The library import and the export live in the "Your favorites" window
-// (PR 4); /favorites opens it from its header button.
+// The library import lives on Settings › Favorites; /favorites opens it from its header button.
 async function openSettings() {
   if (await js(`!!document.querySelector('[data-fav-settings]')`)) return true;
   await until(`!!document.querySelector('[data-fav-settings-open]')`, 30000);
@@ -166,7 +166,7 @@ async function openSettings() {
   return until(`!!document.querySelector('[data-fav-settings]')`, 5000);
 }
 async function closeSettings() {
-  await js(`(() => { document.querySelector('[data-fav-settings]')?.closest('[role="dialog"]')?.querySelector('button[aria-label^="Close"]')?.click(); return 1; })()`);
+  await leaveSettings(js);
   return until(`!document.querySelector('[data-fav-settings]')`, 5000);
 }
 const panel = () => js(`(() => { const p=document.querySelector('[data-opml-panel]'); return p ? p.innerText : null; })()`);
@@ -241,22 +241,21 @@ await measure('library with the panel open');
 
 await clickButton('done');
 
-console.log('\n3–4. With a library: the window has one import line, and no export');
+console.log('\n3–4. With a library: the settings page has one import line, and no export');
 t.ok('the page itself offers no OPML box any more', !(await js(`!!document.querySelector('[data-opml-library]')`)));
-// The window is a <ModalShell>, so it is one history step (#556): the
-// phone's back closes it and stays on /favorites, in this document.
+// It is a page, so it is one history step: the phone's back goes to /favorites, in this document.
 const histAt = async () => JSON.parse(await js(`JSON.stringify({ n: history.length, url: location.href })`));
 const beforeWin = await histAt();
 await js('window.__sameDoc = 1');
-t.ok('the header button opens the window', await openSettings());
-t.equal('…on the same URL', (await histAt()).url, beforeWin.url);
+t.ok('the header button opens the settings', await openSettings());
+t.equal('…on their own address', new URL((await histAt()).url).pathname, '/settings/favorites');
 await js('history.back()');
-t.ok('back closes the window', await until(`!document.querySelector('[data-fav-settings]')`, 5000));
+t.ok('back leaves them', await until(`!document.querySelector('[data-fav-settings]')`, 5000));
 t.ok('…on /favorites still, in the same document', await until(`location.href === ${JSON.stringify(beforeWin.url)} && window.__sameDoc === 1`, 5000));
 t.ok('the header button opens it again', await openSettings());
-t.ok('the window offers no export', !(await js(`[...document.querySelectorAll('button')].some(b => /export/i.test(b.textContent))`)));
+t.ok('the page offers no export', !(await js(`[...document.querySelectorAll('button')].some(b => /export/i.test(b.textContent))`)));
 const inBox = (label) => `[...document.querySelectorAll('[data-opml-library] button')].find(b => b.textContent.trim().toLowerCase() === ${JSON.stringify(label)})`;
-const LINE = `[...document.querySelectorAll('[data-opml-library] button')].find(b => b.textContent.toLowerCase().includes('import your shows from opml'))`;
+const LINE = `[...document.querySelectorAll('[data-opml-library] button')].find(b => b.textContent.toLowerCase().includes('import shows from another app'))`;
 const BOX_PANEL = `document.querySelector('[data-opml-library] [data-opml-panel]')`;
 /** The element's top line is on screen and is what a tap there would hit — not the dock. */
 const topInView = (sel) => `(() => { const el = ${sel}; if (!el) return false; const r = el.getBoundingClientRect();
@@ -420,7 +419,7 @@ await fresh(signIn());
 // passes before the relay read has even started. The privacy menu renders
 // only with an identity; it is in the window since PR 4, so look, then close.
 await openSettings();
-t.ok('signed in: the window has the privacy menu', await until(`!!document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`, 30000));
+t.ok('signed in: the page has "Who can see them"', await until(`${FAV_MODE_SAYS} !== null`, 30000));
 await closeSettings();
 t.ok('the empty card shows once signed in and the relay read answers', await until(`document.body.innerText.includes('Coming from another podcast app?')`, 30000));
 await pickFile();
@@ -479,7 +478,7 @@ t.equal('"Not on Nostr": nothing is published', published.length, offBefore);
 // as Public with shows in it, and the link's shows are new to it.
 await fresh(signIn());
 await openSettings();
-t.ok('Public: the library line shows once the relay read answers', await until(`!!document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]') && !!${LINE}`, 30000));
+t.ok('Public: the library line shows once the relay read answers', await until(`${FAV_MODE_SAYS} !== null && !!${LINE}`, 30000));
 await js(`(() => { ${LINE}.click(); return 1; })()`);
 await until(`!!${LINK_BOX}`, 3000);
 await pasteLink(SHOW_LIST);

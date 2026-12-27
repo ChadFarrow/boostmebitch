@@ -264,6 +264,15 @@ body::before {
            border border-bone/30 text-muted transition
            active:translate-y-px;
   }
+  /* THE SETTINGS PAGE (`<SettingsPage>`): shared controls, at page size. The parts it holds
+     also stand in a window or a menu, where small print is 11px and a button 27 to 38px. On a
+     page a person sets things with a thumb, so here small print is 13px and a control 44px
+     high. One scope, not a second set of components. */
+  .settings-page .text-\[11px\] { font-size: 0.8125rem; line-height: 1.45; }
+  .settings-page .btn-ghost,
+  .settings-page .btn-mini { min-height: 2.75rem; font-size: 0.75rem; }
+  .settings-page .input { min-height: 2.75rem; }
+  .settings-page .btn-mini { color: rgb(var(--bone)); }
   /* An action INSIDE A SENTENCE — the one place a bordered control may not go,
      because the surrounding prose owns the line box.
 

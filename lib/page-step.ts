@@ -46,6 +46,16 @@ let inMemory: Step | null = null;
 
 const pathOf = (url: string) => url.split('?')[0];
 
+/** Say where the step that starts now comes from. The page at `url` takes it (`useArrival`). */
+export function putStep(url: string, from: ShowOrigin) {
+  inMemory = { url, from: { path: from.path, label: from.label } };
+  storage.pageStep.put(inMemory);
+}
+
+/** A plain press on a link, not one that asks for a new tab or a new window. */
+export const plainPress = (e: React.MouseEvent) =>
+  !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+
 function originIn(state: unknown): ShowOrigin | null {
   const o = (state as Record<string, unknown> | null)?.[FIELD] as Partial<ShowOrigin> | undefined;
   return o && typeof o.path === 'string' && /^\/(?![/\\])/.test(o.path) && typeof o.label === 'string'
@@ -58,10 +68,9 @@ export function usePageStep(from: ShowOrigin, path: string) {
   const router = useRouter();
   useEffect(() => { router.prefetch(path); }, [router, path]);
   return useCallback((e: React.MouseEvent<HTMLAnchorElement>, url: string) => {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (!plainPress(e)) return;
     e.preventDefault();
-    inMemory = { url, from: { path: from.path, label: from.label } };
-    storage.pageStep.put(inMemory);
+    putStep(url, from);
     rememberListPlace();
     router.push(pathOf(url));
   }, [router, from]);
@@ -76,6 +85,8 @@ export function useArrival(fallback: ShowOrigin): {
   search: string | null;
   origin: ShowOrigin;
   onBack: (e: React.MouseEvent<HTMLAnchorElement>) => void;
+  /** This entry was reached by a step, so the page of `origin` is right behind it. */
+  arrived: boolean;
 } {
   const [at, setAt] = useState<{ search: string; from: ShowOrigin | null } | null>(null);
   const router = useRouter();
@@ -108,5 +119,5 @@ export function useArrival(fallback: ShowOrigin): {
     e.preventDefault();
     window.history.back();
   };
-  return { search: at?.search ?? null, origin, onBack };
+  return { search: at?.search ?? null, origin, onBack, arrived: !!at?.from };
 }

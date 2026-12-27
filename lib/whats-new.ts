@@ -36,7 +36,7 @@ export const WHATS_NEW: readonly WhatsNewEntry[] = [
       'New tabs at the bottom: Home, Music, Podcasts, Live and Up Next.',
       'Music and Podcasts each have Following, Top and Library.',
       'Following shows what is new from the artists, albums and shows you follow.',
-      'We build this in the open. Find a problem? Report a bug in the account menu.',
+      'We build this in the open. Find a problem? Report a bug in the top right menu.',
     ],
   },
 ];

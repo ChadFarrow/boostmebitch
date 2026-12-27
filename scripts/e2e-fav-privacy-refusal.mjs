@@ -43,6 +43,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait, SEEN_WHATS_NEW } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 import WebSocket from 'ws';
+import { FAV_MODE_SAYS, favModeButton, leaveSettings } from './settings-nav.mjs';
 
 const APP = process.env.BMB_APP ?? 'http://localhost:3000';
 const MOBILE = process.env.MOBILE === '1';
@@ -137,10 +138,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 ` });
 
 const t = checker();
-// THE MODE CONTROL LIVES IN THE "YOUR FAVORITES" WINDOW (components/
-// favorites-settings.tsx, since PR 4), which /favorites opens from its header
-// button. The window is a `role="dialog"` too, so DIALOG is the topmost dialog
-// that is NOT the window: the switch dialog and the first-favorite question.
+// THE MODE CONTROL LIVES ON SETTINGS › FAVORITES, which /favorites opens from its header button.
+// DIALOG is the topmost dialog: the switch dialog and the first-favorite question.
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]')].filter((d) => !d.querySelector('[data-fav-settings]')).at(-1)`;
 const SETTINGS = `document.querySelector('[data-fav-settings]')`;
 async function openSettings() {
@@ -150,14 +149,14 @@ async function openSettings() {
   return until(`!!${SETTINGS}`, 5000);
 }
 async function closeSettings() {
-  await js(`(() => { ${SETTINGS}?.closest('[role="dialog"]')?.querySelector('button[aria-label^="Close"]')?.click(); return 1; })()`);
+  await leaveSettings(js);
   return until(`!${SETTINGS}`, 5000);
 }
 const dialogState = () => js(`(() => { const d = ${DIALOG}; if (!d) return null;
   return JSON.stringify({ heading: d.querySelector('h3')?.textContent.trim() ?? '', alert: d.querySelector('[role="alert"]')?.textContent.trim() ?? '' }); })()`)
   .then((s) => (s ? JSON.parse(s) : null));
 const pressInDialog = (label) => js(`(() => { const d = ${DIALOG}; const b = d && [...d.querySelectorAll('button')].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); if (b) b.click(); return !!b; })()`);
-const modeControlSays = async () => (await openSettings(), js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); return t ? t.getAttribute('aria-label') : null; })()`));
+const modeControlSays = async () => (await openSettings(), js(FAV_MODE_SAYS));
 const storedMode = () => js(`localStorage.getItem('bmb:fav_privacy:' + ${JSON.stringify(npub)})`);
 const overflow = () => js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
 // Press a dialog button and wait for the app's answer: the dialog gone, or an
@@ -209,16 +208,15 @@ for (let i = 0; i < 160 && !latest(); i++) await wait(250);
 t.ok('a public kind:10333 reaches the relay', !!latest());
 t.equal('...with the album in the public tags and an empty content',
   [latest()?.tags.filter((x) => x[0] === 'i').length, latest()?.content], [1, '']);
-t.equal('the control shows Public', await modeControlSays(), 'Favorites are: Public');
+t.equal('the control shows Public', await modeControlSays(), 'Public');
 
 // ---------------------------------------------------------------------------
 console.log('\n--- 1. a switch to Private whose publish is REFUSED stays open and says why ---');
 refusing = true;
 const beforeRefused = latest();
 await openSettings();
-await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
-await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Private')`, 5000);
-await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Private'); if (b && !b.disabled) b.click(); return 1; })()`);
+await until(`!!${favModeButton('Private')}`, 5000);
+await js(`(() => { const b = ${favModeButton('Private')}; if (b && !b.disabled) b.click(); return 1; })()`);
 await until(`!!${DIALOG}`, 5000);
 t.equal('the switch dialog is up', (await dialogState())?.heading, 'Switch to Private?');
 t.ok('Switch is pressed', await pressAndSettle('Switch'));
@@ -228,7 +226,7 @@ t.ok('...naming what happened', /^Nothing was changed: your relays did not confi
 t.ok('...the setting it left in place, and how to retry', /still “Public”\. Press Switch to try again/.test(refused?.alert ?? ''), refused?.alert);
 t.equal('the relay still holds the PUBLIC list, untouched', latest()?.id, beforeRefused?.id);
 t.equal('the setting is put back to Public', await storedMode(), 'public');
-t.equal('...and the control says so', await modeControlSays(), 'Favorites are: Public');
+t.equal('...and the control says so', await modeControlSays(), 'Public');
 if (MOBILE) t.equal('no sideways overflow with the error up', await overflow(), 0);
 
 // ---------------------------------------------------------------------------
@@ -249,16 +247,15 @@ t.equal('nothing of ours is left in the public tags', moved?.tags.filter((x) => 
 let priv = [];
 try { priv = JSON.parse(nip44.v2.decrypt(moved?.content ?? '', convo)); } catch { /* asserted below */ }
 t.ok('the album is in the encrypted half', priv.some((x) => x[0] === 'i' && x[1] === `podcast:guid:${ALBUM}`), JSON.stringify(priv));
-t.equal('the control shows Private', await modeControlSays(), 'Favorites are: Private');
+t.equal('the control shows Private', await modeControlSays(), 'Private');
 t.equal('the list now STATES its mode', moved?.tags.find((x) => x[0] === 'visibility')?.[1], 'private');
 
 // ---------------------------------------------------------------------------
 console.log('\n--- 2b. the reverse, refused: a switch to Public keeps the private list and the setting ---');
 refusing = true;
 await openSettings();
-await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
-await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
-await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public'); if (b && !b.disabled) b.click(); return 1; })()`);
+await until(`!!${favModeButton('Public')}`, 5000);
+await js(`(() => { const b = ${favModeButton('Public')}; if (b && !b.disabled) b.click(); return 1; })()`);
 await until(`!!${DIALOG}`, 5000);
 t.equal('the switch dialog is up', (await dialogState())?.heading, 'Switch to Public?');
 t.ok('Switch is pressed', await pressAndSettle('Switch'));
@@ -275,9 +272,8 @@ console.log('\n--- 2c. a signer that throws the bunker timeout: plain words, not
 signThrows = 'Bunker sign_event kind:10333 timed out after 30000ms';
 const beforeThrow = latest();
 await openSettings();
-await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
-await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public')`, 5000);
-await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Public'); if (b && !b.disabled) b.click(); return 1; })()`);
+await until(`!!${favModeButton('Public')}`, 5000);
+await js(`(() => { const b = ${favModeButton('Public')}; if (b && !b.disabled) b.click(); return 1; })()`);
 await until(`!!${DIALOG}`, 5000);
 t.ok('Switch is pressed', await pressAndSettle('Switch'));
 const thrown = await dialogState();
@@ -294,9 +290,8 @@ t.ok('Cancel closes it', await pressInDialog('Cancel') && await until(`!${DIALOG
 console.log('\n--- 2d. the same signer on a withdraw: the outer catch, in plain words ---');
 const beforeWithdraw = latest();
 await openSettings();
-await js(`(() => { const t = document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
-await until(`!![...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr')`, 5000);
-await js(`(() => { const b = [...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === 'Not on Nostr'); if (b && !b.disabled) b.click(); return 1; })()`);
+await until(`!!${favModeButton('Not on Nostr')}`, 5000);
+await js(`(() => { const b = ${favModeButton('Not on Nostr')}; if (b && !b.disabled) b.click(); return 1; })()`);
 await until(`!!${DIALOG}`, 5000);
 t.equal('the stop-syncing dialog is up', (await dialogState())?.heading, 'Stop syncing to Nostr?');
 t.ok('"Also remove my entries" is the choice', await js(`!![...document.querySelectorAll('input[name="fav-withdraw"]')][0]?.checked`));
@@ -348,7 +343,7 @@ t.equal('the relay now holds the two-half list', latest()?.id, both.id);
 await seedDevice();
 await send('Page.navigate', { url: `${APP}/favorites` });
 await openSettings();
-t.ok('the control shows Not set', await until(`(document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')?.getAttribute('aria-label') ?? '') === 'Favorites are: Not set'`, 30000), await modeControlSays());
+t.ok('the control shows Not set', await until(`${FAV_MODE_SAYS} === 'Not set'`, 30000), await modeControlSays());
 // A heart tap is what asks the question — on the page, so the window closes first.
 t.ok('the window closes', await closeSettings());
 // Not Private, and the event has an encrypted half: the page says so in one

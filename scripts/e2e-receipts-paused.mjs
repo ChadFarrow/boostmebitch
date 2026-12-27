@@ -57,6 +57,7 @@
 import { createRelay } from './local-relay.mjs';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
+import { goSettings } from './settings-nav.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const OFFERED = process.env.RECEIPTS === '1';
@@ -310,23 +311,19 @@ if (OFFERED) {
 section('4. The wallet\'s streaming settings, then streaming OFF (it releases the listen)');
 const MANAGE = `document.querySelector('button[aria-label="Manage Lightning wallet"]')`;
 const RECEIPTS_SWITCH = `(() => {
-  const label = [...document.querySelectorAll('[role="dialog"] span, [role="dialog"] label')].find((x) => /^(publish receipts to nostr|public record of my streaming payments)$/i.test(x.textContent.trim()));
+  const label = [...document.querySelectorAll('[data-settings-group="wallet"] span, [data-settings-group="wallet"] label')].find((x) => /^(publish receipts to nostr|public record of my streaming payments)$/i.test(x.textContent.trim()));
   return label ? label.parentElement?.querySelector('[role="switch"]') ?? null : null;
 })()`;
 // The receipts switches use the same StreamSwitch (and aria-label); the
 // streaming switch is the first one that is not inside the receipts block.
 const STREAM_SWITCH = `(() => {
-  const label = [...document.querySelectorAll('[role="dialog"] span, [role="dialog"] label')].find((x) => /^(publish receipts to nostr|public record of my streaming payments)$/i.test(x.textContent.trim()));
+  const label = [...document.querySelectorAll('[data-settings-group="wallet"] span, [data-settings-group="wallet"] label')].find((x) => /^(publish receipts to nostr|public record of my streaming payments)$/i.test(x.textContent.trim()));
   const block = label?.closest('.border-t') ?? null;
-  return [...document.querySelectorAll('[role="dialog"] [role="switch"]')].find((s) => !block || !block.contains(s)) ?? null;
+  return [...document.querySelectorAll('[data-settings-group="wallet"] [role="switch"]')].find((s) => !block || !block.contains(s)) ?? null;
 })()`;
 let streamingOff = false;
 if (t.ok('the header offers "Manage Lightning wallet"', await until(`!!(${MANAGE})`, 10000))) {
-  await js(`(${MANAGE}).click()`);
-  await until(`!!document.querySelector('[role="dialog"]')`, 10000);
-  // On a wallet with screens (ui-batch), the streaming settings are one row away.
-  // The row's text starts with its "≋" mark, so find it by data-wallet-row first.
-  await js(`(() => { const b = document.querySelector('[role="dialog"] [data-wallet-row="streaming"]') ?? [...document.querySelectorAll('[role="dialog"] button')].find((x) => /^≋?\\s*streaming/i.test(x.textContent.trim())); b?.click(); return 1; })()`);
+  await goSettings(js, 'wallet');
   await wait(800);
   const sw = await js(`(() => { const s = ${RECEIPTS_SWITCH}; return s ? s.getAttribute('aria-checked') : 'absent'; })()`);
   if (sw === 'absent') t.pass('the receipts switch is not drawn (the ui-batch hide, #829)');

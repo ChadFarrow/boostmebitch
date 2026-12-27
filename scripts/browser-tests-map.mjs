@@ -57,6 +57,7 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  *   none      it opens no app server of the runner (it starts its own, or needs none)
  */
 export const TESTS = {
+  settings: { profile: 'alphafull', minutes: 10 }, // the page with every switch that a build can have
   queuesync: { profile: 'alpha', minutes: 10 },
   nowsync: { profile: 'alpha' },
   sitesettings: {

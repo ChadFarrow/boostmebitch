@@ -34,6 +34,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 import { readFileSync } from 'node:fs';
+import { goSettings, leaveSettings } from './settings-nav.mjs';
 
 const APP = (process.env.APP_URL ?? 'http://localhost:3000').replace(/\/$/, '');
 const BUNDLE = JSON.parse(readFileSync(new URL('./fixtures/reply-spam-bundle.json', import.meta.url), 'utf8'));
@@ -113,8 +114,8 @@ const openSpam = () => js(`[...document.querySelectorAll('article[data-note-id]'
 const REED_ROOT = BUNDLE.notes.find((n) => BUNDLE.replies.filter((r) => r.tags.some((tg) => tg[1] === n.id)).every(isSpam)).id;
 const reedFold = `document.querySelector('${sel(REED_ROOT)}')?.parentElement.querySelector(':scope > div > [data-spam-fold]')`;
 
-// The "Hide likely spam" switch, in whichever top-right menu is open.
-const SWITCH = `document.querySelector('[role="menuitemcheckbox"][data-spam-setting]')`;
+// The "Hide likely spam" switch, on Settings › General.
+const SWITCH = `document.querySelector('[role="switch"][data-spam-setting]')`;
 const folds = () => js(`document.querySelectorAll('[data-spam-fold]').length`);
 const spamKey = () => js(`localStorage.getItem('bmb:spam_fold')`);
 // A reply box (the bordered column under a card) with no card in it: what an
@@ -122,17 +123,8 @@ const spamKey = () => js(`localStorage.getItem('bmb:spam_fold')`);
 const emptyReplyBoxes = () => js(`[...document.querySelectorAll('article[data-note-id]')]
   .map((a) => a.parentElement.querySelector(':scope > div[class*="border-l-2"]'))
   .filter((w) => w && !w.querySelector('article')).length`);
-// Opens the menu whose trigger matches `who` (unless the switch already shows).
-const openMenu = (who) => js(`(async () => {
-  if (${SWITCH}) return true;
-  const b = [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => ${who});
-  if (!b) return false;
-  b.click();
-  await new Promise((r) => setTimeout(r, 400));
-  return !!${SWITCH};
-})()`);
-const SIGNED_OUT = `/Sign in/.test(b.textContent)`;
-const ACCOUNT = `/^Account/.test(b.getAttribute('aria-label') || '')`;
+/** Settings › General, as a step inside the app: the notes come back from the caches after it. */
+const openMenu = () => goSettings(js, 'general');
 const flip = () => js(`(async () => {
   ${SWITCH}.click();
   await new Promise((r) => setTimeout(r, 500));
@@ -163,15 +155,15 @@ await assertNoSpamShown('default');
 t.equal('no fold box anywhere on the page', await folds(), 0);
 t.equal('no empty reply box under an all-spam thread', await emptyReplyBoxes(), 0);
 t.equal('no bmb:spam_fold key', await spamKey(), null);
-t.ok('the signed-out menu carries the switch', await openMenu(SIGNED_OUT));
+t.ok('signed out, Settings › General has the switch', await openMenu());
 t.equal('the switch reads ON', await js(`${SWITCH}.getAttribute('aria-checked')`), 'true');
 t.ok('the switch is named "Hide likely spam"', /Hide likely spam/.test(await js(`${SWITCH}.textContent`)));
 
 // ── 2. Switched off: the fold, SHOW and HIDE ────────────────────────────────
 console.log('\n2. Switch OFF: the fold comes back');
 t.equal('one tap turns it OFF', await flip(), 'false');
-t.ok('the menu stays open after the tap', await js(`!!${SWITCH}`));
-t.ok('the fold appears without a reload', await until(`!!${reedFold}`, 5000));
+await leaveSettings(js);
+t.ok('the fold appears without a reload', await until(`!!${reedFold}`, 20000));
 t.equal('bmb:spam_fold is "1"', await spamKey(), '1');
 await loadHome('after a reload', { expectFold: true });
 t.equal('the choice survives the reload (still folded)', await folds() > 0, true);
@@ -209,7 +201,7 @@ t.ok('no horizontal overflow', layout.sw <= layout.cw, `scrollWidth ${layout.sw}
 t.ok('the fold button is at least 24 x 24', layout.w >= 24 && layout.h >= 24, `${layout.w} x ${layout.h}`);
 t.ok('the fold button fits the screen', layout.right <= layout.cw, `right edge ${layout.right}, width ${layout.cw}`);
 await js(`window.scrollTo(0, 0); 1`);
-t.ok('phone: the signed-out menu carries the switch', await openMenu(SIGNED_OUT));
+t.ok('phone: signed out, Settings › General has the switch', await openMenu());
 const row = await js(`(() => {
   const d = document.documentElement;
   const r = ${SWITCH}.getBoundingClientRect();
@@ -217,8 +209,10 @@ const row = await js(`(() => {
 })()`);
 t.ok('phone: the switch row is at least 24 x 24', row.w >= 24 && row.h >= 24, `${row.w} x ${row.h}`);
 t.ok('phone: the switch row fits the screen', row.left >= 0 && row.right <= row.cw, `left ${row.left}, right ${row.right}, width ${row.cw}`);
-t.ok('phone: no horizontal overflow with the menu open', row.sw <= row.cw, `scrollWidth ${row.sw}, clientWidth ${row.cw}`);
+t.ok('phone: no horizontal overflow on the settings page', row.sw <= row.cw, `scrollWidth ${row.sw}, clientWidth ${row.cw}`);
 t.equal('phone: one tap turns it back ON', await flip(), 'true');
+await leaveSettings(js);
+await until(`document.querySelectorAll('article[data-note-id]').length > 3`, 20000);
 t.ok('phone: every fold leaves the page', await until(`!document.querySelector('[data-spam-fold]')`, 5000));
 t.equal('phone: no empty reply box', await emptyReplyBoxes(), 0);
 t.equal('phone: the key is removed again', await spamKey(), null);
@@ -286,10 +280,11 @@ t.equal('every other fixture real reply is still open',
   await present(REAL_IDS.filter((id) => !GONE_IDS.includes(id))), REAL_IDS.length - GONE_IDS.length);
 t.equal('every fixture spam reply is still hidden', await present(SPAM_IDS), 0);
 t.equal('signed in, default: no fold box', await folds(), 0);
-t.ok('the account menu carries the switch', await openMenu(ACCOUNT));
+t.ok('signed in, Settings › General has the switch', await openMenu());
 t.equal('...and it reads ON', await js(`${SWITCH}.getAttribute('aria-checked')`), 'true');
 t.equal('one tap there turns it OFF', await flip(), 'false');
-t.ok('the Reed thread then shows its fold', await until(`!!${reedFold}`, 5000));
+await leaveSettings(js);
+t.ok('the Reed thread then shows its fold', await until(`!!${reedFold}`, 20000));
 t.equal('...and the muted-word reply stays gone', await present(GONE_IDS), 0);
 t.equal('no EVENT frame went to a public relay', publicEvents, []);
 

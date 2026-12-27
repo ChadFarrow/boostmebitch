@@ -17,6 +17,7 @@ import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from '.
 import { REST_MS } from './page-clock.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { goSettings, leaveSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:3000');
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run e2e:server -- dev -p <port>\`.`);
@@ -185,7 +186,7 @@ if (part('a', 'no relay answers at the load: an old copy is never sent')) {
   await shot('menu-list-not-loaded');
   one.delay = 0;
   t.ok('it reads again by itself, and the message goes', await until2(async () => !(await dot()), 25000));
-  await js(`${TRIGGER}.click()`);
+  await goSettings(js, 'general');
   t.ok('the newer list is here', await until(`/2 accounts/.test(document.querySelector('[data-menu-row="muted"]')?.innerText ?? '')`, 5000));
   t.equal('...and it is untouched on the relay', names(newest(one)), sorted(MINE, OTHER_APP));
 }
@@ -375,16 +376,14 @@ if (part('k', 'a private word kept here survives a relay that refuses')) {
   t.equal('...with the word and the block', inner.map((x) => x[1]).sort(), sorted('spoiler', FRESH));
 }
 
-/** The switch "Mute list" on "Nostr settings", pressed; what it says then. Closes the menu. */
+/** The switch "My mutes" on Settings › Nostr, pressed; what it says then. Goes back to the page. */
 async function pressSwitch() {
-  await js(`${TRIGGER}.click()`);
-  await until(`!!document.querySelector('[data-menu-row="posting"]')`, 5000);
-  await js(`document.querySelector('[data-menu-row="posting"]').click()`);
+  await goSettings(js, 'nostr');
   await until(`!!document.querySelector('[data-nostr-sync="mutes"]')`, 5000);
   await js(`document.querySelector('[data-nostr-sync="mutes"]').click()`);
   await wait(100);
   const on = await js(`document.querySelector('[data-nostr-sync="mutes"]').getAttribute('aria-checked')`);
-  await js(`${TRIGGER}.click()`);
+  await leaveSettings(js);
   return on;
 }
 if (part('l', '"Mute list" turned off while a save is on its way, and on again')) {

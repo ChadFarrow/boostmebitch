@@ -24,6 +24,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'no
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
 import { localAppUrl } from './local-target.mjs';
+import { goSettings, leaveSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:4010');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
@@ -81,7 +82,8 @@ const EPISODES = [item(0), item(1, { valueTimeSplits: [{ ...SONG, value: undefin
 const AU = `document.querySelector('${MINI_BAR} audio')`;
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1)`;
 const button = (re) => `[...document.querySelectorAll('${MINI_BAR} button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? ''))`;
-const CHOICE = `${DIALOG}?.querySelector('[data-stream-name]')`;
+// In the show's dialog, or on Settings › Wallet and payments.
+const CHOICE = `(${DIALOG} ?? document.querySelector('[data-settings-group="wallet"]'))?.querySelector('[data-stream-name]')`;
 const pick = (label, inside = CHOICE) => `[...(${inside}?.querySelectorAll('button[aria-pressed]') ?? [])].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 
 const chrome = await launchChrome({
@@ -224,12 +226,14 @@ async function listener(t, n) {
     t.equal('…and the name and the key are back by the second payment', got.at(-1), [MINE]);
   }
 
+  /** Closes what is on top: a dialog, or the settings page. */
   const escape = async () => {
+    if (await js(`location.pathname.startsWith('/settings') && !document.querySelector('[role="dialog"]')`)) { await leaveSettings(js); return; }
     for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await until(`!document.querySelector('[role="dialog"]') && !(history.state?.bmbModals ?? []).length`, 4000);
     await wait(200);
   };
-  const FIELD = `${DIALOG}?.querySelector('input[aria-label^="Sats per"]')`;
+  const FIELD = `(${DIALOG} ?? document.querySelector('[data-settings-group="wallet"]'))?.querySelector('input[aria-label^="Sats per"]')`;
   /** The per-show dialog: "≋ STREAM" in the show's menu. */
   async function openShowDialog() {
     await tap(`document.querySelector('button[aria-label="More for this show"]')`);
@@ -238,23 +242,9 @@ async function listener(t, n) {
     await tap(TILE);
     return until(`!!(${FIELD})`, 8000);
   }
-  /** The wallet's Streaming screen. */
+  /** Settings › Wallet and payments: the global streaming settings. */
   async function openWallet() {
-    await js('scrollTo(0, 0)');
-    const WALLET = `document.querySelector('button[aria-label="Manage Lightning wallet"], button[aria-label="Connect Lightning wallet"], button[aria-label="Wallet connecting"]')`;
-    if (!(await tap(WALLET))) {
-      await tap(`[...document.querySelectorAll('button')].find((b) => /^Sign in/.test(b.textContent.trim()))`);
-      const ROW = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /Connect wallet/.test(b.textContent))`;
-      await until(`!!(${ROW})`, 5000);
-      await tap(ROW);
-    }
-    const STREAMING = `${DIALOG}?.querySelector('[data-wallet-row="streaming"]')`;
-    const WEBLN = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
-    await until(`!!(${STREAMING}) || !!(${WEBLN})`, 8000);
-    if (!(await js(`!!(${STREAMING})`))) { await tap(WEBLN); await wait(1500); if (!(await js(`!!(${DIALOG})`))) return openWallet(); }
-    await until(`!!(${STREAMING})`, 8000);
-    await tap(STREAMING);
-    return until(`!!(${FIELD})`, 8000);
+    return (await goSettings(js, 'wallet')) && until(`!!(${FIELD})`, 8000);
   }
   const chosen = () => js(`${CHOICE}?.getAttribute('data-stream-name') ?? null`);
   const says = () => js(`(${CHOICE}?.innerText ?? '').replace(/\\s+/g, ' ')`);
@@ -266,20 +256,13 @@ async function listener(t, n) {
     await escape();
     return now;
   }
-  /** The boost choice, on "Nostr settings" (the same keys as the boost window). */
-  async function openNostrSettings() {
-    await js('scrollTo(0, 0)');
-    const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.getBoundingClientRect().top < 80 && b.offsetParent)`;
-    if (!(await js(`!!document.querySelector('[data-menu-row="posting"]')`))) await tap(TRIGGER);
-    await until(`!!document.querySelector('[data-menu-row="posting"]')`, 5000);
-    await tap(`document.querySelector('[data-menu-row="posting"]')`);
-    return until(`!!document.querySelector('[data-menu-screen="posting"]')`, 5000);
-  }
+  /** The boost choice, on Settings › Nostr (the same keys as the boost window). */
+  const openNostrSettings = () => goSettings(js, 'nostr');
   async function setBoosts(label) {
     t.ok(`Nostr settings opens, for "${label}"`, await openNostrSettings());
     await tap(pick(label, `document.querySelector('[data-menu-screen="posting"]')`));
     await wait(200);
-    await escape();
+    await leaveSettings(js);
   }
   async function shot(name) {
     if (!SHOTS) return;
@@ -326,7 +309,7 @@ section(2, 'Update from "Anonymous": streamed payments stay anonymous, whatever 
   t.equal('full store: the choice is not on the disk, and the boost keys there did not move', [await L.get('bmb:stream_name'), await L.get('bmb:share_nostr'), await L.get('bmb:share_nostr_as')], [null, '1', 'site']);
   await L.openNostrSettings();
   t.equal('…the boost choice counts until the reload', await L.js(`${pick('My feed', `document.querySelector('[data-menu-screen="posting"]')`)}?.getAttribute('aria-pressed') ?? null`), 'true');
-  await L.escape();
+  await leaveSettings(L.js);
   await L.load();
   t.equal('…and after it a streamed payment is still anonymous', await L.heardAndSent(), [HIDDEN]);
   // …and only that choice is held back: here the boost keys do not say Anonymous.
@@ -489,7 +472,7 @@ section(10, 'The control: both places, both states, at 390 px', async (t, L) => 
   const measure = () => L.js(`(() => { const d = ${DIALOG}, c = ${CHOICE}; if (!c) return null; const de = document.documentElement;
     return { page: de.scrollWidth - de.clientWidth, card: d.scrollWidth - d.clientWidth,
       small: [...c.querySelectorAll('button')].filter((b) => { const r = b.getBoundingClientRect(); return r.height < 44 || r.width < 44; }).map((b) => b.textContent) }; })()`);
-  for (const [where, open] of [['the show\'s dialog', L.openShowDialog], ['the wallet\'s Streaming screen', L.openWallet]]) {
+  for (const [where, open] of [['the show\'s dialog', L.openShowDialog], ['Settings, Wallet and payments', L.openWallet]]) {
     t.ok(`${where} opens`, await open());
     await L.js(`${CHOICE}?.scrollIntoView({ block: 'center' })`);
     t.equal(`${where}: My name is pressed`, await L.js(`[...${CHOICE}.querySelectorAll('button')].map((b) => b.textContent + ':' + b.getAttribute('aria-pressed'))`), ['My name:true', 'Anonymous:false']);
@@ -543,7 +526,7 @@ section(16, 'The boost window: Anonymous says that streamed sats have their own 
   };
   const press = async (label) => { await L.tap(pick(label, DIALOG)); await wait(150); return L.js(`${LINE}?.innerText ?? null`); };
   const where = () => L.js(`(() => { const r = ${SEND}.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.left)]; })()`);
-  const SAYS = 'Streamed sats have their own choice, on your wallet’s Streaming screen.';
+  const SAYS = 'Streamed sats have their own choice, in Settings, Wallet and payments.';
 
   await L.open({ ...SIGNED_IN, ...OLD.mine });
   t.ok('the boost window opens', await openBoost());

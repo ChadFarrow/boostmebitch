@@ -825,7 +825,7 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache but those
    of the current build and of the one before it.
 
-**TWELVE documents are precached, and the exception is what makes rule 1 usable.**
+**THIRTEEN documents are precached, and the exception is what makes rule 1 usable.**
 `install` precaches `/`, `/downloads`, (since layout E) `/favorites`, (since
 the Saved pages, 2026-12-08) `/music`, `/podcasts`, `/music/saved` and
 `/podcasts/saved`, (since the tab detail routes, the same day) `/music/view`
