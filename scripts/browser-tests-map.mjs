@@ -182,6 +182,17 @@ export const TESTS = {
   signalwait: { minutes: 8, parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,13', '11,12,14,15,16,17'] } },
 };
 
+/**
+ * The tests of a payment change and of a sign-in change, by name (Chad, 2026-12-27). `npm run e2e -- set money`
+ * runs one, `set money signin` both; when, is in docs/testing.md, "The test runner". Each guards who is paid, how
+ * much, how often and from which wallet; or that a sign-in, a switch or a sign-out loses, leaks and signs nothing.
+ * No real payment is in them. `check:e2epick` fails on a name that the runner cannot run.
+ */
+export const SETS = {
+  money: ['boosttrack', 'boostunpaid', 'unconfirmed', 'heldsats', 'valuetotal', 'livepayees', 'zappayee', 'boosttap', 'rsspay', 'renumbered', 'streamname', 'weblnrail', 'walletfirst', 'nwcrelay', 'sitestamp', 'latesplits'],
+  signin: ['signin-favorites', 'nostrconsent', 'lockedphone', 'sealedsecrets', 'keyatrest', 'accountswitch', 'claveentries', 'bunkerrestore', 'signoutsaving', 'favprivate', 'mutesafe'],
+};
+
 /** Scripts that measure or look, and fail on nothing. They are not in the full set. */
 export const NOT_TESTS = {
   nostrperf: 'measures how long the feed takes, and asserts nothing',

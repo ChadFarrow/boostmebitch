@@ -1,6 +1,7 @@
-// `npm run e2e -- changed | all | only <names>`: the one runner of the browser tests (`e2e:*`).
+// `npm run e2e -- set <money|signin> | only <names> | changed | all`: the one runner of the browser tests (`e2e:*`).
 //
 //   npm run e2e -- only queue,mutes           these tests: the handful that fits a change
+//   npm run e2e -- set money                  the tests of a payment change; `set signin` those of a sign-in change
 //   npm run e2e -- changed                    the tests that the change against origin/ui-batch touches
 //   npm run e2e -- changed --base <commit>    the same against a commit: a fix after a review round
 //   npm run e2e -- all                        every test; no merge needs it
@@ -27,7 +28,7 @@ import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CANNOT, COMMUNITY_PORT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
+import { CANNOT, COMMUNITY_PORT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, SETS, TESTS } from './browser-tests-map.mjs';
 import { heldUntil, withPiCache } from './pi-cache.mjs';
 import { SENDING_ENV, testServerEnv } from './test-server.mjs';
 
@@ -848,7 +849,7 @@ export function plan(names, scripts, here = true, have = HAVE) {
 /**
  * What the tests that were left out for the Podcast Index key mean for a run. `all` does not start: 82 of 224
  * tests need the key, and a run without them looked like a full one (2026-12-27, 25 minutes). `wanted` (`--no-key`)
- * says that it is meant so, and then there is no proof file. `changed` and `only` run the rest and are not green.
+ * says that it is meant so, and then there is no proof file. `changed`, `only` and `set` run the rest and are not green.
  */
 export function withoutKey(mode, skipped, wanted = false) {
   const names = skipped.filter((s) => s.key).map((s) => s.name);
@@ -862,7 +863,7 @@ export function withoutKey(mode, skipped, wanted = false) {
 
 // ── The command ──────────────────────────────────────────────────────────────
 
-const usage = () => { console.error('Usage: npm run e2e -- changed [--base <commit>] | all [--no-key] | only <name,name> | clean   [--list] [--at-once <n>]'); process.exit(2); };
+const usage = () => { console.error(`Usage: npm run e2e -- only <name,name> | set <${Object.keys(SETS).join('|')}> | changed [--base <commit>] | all [--no-key] | clean   [--list] [--at-once <n>]`); process.exit(2); };
 
 async function main(argv) {
   // What this shell holds to send or to sign reaches no build, server or test: each gets the runner's own values.
@@ -871,7 +872,7 @@ async function main(argv) {
   const flag = (k) => { const i = argv.indexOf(k); if (i >= 0) argv.splice(i, 1); return i >= 0; };
   const base = opt('--base') ?? 'origin/ui-batch'; const force = opt('--at-once'); const list = flag('--list'); const noKey = flag('--no-key');
   const [mode, ...given] = argv;
-  if (given.some((x) => x.startsWith('-')) || !['changed', 'all', 'only', 'clean'].includes(mode) || (mode === 'only') !== given.length > 0 || (noKey && mode !== 'all')) usage();
+  if (given.some((x) => x.startsWith('-')) || !['changed', 'all', 'only', 'set', 'clean'].includes(mode) || ['only', 'set'].includes(mode) !== given.length > 0 || (noKey && mode !== 'all')) usage();
   if (force !== null && !/^[1-8]$/.test(force)) usage();
   if (mode === 'clean') {
     for (const d of [DIRS.here, DIRS.there].filter((x) => x && existsSync(x))) { rmSync(d, { recursive: true, force: true }); console.log(`e2e: deleted ${d}`); }
@@ -881,8 +882,14 @@ async function main(argv) {
   const { scripts } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const every = Object.keys(scripts).filter((k) => k.startsWith('e2e:') && k !== 'e2e:server').map((k) => k.slice(4));
   let names = every; let blind = [];
-  if (mode === 'only') {
-    names = [...new Set(given.flatMap((x) => x.split(',')).filter(Boolean).map((x) => x.replace(/^e2e:/, '')))];
+  let asked = given.flatMap((x) => x.split(',')).filter(Boolean);
+  if (mode === 'set') {
+    const wrong = asked.filter((x) => !Object.hasOwn(SETS, x));
+    if (wrong.length || !asked.length) { console.error(`e2e: no such set: ${wrong.join(', ')}. The sets: ${Object.keys(SETS).join(', ')}`); return 2; }
+    asked = asked.flatMap((x) => SETS[x]);
+  }
+  if (mode === 'only' || mode === 'set') {
+    names = [...new Set(asked.map((x) => x.replace(/^e2e:/, '')))];
     const wrong = names.filter((x) => !every.includes(x));
     if (wrong.length) { console.error(`e2e: no such test: ${wrong.join(', ')}`); return 2; }
   }

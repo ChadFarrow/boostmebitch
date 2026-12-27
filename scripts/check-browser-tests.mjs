@@ -16,7 +16,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CANNOT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
+import { CANNOT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, SETS, TESTS } from './browser-tests-map.mjs';
 import { atOnce, deadRuns, goesFirst, KEY_AWAY, macFull, macRoom, mayHold, plan, redLine, TEST_PORTS, triesAgain, turns, waiterOf, whyWait, withoutKey, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
@@ -106,6 +106,12 @@ const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.me
 for (const [what, map] of Object.entries({ TESTS, NOT_TESTS, CANNOT, KNOWN_RED })) {
   const wrong = Object.keys(map).filter((k) => !scripts[`e2e:${k}`]);
   ok(`${what} names tests that exist`, !wrong.length, wrong.join(', '));
+}
+// The two sets of docs/testing.md. A name that the runner would skip makes the set smaller, and nobody sees it.
+ok('the sets are money and signin, each a handful', Object.keys(SETS).join() === 'money,signin' && Object.values(SETS).every((l) => l.length >= 8 && l.length <= 20));
+for (const [name, list] of Object.entries(SETS)) {
+  const wrong = list.filter((t, i) => !scripts[`e2e:${t}`] || NOT_TESTS[t] || CANNOT[t] || list.indexOf(t) !== i);
+  ok(`the set ${name} names tests that exist and can run, each once`, !wrong.length, wrong.join(', '));
 }
 ok('every profile that a test asks for exists', Object.values(TESTS).every((t) => !t.profile || PROFILES[t.profile]));
 for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
