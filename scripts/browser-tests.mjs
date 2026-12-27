@@ -12,7 +12,7 @@
 // VIBE_TEMP_DIR when that is set and can be written (`workDirs`) (so an edit during the run, or a
 // dev server in the worktree, changes nothing), starts fenced servers from that build, and runs
 // a fixed number of tests at a time. One run per machine: the lock is `LOCK`; a long run gives
-// it to a short one that waits, never to another long one.
+// it to short ones that wait, for `BACK_MS` in all, never to another long one.
 // What it knows about single tests is in browser-tests-map.mjs, how `changed` picks in
 // browser-tests-pick.mjs. Exit code: 0 all green; 1 something is red or did not run to its
 // end; 3 nothing stayed red, but a test was red first and green alone; 2 no run.
@@ -62,8 +62,11 @@ const SHORT_MS = 10 * MIN;
  *  test once. */
 const HOLD_MS = 2 * MIN;
 const END_MS = 2 * MIN;
-/** A long run steps back for short ones this long in total, and then it takes its turn. */
-const BACK_MS = 30 * MIN;
+/** A long run steps back for short ones this long in total. Then it keeps the lock to its end: with short runs
+ *  that kept coming, one got 23 of 236 parts done in 2 hours, in turns of 2 minutes (2026-12-27). */
+const BACK_MS = 20 * MIN;
+/** So often a run that waits looks whether the one with the lock keeps it to its end. */
+const ASK_MS = 20_000;
 /** With nothing of its own running and no room for a test, a run ends after this. */
 const STUCK_MS = 30 * MIN;
 /** No new test starts with less free memory than this: a test's Chrome and its share of a server take up to 1 GB. */
@@ -297,9 +300,10 @@ export function waiterOf(line) {
   return m ? { kind: m[1], begun: m[2] ? Number(m[2]) : Infinity } : { kind: 'short', begun: Infinity };
 }
 
-/** How long a run may still hold the lock. Only a long one ends its turn, and only for a short one: two long
- *  runs that took turns stopped each other's tests every 10 minutes, and both were slow (2026-12-26). */
-export const mayHold = (kind, who, heldMs) => (kind === 'long' && who.some((w) => w.kind === 'short') ? HOLD_MS - heldMs : Infinity);
+/** How long a run may still hold the lock. Only a long one ends its turn, only for a short one, and only until it
+ *  stood back for BACK_MS in all: two long runs that took turns stopped each other's tests every 10 minutes, and
+ *  both were slow (2026-12-26). */
+export const mayHold = (kind, who, heldMs, backMs) => (kind === 'long' && backMs < BACK_MS && who.some((w) => w.kind === 'short') ? HOLD_MS - heldMs : Infinity);
 
 /** Who goes before a run that just got the lock: '' for nobody. A long run lets a short one go first, for BACK_MS
  *  in all; and a long run that began before it, which gave the lock to a short one and wants to go on. */
@@ -315,20 +319,34 @@ function waiting(mark) {
   if (Date.now() - look.at > 5000) look = { at: Date.now(), who: waiters(mark) };
   return look.who;
 }
-function waiters(mark) {
+const waiters = (mark) => lockLines(false).filter((l) => !l.includes(` --keeper ${mark} `)).map(waiterOf);
+
+/** The command lines of the one that holds the lock (`held`), or of the ones that wait for it. */
+function lockLines(held) {
   if (!existsSync(LOCK)) return [];
-  let lines;
   if (MAC) {
     // `lockf` waits inside its open of the file, so `lsof` names only the one that holds it.
     const holds = new Set(ask('/usr/sbin/lsof', ['-t', LOCK]).split('\n').filter(Boolean));
-    lines = ask('/bin/ps', ['-axo', 'pid=,command=']).split('\n').map((l) => /^\s*(\d+)\s+(\S*lockf\s.*)$/.exec(l))
-      .filter((m) => m && !holds.has(m[1]) && m[2].includes(LOCK.replace(/^\/private/, ''))).map((m) => m[2]);
-  } else {
-    const ino = statSync(LOCK).ino;
-    lines = readFileSync('/proc/locks', 'utf8').split('\n').filter((l) => l.includes('->') && l.includes(`:${ino} `))
-      .map((l) => { try { return readFileSync(`/proc/${/(?:READ|WRITE)\s+(\d+)/.exec(l)[1]}/cmdline`, 'utf8').split('\0').join(' ').trim(); } catch { return ''; } });
+    return ask('/bin/ps', ['-axo', 'pid=,command=']).split('\n').map((l) => /^\s*(\d+)\s+(\S*lockf\s.*)$/.exec(l))
+      .filter((m) => m && holds.has(m[1]) === held && m[2].includes(LOCK.replace(/^\/private/, ''))).map((m) => m[2]);
   }
-  return lines.filter((l) => !l.includes(` --keeper ${mark} `)).map(waiterOf);
+  const ino = statSync(LOCK).ino;
+  return readFileSync('/proc/locks', 'utf8').split('\n').filter((l) => l.includes('->') !== held && l.includes(`:${ino} `))
+    .map((l) => { try { return readFileSync(`/proc/${/(?:READ|WRITE)\s+(\d+)/.exec(l)[1]}/cmdline`, 'utf8').split('\0').join(' ').trim(); } catch { return ''; } });
+}
+
+/** What a run that waits says about the one with the lock, from that one's `left.json`: '' when it still lets
+ *  short runs go first, or when nothing is known. */
+export function whyWait(left) {
+  if (left?.keeps !== true || ![left.parts, left.of, left.minutes].every(Number.isFinite)) return '';
+  return `e2e: the long run with the lock let short runs go first for ${BACK_MS / MIN} minutes, so it keeps the lock to its end now: ${left.parts} of ${left.of} parts left, about ${left.minutes} minutes. Another machine may be free sooner.`;
+}
+function askHolder() {
+  for (const l of lockLines(true)) {
+    const dir = / --keeper (\w+) (\/tmp\/be-\1-\w+) /.exec(l)?.[2];
+    try { if (dir) return whyWait(JSON.parse(readFileSync(join(dir, 'left.json'), 'utf8'))); } catch { /* it has no lock yet, or writes the file now */ }
+  }
+  return '';
 }
 
 async function takeLock(mark, dir, kind, begun) {
@@ -339,15 +357,18 @@ async function takeLock(mark, dir, kind, begun) {
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const ended = new Promise((r) => { child.on('exit', () => r(null)); child.on('error', (e) => { console.error(`e2e: no lock: ${e.message}`); r(null); }); });
   const first = lines.next();
-  const since = Date.now();
+  const since = Date.now(); let asking;
   // A run that is stopped while it waits leaves no waiter in the line behind it. (After kill -9
   // the waiter stays, gets the lock once, sees that its run is gone, cleans and lets go.)
   const giveUp = () => { signal(-child.pid, 'SIGTERM'); rmSync(dir, { recursive: true, force: true }); };
   process.once('exit', giveUp);
   if (!(await Promise.race([first.then(() => true), sleep(700).then(() => false), ended.then(() => true)]))) {
     console.log(`e2e: another run holds ${LOCK}. This one waits for it.`);
+    const say = () => { const why = askHolder(); if (why) { console.log(why); clearInterval(asking); } };
+    asking = setInterval(say, ASK_MS); say();
   }
   const got = await Promise.race([first, ended]);
+  clearInterval(asking);
   process.off('exit', giveUp);
   if (got?.value !== 'locked') throw new Error('could not take the machine lock');
   if (Date.now() - since > 700) console.log(`e2e: got the lock after ${secs(Date.now() - since)}`);
@@ -417,6 +438,7 @@ class Run {
     this.nextPort = 4000;
     ({ ms: this.times = {}, tasks: this.tasks = {} } = existsSync(TIMES) ? JSON.parse(readFileSync(TIMES, 'utf8')) : {});
     this.running = new Map();
+    this.back = 0; // how long short runs had the lock that this run gave them
     this.tests = tests;
     this.results = [];
     this.peak = 0;
@@ -450,9 +472,15 @@ class Run {
   long(t) { return this.times[t.id] ?? (t.minutes ?? 1) * 40_000; }
 
   /** 'short' when what is left takes a few minutes, else 'long'. */
-  kind(left) { return left.reduce((sum, t) => sum + this.long(t), 0) / this.n < SHORT_MS ? 'short' : 'long'; }
+  kind(left) { return this.work(left) < SHORT_MS ? 'short' : 'long'; }
+  work(left) { return left.reduce((sum, t) => sum + this.long(t), 0) / this.n; }
 
-  turn() { return mayHold(this.lock.kind, waiting(this.id), Date.now() - this.lock.at); }
+  turn() { return mayHold(this.lock.kind, waiting(this.id), Date.now() - this.lock.at, this.back); }
+
+  /** For the runs that wait (`whyWait`). The folder goes with the lock, so nobody reads an old one. */
+  tell(left) {
+    writeFileSync(join(this.dir, 'left.json'), JSON.stringify({ keeps: this.lock.kind === 'long' && this.back >= BACK_MS, parts: left.length, of: this.tests.length, minutes: Math.ceil(this.work(left) / MIN) }));
+  }
 
   /** The processes and threads that a test needs at its peak: as the last time, else a guess. */
   need(t) { return this.tasks[t.id] ?? (t.none ? 40 : 40 + 170 * (t.chromes ?? 1)); }
@@ -708,8 +736,10 @@ class Run {
     for (const f of existsSync(PI_KEPT) ? readdirSync(PI_KEPT) : []) if (Date.now() - statSync(join(PI_KEPT, f)).mtimeMs > 24 * 60 * MIN) rmSync(join(PI_KEPT, f), { force: true });
     mkdirSync(join(WORK, 'logs'), { recursive: true }); mkdirSync(dirname(TIMES), { recursive: true });
     let queue = [...this.tests].sort((a, b) => this.long(b) - this.long(a)); let again = []; let alone = false; let done = 0;
-    const t0 = Date.now(); let waited = 0; let back = 0;
+    const t0 = Date.now(); let waited = 0; let gave = 0;
+    const left = () => [...queue, ...again, ...this.running.keys()];
     const onEnd = (t, r) => {
+      this.tell(left());
       this.times[t.id] = r.ok || !this.times[t.id] ? r.ms : this.times[t.id];
       if (t.tasks) this.tasks[t.id] = Math.max(t.tasks, r.ok ? 0 : this.tasks[t.id] ?? 0);
       writeFileSync(TIMES, JSON.stringify({ ms: this.times, tasks: this.tasks }, null, 1));
@@ -722,14 +752,17 @@ class Run {
     while (queue.length || again.length) {
       const kind = this.kind([...queue, ...again]);
       this.lock = await takeLock(this.id, this.dir, kind, t0); waited += this.lock.waited; this.lock.kind = kind; look.at = 0;
-      const first = goesFirst(kind, waiting(this.id), t0, back);
+      if (gave) { this.back += Date.now() - gave; gave = 0; if (kind === 'long' && this.back >= BACK_MS) console.log(`e2e: short runs went first for ${secs(this.back)} in all: this run keeps the lock to its end now`); }
+      const first = goesFirst(kind, waiting(this.id), t0, this.back);
       if (first) {
         console.log(first === 'short' ? 'e2e: a short run waits: it goes first' : 'e2e: a long run that began before this one waits: it goes on first');
-        await this.lock.release(); await sleep(3000); waited += 3000; if (first === 'short') back += this.lock.waited + 3000;
+        if (first === 'short') gave = Date.now();
+        await this.lock.release(); await sleep(3000); waited += 3000;
         continue;
       }
       mkdirSync(this.dir, { recursive: true, mode: 0o700 }); this.pg = null; this.servers = [];
       try {
+        this.tell(left());
         this.startMb = freeMb();
         utimesSync(WORK, new Date(), new Date()); // in use: the machine cleans that place by age
         const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
@@ -746,8 +779,9 @@ class Run {
           alone = false;
         }
         if (this.stopped) break;
+        if (queue.length || again.length) gave = Date.now();
       } finally { await this.lock.release(); }
-      if (queue.length || again.length) console.log('e2e: a short run waits: it gets the lock now, then this one goes on');
+      if (gave) console.log('e2e: a short run waits: it gets the lock now, then this one goes on');
     }
     this.left = queue; this.ms = Date.now() - t0 - waited; this.waited = waited;
   }

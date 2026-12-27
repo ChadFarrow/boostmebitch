@@ -17,7 +17,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANNOT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, redLine, TEST_PORTS, triesAgain, waiterOf, workDirs } from './browser-tests.mjs';
+import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, redLine, TEST_PORTS, triesAgain, waiterOf, whyWait, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
@@ -133,10 +133,15 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   const line = (end) => waiterOf(`/usr/bin/lockf -k /tmp/lock /bin/node /w/scripts/browser-tests.mjs --keeper ab12cd /tmp/be-ab12cd-x ${end}`);
   const short = line('short 5000'); const long = line('long 2000'); const plain = waiterOf('/usr/bin/lockf -k /tmp/lock npm run test');
   ok('the lock: a waiter says what it is and when it began', long.kind === 'long' && long.begun === 2000 && short.kind === 'short' && plain.kind === 'short');
-  ok('...a long run keeps it while another long run waits', mayHold('long', [long], 9e9) === Infinity);
-  ok('...and gives it to a short one after 2 minutes, also with a long one in the line', mayHold('long', [long, short], 0) === 120_000 && mayHold('long', [long, short], 120_001) < 0 && mayHold('long', [plain], 120_001) < 0);
-  ok('...a short run gives it to nobody', mayHold('short', [short, long], 9e9) === Infinity && goesFirst('short', [short, long], 3000, 0) === '');
-  ok('...a long run that gets it lets a short one go first, for 30 minutes in all', goesFirst('long', [short], 3000, 0) === 'short' && goesFirst('long', [short], 3000, 1_800_000) === '');
+  ok('...a long run keeps it while another long run waits', mayHold('long', [long], 9e9, 0) === Infinity);
+  ok('...and gives it to a short one after 2 minutes, also with a long one in the line', mayHold('long', [long, short], 0, 0) === 120_000 && mayHold('long', [long, short], 120_001, 0) < 0 && mayHold('long', [plain], 120_001, 0) < 0);
+  ok('...a short run gives it to nobody', mayHold('short', [short, long], 9e9, 0) === Infinity && goesFirst('short', [short, long], 3000, 0) === '');
+  ok('...a long run that gets it lets a short one go first, for 20 minutes in all', goesFirst('long', [short], 3000, 0) === 'short' && goesFirst('long', [short], 3000, 1_199_999) === 'short' && goesFirst('long', [short], 3000, 1_200_000) === '');
+  ok('...after those 20 minutes it keeps the lock to its end, whoever waits', mayHold('long', [short, plain, long], 9e9, 1_200_000) === Infinity);
+  ok('...and a second before that it gives way as before', mayHold('long', [short], 120_001, 1_199_000) < 0 && mayHold('long', [short], 0, 1_199_000) === 120_000);
+  const said = whyWait({ keeps: true, parts: 213, of: 236, minutes: 74 });
+  ok('...a run that waits for one that keeps it says so in one line, with what is left', /213 of 236 parts left, about 74 minutes/.test(said) && !said.includes('\n'), said);
+  ok('...and nothing when that one still gives way, or when nothing is known', [{ keeps: false, parts: 1, of: 2, minutes: 3 }, { keeps: true, parts: '1', of: 2, minutes: 3 }, {}, null].every((x) => whyWait(x) === ''));
   ok('...and a long one that began earlier, never one that began later', goesFirst('long', [long], 3000, 0) === 'older' && goesFirst('long', [long], 1000, 0) === '' && goesFirst('long', [line('long')], 1000, 0) === '');
 }
 {

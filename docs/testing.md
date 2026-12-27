@@ -120,7 +120,12 @@ set of browser tests beside a run, also not a small one.**
 `/private/tmp/mac-full-suite.lock` on the Mac (the lock of the other repos' heavy tests too),
 `~/.sandbox-heavy.lock` on Linux. A second run waits as one sleeping process. **A run with less than 10
 minutes of work goes before a long one:** the long run stops starting tests after 2 minutes, a test
-that still runs 2 minutes later is put back (once per test), and then the short run has the lock. **A
+that still runs 2 minutes later is put back (once per test), and then the short run has the lock. **That is
+for 20 minutes in all: then the long run keeps the lock to its end, whoever waits.** Before, it knew no end, and with
+short runs that kept coming a full run got 23 of 236 parts done in 2 hours (2026-12-27). The lock goes on in the
+order of arrival, so a long run that steps back waits for all that stand in the line then: it can be more than
+20 minutes by the runs that already stood there. A run that waits for one that keeps the lock says so in one
+line, with the parts and the minutes left (an estimate from the last times): take another machine then. **A
 long run never gives it to another long one:** the one that began first goes to its end. Two of them took
 turns of 10 minutes on 2026-12-26, stopped each other's tests, and both were slow. Finished tests stay finished. A small process
 beside the run holds the lock, and when the run ends in any way (also by `kill -9`) it stops every Chrome,
