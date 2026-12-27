@@ -2455,7 +2455,7 @@ export function Player() {
 
   // Saves where each episode was left, so the next play() of it resumes there.
   // See ./player/use-resume-position and lib/resume-position.ts.
-  useClipStop({ audio, video, isVideoRef });
+  useClipStop({ audio, video, isVideoRef, pendingLocalSrc });
   // Another app takes the audio, a call, headphones out: the store says paused too.
   useOutsidePause({ audio, video, isVideoRef, isHeld: (el) => liveHold.current?.el === el });
   useResumePosition({ audio, video, isVideoRef, sourced, placeWaits, onPlace: noteHeard });

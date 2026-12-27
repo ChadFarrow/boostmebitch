@@ -17,11 +17,13 @@ import { useApp, clipHolds } from '@/lib/store';
  *   would land near the end (`BEFORE_END_SEC`, ./start-seek) and play what is no part of it.
  */
 export function useClipStop({
-  audio, video, isVideoRef,
+  audio, video, isVideoRef, pendingLocalSrc,
 }: {
   audio: RefObject<HTMLAudioElement | null>;
   video: RefObject<HTMLVideoElement | null>;
   isVideoRef: RefObject<boolean>;
+  /** A download is being opened: the element still holds, and plays, the file BEFORE this one. */
+  pendingLocalSrc: RefObject<boolean>;
 }): void {
   useEffect(() => {
     const SLACK = 1.5;
@@ -36,6 +38,7 @@ export function useClipStop({
     let waitingKey = '';
     let waitingSince = 0;
     const onTime = (e: Event) => {
+      if (pendingLocalSrc.current) return;
       const el = e.target as HTMLMediaElement;
       if (el !== (isVideoRef.current ? video.current : audio.current)) return;
       const s = useApp.getState();
@@ -79,5 +82,5 @@ export function useClipStop({
       document.removeEventListener('timeupdate', onTime, true);
       unsubscribe();
     };
-  }, [audio, video, isVideoRef]);
+  }, [audio, video, isVideoRef, pendingLocalSrc]);
 }
