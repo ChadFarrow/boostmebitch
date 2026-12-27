@@ -1644,6 +1644,15 @@ const PARTS = {
       user = { npub, pk: nip19.decode(npub).data, sk: null };
       return ok;
     };
+    /** The same, and the wallet opens only when the first load of the account is at work, as a real one does. */
+    const createSlowWallet = async () => {
+      await js('(window.__sparkHold = true, 1)');
+      const ok = await create();
+      for (const end = Date.now() + 15000; Date.now() < end && !reads.includes('10002');) await wait(50);
+      const held = reads.includes('10002') && await waitFor('!!window.__sparkGo', 20000);
+      await js('(window.__sparkHold = false, window.__sparkGo?.(), 1)');
+      return ok && held;
+    };
     // One line per event: a profile goes to more than one relay, and each of them is this one.
     const kinds = () => [...new Map(arrived.map((e) => [e.id, e])).values()].map((e) => [String(e.kind), tagOf(e, 'd')].filter(Boolean).join(' ')).sort();
 
@@ -1662,7 +1671,7 @@ const PARTS = {
       await js(`(() => { delete document.documentElement.dataset.theme; return 1; })()`);
     };
     if (SHOTS) await both('google-create', 'The box "Post a starter Nostr profile", ticked at first, with both answers');
-    t.ok('Create account, ticked', await create());
+    t.ok('Create account, ticked', await createSlowWallet());
     await SPARK.opened(); await quiet(6000);
     t.equal('...the profile and the encrypted wallet backup go out', kinds(), ['0', `30078 ${SPARK_TAG}`]);
     t.equal('...the backup was sent once, and this device knows it as its own', [await js('window.__backupsSent?.size'), await recordFits()], [1, true]);
@@ -1695,7 +1704,7 @@ const PARTS = {
     // The relay does not take the backup of the sign-up: the same sign-in puts it there.
     await toCreate(); let refused = null;
     state.refuse = (e) => (tagOf(e, 'd') === SPARK_TAG && (refused ??= e.id) === e.id ? 'blocked: e2e' : null);
-    await create(); await SPARK.opened(); await quiet(6000);
+    await createSlowWallet(); await SPARK.opened(); await quiet(6000);
     t.equal('the relay refused the backup of the sign-up: a second one goes out and stays', [!!refused, kinds(), await recordFits()], [true, ['0', `30078 ${SPARK_TAG}`], true]);
 
     // This browser does not keep the choice: nothing is made, and the page says so.
