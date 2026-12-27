@@ -167,6 +167,7 @@ const sections = {
       t.ok('...no record of streaming payments', !(await js(`!!document.querySelector('[data-receipts-switch]')`)) && (await ls('bmb:stream_receipts')) === '1');
       await press(`document.querySelector('[data-settings-group="wallet"] [role="switch"]')`);
       t.ok('...a press turns streaming on', await until(`localStorage.getItem('bmb:stream_on') === '1'`, 3000));
+      t.ok(`...the name row says where the choice for boosts is: ${signedIn ? 'the Nostr group' : 'the boost window, as the list has no Nostr group'}`, await js(`/own choice, in ${signedIn ? 'Nostr' : 'the boost window'}\\./.test(document.querySelector('[data-stream-name]').textContent)`));
       await press(row('wallet'));
       t.ok('...the wallet window opens over the page', await until(`!!${DIALOG}?.querySelector('[data-wallet-row="payments"]')`, 8000));
       await wait(400); await press(`${DIALOG}.querySelector('[data-wallet-row="payments"]')`);

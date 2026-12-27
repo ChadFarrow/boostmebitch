@@ -493,7 +493,7 @@ function StreamNameChoice({ page = false }: { page?: boolean }) {
           value={name}
           onChange={(v) => storage.streamName.set(v)}
           tone="bolt"
-          help={<>{says} For every show. Boosts have their own choice, in Nostr.</>}
+          help={<>{says} For every show. Boosts have their own choice, in {signedIn ? 'Nostr' : 'the boost window'}.</>}
         >
           {visitOnly}
         </ChoiceRow>
