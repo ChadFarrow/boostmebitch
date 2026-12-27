@@ -216,20 +216,21 @@ function tight(mb, since) {
 
 const signal = (pid, sig) => { try { process.kill(pid, sig); } catch { /* gone */ } };
 
-/** Processes that carry the run's mark in their environment, or its folder in their command line; not this one, nor the `flock` above it. */
+/** Processes that carry the run's mark in their environment, or (with `dir`) its folder in their command line; not this one, nor the `flock` above it. */
 function strays(mark, dir) {
+  const named = (l) => !!dir && l.includes(dir);
   const own = new Set([process.pid, process.ppid]);
   const out = [];
   if (!MAC) {
     for (const pid of readdirSync('/proc')) {
       if (!/^\d+$/.test(pid) || own.has(Number(pid))) continue;
-      try { if (readFileSync(`/proc/${pid}/environ`, 'latin1').includes(mark) || readFileSync(`/proc/${pid}/cmdline`, 'latin1').includes(dir)) out.push(Number(pid)); } catch { /* another user's, or gone */ }
+      try { if (readFileSync(`/proc/${pid}/environ`, 'latin1').includes(mark) || named(readFileSync(`/proc/${pid}/cmdline`, 'latin1'))) out.push(Number(pid)); } catch { /* another user's, or gone */ }
     }
     return out;
   }
   for (const l of ask('/bin/ps', ['-axEww', '-o', 'pid=,command=']).split('\n')) {
     const pid = Number(/^\s*(\d+)/.exec(l)?.[1]);
-    if (pid && !own.has(pid) && (l.includes(mark) || l.includes(dir))) out.push(pid);
+    if (pid && !own.has(pid) && (l.includes(mark) || named(l))) out.push(pid);
   }
   return out;
 }
@@ -243,10 +244,30 @@ async function stopAll(groups, mark, dir) {
   return strays(mark, dir).length;
 }
 
+/** The folders of runs whose keeper is gone too: a tool that kills a whole tree of processes by force kills
+ *  both (seen on 2026-12-26: three folders with a database, 420 MB). Ten minutes: a new run makes its folder
+ *  a moment before its keeper starts. `dirs` is `[{ name, born }]`, `lines` the command lines of today. */
+export const deadRuns = (dirs, lines, now) => dirs.flatMap(({ name, born }) => {
+  const mark = /^be-([0-9a-f]{6})-\w{6}$/.exec(name)?.[1];
+  return mark && now - born > 10 * MIN && !lines.some((l) => l.includes(` --keeper ${mark} `)) ? [{ mark, dir: `/tmp/${name}` }] : [];
+});
+
+async function sweepDead() {
+  const dirs = readdirSync('/tmp').filter((n) => n.startsWith('be-')).map((name) => ({ name, s: lstatSync(`/tmp/${name}`) }))
+    .filter(({ s }) => s.isDirectory() && s.uid === process.getuid()).map(({ name, s }) => ({ name, born: s.birthtimeMs || s.ctimeMs }));
+  if (!dirs.length) return;
+  for (const { mark, dir } of deadRuns(dirs, ask('ps', ['-axww', '-o', 'command=']).split('\n'), Date.now())) {
+    await stopAll(new Set(), `BMB_E2E_RUN=${mark}`); // no folder: a shell that only names it is somebody's work
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    console.error(`e2e: deleted ${dir}, left by a run that was killed`);
+  }
+}
+
 async function keeper([mark, dir]) {
   const groups = new Set(); let box = null;
   for (const s of ['SIGINT', 'SIGHUP', 'SIGTERM']) process.on(s, () => {}); // only the end of the run ends it
   process.stdout.on('error', () => {});
+  try { await sweepDead(); } catch (e) { console.error(`e2e: could not look for old folders: ${e.message}`); }
   process.stdout.write('locked\n');
   for await (const l of createInterface({ input: process.stdin })) {
     const [what, v] = l.split(' ');

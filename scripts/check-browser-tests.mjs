@@ -17,7 +17,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANNOT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, goesFirst, macFull, macRoom, mayHold, plan, waiterOf, workDirs } from './browser-tests.mjs';
+import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, waiterOf, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
@@ -133,6 +133,12 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   ok('...a short run gives it to nobody', mayHold('short', [short, long], 9e9) === Infinity && goesFirst('short', [short, long], 3000, 0) === '');
   ok('...a long run that gets it lets a short one go first, for 30 minutes in all', goesFirst('long', [short], 3000, 0) === 'short' && goesFirst('long', [short], 3000, 1_800_000) === '');
   ok('...and a long one that began earlier, never one that began later', goesFirst('long', [long], 3000, 0) === 'older' && goesFirst('long', [long], 1000, 0) === '' && goesFirst('long', [line('long')], 1000, 0) === '');
+}
+{
+  const old = { name: 'be-0a872a-vm9Z8M', born: 0 }; const live = { name: 'be-ab12cd-x1Y2z3', born: 0 }; const now = 3_600_000;
+  const lines = ['/bin/node /w/scripts/browser-tests.mjs --keeper ab12cd /tmp/be-ab12cd-x1Y2z3 long 5'];
+  ok('a run whose keeper was killed too: the next run deletes its folder', JSON.stringify(deadRuns([old, live], lines, now)) === '[{"mark":"0a872a","dir":"/tmp/be-0a872a-vm9Z8M"}]');
+  ok('...never one that just began, nor a folder with another kind of name', deadRuns([{ ...old, born: now - 60_000 }, { name: 'be-mine', born: 0 }, { name: 'be-0a872a-..', born: 0 }], lines, now).length === 0);
 }
 const mac = (iso, idleMin) => atOnce({ mac: true, threads: 10, totalMb: 16_384, idleMs: idleMin === null ? null : idleMin * 60_000, now: Date.parse(iso) }).n;
 ok('the Ubuntu sandbox (3 CPUs, 9 GB): 1', atOnce({ mac: false, threads: 3, totalMb: 8800, now: 0 }).n === 1);
