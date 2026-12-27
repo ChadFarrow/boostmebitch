@@ -311,6 +311,8 @@ export async function fixedMedia() {
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   server.unref();
   return {
+    // One whole flag, and Chrome keeps the last copy of a flag: never give it beside another
+    // `--host-resolver-rules` (`MAP * ~NOTFOUND`), or one of the two rules is lost.
     asked, args: [`--host-resolver-rules=MAP *.${DOMAIN} 127.0.0.1:${server.address().port}`],
     close: () => { server.closeAllConnections(); server.close(); },
   };

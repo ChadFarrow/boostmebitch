@@ -52,7 +52,7 @@ const ofKind = (k, author) => all().filter((e) => e.kind === k && (!author || e.
 const newestOf = (list) => list.slice().sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))[0] ?? null;
 const tag = (e, n) => e?.tags.find((t) => t[0] === n)?.[1];
 
-// ---- songs: twelve real tracks from the app's own resolver ----------------------------
+// ---- songs: twelve invented tracks, read by the app's own resolver --------------------
 const SONG_SOURCE = TWELVE.url;
 const src = await fetch(`${APP}/api/playlist?url=${encodeURIComponent(SONG_SOURCE)}&limit=40`).then((r) => r.json()).catch(() => ({}));
 const real = (src.episodes ?? []).filter((e) => !e.unresolved && e.guid && e.podcastGuid && e.enclosureUrl).slice(0, 12);

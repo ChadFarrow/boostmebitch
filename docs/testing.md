@@ -149,7 +149,8 @@ the app's own routes still read, merge and answer. The browser gets the sound an
 of a real show**: on 2026-12-27 ten tests were red because an album got a track, a show published ten
 more episodes with a chapter of the same name, or a playlist was made new. No fault of the app was in
 them, and nobody looked at them any more. A test whose subject IS a real answer (`rsspay`) keeps
-`needs: ['pi']`.
+its real show. **A test on an invented show can need the key too**: `lib/pi.ts` signs the request before it
+asks, and throws with no key, so the stand-in never sees the question. Keep `needs: ['pi']` for it.
 
 **Known red tests.** `KNOWN_RED` in `scripts/browser-tests-map.mjs` names a test that is red on `ui-batch` on
 its own, with what it says, and `KNOWN_FIRST` there says how its first red check begins. It still runs and still
