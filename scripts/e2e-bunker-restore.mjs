@@ -422,12 +422,12 @@ check('the account, its signer and its wallet stay', await session(), [otherNpub
 
 console.log('\n   Back, and then the approval');
 await pasteLink();
-await js(`(${inCard('/Back$/')}.click(), 1)`);
+await js(`(${inCard('/Back$/i')}.click(), 1)`);
 await pause(10_000);
 approve();
 await pause(5000);
 check('nobody is signed in', await session(), NOBODY);
-await js(`(${inCard('/^Bunker URI/i')}.click(), 1)`);
+await js(`(${inCard('/^Bunker URI/i')}?.click(), 1)`);
 check('...and the link can be connected again', await page.until(`${inCard('/^Connect$/i')}?.disabled === false`, 3000, 50), true);
 
 console.log('\n   back from the signer app while the first question waits');
