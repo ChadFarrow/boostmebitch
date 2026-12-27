@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fixedFetch } from './fixed-feeds.mjs';
 
 const MIN = 60_000;
 const HOLD_MS = 60_000; // when the refusal names no time
@@ -73,5 +74,6 @@ export function withPiCache(env, dir) {
 
 if (process.env.BMB_TEST_SERVER) {
   await import('./no-public-relays.mjs');
-  if (process.env.BMB_PI_CACHE) globalThis.fetch = cachedFetch(globalThis.fetch, process.env.BMB_PI_CACHE);
+  // The invented shows (scripts/fixed-feeds.mjs) stand in front: what they answer is never kept, and a refusal does not hold it.
+  if (process.env.BMB_PI_CACHE) globalThis.fetch = fixedFetch(cachedFetch(globalThis.fetch, process.env.BMB_PI_CACHE));
 }

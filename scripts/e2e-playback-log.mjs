@@ -28,14 +28,16 @@
 // header.
 
 import { BUG_REPORT_DRY_RUN_HEADER, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { TALK_A, fixedMedia } from './fixed-feeds.mjs';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3000';
-const PC20 = '917393e3-1b1e-5cef-ace4-edaa54e1f810';  // Podcasting 2.0 (talk)
+const SHOW = TALK_A.guid;  // an invented talk show, whose sound comes from this computer
 const LOG_KEY = 'bmb:plog:device';
 
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
 
-const { page } = await launchChrome({ name: 'playbacklog', autoplay: true, args: ['--disable-gpu', '--window-size=1200,900'] });
+const media = await fixedMedia();
+const { page } = await launchChrome({ name: 'playbacklog', autoplay: true, args: ['--disable-gpu', '--window-size=1200,900', ...media.args] });
 const { send } = page;
 const js = page.jsOrThrow;
 const t = checker();
@@ -52,7 +54,9 @@ await js(`(() => { localStorage.clear(); return 1; })()`);
 // ---------------------------------------------------------------------------
 section('1. A queue advance is recorded end to end, with no URL in any line');
 // ---------------------------------------------------------------------------
-await send('Page.navigate', { url: `${APP}/?podcast=${PC20}` }); await wait(14000);
+await send('Page.navigate', { url: `${APP}/?podcast=${SHOW}` });
+await page.until(`document.querySelectorAll('button[aria-label^="More actions for "]').length > 1`, 30000);
+await wait(1500);
 const queued = await js(`(async () => {
   const tick = () => new Promise((r) => setTimeout(r, 400));
   let pressed = 0;
@@ -69,6 +73,9 @@ t.equal('two episodes queued', queued, 2);
 
 await send('Page.navigate', { url: `${APP}/listen` });
 await page.until(`!!document.querySelector('button[aria-label="Play"]')`, 30000);
+// The press finds the head LOADED (`rs=4` below). Until 2026-12-27 the head was a real episode and the
+// press came as soon as the button did, so `rs` said how fast that show's host was that day.
+t.equal('the revealed head loads before any press', await page.until(`document.querySelector('audio')?.readyState === 4`, 30000), true);
 // An offset, not a clear: the reveal has already logged the head's `src`.
 const base = (await lines()).length;
 await js(`document.querySelector('button[aria-label="Play"]').click(), 1`);
@@ -94,7 +101,7 @@ t.equal('the two src lines name two different items', items.length, 2);
 t.equal('the press is logged as intent, then a play() call', codes(L1.slice(base, base + 2)), ['want playing=1', 'play.call el=a rs=4 vis=visible']);
 t.equal('the reveal logged the head\'s own src', L1.slice(0, base).some((l) => / src el=a kind=stream item=/.test(l)), true);
 // `cold … kind=episode` is a fixed word of the log (use-cold-start.ts), not a title.
-const named = L1.filter((l) => /http|op3|mp3|PC20|Episode|917393e3/i.test(l.replace(/( cold) kind=episode( |$)/, '$1$2')));
+const named = L1.filter((l) => /http|e2e\.example|\.wav|Invented|Talk|Episode|f1f1f1f1|fixed-/i.test(l.replace(/( cold) kind=episode( |$)/, '$1$2')));
 t.equal('no line holds a URL, a title or a guid', named, []);
 
 // ---------------------------------------------------------------------------
@@ -105,7 +112,7 @@ section('1b. The first play into an EMPTY player is watched');
 // decides whether the play() is seen. Declare it after, and `play.call` is
 // missing here while every other section still passes.
 await js(`(() => { localStorage.clear(); return 1; })()`);
-await send('Page.navigate', { url: `${APP}/?podcast=${PC20}` });
+await send('Page.navigate', { url: `${APP}/?podcast=${SHOW}` });
 await page.until(`!!document.querySelector('li button[data-row-play][aria-label^="Play "]') && !document.querySelector('audio')`, 30000);
 // Give the download library time to hydrate. A tap before it lands takes the
 // source effect's async branch, and that branch can resolve within microtasks

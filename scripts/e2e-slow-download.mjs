@@ -369,10 +369,18 @@ await open(['G', 'H']);
   await shot('episode-tile-error-phone', RETRY_TILE);
   await shot('episode-tile-error-desktop', RETRY_TILE, DESKTOP);
   await js(`(() => { document.querySelector('button[aria-label="More actions"][aria-expanded="true"]')?.click(); return true; })()`);
-  await js('history.back()');
-  await until(`!!(${ROW_G})`, 20000);
+  // The episode lies on top of its show, and the show on top of the list (docs/ui.md, "Show-page URL
+  // contract"): both back controls, as `e2e:layout` section 4 presses them. One step back is the show.
+  const BACK = (words) => `[...document.querySelectorAll('main button, main a')].find((b) => b.textContent.trim() === ${JSON.stringify(words)})`;
+  for (const words of ['← back to episodes', '← back to podcasts']) {
+    await until(`!!${BACK(words)}`, 10000);
+    await js(`(() => { ${BACK(words)}?.click(); return true; })()`);
+  }
+  await until(`location.pathname === '/podcasts' && !!(${ROW_G})`, 20000);
 
   delete plan.G.breakAt;
+  const shown = await until(`!!(${ROW_G})?.querySelector('[data-download-retry]')`, 10000);
+  t.ok('back on the list, the row still offers RETRY', shown, await js(`JSON.stringify({ at: location.pathname + location.search, nav: performance.getEntriesByType('navigation')[0]?.name, row: (${ROW_G})?.innerText ?? null })`));
   t.ok('RETRY is pressed', await press('/^Retry the download of Episode G(,|$)/'));
   const ok = await until(`(() => { const li = [...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode G/.test(x.textContent));
     return li && !li.querySelector('[role="alert"]') && /Remove the download/.test(li.innerHTML); })()`, 20000);
