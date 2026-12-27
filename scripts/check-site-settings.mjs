@@ -201,7 +201,7 @@ const backup = src('lib/nostr/settings-backup.ts'); const beta = src('lib/beta.t
 eq('on alpha only', /SYNCED_SITES: readonly string\[\] = \['alpha'\];/.test(beta), true);
 eq('SYNC NOW and the switch send what a "Don\'t post" boost kept, and the screen counts it', [
   /free\(npub\);\s*await inLine\(\(\) => look\(npub, !siteQuiet\(npub\)\)\);/.test(run), /if \(refill\) \{ free\(npub\); void inLine/.test(run),
-  /r\.wait\.length \+ \(r\.held\?\.length \?\? 0\)/.test(src('components/nostr-auth/site-settings.tsx')), /if \(why === 'on'\) storage\.settingsWaiting\.free\(npub\);/.test(backup),
+  /r\.wait\.length \+ \(r\.held\?\.length \?\? 0\)/.test(src('components/nostr-auth/site-settings.tsx')), /if \(why === 'on' && !reads\) storage\.settingsWaiting\.free\(npub\);/.test(backup),
 ], [true, true, true, true]);
 eq('without it nothing listens', /export function startSiteSettings\(\)[^{]*\{\n  if \(!SETTINGS_SITE\) return;/.test(run), true);
 eq('no request without the site, the account and the switch', /siteOn = \(npub: string\) => !!SETTINGS_SITE && storage\.npub\.get\(\) === npub && storage\.nostrSync\.on\('settings', npub\);/.test(noteFile), true);
