@@ -2598,7 +2598,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
-| ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
+| ✓ The first boost with a wallet (not with "Don't post"), a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
 | ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; its switch "Mute list" on "Nostr settings" (off: nothing, and the dialog says so) | nothing sent; asked again on the next load, never in a loop |
 | A page load that finds an older copy of the favorites list on a relay (alpha) | nothing: the newest signed event goes to that relay again ("An older copy on a relay") | — | no; the relays of the list hold it already | nothing sent; a console line says why |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
@@ -2647,6 +2647,10 @@ account menu"). Two switches stop what the app sends AND reads by itself, each p
   Else the change waits. **The row says "not on Nostr yet" from the change until a relay has it**,
   so its text must be true while a send is on its way too. A
   load with nothing to send keeps the fast read, because a new device's favorites wait for it.
+- **A boost with "Don't post" starts no send** (`boostWrites`, `stays`): the wallet that it paid from is
+  marked and kept, and goes out in the note of the next change that is no such boost, or when the switch
+  comes on. The row says "not on Nostr yet" for it too. Without the mark a page load would put the old
+  wallet back; with a mark that sends, "Don't post" would post an event.
 - **A change is marked in `storage.settingsWaiting` BEFORE the publish**, always, and the mark goes
   only when a relay took it. A publish that fails leaves it, so the next load keeps the change over
   the older copy and sends it. One scheduler and one function serve every change, and the newest run
@@ -2754,6 +2758,13 @@ payment again, and both need a press on this device. Until then the screen shows
 the one that is paid, and the same two lines name what waits: the amount, the name, the wallet. **"Anonymous" on
 streamed sats does not wait**: the engine reads the name at each payment, and less is shown at once. The wallet also
 waits while another window is open, because a zap takes it at the press. Streaming on or off is no field.
+
+**What a boost with "Don't post" writes stays here** (`boostWrites`, `SiteRecord.held`): the wallet that paid and
+the "From" name. SEND saves both by itself, so the boost sent an event 6 s later. They are kept with their time, start
+no send, also not when another device's note comes in, and go out in the note of the next change that a person makes,
+or at SYNC NOW or the switch turned on (`freed`). The line above that button counts them. The press on "Don't post"
+itself is a setting, and it does sync: else the person's other device would go on posting. Its note goes out about 6 s
+after the press with every setting as it is then, so a boost sent within these seconds has its wallet and name in it.
 
 **What is no choice.** `keepStreamName` writes the name when a boost choice changes, and a signer test that a person
 stops turns "Keep my place" off here: neither is recorded, or it would undo a choice of another device. A value that

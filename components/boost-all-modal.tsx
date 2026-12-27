@@ -7,7 +7,7 @@ import { useApp } from '@/lib/store';
 import { sendBoost, pickRail, paidAny, payStampInvoice, type BoostResult, type Rail } from '@/lib/v4v/boost';
 import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, STAMP_FAILURE_TEXT, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
 import type { Event } from 'nostr-tools';
-import { storage } from '@/lib/storage';
+import { boostWrites, storage } from '@/lib/storage';
 import { activeNostr } from '@/lib/nostr/signer';
 import { useSharePicker } from './boost-modal/use-share-picker';
 import { useWalletFirst } from './boost-modal/use-wallet-first';
@@ -290,7 +290,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
     primeBoostSound({ appIsPlaying: useApp.getState().isPlaying });
     // Saved even for an anonymous boost — it's the user's device-local "From"
     // default; anonymity is about what leaves the device, not forgetting it.
-    if (name) storage.senderName.set(identity?.npub, name);
+    if (name) boostWrites(!shareNostr, () => storage.senderName.set(identity?.npub, name));
     // Words and GIF as one string, read by every boostagram, the log and the
     // summary note below.
     const boostMsg = withGif(msg, gifUrl);
@@ -351,6 +351,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
         sender_id: anonymous ? undefined : identity?.pubkey,
         action: 'boost',
         uuid: randomId(),
+        nostr: shareNostr,
       };
       const legs: BoostResult[] = [];
       const settle = () => setProgress((prev) => [...prev, { index: i, results: legs }]);
@@ -431,6 +432,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
           sender_id: anonymous ? undefined : identity?.pubkey,
           action: 'boost',
           uuid: randomId(),
+          nostr: shareNostr,
         };
         const before = legs.length;
         try {
@@ -487,7 +489,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       fireConfetti();
       playBoostSound({ appIsPlaying: useApp.getState().isPlaying });
     }
-    if (successfulIdx.length > 0 && rail) recordLastRail(rail, identity);
+    if (successfulIdx.length > 0 && rail) recordLastRail(rail, identity, !shareNostr);
 
     // Single summary note covering all successful tracks. Gated on the
     // share-on-Nostr toggle and at least one paid leg — matches BoostModal's
@@ -516,6 +518,7 @@ export function BoostAllModal({ podcast, episode, onClose }: Props) {
       sender_id: anonymous ? undefined : identity?.pubkey,
       action: 'boost',
       uuid: randomId(),
+      nostr: shareNostr,
     };
 
     // In the NOTE's words: its brand's default sender name (see `ctx` above).

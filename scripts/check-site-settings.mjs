@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs';
 import {
   CLOCK_AHEAD_MS, SHOW_CAP, TEXT_CAP, UNKNOWN_CAP,
-  begin, changeAt, changed, fieldFinder, fieldsOf, freshRecord, join, meet, noteText, readDoc, readNote, readRecord, sentRecord, unsettled, valueOf,
+  begin, changeAt, changed, fieldFinder, fieldsOf, freshRecord, join, meet, noteText, readDoc, readNote, readRecord, sentRecord, unsettled, valueOf, freed, joinRecord,
 } from '../lib/nostr/site-settings.ts';
 import { PLAYBACK_RATES } from '../lib/util.ts';
 import { DEFAULT_STREAM_AMOUNT_PER_TRACK, DEFAULT_STREAM_RATE_PER_MIN, STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN } from '../lib/v4v/stream-ledger.ts';
@@ -172,10 +172,37 @@ eq('an agreement on a setting that is not there goes', readRecord(JSON.stringify
 eq('a change during a send still waits', sentRecord(changed(rec, 'zap', 700, NOW + 5), rec.doc, rec.copy, NOW).wait, ['zap']);
 eq('...and the others do not', sentRecord(rec, rec.doc, rec.copy, NOW).wait, []);
 
+console.log('\n7b. What a "Don\'t post" boost writes by itself stays on the device');
+{
+  const mine = { ...freshRecord(), joined: true, doc: { rail: ['nwc', NOW - 900], theme: ['dark', NOW - 900] } };
+  const kept = changed(mine, 'rail', 'spark', NOW, true);
+  eq('the wallet is the new one here, and nothing waits to go out', [kept.doc.rail, kept.wait], [['spark', NOW], []]);
+  eq('...after a reload too', readRecord(JSON.stringify(kept)), kept);
+  const theirs = { rail: ['nwc', NOW - 900], theme: ['light', NOW - 5] };
+  const met = join(kept.doc, theirs, kept.wait, NOW, kept.held);
+  eq('another device changes something else: its value comes in, and this device still sends nothing', [met.doc, met.wait], [{ rail: ['spark', NOW], theme: ['light', NOW - 5] }, []]);
+  eq('...where the same change with no hold goes out', join(kept.doc, theirs, [], NOW).wait, ['rail']);
+  const beaten = joinRecord(kept, { rail: ['webln', NOW + 5], theme: ['dark', NOW - 900] }, NOW + 9);
+  eq('another device changes the wallet later: that one wins, and nothing is held', [beaten.doc.rail, beaten.wait, beaten.held], [['webln', NOW + 5], [], []]);
+  eq('...an older one leaves it held', joinRecord(kept, theirs, NOW).held, ['rail']);
+  eq('a press on SYNC NOW, or the switch turned on, is the person\'s own: it goes out', [freed(kept).wait, freed(kept).held, freed(mine)], [['rail'], [], mine]);
+  const next = changed(kept, 'theme', 'light', NOW + 5);
+  eq('a change that a person makes goes out alone', next.wait, ['theme']);
+  const sent = sentRecord(next, next.doc, { id: 'x', created_at: 1 }, NOW + 9);
+  eq('...with the wallet in the same note, and then nothing is held', [sent.wait, sent.held ?? []], [[], []]);
+  const again = changed(kept, 'rail', 'spark', NOW + 5);
+  eq('a boost that posts pays from that wallet: now it goes out as ever', [again.wait, again.held ?? []], [['rail'], []]);
+  eq('a change that waited before still waits', changed(changed(mine, 'rail', 'webln', NOW - 9), 'rail', 'spark', NOW, true).wait, ['rail']);
+}
+
 console.log('\n8. By source');
 const run = src('lib/nostr/site-settings-run.ts'); const noteFile = src('lib/nostr/site-settings-note.ts');
 const backup = src('lib/nostr/settings-backup.ts'); const beta = src('lib/beta.ts');
 eq('on alpha only', /SYNCED_SITES: readonly string\[\] = \['alpha'\];/.test(beta), true);
+eq('SYNC NOW and the switch send what a "Don\'t post" boost kept, and the screen counts it', [
+  /free\(npub\);\s*await inLine\(\(\) => look\(npub, !siteQuiet\(npub\)\)\);/.test(run), /if \(refill\) \{ free\(npub\); void inLine/.test(run),
+  /r\.wait\.length \+ \(r\.held\?\.length \?\? 0\)/.test(src('components/nostr-auth/site-settings.tsx')), /if \(why === 'on' && !reads\) storage\.settingsWaiting\.free\(npub\);/.test(backup),
+], [true, true, true, true]);
 eq('without it nothing listens', /export function startSiteSettings\(\)[^{]*\{\n  if \(!SETTINGS_SITE\) return;/.test(run), true);
 eq('no request without the site, the account and the switch', /siteOn = \(npub: string\) => !!SETTINGS_SITE && storage\.npub\.get\(\) === npub && storage\.nostrSync\.on\('settings', npub\);/.test(noteFile), true);
 eq('the site\'s note has a name of its own', /SITE_SETTINGS_D_TAG = SETTINGS_SITE && `\$\{SETTINGS_D_TAG\}:\$\{SETTINGS_SITE\}`;/.test(backup), true);

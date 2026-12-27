@@ -16,7 +16,7 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CANNOT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
+import { CANNOT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, SETS, TESTS } from './browser-tests-map.mjs';
 import { atOnce, deadRuns, goesFirst, KEY_AWAY, macFull, macRoom, mayHold, plan, redLine, TEST_PORTS, triesAgain, turns, waiterOf, whyWait, withoutKey, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
@@ -107,6 +107,12 @@ for (const [what, map] of Object.entries({ TESTS, NOT_TESTS, CANNOT, KNOWN_RED }
   const wrong = Object.keys(map).filter((k) => !scripts[`e2e:${k}`]);
   ok(`${what} names tests that exist`, !wrong.length, wrong.join(', '));
 }
+// The two sets of docs/testing.md. A name that the runner would skip makes the set smaller, and nobody sees it.
+ok('the sets are money and signin, each a handful', Object.keys(SETS).join() === 'money,signin' && Object.values(SETS).every((l) => l.length >= 8 && l.length <= 20));
+for (const [name, list] of Object.entries(SETS)) {
+  const wrong = list.filter((t, i) => !scripts[`e2e:${t}`] || NOT_TESTS[t] || CANNOT[t] || list.indexOf(t) !== i);
+  ok(`the set ${name} names tests that exist and can run, each once`, !wrong.length, wrong.join(', '));
+}
 ok('every profile that a test asks for exists', Object.values(TESTS).every((t) => !t.profile || PROFILES[t.profile]));
 for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   const src = files.get(testsOf(files).find((x) => x.name === name).script);
@@ -130,6 +136,8 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   ok('...`all --no-key` starts, and writes no proof file', !meant.stop && !meant.red && meant.noProof.startsWith('e2e: no proof file'));
   const some = withoutKey('only', skips.slice(0, 2));
   ok('...`only` and `changed` run the rest, name what is missing, and are not green', !some.stop && some.red.includes('NOT GREEN') && skips.slice(0, 2).every((s) => some.red.includes(s.name)) && withoutKey('changed', skips.slice(0, 1)).red.includes(skips[0].name));
+  const noFfmpeg = plan(SETS.money, scripts, true, { ...here(''), ffmpeg: () => 'no ffmpeg' }).skipped;
+  ok('a set with a test left out for any reason is not green, and names it', noFfmpeg.length > 0 && withoutKey('set', noFfmpeg).red.includes(`${noFfmpeg[0].name} (no ffmpeg)`) && withoutKey('set', skips.slice(0, 1)).red.includes(skips[0].name) && withoutKey('only', noFfmpeg).red === '' && withoutKey('set', []).red === '');
   const quiet = (mode, list) => Object.values(withoutKey(mode, list)).every((x) => x === '');
   ok('MUST STILL WORK: with a key, or with a skip for another reason, nothing changes', quiet('all', plan(wants, scripts, true, here('')).skipped) && quiet('only', []) && ['all', 'only', 'changed'].every((m) => quiet(m, plan(others.filter((n) => CANNOT[n] || NOT_TESTS[n]), scripts, true, here(KEY_AWAY)).skipped)));
 }
