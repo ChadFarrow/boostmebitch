@@ -739,6 +739,17 @@ export function Player() {
   const startSeekA = useRef<StartSeek | null>(null);
   const startSeekV = useRef<StartSeek | null>(null);
   /**
+   * A PAUSED ELEMENT WHOSE PLACE WAITS FOR ▶ (`armStartSeek`) IS NOT AT THAT PLACE YET, so its clock
+   * may not say where the item is: not to the bar (`onMediaTime`), and not to the saved place
+   * (`useResumePosition`). Its new source says 0 once, and the bar said 0:00. And after RESUME, a
+   * pause while the saved place loaded and a move of the bar, that old place arrived and took the
+   * bar back, and a page that closed then saved it (e2e:signalwait 14).
+   */
+  const placeWaits = useCallback(() => {
+    const el = isVideoRef.current ? video.current : audio.current;
+    return !!el?.paused && ((isVideoRef.current ? startSeekV : startSeekA).current?.target() ?? null) !== null;
+  }, []);
+  /**
    * Every control seek goes through here — the seek bar and chapter ⏮/⏭ (`seekMedia`),
    * ±15/30 (`skipBy`), the lock screen's `seekto` and `requestSeek` — never a bare
    * `currentTime =`. On a PAUSED element that has not played this source yet, an iPhone
@@ -2447,7 +2458,7 @@ export function Player() {
   useClipStop({ audio, video, isVideoRef });
   // Another app takes the audio, a call, headphones out: the store says paused too.
   useOutsidePause({ audio, video, isVideoRef, isHeld: (el) => liveHold.current?.el === el });
-  useResumePosition({ audio, video, isVideoRef, sourced, onPlace: noteHeard });
+  useResumePosition({ audio, video, isVideoRef, sourced, placeWaits, onPlace: noteHeard });
 
   // Plays each podcast at the speed last chosen for it. Subscribes before the
   // reveal effect below sets `current`. See ./player/use-show-speed.
@@ -2976,11 +2987,7 @@ export function Player() {
     // `advancedEarly`. Its position must not land on the next item.
     if (advancedEarly.current) return;
     const t = el.currentTime;
-    // A PAUSED ELEMENT WHOSE PLACE WAITS FOR ▶ (`armStartSeek`) IS NOT AT THAT PLACE YET, so it may
-    // not say where the item is. Its new source says 0 once, and the bar said 0:00. And after RESUME,
-    // a pause while the saved place loaded and a move of the bar, that old place arrived and took the
-    // bar back (e2e:signalwait 14).
-    if (el.paused && ((isVideoRef.current ? startSeekV : startSeekA).current?.target() ?? null) !== null) return;
+    if (placeWaits()) return;
     // An element that loads again after a lost signal is not at its place yet.
     if (signal.onTime(el)) return;
     // PUT IT BACK. A large jump BACKWARDS that no control asked for is

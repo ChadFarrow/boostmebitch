@@ -660,6 +660,9 @@ if (section(14, 'A PAUSED player: a load that fails drops nothing and starts not
   t.ok('10:00 arrives after the move, and the paused element says so', came, await js(`JSON.stringify(window.__said)`));
   await wait(1500);
   t.equal('the bar stays at 1:40', await place(), 100);
+  // The phone locks, or the app closes: a paused element that reads ahead of the bar is no newer place.
+  await js(`(window.dispatchEvent(new Event('pagehide')), 1)`);
+  t.equal('…and 1:40 is the place that a closing page saves', await js(`JSON.parse(localStorage.getItem('bmb:resume') ?? '{}')['${SHOW_GUID}::${EPISODES[0].guid}']?.t`), 100);
   await press();
   t.ok('▶ plays from 1:40', (await untilSounds(15000)) && Math.abs((await at()) - 100) < 10, `at ${await at()} ${await log()}`);
   wide = 1;
