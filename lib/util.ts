@@ -2278,6 +2278,25 @@ export function mergeRssOverPi(pi: Podcast, rss: Podcast): Podcast {
 }
 
 /**
+ * The record to SHOW for one feed URL, or null when no source can name it.
+ *
+ * `pi` is Podcast Index's record for the URL, `rss` the feed's own document, and
+ * `held` PI's record for the same feed under another URL
+ * (`getPodcastByDeclaredGuid`), asked only when `pi` is null.
+ *
+ * **A blank PI record whose feed cannot be read is null, never the blank record.**
+ * PI keeps a record for a feed its owner deleted. Measured 2026-12-27: "Silvie's
+ * Playlist", PI feed 8138322, `title: ""`, its URL a 404. `/playlists` showed it as
+ * a row with no name, and did not count it in "couldn't be loaded".
+ */
+export function recordToShow(pi: Podcast | null, rss: Podcast | null, held: Podcast | null = null): Podcast | null {
+  if (pi && !piRecordIsBlank(pi)) return pi;
+  const known = pi ?? held;
+  if (!rss) return null;
+  return known ? mergeRssOverPi(known, rss) : rss;
+}
+
+/**
  * One feed's live items, with the publisher's own RSS deciding what is true.
  *
  * This is {@link mergeRssOverPi}'s rule pointed at live items instead of feed

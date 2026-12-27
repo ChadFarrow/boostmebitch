@@ -142,7 +142,7 @@ async function seed(u) {
     await c.query(readFileSync(join(ROOT, 'scripts/community-schema.sql'), 'utf8'));
     // Later tables of `beta`, and a table with every value that is easy to round or to quote badly.
     await c.query(`
-      create table live_stations (kind text not null check (kind in ('own','feed')), id text not null, body jsonb not null, saved_by text not null,
+      create table if not exists live_stations (kind text not null check (kind in ('own','feed')), id text not null, body jsonb not null, saved_by text not null,
         saved_at timestamptz not null default now(), added_at timestamptz not null default now(), primary key (kind, id));
       create table odd_values (id int primary key, tags text[] not null default '{}'::text[], nums numeric(10,2)[], at timestamptz, day date, raw bytea, f double precision, big bigint, n numeric, "Mixed Case" text);
       create table playing_with_neon (id serial primary key, name text not null, value real);
