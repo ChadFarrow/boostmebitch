@@ -13,11 +13,11 @@
 //
 // It needs the commits below in the clone (they are on `main`); a shallow clone fails here.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CANNOT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, triesAgain, waiterOf, workDirs } from './browser-tests.mjs';
+import { CANNOT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
+import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, TEST_PORTS, triesAgain, waiterOf, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
@@ -140,7 +140,17 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   ok('a run whose keeper was killed too: the next run deletes its folder', JSON.stringify(deadRuns([old, live], lines, now)) === '[{"mark":"0a872a","dir":"/tmp/be-0a872a-vm9Z8M"}]');
   ok('...never one that just began, nor a folder with another kind of name', deadRuns([{ ...old, born: now - 60_000 }, { name: 'be-mine', born: 0 }, { name: 'be-0a872a-..', born: 0 }], lines, now).length === 0);
 }
-ok('a red test gets a second try alone, one that is on the known list does not', triesAgain('queue') && Object.keys(KNOWN_RED).every((n) => !triesAgain(n)));
+{
+  const here = new URL('./', import.meta.url); const asked = new Set();
+  for (const f of readdirSync(here).filter((x) => /^e2e-.*\.mjs$/.test(x))) {
+    for (const [, n] of readFileSync(new URL(f, here), 'utf8').matchAll(/process\.env\.([A-Z0-9_]*PORT)\b/g)) asked.add(n);
+  }
+  const missing = [...asked].filter((n) => !TEST_PORTS.includes(n));
+  ok(`every port that a test can be given, it is given (${asked.size})`, asked.size > 4 && !missing.length, missing.join(', '));
+}
+ok('a red test gets a second try alone, one that is red as the known list says does not', triesAgain('queue', 'FAIL x') && Object.keys(KNOWN_RED).every((n) => !triesAgain(n, `FAIL ${[KNOWN_FIRST[n]].flat()[0]} and more`)));
+ok('...and one that is red at another check is no known one', triesAgain('splitsrow', 'FAIL the row and the payment name the same payees') && triesAgain('irc', 'over its limit of 12 minutes'));
+ok('...the two lists have the same names', Object.keys(KNOWN_FIRST).sort().join() === Object.keys(KNOWN_RED).sort().join());
 const mac = (iso, idleMin) => atOnce({ mac: true, threads: 10, totalMb: 16_384, idleMs: idleMin === null ? null : idleMin * 60_000, now: Date.parse(iso) }).n;
 ok('the Ubuntu sandbox (3 CPUs, 9 GB): 1', atOnce({ mac: false, threads: 3, totalMb: 8800, now: 0 }).n === 1);
 ok('the laptop space (6 threads, 15 GB): more than 1', atOnce({ mac: false, threads: 6, totalMb: 15_500, now: 0 }).n > 1);

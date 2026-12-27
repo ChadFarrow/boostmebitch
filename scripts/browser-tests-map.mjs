@@ -218,3 +218,26 @@ export const KNOWN_RED = {
   savetoplaylist: 'a letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known',
   nostrmaker: 'the run with both switches on: no "NOSTR COPY" stamp; cause not known',
 };
+
+/** How the first red check of each of them begins. Another first line is another fault, and
+ *  no known one. A list: it begins one way or the other. */
+export const KNOWN_FIRST = {
+  irc: '…and tall (',
+  playlist: '/api/by-guid was fetched TWICE',
+  history: 'back → the show view',
+  queuesync: 'it reads nothing, asks nothing, sends nothing',
+  communitynote: 'twelve real songs to store',
+  splitsrow: 'held: BOOST opens',
+  lyrics: 'ONE strip in the tracks area',
+  communityui: 'every song with a cover shows it through /api/art',
+  favnewmedium: 'the episode lists its tracks with hearts',
+  playsource: 'the rewritten episode rows render',
+  resume: 'playback started at the chapter',
+  'speed-gaps': ['Next in queue (stepTo)', 'playlist row "Episode'],
+  playbacklog: 'the press is logged as intent, then a play() call',
+  storagefull: 'A is stored by its own button',
+  slowdl: 'RETRY is pressed',
+  livecatchup: 'after a 12 s gap: "N s behind"',
+  savetoplaylist: 'and the edit landed',
+  nostrmaker: 'desktop 1280: stamped NOSTR COPY',
+};
