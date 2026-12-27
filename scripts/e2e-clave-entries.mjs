@@ -289,9 +289,11 @@ const H = (p) => {
       await js(`(() => { localStorage.clear(); sessionStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([LOCAL]))}); if (${JSON.stringify(WHATS_NEW_ID)}) localStorage.setItem('bmb:whats_new', ${JSON.stringify(WHATS_NEW_ID)}); return 1; })()`);
     },
     signedIn: () => js(`localStorage.getItem('bmb:npub') === ${JSON.stringify(userNpub)} && !!window.nostr`),
-    /** Open the sign-in modal and return the URI behind the Clave anchor. */
-    async openClave() {
+    /** Open the sign-in modal and return the URI behind the Clave anchor, or null: `done` (page code) came true
+     *  first. A page that signs in by itself has no Sign in button left to look for. */
+    async openClave(done = 'false') {
       for (let i = 0; i < 40; i += 1) {
+        if (await js(done)) return null;
         if (await js(`!!document.querySelector('a[href^="https://clave.casa/connect/"]')`)) break;
         if (!(await js(`!!document.querySelector('[role="dialog"]')`))) {
           if (!(await clickText('header button, header a', '/^Sign in/i'))) await clickText('button', '/^Sign in/i');
@@ -632,7 +634,7 @@ section('7c. iOS reloads the page while the user is in Clave: the pairing is RES
     await setIdb(idb);
     await p2.send('Page.navigate', { url: `${APP}/` });
     await p2.until('document.readyState === "complete"', 30000);
-    if (!(await p2.until(signedInJs, 300))) await h2.openClave();
+    if (!(await p2.until(signedInJs, 300))) await h2.openClave(signedInJs);
     return p2.until(signedInJs, 20000);
   }
   // The record ids in the sealed store, read straight from IndexedDB (null
