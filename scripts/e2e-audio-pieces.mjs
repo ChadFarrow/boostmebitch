@@ -171,6 +171,7 @@ const until = async (expr, ms = 15000) => {
 async function open() {
   caller += 1;
   answers.length = 0;
+  held.length = 0;
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
   const favs = { [show.podcastGuid]: show };
@@ -217,11 +218,16 @@ async function reload() {
   }
 }
 /** Until the first answer's half is saved as one part and the rest is held. */
-const halfSaved = () => until(`(async () => {
-  const r = await ${STORED_FILES_NO_HASH};
-  const p = r.partials[0];
-  return p && p.heldBytes === ${HALF} && p.partsHeld === 1 && p.state === 'running' ? p : null;
-})()`, 60_000);
+const halfSaved = async () => {
+  const half = await until(`(async () => {
+    const r = await ${STORED_FILES_NO_HASH};
+    const p = r.partials[0];
+    return p && p.heldBytes === ${HALF} && p.partsHeld === 1 && p.state === 'running' ? p : null;
+  })()`, 60_000);
+  // The page asks for the rest AFTER it saved the half. Left earlier, that answer counted for the next page.
+  for (const end = Date.now() + 15_000; !held.length && Date.now() < end;) await wait(50);
+  return held.length ? half : null;
+};
 const LIGHT = process.env.SHOTS_LIGHT === '1';
 /** The row and its message (or `at`, a page expression), at 390 (as the run) and at 1280. */
 async function shot(name, at = `document.querySelector('#fav-new-list [role="alert"]')`) {

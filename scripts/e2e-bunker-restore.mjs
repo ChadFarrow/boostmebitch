@@ -209,11 +209,12 @@ await closeAccountMenu();
 
 // ---- 2. the settled answer takes over --------------------------------------
 //
-// BUNKER_CONNECT_TIMEOUT_MS is 90 s and this waits it out on purpose: the whole
-// claim is that the notice covers the window and then GETS OUT OF THE WAY.
+// The whole claim is that the notice covers the window and then GETS OUT OF THE WAY.
+// The window, measured in real time on 2026-12-27: BUNKER_CALL_TIMEOUT_MS ends the restore
+// at 30 s, the revive's first rung starts another one, and that ends at 63 s for good.
 console.log('\n2. once it settles, the notice gives way to the banner');
-await pause(Math.max(0, 85_000 - (time() - t0)));
-check('the notice still stands at 85 s: the 90 s are the app\'s, not the skip\'s', typeof await restoreNotice(), 'number');
+await pause(Math.max(0, 28_000 - (time() - t0)));
+check('the notice still stands at 28 s, before the app gives up', typeof await restoreNotice(), 'number');
 await pause(Math.max(0, 95_000 - (time() - t0)));
 check('the notice is gone', await restoreNotice(), null);
 check('the session was not signed out', await js(`localStorage.getItem('bmb:signer')`), 'bunker');

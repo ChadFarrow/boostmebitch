@@ -600,7 +600,7 @@ again and its cached bytes played. At an even 10 times the speed it passes (`qui
   clock with `sleep: (ms) => page.hold(ms)`.
 
 **A skip over one of the app's own limits checks both sides of it**: still waiting shortly before, ended
-after (`e2e:bunkerrestore`: 85 s and 95 s). One look after the limit passes for a timer that ends at once.
+after (`e2e:bunkerrestore`: 28 s and 95 s). One look after the limit passes for a timer that ends at once.
 
 A script that moves to `skip` runs before and after, and the two lists of `ok` lines must be
 the same. Then plant a real fault in the app: the faster test must still go red.

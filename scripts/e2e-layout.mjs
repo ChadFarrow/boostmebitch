@@ -320,6 +320,8 @@ const out = new Map();
 on((m) => {
   if (m.method === 'Network.requestWillBeSent') out.set(m.params.requestId, Date.now());
   if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') out.delete(m.params.requestId);
+  // Next reads no body of a page it only prefetches, so Chrome never calls that request finished.
+  if (m.method === 'Network.responseReceived' && m.params.response.url.includes('_rsc=')) out.delete(m.params.requestId);
 });
 await send('Network.enable');
 /** The page is ready: React has the dock (its props are on the link), no request is out, and nothing
