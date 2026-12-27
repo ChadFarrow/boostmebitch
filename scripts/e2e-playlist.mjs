@@ -40,7 +40,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { checker, exit, launchChrome, requireApp } from './cdp.mjs';
 
-const APP = 'http://localhost:3000';
+const APP = process.env.APP_URL ?? 'http://localhost:3000';
 const GUID = 'bdf5a0f9-d803-5d6d-81b6-d99bfba58e4e';
 const FEED_URL = 'https://example.com/greatest-hits.xml';
 const BLANK = process.argv.includes('--blank');
