@@ -96,6 +96,7 @@ import {
   partitionList,
   claimedByBaseline,
   seedModeFromWire,
+  mayAddUnasked,
   baselineIsTrustworthy,
   planFavoritesPublish,
   showId,
@@ -3332,6 +3333,32 @@ section('Issue #600 — a sign-in replaced an 81-entry list with 2');
   check('#600: a held create is retried when the relays come back', favoritesReadRetryable('create-held'), true);
   check('#600: the create QUESTION is not retried — it waits for an answer', favoritesReadRetryable('create-pending'), false);
   check('#600: nor is the removal question', favoritesReadRetryable('mass-removal'), false);
+}
+
+// ---------------------------------------------------------------------------
+section('A publish that nobody pressed for adds only to a list that says where favorites go');
+// ---------------------------------------------------------------------------
+{
+  const alt = ['alt', LIST_ALT];
+  const entry = ['i', 'podcast:guid:55b53584-4219-4fb0-b916-075ce23f714e'];
+  const may = (tags, mode, exists = true) => mayAddUnasked({ exists, tags, mode });
+  // What an account with no list, that never chose, looks like after one page load:
+  // the app itself has stored 'public'. This published a list for it (2026-12-26).
+  check('no list, and the stored \'public\' is this app\'s own default', may([], seedModeFromWire(false, false, false), false), false);
+  check('no list, never chosen', may([], null, false), false);
+  check('no list, set to Private: a page load makes no list either (#600)', may([], 'private', false), false);
+  check('an empty list with no stated mode', may([alt], 'public'), false);
+  check('entries in both halves, so no mode is known', may([alt, entry], null), false);
+  check('Not on Nostr', may([alt, entry], 'off'), false);
+  // must still work
+  check('a list that names an entry keeps its own visibility', may([alt, entry], 'public'), true);
+  check('an empty list that STATES public', may([alt, [VISIBILITY_TAG, 'public']], 'public'), true);
+  check('an account set to Private, whatever the open half holds', may([alt], 'private'), true);
+  // (naive) "is a mode stored?", the test that shipped with the move.
+  const naive = (mode) => !!mode;
+  check('(naive) a stored mode says yes for the account that never chose',
+    naive(seedModeFromWire(false, false, false)), true);
+  check('the question about it waits for the user, not for a retry', favoritesReadRetryable('add-pending'), false);
 }
 
 // ---------------------------------------------------------------------------

@@ -319,6 +319,9 @@ export function syncOptionsFor(identity: NostrIdentity): SyncOptions {
     // clear a notice the other's failure had raised. There is one event now, so
     // a partial failure is not expressible and a single flag cannot lie.
     onSynced: (baseline) => recordFavoritesBaseline(identity, baseline),
+    onMayAdd: (may) => {
+      if (useApp.getState().identity?.npub === identity.npub) useApp.getState().setFavoritesMayAdd(may);
+    },
     onTheirs: markTheirs,
     // The person's own choice wins with every signer, here as on a page load.
     mayAskAlone: () => listDecryptOnLoadOk(identity.npub),
@@ -549,7 +552,8 @@ export function requestFavoritesSync(identity: NostrIdentity | null | undefined)
     // Suppressed while a read is still in flight: `seedFavoritesMode` runs off
     // that read and settles this for every account that already has a list, so
     // asking first would put the question to people who never needed it. The
-    // hydrator re-arms this cycle on its way out.
+    // hydrator re-arms this cycle on its way out, or its notice asks
+    // (`mayAddUnasked`): the question itself never opens on a page load.
     const status = useApp.getState().favoritesSync;
     if (status === 'loading' || status === 'idle') return;
     promptForMode?.();
