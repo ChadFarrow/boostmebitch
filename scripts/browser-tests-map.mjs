@@ -158,7 +158,7 @@ export const TESTS = {
   livecatchup: { needs: ['ffmpeg', 'pi'], minutes: 10 },
   nativehls: { needs: ['ffmpeg', 'pi'] },
   boosttrack: { needs: ['ffmpeg', 'pi'] },
-  sheetfit: { needs: ['pi'] },
+  sheetfit: { profile: 'switches', needs: ['pi'] }, // it looks for the Google row
   modalclose: { needs: ['pi'] },
   rsspay: { needs: ['pi'], minutes: 8 },
   history: { needs: ['pi'] },
