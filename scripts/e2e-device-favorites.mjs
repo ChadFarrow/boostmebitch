@@ -34,7 +34,13 @@
 //      nothing. The next heart makes the list, and the move follows it. No question opens on a page load
 //      in any state, also not for a list with both halves or with an encrypted
 //      half that opens onto nothing; there a heart asks.
-//   6. No horizontal overflow at 390 (CDP phone emulation) and 1280, and the
+//   6. A waiting playlist belongs to its account. After "sign out" it waits on
+//      the device under that account: the signed-out favorites and the next
+//      account (a public list, a private one or none, with or without a page load
+//      between) have only their own. When the first account comes back, its heart
+//      says that it waits.
+//      A favorite made while signed out still joins the account that signs in.
+//   7. No horizontal overflow at 390 (CDP phone emulation) and 1280, and the
 //      device heart clears 24×24.
 //
 // The playlist rows are STUBBED over CDP `Fetch` (`/api/curated-playlists`, the
@@ -78,11 +84,16 @@ const searchAnswer = (q) => {
 const published = [];
 const relay = createRelay({ port: 0, log: null, onEvent: (e) => published.push(e) });
 const PORT = await relay.ready;
-const sk = generateSecretKey();
-const pk = getPublicKey(sk);
-const npub = nip19.npubEncode(pk);
-const convo = nip44.v2.utils.getConversationKey(sk, pk);
-const lists = () => published.filter((e) => e.kind === 10333 && e.pubkey === pk);
+const person = () => {
+  const key = generateSecretKey();
+  const pub = getPublicKey(key);
+  return { sk: key, pk: pub, npub: nip19.npubEncode(pub), convo: nip44.v2.utils.getConversationKey(key, pub) };
+};
+const first = person();
+const { sk, npub, convo } = first;
+/** The person whose key the extension holds. Part 6 changes it. */
+let who = first;
+const lists = (p = first) => published.filter((e) => e.kind === 10333 && e.pubkey === p.pk);
 
 // ---- the browser ------------------------------------------------------------
 const { page } = await launchChrome({ name: 'devfavs', args: ['--disable-gpu'] });
@@ -112,6 +123,17 @@ page.on(async (m) => {
   const { requestId, request } = m.params;
   const u = new URL(request.url);
   if (u.pathname.startsWith('/api/by-guid')) {
+    if (guidStub) {
+      const batch = u.pathname.endsWith('/batch');
+      const hit = !batch && u.searchParams.get('guid') === PI_GUID;
+      await send('Fetch.fulfillRequest', {
+        requestId,
+        responseCode: batch || hit ? 200 : 404,
+        responseHeaders: [{ name: 'content-type', value: 'application/json' }],
+        body: Buffer.from(JSON.stringify(batch ? { podcasts: {} } : hit ? { podcast: searchAnswer(IN_PI).feeds[0] } : { error: 'not found' })).toString('base64'),
+      }).catch(() => { /* the page navigated away */ });
+      return;
+    }
     await wait(guidHoldMs);
     await send('Fetch.continueRequest', { requestId }).catch(() => { /* the page navigated away */ });
     return;
@@ -141,6 +163,8 @@ page.on(async (m) => {
 /** The signer holds the decrypt of the settings this long, and Podcast Index a guid: for an order of two answers. */
 let decryptHoldMs = 0;
 let guidHoldMs = 0;
+/** Part 6 answers a guid itself: a sign-in waits for the titles before it adds a favorite. */
+let guidStub = false;
 
 // A window.nostr indistinguishable from an extension (the e2e:favorites signer).
 await send('Runtime.addBinding', { name: 'bmbSigner' });
@@ -149,12 +173,12 @@ page.on(async (m) => {
   const { rid, fn, args } = JSON.parse(m.params.payload);
   let out, err = null;
   try {
-    if (fn === 'getPublicKey') out = pk;
-    else if (fn === 'signEvent') out = finalizeEvent(args[0], sk);
-    else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], convo);
-    else if (fn === 'nip44.decrypt') { out = nip44.v2.decrypt(args[1], convo); if (/favPrivacy/.test(out)) await wait(decryptHoldMs); }
-    else if (fn === 'nip04.encrypt') out = await nip04.encrypt(sk, args[0], args[1]);
-    else if (fn === 'nip04.decrypt') out = await nip04.decrypt(sk, args[0], args[1]);
+    if (fn === 'getPublicKey') out = who.pk;
+    else if (fn === 'signEvent') out = finalizeEvent(args[0], who.sk);
+    else if (fn === 'nip44.encrypt') out = nip44.v2.encrypt(args[1], who.convo);
+    else if (fn === 'nip44.decrypt') { out = nip44.v2.decrypt(args[1], who.convo); if (/favPrivacy/.test(out)) await wait(decryptHoldMs); }
+    else if (fn === 'nip04.encrypt') out = await nip04.encrypt(who.sk, args[0], args[1]);
+    else if (fn === 'nip04.decrypt') out = await nip04.decrypt(who.sk, args[0], args[1]);
     else err = `no such method ${fn}`;
   } catch (e) { err = String(e?.message ?? e); }
   await js(`window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify({ out, err })})`);
@@ -300,9 +324,9 @@ t.equal('a device press publishes no kind:10333', lists().length, before);
 t.ok('the press is stored for this account', !!((await stored(`bmb:devfavs:${npub}`)) ?? {})[urlKey(NOT_IN_PI)]);
 t.equal('the device heart is filled', (await heartState('E2E not in PI'))?.pressed, 'true');
 
-const listWith = (tags, content = '') => {
+const listWith = (tags, content = '', p = first) => {
   relay.events.clear();
-  const ev = finalizeEvent({ kind: 10333, created_at: Math.floor(Date.now() / 1000) - 3600, content, tags: [['alt', 'PC 2.0 Favorites'], ...tags] }, sk);
+  const ev = finalizeEvent({ kind: 10333, created_at: Math.floor(Date.now() / 1000) - 3600, content, tags: [['alt', 'PC 2.0 Favorites'], ...tags] }, p.sk);
   relay.events.set(ev.id, ev);
 };
 const DEVICE = (addedAt) => ({ [urlKey(IN_PI)]: { feedUrl: IN_PI, title: 'E2E in PI', medium: 'musicl', addedAt } });
@@ -502,6 +526,85 @@ for (const [name, tags, inside] of [
   t.ok('...which asks where favorites go', await until(`/Where should your favorites live/.test(document.querySelector('[role="dialog"]')?.textContent ?? '')`, 8000));
   await wait(3000);
   t.equal('...and publishes nothing before the answer', lists().length, n);
+}
+
+// 6. A WAITING PLAYLIST BELONGS TO ITS ACCOUNT.
+console.log('\n— sign out, and another account signs in —');
+guidStub = true;
+const pressText = (re) => until(`(() => {
+  const b = [...document.querySelectorAll('button,[role="menuitem"]')].filter((x) => x.offsetParent).find((x) => ${re}.test(x.innerText.trim()));
+  if (!b) return false;
+  b.click(); return true; })()`, 10000);
+const signOut = async () => {
+  await js(`document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')?.click()`);
+  await pressText(/^sign out$/i);
+  const done = await until(`localStorage.getItem('bmb:npub') === null`, 10000);
+  await wait(1000);
+  return done;
+};
+/** Sign `p` in through the dialog, and wait until the app has read the list and has a mode. */
+const signIn = async (p) => {
+  who = p;
+  await pressText(/^sign in/i);
+  await pressText(/^◆?\s*sign in with nostr/i);
+  await pressText(/browser extension/i);
+  return await until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(p.npub)}`, 12000)
+    && until(`!!localStorage.getItem('bmb:fav_privacy:' + ${JSON.stringify(p.npub)})`, 20000);
+};
+const favGuids = async (account) => Object.keys((await stored(`bmb:favorites:${account}`)) ?? {}).sort();
+const inside = (e, p) => (e?.content ? JSON.parse(nip44.v2.decrypt(e.content, p.convo)).filter((x) => x[0] === 'i').map((x) => x[1]) : []);
+const OLD_ID = `podcast:guid:${OLD[0]}`;
+for (const [name, theirList, reload] of [
+  ['the next account has a public list', 'public', false],
+  ['the same, and the page loads again between', 'public', true],
+  ['the next account has a private list', 'private', false],
+  ['the next account has no list', 'none', false],
+]) {
+  const next = person();
+  if (theirList === 'public') listWith([['visibility', 'public'], ['medium', 'podcast'], ['i', OLD_ID]], '', next);
+  else if (theirList === 'private') listWith([], nip44.v2.encrypt(JSON.stringify([['i', OLD_ID]]), next.convo), next);
+  else relay.events.clear();
+  const n = published.filter((e) => e.kind === 10333).length;
+  who = first;
+  await open('/playlists', DEVICE_SEED, true, null);
+  await rowsReady('E2E in PI');
+  await until(`!!localStorage.getItem(${JSON.stringify(`bmb:fav_privacy:${npub}`)})`, 20000);
+  await wait(1000);
+  t.equal(`${name}: signed in, the playlist waits`, [await waiting(), (await heartState('E2E in PI'))?.label], [true, 'Unfavorite playlist on this device']);
+  t.ok(`${name}: the sign-out`, await signOut());
+  t.equal(`${name}: ...it is no signed-out favorite, and it waits for its account`,
+    [await favGuids('guest'), await waiting(), (await heartState('E2E in PI'))?.pressed], [[], true, 'false']);
+  if (reload) {
+    await send('Page.navigate', { url: `${APP}/playlists` });
+    await until('document.readyState === "complete"');
+    await rowsReady('E2E in PI');
+    await wait(500);
+  }
+  t.ok(`${name}: the next sign-in`, await signIn(next));
+  await wait(4500);
+  t.equal(`${name}: ...its favorites are its own`, await favGuids(next.npub), theirList === 'none' ? [] : [OLD[0]]);
+  t.equal(`${name}: ...nothing is published, and the heart is empty`,
+    [published.filter((e) => e.kind === 10333).slice(n).map((e) => [guids(e), inside(e, next)]), (await heartState('E2E in PI'))?.pressed], [[], 'false']);
+  t.ok(`${name}: ...and the playlist still waits for the first account`, await waiting());
+  if (theirList !== 'none') continue;
+  await signOut();
+  t.ok('the first account comes back', await signIn(first));
+  await wait(1500);
+  t.equal('...and its playlist waits, as before', [await waiting(), (await heartState('E2E in PI'))?.label], [true, 'Unfavorite playlist on this device']);
+}
+
+// The way that stays: a favorite made while signed out joins the account that signs in.
+{
+  const next = person();
+  listWith([['visibility', 'public'], ['medium', 'podcast'], ['i', OLD_ID]], '', next);
+  await open('/playlists');
+  await rowsReady('E2E in PI');
+  await js(`${heart('E2E in PI')}.click()`);
+  await wait(300);
+  t.equal('signed out, a heart: the favorite is on this device', await favGuids('guest'), [PI_GUID]);
+  t.ok('...then a sign-in', await signIn(next));
+  for (let k = 0; k < 60 && !lists(next).length; k++) await wait(250);
+  t.equal('...and the favorite is in the list of that account, with what the list had', guids(lists(next).at(-1)).sort(), [PI_ID, OLD_ID].sort());
 }
 
 t.equal('no page exception', pageErrors, []);
