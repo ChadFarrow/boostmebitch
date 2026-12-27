@@ -87,6 +87,7 @@ export const TESTS = {
   savetoplaylist: { profile: 'switches', needs: ['pi'] },
   addalbum: { profile: 'switches' },
   addsongsart: { profile: 'switches', needs: ['pi'] },
+  deadfeed: { profile: 'switches', needs: ['pi'] },
   coverpreview: { profile: 'switches' },
   playlistzap: { profile: 'pointer' }, // its playlists have the default feed address
   playlisttrackids: { profile: 'switches' },
