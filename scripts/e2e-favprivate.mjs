@@ -1446,6 +1446,8 @@ async function albumPages() {
     await send('Page.navigate', { url: `${APP}/privacy` }); await wait(800);
     // `sessionStorage` too: an earlier section, with no Podcast Index, can have left the app's breaker open.
     await js(`sessionStorage.clear(); ${bootstrap(extra)}`);
+    // The mute list of an earlier section has a private half too, and its notice is no favorites notice.
+    for (const [id, e] of events) if (e.kind === 10000) events.delete(id);
     list();
   };
   const open = async (path) => { await send('Page.navigate', { url: `${APP}${path}` }); await until('document.readyState === "complete"', 15000); };
