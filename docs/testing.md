@@ -57,7 +57,8 @@ long file names that it makes from there, and `iosapp` no longer knew the file o
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
 last lines name each test that was skipped, red, or not run. A test on the list "Red before the runner"
-gets no second try: it is red after the first one.
+gets no second try when it is red at the check that `KNOWN_FIRST` names. Red at another check, the
+report marks it NEW, and it gets its second try.
 
 **The proof of a full run.** `all` on a clean commit that goes to its end writes
 `~/.local/state/vibe-kit/e2e/boostmebitch/<commit>.json` with what passed, was red, was red and
@@ -137,7 +138,8 @@ at most. Every other test gets a server without the key: when it is red, the rep
 
 **Red before the runner.** These tests were red on `ui-batch` on their own when the runner was made
 (2026-12-26). They still run and still count as red, and the report marks them. The list is
-`KNOWN_RED` in `scripts/browser-tests-map.mjs`; take a name off it with the fix.
+`KNOWN_RED` in `scripts/browser-tests-map.mjs`, and `KNOWN_FIRST` there says how the first red check of
+each begins. With the fix, take the name off both and off this table.
 
 | Test | What it says |
 | --- | --- |

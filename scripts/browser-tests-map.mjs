@@ -230,7 +230,7 @@ export const KNOWN_FIRST = {
   communitynote: 'twelve real songs to store',
   splitsrow: 'held: BOOST opens',
   lyrics: 'ONE strip in the tracks area',
-  communityui: 'every song with a cover shows it through /api/art',
+  communityui: ['every song with a cover shows it through /api/art', 'store down: not folded into a count'],
   favnewmedium: 'the episode lists its tracks with hearts',
   playsource: 'the rewritten episode rows render',
   resume: 'playback started at the chapter',
