@@ -1261,6 +1261,17 @@ and `runBunkerCall` throws a handshake at its first 30 s slice, before the 90 s
 `withTimeout` around it fires. The timing is not changed here; the notice counts
 the seconds itself, so a number in its sentence could only drift.
 
+**A sign-in with a pasted link waits 90 s again (2026-12-27); a reopen still ends at 30.** #378 put
+`connect` inside `withApprovalWait`, so inside `trackBunkerCall`, which has a limit of its own
+(`BUNKER_CALL_TIMEOUT_MS`). The 90 s written at the call never came: a person who needed more than half
+a minute to find the signer app, unlock it and approve came back to "Connection dropped". Now
+`BunkerCallOpts.silenceMs` says how long a call with no `probe` may wait, and the sign-in passes
+`BUNKER_CONNECT_TIMEOUT_MS`. A `withTimeout` INSIDE the call cannot say it: the outer limit wins. The
+reopen (`restoreBunkerFromStorage`) keeps 30 s, because the ladder above was built on it (#428): its
+first rung asks again 2 s after a failure, and that second question is what reaches a signer that slept
+through the first. `e2e:bunkerrestore` 5 approves after 60 s, and pins that a link nobody approves ends
+at 90.
+
 **Two library sentences are translated where every surface reads an error:
 `getErrorMessage` (`lib/util.ts`, `plainSignerText`).** `Bunker <label> timed
 out after <n>ms` becomes *"your signer did not answer in time"* (never "nothing

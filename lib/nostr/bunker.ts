@@ -888,6 +888,14 @@ type BunkerCallOpts = {
    * a handshake: it IS the session's health, and `runBunkerRestore` sets it.
    */
   handshake?: boolean;
+  /**
+   * How long this call may wait in silence when there is no `probe` to ask
+   * (`BUNKER_CALL_TIMEOUT_MS` unless set). The first `connect` of a sign-in sets it: a
+   * person has to find the signer app and approve, and that is `BUNKER_CONNECT_TIMEOUT_MS`.
+   * A `withTimeout` INSIDE the call cannot say it: this bound is the outer one, and at 30 s
+   * it ended a 90 s connect from #378 until 2026-12-27.
+   */
+  silenceMs?: number;
 };
 
 /**
@@ -951,13 +959,13 @@ async function trackBunkerCall<T>(
 async function runBunkerCall<T>(
   issue: () => Promise<T>,
   label: string,
-  { probe, deadline, superseded, handshake }: BunkerCallOpts = {},
+  { probe, deadline, superseded, handshake, silenceMs = BUNKER_CALL_TIMEOUT_MS }: BunkerCallOpts = {},
 ): Promise<T> {
   // ISSUED ONCE, outside the loop. Awaiting a settled promise again is free and
   // cannot re-send; calling `issue()` again would be the second approval.
   const inFlight = issue();
   const issuedAt = Date.now();
-  const stop = deadline ?? Date.now() + BUNKER_CALL_TIMEOUT_MS;
+  const stop = deadline ?? Date.now() + silenceMs;
   // A session call that gives up on silence writes `signer.timeout`, and a
   // result that still comes afterwards writes `signer.reply_late after=timeout`
   // with the signer's real reply time. Session calls only (`probe`): a restore's
@@ -973,7 +981,7 @@ async function runBunkerCall<T>(
   for (;;) {
     // Never longer than the old bound in one go, so a genuinely dead link is
     // still noticed on the same schedule it always was.
-    const slice = Math.max(1, Math.min(BUNKER_CALL_TIMEOUT_MS, stop - Date.now()));
+    const slice = Math.max(1, Math.min(silenceMs, stop - Date.now()));
     try {
       const v = await withTimeout(inFlight, slice, label);
       if (bunkerStale) clearBunkerStale();
@@ -1529,7 +1537,7 @@ export async function connectBunkerFromUri(
       // reaches the call the wait protects. `isApprovalPending` fails closed on
       // anything that is not a bare string off the wire, so a timeout or a dead
       // transport still propagates on the first answer.
-      await withApprovalWait(() => withTimeout(s.connect(), timeoutMs, 'connect'), 'connect', { handshake: true });
+      await withApprovalWait(() => s.connect(), 'connect', { handshake: true, silenceMs: timeoutMs });
       const pk = await withApprovalWait(() => s.getPublicKey(), 'get_public_key', { handshake: true });
       up = relaysUp(pool);
       return { inner: s, pubkey: pk, pool };

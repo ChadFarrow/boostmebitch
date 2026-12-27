@@ -36,6 +36,9 @@
 //      away.
 //   5. A HEALTHY restore raises none of it. This is the must-still-work half —
 //      a notice on every cold load is its own bug.
+//   6. A SIGN-IN WITH A PASTED LINK gives its person 90 s to approve. It gave 30 from
+//      #378 on, so an approval after half a minute reached a page that had stopped
+//      listening.
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -67,8 +70,6 @@ const PORT = await createRelay({ port: 0, log: null }).ready;
 const bunkerSk = generateSecretKey();
 const bunkerPk = getPublicKey(bunkerSk);
 const clientSk = generateSecretKey();
-const clientPk = getPublicKey(clientSk);
-const rpcKey = nip44.v2.utils.getConversationKey(bunkerSk, clientPk);
 
 let answer = false;
 /**
@@ -81,6 +82,8 @@ let answer = false;
  * So: everything replies, `sign_event` does not.
  */
 let holdSign = false;
+/** The same for the first `connect` of a sign-in: the signer waits for its person. */
+let holdConnect = false;
 /** Requests read but deliberately left unanswered, so a later flip can settle
  *  the one already in flight rather than a re-issued copy. */
 const held = [];
@@ -91,12 +94,14 @@ relayWs.send(JSON.stringify(['REQ', 'bunker', { kinds: [24133], '#p': [bunkerPk]
 relayWs.addEventListener('message', (m) => {
   const msg = JSON.parse(m.data);
   if (msg[0] !== 'EVENT' || msg[1] !== 'bunker') return;
+  // A sign-in makes a client key of its own, so each answer goes to the key that asked.
+  const from = msg[2].pubkey;
   let req;
-  try { req = JSON.parse(nip44.v2.decrypt(msg[2].content, rpcKey)); } catch { return; }
+  try { req = { ...JSON.parse(nip44.v2.decrypt(msg[2].content, nip44.v2.utils.getConversationKey(bunkerSk, from))), from }; } catch { return; }
   seen.push(req.method);
   if (!answer) return; // the silence under test
-  if (holdSign && req.method === 'sign_event') { held.push(req); return; }
-  send46(replyFor(req));
+  if ((holdSign && req.method === 'sign_event') || (holdConnect && req.method === 'connect')) { held.push(req); return; }
+  send46(replyFor(req), from);
 });
 
 function replyFor(req) {
@@ -111,12 +116,12 @@ function replyFor(req) {
   return { id: req.id, error: `unsupported: ${req.method}` };
 }
 
-function send46(reply) {
+function send46(reply, to) {
   relayWs.send(JSON.stringify(['EVENT', finalizeEvent({
     kind: 24133,
     created_at: Math.floor(time() / 1000),
-    tags: [['p', clientPk]],
-    content: nip44.v2.encrypt(JSON.stringify(reply), rpcKey),
+    tags: [['p', to]],
+    content: nip44.v2.encrypt(JSON.stringify(reply), nip44.v2.utils.getConversationKey(bunkerSk, to)),
   }, bunkerSk)]));
 }
 
@@ -298,12 +303,66 @@ check('...and it did NOT re-issue, which would queue a second approval',
   seen.filter((m) => m === 'sign_event').length, 1);
 
 // The user taps approve. The request already in flight is the one that settles.
-for (const req of held.splice(0)) send46(replyFor(req));
+for (const req of held.splice(0)) send46(replyFor(req), req.from);
 await pause(4000);
 const signed = await js(`window.__signed`);
 check('a late approval completes the signature that was waiting', signed?.ok, true);
 check('...and the banner never went up', await staleBanner(), false);
 await closeAccountMenu();
+
+// ---- 5. a pasted link, and a person who needs a minute ----------------------
+//
+// The signer shows its person "approve this connection?" and says nothing meanwhile. The page
+// waits BUNKER_CONNECT_TIMEOUT_MS, 90 s. #378 put the connect inside a call that gave up at 30 s,
+// so the approval of a person who had to find the app and unlock it came to a closed connection.
+const CARD = `document.querySelector('[role="dialog"]')`;
+const inCard = (re) => `[...(${CARD}?.querySelectorAll('button') ?? [])].find((b) => b.offsetParent !== null && ${re}.test((b.innerText || b.getAttribute('aria-label') || '').trim()))`;
+const cardText = () => js(`(${CARD}?.innerText ?? '')`);
+const signedInAs = () => js(`localStorage.getItem('bmb:signer') === 'bunker' ? localStorage.getItem('bmb:npub') : null`);
+/** A signed-out page that has just sent the pasted link. Returns the page's time then. */
+async function pasteLink() {
+  seen.length = 0; held.length = 0;
+  await send('Page.navigate', { url: `${APP}/robots.txt` });
+  await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))}); return 1; })()`);
+  await send('Page.navigate', { url: `${APP}/listen` });
+  const item = `[...document.querySelectorAll('[role="menu"] button, [role="menu"] a')].find((b) => /Sign in with Nostr/i.test(b.innerText))`;
+  for (let i = 0; i < 40 && !(await js(`!!${item}`)); i += 1) {
+    await js(`(document.querySelector('header button[aria-haspopup="menu"]')?.click(), 1)`);
+    await wait(250);
+  }
+  await js(`(${item}.click(), 1)`);
+  await page.until(`!!${inCard('/^Bunker URI/i')}`, 8000, 50);
+  await js(`(${inCard('/^Bunker URI/i')}.click(), 1)`);
+  const box = `${CARD}?.querySelector('input[aria-label="bunker:// URI"]')`;
+  await page.until(`!!${box}`, 5000, 50);
+  await js(`(() => { const b = ${box}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(b, ${JSON.stringify(`bunker://${bunkerPk}?relay=ws://127.0.0.1:${PORT}&secret=e2e`)}); b.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+  await page.until(`!${inCard('/^Connect$/')}?.disabled`, 3000, 50);
+  await js(`(${inCard('/^Connect$/')}.click(), 1)`);
+  const at = time();
+  for (let i = 0; i < 100 && !seen.includes('connect'); i += 1) await wait(50);
+  return at;
+}
+const waiting = async () => /Connecting…/.test(await cardText()) && !/Connection dropped/.test(await cardText());
+
+console.log('\n5. a pasted link, approved after 60 s');
+answer = true; holdSign = false; holdConnect = true;
+let pressed = await pasteLink();
+check('the signer got the question', seen.filter((m) => m === 'connect').length, 1);
+await pause(Math.max(0, 60_000 - (time() - pressed)));
+check('after 60 s the window still waits, with no error', await waiting(), true);
+for (const req of held.splice(0)) send46(replyFor(req), req.from);
+await page.skipUntil(`localStorage.getItem('bmb:signer') === 'bunker'`, 10_000, { rate: 10 });
+check('the approval signs the person in', await signedInAs(), npub);
+check('...and the signer was asked once: one approval, not two', seen.filter((m) => m === 'connect').length, 1);
+
+console.log('\n   the same link, never approved');
+pressed = await pasteLink();
+await pause(Math.max(0, 86_000 - (time() - pressed)));
+check('at 86 s it still waits', await waiting(), true);
+await pause(Math.max(0, 93_000 - (time() - pressed)));
+check('at 93 s it says so, and Connect can be pressed again', [/Connection dropped/.test(await cardText()), await js(`${inCard('/^Connect$/')}?.disabled ?? null`)], [true, false]);
+check('...nobody is signed in', await signedInAs(), null);
+holdConnect = false;
 
 console.log(t.fails === 0 ? '\nAll bunker-restore checks passed.\n' : `\n${t.fails} FAILED\n`);
 await exit(t.fails === 0 ? 0 : 1);
