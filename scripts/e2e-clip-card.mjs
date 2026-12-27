@@ -108,13 +108,15 @@ const audio = () => js(`(() => { const a = document.querySelector('audio'); retu
 const shot = async (id, file) => {
   if (!SHOTS) return;
   mkdirSync(SHOTS, { recursive: true });
-  for (const [w, m] of [['phone', PHONE], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }]]) {
+  for (const [w, m] of [['phone', PHONE], ['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }], ['phone-light', PHONE]]) {
     await send('Emulation.setDeviceMetricsOverride', m);
+    await js(`document.documentElement.dataset.theme = '${w.endsWith('light') ? 'light' : 'dark'}'`);
     await js(`(${note(id)}.scrollIntoView({ block: 'center' }), 1)`);
     await wait(400);
     const r = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(`${SHOTS}/${file}-${w}.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
   }
+  await js(`document.documentElement.dataset.theme = 'dark'`);
   await send('Emulation.setDeviceMetricsOverride', PHONE);
 };
 
