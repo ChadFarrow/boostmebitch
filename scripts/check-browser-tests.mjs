@@ -17,7 +17,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANNOT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, TEST_PORTS, triesAgain, waiterOf, workDirs } from './browser-tests.mjs';
+import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, redLine, TEST_PORTS, triesAgain, waiterOf, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
@@ -73,7 +73,12 @@ for (const [what, path, from, to, want] of [
 }
 
 // ── 3. More, never fewer ──
-for (const p of ['scripts/cdp.mjs', 'scripts/no-public-relays.mjs', 'next.config.mjs', 'package-lock.json', 'middleware.ts', 'app/globals.css']) ok(`${p} picks every test`, touch(p).picked.size === total);
+for (const p of ['scripts/cdp.mjs', 'scripts/no-public-relays.mjs', 'scripts/pi-cache.mjs', 'scripts/page-clock.mjs', 'next.config.mjs', 'package-lock.json', 'middleware.ts', 'app/globals.css']) ok(`${p} picks every test`, touch(p).picked.size === total);
+{
+  // The area takes every test that signs in, not only those with a link of their own to the file.
+  const ends = touch('lib/nostr/session-end.ts').picked; const signs = touch('lib/nostr/signer.ts').picked;
+  ok('the file that ends a session picks the tests of the sign-in', ['twosigners', 'bunkerrestore', 'extrecheck', 'favprivate'].every((t) => ends.has(t) && signs.has(t)));
+}
 {
   const lone = new Map(files).set('lib/zz-nobody.ts', 'export const zzNobodyUsesThis = 1;\n');
   const r = pick({ files: lone, history, changes: [{ path: 'lib/zz-nobody.ts', before: null, added: [[1, 1]], removed: [] }] });
@@ -150,6 +155,13 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
 }
 ok('a red test gets a second try alone, one that is red as the known list says does not', triesAgain('queue', 'FAIL x') && Object.keys(KNOWN_RED).every((n) => !triesAgain(n, `FAIL ${[KNOWN_FIRST[n]].flat()[0]} and more`)));
 ok('...and one that is red at another check is no known one', triesAgain('splitsrow', 'FAIL the row and the payment name the same payees') && triesAgain('irc', 'over its limit of 12 minutes'));
+{
+  const first = { id: 'irc', name: 'irc', why: 'over its limit of 12 minutes' }; const known = `FAIL ${[KNOWN_FIRST.irc].flat()[0]}438px)`;
+  const both = redLine({ ...first, alone: { why: known } });
+  ok('...its line shows the new fault and the log of it, also when the second try ends at the known check', /over its limit.*NEW.*irc\.log\.first\).*alone: FAIL/.test(both) && !both.includes('on the known list:'), both);
+  ok('...with no second try it names the one log', redLine(first).endsWith('irc.log)'), redLine(first));
+  ok('...and a known one says why it is known', redLine({ ...first, why: known }).includes('[on the known list: '));
+}
 ok('...the two lists have the same names', Object.keys(KNOWN_FIRST).sort().join() === Object.keys(KNOWN_RED).sort().join());
 const mac = (iso, idleMin) => atOnce({ mac: true, threads: 10, totalMb: 16_384, idleMs: idleMin === null ? null : idleMin * 60_000, now: Date.parse(iso) }).n;
 ok('the Ubuntu sandbox (3 CPUs, 9 GB): 1', atOnce({ mac: false, threads: 3, totalMb: 8800, now: 0 }).n === 1);

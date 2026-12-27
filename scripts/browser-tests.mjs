@@ -241,9 +241,10 @@ function strays(mark, dir) {
 /** Stops the process groups and every stray: first asked (a test then closes its Chrome), then forced. */
 async function stopAll(groups, mark, dir) {
   for (const g of groups) signal(-g, 'SIGTERM');
-  for (let i = 0; i < 40 && strays(mark, dir)?.length !== 0; i++) { if (i === 5) for (const p of strays(mark, dir) ?? []) signal(p, 'SIGTERM'); await sleep(100); }
+  const since = Date.now(); const late = () => Date.now() - since > 30_000; // a `ps` that hangs takes 5 s each time
+  for (let i = 0; i < 40 && !late() && strays(mark, dir)?.length !== 0; i++) { if (i === 5) for (const p of strays(mark, dir) ?? []) signal(p, 'SIGTERM'); await sleep(100); }
   for (const g of groups) signal(-g, 'SIGKILL');
-  for (let i = 0; i < 20; i++) { const left = strays(mark, dir); if (left?.length === 0) return 0; for (const p of left ?? []) signal(p, 'SIGKILL'); await sleep(100); }
+  for (let i = 0; i < 20 && !late(); i++) { const left = strays(mark, dir); if (left?.length === 0) return 0; for (const p of left ?? []) signal(p, 'SIGKILL'); await sleep(100); }
   return strays(mark, dir)?.length ?? 'an unknown number of processes: ps gave no list';
 }
 
@@ -867,7 +868,7 @@ function proof(run, skipped, head) {
   const dir = join(homedir(), '.local', 'state', 'vibe-kit', 'e2e', 'boostmebitch'); const file = join(dir, `${head.commit}.json`);
   const names = countTests(run);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(`${file}.new`, `${JSON.stringify({ ...head, mode: 'all', started: run.started, finished: new Date().toISOString(), passed: names('pass').length, red: names('red'), flaky: names('flaky'), skipped: skipped.map((s) => ({ name: s.name, reason: s.why })) }, null, 1)}\n`);
+  writeFileSync(`${file}.new`, `${JSON.stringify({ ...head, mode: 'all', started: run.started, finished: new Date().toISOString(), passed: names('pass').length, red: names('red'), newRed: [...new Set(run.results.filter((r) => r.state === 'red' && !isKnown(r.name, r.why)).map((r) => r.name))], flaky: names('flaky'), skipped: skipped.map((s) => ({ name: s.name, reason: s.why })) }, null, 1)}\n`);
   renameSync(`${file}.new`, file);
   return `e2e: the proof of this run is ${file}`;
 }
@@ -884,6 +885,14 @@ const countTests = (run) => (state) => {
 export const isKnown = (name, why) => Object.hasOwn(KNOWN_RED, name) && [KNOWN_FIRST[name]].flat().some((l) => why.replace(/^FAIL\s+/, '').startsWith(l));
 export const triesAgain = (name, why) => !isKnown(name, why);
 
+/** The line of a red test. A known test that was red at another check: the line shows that first fault and its log, for the
+ *  second try can end at the known check and say nothing of it. */
+export function redLine(r) {
+  const log = `${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log`; const known = Object.hasOwn(KNOWN_RED, r.name);
+  if (known && !isKnown(r.name, r.why)) return `RED ${r.id}: ${r.why}   [NEW: this test is on the known list, but it failed at another check than the list says]   (${log}${r.alone ? '.first' : ''})${r.alone ? `   alone: ${r.alone.why}   (${log})` : ''}`;
+  return `RED ${r.id}: ${r.alone?.why ?? r.why}${known ? `   [on the known list: ${KNOWN_RED[r.name]}]` : ''}   (${log})`;
+}
+
 /** The table and the last lines. Every test that is not a pass is named here. */
 function report(run, skipped, blind) {
   const by = (s) => run.results.filter((r) => r.state === s);
@@ -896,7 +905,7 @@ function report(run, skipped, blind) {
   for (const t of left) console.log(`NOT RUN ${t.id}: ${run.stopped ?? 'the run stopped before it'}`);
   if (blind.length) console.log(`CANNOT TELL what ${blind.join(', ')} touches`);
   for (const r of flaky) console.log(`RED, THEN GREEN ALONE ${r.id}: ${r.why}   (${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log.first)`);
-  for (const r of red) console.log(`RED ${r.id}: ${r.alone?.why ?? r.why}${!KNOWN_RED[r.name] ? '' : isKnown(r.name, r.why) ? `   [on the known list: ${KNOWN_RED[r.name]}]` : '   [NEW: this test is on the known list, but it failed at another check than the list says]'}   (${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log)`);
+  for (const r of red) console.log(redLine(r));
   return red.length || left.length ? 1 : flaky.length ? 3 : 0;
 }
 
