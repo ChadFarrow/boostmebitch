@@ -74,7 +74,7 @@ export const TESTS = {
   clipzap: { profile: 'switches', ...db, needs: ['pi'] },
   clippage: { profile: 'switches', ...db, needs: ['pi'] },
   cliphidename: { profile: 'switches', ...db, needs: ['pi'] },
-  communityui: { profile: 'switches', ...db, needs: ['pi'] },
+  communityui: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   guestplaylist: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   playlistopml: { profile: 'switches', ...db, feed: true },
   playlistarchive: { profile: 'switches', ...db, needs: ['pi'], feed: true },
