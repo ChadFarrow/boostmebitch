@@ -32,7 +32,7 @@ export function SpamRow() {
       glyphClass="text-bone"
       label="Hide likely spam"
       value={hideSpam ? 'Replies marked as spam are not shown' : 'Replies marked as spam fold behind a SHOW button'}
-      trailing={<OnOffBox on={hideSpam} tone="plain" />}
+      trailing={<OnOffBox on={hideSpam} />}
     />
   );
 }

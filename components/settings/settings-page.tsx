@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
 import { storage, subscribeBoostShare } from '@/lib/storage';
@@ -14,6 +14,7 @@ import { FavoritesSettings } from '../favorites-settings';
 import { MenuRowFrame, PageRows, RowChevron } from '../menu-row';
 import { NostrSettingsScreen, boostPostWords } from '../nostr-auth/nostr-settings';
 import { PageBack } from '../page-back';
+import { ScrollCue, useScrollCue } from '../scroll-cue';
 import { useThemeMode } from '../theme-toggle';
 import { useStreamingSummary } from '../streaming-settings';
 import { AccountGroup } from './account-group';
@@ -97,24 +98,36 @@ export function SettingsPage({ group: named }: { group: SettingsGroup | null }) 
 
   // `/settings` on a wide screen: the first group stands beside the list.
   const shown = group ?? 'general';
+  const list = useRef<HTMLElement>(null);
+  const cue = useScrollCue(list);
   const signedOutHere = !identity && (shown === 'nostr' || shown === 'account');
 
   return (
     <PageRows.Provider value={true}>
-      {/* Over the hero picture, small grey text needs a calmer ground, most of all in light mode. */}
-      <div className="bg-ink/60 pb-10 min-h-[calc(100dvh-var(--app-header-h))]">
+      {/* Over the hero picture, small text needs a calmer ground. At 60% the pink of an ON box had
+          4.4:1 in light mode; at 75% each text colour has more than 4.5:1 (WCAG 1.4.3). */}
+      <div className="bg-ink/75 pb-10 min-h-[calc(100dvh-var(--app-header-h))]">
       <main className="settings-page max-w-7xl mx-auto px-safe pt-2 [--band-reach:0.5rem]" data-settings={group ?? 'list'}>
         <PageBack origin={origin} onClick={onBack} />
-        <h1 className={`headline text-3xl sm:text-5xl ${group ? 'max-lg:sr-only lg:pt-4' : 'pt-4'}`}>
-          settings<span className="text-bolt">.</span>
-        </h1>
-        <div className="lg:grid lg:grid-cols-[17.5rem_minmax(0,40rem)] lg:gap-14 lg:items-start lg:mt-7">
-          <nav
-            aria-label="Settings"
-            className={`${group ? 'hidden lg:block' : ''} mt-5 lg:mt-0 lg:sticky lg:top-[calc(var(--app-header-h)+var(--back-row-h)+1rem)] lg:border lg:border-bone/40 lg:bg-ink/60 lg:[&_[data-menu-row]]:px-3 lg:[&_[data-menu-row]:last-child]:border-b-0 lg:[&_[data-shown]]:shadow-[inset_3px_0_0_rgb(var(--bolt))] lg:[&_[data-shown]]:bg-bone/5`}
-          >
-            {mounted && <GroupList current={shown} group={group} open={open} />}
-          </nav>
+        <div className="lg:grid lg:grid-cols-[17.5rem_minmax(0,40rem)] lg:gap-14 lg:items-start lg:mt-4">
+          {/* On a desktop this column stays where it is while the group scrolls (Chad, 2026-12-27). Its `top`
+              is its own place in the page, so it does not move at all. It ends above the dock and the
+              mini-bar (`7rem`, the layout footer's number), and the list scrolls in it when the window is
+              lower; a low window gives the title's room to the list. The negative margin lets it stay
+              beside the end of the page: without it the footer pushes it up. */}
+          <div className="lg:sticky lg:top-[calc(var(--app-header-h)+var(--back-row-h)+1.5rem)] lg:max-h-[calc(100dvh-var(--app-header-h)-var(--back-row-h)-1.5rem-var(--dock-b)-7rem)] lg:-mb-28 lg:flex lg:flex-col">
+            <h1 className={`headline text-3xl sm:text-5xl pt-4 lg:pt-1 lg:pb-7 shrink-0 [@media(min-width:1024px)_and_(max-height:839px)]:sr-only ${group ? 'max-lg:sr-only' : ''}`}>
+              settings<span className="text-bolt">.</span>
+            </h1>
+            <nav
+              ref={list}
+              aria-label="Settings"
+              className={`${group ? 'hidden lg:block' : ''} mt-5 lg:mt-0 lg:min-h-0 lg:overflow-y-auto lg:scroll-py-10 lg:[&_:focus-visible]:outline-offset-[-2px] lg:border lg:border-bone/40 lg:bg-ink/60 lg:[&_[data-menu-row]]:px-3 lg:[&_[data-menu-row=group-help]]:border-b-0 lg:[&_[data-shown]]:shadow-[inset_3px_0_0_rgb(var(--bolt))] lg:[&_[data-shown]]:bg-bone/5`}
+            >
+              {mounted && <GroupList box={list} current={shown} group={group} open={open} />}
+              <ScrollCue shown={cue.shown} />
+            </nav>
+          </div>
           <div className={group ? '' : 'hidden lg:block'} data-settings-group={shown}>
             <h2 ref={heading} tabIndex={-1} className="font-display text-[1.625rem] leading-tight outline-none mt-4 lg:mt-0">
               {SETTINGS_GROUPS[shown]}
@@ -135,7 +148,8 @@ export function SettingsPage({ group: named }: { group: SettingsGroup | null }) 
   );
 }
 
-function GroupList({ current, group, open }: {
+function GroupList({ box, current, group, open }: {
+  box: RefObject<HTMLElement | null>;
   current: SettingsGroup;
   group: SettingsGroup | null;
   open: (e: MouseEvent<HTMLElement>, to: SettingsGroup) => void;
@@ -150,6 +164,17 @@ function GroupList({ current, group, open }: {
   const boosts = useSyncExternalStore(subscribeBoostShare, boostPostWords, boostPostWords);
   const streaming = useStreamingSummary();
   const name = identity?.profile?.display_name || identity?.profile?.name;
+
+  // In a low window the list scrolls, and each group is a new route, so it begins at its top again:
+  // bring the open group into view, and again when a value that comes late makes a row higher.
+  // Only the list moves, never the page.
+  useEffect(() => {
+    const nav = box.current;
+    const row = nav?.querySelector<HTMLElement>('[data-shown]');
+    if (!nav || !row || nav.scrollHeight <= nav.clientHeight) return;
+    const below = row.getBoundingClientRect().bottom + 40 - nav.getBoundingClientRect().bottom;
+    if (below > 0) nav.scrollTop += below;
+  }, [box, current, identity, wallet, connecting, streaming, mode]);
 
   const row = (id: SettingsGroup, glyph: React.ReactNode, glyphClass: string, value: string) => (
     <MenuRowFrame

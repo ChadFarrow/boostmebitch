@@ -31,7 +31,7 @@ export function NewBadgeRow() {
       glyphClass="text-bone"
       label="New count on the tabs"
       value={newBadge ? 'Checks for new episodes and albums when the app opens' : 'No count, and no check until you open a Following page'}
-      trailing={<OnOffBox on={newBadge} tone="plain" />}
+      trailing={<OnOffBox on={newBadge} />}
     />
   );
 }

@@ -11,7 +11,7 @@ import Link from 'next/link';
 export const PageRows = createContext(false);
 
 /** The colour of what is ON: Nostr magenta, Lightning yellow, or neither (a general setting). */
-export type RowTone = 'nostr' | 'bolt' | 'plain';
+export type RowTone = 'nostr' | 'bolt';
 
 /**
  * THE ONE ROW LOOK of the two top-right menus and of the settings page.
@@ -142,10 +142,11 @@ export function RowChevron({ open = false }: { open?: boolean }) {
 const TONE_ON: Record<RowTone, string> = {
   nostr: 'border-nostr text-nostr',
   bolt: 'border-bolt text-bolt',
-  plain: 'border-bone text-bone',
 };
 
-/** The ON/OFF box: the one look of a switch in the menus, the wallet window and the settings page. */
+/** The ON/OFF box: the one look of a switch in the menus, the wallet window and the settings page.
+ *  ON is pink (Chad, 2026-12-27: "have the pink like the other ones do on other tabs"), and yellow
+ *  only where the switch spends sats. */
 export function OnOffBox({ on, tone = 'nostr' }: { on: boolean; tone?: RowTone }) {
   const page = useContext(PageRows);
   return (

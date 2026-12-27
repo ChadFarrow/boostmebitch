@@ -59,7 +59,7 @@ export function ThemeRow() {
       glyph={goingLight ? <MoonIcon className="w-4 h-4" /> : <SunIcon className="w-4 h-4" />}
       glyphClass="text-bone"
       label="Light mode"
-      trailing={<OnOffBox on={!goingLight} tone="plain" />}
+      trailing={<OnOffBox on={!goingLight} />}
     />
   );
 }

@@ -16,6 +16,11 @@
 //   general    the mutes: the count, the list, an unmute.
 //   wallet     the amounts, streaming and the wallet, signed in and signed out, with a wallet and
 //              without; a wallet window opens over the page.
+//   colours    every ON box is the pink of the theme, in dark and in light; the one of streaming, which
+//              spends sats, is yellow (Chad, 2026-12-27).
+//   stays      desktop: the list does not move while the group beside it scrolls, to the end of the
+//              page; in a low window with the player open it scrolls by itself, and a focused row is
+//              always in sight above the player (Chad, 2026-12-27).
 //   account    the key, "Open private lists without asking", and a sign-out that stays on the page.
 //   out        signed out: what works without an account, and a way in for the rest.
 //   keeps      a person who had other choices before the page finds each of them there, and to open
@@ -152,6 +157,49 @@ const sections = {
     await press(row('spam'));
     t.ok('the spam switch is stored each time', off !== await ls('bmb:spam_fold'), String(off));
     P.seedMutes([]);
+  },
+
+  async colours() {
+    await P.size(390, 844);
+    for (const theme of ['dark', 'light']) {
+      await P.start({ extra: { ...WALLET, 'bmb:stream_on': '1', ...(theme === 'light' ? { 'bmb:theme': 'light' } : {}) } });
+      await until(`!!document.querySelector('button[aria-label="Manage Lightning wallet"]')`, 10000);
+      const pink = theme === 'light' ? 'rgb(197, 20, 117)' : 'rgb(255, 45, 146)';
+      const seen = {};
+      for (const g of GROUPS) {
+        await goSettings(js, g); await until(`!!document.querySelector('[data-settings-group="${g}"]')`, 8000); await wait(400);
+        for (const [id, colour, edge] of await js(`[...document.querySelectorAll('[data-settings-group] [data-row-onoff]')].filter((x) => x.textContent === 'On').map((x) => [x.closest('[data-menu-row]').dataset.menuRow, getComputedStyle(x).color, getComputedStyle(x).borderTopColor])`)) {
+          seen[`${g}/${id}`] = colour === pink && edge === pink ? 'pink' : colour;
+        }
+      }
+      const general = Object.keys(seen).filter((k) => k.startsWith('general/')).sort();
+      t.equal(`${theme}: the ON boxes of General`, general, ['general/new-badge', 'general/spam', ...(theme === 'light' ? ['general/theme'] : [])]);
+      t.ok('...Nostr has some too', Object.keys(seen).some((k) => k.startsWith('nostr/')), JSON.stringify(seen));
+      t.equal('...and only an ON that spends sats is not pink', Object.keys(seen).filter((k) => seen[k] !== 'pink').map((k) => k.split('/')[0]), ['wallet']);
+    }
+  },
+
+  async stays() {
+    const playing = { episode: { id: 7001, guid: 'stays-1', title: 'An episode', feedId: 71, feedTitle: 'A show', enclosureUrl: 'http://127.0.0.1:9/a.mp3', enclosureType: 'audio/mpeg', duration: 600 }, podcast: { id: 71, title: 'A show', url: 'http://127.0.0.1:9/feed.xml', podcastGuid: '00000000-0000-4000-8000-000000000071', medium: 'podcast' } };
+    const MINI = '[data-mini-player]';
+    const box = () => js(`(() => { const r = document.querySelector('nav[aria-label="Settings"]').getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; })()`);
+    for (const [w, h, player] of [[1280, 900, false], [1280, 900, true], [1440, 760, true], [1024, 560, true]]) {
+      const at = `${w} x ${h}${player ? ', the player open' : ''}`;
+      await P.size(w, h, false); await P.start({ extra: { ...WALLET, 'bmb:stream_on': '1', ...(player ? { 'bmb:now_playing': JSON.stringify(playing) } : {}) } });
+      await goSettings(js, 'nostr');
+      const up = await until(`!!${row('group-help')} && !!document.querySelector('${MINI}') === ${player}`, 15000); await wait(500);
+      const places = [];
+      for (const y of [0, 60, 300, 99999]) { await js(`(window.scrollTo(0, ${y}), 1)`); await wait(200); places.push(await box()); }
+      const end = await js('Math.round(scrollY)');
+      t.ok(`${at}: the list does not move, from the top of Nostr to its end`, up && end > 200 && places.every((x) => String(x) === String(places[0])), JSON.stringify({ up, end, places }));
+      const hidden = await js(`(() => { const nav = document.querySelector('nav[aria-label="Settings"]'); const out = [];
+        const floor = Math.min(...[...document.querySelectorAll('${MINI}, nav[aria-label="Main"]')].map((x) => x.getBoundingClientRect()).filter((r) => r.height).map((r) => r.top));
+        for (const a of nav.querySelectorAll('[data-menu-row]')) { a.focus(); const r = a.getBoundingClientRect(), n = nav.getBoundingClientRect(); if (r.top < n.top - 1 || r.bottom > n.bottom + 1 || r.bottom > floor) out.push([a.dataset.menuRow, r.top, r.bottom, n.top, n.bottom, floor].join(' ')); }
+        return out; })()`);
+      t.equal('...and each row, when it has the focus, is whole and above the bottom bars', hidden, []);
+    }
+    await goSettings(js, 'help'); await wait(500);
+    t.ok('in the lowest window the open group is in sight', await js(`(() => { const n = document.querySelector('nav[aria-label="Settings"]').getBoundingClientRect(), r = ${row('group-help')}.getBoundingClientRect(); return r.top >= n.top && r.bottom <= n.bottom + 1; })()`));
   },
 
   async wallet() {

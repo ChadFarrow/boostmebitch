@@ -22,7 +22,6 @@ export function UnderRow({ children, className = '' }: { children: ReactNode; cl
 const PRESSED: Record<RowTone, string> = {
   nostr: 'border-nostr text-nostr',
   bolt: 'border-bolt text-bolt',
-  plain: 'border-bone text-bone',
 };
 
 export interface Segment<T extends string> { value: T; label: string; disabled?: boolean }
