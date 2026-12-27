@@ -117,9 +117,11 @@ set of browser tests beside a run, also not a small one.**
 minutes of work goes before a long one:** the long run stops starting tests after 2 minutes, a test
 that still runs 2 minutes later is put back (once per test), and then the short run has the lock. **A
 long run never gives it to another long one:** the one that began first goes to its end. Two of them took
-turns of 10 minutes on 2026-12-26, stopped each other's tests, and both were slow. Finished tests stay finished. A small process beside
-the run holds the lock, and when the run ends in any way (also by `kill -9`) it stops every Chrome,
-server and database of the run, deletes their folders, and only then lets the lock go.
+turns of 10 minutes on 2026-12-26, stopped each other's tests, and both were slow. Finished tests stay finished. A small process
+beside the run holds the lock, and when the run ends in any way (also by `kill -9`) it stops every Chrome,
+server and database of the run, deletes their folders, and only then lets the lock go. A tool that kills
+the whole tree of processes by force kills that one too, so the next run on the machine stops what
+carries the mark of a dead run and deletes its `/tmp/be-*` folder.
 
 **Podcast Index.** The tests that load a real show say so in the map (`needs: ['pi']`), and three of
 them run at a time. Cloudflare in front of Podcast Index refuses a machine that asks much (429,
