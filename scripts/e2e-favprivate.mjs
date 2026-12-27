@@ -1656,7 +1656,7 @@ if (runs(20)) {
   await pause(3000 + CYCLE);
   check('no mode is known: nothing goes out on the load', [await storedMode(), published.length], [null, before]);
   // Until 2026-12-26 the question opened here by itself.
-  check('...and no question opens by itself: a notice says where to choose', [await js(`document.querySelectorAll('[role="dialog"]').length`), /choose one in favorites settings/.test(await seen())], [0, true]);
+  check('...and no question opens by itself: a notice says where to choose', [await js(`document.querySelectorAll('[role="dialog"]').length`), /choose one in Settings, Favorites/.test(await seen())], [0, true]);
   decryptFails = false;
   await heart(SEEN);
   check('...nor does a heart send anything', published.length, before);

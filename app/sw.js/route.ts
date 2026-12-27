@@ -551,10 +551,15 @@ async function pageInTime(path, page) {
 // document exactly, and the home shell has neither page (code review of #852).
 // Never with ignoreSearch: PAGES also holds RSC payloads ('?_rsc='), and one of
 // those is not a document.
+//
+// A group of the settings ('/settings/<group>') has the settings page for its
+// shell: that page reads the group from the address (settings-page.tsx).
 async function offlinePage(path) {
+  const shells = path.startsWith('/settings/') ? [path, '/settings', '/'] : [path, '/'];
   try {
     for (const whole of [true, false]) {
-      const page = (await savedPage(path, { whole })) || (await savedPage('/', { whole }));
+      let page;
+      for (const shell of shells) page = page || (await savedPage(shell, { whole }));
       if (page) return page;
     }
   } catch (e) {

@@ -63,6 +63,10 @@ export const subscribeRailPref = railPrefObservable.subscribe;
 const favPrivacyObservable = createObservable();
 export const subscribeFavPrivacy = favPrivacyObservable.subscribe;
 
+/** Where a boost note goes changed. The settings list says it beside the control that sets it. */
+const boostShareObservable = createObservable();
+export const subscribeBoostShare = boostShareObservable.subscribe;
+
 // Streaming-rate changes reach three live surfaces that don't share a parent:
 // the global control on the settings page, the per-show chip in the episode list, and
 // the streaming engine itself (which reads the rate every tick but must react
@@ -1158,9 +1162,12 @@ function setBoostShare(key: string, value: string): boolean {
   const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
   if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
     memoryMirror.set(key, value);
+    boostShareObservable.notify();
     return false;
   }
-  return safeSet(key, value);
+  const landed = safeSet(key, value);
+  boostShareObservable.notify();
+  return landed;
 }
 
 const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);

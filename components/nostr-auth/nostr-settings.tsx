@@ -3,7 +3,7 @@ import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import { removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
 import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
-import { hasSpark, sparkAvailable } from '@/lib/v4v/spark';
+import { sparkAvailable } from '@/lib/v4v/spark';
 import { useApp } from '@/lib/store';
 import { plainPress, putStep } from '@/lib/page-step';
 import { settingsHref } from '@/lib/settings-groups';
@@ -184,7 +184,9 @@ function CopiesOnNostr({ identity, now, queue }: { identity: NostrIdentity; now:
             {IS_ALPHA && now.state !== 'cannot' && (now.state === 'on' || now.said === 'testing' ? offFirst('My place in an episode') : (
               <RemoveCopy id="now" remove={() => removeNowPlaying(identity)} after="Another device with this switch on sends a new one when you listen there." />
             ))}
-            {IS_ALPHA && (queue.state !== 'off' || queue.said === 'testing' ? offFirst('My queue') : (
+            {IS_ALPHA && (queue.state === 'stopped' && queue.said !== 'testing' ? (
+              <p className="text-[11px] text-muted">My queue: press TURN SYNC OFF first.</p>
+            ) : queue.state !== 'off' || queue.said === 'testing' ? offFirst('My queue') : (
               <RemoveCopy id="queue" remove={() => removeQueueFromNostr(identity)} before="Empties the list on Nostr. Your other devices stop syncing, and each keeps its queue." after="Your other devices stop syncing, and each keeps its queue. Turning this on again makes a new list." />
             ))}
             {sparkAvailable() && <p className="text-[11px] text-muted">Spark wallet backup: its button comes under its own switch, after you turn that off.</p>}
@@ -373,20 +375,20 @@ export function NwcBackupRow({ npub }: { npub: string }) {
 }
 
 /**
- * One row for the wallet that is connected. With none, the Spark switch: a new Spark wallet
- * gets a backup by itself, so its "no" must be possible before. A Spark switch that is off
- * always shows, and so does an NWC backup that a Disconnect could not remove.
+ * The Spark switch, ALWAYS, also with another wallet connected: a Spark wallet that a person
+ * opens next sends its encrypted seed by itself, and a relay can keep it, so the "no" must be
+ * possible before (security review of #1110). And the backup of an NWC wallet that is connected,
+ * or that a Disconnect could not remove.
  */
 function WalletBackupRows({ identity }: { identity: NostrIdentity }) {
   const { npub } = identity;
   const [, bump] = useState(0);
   useWalletChange(() => bump((n) => n + 1));
-  const sparkOn = useSyncExternalStore(subscribeNostrSettings, () => storage.nostrSync.on('spark', npub), () => true);
   const nwc = hasNwc();
   return (
     <>
       {/* Not in the iOS app, which has no Spark wallet. */}
-      {sparkAvailable() && (!nwc || hasSpark() || !sparkOn) && <SparkBackupSwitch identity={identity} place="menu" />}
+      {sparkAvailable() && <SparkBackupSwitch identity={identity} place="menu" />}
       {(nwc || storage.nwcBackupOwed.get(npub)) && <NwcBackupRow npub={npub} />}
     </>
   );
@@ -513,6 +515,9 @@ function DeviceRows({ identity }: { identity: NostrIdentity }) {
   );
 }
 
+/** Is there a switch on this page whose default is off? The site decides. */
+const RESET_TURNS_OFF = IS_ALPHA || STREAM_RECEIPTS_OFFERED || NOSTR_SEND_TYPES.some((x) => x.offered);
+
 /**
  * RESET TO DEFAULTS: the choices of this page only. It writes the values and starts nothing: no
  * read, no signer, no publish. What was changed here while a switch was off waits for the next
@@ -543,8 +548,8 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
         RESET TO DEFAULTS
       </button>
       <p className="text-[0.8125rem] leading-normal text-muted mt-2">
-        The boost choice and every switch on this page. Your favorites list and the backups on
-        Nostr stay as they are.{SETTINGS_SITE && ' What syncs goes back on your other devices too.'}
+        Boosts go to My feed. My mutes{sparkAvailable() ? ', My settings and the Spark wallet backup' : ' and My settings'} go
+        on.{RESET_TURNS_OFF && ' Every other switch goes off.'} Your favorites list and the backups on Nostr stay as they are.{SETTINGS_SITE && ' What syncs goes back on your other devices too.'}
       </p>
       <p role="status" className="text-[0.8125rem] text-bone" data-nostr-reset-said>{said}</p>
     </div>

@@ -67,7 +67,7 @@ export function MenuRowFrame({
   label: ReactNode;
   value?: ReactNode;
   valueWarn?: boolean;
-  /** One more line under the value: "Default: on" on "Nostr settings". */
+  /** One more line under the value: "Default: on" on Settings › Nostr. */
   note?: ReactNode;
   trailing?: ReactNode;
   /** The label in the secondary colour (Sign out). */

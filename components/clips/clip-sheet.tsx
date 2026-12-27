@@ -94,7 +94,7 @@ export function ClipSheet({
   const [hideName, setHideName] = useState(false);
   // "Post to Nostr" (Chad, 2026-12-20 and 2026-12-27): off at first; once
   // checked it stays checked for every next clip of this account until it is unchecked. The
-  // switch "Clips" on "Nostr settings" is the same value (`useNostrSend`, lib/nostr-send.ts).
+  // switch "Clips" on Settings › Nostr is the same value (`useNostrSend`, lib/nostr-send.ts).
   const npub = identity?.npub ?? null;
   const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clipposts', npub);
   const nostr = useClipNostr();

@@ -299,7 +299,7 @@ entry this device holds then feeds the PUBLIC merge, and only the private
 baseline claims these, so the merge reads them as new local favorites. An
 ordinary cycle would publish them as plaintext `i` tags, which relays index and
 nobody can take back. So **"restore them" is not offered** (the notice says the
-list is public now and points at Private in "Your favorites"; a cycle that
+list is public now and points at Private in "Settings, Favorites"; a cycle that
 settles on public ignores `restorePrivate`), **"remove them here" takes the
 claimed entries off this device first**, with their private claims
 (`dropPrivateClaimsHere`), before the cycle runs, **and no `removalConfirmed`
@@ -2615,7 +2615,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ **ALPHA ONLY.** A changed setting, while "App settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:alpha`, NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
-| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
+| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "My queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 32334 `boostmebitch`, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
@@ -2687,8 +2687,10 @@ settings page"). Two switches stop what the app sends AND reads by itself, each 
 
 **A third switch, "Spark wallet backup", stops the sends only** (`docs/wallets.md`, "The backup
 switch"): the sign-in still reads the backup, because it opens the wallet. The three switches are
-per account on one device, and the screen says so: in its first line, and on a site with its own settings
-note beside each switch ("this switch: this device only").
+per account on one device. The page says so under "More about what is sent"; Streaming sats, on Wallet and
+payments, says it beside its switch. **The Spark switch shows on every account, also with an NWC wallet
+connected**: a Spark wallet that is opened next sends its encrypted seed by itself, so the "no" must be
+possible before (security review of #1110).
 
 "Open private lists without asking" is `storage.listUnlock` (docs/signers.md), on Settings › Account
 and key.

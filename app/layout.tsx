@@ -182,7 +182,7 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
   // ONE value, deliberately — do NOT split this into `prefers-color-scheme`
   // media variants. This app's theme is a manual `bmb:theme` localStorage
-  // toggle, read by the FOUC-blocker below and written by <ThemeToggle>; it is
+  // toggle, read by the FOUC-blocker below and written by `useThemeMode`; it is
   // not derived from the OS preference. A media-keyed theme-color would
   // therefore be wrong for every user whose OS and app themes disagree — light
   // OS with the app left dark is the common case — and it would be wrong in the

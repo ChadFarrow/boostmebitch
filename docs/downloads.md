@@ -829,8 +829,9 @@ precaching.** Three rules make the failure it describes impossible:
 `install` precaches `/`, `/downloads`, (since layout E) `/favorites`, (since
 the Saved pages, 2026-12-08) `/music`, `/podcasts`, `/music/saved` and
 `/podcasts/saved`, (since the tab detail routes, the same day) `/music/view`
-and `/podcasts/view`, and (since 2026-12-25) `/music/for-you`, `/music/artists`
-and `/music/artist`. Without it the worker had no offline shell at
+and `/podcasts/view`, (since 2026-12-25) `/music/for-you`, `/music/artists`
+and `/music/artist`, and (since 2026-12-27) `/settings`, which also answers for
+every `/settings/<group>` with no network. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a

@@ -22,6 +22,7 @@
 //              every group writes none of their keys again.
 //   layout     every group at 320, 390 and 1280, at 200% text, and between the safe areas: no
 //              sideways overflow, no text under 11 px, every control 44 px high (24 on a desktop).
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { checker, exit, wait } from './cdp.mjs';
 import { FAV_MODE_SAYS, favModeButton, goSettings } from './settings-nav.mjs';
@@ -90,6 +91,7 @@ const sections = {
     await press(row('spark-backup'));
     t.ok('...and on again', await until(`${row('spark-backup')}?.getAttribute('aria-checked') === 'true'`, 3000));
     t.ok('no REMOVE button before its row is open', !(await js(`/remove from nostr/i.test([...document.querySelectorAll('button')].map((b) => b.textContent).join(' '))`)));
+    t.ok('the reset says what a press turns on, and where boosts go', await js(`/Boosts go to My feed\\. My mutes.*go\\s+on\\./.test(document.querySelector('[data-nostr-reset]').parentElement.textContent)`));
     await press(row('sync-settings')); await press(row('copies'));
     t.ok('"Copies on Nostr": what is on says to turn it off first, what is off has its button', await until(`!!document.querySelector('[data-settings-remove] button')`, 3000) && await js(`${row('copies')}.getAttribute('aria-expanded') === 'true'`));
     await press(`document.querySelector('[data-nostr-more] summary')`);
@@ -99,6 +101,24 @@ const sections = {
     t.ok('"My favorites" goes to the group that owns it', await open('favorites'));
     await back();
     t.ok('...and Back returns', await open('nostr'), await path());
+
+    // A Spark wallet opened next sends its encrypted seed by itself: the "no" must be there before,
+    // whatever wallet is connected (security review of #1110). The string is made here and reaches nothing.
+    const hex = () => randomBytes(32).toString('hex');
+    await P.start({ extra: { 'bmb:nwc_uri': ['nostr+walletconnect', `//${hex()}?relay=${encodeURIComponent('ws://127.0.0.1:9')}&secret=${hex()}`].join(':'), 'bmb:rail_pref': 'nwc' } });
+    await until(`!!localStorage.getItem('bmb:nwc_id')`, 10000);
+    await goSettings(js, 'nostr');
+    t.ok('with an NWC wallet: its backup row, and the Spark switch too', await until(`!!document.querySelector('[data-settings-group="nostr"] [data-menu-row="nwc-backup"]') && ${row('spark-backup')}?.getAttribute('aria-checked') === 'true'`, 5000));
+    await press(row('spark-backup'));
+    t.ok('...which goes off before any Spark wallet is here', await until(`${row('spark-backup')}?.getAttribute('aria-checked') === 'false' && localStorage.getItem('bmb:nostr_sync:spark:${npub}') === '0'`, 3000));
+
+    await P.size(1280, 900, false); await P.start(); await goSettings(js, 'nostr');
+    const says = (w) => until(`${row('group-nostr')}?.querySelector('[data-row-value]')?.textContent === 'Boosts: ${w}'`, 3000);
+    const seen = [await says('my feed')];
+    await press(pick('boosts', 'Anonymous')); seen.push(await says('anonymous'));
+    await press(pick('boosts', "Don't post")); seen.push(await says('not posted'));
+    await press(`document.querySelector('[data-nostr-reset]')`); seen.push(await says('my feed'));
+    t.equal('desktop: the list beside it says each choice at once, and the reset', seen, [true, true, true, true]);
   },
 
   async favorites() {
@@ -152,6 +172,8 @@ const sections = {
       await wait(400); await press(`${DIALOG}.querySelector('[data-wallet-row="payments"]')`);
       t.ok('...and its "Payment settings" closes it, on this same page', await until(`!document.querySelector('[role="dialog"]') && location.pathname === '/settings/wallet'`, 5000), await path());
     }
+    // The window steps back off its own entry a moment after it is gone, and that step cancels a load that starts first.
+    await until(`!history.state?.bmbModals`, 3000); await wait(300);
     await P.go('/listen'); await until(`!!document.querySelector('button[aria-label="Manage Lightning wallet"]')`, 15000);
     await press(`document.querySelector('button[aria-label="Manage Lightning wallet"]')`);
     await until(`!!${DIALOG}?.querySelector('[data-wallet-row="payments"]')`, 8000); await wait(400);

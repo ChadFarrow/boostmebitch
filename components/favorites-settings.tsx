@@ -357,7 +357,7 @@ function PrivateFavoritesTool() {
       if (out.kind !== 'published') {
         setProblem(out.kind === 'refused' && out.reason === 'private-missing'
           ? 'Nothing was published. This device also holds a private favorite that is not in this '
-            + 'list. Open your favorites page and answer the notice about it first, then try again.'
+            + 'list. Open All favorites in the top right menu, answer the notice about it first, then try again.'
           : 'The merge was not published — the app refused the cycle rather than write over '
             + 'something it could not verify. Nothing on the relays changed. Try again in a moment.');
         return;

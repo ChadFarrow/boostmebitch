@@ -27,7 +27,7 @@ const SITE_KEYS: ReadonlySet<string> = new Set(Object.values(BRANDS).flatMap((b)
  * The text says what the press does on NOSTR before it is made: signed in, a
  * block is a change to the account's mute list (kind:10000), signed with its key
  * (docs/nostr.md, "What this app signs, and who asked"). Signed out, or with
- * "Mute list" off on "Nostr settings", nothing leaves the device.
+ * "Mute list" off on Settings › Nostr, nothing leaves the device.
  */
 export function BlockHost() {
   const ask = useApp((s) => s.blockAsk);

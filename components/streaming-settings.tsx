@@ -26,7 +26,7 @@ import { AmountSyncs, DEVICE_ONLY, DeviceOnly } from './nostr-auth/site-settings
  * Local to this file rather than exported: there is exactly one consumer, and
  * the repo's rule (see the <FavHeart> note in CLAUDE.md) is to extract at two
  * surfaces, not one. Nothing reusable exists to lean on — <VideoToggle> is a
- * bespoke segmented control, <ThemeToggle> is an icon button, and the pickers
+ * bespoke segmented control, the menu's switch is a whole row, and the pickers
  * are pill rows — so a small bespoke switch is both necessary and consistent.
  * Tokens only, no new colors, no new globals.css class for a single use.
  *

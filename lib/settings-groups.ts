@@ -20,6 +20,11 @@ export type SettingsGroup = keyof typeof SETTINGS_GROUPS;
 
 export const settingsHref = (group: SettingsGroup) => `${SETTINGS_PATH}/${group}`;
 export const isSettingsGroup = (v: string): v is SettingsGroup => Object.hasOwn(SETTINGS_GROUPS, v);
+/** The group that an address names, or null. */
+export function groupOfPath(pathname: string | null): SettingsGroup | null {
+  const v = pathname?.startsWith(`${SETTINGS_PATH}/`) ? pathname.slice(SETTINGS_PATH.length + 1) : '';
+  return isSettingsGroup(v) ? v : null;
+}
 
 const TAB_WORDS = { home: 'home', music: 'music', podcasts: 'podcasts', live: 'live', upnext: 'up next' } as const;
 

@@ -7,8 +7,8 @@ import { SETTINGS_GROUPS, isSettingsGroup } from '@/lib/settings-groups';
 
 type Params = { params: Promise<{ group: string }> };
 
-// Static shells, one per group: the service worker keeps them for a start with no network
-// (app/sw.js), so nothing here may depend on the visitor.
+// Static shells, one per group: nothing here may depend on the visitor. With no network the
+// service worker answers with the `/settings` page, which reads the group from the address.
 export const dynamicParams = false;
 export const generateStaticParams = () => Object.keys(SETTINGS_GROUPS).map((group) => ({ group }));
 

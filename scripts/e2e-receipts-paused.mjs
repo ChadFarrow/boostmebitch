@@ -328,6 +328,13 @@ if (t.ok('the header offers "Manage Lightning wallet"', await until(`!!(${MANAGE
   const sw = await js(`(() => { const s = ${RECEIPTS_SWITCH}; return s ? s.getAttribute('aria-checked') : 'absent'; })()`);
   if (sw === 'absent') t.pass('the receipts switch is not drawn (the ui-batch hide, #829)');
   else t.equal(`the receipts switch still shows and reads ${OFFERED ? 'ON' : 'OFF'}`, sw, OFFERED ? 'true' : 'false');
+  if (OFFERED) {
+    // The two disclosures (docs/streaming.md, "Its words name both disclosures"). A plainer rewrite
+    // dropped the second one once (#827): a failure here means the words lost a fact.
+    const words = await js(`document.querySelector('[data-settings-group="wallet"]').textContent.replace(/\\s+/g, ' ')`);
+    t.ok('the receipts say that together they are a public list of what you listen to', words.includes('a public list of what you listen to'));
+    t.ok('the totals say that one lookup lists everyone who streamed to a show', words.includes('One lookup also lists everyone who streamed to that show'));
+  }
   t.equal('the streaming switch reads ON', await js(`${STREAM_SWITCH}?.getAttribute('aria-checked') ?? null`), 'true');
   await js(`${STREAM_SWITCH}.click()`);
   streamingOff = await until(`${STREAM_SWITCH}?.getAttribute('aria-checked') === 'false'`, 5000);
@@ -358,6 +365,14 @@ const legsAtEnd = await js('window.__legs.length');
 t.equal('no payment after the settle (streaming OFF pays nothing more here)', legsAtEnd, parsed.length);
 
 // ---------------------------------------------------------------------------
+if (OFFERED) {
+  await goSettings(js, 'nostr');
+  const withheld = `/Nothing is published while boosts are set to Anonymous/.test(document.querySelector('[data-settings-group="nostr"]').textContent)`;
+  const before = await js(withheld);
+  await js(`[...document.querySelectorAll('[data-choice="boosts"] button')].find((b) => b.textContent.trim() === 'Anonymous').click()`);
+  t.equal('Nostr: "Nothing is published" follows a press on Anonymous at once', [before, await until(withheld, 3000)], [false, true]);
+}
+
 section('6. The stored opt-ins are kept');
 t.equal('bmb:stream_receipts and bmb:stream_summaries still read \'1\'',
   await js(`[localStorage.getItem('bmb:stream_receipts'), localStorage.getItem('bmb:stream_summaries')]`), ['1', '1']);

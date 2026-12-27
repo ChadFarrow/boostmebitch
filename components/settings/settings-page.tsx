@@ -1,12 +1,12 @@
 'use client';
 
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import { useApp } from '@/lib/store';
-import { storage } from '@/lib/storage';
+import { storage, subscribeBoostShare } from '@/lib/storage';
 import { rememberListPlace } from '@/lib/list-place';
 import { plainPress, putStep, useArrival } from '@/lib/page-step';
-import { SETTINGS_GROUPS, SETTINGS_ORIGIN, settingsHref, type SettingsGroup } from '@/lib/settings-groups';
+import { SETTINGS_GROUPS, SETTINGS_ORIGIN, groupOfPath, settingsHref, type SettingsGroup } from '@/lib/settings-groups';
 import { shortNpub } from '@/lib/nostr';
 import { Avatar } from '../avatar';
 import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
@@ -47,13 +47,19 @@ const WORDS: Record<SettingsGroup, string> = {
 
 /** The group that a phone's Back leaves, so the list can put the focus on its row. */
 let left: SettingsGroup | null = null;
+/** A press in the list opens this group, so its name takes the focus. */
+let pressed: SettingsGroup | null = null;
 
-export function SettingsPage({ group }: { group: SettingsGroup | null }) {
+export function SettingsPage({ group: named }: { group: SettingsGroup | null }) {
   const identity = useApp((s) => s.identity);
   const router = useRouter();
-  const { origin, onBack, arrived } = useArrival(group ? SETTINGS_ORIGIN : HOME);
   // The server knows no account, no wallet and no setting. So the values come after the mount.
   const [mounted, setMounted] = useState(false);
+  // With no network the worker answers a group's address with the list (`offlinePage`, app/sw.js).
+  // The address then names the group, after the mount, as the list's own HTML came first.
+  const inAddress = groupOfPath(usePathname());
+  const group = named ?? (mounted ? inAddress : null);
+  const { origin, onBack, arrived } = useArrival(group ? SETTINGS_ORIGIN : HOME);
   useEffect(() => setMounted(true), []);
 
   const heading = useRef<HTMLHeadingElement | null>(null);
@@ -64,7 +70,10 @@ export function SettingsPage({ group }: { group: SettingsGroup | null }) {
     left = null;
     row?.focus({ preventScroll: true });
   }, [group, mounted]);
-  useEffect(() => { if (arrived && group) heading.current?.focus({ preventScroll: true }); }, [arrived, group]);
+  useEffect(() => {
+    if (group && (arrived || pressed === group)) heading.current?.focus({ preventScroll: true });
+    pressed = null;
+  }, [arrived, group]);
 
   /**
    * A step to a group. On a phone it is one screen deeper. Beside the list it REPLACES the open
@@ -74,6 +83,7 @@ export function SettingsPage({ group }: { group: SettingsGroup | null }) {
     if (!plainPress(e)) return;
     e.preventDefault();
     if (to === group) return;
+    pressed = to;
     const url = settingsHref(to);
     if (window.matchMedia('(min-width: 1024px)').matches) {
       if (arrived) putStep(url, origin);
@@ -136,6 +146,8 @@ function GroupList({ current, group, open }: {
   const { goingLight } = useThemeMode();
   const { mode } = useFavoritesMode();
   const wallet = useWalletName();
+  const connecting = useApp((s) => s.walletRestoring);
+  const boosts = useSyncExternalStore(subscribeBoostShare, boostPostWords, boostPostWords);
   const streaming = useStreamingSummary();
   const name = identity?.profile?.display_name || identity?.profile?.name;
 
@@ -175,8 +187,8 @@ function GroupList({ current, group, open }: {
         hideSpam ? 'spam hidden' : 'spam folded',
         ...(muted ? [`${muted} muted`] : []),
       ].join(' · '))}
-      {row('wallet', '⚡', 'text-bolt', wallet ? `${wallet} · streaming ${streaming}` : 'No wallet yet')}
-      {identity && row('nostr', '◆', 'text-nostr', `Boosts: ${boostPostWords()}`)}
+      {row('wallet', '⚡', 'text-bolt', wallet ? `${wallet} · streaming ${streaming}` : connecting ? 'Your wallet is connecting…' : 'No wallet yet')}
+      {identity && row('nostr', '◆', 'text-nostr', `Boosts: ${boosts}`)}
       {row('favorites', '♡', 'text-nostr', identity ? `${mode ? FAVORITES_MODE_LABEL[mode] : 'Not set'} · backup, import` : 'Import shows from another app')}
       {row('help', '?', 'text-bone', 'Report a bug, privacy')}
     </>

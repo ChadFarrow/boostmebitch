@@ -47,7 +47,7 @@ export function WalletGroup() {
         {identity && wallet === 'Spark' && <SparkBackupLink npub={identity.npub} />}
       </Section>
       <Section title="While you listen">
-        <StreamRate hasWallet={!!wallet} />
+        <StreamRate hasWallet={!!wallet || restoring} />
         <StreamedRow npub={identity?.npub} />
       </Section>
       <Section title="Amounts to start with">

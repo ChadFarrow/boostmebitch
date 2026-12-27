@@ -349,7 +349,7 @@ everyone who streamed to a show (the reason `bmb:stream_summaries` is its own
 switch, `lib/storage.ts`). The rewrite of 2026-12-06 ("Public record of my
 streaming payments", after Chad found the old words hard to read) dropped the
 second one in its first draft; the security review of #827 caught it.
-`e2e:receiptspaused` reads the build that offers it.
+`e2e:receiptspaused` with `RECEIPTS=1` pins both sentences on the build that offers it.
 
 **It is on two groups of the settings page: Wallet and payments, and Nostr**,
 there beside the boost note choice (My feed / Anonymous / Don't post) that decides

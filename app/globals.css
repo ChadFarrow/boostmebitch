@@ -67,8 +67,8 @@
      py-4 (32px) + tallest row child + bottom border (1px).
      The row is `flex items-center`, so the tallest child sets the height, and
      that is always a .btn-ghost: 20px (text-sm line box) + 16px (py-2) + 2px
-     (border) = 38px. ThemeToggle is 32px and the AccountMenu avatar is w-5 —
-     neither ever wins. 32 + 38 + 1 = 71px.
+     (border) = 38px. The AccountMenu avatar is w-5 and
+     never wins. 32 + 38 + 1 = 71px.
      env() adds the iOS notch / safe-area inset on top.
      From `sm:` the wordmark is `truncate`, so it cannot wrap. Below it, it is
      clamped to two lines of 19px, the 38px of the middle term, so this stays
