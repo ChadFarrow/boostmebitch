@@ -28,7 +28,7 @@ import { NoRelayAcceptedError, SignStoppedError } from './publish';
 import { signerReady } from './quiet-signer';
 import { supersedes } from './read-trust';
 import {
-  begin, changed, fieldFinder, fieldsOf, freshRecord, join, meet, same, sentRecord, unsettled, valueOf,
+  begin, changed, fieldFinder, fieldsOf, freed, freshRecord, joinRecord, meet, same, sentRecord, unsettled, valueOf,
   type Differs, type Doc, type Here, type Limits, type SiteRecord, type Value,
 } from './site-settings';
 import { keepSignerFact, openSiteNote, SignerGoneError, readSiteNote, sendSiteNote, siteOn, siteQuiet, siteSigner, siteSignerUntested, siteStrike, testSiteSigner } from './site-settings-note';
@@ -358,7 +358,7 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
     // comes on, and not by itself because another device looked.
     r = { ...r, copy, wait: refill === npub ? Object.keys(r.doc) : r.wait };
   } else if (note) {
-    r = { ...r, copy, synced: now, ...join(r.doc, note, r.wait, now, r.held) };
+    r = { ...joinRecord(r, note, now), copy, synced: now };
   } else if (targets) {
     r = { ...r, synced: r.wait.length ? r.synced : now };
   }
@@ -402,6 +402,9 @@ function holds(npub: string, there: Doc | null): Here {
 }
 
 // --- what a person presses -------------------------------------------------------------------
+/** The press is the person's own: it also sends what a "Don't post" boost kept here. */
+const free = (npub: string) => storage.siteSettings.set(npub, freed(storage.siteSettings.get(npub)));
+
 /** SYNC NOW: read, join and send with one press, with every signer. The first press also finds
  *  out whether this signer answers by itself: then no press is needed any more. */
 export async function syncNow(identity: NostrIdentity): Promise<void> {
@@ -416,6 +419,7 @@ export async function syncNow(identity: NostrIdentity): Promise<void> {
       // It said no just now. Two requests more would only ask the same.
       if (answer === 'no') return say({ trouble: 'signer' });
     }
+    free(npub);
     await inLine(() => look(npub, !siteQuiet(npub)));
   } finally {
     say({ busy: false, testing: false });
@@ -428,7 +432,7 @@ export function siteSwitched(npub: string): void {
   // Off and on is also how a person asks for a new test of the signer.
   if (!siteQuiet(npub)) storage.siteSigner.set(npub, null);
   refill = siteOn(npub) ? npub : null;
-  if (refill) void inLine(() => look(npub, false));
+  if (refill) { free(npub); void inLine(() => look(npub, false)); }
   else { asked = null; amounts = null; say({ question: null, trouble: null }); }
 }
 

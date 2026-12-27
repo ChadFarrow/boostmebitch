@@ -209,6 +209,7 @@ One definition is the structural fix for that class of bug: there is no longer a
 - **It records a choice and is no proof**: nobody signs it.
 - **Never wait for `true`.** Most apps do not send the field, so a payment without it is treated as always. `false` is the one value that asks for something: do not post this payment.
 - `true` with no `sender_id` is "Anonymous": to post, without the sender's key.
+- `true` is the choice that stood on the screen at the press, also when the person left it as it was.
 
 It is in no shared spec. Rules on this side:
 
@@ -216,7 +217,7 @@ It is in no shared spec. Rules on this side:
 - **A streamed payment says `false` with "Don't post" and nothing else ever**, because no screen asks whether to post one ([`streaming.md`](streaming.md)).
 - It changes nothing else in the record: the name, the message and the key go to the recipients as before. It costs 14 bytes of the onion (`BOOSTAGRAM_MAX`).
 
-**With "Don't post" the app sends nothing to Nostr for that boost** (Chad, 2026-12-27: *"don't post means that none of this should go to Nostr ever"*): no note, no receipt, no zap request, no chat line, no request to `/api/nostr/*`, no question to the signer, **and no settings event either**. The last one did go out: a boost also saves the wallet that paid and the "From" name, and those are settings that sync (kind 30078). They now stay on the device (`boostWrites`, [`nostr.md`](nostr.md)). What is left is not the boost's: an NWC wallet gets its payment request as an encrypted event on its own relay, because that is how NWC pays. Driven by `npm run e2e:nostrchoice`.
+**With "Don't post" the app sends nothing to Nostr for that boost** (Chad, 2026-12-27: *"don't post means that none of this should go to Nostr ever"*): no note, no receipt, no zap request, no chat line, no request to `/api/nostr/*`, no question to the signer, **and no settings event either**. The last one did go out: a boost also saves the wallet that paid and the "From" name, and those are settings that sync (kind 30078). They now stay on the device (`boostWrites`, [`nostr.md`](nostr.md)) until the person changes a setting or presses for a sync; that note is encrypted to the person's own key, as ever. What is left is not the boost's: an NWC wallet gets its payment request as an encrypted event on its own relay, because that is how NWC pays. Driven by `npm run e2e:nostrchoice`.
 
 ### What a leg actually logs
 

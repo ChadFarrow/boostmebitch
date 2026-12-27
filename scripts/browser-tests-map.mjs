@@ -65,7 +65,7 @@ export const TESTS = {
   },
   favoldcopy: { profile: 'alpha' },
   // Alpha syncs more settings, so there a boost has more to keep to itself. Its picker is one: no section 2.
-  nostrchoice: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '1,3' } }] },
+  nostrchoice: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '1,3,6' } }] },
 
   communityapi: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   clipsapi: { profile: 'switches', ...db, needs: ['pi'] },

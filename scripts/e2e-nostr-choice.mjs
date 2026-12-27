@@ -276,13 +276,17 @@ const only = (got, key) => [...new Set(got.map(({ b }) => b?.[key] ?? 'absent'))
 const THREE = ['Ann', 'Ben', 'Cat'];
 
 // -----------------------------------------------------------------------------------------------
-section(1, 'The boost window, signed in: the three choices, and what goes to Nostr', async (t, L) => {
-  // A copy of the settings on Nostr that names the old wallet: a page load reads it.
+/** A copy of the settings on Nostr that names the old wallet: a page load reads it. */
+function plantSettings(L) {
   const copy = finalizeEvent({
     kind: 30078, created_at: Math.floor(Date.now() / 1000) - 3600, tags: [['d', 'boostmebitch:settings']],
     content: nip44.v2.encrypt(JSON.stringify({ railPref: 'nwc', favPrivacy: 'public' }), L.self),
   }, L.sk);
   relay.events.set(copy.id, copy);
+}
+
+section(1, 'The boost window, signed in: the three choices, and what goes to Nostr', async (t, L) => {
+  plantSettings(L);
   await L.open({ ...L.SIGNED_IN, ...CHOICE.off });
   const off = await L.boost({ from: 'New Name' });
   t.equal("Don't post: each payee is told, on both rails", [payees(off.got), says(off.got)], [THREE, [false]]);
@@ -370,6 +374,31 @@ section(5, 'Streamed sats: false with "Don\'t post", and no word about it else',
     t.equal(`${name}: what a streamed payment says`, [payees(got), says(got), [...new Set(got.map((r) => r.b?.action))]], [THREE, want, ['stream']]);
     if (choice === CHOICE.off) t.equal('…and nothing goes to Nostr', went, []);
   }
+});
+
+section(6, 'What a "Don\'t post" boost kept here: "Nostr settings" says so, and a press there sends it', async (t, L) => {
+  plantSettings(L);
+  await L.open({ ...L.SIGNED_IN, ...CHOICE.off });
+  t.equal('the boost sends nothing', (await L.boost({ from: 'New Name' })).went, []);
+  const mark = L.out.length;
+  await L.tap(`document.querySelector('button[aria-label^="Account"], header button[aria-haspopup="menu"]')`);
+  await L.until(`!!document.querySelector('[data-menu-row="posting"]')`, 5000);
+  await L.tap(`document.querySelector('[data-menu-row="posting"]')`);
+  const [WHERE, TEXT, NONE] = ALPHA ? ['[data-site-status]', '2 changes wait.', 'No change waits.'] : ['[data-nostr-sync="settings"]', 'A change made here is not on Nostr yet', 'On: your last wallet'];
+  const text = `(document.querySelector('${WHERE}')?.innerText ?? '')`;
+  t.ok('the screen says that something waits', await L.until(`${text}.includes(${JSON.stringify(TEXT)})`, 10000), await L.js(text));
+  await wait(QUIET_MS);
+  t.equal('…and to look at it sends nothing', L.out.slice(mark), []);
+  if (ALPHA) await L.tap(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'SYNC NOW')`);
+  else for (const on of ['false', 'true']) {
+    await L.tap(`document.querySelector('${WHERE}')`);
+    await L.until(`document.querySelector('${WHERE}').getAttribute('aria-checked') === '${on}'`, 5000);
+  }
+  t.ok(ALPHA ? 'SYNC NOW sends it' : 'the switch, off and on, sends it', await L.until(`${text}.includes(${JSON.stringify(NONE)}) && !${text}.includes(${JSON.stringify(TEXT)})`, 20000), await L.js(text));
+  const d = `boostmebitch:settings${ALPHA ? ':alpha' : ''}`;
+  const note = [...relay.events.values()].filter((e) => e.pubkey === L.pk && e.tags.some((x) => x[0] === 'd' && x[1] === d)).sort((a, b) => b.created_at - a.created_at)[0];
+  const says = JSON.parse(note?.content ? nip44.v2.decrypt(note.content, L.self) : '{}');
+  t.equal('…and the copy on Nostr has it', ALPHA ? [says.set?.rail?.[0], says.set?.from?.[0]] : says.railPref, ALPHA ? ['webln', 'New Name'] : 'webln');
 });
 
 // -----------------------------------------------------------------------------------------------

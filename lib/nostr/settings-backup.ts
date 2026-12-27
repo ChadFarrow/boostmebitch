@@ -228,6 +228,8 @@ export async function hydrateSettings(identity: NostrIdentity, why: 'load' | 'on
   const run = ++latestRun;
   if (!mayAsk(npub)) return;
   if (SETTINGS_SITE) dropRailMark(npub);
+  // The press on the switch is the person's own: it also sends what a "Don't post" boost kept.
+  if (why === 'on') storage.settingsWaiting.free(npub);
   const privacyBefore = favPrivacyOf(npub);
   const waits = () => storage.settingsWaiting.any(npub);
   // A load with nothing to send only reads, and a new device's favorites wait for it.

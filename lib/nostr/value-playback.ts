@@ -267,6 +267,8 @@ export interface SummaryUpdateArgs {
   relays: string[];
   /** Human label for `alt`, e.g. the show or album title. */
   label?: string;
+  /** The choice about posting, asked again right before the signature. */
+  mayPublish: () => boolean;
 }
 
 /**
@@ -409,7 +411,7 @@ export async function updateValuePlaybackSummary(args: SummaryUpdateArgs, signal
       console.log(`[33369] no publish (${decision.reason})`, { id: args.id, derived, stored });
       return;
     }
-    if (signal?.aborted) return;
+    if (signal?.aborted || !args.mayPublish()) return;
     // `signal` also drops a signature that arrives after the abort, unpublished.
     const note = await signAndPublish(buildValuePlaybackSummary(args, derived), relays, { signal, owner: args.pubkey });
     console.log(
@@ -431,7 +433,7 @@ interface PendingSummaries {
   ids: Map<string, { idKind: string; label?: string }>;
   pubkey: string;
   relays: string[];
-  /** The choice about posting, asked again right before each id goes out. */
+  /** The choice about posting, asked again before each id and before its signature. */
   mayPublish: () => boolean;
 }
 
@@ -545,6 +547,7 @@ async function flushSummaries() {
             label: meta.label,
             pubkey: batch.pubkey,
             relays: batch.relays,
+            mayPublish: batch.mayPublish,
           }, abort.signal);
         } finally {
           cycleAborts.delete(abort);

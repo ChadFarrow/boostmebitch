@@ -2258,6 +2258,13 @@ export const storage = {
     },
     /** Is there a change to send? One that `stays` waits for the next of these. */
     any: (npub: string): boolean => Object.values(storage.settingsWaiting.get(npub)).some((w) => !w.stays),
+    /** Is a change on no relay yet, whether it goes by itself or not? */
+    unsent: (npub: string): boolean => Object.keys(storage.settingsWaiting.get(npub)).length > 0,
+    /** A person asks for a send: what `stays` waits like any other change. */
+    free: (npub: string): void => {
+      const all = Object.entries(storage.settingsWaiting.get(npub)).map(([f, { at, was }]) => [f, { at, was }]);
+      if (all.length) storage.settingsWaiting.set(npub, Object.fromEntries(all) as WaitingSettings);
+    },
     /** A second change keeps the FIRST `was`: that is the value the copy on Nostr may hold. One
      *  that waits to be sent still does after a write that `stays`. */
     add: (npub: string, field: SyncedSettingsField, was: string | null, stays = false): void => {

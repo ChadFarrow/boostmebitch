@@ -255,7 +255,7 @@ export interface SiteRecord {
   /** The names changed here that the note does not have. */
   wait: string[];
   /** The names that a boost with "Don't post" changed here (`boostWrites`): they start no send,
-   *  and go out in the note of the next change that a person makes. */
+   *  and go out in the note of the next change that a person makes, or at SYNC NOW (`freed`). */
   held?: string[];
   /** The newest event this device sent or opened. */
   copy: { id: string; created_at: number } | null;
@@ -295,6 +295,16 @@ export function changed(r: SiteRecord, name: string, v: Value, now: number, stay
   const held = (r.held ?? []).filter((n) => n !== name && kept[n]);
   if (stays && !r.wait.includes(name)) return { ...r, doc: kept, wait: r.wait.filter((n) => kept[n]), held: [...held, name] };
   return { ...r, doc: kept, wait: [...new Set([...r.wait, name])].filter((n) => kept[n]), ...(r.held ? { held } : {}) };
+}
+
+/** A person asks for a send: what was held waits like any other change. */
+export const freed = (r: SiteRecord): SiteRecord =>
+  (r.held?.length ? { ...r, wait: [...new Set([...r.wait, ...r.held])], held: [] } : r);
+
+/** `join` for the record. A name whose value another device replaced is held no more. */
+export function joinRecord(r: SiteRecord, note: Doc, now: number): SiteRecord {
+  const j = join(r.doc, note, r.wait, now, r.held);
+  return { ...r, ...j, ...(r.held ? { held: r.held.filter((n) => same(j.doc[n], r.doc[n])) } : {}) };
 }
 
 /** After `sent` reached a relay: what changed meanwhile still waits. */

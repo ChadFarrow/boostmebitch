@@ -2648,8 +2648,9 @@ account menu"). Two switches stop what the app sends AND reads by itself, each p
   so its text must be true while a send is on its way too. A
   load with nothing to send keeps the fast read, because a new device's favorites wait for it.
 - **A boost with "Don't post" starts no send** (`boostWrites`, `stays`): the wallet that it paid from is
-  marked and kept, and goes out in the note of the next change that is no such boost. Without the mark a
-  page load would put the old wallet back; with a mark that sends, "Don't post" would post an event.
+  marked and kept, and goes out in the note of the next change that is no such boost, or when the switch
+  comes on. The row says "not on Nostr yet" for it too. Without the mark a page load would put the old
+  wallet back; with a mark that sends, "Don't post" would post an event.
 - **A change is marked in `storage.settingsWaiting` BEFORE the publish**, always, and the mark goes
   only when a relay took it. A publish that fails leaves it, so the next load keeps the change over
   the older copy and sends it. One scheduler and one function serve every change, and the newest run
@@ -2760,8 +2761,10 @@ waits while another window is open, because a zap takes it at the press. Streami
 
 **What a boost with "Don't post" writes stays here** (`boostWrites`, `SiteRecord.held`): the wallet that paid and
 the "From" name. SEND saves both by itself, so the boost sent an event 6 s later. They are kept with their time, start
-no send, also not when another device's note comes in, and go out in the note of the next change that a person makes.
-The press on "Don't post" itself is a setting, and it does sync: else the person's other device would go on posting.
+no send, also not when another device's note comes in, and go out in the note of the next change that a person makes,
+or at SYNC NOW or the switch turned on (`freed`). The line above that button counts them. The press on "Don't post"
+itself is a setting, and it does sync: else the person's other device would go on posting. Its note goes out about 6 s
+after the press with every setting as it is then, so a boost sent within these seconds has its wallet and name in it.
 
 **What is no choice.** `keepStreamName` writes the name when a boost choice changes, and a signer test that a person
 stops turns "Keep my place" off here: neither is recorded, or it would undo a choice of another device. A value that
