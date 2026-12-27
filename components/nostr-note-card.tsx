@@ -277,7 +277,7 @@ function NoteCardImpl({
   const withoutLinks = (ourNote ? landingLinksInNote(note.rawEvent?.tags ?? [], rawBody) : [])
     .reduce((text, url) => removeUrl(text, url), cardHref ? removeUrl(rawBody, cardHref) : rawBody);
   // The stretch this note names in a `clip` tag (this app's clip notes, Hopp's). The card shows
-  // its title and times, so both lines come out of the text. A boost is never a clip.
+  // its title, its times and its page, so those lines come out of the text. A boost is never a clip.
   const clip = CLIP_EVENTS_ON && !note.isBoost ? clipOfNote(note.rawEvent) : null;
   const clipText = clip ? clipNoteText(withoutLinks, clipRangeLabel(clip.startSec, clip.endSec)) : null;
   const contentBody = clipText ? clipText.rest : ourNote ? withoutSiteDomainLine(withoutLinks, OUR_DOMAINS) : withoutLinks;
@@ -590,7 +590,7 @@ function NoteCardImpl({
           </div>
         )}
 
-        {clip && clipText && <ClipNoteCard noteId={note.id} clip={clip} title={clipText.title} podcast={podcast ?? null} />}
+        {clip && clipText && <ClipNoteCard noteId={note.id} clip={clip} title={clipText.title} link={clipText.link} podcast={podcast ?? null} />}
 
         {contentBody && (
           <p className="text-sm text-bone whitespace-pre-wrap break-words mt-1.5">

@@ -323,9 +323,12 @@ export function clipOfNote(ev: { kind: number; tags: string[][] } | null | undef
  * A clip note's text as the card shows it: the first line as the title, and what is left.
  * A first line with a link or a `nostr:` name in it, or as long as a sentence, is no title: it
  * stays in the text, which the card draws as for any comment, and `title` is ''. `range` is the
- * card's own wording of the times: a line that says only that is left out.
+ * card's own wording of the times: a line that says only that is left out. `link` is an https
+ * address that stands ALONE on the last line, where this app and Hopp both put the clip's page:
+ * the card names its host in place of the raw address (Hopp's has some 200 characters). One with
+ * a user name in it stays in the text, because `https://known.example@evil.example` is a trick.
  */
-export function clipNoteText(body: string, range: string): { title: string; rest: string } {
+export function clipNoteText(body: string, range: string): { title: string; rest: string; link: string } {
   const lines = body.split(/\r?\n/);
   const at = lines.findIndex((l) => l.trim());
   let title = '';
@@ -336,8 +339,20 @@ export function clipNoteText(body: string, range: string): { title: string; rest
       lines.splice(0, at + 1);
     }
   }
-  const rest = lines.filter((l) => l.trim() !== range).join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  return { title, rest };
+  const text = lines.filter((l) => l.trim() !== range).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const link = pageLink(text.slice(text.lastIndexOf('\n') + 1).trim());
+  return { title, rest: link ? text.slice(0, text.lastIndexOf('\n') + 1).trim() : text, link };
+}
+
+/** `line` when it is one https address and nothing else, else ''. */
+function pageLink(line: string): string {
+  if (!/^https:\/\/[^\s<>"']+$/i.test(line)) return '';
+  try {
+    const u = new URL(line);
+    return u.username || u.password ? '' : u.href;
+  } catch {
+    return '';
+  }
 }
 
 /**

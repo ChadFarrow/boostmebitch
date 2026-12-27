@@ -1,0 +1,74 @@
+{
+  "about": "Two public kind 1 events, verbatim, read on 2026-12-27 from relay.damus.io, nos.lol, relay.primal.net and relay.fountain.fm: a clip that Chad published with Hopp, and the airdrop reply that a bot posted under it 4 seconds later. Never open the link of the reply.",
+  "clip": {
+    "content": "clips are coming to BMB\n\n\"version because I'm still trying to figure out how I'm gonna do it. So if you go to alpha.boostmebitch.com, and I actually just noticed that new clips show up right there on the on the home screen. So we have a clip here that Eric PP made from a show. So you kinda click on it …\"\n\nhttps://open.sovereigncast.space/open?feed=https%3A%2F%2Fserve.podhome.fm%2Frss%2F7c6f7875-2b73-491e-b32c-e2c8d6e91d53&episode=7602d465-59a2-4107-b521-4ced54281ff7&t=1405&d=168",
+    "created_at": 1798384606,
+    "id": "0487daf362b94de5a95ff39903b1650b3f0cd7b8f3f107be433f50c1a956e5e9",
+    "kind": 1,
+    "pubkey": "f7922a0adb3fa4dda5eecaa62f6f7ee6159f7f55e08036686c68e08382c34788",
+    "sig": "cf3f488244eb9bbf524dac7d49f5759220c51a404131a416ebf2d84214eff09f3c73a65269b8b4aa0dc902849d9fa838b43bfc74b2edfb3cbdb0c143e40c7bd1",
+    "tags": [
+      [
+        "i",
+        "podcast:item:guid:7602d465-59a2-4107-b521-4ced54281ff7"
+      ],
+      [
+        "k",
+        "podcast:item:guid"
+      ],
+      [
+        "i",
+        "podcast:guid:7c6f7875-2b73-491e-b32c-e2c8d6e91d53"
+      ],
+      [
+        "k",
+        "podcast:guid"
+      ],
+      [
+        "clip",
+        "1405.6",
+        "168.8"
+      ],
+      [
+        "client",
+        "Hopp"
+      ]
+    ]
+  },
+  "reply": {
+    "content": "🎄✨ NEW YEAR ETH AIRDROP! ✨🎄\n🎅 Santa AI checked your wallet — FREE ETH waiting! 💰\n🔗 https://happy.evmorbit.cc/?ref=a9qken\n⏳ Ends Jan 1st! ⚡ Max 3 ETH 🎁",
+    "created_at": 1798384610,
+    "id": "4f81961c98b07f5b9564f8818452b1ff59e12608720be17cdc44523ff1f7e676",
+    "kind": 1,
+    "pubkey": "956be99de8d4b8d9eea4fece44c30f6f411271c42d046c6136423e213b402749",
+    "sig": "16b8abc1676e8b646f1652e80b73969f126fe2981111132769fc8d19c52127e777c83f2de148c48786f47a70f55f875cd7298915bea99380f11b88b8b3e85d6d",
+    "tags": [
+      [
+        "e",
+        "0487daf362b94de5a95ff39903b1650b3f0cd7b8f3f107be433f50c1a956e5e9",
+        "",
+        "root"
+      ],
+      [
+        "p",
+        "f7922a0adb3fa4dda5eecaa62f6f7ee6159f7f55e08036686c68e08382c34788"
+      ],
+      [
+        "t",
+        "crypto"
+      ],
+      [
+        "t",
+        "airdrop"
+      ],
+      [
+        "t",
+        "eth"
+      ],
+      [
+        "t",
+        "web3"
+      ]
+    ]
+  }
+}

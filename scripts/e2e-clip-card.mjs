@@ -17,13 +17,16 @@
 //      the end does not play, and says so.
 //   6. Hostile notes are ordinary comments: two `clip` tags, `1e2`, a length of 0, no show. A title
 //      with a link in it is no title, and a boost with a `clip` tag is a boost.
+//      A real clip of Hopp (scripts/fixtures/hopp-clip-note.json) on a long invented episode: title,
+//      times, words, its page by host, and ▶ for exactly 23:25.6 to 26:14.4. A real airdrop reply under
+//      it is treated as under any note.
 //   7. 390 and 320 wide: no sideways scroll, ▶ is 44 x 44.
 //   8. `--off` (beta and www): every note is a comment with its text and its link, and nothing breaks.
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
-import { TALK_A, TALK_B, fixedMedia } from './fixed-feeds.mjs';
+import { LONG_SHOW, TALK_A, TALK_B, fixedMedia } from './fixed-feeds.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const OFF = process.argv.includes('--off');
@@ -70,6 +73,15 @@ const PLAIN = {
   'no clip tag': put('Only words here', [...SHOW_TAGS, ...ITEM_TAGS]),
 };
 const BOOST = put('A boost with a clip tag', [...SHOW_TAGS, ...ITEM_TAGS, ['t', 'boostagram'], ['amount', '21000'], ['clip', '1', '10']]);
+// The real events with other `i` and `e` values, so signed again: the episode is an invented one of 9600 s.
+const REAL = JSON.parse(readFileSync(new URL('./fixtures/hopp-clip-note.json', import.meta.url), 'utf8'));
+const LONG = LONG_SHOW.items[0];
+const LONG_TAGS = [['i', `podcast:item:guid:${LONG.guid}`], ['k', 'podcast:item:guid'], ['i', `podcast:guid:${LONG_SHOW.guid}`], ['k', 'podcast:guid']];
+const REAL_CLIP = put(REAL.clip.content, [...LONG_TAGS, ...REAL.clip.tags.filter((x) => x[0] === 'clip' || x[0] === 'client')]);
+const WORDS = put('An ordinary comment', LONG_TAGS);
+const answer = (root, content) => put(content, REAL.reply.tags.filter((x) => x[0] !== 'p').map((x) => (x[0] === 'e' ? ['e', root, '', 'root'] : x)));
+const ONE_BOT = [REAL_CLIP, WORDS].map((id) => answer(id, REAL.reply.content));
+const WAVE = [REAL_CLIP, WORDS, REAL_CLIP, WORDS].map((id) => answer(id, REAL.reply.content.replace('happy.evmorbit.cc', 'wave.example')));
 const ALL = [...OURS, HOPP, HOPP_PAGE, SHORT, PAST_END, PAST_START, LINK_TITLE, BIDI, ...Object.values(PLAIN), BOOST];
 
 const media = await fixedMedia();
@@ -122,7 +134,7 @@ if (OFF) {
   t.equal('1. our note is a card: title and times', [await title(OURS[0]), await range(OURS[0])], ['Invented clip 0', '1:40 to 2:10 · 0:30']);
   const text = await textOf(OURS[0]);
   t.equal('...each of them once', [text.match(/Invented clip 0/g)?.length, text.match(/1:40 to 2:10/g)?.length], [1, 1]);
-  t.ok('...with its link, as a comment and not a boost', /alpha\.boostmebitch\.com\/clip\/clipcard0/.test(text) && /💬 comment/i.test(text) && !/⚡ (boost|\d)/i.test(text), text);
+  t.ok('...with its link, as a comment and not a boost', /Open on alpha\.boostmebitch\.com/.test(text) && await js(`${card(OURS[0])}.querySelector('a').href`) === 'https://alpha.boostmebitch.com/clip/clipcard0' && /💬 comment/i.test(text) && !/⚡ (boost|\d)/i.test(text), text);
   t.equal('3. a Hopp note is the same card', [await title(HOPP), await range(HOPP)], ['A clip from Hopp', '0:10 to 0:30 · 0:20']);
   t.equal('...and so is the example of their page', [await title(HOPP_PAGE), await range(HOPP_PAGE), /Deckel in der Kneipe/.test(await textOf(HOPP_PAGE))], ['Warum Lightning hier passt', '12:03 to 12:48 · 0:45', true]);
   t.equal('a clip under 3 s is a card too', await title(SHORT), 'A second and a half');
@@ -152,11 +164,36 @@ if (OFF) {
   t.ok('5. a start past the end does not play, and says so', await until(`/starts after the end of the episode/.test(${card(PAST_START)}.innerText)`, 10000) && (await audio()).paused);
   await shot(PAST_START, 'clip-note-past-the-end');
 
+  // The real clip, on the long episode.
+  await send('Page.navigate', { url: `${APP}/?podcast=${LONG_SHOW.guid}&episode=${encodeURIComponent(LONG.guid)}` });
+  await until(`!!${TAB}`, 30000);
+  await js(`(${TAB}.click(), 1)`);
+  t.ok('a real clip of Hopp is a card', await page.skipUntil(`!!${card(REAL_CLIP)}`, 30000));
+  await page.skip(12_000);
+  await wait(400);
+  const real = await textOf(REAL_CLIP);
+  t.equal('...with its title and times', [await title(REAL_CLIP), await range(REAL_CLIP)], ['clips are coming to BMB', '23:25 to 26:14 · 2:48']);
+  t.ok('...its words, and its page by name and not as a long address', /version because I'm still trying/.test(real) && /Open on open\.sovereigncast\.space/.test(real) && !/feed=https/.test(real), real);
+  const seen = (ids) => Promise.all(ids.map((id) => js(`!!${note(id)}`)));
+  t.equal('...a bot\'s one reply is treated as under any note', new Set(await seen(ONE_BOT)).size, 1);
+  t.equal('...and a wave of four accounts is hidden under both', await seen(WAVE), [false, false, false, false]);
+  for (const width of [390, 320]) {
+    await send('Emulation.setDeviceMetricsOverride', { ...PHONE, width });
+    t.ok(`...${width} wide: no sideways scroll, the link at least 44 high`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth && ${card(REAL_CLIP)}.querySelector('a').getBoundingClientRect().height >= 44`));
+  }
+  await send('Emulation.setDeviceMetricsOverride', PHONE);
+  await shot(REAL_CLIP, 'clip-note-real-hopp');
+  await play(REAL_CLIP);
+  t.ok('...▶ starts at 23:25.6', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime >= 1405.5 && a.currentTime < 1412; })()`, 20000), JSON.stringify(await audio()));
+  await js(`(document.querySelector('audio').currentTime = 1573, 1)`);
+  t.ok('...and stops at 26:14.4', await until(`document.querySelector('audio').paused`, 10000) && Math.abs((await audio()).t - 1574.4) < 0.6, JSON.stringify(await audio()));
+
   // An episode of another show waits in Up Next.
   const next = TALK_B.items[0];
   await send('Page.navigate', { url: `${APP}/?podcast=${TALK_B.guid}&episode=${encodeURIComponent(next.guid)}` });
   const add = `[...document.querySelectorAll('button[aria-label$=" to the queue"]')][0]`;
-  t.ok('an episode of another show goes in Up Next', await until(`!!${add}`, 30000) && await js(`(${add}.click(), 1)`) === 1
+  const menu = `document.querySelector('button[aria-label="More actions"]')`; // QUEUE is a tile in it
+  t.ok('an episode of another show goes in Up Next', await until(`!!${menu}`, 30000) && await js(`(${menu}.click(), 1)`) === 1 && await until(`!!${add}`, 5000) && await js(`(${add}.click(), 1)`) === 1
     && await until(`!!document.querySelector('button[aria-label$=" from the queue"]')`, 5000));
   await send('Page.navigate', { url: `${APP}/?podcast=${FEED}&episode=${encodeURIComponent(EP.guid)}` });
   await until(`!!${TAB}`, 30000);

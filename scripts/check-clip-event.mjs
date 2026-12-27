@@ -33,6 +33,7 @@
 //      every "must" of the page and Hopp's own reader (`stretchOf`, ClipNotes.kt); a clip
 //      under 3 s, which Hopp does not play, is a whole comment there: title, times, link.
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import {
   CLIP_EVENT_KIND, buildClipDelete, buildClipTemplate, buildClipTombstone, classifyClipEvent, clipAddress,
   clipEventIsCurrent, clipNostrState, clipSeconds, ownClipEvents, relayRefusal,
@@ -201,9 +202,12 @@ for (const [n, v] of [
   ['another kind', readNote(undefined, 1111)], ['no event', clipOfNote(undefined)], ['no tags', clipOfNote({ kind: 1 })],
 ]) check(`no clip: ${n}`, v === null);
 const text = (body) => clipNoteText(body, RANGE);
-same('our text: the title and the times go to the card', text(note.content), { title: 'Why the feed is the source', rest: 'Clip from A Show: Episode 1\nhttps://alpha.example/clip/a1b2c3d4e5' });
+same('our text: the title and the times go to the card', text(note.content), { title: 'Why the feed is the source', rest: 'Clip from A Show: Episode 1', link: 'https://alpha.example/clip/a1b2c3d4e5' });
 for (const first of ['See https://evil.example now', 'javascript://x', 'nostr:npub1abc says', 'NOSTR:npub1abc', 'x'.repeat(141)]) {
-  same(`no title: ${first.slice(0, 28)}`, text(`${first}\nmore`), { title: '', rest: `${first}\nmore` });
+  same(`no title: ${first.slice(0, 28)}`, text(`${first}\nmore`), { title: '', rest: `${first}\nmore`, link: '' });
+}
+for (const [last, link] of [['https://a.example/x', 'https://a.example/x'], ['http://a.example/x', ''], ['javascript:alert(1)', ''], ['see https://a.example/x', ''], ['https://known.example@evil.example/', ''], ['https://', '']]) {
+  same(`the page, alone on the last line: ${last}`, text(`Title\nwords\n${last}`), { title: 'Title', rest: link ? 'words' : `words\n${last}`, link });
 }
 same('hidden marks go from a title', text('\u202eTi\u200btle\u0000').title, 'Title');
 
@@ -234,6 +238,13 @@ const HOPP_EXAMPLE = {
 };
 same('Hopp\'s own example is a clip', clipOfNote(HOPP_EXAMPLE), { feedGuid: '917393e3-1b1e-5cef-ace4-edaa54e1f810', itemGuid: 'ep-307', startSec: 723, endSec: 768 });
 same('...with its title and its words', clipNoteText(HOPP_EXAMPLE.content, clipRangeLabel(723, 768)).title, 'Warum Lightning hier passt');
+// A real clip that Chad published with Hopp, verbatim from the relays.
+const REAL = JSON.parse(readFileSync(new URL('./fixtures/hopp-clip-note.json', import.meta.url), 'utf8'));
+same('a real Hopp clip: 23:25.6 to 26:14.4', clipOfNote(REAL.clip), { feedGuid: '7c6f7875-2b73-491e-b32c-e2c8d6e91d53', itemGuid: '7602d465-59a2-4107-b521-4ced54281ff7', startSec: 1405.6, endSec: 1574.4 });
+const real = clipNoteText(REAL.clip.content, clipRangeLabel(1405.6, 1574.4));
+check('...its title, the words of the transcript, and Hopp\'s page as the link', real.title === 'clips are coming to BMB' && /^"version because .* …"$/s.test(real.rest)
+  && real.link.startsWith('https://open.sovereigncast.space/open?feed=') && real.link.endsWith('&t=1405&d=168'));
+check('...and the airdrop reply under it is no clip', clipOfNote(REAL.reply) === null);
 /** `ClipNotes.stretchOf` of Hopp (Kotlin, MIT), in milliseconds: what Hopp plays, or null. */
 const hoppPlays = (tags) => {
   const found = tags.filter((x) => x[0] === 'clip');

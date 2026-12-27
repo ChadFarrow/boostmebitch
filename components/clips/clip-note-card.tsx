@@ -10,10 +10,12 @@ import { resolveClipEpisode, useClipPlay } from './use-clip-play';
  * `clipOfNote` and `title` from `clipNoteText`, which refuse what is no clip and no title. The
  * title is plain text here, never `renderNostrText`, so nothing in it becomes a link.
  */
-export function ClipNoteCard({ noteId, clip, title, podcast }: {
+export function ClipNoteCard({ noteId, clip, title, link, podcast }: {
   noteId: string;
   clip: NoteClip;
   title: string;
+  /** The clip's own page, from `clipNoteText`: https, or ''. Its HOST is the text, so nobody is sent to a place that the card does not name. */
+  link: string;
   podcast: Podcast | null;
 }) {
   const name = title || 'Clip';
@@ -45,6 +47,17 @@ export function ClipNoteCard({ noteId, clip, title, podcast }: {
           </span>
         </span>
       </div>
+      {link && (
+        <a
+          href={link}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-1 inline-flex items-center min-h-11 sm:min-h-6 text-xs text-nostr underline underline-offset-2 break-all"
+          data-clip-note-link
+        >
+          Open on {new URL(link).host}
+        </a>
+      )}
       {problem && <p className="text-xs text-muted pt-2" role="status" data-clip-note-problem>{problem}</p>}
     </div>
   );

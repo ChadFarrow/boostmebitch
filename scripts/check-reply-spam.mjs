@@ -41,6 +41,7 @@
 // Derived vectors change ONE thing on a real event (`asKey` gives it another
 // pubkey, `withContent` another text) and say which.
 
+import { readFileSync } from 'node:fs';
 import { spamReplyIds, mixedScriptWords, linkHosts, mutedWordHit, mutedWordsOf, HOST_SPREAD_MIN, MIXED_WORDS_MIN } from '../lib/nostr/reply-spam.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -130,6 +131,16 @@ const FAKE_CLIPS = clipNotes('clips.example');
 foldVectors.push(
   ...CLIPS.map((c, i) => fold(`clip note ${i} of many accounts, one link host (ours), stays open`, [...CLIPS, ...REAL], c, false, { alsoNaive: true })),
   fold('...and a `clip` tag does not open a reply that links another host', [...FAKE_CLIPS, ...REAL], FAKE_CLIPS[0], true),
+);
+
+// A REAL airdrop reply that a bot posted under a real clip note (2026-12-27). Under a clip the rule
+// is the rule of any note: one key with plain letters stays open, `HOST_SPREAD_MIN` keys do not.
+const { clip: HOPP_CLIP, reply: AIRDROP } = JSON.parse(readFileSync(new URL('./fixtures/hopp-clip-note.json', import.meta.url), 'utf8'));
+const WAVE = Array.from({ length: HOST_SPREAD_MIN }, (_, i) => asKey(AIRDROP, 70 + i));
+foldVectors.push(
+  fold('the airdrop reply under a clip, one key: open, as under any note', [HOPP_CLIP, AIRDROP, ...REAL], AIRDROP, false, { alsoNaive: true }),
+  fold(`...from ${HOST_SPREAD_MIN} keys: folded`, [HOPP_CLIP, ...WAVE, ...REAL], WAVE[0], true, { alsoNaive: true }),
+  fold('...and the clip note stays open beside them', [HOPP_CLIP, ...WAVE, ...REAL], HOPP_CLIP, false, { alsoNaive: true }),
 );
 
 // ONE look-alike reply that links a popular host, beside a real reply to it.
