@@ -80,7 +80,7 @@ export const TESTS = {
   clipzap: { profile: 'switches', ...db, needs: ['pi'] },
   clippage: { profile: 'switches', ...db, needs: ['pi'] },
   cliphidename: { profile: 'switches', ...db, needs: ['pi'] },
-  communityui: { profile: 'switches', ...db, needs: ['pi'] },
+  communityui: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   guestplaylist: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   playlistopml: { profile: 'switches', ...db, feed: true },
   playlistarchive: { profile: 'switches', ...db, needs: ['pi'], feed: true },
@@ -164,7 +164,8 @@ export const TESTS = {
   livecatchup: { needs: ['ffmpeg', 'pi'], minutes: 10 },
   nativehls: { needs: ['ffmpeg', 'pi'] },
   boosttrack: { needs: ['ffmpeg', 'pi'] },
-  sheetfit: { needs: ['pi'] },
+  nwcrelay: { needs: ['pi'] }, // its BOOST is on a song of a real playlist
+  sheetfit: { profile: 'switches', needs: ['pi'] }, // it looks for the Google row
   modalclose: { needs: ['pi'] },
   rsspay: { needs: ['pi'], minutes: 8 },
   history: { needs: ['pi'] },
@@ -223,4 +224,27 @@ export const KNOWN_RED = {
   livecatchup: 'a gap of 12 s shows no delay in some runs; likely, not proven: since #814 the player collects about 10 s before it goes on, so the gap is too short',
   savetoplaylist: 'a letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known',
   nostrmaker: 'the run with both switches on: no "NOSTR COPY" stamp; cause not known',
+};
+
+/** How the first red check of each of them begins. Another first line is another fault, and
+ *  no known one. A list: it begins one way or the other. */
+export const KNOWN_FIRST = {
+  irc: '…and tall (',
+  playlist: '/api/by-guid was fetched TWICE',
+  history: 'back → the show view',
+  queuesync: 'it reads nothing, asks nothing, sends nothing',
+  communitynote: 'twelve real songs to store',
+  splitsrow: 'held: BOOST opens',
+  lyrics: 'ONE strip in the tracks area',
+  communityui: ['every song with a cover shows it through /api/art', 'store down: not folded into a count'],
+  favnewmedium: 'the episode lists its tracks with hearts',
+  playsource: 'the rewritten episode rows render',
+  resume: 'playback started at the chapter',
+  'speed-gaps': ['Next in queue (stepTo)', 'playlist row "Episode'],
+  playbacklog: 'the press is logged as intent, then a play() call',
+  storagefull: 'A is stored by its own button',
+  slowdl: 'RETRY is pressed',
+  livecatchup: 'after a 12 s gap: "N s behind"',
+  savetoplaylist: 'and the edit landed',
+  nostrmaker: 'desktop 1280: stamped NOSTR COPY',
 };

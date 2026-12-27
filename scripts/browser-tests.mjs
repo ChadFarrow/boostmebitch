@@ -26,7 +26,7 @@ import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CANNOT, COMMUNITY_PORT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
+import { CANNOT, COMMUNITY_PORT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
 import { heldUntil, withPiCache } from './pi-cache.mjs';
 import { SENDING_ENV, testServerEnv } from './test-server.mjs';
 
@@ -143,7 +143,7 @@ export function atOnce({ mac, threads, totalMb, idleMs = null, now }) {
   return { n: 3, why: 'nobody was at the Mac for an hour' };
 }
 
-const ask = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout : ''; };
+const ask = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 2 ** 20 }); return r.status === 0 ? r.stdout : ''; };
 function idleMs() {
   const m = /"HIDIdleTime" = (\d+)/.exec(ask('/usr/sbin/ioreg', ['-rd1', '-c', 'IOHIDSystem']));
   return m ? Number(m[1]) / 1e6 : null;
@@ -217,7 +217,7 @@ function tight(mb, since) {
 
 const signal = (pid, sig) => { try { process.kill(pid, sig); } catch { /* gone */ } };
 
-/** Processes that carry the run's mark in their environment, or (with `dir`) its folder in their command line; not this one, nor the `flock` above it. */
+/** null when the list could not be read. Processes that carry the run's mark in their environment, or (with `dir`) its folder in their command line; not this one, nor the `flock` above it. */
 function strays(mark, dir) {
   const named = (l) => !!dir && l.includes(dir);
   const own = new Set([process.pid, process.ppid]);
@@ -229,7 +229,9 @@ function strays(mark, dir) {
     }
     return out;
   }
-  for (const l of ask('/bin/ps', ['-axEww', '-o', 'pid=,command=']).split('\n')) {
+  const all = ask('/bin/ps', ['-axEww', '-o', 'pid=,command=']); // 0.7 MB on 2026-12-26: it holds every environment
+  if (!all) return null;
+  for (const l of all.split('\n')) {
     const pid = Number(/^\s*(\d+)/.exec(l)?.[1]);
     if (pid && !own.has(pid) && (l.includes(mark) || named(l))) out.push(pid);
   }
@@ -239,10 +241,13 @@ function strays(mark, dir) {
 /** Stops the process groups and every stray: first asked (a test then closes its Chrome), then forced. */
 async function stopAll(groups, mark, dir) {
   for (const g of groups) signal(-g, 'SIGTERM');
-  for (let i = 0; i < 40 && strays(mark, dir).length; i++) { if (i === 5) for (const p of strays(mark, dir)) signal(p, 'SIGTERM'); await sleep(100); }
+  // A `ps` that hangs takes 5 s each time. Each loop has a clock of its own, so the forced kill always comes.
+  const asked = Date.now();
+  for (let i = 0; i < 40 && Date.now() - asked < 20_000 && strays(mark, dir)?.length !== 0; i++) { if (i === 5) for (const p of strays(mark, dir) ?? []) signal(p, 'SIGTERM'); await sleep(100); }
   for (const g of groups) signal(-g, 'SIGKILL');
-  for (let i = 0; i < 20; i++) { const left = strays(mark, dir); if (!left.length) return 0; for (const p of left) signal(p, 'SIGKILL'); await sleep(100); }
-  return strays(mark, dir).length;
+  const forced = Date.now();
+  for (let i = 0; i < 20 && Date.now() - forced < 20_000; i++) { const left = strays(mark, dir); if (left?.length === 0) return 0; for (const p of left ?? []) signal(p, 'SIGKILL'); await sleep(100); }
+  return strays(mark, dir)?.length ?? 'an unknown number of processes: ps gave no list';
 }
 
 /** The folders of runs whose keeper is gone too: a tool that kills a whole tree of processes by force kills
@@ -257,7 +262,9 @@ async function sweepDead() {
   const dirs = readdirSync('/tmp').filter((n) => n.startsWith('be-')).map((name) => ({ name, s: lstatSync(`/tmp/${name}`) }))
     .filter(({ s }) => s.isDirectory() && s.uid === process.getuid()).map(({ name, s }) => ({ name, born: s.birthtimeMs || s.ctimeMs }));
   if (!dirs.length) return;
-  for (const { mark, dir } of deadRuns(dirs, ask('ps', ['-axww', '-o', 'command=']).split('\n'), Date.now())) {
+  const lines = ask('ps', ['-axww', '-o', 'command=']);
+  if (!lines) return; // no list: nobody is known to be dead
+  for (const { mark, dir } of deadRuns(dirs, lines.split('\n'), Date.now())) {
     await stopAll(new Set(), `BMB_E2E_RUN=${mark}`); // no folder: a shell that only names it is somebody's work
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     console.error(`e2e: deleted ${dir}, left by a run that was killed`);
@@ -396,6 +403,10 @@ function syncCopy(snap, profile) {
 // ── One run ──────────────────────────────────────────────────────────────────
 
 const isFree = (p) => new Promise((r) => { const s = createServer().once('error', () => r(false)); s.listen(p, '127.0.0.1', () => s.close(() => r(true))); });
+
+/** Every port that a test opens itself. One that is not here keeps its own fixed number, and a server of the run can
+ *  have that: `latesplits` died on 4011 (2026-12-26). */
+export const TEST_PORTS = ['AUDIO_PORT', 'MEDIA_PORT', 'HOST_PORT', 'E2E_PORT', 'E2E_CDN_PORT', 'BUDDY_PORT'];
 
 class Run {
   constructor(tests, n) {
@@ -609,7 +620,7 @@ class Run {
         ...(PG_BIN ? { PG_BIN } : {}),
         ...(await this.values(t.env ?? {}, extra, cwd)),
       };
-      for (const k of ['AUDIO_PORT', 'MEDIA_PORT', 'HOST_PORT', 'E2E_PORT', 'BUDDY_PORT']) { let p = await this.port(ports); if (k === 'E2E_PORT') for (let q; (q = await this.port(ports)) !== p + 1;) p = q; env[k] = String(p); } // a test takes the port after E2E_PORT too
+      for (const k of TEST_PORTS) { let p = await this.port(ports); if (k === 'E2E_PORT') for (let q; (q = await this.port(ports)) !== p + 1;) p = q; env[k] = String(p); } // a test takes the port after E2E_PORT too
       // The command of package.json itself, so its own flags count here too.
       const line = `exec ${t.command.replace(/^node /, `"${process.execPath}" `)} ${(t.args ?? '').replace('$APP_URL', url)}`;
       const [cmd, ...args] = [...this.wrap.map((x) => (x === '--test' && t.reads ? '--read' : x)), 'sh', '-c', line];
@@ -629,7 +640,7 @@ class Run {
         if (/Missing PODCAST_INDEX_KEY/.test(said)) why += `  [the server asked Podcast Index and had no key${asksPi(t) ? '' : ": if the test needs it, give it needs: ['pi'] in browser-tests-map.mjs"}]`;
       }
       await this.stop(child);
-      for (const p of strays('\0none\0', tmp)) signal(p, 'SIGKILL');
+      for (const p of strays('\0none\0', tmp) ?? []) signal(p, 'SIGKILL');
     } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); if (lent) { lent.busy = false; lent.since = Date.now(); } for (const p of ports) this.given.delete(p); }
     this.running.delete(t);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
@@ -704,7 +715,7 @@ class Run {
       writeFileSync(TIMES, JSON.stringify({ ms: this.times, tasks: this.tasks }, null, 1));
       if (alone) { const first = this.results.find((x) => x.id === t.id); Object.assign(first, { state: r.ok ? 'flaky' : 'red', alone: r }); console.log(`${r.ok ? 'GREEN ALONE' : 'RED AGAIN'} ${t.id} ${secs(r.ms)}${r.ok ? '' : `: ${r.why}`}`); return; }
       this.results.push({ id: t.id, name: t.name, state: r.ok ? 'pass' : 'red', ms: r.ms, why: r.why });
-      if (!r.ok && triesAgain(t.name)) { again.push(t); writeFileSync(`${r.log}.first`, readFileSync(r.log)); }
+      if (!r.ok && triesAgain(t.name, r.why)) { again.push(t); writeFileSync(`${r.log}.first`, readFileSync(r.log)); }
       console.log(`${r.ok ? 'PASS' : 'RED '} ${t.id} ${secs(r.ms)}  [${++done}/${this.tests.length}, ${secs(Date.now() - t0 - waited)}]${r.ok ? '' : `  ${r.why}`}`);
     };
     const profiles = [...new Set(this.tests.map((t) => t.profile))];
@@ -859,7 +870,7 @@ function proof(run, skipped, head) {
   const dir = join(homedir(), '.local', 'state', 'vibe-kit', 'e2e', 'boostmebitch'); const file = join(dir, `${head.commit}.json`);
   const names = countTests(run);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(`${file}.new`, `${JSON.stringify({ ...head, mode: 'all', started: run.started, finished: new Date().toISOString(), passed: names('pass').length, red: names('red'), flaky: names('flaky'), skipped: skipped.map((s) => ({ name: s.name, reason: s.why })) }, null, 1)}\n`);
+  writeFileSync(`${file}.new`, `${JSON.stringify({ ...head, mode: 'all', started: run.started, finished: new Date().toISOString(), passed: names('pass').length, red: names('red'), newRed: [...new Set(run.results.filter((r) => r.state === 'red' && !isKnown(r.name, r.why)).map((r) => r.name))], flaky: names('flaky'), skipped: skipped.map((s) => ({ name: s.name, reason: s.why })) }, null, 1)}\n`);
   renameSync(`${file}.new`, file);
   return `e2e: the proof of this run is ${file}`;
 }
@@ -871,9 +882,18 @@ const countTests = (run) => (state) => {
   return [...worst].filter(([, w]) => rank[w] === state).map(([n]) => n);
 };
 
-/** A red test runs once more alone, but for one that is red for a known fault of its own: 17 of them, one after
+/** A red test runs once more alone, but for one that is red at the check that the known list names: 17 of them, one after
  *  another, were half an hour of a full run and told nothing new. */
-export const triesAgain = (name) => !Object.hasOwn(KNOWN_RED, name);
+export const isKnown = (name, why) => Object.hasOwn(KNOWN_RED, name) && [KNOWN_FIRST[name]].flat().some((l) => why.replace(/^FAIL\s+/, '').startsWith(l));
+export const triesAgain = (name, why) => !isKnown(name, why);
+
+/** The line of a red test. A known test that was red at another check: the line shows that first fault and its log, for the
+ *  second try can end at the known check and say nothing of it. */
+export function redLine(r) {
+  const log = `${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log`; const known = Object.hasOwn(KNOWN_RED, r.name);
+  if (known && !isKnown(r.name, r.why)) return `RED ${r.id}: ${r.why}   [NEW: this test is on the known list, but it failed at another check than the list says]   (${log}${r.alone ? '.first' : ''})${r.alone ? `   alone: ${r.alone.why}   (${log})` : ''}`;
+  return `RED ${r.id}: ${r.alone?.why ?? r.why}${known ? `   [on the known list: ${KNOWN_RED[r.name]}]` : ''}   (${log})`;
+}
 
 /** The table and the last lines. Every test that is not a pass is named here. */
 function report(run, skipped, blind) {
@@ -887,7 +907,7 @@ function report(run, skipped, blind) {
   for (const t of left) console.log(`NOT RUN ${t.id}: ${run.stopped ?? 'the run stopped before it'}`);
   if (blind.length) console.log(`CANNOT TELL what ${blind.join(', ')} touches`);
   for (const r of flaky) console.log(`RED, THEN GREEN ALONE ${r.id}: ${r.why}   (${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log.first)`);
-  for (const r of red) console.log(`RED ${r.id}: ${r.alone?.why ?? r.why}${KNOWN_RED[r.name] ? `   [red on ui-batch before this change too: ${KNOWN_RED[r.name]}]` : ''}   (${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log)`);
+  for (const r of red) console.log(redLine(r));
   return red.length || left.length ? 1 : flaky.length ? 3 : 0;
 }
 
