@@ -7,6 +7,10 @@
 // an `e` tag at all. Fifteen carry an `e` tag marked `mention`; each one names a kind:1 and
 // has its address in the text too. So "a quote is a `q` tag or an address in the text"
 // takes the stamp off no real note. The ids, keys and amounts here are made for the run.
+//
+// HOPP writes its amount in the text and nowhere else (its ADR 0021; `CommentWriter.boost`,
+// read 2026-12-27). The forms are those of its writer, and of 36 real notes of 2026-11-16 to
+// 2026-12-27: 21 boosts, two with no message, and 15 comments, clips and answers.
 
 import './no-public-relays.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey } from 'nostr-tools/pure';
@@ -49,6 +53,9 @@ const SHOW = [['i', `podcast:guid:${SHOW_GUID}`], ['k', 'podcast:guid']];
 const BOOST_T = [['t', 'boostagram'], ['t', 'value4value']];
 const amountTag = (sats) => ['amount', String(sats * 1000)];
 const q = (e) => ['q', e.id, '', e.pubkey];
+const HOPP = [['i', 'podcast:item:guid:e2e-hopp'], ['k', 'podcast:item:guid'], ...SHOW, ['client', 'Hopp']];
+/** The last block of a Hopp note about a show that has no note of its own to quote. */
+const HOPP_PAGE = '🎧 E2E Stamp Show – Folge 7: Über Geld\nhttps://show.example/7';
 
 /**
  * `forms` in the order they were signed; the first one is the boost that the replies
@@ -110,6 +117,18 @@ export function paidForms() {
     note(friend, `this one nostr:${nip19.noteEncode(byNote.id)}`, SHOW), paid(61), { receipt: byNote, quotes: true });
   const blank = zapReceipt(artist, friend, 1, { amount: 'none' });
   add('a quoted receipt that states no amount', note(friend, `and this ${nevent(blank)}`, SHOW), paid(null), { receipt: blank, quotes: true });
+  add('Hopp: a message, the sats, the episode and its page',
+    note(friend, `Danke für die Folge!\n\nGrüße\n\n⚡ 210 sats\n\n${HOPP_PAGE}`, HOPP), paid(210));
+  const post = note(artist, 'the show tells of its new episode', SHOW);
+  add('Hopp: a show with a note of its own, which it quotes',
+    note(friend, `Danke\n\n⚡ 1000 sats\n\n${nevent(post)}`, [...HOPP, q(post), ['p', artist.pk]]), paid(1000));
+  add('Hopp: no message', note(friend, `⚡ 20 sats\n\n${nevent(post)}`, [...HOPP, q(post), ['p', artist.pk]]), paid(20));
+  add('Hopp: an episode with no page', note(friend, 'Danke\n\n⚡ 1 sats\n\n🎧 E2E Stamp Show', HOPP), paid(1));
+  add('Hopp: a show with no name', note(friend, 'Danke\n\n⚡ 21 sats', HOPP), paid(21));
+  add('Hopp: a message that names other sats: the last line is the app’s own',
+    note(friend, `Last time I sent\n\n⚡ 5000 sats\n\n⚡ 22 sats\n\n${HOPP_PAGE}`, HOPP), paid(22));
+  add('Hopp: a comment with no payment', note(friend, `Danke für die Folge!\n\n${HOPP_PAGE}`, HOPP), NONE);
+
   const opens = add('a zap receipt that opens a thread, by its own `amount` tag', zapReceipt(artist, friend, 500), paid(500));
 
   add('a zap receipt that opens a thread, its figure in the invoice only', zapReceipt(artist, friend, 501, { amount: 'bolt11' }), paid(501), { naive: NONE });
@@ -131,6 +150,27 @@ export function paidForms() {
     note(stranger, 'under the zap', [['e', opens.id, '', 'root'], ['p', artist.pk]]), NONE, { receipt: opens, under: true, naive: paid(500) });
   add('an answer to that answer',
     note(friend, 'deeper under the zap', [['e', opens.id, '', 'root'], ['e', below.id, '', 'reply']]), NONE, { receipt: opens, under: true, naive: paid(500) });
+
+  // ── Hopp's form, but for one thing: a comment that only speaks of sats is no boost ──
+  // `naive`: any `⚡ N sats` in a note of Hopp.
+  const speaks = (what, text, tags = HOPP, more = {}) => add(`Hopp: ${what}`, note(stranger, text, tags), NONE, { naive: paid(100), ...more });
+  speaks('the sats in a sentence', `Yesterday I sent ⚡ 100 sats to this show\n\n${HOPP_PAGE}`);
+  speaks('the sats at the end of a sentence', `I sent ⚡ 100 sats\n\n${HOPP_PAGE}`);
+  speaks('the sats on a line of the message', `Danke\n⚡ 100 sats\n\n${HOPP_PAGE}`);
+  speaks('words after the sats', `⚡ 100 sats\n\nis what I will send\n\n${HOPP_PAGE}`);
+  speaks('words after the sats, on their line', `⚡ 100 sats for you\n\n${HOPP_PAGE}`);
+  speaks('words after the page', `⚡ 100 sats\n\n${HOPP_PAGE}\n\nmore words`);
+  speaks('words behind the page', `⚡ 100 sats\n\n${HOPP_PAGE} more words`);
+  speaks('a note at the end that the note does not quote', `⚡ 100 sats\n\n${nevent(start)}`);
+  speaks('a link of a clip at the end', '⚡ 100 sats\n\nhttps://open.example/open?t=60&d=34');
+  speaks('an answer with that line', `⚡ 100 sats\n\n${HOPP_PAGE}`, [['e', start.id, '', 'root'], ['p', friend.pk], ...HOPP], { under: true });
+  speaks('no episode', `⚡ 100 sats\n\n${HOPP_PAGE}`, [...SHOW, ['client', 'Hopp']]);
+  speaks('the text of Hopp in a note of another app', `⚡ 100 sats\n\n${HOPP_PAGE}`, [...HOPP.slice(0, -1), ['client', 'Amethyst']]);
+  speaks('the text of Hopp in a note that names no app', `⚡ 100 sats\n\n${HOPP_PAGE}`, HOPP.slice(0, -1));
+  for (const figure of ['0', '0100', '1,000', '1.5', '-5', '1234567890']) {
+    speaks(`"⚡ ${figure} sats" is no figure of Hopp`, `⚡ ${figure} sats\n\n${HOPP_PAGE}`, HOPP, { naive: undefined });
+  }
+
   const real = zapReceipt(artist, friend, 62);
   add('an answer that really quotes a receipt', note(friend, `I sent this: ${nevent(real)}`, [['e', start.id, '', 'root'], q(real)]),
     paid(62), { receipt: real, under: true, quotes: true });
