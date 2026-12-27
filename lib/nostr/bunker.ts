@@ -1481,8 +1481,9 @@ function sanitizeBunkerUri(input: string): string {
  * URL during connect (Primal, nsec.app, Clave first-time flows).
  *
  * `left` is aborted when the person leaves this sign-in (closes the window, goes Back,
- * starts over). The attempt then ends at once and takes its sockets with it, and the
- * signer is asked nothing more.
+ * changes the link, starts over). The signer is then asked nothing more, and the attempt
+ * ends and takes its sockets with it: at once, or, when the signer had said "not yet",
+ * after the pause before the next question (8 s at most).
  */
 export async function connectBunkerFromUri(
   uri: string,

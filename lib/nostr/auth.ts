@@ -151,7 +151,8 @@ export function clearAmberSigner() {
  * adapter was then stored and installed all the same: the page was signed in as the link's
  * account with the other account's wallet and favorites still in it (review of #1101).
  * Checked HERE, before `finalizeBunkerLogin`, because that one writes. `sessionNow` is the
- * reopen's own guard (`restoreBunkerSigner`). Close, never logout: the person may try again.
+ * reopen's own guard (`restoreBunkerSigner`). No logout: the signer keeps its row, and the
+ * next Connect asks with a new client key.
  */
 export async function loginWithBunker(
   input: string,

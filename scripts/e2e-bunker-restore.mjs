@@ -89,6 +89,8 @@ let answer = false;
 let holdSign = false;
 /** The same for the first `connect` of a sign-in: the signer waits for its person. */
 let holdConnect = false;
+/** The older kind of signer: it answers the first `connect` with an error that means "not yet". */
+let notYet = false;
 /** Requests read but deliberately left unanswered, so a later flip can settle
  *  the one already in flight rather than a re-issued copy. */
 const held = [];
@@ -110,7 +112,7 @@ relayWs.addEventListener('message', (m) => {
 });
 
 function replyFor(req) {
-  if (req.method === 'connect') return { id: req.id, result: 'ack' };
+  if (req.method === 'connect') return notYet ? { id: req.id, error: 'permission denied' } : { id: req.id, result: 'ack' };
   if (req.method === 'get_public_key') return { id: req.id, result: pk };
   if (req.method === 'ping') return { id: req.id, result: 'pong' };
   if (req.method === 'sign_event') {
@@ -429,6 +431,33 @@ await pause(5000);
 check('nobody is signed in', await session(), NOBODY);
 await js(`(${inCard('/^Bunker URI/i')}?.click(), 1)`);
 check('...and the link can be connected again', await page.until(`${inCard('/^Connect$/i')}?.disabled === false`, 3000, 50), true);
+
+console.log('\n   the link in the field is changed while its question waits');
+await pasteLink();
+await js(`(() => { const b = ${CARD}.querySelector('input[aria-label="bunker:// URI"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(b, b.value + '2'); b.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+check('Connect is ready for the other link', await page.until(`${inCard('/^Connect$/i')}?.disabled === false`, 1000, 50), true);
+await js(`(document.dispatchEvent(new Event('visibilitychange')), 1)`);
+await pause(10_000);
+check('nothing is asked for it before a press', held.length, 1);
+approve();
+await pause(5000);
+check('the approval of the old link signs nobody in', await session(), NOBODY);
+
+console.log('\n   Back, with a signer that said "not yet"');
+holdConnect = false; notYet = true;
+await pasteLink();
+const asked = () => seen.filter((m) => m === 'connect').length;
+for (let i = 0; i < 600 && asked() < 4; i += 1) await pause(200); // from the third on, the pause is 8 s
+await wait(300);
+await js(`(${inCard('/Back$/i')}.click(), 1)`);
+await page.until(`!!${inCard('/^Bunker URI/i')}`, 2000, 50);
+await js(`(${inCard('/^Bunker URI/i')}?.click(), 1)`);
+await wait(200);
+check('Connect is ready at once, not after the pause', await js(`${inCard('/^Connect$/i')}?.disabled ?? null`), false);
+const before = asked();
+await pause(12_000);
+check('...and the signer is asked nothing more', asked(), before);
+notYet = false; holdConnect = true;
 
 console.log('\n   back from the signer app while the first question waits');
 pressed = await pasteLink();

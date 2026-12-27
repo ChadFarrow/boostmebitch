@@ -1036,16 +1036,21 @@ export function SignInModal({
       onSuccess(id, 'bunker');
       onClose();
     } catch (e) {
-      if (!isCurrent() || stop.signal.aborted) return;
+      if (!isCurrent()) return;
       setPasteErr(getErrorMessage(e, 'bunker connect failed'));
     } finally {
       if (isCurrent()) setPasteBusy(false);
     }
   }
 
+  /** Ends every attempt that waits, and none of them reports any more. The button is free at
+   *  once: an attempt can need some seconds to end (`connectBunkerFromUri`). */
   function leavePaste() {
+    pasteAttempt.current += 1;
     pasteStop.current?.abort();
     pasteStop.current = null;
+    setPasteBusy(false);
+    setPasteAuthUrl(null);
   }
 
   async function onNsecSubmit() {
@@ -1333,7 +1338,6 @@ export function SignInModal({
     setPrimalErr(null);
     setGenErr(null);
     setPasteErr(null);
-    setPasteAuthUrl(null);
     setClipErr(null);
     setScanning(false);
     setNsecErr(null);
@@ -1858,7 +1862,12 @@ export function SignInModal({
                   <div className={`flex gap-2 ${canScan ? 'flex-wrap' : ''}`}>
                     <input
                       value={pasteValue}
-                      onChange={(e) => setPasteValue(e.target.value)}
+                      onChange={(e) => {
+                        // Another link is another account: an approval of the old one must not
+                        // sign in while the field shows the new one.
+                        leavePaste();
+                        setPasteValue(e.target.value);
+                      }}
                       placeholder="bunker://…"
                       aria-label="bunker:// URI"
                       autoCapitalize="off"
