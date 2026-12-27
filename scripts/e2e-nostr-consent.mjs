@@ -1516,7 +1516,7 @@ const PARTS = {
     await waitFor(SPARKROW, 10000); await wait(600); await click(SPARKROW);
     const SEEDBOX = `${DIALOG}?.querySelector('textarea[aria-label="Seed phrase"]')`;
     await waitFor(SEEDBOX, 8000);
-    t.ok('the form says that its backup is off', await js(`/Its backup is off in Nostr settings/.test(${DIALOG}.textContent)`));
+    t.ok('the form says that its backup is off', await js(`/Its backup is off in Settings, Nostr/.test(${DIALOG}.textContent)`));
     await js(`(() => { const el = ${SEEDBOX};
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ${JSON.stringify(pasted)});
       el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);

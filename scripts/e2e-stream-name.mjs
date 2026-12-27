@@ -469,7 +469,8 @@ section(15, 'Per track: Anonymous pressed after the song earned its sum hides it
 
 section(10, 'The control: both places, both states, at 390 px', async (t, L) => {
   await L.open({ ...SIGNED_IN, ...OLD.mine });
-  const measure = () => L.js(`(() => { const d = ${DIALOG}, c = ${CHOICE}; if (!c) return null; const de = document.documentElement;
+  const measure = () => L.js(`(() => { const c = ${CHOICE}; if (!c) return null; const de = document.documentElement;
+    const d = c.closest('[role="dialog"], main'); // the show's window, or the settings page
     return { page: de.scrollWidth - de.clientWidth, card: d.scrollWidth - d.clientWidth,
       small: [...c.querySelectorAll('button')].filter((b) => { const r = b.getBoundingClientRect(); return r.height < 44 || r.width < 44; }).map((b) => b.textContent) }; })()`);
   for (const [where, open] of [['the show\'s dialog', L.openShowDialog], ['Settings, Wallet and payments', L.openWallet]]) {
@@ -586,7 +587,7 @@ if (process.env.RECEIPTS === '1') section(13, 'A receipt is signed for a payment
   const receipts = async (doing) => { const mark = L.signed.length; const got = await doing(); return [...got, `${L.signed.slice(mark).filter((k) => k === 3369).length} receipt`]; };
   const notice = async () => {
     await L.openWallet();
-    const said = await L.js(`/Nothing is published while streamed payments are set to Anonymous/.test(${DIALOG}?.innerText.replace(/\\s+/g, ' ') ?? '')`);
+    const said = await L.js(`/Nothing is published while streamed payments are set to Anonymous/.test((${DIALOG} ?? document.querySelector('main'))?.innerText.replace(/\\s+/g, ' ') ?? '')`);
     await L.escape();
     return said;
   };
