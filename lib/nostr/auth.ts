@@ -145,12 +145,25 @@ export function clearAmberSigner() {
  * `onAuthUrl` fires when the bunker requires the user to open a URL to
  * approve the connection (e.g. nsec.app's first-time flow). Surface that
  * URL in the UI so the user can complete it.
+ *
+ * A LATE APPROVAL MUST NOT TAKE THE PAGE FROM WHOEVER HAS IT BY THEN. The signer has 90 s,
+ * and in that time the person can leave this sign-in (`left`) or sign in another way. The
+ * adapter was then stored and installed all the same: the page was signed in as the link's
+ * account with the other account's wallet and favorites still in it (review of #1101).
+ * Checked HERE, before `finalizeBunkerLogin`, because that one writes. `sessionNow` is the
+ * reopen's own guard (`restoreBunkerSigner`). Close, never logout: the person may try again.
  */
 export async function loginWithBunker(
   input: string,
   onAuthUrl?: (url: string) => void,
+  left?: AbortSignal,
 ): Promise<NostrIdentity> {
-  const adapter = await connectBunkerFromUri(input, onAuthUrl);
+  const startedIn = sessionNow();
+  const adapter = await connectBunkerFromUri(input, onAuthUrl, left);
+  if (left?.aborted || sessionNow() !== startedIn) {
+    closeBunkerAdapter(adapter);
+    throw new Error('Your sign-in changed while this link was waiting. Tap Connect to use the link.');
+  }
   return finalizeBunkerLogin(adapter);
 }
 

@@ -1277,6 +1277,16 @@ first rung asks again 2 s after a failure, and that second question is what reac
 through the first. `e2e:bunkerrestore` 5 approves after 60 s, and pins that a link nobody approves ends
 at 90; its part 6 lets the first question of a reopen get lost, and wants the session back before 45 s.
 
+**The person who left is not signed in by a late approval (review of #1101).** The attempt behind a
+pasted link used to go on after its window was closed, though the window says that closing cancels it.
+An approval then stored and installed the link's account over whoever had signed in by then, with that
+person's wallet and favorites still in the page. Now closing, Back and a new press of Connect end every
+attempt that waits (`leavePaste`, an `AbortSignal` down to `connectBunkerFromUri`, which closes the
+sockets and asks the signer nothing more), and `loginWithBunker` compares `sessionNow()` before it stores
+anything, as the reopen does. A return from the signer app is NOT leaving: it asks once more beside the
+question that waits, because the OS may have killed that one's socket, and either answer signs in, once.
+Only the newest attempt may show an error. `e2e:bunkerrestore` 7.
+
 **Two library sentences are translated where every surface reads an error:
 `getErrorMessage` (`lib/util.ts`, `plainSignerText`).** `Bunker <label> timed
 out after <n>ms` becomes *"your signer did not answer in time"* (never "nothing

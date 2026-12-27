@@ -39,7 +39,10 @@
 //   6. A SIGN-IN WITH A PASTED LINK gives its person 90 s to approve. It gave 30 from
 //      #378 on, so an approval after half a minute reached a page that had stopped
 //      listening.
-//   7. A REOPEN does not: its first question can be lost, and only asking again helps, so
+//   7. THE PERSON WHO LEFT IS NOT SIGNED IN by a late approval, and an account that signed in
+//      meanwhile keeps the page (review of #1101). Closing the window did not end the attempt.
+//      Coming back from the signer app asks once more, and the older question's end is silent.
+//   8. A REOPEN does not wait 90 s: its first question can be lost, and only asking again helps, so
 //      it gives up at 30 s and the ladder asks again.
 
 import { createRelay } from './local-relay.mjs';
@@ -327,6 +330,10 @@ async function pasteLink() {
   await send('Page.navigate', { url: `${APP}/robots.txt` });
   await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))}); return 1; })()`);
   await send('Page.navigate', { url: `${APP}/listen` });
+  await openSheet();
+  return connectLink();
+}
+async function openSheet() {
   const item = `[...document.querySelectorAll('[role="menu"] button, [role="menu"] a')].find((b) => /Sign in with Nostr/i.test(b.innerText))`;
   for (let i = 0; i < 40 && !(await js(`!!${item}`)); i += 1) {
     await js(`(document.querySelector('header button[aria-haspopup="menu"]')?.click(), 1)`);
@@ -334,6 +341,8 @@ async function pasteLink() {
   }
   await js(`(${item}.click(), 1)`);
   await page.until(`!!${inCard('/^Bunker URI/i')}`, 8000, 50);
+}
+async function connectLink() {
   await js(`(${inCard('/^Bunker URI/i')}.click(), 1)`);
   const box = `${CARD}?.querySelector('input[aria-label="bunker:// URI"]')`;
   await page.until(`!!${box}`, 5000, 50);
@@ -384,6 +393,56 @@ await page.skipUntil('!!window.nostr', 110_000, { rate: 10 });
 const back = Math.round((time() - reopened) / 1000);
 check(`the session is back before 45 s (${back} s)`, await js('!!window.nostr') && back < 45, true);
 check('...because the app asked a second time', seen.filter((m) => m === 'connect').length, 2);
+
+// ---- 7. an approval that comes after the person left --------------------------
+//
+// The attempt went on after its window was closed, and its approval then stored and installed the
+// link's account over whoever had signed in by then, with that person's wallet still connected.
+const approve = () => { for (const req of held.splice(0)) send46(replyFor(req), req.from); };
+const session = () => js(`(async () => [localStorage.getItem('bmb:npub'), localStorage.getItem('bmb:signer'), localStorage.getItem('bmb:bunker'), (await window.nostr?.getPublicKey?.()) ?? null, localStorage.getItem('bmb:nwc_id')])()`);
+const NOBODY = [null, null, null, null, null];
+answer = true; holdConnect = true;
+
+console.log('\n7. the window closed, another account signed in, and then the approval');
+const other = getPublicKey(generateSecretKey()); const otherNpub = nip19.npubEncode(other);
+const wallet = 'ab'.repeat(32);
+pressed = await pasteLink();
+await js(`(${inCard('/^(×|Close)$/i')}.click(), 1)`);
+check('the window is closed', await page.until(`!${CARD}`, 3000, 50), true);
+await js(`(window.nostr = { getPublicKey: async () => ${JSON.stringify(other)}, signEvent: async () => { throw new Error('User rejected the request'); } }, 1)`);
+await openSheet();
+await js(`(${inCard('/^Browser Extension/i')}.click(), 1)`);
+check('another account signs in', await page.until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(otherNpub)}`, 5000, 50), true);
+await js(`(localStorage.setItem('bmb:nwc_id', ${JSON.stringify(wallet)}), 1)`);
+await pause(Math.max(0, 60_000 - (time() - pressed)));
+check('the first question is still open at the signer', held.length, 1);
+approve();
+await pause(5000);
+check('the account, its signer and its wallet stay', await session(), [otherNpub, null, null, other, wallet]);
+
+console.log('\n   Back, and then the approval');
+await pasteLink();
+await js(`(${inCard('/Back$/')}.click(), 1)`);
+await pause(10_000);
+approve();
+await pause(5000);
+check('nobody is signed in', await session(), NOBODY);
+await js(`(${inCard('/^Bunker URI/i')}.click(), 1)`);
+check('...and the link can be connected again', await page.until(`${inCard('/^Connect$/i')}?.disabled === false`, 3000, 50), true);
+
+console.log('\n   back from the signer app while the first question waits');
+pressed = await pasteLink();
+await pause(Math.max(0, 60_000 - (time() - pressed)));
+await js(`(document.dispatchEvent(new Event('visibilitychange')), 1)`);
+for (let i = 0; i < 100 && held.length < 2; i += 1) await wait(50);
+check('the app asks once more', held.length, 2);
+await pause(Math.max(0, 95_000 - (time() - pressed)));
+check('the end of the first question says nothing: the second one waits', await waiting(), true);
+approve();
+await page.skipUntil(`localStorage.getItem('bmb:signer') === 'bunker'`, 10_000, { rate: 10 });
+await pause(3000);
+check('the approval signs in, once, and the window closes', [await signedInAs(), await js(`!${CARD}`), await js('window.nostr.getPublicKey()')], [npub, true, pk]);
+holdConnect = false;
 
 console.log(t.fails === 0 ? '\nAll bunker-restore checks passed.\n' : `\n${t.fails} FAILED\n`);
 await exit(t.fails === 0 ? 0 : 1);

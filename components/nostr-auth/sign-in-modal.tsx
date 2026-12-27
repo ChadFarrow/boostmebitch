@@ -603,6 +603,11 @@ export function SignInModal({
   const [pasteBusy, setPasteBusy] = useState(false);
   const [pasteErr, setPasteErr] = useState<string | null>(null);
   const [pasteAuthUrl, setPasteAuthUrl] = useState<string | null>(null);
+  // The pasted link's half of the rules above: only the newest attempt may report
+  // (`pasteAttempt`), and `pasteStop` ends every attempt that still waits, so that an approval
+  // that comes after the person left, or a second one, signs nobody in.
+  const pasteAttempt = useRef(0);
+  const pasteStop = useRef<AbortController | null>(null);
   // The camera of the bunker screen (<BunkerScanner>). A phone or a tablet only
   // (Chad, 2026-12-24: "Obviously that's not a desktop feature we need"), and
   // not the iOS app: iOS opens no camera for an app that states no reason for
@@ -1014,19 +1019,33 @@ export function SignInModal({
     }
   }
 
-  async function onPasteSubmit(link = pasteValue) {
+  /** `again`: back from the signer app. The OS may have killed the socket of the attempt that
+   *  waits, so ask once more BESIDE it; either one may bring the approval. A press starts over. */
+  async function onPasteSubmit(link = pasteValue, { again = false }: { again?: boolean } = {}) {
+    if (!again) leavePaste();
+    const stop = pasteStop.current ??= new AbortController();
+    const attempt = ++pasteAttempt.current;
+    const isCurrent = () => pasteAttempt.current === attempt;
     setPasteBusy(true);
     setPasteErr(null);
     setPasteAuthUrl(null);
     try {
-      const id = await loginWithBunker(link, (url) => setPasteAuthUrl(url));
+      const id = await loginWithBunker(link, (url) => { if (!stop.signal.aborted) setPasteAuthUrl(url); }, stop.signal);
+      if (stop.signal.aborted) return; // the attempt beside this one was first
+      leavePaste();
       onSuccess(id, 'bunker');
       onClose();
     } catch (e) {
+      if (!isCurrent() || stop.signal.aborted) return;
       setPasteErr(getErrorMessage(e, 'bunker connect failed'));
     } finally {
-      setPasteBusy(false);
+      if (isCurrent()) setPasteBusy(false);
     }
+  }
+
+  function leavePaste() {
+    pasteStop.current?.abort();
+    pasteStop.current = null;
   }
 
   async function onNsecSubmit() {
@@ -1172,7 +1191,7 @@ export function SignInModal({
     if (!pasteBusy && !pasteErr) return;
     if (typeof document === 'undefined') return;
     const onVisible = () => {
-      if (document.visibilityState === 'visible') onPasteSubmit();
+      if (document.visibilityState === 'visible') onPasteSubmit(pasteValue, { again: pasteBusy });
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
@@ -1272,6 +1291,7 @@ export function SignInModal({
       closedRef.current = true;
       liveAttempt.current?.abandon();
       liveAttempt.current = null;
+      pasteStop.current?.abort();
     };
   }, []);
 
@@ -1305,6 +1325,7 @@ export function SignInModal({
     genAttempt.current += 1;
     liveAttempt.current?.abandon();
     liveAttempt.current = null;
+    leavePaste();
     if (next === 'menu') clavePrepared.current = false;
     if (next !== 'qr') qrPrepared.current = false;
     if (next !== 'primal') primalPrepared.current = false;
@@ -1312,6 +1333,7 @@ export function SignInModal({
     setPrimalErr(null);
     setGenErr(null);
     setPasteErr(null);
+    setPasteAuthUrl(null);
     setClipErr(null);
     setScanning(false);
     setNsecErr(null);
@@ -1332,6 +1354,7 @@ export function SignInModal({
     // minutes later — against the per-host socket limit the next attempt needs.
     liveAttempt.current?.abandon();
     liveAttempt.current = null;
+    leavePaste();
     // A prepare still waiting for the stored pairing's key must not open a
     // listener after this (`nostrConnectReady`).
     closedRef.current = true;

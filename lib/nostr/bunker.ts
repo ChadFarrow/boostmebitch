@@ -361,6 +361,7 @@ export const BUNKER_CALL_TIMEOUT_MS = 30_000;
 // never approves, the relay drops, or iOS suspended Safari's WebSocket
 // while the user was in the signer app. 90s gives a comfortable margin
 // for the round-trip + manual approval.
+// `BUNKER_APPROVAL_BUDGET_MS` caps the same wait: raise both or neither.
 const BUNKER_CONNECT_TIMEOUT_MS = 90_000;
 
 // Short timeout for the automatic one-shot retry after a "subscription
@@ -979,8 +980,8 @@ async function runBunkerCall<T>(
     );
   };
   for (;;) {
-    // Never longer than the old bound in one go, so a genuinely dead link is
-    // still noticed on the same schedule it always was.
+    // Never longer than `silenceMs` in one go. A session call sets none, so a genuinely
+    // dead link is still noticed on the schedule it always was (30 s).
     const slice = Math.max(1, Math.min(silenceMs, stop - Date.now()));
     try {
       const v = await withTimeout(inFlight, slice, label);
@@ -1478,10 +1479,15 @@ function sanitizeBunkerUri(input: string): string {
  *
  * `onAuthUrl` fires if the bunker requires the user to open an approval
  * URL during connect (Primal, nsec.app, Clave first-time flows).
+ *
+ * `left` is aborted when the person leaves this sign-in (closes the window, goes Back,
+ * starts over). The attempt then ends at once and takes its sockets with it, and the
+ * signer is asked nothing more.
  */
 export async function connectBunkerFromUri(
   uri: string,
   onAuthUrl?: (url: string) => void,
+  left?: AbortSignal,
 ): Promise<BunkerAdapter> {
   const cleaned = sanitizeBunkerUri(uri);
   if (!cleaned) {
@@ -1510,6 +1516,16 @@ export async function connectBunkerFromUri(
   dropPairingWarmup();
   const startedAt = Date.now();
   let up = 0;
+  const LEFT = 'This sign-in was left.';
+  const gone = new Promise<never>((_, reject) => {
+    left?.addEventListener('abort', () => reject(new Error(LEFT)), { once: true });
+  });
+  gone.catch(() => { /* read in `ask`, if a call is on its way */ });
+  // Asked before each call too: `withApprovalWait` issues again after a pause.
+  const ask = <T>(call: () => Promise<T>) => () => {
+    if (left?.aborted) throw new Error(LEFT);
+    return Promise.race([call(), gone]);
+  };
 
   // Try to connect. If the relay subscription closes immediately (iOS
   // suspended the WebSocket while the user switched to Primal), wait 1s
@@ -1525,6 +1541,7 @@ export async function connectBunkerFromUri(
   // the life of the tab until the relay refused the connection the reconnect
   // needed, which presents as the reconnect simply not working.
   async function attempt(timeoutMs: number): Promise<{ inner: BunkerSigner; pubkey: string; pool: SimplePool }> {
+    if (left?.aborted) throw new Error(LEFT);
     const pool = newPool();
     const s = BunkerSigner.fromBunker(sk, bp, { onauth: safeAuthUrl(onAuthUrl), pool });
     try {
@@ -1537,8 +1554,8 @@ export async function connectBunkerFromUri(
       // reaches the call the wait protects. `isApprovalPending` fails closed on
       // anything that is not a bare string off the wire, so a timeout or a dead
       // transport still propagates on the first answer.
-      await withApprovalWait(() => s.connect(), 'connect', { handshake: true, silenceMs: timeoutMs });
-      const pk = await withApprovalWait(() => s.getPublicKey(), 'get_public_key', { handshake: true });
+      await withApprovalWait(ask(() => s.connect()), 'connect', { handshake: true, silenceMs: timeoutMs });
+      const pk = await withApprovalWait(ask(() => s.getPublicKey()), 'get_public_key', { handshake: true });
       up = relaysUp(pool);
       return { inner: s, pubkey: pk, pool };
     } catch (e) {
@@ -1559,6 +1576,7 @@ export async function connectBunkerFromUri(
       return attempt(BUNKER_RECONNECT_TIMEOUT_MS);
     });
   } catch (e) {
+    if (left?.aborted) throw e; // the person's choice, not a failure for the log
     logPair('link', e, bp.relays.length, up, startedAt);
     // No relay took the request: say WHICH (#1042). The error itself has no
     // message in WebKit, and the sheet showed "bunker connect failed".
