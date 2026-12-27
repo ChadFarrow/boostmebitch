@@ -70,6 +70,8 @@ interface Account {
   slow?: true;
   /** A website that signs what a visitor typed. It takes a bot's card only by `saysNoMore`. */
   site?: true;
+  /** The person whose own node the bot runs on. It posts only what that node SENT: `nodeSays`. */
+  owner?: string;
 }
 
 /**
@@ -102,7 +104,7 @@ export const ACCOUNTS: ReadonlyMap<string, Account> = new Map<string, Account>([
   // V4V_music_app, of v4vmusic.com.
   ['f051ceb67c01d65e6d6168f9bb4d76222c4450e85757c93931ad2bc316cbc1cb', { read: v4vMusicBoost }],
   // chadf_boostbot: the boosts that ChadF sends, from his own node.
-  ['f3bd42a91af5f3f1c40ca45ad2269464ab79996b32da78e8ed2ab91111b08e65', { read: cardBoost }],
+  ['f3bd42a91af5f3f1c40ca45ad2269464ab79996b32da78e8ed2ab91111b08e65', { read: cardBoost, owner: 'f7922a0adb3fa4dda5eecaa62f6f7ee6159f7f55e08036686c68e08382c34788' }],
 ]);
 const RANK = new Map([...ACCOUNTS.keys()].map((key, i) => [key, i]));
 const rankOf = (note: EchoNote): number => RANK.get(note.pubkey) ?? RANK.size;
@@ -600,6 +602,7 @@ function sameBoost(bot: EchoNote, said: AnnouncedBoost, other: EchoNote, theirs:
  * that would break that joins nothing. And a note with words or a name but no key goes under a listener's
  * own note only by its own match with it, never by way of another account's: the `sender` a
  * bot writes is what the payer's app sent, so anybody can put their key there for 1 sat.
+ * The one exception is the bot on the listener's own node (`nodeSays`).
  *
  * Somebody who boosts one track twice in ten minutes from an app that posts no note for the second gets
  * two announcements and one note; hiding both would lose a payment from the feed. Two
@@ -613,6 +616,8 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
   for (const note of notes) {
     // Such a note names no boost, and each guid is compared with each of the other note.
     if ((note.rawEvent?.tags ?? []).filter((t) => t[0] === 'i').length > GUIDS_MAX) continue;
+    // Hopp writes the sats of each boost in the text, so its note without them is a free comment.
+    if (note.amountMsat === null && tagOf(note, 'client') === 'Hopp') continue;
     const a = { note, said: announcedBoost(note), sender: echoSender(note) };
     if (a.said || a.sender) echoes.push(a);
     else own.push(a);
@@ -645,7 +650,8 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
     if (a.payer && b.payer && a.payer !== b.payer) continue;
     const members = [...b.by.values()];
     // `mine` is a direct match, and those are all done before the first of the others.
-    if (!mine && (a.by.has('') ? members : b.by.has('') ? [...a.by.values()] : []).some(unproved)) continue;
+    const [own, others] = a.by.has('') ? [a, members] : b.by.has('') ? [b, [...a.by.values()]] : [a, []];
+    if (!mine && others.some((x) => unproved(x) && ![...own.by.values()].some((node) => nodeSays(node, x)))) continue;
     if ([...a.by].some(([author, x]) => b.by.has(author) || members.some((y) => contradict(x, y)))) continue;
     b.payer ??= a.payer;
     for (const [author, x] of a.by) { b.by.set(author, x); boosts.set(x.note.id, b); }
@@ -657,6 +663,24 @@ export function boostEchoes(notes: readonly EchoNote[]): Map<string, string> {
     for (const x of by.values()) if (x !== card) kept.set(x.note.id, card.note.id);
   }
   return kept;
+}
+
+/**
+ * Does `node`, a note of the bot on the payer's own node, tell of the boost that `x` announces?
+ *
+ * Some apps put a name and no key into the boost (Hopp), so the bot of the show can name
+ * nobody. The bot at the other end can: it posts what its owner's node PAID, and nobody else can
+ * get a note from it. So it proves what a `sender` in another bot's note does not. It proves it
+ * for its owner alone, and only the same boost: every fact of `sameBoost`, the exact sats and the
+ * same name of a person. Somebody else who sends the same words and sats has another name.
+ *
+ * Not for a website's note: that one may be a second boost, sent without an account.
+ */
+function nodeSays(node: Announcement, x: Announcement): boolean {
+  const owner = ACCOUNTS.get(node.note.pubkey)?.owner;
+  if (!owner || node.sender !== owner || !node.said || !x.said || ACCOUNTS.get(x.note.pubkey)?.site) return false;
+  return personOf(node.said) !== null && personOf(node.said) === personOf(x.said)
+    && x.said.sats.some((n) => node.said!.sats.includes(n)) && !!sameBoost(node.note, node.said, x.note, x.said);
 }
 
 /**
