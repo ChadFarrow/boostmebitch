@@ -6,8 +6,8 @@
 
 ## Checks
 
-<!-- This repo has no test runner; `npm run check:*` IS the test suite and a
-     failure is a stop. Name the ones you ran, or "all ten".
+<!-- `npm run check` (every `check:*`) and `npm run e2e` (the browser tests,
+     docs/testing.md): a failure is a stop. Name what you ran.
 
      typecheck / lint / build:
      Stop the dev server before `npm run build` — it rewrites .next and the

@@ -751,7 +751,7 @@ export function BoostModal(props: Props) {
     if (self) {
       const check = await (sent.signerCheck ??= checkSignerLink());
       if (check.kind !== 'ok') {
-        setPubState({ kind: 'error', message: signerCheckMessage(check), retry });
+        setPubState({ kind: 'error', message: signerCheckMessage(check), retry: check.kind === 'ended' ? undefined : retry });
         return false;
       }
     }
@@ -1067,7 +1067,8 @@ export function BoostModal(props: Props) {
       celebrated: false,
       // Started NOW, before the first leg, so a dead link's 10 s probe and its
       // reconnect run while the sats move rather than after them. No payment
-      // rail touches the signer, so nothing it does can reach a leg.
+      // rail touches the signer. One answer reaches the wallet: a session proven
+      // dead ends here, and its wallet goes with it (`checkSignerLink`).
       signerCheck: maySignAsSelf ? checkSignerLink() : null,
       siteNote: {},
       draft: { key: draftKey, npub: draftNpub, value: { msg, mentions, gifPick } },
