@@ -172,6 +172,26 @@ eq('an agreement on a setting that is not there goes', readRecord(JSON.stringify
 eq('a change during a send still waits', sentRecord(changed(rec, 'zap', 700, NOW + 5), rec.doc, rec.copy, NOW).wait, ['zap']);
 eq('...and the others do not', sentRecord(rec, rec.doc, rec.copy, NOW).wait, []);
 
+console.log('\n7b. What a "Don\'t post" boost writes by itself stays on the device');
+{
+  const mine = { ...freshRecord(), joined: true, doc: { rail: ['nwc', NOW - 900], theme: ['dark', NOW - 900] } };
+  const kept = changed(mine, 'rail', 'spark', NOW, true);
+  eq('the wallet is the new one here, and nothing waits to go out', [kept.doc.rail, kept.wait], [['spark', NOW], []]);
+  eq('...after a reload too', readRecord(JSON.stringify(kept)), kept);
+  const theirs = { rail: ['nwc', NOW - 900], theme: ['light', NOW - 5] };
+  const met = join(kept.doc, theirs, kept.wait, NOW, kept.held);
+  eq('another device changes something else: its value comes in, and this device still sends nothing', [met.doc, met.wait], [{ rail: ['spark', NOW], theme: ['light', NOW - 5] }, []]);
+  eq('...where the same change with no hold goes out', join(kept.doc, theirs, [], NOW).wait, ['rail']);
+  eq('another device changes the wallet later: that one wins', join(kept.doc, { rail: ['webln', NOW + 5] }, [], NOW + 9, kept.held).doc.rail, ['webln', NOW + 5]);
+  const next = changed(kept, 'theme', 'light', NOW + 5);
+  eq('a change that a person makes goes out alone', next.wait, ['theme']);
+  const sent = sentRecord(next, next.doc, { id: 'x', created_at: 1 }, NOW + 9);
+  eq('...with the wallet in the same note, and then nothing is held', [sent.wait, sent.held ?? []], [[], []]);
+  const again = changed(kept, 'rail', 'spark', NOW + 5);
+  eq('a boost that posts pays from that wallet: now it goes out as ever', [again.wait, again.held ?? []], [['rail'], []]);
+  eq('a change that waited before still waits', changed(changed(mine, 'rail', 'webln', NOW - 9), 'rail', 'spark', NOW, true).wait, ['rail']);
+}
+
 console.log('\n8. By source');
 const run = src('lib/nostr/site-settings-run.ts'); const noteFile = src('lib/nostr/site-settings-note.ts');
 const backup = src('lib/nostr/settings-backup.ts'); const beta = src('lib/beta.ts');

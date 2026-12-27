@@ -176,16 +176,17 @@ function wins(a: Entry, b: Entry, now: number): boolean {
  * This device's settings and the note's. `wait`: the names changed here that the note does not
  * have, before and after. Another device's send can have gone over ours, so a setting that is
  * later here than in the note waits again. But one from a clock that runs ahead is replaced only
- * by a real change (`wait`), or two devices would answer each other for ever.
+ * by a real change (`wait`), or two devices would answer each other for ever. `held`: the names
+ * that start no send (`SiteRecord.held`).
  */
-export function join(mine: Doc, note: Doc, wait: readonly string[], now: number): { doc: Doc; wait: string[] } {
+export function join(mine: Doc, note: Doc, wait: readonly string[], now: number, held: readonly string[] = []): { doc: Doc; wait: string[] } {
   const all = empty(); const next: string[] = [];
   for (const name of new Set([...Object.keys(mine), ...Object.keys(note)])) {
     const m = mine[name]; const t = note[name];
     if (!m || (t && !wins(m, t, now))) { all[name] = t; continue; }
     all[name] = m;
     // The same value with another time is no news, and not worth two requests to the signer.
-    if (!t || (!same(m[0], t[0]) && (!ahead(t, now) || wait.includes(name)))) next.push(name);
+    if (!held.includes(name) && (!t || (!same(m[0], t[0]) && (!ahead(t, now) || wait.includes(name))))) next.push(name);
   }
   const doc = cap(all);
   return { doc, wait: next.filter((name) => doc[name]) };
@@ -253,6 +254,9 @@ export interface SiteRecord {
   doc: Doc;
   /** The names changed here that the note does not have. */
   wait: string[];
+  /** The names that a boost with "Don't post" changed here (`boostWrites`): they start no send,
+   *  and go out in the note of the next change that a person makes. */
+  held?: string[];
   /** The newest event this device sent or opened. */
   copy: { id: string; created_at: number } | null;
   /** When it last agreed with the note, unix ms. */
@@ -272,6 +276,7 @@ export function readRecord(raw: string | null): SiteRecord {
     return {
       joined: v.joined === true, ...(v.foreign === true ? { foreign: true } : {}), doc,
       wait: Array.isArray(v.wait) ? [...new Set(v.wait)].filter((n) => typeof n === 'string' && !!doc[n]) : [],
+      ...(Array.isArray(v.held) ? { held: [...new Set(v.held)].filter((n) => typeof n === 'string' && !!doc[n]) } : {}),
       copy: typeof c?.id === 'string' && typeof c.created_at === 'number' ? { id: c.id, created_at: c.created_at } : null,
       synced: typeof v.synced === 'number' ? v.synced : 0,
       settled: Array.isArray(v.settled) ? [...new Set(v.settled)].filter((n) => typeof n === 'string' && !!doc[n]) : [],
@@ -279,17 +284,21 @@ export function readRecord(raw: string | null): SiteRecord {
   } catch { return freshRecord(); }
 }
 
-/** A person changed `name` here. A repeat of the same value is no change. */
-export function changed(r: SiteRecord, name: string, v: Value, now: number): SiteRecord {
+/** A person changed `name` here. A repeat of the same value is no change. `stays`: see `held`;
+ *  a name that waits already goes on waiting. */
+export function changed(r: SiteRecord, name: string, v: Value, now: number, stays = false): SiteRecord {
   const was = r.doc[name];
   const doc = empty();
   Object.assign(doc, r.doc);
   doc[name] = [v, changeAt(now, was)];
   const kept = cap(doc);
-  return { ...r, doc: kept, wait: [...new Set([...r.wait, name])].filter((n) => kept[n]) };
+  const held = (r.held ?? []).filter((n) => n !== name && kept[n]);
+  if (stays && !r.wait.includes(name)) return { ...r, doc: kept, wait: r.wait.filter((n) => kept[n]), held: [...held, name] };
+  return { ...r, doc: kept, wait: [...new Set([...r.wait, name])].filter((n) => kept[n]), ...(r.held ? { held } : {}) };
 }
 
 /** After `sent` reached a relay: what changed meanwhile still waits. */
 export function sentRecord(r: SiteRecord, sent: Doc, copy: { id: string; created_at: number }, now: number): SiteRecord {
-  return { ...r, copy, synced: now, wait: r.wait.filter((n) => !same(r.doc[n], sent[n])) };
+  const left = (names: string[]) => names.filter((n) => !same(r.doc[n], sent[n]));
+  return { ...r, copy, synced: now, wait: left(r.wait), ...(r.held ? { held: left(r.held) } : {}) };
 }

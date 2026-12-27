@@ -241,7 +241,7 @@ function apply(npub: string): void {
 // --- a change on this device -----------------------------------------------------------------
 const schedule = createScheduledPublish('site settings');
 
-function onWrite(key: string): void {
+function onWrite(key: string, stays: boolean): void {
   const npub = storage.npub.get();
   const name = npub && storage.settingOf(key, npub);
   if (!npub || !name) return;
@@ -249,24 +249,25 @@ function onWrite(key: string): void {
   if (last?.npub !== npub) return;
   const before = last.values.get(name) ?? null;
   // The same value is no change, unless a later one from another device waits for the engine:
-  // then this press is the newest word.
+  // then this press is the newest word. Nor is it none when it stayed here and may go out now.
   const r = storage.siteSettings.get(npub);
   const waiting = r.joined && name in WAITS ? valueOf(r.doc, name, find) : undefined;
-  if (same(v, before) && (waiting === undefined || same(waiting, v))) return;
+  const free = !stays && !!r.held?.includes(name);
+  if (same(v, before) && !free && (waiting === undefined || same(waiting, v))) return;
   last.values.set(name, v);
-  record(npub, name, v);
+  record(npub, name, v, stays);
 }
 
-/** Keep a change of `name`, and send it soon. */
-function record(npub: string, name: string, v: Value): void {
+/** Keep a change of `name`, and send it soon, unless it `stays` (`boostWrites`). */
+function record(npub: string, name: string, v: Value, stays = false): void {
   const f = find(name);
   const r = storage.siteSettings.get(npub);
   // Before the first meeting everything here counts as it stands. What another account left on
   // this device does not, so there the changes are kept one by one.
   if (!f?.ok(v) || (!r.joined && !r.foreign)) return;
-  storage.siteSettings.set(npub, settle(changed(r, name, v, Date.now()), [name]));
+  storage.siteSettings.set(npub, settle(changed(r, name, v, Date.now(), stays), [name]));
   if (amounts) askAmounts(npub, openAmounts(npub));
-  soon(npub);
+  if (!stays) soon(npub);
 }
 
 function soon(npub: string, ms = SEND_AFTER_MS): void {
@@ -357,7 +358,7 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
     // comes on, and not by itself because another device looked.
     r = { ...r, copy, wait: refill === npub ? Object.keys(r.doc) : r.wait };
   } else if (note) {
-    r = { ...r, copy, synced: now, ...join(r.doc, note, r.wait, now) };
+    r = { ...r, copy, synced: now, ...join(r.doc, note, r.wait, now, r.held) };
   } else if (targets) {
     r = { ...r, synced: r.wait.length ? r.synced : now };
   }

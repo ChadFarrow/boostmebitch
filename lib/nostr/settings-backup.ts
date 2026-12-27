@@ -20,7 +20,7 @@ import { supersedes } from './read-trust';
 import { backupReadRelays, resolvePublishRelays } from './relays';
 import { requireNip44, getNip44, decryptWithTimeout, unattendedDecryptOk, type DecryptPurpose } from './signer';
 import { createScheduledPublish } from './debounced-publish';
-import { storage, type RailPref, type SyncedSettingsField } from '../storage';
+import { boostWrites, storage, type RailPref, type SyncedSettingsField } from '../storage';
 import { SETTINGS_SITE } from '../beta';
 import type { FavoritesPrivacy } from './favorites-list';
 import type { NostrIdentity } from './auth';
@@ -364,23 +364,28 @@ const scheduleSettings = createScheduledPublish('settings');
  * A synced setting changed on this device: it waits on disk FIRST, then a run reads the copy
  * and sends it. So a signer that says no, a relay that refuses, a closed page, the switch or
  * a sign-out loses nothing: the next change sends it, and so does the next load where the
- * signer may be asked by itself. `previous`: this device's value before.
+ * signer may be asked by itself. `previous`: this device's value before. `stays`: kept, and
+ * nothing starts (`boostWrites`).
  */
-function settingChanged(npub: string, identity: NostrIdentity | null, field: SyncedSettingsField, previous: string | null): void {
+function settingChanged(npub: string, identity: NostrIdentity | null, field: SyncedSettingsField, previous: string | null, stays = false): void {
   const last = storage.settingsCopy.get(npub);
-  storage.settingsWaiting.add(npub, field, last ? last[field] ?? null : previous);
-  if (identity?.npub === npub && syncOn(npub)) scheduleSettings(() => hydrateSettings(identity, 'change'));
+  storage.settingsWaiting.add(npub, field, last ? last[field] ?? null : previous, stays);
+  if (!stays && identity?.npub === npub && syncOn(npub)) scheduleSettings(() => hydrateSettings(identity, 'change'));
 }
 
 /**
  * Record the rail the user just paid with as their preference: always locally, and, when
- * signed in, debounced to Nostr so it follows their npub across devices.
+ * signed in, debounced to Nostr so it follows their npub across devices. `stays`: paid by a
+ * boost with "Don't post", which sends nothing to Nostr, so not this either (`boostWrites`).
  */
-export function recordLastRail(rail: RailPref, identity: NostrIdentity | null): void {
+export function recordLastRail(rail: RailPref, identity: NostrIdentity | null, stays = false): void {
   const previous = storage.railPref.get();
-  storage.railPref.set(rail);
+  boostWrites(stays, () => storage.railPref.set(rail));
   // On a site with a note of its own, that write is what its runner hears of.
-  if (previous !== rail && identity && !SETTINGS_SITE) settingChanged(identity.npub, identity, 'railPref', previous);
+  if (!identity || SETTINGS_SITE) return;
+  // The same wallet again is no change, unless it stayed here until now and may go out.
+  const kept = !stays && storage.settingsWaiting.get(identity.npub).railPref?.stays;
+  if (previous !== rail || kept) settingChanged(identity.npub, identity, 'railPref', previous, stays);
 }
 
 /**
