@@ -213,8 +213,13 @@ const badge = () => js(BOTH);
 const tabName = () => js(`['/music', '/podcasts'].map((h) => { const a = document.querySelector('nav[aria-label="Main"] a[href="' + h + '"]').cloneNode(true);
   a.querySelectorAll('[aria-hidden]').forEach((n) => n.remove());
   return a.textContent.replace(/\\s+/g, ' ').trim(); }).join(' | ')`);
-const staleEpisodes = () => js(`(() => { const r = JSON.parse(localStorage.getItem('bmb:newmarks:guest'));
-  r.checkedAt = 0; localStorage.setItem('bmb:newmarks:guest', JSON.stringify(r)); return true; })()`);
+const MARKS = `JSON.parse(localStorage.getItem('bmb:newmarks:guest') ?? '{}')`;
+/** Make the next pass due. A pass that has only ASKED writes its `checkedAt` when its answer lands, and
+ *  then nothing is due again: wait for that write first. */
+const staleEpisodes = async () => {
+  await until(`${MARKS}.checkedAt > 0`, 5000);
+  return js(`(() => { const r = ${MARKS}; r.checkedAt = 0; localStorage.setItem('bmb:newmarks:guest', JSON.stringify(r)); return true; })()`);
+};
 const sinceCount = () => asked.since.length;
 const waitForSince = async (n, ms) => {
   const end = Date.now() + ms;
