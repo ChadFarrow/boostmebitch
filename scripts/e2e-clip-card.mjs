@@ -102,9 +102,9 @@ const shot = async (id, file) => {
 
 await send('Page.navigate', { url: `${APP}/?podcast=${FEED}&episode=${encodeURIComponent(EP.guid)}` });
 const TAB = `[...document.querySelectorAll('[role=tab]')].find((b) => /^(boosts|comments)/i.test(b.textContent.trim()))`;
-t.ok('the invented episode opens', await until(TAB, 30000));
+t.ok('the invented episode opens', await until(`!!${TAB}`, 30000));
 await js(`(${TAB}.click(), 1)`);
-t.ok('its notes are there', await page.skipUntil(note(OURS[0]), 30000));
+t.ok('its notes are there', await page.skipUntil(`!!${note(OURS[0])}`, 30000));
 await page.skip(12_000); // the read ends, and the quoted events are in
 await wait(400);
 const shown = await js(`[...document.querySelectorAll('[data-note-id]')].map((e) => e.dataset.noteId)`);
@@ -156,12 +156,12 @@ if (OFF) {
   const next = TALK_B.items[0];
   await send('Page.navigate', { url: `${APP}/?podcast=${TALK_B.guid}&episode=${encodeURIComponent(next.guid)}` });
   const add = `[...document.querySelectorAll('button[aria-label$=" to the queue"]')][0]`;
-  t.ok('an episode of another show goes in Up Next', await until(add, 30000) && await js(`(${add}.click(), 1)`) === 1
-    && await until(`document.querySelector('button[aria-label$=" from the queue"]')`, 5000));
+  t.ok('an episode of another show goes in Up Next', await until(`!!${add}`, 30000) && await js(`(${add}.click(), 1)`) === 1
+    && await until(`!!document.querySelector('button[aria-label$=" from the queue"]')`, 5000));
   await send('Page.navigate', { url: `${APP}/?podcast=${FEED}&episode=${encodeURIComponent(EP.guid)}` });
-  await until(TAB, 30000);
+  await until(`!!${TAB}`, 30000);
   await js(`(${TAB}.click(), 1)`);
-  await page.skipUntil(card(PAST_END), 30000);
+  await page.skipUntil(`!!${card(PAST_END)}`, 30000);
   await play(PAST_END);
   t.ok('a range past the end plays its start', await until(`(() => { const a = document.querySelector('audio'); return a && !a.paused && a.currentTime >= 1189.5; })()`, 20000), JSON.stringify(await audio()));
   const src = (await audio()).src;

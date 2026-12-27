@@ -92,7 +92,7 @@ export function ClipSheet({
   // name, no profile and no owner key to others (publicClip); the owner can switch it back on
   // My clips. A guest has no switch: leaving the name empty already shows none.
   const [hideName, setHideName] = useState(false);
-  // "Post under the episode on Nostr" (Chad, 2026-12-20 and 2026-12-27): off at first; once
+  // "Post to Nostr" (Chad, 2026-12-20 and 2026-12-27): off at first; once
   // checked it stays checked for every next clip of this account until it is unchecked. The
   // switch "Clips" on "Nostr settings" is the same value (`useNostrSend`, lib/nostr-send.ts).
   const npub = identity?.npub ?? null;
@@ -325,13 +325,15 @@ export function ClipSheet({
                           aria-describedby="clip-to-nostr-hint"
                           data-clip-to-nostr
                         />
-                        Post under the episode on Nostr
+                        Post to Nostr
                       </label>
                     )}
                   </div>
-                  {CLIP_EVENTS_ON && npub && (toNostr || hideName || toNostrVisitOnly) && (
+                  {/* Shown while the box is off too: it says what a yes is for. Two lines at 375 px,
+                      where the whole form must fit with no scroll (`e2e:clipnostr` 8). */}
+                  {CLIP_EVENTS_ON && npub && (
                     <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
-                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : toNostr ? 'Your followers see it, with your Nostr name. Copies can stay after a delete.' : null}
+                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : 'Under the episode, with your Nostr name. Followers see it. Copies can stay forever.'}
                       {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
                     </p>
                   )}

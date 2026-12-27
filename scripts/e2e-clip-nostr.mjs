@@ -38,7 +38,7 @@
 //      still on Nostr", also after a reload, and REMOVE FROM NOSTR there finishes it.
 //   7. No relay takes it: "Not sent", a line per relay, and the press is there again. Relays that
 //      refuse the saved clip and take the note: said in words, and SEND AGAIN sends only the clip.
-//   8. The clip sheet's "Post under the episode on Nostr": off at first, and then the clip is saved and not
+//   8. The clip sheet's "Post to Nostr": off at first, and then the clip is saved and not
 //      sent; once checked it stays checked after a reload, until unchecked; off and
 //      disabled with "Hide my name". A guest has no checkbox and no Nostr line.
 import { checker, exit, launchChrome, requireApp, wait, MINI_BAR } from './cdp.mjs';
@@ -299,15 +299,14 @@ await press(`${row(C8)}.querySelector('[data-clip-nostr-send]')`);
 t.ok('a send then saves the clip and posts no note, and says why', await waitFor(`/not posted under the episode\\. A relay did not answer/.test(${row(C8)}?.innerText ?? '')`, 40000), await lineOf(C8));
 t.equal('...one signature, no note', [clipKinds(), notes(C8).length], [[KIND], 0]);
 silent = false;
-await press(`document.querySelector('[data-clip-nostr-check]')`);
+t.ok('Check again', await press(`document.querySelector('[data-clip-nostr-check]')`));
 t.ok('...when every relay answers: "not posted under the episode", with POST IT', await noteIs(C8, 'none', 30000) && await stateIs(C8, 'saved') && /Saved on Nostr, not posted under the episode/.test(await lineOf(C8)), await lineOf(C8));
 await page.js(`${row(C8)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-not-posted');
 signed.length = 0;
 await press(`${row(C8)}.querySelector('[data-clip-nostr-post]')`);
 t.ok('POST IT posts the note only', await noteIs(C8, 'there', 30000) && JSON.stringify(clipKinds()) === '[1]' && notes(C8).length === 1, await lineOf(C8));
-t.ok('Check again', await press(`document.querySelector('[data-clip-nostr-check]')`));
-t.ok('...reads it', await stateIs(C2, 'none') && await stateIs(C1, 'saved'));
+t.ok('...and the other clips read as they are', await stateIs(C2, 'none') && await stateIs(C1, 'saved'));
 
 console.log('--- 4b. one of the two ---');
 const C9 = await makeClip('E2E nine');
@@ -450,7 +449,8 @@ const saveSheet = async (title) => {
 };
 await signIn();
 t.ok('the sheet opens', await openSheet());
-t.ok('"Post under the episode on Nostr" is there and off', await page.js(`!!${box} && ${box}.checked === false && /Post under the episode on Nostr/.test(${box}.closest('label').innerText)`));
+t.ok('"Post to Nostr" is there and off, and says what a yes is for', await page.js(`!!${box} && ${box}.checked === false && /Post to Nostr/.test(${box}.closest('label').innerText)
+  && /Under the episode, with your Nostr name\\. Followers see it/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
 await shotBoth('sheet-checkbox-off');
 signed.length = 0;
 const S1 = await saveSheet('E2E sheet off');
@@ -463,7 +463,7 @@ await shotBoth('sheet-saved-not-sent');
 await openSheet();
 t.equal('the next sheet is still off', await page.js(`${box}.checked`), false);
 await page.js(`${box}.click(), 1`);
-t.ok('checked, it says what that means', await waitFor(`/followers see it, with your Nostr name/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
+t.ok('it can be checked', await waitFor(`${box}.checked === true`));
 await shotBoth('sheet-checkbox-on');
 // This is the tallest form there is. The smallest iPhone in Safari with its bars shows it whole.
 await page.send('Emulation.setDeviceMetricsOverride', { ...PHONE, width: 375, height: 550 });
