@@ -368,7 +368,7 @@ if (want(11)) {
   t.ok('A signs in again', await until2(async () => (await signedIn()) === A.npub));
   await pause(4000);
   t.equal('the unmute is kept here, and nothing went out', [await mutedOnScreen(), published.length], [[nip19.npubEncode(W)], 0]);
-  await press([settings, `() => ${SWITCH}`]);
+  await press([settingsStep('nostr'), `() => ${SWITCH}`]);
   t.ok('on again: it is published', await until2(async () => lists(10000, A).length === 1, 15000));
   t.equal('...without the unmuted account', lists(10000, A)[0]?.tags.filter((x) => x[0] === 'p').map((x) => x[1]), [W]);
 }

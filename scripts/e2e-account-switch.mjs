@@ -510,7 +510,7 @@ if (runs('3')) {
   t.ok('A\'s mute is on screen', await until2(async () => (await mutedOnScreen()).length === 1, 20000));
   await pause(1500);
   active = B; // no sign-out in the app
-  await press([`() => ${MENU}.querySelector('li button')`]);
+  await press([`() => document.querySelector('[data-muted-list] li button')`]);
   t.ok('the signer was asked', await until2(async () => signedBy.some((s) => s.kind === 10000), 15000));
   await pause(3000);
   t.equal('nothing was published with B\'s key', published.filter((e) => e.pubkey === B.pk).length, 0);
@@ -576,7 +576,7 @@ if (runs('3b')) {
   t.ok('A\'s mute is on screen', await until2(async () => (await mutedOnScreen()).length === 1, 25000));
   await pause(1500);
   bunker.keys.sk = B.sk;
-  await press([`() => ${MENU}.querySelector('li button')`]);
+  await press([`() => document.querySelector('[data-muted-list] li button')`]);
   t.ok('the signer was asked', await until2(async () => lists().length > 0, 15000));
   await pause(3000);
   t.equal('nothing was published with B\'s key', published.filter((e) => e.pubkey === B.pk).length, 0);

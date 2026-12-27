@@ -92,7 +92,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, SEEN_WHATS_NEW, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
-import { favModeButton } from './settings-nav.mjs';
+import { favModeButton, leaveSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:3000');
 const ONLY = (process.argv.find((a) => a.startsWith('--only=')) ?? '').slice(7).split(',').filter(Boolean);
@@ -1177,11 +1177,12 @@ if (runs(16)) {
   let before = published.length;
   await look(4);
   await js(`${B('/^move$/')}.click()`);
-  check('"move": the window names the one it did not count',
-    await until(`[...document.querySelectorAll('[role="dialog"] [role="alert"]')].some((e) => /also holds a private favorite that is not in this\\s+list/.test(e.textContent))`, 15000), true);
+  check('"move": the page names the one it did not count',
+    await until(`[...document.querySelectorAll('[data-fav-settings] [role="alert"]')].some((e) => /also holds a private favorite that is not in this\\s+list/.test(e.textContent))`, 15000), true);
   await pause(3000);
   check('...nothing went out', published.length, before);
-  check('...the notice still asks about one', /\b1 private favorite\b/.test((await notice()) ?? ''), true);
+  await leaveSettings(js); // the notice is on the favorites page
+  check('...the notice still asks about one', await untilAsync(async () => /\b1 private favorite\b/.test((await notice()) ?? ''), 10000), true);
   check('...and all five are here', await cachedFeeds(), 5);
   await send('Page.navigate', { url: `${APP}/favorites` });
   check('...after a reload too', await untilAsync(async () => /\b1 private favorite\b/.test((await notice()) ?? ''), 25000), true);
@@ -1249,14 +1250,18 @@ if (runs(16)) {
     list('public', FOUR, now() - (queued ? 300 : 400), [FIFTH, SIXTH]);
     await send('Page.navigate', { url: `${APP}/favorites` });
     await pause(6000);
-    await look(6);
-    before = published.length;
-    calls.length = 0;
     if (queued) {
-      signHoldMs = 9000;
+      // The heart is on the favorites page, the move on the settings: the heart goes first.
+      before = published.length;
+      calls.length = 0;
+      signHoldMs = 20000;
       await js(`${FIFTH_HEART}.click()`);
       check('a heart waits for the signer', await untilAsync(async () => calls.includes('signEvent'), 15000), true);
+      await look(6);
     } else {
+      await look(6);
+      before = published.length;
+      calls.length = 0;
       list('public', how === 'encrypt' ? [...FOUR, uuid(10)] : FOUR, now() - 390, [FIFTH, SIXTH, OTHERS]);
       if (how === 'encrypt') encryptHoldMs = 9000; else if (how === 'sign') signHoldMs = 9000; else decryptHoldMs = 9000;
     }

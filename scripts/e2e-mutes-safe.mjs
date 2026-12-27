@@ -136,6 +136,12 @@ async function block() {
   await js(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim().toLowerCase() === 'mute').click()`);
   return until(`!!document.querySelector('[data-blocked-notice]')`, 5000);
 }
+/** Settings › `group`. A person's page has no account button on screen, so by Home, inside the app. */
+async function toSettings(group) {
+  await js(`[...document.querySelectorAll('nav a, a')].find((a) => a.getAttribute('href') === '/').click()`);
+  await until(`location.pathname === '/'`, 15000);
+  return goSettings(js, group);
+}
 /** What the account menu says about the block list, or null. Leaves the menu as it found it. */
 async function said() {
   await js(`${TRIGGER}.click()`);
@@ -186,7 +192,7 @@ if (part('a', 'no relay answers at the load: an old copy is never sent')) {
   await shot('menu-list-not-loaded');
   one.delay = 0;
   t.ok('it reads again by itself, and the message goes', await until2(async () => !(await dot()), 25000));
-  await goSettings(js, 'general');
+  await toSettings('general');
   t.ok('the newer list is here', await until(`/2 accounts/.test(document.querySelector('[data-menu-row="muted"]')?.innerText ?? '')`, 5000));
   t.equal('...and it is untouched on the relay', names(newest(one)), sorted(MINE, OTHER_APP));
 }
@@ -376,9 +382,9 @@ if (part('k', 'a private word kept here survives a relay that refuses')) {
   t.equal('...with the word and the block', inner.map((x) => x[1]).sort(), sorted('spoiler', FRESH));
 }
 
-/** The switch "My mutes" on Settings › Nostr, pressed; what it says then. Goes back to the page. */
+/** The switch "My mutes" on Settings › Nostr, pressed; what it says then. Goes back to Home. */
 async function pressSwitch() {
-  await goSettings(js, 'nostr');
+  await toSettings('nostr');
   await until(`!!document.querySelector('[data-nostr-sync="mutes"]')`, 5000);
   await js(`document.querySelector('[data-nostr-sync="mutes"]').click()`);
   await wait(100);
