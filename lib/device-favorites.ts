@@ -59,15 +59,23 @@ function readDeviceFavorites(npub: string | null): Record<string, DeviceFavorite
   return cache.map;
 }
 
-/** The device favorites of one account (`null` = signed out), kept current. */
+const NONE: Record<string, DeviceFavorite> = {};
+
+/**
+ * The device favorites of one account (`null` = signed out), kept current.
+ *
+ * The map is kept WITH ITS ACCOUNT. The effect reads after the render, so on the
+ * first render after a sign-out or a sign-in the state still holds the entries
+ * of the account before, and the move in `<FavHeart>` acts on what it gets here.
+ */
 export function useDeviceFavorites(npub: string | null): Record<string, DeviceFavorite> {
-  const [map, setMap] = useState<Record<string, DeviceFavorite>>({});
+  const [held, setHeld] = useState<{ npub: string | null; map: Record<string, DeviceFavorite> } | null>(null);
   useEffect(() => {
-    const read = () => setMap(readDeviceFavorites(npub));
+    const read = () => setHeld({ npub, map: readDeviceFavorites(npub) });
     read();
     return storage.deviceFavorites.subscribe(read);
   }, [npub]);
-  return map;
+  return held && held.npub === npub ? held.map : NONE;
 }
 
 /** The device favorite for one feed key, or undefined. */
