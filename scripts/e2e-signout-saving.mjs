@@ -49,7 +49,7 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { REST_MS } from './page-clock.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
-import { goSettings, settingsStep } from './settings-nav.mjs';
+import { goSettings, leaveSettings, settingsStep } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:3000'); // APP_URL overrides it, on this machine only
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -293,7 +293,7 @@ async function loadAs(who) {
     console.log('    hearts on the page:', await js(`JSON.stringify([...document.querySelectorAll('button[aria-label*="avorite"]')].map((b) => b.getAttribute('aria-label')))`));
   }
   t.ok('A\'s two mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 2, 25000));
-  await press([openMenu]); // close it
+  await leaveSettings(js); // the show, its heart and its tracks are on the page before
   await pause(3000); // whatever the load started has settled
   published.length = 0;
 }
