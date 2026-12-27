@@ -204,7 +204,7 @@ const signIn = async () => {
 const openAdmin = async () => {
   await send('Page.navigate', { url: `${APP}/admin/playlists` });
   t.ok('/admin/playlists opens the Playlists section', await waitFor(isSelected('Playlists'), 30000));
-  t.equal('six sections: Playlists, Not in Podcast Index, Banned, DeMu, New music, Top', (await menuNames()).filter((n) => n !== 'Clips' && n !== 'Nostr playlists'), ['Playlists', 'Not in Podcast Index', 'Banned', 'DeMu', 'New music', 'Top']);
+  t.equal('seven sections: Playlists, Not in Podcast Index, Banned, DeMu, New music, Top, Stations', (await menuNames()).filter((n) => n !== 'Clips' && n !== 'Nostr playlists'), ['Playlists', 'Not in Podcast Index', 'Banned', 'DeMu', 'New music', 'Top', 'Stations']);
   // The menu is server HTML; the sign-in is restored later, and the section reads then.
   await waitFor(`(window.__fetched ?? []).some((u) => u.includes('/api/community-playlists/admin'))`, 20000);
   await wait(1500);

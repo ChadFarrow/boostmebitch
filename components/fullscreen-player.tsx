@@ -1,4 +1,5 @@
 'use client';
+import { clipTargetFor } from '@/lib/clips';
 import { ClipTile } from './clips/clip-tile';
 import { ClipSheet } from './clips/clip-sheet';
 import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
@@ -1363,7 +1364,7 @@ export function FullscreenPlayer({
 
       {episode.socialInteract?.length ? (
         <div className="border-t border-bone/10 pt-5">
-          <Pane id={episode.id} label="EpisodeSocialThread"><EpisodeSocialThread entries={episode.socialInteract} /></Pane>
+          <Pane id={episode.id} label="EpisodeSocialThread"><EpisodeSocialThread entries={episode.socialInteract} feedGuid={clipTargetFor(episode, podcast)?.feedGuid ?? null} /></Pane>
         </div>
       ) : null}
     </>

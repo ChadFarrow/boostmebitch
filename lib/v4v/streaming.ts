@@ -1274,6 +1274,10 @@ function buildBoostagram(
     // JSON.stringify drops undefined keys, so those stay byte-identical.
     ...(bucket !== HOST_BUCKET ? c.liveEvents?.get(bucket) ?? {} : {}),
     ...senderFields(anonymous),
+    // "Don't post" is an answer about every payment, and is read when this one goes out, as
+    // `streamingMayPublish` reads it. No other choice is one: nothing on the screen asks whether
+    // to post a STREAMED payment, so the record then says nothing.
+    nostr: storage.shareNostr.get() ? undefined : false,
   };
 }
 
@@ -1708,6 +1712,7 @@ function maybeQueueSummaries(c: StreamContext) {
       })),
       pubkey: identity.pubkey,
       relays: resolvePublishRelays(identity),
+      mayPublish: streamingMayPublish,
     });
   } catch (e) {
     console.warn('[33369] summaries not queued', e);

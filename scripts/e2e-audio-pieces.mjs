@@ -36,6 +36,10 @@
 // with no Web Locks must wait for a press, then go on from the same byte; and
 // CANCEL must keep nothing. `e2e:dlrestart` checks the direct half.
 //
+// OUR OWN LIMIT. `/api/audio` takes 6 requests a minute from one address, and this script makes
+// about 17. So each case has an address of its own (`caller`), as another listener has, in the
+// header that the route reads (`clientIp` in lib/rate-limit.ts). The limit stays on.
+//
 // SHOTS=<dir> saves the two refusals' rows at 390 and 1280 for a review-gate
 // UI reviewer, and "Not finished" with its saved bytes; SHOTS_LIGHT=1 runs in
 // the light theme and names them `-light`.
@@ -74,6 +78,8 @@ const row = {
   enclosureUrl: SONG, enclosureType: 'audio/mpeg', enclosureLength: SIZE,
 };
 
+/** The address that `/api/audio` counts for this case; `open` takes the next one. */
+let caller = 0;
 /** How the route's answers are handled, per case. */
 let mode = 'cut-first';
 /** Every `/api/audio` answer CDP saw: its `from`, its status, its headers. */
@@ -134,6 +140,11 @@ on(async (m) => {
       });
       return;
     }
+    if (u.pathname === '/api/audio') {
+      const headers = Object.entries({ ...request.headers, 'x-real-ip': `10.83.0.${caller}` }).map(([name, value]) => ({ name, value }));
+      await send('Fetch.continueRequest', { requestId, headers });
+      return;
+    }
     await send('Fetch.continueRequest', { requestId });
   } catch {
     // The page navigated away under a paused request.
@@ -145,6 +156,7 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 await send('Fetch.enable', { patterns: [
   { urlPattern: '*/api/feed*', requestStage: 'Request' },
   { urlPattern: '*/api/new-episodes*', requestStage: 'Request' },
+  { urlPattern: '*/api/audio?*', requestStage: 'Request' },
   { urlPattern: '*/api/audio?*', requestStage: 'Response' },
 ] });
 
@@ -157,7 +169,9 @@ const until = async (expr, ms = 15000) => {
   }
 };
 async function open() {
+  caller += 1;
   answers.length = 0;
+  held.length = 0;
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
   const favs = { [show.podcastGuid]: show };
@@ -204,11 +218,16 @@ async function reload() {
   }
 }
 /** Until the first answer's half is saved as one part and the rest is held. */
-const halfSaved = () => until(`(async () => {
-  const r = await ${STORED_FILES_NO_HASH};
-  const p = r.partials[0];
-  return p && p.heldBytes === ${HALF} && p.partsHeld === 1 && p.state === 'running' ? p : null;
-})()`, 60_000);
+const halfSaved = async () => {
+  const half = await until(`(async () => {
+    const r = await ${STORED_FILES_NO_HASH};
+    const p = r.partials[0];
+    return p && p.heldBytes === ${HALF} && p.partsHeld === 1 && p.state === 'running' ? p : null;
+  })()`, 60_000);
+  // The page asks for the rest AFTER it saved the half. Left earlier, that answer counted for the next page.
+  for (const end = Date.now() + 15_000; !held.length && Date.now() < end;) await wait(50);
+  return held.length ? half : null;
+};
 const LIGHT = process.env.SHOTS_LIGHT === '1';
 /** The row and its message (or `at`, a page expression), at 390 (as the run) and at 1280. */
 async function shot(name, at = `document.querySelector('#fav-new-list [role="alert"]')`) {
@@ -303,9 +322,6 @@ await open();
 // ---------------------------------------------------------------------------
 section('5. A piece runs past the stated end: refused as a changed file, nothing stored');
 // ---------------------------------------------------------------------------
-// The route allows 6 requests a minute per IP and sections 1-4 made 7: wait
-// for the window, or this case reads our own 429.
-await wait(61_000);
 mode = 'too-long';
 await open();
 {
@@ -341,7 +357,6 @@ await open();
 // ---------------------------------------------------------------------------
 section('8. The file changed on the host while the page was closed: refused, nothing kept');
 // ---------------------------------------------------------------------------
-await wait(61_000);
 mode = 'hold-rest';
 await open();
 {
@@ -359,7 +374,6 @@ await open();
 // ---------------------------------------------------------------------------
 section('9. No Web Locks: the next open waits, paused, and CONTINUE goes on from the saved half');
 // ---------------------------------------------------------------------------
-await wait(61_000);
 const noLocks = await send('Page.addScriptToEvaluateOnNewDocument', {
   source: "Object.defineProperty(Navigator.prototype, 'locks', { configurable: true, get() { return undefined; } });",
 });

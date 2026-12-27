@@ -28,7 +28,7 @@ import { NoRelayAcceptedError, SignStoppedError } from './publish';
 import { signerReady } from './quiet-signer';
 import { supersedes } from './read-trust';
 import {
-  begin, changed, fieldFinder, fieldsOf, freshRecord, join, meet, same, sentRecord, unsettled, valueOf,
+  begin, changed, fieldFinder, fieldsOf, freed, freshRecord, joinRecord, meet, same, sentRecord, unsettled, valueOf,
   type Differs, type Doc, type Here, type Limits, type SiteRecord, type Value,
 } from './site-settings';
 import { keepSignerFact, openSiteNote, SignerGoneError, readSiteNote, sendSiteNote, siteOn, siteQuiet, siteSigner, siteSignerUntested, siteStrike, testSiteSigner } from './site-settings-note';
@@ -92,7 +92,7 @@ function read(name: string, npub: string): Value {
     case 'postAs': return storage.shareNostrAs.get();
     case 'streamName': return storage.streamName.get();
     case 'sendPlaylists': return storage.nostrSend.get('playlists', npub);
-    case 'sendClips': return storage.nostrSend.get('clips', npub);
+    case 'postClips': return storage.nostrSend.get('clipposts', npub);
     case 'hideSpam': return !storage.spamFold.get();
     case 'newCount': return !storage.newBadgeOff.get();
     case 'favView': return view(storage.favView.get());
@@ -125,7 +125,7 @@ function write(name: string, v: Value, npub: string): void {
     case 'postAs': storage.shareNostrAs.set(v as ShareNostrAs); break;
     case 'streamName': storage.streamName.set(v as StreamName); break;
     case 'sendPlaylists': storage.nostrSend.set('playlists', npub, v as boolean); break;
-    case 'sendClips': storage.nostrSend.set('clips', npub, v as boolean); break;
+    case 'postClips': storage.nostrSend.set('clipposts', npub, v as boolean); break;
     case 'hideSpam': useApp.getState().setHideSpam(v as boolean); break;
     case 'newCount': useApp.getState().setNewBadge(v as boolean); break;
     case 'favView': {
@@ -241,7 +241,7 @@ function apply(npub: string): void {
 // --- a change on this device -----------------------------------------------------------------
 const schedule = createScheduledPublish('site settings');
 
-function onWrite(key: string): void {
+function onWrite(key: string, stays: boolean): void {
   const npub = storage.npub.get();
   const name = npub && storage.settingOf(key, npub);
   if (!npub || !name) return;
@@ -249,24 +249,25 @@ function onWrite(key: string): void {
   if (last?.npub !== npub) return;
   const before = last.values.get(name) ?? null;
   // The same value is no change, unless a later one from another device waits for the engine:
-  // then this press is the newest word.
+  // then this press is the newest word. Nor is it none when it stayed here and may go out now.
   const r = storage.siteSettings.get(npub);
   const waiting = r.joined && name in WAITS ? valueOf(r.doc, name, find) : undefined;
-  if (same(v, before) && (waiting === undefined || same(waiting, v))) return;
+  const free = !stays && !!r.held?.includes(name);
+  if (same(v, before) && !free && (waiting === undefined || same(waiting, v))) return;
   last.values.set(name, v);
-  record(npub, name, v);
+  record(npub, name, v, stays);
 }
 
-/** Keep a change of `name`, and send it soon. */
-function record(npub: string, name: string, v: Value): void {
+/** Keep a change of `name`, and send it soon, unless it `stays` (`boostWrites`). */
+function record(npub: string, name: string, v: Value, stays = false): void {
   const f = find(name);
   const r = storage.siteSettings.get(npub);
   // Before the first meeting everything here counts as it stands. What another account left on
   // this device does not, so there the changes are kept one by one.
   if (!f?.ok(v) || (!r.joined && !r.foreign)) return;
-  storage.siteSettings.set(npub, settle(changed(r, name, v, Date.now()), [name]));
+  storage.siteSettings.set(npub, settle(changed(r, name, v, Date.now(), stays), [name]));
   if (amounts) askAmounts(npub, openAmounts(npub));
-  soon(npub);
+  if (!stays) soon(npub);
 }
 
 function soon(npub: string, ms = SEND_AFTER_MS): void {
@@ -357,7 +358,7 @@ async function lookOnce(identity: NostrIdentity, press: boolean, tries: number):
     // comes on, and not by itself because another device looked.
     r = { ...r, copy, wait: refill === npub ? Object.keys(r.doc) : r.wait };
   } else if (note) {
-    r = { ...r, copy, synced: now, ...join(r.doc, note, r.wait, now) };
+    r = { ...joinRecord(r, note, now), copy, synced: now };
   } else if (targets) {
     r = { ...r, synced: r.wait.length ? r.synced : now };
   }
@@ -401,6 +402,9 @@ function holds(npub: string, there: Doc | null): Here {
 }
 
 // --- what a person presses -------------------------------------------------------------------
+/** The press is the person's own: it also sends what a "Don't post" boost kept here. */
+const free = (npub: string) => storage.siteSettings.set(npub, freed(storage.siteSettings.get(npub)));
+
 /** SYNC NOW: read, join and send with one press, with every signer. The first press also finds
  *  out whether this signer answers by itself: then no press is needed any more. */
 export async function syncNow(identity: NostrIdentity): Promise<void> {
@@ -415,6 +419,7 @@ export async function syncNow(identity: NostrIdentity): Promise<void> {
       // It said no just now. Two requests more would only ask the same.
       if (answer === 'no') return say({ trouble: 'signer' });
     }
+    free(npub);
     await inLine(() => look(npub, !siteQuiet(npub)));
   } finally {
     say({ busy: false, testing: false });
@@ -427,7 +432,7 @@ export function siteSwitched(npub: string): void {
   // Off and on is also how a person asks for a new test of the signer.
   if (!siteQuiet(npub)) storage.siteSigner.set(npub, null);
   refill = siteOn(npub) ? npub : null;
-  if (refill) void inLine(() => look(npub, false));
+  if (refill) { free(npub); void inLine(() => look(npub, false)); }
   else { asked = null; amounts = null; say({ question: null, trouble: null }); }
 }
 
