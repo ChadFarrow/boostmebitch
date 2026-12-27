@@ -53,6 +53,7 @@ import {
   resendList,
   groupLocalFavorites,
   looksLikeFeedGuid,
+  type FavoritesPrivacy,
   mayAddUnasked,
   mayAdoptRefusedRead,
   mergeFavoritesList,
@@ -454,8 +455,9 @@ async function runHydrate(
     && (read.privateUnreadable || read.privateTags.some((t) => t[0] === 'i'));
   const mode = seeded ?? recorded ?? 'public';
   // Before the status turns 'ok' below: the move of a device-only playlist waits for both.
-  const mayAdd = mayAddUnasked({ exists: read.exists, tags: read.tags, mode: favoritesMode(identity.npub) });
-  useApp.getState().setFavoritesMayAdd(mayAdd);
+  const mayAdd = (under: FavoritesPrivacy | null) => mayAddUnasked({ exists: read.exists, tags: read.tags, mode: under });
+  const settled = favoritesMode(identity.npub);
+  useApp.getState().setFavoritesMayAdd(mayAdd(settled) ? settled : null);
 
   // First sign-in on a device that already has local favorites: adopt them and
   // push them up. This is why nostr-auth must clear favorites on an account
@@ -1020,7 +1022,7 @@ async function runHydrate(
       total: plan.tags.filter((t) => t[0] === 'i').length,
     });
     console.info('[favorites] no list on the relays — asking before creating one (issue #600)');
-  } else if (plan.publish && !mayAdd) {
+  } else if (plan.publish && !mayAdd(favoritesMode(identity.npub))) {
     // THE LIST DOES NOT SAY WHERE FAVORITES GO, AND NOBODY PRESSED ANYTHING.
     //
     // It is empty with no stated mode, where 'public' is this app's own default
@@ -1028,8 +1030,15 @@ async function runHydrate(
     // open the question on a page load. So nothing goes out and nothing opens:
     // the rows are painted above, the notice says so, and the next ♡ does what a
     // ♡ does. A list with both halves has a notice of its own already.
-    const total = plan.tags.filter((t) => t[0] === 'i').length;
-    if (!modeAmbiguous && total > 0) setFavoritesSync('degraded', 'add-pending', { total });
+    // Asked with the setting of NOW: the rows above waited for Podcast Index, and
+    // the settings of another device can have arrived in that time.
+    // The plan is for the setting of the read, so a Private one holds them in its
+    // private half. When that half had entries already, the list is not empty and
+    // it says Private itself: read again, as the next page load would.
+    const isEntry = (t: string[]) => t[0] === 'i';
+    const total = ((mode === 'private' ? plan.privateTags : null) ?? plan.tags).filter(isEntry).length;
+    if (mode === 'private' && read.privateTags.some(isEntry)) setFavoritesSync('degraded', 'degraded');
+    else if (!modeAmbiguous && total > 0) setFavoritesSync('degraded', 'add-pending', { total });
     console.info('[favorites] the list does not say where favorites go — asking before adding to it');
   } else if (plan.publish && unsure.length > 0) {
     // The cycle would ask the signer once more and hold it: see `'private-unknown'`.

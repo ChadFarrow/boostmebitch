@@ -84,6 +84,9 @@ export const subscribeStreamName = (fn: () => void): (() => void) => {
   return () => { off(); window.removeEventListener('storage', onStorage); };
 };
 
+/** A sign-in that this app ended by itself: whose it was, and what kind of signer it had. */
+export interface EndedSession { npub: string; name: string; via: 'bunker' | 'local' | 'ext' }
+
 /** The community-playlist maker's saved draft (`storage.playlistDraft`). */
 export interface PlaylistDraftCache {
   draft: PlaylistDraft;
@@ -206,6 +209,7 @@ const KEYS = {
   mutesEditsPrefix: 'bmb:mutes_edits', // + ':<npub>' — what this device blocked and unblocked that no relay has yet, and the version `mutedPrefix` is (`MuteEdits`). A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   mutesKeptHerePrefix: 'bmb:mutes_kept_here', // + ':<npub>' — '1' while this device holds private mutes its signer could not encrypt, so a load keeps them (`hydrateMutes`)
   bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, pubkey? } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
+  sessionEnded: 'bmb:session_ended',  // { npub, name, via, at } — the sign-in that THIS APP ended with no press, because it was proven dead (lib/nostr/session-end.ts). The header and the sign-in window say so until the next sign-in or the ×. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
   ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL. Its client key is sealed in `bmb-keys` (`nc-sk`), as bmb:bunker's is; a `clientSk` field here is legacy, migrated on load.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
   weblnPick: 'bmb:webln_picked',      // 'balance' | 'quiet' — the person PICKED WebLN on this device by a press (wallet modal row, "Enable for this site", "Switch wallet" row, boost modal "Pay via"). Absent = never picked, so a present extension is NOT a wallet (Chad, 2026-12-17). 'quiet' = picked, but the extension refused a balance read: no balance read until the next pick press. Cleared by Disconnect and by connecting another wallet (`weblnDisable`). Device-wide, never synced, not a cache: deliberately absent from EVICTABLE_PREFIXES. `bmb:rail_pref` 'webln' is NOT a pick.
@@ -1157,6 +1161,9 @@ export const storage = {
     get: () => safeGet(KEYS.npub),
     set: (v: string) => safeSet(KEYS.npub, v),
     clear: () => safeRemove(KEYS.npub),
+    /** True when a part of this sign-in did not reach disk (a full or blocked store),
+     *  so the next page load does not find it. */
+    isEphemeral: (): boolean => [KEYS.npub, KEYS.signer, KEYS.bunker].some(isMemoryOnly),
   },
 
   /** Which signer the user picked. Absent = NIP-07 extension or signed out;
@@ -1224,6 +1231,24 @@ export const storage = {
       }
     },
     clear: () => safeRemove(KEYS.bunker),
+  },
+
+  /** The sign-in that this app ended by itself (`KEYS.sessionEnded`). */
+  sessionEnded: {
+    get: (): EndedSession | null => {
+      const raw = safeGet(KEYS.sessionEnded);
+      if (!raw) return null;
+      try {
+        const v = JSON.parse(raw);
+        if (!v || typeof v.npub !== 'string' || typeof v.name !== 'string') return null;
+        if (v.via !== 'bunker' && v.via !== 'local' && v.via !== 'ext') return null;
+        return { npub: v.npub, name: v.name, via: v.via };
+      } catch {
+        return null;
+      }
+    },
+    set: (v: EndedSession) => safeSet(KEYS.sessionEnded, JSON.stringify({ npub: v.npub, name: v.name, via: v.via, at: Date.now() })),
+    clear: () => safeRemove(KEYS.sessionEnded),
   },
 
   /**
