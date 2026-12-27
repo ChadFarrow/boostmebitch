@@ -179,7 +179,10 @@ export async function GET(req: Request) {
       const piId = parsePodcastIndexFeedId(query);
       if (piId) {
         const p = await getPodcast(piId);
-        return answer(p ? [p] : [], p ? 1 : 0, 'all');
+        // A BLANK record takes its name from the feed, or is no row: as for a feed URL, below.
+        const rss = p?.url && piRecordIsBlank(p) ? await getFeedFromRss(p.url).catch(() => null) : null;
+        const shown = recordToShow(p, rss?.podcast ?? null);
+        return answer(shown ? [shown] : [], shown ? 1 : 0, 'all');
       }
       // PI first, but a PI FAILURE must not defeat the RSS fallback.
       //
