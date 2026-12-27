@@ -4,6 +4,7 @@
 // Usage:
 //   npm run dev                  # in another terminal
 //   npm run e2e:bunkerrestore    # headless
+//   APP_URL=http://127.0.0.1:4042 npm run e2e:bunkerrestore   # an app on another port
 //   npm run e2e:bunkerrestore -- --headed --keep
 //
 // WHAT MAKES THIS WORTH HAVING. Nothing pure can see it. The fault is a
@@ -38,9 +39,10 @@
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
-const APP = 'http://localhost:3000';
+const APP = localAppUrl('http://localhost:3000');
 
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.
 (and \`rm -rf .next\` first if you have just run a production build)`);
