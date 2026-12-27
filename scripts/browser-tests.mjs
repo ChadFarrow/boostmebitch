@@ -438,7 +438,7 @@ class Run {
     this.nextPort = 4000;
     ({ ms: this.times = {}, tasks: this.tasks = {} } = existsSync(TIMES) ? JSON.parse(readFileSync(TIMES, 'utf8')) : {});
     this.running = new Map();
-    this.back = 0; // how long short runs had the lock that this run gave them
+    this.back = 0; // how long this run was without the lock each time after it gave it to a short one, in all
     this.tests = tests;
     this.results = [];
     this.peak = 0;
@@ -738,8 +738,8 @@ class Run {
     let queue = [...this.tests].sort((a, b) => this.long(b) - this.long(a)); let again = []; let alone = false; let done = 0;
     const t0 = Date.now(); let waited = 0; let gave = 0;
     const left = () => [...queue, ...again, ...this.running.keys()];
-    const onEnd = (t, r) => {
-      this.tell(left());
+    const onEnd = (t, r) => { record(t, r); this.tell(left()); };
+    const record = (t, r) => {
       this.times[t.id] = r.ok || !this.times[t.id] ? r.ms : this.times[t.id];
       if (t.tasks) this.tasks[t.id] = Math.max(t.tasks, r.ok ? 0 : this.tasks[t.id] ?? 0);
       writeFileSync(TIMES, JSON.stringify({ ms: this.times, tasks: this.tasks }, null, 1));
