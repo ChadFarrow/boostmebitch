@@ -1,7 +1,7 @@
 'use client';
 import { create } from 'zustand';
 import type { Episode, Podcast, FavoriteEpisode, FavoritePodcast, HistoryItem, QueueItem, ValueBlock, ValueTimeSplit, AlternateEnclosure } from './types';
-import type { NostrIdentity, PublishReason } from './nostr';
+import type { FavoritesPrivacy, NostrIdentity, PublishReason } from './nostr';
 
 /** Why `favoritesSync` is 'degraded' — see the field for the extra value. */
 export type FavoritesSyncReason = PublishReason | 'private-withheld';
@@ -402,8 +402,8 @@ interface AppState {
   playListForeignShuffle: number | null;
   /**
    * Sign-out and an account switch: remove `bmb:play_list` and keep the
-   * running shuffle off disk. NOT on a failed restore (`abandonRestoredSession`):
-   * that is no new person.
+   * running shuffle off disk. NOT when the app ended a dead session
+   * (`abandonRestoredSession`): that is no new person.
    */
   forgetPlayList: () => void;
 
@@ -702,10 +702,12 @@ interface AppState {
 
   /**
    * May a change that nobody pressed for go into this account's list? What
-   * `mayAddUnasked` said about the last list read or published. False until then.
+   * `mayAddUnasked` said about the last list read or published: the favorites
+   * setting it said yes UNDER, or null for no, and until then. A yes counts only
+   * while the setting is still that one: another device's can arrive after the read.
    */
-  favoritesMayAdd: boolean;
-  setFavoritesMayAdd: (may: boolean) => void;
+  favoritesMayAdd: FavoritesPrivacy | null;
+  setFavoritesMayAdd: (under: FavoritesPrivacy | null) => void;
 
   /**
    * Does the stored kind:10333 carry an encrypted half at all.
@@ -2015,8 +2017,8 @@ export const useApp = create<AppState>((set, get) => ({
   favoritesSync: 'idle',
   favoritesSyncReason: null,
   favoritesSyncCount: null,
-  favoritesMayAdd: false,
-  setFavoritesMayAdd: (may) => set({ favoritesMayAdd: may }),
+  favoritesMayAdd: null,
+  setFavoritesMayAdd: (under) => set({ favoritesMayAdd: under }),
   favoritesPrivateHalf: 'unknown',
   setFavoritesPrivateHalf: (h) => set({ favoritesPrivateHalf: h }),
   favoritesPrivateBytes: null,
@@ -2033,7 +2035,7 @@ export const useApp = create<AppState>((set, get) => ({
     }),
   resetFavoritesSync: () => set({
     favoritesSync: 'idle', favoritesSyncReason: null, favoritesSyncCount: null,
-    favoritesMayAdd: false, favoritesPrivateHalf: 'unknown', favoritesPrivateBytes: null,
+    favoritesMayAdd: null, favoritesPrivateHalf: 'unknown', favoritesPrivateBytes: null,
   }),
 
   favPrivacyPrompt: false,

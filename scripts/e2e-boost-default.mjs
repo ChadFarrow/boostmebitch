@@ -302,9 +302,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 const authorSk = generateSecretKey();
 const authorPk = getPublicKey(authorSk);
 const BOWL = '2d418249-453a-5714-8abc-5b657570b641'; // Bowl After Bowl
+// The `amount` tag is what makes it a boost: a saved one without it is dropped (`savedStampHolds`, #1032).
 const rawNote = finalizeEvent({
   kind: 1, created_at: Math.floor(Date.now() / 1000) + 3600,
-  tags: [['i', `podcast:guid:${BOWL}`]], content: 'E2E-ZAP a note to zap',
+  tags: [['i', `podcast:guid:${BOWL}`], ['amount', '21000']], content: 'E2E-ZAP a note to zap',
 }, authorSk);
 const NOTE = {
   id: rawNote.id, pubkey: authorPk, npub: nip19.npubEncode(authorPk), nevent: nip19.neventEncode({ id: rawNote.id }),
