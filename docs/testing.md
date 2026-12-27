@@ -148,7 +148,6 @@ each begins. With the fix, take the name off both and off this table.
 
 | Test | What it says |
 | --- | --- |
-| `playlist` | A show link asks `/api/by-guid` twice: the page moves from `/` to `/music/view`, which puts in its own preload hint |
 | `history` | back from a show does not reach the show view, and the account menu check finds no "Sign in with Nostr" |
 | `queuesync` | On the Mac: with the switch off on the phone one read of the list comes. Likely, not proven: the test counts the reads of both devices, and the computer is still on |
 | `communitynote` | None of the songs of its real playlist comes with the title of its album, and the test starts from one that has it: it needs fixtures |
