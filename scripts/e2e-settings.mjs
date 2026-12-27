@@ -18,6 +18,8 @@
 //              without; a wallet window opens over the page.
 //   account    the key, "Open private lists without asking", and a sign-out that stays on the page.
 //   out        signed out: what works without an account, and a way in for the rest.
+//   keeps      a person who had other choices before the page finds each of them there, and to open
+//              every group writes none of their keys again.
 //   layout     every group at 320, 390 and 1280, at 200% text, and between the safe areas: no
 //              sideways overflow, no text under 11 px, every control 44 px high (24 on a desktop).
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -186,6 +188,35 @@ const sections = {
     }
     await P.go('/settings/favorites');
     t.ok('favorites: the import, with no mode and no backup', await until(`!!document.querySelector('[data-fav-settings-section="opml"]')`, 8000) && await js(`!document.querySelector('[data-choice="fav-mode"]') && !document.querySelector('[data-fav-settings-section="backup"]')`));
+  },
+
+  async keeps() {
+    const before = {
+      ...WALLET, 'bmb:theme': 'light', 'bmb:spam_fold': '1', 'bmb:new_badge_off': '1',
+      'bmb:share_nostr': '1', 'bmb:share_nostr_as': 'site', 'bmb:stream_receipts': '1', 'bmb:stream_summaries': '1',
+      'bmb:stream_on': '1', 'bmb:stream_mode': 'track', 'bmb:stream_amount': '250', 'bmb:stream_rate': '25', 'bmb:stream_name': 'anonymous',
+      'bmb:boost_default': '21000', 'bmb:boost_all_default': '1000', 'bmb:zap_default': '2100',
+      [`bmb:fav_privacy:${npub}`]: 'off', [`bmb:list_unlock:${npub}`]: '0',
+      [`bmb:nostr_sync:mutes:${npub}`]: '0', [`bmb:nostr_sync:settings:${npub}`]: '0', [`bmb:nostr_sync:spark:${npub}`]: '0',
+      [`bmb:nostr_send:playlists:${npub}`]: '1',
+    };
+    const now = () => js(`JSON.stringify(Object.fromEntries(${JSON.stringify(Object.keys(before))}.map((k) => [k, localStorage.getItem(k)])))`);
+    const on = (id) => js(`${row(id)}?.getAttribute('aria-checked') ?? null`);
+    await P.size(390, 844); await P.start({ extra: before });
+    await goSettings(js, 'general'); await wait(500);
+    t.equal('General: light, no count on the tabs, spam folded', [await on('theme'), await on('new-badge'), await on('spam')], ['true', 'false', 'false']);
+    await goSettings(js, 'wallet'); await wait(500);
+    t.equal('Wallet: streaming on, 250 a track, and the three amounts', [await on('streaming'), await js(`document.querySelector('[data-stream-settings] input').value`), await js(`document.querySelector('[data-stream-settings] select').value`),
+      await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', '250', 'track', '21000,1000,2100']);
+    t.ok('...streamed payments without a name', await js(`[...document.querySelectorAll('[data-stream-settings] button[aria-pressed="true"]')].some((b) => b.textContent.trim() === 'Anonymous')`));
+    await goSettings(js, 'nostr'); await wait(500);
+    t.equal('Nostr: boosts anonymous; mutes, settings and Spark backup off', [await js(`document.querySelector('[data-choice="boosts"] [aria-pressed="true"]').textContent.trim()`), await on('sync-mutes'), await on('sync-settings'), await on('spark-backup')], ['Anonymous', 'false', 'false', 'false']);
+    await goSettings(js, 'favorites'); await wait(500);
+    t.equal('Favorites: not on Nostr', await js(FAV_MODE_SAYS), 'Not on Nostr');
+    await goSettings(js, 'account'); await wait(500);
+    t.equal('Account: the private lists stay shut', await js(`document.querySelector('[data-list-unlock]')?.getAttribute('aria-checked')`), 'false');
+    await goSettings(js, 'help'); await wait(500);
+    t.equal('every saved value is the one from before', JSON.parse(await now()), before);
   },
 
   async layout() {

@@ -473,6 +473,7 @@ function PublicPosts({ identity }: { identity: NostrIdentity }) {
       >
         <StreamedSatsNote anonymous={choice === 'site'} />
       </ChoiceRow>
+      {/* One more choice about boosts goes here, beside the one above. */}
       <StreamReceipts recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
       {/* What a SAVE on this site may also send (Chad, 2026-12-20). Only the types this
           build can send (lib/nostr-send.ts), so none on a site without them. */}
