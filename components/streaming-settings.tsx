@@ -559,7 +559,7 @@ function StreamNostrRow() {
   const choice = storage.streamNostr.get();
   const says = choice === true ? 'Each payment says that it can go to Nostr.'
     : choice === false ? 'Each payment says to keep it off Nostr.'
-      : streamedNostr(choice, storage.shareNostr.get()) === false ? 'You have not chosen. Your boosts are on “Don’t post”, so each payment says to keep it off Nostr.'
+      : streamedNostr(choice, storage.shareNostr.get()) === false ? 'You have not chosen. You do not post your boosts, so each payment says to keep it off Nostr.'
         : 'You have not chosen: each payment says nothing about Nostr, so it can go there.';
   return (
     <ChoiceRow

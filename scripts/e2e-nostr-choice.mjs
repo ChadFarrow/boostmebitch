@@ -411,7 +411,7 @@ const STREAM_NAME = `!!document.querySelector('[data-stream-name]')`;
 const own = (label) => `[...document.querySelectorAll('${OWN} button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
 const SAYS = {
   open: 'You have not chosen: each payment says nothing about Nostr, so it can go there.',
-  follows: 'You have not chosen. Your boosts are on “Don’t post”, so each payment says to keep it off Nostr.',
+  follows: 'You have not chosen. You do not post your boosts, so each payment says to keep it off Nostr.',
   yes: 'Each payment says that it can go to Nostr.',
   no: 'Each payment says to keep it off Nostr.',
 };
