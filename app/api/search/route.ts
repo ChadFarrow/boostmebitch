@@ -3,8 +3,8 @@ import { searchPodcasts, searchMusicPodcasts, searchPlaylistFeeds, getPodcast, g
 import { searchCuratedPlaylists } from '@/lib/curated-roster';
 import type { CuratedHits } from '@/lib/curated-roster';
 import {
-  curatedNotListed, filterPlaylistsByQuery, matchPlaylistsByQuery, matchesSearchType, mergeRssOverPi, mergeSearchLanes,
-  nearPlaylistsByQuery, parseSearchType, piRecordIsBlank, rankPlaylistSearch, rankPublishersFirst,
+  curatedNotListed, filterPlaylistsByQuery, matchPlaylistsByQuery, matchesSearchType, mergeSearchLanes,
+  nearPlaylistsByQuery, parseSearchType, piRecordIsBlank, rankPlaylistSearch, rankPublishersFirst, recordToShow,
 } from '@/lib/util';
 import type { SearchType } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
@@ -179,7 +179,10 @@ export async function GET(req: Request) {
       const piId = parsePodcastIndexFeedId(query);
       if (piId) {
         const p = await getPodcast(piId);
-        return answer(p ? [p] : [], p ? 1 : 0, 'all');
+        // A BLANK record takes its name from the feed, or is no row: as for a feed URL, below.
+        const rss = p?.url && piRecordIsBlank(p) ? await getFeedFromRss(p.url).catch(() => null) : null;
+        const shown = recordToShow(p, rss?.podcast ?? null);
+        return answer(shown ? [shown] : [], shown ? 1 : 0, 'all');
       }
       // PI first, but a PI FAILURE must not defeat the RSS fallback.
       //
@@ -213,15 +216,11 @@ export async function GET(req: Request) {
       const parsed = await getFeedFromRss(query).catch(() => null);
       // PI answered "no such URL", but it can hold the feed under the URL with
       // whitespace pasted into it — see `getPodcastByDeclaredGuid`.
-      if (!piHit && !piError && parsed) {
-        const held = await getPodcastByDeclaredGuid(query).catch(() => null);
-        if (held) return answer([mergeRssOverPi(held, parsed.podcast)], 1, 'all');
-      }
-      if (piHit && parsed) {
-        return answer([mergeRssOverPi(piHit, parsed.podcast)], 1, 'all');
-      }
-      if (piHit) return answer([piHit], 1, 'all');
-      if (parsed) return answer([parsed.podcast], 1, 'all');
+      const held = !piHit && !piError && parsed
+        ? await getPodcastByDeclaredGuid(query).catch(() => null) : null;
+      // Null for a blank PI record over a feed nobody can read: no row, never an empty one.
+      const shown = recordToShow(piHit, parsed?.podcast ?? null, held);
+      if (shown) return answer([shown], 1, 'all');
       if (piError) throw piError;
       return answer([], 0, 'all');
     }, 'feed url resolve failed');
