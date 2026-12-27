@@ -701,7 +701,7 @@ class Run {
       writeFileSync(TIMES, JSON.stringify({ ms: this.times, tasks: this.tasks }, null, 1));
       if (alone) { const first = this.results.find((x) => x.id === t.id); Object.assign(first, { state: r.ok ? 'flaky' : 'red', alone: r }); console.log(`${r.ok ? 'GREEN ALONE' : 'RED AGAIN'} ${t.id} ${secs(r.ms)}${r.ok ? '' : `: ${r.why}`}`); return; }
       this.results.push({ id: t.id, name: t.name, state: r.ok ? 'pass' : 'red', ms: r.ms, why: r.why });
-      if (!r.ok) { again.push(t); writeFileSync(`${r.log}.first`, readFileSync(r.log)); }
+      if (!r.ok && triesAgain(t.name)) { again.push(t); writeFileSync(`${r.log}.first`, readFileSync(r.log)); }
       console.log(`${r.ok ? 'PASS' : 'RED '} ${t.id} ${secs(r.ms)}  [${++done}/${this.tests.length}, ${secs(Date.now() - t0 - waited)}]${r.ok ? '' : `  ${r.why}`}`);
     };
     const profiles = [...new Set(this.tests.map((t) => t.profile))];
@@ -867,6 +867,10 @@ const countTests = (run) => (state) => {
   for (const r of run.results) worst.set(r.name, Math.max(worst.get(r.name) ?? 0, rank.indexOf(r.state)));
   return [...worst].filter(([, w]) => rank[w] === state).map(([n]) => n);
 };
+
+/** A red test runs once more alone, but for one that is red for a known fault of its own: 17 of them, one after
+ *  another, were half an hour of a full run and told nothing new. */
+export const triesAgain = (name) => !Object.hasOwn(KNOWN_RED, name);
 
 /** The table and the last lines. Every test that is not a pass is named here. */
 function report(run, skipped, blind) {

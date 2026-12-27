@@ -53,7 +53,8 @@ never a link to `.next` alone: Next looks for `node_modules` from the real path 
 
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
-last lines name each test that was skipped, red, or not run.
+last lines name each test that was skipped, red, or not run. A test on the list "Red before the runner"
+gets no second try: it is red after the first one.
 
 **The proof of a full run.** `all` on a clean commit that goes to its end writes
 `~/.local/state/vibe-kit/e2e/boostmebitch/<commit>.json` with what passed, was red, was red and
