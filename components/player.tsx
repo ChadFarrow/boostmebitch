@@ -2976,9 +2976,11 @@ export function Player() {
     // `advancedEarly`. Its position must not land on the next item.
     if (advancedEarly.current) return;
     const t = el.currentTime;
-    // A paused item was replaced by another one: the element says 0 once for its new source,
-    // which waits at its start place for ▶ (`armStartSeek`). The bar said 0:00 then.
-    if (t === 0 && el.paused && (isVideoRef.current ? startSeekV : startSeekA).current?.target()) return;
+    // A PAUSED ELEMENT WHOSE PLACE WAITS FOR ▶ (`armStartSeek`) IS NOT AT THAT PLACE YET, so it may
+    // not say where the item is. Its new source says 0 once, and the bar said 0:00. And after RESUME,
+    // a pause while the saved place loaded and a move of the bar, that old place arrived and took the
+    // bar back (e2e:signalwait 14).
+    if (el.paused && ((isVideoRef.current ? startSeekV : startSeekA).current?.target() ?? null) !== null) return;
     // An element that loads again after a lost signal is not at its place yet.
     if (signal.onTime(el)) return;
     // PUT IT BACK. A large jump BACKWARDS that no control asked for is
