@@ -13,7 +13,9 @@ export {
   restoreBunkerSigner,
   startBunkerRevive,
   checkSignerLink,
-  restoreLocalSigner,
+  startLocalRestore,
+  subscribeLocalKeyWait,
+  endSession,
   clearAmberSigner,
   clearBunkerSigner,
   clearLocalSigner,
@@ -30,6 +32,7 @@ export { isAmberActive, canSignUnattended, getNip44, listDecryptDefault, listDec
 // the stored key (which is what clearLocalSigner does).
 export { deactivateLocalSigner } from './signer';
 export { isKeyEphemeral } from './local-key-store';
+export { newSession, onSessionEnd, sessionEndText } from './session-end';
 export { isGoogleAuthConfigured } from './google-auth';
 export { isLikelyAndroid, isLikelyIOS, normalizeAmberPubkey } from './amber';
 export {

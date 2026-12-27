@@ -97,8 +97,11 @@ function matches(filter, e) {
  * (e2e:sparkretired). A FUNCTION is asked at each REQ, with its filters, so a test
  * can make the relay go silent mid-run and come back (e2e:nostrmaker), or be silent
  * about one key (e2e:livepayees).
+ *
+ * `sleep(ms)` (opt-in, default: a real timer): what waits out a `reqDelay`. A test on the page
+ * clock gives `(ms) => page.hold(ms)`, else a skip overtakes the slow relay.
  */
-export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, log = console.log, verbose = false, capAt = null, refuse = null, reqDelay = 0 } = {}) {
+export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, log = console.log, verbose = false, capAt = null, refuse = null, reqDelay = 0, sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }) } = {}) {
   /** id -> event */
   const events = new Map();
   const say = log ?? (() => {});
@@ -172,7 +175,7 @@ export function createRelay({ port = 7447, host = '127.0.0.1', onEvent, onReq, l
         const filters = msg.slice(2);
         const delay = typeof reqDelay === 'function' ? reqDelay(filters) : reqDelay;
         if (delay === Infinity) { say(`  REQ    (silent: never answered)`); return; }
-        if (delay > 0) { setTimeout(() => answerReq(ws, sub, filters), delay); return; }
+        if (delay > 0) { sleep(delay).then(() => answerReq(ws, sub, filters)); return; }
         answerReq(ws, sub, filters);
         return;
       }

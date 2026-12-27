@@ -144,8 +144,9 @@ process.on('SIGINT', () => process.exit(130));
 process.on('SIGTERM', () => process.exit(143));
 const buddyLog = buddyDir ? join(buddyDir, 'e2e-buddy-server.log') : null;
 if (buddyDir) {
-  const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: REPO, encoding: 'utf8' })
-    .split('\0')
+  // A copy of `npm run e2e` is no git checkout: the runner wrote down what is in it.
+  const listed = join(REPO, '.e2e-files');
+  const files = (existsSync(listed) ? JSON.parse(readFileSync(listed, 'utf8')) : execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: REPO, encoding: 'utf8' }).split('\0'))
     .filter((f) => f && !/(^|\/)\.env/.test(f) && !f.startsWith('.next/') && !f.startsWith('node_modules/') && existsSync(join(REPO, f)));
   for (const f of files) {
     mkdirSync(dirname(join(buddyDir, f)), { recursive: true });
@@ -259,7 +260,7 @@ const resolved = [...new Map((src.episodes ?? [])
 // the album, not the song or the playlist" can tell the three apart.
 const lead = resolved.find((e) => e.feedTitle && e.feedTitle !== e.title);
 const real = lead ? [lead, ...resolved.filter((e) => e !== lead)].slice(0, 12) : [];
-t.ok('twelve real songs to store, led by one whose album has its own title', real.length === 12, `got ${real.length}`);
+t.ok('twelve real songs to store, led by one whose album has its own title', real.length === 12, `got ${real.length}; the server gave ${JSON.stringify({ rows: src.episodes?.length, resolved: resolved.length, notFound: src.notFound, couldNotAsk: src.couldNotAsk, error: src.error })}`);
 const PLAYLIST_TITLE = `e2e note playlist ${Math.random().toString(36).slice(2, 7)}`;
 const draft = { title: PLAYLIST_TITLE, description: 'made by e2e-community-note', artUrl: null, songs: real.map((e) => ({ feedGuid: e.podcastGuid, itemGuid: e.guid })) };
 const signAs = (sk) => (e) => finalizeEvent(e, sk);

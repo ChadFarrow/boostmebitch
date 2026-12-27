@@ -553,11 +553,14 @@ async function browserHalf(APP) {
   // Chad's screen on 2026-11-24 (docs/superpowers/specs/2026-11-24-irc-phone-pager-design.md):
   // MMO's own two-line title and a three-recipient value block, which is the
   // splits row under BOOST. The addresses are made up; nothing here pays.
+  const value = { type: 'lightning', method: 'keysend', recipients: ['02', '03', '02'].map((p, i) => ({ name: `Host ${i + 1}`, type: 'node', address: p + String(i + 1).repeat(64), split: [50, 40, 10][i] })) };
   const mmo = {
     ...show(900803, MMO_GUID, 'Millennial Media Offensive'), title: MMO_TITLE,
-    value: { type: 'lightning', method: 'keysend', recipients: ['02', '03', '02'].map((p, i) => ({ name: `Host ${i + 1}`, type: 'node', address: p + String(i + 1).repeat(64), split: [50, 40, 10][i] })) },
+    value,
   };
-  const LIVE = [show(900801, CANDR_GUID, 'E2E Chad Show'), show(900802, OTHER_GUID, 'E2E Other Show'), mmo];
+  // It has a value block too: without one the player says under BOOST why it is closed (`boostClosedLine`),
+  // one more line, and the heights below are those of a show that can be paid.
+  const LIVE = [{ ...show(900801, CANDR_GUID, 'E2E Chad Show'), value }, show(900802, OTHER_GUID, 'E2E Other Show'), mmo];
 
   let fake = await createIrcFake({ port: GATEWAY_PORT, taken: ['takenfan'] });
   fake.banned.add('bannedfan');
@@ -1183,7 +1186,7 @@ async function browserHalf(APP) {
     const playing0 = await playingNow();
     const activeTab = () => js(`(document.querySelector('[data-live-tabs] [role=tab][aria-selected=true]')?.textContent ?? '').trim().toLowerCase()`);
     const flick = async (dx) => {
-      await send('Input.synthesizeScrollGesture', { x: 200, y: 420, xDistance: dx, yDistance: 0, gestureSourceType: 'touch', speed: 1600 });
+      await page.finger(dx < 0 ? 330 : 60, 420, dx);
       await wait(700);
     };
     await flick(-260);
@@ -1261,8 +1264,10 @@ async function browserHalf(APP) {
         sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth };
     })())`).then(JSON.parse);
     c.ok('the chat is in the right-hand pane, under the title', d.chatLeft >= d.mid && d.titleLeft >= d.mid, JSON.stringify(d));
-    // 405px before the pane above it was tightened (Chad, 2026-11-22), 465px after.
-    c.ok(`…and tall (${d.chatH}px)`, d.chatH >= 450, JSON.stringify(d));
+    // 405px before the pane above it was tightened (Chad, 2026-11-22), 465px after, for a show with no
+    // splits row. This show can be paid, so the pane has that row too: 44px (e2e:splitsrow) and a 12px gap.
+    const SPLITS_ROW = 44 + 12; // the row "Splits to 3 recipients" and its gap: a show that can be paid has it
+    c.ok(`…and tall (${d.chatH}px)`, d.chatH >= 450 - SPLITS_ROW, JSON.stringify(d));
     c.equal('…with no sideways overflow', d.sw, d.cw);
     c.ok('…in a frame, so it reads as a chat window', d.border !== '0px', JSON.stringify(d));
 
@@ -1384,6 +1389,10 @@ async function browserHalf(APP) {
     const resumeFit = await until(`!!document.querySelector('[data-live-bar] [data-live-resume]')`, 5000) ? await barFit('[data-live-resume]') : null;
     c.ok('…in the phone pager\'s bar at 393 px: at least 24 x 24, clear of ▶ and BOOST, on screen', fits(resumeFit), JSON.stringify(resumeFit));
     c.equal('…and the bar is as tall as it is with "streaming now" (77px)', await barH(), 77);
+    // The label stands under the LIVE stamp, and two boxes that touch read as one.
+    const gapUnderLive = () => js(`(() => { const [a, b] = [...document.querySelector('[data-live-bar] [data-live-edge]').children].map((e) => e.getBoundingClientRect()); return Math.round((b.top - a.bottom) * 10) / 10; })()`);
+    const gap393 = await gapUnderLive();
+    c.ok('…2 px or more under the LIVE stamp', gap393 >= 2, `${gap393}`);
     const resume393 = await barLayout();
     c.ok('…with ▶ still in the middle of the bar', centred(resume393), JSON.stringify(resume393));
     await shot('5-resume');
@@ -1398,6 +1407,8 @@ async function browserHalf(APP) {
     await shot('5b-resume-320');
     c.ok('…at 320 px: TAP TO RESUME at least 24 x 24, clear of ▶ and BOOST, on screen', fits(resumeFit320), JSON.stringify(resumeFit320));
     c.ok('…with ▶ in the middle, and the bar no taller than 77px', centred(resume320) && resume320.h <= 77, JSON.stringify(resume320));
+    const gap320 = await gapUnderLive();
+    c.ok('…and still 2 px or more under the LIVE stamp', gap320 >= 2, `${gap320}`);
     // The mini-bar says it too, and on a 390 px phone the longer label must
     // fit beside ▶ without growing the bar (GO LIVE once ran under ▶ there).
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
