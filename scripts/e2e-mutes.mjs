@@ -71,7 +71,7 @@ await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` 
 // The browser comes from scripts/cdp.mjs: muted, on a free debug port, closed
 // on any exit, `--no-sandbox` only when actually running as root, and left
 // open by `--keep`.
-const { page } = await launchChrome({ name: 'mutes', args: ['--disable-gpu'] });
+const { page } = await launchChrome({ name: 'mutes', clock: true, args: ['--disable-gpu'] });
 
 const sk = generateSecretKey();
 const pk = getPublicKey(sk);
@@ -255,14 +255,16 @@ async function blank() {
 }
 // Load the app and wait until it is done with the mute list: it has read it, and for 4 s
 // nothing was read, asked of the signer or published. (A publish waits 1.5 s, then reads.)
+// Those 4 s are the app's, so they are skipped, evenly: the relay and the signer answer in between.
 async function loadApp() {
   const had = muteReads;
   await send('Page.navigate', { url: APP });
-  let last = ''; let since = Date.now();
-  for (const end = Date.now() + 40000; Date.now() < end; await wait(200)) {
+  const time = () => Date.now() + page.ahead();
+  let last = ''; let since = time();
+  for (const end = time() + 40000; time() < end; await page.skip(200, { rate: 10 })) {
     const now = [muteReads, calls.length, published.length].join();
-    if (now !== last) { last = now; since = Date.now(); }
-    if (muteReads > had && Date.now() - since > 4000) return;
+    if (now !== last) { last = now; since = time(); }
+    if (muteReads > had && time() - since > 4000) return;
   }
 }
 /** What this device changed and no relay has: the app's own record beside its saved list. */
@@ -506,6 +508,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
 
   const seen = [];
   const seenIds = [];
+  const seenAt = []; // when each of `seenIds` came in, on this process's clock
   // The ciphertext of each `nip44_decrypt`, so a step can tell the favorites
   // half from the mute half.
   const decrypted = [];
@@ -542,7 +545,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
     let req;
     try { req = JSON.parse(nip44.v2.decrypt(ev.content, rpcKey)); } catch { return; }
     seen.push(req.method);
-    seenIds.push(req.id);
+    seenIds.push(req.id); seenAt.push(Date.now());
     if (req.method === 'nip44_decrypt') decrypted.push(req.params[1]);
 
     // The signer's ANSWER. `error` is what nostr-tools rejects with, unwrapped
@@ -582,14 +585,14 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
 
     const out = finalizeEvent({
       kind: 24133,
-      created_at: Math.floor(Date.now() / 1000),
+      created_at: Math.floor((Date.now() + page.ahead()) / 1000),
       tags: [['p', clientPk]],
       content: nip44.v2.encrypt(JSON.stringify(reply), rpcKey),
     }, bunkerSk);
     const emit = () => relayWs.send(JSON.stringify(['EVENT', out]));
     const holdMs = req.method === 'connect' && connectDelayMs > 0 ? connectDelayMs : replyDelayMs;
     if (req.method === 'connect') connectDelayMs = 0;
-    if (holdMs > 0) setTimeout(emit, holdMs); else emit();
+    if (holdMs > 0) page.hold(holdMs).then(emit); else emit(); // on the page's clock, so a skip skips it too
   });
 
   const nip44Content = nip44.v2.encrypt(privateJson, convo);
@@ -609,7 +612,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // See the note in scenario 1: clear after the bootstrap load, not before it.
   calls.length = 0;
   seen.length = 0;
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await send('Page.navigate', { url: APP }); await page.skip(20000);
 
   check('the bunker session survived the restore (not signed out)',
     await js(`localStorage.getItem('bmb:signer')`), 'bunker');
@@ -695,7 +698,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   const readMuted = async () => { const raw = await js(mutedKey); return raw ? JSON.parse(raw) : null; };
 
   await pressLoad();
-  await wait(12000);
+  await page.skip(12000, { rate: 10 });
 
   check('the half opened, so the notice is gone', await noticeText(), null);
   check('...and the dot and the name went with it', await closedSigns(), { dot: false, named: false, onPage: false });
@@ -706,7 +709,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
     opened?.knownPrivateContent, nip44Content);
 
   seen.length = 0;
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await send('Page.navigate', { url: APP }); await page.skip(20000);
 
   check('after a reload the dot does NOT come back', await closedSigns(), { dot: false, named: false, onPage: false });
   check('after a reload the notice does NOT come back', await noticeText(), null);
@@ -730,7 +733,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   const rewritten = nip44.v2.encrypt(privateJson, convo);
   seedMuteList(rewritten, T0 + 800);
   seen.length = 0;
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await send('Page.navigate', { url: APP }); await page.skip(20000);
   check('a REWRITTEN private half is decrypted, not reused',
     seen.includes('nip44_decrypt'), true);
   const afterRewrite = await readMuted();
@@ -760,7 +763,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   calls.length = 0;
   seen.length = 0;
   decrypted.length = 0;
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await send('Page.navigate', { url: APP }); await page.skip(20000);
   check('5l: no press, and the bunker opened the mute half once', decrypted.filter((c) => c === muteContent).length, 1);
   check('5l: ...and the favorites half once', decrypted.filter((c) => c === favContent).length, 1);
   check('5l: ...and nothing went to the page\'s own window.nostr', calls.some((c) => c.endsWith('.decrypt')), false);
@@ -770,7 +773,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
 
   seen.length = 0;
   decrypted.length = 0;
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await send('Page.navigate', { url: APP }); await page.skip(20000);
   check('5l: a second load of the same two lists asks the bunker NOTHING', seen.filter((m) => m.endsWith('_decrypt')), []);
   check('5l: ...and the private mute is still applied', (await readMuted())?.privatePubkeys?.includes(PRIVATE_MUTE), true);
   check('5l: ...and no notice', await noticeText(), null);
@@ -782,7 +785,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // private lists" row on ui-batch. That row opens a sub-screen with no "Sign
   // out" on it, so the menu is found by its keys screen too.
   await js(`(() => { localStorage.setItem(${JSON.stringify(unlockKey)}, '1'); return 1; })()`);
-  await send('Page.navigate', { url: APP }); await wait(8000);
+  await send('Page.navigate', { url: APP }); await page.skip(8000);
   await openAccountMenu();
   const pressAskAgain = () => js(`(() => {
     const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || '') || el.querySelector('[data-menu-screen="keys"]'));
@@ -803,13 +806,13 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   seedMuteList(muteContent, T0 + 860);
   seen.length = 0;
   decrypted.length = 0;
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await send('Page.navigate', { url: APP }); await page.skip(20000);
   check('5l: after it, new versions of both lists are NOT decrypted', seen.filter((m) => m.endsWith('_decrypt')), []);
   check('5l: ...and the mute notice is the calm one', /wasn/i.test(await noticeText() ?? ''), true);
   // "Mute list" off: the bunker is not asked for the mute half, whatever the reading switch says.
   await js(`(() => { localStorage.setItem(${JSON.stringify(unlockKey)}, '1'); localStorage.setItem('bmb:nostr_sync:mutes:${npub}', '0'); return 1; })()`);
   decrypted.length = 0; muteReads = 0;
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await send('Page.navigate', { url: APP }); await page.skip(20000);
   check('5l: with "Mute list" off the bunker opens the favorites half only, and the list is not read', [decrypted.filter((c) => c === muteContent).length, decrypted.filter((c) => c === favContent).length, muteReads], [0, 1, 0]);
   check('5l: ...with no mute notice', await noticeText(), null);
   await js(`(() => { localStorage.removeItem('bmb:nostr_sync:mutes:${npub}'); return 1; })()`);
@@ -830,6 +833,8 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   //    about a signer nobody had asked.
   // Each load seeds a NEW ciphertext, so the device has not opened it before
   // and the permission from 5c must spend a real decrypt.
+  // The late answers and these waits run on the page's clock, evenly at 10 times the speed.
+  const EVEN = { rate: 10 };
   // LIST_SIGNER_WAIT_MS in lib/nostr/signer.ts: how long the read waits for a
   // restore still on the wire. A plain .mjs cannot import the .ts constant.
   const SIGNER_WAIT_MS = 20000;
@@ -851,7 +856,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
 
   // A. An extension in the page, and the bunker 5 s late.
   let lateContent = await lateLoad({ ext: true, delayMs: 5000, at: T0 + 900 });
-  await wait(18000);
+  await page.skip(18000, EVEN);
   check('A: no decrypt reached the page\'s own window.nostr',
     calls.some((c) => c.endsWith('.decrypt')), false);
   check('A: the BUNKER was asked, once it answered', seen.includes('nip44_decrypt'), true);
@@ -861,7 +866,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
 
   // B. No extension (an iPhone with Clave), the bunker 5 s late.
   lateContent = await lateLoad({ ext: false, delayMs: 5000, at: T0 + 950 });
-  await wait(18000);
+  await page.skip(18000, EVEN);
   check('B: the bunker was asked', seen.includes('nip44_decrypt'), true);
   check('B: the new ciphertext is the one remembered', (await readMuted())?.knownPrivateContent, lateContent);
   check('B: no notice, and no "couldn\'t open" claim', await noticeText(), null);
@@ -878,13 +883,14 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // answered — not at the navigation — so the notice is polled for rather than
   // read at a guessed moment.
   const lateDelay = SIGNER_WAIT_MS + 15000;
-  const lateStarted = Date.now();
+  const time = () => Date.now() + page.ahead();
+  const lateStarted = time();
   lateContent = await lateLoad({ ext: false, delayMs: lateDelay, at: T0 + 1000 });
-  await wait(SIGNER_WAIT_MS - 2000);
+  await page.skip(SIGNER_WAIT_MS - 2000, EVEN);
   let lateNotice = null;
-  while (lateNotice === null && Date.now() - lateStarted < lateDelay - 2000) {
+  while (lateNotice === null && time() - lateStarted < lateDelay - 2000) {
     lateNotice = await noticeText();
-    if (lateNotice === null) await wait(1000);
+    if (lateNotice === null) await page.skip(1000, EVEN);
   }
   check('C: while the signer is away, the calm wording', /wasn/i.test(lateNotice ?? ''), true);
   check('...never the "couldn\'t open" one', /couldn/i.test(lateNotice ?? ''), false);
@@ -892,11 +898,11 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // Polled, not a fixed wait: the half opens on the reconnect ladder's retry,
   // a few seconds after the held answer, and a fixed 10 s margin failed once
   // on a busy machine with nothing wrong.
-  await wait(Math.max(0, lateDelay - (Date.now() - lateStarted)));
+  await page.skip(Math.max(0, lateDelay - (time() - lateStarted)), EVEN);
   for (let i = 0; i < 30; i++) {
     if (seen.includes('nip44_decrypt') && (await readMuted())?.knownPrivateContent === lateContent
       && decrypted.includes(lateFav) && (await noticeText()) === null) break;
-    await wait(1000);
+    await page.skip(1000, EVEN);
   }
   check('C: once it answered, the bunker was asked', seen.includes('nip44_decrypt'), true);
   check('C: the half opened with no press', (await readMuted())?.knownPrivateContent, lateContent);
@@ -927,11 +933,11 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // wake together when the bunker is back. A run that read the list before
   // its wait signs the list as it was before the unmute, in the same second
   // as the newer one, so the relay may keep either.
-  await wait(7000);
+  await page.skip(7000, EVEN);
   const dUnmuteAt = published.length;
   const unmuted = await unmuteViaMenu(PUBLIC_MUTE);
   check('D: the unmute was pressed while the bunker was still away', unmuted && !seen.includes('nip44_decrypt') && published.length === dUnmuteAt, true);
-  await wait(16000);
+  await page.skip(16000, EVEN);
   const dPublished = published.slice(publishedBefore);
   const dAfterUnmute = published.slice(dUnmuteAt);
   check('D: lists were published after the unmute', dAfterUnmute.length > 0, true);
@@ -965,10 +971,10 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   calls.length = 0;
   seen.length = 0;
   await send('Page.navigate', { url: APP });
-  await wait(7000);
+  await page.skip(7000, EVEN);
   check('E: while the bunker is away, no favorites list was published', favPublished.length, favBefore);
   check('E: ...and the page\'s own signer was not used', calls.filter((c) => /signEvent|crypt/.test(c)), []);
-  await wait(20000);
+  await page.skip(20000, EVEN);
   const ePublished = favPublished.slice(favBefore);
   check('E: once it answered, the favorite added here was published, in the private half',
     ePublished.some((e) => { try { return nip44.v2.decrypt(e.content, convo).includes(E_GUID); } catch { return false; } }), true);
@@ -982,7 +988,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // nothing.
   connectDelayMs = 0;
   await js(`(() => { localStorage.removeItem('e2e:no-ext'); return 1; })()`);
-  await send('Page.navigate', { url: APP }); await wait(20000);
+  await send('Page.navigate', { url: APP }); await page.skip(20000);
 
   console.log('\n  5d. a QUEUED approval is asked again, on a NEW request id');
   // THE CLAVE SHAPE, and the only automated proof of it there can be.
@@ -1003,7 +1009,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // what the id assertion below is really checking.
   answerWithError = null;
   seen.length = 0;
-  seenIds.length = 0;
+  seenIds.length = 0; seenAt.length = 0;
   signEnabled = true;
   denyFirst = { method: 'sign_event', left: 1, error: 'permission denied' };
 
@@ -1043,7 +1049,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // "no" must not be asked eleven more times over ninety seconds. Only the five
   // approval-pending phrasings may loop; everything else propagates at once.
   seen.length = 0;
-  seenIds.length = 0;
+  seenIds.length = 0; seenAt.length = 0;
   denyFirst = { method: 'sign_event', left: 1, error: 'user rejected the request' };
 
   const refusedStart = Date.now();
@@ -1076,7 +1082,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // arrives in. Scenario 5d above still covers the timer path, so the two
   // together pin both arms.
   seen.length = 0;
-  seenIds.length = 0;
+  seenIds.length = 0; seenAt.length = 0;
   denyFirst = { method: 'sign_event', left: 1, error: 'permission denied' };
   // Assert the premise rather than let it silently turn this into a slow copy
   // of 5d: if the harness ever runs the page hidden, the synthetic event is
@@ -1119,7 +1125,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // denial arms the notice, the second is stalled by `replyDelayMs` so the
   // press lands in the middle of it.
   seen.length = 0;
-  seenIds.length = 0;
+  seenIds.length = 0; seenAt.length = 0;
   denyFirst = { method: 'sign_event', left: 2, error: 'permission denied' };
   await js(`(() => {
     window.__bmbStuck = window.nostr.signEvent({ kind: 1, created_at: 1700000003, tags: [], content: 'stop waiting probe' });
@@ -1189,7 +1195,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // stays: with only such a signer answering, the call must still reach the
   // approval loop rather than fail outright, and that is what this pins.
   seen.length = 0;
-  seenIds.length = 0;
+  seenIds.length = 0; seenAt.length = 0;
   denyFirst = { method: 'get_public_key', left: 1, error: 'no permission' };
 
   // A record with no `pubkey`, as builds before #927 wrote it. Since then a saved
@@ -1199,10 +1205,8 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   await js(`(() => { const r = JSON.parse(localStorage.getItem('bmb:bunker')); delete r.pubkey;
     localStorage.setItem('bmb:bunker', JSON.stringify(r)); return 1; })()`);
   seen.length = 0;
-  seenIds.length = 0;
-  const pairStart = Date.now();
-  await send('Page.navigate', { url: APP }); await wait(25000);
-  const pairMs = Date.now() - pairStart;
+  seenIds.length = 0; seenAt.length = 0;
+  await send('Page.navigate', { url: APP }); await wait(25000); // real time: the gap below is measured here
 
   check('the session came up despite the refusal', await js(`localStorage.getItem('bmb:signer')`), 'bunker');
   // SCOPED TO THE ACCOUNT MENU, and the whole-body version this replaces was
@@ -1218,7 +1222,10 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   check('get_public_key was issued more than once', pkRequests.length >= 2, true);
   const pkIds = seenIds.filter((_, i) => seen[i] === 'get_public_key');
   check('...on DIFFERENT request ids', pkIds[0] !== pkIds[1], true);
-  check('...with the retry interval waited out', pairMs >= 7000, true);
+  // The gap between the two requests: the error grace, then the first 2.5 s of
+  // BUNKER_APPROVAL_GAPS_MS. It timed the script's own 25 s sleep before, so it could not fail.
+  const pkAt = seenAt.filter((_, i) => seen[i] === 'get_public_key');
+  check('...with the retry interval waited out', pkAt[1] - pkAt[0] >= GRACE_MS + 2000, true);
 
   console.log('\n  5j. A LOCKED window.nostr does not stop a signer installing');
   // THE EXTENSION CASE, injected the way an extension actually behaves.
@@ -1273,7 +1280,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
       localStorage.setItem(${JSON.stringify(`bmb:list_unlock:${npub}`)}, '0');
       return 1; })()`);
     seen.length = 0;
-    await send('Page.navigate', { url: APP }); await wait(20000);
+    await send('Page.navigate', { url: APP }); await page.skip(20000);
 
     check('the bunker connected through the lock', seen.includes('connect'), true);
     check('...and the session is live', await js(`localStorage.getItem('bmb:signer')`), 'bunker');
@@ -1289,7 +1296,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
     // scenario 5b uses, and require that a decrypt actually arrived.
     seen.length = 0;
     await pressLoad();
-    await wait(12000);
+    await page.skip(12000, { rate: 10 });
     check('...and the app can still USE it — the unlock reached the bunker',
       seen.some((m) => m.endsWith('_decrypt')), true);
 
@@ -1444,6 +1451,9 @@ if (section('6', 'a signer with no cipher: a private mute stays private')) {
 // ---------------------------------------------------------------------------
 if (section('7', '"Mute list" off, then on again: the private half is not touched, and keeps its cipher')) {
   const syncKey = `bmb:nostr_sync:mutes:${npub}`;
+  // Section 5 leaves a favorites list with a private half on the relay, and the app opens it
+  // on a page load: that request of the signer is not the mute list's.
+  for (const [id, e] of events) if (e.kind === 10333) events.delete(id);
   for (const [cipher, sealed, open] of [
     ['nip44', nip44.v2.encrypt(privateJson, convo), (c) => nip44.v2.decrypt(c, convo)],
     ['nip04', await nip04.encrypt(sk, pk, privateJson), (c) => nip04.decrypt(sk, pk, c)],
@@ -1455,7 +1465,7 @@ if (section('7', '"Mute list" off, then on again: the private half is not touche
     await js(`${bootstrap('nip07')}; localStorage.setItem(${JSON.stringify(syncKey)}, '0'); localStorage.setItem('bmb:muted:' + ${JSON.stringify(npub)}, ${JSON.stringify(cache)}); ${editsJs({ at, add: [ADDED], remove: [] })}`);
     calls.length = 0; muteReads = 0;
     const before = published.length;
-    await send('Page.navigate', { url: APP }); await wait(9000);
+    await send('Page.navigate', { url: APP }); await page.skip(9000);
     check(`${cipher}, off: the list is not read, the signer is asked nothing, nothing goes out`, [muteReads, calls.filter((c) => c !== 'getPublicKey'), published.length - before], [0, [], 0]);
     check(`${cipher}, off: no notice and no dot`, [await noticeText(), (await closedSigns()).dot], [null, false]);
     check(`${cipher}, off: the event on the relay is the same one`, [...events.values()].filter((e) => e.kind === 10000).map((e) => e.id), [seeded.id]);

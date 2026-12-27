@@ -93,7 +93,9 @@ const items = [...new Set(L1.filter((l) => / src el=a /.test(l)).map((l) => / it
 t.equal('the two src lines name two different items', items.length, 2);
 t.equal('the press is logged as intent, then a play() call', codes(L1.slice(base, base + 2)), ['want playing=1', 'play.call el=a rs=4 vis=visible']);
 t.equal('the reveal logged the head\'s own src', L1.slice(0, base).some((l) => / src el=a kind=stream item=/.test(l)), true);
-t.equal('no line holds a URL, a title or a guid', L1.some((l) => /http|op3|mp3|PC20|Episode|917393e3/i.test(l)), false);
+// `cold … kind=episode` is a fixed word of the log (use-cold-start.ts), not a title.
+const named = L1.filter((l) => /http|op3|mp3|PC20|Episode|917393e3/i.test(l.replace(/( cold) kind=episode( |$)/, '$1$2')));
+t.equal('no line holds a URL, a title or a guid', named, []);
 
 // ---------------------------------------------------------------------------
 section('1b. The first play into an EMPTY player is watched');
