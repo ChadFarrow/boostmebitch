@@ -1,6 +1,6 @@
 // `npm run e2e -- set <money|signin> | only <names> | changed | all`: the one runner of the browser tests (`e2e:*`).
 //
-//   npm run e2e -- only queue,mutes           these tests: the handful that fits a change
+//   npm run e2e -- only queue,mutes           these tests, by name
 //   npm run e2e -- set money                  the tests of a payment change; `set signin` those of a sign-in change
 //   npm run e2e -- changed                    the tests that the change against origin/ui-batch touches
 //   npm run e2e -- changed --base <commit>    the same against a commit: a fix after a review round
@@ -849,9 +849,11 @@ export function plan(names, scripts, here = true, have = HAVE) {
 /**
  * What the tests that were left out for the Podcast Index key mean for a run. `all` does not start: 82 of 224
  * tests need the key, and a run without them looked like a full one (2026-12-27, 25 minutes). `wanted` (`--no-key`)
- * says that it is meant so, and then there is no proof file. `changed`, `only` and `set` run the rest and are not green.
+ * says that it is meant so, and then there is no proof file. `changed` and `only` run the rest and are not green.
+ * A `set` is not green when a test of it was left out for ANY reason: it would be a smaller set, and nobody sees it.
  */
 export function withoutKey(mode, skipped, wanted = false) {
+  if (mode === 'set' && skipped.length) return { stop: '', red: `e2e: NOT GREEN: the set is not whole, these did not run: ${skipped.map((s) => `${s.name} (${s.why})`).join(', ')}`, noProof: '' };
   const names = skipped.filter((s) => s.key).map((s) => s.name);
   if (!names.length) return { stop: '', red: '', noProof: '' };
   const many = `${names.length} test${names.length === 1 ? '' : 's'}`;

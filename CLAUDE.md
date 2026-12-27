@@ -69,7 +69,7 @@ npm run dev / build / start / lint
 
 **`npm run check:claudemd`** guards this file's size and completeness, and **`check:conformance`** runs the spec's 35 vectors against the favorites merge (needs `../PC20-Nostr` or `PC20_NOSTR_DIR`). **`npm run check` runs every `check:*`** (conformance reported, never gating); **run it with typecheck/lint/build before shipping.**
 
-**Browser tests go by the size of the change, once, on the final code; payment: `npm run e2e -- set money`; sign-in, keys: `set signin`.** → [`docs/testing.md`](docs/testing.md)
+**Browser tests go by the change's size, once, on the final code; payment: `npm run e2e -- set money`; sign-in, keys: `set signin`; both + the changed part's.** → [`docs/testing.md`](docs/testing.md)
 
 **Stop the dev server before `npm run build`, and `rm -rf .next` before starting `dev` again** — the collision runs BOTH ways, and the dev-side symptom is a React Refresh error that reads as an application bug.
 

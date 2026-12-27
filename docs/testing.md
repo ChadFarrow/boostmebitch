@@ -40,13 +40,13 @@ it gets"). Once, on the final code, before the merge:
 | Small: the look, the words, a small feature | 1 or 2 tests of that part (and the quick checks, as always) |
 | A bigger feature | its own new test, and the tests of its part |
 | It goes right to the main site, not tried on alpha first, also when it is small | the same as a bigger feature |
-| Payment (boosts, streaming, wallets, splits), any size | `npm run e2e -- set money` |
-| Sign-in or keys, any size | `npm run e2e -- set signin` |
+| Payment (boosts, streaming, wallets, splits), any size | `npm run e2e -- set money`, and the tests of the changed part that are not in it |
+| Sign-in or keys, any size | `npm run e2e -- set signin`, and the tests of the changed part that are not in it |
 | A batch that goes to the main site | `npm run e2e -- set money signin`, on the final code of the batch |
 
 - **The two video tests, `mainvideo` and `bgvideo`, run only when video code changes.** They take half an hour of test time.
 - **A test that somebody sees red gets a repair or a task of its own at once.** It never just stays red.
-- **There is no full run and no night run,** not for alpha, beta or the main site. A full run took up to two hours, and
+- **No merge and no release needs a full run, and there is no night run,** not for alpha, beta or the main site. A full run took up to two hours, and
   agents waited for each other's.
 
 `npm run e2e -- only queue,mutes` runs tests by name; `npm run e2e -- changed --list` helps to find them: it names what
@@ -55,8 +55,8 @@ test that nothing in the text links**, so read the list for a group that you did
 and the reason, in `notes.md` of the review job. The reviews, `checks.sh`, the approver and the GitHub checks are as before.
 
 **The two sets stand in one place, `SETS` in `scripts/browser-tests-map.mjs`.** `check:e2epick` fails when a set names a
-test that does not exist or cannot run. Measured on 2026-12-27 on the Mac mini, 2 tests at a time, all green, with no wait for the
-lock counted: `money` (16 tests) 18 minutes.
+test that does not exist or cannot run, and a run of a set with a test left out, for any reason, is not green. Measured on 2026-12-27 on the Mac mini, 2 tests at a time, all green, with no wait for the
+lock counted: `money` (16 tests) 18 minutes, `signin` (11 tests) 15 minutes.
 
 `npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
 

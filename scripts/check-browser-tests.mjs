@@ -136,6 +136,8 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   ok('...`all --no-key` starts, and writes no proof file', !meant.stop && !meant.red && meant.noProof.startsWith('e2e: no proof file'));
   const some = withoutKey('only', skips.slice(0, 2));
   ok('...`only` and `changed` run the rest, name what is missing, and are not green', !some.stop && some.red.includes('NOT GREEN') && skips.slice(0, 2).every((s) => some.red.includes(s.name)) && withoutKey('changed', skips.slice(0, 1)).red.includes(skips[0].name));
+  const noFfmpeg = plan(SETS.money, scripts, true, { ...here(''), ffmpeg: () => 'no ffmpeg' }).skipped;
+  ok('a set with a test left out for any reason is not green, and names it', noFfmpeg.length > 0 && withoutKey('set', noFfmpeg).red.includes(`${noFfmpeg[0].name} (no ffmpeg)`) && withoutKey('set', skips.slice(0, 1)).red.includes(skips[0].name) && withoutKey('only', noFfmpeg).red === '' && withoutKey('set', []).red === '');
   const quiet = (mode, list) => Object.values(withoutKey(mode, list)).every((x) => x === '');
   ok('MUST STILL WORK: with a key, or with a skip for another reason, nothing changes', quiet('all', plan(wants, scripts, true, here('')).skipped) && quiet('only', []) && ['all', 'only', 'changed'].every((m) => quiet(m, plan(others.filter((n) => CANNOT[n] || NOT_TESTS[n]), scripts, true, here(KEY_AWAY)).skipped)));
 }
