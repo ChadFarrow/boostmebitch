@@ -117,7 +117,7 @@ export function MyClipsPage() {
       </p>
       {onNostr && clips && clips.length > 0 && (
         <p className="text-xs text-muted -mt-2 mb-4" data-clip-nostr-note>
-          SEND TO NOSTR posts the clip under the episode, with your Nostr name, where your followers see it. You can remove it later, but copies that others made can stay.
+          SEND TO NOSTR posts the clip under the episode, with your Nostr name. It is public, and your followers see it. You can remove it later, but copies that others made can stay.
           {nostr.read && !nostr.read.complete && !nostr.checking && (
             <> Not every relay answered. <button type="button" className="btn-inline" onClick={() => void check()} data-clip-nostr-check>Check again</button></>
           )}

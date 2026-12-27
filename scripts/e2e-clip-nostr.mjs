@@ -238,7 +238,7 @@ t.ok('My clips lists the clips', await openMine(C1));
 t.ok('a clip that was never sent: "Not on Nostr." and SEND TO NOSTR', await stateIs(C1, 'none') && /Not on Nostr\.[\s\S]*SEND TO NOSTR/.test(await lineOf(C1)), await lineOf(C1));
 t.equal('a hidden clip has no send', await page.js(`!!${row(C3)}.querySelector('[data-clip-nostr-send]')`), false);
 t.equal('...opening the page signed no clip event', clipKinds(), []);
-t.ok('...and the page says what it does before the first press', /posts the clip under the episode, with your Nostr name, where your followers see it/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
+t.ok('...and the page says what it does before the first press', /posts the clip under the episode, with your Nostr name\. It is public, and your followers see it/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
 await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-not-sent');
 
@@ -450,7 +450,7 @@ const saveSheet = async (title) => {
 await signIn();
 t.ok('the sheet opens', await openSheet());
 t.ok('"Post to Nostr" is there and off, and says what a yes is for', await page.js(`!!${box} && ${box}.checked === false && /Post to Nostr/.test(${box}.closest('label').innerText)
-  && /Under the episode, with your Nostr name\\. Followers see it/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
+  && /Public, under the episode, with your name\\. Copies can stay after a delete/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
 await shotBoth('sheet-checkbox-off');
 signed.length = 0;
 const S1 = await saveSheet('E2E sheet off');

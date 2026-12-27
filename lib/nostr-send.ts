@@ -60,7 +60,7 @@ export const NOSTR_SEND_TYPES = [
     id: 'clipposts',
     label: 'Clips',
     glyph: '✂', // the menu draws ScissorsIcon instead (SEND_ICONS in account-menu.tsx)
-    sends: 'SAVE also posts the clip under the episode, with your Nostr name, where your followers see it. A clip with a hidden name is never sent.',
+    sends: 'SAVE also posts the clip under the episode, with your Nostr name. It is public, and your followers see it. A clip with a hidden name is never sent.',
     ifOn: 'When on, SAVE also posts the clip on Nostr, under the episode.',
     offered: CLIP_EVENTS_ON,
   },

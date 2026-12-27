@@ -333,7 +333,7 @@ export function ClipSheet({
                       where the whole form must fit with no scroll (`e2e:clipnostr` 8). */}
                   {CLIP_EVENTS_ON && npub && (
                     <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
-                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : 'Under the episode, with your Nostr name. Followers see it. Copies can stay forever.'}
+                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : 'Public, under the episode, with your name. Copies can stay after a delete.'}
                       {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
                     </p>
                   )}
