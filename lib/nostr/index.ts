@@ -88,7 +88,7 @@ export { mintSummaryReceipt, type QuotedZapReceipt } from './zap-summary-receipt
 
 export {
   useNostrFeed, useVisibleNotes, visibleNotes, LocalNoteSink, type AddLocalNote,
-  SpamReplies, useSpamReplyIds, spamReplyIdsIn,
+  NotesOfShow, SpamReplies, useSpamReplyIds, spamReplyIdsIn,
 } from './use-feed';
 export { mutedWordHit } from './reply-spam';
 

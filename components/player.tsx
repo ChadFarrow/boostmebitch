@@ -9,7 +9,7 @@ import {
   type HtmlPortalNode,
 } from 'react-reverse-portal';
 import type Hls from 'hls.js';
-import { dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
+import { clipHolds, dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
@@ -2455,7 +2455,7 @@ export function Player() {
 
   // Saves where each episode was left, so the next play() of it resumes there.
   // See ./player/use-resume-position and lib/resume-position.ts.
-  useClipStop({ audio, video, isVideoRef });
+  useClipStop({ audio, video, isVideoRef, pendingLocalSrc });
   // Another app takes the audio, a call, headphones out: the store says paused too.
   useOutsidePause({ audio, video, isVideoRef, isHeld: (el) => liveHold.current?.el === el });
   useResumePosition({ audio, video, isVideoRef, sourced, placeWaits, onPlace: noteHeard });
@@ -2695,6 +2695,19 @@ export function Player() {
       setPlaying(false);
       return;
     }
+    // The file ended INSIDE a clip: its end is past the end of the file, as one from a note on
+    // Nostr can be. That is the clip's end, so nothing is stepped to and nothing is deleted.
+    const clip = useApp.getState().clip;
+    if (clip && current && clipHolds(clip, current.episode)) {
+      if (early) return;
+      logPlayback('advance', { via: 'clip' });
+      settlePlayedOut();
+      // A start past the end lands ON the end when the file is loaded already (`useClipStop` has the other way).
+      const el = isVideoRef.current ? video.current : audio.current;
+      useApp.getState().setClip({ ...clip, ended: true, past: !!el && clip.startSec >= el.duration });
+      setPlaying(false);
+      return;
+    }
     if (current && !playsAsTracks(current.podcast) && storage.deleteAfterPlay.get()) {
       const key = downloadManager.deletableAfterPlay(current.episode);
       if (key) void downloadManager.remove(key);
@@ -2746,7 +2759,7 @@ export function Player() {
     if (!advanceBeforeEnd({ ...state, hasNext: true })) return false;
     const s = useApp.getState();
     const now = s.current;
-    if (!now || s.previewKey === epKey(now.episode)) return false;
+    if (!now || s.previewKey === epKey(now.episode) || clipHolds(s.clip, now.episode)) return false;
     const next = s.peekNextOnEnd();
     // The source effect re-runs on a new id or enclosure. A "next" that is the
     // same file (a one-track list on repeat) would leave this one playing to an

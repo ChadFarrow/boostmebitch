@@ -1249,7 +1249,7 @@ const PARTS = {
     await click(buttonWith("/^Don't post$/", POSTING)); await quiet(2500); forget();
     await click(`document.querySelector('[data-nostr-reset]')`); await quiet(4000);
     t.equal('RESET TO DEFAULTS: every switch, in order', await js(`[...${POSTING}.querySelectorAll('[role=menuitemcheckbox]')].map((b) => b.dataset.menuRow + ':' + b.getAttribute('aria-checked')).join(' ')`),
-      `send-playlists:false ${await js(`!!document.querySelector('[data-nostr-send=clips]')`) ? 'send-clips:false ' : ''}sync-mutes:true sync-settings:true spark-backup:true list-unlock:true`);
+      `send-playlists:false ${await js(`!!document.querySelector('[data-nostr-send=clipposts]')`) ? 'send-clipposts:false ' : ''}sync-mutes:true sync-settings:true spark-backup:true list-unlock:true`);
     t.equal('...My feed again', await js(`[...${POSTING}.querySelectorAll('button[aria-pressed=true]')].map((b) => b.textContent.trim())`), ['My feed']);
     t.equal('...and the press reads, asks and sends nothing', [reads.filter((k) => /^(10000|30078)/.test(k)), asked(), arrived.length], [[], [], 0]);
     t.ok('...and says so', await js(`/Nothing was sent/.test(document.querySelector('[data-nostr-reset-said]')?.textContent ?? '')`));
