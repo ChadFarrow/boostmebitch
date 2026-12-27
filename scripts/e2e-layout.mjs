@@ -771,6 +771,7 @@ if (runs(7)) {
     '/podcasts/saved?list=podcast&split=feeds', '/podcasts/saved?list=podcast&split=items', '/podcasts/saved?list=downloaded'];
   for (const path of ['/', '/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/recommended', '/podcasts/saved', '/demu', '/listen', '/favorites', '/downloads', '/playlists', ...LISTS]) {
     await go(path);
+    await wait(800); // one element of /podcasts comes after the page is quiet (measured 2026-12-27)
     const m = await js(`(() => {
       const de = document.documentElement;
       const small = [...document.querySelectorAll('${SWITCH}')]
