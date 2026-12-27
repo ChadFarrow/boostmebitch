@@ -38,12 +38,12 @@ async function world(section) {
   const lines = [];
   const t = checker((l) => lines.push(l));
   const console = { log: (l) => lines.push(l) };
-  let arrived = []; let reads = 0; let relayDown = false; let refuse = false; let noNotes = false;
+  let arrived = []; let reads = {}; let relayDown = false; let refuse = false; let noNotes = false;
   const relay = createRelay({
     port: 0, log: null,
     onEvent: (e) => { if (e.kind === LIST) arrived.push(e); },
     refuse: (e) => ((relayDown || refuse) && e.kind !== 24133 ? 'error: e2e' : null),
-    reqDelay: (fs) => { if (fs.some((f) => f.kinds?.includes(LIST))) reads += 1; if (noNotes && fs.some((f) => f.kinds?.includes(8334))) return Infinity; return relayDown && !fs.some((f) => f.kinds?.includes(24133)) ? Infinity : 0; },
+    reqDelay: (fs, path) => { if (fs.some((f) => f.kinds?.includes(LIST))) reads[path] = (reads[path] ?? 0) + 1; if (noNotes && fs.some((f) => f.kinds?.includes(8334))) return Infinity; return relayDown && !fs.some((f) => f.kinds?.includes(24133)) ? Infinity : 0; },
   });
   const RELAY = `ws://127.0.0.1:${await relay.ready}`;
   // Reed's relay, by name only: a second one on this machine. `reed.takes`: he allowed the kind.
@@ -89,7 +89,9 @@ async function world(section) {
       // No network, as a phone in a tunnel: the sockets close and none opens.
       // 'e2e:names': the app uses its own list of relays, and each name is one on this machine.
       { const Real = window.WebSocket; const named = (u) => { const m = localStorage.getItem('e2e:names'); return !m || !/^wss:/.test(u) ? u : /relay\\.onlyboosts\\.social/.test(u) ? m : '${RELAY}'; };
-        window.WebSocket = class extends Real { constructor(u, p) { super(window.__off ? 'ws://127.0.0.1:9/' : named(u), p); window.__sockets.push(this); } };
+        // The path says to the relay which device it is.
+        const at = (u) => (u.startsWith('${RELAY}') ? '${RELAY}/${name}' : u);
+        window.WebSocket = class extends Real { constructor(u, p) { super(window.__off ? 'ws://127.0.0.1:9/' : at(named(u)), p); window.__sockets.push(this); } };
         Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => !window.__off }); }` });
     const { js, until, tap, setup, open } = d;
     // The rows come after the page: with the switch off no bar says that they are there.
@@ -164,8 +166,8 @@ async function world(section) {
       console.log('\nfirst: the switch comes on, on the phone and then on the computer');
       const me = person();
       await phone.setup(me, { queue: rows(1, 2, 3) }); await mac.setup(me, { queue: rows(4, 2, 5) });
-      reads = 0; await phone.listen(); await wait(4000);
-      t.equal('off at first: no read, no request, nothing on Up Next', [reads, phone.s.calls.length, arrived.length, await phone.bar()], [0, 0, 0, null]);
+      reads = {}; await phone.listen(); await wait(4000);
+      t.equal('off at first: no read, no request, nothing on Up Next', [reads, phone.s.calls.length, arrived.length, await phone.bar()], [{}, 0, 0, null]);
       await phone.settings(); await phone.js(`${SWITCH}.scrollIntoView({ block: 'center' }); 1`); await wait(300); await phone.shot('switch-off');
       t.equal('the switch is there, and off', await phone.row(), 'off');
       await phone.flip();
@@ -527,9 +529,11 @@ async function world(section) {
       console.log('\noff: the switch goes off on one device');
       const me = await pair([1, 2, 3]);
       await phone.settings(); await phone.flip(); await till(async () => (await phone.sw()) === null);
-      await phone.listen(); reads = 0; phone.s.calls.length = 0;
+      t.ok('both devices read the list while both are on', reads['/phone'] > 0 && reads['/mac'] > 0, JSON.stringify(reads));
+      reads = {}; phone.s.calls.length = 0; await phone.listen();
       await phone.del(1); await wait(5000);
-      t.equal('it reads nothing, asks nothing, sends nothing', [reads, phone.s.calls.length, arrived.length, await phone.queue()], [0, 0, 0, [2, 3]]);
+      // The computer is still on, and may read.
+      t.equal('it reads nothing, asks nothing, sends nothing', [reads['/phone'] ?? 0, phone.s.calls.length, arrived.length, await phone.queue()], [0, 0, 0, [2, 3]]);
       await mac.del(2); await holds(me, [1, 3]);
       t.equal('the computer goes on, and the phone keeps its own', [await mac.queue(), await phone.queue()], [[1, 3], [2, 3]]);
       // Off is also what "remove" needs.
@@ -564,8 +568,8 @@ async function world(section) {
       await wait(800);
       await phone.press(`[...document.querySelectorAll('[role="dialog"] button')].find((b) => /^(yes, )?sign out/i.test(b.textContent.trim()))`);
       t.ok('sign out', await till(async () => (await phone.js(`localStorage.getItem('bmb:npub')`)) === null, 10000));
-      const before = arrived.length; reads = 0; await phone.listen(); await wait(4000);
-      t.equal('the next person sees nothing of it, and nothing is read or sent', [await phone.queue(), reads, arrived.length - before, await phone.bar()], [[], 0, 0, null]);
+      const before = arrived.length; reads = {}; await phone.listen(); await wait(4000);
+      t.equal('the next person sees nothing of it, and nothing is read or sent', [await phone.queue(), reads, arrived.length - before, await phone.bar()], [[], {}, 0, null]);
     },
     async guest() {
       console.log('\nguest: a queue from before the sign-in, with a browser extension as signer');
@@ -740,9 +744,9 @@ async function world(section) {
     async notalpha() {
       console.log('\nnotalpha: a build without the flag');
       const me = person(); plant(me, [5, 6].map(entry)); arrived = []; const all = seq(60);
-      await phone.setup(me, { queue: rows(...all), on: true }); reads = 0;
+      await phone.setup(me, { queue: rows(...all), on: true }); reads = {};
       await phone.listen(); await phone.front(); await phone.del(0); await wait(5000);
-      t.equal('no read, no request, no list, no line and no log', [reads, phone.s.calls.length, arrived.length, await phone.bar(), await phone.js(`localStorage.getItem('bmb:queue_log:${me.npub}')`)], [0, 0, 0, null, null]);
+      t.equal('no read, no request, no list, no line and no log', [reads, phone.s.calls.length, arrived.length, await phone.bar(), await phone.js(`localStorage.getItem('bmb:queue_log:${me.npub}')`)], [{}, 0, 0, null, null]);
       t.equal('the old queue of 60 is whole, but for the row that was deleted', [(await phone.queue()).length, (await phone.disk()).length], [59, 59]);
       await phone.settings();
       t.equal('no switch', await phone.row(), null);
