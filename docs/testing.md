@@ -32,20 +32,31 @@ fix that already landed.
 One command runs the browser tests (`e2e:*`), several at a time. Do not run them one after
 another by hand: 28 agents of four days in December 2026 waited about 25 hours for tests and builds.
 
-| When | Command |
-| --- | --- |
-| Once, on the final code, before the merge | `npm run e2e -- only queue,mutes`: the handful that fits the change |
-| To find that handful | `npm run e2e -- changed --list` names the tests that the change touches, and why (`--base <commit>`: only what differs from that commit) |
-| All that `changed` names, when they are few | `npm run e2e -- changed` |
-| Every test. No merge needs it | `npm run e2e -- all`, on a clean commit |
+**How much a change is tested goes by its size** (Chad, 2026-12-27: "depending on how big the change is, how much testing
+it gets"). Once, on the final code, before the merge:
 
-**What a merge needs** (Chad, 2026-12-27: "these tests are taken way too long"), into `ui-batch` and into `main`:
-the builder picks the browser tests that fit the change, a handful, runs them once on the final code, and names
-them and the reason in `notes.md` of the review job. `changed --list` helps to find them; it is not a must. For
-payments, boosts, keys and sign-in: the tests of the part that changed. A full run is no condition: it took up to
-two hours, and agents waited for each other's. The reviews, `checks.sh`, the approver and the GitHub checks are
-as before. **A handful can miss a test that nothing in the text links**, so read the list for a group that you did
-not think of.
+| The change | Its browser tests |
+| --- | --- |
+| Small: the look, the words, a small feature | 1 or 2 tests of that part (and the quick checks, as always) |
+| A bigger feature | its own new test, and the tests of its part |
+| It goes right to the main site, not tried on alpha first, also when it is small | the same as a bigger feature |
+| Payment (boosts, streaming, wallets, splits), any size | `npm run e2e -- set money`, and the tests of the changed part that are not in it |
+| Sign-in or keys, any size | `npm run e2e -- set signin`, and the tests of the changed part that are not in it |
+| A batch that goes to the main site | `npm run e2e -- set money signin`, on the final code of the batch |
+
+- **The two video tests, `mainvideo` and `bgvideo`, run only when video code changes.** They take half an hour of test time.
+- **A test that somebody sees red gets a repair or a task of its own at once.** It never just stays red.
+- **No merge and no release needs a full run, and there is no night run,** not for alpha, beta or the main site. A full run took up to two hours, and
+  agents waited for each other's.
+
+`npm run e2e -- only queue,mutes` runs tests by name; `npm run e2e -- changed --list` helps to find them: it names what
+the change touches, and why (`--base <commit>`: only what differs from that commit). It is a help, not a must. **A handful can miss a
+test that nothing in the text links**, so read the list for a group that you did not think of. Name the tests that you ran,
+and the reason, in `notes.md` of the review job. The reviews, `checks.sh`, the approver and the GitHub checks are as before.
+
+**The two sets stand in one place, `SETS` in `scripts/browser-tests-map.mjs`.** `check:e2epick` fails when a set names a
+test that does not exist or cannot run, and a run of a set with a test left out, for any reason, is not green. Measured on 2026-12-27 on the Mac mini, 2 tests at a time, all green, with no wait for the
+lock counted: `money` (16 tests) 18 minutes, `signin` (11 tests) 15 minutes.
 
 `npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
 
@@ -69,8 +80,8 @@ last lines name each test that was skipped, red, or not run.
 **No Podcast Index key.** A new worktree has none. On the Mac: `ln -s ~/Vibe/boostmebitch/.env.local .env.local`,
 and take the link away after the work (`[ -L .env.local ] && rm .env.local`), because that file holds more than this key.
 `all` does not start, exit code 2: 82 tests need the key, and a run without them looked like a full one and cost
-25 minutes (2026-12-27). `all --no-key` runs the others on purpose, and writes no proof file. `changed` and
-`only` run what they can, name the tests that they left out for the key, and end with 1. The runner only
+25 minutes (2026-12-27). `all --no-key` runs the others on purpose, and writes no proof file. `changed`,
+`only` and `set` run what they can, name the tests that they left out for the key, and end with 1. The runner only
 looks if the file is there; it does not read it.
 
 A test on the list "Red before the runner"
@@ -249,6 +260,7 @@ a real account.
 | `npm run e2e:latesplits` | A podcaster corrects the song windows and the chapters after the episode is out ([`feeds.md`](feeds.md), "A late correction"): how soon the page follows, and whom a boost, BOOST ALL and a streamed sat pay. A production build behind a stand-in for Vercel's CDN, on a clock that the script moves, with every host answered in the script and a WebLN stand-in that pays nothing. Open and reloaded at 390 and 1280 px, windows added and all taken away, paused for two hours, saved sats whose payments stand in line while it lands, a page that slept while another one paid them, the boost window open while the song changes or goes, a downloaded episode, the hosts down, one hour of play to count the reads, and BOOST in the header of the show, whose window has no episode (`showboost`: with an empty player and with a song in it). About 1 minute; `ONLY=late,down` runs those |
 | `npm run e2e:heldsats` | No streamed sat leaves while the player is paused, and each goes out once at the press ([`streaming.md`](streaming.md)), on a production build, every `/api/*` answered in the script, with a WebLN stand-in that counts each payment, its amount and its receivers and pays nothing. A pause while listening; a cold start with the payout clock due, the page coming to the front, songs that load late and a live show whose next song comes on air; the app closed again before the press; another item played; a balance of 25 h and of 23 h; two tabs; an answer that never came and a refusal; a payment under way and one in line at the pause; the end of the last item; streaming turned off; a wallet that comes back late; an app killed while it played; another account's balance; a record of an older version; a wallet that refuses, from item to item; a link that plays another show; a page that slept while another page sent its sats. Four sections at a time in one browser, each in its own storage (`SIDE=1` for one by one, `ONLY=1,3`) |
 | `npm run e2e:streamname` | Whose name a streamed payment carries ([`streaming.md`](streaming.md)), on a production build (`npm run e2e:server -- start`), read from the boostagram that a WebLN stand-in gets: name and key, or neither. An update from each old boost choice, a later change of the boost choice, a reload, sats that wait at a change, a record of an older build, a refused payment, another tab, a store too full for the new key, an old settings backup and "Reset to defaults", signed out, per track (Anonymous before and after the song earned its amount), a boost while streaming is Anonymous, the line in the boost window, in BOOST ALL and on "Nostr settings" that streamed sats have their own choice (and when it must not show), a first visit, and the control in both places at 390 px. Every `/api/*` is answered in the script and the relay is local. `ONLY=1,4` runs those sections, `SHOTS=<dir>` writes pictures, `BRAND=boostmebuddy` is for a Buddy build, `RECEIPTS=1` for one with `NEXT_PUBLIC_STREAM_RECEIPTS=1` (no kind:3369 for a payment without a name, or with either refusal of the boost modal). About 90 s. |
+| `npm run e2e:nostrchoice` | The person's choice about posting in the payment record ([`money-boosts.md`](money-boosts.md)), and that a boost with "Don't post" sends nothing to Nostr: each question to the signer, each EVENT on any socket and each POST to `/api/nostr/*` is counted until 9 s after the boost. The boost window and BOOST ALL with the three choices, a picker that changes while the splits are paid, a refused split sent again, signed out, streamed sats, keysend and BoostBox records, and the wallet and the "From" name, which stay on the device. Every `/api/*` is answered in the script and the relay is local. The runner runs it on the plain build and, with `ALPHA=1`, on alpha, where more settings sync. `ONLY=1,3` runs those sections |
 | `npm run e2e:backband` | The pinned "← back to …" (`<BackBand>`) at 393x852 with an iPhone's safe areas, 393x667 and 1280x900, signed out, no public host: a playlist, an album, a podcast, an episode and a discussion open (list, link, Back, Forward) with their content clear of the band, and `elementFromPoint` answers with the control over ALL of it at every scroll position. `--only=phone`, `short` or `desktop` runs one size; `SHOTS=<dir>` writes pictures |
 | `npm run e2e:tabdetail` | The tab detail routes (UI review finding 1) at 390px and 1440px, signed out, with no public host (30 stubbed shows and 30 albums): a show from Podcasts › Top opens on `/podcasts/view` and an album from Music › Top on `/music/view`, the tab lit, no hero, search or Nostr feed, the back control at about 95px, one sr-only h1, an episode on the same route; Back, and "← back to most favorited", return to the list at the reader's place (`lib/list-place.ts`), also after an episode and its Back, and after a window or the fullscreen player that opened and closed on the list; Home and the wordmark from an album, then Back, give the album again with one history entry; a press on the lit tab opens its first page at the top; a reload keeps the album, the tab and a back control that names the tab; a bare `/music/view` and an unresolved detail link replace themselves with the tab's page; an old `/?podcast=` link lands on `/podcasts/view` and `/?album=…&episode=` on `/music/view` by a replace (no extra history entry), a `/?podcast=` link to an album ends on `/music/view?album=`, `/?publisher=` stays on `/`, and a show opened from Home's search (`/api/search` stubbed) stays on `/` after a reload. |
 | `npm run e2e:earlier` | EARLIER on Podcasts › Following, signed out, every answer a fixture: 0, 1, 40 and 150 shows, CLEAR and ✕ move a row, queue, download, cover play and resume from the feed's episode, a daily beside a monthly show, a silent show and an outage, offline, an old `bmb:newmarks`, a full localStorage, Back, 390/320/1280 px, both themes, 200 % text. `ONLY=1,2` runs some sections, `SHOTS=<folder>` saves pictures. Not driven: a real Podcast Index answer |

@@ -172,9 +172,11 @@ function MuteListRow({ identity }: { identity: NostrIdentity }) {
 
 function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
   const [on, setOn, visitOnly] = useNostrSync('settings', identity);
-  const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
-  // True while a send is on its way, and after one that failed.
-  const waitsText = unattendedDecryptOk()
+  const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.unsent(identity.npub), () => false);
+  // True while a send is on its way, and after one that failed. What a "Don't post" boost kept
+  // here goes by no signer's answer, only by a press, so it takes the second text.
+  const goes = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
+  const waitsText = unattendedDecryptOk() && goes
     ? ' A change made here is not on Nostr yet: it waits for your signer and your relays.'
     : ' A change made here is not on Nostr yet. If your signer asks, approve it. If this line stays, turn this off and on.';
   const siteText = on

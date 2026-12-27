@@ -64,6 +64,8 @@ export const TESTS = {
     parts: { by: 'ONLY', found: /^ {4}async (?!notalpha)([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue'] },
   },
   favoldcopy: { profile: 'alpha' },
+  // Alpha syncs more settings, so there a boost has more to keep to itself. Its picker is one: no section 2.
+  nostrchoice: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '1,3,6' } }] },
 
   communityapi: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   clipsapi: { profile: 'switches', ...db, needs: ['pi'] },
@@ -181,6 +183,17 @@ export const TESTS = {
   mutes: { minutes: 14, parts: { by: '--only=', found: /\bsection\('(\w+)',/g, lists: ['1,2,2b,3,4,6,7', '5'] } },
   heldsats: { minutes: 10, parts: { by: 'ONLY', found: /^section\((\d+),/gm, lists: ['1,2,3,4', '5,6,7,8', '9,10,17,11', '12,13,14,18', '19,20,15,16'] } },
   signalwait: { minutes: 8, parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,13', '11,12,14,15,16,17'] } },
+};
+
+/**
+ * The tests of a payment change and of a sign-in change, by name (Chad, 2026-12-27). `npm run e2e -- set money`
+ * runs one, `set money signin` both; when, is in docs/testing.md, "The test runner". Each guards who is paid, how
+ * much, how often and from which wallet; or that a sign-in, a switch or a sign-out loses, leaks and signs nothing.
+ * No real payment is in them. `check:e2epick` fails on a name that the runner cannot run.
+ */
+export const SETS = {
+  money: ['boosttrack', 'boostunpaid', 'unconfirmed', 'heldsats', 'valuetotal', 'livepayees', 'zappayee', 'boosttap', 'rsspay', 'renumbered', 'streamname', 'weblnrail', 'walletfirst', 'nwcrelay', 'sitestamp', 'latesplits'],
+  signin: ['signin-favorites', 'nostrconsent', 'lockedphone', 'sealedsecrets', 'keyatrest', 'accountswitch', 'claveentries', 'bunkerrestore', 'signoutsaving', 'favprivate', 'mutesafe'],
 };
 
 /** Scripts that measure or look, and fail on nothing. They are not in the full set. */
