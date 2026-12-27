@@ -64,6 +64,8 @@ export const TESTS = {
     parts: { by: 'ONLY', found: /^ {4}async (?!notalpha)([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue'] },
   },
   favoldcopy: { profile: 'alpha' },
+  // Alpha syncs more settings, so there a boost has more to keep to itself. Its picker is one: no section 2.
+  nostrchoice: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '1,3,6' } }] },
 
   communityapi: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   clipsapi: { profile: 'switches', ...db, needs: ['pi'] },
