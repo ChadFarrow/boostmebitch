@@ -38,8 +38,8 @@ import { LiveBadge } from '../live-badge';
  * **`wrapResume` lets that label break onto two lines**, for the phone pager's
  * bar only: ▶ sits in its middle, so the LIVE group has ~108px at 320px and the
  * label is 129px on one line. Everywhere else it stays one line. Its lines are
- * 15px high there, not 16.5: under the badge the group is then no taller than
- * ▶ (56px), and the bar does not move at the press (e2e:irc).
+ * closer there (`leading-snug`): under the badge the group is then no taller
+ * than ▶ (56px), and the bar does not move at the press (e2e:irc).
  */
 export function LiveEdge({
   behindSec,
@@ -65,7 +65,7 @@ export function LiveEdge({
         <button
           type="button"
           data-live-resume
-          className={`btn-mini ${wrapResume ? 'min-w-0 whitespace-normal text-left leading-[15px]' : 'shrink-0 whitespace-nowrap'} text-bolt border-bolt/60 ${variant === 'mini' ? 'min-h-6 py-0 -my-0.5' : ''}`}
+          className={`btn-mini ${wrapResume ? 'min-w-0 whitespace-normal text-left leading-snug' : 'shrink-0 whitespace-nowrap'} text-bolt border-bolt/60 ${variant === 'mini' ? 'min-h-6 py-0 -my-0.5' : ''}`}
           title="Your browser stopped the sound after the refresh"
           aria-label="Tap to resume the live stream"
           onClick={(e) => {

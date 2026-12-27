@@ -1266,7 +1266,8 @@ async function browserHalf(APP) {
     c.ok('the chat is in the right-hand pane, under the title', d.chatLeft >= d.mid && d.titleLeft >= d.mid, JSON.stringify(d));
     // 405px before the pane above it was tightened (Chad, 2026-11-22), 465px after, for a show with no
     // splits row. This show can be paid, so the pane has that row too: 44px (e2e:splitsrow) and a 12px gap.
-    c.ok(`…and tall (${d.chatH}px)`, d.chatH >= 450 - 56, JSON.stringify(d));
+    const SPLITS_ROW = 44 + 12; // the row "Splits to 3 recipients" and its gap: a show that can be paid has it
+    c.ok(`…and tall (${d.chatH}px)`, d.chatH >= 450 - SPLITS_ROW, JSON.stringify(d));
     c.equal('…with no sideways overflow', d.sw, d.cw);
     c.ok('…in a frame, so it reads as a chat window', d.border !== '0px', JSON.stringify(d));
 
