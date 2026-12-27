@@ -216,7 +216,7 @@ async function decodeMuteEvent(newest: Event, opts?: MuteReadOptions): Promise<M
       // A bunker session whose signer has not answered since this page
       // loaded. Asking `window.nostr` instead would ask ANOTHER signer (a
       // Safari extension), and "no cipher" is not this signer's fault — see
-      // `cipherHost` in ./signer.
+      // `activeNostr` in ./signer.
       park('the signer is not connected yet — opening it when the signer is back');
       opts?.onSignerAbsent?.();
     } else if (opts?.stillOn?.() === false) {
@@ -367,7 +367,7 @@ async function encryptPrivateHalf(pubkey: string, api: Parameters<typeof encrypt
  */
 async function publishMuteList(job: MuteSaveJob, list: MuteListState, relays: string[], stop: AbortSignal): Promise<MuteListState> {
   // A BUNKER THAT IS STILL RECONNECTING IS NOT A SIGNER WITHOUT A CIPHER, and the page may
-  // have another signer that would sign (`cipherHost` in ./signer, `e2e:mutes` 5k D).
+  // have another signer that would sign (`activeNostr` in ./signer, `e2e:mutes` 5k D).
   if (!await unlessStopped(waitForListSigner(), stop)) throw new MuteWaitError('signer', 'the signer is not connected — nothing published');
   // Before the encrypt, which is the first thing here that asks a signer.
   assertMaySave(job);

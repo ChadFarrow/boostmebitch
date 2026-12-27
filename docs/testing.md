@@ -27,6 +27,144 @@ this costs a session every time it happens rather than a minute.
 a plain reload does not evict them. Retest in a private tab, or you will debug a
 fix that already landed.
 
+## The test runner: `npm run e2e`
+
+One command runs the browser tests (`e2e:*`), several at a time. Do not run them one after
+another by hand: 28 agents of four days in December 2026 waited about 25 hours for tests and builds.
+
+| When | Command |
+| --- | --- |
+| After a change, and after each fix of a review round | `npm run e2e -- changed` (`--base <commit>`: only what differs from the last commit you tested) |
+| Once, on the final code, before the merge | `npm run e2e -- all`, on a clean commit |
+| One test that you work on | `npm run e2e -- only queue,mutes` |
+| To see what would run, and why | any of them with `--list` |
+
+`npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
+
+`npm run e2e -- clean` deletes its copies and builds (`.e2e/` in the worktree, about 30 MB a build). Do
+that when the work is merged. The output of each test is in `.e2e/logs/<test>.log`.
+
+**Another disk for the builds.** With `VIBE_TEMP_DIR` set to a folder that is there and can be written, all
+that is `.e2e/` in this section is `$VIBE_TEMP_DIR/e2e/<worktree>-<mark of its path>.noindex/`, and
+`clean` deletes both. macOS does not index a folder with that end of its name; without it Spotlight read
+49,945 script files of three builds, while the load stood above 40 (2026-12-26). There, and only there, Next's
+build cache (760 MB a build) stays for the next build of changed code: 15 s in place of 23 s. The machine
+that sets the variable cleans that folder. Not set, or the disk is away: `.e2e/` in the worktree. The runner
+says which one it uses. The whole copy goes there, never a link to `.next` alone: Next looks for
+`node_modules` from the real path of the build. A dev server's copy stays in `.e2e/`: `next dev` cuts the
+long file names that it makes from there, and `iosapp` no longer knew the file of the Spark SDK.
+
+**Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
+test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
+last lines name each test that was skipped, red, or not run. A test on the list "Red before the runner"
+gets no second try when it is red at the check that `KNOWN_FIRST` names. Red at another check, the
+report marks it NEW, and it gets its second try.
+
+**The proof of a full run.** `all` on a clean commit that goes to its end writes
+`~/.local/state/vibe-kit/e2e/boostmebitch/<commit>.json` with what passed, was red, was red and
+then green, and was skipped. `newRed` names the red tests that are not a known fault. With a changed file in the checkout, or after a stop, it writes none.
+
+**How `changed` picks** (`scripts/browser-tests-pick.mjs`, whose header has the list): it lays the
+change over the pieces of a file (a function, a component, one member of `storage`) and looks for
+what a test says about them: an import, a name, a label, an address, a note in these docs, a
+commit that changed both. There is no list of tests to keep by hand. The small written map is
+`AREAS` in that file: the harness, the packages, the Next config and the global styles pick every
+test; the player, the store and sign-in pick their whole group; **a file on a money path picks
+every money test**, and so does a helper that `lib/v4v/` uses. When nothing links a file it says
+`CANNOT TELL` and picks every test. A change of comments, types or docs alone picks none.
+`check:e2epick` replays ten real merged PRs against it.
+
+**`changed` is not the proof for a merge.** It can miss a test that nothing in the text links. The
+full run on the final code is what finds that.
+
+**One build for many tests.** Each state of the code is built once per profile, in a copy under
+`.e2e/`, so your own `.next` and dev server are not touched and an edit during the run changes
+nothing. Three builds serve nearly all tests: `plain`, `switches` (community playlists, clips and Nostr
+playlists on) and `alpha`. `scripts/browser-tests-map.mjs` holds what the runner cannot read from a test: a
+build, a database, a server value, a time limit. **A new test needs a line there only when it
+asks for more than the plain build and `APP_URL`.** The servers are fenced as in `e2e:server`.
+
+**How many at a time, and where.** `atOnce()` decides it once, at the start of a run. During the run
+the number only falls (Chad comes back to the Mac), it never grows.
+
+| Machine | At a time |
+| --- | --- |
+| The Mac mini, no key and no mouse for 60 minutes, on any day | 3 |
+| The Mac mini, while Chad is there | 2, behind his apps (the kit's `give-way.sh`) |
+| The Mac mini, Wednesday 16:00 to Thursday 01:00 (New York) | none, and it says why |
+| The laptop's closed-off space (6 threads, 15 GB) | 3 |
+| The Ubuntu sandbox (3 CPUs, 9 GB) | 1 |
+
+**Run on the Mac first**, and on the laptop or in the sandbox when the Mac runs none (Chad, 2026-12-26).
+A new test starts on the Mac with 35% of the memory free and load 10 or less, one start at a time. The free
+memory alone was not enough: with six tests here and two other agents at work, 11.8 GB were swapped out and
+macOS stopped other jobs (2026-12-26). So from 8 GB of swap in use a new test needs 50% of the memory free
+and less than 100 MB swapped out in the last 30 seconds. (macOS gives swap back slowly: the number stood at
+8.7 to 9.0 GB for two minutes in which 83 MB went out.) **When the Mac stays full** nothing new starts, and
+the servers that no test uses end at once. Below 20% free or from 11 GB of swap the newest running test
+ends too, one every 10 seconds, and runs again when there is room. After 30 minutes with no test running
+the run ends red and names the tests that did not run. Above
+load 10 it still starts when 30% of the processor was free for the last 10 seconds and Chad is away: one
+spike put the load at 71 with 65 to 71% of the processor free, and it stayed above 10 for minutes. On Linux
+a new test needs 1.5 GB of free memory and room for its processes and threads.
+
+**A test space limits the processes and threads of its user** (1,650 on the laptop), and each Chrome
+takes about 170. At that limit Chrome does not fail: it opens, offers a tab, and the tab never
+answers, so a test waited until its time limit and was called slow or flaky (2026-12-26: of 8
+browsers started in the same second, 4 hung). `launchChrome` now asks the tab for an answer first
+and starts the browser again, and prints `no more processes or threads` when the limit was the
+cause. The runner measures what each test takes and keeps that room free. **Do not start a second
+set of browser tests beside a run, also not a small one.**
+
+**One run per machine, and nobody waits long.** A run holds the machine's lock:
+`/private/tmp/mac-full-suite.lock` on the Mac (the lock of the other repos' heavy tests too),
+`~/.sandbox-heavy.lock` on Linux. A second run waits as one sleeping process. **A run with less than 10
+minutes of work goes before a long one:** the long run stops starting tests after 2 minutes, a test
+that still runs 2 minutes later is put back (once per test), and then the short run has the lock. **That is
+for 20 minutes in all: then the long run keeps the lock to its end, whoever waits.** Before, it knew no end, and with
+short runs that kept coming a full run got 23 of 236 parts done in 2 hours (2026-12-27). The lock goes on in the
+order of arrival, so a long run that steps back waits for all that stand in the line then: it can be more than
+20 minutes by the runs that already stood there. (When an older long run is one of them, its whole turn counts.) A run that waits for one that keeps the lock says so in one
+line, with the parts and the minutes left (an estimate from the last times): take another machine then. **A
+long run never gives it to another long one:** the one that began first goes to its end. Two of them took
+turns of 10 minutes on 2026-12-26, stopped each other's tests, and both were slow. Finished tests stay finished. A small process
+beside the run holds the lock, and when the run ends in any way (also by `kill -9`) it stops every Chrome,
+server and database of the run, deletes their folders, and only then lets the lock go. A tool that kills
+the whole tree of processes by force kills that one too, so the next run on the machine stops what
+carries the mark of a dead run and deletes its `/tmp/be-*` folder.
+
+**Podcast Index.** The tests that load a real show say so in the map (`needs: ['pi']`), and three of
+them run at a time. Cloudflare in front of Podcast Index refuses a machine that asks much (429,
+"retry after 121 s", 2026-12-26), so also the tests of the other agents on it. The servers of a run
+therefore keep its answers for 3 hours in `~/.cache/boostmebitch-e2e-pi/`, for 10 minutes what is live or recent, and ask
+one question at a time (`scripts/pi-cache.mjs`). After a 429 they ask nothing, and none of these
+tests starts, until the time in the refusal has passed. The refused test runs again at the end, twice
+at most. Every other test gets a server without the key: when it is red, the report says so.
+
+**Red before the runner.** These tests were red on `ui-batch` on their own when the runner was made
+(2026-12-26). They still run and still count as red, and the report marks them. The list is
+`KNOWN_RED` in `scripts/browser-tests-map.mjs`, and `KNOWN_FIRST` there says how the first red check of
+each begins. With the fix, take the name off both and off this table.
+
+| Test | What it says |
+| --- | --- |
+| `history` | back from a show does not reach the show view, and the account menu check finds no "Sign in with Nostr" |
+| `queuesync` | On the Mac: with the switch off on the phone one read of the list comes. Likely, not proven: the test counts the reads of both devices, and the computer is still on |
+| `communitynote` | None of the songs of its real playlist comes with the title of its album, and the test starts from one that has it: it needs fixtures |
+| `splitsrow` | While the splits are still being read, BOOST does not open in the check; cause not known |
+| `lyrics` | Its real album has 20 tracks now, not 19, and its playlist row has no lyrics any more: it needs fixtures |
+| `communityui` | One song of its real playlist lost its cover, the artist line is not found, and an album search finds nothing; cause not known |
+| `favnewmedium` | A real episode does not list its tracks with hearts; cause not known |
+| `playsource` | The rows of a real show do not come (Homegrown Hits); cause not known |
+| `resume` | A chapter tap plays from another second than the chapter, and the finish is not recorded; cause not known |
+| `speed-gaps` | After "next in queue" the speed is that of the other show; cause not known |
+| `playbacklog` | The first `play()` is logged with an empty element (`rs=0`), the check wants a loaded one (`rs=4`); cause not known |
+| `storagefull` | The first download is not on the device, and one that should wait is requested; cause not known |
+| `slowdl` | After a broken download, RETRY is not found in the list again; cause not known |
+| `livecatchup` | A gap of 12 s shows no delay in some runs. Likely, not proven: since #814 the player collects about 10 s before it goes on, so the gap is too short |
+| `savetoplaylist` | A letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known |
+| `nostrmaker` | The run with both switches on: no "NOSTR COPY" stamp; cause not known |
+
 ## No test reaches a public relay, BoostBox, podping or a webhook
 
 Chad, 2026-12-19, for every project: also not with a throwaway key. Test notes were counted as
@@ -78,7 +216,7 @@ a real account.
 | `npm run e2e:favorites` | The whole loop with no account involved: a throwaway key reached from the page over a CDP binding, so `window.nostr` is indistinguishable from an extension and the NIP-44 is real. `--headed` to watch it. |
 | `npm run e2e:favitemfirst` | The app reads a list holding an ITEM-FIRST tag (`['i', item, '', feed]`, the review's NIP-73 layout) from a local relay: the episode shows under its own album, the load publishes nothing, and an unfavorite beside it republishes the tag byte for byte, dated one second after a list from a device 60 s fast (`nextCreatedAt`). Throwaway key, local relay only. `SHOTS=<dir>` saves a screenshot. |
 | `npm run e2e:favoldcopy` | An older copy of the favorites list on one relay (docs/nostr.md, "An older copy on a relay"), against a server with `NEXT_PUBLIC_ALPHA=1`: a page load sends that relay the newest signed event, byte for byte, once, with nothing signed. Then the cases that must send NOTHING: Reed's two (20 entries behind a relay that the first read missed; 81, 2 and 3 entries, private and public), an emptied list, a list that shrank, a silent relay, a private list that the signer refuses or that was not opened, a sign-out and an account switch in the middle of the read. Another device that publishes in between wins. `EXPECT=off` runs all of it against a build without the flag, or with `NEXT_PUBLIC_BETA=1`: nothing may be sent. Throwaway keys, three local relays and a browser space for each case, seven at a time; `ONLY=<word>` runs some. |
-| `npm run e2e:devfavs` | The device-only playlist favorite (`bmb:devfavs`, `lib/device-favorites.ts`), with the `/playlists` rows STUBBED over CDP `Fetch` so neither Podcast Index nor a feed host is asked: a guid-less playlist row has a heart that saves by feed URL and never into `bmb:favorites`; a not-in-PI feed that is no playlist has none; `/favorites` lists, counts, filters and removes it; a device entry moves to the real favorites (with its first `addedAt`) once the row renders a PI record; a guid-less row that is already a real favorite by URL shows filled and a press removes that favorite. Signed in against the local relay with a throwaway key: a device press publishes no kind:10333; the move adds the PI guid to a list that says where favorites go; with no list, an empty one that states no mode, or a "public" that only came with the settings, it waits over two loads, and the next heart makes the list; no question opens on a page load. At 390 (CDP phone emulation) and 1280. |
+| `npm run e2e:devfavs` | The device-only playlist favorite (`bmb:devfavs`, `lib/device-favorites.ts`), with the `/playlists` rows STUBBED over CDP `Fetch` so neither Podcast Index nor a feed host is asked: a guid-less playlist row has a heart that saves by feed URL and never into `bmb:favorites`; a not-in-PI feed that is no playlist has none; `/favorites` lists, counts, filters and removes it; a device entry moves to the real favorites (with its first `addedAt`) once the row renders a PI record; a guid-less row that is already a real favorite by URL shows filled and a press removes that favorite. Signed in against the local relay with a throwaway key: a device press publishes no kind:10333; the move adds the PI guid to a list that says where favorites go; with no list, an empty one that states no mode, or a "public" that only came with the settings, it waits over two loads, and also when the setting changes while the page loads, and the next heart makes the list; no question opens on a page load. A waiting playlist stays with its account over a sign-out and the sign-in of another account, and a favorite made while signed out still joins the account that signs in. At 390 (CDP phone emulation) and 1280. |
 | `npm run e2e:nostrplaylist` | A Nostr-only playlist (kind 32333) opened by `/?playlist=naddr1…` (docs/feeds.md, "Nostr-only playlists"), at 1280 x 800 and 390 x 844 `mobile: true`, against a dev server with `NEXT_PUBLIC_NOSTR_PLAYLISTS=on`. Throwaway keys on a local relay; every page WebSocket is redirected there by a page script. Pins: the newest version's title (an older one sits on the same relay), twelve rows from both song tag forms resolved through the batch route, the URL kept, no RSS address, two rows play; a tombstone and a kind 5 say "deleted"; an nsec in the title and an unknown address say "not found"; a relay that never answers says the relays did not answer, with RETRY. `-- --off` against a server without the switch: no title, no line, no REQ for the kind. Needs the network (real songs from Podcast Index). |
 | `npm run e2e:nostrmaker` | The maker's Nostr half (docs/feeds.md, "Nostr-only playlists"), at 1280 x 800 and 390 x 844 `mobile: true`, a fake NIP-07 signer over a CDP binding with a throwaway key, every page WebSocket sent to a local relay. Default, against `NEXT_PUBLIC_NOSTR_PLAYLISTS=on NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on`: signed out shows no PUBLISH AS choice; signed in on this no-store server there is no choice either, the note says PUBLISH sends it to Nostr only, and PUBLISH writes one kind 32333 (show-first `i` tags, our `client`, no `r`); OPEN plays it; SAVE writes a later version; a version written behind the form refuses SAVE, names it and keeps the edits, then a second SAVE replaces it; silent relays refuse SAVE with nothing signed; DELETE sends a tombstone and a kind 5, and the maker's own page for that link says it was deleted on the relays (no "feed address"). `-- --both` on the local Postgres (env as in "The community-playlist e2e scripts", plus the switch): "RSS feed" is picked first, "Also send to Nostr" starts off and the run ticks it, and no saving-off note shows; PUBLISH stores the row and one kind 32333 at `d` = its id with `r` = its feed; SAVE replaces the copy; DELETE deletes both; a guest-key playlist sends no copy. `-- --off` on that server without the switch: no choice, no kind 32333 signed. `SHOTS=<dir>` saves pictures. Needs the network (real songs from Podcast Index). |
 | `npm run e2e:nostrpointer` | The POINTER form of kind 32333 (docs/feeds.md, "The pointer form"), at 1280 x 800 and 390 x 844 `mobile: true`, a fake NIP-07 signer with two throwaway keys, every page WebSocket on a local relay, the LOCAL Postgres of the community e2e scripts. The feed origin stays the DEFAULT https one (a pointer's `r` must be https; the app reads its own origin's feed from the store, so no public feed is fetched). Default, against `COMMUNITY_DB_URL=<local> NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on NEXT_PUBLIC_NOSTR_PLAYLISTS=on NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS=on`: "Also send to Nostr" starts off and the run ticks it (its line says PUBLISH tells Nostr apps); PUBLISH sends one pointer at `d` = the row id (https `r`, the stored guid, no song tag); an unchanged SAVE signs nothing; a changed SAVE sends a later version, also after one ahead of the clock; the trust route says trusted, refused (another key, another GUID, the GUID claimed by another feed), 400 for http, unreadable for loopback, private and a missing row; the naddr opens 12 rows; another key's pointer to the same feed is not shown; DELETE sends a tombstone and a kind 5 with `k`; a pointer to the deleted feed reads as deleted. `-- --pointers-only` without `NEXT_PUBLIC_NOSTR_PLAYLISTS`: no choice, the box, the pointer, DELETE. `-- --off` without the pointer switch: the trust route is 404. `-- --network` against a server with the pointer switch and NO `COMMUNITY_DB_URL`: one live playlist from www's list (GETs only) is read through the trust route's own `safeFetch`, trusted for its maker's key and refused for a throwaway key or another GUID. Every mode asserts a private and a link-local feed answer unreadable in well under the 8 s timeout (the guard, not the timeout); the default and `--network` runs also import the shipping `lib/playlist-trust.ts` (through `e2e-resolve-hook.mjs`) with `fetch` stubbed, and assert that a redirect to plain http makes a trusted feed unreadable (DNS lookups only); the default run also asserts, in a child process on a dead `COMMUNITY_DB_URL`, that a store that does not answer makes a trusted feed unreadable (the GUID claim fails closed). The 27235 request signature is not counted as a sign. `SHOTS=<dir>` saves pictures. Needs the network (real songs from Podcast Index). |
@@ -119,7 +257,8 @@ a real account.
 | `npm run e2e:pairing` | The relays every `nostrconnect://` pairing names (`NOSTRCONNECT_RELAYS`; docs/signers.md, "The pairing relays"): the QR screen's URI names exactly the shipped pair and no retired relay, each of the two answers a GET of its NIP-11 page, and a stand-in signer that acks and answers on EACH address alone signs the app in. Needs the network for the GET. Publishes nothing outside: since 2026-12-19 each address has its own relay on this machine. |
 | `npm run e2e:nwcrelay` | A stub NIP-47 wallet on a local relay, behind a gate that can drop every socket and answer an upgrade with `429`. Pins that a refused dial recovers with no re-paste, that notifications follow the new client, that nothing redials on a timer, and that a payment is never retried. **A signed-out boost shares a site-signed PUBLIC note by default**, so it seeds `bmb:share_nostr` off and blocks both signing routes; run the server with `SITE_NOSTR_SK=` empty too. See docs/wallets.md, "One failed dial kills the client". |
 | `npm run e2e:playlistzap` | ⚡ ZAP on a community playlist (docs/money-boosts.md, "A playlist maker's ZAP") at 390 x 844, mobile: true. `/api/playlist` is answered by CDP Fetch interception with stub playlists, every relay socket is redirected to a local relay that holds the makers' kind:0s, the LNURL endpoints are a `.test` host answered the same way, `/api/lnurl` is answered with a pay document and counted (the /npub page asks there once for the key of the zap receipts, a zap never does), and the wallet is a stub `window.webln`: **no sats move and no event reaches a public relay.** The maker's Lightning address is LONG on purpose: its LNURL is past bech32's 90-character default, like every real address. Pins the header (ZAP beside the `⋯`, the `⋯` still when ZAP arrives, the `⋯` beside the title when there is no tile), the signed kind:9734 (viewer's key, one `p`, the `lnurl` past 90 characters, the NIP-73 playlist ref and its Buddy hint, no `e`, no `client`), a provider without `allowsNostr` refused before any invoice, no tile for no address, no kind:0, this browser's guest key, a third-party feed or two keys, the maker's OWN playlist (the tile lights, the box names the settled address and never a cached one, ZAP OFF with no address, "could not read" with the relays down, and Tab and Enter with a saved amount ask for 0 invoices and 0 wallet calls), the sign-in sheet signed out, a degraded read that never claims "no address", and a note card's ⚡ zap through the same dialog. On both, a press on Send in the first frame it exists must meet a disabled Send and request no invoice (the tap guard, docs/money-boosts.md, "One tap may open a pay sheet"), and every deliberate press waits for Send to arm. Server: `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on` (`NEXT_PUBLIC_BETA=1` changes nothing in the header: it is ZAP and the `⋯`, the menu holds FAV / SHARE / RSS / MUTE MAKER on both, and no RSS address is written out under the title); `--off` against a server without the switch. `SHOTS=<dir>` saves screenshots, the own-playlist ones in both themes. |
-| `npm run e2e:extrecheck` | The browser extension's account check (the focus check in `<NostrAuth>`) acts only for the account it started for. Throwaway keys behind one `window.nostr` whose answers the test sets, a relay on this machine, no other host resolves: another account refused signs out; another account given switches to it; and the store's account changing while the refusal is on its way (set through the dev build's webpack runtime, K = 0..4 microtasks after the app's own reaction) leaves that new account signed in. Before the fix, K = 0 signed it out. `APP_URL` picks the server. |
+| `npm run e2e:lockedphone` | A session ends on a press, or on a proof (docs/signers.md): the installed iPhone app loaded in the background on a LOCKED phone (`null` for a stored `CryptoKey`, no new one stored, a hidden page) keeps the account, the signer link and the wallet, and all work again when the page is seen, with no press; each proven dead session ends with a sentence that names the account and one `signer.end` log line; a dead one on a hidden page waits for the person; an error thrown in the restore and a full `localStorage` sign nobody out. While the key did not open, another signer in the page is asked for nothing; a key that opens late loads the profile again; a sign-in by navigation clears the old sentence; a signer that answers after a new sign-in installs nothing; a session that ends while a boost window is open signs no note, at SEND and on RETRY NOTE; the wallet card says that the key did not open. The PHONE is a script in the page, so this is no proof about a real iPhone. A digit runs one section (`-- 1 3`), `SHOT=<path>` saves a picture of each red one, `SHOTS=<dir>` the review-gate pictures. |
+| `npm run e2e:extrecheck` | The browser extension's account check (the focus check in `<NostrAuth>`) acts only for the account it started for. Throwaway keys behind one `window.nostr` whose answers the test sets, a relay on this machine, no other host resolves: another account refused signs out, with a sentence on screen and one log line; another account given switches to it; and the store's account changing while the refusal is on its way (set through the dev build's webpack runtime, K = 0..4 microtasks after the app's own reaction) leaves that new account signed in. Before the fix, K = 0 signed it out. `APP_URL` picks the server. |
 | `npm run e2e:accountmenu` | The account menu as rows and screens (docs/ui.md, "The account menu: rows and screens"), signed in with a CDP signer behind `window.nostr` and a local relay: the first screen's rows in order (no Muted or Keys row when neither applies), one row look (one label x, a magenta glyph on every row, magenta ON boxes, 52px, the `◆ NOSTR ACCOUNT` stamp) and the hover gate (`(hover: none)` comes from `Emulation.setTouchEmulationEnabled`: this Chrome ignores `setEmulatedMedia`'s hover feature, measured 2026-12-06); Nostr settings writes the boost modals' keys (`bmb:share_nostr`, `bmb:share_nostr_as`), its receipts switch shows the totals switch, the screen names both disclosures (a public list of what you listen to; one lookup lists everyone who streamed to a show — docs/streaming.md), the withheld line follows the choice at once, and back focuses the row whose value changed; its Favorites list row opens the "Your favorites" window and the NWC backup row opens the wallet (the Spark row is a switch); a seeded kind:10000 gives the Muted row a count, an unmute changes it, the last one removes the row; `bmb:list_unlock` gives the Keys row, and *ask me again instead* empties it; with Anonymous the row says "streaming record on, not published"; the receipts switch is magenta here and yellow in the wallet (read a switch's colour after its 150ms fade); the wallet's Streaming screen has the same receipts switch, and a change in either place shows in the other (signed in), and signed out the wallet keeps it with its notice; Enter, ArrowDown and Escape; at 320×568 and 390×844 no overflow on any screen, and the menu ends above the dock with "Sign out" reachable; §9, the YOUR FAVORITES rows: All favorites has no count at 0, counts two seeded shows and goes to `/favorites` with the same `2 saved`, "Who can see them" names the mode and opens the window above the page with the menu closed, and while the mode switch dialog is up the window has no × and Escape closes only the dialog (the mode unchanged). A WebLN stand-in that pays nothing. `SHOTS=<dir>` saves each screen (dark and light) and the wallet's first and Streaming screens for the review gate. **Receipts are parked by default (2026-12-06):** sections 2 and 6 then check that neither screen has a receipts switch, that the Nostr settings row names no streaming record, and that a stored `bmb:stream_receipts`/`bmb:stream_summaries` is gone after a load; `RECEIPTS=1` runs the receipts checks against a dev server started with `NEXT_PUBLIC_STREAM_RECEIPTS=1`. |
 | `npm run e2e:accountswitch` | Switching accounts while the first account's mute list is still loading or still waiting to be published (#785). Two throwaway keys and a relay on this machine, no other host resolves, every switch through the app's own buttons: A's late read (and late failure) changes nothing on B's screen, an unmute followed by a switch inside 1.5 s is signed by nobody and published at A's next sign-in (extension, NIP-46, pasted key), and a signature from another key is never published. A mute list and a Spark backup that B encrypts and A signs are not published either (3e, 3f). Each case gets a NEW Chrome: after about 60 failed sockets Chrome delays a page's WebSockets past the app's 4 s read limit. `APP_URL` picks the server. Case 4: with **Mute list** off for A, B on the same device keeps its own switch, still on, and nothing is sent for A. |
 | `npm run e2e:signoutsaving` | Sign-out while a save is still on its way asks "Still saving" first. A throwaway key, a relay on this machine, the album answered at the browser, no other host resolves: nothing pending is one press with no question; "Wait" publishes a pending mute and a pending favorite under the account's own key before the sign-out; "Sign out anyway" signs out at once; × stays signed in; a signer that never answers (the 10 s message, the sign-out by itself at 30 s, and a next sign-out that asks nothing); the now-playing menu; an account change while the question is open (it closes; B is never signed out by A's old sign-out); the extension changing account and refusing the second key (the focus check signs out at once, no question); the now-playing screen's × under "Wait" (the question ends as ×; no sign-out later). `SHOTS=<folder>` saves the card at phone and desktop width. `ONLY=2,5` runs those cases. `APP_URL` picks the server. Case 11: with **Mute list** off, an unmute is not a pending save, so sign-out asks nothing; on again, the unmute goes out. |
@@ -147,7 +286,7 @@ a real account.
 | `npm run e2e:bunkerrelays` | A relay that is DOWN during a remote-signer sign-in; stand-ins here for a hung host, a host that resets each connection, a relay that refuses and a slow one. Pins that a pasted link whose relays are all down names them in a few seconds with no secret in the text (`Promise.any` rejects with an empty message, as in WebKit); that one live relay of three signs in with no wait; that the iPhone's Clave row leaves the dead relay out of its code and never Clave's own, against a signer that waits for every relay; that no host gets two sockets at a time, and × closes them. See docs/signers.md, "A relay that is down". |
 | `npm run e2e:bunkerscan` | **Scan** on the Bunker URI screen, at phone sizes, against a stand-in bunker on a local relay; Chrome plays a clip of Bunker46's code as its camera. Pins scan → signed in with ONE `connect` while the code stays in view, the camera off before that connect, no audio track and a sound that goes on, a wrong code that keeps the camera on and is nowhere in the page, storage, console or requests, that Stop, Back, ×, a hidden page and a lost camera each stop the track, a picture of the code, a refused and a missing camera, and no Scan on a computer. `SHOT_DIR=<folder>` writes pictures. See docs/signers.md, "Scan a bunker:// link". |
 | `npm run e2e:bunkerrevive` | The red reconnect dot that waited for a press, on a stub NIP-46 signer and a local relay, loading `/listen` (no Podcast Index). Pins that a request stranded on a transport a revive replaced does not raise the dot over the rebuilt link, that a dot raised while the session is busy still clears with no tap or press, and that a healthy wake pings and goes no further. See docs/signers.md, "The red dot that waited for a press". |
-| `npm run e2e:irc` | The IRC chat (docs/irc.md) against `scripts/irc-fake-server.mjs`, a local IRC server over WebSocket that stands where the gateway stands; no ZeroNode, no network. The Node half drives `lib/irc/client.ts`: one socket, a taken nick fixed on it, a drop closes once with no reconnect, a server that never welcomes is given up; and with the fake playing the hold service (`hold`), a drop resumes by `HOLD RESUME` with no new NICK/USER, lines said while away and lines lost in a half-open socket come back by `seq`, a takeover (4001) and `HOLD GONE` are never retried, and a network that stays down is given up when the hold runs out, and a new client started with `resume` (a refreshed page) takes the session over with no NICK/USER while a saved hold the service no longer has ends with GONE. `-- --browser [url]` drives the panel in the real app over CDP, against a dev server started with `NEXT_PUBLIC_IRC_GATEWAY_URL=ws://127.0.0.1:6790/ npx next dev -p 3047 -H 127.0.0.1` (`/api/live-shows` and `/api/live-status` answered by fixtures, `wss://` blocked): a nsec nick and message refused, a refused JOIN frees its connection, TRY on the same one, a paste stays one PRIVMSG, a `javascript:` link stays text, 250 lines keep 200 rows, a 404 is shown, a kick and a refused JOIN AGAIN, a services rename not stored, a drop with no reconnect, QUIT on another show, names 14px and bold with one color per person and your own in the text color, the layout at 390 x 844 and 1280 x 800 (the chat at least 450px tall there), and against a hold: "Reconnecting…" with the draft kept, the lines said while away, a hold that ended shown with JOIN, a `Page.reload` that brings back the full-screen player on the same live item with no press, playing again by itself from the live edge as ONE stream, with the rows and the same IRC session (no NICK/USER, no QUIT, the line said during the reload shown, the saved hold and live item in sessionStorage only); a reload whose `play()` is refused (`NotAllowedError` until a click, patched in by `Page.addScriptToEvaluateOnNewDocument`) shows TAP TO RESUME in both players, the mini-bar one measured at 390 px (24 x 24, clear of ▶, no sideways scroll, the bar's height kept), and one press plays; paused before a reload stays paused; closed before a reload comes back in the mini-bar, playing; a live item whose feed (`/api/feed`, a fixture) says it ended is not brought back; another show still quits and forgets it, and a page left sends no QUIT (the fake is read, not the CDP frame log, which misses a frame sent in `pagehide`). Reading before JOIN (`lib/irc/watch.ts`): the fake's `watch` is the reader; the messages show with no IRC session opened, at 1280 x 800, 393 x 852, 320 x 568 and 844 x 390, a line with HTML stays text, and no line shows twice over a JOIN, a drop or an ended chat (`--part read` runs only that, `--part chat` only the rest). Publishes nothing. |
+| `npm run e2e:irc` | The IRC chat (docs/irc.md) against `scripts/irc-fake-server.mjs`, a local IRC server over WebSocket that stands where the gateway stands; no ZeroNode, no network. The Node half drives `lib/irc/client.ts`: one socket, a taken nick fixed on it, a drop closes once with no reconnect, a server that never welcomes is given up; and with the fake playing the hold service (`hold`), a drop resumes by `HOLD RESUME` with no new NICK/USER, lines said while away and lines lost in a half-open socket come back by `seq`, a takeover (4001) and `HOLD GONE` are never retried, and a network that stays down is given up when the hold runs out, and a new client started with `resume` (a refreshed page) takes the session over with no NICK/USER while a saved hold the service no longer has ends with GONE. `-- --browser [url]` drives the panel in the real app over CDP, against a dev server started with `NEXT_PUBLIC_IRC_GATEWAY_URL=ws://127.0.0.1:6790/ npx next dev -p 3047 -H 127.0.0.1` (`/api/live-shows` and `/api/live-status` answered by fixtures, `wss://` blocked): a nsec nick and message refused, a refused JOIN frees its connection, TRY on the same one, a paste stays one PRIVMSG, a `javascript:` link stays text, 250 lines keep 200 rows, a 404 is shown, a kick and a refused JOIN AGAIN, a services rename not stored, a drop with no reconnect, QUIT on another show, names 14px and bold with one color per person and your own in the text color, the layout at 390 x 844 and 1280 x 800 (the chat at least 394px tall there, beside the splits row of a show that can be paid), and against a hold: "Reconnecting…" with the draft kept, the lines said while away, a hold that ended shown with JOIN, a `Page.reload` that brings back the full-screen player on the same live item with no press, playing again by itself from the live edge as ONE stream, with the rows and the same IRC session (no NICK/USER, no QUIT, the line said during the reload shown, the saved hold and live item in sessionStorage only); a reload whose `play()` is refused (`NotAllowedError` until a click, patched in by `Page.addScriptToEvaluateOnNewDocument`) shows TAP TO RESUME in both players, the mini-bar one measured at 390 px (24 x 24, clear of ▶, no sideways scroll, the bar's height kept), and one press plays; paused before a reload stays paused; closed before a reload comes back in the mini-bar, playing; a live item whose feed (`/api/feed`, a fixture) says it ended is not brought back; another show still quits and forgets it, and a page left sends no QUIT (the fake is read, not the CDP frame log, which misses a frame sent in `pagehide`). Reading before JOIN (`lib/irc/watch.ts`): the fake's `watch` is the reader; the messages show with no IRC session opened, at 1280 x 800, 393 x 852, 320 x 568 and 844 x 390, a line with HTML stays text, and no line shows twice over a JOIN, a drop or an ended chat (`--part read` runs only that, `--part chat` only the rest). Publishes nothing. |
 | `npm run e2e:playlistcounts` | The track count under every row of `/playlists` (docs/feeds.md, "The track count under each row"), against the REAL collections: it needs the network and the Podcast Index key. First the route: a 400 past `PLAYLIST_COUNT_MAX` and for a `javascript:` URL, an ABSENT key (never 0) and `no-store` for a feed it cannot read, a public cache on a complete answer. Then at 390 x 844 (mobile: true) and 1280 x 900: more than 12 playlist rows and every one prints a count (a store-hosted test row aside on a server with no store), six of them equal to the opened list's own `total`, no count request to `/api/playlist`, a few sorted `/api/playlist-counts` batches, no overflow, every row 24 x 24 or more and no count hidden by the ellipsis. Then two reloads and a tap still open a playlist with its tracks, and a batch stubbed to 429 leaves its rows with no count (never `0 tracks`) while the other section keeps its own. GETs only; publishes nothing. Needs a built server: `APP_URL=http://127.0.0.1:<port> npm run e2e:playlistcounts`. |
 | `npm run e2e:communityapi` | The community-playlist routes (`/api/playlists`, the `.xml` feeds) over HTTP against the real local Postgres: create, list, edit, delete, refusals, the 6-writes-a-minute limit. |
 | `npm run e2e:clipsapi` | The clip routes (`/api/clips*`) over HTTP against a LOCAL Postgres and a dev server with `NEXT_PUBLIC_CLIPS=on` and `ADMIN_NPUBS` set to the script's admin key: signed and unsigned writes, the nsec, time and empty-title refusals (POST and PUT), the public, recent (paged) and `mine` lists, the RSS feed of every clip (a hidden name, a ban and a delete leave it), the drop route, owner and admin edits and deletes, `410` for a deleted clip and its page's "deleted" text. `--off` against a server WITHOUT the switch: every route and `/clip/<id>` is 404. |
@@ -420,6 +559,81 @@ strip) and `Play album` (album results). The
 exact word `"Play"` now means the transport (mini bar, fullscreen) only. And a
 script that counts sheets skips the open fullscreen player, which is a dialog too:
 `[role="dialog"]:not([data-fullscreen-player])`.
+
+## Skip a wait: `page.skip(ms)` in place of `wait(ms)`
+
+Most of the time of a slow `e2e:*` script is `wait(20000)` while the APP's own timers run
+out. `launchChrome({ clock: true })` gives every tab a clock the script can move
+(`scripts/page-clock.mjs`): `await page.skip(20_000)` fires every page timer of those 20 s,
+in order, in about 1 to 2 s. `page.skipUntil(test, ms)` skips until `test` is true and returns
+the PAGE's ms that took, for a check such as "the wait ends after about 45 s". Between
+skips the clock runs at the real speed, so turning it on changes no other step.
+
+A skip holds while the page loads, a fetch is out (2 s at most), a socket opens or a socket
+just spoke, so a local relay that answers in 5 ms still beats the app's 4 s timeout. Every
+tick and every try still comes, so a count of requests keeps its meaning (`check:pageclock`).
+
+**Where the app loads a sound file again and again in that time, skip evenly:**
+`page.skip(ms, { rate: 10 })`. The media element needs real time to answer, and a plain skip
+gives it none: `e2e:signalwait` section 15 failed under one, because the app loaded the file
+again and its cached bytes played. At an even 10 times the speed it passes (`quiet`).
+
+**Keep `wait` when the time is not the page's:**
+
+- **The script's process delays something** with a Node `setTimeout`, or measures with its own
+  `Date.now()`. Hold the answer with `await page.hold(ms)` instead: that counts on the page's
+  clock, so a signer that answers "15 s late" is skipped too, and still comes in its place.
+- **Audio or video must sound in that time.** Media runs at the real speed. For the end of a
+  song, seek (`a.currentTime = a.duration - 0.3`); do not raise `playbackRate`, which the
+  app owns and streaming sats counts with.
+- **Two real events race.** The app then sees 0.1 s between a pause and a start as 1 s.
+  `e2e:outsidepause` tests limits of 1 to 2 s between such events, so it stays in real time.
+- **The server counts the time**, or Chrome does (`SPACE_FIGURE_MS`). Our own rate limit counts per
+  address: `e2e:audiopieces` gives each case an `x-real-ip` of its own and waits for no window.
+- **The script dates its own events.** After a skip the page is ahead, so an event with
+  `created_at` from the script's clock is older than one of the page. Add `page.ahead()`.
+- **More than one tab must agree on the time.** A skip moves one tab; the others get the
+  new time at their next load. Two devices of one person take `worldTime()`
+  (`scripts/two-devices.mjs`): its `wait` and `till` move both together, and its `now` dates
+  what the script sends. `e2e:queuesync` and `e2e:sitesettings` do so; `e2e:nowsync` does not,
+  because it measures how far a song played. `e2e:claveentries` has two browsers that never compare
+  their times, so there only the signer's dates follow the clock that is ahead (`nowSec`).
+- **A payment.** The sats sections of `e2e:signalwait` (8 and 13) count in real time. `e2e:boostunpaid`
+  skips 55 of the 60 s that the app gives a silent wallet, and only when nothing else is on its way.
+- **A signer, a relay or another stand-in answers in between.** It needs real time, so skip with
+  `{ rate: 10 }`. A local relay that holds a read (`createRelay({ reqDelay })`) counts on the page's
+  clock with `sleep: (ms) => page.hold(ms)`.
+
+**Before a check that something did NOT happen, end the skip with `REST_MS` of real time**
+(`scripts/page-clock.mjs`; the `pause` of `e2e:newopen`): a wrong signature or request that is on its way
+needs it. Not in a loop that waits for a sign: there it only makes the limit longer.
+
+**A skip over one of the app's own limits checks both sides of it**: still waiting shortly before, ended
+after (`e2e:bunkerrestore`: 28 s and 95 s). One look after the limit passes for a timer that ends at once.
+
+A script that moves to `skip` runs before and after, and the two lists of `ok` lines must be
+the same. Then plant a real fault in the app: the faster test must still go red.
+Run it more than once: a skip also shows races of the TEST that slow sleeps hid. Two in
+`e2e:queuesync` (2026-12-26): a tap before the rows were there, and a page left while the app
+still read a feed. Wait for the sign, do not put the sleep back.
+
+**NOT CDP virtual time** (`Emulation.setVirtualTimePolicy`): it does not know the relay, the
+signer and the audio host in the script's process, which run on the real clock.
+
+**Seed the storage on `/robots.txt`, not on a page of the app.** It has the same origin and runs no
+code, so nothing writes over the seed, and the test needs no wait and no second seed.
+
+**Files that a script makes with ffmpeg and that each part of a test needs are made once per run**:
+`madeOnce(name, make)` in `scripts/made-once.mjs`. The first part makes them and the others wait for it.
+
+**Where every second must be real, run the cases side by side, not faster.** `e2e:livestart` plays a
+live stream, so its cases run in two lanes in ONE Chrome, each in a storage of its own
+(`browser.openSpace()`). Each lane collects its lines and prints them at its end; a throw in a lane is
+a red check. Cases that share a stream or a page stay in one lane, in order.
+
+**A page load ends at its sign, not after a sleep** (`loaded()` in `e2e:downloads`). The check after
+it stays, so a sign that never comes is still red. Keep the sleep where the check is that something
+does NOT happen.
 
 ## Chad's iPhone is not a stock iPhone: test UI with the accessibility settings on AND off
 
