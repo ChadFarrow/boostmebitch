@@ -37,7 +37,7 @@
 //      origin is not one Buddy's CORS allows, so the page's request to Buddy is handed to
 //      this script over a CDP binding and POSTed to the local Buddy server; production is
 //      never asked. Its stamp address is a local fake (fake-stamp-address.mjs);
-//   4. the first song of one of the seven existing community feeds (Lightning Thrashes), as
+//   4. the first song of a community feed that somebody hosts elsewhere, as
 //      "My feed": the deploy's own words, with the Heard-on line.
 //
 // NOTHING LEAVES THIS MACHINE FOR MONEY OR FOR NOSTR, and each half is checked, not intended:
@@ -69,6 +69,7 @@ import { createFakeStampAddress } from './fake-stamp-address.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { localAppUrl } from './local-target.mjs';
+import { PLAYLIST as ELSEWHERE, TWELVE } from './fixed-feeds.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
 import { BRANDS } from '../lib/brand.ts';
@@ -81,8 +82,9 @@ const BUDDY = BRANDS.buddy;
 const BITCH = BRANDS.bmb;
 const BITCH_SITE_PK = nip19.decode(BITCH.siteNpub).data;
 const BUDDY_REAL_PK = nip19.decode(BUDDY.siteNpub).data;
-const SONG_SOURCE = 'https://v4vmusic.com/playlist/334bb12d-1f72-4c0e-88e1-266bd1e2dff9.xml';
-const COMMUNITY_FEED = 'https://cdn.kolomona.com/podcasts/lightning-thrashes/playlists/001-to-060-lightning-thrashes-playlist.xml';
+const SONG_SOURCE = TWELVE.url;
+/** A playlist that somebody hosts elsewhere: not in this site's store, and not under Buddy's address. */
+const COMMUNITY_FEED = ELSEWHERE.url;
 const STUB_NODE = `02${'ab'.repeat(32)}`;
 // A `wss://` publish relay that exists nowhere: the summary receipt is minted only for
 // `wss://` relays, so the hosted sections use this one and the redirect delivers it locally.
@@ -404,7 +406,6 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
     const LOCAL = ${JSON.stringify(LOCAL)};
     const record = (r) => { try { window.bmbRecord(JSON.stringify(r)); } catch {} };
     const Real = window.WebSocket;
-    window.__RealWebSocket = Real; // for the guard's self-test only
     class Redirecting extends Real {
       constructor(url, protocols) {
         const asked = String(url);
@@ -536,14 +537,21 @@ const newNote = async (before, ms = 8000) => {
 section('0. the second guard: an unredirected socket to any public relay cannot open');
 await go('/');
 {
-  const results = await js(`Promise.all(${JSON.stringify(RELAY_HOSTS)}.map((h) => new Promise((r) => {
-    let w; try { w = new window.__RealWebSocket('wss://' + h); } catch { r([h, 'threw']); return; }
-    const t = setTimeout(() => { try { w.close(); } catch {} r([h, 'timeout']); }, 6000);
-    w.onopen = () => { clearTimeout(t); w.close(); r([h, 'OPEN']); };
-    w.onerror = () => { clearTimeout(t); r([h, 'error']); };
-  })))`);
+  // From a worker: it has the browser's own WebSocket, not the page's fence (`pageFence`), which sends
+  // each of these to a relay on this machine. The last one is the control: this machine does open.
+  const ask = `onmessage = ({ data }) => Promise.all(data.map((url) => new Promise((r) => {
+    let w; try { w = new WebSocket(url); } catch { r([url, 'threw']); return; }
+    const t = setTimeout(() => { try { w.close(); } catch {} r([url, 'timeout']); }, 6000);
+    w.onopen = () => { clearTimeout(t); w.close(); r([url, 'OPEN']); };
+    w.onerror = () => { clearTimeout(t); r([url, 'error']); };
+  }))).then(postMessage)`;
+  const results = await js(`new Promise((r) => {
+    const w = new Worker(URL.createObjectURL(new Blob([${JSON.stringify(ask)}], { type: 'text/javascript' })));
+    w.onmessage = (e) => { w.terminate(); r(e.data); }; w.onerror = (e) => r([['the worker', String(e.message)]]);
+    w.postMessage(${JSON.stringify([...RELAY_HOSTS.map((h) => `wss://${h}`), LOCAL])});
+  })`);
   console.log(`  ${RELAY_HOSTS.length} relay hosts named in lib/, components/, app/: ${RELAY_HOSTS.join(', ')}`);
-  t.equal('none of them opens', results.filter(([, r]) => r === 'OPEN').map(([h]) => h), []);
+  t.equal('none of them opens, and this machine does', results.filter(([, r]) => r === 'OPEN').map(([url]) => url), [LOCAL]);
 }
 
 if (TEST_ORIGIN) {
@@ -706,8 +714,8 @@ if (TEST_ORIGIN) {
   const sent3 = rec.events.filter((e) => e.id === n3?.id);
   t.ok('the page published it to DEFAULT_RELAYS, and each went to the local relay instead', sent3.length > 0 && sent3.every((e) => e.asked.startsWith('wss://') && e.to.startsWith(LOCAL)), JSON.stringify(sent3));
 
-  // ---- 4. one of the seven existing community feeds, "My feed" ------------------------------
-  section("4. a song from an existing community feed (Lightning Thrashes): the deploy's own words, with the Heard-on line");
+  // ---- 4. a community feed that somebody hosts elsewhere, "My feed" ---------------------------
+  section("4. a song from a community feed hosted elsewhere: the deploy's own words, with the Heard-on line");
   const cf = await fetch(`${APP}/api/playlist?url=${encodeURIComponent(COMMUNITY_FEED)}&limit=10`, { headers: { 'x-real-ip': ip() } }).then((r) => r.json()).catch(() => ({}));
   const cfSong = (cf.episodes ?? []).find((e) => !e.unresolved && e.title && e.podcastGuid && e.guid);
   t.ok('the community feed reads, with a resolved first song', !!cfSong && !!cf.podcast?.title, JSON.stringify({ title: cf.podcast?.title, first: cfSong?.title }));

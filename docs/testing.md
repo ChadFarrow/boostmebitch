@@ -136,31 +136,21 @@ one question at a time (`scripts/pi-cache.mjs`). After a 429 they ask nothing, a
 tests starts, until the time in the refusal has passed. The refused test runs again at the end, twice
 at most. Every other test gets a server without the key: when it is red, the report says so.
 
-**Red before the runner.** These tests were red on `ui-batch` on their own when the runner was made
-(2026-12-26). They still run and still count as red, and the report marks them. The list is
-`KNOWN_RED` in `scripts/browser-tests-map.mjs`, and `KNOWN_FIRST` there says how the first red check of
-each begins. With the fix, take the name off both and off this table.
+**Invented shows (`scripts/fixed-feeds.mjs`).** A test that needs "a show", "an album with lyrics" or "a
+playlist" takes one of these, on `*.fixed.e2e.example`, and reads its expected values from the same object.
+The test server's preload answers their feeds, and what Podcast Index and the read index say about them;
+the app's own routes still read, merge and answer. The browser gets the sound and the covers from
+`fixedMedia()`, a small host in the test itself (`launchChrome({ args: media.args })`). **Never pin a fact
+of a real show**: on 2026-12-27 ten tests were red because an album got a track, a show published ten
+more episodes with a chapter of the same name, or a playlist was made new. No fault of the app was in
+them, and nobody looked at them any more. A test whose subject IS a real answer (`rsspay`) keeps
+`needs: ['pi']`.
 
-| Test | What it says |
-| --- | --- |
-| `irc` | The live bar is 102 px high with TAP TO RESUME (the check says 77), and the chat 438 px (450) |
-| `playlist` | A show link asks `/api/by-guid` twice: the page moves from `/` to `/music/view`, which puts in its own preload hint |
-| `history` | back from a show does not reach the show view, and the account menu check finds no "Sign in with Nostr" |
-| `queuesync` | On the Mac: with the switch off on the phone one read of the list comes. Likely, not proven: the test counts the reads of both devices, and the computer is still on |
-| `communitynote` | None of the songs of its real playlist comes with the title of its album, and the test starts from one that has it: it needs fixtures |
-| `splitsrow` | While the splits are still being read, BOOST does not open in the check; cause not known |
-| `lyrics` | Its real album has 20 tracks now, not 19, and its playlist row has no lyrics any more: it needs fixtures |
-| `communityui` | One song of its real playlist lost its cover, the artist line is not found, and an album search finds nothing; cause not known |
-| `favnewmedium` | A real episode does not list its tracks with hearts; cause not known |
-| `playsource` | The rows of a real show do not come (Homegrown Hits); cause not known |
-| `resume` | A chapter tap plays from another second than the chapter, and the finish is not recorded; cause not known |
-| `speed-gaps` | After "next in queue" the speed is that of the other show; cause not known |
-| `playbacklog` | The first `play()` is logged with an empty element (`rs=0`), the check wants a loaded one (`rs=4`); cause not known |
-| `storagefull` | The first download is not on the device, and one that should wait is requested; cause not known |
-| `slowdl` | After a broken download, RETRY is not found in the list again; cause not known |
-| `livecatchup` | A gap of 12 s shows no delay in some runs. Likely, not proven: since #814 the player collects about 10 s before it goes on, so the gap is too short |
-| `savetoplaylist` | A letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known |
-| `nostrmaker` | The run with both switches on: no "NOSTR COPY" stamp; cause not known |
+**Known red tests.** `KNOWN_RED` in `scripts/browser-tests-map.mjs` names a test that is red on `ui-batch` on
+its own, with what it says, and `KNOWN_FIRST` there says how its first red check begins. It still runs and still
+counts as red, and the report marks it. With the fix, take the name off both. **Both are empty since 2026-12-27.**
+The 18 of the first day (2026-12-26): in 15 the test was out of date or looked too early, in three it showed a
+fault of the app. So a name on this list is work for the next days, not a place to keep it.
 
 ## No test reaches a public relay, BoostBox, podping or a webhook
 
@@ -330,7 +320,8 @@ and a dev server started with its env on the command line, never in `.env.local`
   PUBLISH signs and sends nothing. It is how alpha runs until its database is set (docs/ops.md).
 - **Switch-off half.** Restart the server without `NEXT_PUBLIC_COMMUNITY_PLAYLISTS=on`, then run
   `node scripts/e2e-community-api.mjs --off` and `node scripts/e2e-community-ui.mjs --off`.
-- **Network.** The UI script seeds its 12 songs from live Podcast Index data, so it needs the internet.
+- **Network.** The UI script's 12 songs are invented ("Invented shows" above). It still needs the
+  internet: it asks the real Podcast Index whether the playlist it published is listed.
 - **Write limit.** The server allows 6 writes a minute per address. Each run sends its own random
   `x-real-ip`, so repeated runs never wait.
 - **No public relay for events.** No EVENT reaches a public relay (checked by the assertion 'no event of any kind went to a public relay'). Feed reads and profile reads still reach the public network.
@@ -357,7 +348,9 @@ and a dev server started with its env on the command line, never in `.env.local`
   `publishBoostNoteViaSite` publishes to the hard-coded `DEFAULT_RELAYS`, `BOOST_NOTE_RELAY` and `OWNER_RELAY`. The second guard is
   `--host-resolver-rules`: every `wss://` host named in `lib/`, `components/` or `app/`, and the
   production hosts of both brands, resolve to NOTFOUND, and section 0 proves an unredirected
-  socket to each cannot open. **`Network.setBlockedURLs` does NOT block a WebSocket** (measured
+  socket to each cannot open. It asks from a WORKER: the page's own `WebSocket` is the fence, which
+  sends each of them to a relay on this machine, so from the page every one of them "opened".
+  **`Network.setBlockedURLs` does NOT block a WebSocket** (measured
   against the local relay), so it is set for HTTP only. The 3123 server's own signing routes are
   refused in the page, because `.env.local` holds the real site key. The script closes Chrome
   with CDP `Browser.close` before `cdp.mjs`'s SIGTERM. An orphan `chrome_crashpad_handler`
@@ -601,6 +594,24 @@ the same. Then plant a real fault in the app: the faster test must still go red.
 Run it more than once: a skip also shows races of the TEST that slow sleeps hid. Two in
 `e2e:queuesync` (2026-12-26): a tap before the rows were there, and a page left while the app
 still read a feed. Wait for the sign, do not put the sleep back.
+
+**A script is faster than a person, and a busy Mac is slower than the script thinks.** What five tests
+needed that were red, or red now and then, with no fault in the app (2026-12-27):
+
+- **A page that you crash is gone when `Inspector.targetCrashed` says so** (`Inspector.enable` first).
+  After a fixed second the next command went to the page that was going, and no answer ever came
+  (`e2e:heldsats`).
+- **A menu takes the focus a frame after it is drawn** (`useMenuKeys`). A press on a row of it before
+  that opens the sheet first; the focus then goes to the menu behind the sheet, and Escape is lost
+  (`e2e:savetoplaylist`). Wait until the focus is in the menu.
+- **What was heard while the engine slept is owed too.** Compare sats with `currentTime` before and
+  after, not with a number of your own (`e2e:latesplits`).
+- **Under a quota that you set, Chrome counts a new file twice.** It reads the usage at the write, when the
+  file is on the disk already, unless something asked for the usage before (`e2e:storagefull`: 3 MB with 5 MB
+  of room, refused 12 of 12 times, and stored 12 of 12 times on a page that asks). A file that must fit fits twice.
+- **Measure what the browser says before you write a check on it.** A late place in a paused `<audio>`:
+  Chrome says it when the pause came with the jump (0 to 1 ms), and says 0 when it came 20 ms after. Two
+  versions of the check were green on the app that had the fault (`e2e:signalwait` 14).
 
 **NOT CDP virtual time** (`Emulation.setVirtualTimePolicy`): it does not know the relay, the
 signer and the audio host in the script's process, which run on the real clock.

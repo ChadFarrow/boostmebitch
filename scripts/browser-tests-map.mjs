@@ -199,46 +199,8 @@ export const CANNOT = {
 };
 
 /** Tests that were red on `ui-batch` on their own when the runner was made. They still run, and still count as red. */
-export const KNOWN_RED = {
-  irc: 'the live bar is 102 px high with TAP TO RESUME, not 77, and the chat 438 px, not 450; cause not known',
-  playlist: 'a show link asks /api/by-guid twice: the page moves from / to /music/view, and that page puts in its own preload hint; one request too many, a fault of the app',
-  history: 'back from a show does not reach the show view, and the check of the account menu finds no "Sign in with Nostr"',
-  queuesync: 'on the Mac: with the switch off on the phone one read of the list comes; likely, not proven: the test counts the reads of both devices, and the computer is still on',
-  communitynote: 'none of the songs of its real playlist comes with the title of its album, and the test starts from one that has it: it needs fixtures',
-  splitsrow: 'while the splits are still being read, BOOST does not open in the check; cause not known',
-  lyrics: 'its real album has 20 tracks now, not 19, and its playlist row has no lyrics any more: it needs fixtures',
-  communityui: 'one song of its real playlist lost its cover, the artist line is not found, and an album search finds nothing; cause not known',
-  favnewmedium: 'a real episode does not list its tracks with hearts; cause not known',
-  playsource: 'the rows of a real show do not come (Homegrown Hits); cause not known',
-  resume: 'a chapter tap plays from another second than the chapter, and the finish is not recorded; cause not known',
-  'speed-gaps': 'after "next in queue" the speed is that of the other show; cause not known',
-  playbacklog: 'the first play() is logged with an empty element (rs=0), the check wants a loaded one (rs=4); cause not known',
-  storagefull: 'the first download is not on the device, and one that should wait is requested; cause not known',
-  slowdl: 'after a broken download, RETRY is not found in the list again; cause not known',
-  livecatchup: 'a gap of 12 s shows no delay in some runs; likely, not proven: since #814 the player collects about 10 s before it goes on, so the gap is too short',
-  savetoplaylist: 'a letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known',
-  nostrmaker: 'the run with both switches on: no "NOSTR COPY" stamp; cause not known',
-};
+export const KNOWN_RED = {};
 
 /** How the first red check of each of them begins. Another first line is another fault, and
  *  no known one. A list: it begins one way or the other. */
-export const KNOWN_FIRST = {
-  irc: '…and tall (',
-  playlist: '/api/by-guid was fetched TWICE',
-  history: 'back → the show view',
-  queuesync: 'it reads nothing, asks nothing, sends nothing',
-  communitynote: 'twelve real songs to store',
-  splitsrow: 'held: BOOST opens',
-  lyrics: 'ONE strip in the tracks area',
-  communityui: ['every song with a cover shows it through /api/art', 'store down: not folded into a count'],
-  favnewmedium: 'the episode lists its tracks with hearts',
-  playsource: 'the rewritten episode rows render',
-  resume: 'playback started at the chapter',
-  'speed-gaps': ['Next in queue (stepTo)', 'playlist row "Episode'],
-  playbacklog: 'the press is logged as intent, then a play() call',
-  storagefull: 'A is stored by its own button',
-  slowdl: 'RETRY is pressed',
-  livecatchup: 'after a 12 s gap: "N s behind"',
-  savetoplaylist: 'and the edit landed',
-  nostrmaker: 'desktop 1280: stamped NOSTR COPY',
-};
+export const KNOWN_FIRST = {};

@@ -32,6 +32,7 @@
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
+import { TWELVE } from './fixed-feeds.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { readFileSync } from 'node:fs';
 
@@ -52,10 +53,10 @@ const newestOf = (list) => list.slice().sort((a, b) => b.created_at - a.created_
 const tag = (e, n) => e?.tags.find((t) => t[0] === n)?.[1];
 
 // ---- songs: twelve real tracks from the app's own resolver ----------------------------
-const SONG_SOURCE = 'https://v4vmusic.com/playlist/334bb12d-1f72-4c0e-88e1-266bd1e2dff9.xml';
+const SONG_SOURCE = TWELVE.url;
 const src = await fetch(`${APP}/api/playlist?url=${encodeURIComponent(SONG_SOURCE)}&limit=40`).then((r) => r.json()).catch(() => ({}));
 const real = (src.episodes ?? []).filter((e) => !e.unresolved && e.guid && e.podcastGuid && e.enclosureUrl).slice(0, 12);
-if (real.length < 12) { console.error(`only ${real.length} real songs from ${SONG_SOURCE}`); await exit(2); }
+if (real.length < 12) { console.error(`only ${real.length} songs from ${SONG_SOURCE}`); await exit(2); }
 const SONGS = real.map((e) => ({ feedGuid: e.podcastGuid, itemGuid: e.guid }));
 const LABELS = Object.fromEntries(real.map((e) => [e.guid, { title: e.title, ...(e.feedTitle ? { artist: e.feedTitle } : {}) }]));
 
@@ -296,10 +297,13 @@ async function bothForms(label) {
   // The copy is not edited as a Nostr-only playlist: its naddr goes to the row's edit.
   await go(`/playlists/make?naddr=${naddrOf(id)}`);
   t.ok(`${label}: the copy's naddr edit goes to the RSS edit (?id=)`, await waitFor(`location.search === ${JSON.stringify(`?id=${id}`)}`, 30000));
-  // Opened by its naddr, it plays and is stamped NOSTR COPY, not NOSTR ONLY.
+  // Opened by its naddr, it opens its FEED and never the copy's own songs (security review of #912,
+  // docs/feeds.md): so it is the stored playlist, with no stamp of a Nostr playlist on it.
   await go(`/?playlist=${naddrOf(id)}`);
   t.ok(`${label}: the copy opens by its naddr`, await waitFor(`document.querySelectorAll('li button[data-row-play]').length === 12`, 40000));
-  t.ok(`${label}: stamped NOSTR COPY`, await js(`document.body.innerText.includes('NOSTR COPY') && !document.body.innerText.includes('NOSTR ONLY')`));
+  const feedReads = await js(`performance.getEntriesByType('resource').map((e) => new URL(e.name)).filter((u) => u.pathname === '/api/playlist').map((u) => u.searchParams.get('url'))`);
+  t.ok(`${label}: ...as its feed`, feedReads.includes(tag(copy, 'r')), JSON.stringify(feedReads));
+  t.ok(`${label}: ...with no NOSTR ONLY and no NOSTR COPY stamp`, await js(`document.body.innerText.includes('E2E Both') && !/NOSTR (ONLY|COPY)/.test(document.body.innerText)`), await js(`document.querySelector('main')?.innerText.slice(0, 400)`));
 
   // SAVE replaces the copy.
   await go(`/playlists/make?id=${id}`);
