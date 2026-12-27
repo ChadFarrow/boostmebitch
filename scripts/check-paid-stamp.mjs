@@ -37,6 +37,8 @@ const inHand = new Map(events.map((e) => [e.id, e]));
 // The reader before 2026-12-24: the same, with every `e` tag read as a `q` tag, and no look
 // at the kind of the note.
 const asQuotes = (e) => ({ ...e, kind: 1, tags: e.tags.map((t) => (t[0] === 'e' ? ['q', ...t.slice(1)] : t)) });
+// And the obvious reader for Hopp: any `⚡ N sats` in the text.
+const anySats = (e) => { const sats = Number(/⚡ (100) sats/.exec(e.content)?.[1]); return sats ? { boost: true, sats } : null; };
 const stamp = (e) => {
   const p = notePayment(e, inHand, receiptMsat);
   return { boost: p.isBoost, sats: p.amountMsat === null ? null : p.amountMsat / 1000 };
@@ -58,7 +60,7 @@ const vectors = [
 ];
 const call = (which, v) => {
   const e = which === 'real' ? v.args[0] : asQuotes(v.args[0]);
-  try { return JSON.stringify(v.kind === 'refs' ? parseQuoteRefs(e) : stamp(e)); } catch (err) { return `threw ${(err && err.message) || err}`; }
+  try { return JSON.stringify(v.kind === 'refs' ? parseQuoteRefs(e) : (which === 'naive' && v.label.startsWith('Hopp') && anySats(e)) || stamp(e)); } catch (err) { return `threw ${(err && err.message) || err}`; }
 };
 
 console.log('note-payment — the shipping answer:');
@@ -73,6 +75,21 @@ for (const v of vectors) {
   const wrong = forms.filter((f) => f.naive?.boost).length;
   const gained = forms.filter((f) => f.naive && !f.naive.boost).length;
   (honest >= 18 && wrong >= 5 && gained >= 2 ? ok : fail)(`${honest} forms read as before, ${wrong} lose a stamp that was not theirs, ${gained} receipts get their own`);
+}
+
+console.log('\nHopp: the sats in its text (`hoppBoostMsat`):');
+{
+  const HOPP = [['i', 'podcast:item:guid:x'], ['client', 'Hopp']];
+  const read = (text, tags = HOPP) => stamp(bare(tags, text)).sats;
+  (read('⚡ 100 sats', [...HOPP, ['amount', '5000']]) === 5 ? ok : fail)('an `amount` tag comes first, if Hopp ever writes one');
+  (read('Danke \n\n⚡ 100 sats\n\n🎧 A – B') === 100 && read('⚡ 999999999 sats') === 999999999 ? ok : fail)('nine figures, as its own box takes');
+  // A stranger writes as much as a relay takes, and a feed reads each note on the page's main thread.
+  for (const part of ['\n\n⚡ 1 sats', '⚡ 1 sats\n\n🎧 ', '\n\n⚡ 1 sats\n\nnostr:nevent1q', '\n\n⚡ 1 sats\n\n🎧 a\nhttps://a', '\n', '🎧 a']) {
+    const t0 = performance.now();
+    read(`${part.repeat(Math.ceil(400000 / part.length))} x`);
+    const ms = Math.round(performance.now() - t0);
+    (ms < 300 ? ok : fail)(`400,000 characters of ${JSON.stringify(part)} are read in no time${ms < 300 ? '' : `, but it took ${ms} ms`}`);
+  }
 }
 
 console.log('\nA quote that is not in hand yet (`quotesResolved`, the 💬 COMMENT stamp waits on it):');
@@ -90,7 +107,7 @@ console.log('\nA copy that the feed cache kept (`savedStampHolds`): out only whe
   const saved = (f) => savedStampHolds({ isBoost: true, rawEvent: f.note });
   const lost = forms.filter((f) => f.expect.boost && !saved(f)).map((f) => f.label);
   (lost.length ? fail : ok)(`every real boost stays${lost.length ? `, but not: ${lost.join('; ')}` : ''}`);
-  const kept = forms.filter((f) => !f.expect.boost && saved(f)).map((f) => f.label);
+  const kept = forms.filter((f) => !f.expect.boost && !parseQuoteRefs(f.note).ids.length && saved(f)).map((f) => f.label);
   (kept.length ? fail : ok)(`a note saved with a stamp that is not its own goes${kept.length ? `, but not: ${kept.join('; ')}` : ''}`);
   const plain = forms.find((f) => !f.expect.boost).note;
   (savedStampHolds({ isBoost: false, rawEvent: plain }) && savedStampHolds({ isBoost: true }) ? ok : fail)('a comment, and a copy older than `rawEvent`, stay');

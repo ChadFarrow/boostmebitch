@@ -2,8 +2,9 @@
  * Which payment a kind:1 may show as its own: the sats stamp on a card.
  *
  * Two sources, and nothing else:
- *  1. the note's own boost data (an `amount` tag, a boost `t` tag). A kind:9735 that opens
- *     an episode thread is a payment itself, so it shows its own figure;
+ *  1. the note's own boost data (an `amount` tag, a boost `t` tag, the last line of a boost
+ *     by Hopp: `hoppBoostMsat`). A kind:9735 that opens an episode thread is a payment
+ *     itself, so it shows its own figure;
  *  2. a kind:9735 receipt that the note QUOTES: a `q` tag, or its address in the text.
  *
  * **An `e` tag is never a quote here, with any marker.** Until 2026-12-24 each one was, so
@@ -51,6 +52,37 @@ export function parseQuoteRefs(e: Event): { ids: string[]; relayHints: string[] 
 }
 
 /**
+ * The end of a boost by Hopp: "⚡ 210 sats" as a paragraph of its own, then nothing, the
+ * show's note, or the episode's name with its page.
+ */
+const HOPP_BOOST = /(?:^|\n\n)⚡ ([1-9]\d{0,8}) sats(?:\n\n(?:nostr:(nevent1[02-9ac-hj-np-z]+)|🎧 [^\n]+(?:\nhttps?:\/\/\S+)?))?$/;
+
+/**
+ * The amount of a boost by the app Hopp, or null for every other note. Hopp writes it in the
+ * text and in no tag (its ADR 0021), and a comment by Hopp is the same note without that line.
+ *
+ * It is the writer's word, as an `amount` tag is: anybody can type the line, also in Hopp.
+ * The form is exact so that nobody gets a stamp for a comment that only speaks of sats: the
+ * app, an episode, no answer, the line at its place, and a note at the end that is the one of
+ * the `q` tag. Every form is in `scripts/paid-note-forms.mjs`.
+ */
+function hoppBoostMsat(e: Event): number | null {
+  const has = (name: string, test: (value: string) => boolean) => e.tags.some((t) => t[0] === name && test(t[1] ?? ''));
+  if (!has('client', (v) => v === 'Hopp') || !has('i', (v) => v.startsWith('podcast:item:guid:')) || has('e', () => true)) return null;
+  const m = e.content.match(HOPP_BOOST);
+  if (!m) return null;
+  if (m[2]) {
+    try {
+      const shown = decode(m[2]);
+      if (shown.type !== 'nevent' || !has('q', (v) => v === shown.data.id)) return null;
+    } catch {
+      return null;
+    }
+  }
+  return Number(m[1]) * 1000;
+}
+
+/**
  * The payment of one note. `quoted` holds the events in hand, by id: it may hold more than
  * this note quotes, and only what it quotes counts. `receiptMsat` is `zapReceiptAmountMsat`
  * (./zap-receipt.ts), handed in because that module imports others of this app.
@@ -63,6 +95,7 @@ export function notePayment(
   const amountTag = e.tags.find((t) => t[0] === 'amount')?.[1];
   let amountMsat: number | null = amountTag ? Number(amountTag) : null;
   if (!Number.isFinite(amountMsat) || (amountMsat ?? 0) <= 0) amountMsat = null;
+  amountMsat ??= hoppBoostMsat(e);
   // Most Lightning servers write the figure of a receipt in the invoice only.
   const isReceipt = e.kind === 9735;
   if (isReceipt) amountMsat ??= receiptMsat(e);
