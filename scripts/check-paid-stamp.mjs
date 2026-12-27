@@ -83,6 +83,7 @@ console.log('\nHopp: the sats in its text (`hoppBoostMsat`):');
   const read = (text, tags = HOPP) => stamp(bare(tags, text)).sats;
   (read('⚡ 100 sats', [...HOPP, ['amount', '5000']]) === 5 ? ok : fail)('an `amount` tag comes first, if Hopp ever writes one');
   (read('Danke \n\n⚡ 100 sats\n\n🎧 A – B') === 100 && read('⚡ 999999999 sats') === 999999999 ? ok : fail)('nine figures, as its own box takes');
+  (stamp({ ...bare([...HOPP, ['description', '{"tags":[["amount","7000"]]}']], '⚡ 100 sats'), kind: 9735 }).sats === 7 ? ok : fail)('a zap receipt is no note of Hopp: it shows its own figure');
   // A stranger writes as much as a relay takes, and a feed reads each note on the page's main thread.
   for (const part of ['\n\n⚡ 1 sats', '⚡ 1 sats\n\n🎧 ', '\n\n⚡ 1 sats\n\nnostr:nevent1q', '\n\n⚡ 1 sats\n\n🎧 a\nhttps://a', '\n', '🎧 a']) {
     const t0 = performance.now();

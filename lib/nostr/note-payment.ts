@@ -68,7 +68,7 @@ const HOPP_BOOST = /(?:^|\n\n)⚡ ([1-9]\d{0,8}) sats(?:\n\n(?:nostr:(nevent1[02
  */
 function hoppBoostMsat(e: Event): number | null {
   const has = (name: string, test: (value: string) => boolean) => e.tags.some((t) => t[0] === name && test(t[1] ?? ''));
-  if (!has('client', (v) => v === 'Hopp') || !has('i', (v) => v.startsWith('podcast:item:guid:')) || has('e', () => true)) return null;
+  if (e.kind !== 1 || !has('client', (v) => v === 'Hopp') || !has('i', (v) => v.startsWith('podcast:item:guid:')) || has('e', () => true)) return null;
   const m = e.content.match(HOPP_BOOST);
   if (!m) return null;
   if (m[2]) {
