@@ -28,6 +28,10 @@
 //  10. `ownClipNotes`: found by the `q` tag, never another key's, never a deleted one, never
 //      a post of the maker that only quotes the clip. A silent relay is `unknown`, so no
 //      second note is ever posted. The kind 5 names what is there and nothing else.
+//  11. HOPP'S FORMAT, version 1 (docs/clip-format.md in gitlab.com/nodesignal/hopp, read
+//      2026-12-27): their example, word for word, is a clip here; a note that we build passes
+//      every "must" of the page and Hopp's own reader (`stretchOf`, ClipNotes.kt); a clip
+//      under 3 s, which Hopp does not play, is a whole comment there: title, times, link.
 import { spawnSync } from 'node:child_process';
 import {
   CLIP_EVENT_KIND, buildClipDelete, buildClipTemplate, buildClipTombstone, classifyClipEvent, clipAddress,
@@ -187,7 +191,7 @@ for (const [n, v] of [
   ['no clip tag', readNote((t) => t.filter((x) => x[0] !== 'clip'))], ['two clip tags', readNote((t) => [...t, ['clip', '1', '10']])],
   ['two equal clip tags', readNote((t) => [...t, ['clip', '754.5', '57.5']])],
   ['length 0', readNote(clipTag('1', '0'))], ['length -5', readNote(clipTag('1', '-5'))], ['length over 5 minutes', readNote(clipTag('1', '300.01'))],
-  ['length 1e2', readNote(clipTag('1', '1e2'))], ['no length', readNote(clipTag('1'))], ['a length that is no text', readNote(clipTag('1', 30))],
+  ['length 1e2', readNote(clipTag('1', '1e2'))], ['four decimals', readNote(clipTag('1.1234', '10'))], ['no length', readNote(clipTag('1'))], ['a length that is no text', readNote(clipTag('1', 30))],
   ['start -1', readNote(clipTag('-1', '10'))], ['start 12:34', readNote(clipTag('12:34', '10'))], ['start NaN', readNote(clipTag('NaN', '10'))],
   ['start Infinity', readNote(clipTag('Infinity', '10'))], ['start past any file', readNote(clipTag('10000001', '10'))],
   ['a start of 5,000 digits', readNote(clipTag('1'.repeat(5000), '10'))], ['an empty start', readNote(clipTag('', '10'))],
@@ -217,6 +221,43 @@ same('there / none / unknown', [clipNoteState([n1], false), clipNoteState([], tr
 const kTags = (t) => t.tags.filter((x) => x[0] !== 'client');
 same('a kind 5 for both', kTags(buildClipDelete(ME, D, 1, client, [n1.id])), [['a', `35333:${ME}:${D}`], ['e', n1.id], ['k', '35333'], ['k', '1']]);
 same('a kind 5 for the note alone does not name the clip', kTags(k5n), [['e', n1.id], ['k', '1']]);
+
+// 11
+const HOPP_EXAMPLE = {
+  kind: 1,
+  content: 'Warum Lightning hier passt\n\n"Ein Zahlungskanal ist wie ein Deckel in der Kneipe."\n\nhttps://open.sovereigncast.space/open?feed=https%3A%2F%2Ffeeds.example.org%2Fshow.xml&episode=ep-307&t=723&d=45',
+  tags: [
+    ['i', 'podcast:item:guid:ep-307'], ['k', 'podcast:item:guid'],
+    ['i', 'podcast:guid:917393e3-1b1e-5cef-ace4-edaa54e1f810'], ['k', 'podcast:guid'],
+    ['clip', '723', '45'],
+  ],
+};
+same('Hopp\'s own example is a clip', clipOfNote(HOPP_EXAMPLE), { feedGuid: '917393e3-1b1e-5cef-ace4-edaa54e1f810', itemGuid: 'ep-307', startSec: 723, endSec: 768 });
+same('...with its title and its words', clipNoteText(HOPP_EXAMPLE.content, clipRangeLabel(723, 768)).title, 'Warum Lightning hier passt');
+/** `ClipNotes.stretchOf` of Hopp (Kotlin, MIT), in milliseconds: what Hopp plays, or null. */
+const hoppPlays = (tags) => {
+  const found = tags.filter((x) => x[0] === 'clip');
+  if (found.length !== 1 || found[0].length < 3) return null;
+  const ms = (v) => { const m = /^(\d{1,6})(?:\.(\d{1,3}))?$/.exec(v); return m ? Number(m[1]) * 1000 + Number((m[2] ?? '').padEnd(3, '0')) : null; };
+  const [start, length] = [ms(found[0][1]), ms(found[0][2])];
+  return start === null || length === null || length < 3000 || length > 300_000 ? null : { start, length };
+};
+for (const [startSec, endSec] of [[0, 3], [754.5, 812], [0.1, 3.3], [61.13, 100.07], [7199.99, 7499.99], [10, 11], [10, 12.99]]) {
+  const e = buildClipNote(noteDraft({ startSec, endSec, range: clipRangeLabel(startSec, endSec) }), ME, 1, client);
+  const count = (name, v) => e.tags.filter((x) => x[0] === name && x[1] === v).length;
+  const clips = e.tags.filter((x) => x[0] === 'clip');
+  const L = `${startSec} to ${endSec}`;
+  check(`${L}: kind 1, the episode's and the show's \`i\` and \`k\`, once each`, e.kind === 1
+    && count('i', 'podcast:item:guid:https://Example.com/Ep?x=1 ') === 1 && count('k', 'podcast:item:guid') === 1
+    && count('i', 'podcast:guid:c90e609a-df1e-596a-bd5e-57bcc8aad6cc') === 1 && count('k', 'podcast:guid') === 1);
+  check(`${L}: one \`clip\` tag, decimal seconds, at most three decimals, start >= 0, length > 0`, clips.length === 1 && clips[0].length === 3
+    && clips[0].slice(1).every((v) => /^\d+(\.\d{1,3})?$/.test(v)) && Number(clips[0][2]) > 0);
+  const long = endSec - startSec >= 3;
+  same(`${L}: ${long ? 'Hopp plays this stretch' : 'under 3 s Hopp plays nothing'}`, hoppPlays(e.tags), long ? { start: Math.round(startSec * 1000), length: Math.round((endSec - startSec) * 1000) } : null);
+  check(`${L}: the text alone says it all: title, times, and the link on a last line of its own`,
+    e.content.startsWith('Why the feed is the source\n') && e.content.includes(`\n${clipRangeLabel(startSec, endSec)}\n`) && e.content.split('\n').at(-1) === noteDraft().url);
+  check(`${L}: it plays here`, clipOfNote(e)?.startSec === startSec && clipOfNote(e)?.endSec === endSec);
+}
 
 console.log(failed ? `\n${failed} failed` : '\nclip events: all good');
 process.exit(failed ? 1 : 0);

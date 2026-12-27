@@ -220,6 +220,8 @@ export function relayRefusal(relay: string, why: string): string {
 // ---------------------------------------------------------------------------
 
 const NOTE_KIND = 1;
+/** Seconds in a `clip` tag: decimal, at most three decimals. Hopp's own reader has the same limit. */
+const NOTE_SECONDS_RE = /^\d{1,8}(\.\d{1,3})?$/;
 /** The longest stretch a note may name, and the latest start: `CLIP_MAX_SEC` and
  *  `CLIP_TIME_MAX_SEC` (lib/community/clip-rules.ts), held equal by `check:clipevent`. */
 export const NOTE_CLIP_MAX_SEC = 300;
@@ -249,7 +251,9 @@ const hinted = (id: string, url: string): string[] => (url && url.length <= HINT
  * The note under the episode. `q` names the saved clip by its address and `k` its kind: `q`
  * is a quote (NIP-18), so no client takes the note for a reply to something, and one query
  * (`#k` 35333, kind 1) finds every clip note of a maker again. The times are the clip's own,
- * also when it is shorter than the 3 s that Hopp plays: Hopp then shows a comment with a link.
+ * also when it is shorter than the 3 s that Hopp plays: Hopp then shows a comment, so the text
+ * alone must be complete: the title, the times, and the link ALONE on the last line (Hopp
+ * takes such a line off where it plays the clip itself).
  */
 export function buildClipNote(c: ClipNoteDraft, pubkey: string, createdAt: number, client: string[]): ClipEventTemplate {
   const length = (Math.round(c.endSec * 100) - Math.round(c.startSec * 100)) / 100;
@@ -290,7 +294,9 @@ export interface NoteClip {
  * The clip a note carries, or null: then the note is an ordinary comment. A STRANGER WROTE
  * EVERY VALUE. Two `clip` tags name none (Hopp's rule); a number is digits with an optional
  * fraction, so no `1e9`, sign, `NaN` or `12:34`; and the note must name exactly one episode
- * and one show, because an item GUID is unique only inside its feed.
+ * and one show. The format only asks for the show ("should"), but an item GUID is unique only
+ * inside its feed, so without it there is no episode to play. Kind 1 only: the format also reads
+ * kind 1111, which waits (Chad).
  */
 export function clipOfNote(ev: { kind: number; tags: string[][] } | null | undefined): NoteClip | null {
   if (!ev || ev.kind !== NOTE_KIND || !Array.isArray(ev.tags)) return null;
@@ -298,7 +304,7 @@ export function clipOfNote(ev: { kind: number; tags: string[][] } | null | undef
   const clips = tags.filter((t) => t[0] === 'clip');
   if (clips.length !== 1) return null;
   const [, start, length] = clips[0];
-  const seconds = (v: unknown): number => (typeof v === 'string' && v.length <= 20 && SECONDS_RE.test(v) ? Number(v) : NaN);
+  const seconds = (v: unknown): number => (typeof v === 'string' && NOTE_SECONDS_RE.test(v) ? Number(v) : NaN);
   const startSec = seconds(start);
   const lengthSec = seconds(length);
   if (!(startSec <= NOTE_CLIP_TIME_MAX_SEC) || !(lengthSec > 0 && lengthSec <= NOTE_CLIP_MAX_SEC)) return null;

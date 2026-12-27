@@ -55,6 +55,9 @@ const ours = (title, start, length, range, i) => {
 };
 const OURS = Array.from({ length: 7 }, (_, i) => ours(`Invented clip ${i}`, String(100 + i), '30', `1:4${i} to 2:1${i}`, i));
 const HOPP = put('A clip from Hopp\n\nWhat they said there\n\nhttps://hopp.example/x', [...ITEM_TAGS, ...SHOW_TAGS, ['clip', '10.5', '20.125']]);
+// Hopp's own example (docs/clip-format.md), on the invented episode and with its times inside it.
+const HOPP_PAGE = put('Warum Lightning hier passt\n\n"Ein Zahlungskanal ist wie ein Deckel in der Kneipe."\n\nhttps://open.sovereigncast.space/open?feed=https%3A%2F%2Ffeeds.example.org%2Fshow.xml&episode=ep-307&t=723&d=45', [...ITEM_TAGS, ...SHOW_TAGS, ['clip', '723', '45']]);
+const SHORT = ours('A second and a half', '20', '1.5', '0:20 to 0:21', 9);
 const PAST_END = put('It runs past the end', [...SHOW_TAGS, ...ITEM_TAGS, ['clip', '1190', '60']]);
 const PAST_START = put('It starts past the end', [...SHOW_TAGS, ...ITEM_TAGS, ['clip', '5000', '60']]);
 const LINK_TITLE = put('Look at https://evil.example/win now\n\nmore text', [...SHOW_TAGS, ...ITEM_TAGS, ['clip', '50', '10']]);
@@ -67,7 +70,7 @@ const PLAIN = {
   'no clip tag': put('Only words here', [...SHOW_TAGS, ...ITEM_TAGS]),
 };
 const BOOST = put('A boost with a clip tag', [...SHOW_TAGS, ...ITEM_TAGS, ['t', 'boostagram'], ['amount', '21000'], ['clip', '1', '10']]);
-const ALL = [...OURS, HOPP, PAST_END, PAST_START, LINK_TITLE, BIDI, ...Object.values(PLAIN), BOOST];
+const ALL = [...OURS, HOPP, HOPP_PAGE, SHORT, PAST_END, PAST_START, LINK_TITLE, BIDI, ...Object.values(PLAIN), BOOST];
 
 const media = await fixedMedia();
 const { page } = await launchChrome({ name: 'clipcard', autoplay: true, clock: true, outsideRelay: RELAY, args: media.args });
@@ -121,6 +124,8 @@ if (OFF) {
   t.equal('...each of them once', [text.match(/Invented clip 0/g)?.length, text.match(/1:40 to 2:10/g)?.length], [1, 1]);
   t.ok('...with its link, as a comment and not a boost', /alpha\.boostmebitch\.com\/clip\/clipcard0/.test(text) && /💬 comment/i.test(text) && !/⚡ (boost|\d)/i.test(text), text);
   t.equal('3. a Hopp note is the same card', [await title(HOPP), await range(HOPP)], ['A clip from Hopp', '0:10 to 0:30 · 0:20']);
+  t.equal('...and so is the example of their page', [await title(HOPP_PAGE), await range(HOPP_PAGE), /Deckel in der Kneipe/.test(await textOf(HOPP_PAGE))], ['Warum Lightning hier passt', '12:03 to 12:48 · 0:45', true]);
+  t.equal('a clip under 3 s is a card too', await title(SHORT), 'A second and a half');
   for (const [why, id] of Object.entries(PLAIN)) t.equal(`6. no card: ${why}`, [await js(`!!${card(id)}`), / here/.test(await textOf(id))], [false, true]);
   t.equal('...a boost with a clip tag is a boost', [await js(`!!${card(BOOST)}`), /⚡ 21/.test(await textOf(BOOST))], [false, true]);
   t.equal('...a title with a link is no title, and the link stays in the text', [await title(LINK_TITLE), /evil\.example\/win/.test(await textOf(LINK_TITLE)), await js(`!!${card(LINK_TITLE)}.querySelector('a')`)], ['Clip', true, false]);
