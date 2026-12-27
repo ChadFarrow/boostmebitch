@@ -45,7 +45,8 @@ export async function resolveClipEpisode(
 /** Only the LAST ▶ pressed plays: a slow lookup for an earlier press must not start over it. */
 let pressSeq = 0;
 
-/** `past`: the clip starts after the end of the episode. */
+/** `past`: the clip starts after the end of the file, as the player found it (`useClipStop`). Never
+ *  the feed's own length: that is often shorter than the file, or wrong, and refused good clips. */
 export type ClipPlayState = 'idle' | 'busy' | 'missing' | 'past';
 
 /** The ▶ of one clip, in a list and in a note: play the stretch, pause it, play it again. */
@@ -55,6 +56,7 @@ export function useClipPlay(
 ): { on: boolean; state: ClipPlayState; press: () => Promise<void> } {
   const playClip = useApp((s) => s.playClip);
   const on = useApp((s) => !!s.clip && s.clip.id === clip.id && !s.clip.ended && s.isPlaying);
+  const past = useApp((s) => s.clip?.id === clip.id && !!s.clip.past);
   const [state, setState] = useState<ClipPlayState>('idle');
   const press = async () => {
     const app = useApp.getState();
@@ -64,11 +66,8 @@ export function useClipPlay(
     const r = await resolve();
     if (mine !== pressSeq) { setState('idle'); return; }
     if (!r) { setState('missing'); return; }
-    // The length is the feed's own claim, so only a START past it stops the press. An end past
-    // the file ends with the file (`moveOnFromEnd`, components/player.tsx).
-    if (r.episode.duration && clip.startSec >= r.episode.duration) { setState('past'); return; }
     setState('idle');
     playClip(r.episode, r.podcast, { id: clip.id, startSec: clip.startSec, endSec: clip.endSec, title: clip.title });
   };
-  return { on, state, press };
+  return { on, state: past ? 'past' : state, press };
 }

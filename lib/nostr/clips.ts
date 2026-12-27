@@ -179,7 +179,9 @@ export interface ClipSendResult {
 /**
  * Sends what `parts` names of one clip, and only what is missing: the saved clip when it is not
  * there or has changed, the note when none is out. A NOTE IS NEVER POSTED TWICE: it cannot be
- * replaced, so with a relay that did not answer it is not posted either (`unsure`).
+ * replaced, so with a relay that did not answer it is not posted either (`unsure`). The limit:
+ * a relay that cannot be reached at all counts for nothing, here as in every read of this app.
+ * A note that is on such a relay only is not found, and a press can then post a second one.
  *
  * `fresh`: the clip was saved by this press, so nothing about it can be on a relay yet.
  * `wait`: a signal for each request to the signer, which may be a person with a second app.
@@ -243,6 +245,7 @@ export async function removeClipEvent(id: string, identity: NostrIdentity, wait?
   if (!own?.event && !notes.length) return { state: read.complete ? 'absent' : 'unknown' };
   let at = nowSec();
   let tomb: ClipSent | null = null;
+  let tombRefused: string[] = [];
   if (own?.event) {
     try {
       const t = await send(buildClipTombstone(id, nextCreatedAt(at, own.at), clientTag()), relays, identity, wait?.());
@@ -251,13 +254,14 @@ export async function removeClipEvent(id: string, identity: NostrIdentity, wait?
     } catch (e) {
       // No relay took the tombstone. The note is what people see, so its removal still goes out.
       if (!notes.length || !(e instanceof ClipNotTakenError)) throw e;
+      tombRefused = e.refused;
       at = nextCreatedAt(at, own.at);
     }
   }
   const del = await send(buildClipDelete(identity.pubkey, own?.event ? id : null, at, clientTag(), notes), relays, identity, wait?.());
   // With no note, the tombstone's answer is the one that counts: a relay that took it no longer
   // serves the clip, whatever it does with a kind 5. A note has only the kind 5.
-  const said: ClipSent = tomb && !notes.length ? tomb : { accepted: del.acceptedRelays.length, refused: [...new Set([...del.refused, ...(tomb?.refused ?? [])])] };
+  const said: ClipSent = tomb && !notes.length ? tomb : { accepted: del.acceptedRelays.length, refused: [...new Set([...del.refused, ...(tomb?.refused ?? tombRefused)])] };
   // A relay that did not answer can hold a note this read never saw.
   return { state: 'removed', at, sure: read.complete, ...said };
 }

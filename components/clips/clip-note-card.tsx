@@ -24,7 +24,7 @@ export function ClipNoteCard({ noteId, clip, title, link, podcast }: {
     { id: `note:${noteId}`, startSec: clip.startSec, endSec: clip.endSec, title: name },
     () => resolveClipEpisode(clip, { podcast }),
   );
-  const problem = state === 'missing' ? 'This episode could not be found here right now, so the clip cannot play.'
+  const problem = state === 'missing' ? 'This episode could not be found right now. Press ▶ to try again.'
     : state === 'past' ? 'This clip starts after the end of the episode, so it cannot play.' : '';
   return (
     <div className="mt-2 border border-line rounded bg-ink/40 p-2.5" data-clip-note-card={noteId}>
@@ -43,7 +43,7 @@ export function ClipNoteCard({ noteId, clip, title, link, podcast }: {
         <span className="min-w-0 flex-1 flex flex-col">
           <bdi className="text-sm text-bone break-words" data-clip-note-title>{name}</bdi>
           <span className="text-xs text-muted font-mono" data-clip-note-range>
-            {clipRangeLabel(clip.startSec, clip.endSec)} · {clipTimeLabel(clip.endSec - clip.startSec)}
+            {clipRangeLabel(clip.startSec, clip.endSec)} <span className="whitespace-nowrap">· {clipTimeLabel(clip.endSec - clip.startSec)}</span>
           </span>
         </span>
       </div>

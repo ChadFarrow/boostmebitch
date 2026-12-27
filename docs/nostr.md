@@ -2575,7 +2575,7 @@ really know what pop-ups I'm getting"*. A signer set to allow all, and the key t
 the device (`LocalSigner`, no popup at all), sign every request with no question, so **our own
 screen is the only "yes" the person sees**. The rule since then: **nothing public goes to Nostr
 under the person's key unless a screen said so before the press, or the person turned it on**. A
-save on this site never posts by itself: a type it could send has a box "Also send to Nostr",
+save on this site never posts by itself: a type it could send has a box "Also send to Nostr" ("Post to Nostr" for a clip),
 OFF until ticked, then remembered (`lib/nostr-send.ts`, `storage.nostrSend`; docs/feeds.md).
 "Nostr settings" in the account menu lists all of it, and turns most of it off (below).
 

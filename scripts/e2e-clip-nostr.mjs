@@ -296,11 +296,12 @@ await openMine(C8);
 await stateIs(C8, 'unknown', 30000);
 signed.length = 0;
 await press(`${row(C8)}.querySelector('[data-clip-nostr-send]')`);
-t.ok('a send then saves the clip and posts no note, and says why', await waitFor(`/not posted under the episode\\. A relay did not answer/.test(${row(C8)}?.innerText ?? '')`, 40000), await lineOf(C8));
+t.ok('a send then saves the clip and posts no note, and says why', await waitFor(`/saved on Nostr\\. It was not posted this time: a relay did not answer, and the post can be out already/.test(${row(C8)}?.innerText ?? '')`, 40000), await lineOf(C8));
 t.equal('...one signature, no note', [clipKinds(), notes(C8).length], [[KIND], 0]);
 silent = false;
-t.ok('Check again', await press(`document.querySelector('[data-clip-nostr-check]')`));
+t.ok('Check again', await waitFor(`document.querySelector('[data-clip-nostr-check]')`, 30000) && await press(`document.querySelector('[data-clip-nostr-check]')`));
 t.ok('...when every relay answers: "not posted under the episode", with POST IT', await noteIs(C8, 'none', 30000) && await stateIs(C8, 'saved') && /Saved on Nostr, not posted under the episode/.test(await lineOf(C8)), await lineOf(C8));
+t.ok('...and what the earlier press said is gone', !/this time|later/.test(await lineOf(C8)), await lineOf(C8));
 await page.js(`${row(C8)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-not-posted');
 signed.length = 0;
@@ -458,6 +459,7 @@ t.ok('SAVE with it off saves the clip', !!S1);
 await wait(2000);
 t.equal('...and signs and sends no clip event', [clipKinds().length, stored(S1).length, notes(S1).length], [0, 0, 0]);
 t.ok('...the saved view offers SEND TO NOSTR', await page.js(`!!document.querySelector('[data-clip-saved] [data-clip-nostr-send]')`));
+t.ok('...and says there that a press posts it in public', await page.js(`/Public, under the episode, with your name/.test(document.querySelector('[data-clip-saved]')?.innerText ?? '')`));
 await shotBoth('sheet-saved-not-sent');
 
 await openSheet();
@@ -475,6 +477,19 @@ const S2 = await saveSheet('E2E sheet on');
 t.ok('SAVE with it on: the saved view says it is on Nostr', await waitFor(`document.querySelector('[data-clip-saved] [data-clip-nostr="saved"][data-clip-note="there"]')`, 30000));
 t.ok('...and it is, with one note', tag(stored(S2)[0], 'title') === 'E2E sheet on' && notes(S2).length === 1);
 await shotBoth('sheet-saved-sent');
+
+// The signer holds the note, and the person goes to My clips and presses there: one note.
+await openSheet();
+holdSigner(1);
+const S5 = await saveSheet('E2E held, then My clips');
+for (let i = 0; i < 100 && !waitingAtSigner; i++) await wait(100);
+t.ok('the signer holds the note, and My clips opens from the saved view', waitingAtSigner === 1 && await page.js(`(() => { const a = document.querySelector('[data-clip-saved] a[href^="/podcasts/clips"]'); a?.click(); return !!a; })()`)
+  && await waitFor(row(S5), 45000));
+const again = `[...(${row(S5)}?.querySelectorAll('[data-clip-nostr-post], [data-clip-nostr-send]') ?? [])].find((b) => !b.disabled)`;
+t.ok('...a press there is taken', await waitFor(again, 30000) && await press(again));
+await wait(1500);
+release();
+t.ok('...and there is ONE note', await noteIs(S5, 'there', 40000) && notes(S5).length === 1, `${notes(S5).length} notes; ${await lineOf(S5)}`);
 
 await openSheet();
 t.equal('after a reload it is still checked', await page.js(`${box}.checked`), true);

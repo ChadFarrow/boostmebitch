@@ -23,7 +23,7 @@ import type { Episode, Podcast } from '@/lib/types';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { useNostrSend } from '@/lib/use-nostr-send';
 import type { StoredClip } from '@/lib/community/clip-rules';
-import { ClipNostrLine } from './clip-nostr-line';
+import { CLIP_POST_HINT, ClipNostrLine } from './clip-nostr-line';
 import { useClipNostr } from './use-clip-nostr';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
@@ -267,7 +267,7 @@ export function ClipSheet({
           <SavedView url={saved.url} onLeave={onClose}>
             {/* A clip made a moment ago is on no relay, so nothing is read first. */}
             {CLIP_EVENTS_ON && identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName && (
-              <ClipNostrLine id={saved.id} title={saved.clip.title} 
+              <ClipNostrLine id={saved.id} title={saved.clip.title} justSaved
                 state={{ clip: nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none', note: nostr.read?.notes.get(saved.id)?.length ? 'there' : 'none' }} nostr={nostr} />
             )}
           </SavedView>
@@ -333,7 +333,7 @@ export function ClipSheet({
                       where the whole form must fit with no scroll (`e2e:clipnostr` 8). */}
                   {CLIP_EVENTS_ON && npub && (
                     <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
-                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : 'Public, under the episode, with your name. Copies can stay after a delete.'}
+                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : CLIP_POST_HINT}
                       {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
                     </p>
                   )}

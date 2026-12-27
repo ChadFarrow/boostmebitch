@@ -20,6 +20,8 @@
 //      A real clip of Hopp (scripts/fixtures/hopp-clip-note.json) on a long invented episode: title,
 //      times, words, its page by host, and ▶ for exactly 23:25.6 to 26:14.4. A real airdrop reply under
 //      it is treated as under any note.
+//      A note is found by its item GUID alone, which any feed can copy: one that names ANOTHER show has
+//      no ▶ here, and neither has a reply with a clip of another show.
 //   7. 390 and 320 wide: no sideways scroll, ▶ is 44 x 44.
 //   8. `--off` (beta and www): every note is a comment with its text and its link, and nothing breaks.
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -82,7 +84,11 @@ const WORDS = put('An ordinary comment', LONG_TAGS);
 const answer = (root, content) => put(content, REAL.reply.tags.filter((x) => x[0] !== 'p').map((x) => (x[0] === 'e' ? ['e', root, '', 'root'] : x)));
 const ONE_BOT = [REAL_CLIP, WORDS].map((id) => answer(id, REAL.reply.content));
 const WAVE = [REAL_CLIP, WORDS, REAL_CLIP, WORDS].map((id) => answer(id, REAL.reply.content.replace('happy.evmorbit.cc', 'wave.example')));
-const ALL = [...OURS, HOPP, HOPP_PAGE, SHORT, PAST_END, PAST_START, LINK_TITLE, BIDI, ...Object.values(PLAIN), BOOST];
+const OTHER_SHOW = [['i', `podcast:guid:${TALK_B.guid}`], ['k', 'podcast:guid']];
+PLAIN['another show with this item GUID'] = put('Not of this show here', [...OTHER_SHOW, ...ITEM_TAGS, ['clip', '1', '10']]);
+PLAIN['a reply with a clip of another show'] = put('Reply to that here', [['e', OURS[0], '', 'root'], ...OTHER_SHOW, ['i', `podcast:item:guid:${TALK_B.items[0].guid}`], ['k', 'podcast:item:guid'], ['clip', '1', '10']]);
+const REPLY = put('A reply with a clip of this show', [['e', OURS[0], '', 'root'], ...SHOW_TAGS, ...ITEM_TAGS, ['clip', '70', '10']]);
+const ALL = [REPLY, ...OURS, HOPP, HOPP_PAGE, SHORT, PAST_END, PAST_START, LINK_TITLE, BIDI, ...Object.values(PLAIN), BOOST];
 
 const media = await fixedMedia();
 const { page } = await launchChrome({ name: 'clipcard', autoplay: true, clock: true, outsideRelay: RELAY, args: media.args });
@@ -139,6 +145,7 @@ if (OFF) {
   t.equal('...and so is the example of their page', [await title(HOPP_PAGE), await range(HOPP_PAGE), /Deckel in der Kneipe/.test(await textOf(HOPP_PAGE))], ['Warum Lightning hier passt', '12:03 to 12:48 · 0:45', true]);
   t.equal('a clip under 3 s is a card too', await title(SHORT), 'A second and a half');
   for (const [why, id] of Object.entries(PLAIN)) t.equal(`6. no card: ${why}`, [await js(`!!${card(id)}`), / here/.test(await textOf(id))], [false, true]);
+  t.equal('...but a reply with a clip of THIS show is a card', await title(REPLY), 'A reply with a clip of this show');
   t.equal('...a boost with a clip tag is a boost', [await js(`!!${card(BOOST)}`), /⚡ 21/.test(await textOf(BOOST))], [false, true]);
   t.equal('...a title with a link is no title, and the link stays in the text', [await title(LINK_TITLE), /evil\.example\/win/.test(await textOf(LINK_TITLE)), await js(`!!${card(LINK_TITLE)}.querySelector('a')`)], ['Clip', true, false]);
   t.equal('...marks that turn text go from a title', await title(BIDI), 'Turned title');
@@ -188,13 +195,18 @@ if (OFF) {
   await js(`(document.querySelector('audio').currentTime = 1573, 1)`);
   t.ok('...and stops at 26:14.4', await until(`document.querySelector('audio').paused`, 10000) && Math.abs((await audio()).t - 1574.4) < 0.6, JSON.stringify(await audio()));
 
-  // An episode of another show waits in Up Next.
+  // The clip's own episode is in Up Next, with an episode of another show behind it: the end of an
+  // episode that is IN the queue is what started the next one.
   const next = TALK_B.items[0];
-  await send('Page.navigate', { url: `${APP}/?podcast=${TALK_B.guid}&episode=${encodeURIComponent(next.guid)}` });
+  const inQueue = () => js(`JSON.parse(localStorage.getItem('bmb:listen_queue:guest') || '[]').map((q) => q.episode.guid)`);
   const add = `[...document.querySelectorAll('button[aria-label$=" to the queue"]')][0]`;
   const menu = `document.querySelector('button[aria-label="More actions"]')`; // QUEUE is a tile in it
-  t.ok('an episode of another show goes in Up Next', await until(`!!${menu}`, 30000) && await js(`(${menu}.click(), 1)`) === 1 && await until(`!!${add}`, 5000) && await js(`(${add}.click(), 1)`) === 1
-    && await until(`!!document.querySelector('button[aria-label$=" from the queue"]')`, 5000));
+  for (const [show, ep] of [[TALK_A, EP], [TALK_B, next]]) {
+    await send('Page.navigate', { url: `${APP}/?podcast=${show.guid}&episode=${encodeURIComponent(ep.guid)}` });
+    t.ok(`${ep.title} goes in Up Next`, await until(`document.querySelector('h2')?.textContent.trim() === ${JSON.stringify(ep.title)} && !!${menu}`, 30000) && await js(`(${menu}.click(), 1)`) === 1 && await until(`!!${add}`, 5000) && await js(`(${add}.click(), 1)`) === 1
+      && await until(`!!document.querySelector('button[aria-label$=" from the queue"]')`, 5000));
+  }
+  t.equal('both are there, in order', await inQueue(), [EP.guid, next.guid]);
   await send('Page.navigate', { url: `${APP}/?podcast=${FEED}&episode=${encodeURIComponent(EP.guid)}` });
   await until(`!!${TAB}`, 30000);
   await js(`(${TAB}.click(), 1)`);
@@ -206,6 +218,7 @@ if (OFF) {
   t.ok('...and stops with the file', await until(`document.querySelector('audio').paused && document.querySelector('audio').currentTime > 1199`, 15000), JSON.stringify(await audio()));
   await wait(1500);
   t.equal('...Up Next does not start', [(await audio()).src, (await audio()).paused], [src, true]);
+  t.equal('...and both are still in it', await inQueue(), [EP.guid, next.guid]);
   t.equal('...and the button is ▶ again', await js(`${card(PAST_END)}.querySelector('button').textContent.trim()`), '▶');
 }
 

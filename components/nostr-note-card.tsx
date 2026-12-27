@@ -7,6 +7,7 @@ import {
   mutedWordHit,
   noteFromEvent,
   notePerson,
+  NotesOfShow,
   resolvePublishRelays,
   shortNpub,
   SpamReplies,
@@ -155,6 +156,7 @@ function NoteCardImpl({
   // Outside a feed that provides one, a TOP-LEVEL card counts over its own
   // thread and hands the answer down to its replies through the same context.
   const feedSpam = useContext(SpamReplies);
+  const ofShow = useContext(NotesOfShow);
   const ownSpam = useMemo(
     () => (feedSpam || depth > 0 ? null : spamReplyIdsIn([note])),
     [feedSpam, depth, note],
@@ -278,7 +280,11 @@ function NoteCardImpl({
     .reduce((text, url) => removeUrl(text, url), cardHref ? removeUrl(rawBody, cardHref) : rawBody);
   // The stretch this note names in a `clip` tag (this app's clip notes, Hopp's). The card shows
   // its title, its times and its page, so those lines come out of the text. A boost is never a clip.
-  const clip = CLIP_EVENTS_ON && !note.isBoost ? clipOfNote(note.rawEvent) : null;
+  // ONLY A CLIP OF THE SHOW ON SCREEN (`NotesOfShow`). In a list of no show, that is the show
+  // this card names ("→ show", or its episode card); a reply there names none, so it has no ▶.
+  const clipTag = CLIP_EVENTS_ON && !note.isBoost ? clipOfNote(note.rawEvent) : null;
+  const shownShow = ofShow === undefined ? (depth ? null : podcast?.podcastGuid) : ofShow;
+  const clip = clipTag && shownShow?.toLowerCase() === clipTag.feedGuid ? clipTag : null;
   const clipText = clip ? clipNoteText(withoutLinks, clipRangeLabel(clip.startSec, clip.endSec)) : null;
   const contentBody = clipText ? clipText.rest : ourNote ? withoutSiteDomainLine(withoutLinks, OUR_DOMAINS) : withoutLinks;
   /**

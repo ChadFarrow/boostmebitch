@@ -20,6 +20,13 @@ export interface ClipStanding {
 }
 const CHECKING: ClipStanding = { clip: 'checking', note: 'unknown' };
 const BOTH: readonly ClipPart[] = ['clip', 'note'];
+/**
+ * One press at a time, in order, for each account and for EVERY part of the page: a removal that
+ * follows a DELETE waits for a send on its way, and a press on My clips waits for the one that
+ * the clip sheet left at the signer. With a queue of its own, My clips found no note yet and
+ * posted a second one.
+ */
+const queues = new Map<string, Promise<void>>();
 
 /** What the last press on one clip did, in words. `refused`: one line per relay that said no. */
 export interface ClipNostrResult {
@@ -41,6 +48,8 @@ export interface ClipNostr {
   /** True when a relay has the saved clip or its note. */
   isOut: (id: string) => boolean;
   check: () => Promise<void>;
+  /** The maker's own press for a new read: what the last presses said is over. */
+  checkAgain: () => void;
   /** One press. `parts`: both by default, and only what is missing is sent. `fresh`: the clip
    *  was saved by the same press, so no relay can have anything of it. */
   send: (id: string, parts?: readonly ClipPart[], fresh?: boolean) => Promise<void>;
@@ -81,22 +90,24 @@ function refusedLines(clip: ClipPartResult | undefined, note: ClipPartResult | u
 /** What a send did, in plain words: both, one of the two and why, or neither. */
 function sentLine({ clip, note }: ClipSendResult): ClipNostrResult {
   const refused = refusedLines(clip, note);
+  const unsure = note?.did === 'unsure';
   const out = (p: ClipPartResult | undefined) => p?.did === 'sent' || p?.did === 'kept';
   const noteMissing = note?.did === 'unsure'
-    ? 'A relay did not answer, so it can be posted there already. Check again later.'
+    ? 'a relay did not answer, and the post can be out already. Check again later.'
     : note?.did === 'failed' ? why(note.error) : '';
   if (clip && note) {
     if (clip.did === 'kept' && note.did === 'kept') return { ok: true, line: 'It was on Nostr already.', refused };
     if (clip.did === 'sent' && note.did === 'sent') {
       return { ok: true, line: clip.accepted === note.accepted ? `Posted. ${relays(note.accepted)} took it.` : `Posted. ${relays(note.accepted)} took the post, ${relays(clip.accepted)} the saved clip.`, refused };
     }
-    if (!out(clip) && !out(note)) return { ok: false, line: `Not sent. ${note.did === 'unsure' ? noteMissing : 'No relay took it.'}`, refused };
+    if (!out(clip) && !out(note)) return { ok: false, line: unsure ? `Not sent this time: ${noteMissing}` : 'Not sent. No relay took it.', refused };
     if (!out(clip)) return { ok: false, line: 'Posted under the episode, but no relay took the saved clip.', refused };
-    if (!out(note)) return { ok: false, line: `The clip is saved on Nostr, but not posted under the episode. ${noteMissing}`, refused };
+    if (!out(note)) return { ok: false, line: unsure ? `The clip is saved on Nostr. It was not posted this time: ${noteMissing}` : `The clip is saved on Nostr, but not posted under the episode. ${noteMissing}`, refused };
   }
   const only = (note ?? clip)!;
-  if (note && !out(note)) return { ok: false, line: `Not posted. ${noteMissing}`, refused };
+  if (note && !out(note)) return { ok: false, line: unsure ? `Not posted this time: ${noteMissing}` : `Not posted. ${noteMissing}`, refused };
   if (clip && !out(clip)) return { ok: false, line: 'Not sent. No relay took it.', refused };
+  if (only.did === 'kept') return { ok: true, line: 'It was on Nostr already.', refused };
   const took = only.did === 'sent' ? ` ${relays(only.accepted)} took it.` : '';
   if (!clip || clip.did === 'kept') return { ok: true, line: `Posted under the episode.${took}`, refused };
   return { ok: true, line: `Sent again.${took} The post under the episode stays as it was.`, refused };
@@ -115,9 +126,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const [busy, setBusy] = useState<ClipNostr['busy']>(null);
   const [results, setResults] = useState<ClipNostr['results']>({});
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
-  // One press at a time, in order: a removal that follows a DELETE waits for a send on its way,
-  // never dropped. Each step checks that the account is still the one that asked.
-  const queue = useRef<Promise<void>>(Promise.resolve());
+  // Each step of the queue checks that the account is still the one that asked.
   const account = useRef<string | null>(null);
   const asked = useRef(new Set<string>());
   const reads = useRef(0);
@@ -125,7 +134,6 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const pubkey = identity?.pubkey ?? null;
   useEffect(() => {
     account.current = pubkey;
-    queue.current = Promise.resolve();
     asked.current = new Set();
     setRead(null); setBusy(null); setResults({}); setGone(new Set()); setChecking(false);
     return () => { account.current = null; };
@@ -159,12 +167,16 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
     });
   };
 
+  const checkAgain = () => { setResults({}); void check(); };
+
   const isOut = (id: string): boolean => !!read?.own.get(id)?.event || !!read?.notes.get(id)?.length;
 
   const run = (id: string, op: 'send' | 'remove', act: () => Promise<ClipNostrResult | null>, failed: string): Promise<void> => {
     if (!CLIP_EVENTS_ON || !identity) return Promise.resolve();
-    const step = queue.current.then(() => runNow(id, op, act, failed));
-    queue.current = step.catch(() => {});
+    const { pubkey: who } = identity;
+    setBusy((b) => b ?? { id, op }); // said now, also while another press is in front
+    const step = (queues.get(who) ?? Promise.resolve()).then(() => runNow(id, op, act, failed));
+    queues.set(who, step.catch(() => {}));
     return step;
   };
 
@@ -198,6 +210,8 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       });
       // Deleted or hidden while the signer had the second event: the first one must not stay.
       const stop = r.note?.did === 'failed' ? (r.note.error as { why?: string } | null)?.why : undefined;
+      // Something was there that this list did not know, or a relay did not answer: read again.
+      if ([r.clip, r.note].some((p) => p?.did === 'kept' || p?.did === 'unsure')) void check();
       if (r.clip?.did === 'sent' && (stop === 'gone' || stop === 'hidden')) void remove(id, true);
     }
     return sentLine(r);
@@ -246,5 +260,5 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   useEffect(() => { if (read && !m) void import('@/lib/nostr/clips').then((x) => setM(() => x)); }, [read, m]);
   const stateOf = (c: StoredClip): ClipStanding => (read && m ? m.clipStateIn(read, c) : CHECKING);
 
-  return { read, checking, busy, results, left, stateOf, isOut, check, send, remove };
+  return { read, checking, busy, results, left, stateOf, isOut, check, checkAgain, send, remove };
 }

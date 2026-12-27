@@ -65,7 +65,7 @@ export function MyClipsPage() {
     if (!(await confirm({
       title: 'Delete this clip?',
       body: nostr.isOut(c.id) && onNostr
-        ? 'Its link stops working for everyone, and it is removed from Nostr, with its post under the episode. Copies that others made there can stay. This cannot be undone.'
+        ? `Its link stops working for everyone, and it is removed from Nostr${nostr.read?.notes.get(c.id)?.length ? ', with its post under the episode' : ''}. Copies that others made there can stay. This cannot be undone.`
         : 'Its link stops working for everyone. This cannot be undone.',
       confirmLabel: 'Delete clip',
       danger: true,
@@ -117,9 +117,9 @@ export function MyClipsPage() {
       </p>
       {onNostr && clips && clips.length > 0 && (
         <p className="text-xs text-muted -mt-2 mb-4" data-clip-nostr-note>
-          SEND TO NOSTR posts the clip under the episode, with your Nostr name. It is public, and your followers see it. You can remove it later, but copies that others made can stay.
+          SEND TO NOSTR posts the clip under the episode, with your Nostr name. It is public, and your followers see it. Remove, “Hide name” and DELETE take the post off again, but copies that others made can stay.
           {nostr.read && !nostr.read.complete && !nostr.checking && (
-            <> Not every relay answered. <button type="button" className="btn-inline" onClick={() => void check()} data-clip-nostr-check>Check again</button></>
+            <> Not every relay answered. <button type="button" className="btn-inline" onClick={nostr.checkAgain} data-clip-nostr-check>Check again</button></>
           )}
         </p>
       )}

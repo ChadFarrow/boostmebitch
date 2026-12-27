@@ -1,6 +1,9 @@
 'use client';
 import type { ClipNostr, ClipNostrResult, ClipStanding } from './use-clip-nostr';
 
+/** What a yes is for. Said before the first press, wherever that press is. */
+export const CLIP_POST_HINT = 'Public, under the episode, with your name. Copies can stay after a delete.';
+
 /** What the last press did. A relay that said no gets a line each; its words are text, never a link. */
 export function ClipNostrResultLines({ result }: { result: ClipNostrResult }) {
   return (
@@ -33,13 +36,16 @@ function standing({ clip, note }: ClipStanding): string {
  * Where one clip stands on Nostr, and the presses that change it (docs/ui.md, "Clips on
  * Nostr"). Each button does one thing: SEND TO NOSTR sends the saved clip and the note under
  * the episode, SEND AGAIN renews the saved clip only, POST IT posts the missing note.
+ * `justSaved`: the sheet's view after SAVE. The words about the post stand here too, because the
+ * box was off or never seen, and a first press needs no read: no relay can have the clip yet.
  * `hidden`: "Hide name" is on, so there is no send; a copy that is still out gets its removal.
  */
-export function ClipNostrLine({ id, title, state, hidden = false, nostr, disabled = false }: {
+export function ClipNostrLine({ id, title, state, hidden = false, justSaved = false, nostr, disabled = false }: {
   id: string;
   title: string;
   state: ClipStanding;
   hidden?: boolean;
+  justSaved?: boolean;
   nostr: ClipNostr;
   disabled?: boolean;
 }) {
@@ -64,7 +70,7 @@ export function ClipNostrLine({ id, title, state, hidden = false, nostr, disable
   return (
     <div className="basis-full mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted" data-clip-nostr={state.clip} data-clip-note={state.note} data-clip-nostr-busy={busy ?? undefined}>
       {words && <span role={busy ? 'status' : undefined}>{words}</span>}
-      {canSend && (state.clip === 'none' || state.clip === 'unknown') && state.note !== 'there' && button('SEND TO NOSTR', () => void nostr.send(id), 'data-clip-nostr-send')}
+      {canSend && (state.clip === 'none' || state.clip === 'unknown') && state.note !== 'there' && button('SEND TO NOSTR', () => void nostr.send(id, undefined, justSaved && !result), 'data-clip-nostr-send')}
       {canSend && (state.clip === 'changed' || (state.clip === 'none' && state.note === 'there')) && button('SEND AGAIN', () => void nostr.send(id, ['clip']), 'data-clip-nostr-send')}
       {canSend && saved && state.note === 'none' && button('POST IT', () => void nostr.send(id, ['note']), 'data-clip-nostr-post')}
       {!busy && there && (
@@ -73,6 +79,7 @@ export function ClipNostrLine({ id, title, state, hidden = false, nostr, disable
           {hidden ? 'REMOVE FROM NOSTR' : 'Remove'}
         </button>
       )}
+      {justSaved && !hidden && state.note !== 'there' && <p className="basis-full" data-clip-post-hint>{CLIP_POST_HINT}</p>}
       {result && !busy && <ClipNostrResultLines result={result} />}
     </div>
   );

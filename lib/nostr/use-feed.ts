@@ -429,3 +429,13 @@ export function useSpamReplyIds(notes: readonly DiscoveredNote[] | null): Readon
  * own thread — weaker, never absent.
  */
 export const SpamReplies = createContext<ReadonlySet<string> | null>(null);
+
+/**
+ * The feed guid of the show that a list of notes stands under: an episode's comments, a show's
+ * page, the thread in the player. Replies inherit it. A clip note gets its ▶ only when it names
+ * THIS show (`<NoteCard>`): a note is found by its item GUID alone, which any feed can copy, so
+ * without this a stranger's note could start another show from this page, and streaming sats
+ * would pay that show. `undefined`: the list stands under no show. `null`: under one that can
+ * have no clips.
+ */
+export const NotesOfShow = createContext<string | null | undefined>(undefined);

@@ -13,6 +13,8 @@ import { useApp, clipHolds } from '@/lib/store';
  *   the same): KEEP LISTENING is a plain play.
  * - A seek well outside the clip (the scrubber, a chapter) clears it: the listener left
  *   the clip, and a pause later at its old end would be a surprise.
+ * - A clip that STARTS past the end of the file stops at once and is marked `past`: the seek
+ *   would land near the end (`BEFORE_END_SEC`, ./start-seek) and play what is no part of it.
  */
 export function useClipStop({
   audio, video, isVideoRef,
@@ -48,6 +50,14 @@ export function useClipStop({
       if (!inside) {
         if (armedKey === key) { s.setClip(null); return; }
         if (waitingKey !== key) { waitingKey = key; waitingSince = Date.now(); }
+        // Not at the first `timeupdate`: that one can still be the file played before.
+        else if (Number.isFinite(el.duration) && clip.startSec >= el.duration && Date.now() - waitingSince > 200) {
+          if (clip.ended) return;
+          waitingKey = ''; // a second ▶ waits again
+          el.pause();
+          s.setClip({ ...clip, ended: true, past: true });
+          s.setPlaying(false);
+        }
         else if (Date.now() - waitingSince > WAIT_MS) s.setClip(null);
         return;
       }
