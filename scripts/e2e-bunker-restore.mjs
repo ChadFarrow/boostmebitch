@@ -338,13 +338,13 @@ async function pasteLink() {
   const box = `${CARD}?.querySelector('input[aria-label="bunker:// URI"]')`;
   await page.until(`!!${box}`, 5000, 50);
   await js(`(() => { const b = ${box}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(b, ${JSON.stringify(`bunker://${bunkerPk}?relay=ws://127.0.0.1:${PORT}&secret=e2e`)}); b.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
-  await page.until(`!${inCard('/^Connect$/')}?.disabled`, 3000, 50);
-  await js(`(${inCard('/^Connect$/')}.click(), 1)`);
+  await page.until(`${inCard('/^Connect$/i')}?.disabled === false`, 3000, 50);
+  await js(`(${inCard('/^Connect$/i')}.click(), 1)`);
   const at = time();
   for (let i = 0; i < 100 && !seen.includes('connect'); i += 1) await wait(50);
   return at;
 }
-const waiting = async () => /Connecting…/.test(await cardText()) && !/Connection dropped/.test(await cardText());
+const waiting = async () => /Connecting…/i.test(await cardText()) && !/Connection dropped/i.test(await cardText());
 
 console.log('\n5. a pasted link, approved after 60 s');
 answer = true; holdSign = false; holdConnect = true;
@@ -362,7 +362,7 @@ pressed = await pasteLink();
 await pause(Math.max(0, 86_000 - (time() - pressed)));
 check('at 86 s it still waits', await waiting(), true);
 await pause(Math.max(0, 93_000 - (time() - pressed)));
-check('at 93 s it says so, and Connect can be pressed again', [/Connection dropped/.test(await cardText()), await js(`${inCard('/^Connect$/')}?.disabled ?? null`)], [true, false]);
+check('at 93 s it says so, and Connect can be pressed again', [/Connection dropped/i.test(await cardText()), await js(`${inCard('/^Connect$/i')}?.disabled ?? null`)], [true, false]);
 check('...nobody is signed in', await signedInAs(), null);
 holdConnect = false;
 
