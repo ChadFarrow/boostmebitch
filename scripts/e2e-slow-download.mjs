@@ -373,7 +373,7 @@ await open(['G', 'H']);
   await until(`!!(${ROW_G})`, 20000);
 
   delete plan.G.breakAt;
-  t.ok('RETRY is pressed', await press('/^Retry the download of Episode G$/'));
+  t.ok('RETRY is pressed', await press('/^Retry the download of Episode G(,|$)/'));
   const ok = await until(`(() => { const li = [...document.querySelectorAll('#fav-new-list li')].find((x) => /Episode G/.test(x.textContent));
     return li && !li.querySelector('[role="alert"]') && /Remove the download/.test(li.innerHTML); })()`, 20000);
   t.ok('RETRY downloads G again, and the error goes', !!ok);
