@@ -170,6 +170,15 @@ if (OFF) {
   await play(PAST_START);
   t.ok('5. a start past the end does not play, and says so', await until(`/starts after the end of the episode/.test(${card(PAST_START)}.innerText)`, 10000) && (await audio()).paused);
   await shot(PAST_START, 'clip-note-past-the-end');
+  // The same with nothing loaded: the start seek of a new source goes near the end, not on it.
+  await js(`(localStorage.clear(), 1)`);
+  await send('Page.reload');
+  await until(`!!${TAB}`, 30000);
+  await js(`(${TAB}.click(), 1)`);
+  await page.skipUntil(`!!${card(PAST_START)}`, 30000);
+  t.ok('...nothing is loaded after a reload', !(await audio())?.src, JSON.stringify(await audio()));
+  await play(PAST_START);
+  t.ok('...and it says so there too', await until(`/starts after the end of the episode/.test(${card(PAST_START)}.innerText)`, 15000) && (await audio()).paused, JSON.stringify(await audio()));
 
   // The real clip, on the long episode.
   await send('Page.navigate', { url: `${APP}/?podcast=${LONG_SHOW.guid}&episode=${encodeURIComponent(LONG.guid)}` });

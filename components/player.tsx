@@ -2702,7 +2702,9 @@ export function Player() {
       if (early) return;
       logPlayback('advance', { via: 'clip' });
       settlePlayedOut();
-      useApp.getState().setClip({ ...clip, ended: true });
+      // A start past the end lands ON the end when the file is loaded already (`useClipStop` has the other way).
+      const el = isVideoRef.current ? video.current : audio.current;
+      useApp.getState().setClip({ ...clip, ended: true, past: !!el && clip.startSec >= el.duration });
       setPlaying(false);
       return;
     }
