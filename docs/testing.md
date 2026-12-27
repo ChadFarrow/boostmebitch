@@ -51,7 +51,8 @@ that is `.e2e/` in this section is `$VIBE_TEMP_DIR/e2e/<worktree>-<mark of its p
 build cache (760 MB a build) stays for the next build of changed code: 15 s in place of 23 s. The machine
 that sets the variable cleans that folder. Not set, or the disk is away: `.e2e/` in the worktree. The runner
 says which one it uses. The whole copy goes there, never a link to `.next` alone: Next looks for
-`node_modules` from the real path of the build.
+`node_modules` from the real path of the build. A dev server's copy stays in `.e2e/`: `next dev` cuts the
+long file names that it makes from there, and `iosapp` no longer knew the file of the Spark SDK.
 
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The

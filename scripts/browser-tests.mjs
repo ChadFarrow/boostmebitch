@@ -368,9 +368,11 @@ function snapshot() {
   return { files, tree: hash(names), code: hash(names.filter((f) => !NOT_BUILT.test(f) || f === 'scripts/no-public-relays.mjs')) + local };
 }
 
-/** Makes `.e2e/<profile>/` equal to the snapshot. What is not in it (`.next`) stays. */
+/** Makes `.e2e/<profile>/` equal to the snapshot. What is not in it (`.next`) stays. A dev server's copy never goes
+ *  to the other disk: next dev names a file after its path to `node_modules`, and cuts a long name. From there Spark's
+ *  file was `..._node_modules_buil-7c68af.js`, and `iosapp` could neither see nor block it (2026-12-26). */
 function syncCopy(snap, profile) {
-  const dir = join(WORK, profile);
+  const dir = join(PROFILES[profile].dev ? DIRS.here : WORK, profile);
   mkdirSync(dir, { recursive: true });
   const listFile = join(dir, '.e2e-files');
   for (const f of existsSync(listFile) ? JSON.parse(readFileSync(listFile, 'utf8')) : []) if (!snap.files.has(f)) rmSync(join(dir, f), { force: true });
