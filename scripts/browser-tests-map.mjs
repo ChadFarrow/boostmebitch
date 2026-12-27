@@ -124,6 +124,7 @@ export const TESTS = {
   signeradvice: { profile: 'switches' },
   iosapp: { profile: 'dev', minutes: 5 },
   extrecheck: { profile: 'dev' }, // it looks into the store through webpack's runtime
+  lockedphone: { profile: 'dev' }, // section 5 finds the restore by the name of a function
   playlistcounts: { needs: ['pi'] },
   // Each opens a real show or album, and the app server gets that from Podcast Index.
   ...Object.fromEntries(`actionsmenu album artbytes artgate audioproxy boostclosed boostnote coverladder

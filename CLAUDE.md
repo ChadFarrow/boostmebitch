@@ -157,7 +157,7 @@ Each of these has cost something real, and you can break it from a file that loo
 ### Signers and secrets
 
 - **`nostr-tools` is pinned to exact `2.19.4` — do NOT bump it or relax the caret.** `2.20.0+` breaks `nostrconnect://` login (2.25.2 included), so its leaked-socket fix is ours (`lib/nostr/relay-socket.ts`): **build a pool with `newPool()`, never `new SimplePool()`**. A bump must re-run `verify:yield` (2.19.4 leaks a `MessagePort` per message in Node, `src/node-yield.ts`), and **that fix must not be ported to the browser** (React's scheduler reads `MessageChannel`; the `setTimeout` fallback clamps the drain, #313). → [`docs/signers.md`](docs/signers.md)
-- **The other signer rules** (Amber's disk records, a `?` in a signer's plaintext, a decrypt's `purpose`, `unattendedDecryptOk()`, a bunker's rejection, `nostrApi`, `withDecryptTimeout`) are in [`docs/claude-reference/signer-rules.md`](docs/claude-reference/signer-rules.md). **Read it before you change code that signs, decrypts, or stores what a signer returns.**
+- **Other signer rules** (Amber's disk records, a `?` in a signer's plaintext, a decrypt's `purpose`, `unattendedDecryptOk()`, a bunker's rejection, `nostrApi`, `withDecryptTimeout`) are in [`docs/claude-reference/signer-rules.md`](docs/claude-reference/signer-rules.md). **Read it before you touch code that signs, decrypts, ends a session or stores what a signer returns.**
 
 ### Publishing to relays
 

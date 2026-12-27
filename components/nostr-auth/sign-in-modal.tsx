@@ -27,8 +27,10 @@ import {
   CLAVE_APP_STORE_URL,
   primalConnectUrl,
   PRIMAL_PLAY_URL,
+  sessionEndText,
   type NostrIdentity,
 } from '@/lib/nostr';
+import type { EndedSession } from '@/lib/storage';
 import { openAppLink } from '@/lib/app-link';
 import { getLatestPendingAmber, submitManualAmberResult } from '@/lib/nostr/amber';
 import { isGoogleAuthConfigured, preloadGis, startGoogleSignIn } from '@/lib/nostr/google-auth';
@@ -413,9 +415,12 @@ function ClaveSchemeButton({ uri, label, onTap }: { uri: string | null; label: s
 // onSuccess so the parent runs its usual completeSignIn (Spark disconnect on
 // identity switch, profile hydration).
 export function SignInModal({
+  ended,
   onClose,
   onSuccess,
 }: {
+  /** The sign-in that this app ended by itself, if there is one to tell about. */
+  ended?: EndedSession | null;
   onClose: () => void;
   onSuccess: (id: NostrIdentity, kind: 'extension' | 'amber' | 'bunker' | 'local') => void;
 }) {
@@ -1375,6 +1380,9 @@ export function SignInModal({
             <>
               <div className="stamp text-nostr border-nostr/60 mb-2">◆ NOSTR</div>
               <h3 className="font-display text-2xl leading-tight">Sign in with Nostr</h3>
+              {ended && view === 'menu' && (
+                <p className="text-[11px] text-muted mt-2 break-words">{sessionEndText(ended.via, ended.name)}</p>
+              )}
             </>
           )}
         </div>
