@@ -101,8 +101,9 @@ export async function GET(req: Request) {
     // `couldNotAskPi`, because the other route to the same screen is PI
     // answering normally while every child's RSS read fails.
     //
-    // `upstream: 'feed'` in both cases, as above: a Podcast Index that is down THROWS in
-    // `resolveFeedUrls` and is a 500. Here it answered, or only limited us, and the feeds failed.
+    // `upstream: 'feed'` in both cases, as above: a Podcast Index that is down fails
+    // the first lookup, which THROWS in `resolveFeedUrls` and is a 500. Here that lookup was answered,
+    // or only limited, and no feed could be read.
     if (!feeds.length) {
       return NextResponse.json(
         { error: 'could not resolve any of this publisher\'s feeds', upstream: 'feed' },
