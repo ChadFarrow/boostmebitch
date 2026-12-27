@@ -76,7 +76,7 @@ export function StreamedSatsNote({ anonymous }: { anonymous: boolean }) {
   if (!anonymous || !hasAnyWallet() || !(storage.streaming.isOn() || storage.streaming.showsExplicitlyOn() > 0)) return null;
   return (
     <div className="text-[11px] text-muted leading-relaxed" data-streamed-sats-note>
-      Streamed sats have their own choice, in Settings, Wallet and payments.
+      The name on streamed sats is set in Settings, Wallet and payments.
     </div>
   );
 }

@@ -1152,6 +1152,18 @@ export function readStreamName(stored: string | null, share: string | null, shar
   return share === '0' || shareAs === null || shareAs === 'self' ? 'name' : 'anonymous';
 }
 
+// ── What a streamed payment says about posting (`bmb:stream_nostr`, ALPHA ONLY) ──
+
+/**
+ * The field `nostr` of a streamed payment's record (`Boostagram.nostr`). `choice` is the
+ * person's answer for streamed sats, null when they never gave one. It wins over the boost
+ * choice in both directions (Chad, 2026-12-27: "separate from regular boosts"). With none,
+ * "Don't post" covers these payments too, and every other boost choice says nothing about them.
+ */
+export function streamedNostr(choice: boolean | null, postBoosts: boolean): boolean | undefined {
+  return choice ?? (postBoosts ? undefined : false);
+}
+
 // ── Retrying a failed split load ────────────────────────────────────────────
 
 /**

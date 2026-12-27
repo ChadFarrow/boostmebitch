@@ -23,7 +23,7 @@ import { ScissorsIcon } from '../icons';
 import { SparkBackupSwitch } from '../spark-backup-switch';
 import { StreamedSatsNote, shareNostrOptions } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
-import { StreamReceipts } from '../streaming-settings';
+import { StreamNostrChoice, StreamReceipts } from '../streaming-settings';
 import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
 
 /**
@@ -473,7 +473,7 @@ function PublicPosts({ identity }: { identity: NostrIdentity }) {
       >
         <StreamedSatsNote anonymous={choice === 'site'} />
       </ChoiceRow>
-      {/* One more choice about boosts goes here, beside the one above. */}
+      <StreamNostrChoice />
       <StreamReceipts recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
       {/* What a SAVE on this site may also send (Chad, 2026-12-20). Only the types this
           build can send (lib/nostr-send.ts), so none on a site without them. */}
@@ -531,7 +531,7 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
     ];
     // As a press on that switch: read first, then send what changed here.
     if (SETTINGS_SITE && wasOff) siteSwitched(npub);
-    if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); }
+    if (IS_ALPHA) { storage.streamNostr.set(null); stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); }
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the "My settings" row says what to do instead.
     const waits = (!!edits && edits.add.length + edits.remove.length > 0) || (unattendedDecryptOk() && storage.settingsWaiting.any(npub));
@@ -543,8 +543,8 @@ function ResetRow({ identity, said, onReset }: { identity: NostrIdentity; said: 
         RESET TO DEFAULTS
       </button>
       <p className="text-[0.8125rem] leading-normal text-muted mt-2">
-        The boost choice and every switch on this page. Your favorites list and the backups on
-        Nostr stay as they are.{SETTINGS_SITE && ' What syncs goes back on your other devices too.'}
+        The boost choice{IS_ALPHA && ', the choice for streamed sats'} and every switch on this page.
+        Your favorites list and the backups on Nostr stay as they are.{SETTINGS_SITE && ' What syncs goes back on your other devices too.'}
       </p>
       <p role="status" className="text-[0.8125rem] text-bone" data-nostr-reset-said>{said}</p>
     </div>

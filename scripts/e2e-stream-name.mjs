@@ -526,7 +526,7 @@ section(16, 'The boost window: Anonymous says that streamed sats have their own 
   };
   const press = async (label) => { await L.tap(pick(label, DIALOG)); await wait(150); return L.js(`${LINE}?.innerText ?? null`); };
   const where = () => L.js(`(() => { const r = ${SEND}.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.left)]; })()`);
-  const SAYS = 'Streamed sats have their own choice, in Settings, Wallet and payments.';
+  const SAYS = 'The name on streamed sats is set in Settings, Wallet and payments.';
 
   await L.open({ ...SIGNED_IN, ...OLD.mine });
   t.ok('the boost window opens', await openBoost());

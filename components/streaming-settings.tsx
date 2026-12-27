@@ -1,8 +1,9 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Podcast } from '@/lib/types';
+import { IS_ALPHA } from '@/lib/beta';
 import { BRAND } from '@/lib/brand';
-import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
+import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamNostr, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
 import {
   streamShowKey,
@@ -10,7 +11,7 @@ import {
   subscribeStreaming,
   type StreamingStatus,
 } from '@/lib/v4v/streaming';
-import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, type StreamName } from '@/lib/v4v/stream-ledger';
+import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, streamedNostr, type StreamName } from '@/lib/v4v/stream-ledger';
 import { canSignUnattended } from '@/lib/nostr/signer';
 import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
 import { useBtcUsd } from '@/lib/btc-usd-client';
@@ -262,7 +263,7 @@ function streamRateDescription(v: StreamRateView): string {
   ).toLocaleString()} sats/hour.`;
 }
 
-export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting' | 'stream-anonymous';
+export type ReceiptsWithheld = 'none' | 'signed-out' | 'no-signer' | 'anonymous' | 'not-posting' | 'stream-anonymous' | 'stream-kept-off';
 
 /**
  * Why a receipt would NOT publish now, or `'none'`. Mirrors
@@ -280,6 +281,7 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
   if (!storage.shareNostr.get()) return 'not-posting';
   if (storage.shareNostrAs.get() === 'site') return 'anonymous';
   if (storage.streamName.get() === 'anonymous') return 'stream-anonymous';
+  if (storage.streamNostr.get() === false) return 'stream-kept-off';
   return 'none';
 }
 
@@ -363,7 +365,8 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
   useEffect(() => {
     const read = () => setWithheld(receiptsWithheld(identity));
     read();
-    return subscribeStreamName(read);
+    const offs = [subscribeStreamName(read), subscribeStreamNostr(read)];
+    return () => offs.forEach((off) => off());
   }, [identity, walletOpen, recheck]);
 
   function change(v: boolean) {
@@ -434,6 +437,11 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
           receipt is signed by your key, so there is no anonymous version of it
           to send. To change it, open Settings, Wallet and payments: “Name on
           streamed payments”.
+        </p>
+      )}
+      {on && withheld === 'stream-kept-off' && (
+        <p className="text-[11px] text-nostr mt-2">
+          Nothing is published while “{STREAM_NOSTR_TITLE}” is set to “Keep off Nostr”.
         </p>
       )}
       {!landed && (
@@ -526,6 +534,58 @@ function StreamNameChoice({ page = false }: { page?: boolean }) {
   );
 }
 
+export const STREAM_NOSTR_TITLE = 'When I stream sats';
+
+/**
+ * May a payment that streaming makes go to Nostr? **ALPHA ONLY** (Chad, 2026-12-27: "yes add
+ * that", to a choice for automatic payments "separate from regular boosts"). The answer goes in
+ * the payment's record (`streamedNostr`), and the words say no more than that: this app posts
+ * nothing for these payments, and it cannot stop who receives one.
+ *
+ * Its home is Settings › Nostr, under the boost choice. Signed out that group is a sign-in card,
+ * and a person can stream then too, so it stands with the streaming settings instead: always one
+ * place. No button is pressed until the person presses one; the line says what applies.
+ */
+export function StreamNostrChoice() {
+  return IS_ALPHA ? <StreamNostrRow /> : null;
+}
+
+const streamNostrNow = () => [storage.streamNostr.get(), storage.shareNostr.get(), storage.streamNostr.isEphemeral()].join();
+
+function StreamNostrRow() {
+  // A string, so a value that did not change is the same snapshot. The parent's render reads it
+  // again too: on Settings › Nostr the boost choice changes with no event in this tab.
+  useSyncExternalStore(subscribeStreamNostr, streamNostrNow, () => '');
+  const choice = storage.streamNostr.get();
+  const says = choice === true ? 'Each payment says that it can go to Nostr.'
+    : choice === false ? 'Each payment says to keep it off Nostr.'
+      : streamedNostr(choice, storage.shareNostr.get()) === false ? 'You have not chosen. Your boosts are on “Don’t post”, so each payment says to keep it off Nostr.'
+        : 'You have not chosen: each payment says nothing about Nostr, so it can go there.';
+  return (
+    <ChoiceRow
+      id="stream-nostr"
+      glyph="≋"
+      glyphClass="text-bolt"
+      label={STREAM_NOSTR_TITLE}
+      options={[{ value: 'can', label: 'Can go to Nostr' }, { value: 'off', label: 'Keep off Nostr' }]}
+      value={choice === null ? null : choice ? 'can' : 'off'}
+      onChange={(v) => storage.streamNostr.set(v === 'can')}
+      tone="nostr"
+      help={<>
+        <span role="status" className="block text-bone">{says}</span>
+        This app posts nothing for streamed sats. A bot that receives them can, and this choice
+        tells it what you want. Whoever you pay still sees each payment.
+      </>}
+    >
+      {storage.streamNostr.isEphemeral() && (
+        <p className="text-[11px] text-bolt mt-2">
+          Storage is restricted or full — this setting works now but won&apos;t survive a reload.
+        </p>
+      )}
+    </ChoiceRow>
+  );
+}
+
 /**
  * "Streaming sats — [on/off] [N] sats/min."
  *
@@ -570,6 +630,8 @@ export function StreamRate({
     ephemeral: storage.streaming.isEphemeral(showKey),
   });
   const [s, setS] = useState(read);
+  // While a saved account opens it counts as signed in, or the row would come and go.
+  const signedOut = useApp((st) => !st.identity) && !storage.npub.get();
 
   // Any surface can change these — the other scope's control, another instance
   // of this one — so re-read rather than trusting mount-time state.
@@ -723,6 +785,7 @@ export function StreamRate({
           </UnderRow>
         )}
         <StreamNameChoice page />
+        {signedOut && <StreamNostrChoice />}
         <StreamReceipts />
       </div>
     );

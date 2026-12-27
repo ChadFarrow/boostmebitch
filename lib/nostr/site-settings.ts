@@ -72,6 +72,7 @@ export function fieldsOf(l: Limits): Record<string, Field> {
     postAs: { label: 'Boost posts are from', dflt: 'self', ok: oneOf('self', 'site'), say: (v) => (v === 'site' ? 'Anonymous' : 'you') },
     // After the two above: a change of those can fill this one in (`keepStreamName`).
     streamName: { label: 'Name on streamed sats', dflt: 'name', ok: oneOf('name', 'anonymous'), say: (v) => (v === 'name' ? 'your name' : 'Anonymous') },
+    streamNostr: { label: 'Streamed sats on Nostr', dflt: null, ok: orNone(flag), say: (v) => (v === null ? 'not chosen' : v ? 'can go' : 'kept off') },
     sendPlaylists: { label: 'Send playlists to Nostr', dflt: false, account: true, ok: flag, say: onOff },
     // Not `sendClips`, the name until 2026-12-27: a yes from then was for saved data that nobody
     // saw, and an old note or an old tab still carries it (lib/nostr-send.ts).

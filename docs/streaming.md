@@ -130,15 +130,34 @@ Chad, 2026-12-23, about "Share on Nostr: MY FEED / ANONYMOUS / DON'T POST" in th
 - **Nobody became less private by the update** (`readStreamName`). Until then streaming read the two boost keys at each payment. While `bmb:stream_name` is absent, the answer is what those keys made streaming do: Anonymous stays Anonymous; My feed sent the name; **"Don't post" sent the name too**, also over an earlier Anonymous, because it is an answer about the note only. A stored value that no build wrote reads as Anonymous.
 - **The derived answer is written down, so the boost choice cannot move it later.** The engine's start and the control write it (`storage.streamName.get`), and `shareNostr.set` and `shareNostrAs.set` write it BEFORE they change their own key (`keepStreamName`): a listener who opens the updated app and first changes the boost choice would else change both. If the store is too full for that write, a kept Anonymous is in memory only, so a boost choice that would undo it stays in memory too (`setBoostShare`): on disk alone it would put the name back at the next load. Every other boost choice goes to the disk, or "Don't post" would be back on "My feed" after a reload. **A "My name" that only memory holds gives way to what the disk has** (`streamNameNow`): another tab stored that later, and this tab would else pay with the name until its reload. A device with neither boost key stores nothing, because a stored key makes `hasPastUse()` greet a first visit with "What's new".
 - **The choice is read when the payment goes out**, so a press counts for the next payment, also for sats that waited from before: a change TO Anonymous covers them all.
-- **"Don't post" for boosts is in the record of a streamed payment too, as `nostr: false`**, read at the same moment ([`money-boosts.md`](money-boosts.md), "The person's choice about posting"). It says nothing about the name, which stays. With any other boost choice the field is absent: no screen asks whether to post a streamed payment.
+- **What the payment says about POSTING is another choice** (next section). It says nothing about the name, which stays.
 - **A change to "My name" does not cover time that was heard as Anonymous.** `StreamLedger.anonMsat` says how much of each bucket that is. It travels with the sats: into the waiting record, through a merge, back with a refused payment. A payment with any of it carries no name (`runSettle`). `drain` takes those sats out FIRST, so one payment without a name clears them. What is under one sat stays behind with its mark, so at the most one payment more goes out without a name.
 - **Per track, one second as Anonymous hides the song.** The amount is for the whole song (`TrackRun.anonymous`), also when the change comes after the song was credited (`hideWaiting`, which goes to the disk at once: the sats are there since the credit). A reload before the song earned its amount forgets both, the seconds heard and the mark, so the song starts again and the amount is then for time heard under the choice of that moment.
 - **A waiting record from before the update has no `anonMsat`, so all of it counts as Anonymous** (`parseStreamBalance`). Nobody can tell how it was heard: the old keys say what the choice is now. The price is one payment without a name, for a listener who had sats waiting at the update.
 - **The tick that sees the change belongs to Anonymous** in both directions (`wasHidden` in `tick`): the second before it was heard under the old choice.
-- **The boost picker says that it no longer covers this.** With "Anonymous" chosen for boosts, `<ShareNostrPicker>` adds "Streamed sats have their own choice, in Settings, Wallet and payments.": the same press hid both until the split. It shows only to somebody who can stream: streaming on for all shows or for one, and a wallet connected. The picker is shared, so the line is in the BOOST window, in BOOST ALL and on Settings › Nostr.
+- **The boost picker says that it no longer covers this.** With "Anonymous" chosen for boosts, `<ShareNostrPicker>` adds "The name on streamed sats is set in Settings, Wallet and payments.": the same press hid both until the split. It shows only to somebody who can stream: streaming on for all shows or for one, and a wallet connected. The picker is shared, so the line is in the BOOST window, in BOOST ALL and on Settings › Nostr.
 - **It is a device setting.** The settings backup on Nostr (`boostmebitch:settings`) holds the rail and the favorites privacy only, so no backup, old or new, can change it, and "Reset to defaults" leaves it alone, as it does the other streaming keys.
 - **Signed out there is no key to send**; "My name" is then the name last typed for boosts, as before, or the site's own name if none was typed. The control says which.
 - **An open control follows another tab** (`subscribeStreamName` listens to the `storage` event): the engine reads the disk at each payment, so a screen that still says Anonymous would be wrong about the next one.
+
+### What a streamed payment says about posting
+
+The app posts nothing for streamed sats, but whoever receives such a payment can. The field `nostr` of its record says what the person wants ([`money-boosts.md`](money-boosts.md), "The person's choice about posting"). One rule, `streamedNostr`, read when the payment goes out:
+
+| "When I stream sats" (`bmb:stream_nostr`) | Boosts on "Don't post" | Any other boost choice |
+|---|---|---|
+| never chosen, and always so outside alpha | `false` | no field |
+| "Can go to Nostr" | `true` | `true` |
+| "Keep off Nostr" | `false` | `false` |
+
+- **The setting is ALPHA ONLY** (Chad, 2026-12-27: *"yes add that"*, to a choice for automatic payments, separate from regular boosts). The gate is in the accessor, `storage.streamNostr`: on beta, www and Buddy it answers "never chosen", whatever the browser has stored.
+- **An answer here wins over the boost choice in both directions**, for `auto` and `stream` payments alike and for every show. Nothing changes for a person who never presses it, so no button is pressed then, and the line under them says what applies. RESET TO DEFAULTS brings that state back.
+- **One control, one place at a time** (`<StreamNostrChoice>`): Settings › Nostr, under the boost choice. Signed out, that group is a sign-in card and streaming still works, so the row stands with the streaming settings (Settings › Wallet and payments) until the sign-in. Not in a show's STREAM dialog: it holds for every show.
+- **The words promise nothing about the receiver.** The field is a wish that a bot can ignore, and whoever is paid sees the payment.
+- It syncs as the boost choice does (`streamNostr` in `fieldsOf`), and does not wait for the engine: it changes no amount, no payee and no name.
+- "Keep off Nostr" also refuses the parked receipts (`streamingMayPublish`, `receiptsWithheld`).
+
+Pinned by `check:stream`, driven by `npm run e2e:nostrchoice` (sections 5, 7 and 8).
 
 ### Live value switching — following the artist during a live show
 

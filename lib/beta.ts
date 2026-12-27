@@ -13,6 +13,8 @@
 // list, unchanged, to relays with an older copy (`resendList`), and two switches,
 // off until the person turns them on, send the place and the queue to their other
 // devices, and so does "App settings" with this site's settings (docs/nostr.md).
+// ONE thing of alpha reaches a recipient: the person's answer to "When I stream
+// sats", in the record of each streamed payment (`storage.streamNostr`).
 //
 // `process.env.NEXT_PUBLIC_BETA` and `process.env.NEXT_PUBLIC_ALPHA` ARE WRITTEN
 // OUT LITERALLY, ONCE EACH, for the reason `lib/brand.ts` gives: Next.js inlines

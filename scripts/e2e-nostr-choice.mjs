@@ -377,6 +377,7 @@ section(5, 'Streamed sats: false with "Don\'t post", and no word about it else',
   }
 });
 
+/** "Nostr settings", from the account menu. */
 section(6, 'What a "Don\'t post" boost kept here: "Nostr settings" says so, and a press there sends it', async (t, L) => {
   plantSettings(L);
   await L.open({ ...L.SIGNED_IN, ...CHOICE.off });
@@ -398,6 +399,82 @@ section(6, 'What a "Don\'t post" boost kept here: "Nostr settings" says so, and 
   const note = [...relay.events.values()].filter((e) => e.pubkey === L.pk && e.tags.some((x) => x[0] === 'd' && x[1] === d)).sort((a, b) => b.created_at - a.created_at)[0];
   const says = JSON.parse(note?.content ? nip44.v2.decrypt(note.content, L.self) : '{}');
   t.equal('…and the copy on Nostr has it', ALPHA ? [says.set?.rail?.[0], says.set?.from?.[0]] : says.railPref, ALPHA ? ['webln', 'New Name'] : 'webln');
+});
+
+// --- streamed sats: a choice of their own, alpha only (Chad, 2026-12-27: "yes add that") ---------
+const STREAMS = { 'bmb:stream_on': '1', 'bmb:stream_rate': '600', 'bmb:rail_pref': 'webln' };
+const OWN = '[data-choice="stream-nostr"]';
+const openGroup = async (L, group) => L.t.ok(`Settings › ${group} opens`, await goSettings(L.js, group));
+/** What the control shows: the pressed button, or 'none', and the line that says what applies. */
+const shown = (L) => L.js(`(() => { const c = document.querySelector('${OWN}'); if (!c) return null; const on = [...c.querySelectorAll('button[aria-pressed="true"]')].map((b) => b.textContent.trim()); return [on.join() || 'none', c.querySelector('[role="status"]').innerText.trim()]; })()`);
+const STREAM_NAME = `!!document.querySelector('[data-stream-name]')`;
+const own = (label) => `[...document.querySelectorAll('${OWN} button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
+const SAYS = {
+  open: 'You have not chosen: each payment says nothing about Nostr, so it can go there.',
+  follows: 'You have not chosen. Your boosts are on “Don’t post”, so each payment says to keep it off Nostr.',
+  yes: 'Each payment says that it can go to Nostr.',
+  no: 'Each payment says to keep it off Nostr.',
+};
+const [YES, NO] = ['Can go to Nostr', 'Keep off Nostr'];
+const boosts = (label) => `[...document.querySelectorAll('[data-menu-screen="posting"] button[aria-pressed]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})`;
+
+if (ALPHA) section(7, 'Streamed sats have a choice of their own: never chosen, each choice, a reload, the reset, signed out', async (t, L) => {
+  const said = async (name, want) => { const { got, went } = await L.stream(); t.equal(`${name}: what a streamed payment says`, [payees(got), says(got)], [THREE, [want]]); return went; };
+  const reopen = async () => { await L.load(); await openGroup(L, 'nostr'); };
+  await L.open({ ...L.SIGNED_IN, ...STREAMS, ...CHOICE.mine });
+  await openGroup(L, 'nostr');
+  t.equal('never chosen: no button is pressed, and the line says what applies', await shown(L), ['none', SAYS.open]);
+  await L.tap(boosts("Don't post"));
+  await wait(200);
+  t.equal('…it follows the boost choice on the same screen', await shown(L), ['none', SAYS.follows]);
+  await L.tap(boosts('My feed'));
+  t.equal('nothing is stored before a press', await L.get('bmb:stream_nostr'), null);
+  const mark = L.out.length;
+  await L.tap(own(NO));
+  await wait(200);
+  t.equal('"Keep off Nostr" is pressed, and the line says it', await shown(L), [NO, SAYS.no]);
+  await wait(QUIET_MS);
+  t.equal('the choice goes to the other devices as the boost choice does: one encrypted note, nothing public', [...new Set(L.out.slice(mark).filter((x) => /^EVENT/.test(x)))], ['EVENT 30078']);
+  await reopen();
+  t.equal('a reload keeps it', await shown(L), [NO, SAYS.no]);
+  await L.load();
+  t.equal('…and the app sends nothing for a streamed payment', await said('kept off, boosts on "My feed"', false), []);
+  t.equal('a boost keeps its own choice', says((await L.boost({ from: 'Ann' })).got), [true]);
+  await reopen();
+  await L.tap(own(YES));
+  await L.tap(boosts("Don't post"));
+  await wait(200);
+  t.equal('"Can go to Nostr" stands, also with boosts on "Don\'t post"', await shown(L), [YES, SAYS.yes]);
+  await L.load();
+  await said('can go, boosts on "Don\'t post"', true);
+  await L.load();
+  await openGroup(L, 'wallet');
+  t.equal('signed in, the streaming settings have no second one', [await shown(L), await L.js(STREAM_NAME)], [null, true]);
+  await reopen();
+  await L.tap(`document.querySelector('[data-nostr-reset]')`);
+  await wait(300);
+  t.equal('RESET TO DEFAULTS takes the choice away', [await shown(L), await L.get('bmb:stream_nostr')], [['none', SAYS.open], null]);
+
+  await L.open({ ...STREAMS, ...CHOICE.off, 'bmb:relays': JSON.stringify([RELAY]) });
+  await openGroup(L, 'wallet');
+  t.equal('signed out it stands with the streaming settings', await shown(L), ['none', SAYS.follows]);
+  await L.tap(own(YES));
+  await wait(200);
+  t.equal('…and works there', [await shown(L), await L.get('bmb:stream_nostr')], [[YES, SAYS.yes], '1']);
+  await L.load();
+  t.equal('…and nothing goes to Nostr', await said('signed out, can go', true), []);
+});
+
+if (!ALPHA) section(8, 'Not on alpha: no control, and a choice that stands in the browser changes nothing', async (t, L) => {
+  for (const [name, stored, choice, want] of [['kept off, boosts on "My feed"', '0', CHOICE.mine, 'absent'], ['can go, boosts on "Don\'t post"', '1', CHOICE.off, false]]) {
+    await L.open({ ...L.SIGNED_IN, ...STREAMS, ...choice, 'bmb:stream_nostr': stored });
+    await openGroup(L, 'nostr');
+    const onNostr = await shown(L);
+    await openGroup(L, 'wallet');
+    t.equal('no control in either group', [onNostr, await shown(L), await L.js(STREAM_NAME)], [null, null, true]);
+    await L.load();
+    t.equal(`stored "${name}": the payment says what it did before`, says((await L.stream()).got), [want]);
+  }
 });
 
 // -----------------------------------------------------------------------------------------------

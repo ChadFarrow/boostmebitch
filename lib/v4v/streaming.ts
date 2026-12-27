@@ -83,6 +83,7 @@ import {
   STREAM_OWNER_SILENT_MS,
   STREAM_TRACK_CREDIT_DEBOUNCE_MS,
   STREAM_TRACK_MIN_PLAY_MS,
+  streamedNostr,
   trackBucket,
   type BalancePayee,
   type SplitLoadState,
@@ -1118,7 +1119,7 @@ function streamingIsAnonymous(): boolean {
 /**
  * May a playback receipt or summary be published under the user's own key?
  *
- * **This is NOT `!streamingIsAnonymous()`: all three terms are needed, and none repeats
+ * **This is NOT `!streamingIsAnonymous()`: all four terms are needed, and none repeats
  * another.** `streamingIsAnonymous` answers a question about ATTRIBUTION — does `sender_id`
  * ride along on the payment — and it reads streaming's own choice and nothing else. The
  * publish question is wider: the user must be posting to Nostr at all, and AS THEMSELVES.
@@ -1130,11 +1131,13 @@ function streamingIsAnonymous(): boolean {
  *    name" on streamed payments, so `streamingIsAnonymous` says nothing about them.
  *  - `!streamingIsAnonymous()`: "Anonymous", in the streaming section. A receipt is signed,
  *    so the signature is the name that such a payment does not carry.
+ *  - `streamNostr !== false`: "Keep off Nostr", the same section (alpha). A receipt would post
+ *    the payment that this answer keeps off.
  *
  * `receiptsWithheld` mirrors this.
  */
 function streamingMayPublish(): boolean {
-  return storage.shareNostr.get() && storage.shareNostrAs.get() !== 'site' && !streamingIsAnonymous();
+  return storage.shareNostr.get() && storage.shareNostrAs.get() !== 'site' && !streamingIsAnonymous() && storage.streamNostr.get() !== false;
 }
 
 /** Who the payment says it's from: name and key, or neither. */
@@ -1274,10 +1277,9 @@ function buildBoostagram(
     // JSON.stringify drops undefined keys, so those stay byte-identical.
     ...(bucket !== HOST_BUCKET ? c.liveEvents?.get(bucket) ?? {} : {}),
     ...senderFields(anonymous),
-    // "Don't post" is an answer about every payment, and is read when this one goes out, as
-    // `streamingMayPublish` reads it. No other choice is one: nothing on the screen asks whether
-    // to post a STREAMED payment, so the record then says nothing.
-    nostr: storage.shareNostr.get() ? undefined : false,
+    // Read when this payment goes out, as `streamingMayPublish` reads it. Streaming's own answer
+    // is on alpha only; with none, "Don't post" for boosts is the one choice that says something.
+    nostr: streamedNostr(storage.streamNostr.get(), storage.shareNostr.get()),
   };
 }
 
