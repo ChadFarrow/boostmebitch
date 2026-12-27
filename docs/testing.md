@@ -34,10 +34,18 @@ another by hand: 28 agents of four days in December 2026 waited about 25 hours f
 
 | When | Command |
 | --- | --- |
-| After a change, and after each fix of a review round | `npm run e2e -- changed` (`--base <commit>`: only what differs from the last commit you tested) |
-| Once, on the final code, before the merge | `npm run e2e -- all`, on a clean commit |
-| One test that you work on | `npm run e2e -- only queue,mutes` |
-| To see what would run, and why | any of them with `--list` |
+| Once, on the final code, before the merge | `npm run e2e -- only queue,mutes`: the handful that fits the change |
+| To find that handful | `npm run e2e -- changed --list` names the tests that the change touches, and why (`--base <commit>`: only what differs from that commit) |
+| All that `changed` names, when they are few | `npm run e2e -- changed` |
+| Every test. No merge needs it | `npm run e2e -- all`, on a clean commit |
+
+**What a merge needs** (Chad, 2026-12-27: "these tests are taken way too long"), into `ui-batch` and into `main`:
+the builder picks the browser tests that fit the change, a handful, runs them once on the final code, and names
+them and the reason in `notes.md` of the review job. `changed --list` helps to find them; it is not a must. For
+payments, boosts, keys and sign-in: the tests of the part that changed. A full run is no condition: it took up to
+two hours, and agents waited for each other's. The reviews, `checks.sh`, the approver and the GitHub checks are
+as before. **A handful can miss a test that nothing in the text links**, so read the list for a group that you did
+not think of.
 
 `npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
 
@@ -56,11 +64,20 @@ long file names that it makes from there, and `iosapp` no longer knew the file o
 
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
-last lines name each test that was skipped, red, or not run. A test on the list "Red before the runner"
+last lines name each test that was skipped, red, or not run.
+
+**No Podcast Index key.** A new worktree has none. On the Mac: `ln -s ~/Vibe/boostmebitch/.env.local .env.local`,
+and take the link away after the work (`[ -L .env.local ] && rm .env.local`), because that file holds more than this key.
+`all` does not start, exit code 2: 82 tests need the key, and a run without them looked like a full one and cost
+25 minutes (2026-12-27). `all --no-key` runs the others on purpose, and writes no proof file. `changed` and
+`only` run what they can, name the tests that they left out for the key, and end with 1. The runner only
+looks if the file is there; it does not read it.
+
+A test on the list "Red before the runner"
 gets no second try when it is red at the check that `KNOWN_FIRST` names. Red at another check, the
 report marks it NEW, and it gets its second try.
 
-**The proof of a full run.** `all` on a clean commit that goes to its end writes
+**The record of a full run.** `all` on a clean commit that goes to its end writes
 `~/.local/state/vibe-kit/e2e/boostmebitch/<commit>.json` with what passed, was red, was red and
 then green, and was skipped. `newRed` names the red tests that are not a known fault. With a changed file in the checkout, or after a stop, it writes none.
 
@@ -73,9 +90,6 @@ test; the player, the store and sign-in pick their whole group; **a file on a mo
 every money test**, and so does a helper that `lib/v4v/` uses. When nothing links a file it says
 `CANNOT TELL` and picks every test. A change of comments, types or docs alone picks none.
 `check:e2epick` replays ten real merged PRs against it.
-
-**`changed` is not the proof for a merge.** It can miss a test that nothing in the text links. The
-full run on the final code is what finds that.
 
 **One build for many tests.** Each state of the code is built once per profile, in a copy under
 `.e2e/`, so your own `.next` and dev server are not touched and an edit during the run changes
@@ -290,7 +304,8 @@ a real account.
 | `npm run e2e:clipbrand` | OPEN IN BOOST ME BITCH on a clip page (docs/ui.md, "Clips") at 390 x 844 (mobile: true) and 1280 x 800, against a dev server with local Postgres, `NEXT_PUBLIC_CLIPS=on` and `NEXT_PUBLIC_BRAND=buddy`. Saves one clip on candr 017 with a throwaway key (NIP-98) and deletes it at the end; every relay socket goes to a closed local port. Pins: the link reads "Open in Boost Me Bitch", its href is exactly `https://www.boostmebitch.com/clip/<id>`, same tab, 44 high on a phone (24 at 1280), alone in a small row under the words, never in the button row (⚡ ZAP stays the row's last button), the button row on one line at 1280, no sideways scroll. `-- --bmb` against a server WITHOUT `NEXT_PUBLIC_BRAND`: no such link. On both builds, `og:url` is `https://www.boostmebuddy.com/clip/<id>` and there is no canonical tag. `SHOTS_DIR=<dir>` saves pictures. |
 | `npm run e2e:clippage` | The clip page's words and hearts (docs/ui.md, "Clips") at 390 x 844 (mobile: true) and 1280 x 800, against a dev server with local Postgres and `NEXT_PUBLIC_CLIPS=on`. Saves a copy of alpha's `taiv5hbhec` (186 s, past 2,000 characters) with a throwaway key and deletes it; needs the network (Podcast Index, the transcript, the audio, muted Chrome). Pins: lines, no search box, the whole range (more than 2,000 characters), a box that scrolls; ▶ PLAY CLIP marks a line that moves on, stays inside the box, and the page does not scroll. Signed out: ♡ EPISODE and ♡ SHOW at the top (under the names, above the button row) with their words on a phone, a press survives a reload and shows on /favorites. Signed in (fake NIP-07, local relay with a seeded kind:10333 of two songs): each heart publishes the old entries unchanged and in order plus its own, and nothing but kind:10333 is published. `SHOTS_DIR=<dir>` saves pictures. |
 | `npm run e2e:cliphidename` | "Hide my name" on a clip (docs/feeds.md, "Clips"). **Run it on `npm run build && npm start`** with local Postgres and `NEXT_PUBLIC_CLIPS=on`: the dev RSC payload carries the DB row. Throwaway keys, a local relay, saves and deletes its clips. Pins on the RAW bytes: no hidden key, npub, name or flag in `GET /api/clips/<id>`, the four public lists and the `/clip/<id>` HTML, while a shown maker's key and name ARE there (the control); `?mine=1` keeps them. A stranger's `PUT` is 403; a full SAVE keeps the flag; the owner switches it off and on; a string `hideName` is refused. A stranger's browser (390, mobile): no credit, no ZAP, no relay frame with the key. My clips' switch (44 px) and the sheet's switch under "Clipped by" (signed in only). `SHOTS_DIR=<dir>` saves phone + desktop pictures. |
-| `npm run e2e:clipnostr` | SEND TO NOSTR on a maker's own clips (docs/feeds.md, "Clips on Nostr") at 390 x 844 (mobile: true), against a dev server with local Postgres, `NEXT_PUBLIC_CLIPS=on` and `NEXT_PUBLIC_CLIP_EVENTS=on`; `--off` against the same server without the second one. Four relays in the maker's list: one that takes all, one that refuses the kind, one that is not there, and OnlyBoosts' (redirected to this machine, and sent nothing). Pins: nothing signed or sent by itself; the exact tags and the alpha link; a line per relay that refused; the state read back from the relays after an empty storage; changed, SEND AGAIN, one event at the address; a silent relay is "could not be checked"; Hide name and DELETE send a tombstone and a kind 5 for a sent clip and sign NOTHING for one that was never sent; a clip hidden in another tab is not sent; a signer that says no leaves "Deleted here, still on Nostr"; the sheet's checkbox is off at first and stays as it was left. Throwaway keys; needs the network for Podcast Index and the audio. |
+| `npm run e2e:clipnostr` | SEND TO NOSTR on a maker's own clips (docs/feeds.md, "Clips on Nostr") at 390 x 844 (mobile: true), against a dev server with local Postgres, `NEXT_PUBLIC_CLIPS=on` and `NEXT_PUBLIC_CLIP_EVENTS=on`; `--off` against the same server without the second one. Four relays in the maker's list: one that takes all, one that refuses the kind, one that is not there, and OnlyBoosts' (redirected to this machine, and sent nothing). Pins: nothing signed or sent by itself; the exact tags of the saved clip and of its ONE note, and the alpha link; a line per relay that refused; only one of the two out (the signer, a relay), in words, and the next press sends only the missing one; SEND AGAIN posts no second note; the state read back from the relays after an empty storage; changed, SEND AGAIN, one event at the address; a silent relay is "could not be checked"; Hide name and DELETE send a tombstone and a kind 5 for a sent clip and sign NOTHING for one that was never sent; a clip hidden in another tab is not sent; a signer that says no leaves "Deleted here, still on Nostr"; the sheet's checkbox is off at first, also with a yes from before 2026-12-27, and stays as it was left. Throwaway keys; needs the network for Podcast Index and the audio. |
+| `npm run e2e:clipcard` | The card of a clip note in an episode's comments (docs/ui.md, "Clips on Nostr") at 390 x 844 (mobile: true) and 320 wide, on an invented show, signed out, with a local relay. The runner drives it twice: with the clip switches, and `--off` on the plain build. Pins: title, times and ▶ of our note and of a Hopp note; ▶ plays the stretch and stops at its end; a range past the end stops with the file and Up Next does not start; a start past the end says so; two `clip` tags, `1e2`, a length of 0 and no show are ordinary comments; a link is no title; seven accounts with one link host all show; a boost with a `clip` tag stays a boost; `--off`: a comment with its text and link, no card. |
 | `npm run e2e:clipsadmin` | `/admin` › Clips (docs/feeds.md, "Clips") at 390 x 844, against the `e2e:clipsapi` server (local Postgres, `ADMIN_NPUBS` = its admin key, `NEXT_PUBLIC_CLIPS=on`). A fake NIP-07 signer over a CDP binding; the page's `WebSocket` points every non-local address at a closed local port, so no throwaway key reaches a public relay. Pins: a non-admin reads "not an admin"; the tab after Playlists; rows newest first with OPEN and no LINK ONLY mark (every clip is public); DELETE behind a confirm (CANCEL keeps it); BAN AND DELETE ALL; BAN ONLY marks MAKER BANNED and UNBAN MAKER clears it. **The admin route allows 30 a minute per address**, so the browser sends a new `x-real-ip` each run: without it the third run in a minute fails as "It may not have worked." `--off` against a server without the switch: no Clips tab. `SHOTS_DIR=<dir>` saves pictures. |
 | `npm run e2e:communitynote` | The boost NOTE for a song played from a playlist, through the real modal. **Two runs, two server feed origins** (see below). With `NEXT_PUBLIC_COMMUNITY_FEED_ORIGIN=https://www.boostmebuddy.com`: a playlist stored on the dev server (Buddy's words, the album as the show, the Heard-on line and link, the maker's `p` tag, the receipt's URL hints on Buddy), the same as Anonymous while Buddy's routes cannot be read (the note fails, never this deploy's key), Anonymous signed by a LOCAL Buddy server with a throwaway key (that key is the author; a receipt from a key other than Buddy's own is not quoted), and a community feed that somebody hosts elsewhere (an invented playlist of `scripts/fixed-feeds.mjs`; BoostMeBitch words, the Heard-on line). Asserts the boostagram still carries `BoostMeBitch`. It starts the Buddy server itself; see below. With the localhost origin, `-- --test-origin`: a test store's playlist (as on beta) keeps BoostMeBitch words and its Heard-on link on the test origin, and neither "My feed" nor Anonymous asks Buddy's routes (final review C1). |
 | `npm run e2e:communityui` | The maker, the Published view (with its one Podcast Index status line: waiting, or the PI page; no add form), `/admin`'s "Not in Podcast Index" list, `/playlists`, edit and delete, in headless Chrome at 390 x 844 (`scrollWidth <= clientWidth`, every control at least 24 x 24). Uses a LOCAL relay and a fake NIP-07 signer. |

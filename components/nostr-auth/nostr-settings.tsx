@@ -131,7 +131,7 @@ const Rows = ({ children }: { children: ReactNode }) => <div className="border-t
 
 // A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
 // most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
-const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clips: <ScissorsIcon /> };
+const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clipposts: <ScissorsIcon /> };
 
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
@@ -143,7 +143,7 @@ function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTyp
       label={type.label}
       on={on}
       onChange={setOn}
-      text={on ? `On: ${type.sends}` : 'Off: saved on this site only.'}
+      text={on ? `On: ${type.sends}` : `Off: saved on this site only.${type.ifOn ? ` ${type.ifOn}` : ''}`}
       visitOnly={visitOnly}
       dflt="off"
     />
@@ -462,7 +462,7 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
               {sendTypes.map((x) => <NostrSendRow key={x.id} type={x} npub={npub} />)}
             </div>
             <p className="text-[11px] text-muted mt-1.5">
-              The box “Also send to Nostr” beside SAVE is the same switch.
+              The box about Nostr beside SAVE is the same switch.
             </p>
           </>
         )}
