@@ -43,6 +43,7 @@ await requireApp(`${APP}/privacy`,
 
 const { page } = await launchChrome({ name: 'downloads', args: ['--window-size=1200,900'] });
 const { send, js } = page;
+const tab1 = page; // section 8 has a `page` of its own
 const exceptions = [];
 page.on((m) => {
   if (m.method === 'Runtime.exceptionThrown') {
@@ -54,9 +55,21 @@ const t = checker();
 const check = (label, actual, expected) => t.equal(label, actual, expected);
 const section = (n) => console.log(`\n${n}`);
 
+// A LOAD ENDS AT ITS SIGN, NOT AFTER A FIXED SLEEP. Each load slept 4 to 9 s, and the sign was
+// there after 1 to 3. The check after it stays as it was, so a sign that never comes is a red
+// check, after the 20 s here. A wait that proves that something does NOT happen stays a sleep.
+const loaded = (tab, sign, ms = 20000) => tab.until(`document.readyState === 'complete' && (${sign})`, ms, 100);
+/** The worker claims the page as the last step of `activate`: its install and its cleanup are over. */
+const WORKER = `!!navigator.serviceWorker.controller`;
+/** /downloads has read its database, and there is nothing in it. */
+const EMPTY = `document.querySelector('h1')?.nextElementSibling?.textContent?.trim() === 'Nothing downloaded yet'`;
+/** The app is mounted and knows that it is offline. */
+const OFFLINE_DOCK = `!!document.querySelector('nav[aria-label="Main"] a[href="/podcasts/saved"]')`;
+const rowPlays = (title) => `!!document.querySelector('button[aria-label="Play ${title}"]')`;
+
 await send('Page.enable'); await send('Runtime.enable');
 await send('Page.navigate', { url: `${APP}/` });
-await wait(6000);
+await loaded(tab1, `indexedDB.databases().then((l) => l.some((d) => d.name === 'BmbDownloadsDB'))`);
 
 // ---------------------------------------------------------------------------
 section('1. The app itself creates the database, before anything is downloaded');
@@ -358,7 +371,7 @@ section('8. /downloads and the dock, at a real phone viewport');
   // conclusion in this repo before.
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
   await send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(5000);
+  await loaded(tab1, EMPTY);
   const page = await js(`
     (() => {
       const nav = document.querySelector('nav[aria-label="Main"]');
@@ -645,7 +658,7 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
 {
   await send('Emulation.clearDeviceMetricsOverride', {});
   await send('Page.navigate', { url: `${APP}/` });
-  await wait(8000);
+  await loaded(tab1, WORKER);
 
   // The worker is served from a route so it can carry a build id. Without one
   // it could never clean up after an older deploy.
@@ -708,7 +721,7 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
     })()
   `);
   await send('Page.navigate', { url: `${APP}/` });
-  await wait(8000);
+  await loaded(tab1, WORKER);
   const freshShell = await js(`
     (async () => {
       await navigator.serviceWorker.ready;
@@ -739,7 +752,7 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
   await send('Network.clearBrowserCache');
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await send('Page.navigate', { url: `${APP}/` });
-  await wait(8000);
+  await loaded(tab1, OFFLINE_DOCK);
   const coldLaunch = await js(`
     (() => ({
       hasDock: !!document.querySelector('nav[aria-label="Main"]'),
@@ -785,7 +798,7 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
     })()
   `);
   await js(`document.querySelector('nav[aria-label="Main"] a[href="/podcasts/saved"]')?.click(); true`);
-  await wait(5000);
+  await tab1.until(`location.pathname === '/podcasts/saved' && /^library/.test(document.querySelector('h1, h2')?.textContent ?? '')`, 5000);
   const tabHop = await js(`
     (() => ({
       path: location.pathname,
@@ -802,7 +815,7 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
     tabHop, { path: '/podcasts/saved', heading: 'library.' });
 
   await send('Page.navigate', { url: `${APP}/?podcast=never-cached-guid` });
-  await wait(8000);
+  await loaded(tab1, `!!document.querySelector('nav[aria-label="Main"]')`);
   // ASSERT ON THE NAVIGATION ENTRY, NOT ON `location`. The shell boots the real
   // app, which tries to restore `?podcast=` and cannot — it is offline — and
   // <HomePage>'s URL mirror then strips the param with `replaceState`. So
@@ -822,14 +835,14 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
     deepLink, { hasDock: true, requested: '?podcast=never-cached-guid' });
   await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await send('Page.navigate', { url: `${APP}/` });
-  await wait(6000);
+  await loaded(tab1, WORKER);
 
   // THE POINT OF THE WHOLE PHASE. A cold load with no network — which is what
   // launching the installed app on a plane is — must still produce a document.
   await send('Network.enable');
   await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
   await send('Page.navigate', { url: `${APP}/` });
-  await wait(8000);
+  await loaded(tab1, OFFLINE_DOCK);
   const offlineLaunch = await js(`
     (() => ({
       title: document.title.slice(0, 30),
@@ -850,7 +863,8 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
   // build before this one can still be open), and leave the bucket — the prefix
   // test is narrow on purpose, because those are the user's own files.
   await send('Page.navigate', { url: `${APP}/` });
-  await wait(6000);
+  await loaded(tab1, WORKER);
+  await wait(1000); // no answer of this load is still on its way into a cache that goes now
   await js(`
     (async () => {
       // caches.keys() answers in the order they were made: this build's go
@@ -866,7 +880,7 @@ section('11. The service worker: offline launch, and cleanup that spares downloa
     })()
   `);
   await send('Page.navigate', { url: `${APP}/` });
-  await wait(9000);
+  await loaded(tab1, WORKER);
   const swept = await js(`
     (async () => {
       await navigator.serviceWorker.ready;
@@ -907,7 +921,7 @@ section('12. Two downloads of one show, back to back: the first one\'s time stay
   p2.on((m) => { if (m.method === 'Runtime.exceptionThrown') ex2.push(m.params.exceptionDetails?.exception?.description ?? ''); });
   await p2.send('Page.enable'); await p2.send('Runtime.enable');
   await p2.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(4000);
+  await loaded(p2, EMPTY);
   const FEED = 'e2e-pair-feed-guid';
   const A = { url: 'https://example.invalid/pair-a.wav', guid: 'e2e-pair-a', title: 'Pair A', id: 910000001 };
   const B = { url: 'https://example.invalid/pair-b.wav', guid: 'e2e-pair-b', title: 'Pair B', id: 910000002 };
@@ -943,7 +957,7 @@ section('12. Two downloads of one show, back to back: the first one\'s time stay
   `);
   check('two WAV downloads seeded', seeded >= 2, true);
   await p2.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(4000);
+  await loaded(p2, `[...document.querySelectorAll('li button[aria-expanded]')].some((b) => b.textContent.includes('E2E Pair Show'))`);
   // Two downloads of ONE show are one CLOSED entry on /downloads now
   // (docs/downloads.md, "A show with two or more downloads is ONE entry that
   // opens"), so the rows are pressed the way a person reaches them: open the
@@ -1043,7 +1057,7 @@ console.log(`\n13. A PANE THAT CANNOT LOAD COSTS THE PANE, NOT PLAYBACK`);
     source: `try { Object.defineProperty(navigator.serviceWorker, 'ready', { configurable: true, get: () => new Promise(() => {}) }); } catch {}`,
   });
   await p3.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(4000);
+  await loaded(p3, EMPTY);
 
   const PANE = { url: 'https://example.invalid/pane-a.wav', guid: 'e2e-pane-a', title: 'Pane A', id: 930000001 };
   await p3.js(`
@@ -1073,7 +1087,7 @@ console.log(`\n13. A PANE THAT CANNOT LOAD COSTS THE PANE, NOT PLAYBACK`);
     })()
   `);
   await p3.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(4000);
+  await loaded(p3, rowPlays(PANE.title));
   check('the seeded row offers Play', await p3.js(`(() => { const b = document.querySelector('button[aria-label="Play Pane A"]'); b && b.click(); return !!b; })()`), true);
   await wait(3000);
   const pre = await p3.js(`(() => { const a = document.querySelector('audio'); return a ? { t: a.currentTime, paused: a.paused } : null; })()`);
@@ -1134,7 +1148,7 @@ console.log(`\n14. THE PLAYER OFFERS A WAY BACK WHEN THE ELEMENT HAS LOST THE PL
   p4.on((m) => { if (m.method === 'Runtime.exceptionThrown') ex4.push(m.params.exceptionDetails?.exception?.description ?? ''); });
   await p4.send('Page.enable'); await p4.send('Runtime.enable');
   await p4.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(4000);
+  await loaded(p4, EMPTY);
 
   const RC = { url: 'https://example.invalid/rc-a.wav', guid: 'e2e-rc-a', title: 'RC A', id: 970000001 };
   await p4.js(`
@@ -1167,7 +1181,7 @@ console.log(`\n14. THE PLAYER OFFERS A WAY BACK WHEN THE ELEMENT HAS LOST THE PL
     })()
   `);
   await p4.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(4000);
+  await loaded(p4, rowPlays(RC.title));
   check('the seeded row offers Play', await p4.js(`(() => { const b = document.querySelector('button[aria-label="Play RC A"]'); b && b.click(); return !!b; })()`), true);
   await wait(3500);
   // Put the element at the start and KEEP it there, which now takes effort:
@@ -1225,7 +1239,7 @@ console.log(`\n15. DELETE AFTER PLAYING: OFF BY DEFAULT, PODCASTS ONLY, UNKNOWN 
   p5.on((m) => { if (m.method === 'Runtime.exceptionThrown') ex5.push(m.params.exceptionDetails?.exception?.description ?? ''); });
   await p5.send('Page.enable'); await p5.send('Runtime.enable');
   await p5.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(4000);
+  await loaded(p5, EMPTY);
   const POD = { url: 'https://example.invalid/del-pod.wav', guid: 'e2e-del-pod', title: 'Del Pod', feed: 'e2e-del-pod-feed', medium: '' };
   const ALB = { url: 'https://example.invalid/del-alb.wav', guid: 'e2e-del-alb', title: 'Del Album Track', feed: 'e2e-del-alb-feed', medium: 'music' };
   const OLD = { url: 'https://example.invalid/del-old.wav', guid: 'e2e-del-old', title: 'Del Old', feed: 'e2e-del-old-feed' };
@@ -1262,7 +1276,7 @@ console.log(`\n15. DELETE AFTER PLAYING: OFF BY DEFAULT, PODCASTS ONLY, UNKNOWN 
     })()
   `);
   await p5.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(4000);
+  await loaded(p5, rowPlays(OLD.title));
 
   const sw = () => p5.js(`(() => { const b = document.querySelector('button[role="switch"]'); return b ? { on: b.getAttribute('aria-checked'), text: b.textContent.trim(), h: b.getBoundingClientRect().height } : null; })()`);
   const stored = (url) => p5.js(`(async () => {
@@ -1301,7 +1315,7 @@ console.log(`\n15. DELETE AFTER PLAYING: OFF BY DEFAULT, PODCASTS ONLY, UNKNOWN 
   check('...and is kept (medium unknown)', await stored(OLD.url), { bytes: true, rec: true });
 
   await p5.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(3000);
+  await loaded(p5, `!!document.querySelector('button[role="switch"]')`);
   check('the setting survives a reload', (await sw())?.on, 'true');
   await p5.js(`(() => { document.querySelector('button[role="switch"]').click(); return true; })()`);
   await wait(300);
@@ -1353,7 +1367,7 @@ console.log(`\n16. A DOWNLOAD STORED AS PARTS: IT PLAYS, A BROKEN ONE STREAMS, E
   await p6.send('Page.enable'); await p6.send('Runtime.enable');
   await p6.send('Fetch.enable', { patterns: [{ urlPattern: '*://example.invalid/parts-refused.wav*' }] });
   await p6.send('Page.navigate', { url: `${APP}/downloads` });
-  await wait(3000);
+  await loaded(p6, EMPTY);
 
   const made = await p6.until(`indexedDB.databases().then((l) => l.some((d) => d.name === 'BmbDownloadPartsDB'))`, 30000, 500);
   check('the app creates BmbDownloadPartsDB itself (the sweep, after the first good read)', made, true);

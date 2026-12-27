@@ -489,7 +489,8 @@ await open('/playlists', {
 }, true, null);
 await rowsReady('E2E in PI');
 await wait(4500);
-t.equal('with a favorite on the device too, a page load publishes nothing', [lists().length, await waiting()], [beforeHeart, true]);
+t.equal('with a favorite on the device too, a page load publishes nothing', lists().slice(beforeHeart).map((e) => e.tags), []);
+t.equal('...opens no question, and the device entry waits', [await question(), await waiting()], [0, true]);
 await js(`${heart('E2E other one')}.click()`);
 await gone();
 await wait(4000);

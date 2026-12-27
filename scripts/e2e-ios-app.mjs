@@ -103,7 +103,13 @@ page.on((m) => {
   }
   if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
     const text = (m.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-    if (/hydrat/i.test(text)) hydrationErrors.push(text.slice(0, 200));
+    if (/hydrat/i.test(text)) {
+      // React marks what differs with + and -. Every browser hides a script's nonce, and the dev build
+      // of React says that as a difference: that one alone is no fault (as in e2e-block.mjs).
+      const differs = text.split('\n').filter((l) => /^[+-]\s{3,}\S/.test(l));
+      const real = differs.filter((l) => !/nonce=/.test(l));
+      if (real.length || !differs.length) hydrationErrors.push([text.slice(0, 80), ...real].join('\n').slice(0, 900));
+    }
   }
 });
 

@@ -11,12 +11,12 @@
 // It counts what each device asks of the signer; `day` is a normal day.
 // NOT HERE: a real signer app, a real relay, and what a phone does to a page it froze.
 import { createRelay } from './local-relay.mjs';
-import { MINI_BAR, checker, exit, launchChrome, wait } from './cdp.mjs';
-import { AU, SHOTS, closeHost, item, now, openDevice, own, person, runWorlds, show, till } from './two-devices.mjs';
+import { MINI_BAR, checker, exit, launchChrome } from './cdp.mjs';
+import { AU, SHOTS, closeHost, item, openDevice, own, person, runWorlds, show, worldTime } from './two-devices.mjs';
 import { finalizeEvent, nip44 } from 'nostr-tools';
 
 const print = (l) => console.log(l);
-const browser = await launchChrome({ name: 'queuesync', args: ['--disable-gpu'], autoplay: true });
+const browser = await launchChrome({ name: 'queuesync', args: ['--disable-gpu'], autoplay: true, clock: true });
 
 const SHOW = show(1, 'podcast', 'E2E Queue Show');
 const OTHER = show(2, 'podcast', 'E2E Other Show');
@@ -33,6 +33,8 @@ const entry = (k) => ['i', `podcast:item:guid:sync-item-${k}`, '', `podcast:guid
 const SWITCH = `document.querySelector('[data-queue-sync]')`;
 
 async function world(section) {
+  const time = worldTime(); // the two devices share one time, and every wait below is of it
+  const { wait, till, now } = time;
   const lines = [];
   const t = checker((l) => lines.push(l));
   const console = { log: (l) => lines.push(l) };
@@ -81,7 +83,7 @@ async function world(section) {
         '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false },
       }[path];
     };
-    const d = await openDevice(browser, { name, width, signerRelay: RELAY, answer, source: `
+    const d = await openDevice(browser, { name, width, time, signerRelay: RELAY, answer, source: `
       window.__played = 0; window.__off = sessionStorage.getItem('e2e:off') === '1'; window.__sockets = [];
       { const { play } = HTMLMediaElement.prototype; HTMLMediaElement.prototype.play = function () { window.__played += 1; return play.call(this); }; }
       // No network, as a phone in a tunnel: the sockets close and none opens.
@@ -90,7 +92,8 @@ async function world(section) {
         window.WebSocket = class extends Real { constructor(u, p) { super(window.__off ? 'ws://127.0.0.1:9/' : named(u), p); window.__sockets.push(this); } };
         Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => !window.__off }); }` });
     const { js, until, tap, setup, open } = d;
-    const press = async (el) => { await js(`${el}?.scrollIntoView({ block: 'center' }); 1`); await tap(el); };
+    // The rows come after the page: with the switch off no bar says that they are there.
+    const press = async (el) => { await until(`!!${el}`, 5000); await js(`${el}?.scrollIntoView({ block: 'center' }); 1`); await tap(el); };
     const button = (label) => `[...document.querySelectorAll('main button, button')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(label)})`;
     return Object.assign(d, {
       state,
@@ -508,7 +511,10 @@ async function world(section) {
       t.equal('...and a change on disk keeps them', (await phone.disk()).length, 60);
       await phone.turnOn();
       t.ok('the switch sends all 60', await till(() => list(me).length === 60), await phone.said());
-      await mac.setup(me); await mac.listen(); await mac.turnOn(); await mac.listen();
+      await mac.setup(me); await mac.listen(); await mac.turnOn();
+      // Not away while the app reads the feed: Chrome ends that read, and the page that goes asks for its rows one by one.
+      await till(() => mac.js(`(JSON.parse(localStorage.getItem('bmb:listen_queue:${me.npub}') ?? '[]')).filter((i) => !i.episode.unresolved).length === 60`), 20000);
+      await mac.listen();
       t.ok('the computer gets all 60', await shows(mac, all, 20000), String((await mac.queue()).length));
       t.ok('...and loads them', await till(async () => !(await mac.js(`!!document.querySelector('[data-queue-unloaded]')`)), 20000));
       t.ok('...with one question and one read for the show, not one for each row', mac.state.asked['/api/by-guid'] <= 3 && mac.state.asked['/api/feed'] <= 3 && !mac.state.asked['/api/episode-by-guid'], JSON.stringify(mac.state.asked));
