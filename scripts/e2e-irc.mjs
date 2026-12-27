@@ -553,11 +553,14 @@ async function browserHalf(APP) {
   // Chad's screen on 2026-11-24 (docs/superpowers/specs/2026-11-24-irc-phone-pager-design.md):
   // MMO's own two-line title and a three-recipient value block, which is the
   // splits row under BOOST. The addresses are made up; nothing here pays.
+  const value = { type: 'lightning', method: 'keysend', recipients: ['02', '03', '02'].map((p, i) => ({ name: `Host ${i + 1}`, type: 'node', address: p + String(i + 1).repeat(64), split: [50, 40, 10][i] })) };
   const mmo = {
     ...show(900803, MMO_GUID, 'Millennial Media Offensive'), title: MMO_TITLE,
-    value: { type: 'lightning', method: 'keysend', recipients: ['02', '03', '02'].map((p, i) => ({ name: `Host ${i + 1}`, type: 'node', address: p + String(i + 1).repeat(64), split: [50, 40, 10][i] })) },
+    value,
   };
-  const LIVE = [show(900801, CANDR_GUID, 'E2E Chad Show'), show(900802, OTHER_GUID, 'E2E Other Show'), mmo];
+  // It has a value block too: without one the player says under BOOST why it is closed (`boostClosedLine`),
+  // one more line, and the heights below are those of a show that can be paid.
+  const LIVE = [{ ...show(900801, CANDR_GUID, 'E2E Chad Show'), value }, show(900802, OTHER_GUID, 'E2E Other Show'), mmo];
 
   let fake = await createIrcFake({ port: GATEWAY_PORT, taken: ['takenfan'] });
   fake.banned.add('bannedfan');
@@ -1261,8 +1264,9 @@ async function browserHalf(APP) {
         sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth };
     })())`).then(JSON.parse);
     c.ok('the chat is in the right-hand pane, under the title', d.chatLeft >= d.mid && d.titleLeft >= d.mid, JSON.stringify(d));
-    // 405px before the pane above it was tightened (Chad, 2026-11-22), 465px after.
-    c.ok(`…and tall (${d.chatH}px)`, d.chatH >= 450, JSON.stringify(d));
+    // 405px before the pane above it was tightened (Chad, 2026-11-22), 465px after, for a show with no
+    // splits row. This show can be paid, so the pane has that row too: 44px (e2e:splitsrow) and a 12px gap.
+    c.ok(`…and tall (${d.chatH}px)`, d.chatH >= 450 - 56, JSON.stringify(d));
     c.equal('…with no sideways overflow', d.sw, d.cw);
     c.ok('…in a frame, so it reads as a chat window', d.border !== '0px', JSON.stringify(d));
 

@@ -2058,10 +2058,12 @@ export function FullscreenPlayer({
                   the show the left cell stays, empty, for the same reason.
                   The LIVE group wraps under its badge, and at 320px TAP TO
                   RESUME wraps its own words (`wrapResume`): a side is ~108px
-                  there and the label is 129px on one line. */}
+                  there and the label is 129px on one line. The two lines are 2px
+                  apart, so the group is no taller than ▶ and the bar does not
+                  move at the press (e2e:irc). */}
               <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-x-2">
                 {isLive
-                  ? <LiveEdge variant="mini" wrapResume className="justify-self-start min-w-0 flex-wrap gap-y-1" behindSec={liveBehindSec} onGoLive={onGoLive} onResume={onResume} />
+                  ? <LiveEdge variant="mini" wrapResume className="justify-self-start min-w-0 flex-wrap gap-y-0.5" behindSec={liveBehindSec} onGoLive={onGoLive} onResume={onResume} />
                   : <div />}
                 <TransportControls size="lg" playOnly />
                 {boostButton('justify-self-end')}
