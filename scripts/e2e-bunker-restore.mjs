@@ -10,10 +10,10 @@
 // WHAT MAKES THIS WORTH HAVING. Nothing pure can see it. The fault is a
 // SILENCE: `restoreBunkerSigner` sets `bunkerStale` only once the attempt
 // settles, so a signer that never answers leaves the app looking signed in,
-// with no `window.nostr`, for the whole `BUNKER_CONNECT_TIMEOUT_MS` — 90 s in
+// with no `window.nostr`, for the whole `BUNKER_CALL_TIMEOUT_MS` — 30 s in
 // which anything the user touches that signs fails with a generic error and
 // nothing on screen says why. A unit test cannot observe "nothing rendered for
-// ninety seconds", and no `check:*` can load `lib/nostr/bunker.ts` at all: it
+// thirty seconds", and no `check:*` can load `lib/nostr/bunker.ts` at all: it
 // imports nostr-tools and touches browser globals.
 //
 // So this drives the real app in a real browser against a REAL relay (the same
@@ -39,6 +39,8 @@
 //   6. A SIGN-IN WITH A PASTED LINK gives its person 90 s to approve. It gave 30 from
 //      #378 on, so an approval after half a minute reached a page that had stopped
 //      listening.
+//   7. A REOPEN does not: its first question can be lost, and only asking again helps, so
+//      it gives up at 30 s and the ladder asks again.
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
@@ -230,7 +232,7 @@ check('and RECONNECT is pressable again', await reconnectDisabled(), false);
 
 // THE PRESS, AND THE CLOSE. `busy` alone would report this button as pressable
 // again the moment the panel is re-rendered, with the restore it started still
-// on the wire for another 90 s.
+// on the wire for another 30 s.
 await js(`(() => { const b = [...document.querySelectorAll('button')].find((el) => /^Reconnect/i.test((el.innerText || '').trim())); b.click(); return 1; })()`);
 await wait(500);
 check('RECONNECT is disabled while its own restore runs', await reconnectDisabled(), true);
@@ -363,6 +365,25 @@ await pause(Math.max(0, 93_000 - (time() - pressed)));
 check('at 93 s it says so, and Connect can be pressed again', [/Connection dropped/.test(await cardText()), await js(`${inCard('/^Connect$/')}?.disabled ?? null`)], [true, false]);
 check('...nobody is signed in', await signedInAs(), null);
 holdConnect = false;
+
+// ---- 6. why a reopen does NOT wait 90 s --------------------------------------
+//
+// A phone signer that slept through the question never sees it: relays do not keep kind:24133.
+// Only a second question reaches it, and the retry ladder sends that 2 s after the first gives up.
+console.log('\n6. a reopen whose first question was lost');
+answer = false;
+await send('Page.navigate', { url: `${APP}/robots.txt` });
+await js(bootstrap());
+seen.length = 0;
+const reopened = time();
+await send('Page.navigate', { url: APP });
+for (let i = 0; i < 100 && !seen.includes('connect'); i += 1) await wait(50);
+await pause(5000);
+answer = true; // awake now, and it knows nothing of a question
+await page.skipUntil('!!window.nostr', 110_000, { rate: 10 });
+const back = Math.round((time() - reopened) / 1000);
+check(`the session is back before 45 s (${back} s)`, await js('!!window.nostr') && back < 45, true);
+check('...because the app asked a second time', seen.filter((m) => m === 'connect').length, 2);
 
 console.log(t.fails === 0 ? '\nAll bunker-restore checks passed.\n' : `\n${t.fails} FAILED\n`);
 await exit(t.fails === 0 ? 0 : 1);

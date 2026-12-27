@@ -511,7 +511,7 @@ export function subscribeBunkerHealth(fn: (stale: boolean) => void): () => void 
  * cannot describe. `bunkerStale` is set only once the restore SETTLES, and
  * `BunkerApprovalStage` fires only when the signer has answered. Between the
  * two sits the window this exists for: a relay that CONNECTS and then answers
- * nothing costs the full `BUNKER_CONNECT_TIMEOUT_MS` — 90 s in which the app
+ * nothing costs the full `BUNKER_CALL_TIMEOUT_MS` — 30 s in which the app
  * looks signed in, `window.nostr` is not installed, anything the user touches
  * that signs fails with a generic error, and the banner that would have
  * explained it has not rendered yet. A signer that is simply unreachable
@@ -2061,7 +2061,7 @@ export async function restoreBunkerFromStorage(): Promise<StoredBunker> {
       // signer that queues, a bare `connect` turns an approval the user has not
       // been asked for yet into `'unreachable'` — the app then says "no answer
       // from your signer" about a signer that answered.
-      await withApprovalWait(() => withTimeout(s.connect(), timeoutMs, 'reconnect'), 'reconnect');
+      await withApprovalWait(() => s.connect(), 'reconnect', { silenceMs: timeoutMs });
       const pk = knownPubkey ?? await withApprovalWait(() => s.getPublicKey(), 'get_public_key');
       return { inner: s, pubkey: pk, pool };
     } catch (e) {
@@ -2072,7 +2072,10 @@ export async function restoreBunkerFromStorage(): Promise<StoredBunker> {
   }
   let conn: { inner: BunkerSigner; pubkey: string; pool: SimplePool };
   try {
-    conn = await attempt(BUNKER_CONNECT_TIMEOUT_MS);
+    // 30 s OF SILENCE, NOT THE SIGN-IN'S 90. Nobody has to approve a pairing that exists;
+    // what this meets is a phone signer that slept through the question, and only asking
+    // again reaches it. The retry ladder (./auth.ts) does that 2 s after this gives up.
+    conn = await attempt(BUNKER_CALL_TIMEOUT_MS);
   } catch (e) {
     if (!isSubscriptionClosed(e)) throw e;
     await new Promise<void>(r => setTimeout(r, 1_000));
