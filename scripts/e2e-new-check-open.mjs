@@ -228,7 +228,7 @@ const waitForSince = async (n, ms) => {
   return asked.since.length >= n;
 };
 const SWITCH = `document.querySelector('[role="switch"][data-new-badge-setting]')`;
-/** Settings › General, signed out. */
+/** Settings › General, signed in or out. */
 const openMenu = () => goSettings(js, 'general');
 const flip = () => js(`(async () => {
   ${SWITCH}.click();
@@ -455,14 +455,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
 })();` });
 
 const SIGNED_IN_BADGE = (n) => `${BOTH} === '${n}'`;
-const openAccount = () => js(`(async () => {
-  if (${SWITCH}) return true;
-  const b = [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account/.test(b.getAttribute('aria-label') || ''));
-  if (!b) return false;
-  b.click();
-  await new Promise((r) => setTimeout(r, 400));
-  return !!${SWITCH};
-})()`);
+const openAccount = openMenu;
 
 // ---------------------------------------------------------------------------
 console.log('\n9. Signed in: no pass until the shows are read AND resolved, then one — with the tracks still resolving');
@@ -530,7 +523,7 @@ console.log('\n9. Signed in: no pass until the shows are read AND resolved, then
   t.equal('exactly one pass, also after the tracks resolve', sinceCount() - before, 1);
   t.ok('the tab counts the 2 new episodes', await until(SIGNED_IN_BADGE(2), 8000));
 
-  t.ok('the account menu carries the switch at 390px', await openAccount());
+  t.ok('Settings, General has the switch at 390px, signed in', await openAccount());
   const box = await js(`(() => { const r = ${SWITCH}.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })()`);
   t.ok('its row is at least 24 x 24', box.w >= 24 && box.h >= 24, JSON.stringify(box));
   t.equal('one tap turns it OFF', await flip(), 'false');

@@ -349,8 +349,8 @@ t.ok('the window closes', await closeSettings());
 // Not Private, and the event has an encrypted half: the page says so in one
 // line, because the tool that shows it is in the window, closed by default.
 t.ok('the page names the encrypted half', await until(`/also has an encrypted half/.test(document.querySelector('[data-fav-private-half]')?.textContent ?? '')`, 30000));
-await js(`document.querySelector('[data-fav-private-half] button').click()`);
-t.ok('...and its button opens the window', await until(`!!document.querySelector('[data-fav-settings]')`, 5000));
+await js(`document.querySelector('[data-fav-private-half] a').click()`);
+t.ok('...and its link opens the settings', await until(`!!document.querySelector('[data-fav-settings]')`, 5000));
 t.ok('the window closes again', await closeSettings());
 const HEART = `[...document.querySelectorAll('button[aria-pressed]')].find((b) => /favorite|♥|♡/i.test((b.getAttribute('aria-label') ?? '') + b.textContent))`;
 t.ok('a favorite heart is on the page', await until(`!!(${HEART})`, 30000));

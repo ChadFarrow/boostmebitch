@@ -278,6 +278,7 @@ try {
   t.ok('the unreadable row is KEPT (its box was not ticked)', landed.tags.some((x) => x[1] === 'podcast:guid:not-a-uuid'));
   t.ok('the feed Podcast Index does not hold is kept', landed.tags.some((x) => x[1] === sg(UNKNOWN)));
   t.ok('the restore message reports the repairs', (await js(`document.body.innerText`)).includes('with the repairs you chose'));
+  await leaveSettings(js);
   await until(`document.body.innerText.includes('SHUFFLE')`, 30000).catch(() => {});
   const lib = await js(`document.body.innerText`);
   t.ok('the library offers SHUFFLE on the singles again', lib.includes('SHUFFLE'));

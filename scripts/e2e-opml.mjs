@@ -281,7 +281,6 @@ t.ok('the guest store gains the new show', await until(`(() => { const f=JSON.pa
 t.equal('and holds three shows', await js(`Object.keys(JSON.parse(localStorage.getItem('bmb:favorites:guest')||'{}')).length`), 3);
 p = (await panel()) ?? '';
 t.ok('the result in the box survives the add, and says where it went', p.includes('Added 1 show') && p.includes('saved on this device'), p);
-t.ok('the library renders it', await until(`document.body.innerText.toLowerCase().includes('3 saved')`, 8000));
 await clickButton('done');
 t.ok('DONE clears the result and leaves the note open', await until(`!document.querySelector('[data-opml-panel]') && document.body.innerText.includes('OPML is the file every podcast app uses')`, 3000));
 
@@ -292,6 +291,8 @@ t.ok('all three addresses read as already a favorite', p.includes('3 shows are i
 t.ok('and no add button is offered', !(await js(`[...document.querySelectorAll('button')].some(b => b.textContent.trim().toLowerCase().startsWith('add '))`)));
 await js(`(() => { ${inBox('close')}.click(); return 1; })()`);
 t.ok('CLOSE folds the note and clears the result', await until(`!document.querySelector('[data-opml-panel]') && !document.body.innerText.includes('OPML is the file every podcast app uses')`, 3000));
+t.ok('back on the favorites page', await closeSettings());
+t.ok('the library renders it', await until(`document.body.innerText.toLowerCase().includes('3 saved')`, 8000));
 
 // ===========================================================================
 console.log('\n8–9. A pasted link, signed out, at phone width');

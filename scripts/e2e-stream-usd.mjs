@@ -313,7 +313,13 @@ await until(() => js(`!!(${SHOW_MORE})`), 30000);
 // ---------------------------------------------------------------------------
 section('6. The global default, in Settings: the same figure');
 // ---------------------------------------------------------------------------
+// The streaming controls want a wallet: the WebLN stand-in, from the page's own row.
 await goSettings(js, 'wallet');
+await js(`document.querySelector('[data-menu-row="wallet"]')?.click()`);
+const WEBLN = `[...(${TOP}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
+await until(() => js(`!!(${WEBLN})`), 10000);
+await js(`${WEBLN}?.click()`);
+await until(noDialog, 10000);
 t.ok('Settings, Wallet and payments has the GLOBAL control',
   await until(() => js(`!${TOP} && !!(${FIELD}) && /Streaming sats/i.test(${WALLET_PAGE}.textContent) && !/Stream this show/i.test(${WALLET_PAGE}.textContent)`), 5000));
 await typeInto('25');

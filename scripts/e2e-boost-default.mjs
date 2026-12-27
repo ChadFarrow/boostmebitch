@@ -458,7 +458,8 @@ t.equal('Zap 2100 saves bmb:zap_default', await stored('bmb:zap_default'), '2100
 await setSetting('Zap', '');
 t.equal('an emptied Zap field clears the default', await stored('bmb:zap_default'), null);
 
-t.ok('back to the episode', await leaveSettings(js) && await openEpisode());
+// Back, not `openEpisode`: that one empties the storage, and the saved default with it.
+t.ok('back to the episode', await leaveSettings(js) && await until(`!!document.querySelector('button[aria-label="Boost this episode"]')`, 15000));
 await openBoost();
 t.equal('the boost modal opens with 1500', await fieldValue(), '1500');
 
@@ -471,24 +472,21 @@ t.equal('and the settings page shows 1800', await settingsValue('Boost'), '1800'
 for (const [width, height] of [[390, 844], [320, 640]]) {
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
   await openEpisode();
-  await openBoost();
-  await openWallet();
+  await openAmounts();
   const m = JSON.parse(await js(`(() => {
-    const d = ${TOP};
+    const d = ${AMOUNTS};
     const de = document.documentElement;
     const fields = ['Boost', 'Boost all, per track', 'Zap'].map((label) => {
       const f = [...d.querySelectorAll('label')].find((l) => l.textContent.trim() === label)?.control;
       const r = f ? f.getBoundingClientRect() : null;
       return r ? { w: Math.round(r.width), h: Math.round(r.height), inside: r.left >= 0 && r.right <= window.innerWidth } : null;
     });
-    return JSON.stringify({ page: de.scrollWidth - de.clientWidth, dialog: d.scrollWidth - d.clientWidth, fields });
+    return JSON.stringify({ page: de.scrollWidth - de.clientWidth, group: d.scrollWidth - d.clientWidth, fields });
   })()`));
-  t.equal(`${width}px wallet: the page does not overflow`, m.page <= 0, true);
-  t.equal(`${width}px wallet: the dialog does not overflow`, m.dialog <= 0, true);
-  t.ok(`${width}px wallet: all three fields are on screen and at least 24×24`,
+  t.equal(`${width}px settings: the page does not overflow`, m.page <= 0, true);
+  t.equal(`${width}px settings: the group does not overflow`, m.group <= 0, true);
+  t.ok(`${width}px settings: all three fields are on screen and at least 24×24`,
     m.fields.every((f) => f && f.inside && f.w >= 24 && f.h >= 24), JSON.stringify(m.fields));
-  await closeTop();
-  await closeDialog();
 }
 await send('Emulation.clearDeviceMetricsOverride');
 

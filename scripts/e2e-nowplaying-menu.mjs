@@ -192,14 +192,17 @@ t.ok('no theme link on this screen', !items.some((x) => /light mode|dark mode/.t
 
 // ---------------------------------------------------------------------------
 console.log('\n2b. "Settings" leaves the player for the page, and Back comes to the episode again');
+// The closed player stays in the page, off the screen.
+const PLAYER_UP = `(() => { const b = document.querySelector('[aria-label="Close fullscreen player"]'); return !!b && getComputedStyle(b).visibility === 'visible' && b.getBoundingClientRect().top < innerHeight; })()`;
+t.ok('the player is up before it', await js(PLAYER_UP));
 t.ok('no setting is in the menu itself', !items.some((x) => /who can see them|backup, restore|nostr settings/.test(x)), JSON.stringify(items));
 await js(`${MENU}.querySelector('[data-menu-row="settings"]').click()`);
-t.ok('the settings page opens, and the player is closed', await until(`location.pathname === '/settings' && !!document.querySelector('[data-settings="list"]') && !document.querySelector('[aria-label="Close fullscreen player"]')`, 8000));
+t.ok('the settings page opens, and the player is closed', await until(`location.pathname === '/settings' && !!document.querySelector('[data-settings="list"]') && !${PLAYER_UP}`, 8000));
 t.ok('...the song plays on', await js(`document.querySelector('audio')?.paused === false`));
 await js('history.back()');
 t.ok('back leaves the settings', await until(`!location.pathname.startsWith('/settings')`, 8000));
-if (!(await js(`!!document.querySelector('[aria-label="Close fullscreen player"]')`))) await js(`document.querySelector('[aria-label^="Open fullscreen player"]')?.click()`);
-await until(`!!${TRIGGER}`, 10000); await wait(800);
+if (!(await js(PLAYER_UP))) await js(`document.querySelector('[aria-label^="Open fullscreen player"]')?.click()`);
+await until(PLAYER_UP, 10000); await until(`!!${TRIGGER}`, 10000); await wait(800);
 await js(`${TRIGGER}.click()`);
 await until(`!!${MENU}`, 5000);
 

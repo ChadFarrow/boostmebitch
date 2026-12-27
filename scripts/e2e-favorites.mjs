@@ -112,7 +112,7 @@ const PORT = await relay.ready;
 // things then get proved that one relay cannot: the whole cycle still succeeds
 // when a relay refuses, and `<FavoritesSyncNotice>` says so (scenario 2b).
 import { WebSocketServer } from 'ws';
-import { FAV_MODE_SAYS, favModeButton } from './settings-nav.mjs';
+import { FAV_MODE_SAYS, favModeButton, leaveSettings } from './settings-nav.mjs';
 const bad = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 bad.on('connection', (sock) => {
   sock.on('message', (raw) => {
@@ -262,6 +262,8 @@ check('and the control already shows Public', await modeControlSays(), 'Public')
 // what it replaces — a sign-in made one over an 81-entry list that the read had
 // missed. The notice asks instead; the user's "save as new list" is the publish.
 check('nothing is published before the user answers', published.length, 0);
+await leaveSettings(js); // the notice is on the favorites page
+await until(`/No favorites list was found/.test(document.body.innerText)`, 10000);
 const asks = await js(`(() => { const n = [...document.querySelectorAll('[role="status"]')].find((x) => /No favorites list was found/.test(x.textContent)); return !!n; })()`);
 check('the notice asks before creating the list', asks, true);
 await js(`(() => { const b = [...document.querySelectorAll('[role="status"] button')].find((x) => x.textContent.trim() === 'save as new list'); if (b) b.click(); return !!b; })()`);
@@ -279,6 +281,7 @@ check('and `content` is empty', last?.content, '');
 // state the app is genuinely in rather than a seeded flag.
 check('with no private half, the private-half control is hidden',
   (await privateTool()).present, false);
+await leaveSettings(js);
 check('...and the page says nothing about an encrypted half',
   await js(`!!document.querySelector('[data-fav-private-half]')`), false);
 
@@ -288,7 +291,7 @@ check('...and the page says nothing about an encrypted half',
 await openSettings();
 await send('Page.setDownloadBehavior', { behavior: 'deny' });
 await js(`(() => { const b = [...document.querySelectorAll('[data-fav-settings] button')].find((x) => x.textContent.trim().toLowerCase() === '⇩ backup'); if (b) b.click(); return !!b; })()`);
-check('BACKUP in the window reads the list and says what it saved',
+check('BACKUP reads the list and says what it saved',
   await until(`/saved 2 public entries/.test(document.querySelector('[data-fav-settings]')?.innerText ?? '')`, 20000), true);
 
 console.log('\n--- 2. SWITCH TO PRIVATE: the entries move ---');
