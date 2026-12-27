@@ -60,6 +60,7 @@ import {
   parseStreamBalance,
   hideWaiting,
   readStreamName,
+  streamedNostr,
   STREAM_OWNER_SILENT_MS,
   allocationTrackBucket,
   clearCreditedRun,
@@ -1437,6 +1438,14 @@ console.log('\nreadStreamName — each device keeps what its payments did; after
   check('a stored text that no build wrote: Anonymous', ['', 'self', 'NAME'].map((s) => readStreamName(s, '1', 'self')).join(), 'anonymous,anonymous,anonymous');
 }
 
+console.log('\nstreamedNostr — what a streamed payment says about posting (alpha: `bmb:stream_nostr`)');
+{
+  // Chad, 2026-12-27: "yes add that", to a setting for automatic payments "separate from regular boosts".
+  check('never chosen: the boost choice "Don\'t post" says false, every other one says nothing', [streamedNostr(null, false), streamedNostr(null, true)].join(), 'false,');
+  check('"Can go to Nostr" says true, also with boosts on "Don\'t post"', [streamedNostr(true, true), streamedNostr(true, false)].join(), 'true,true');
+  check('"Keep off Nostr" says false, also when boosts are posted', [streamedNostr(false, true), streamedNostr(false, false)].join(), 'false,false');
+}
+
 console.log('\nanonMsat — time heard as Anonymous never carries a name');
 {
   const hear = (l, { from, seconds, anonymous, ratePerMin = 60, allocation }) => {
@@ -1597,10 +1606,10 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
     [engine.match(/if \(!anonymous\) maybePublishReceipt\(/g)?.length, engine.match(/^(?!function).*\bmaybePublishReceipt\(/gm)?.length].join(), '1,1');
   check('the choice is streaming\'s own, never the boost modal\'s',
     /function streamingIsAnonymous\(\): boolean \{\s*return storage\.streamName\.get\(\) === 'anonymous';\s*\}/.test(engine), true);
-  // Three refusals, none of which repeats another: "Don't post", boost "Anonymous", and
-  // streaming "Anonymous".
-  check('a receipt asks both choices: all three terms stay',
-    /function streamingMayPublish\(\): boolean \{\s*return storage\.shareNostr\.get\(\) && storage\.shareNostrAs\.get\(\) !== 'site' && !streamingIsAnonymous\(\);\s*\}/.test(engine), true);
+  // Four refusals, none of which repeats another: "Don't post", boost "Anonymous", streaming
+  // "Anonymous", and streaming "Keep off Nostr" (alpha, 2026-12-27).
+  check('a receipt asks all choices: all four terms stay',
+    /function streamingMayPublish\(\): boolean \{\s*return storage\.shareNostr\.get\(\) && storage\.shareNostrAs\.get\(\) !== 'site' && !streamingIsAnonymous\(\) && storage\.streamNostr\.get\(\) !== false;\s*\}/.test(engine), true);
   // A summary waits up to 30 s and its ids go out one by one, so the choice is asked again
   // before each, and once more right before the signature: "Don't post" pressed meanwhile stops
   // the rest.
@@ -1610,10 +1619,13 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
     /for \(const \[id, meta\] of batch\.ids\) \{\s*if \(!batch\.mayPublish\(\)\) break;/.test(summaries),
     /if \(signal\?\.aborted \|\| !args\.mayPublish\(\)\) return;(\s*\/\/.*)*\s*const note = await signAndPublish\(/.test(summaries),
   ].join(), 'true,true,true');
-  // The record says `nostr: false` with "Don't post" and leaves the field out else: no choice
-  // about posting is on the screen for a streamed payment. Behaviour: `e2e:nostrchoice`.
-  check('a streamed payment says "Don\'t post", and never that posting is wanted',
-    /\n    nostr: storage\.shareNostr\.get\(\) \? undefined : false,\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''), true);
+  // The record takes the one rule above, read when the payment goes out, and never a fixed word.
+  // Alpha only: the accessor answers "never chosen" on every other site, whatever the disk has.
+  // Behaviour: `e2e:nostrchoice`, sections 5, 7 and 8.
+  check('a streamed payment says what the person chose about posting, on alpha only', [
+    /\n    nostr: streamedNostr\(storage\.streamNostr\.get\(\), storage\.shareNostr\.get\(\)\),\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''),
+    /\n  streamNostr: \{\n    get: \(\): boolean \| null => \(IS_ALPHA \? readOn\(KEYS\.streamNostr\) : null\),\n/.test(readFileSync(new URL('../lib/storage.ts', import.meta.url), 'utf8')),
+  ].join(), 'true,true');
   // A start that a LINK made is no press: a press lets out the waiting sats of every item.
   check('a start by a link or by a refresh is not a press',
     /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);

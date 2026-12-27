@@ -19,7 +19,7 @@ import { ScissorsIcon } from '../icons';
 import { SparkBackupSwitch } from '../spark-backup-switch';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
-import { StreamReceipts, receiptsWithheld } from '../streaming-settings';
+import { StreamNostrChoice, StreamReceipts, receiptsWithheld } from '../streaming-settings';
 import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-privacy';
 
 /**
@@ -51,8 +51,10 @@ export function nostrSettingsSummary(identity: NostrIdentity): string {
     ? []
     : [receiptsWithheld(identity) === 'none' ? 'streaming record on' : 'streaming record on, not published'];
   const onOff = (label: string, on: boolean) => `${label} ${on ? 'on' : 'off'}`;
+  const streamed = storage.streamNostr.get();
   return [
     `Boosts: ${boosts}`,
+    ...(streamed === null ? [] : [`streamed sats ${streamed ? 'can go to Nostr' : 'kept off Nostr'}`]),
     ...receipts,
     ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => onOff(x.label.toLowerCase(), maySendToNostr(x.id, npub))),
     onOff('mutes', storage.nostrSync.on('mutes', npub)),
@@ -422,7 +424,7 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
     ];
     // As a press on that switch: read first, then send what changed here.
     if (SETTINGS_SITE && wasOff) siteSwitched(npub);
-    if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); }
+    if (IS_ALPHA) { storage.streamNostr.set(null); stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); }
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the App settings row says what to do instead.
@@ -455,6 +457,7 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
           Default: My feed. The boost window shows the same choice. On a live stream, “My feed”
           also posts the boost in the stream&apos;s chat.
         </p>
+        <StreamNostrChoice tone="nostr" />
         <StreamReceipts key={reset?.n ?? 0} recheck={`${shareNostr}:${shareAs}`} tone="nostr" />
         {/* What a SAVE on this site may also send (Chad, 2026-12-20). Only the types this
             build can send (lib/nostr-send.ts), so none on a site without them. */}
@@ -523,7 +526,7 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
           RESET TO DEFAULTS
         </button>
         <p className="text-[11px] text-muted mt-1.5">
-          Puts the boost choice and every switch on this screen back to its default. Your
+          Puts the boost choice{IS_ALPHA && ', the choice for streamed sats'} and every switch on this screen back to its default. Your
           favorites list and the backups on Nostr stay as they are.
           {SETTINGS_SITE && ' What syncs goes back on your other devices too.'}
         </p>

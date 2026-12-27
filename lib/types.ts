@@ -440,11 +440,12 @@ export interface Boostagram {
    * EXPERIMENTAL. What the person chose about posting this payment to Nostr, so that a receiver
    * can respect it. `true`: the choice on the screen was to post ("My feed" and "Anonymous", or
    * the ticked box of somebody signed out). `false`: "Don't post", or the empty box. Absent: no
-   * such choice was on the screen. It records a choice and proves nothing, because nobody signs
+   * such choice was on the screen, or, for a streamed payment, the person never made it
+   * (`streamedNostr`). It records a choice and proves nothing, because nobody signs
    * it, and most apps never send it, so a payment without it is treated as always.
    *
    * Not optional, so each record that this app builds has to answer; `undefined` goes on no
-   * wire. The value is the picker's at the press, never a fixed word (`check:zapreceipt`).
+   * wire. A boost's value is the picker's at the press, never a fixed word (`check:zapreceipt`).
    * → docs/money-boosts.md, "The person's choice about posting"
    */
   nostr: boolean | undefined;

@@ -39,6 +39,7 @@ import { parsePodrollCache, type PodrollCache } from './podroll-recs';
 import { formatSparkBackupRecord, parseSparkBackupRecord, parseSparkMark, type SparkBackupRecord, type SparkDeviceMark } from './nostr/spark-backup-state';
 import { isPlaybackLogLine, PLAYBACK_LOG_CAP } from './playback-log-line';
 import { createObservable } from './pubsub';
+import { IS_ALPHA } from './beta';
 // An import-free leaf (`check:sitesettings`).
 import { readRecord, type SiteRecord } from './nostr/site-settings';
 import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapshot } from './irc/protocol';
@@ -74,15 +75,19 @@ export const subscribeStreamRate = streamRateObservable.subscribe;
 // Not `streamRateObservable`: a rate change is the user's "try again", so the engine drops
 // its give-up state on it (`onRateChange`). A choice about the name must not start a payment.
 const streamNameObservable = createObservable();
+const streamNostrObservable = createObservable();
 /** This tab, and another tab (the `storage` event): the engine reads the disk, so a screen that
  *  stays open must not say Anonymous while the payments carry the name. */
-export const subscribeStreamName = (fn: () => void): (() => void) => {
-  const off = streamNameObservable.subscribe(fn);
+const withOtherTabs = (here: ReturnType<typeof createObservable>, keys: () => string[]) => (fn: () => void): (() => void) => {
+  const off = here.subscribe(fn);
   if (typeof window === 'undefined') return off;
-  const onStorage = (e: StorageEvent) => { if (e.key === KEYS.streamName || e.key === null) fn(); };
+  const onStorage = (e: StorageEvent) => { if (e.key === null || keys().includes(e.key)) fn(); };
   window.addEventListener('storage', onStorage);
   return () => { off(); window.removeEventListener('storage', onStorage); };
 };
+export const subscribeStreamName = withOtherTabs(streamNameObservable, () => [KEYS.streamName]);
+/** The boost choice too: it is what applies to a person who never chose (`streamedNostr`). */
+export const subscribeStreamNostr = withOtherTabs(streamNostrObservable, () => [KEYS.streamNostr, KEYS.shareNostr]);
 
 /** A sign-in that this app ended by itself: whose it was, and what kind of signer it had. */
 export interface EndedSession { npub: string; name: string; via: 'bunker' | 'local' | 'ext' }
@@ -256,6 +261,7 @@ const KEYS = {
   streamMode: 'bmb:stream_mode',      // 'track' when the unit picker is on "per track"; absent/'rate' = per minute. Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
   streamName: 'bmb:stream_name',      // 'name' | 'anonymous': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  streamNostr: 'bmb:stream_nostr',    // ALPHA ONLY. '1' | '0': may streamed payments go to Nostr? Absent = never chosen (`streamedNostr`). A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -910,7 +916,7 @@ function saneAmount(raw: string | null): number | null {
 const SETTING_KEYS: Record<string, string> = {
   [KEYS.theme]: 'theme', [KEYS.playbackRate]: 'speed', [KEYS.boostDefault]: 'boost', [KEYS.boostAllDefault]: 'boostAll',
   [KEYS.zapDefault]: 'zap', [KEYS.railPref]: 'rail', [KEYS.streamRate]: 'streamRate', [KEYS.streamAmount]: 'streamAmount',
-  [KEYS.streamMode]: 'streamUnit', [KEYS.shareNostr]: 'postBoosts', [KEYS.shareNostrAs]: 'postAs', [KEYS.streamName]: 'streamName',
+  [KEYS.streamMode]: 'streamUnit', [KEYS.shareNostr]: 'postBoosts', [KEYS.shareNostrAs]: 'postAs', [KEYS.streamName]: 'streamName', [KEYS.streamNostr]: 'streamNostr',
   [KEYS.spamFold]: 'hideSpam', [KEYS.newBadgeOff]: 'newCount', [KEYS.favView]: 'favView',
 };
 
@@ -2885,6 +2891,24 @@ export const storage = {
     },
     /** Held in memory only, so a reload loses it — as `streaming.isEphemeral`. */
     isEphemeral: (): boolean => isMemoryOnly(KEYS.streamName) && onDisk(KEYS.streamName) !== streamNameNow(),
+  },
+
+  /**
+   * May a payment that streaming makes go to Nostr? The answer goes in its record, for whoever
+   * receives it; this app posts nothing for these payments. Null = never chosen, and then the
+   * boost choice counts (`streamedNostr`). One answer for the device and every show.
+   *
+   * ALPHA ONLY (Chad, 2026-12-27), and the gate is here: on every other site the answer is
+   * "never chosen", whatever the disk has.
+   */
+  streamNostr: {
+    get: (): boolean | null => (IS_ALPHA ? readOn(KEYS.streamNostr) : null),
+    set: (v: boolean | null): void => {
+      if (v === null) safeRemove(KEYS.streamNostr); else safeSet(KEYS.streamNostr, v ? '1' : '0');
+      streamNostrObservable.notify();
+    },
+    /** Held in memory only, so a reload loses it — as `streaming.isEphemeral`. */
+    isEphemeral: (): boolean => isMemoryOnly(KEYS.streamNostr),
   },
 
   /**

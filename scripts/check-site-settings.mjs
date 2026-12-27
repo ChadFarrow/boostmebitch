@@ -114,13 +114,13 @@ console.log('\n5. The limits of each value are those of the screen');
 const good = {
   theme: ['light', 'dark'], speed: PLAYBACK_RATES, boost: [null, boostMin, 5000], boostAll: [boostMin], zap: [boostMin], from: ['Ann?'], rail: ['nwc', 'spark', 'webln'],
   streamRate: [1, STREAM_RATE_MAX_PER_MIN], streamAmount: [STREAM_AMOUNT_MIN_SATS, STREAM_AMOUNT_MAX_SATS], streamUnit: ['rate', 'track'],
-  postBoosts: [true, false], postAs: ['self', 'site'], streamName: ['name', 'anonymous'], sendPlaylists: [true], postClips: [false], hideSpam: [true], newCount: [false],
+  postBoosts: [true, false], postAs: ['self', 'site'], streamName: ['name', 'anonymous'], streamNostr: [true, false, null], sendPlaylists: [true], postClips: [false], hideSpam: [true], newCount: [false],
   favView: ['recent/all/all', 'az/feeds/~music', 'recent/items/podcast'], place: [true, false],
 };
 const bad = {
   theme: ['blue', 1, null], speed: [0, 1.51, 99, '1', NaN], boost: [boostMin - 1, 1.5, -5, '500', 1e300], boostAll: [0], zap: [true], from: ['', 'x'.repeat(101), 5, 'a\nb'], rail: ['cash', null],
   streamRate: [0, STREAM_RATE_MAX_PER_MIN + 1, 1.5, '10'], streamAmount: [STREAM_AMOUNT_MIN_SATS - 1, STREAM_AMOUNT_MAX_SATS + 1], streamUnit: ['hour'],
-  postBoosts: [1, 'true'], postAs: ['other'], streamName: ['', 'site'], sendPlaylists: [null], postClips: ['1'], hideSpam: [0], newCount: [2],
+  postBoosts: [1, 'true'], postAs: ['other'], streamName: ['', 'site'], streamNostr: ['1', 0, 'off'], sendPlaylists: [null], postClips: ['1'], hideSpam: [0], newCount: [2],
   favView: ['recent', 'new/all/all', 'az/all/<b>', 'az/all/'], place: ['on'],
 };
 const fields = fieldsOf(L);
