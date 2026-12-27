@@ -198,7 +198,7 @@ export const CANNOT = {
   playlistpings: 'needs its own stub process and six values at the server: the header of the script has the commands',
 };
 
-/** Tests that were red on `ui-batch` on their own when the runner was made. They still run, and still count as red. */
+/** Tests that are red on `ui-batch` on their own, each with what is known of the cause. They still run, and still count as red. */
 export const KNOWN_RED = {};
 
 /** How the first red check of each of them begins. Another first line is another fault, and
