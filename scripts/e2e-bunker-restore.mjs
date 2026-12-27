@@ -447,8 +447,10 @@ console.log('\n   Back, with a signer that said "not yet"');
 holdConnect = false; notYet = true;
 await pasteLink();
 const asked = () => seen.filter((m) => m === 'connect').length;
-for (let i = 0; i < 600 && asked() < 4; i += 1) await pause(200); // from the third on, the pause is 8 s
-await wait(300);
+for (let i = 0; i < 600 && asked() < 3; i += 1) await pause(200);
+// The app keeps a "not yet" for about 5 s, in case another answer comes, and then pauses for 8 s.
+await pause(7000);
+check('the third question is out, and the app pauses', [asked(), await waiting()], [3, true]);
 await js(`(${inCard('/Back$/i')}.click(), 1)`);
 await page.until(`!!${inCard('/^Bunker URI/i')}`, 2000, 50);
 await js(`(${inCard('/^Bunker URI/i')}?.click(), 1)`);
