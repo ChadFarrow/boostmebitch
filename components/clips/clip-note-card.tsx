@@ -52,10 +52,10 @@ export function ClipNoteCard({ noteId, clip, title, link, podcast }: {
           href={link}
           target="_blank"
           rel="noopener noreferrer"
-          className="mt-1 inline-flex items-center min-h-11 sm:min-h-6 text-xs text-nostr underline underline-offset-2 break-all"
+          className="mt-1 inline-flex items-center min-h-11 sm:min-h-6 text-xs text-nostr underline underline-offset-2 break-words"
           data-clip-note-link
         >
-          Open on {new URL(link).host}
+          <span className="sr-only">The clip&rsquo;s page on </span>{new URL(link).host} →
         </a>
       )}
       {problem && <p className="text-xs text-muted pt-2" role="status" data-clip-note-problem>{problem}</p>}

@@ -134,7 +134,7 @@ if (OFF) {
   t.equal('1. our note is a card: title and times', [await title(OURS[0]), await range(OURS[0])], ['Invented clip 0', '1:40 to 2:10 · 0:30']);
   const text = await textOf(OURS[0]);
   t.equal('...each of them once', [text.match(/Invented clip 0/g)?.length, text.match(/1:40 to 2:10/g)?.length], [1, 1]);
-  t.ok('...with its link, as a comment and not a boost', /Open on alpha\.boostmebitch\.com/.test(text) && await js(`${card(OURS[0])}.querySelector('a').href`) === 'https://alpha.boostmebitch.com/clip/clipcard0' && /💬 comment/i.test(text) && !/⚡ (boost|\d)/i.test(text), text);
+  t.ok('...with its link, as a comment and not a boost', /alpha\.boostmebitch\.com →/.test(text) && await js(`${card(OURS[0])}.querySelector('a').href`) === 'https://alpha.boostmebitch.com/clip/clipcard0' && /💬 comment/i.test(text) && !/⚡ (boost|\d)/i.test(text), text);
   t.equal('3. a Hopp note is the same card', [await title(HOPP), await range(HOPP)], ['A clip from Hopp', '0:10 to 0:30 · 0:20']);
   t.equal('...and so is the example of their page', [await title(HOPP_PAGE), await range(HOPP_PAGE), /Deckel in der Kneipe/.test(await textOf(HOPP_PAGE))], ['Warum Lightning hier passt', '12:03 to 12:48 · 0:45', true]);
   t.equal('a clip under 3 s is a card too', await title(SHORT), 'A second and a half');
@@ -173,7 +173,7 @@ if (OFF) {
   await wait(400);
   const real = await textOf(REAL_CLIP);
   t.equal('...with its title and times', [await title(REAL_CLIP), await range(REAL_CLIP)], ['clips are coming to BMB', '23:25 to 26:14 · 2:48']);
-  t.ok('...its words, and its page by name and not as a long address', /version because I'm still trying/.test(real) && /Open on open\.sovereigncast\.space/.test(real) && !/feed=https/.test(real), real);
+  t.ok('...its words, and its page by name and not as a long address', /version because I'm still trying/.test(real) && /open\.sovereigncast\.space →/.test(real) && !/feed=https/.test(real), real);
   const seen = (ids) => Promise.all(ids.map((id) => js(`!!${note(id)}`)));
   t.equal('...a bot\'s one reply is treated as under any note', new Set(await seen(ONE_BOT)).size, 1);
   t.equal('...and a wave of four accounts is hidden under both', await seen(WAVE), [false, false, false, false]);
