@@ -2575,7 +2575,7 @@ really know what pop-ups I'm getting"*. A signer set to allow all, and the key t
 the device (`LocalSigner`, no popup at all), sign every request with no question, so **our own
 screen is the only "yes" the person sees**. The rule since then: **nothing public goes to Nostr
 under the person's key unless a screen said so before the press, or the person turned it on**. A
-save on this site never posts by itself: a type it could send has a box "Also send to Nostr",
+save on this site never posts by itself: a type it could send has a box "Also send to Nostr" ("Post to Nostr" for a clip),
 OFF until ticked, then remembered (`lib/nostr-send.ts`, `storage.nostrSend`; docs/feeds.md).
 "Nostr settings" in the account menu lists all of it, and turns most of it off (below).
 
@@ -2594,7 +2594,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ DELETE of a playlist that is on Nostr, REMOVE IT FROM NOSTR | an empty 32333 version and a kind 5, public | yes, two | the dialog names Nostr | "was not removed" with RETRY |
 | ✓ DELETE of a playlist never sent, box off, a relay silent | nothing | — | — | "could not check" with REMOVE IT FROM NOSTR |
 | PUBLISH with "Nostr only" (alpha) | the playlist, kind 32333, public | yes | the choice | nothing published |
-| A clip saved with its "Also send to Nostr" on, SEND TO NOSTR (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, public; DELETE and "Hide name" remove a copy that is out | yes | the box in the clip sheet (the switch "Clips" on "Nostr settings" is the same value), the button | docs/feeds.md, "Clips on Nostr" |
+| A clip saved with "Post to Nostr" on, SEND TO NOSTR, SEND AGAIN, POST IT (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, and one note under the episode, kind 1, both public; DELETE and "Hide name" remove what is out (an empty 35333 and a kind 5) | yes, once per event | the box in the clip sheet (the switch "Clips" on "Nostr settings" is the same value), the button | docs/feeds.md, "Clips on Nostr" |
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |

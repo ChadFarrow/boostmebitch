@@ -23,7 +23,7 @@ import type { Episode, Podcast } from '@/lib/types';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { useNostrSend } from '@/lib/use-nostr-send';
 import type { StoredClip } from '@/lib/community/clip-rules';
-import { ClipNostrLine } from './clip-nostr-line';
+import { CLIP_POST_HINT, ClipNostrLine } from './clip-nostr-line';
 import { useClipNostr } from './use-clip-nostr';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
@@ -92,11 +92,11 @@ export function ClipSheet({
   // name, no profile and no owner key to others (publicClip); the owner can switch it back on
   // My clips. A guest has no switch: leaving the name empty already shows none.
   const [hideName, setHideName] = useState(false);
-  // "Also send to Nostr" (Chad, 2026-12-20): off at first; once checked it stays checked for
-  // every next clip of this account until it is unchecked. The switch "Clips" on "Posting to
-  // Nostr" (the account menu) is the same value (`useNostrSend`, lib/nostr-send.ts).
+  // "Post to Nostr" (Chad, 2026-12-20 and 2026-12-27): off at first; once
+  // checked it stays checked for every next clip of this account until it is unchecked. The
+  // switch "Clips" on "Nostr settings" is the same value (`useNostrSend`, lib/nostr-send.ts).
   const npub = identity?.npub ?? null;
-  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clips', npub);
+  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clipposts', npub);
   const nostr = useClipNostr();
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -205,7 +205,7 @@ export function ClipSheet({
       setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip });
       announceClipsChanged();
       // The clip is saved whatever Nostr answers: the saved view says what the relays did.
-      if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id);
+      if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id, undefined, true);
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
@@ -267,7 +267,8 @@ export function ClipSheet({
           <SavedView url={saved.url} onLeave={onClose}>
             {/* A clip made a moment ago is on no relay, so nothing is read first. */}
             {CLIP_EVENTS_ON && identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName && (
-              <ClipNostrLine id={saved.id} title={saved.clip.title} state={nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none'} nostr={nostr} />
+              <ClipNostrLine id={saved.id} title={saved.clip.title} justSaved
+                state={{ clip: nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none', note: nostr.read?.notes.get(saved.id)?.length ? 'there' : 'none' }} nostr={nostr} />
             )}
           </SavedView>
         ) : (
@@ -324,13 +325,15 @@ export function ClipSheet({
                           aria-describedby="clip-to-nostr-hint"
                           data-clip-to-nostr
                         />
-                        Also send to Nostr
+                        Post to Nostr
                       </label>
                     )}
                   </div>
-                  {CLIP_EVENTS_ON && npub && (toNostr || hideName || toNostrVisitOnly) && (
+                  {/* Shown while the box is off too: it says what a yes is for. Two lines at 375 px,
+                      where the whole form must fit with no scroll (`e2e:clipnostr` 8). */}
+                  {CLIP_EVENTS_ON && npub && (
                     <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
-                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : toNostr ? 'It goes to your relays with your Nostr name. Copies can stay after a delete.' : null}
+                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : CLIP_POST_HINT}
                       {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
                     </p>
                   )}

@@ -158,13 +158,12 @@ const KEYS = {
   relays: 'bmb:relays',
   senderNamePrefix: 'bmb:sender_name', // + ':<npub>' — the boost modal's "From". Per-npub because it's an identity-linked display name, not a device setting.
   ircNickPrefix: 'bmb:irc_nick', // + ':<npub>' — the IRC chat's nick (docs/irc.md). Per-npub for the same reason as sender_name.
-  clipNostrPrefix: 'bmb:clip_nostr', // + ':<npub>' — LEGACY, read only: the clips' own "Also send to Nostr" choice before it joined `nostrSendPrefix` (type `clips`). `storage.nostrSend` reads it while the new key is absent and removes it on the first change.
   ircHoldPrefix: 'bmb:irc_hold', // + ':<channel, lower case>' — the IRC chat's held session on this device: the hold token, the last line number, the nick and the last 200 rows, so a refresh, a lock or a reopened app resumes it with the same nick (docs/irc.md "A refresh is a drop"). localStorage since 2026-11-24 (Chad reopened the app and met his own nick as "taken"). Cleared on HOLD GONE, QUIT and a leave; stale after 6 h. NOT evictable: dropping it brings back exactly that "taken" nick, so it displaces caches like a setting.
   shareNostr: 'bmb:share_nostr',
   shareNostrAs: 'bmb:share_nostr_as', // 'site' when a signed-in user prefers boost notes signed by the site key; absent = own key
   streamReceipts: 'bmb:stream_receipts', // '1' when the listener opted into publishing kind:3369 value-playback receipts for streaming settles. Absent = OFF, unlike shareNostr — see the accessor.
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
-  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clipposts`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
   nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). Removed at sign-out.
@@ -2105,16 +2104,10 @@ export const storage = {
   nostrSend: {
     get: (type: string, npub: string | null | undefined): boolean => {
       if (!npub) return false;
-      const v = safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`);
-      // Clips kept this choice under their own key first (#987): read it until the first
-      // change, so a yes saved before the move is still a yes. Read only, never written here.
-      if (v === null && type === 'clips') return safeGet(identityKey(KEYS.clipNostrPrefix, npub)) === '1';
-      return v === '1';
+      return safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`) === '1';
     },
     set: (type: string, npub: string, v: boolean): boolean => {
       const landed = safeSet(`${KEYS.nostrSendPrefix}:${type}:${npub}`, v ? '1' : '0');
-      // The new key holds the choice now; the old one goes only once it did land.
-      if (landed && type === 'clips') safeRemove(identityKey(KEYS.clipNostrPrefix, npub));
       nostrSendObservable.notify();
       return landed;
     },
@@ -2317,7 +2310,7 @@ export const storage = {
     }
     return key === `${KEYS.senderNamePrefix}:${npub}` ? 'from'
       : key === `${KEYS.nostrSendPrefix}:playlists:${npub}` ? 'sendPlaylists'
-        : key === `${KEYS.nostrSendPrefix}:clips:${npub}` ? 'sendClips' : null;
+        : key === `${KEYS.nostrSendPrefix}:clipposts:${npub}` ? 'postClips' : null;
   },
   /**
    * Whether a finished listen also publishes a kind:33369 running total.
