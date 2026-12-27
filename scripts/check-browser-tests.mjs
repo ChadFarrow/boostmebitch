@@ -153,15 +153,20 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   const missing = [...asked].filter((n) => !TEST_PORTS.includes(n));
   ok(`every port that a test can be given, it is given (${asked.size})`, asked.size > 4 && !missing.length, missing.join(', '));
 }
-ok('a red test gets a second try alone, one that is red as the known list says does not', triesAgain('queue', 'FAIL x') && Object.keys(KNOWN_RED).every((n) => !triesAgain(n, `FAIL ${[KNOWN_FIRST[n]].flat()[0]} and more`)));
-ok('...and one that is red at another check is no known one', triesAgain('splitsrow', 'FAIL the row and the payment name the same payees') && triesAgain('irc', 'over its limit of 12 minutes'));
+// The lists can be empty, so these checks bring an entry of their own, and take it out again.
+const MADE_UP = 'queue';
+const had = [KNOWN_RED[MADE_UP], KNOWN_FIRST[MADE_UP]];
+KNOWN_RED[MADE_UP] = 'a fault that is known'; KNOWN_FIRST[MADE_UP] = 'and tall (';
+ok('a red test gets a second try alone, one that is red as the known list says does not', triesAgain('heart', 'FAIL x') && Object.keys(KNOWN_RED).every((n) => !triesAgain(n, `FAIL ${[KNOWN_FIRST[n]].flat()[0]} and more`)));
+ok('...and one that is red at another check is no known one', triesAgain(MADE_UP, 'FAIL the row and the payment name the same payees') && triesAgain(MADE_UP, 'over its limit of 12 minutes'));
 {
-  const first = { id: 'irc', name: 'irc', why: 'over its limit of 12 minutes' }; const known = `FAIL ${[KNOWN_FIRST.irc].flat()[0]}438px)`;
+  const first = { id: MADE_UP, name: MADE_UP, why: 'over its limit of 12 minutes' }; const known = `FAIL ${KNOWN_FIRST[MADE_UP]}438px)`;
   const both = redLine({ ...first, alone: { why: known } });
-  ok('...its line shows the new fault and the log of it, also when the second try ends at the known check', /over its limit.*NEW.*irc\.log\.first\).*alone: FAIL/.test(both) && !both.includes('on the known list:'), both);
-  ok('...with no second try it names the one log', redLine(first).endsWith('irc.log)'), redLine(first));
+  ok('...its line shows the new fault and the log of it, also when the second try ends at the known check', /over its limit.*NEW.*queue\.log\.first\).*alone: FAIL/.test(both) && !both.includes('on the known list:'), both);
+  ok('...with no second try it names the one log', redLine(first).endsWith('queue.log)'), redLine(first));
   ok('...and a known one says why it is known', redLine({ ...first, why: known }).includes('[on the known list: '));
 }
+for (const [i, list] of [KNOWN_RED, KNOWN_FIRST].entries()) { if (had[i] === undefined) delete list[MADE_UP]; else list[MADE_UP] = had[i]; }
 ok('...the two lists have the same names', Object.keys(KNOWN_FIRST).sort().join() === Object.keys(KNOWN_RED).sort().join());
 const mac = (iso, idleMin) => atOnce({ mac: true, threads: 10, totalMb: 16_384, idleMs: idleMin === null ? null : idleMin * 60_000, now: Date.parse(iso) }).n;
 ok('the Ubuntu sandbox (3 CPUs, 9 GB): 1', atOnce({ mac: false, threads: 3, totalMb: 8800, now: 0 }).n === 1);
