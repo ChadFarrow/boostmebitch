@@ -69,6 +69,8 @@ const DB_VERSION = 1;
 const STORE = 'keys';
 const WRAP_KEY_ID = 'wrap';
 const PAYLOAD_ID = 'nsec';
+/** Only inside one transaction of `readWrapKey`, which deletes it again. */
+const TEST_KEY_ID = 'test';
 /** An open that never answers must not hold the queue (and the lock) forever. */
 const OPEN_TIMEOUT_MS = 5_000;
 /** One whole operation, the same reason. */
@@ -82,10 +84,12 @@ const SEALED_IDS: readonly SealedId[] = ['nwc-uri', 'bunker-sk', 'nc-sk'];
  * What a read found, and **the four answers are four because callers must act
  * differently on each.** `absent` is a PROOF that nothing is stored. `error`
  * is a read that failed (no IndexedDB, an open that timed out, a transaction
- * that threw): the value may well be there, so a caller must never treat it as
- * absent, or a sign-out or a dropped wallet follows from a slow disk.
- * `unreadable` is a record that is there and can never be decrypted (its wrap
- * key is gone, or the bytes do not authenticate): as final as absent.
+ * that threw, a key that a locked phone does not open): the value may well be
+ * there, so a caller must never treat it as absent, or a sign-out or a dropped
+ * wallet follows from a slow disk. `unreadable` is a record that is there and
+ * can never be decrypted (its wrap key is gone, or the bytes do not
+ * authenticate): as final as absent. `proven` below says what makes the two
+ * final answers a proof.
  */
 export type SealedRead =
   | { kind: 'value'; value: string }
@@ -186,13 +190,20 @@ function idbDeleteAndPrune(db: IDBDatabase, key: string): Promise<void> {
   });
 }
 
+/** `extractable: false` is the whole point — do not relax it for "debuggability". */
+const newWrapKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+
 /**
  * The stored wrap key, or `fresh` when there is none — decided inside ONE
  * read-write transaction. The old get-then-put spanned an await: on the first
  * load after this change three migrations and a sign-in can each find no key,
  * each mint one, and the last put orphans every ciphertext the others wrote.
+ *
+ * A `null` is a key that is there and did not open (`readWrapKey`). It is
+ * replaced only when `replaceDead` says that it was proven dead: a new key over a
+ * good one loses every sealed secret on this device.
  */
-function wrapKeyOrPut(db: IDBDatabase, fresh: CryptoKey): Promise<CryptoKey> {
+function wrapKeyOrPut(db: IDBDatabase, fresh: CryptoKey, replaceDead: boolean): Promise<CryptoKey> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, 'readwrite');
     const store = tx.objectStore(STORE);
@@ -200,7 +211,8 @@ function wrapKeyOrPut(db: IDBDatabase, fresh: CryptoKey): Promise<CryptoKey> {
     const get = store.get(WRAP_KEY_ID);
     get.onsuccess = () => {
       if (get.result) winner = get.result as CryptoKey;
-      else store.put(fresh, WRAP_KEY_ID);
+      else if (get.result === undefined || replaceDead) store.put(fresh, WRAP_KEY_ID);
+      else tx.abort();
     };
     tx.oncomplete = () => resolve(winner ?? fresh);
     tx.onerror = () => reject(tx.error ?? new Error('wrap key'));
@@ -208,16 +220,63 @@ function wrapKeyOrPut(db: IDBDatabase, fresh: CryptoKey): Promise<CryptoKey> {
   });
 }
 
-/** Load the existing wrap key, or mint one. `extractable: false` is the whole
- *  point — do not relax it for "debuggability". */
+/** Load the existing wrap key, or mint one. Throws when the key is there and does
+ *  not open now: the caller then keeps the value in memory and says so. */
 async function getOrCreateWrapKey(db: IDBDatabase): Promise<CryptoKey> {
-  const existing = await idbGet<CryptoKey>(db, WRAP_KEY_ID);
-  if (existing) return existing;
-  const fresh = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
-    'encrypt',
-    'decrypt',
-  ]);
-  return wrapKeyOrPut(db, fresh);
+  let existing = await readWrapKey(db);
+  // Two looks on a page that a person sees, as `proven` does for a read: the put
+  // below cannot be taken back, and it loses every value sealed under the old key.
+  if (existing === 'dead' && pageSeen()) {
+    await secondLook();
+    existing = await readWrapKey(db);
+  }
+  if (typeof existing === 'object') return existing;
+  if (existing === 'locked') throw new Error('The key store of this device is locked');
+  return wrapKeyOrPut(db, await newWrapKey(), existing === 'dead' && pageSeen());
+}
+
+/**
+ * The wrap key, for a read. `missing`: there is none. `dead`: it is there and will
+ * never open again. `locked`: it does not open NOW, which says nothing about it.
+ *
+ * WHY `locked` EXISTS (issue #1077, 2026-12-26). WebKit stores a CryptoKey wrapped
+ * under a master key that it keeps in the Keychain, and iOS opens a Keychain item
+ * of that kind only while the phone is unlocked. iOS also loads an installed web
+ * app in the background, on a locked phone. IndexedDB then answers `null` for the
+ * wrap key, with no error (a record that does not exist answers `undefined`).
+ * Read as "the key is gone", one such load signed the person out for good.
+ *
+ * A `null` can also be final: a phone restored from a backup can have a new master
+ * key. The two are told apart by a test: store a new key, read it back, and look
+ * at ours between two such reads. A browser that opens the new key and not ours
+ * can open keys now, so ours is dead. One transaction: nothing of it stays.
+ */
+type WrapKey = CryptoKey | 'missing' | 'dead' | 'locked';
+async function readWrapKey(db: IDBDatabase): Promise<WrapKey> {
+  const got = await idbGet<CryptoKey | null>(db, WRAP_KEY_ID);
+  if (got) return got;
+  if (got === undefined) return 'missing';
+  try {
+    const fresh = await newWrapKey();
+    return await new Promise<WrapKey>((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      store.put(fresh, TEST_KEY_ID);
+      const before = store.get(TEST_KEY_ID);
+      const ours = store.get(WRAP_KEY_ID);
+      const after = store.get(TEST_KEY_ID);
+      store.delete(TEST_KEY_ID);
+      tx.oncomplete = () => {
+        if (ours.result) resolve(ours.result as CryptoKey);
+        else if (ours.result === undefined) resolve('missing');
+        else resolve(before.result && after.result ? 'dead' : 'locked');
+      };
+      tx.onerror = () => reject(tx.error ?? new Error('key test'));
+      tx.onabort = () => reject(tx.error ?? new Error('key test'));
+    });
+  } catch {
+    return 'locked'; // the browser could not store the test key either
+  }
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -283,26 +342,25 @@ export function sealPut(id: SealedId, value: string): Promise<boolean> {
   }).catch(() => false);
 }
 
-/** Read and decrypt record `id`. See `SealedRead` for what each answer means. Never throws. */
-export function sealRead(id: SealedId): Promise<SealedRead> {
-  if (!SEALED_IDS.includes(id) || !sealedStoreAvailable()) return Promise.resolve({ kind: 'error' });
+/** One read of one record. `additionalData`: what binds it to its id (the nsec has none). */
+function readOnce(id: SealedId | typeof PAYLOAD_ID, additionalData?: Uint8Array<ArrayBuffer>): Promise<SealedRead> {
   return serial(async (): Promise<SealedRead> => {
     const db = await openDb();
-    let key: CryptoKey | undefined;
+    let key: WrapKey;
     let payload: unknown;
     try {
-      [key, payload] = await Promise.all([
-        idbGet<CryptoKey>(db, WRAP_KEY_ID),
-        idbGet<unknown>(db, id),
-      ]);
+      key = await readWrapKey(db);
+      payload = await idbGet<unknown>(db, id);
     } finally {
       db.close();
     }
     if (payload === undefined) return { kind: 'absent' };
-    if (!key || !isPayload(payload)) return { kind: 'unreadable' };
+    // A record that did not deserialize (`null`), or a key that does not open now.
+    if (payload === null || key === 'locked') return { kind: 'error' };
+    if (typeof key === 'string' || !isPayload(payload)) return { kind: 'unreadable' };
     try {
       const plain = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: payload.iv, additionalData: sealedAad(id) },
+        { name: 'AES-GCM', iv: payload.iv, ...(additionalData ? { additionalData } : {}) },
         key,
         payload.ct,
       );
@@ -311,6 +369,51 @@ export function sealRead(id: SealedId): Promise<SealedRead> {
       return { kind: 'unreadable' };
     }
   }).catch((): SealedRead => ({ kind: 'error' }));
+}
+
+/** Does a person see this page now? True where there is no document (the checks). */
+export const pageSeen = (): boolean => typeof document === 'undefined' || document.visibilityState === 'visible';
+
+/** Call `cb` each time the person comes back to this page. Returns its remover.
+ *  Three events, because iOS does not send each of them on every return. */
+export function onPageSeen(cb: () => void): () => void {
+  // Both: the scripts that load this module in Node have a `window` of their own and no `document`.
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+  const on = () => { if (pageSeen()) cb(); };
+  document.addEventListener('visibilitychange', on);
+  window.addEventListener('focus', on);
+  window.addEventListener('pageshow', on);
+  return () => {
+    document.removeEventListener('visibilitychange', on);
+    window.removeEventListener('focus', on);
+    window.removeEventListener('pageshow', on);
+  };
+}
+
+const SECOND_LOOK_MS = 500;
+const secondLook = () => new Promise<void>((r) => setTimeout(r, SECOND_LOOK_MS));
+
+/**
+ * "GONE" COUNTS ONLY WHEN IT IS PROVEN: two reads with a pause between them, both
+ * on a page that a person sees. A sign-in and a wallet connection end on this
+ * answer, so one read that finds nothing is an `error` (the caller keeps
+ * everything and reads again), and so is every such read on a hidden page: iOS
+ * loads the app there with a locked phone, and nobody would see what it decided.
+ */
+async function proven(read: () => Promise<SealedRead>): Promise<SealedRead> {
+  const final = (r: SealedRead) => r.kind === 'absent' || r.kind === 'unreadable';
+  const first = await read();
+  if (!final(first)) return first;
+  if (!pageSeen()) return { kind: 'error' };
+  await secondLook();
+  const second = await read();
+  return final(second) && !pageSeen() ? { kind: 'error' } : second;
+}
+
+/** Read and decrypt record `id`. See `SealedRead` for what each answer means. Never throws. */
+export function sealRead(id: SealedId): Promise<SealedRead> {
+  if (!SEALED_IDS.includes(id) || !sealedStoreAvailable()) return Promise.resolve({ kind: 'error' });
+  return proven(() => readOnce(id, sealedAad(id)));
 }
 
 /** Delete record `id` (and the wrap key, when nothing else is left). Resolves
@@ -359,33 +462,19 @@ export async function putKey(skHex: string): Promise<void> {
   }
 }
 
-/** Decrypt and return the hex secret key, or null when none is stored. */
+/** Decrypt the hex secret key, with the same four answers as `sealRead`. A caller
+ *  that ends a session on "no key" reads this one, never `getKey`. */
+export async function readKey(): Promise<SealedRead> {
+  if (memoryOnlyKey) return { kind: 'value', value: memoryOnlyKey };
+  // Where nothing can be sealed, a key that is not in memory was never on disk.
+  if (!sealedStoreAvailable()) return { kind: pageSeen() ? 'absent' : 'error' };
+  return proven(() => readOnce(PAYLOAD_ID));
+}
+
+/** The hex secret key, or null when there is none OR it cannot be read now. */
 export async function getKey(): Promise<string | null> {
-  if (memoryOnlyKey) return memoryOnlyKey;
-  try {
-    return await serial(async () => {
-      const db = await openDb();
-      let key: CryptoKey | undefined;
-      let payload: { iv: Uint8Array<ArrayBuffer>; ct: ArrayBuffer } | undefined;
-      try {
-        [key, payload] = await Promise.all([
-          idbGet<CryptoKey>(db, WRAP_KEY_ID),
-          idbGet<{ iv: Uint8Array<ArrayBuffer>; ct: ArrayBuffer }>(db, PAYLOAD_ID),
-        ]);
-      } finally {
-        db.close();
-      }
-      if (!key || !payload) return null;
-      const plain = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: payload.iv },
-        key,
-        payload.ct,
-      );
-      return new TextDecoder().decode(plain);
-    });
-  } catch {
-    return null;
-  }
+  const r = await readKey();
+  return r.kind === 'value' ? r.value : null;
 }
 
 /** Drop the ciphertext on sign-out, and the wrap key with it when nothing else
