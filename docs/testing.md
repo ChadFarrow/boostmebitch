@@ -599,6 +599,10 @@ again and its cached bytes played. At an even 10 times the speed it passes (`qui
   `{ rate: 10 }`. A local relay that holds a read (`createRelay({ reqDelay })`) counts on the page's
   clock with `sleep: (ms) => page.hold(ms)`.
 
+**Before a check that something did NOT happen, end the skip with `REST_MS` of real time**
+(`scripts/page-clock.mjs`; the `pause` of `e2e:newopen`): a wrong signature or request that is on its way
+needs it. Not in a loop that waits for a sign: there it only makes the limit longer.
+
 **A skip over one of the app's own limits checks both sides of it**: still waiting shortly before, ended
 after (`e2e:bunkerrestore`: 28 s and 95 s). One look after the limit passes for a timer that ends at once.
 

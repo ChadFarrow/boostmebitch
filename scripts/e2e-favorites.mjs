@@ -643,7 +643,7 @@ console.log(`
 
   // The read runs to its own ceiling before it can call itself untrustworthy.
   let raised = false;
-  for (let i = 0; i < 50 && !raised; i++) { await pause(500); raised = await noticeUp(); }
+  for (let i = 0; i < 50 && !raised; i++) { await page.skip(500); raised = await noticeUp(); }
   check('a read nothing answered raises the notice', raised, true);
   check('...because the READ failed, not because a merge was refused',
     degradedReads() > before, true);
@@ -655,7 +655,7 @@ console.log(`
   const startedAt = Date.now() + page.ahead();
   let cleared = false;
   for (let i = 0; i < 90; i++) {
-    await pause(500);
+    await page.skip(500);
     if (!(await noticeUp())) { cleared = true; break; }
   }
   const took = Math.round((Date.now() + page.ahead() - startedAt) / 100) / 10;
