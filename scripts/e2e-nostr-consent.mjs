@@ -1151,8 +1151,9 @@ const PARTS = {
   // One page, two accounts: the first one signs out while its change waits, the next one signs in.
   async settingsaccount() {
     const now = () => Math.floor(Date.now() / 1000);
-    // With a wallet connected the header has one button for it, and no menu.
-    const SIGNIN = `[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === '◆Sign in')`;
+    // The header's menu, with a wallet connected too, and its row "Sign in with Nostr".
+    const SIGNIN = `[...document.querySelectorAll('header button[aria-haspopup="menu"]')].find((b) => /Sign in/.test(b.textContent))`;
+    const SIGNIN_ROW = `document.querySelector('[role=menu] [data-menu-row="sign-in"]')`;
     const signOut = async () => {
       if (await js(`!!${DIALOG}`)) { await click(`${DIALOG}?.querySelector('[aria-label="Close"]')`); await wait(400); }
       await openPosting(); await pressSignOut(); await wait(600);
@@ -1162,7 +1163,7 @@ const PARTS = {
     };
     const signIn = async (who) => {
       user = who;
-      await waitFor(SIGNIN, 8000); await click(SIGNIN);
+      await waitFor(SIGNIN, 8000); await click(SIGNIN); await waitFor(SIGNIN_ROW, 5000); await click(SIGNIN_ROW);
       await waitFor(buttonWith('/^Browser Extension/', DIALOG), 8000); await click(buttonWith('/^Browser Extension/', DIALOG));
       return waitFor(`localStorage.getItem('bmb:npub') === ${JSON.stringify(who.npub)}`, 10000);
     };
