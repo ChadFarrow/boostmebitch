@@ -488,7 +488,7 @@ async function world(section) {
       t.ok('SYNC QUEUE sends what waited, and nothing comes back', await shows(phone, [4], 20000) && await holds(me, [4]), await phone.said());
       await phone.settings(); phone.s.calls.length = 0;
       await phone.press(`document.querySelector('[data-queue-sync-off]')`);
-      t.ok('TURN SYNC OFF is a way out that asks the signer nothing', await till(async () => (await phone.sw()) === null, 5000) && phone.s.calls.length === 0 && same(await phone.queue(), [4]), await phone.said());
+      t.ok('TURN SYNC OFF is a way out that asks the signer nothing', await till(async () => (await phone.sw()) === null, 5000) && phone.s.calls.length === 0 && same(await phone.disk(), [4]), `${await phone.said()} disk ${JSON.stringify(await phone.disk())}`);
     },
     async asks() {
       console.log('\nasks: a signer that asks its person each time');
