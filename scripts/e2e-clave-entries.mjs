@@ -36,6 +36,7 @@
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { readFileSync } from 'node:fs';
 
@@ -256,7 +257,7 @@ async function phone(name) {
   const p = b.page;
   phones.push(p);
   /** `ms` of the page's time, ten times as fast and evenly: the signer and the relays answer in real time. */
-  p.pause = (ms) => p.skip(ms, { rate: 10 });
+  p.pause = async (ms) => { await p.skip(ms, { rate: 10 }); await wait(REST_MS); };
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   await p.send('Network.enable');

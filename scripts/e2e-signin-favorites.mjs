@@ -47,6 +47,7 @@
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { WebSocket, WebSocketServer } from 'ws';
 import { baselineOfList, parseFavoritesList } from '../lib/nostr/favorites-list.ts';
@@ -73,7 +74,7 @@ const t = checker();
 /** The page's time in ms: what this script dates must be on the same clock as what the app dates. */
 const time = () => Date.now() + page.ahead();
 /** `ms` of that time, ten times as fast and evenly: the signer and the relays answer in real time. */
-const pause = (ms) => page.skip(ms, { rate: 10 });
+const pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
 const check = (l, a, b) => t.equal(l, a, b);
 const section = (s) => console.log(`\n--- ${s} ---`);
 

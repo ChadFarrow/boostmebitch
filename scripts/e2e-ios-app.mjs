@@ -59,6 +59,7 @@
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04, verifyEvent } from 'nostr-tools';
 
 const APP = process.env.BMB_APP ?? 'http://localhost:3000';
@@ -70,7 +71,7 @@ const { send } = page;
 const js = page.jsOrThrow;
 const t = checker();
 /** `ms` of the page's time, ten times as fast and evenly: the signer and the relay answer in real time. */
-const pause = (ms) => page.skip(ms, { rate: 10 });
+const pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
 
 const sk = generateSecretKey();
 const pk = getPublicKey(sk);

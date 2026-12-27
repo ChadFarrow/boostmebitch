@@ -328,8 +328,8 @@ await send('Network.enable');
  *  in the document changed for 150 ms. A read that hangs, or a page that never stops changing, holds
  *  this for 3 s at most: some sections hold a read on purpose. */
 async function settled() {
-  const end = Date.now() + 3000;
   await until(`Object.keys(document.querySelector('nav[aria-label="Main"] a') ?? {}).some((k) => k.startsWith('__reactProps'))`, 15000);
+  const end = Date.now() + 3000;
   while (Date.now() < end) {
     const quiet = await js(`new Promise((done) => {
       let timer; const o = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(end, 150, true); });

@@ -33,6 +33,7 @@
 
 import { createRelay } from './local-relay.mjs';
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://localhost:3000';
@@ -83,6 +84,8 @@ page.on(async (m) => {
     expression: `window.__bmbResolve(${JSON.stringify(rid)}, ${JSON.stringify(out ?? null)}, ${JSON.stringify(err)})`,
   });
 });
+/** `ms` of the page's time, then REST_MS of real time for what a skip does not wait for. */
+const pause = async (ms) => { await page.skip(ms); await wait(REST_MS); };
 await send('Page.addScriptToEvaluateOnNewDocument', {
   source: `
     (() => {
@@ -165,10 +168,10 @@ section('1. Signed out, the queue fills from two different shows and persists');
 // ---------------------------------------------------------------------------
 await openShow(page, HGH);
 const pressed1 = await pressQueue(2);
-await page.skip(1500);
+await pause(1500);
 await openShow(page, PC20);
 const pressed2 = await pressQueue(1);
-await page.skip(1500);
+await pause(1500);
 
 const guest = await queueOnDisk('guest');
 check('two shows queued, under the guest key, in press order',
@@ -227,7 +230,7 @@ check('a queued row offers Remove, and the round trip returns to the same length
 // ---------------------------------------------------------------------------
 section('3. It survives a reload, and the player finds it without autoplaying');
 // ---------------------------------------------------------------------------
-await send('Page.navigate', { url: `${APP}/listen` }); await page.skip(8000);
+await send('Page.navigate', { url: `${APP}/listen` }); await pause(8000);
 const afterReload = await js(`
   (() => {
     const rows = document.querySelectorAll('li');
@@ -257,12 +260,12 @@ await js(`
     return 1;
   })()
 `);
-await send('Page.navigate', { url: `${APP}/listen` }); await page.skip(12000);
+await send('Page.navigate', { url: `${APP}/listen` }); await pause(12000);
 const asA = await js(`document.querySelectorAll('li').length`);
 check("account A sees A's three", { rows: asA }, { rows: 3 });
 
 await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(npubB)}); return 1; })()`);
-await send('Page.navigate', { url: `${APP}/listen` }); await page.skip(12000);
+await send('Page.navigate', { url: `${APP}/listen` }); await pause(12000);
 const asB = await js(`
   (() => ({
     rows: document.querySelectorAll('li').length,
@@ -281,7 +284,7 @@ section('5. Signing out does not leave a guest queue that comes back');
 // disk reappears on the next load — which the sign-out comment explicitly says
 // must not happen.
 await js(`(() => { localStorage.setItem('bmb:npub', ${JSON.stringify(npubA)}); return 1; })()`);
-await send('Page.navigate', { url: APP }); await page.skip(12000);
+await send('Page.navigate', { url: APP }); await pause(12000);
 const opened = await js(`
   (() => {
     const t = [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-expanded') !== null) && /account|menu|signed/i.test(b.getAttribute('aria-label') || ''));
@@ -289,7 +292,7 @@ const opened = await js(`
     return false;
   })()
 `);
-await page.skip(1200);
+await pause(1200);
 const signedOut = await js(`
   (() => {
     const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim().toLowerCase() === 'sign out');
@@ -298,7 +301,7 @@ const signedOut = await js(`
     return 'clicked';
   })()
 `);
-await page.skip(4000);
+await pause(4000);
 // ABSENT OR EMPTY, and the distinction matters in one direction only.
 //
 // This used to assert `length === 0`, which required the key to still EXIST —
@@ -323,7 +326,7 @@ check('the guest queue is gone from DISK, not merely from memory',
   { gone: guestAfter.len === 'absent' || guestAfter.len === 0, saw: guestAfter.len },
   { gone: true, saw: guestAfter.len });
 
-await send('Page.navigate', { url: `${APP}/listen` }); await page.skip(8000);
+await send('Page.navigate', { url: `${APP}/listen` }); await pause(8000);
 const resurrect = await js(`document.querySelectorAll('li').length`);
 check('and it does not come back on the next load', { rows: resurrect }, { rows: 0 });
 
@@ -349,7 +352,7 @@ check('five tabs, Up Next last, and /listen is current',
 
 // The tab was `/queue` until 2026-10-01. A shared link, a bookmark and the
 // installed app's last route can still say so; it must land, not 404.
-await send('Page.navigate', { url: `${APP}/queue` }); await page.skip(6000);
+await send('Page.navigate', { url: `${APP}/queue` }); await pause(6000);
 const landed = await js(`({ path: location.pathname, tab: document.querySelector('[role="tab"][aria-selected="true"]')?.textContent.trim().split(' ')[0] ?? null })`);
 check('/queue redirects to /listen, open on UP NEXT', landed, { path: '/listen', tab: 'Up' });
 

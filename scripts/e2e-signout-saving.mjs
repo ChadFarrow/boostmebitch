@@ -46,6 +46,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
@@ -116,7 +117,7 @@ async function freshBrowser() {
   });
   const { page } = browser;
   ({ send, until, skipUntil } = page);
-  pause = (ms) => page.skip(ms, { rate: 10 });
+  pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
   js = page.jsOrThrow;
   await send('Page.enable');
   await send('Runtime.enable');

@@ -60,7 +60,8 @@
 //      ring that names a key, an npub, a relay or a signer's own words.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { isPlaybackLogLine } from '../lib/playback-log-line.ts';
 import {
@@ -84,7 +85,7 @@ const { page } = await launchChrome({ name: 'two-signers', clock: true, args: ['
 /** The page's time in ms: what this script dates or times must be on the same clock as the app's timers. */
 const time = () => Date.now() + page.ahead();
 /** `ms` of that time, ten times as fast and evenly: the signer and the relay answer in real time. */
-const pause = (ms) => page.skip(ms, { rate: 10 });
+const pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
 
 // The user's key, held by BOTH responders. That is the whole condition.
 const sk = generateSecretKey();

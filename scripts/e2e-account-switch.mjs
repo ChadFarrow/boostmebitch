@@ -42,6 +42,7 @@
 
 import { createRelay } from './local-relay.mjs';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
@@ -75,7 +76,7 @@ let browser = null;
 /** The page's time in ms: what this script dates must be on the same clock as what the app dates. */
 const time = () => Date.now() + (browser?.page.ahead() ?? 0);
 /** `ms` of that time, ten times as fast and evenly: the signer and the relay answer in real time. */
-const pause = (ms) => browser.page.skip(ms, { rate: 10 });
+const pause = async (ms) => { await browser.page.skip(ms, { rate: 10 }); await wait(REST_MS); };
 
 /**
  * A new Chrome for each case. Chrome delays a page's WebSockets once many have

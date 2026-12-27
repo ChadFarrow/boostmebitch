@@ -57,7 +57,8 @@
 // not mark one green without finding out which.
 
 import { createRelay } from './local-relay.mjs';
-import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp } from './cdp.mjs';
+import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
 const APP = process.env.BMB_APP ?? 'http://localhost:3000';
@@ -91,6 +92,8 @@ const relay = createRelay({
   log: null, // this script's own output is the report
   onEvent: (e) => { if (e.kind === 10333) published.push(e); },
 });
+/** `ms` of the page's time, then REST_MS of real time for what a skip does not wait for. */
+const pause = async (ms) => { await page.skip(ms); await wait(REST_MS); };
 // Port 0 and read back, never a fixed port: another run can already hold one.
 const PORT = await relay.ready;
 
@@ -190,7 +193,7 @@ async function chooseMode(label) {
   // confirmation can both be up, and clicking "the first Switch button in a
   // [role=dialog]" then means whichever the DOM happens to hold first.
   await js(`(() => { document.querySelectorAll('[role="dialog"]').forEach(d => { const c=[...d.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel'); if(c) c.click(); }); return 1; })()`);
-  await page.skip(600);
+  await pause(600);
   // The mode control is a `<SelectMenu>`, so this is two clicks: open the
   // trigger, then pick the `role="menuitemradio"`. It was a segmented row of
   // buttons under `aria-label="Where your favorites are stored"` when this
@@ -199,9 +202,9 @@ async function chooseMode(label) {
   // state it had not been put into.
   await openSettings();
   await js(`(() => { const t=document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
-  await page.skip(400);
+  await pause(400);
   await js(`(() => { const b=[...document.querySelectorAll('[role="menuitemradio"]')].find(x=>x.textContent.trim()===${JSON.stringify(label)}); if (b && !b.disabled) b.click(); return 1; })()`);
-  await page.skip(1200);
+  await pause(1200);
   const heading = await js(`(() => { const d=${SWITCH_DIALOG}; return d ? d.querySelector('h3')?.textContent.trim() : null; })()`);
   check(`the dialog is about ${label}`, heading, `Switch to ${label}?`);
   await js(`(() => { const d=${SWITCH_DIALOG}; const b=[...d.querySelectorAll('button')].find(x=>['Switch','Save'].includes(x.textContent.trim())); b.click(); return 1; })()`);
@@ -249,7 +252,7 @@ await js(`(() => { localStorage.clear();
 
 console.log(`\n  throwaway npub ${npub.slice(0, 20)}…  relay ws://127.0.0.1:${PORT}\n`);
 console.log('--- 1. PUBLIC: an empty list needs no choice, and this device publishes ---');
-await send('Page.navigate', { url: `${APP}/favorites` }); await page.skip(15000);
+await send('Page.navigate', { url: `${APP}/favorites` }); await pause(15000);
 
 // NOTHING IS ASKED HERE ANY MORE, AND THAT IS THE ASSERTION. PC20-Nostr#47:
 // an empty, untagged list is public. The relay holds no event, so there is no
@@ -272,7 +275,7 @@ check('nothing is published before the user answers', published.length, 0);
 const asks = await js(`(() => { const n = [...document.querySelectorAll('[role="status"]')].find((x) => /No favorites list was found/.test(x.textContent)); return !!n; })()`);
 check('the notice asks before creating the list', asks, true);
 await js(`(() => { const b = [...document.querySelectorAll('[role="status"] button')].find((x) => x.textContent.trim() === 'save as new list'); if (b) b.click(); return !!b; })()`);
-await page.skip(16000);
+await pause(16000);
 
 let last = published[published.length - 1];
 check('a kind:10333 reached the relay', !!last, true);
@@ -303,7 +306,7 @@ const before = published.length;
 check('the control shows Public as chosen before the switch',
   await modeControlSays(), 'Favorites are: Public');
 await chooseMode('Private');
-await page.skip(22000);
+await pause(22000);
 const dlgErr = await js(`(() => { const d=${SWITCH_DIALOG}; return d ? (d.querySelector('[role="alert"]')?.textContent ?? 'still open, no error shown') : null; })()`);
 check('the dialog closed (null) rather than reporting a problem', dlgErr, null);
 
@@ -347,7 +350,7 @@ check('with a private half, the control is on screen', (await privateTool()).pre
 check('...but in Private mode the page line about it stays hidden',
   await js(`!!document.querySelector('[data-fav-private-half]')`), false);
 await pressPrivateTool();
-await page.skip(9000);
+await pause(9000);
 const toolPanel = (await privateTool()).panel;
 check('it reports the halves', /Private: \d+ favorite/.test(toolPanel), true);
 // In Private mode the merge would put everything back INTO the encrypted half,
@@ -391,8 +394,8 @@ check('...and the list did not vanish with it', reach.rows >= 2, true);
 
 console.log('\n--- 3. IDEMPOTENCE: reload twice, created_at must not move ---');
 const at = last.created_at, count = published.length;
-await send('Page.navigate', { url: `${APP}/favorites` }); await page.skip(14000);
-await send('Page.navigate', { url: `${APP}/favorites` }); await page.skip(14000);
+await send('Page.navigate', { url: `${APP}/favorites` }); await pause(14000);
+await send('Page.navigate', { url: `${APP}/favorites` }); await pause(14000);
 check('no republish on reload', published.length, count);
 check('created_at is unchanged', published[published.length - 1].created_at, at);
 
@@ -464,7 +467,7 @@ await js(`(() => {
   }
   return true;
 })()`);
-await send('Page.navigate', { url: `${APP}/favorites` }); await page.skip(14000);
+await send('Page.navigate', { url: `${APP}/favorites` }); await pause(14000);
 const adopted = await js(`JSON.stringify({
   rows: document.querySelectorAll('main li').length,
   rowText: [...document.querySelectorAll('main li')].map(li => li.innerText.slice(0, 60)),
@@ -578,7 +581,7 @@ await js(`(() => {
   return true;
 })()`);
 const beforePlacement = published.length;
-await send('Page.navigate', { url: `${APP}/favorites` }); await page.skip(14000);
+await send('Page.navigate', { url: `${APP}/favorites` }); await pause(14000);
 const placement = JSON.parse(await js(`JSON.stringify({
   rows: document.querySelectorAll('main li').length,
   rowText: [...document.querySelectorAll('main li')].map((li) => li.innerText.slice(0, 60)),
@@ -640,7 +643,7 @@ console.log(`
 
   // The read runs to its own ceiling before it can call itself untrustworthy.
   let raised = false;
-  for (let i = 0; i < 50 && !raised; i++) { await page.skip(500); raised = await noticeUp(); }
+  for (let i = 0; i < 50 && !raised; i++) { await pause(500); raised = await noticeUp(); }
   check('a read nothing answered raises the notice', raised, true);
   check('...because the READ failed, not because a merge was refused',
     degradedReads() > before, true);
@@ -652,7 +655,7 @@ console.log(`
   const startedAt = Date.now() + page.ahead();
   let cleared = false;
   for (let i = 0; i < 90; i++) {
-    await page.skip(500);
+    await pause(500);
     if (!(await noticeUp())) { cleared = true; break; }
   }
   const took = Math.round((Date.now() + page.ahead() - startedAt) / 100) / 10;

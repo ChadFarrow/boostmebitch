@@ -14,6 +14,7 @@
 
 import { createRelay } from './local-relay.mjs';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
@@ -101,7 +102,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `${SEEN_WHATS_NEW}
   })();` });
 
 /** `ms` of the page's time, ten times as fast and evenly: the signer and the relays answer in real time. */
-const pause = (ms) => page.skip(ms, { rate: 10 });
+const pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
 /** Until `fn` is true, for `ms` of the page's time at most. */
 const until2 = async (fn, ms = 15000, step = 250) => (await page.skipUntil(fn, ms, { step, rate: 10 })) !== null;
 const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`;
