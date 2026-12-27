@@ -72,6 +72,10 @@ let backAtSign = null; // the extension is on this account again when a signatur
 let encryptedBy = []; // the key behind every encrypt the app asked for
 let send; let until; let js;
 let browser = null;
+/** The page's time in ms: what this script dates must be on the same clock as what the app dates. */
+const time = () => Date.now() + (browser?.page.ahead() ?? 0);
+/** `ms` of that time, ten times as fast and evenly: the signer and the relay answer in real time. */
+const pause = (ms) => browser.page.skip(ms, { rate: 10 });
 
 /**
  * A new Chrome for each case. Chrome delays a page's WebSockets once many have
@@ -82,6 +86,7 @@ async function freshBrowser() {
   await browser?.close();
   browser = await launchChrome({
     name: 'account-switch',
+    clock: true,
     args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
   });
   const { page } = browser;
@@ -215,7 +220,7 @@ const npubOf = (pk) => nip19.npubEncode(pk);
 async function loadAs(who, cache, storageJs = '') {
   active = who;
   await freshBrowser();
-  await send('Page.navigate', { url: `${APP}/manifest.json` }); // this origin, with no app running on it
+  await send('Page.navigate', { url: `${APP}/robots.txt` }); // this origin, with no app running on it
   await until('document.readyState === "complete"');
   await js(`(() => { localStorage.clear(); sessionStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
@@ -257,9 +262,9 @@ if (runs('1')) {
   t.ok('A\'s decrypt is still waiting', held.length > 0);
   holdDecrypt = false;
   for (const answer of held.splice(0)) await answer();
-  await wait(1000);
+  await pause(1000);
   t.equal('the screen still shows B\'s mutes alone', await mutedOnScreen(), [npubOf(Z)]);
-  await wait(4000); // past the 1.5 s publish delay
+  await pause(4000); // past the 1.5 s publish delay
   t.equal('nothing was signed with B\'s key', signedBy.filter((s) => s.kind === 10000 && s.pk === B.pk).length, 0);
   t.equal('...or encrypted with it', encryptedBy.filter((k) => k === B.pk).length, 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
@@ -287,7 +292,7 @@ if (runs('1b')) {
   t.ok('B\'s own mute list is on screen', await until2(async () => JSON.stringify(await mutedOnScreen()) === JSON.stringify([npubOf(Z)]), 9000));
   holdDecrypt = false;
   for (const answer of held.splice(0)) await answer('refused');
-  await wait(1500);
+  await pause(1500);
   t.equal('B is not told that a private mute list did not open', await muteMessage(), null);
   t.equal('B\'s mutes are still on screen', await mutedOnScreen(), [npubOf(Z)]);
   // The control: A, alone, does get that line.
@@ -309,7 +314,7 @@ const W = hex('5');
  */
 async function muteThenSwitch(A, B, signOutSteps, signature) {
   t.ok('A\'s three mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 3, 25000), JSON.stringify(await mutedOnScreen()));
-  await wait(1500);
+  await pause(1500);
   // The control: with no switch, the unmute is published under A's key.
   await press([unmute(W)]);
   t.ok('an ordinary unmute is published under A\'s key', await until2(async () => JSON.stringify(pTags(onRelay(A))) === JSON.stringify([X, KEEP]), 15000), JSON.stringify(pTags(onRelay(A))));
@@ -322,7 +327,7 @@ async function muteThenSwitch(A, B, signOutSteps, signature) {
   const second = await press(SIGN_IN);
   t.ok('the switch was faster than the publish delay', typeof first === 'number' && typeof second === 'number' && first + second < 1400, `${first} + ${second} ms`);
   t.ok('the app is signed in as B', await until2(async () => (await signedInAs()) === B.npub));
-  await wait(5000);
+  await pause(5000);
   t.equal('no mute list was signed, with either key', signature.count(), 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
   t.equal('A\'s unmute stays saved on this device', (await savedHere(A))[0], [KEEP]);
@@ -367,7 +372,7 @@ async function remoteSigner(who) {
       reply.result = JSON.stringify(finalizeEvent(tpl, keys.sk));
     } else reply.error = `unsupported: ${req.method}`;
     ws.send(JSON.stringify(['EVENT', finalizeEvent({
-      kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', clientPk]], content: nip44.v2.encrypt(JSON.stringify(reply), rpc),
+      kind: 24133, created_at: Math.floor(time() / 1000), tags: [['p', clientPk]], content: nip44.v2.encrypt(JSON.stringify(reply), rpc),
     }, bunkerSk)]));
   });
   const hexOf = (u8) => Buffer.from(u8).toString('hex');
@@ -392,12 +397,12 @@ if (runs('1c')) {
   const otherPort = await other.ready;
   await loadAs(A, oldCopy, `localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${otherPort}`]))});`);
   t.ok('A\'s old copy is on screen', await until2(async () => (await mutedOnScreen()).length === 1, 20000));
-  await wait(6000);
+  await pause(6000);
   t.equal('nobody was asked to sign it, and nothing was sent', [lists().length, sent.length], [0, 0]);
   await js(`localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))})`);
   t.ok('A signs out and in again, and the relay answers', await switchTo(A));
   t.ok('A\'s newer list is on screen', await until2(async () => (await mutedOnScreen()).length === 2, 20000), JSON.stringify(await mutedOnScreen()));
-  await wait(4000);
+  await pause(4000);
   t.equal('...and it is still the newest one on the relay', pTags(onRelay(A)), [X, Y]);
   other.close?.();
 }
@@ -426,13 +431,13 @@ if (runs('2c')) {
   await freshBrowser();
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.Capacitor = { getPlatform: () => 'ios', isNativePlatform: () => true };` });
   active = A;
-  await send('Page.navigate', { url: `${APP}/manifest.json` }); // this origin, with no app running on it
+  await send('Page.navigate', { url: `${APP}/robots.txt` }); // this origin, with no app running on it
   await until('document.readyState === "complete"');
   await js(`(() => { localStorage.clear(); sessionStorage.clear(); localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))}); return 1; })()`);
   await send('Page.navigate', { url: `${APP}/` });
   await until(`!!${signInMenu.slice(6)}`, 45000);
   const row = `() => [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Paste your nsec'))`;
-  await wait(2500); // a press before React is ready goes nowhere
+  await until(`Object.keys(${signInMenu.slice(6)}).some((k) => k.startsWith('__reactProps'))`, 15000); // a press before React is ready goes nowhere
   await press([signInMenu, nostrRow, row]);
   await until(`!!document.querySelector('input[aria-label="nsec"]')`, 8000);
   await js(`(() => { const el = document.querySelector('input[aria-label="nsec"]');
@@ -457,9 +462,9 @@ if (runs('2d')) {
   // B's copy is on this device, so B's mutes are there at once.
   await loadAs(A, null, `localStorage.setItem('bmb:muted:${B.npub}', ${JSON.stringify(JSON.stringify(muteCache({ publicPubkeys: [Z, W], updatedAt: T0 })))});`);
   t.ok('A\'s two mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 2, 25000));
-  await wait(1500);
-  while (Date.now() % 1000 > 100) await wait(20);
-  seed(A, [['p', X], ['p', KEEP]], '', Math.floor(Date.now() / 1000)); // what A last published
+  await pause(1500);
+  while (time() % 1000 > 100) await wait(20);
+  seed(A, [['p', X], ['p', KEEP]], '', Math.floor(time() / 1000)); // what A last published
   const first = await press([unmute(X), signOutBtn, anyway]);
   active = B;
   const listBtn = `() => ${MENU}?.querySelector('[data-muted-list]') ? document.createElement('i') : ${MENU}?.querySelector('[data-menu-row="muted"]')`;
@@ -479,14 +484,14 @@ if (runs('2e')) {
   seed(B, [['p', Z]], '', T0);
   await loadAs(A, null);
   t.ok('A\'s three mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 3, 25000));
-  await wait(1500);
+  await pause(1500);
   holdEncrypt = true;
   await press([unmute(X)]);
   t.ok('the publish waits for the encrypt', await until2(async () => held.length > 0, 10000));
   t.ok('the app switched to B', await switchTo(B));
   holdEncrypt = false;
   for (const answer of held.splice(0)) await answer();
-  await wait(3000);
+  await pause(3000);
   t.equal('no mute list was signed, with either key', lists().length, 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
   t.ok('A signs in again', await switchTo(A));
@@ -503,11 +508,11 @@ if (runs('3')) {
   seed(B, [['p', Z]], '', T0);
   await loadAs(A, null);
   t.ok('A\'s mute is on screen', await until2(async () => (await mutedOnScreen()).length === 1, 20000));
-  await wait(1500);
+  await pause(1500);
   active = B; // no sign-out in the app
   await press([`() => ${MENU}.querySelector('li button')`]);
   t.ok('the signer was asked', await until2(async () => signedBy.some((s) => s.kind === 10000), 15000));
-  await wait(3000);
+  await pause(3000);
   t.equal('nothing was published with B\'s key', published.filter((e) => e.pubkey === B.pk).length, 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
   t.equal('A\'s unmute stays saved on this device', (await savedHere(A))[0], []);
@@ -521,12 +526,12 @@ if (runs('3e')) {
   seed(A, [['p', X]], toSelf(A, JSON.stringify([['p', Y]])), T0);
   await loadAs(A, null);
   t.ok('A\'s two mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 2, 20000), JSON.stringify(await mutedOnScreen()));
-  await wait(1500);
+  await pause(1500);
   active = B;
   backAtSign = A;
   await press([unmute(X)]);
   t.ok('B was asked to encrypt', await until2(async () => encryptedBy.includes(B.pk), 15000));
-  await wait(3000);
+  await pause(3000);
   t.equal('A can still open the private half of the list on the relay', opens(A, onRelay(A)), [['p', Y]]);
   t.equal('nobody was asked to sign a list', lists().length, 0);
   t.equal('A\'s unmute stays saved on this device', (await savedHere(A))[0], []);
@@ -544,7 +549,7 @@ if (runs('3f')) {
   const button = (text) => `() => { const b = [...document.querySelectorAll('[role="dialog"] button')].find((x) => x.textContent.trim() === '${text}'); return b && !b.disabled ? b : null; }`;
   // The relay's old backup is opted out of on this device, so the page restores no wallet.
   await loadAs(A, null, `localStorage.setItem('bmb:spark:opted_out:${A.npub}', '1');`);
-  await wait(1500);
+  await pause(1500);
   await press([`() => document.querySelector('button[aria-label="Connect Lightning wallet"]')`, `() => [...document.querySelectorAll('[role="dialog"] button.card')].find((b) => /Spark/.test(b.textContent))`, button('Create new'), button('Overwrite backup')], 30000);
   t.ok('a new seed is on screen', await until(`!!document.querySelector('[role="dialog"] input[type="checkbox"]')`, 20000), await js(`document.querySelector('[role="dialog"]')?.innerText ?? 'no dialog'`));
   active = B;
@@ -552,7 +557,7 @@ if (runs('3f')) {
   encryptedBy = [];
   await press([`() => document.querySelector('[role="dialog"] input[type="checkbox"]')`, button('Back up to Nostr')]);
   t.ok('B was asked to encrypt the seed', await until2(async () => encryptedBy.includes(B.pk), 15000));
-  await wait(3000);
+  await pause(3000);
   t.equal('A can still open the backup on the relay: the old wallet\'s', opened(), 'the seed of the old wallet');
   const said = await js(`document.querySelector('[role="dialog"]')?.innerText ?? ''`);
   t.ok('the window stays open on the new seed and says why', /another account/i.test(said) && /Back up to Nostr/i.test(said), said.slice(0, 400));
@@ -569,11 +574,11 @@ if (runs('3b')) {
   const bunker = await remoteSigner(A);
   await loadAs(A, null, bunker.storageJs);
   t.ok('A\'s mute is on screen', await until2(async () => (await mutedOnScreen()).length === 1, 25000));
-  await wait(1500);
+  await pause(1500);
   bunker.keys.sk = B.sk;
   await press([`() => ${MENU}.querySelector('li button')`]);
   t.ok('the signer was asked', await until2(async () => lists().length > 0, 15000));
-  await wait(3000);
+  await pause(3000);
   t.equal('nothing was published with B\'s key', published.filter((e) => e.pubkey === B.pk).length, 0);
   t.equal('B\'s list on the relay is B\'s own', pTags(onRelay(B)), [Z]);
   t.equal('A\'s unmute stays saved on this device', (await savedHere(A))[0], []);
@@ -600,13 +605,13 @@ if (runs('3c')) {
       el.dispatchEvent(new Event('input', { bubbles: true })); return el.value; })()`);
   };
   await loadAs(A, null);
-  await wait(1500);
+  await pause(1500);
   await press([openMenu, `() => [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'edit profile')`]);
   t.equal('the editor holds the new name', await typeName('from the app'), 'from the app');
   active = B; // no sign-out in the app
   await press([publish]);
   t.ok('the signer was asked', await until2(async () => signedBy.some((s) => s.kind === 0 && s.pk === B.pk), 15000));
-  await wait(3000);
+  await pause(3000);
   t.equal('B\'s profile on the relay is B\'s own', names(B), 'account b');
   t.ok('the editor stays open and says why', /signer|account/i.test(await js(`${DIALOG}?.innerText ?? ''`)), await js(`${DIALOG}?.innerText ?? 'closed'`));
   active = A;
@@ -649,7 +654,7 @@ if (runs('3d')) {
   t.ok('B unfollows again', await until2(async () => byB() === 2 && follows(B).length === 1, 15000), JSON.stringify(follows(B)));
   for (const answer of held.splice(0)) await answer();
   t.ok('A\'s follow is published under A\'s key', await until2(async () => follows(A).length === 2, 15000), JSON.stringify(follows(A)));
-  await wait(1500);
+  await pause(1500);
   t.equal('the button shows B\'s own list', await js(`${BTN}?.textContent.trim()`), '+ Follow');
   t.equal('...and so does the relay', follows(B), [Z]);
 }
@@ -664,7 +669,7 @@ if (runs('4')) {
   const onList = async () => { await press([openMenu, `() => { const b = ${MENU}?.querySelector('[data-menu-screen="posting"]') && ${MENU}.querySelector('[data-menu-back]'); if (b) { b.click(); return null; } return document.createElement('i'); }`]); return mutedOnScreen(); };
   await loadAs(A, null);
   t.ok('A\'s three mutes are on screen', await until2(async () => (await onList()).length === 3, 25000));
-  await wait(1500);
+  await pause(1500);
   t.equal('it is on for A at first', await isOn(), 'true');
   await press([`() => ${SWITCH}`]);
   t.equal('...and goes off', await isOn(), 'false');
@@ -675,14 +680,14 @@ if (runs('4')) {
   t.equal('it is on for B', await isOn(), 'true');
   t.ok('B\'s own mutes are on screen', await until2(async () => JSON.stringify(await onList()) === JSON.stringify([npubOf(Z)]), 20000));
   t.ok('A signs in again', await switchTo(A));
-  await wait(5000);
+  await pause(5000);
   t.equal('still off for A, with the unmute kept', [await isOn(), (await onList()).length], ['false', 2]);
   t.equal('no mute list was signed, with either key', lists().length, 0);
   t.equal('...and both lists on the relay are as they were', [pTags(onRelay(A)), pTags(onRelay(B))], [[X, KEEP, W], [Z]]);
   await isOn();
   await press([`() => ${SWITCH}`]);
   t.ok('on again: A\'s unmute is published under A\'s key', await until2(async () => JSON.stringify(pTags(onRelay(A))) === JSON.stringify([KEEP, W]), 20000), JSON.stringify(pTags(onRelay(A))));
-  await wait(2500);
+  await pause(2500);
   t.equal('...with one signature, A\'s', lists().map((s) => s.pk), [A.pk]);
 }
 

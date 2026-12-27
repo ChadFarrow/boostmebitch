@@ -32,7 +32,7 @@
 // loads /listen with an empty queue, so it needs no Podcast Index.
 
 import { createRelay } from './local-relay.mjs';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { checker, exit, launchChrome, requireApp } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
@@ -66,7 +66,7 @@ relayWs.addEventListener('message', (m) => {
   if (msg[0] !== 'EVENT' || msg[1] !== 'bunker') return;
   let req;
   try { req = JSON.parse(nip44.v2.decrypt(msg[2].content, rpcKey)); } catch { return; }
-  seen.push({ method: req.method, at: Date.now() });
+  seen.push({ method: req.method, at: time() });
   if (mode === 'deaf') return;
   if (mode === 'deaf-until-connect') {
     if (req.method !== 'connect') return;
@@ -79,7 +79,7 @@ relayWs.addEventListener('message', (m) => {
     : { id: req.id, error: `unsupported: ${req.method}` };
   relayWs.send(JSON.stringify(['EVENT', finalizeEvent({
     kind: 24133,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: Math.floor(time() / 1000),
     tags: [['p', clientPk]],
     content: nip44.v2.encrypt(JSON.stringify(reply), rpcKey),
   }, bunkerSk)]));
@@ -89,9 +89,15 @@ const methodsSince = (at) => seen.filter((s) => s.at >= at).map((s) => s.method)
 // ---- the browser -------------------------------------------------------------
 const { page } = await launchChrome({
   name: 'bunker-revive',
+  clock: true,
   args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
 });
 const { send, js, until } = page;
+/** The page's time in ms: what this script dates or times must be on the same clock as the app's timers. */
+const time = () => Date.now() + page.ahead();
+/** `ms` of that time, ten times as fast and evenly: the signer and the relay answer in real time. */
+const pause = (ms) => page.skip(ms, { rate: 10 });
+const PACE = { rate: 10 };
 const exceptions = [];
 page.on((m) => {
   if (m.method === 'Runtime.exceptionThrown') {
@@ -119,7 +125,7 @@ const wake = () => js(`(() => { window.dispatchEvent(new Event('focus')); return
 
 async function openSession() {
   mode = 'answer';
-  await send('Page.navigate', { url: `${APP}/privacy` });
+  await send('Page.navigate', { url: `${APP}/robots.txt` });
   await until('document.readyState === "complete"');
   await js(`(() => { localStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([RELAY]))});
@@ -135,17 +141,12 @@ async function openSession() {
   const ok = await until(`!!window.nostr && typeof window.nostr.signEvent === 'function'`, 20000);
   // Past the revive's 30 s throttle from the page-load restore's own stamp is
   // not needed: the load does not stamp it. One quiet second for the restore.
-  await wait(1000);
+  await pause(1000);
   return ok;
 }
-/** Sample the dot every 250 ms for `ms`; return when it was first seen up, or null. */
+/** Sample the dot every 250 ms of the page's time for `ms`; return when it was first seen up, or null. */
 async function watchDot(ms) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (await dotUp()) return Date.now();
-    await wait(250);
-  }
-  return null;
+  return (await page.skipUntil(dotUp, ms, PACE)) === null ? null : time();
 }
 
 // ---------------------------------------------------------------------------
@@ -154,14 +155,11 @@ section('1. A request made while the revive is probing: no dot over a rebuilt li
   t.ok('signed in over the bunker', await openSession());
   t.equal('no dot to start with', await dotUp(), false);
   mode = 'deaf-until-connect';
-  const t0 = Date.now();
+  const t0 = time();
   await wake(); // the revive pings, and nothing answers for 10 s
-  await wait(1500);
+  await pause(1500);
   await startSign('during-probe'); // rides the transport the revive is about to close
-  const rebuilt = await (async () => {
-    for (let i = 0; i < 100; i += 1) { if (methodsSince(t0).includes('connect')) return true; await wait(250); }
-    return false;
-  })();
+  const rebuilt = (await page.skipUntil(() => methodsSince(t0).includes('connect'), 25000, PACE)) !== null;
   t.ok('the revive found the link dead and rebuilt it', rebuilt, methodsSince(t0).join(' '));
   // Past the stranded request's 30 s bound and its ping, with room to spare.
   const dotAt = await watchDot(45000);
@@ -176,19 +174,19 @@ section('2. The dot goes up while the session is busy: the app still reconnects 
 {
   t.ok('signed in over the bunker', await openSession());
   mode = 'deaf';
-  const t0 = Date.now();
+  const t0 = time();
   await startSign('first');           // times out at 30 s, its ping at 40 s: the dot
-  await wait(5000);
+  await pause(5000);
   await startSign('second');          // still in flight when the ladder's first rung lands
   const dotAt = await watchDot(50000);
   t.ok('the dot went up — nothing answered', dotAt !== null, 'no dot');
   // The signer is reachable again by the time a rung can run.
   mode = 'deaf-until-connect';
   // No focus, no press: only the ladder may bring it back.
-  const cleared = await until(`![...document.querySelectorAll('button[aria-haspopup="menu"]')]
-    .some((b) => /signer disconnected/i.test(b.getAttribute('aria-label') || ''))`, 60000, 500);
+  const cleared = (await page.skipUntil(`![...document.querySelectorAll('button[aria-haspopup="menu"]')]
+    .some((b) => /signer disconnected/i.test(b.getAttribute('aria-label') || ''))`, 60000, { step: 500, rate: 10 })) !== null;
   t.ok('the dot clears by itself, with no tap and no press', cleared,
-    `after ${Math.round((Date.now() - t0) / 1000)} s; requests: ${methodsSince(t0).join(' ')}`);
+    `after ${Math.round((time() - t0) / 1000)} s; requests: ${methodsSince(t0).join(' ')}`);
   t.ok('...because the app rebuilt the link', methodsSince(t0).includes('connect'), methodsSince(t0).join(' '));
   await startSign('after');
   t.ok('and the rebuilt link signs', await until(`(window.__r || {}).after === 'ok'`, 10000), await result('after'));
@@ -198,7 +196,7 @@ section('2. The dot goes up while the session is busy: the app still reconnects 
 section('3. Must still work: a healthy link raises no dot and signs');
 {
   t.ok('signed in over the bunker', await openSession());
-  const t0 = Date.now();
+  const t0 = time();
   await startSign('healthy');
   t.ok('it signs', await until(`(window.__r || {}).healthy === 'ok'`, 10000), await result('healthy'));
   await wake();

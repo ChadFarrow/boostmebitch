@@ -33,6 +33,7 @@ const makeRelay = async () => {
     reqDelay: (filters) => { if (!filters.some((f) => f.kinds?.includes(10000))) return 0; r.reads += 1; return r.delay; },
     refuse: (e) => (r.refuse && e.kind === 10000 ? 'blocked: not today' : null),
     onEvent: (e) => { if (e.kind === 10000) r.published.push(e); },
+    sleep: (ms) => page.hold(ms), // a slow relay is slow on the page's clock
   });
   r.url = `ws://127.0.0.1:${await r.relay.ready}`;
   return r;
@@ -67,7 +68,7 @@ const sorted = (...a) => a.sort();
 const published = () => [...one.published, ...two.published];
 
 // ---- the page ------------------------------------------------------------------------------
-const { page } = await launchChrome({ name: 'mutesafe', args: ['--disable-gpu'] });
+const { page } = await launchChrome({ name: 'mutesafe', clock: true, args: ['--disable-gpu'] });
 const { send, until } = page;
 const js = page.jsOrThrow;
 await send('Page.enable'); await send('Runtime.enable');
@@ -99,7 +100,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `${SEEN_WHATS_NEW}
       nip44: { encrypt: (p, x) => call('encrypt', p, x), decrypt: (p, x) => call('decrypt', p, x) } };
   })();` });
 
-const until2 = async (fn, ms = 15000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(150)) if (await fn()) return true; return false; };
+/** `ms` of the page's time, ten times as fast and evenly: the signer and the relays answer in real time. */
+const pause = (ms) => page.skip(ms, { rate: 10 });
+/** Until `fn` is true, for `ms` of the page's time at most. */
+const until2 = async (fn, ms = 15000, step = 250) => (await page.skipUntil(fn, ms, { step, rate: 10 })) !== null;
 const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 
 /**
@@ -107,7 +111,7 @@ const TRIGGER = `document.querySelector('button[aria-haspopup="menu"][aria-label
  * origin with no app on it, so no earlier session of the app can publish into this one.
  */
 async function open(relays, { copy = null, at = T0, extra = '' } = {}) {
-  await send('Page.navigate', { url: `${APP}/manifest.json` });
+  await send('Page.navigate', { url: `${APP}/robots.txt` });
   await until('document.readyState === "complete"');
   for (const r of [one, two]) r.published.length = 0;
   signs = 0;
@@ -133,10 +137,10 @@ async function block() {
 /** What the account menu says about the block list, or null. Leaves the menu as it found it. */
 async function said() {
   await js(`${TRIGGER}.click()`);
-  await wait(250);
+  await wait(60);
   const text = await js(`(() => { const m = document.querySelector('[role="menu"]'); const n = m && [...m.querySelectorAll('[role="status"]')].filter((e) => /mute|block/i.test(e.textContent)); return n?.length ? n.map((e) => e.textContent.replace(/\\s+/g, ' ')).join(' | ') : null; })()`);
   await js(`${TRIGGER}.click()`);
-  await wait(100);
+  await wait(40);
   return text;
 }
 /** SHOTS_DIR=<dir>: the open menu with its line, at both widths. */
@@ -173,7 +177,7 @@ if (part('a', 'no relay answers at the load: an old copy is never sent')) {
   one.delay = Infinity;
   await open([one.url], { copy: [MINE], at: T0 });
   await until2(() => one.reads > 0);
-  await wait(7000); // the read gives up at 4 s, the old code published 1.5 s later
+  await pause(7000); // the read gives up at 4 s, the old code published 1.5 s later
   t.equal('nothing was published', published().length, 0);
   t.equal('...and no signature was asked for', signs, 0);
   t.ok('the account menu says that the list could not be loaded', /couldn’t be loaded/.test(await said() ?? ''), await said());
@@ -195,7 +199,7 @@ if (part('b', 'MUTE before the list has loaded keeps what another app added')) {
   t.equal('everybody is in the list', names(newest(one)), sorted(MINE, OTHER_APP, SECRET, FRESH));
   t.ok('the new one is in the private half', !JSON.stringify(newest(one).tags).includes(FRESH));
   one.delay = 0;
-  await wait(2500);
+  await pause(2500);
   t.equal('one publish', published().length, 1);
 }
 
@@ -204,7 +208,7 @@ if (part('c', 'another app changed the list after this page loaded it')) {
   put(one, list(T0, [MINE]));
   await open([one.url]);
   await until2(() => one.reads > 0);
-  await wait(2500);
+  await pause(2500);
   one.relay.events.clear();
   put(one, list(T0 + 500, [MINE, OTHER_APP], [SECRET]));
   t.ok('blocked', await block());
@@ -229,7 +233,7 @@ if (part('e', 'a first device, and the one relay with the list is down')) {
   await open([one.url, DEAD]);
   t.ok('blocked', await block());
   t.ok('hidden here', await until(`!!document.querySelector('[data-blocked-notice]')`, 3000));
-  t.ok('after its tries the menu says that it is not saved', await until2(async () => /not saved/i.test(await said() ?? ''), 40000), await said());
+  t.ok('after its tries the menu says that it is not saved', await until2(async () => /not saved/i.test(await said() ?? ''), 40000, 1000), await said());
   t.equal('nothing was published over a list nobody could read', published().length, 0);
   await shot('menu-block-not-saved');
   // The relay is back, with the list.
@@ -250,7 +254,7 @@ if (part('f', 'the signer says no, then yes; and a relay that refuses')) {
   t.ok('the menu says that it is not saved', await until2(async () => /not saved/i.test(await said() ?? ''), 12000), await said());
   t.ok('...and the closed menu has the dot', await dot());
   const asked = signs;
-  await wait(4000);
+  await pause(4000);
   t.equal('the signer is not asked again by itself', signs, asked);
   deny = false;
   await js(`${TRIGGER}.click()`);
@@ -279,7 +283,7 @@ if (part('g', 'an UNMUTE before the list has loaded')) {
   t.ok('it went out', await until2(() => published().length > 0));
   t.equal('only that person left the list', names(newest(one)), sorted(MINE, OTHER_APP));
   one.delay = 0;
-  await wait(1500);
+  await pause(1500);
   t.ok('and they stay unblocked here', !(await js(`!!document.querySelector('[data-blocked-notice]')`)));
 }
 
@@ -317,16 +321,16 @@ if (part('i', 'coming back to the page does not ask a signer twice')) {
   put(one, list(T0, [MINE]));
   await open([one.url]);
   await until2(() => one.reads > 0);
-  await wait(1500);
+  await pause(1500);
   one.delay = Infinity;
   t.ok('blocked', await block());
-  t.ok('no relay answered its tries', await until2(async () => /not saved/i.test(await said() ?? ''), 45000), await said());
+  t.ok('no relay answered its tries', await until2(async () => /not saved/i.test(await said() ?? ''), 45000, 1000), await said());
   one.delay = 0;
   held = [];
   await pressLine();
   t.ok('RETRY asks for the signature', await until2(() => signs === 1, 8000));
   await js(`window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange'))`);
-  await wait(4000);
+  await pause(4000);
   t.equal('a return to the page asks for no second one', signs, 1);
   const go = held; held = null; go.forEach((f) => f());
   t.ok('the signature that was given is used', await until2(() => published().length === 1, 6000));
@@ -340,11 +344,11 @@ if (part('j', 'the relay with the newer list cannot be reached at first')) {
   const port = await new Promise((done) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => done(p)); }); });
   await open([one.url, `ws://127.0.0.1:${port}`, DEAD]);
   await until2(() => one.reads > 0);
-  await wait(1500);
+  await pause(1500);
   const before = one.reads;
   t.ok('blocked', await block());
   await until2(() => one.reads > before);
-  await wait(500);
+  await pause(500);
   const late = createRelay({ port, log: null, onEvent: (e) => { if (e.kind === 10000) two.published.push(e); } });
   await late.ready;
   const theirs = list(T0 + 500, [MINE, OTHER_APP]);
@@ -362,7 +366,7 @@ if (part('k', 'a private word kept here survives a relay that refuses')) {
   await open([one.url], { extra: `localStorage.setItem('bmb:muted:${me.npub}', ${JSON.stringify(JSON.stringify(kept))});
     localStorage.setItem('bmb:mutes_edits:${me.npub}', ${JSON.stringify(JSON.stringify({ at: T0, add: [FRESH], remove: [] }))}); localStorage.setItem('bmb:mutes_kept_here:${me.npub}', '1');` });
   t.ok('the save that the relay refuses is tried', await until2(() => signs === 1, 20000));
-  await wait(1500);
+  await pause(1500);
   one.refuse = false;
   await load();
   t.ok('the next load sends it', await until2(() => published().length > 0, 15000));
@@ -388,14 +392,14 @@ if (part('l', '"Mute list" turned off while a save is on its way, and on again')
   put(one, list(T0, [MINE], [SECRET]));
   await open([one.url]);
   await until2(() => one.reads > 0);
-  await wait(3000);
+  await pause(3000);
   held = [];
   await block();
   t.ok('the signer has the list', await until2(() => held.length > 0, 15000));
   t.equal('the switch goes off', await pressSwitch(), 'false');
   for (const go of held.splice(0)) go();
   held = null;
-  await wait(3000);
+  await pause(3000);
   t.equal('nothing was published', published().length, 0);
   t.equal('...the relay has the list it had', names(newest(one)), sorted(MINE, SECRET));
   t.equal('...and the menu says nothing about the list', await said(), null);
@@ -403,25 +407,25 @@ if (part('l', '"Mute list" turned off while a save is on its way, and on again')
   put(one, list(T0 + 500, [MINE, OTHER_APP], [SECRET]));
   one.reads = 0; signs = 0;
   await load();
-  await wait(6000);
+  await pause(6000);
   t.equal('a reload with it off: no read, no signature', [one.reads, signs], [0, 0]);
   t.ok('the mute still works here', await js(`!!document.querySelector('[data-blocked-notice]')`));
   // On again while the relay is silent: nothing may go out over a list that was not read.
   one.delay = Infinity;
   t.equal('the switch goes on', await pressSwitch(), 'true');
-  await wait(6000);
+  await pause(6000);
   t.equal('on, and no relay answers: nothing is published', [published().length, signs], [0, 0]);
   t.ok('...and the menu says so', /couldn’t be loaded/.test(await said() ?? ''), await said());
   one.delay = 0;
   t.ok('the relay answers: the mute goes out', await until2(() => published().length > 0, 30000));
   t.equal('...with every name of both sides', names(newest(one)), sorted(MINE, OTHER_APP, SECRET, FRESH));
-  await wait(3000);
+  await pause(3000);
   t.equal('...once', published().length, 1);
   // Off during the load itself: a late answer changes nothing and asks nothing.
   one.delay = 2500; signs = 0;
   await load();
   await pressSwitch();
-  await wait(5000);
+  await pause(5000);
   t.equal('off while the list is read: no signature, no line', [signs, await said()], [0, null]);
   one.delay = 0;
 }

@@ -127,6 +127,7 @@ function api(u) {
 // ---- the browser ---------------------------------------------------------------
 const { page } = await launchChrome({
   name: 'boost-unpaid',
+  clock: true, // for `boostUnanswered` alone: every payment runs on the real clock
   autoplay: true,
   args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
 });
@@ -259,7 +260,7 @@ async function stubWallet({ methods = ALL_METHODS, keysend = {}, lookup = null }
   const key = nip44.getConversationKey(walletSk, clientPub);
   const w = { methods, keysend, lookup, asked: [], uri: `nostr+walletconnect://${walletPub}?relay=ws://127.0.0.1:${port}&secret=${bytesToHex(clientSk)}` };
   const ws = new WebSocket(`ws://127.0.0.1:${port}`);
-  const publish = (e) => ws.send(JSON.stringify(['EVENT', finalizeEvent({ created_at: Math.floor(Date.now() / 1000), ...e }, walletSk)]));
+  const publish = (e) => ws.send(JSON.stringify(['EVENT', finalizeEvent({ created_at: Math.floor((Date.now() + page.ahead()) / 1000), ...e }, walletSk)]));
   ws.onmessage = (msg) => {
     const m = JSON.parse(msg.data);
     if (m[0] !== 'EVENT') return;
@@ -346,10 +347,27 @@ async function open(wallet, { sats = 420, episode = 0, all = false, play = false
   return until(`!!(${SEND}) && !(${SEND}).disabled`, 20000);
 }
 /** Press SEND and wait until every leg has settled. */
-async function boost(ms = 30000) {
+const SETTLED = `!${DIALOG} || (!!${button(/^close$/i)} && !/sending…|retrying…/i.test(${DIALOG}.innerText))`;
+const pressSend = async () => {
   await js(`(${SEND}).click()`);
   await until(`!!${button(/^(hide|cancel)$/i)} && !(${SEND})`, 5000);
-  return until(`!${DIALOG} || (!!${button(/^close$/i)} && !/sending…|retrying…/i.test(${DIALOG}.innerText))`, ms);
+};
+async function boost(ms = 30000) {
+  await pressSend();
+  return until(SETTLED, ms);
+}
+/**
+ * The same with a leg that the wallet never answers: the app gives it 60 s. `quiet` is true when the
+ * wallet has every request that comes before those 60 s; then nothing moves, and 55 s of them are
+ * skipped. Their end, and each payment after it, is on the real clock again.
+ */
+async function boostUnanswered(quiet) {
+  await pressSend();
+  for (const end = Date.now() + 20000; !quiet() && Date.now() < end;) await wait(100);
+  await wait(1500);
+  await page.skip(55000);
+  t.ok('55 s later the app still waits for the wallet', !(await js(SETTLED)), await sheet());
+  return until(SETTLED, 35000);
 }
 const closed = (ms = 6000) => until(`!${DIALOG}`, ms);
 /** Still there well past the 1.5 s after which a paid boost closes. */
@@ -472,7 +490,7 @@ if (section(4, 'one leg the wallet never answers (60 s)')) {
     },
   });
   await open(w);
-  await boost(90000);
+  await boostUnanswered(() => w.keysends().length === 2 && w.asked.some((a) => a.method === 'pay_invoice'));
   t.ok('the window stays open', await stays());
   t.equal('the line calls the failed one unpaid, and the silent one unconfirmed', await line(),
     '20 of 420 sats confirmed as paid. DV was not paid. CityBeach is unconfirmed: look below before you boost again.');
@@ -611,7 +629,7 @@ if (section(8, 'BOOST ALL')) {
 if (section(9, 'BOOST ALL with a leg the wallet never answers (60 s)')) {
   const w = await stubWallet({ keysend: { [P.artists[1]]: 'silent' } });
   await open(w, { all: true, sats: 100 });
-  await boost(100000);
+  await boostUnanswered(() => w.keysends().some((k) => k.params.pubkey === P.artists[1]));
   t.equal('the line', await line(), '210 of 300 sats confirmed as paid. Artist 2 is unconfirmed: look below before you boost again.');
   const row = String(await js(`[...${DIALOG}.querySelectorAll('li')].find((li) => li.querySelector('[data-track-outcome]'))?.innerText ?? ''`)).replace(/\s+/g, ' ');
   t.ok('the track shows ?, with the sats that are known', /Song 2/.test(row) && /10 of 100 sats confirmed as paid/.test(row) && /\?/.test(row) && !/✗/.test(row), row);

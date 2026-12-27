@@ -67,11 +67,13 @@ const X = hex('a');
 const W = hex('b');
 const T0 = Math.floor(Date.now() / 1000) - 3600;
 
+/** The page's time, which `__signedOutAt` has too. No save is timed while a skip runs. */
+const time = () => Date.now() + (browser?.page.ahead() ?? 0);
 const published = []; // { kind, pubkey, tags, at } for every event the relay accepted
 const relay = createRelay({
   port: 0,
   log: null,
-  onEvent: (e) => { published.push({ kind: e.kind, pubkey: e.pubkey, tags: e.tags, at: Date.now() }); },
+  onEvent: (e) => { published.push({ kind: e.kind, pubkey: e.pubkey, tags: e.tags, at: time() }); },
 });
 const PORT = await relay.ready;
 
@@ -100,18 +102,21 @@ let active = null;
 let holdSign = false;
 let held = [];
 let extSwitch = null; // { to, n }: the extension's first getPublicKey names `to`, the next ones fail
-let send; let js; let until;
+let send; let js; let until; let skipUntil;
+let pause; // `ms` of the page's time, ten times as fast and evenly: the signer and the relay answer in real time
 let browser = null;
 
 async function freshBrowser() {
   await browser?.close();
   browser = await launchChrome({
     name: 'signout-saving',
+    clock: true,
     autoplay: true,
     args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
   });
   const { page } = browser;
-  ({ send, until } = page);
+  ({ send, until, skipUntil } = page);
+  pause = (ms) => page.skip(ms, { rate: 10 });
   js = page.jsOrThrow;
   await send('Page.enable');
   await send('Runtime.enable');
@@ -274,7 +279,7 @@ async function loadAs(who) {
   await freshBrowser();
   const list = finalizeEvent({ kind: 10000, created_at: T0, tags: [['p', X], ['p', W]], content: '' }, who.sk);
   relay.events.set(list.id, list);
-  await send('Page.navigate', { url: `${APP}/manifest.json` }); // this origin, with no app running on it
+  await send('Page.navigate', { url: `${APP}/robots.txt` }); // this origin, with no app running on it
   await until('document.readyState === "complete"');
   await js(`(() => { localStorage.clear(); sessionStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
@@ -289,7 +294,7 @@ async function loadAs(who) {
   }
   t.ok('A\'s two mutes are on screen', await until2(async () => (await mutedOnScreen()).length === 2, 25000));
   await press([openMenu]); // close it
-  await wait(3000); // whatever the load started has settled
+  await pause(3000); // whatever the load started has settled
   published.length = 0;
 }
 
@@ -363,7 +368,7 @@ if (want(11)) {
   t.equal('...no question was drawn, and nothing was published', [await js('window.__sawSaving'), published.length], [false, 0]);
   await press(SIGN_IN);
   t.ok('A signs in again', await until2(async () => (await signedIn()) === A.npub));
-  await wait(4000);
+  await pause(4000);
   t.equal('the unmute is kept here, and nothing went out', [await mutedOnScreen(), published.length], [[nip19.npubEncode(W)], 0]);
   await press([settings, `() => ${SWITCH}`]);
   t.ok('on again: it is published', await until2(async () => lists(10000, A).length === 1, 15000));
@@ -425,18 +430,18 @@ if (want(6)) {
   t.ok('the question comes', await until(`!!(${DIALOG})`, 3000));
   await shoot('still-saving');
   const waitedAt = await press([dialogBtn('Wait')]);
-  await wait(2000);
+  await pause(2000);
   let d = await dialogState();
   t.ok('Wait says that it waits', d?.buttons.includes('Saving…') && /signed out when it is done/.test(d?.status ?? ''), JSON.stringify(d));
   t.ok('the signer was asked', held.length >= 1, `${held.length} held`);
   t.equal('still signed in while the signer has it', await signedIn(), A.npub);
-  t.ok('after 10 s it says the signer has not answered', await until(`(${DIALOG})?.querySelector('[role="status"]')?.textContent.includes('has not answered')`, 12000));
+  t.ok('after 10 s it says the signer has not answered', (await skipUntil(`!!(${DIALOG})?.querySelector('[role="status"]')?.textContent.includes('has not answered')`, 12000, { rate: 10 })) !== null);
   d = await dialogState();
   t.ok('...and still offers Sign out anyway', d?.buttons.includes('Sign out anyway'), JSON.stringify(d));
   t.ok('...and counts down to the sign-out by itself', /signed out in \d+\sseconds?\./.test(d?.countdown ?? ''), d?.countdown);
   t.ok('...outside the live region, so a screen reader does not reread it each second', !/signed out in/.test(d?.status ?? ''), d?.status);
   await shoot('still-saving-slow');
-  t.ok('at 30 s it signs out by itself', await until2(async () => !(await signedIn()), 25000));
+  t.ok('at 30 s it signs out by itself', (await skipUntil(async () => !(await signedIn()), 25000, { rate: 10 })) !== null);
   const out = await js('window.__signedOutAt');
   if (process.env.DEBUG) console.log('    debug', JSON.stringify({ waitedAt, out, url: await js('location.href'), signIn: await js(`!!(${signInMenu.slice(6)})`), menus: await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].map((b) => b.textContent.trim().slice(0, 30))`) }));
   t.ok('...not before', out - waitedAt > 28000, `${out - waitedAt} ms after Wait`);
@@ -444,7 +449,7 @@ if (want(6)) {
   // (c) The held signature never answers. A new sign-in, then a sign-out with
   // nothing of ITS session pending, is one press again.
   holdSign = false;
-  const signInAt = Date.now();
+  const signInAt = time();
   await press(SIGN_IN);
   t.ok('A signs in again', await until2(async () => (await signedIn()) === A.npub));
   // What this sign-in starts has settled: it republishes A's mute list (the
@@ -454,7 +459,7 @@ if (want(6)) {
   // 5 s wait failed every full run (82/85) and passed every ONLY=6 run.
   t.ok('the unblock whose signature never came goes out now',
     await until2(async () => published.some((e) => e.kind === 10000 && e.pubkey === A.pk && e.at >= signInAt), 20000));
-  await wait(1000);
+  await pause(1000);
   await js('window.__sawSaving = false; window.__signedOutAt = 0');
   const at = await press([openMenu, signOutBtn]);
   t.ok('the next sign-out is one press', await until2(async () => !(await signedIn()), 5000));
@@ -533,7 +538,7 @@ if (want(9)) {
   t.equal('no question was drawn', await js('window.__sawSaving'), false);
   holdSign = false;
   for (const answer of held.splice(0)) await answer();
-  await wait(2000);
+  await pause(2000);
   t.equal('...and nothing went out under C', lists(10333, C).length + lists(10000, C).length, 0);
 }
 

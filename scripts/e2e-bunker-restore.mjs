@@ -49,7 +49,7 @@ await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` 
 
 // The browser comes from scripts/cdp.mjs: muted, on a free debug port, closed
 // on any exit, `--no-sandbox` only as root, and left open by `--keep`.
-const { page } = await launchChrome({ name: 'bunker-restore', args: ['--disable-gpu'] });
+const { page } = await launchChrome({ name: 'bunker-restore', clock: true, args: ['--disable-gpu'] });
 
 const sk = generateSecretKey();
 const pk = getPublicKey(sk);
@@ -113,7 +113,7 @@ function replyFor(req) {
 function send46(reply) {
   relayWs.send(JSON.stringify(['EVENT', finalizeEvent({
     kind: 24133,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: Math.floor(time() / 1000),
     tags: [['p', clientPk]],
     content: nip44.v2.encrypt(JSON.stringify(reply), rpcKey),
   }, bunkerSk)]));
@@ -125,6 +125,10 @@ const js = page.jsOrThrow;
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 const t = checker();
+/** The page's time in ms: what this script dates or times must be on the same clock as the app's timers. */
+const time = () => Date.now() + page.ahead();
+/** `ms` of that time, ten times as fast and evenly: the signer and the relay answer in real time. */
+const pause = (ms) => page.skip(ms, { rate: 10 });
 const check = (label, got, want) => t.equal(label, got, want);
 
 // THE NOTICE RENDERS OUTSIDE THE MENU, which is the point of it, so this reads
@@ -173,25 +177,25 @@ await send('Page.enable'); await send('Runtime.enable');
 
 // ---- 1. the signer that never answers --------------------------------------
 console.log('\n1. a signer that subscribes and says nothing');
-await send('Page.navigate', { url: APP }); await wait(2000);
+await send('Page.navigate', { url: `${APP}/robots.txt` }); // no app code: nothing writes after the seed
 await js(bootstrap());
 seen.length = 0;
-const t0 = Date.now();
+const t0 = time();
 await send('Page.navigate', { url: APP });
 
 // The quiet period: a healthy handshake settles inside it, so nothing may be on
 // screen yet. Read at 3 s — before the notice's own 5 s threshold.
-await wait(3000);
+await pause(3000);
 check('nothing on screen during the quiet period', await restoreNotice(), null);
 check('and no stale banner either — nothing has settled', await staleBanner(), false);
 
 // Past the threshold the wait must be visible with the menu CLOSED.
-await wait(5000);
+await pause(5000);
 const first = await restoreNotice();
 check('the wait is on screen, menu closed', typeof first === 'number', true);
 check('the connect really went out', seen.includes('connect'), true);
 
-await wait(4000);
+await pause(4000);
 const second = await restoreNotice();
 check('the count moves — the sentence is not frozen', typeof second === 'number' && second > first, true);
 
@@ -208,8 +212,9 @@ await closeAccountMenu();
 // BUNKER_CONNECT_TIMEOUT_MS is 90 s and this waits it out on purpose: the whole
 // claim is that the notice covers the window and then GETS OUT OF THE WAY.
 console.log('\n2. once it settles, the notice gives way to the banner');
-const spent = Date.now() - t0;
-await wait(Math.max(0, 95_000 - spent));
+await pause(Math.max(0, 85_000 - (time() - t0)));
+check('the notice still stands at 85 s: the 90 s are the app\'s, not the skip\'s', typeof await restoreNotice(), 'number');
+await pause(Math.max(0, 95_000 - (time() - t0)));
 check('the notice is gone', await restoreNotice(), null);
 check('the session was not signed out', await js(`localStorage.getItem('bmb:signer')`), 'bunker');
 check('the reconnect banner has taken over',
@@ -230,11 +235,11 @@ await closeAccountMenu();
 // ---- 3. the must-still-work half -------------------------------------------
 console.log('\n3. a healthy restore raises none of it');
 answer = true;
-await send('Page.navigate', { url: APP }); await wait(2000);
+await send('Page.navigate', { url: `${APP}/robots.txt` }); // no app code: nothing writes after the seed
 await js(bootstrap());
 seen.length = 0;
 await send('Page.navigate', { url: APP });
-await wait(8000);
+await pause(8000);
 check('no notice on a cold load that connected', await restoreNotice(), null);
 check('no stale banner either', await staleBanner(), false);
 check('the bunker really connected', seen.includes('connect'), true);
@@ -258,11 +263,11 @@ console.log('\n4. a signer that answers ping but QUEUES the signature');
 answer = true;
 holdSign = true;
 held.length = 0;
-await send('Page.navigate', { url: APP }); await wait(2000);
+await send('Page.navigate', { url: `${APP}/robots.txt` }); // no app code: nothing writes after the seed
 await js(bootstrap());
 seen.length = 0;
 await send('Page.navigate', { url: APP });
-await wait(8000);
+await pause(8000);
 check('the session connected before anything is signed', seen.includes('connect'), true);
 
 await js(`(() => {
@@ -274,7 +279,7 @@ await js(`(() => {
 })()`);
 // PAST THE 30 s BOUND ON PURPOSE. That is the whole point: the old code gave up
 // here, and the user has not tapped approve yet.
-await wait(38000);
+await pause(38000);
 
 check('the signature is still outstanding, not failed', await js(`window.__signed`), null);
 // THE MENU MUST BE OPEN to read the banner: <BunkerHealthBanner> renders inside
@@ -292,7 +297,7 @@ check('...and it did NOT re-issue, which would queue a second approval',
 
 // The user taps approve. The request already in flight is the one that settles.
 for (const req of held.splice(0)) send46(replyFor(req));
-await wait(4000);
+await pause(4000);
 const signed = await js(`window.__signed`);
 check('a late approval completes the signature that was waiting', signed?.ok, true);
 check('...and the banner never went up', await staleBanner(), false);

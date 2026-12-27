@@ -68,6 +68,12 @@ const userSk = generateSecretKey();
 const userPk = getPublicKey(userSk);
 const userNpub = nip19.npubEncode(userPk);
 
+/** The phones, each with a page clock of its own. What a stand-in dates is on the clock that is ahead
+ *  the most, so no page takes an answer for an old one. `clientsSince` and `methodsSince` count on this
+ *  process's clock alone. */
+const phones = [];
+const nowSec = () => Math.floor((Date.now() + Math.max(0, ...phones.map((p) => p.ahead()))) / 1000);
+
 function claveModel() {
   /** clientPk -> { at } — Clave's ClientPermissions rows for this account. */
   const rows = new Map();
@@ -83,7 +89,7 @@ function claveModel() {
   const keyFor = (clientPk) => nip44.v2.utils.getConversationKey(userSk, clientPk);
   const publish = (clientPk, obj) => ws.send(JSON.stringify(['EVENT', finalizeEvent({
     kind: 24133,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: nowSec(),
     tags: [['p', clientPk]],
     content: nip44.v2.encrypt(JSON.stringify(obj), keyFor(clientPk)),
   }, userSk)]));
@@ -118,7 +124,8 @@ function claveModel() {
       reply = { id: req.id, result: '', error: `unsupported: ${req.method}` };
     }
     const delay = answerDelay + (req.method === 'sign_event' ? signDelay : 0);
-    if (delay) setTimeout(() => publish(client, reply), delay); else publish(client, reply);
+    // On session A's clock, the only one that a slow answer is tested on.
+    if (delay) phones[0].hold(delay).then(() => publish(client, reply)); else publish(client, reply);
   });
   const startedAt = Math.floor(Date.now() / 1000);
   opened.then(() => ws.send(JSON.stringify(['REQ', 'clave', { kinds: [24133], '#p': [userPk] }])));
@@ -160,7 +167,7 @@ function imposter() {
     let req;
     try { req = JSON.parse(nip44.v2.decrypt(ev.content, key)); } catch { return; }
     ws.send(JSON.stringify(['EVENT', finalizeEvent({
-      kind: 24133, created_at: Math.floor(Date.now() / 1000), tags: [['p', ev.pubkey]],
+      kind: 24133, created_at: nowSec(), tags: [['p', ev.pubkey]],
       content: nip44.v2.encrypt(JSON.stringify({ id: req.id, result: '', error: 'no permission' }), key),
     }, userSk)]));
   });
@@ -243,9 +250,13 @@ const IDB_FAULT = `(() => {
 async function phone(name) {
   const b = await launchChrome({
     name,
+    clock: true,
     args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'],
   });
   const p = b.page;
+  phones.push(p);
+  /** `ms` of the page's time, ten times as fast and evenly: the signer and the relays answer in real time. */
+  p.pause = (ms) => p.skip(ms, { rate: 10 });
   await p.send('Page.enable');
   await p.send('Runtime.enable');
   await p.send('Network.enable');
@@ -268,7 +279,7 @@ const H = (p) => {
   const load = async (path = '/') => {
     await send('Page.navigate', { url: `${APP}${path}` });
     await until('document.readyState === "complete"', 30000);
-    await wait(1500);
+    await p.pause(1500);
   };
   const clickText = (sel, re) => js(`(() => { const b = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => ${re}.test((x.innerText || x.textContent || '').trim())); if (!b || b.disabled) return false; b.click(); return true; })()`);
   return {
@@ -334,15 +345,13 @@ const H = (p) => {
     dotUp: () => js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].some((b) => /signer disconnected|signer refused/i.test(b.getAttribute('aria-label') || ''))`),
     dropSockets: (host = null) => js(`(() => { let n = 0; for (const s of window.__e2eSockets || []) { if (${JSON.stringify(host)} !== null && s.__e2eHost !== ${JSON.stringify(host)}) continue; if (s.readyState <= 1) { s.close(); n += 1; } } return n; })()`),
     notices: () => js(NOTICES),
-    /** Poll `done` while collecting every notice shown; returns the set. */
+    /** Poll `done` for `ms` of the page's time while collecting every notice shown; returns the set. */
     async watch(done, ms) {
       const seen = new Set();
-      const end = Date.now() + ms;
-      while (Date.now() < end) {
+      await p.skipUntil(async () => {
         for (const n of (await js(NOTICES)) ?? []) seen.add(n);
-        if (await done()) break;
-        await wait(500);
-      }
+        return done();
+      }, ms, { step: 500, rate: 10 });
       return [...seen];
     },
   };
@@ -408,15 +417,15 @@ section('3b. Only the powr.build socket drops (the relay Clave reads): the app s
   // Both pairing relays stay in the session; the stand-in, like Clave's proxy,
   // reads relay.powr.build only. The page stays in front: no return to the tab,
   // so nothing but the transport itself can recover.
-  const t0 = Date.now();
+  const since = Date.now(); const t0 = since + p1.ahead();
   const n = await h1.dropSockets('wss://relay.powr.build');
   t.ok('the powr.build sockets dropped', n > 0, String(n));
   await wait(500);
   await h1.startSign('powr-drop');
   const seen = await h1.watch(async () => (await h1.signResult('powr-drop')) !== 'pending', 60_000);
   const res = await h1.signResult('powr-drop');
-  console.log(`  · after ${Math.round((Date.now() - t0) / 1000)} s: ${res}; notices: ${JSON.stringify(seen)}; dot: ${await h1.dotUp()}`);
-  console.log(`  · Clave was asked: ${JSON.stringify(clave.methodsSince(t0))}`);
+  console.log(`  · after ${Math.round((Date.now() + p1.ahead() - t0) / 1000)} s: ${res}; notices: ${JSON.stringify(seen)}; dot: ${await h1.dotUp()}`);
+  console.log(`  · Clave was asked: ${JSON.stringify(clave.methodsSince(since))}`);
   t.equal('it signs after a drop of the one relay Clave reads', res, 'ok');
   t.equal('Clave still lists one connection', clave.rows.size, 1);
   // Whatever happened, the next section starts from a working session.
@@ -428,7 +437,7 @@ section('3b. Only the powr.build socket drops (the relay Clave reads): the app s
 section('4. A late signer (sign_event answered after 35 s): no dot, no alarm, no new row');
 {
   clave.setSignDelay(35_000);
-  const t0 = Date.now();
+  const t0 = Date.now() + p1.ahead();
   await h1.startSign('late');
   let dot = false;
   const seen = await h1.watch(async () => {
@@ -436,7 +445,7 @@ section('4. A late signer (sign_event answered after 35 s): no dot, no alarm, no
     return (await h1.signResult('late')) !== 'pending';
   }, 45_000);
   clave.setSignDelay(0);
-  console.log(`  · after ${Math.round((Date.now() - t0) / 1000)} s; notices: ${JSON.stringify(seen)}`);
+  console.log(`  · after ${Math.round((Date.now() + p1.ahead() - t0) / 1000)} s; notices: ${JSON.stringify(seen)}`);
   t.equal('the late signature arrived', await h1.signResult('late'), 'ok');
   t.equal('no "signer disconnected" dot while it waited', dot, false);
   t.equal('no magenta notice while it waited', seen.filter((x) => x.startsWith('MAGENTA')), []);
@@ -461,7 +470,7 @@ section('4b. Clave on automatic signing (Full Trust): no "Waiting for you to app
   const APPROVE = /Waiting for you to approve/i;
   async function cell(tag, { delay = 0, dropPowr = false, limit = 45_000 } = {}) {
     clave.setAnswerDelay(delay);
-    const t0 = Date.now();
+    const t0 = Date.now(); const at = t0 + p1.ahead();
     if (dropPowr) { await h1.dropSockets('wss://relay.powr.build'); await wait(500); }
     await h1.openAccountMenu();
     await h1.startSign(tag);
@@ -478,7 +487,7 @@ section('4b. Clave on automatic signing (Full Trust): no "Waiting for you to app
     clave.setAnswerDelay(0);
     const res = await h1.signResult(tag);
     const signs = clave.methodsSince(t0).filter((m) => m === 'sign_event').length;
-    console.log(`  · ${tag}: ${Math.round((Date.now() - t0) / 1000)} s, ${res}; Clave signed ${signs}× with no tap; notices: ${JSON.stringify(seen)}`);
+    console.log(`  · ${tag}: ${Math.round((Date.now() + p1.ahead() - at) / 1000)} s, ${res}; Clave signed ${signs}× with no tap; notices: ${JSON.stringify(seen)}`);
     await p1.js(`(() => { document.body.click(); return 1; })()`);
     if (dropPowr || res !== 'ok') { await h1.load('/listen'); await p1.until('!!window.nostr', 30_000); }
     return { res, approveSeen };
@@ -529,7 +538,7 @@ section('6. Sign out session B with the signer awake: its row goes');
 {
   t.ok('sign out pressed', await h2.signOut());
   t.ok('signed out', await p2.until(`localStorage.getItem('bmb:npub') === null`, 10000));
-  await wait(1500);
+  await p2.pause(1500);
   t.equal('Clave lists one connection again', clave.rows.size, 1);
 }
 
@@ -544,7 +553,7 @@ section('7. Approve in Clave, the ack is lost, close the sheet, try again');
   await h2.tapClave();
   clave.approve(uri1, { ack: false }); // Clave saved its row; the page never hears
   await h2.returnToTab();
-  await wait(3000);
+  await p2.pause(3000);
   t.ok('the modal closes', await h2.closeModal());
   const uri2 = await h2.openClave();
   t.ok('the Clave row is ready again', !!uri2);
@@ -564,7 +573,7 @@ section('8. Sign out while the signer cannot be reached: the logout is lost');
   clave.setMode('deaf');
   t.ok('sign out pressed', await h2.signOut());
   t.ok('signed out locally', await p2.until(`localStorage.getItem('bmb:npub') === null`, 10000));
-  await wait(6000); // past BUNKER_LOGOUT_TIMEOUT_MS
+  await p2.pause(6000); // past BUNKER_LOGOUT_TIMEOUT_MS
   clave.setMode('answer');
   // RECORDED, not asserted: Clave cannot remove a row it never heard about, and
   // nothing on this side can send the logout later without keeping a working
@@ -585,10 +594,10 @@ section('7b. Clave approves while the sheet is closed: reopening it finishes the
   const uri1 = await h2.openClave();
   t.ok('the Clave row is ready', !!uri1);
   await h2.tapClave();
-  await wait(1000);
+  await p2.pause(1000);
   t.ok('the modal closes', await h2.closeModal());
   clave.approve(uri1);
-  await wait(1000);
+  await p2.pause(1000);
   await p2.js(`(() => { const b = [...document.querySelectorAll('header button, header a')].find((x) => /^Sign in/i.test((x.innerText || '').trim())); b && b.click(); return 1; })()`);
   await wait(300);
   await p2.js(`(() => { const b = [...document.querySelectorAll('[role="menuitem"], button')].find((x) => /Sign in with Nostr/i.test((x.innerText || '').trim())); b && b.click(); return 1; })()`);
@@ -598,7 +607,7 @@ section('7b. Clave approves while the sheet is closed: reopening it finishes the
   if (signedIn) {
     t.ok('sign out pressed', await h2.signOut());
     await p2.until(`localStorage.getItem('bmb:npub') === null`, 10000);
-    await wait(1500);
+    await p2.pause(1500);
   }
 }
 
@@ -638,7 +647,7 @@ section('7c. iOS reloads the page while the user is in Clave: the pairing is RES
       // store it takes seconds. A load before it lands kills it, and the next
       // case then finds this session's key beside its own session's URI.
       t.ok('  the session key is off disk', await p2.until(`(${SEALED_IDS_JS}).then((ids) => !!ids && !ids.includes('bunker-sk'))`, 20000));
-      await wait(1500);
+      await p2.pause(1500);
     } else {
       await h2.closeModal();
     }
@@ -651,7 +660,7 @@ section('7c. iOS reloads the page while the user is in Clave: the pairing is RES
     const uri1 = await h2.openClave();
     t.ok(`${label}: the Clave row is ready`, !!uri1);
     await h2.tapClave();
-    if (gapMs) await wait(gapMs);
+    if (gapMs) await p2.pause(gapMs);
     clave.approve(uri1);
     const signedIn = await backAfterReload(idb);
     t.ok(`${label}: signed in from Clave's approval, with no second one`, signedIn);
@@ -675,7 +684,7 @@ section('7c. iOS reloads the page while the user is in Clave: the pairing is RES
     const before = clave.rows.size;
     const uri1 = await h2.openClave();
     t.ok('ack then reload: the Clave row is ready', !!uri1);
-    await wait(4000); // the pairing's own key is sealed (one slowed open)
+    await p2.pause(4000); // the pairing's own key is sealed (one slowed open)
     await h2.tapClave();
     clave.approve(uri1);
     // `bmb:bunker` is written in the same task as the ack's sign-in, before
@@ -750,7 +759,7 @@ section('7c. iOS reloads the page while the user is in Clave: the pairing is RES
 // ---------------------------------------------------------------------------
 /** Reload session A, wait for the restore to give its verdict, and read it. */
 async function restoreVerdict(ms) {
-  const t0 = Date.now();
+  const t0 = Date.now() + p1.ahead();
   await h1.load('/listen');
   let banner = '';
   const seen = await h1.watch(async () => {
@@ -761,7 +770,7 @@ async function restoreVerdict(ms) {
     }
     return false;
   }, ms);
-  return { secs: Math.round((Date.now() - t0) / 1000), banner: banner.replace(/\s+/g, ' ').trim(), seen };
+  return { secs: Math.round((Date.now() + p1.ahead() - t0) / 1000), banner: banner.replace(/\s+/g, ' ').trim(), seen };
 }
 
 if (SLOW) {
@@ -845,7 +854,7 @@ section('7d. Nothing opened: the escape button hands over the bare nostrconnect:
   t.ok('escape: the Clave row is ready', !!uri1);
   await h2.tapClave();
   const escapeJs = `[...document.querySelectorAll('[role="dialog"] button')].find((x) => /Open the Clave app directly/i.test(x.innerText || ''))`;
-  t.ok('escape: the button shows once nothing came back', await p2.until(`!!${escapeJs}`, 15000));
+  t.ok('escape: the button shows once nothing came back', (await p2.skipUntil(`!!${escapeJs}`, 15000, { rate: 10 })) !== null);
   await p2.js(`(() => { window.__e2eAppLinks = []; const b = ${escapeJs}; b && b.click(); return 1; })()`);
   const sent = await p2.js(`(window.__e2eAppLinks || []).slice(-1)[0] ?? null`);
   t.ok('escape: it dispatches the pairing URI itself, the scheme every Clave build routes',
