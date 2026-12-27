@@ -1388,6 +1388,10 @@ async function browserHalf(APP) {
     const resumeFit = await until(`!!document.querySelector('[data-live-bar] [data-live-resume]')`, 5000) ? await barFit('[data-live-resume]') : null;
     c.ok('…in the phone pager\'s bar at 393 px: at least 24 x 24, clear of ▶ and BOOST, on screen', fits(resumeFit), JSON.stringify(resumeFit));
     c.equal('…and the bar is as tall as it is with "streaming now" (77px)', await barH(), 77);
+    // The label stands under the LIVE stamp, and two boxes that touch read as one.
+    const gapUnderLive = () => js(`(() => { const [a, b] = [...document.querySelector('[data-live-bar] [data-live-edge]').children].map((e) => e.getBoundingClientRect()); return Math.round((b.top - a.bottom) * 10) / 10; })()`);
+    const gap393 = await gapUnderLive();
+    c.ok('…2 px or more under the LIVE stamp', gap393 >= 2, `${gap393}`);
     const resume393 = await barLayout();
     c.ok('…with ▶ still in the middle of the bar', centred(resume393), JSON.stringify(resume393));
     await shot('5-resume');
@@ -1402,6 +1406,8 @@ async function browserHalf(APP) {
     await shot('5b-resume-320');
     c.ok('…at 320 px: TAP TO RESUME at least 24 x 24, clear of ▶ and BOOST, on screen', fits(resumeFit320), JSON.stringify(resumeFit320));
     c.ok('…with ▶ in the middle, and the bar no taller than 77px', centred(resume320) && resume320.h <= 77, JSON.stringify(resume320));
+    const gap320 = await gapUnderLive();
+    c.ok('…and still 2 px or more under the LIVE stamp', gap320 >= 2, `${gap320}`);
     // The mini-bar says it too, and on a 390 px phone the longer label must
     // fit beside ▶ without growing the bar (GO LIVE once ran under ▶ there).
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
