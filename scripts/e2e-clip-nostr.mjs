@@ -402,6 +402,23 @@ t.ok('...hidden in that time: the clip that was out is removed', await waitFor(`
 t.ok('...and no note was posted', tag(stored(C6)[0], 'deleted') === '1' && notes(C6).length === 0);
 await call(A, 'PUT', `/api/clips/${C6}`, { hideName: false });
 
+// "Hide name" waits behind a send at the signer, and the person goes to another page.
+const C10 = await makeClip('E2E ten');
+const C11 = await makeClip('E2E eleven');
+await openMine(C10);
+await stateIs(C10, 'none');
+await press(`${row(C10)}.querySelector('[data-clip-nostr-send]')`);
+t.ok('ten is out', await bothSent(C10) && notes(C10).length === 1);
+holdSigner();
+await press(`${row(C11)}.querySelector('[data-clip-nostr-send]')`);
+t.ok('the signer has the send of eleven', await atSigner());
+await press(`${row(C10)}.querySelector('input[type=checkbox]')`);
+await waitFor(`${row(C10)}.querySelector('input[type=checkbox]').checked && /name hidden/.test(${row(C10)}.innerText)`, 15000);
+t.ok('...the page is left with no reload', await page.js(`(() => { window.__stayed = 1; const a = document.querySelector('a[href="/live"]'); a?.click(); return !!a; })()`) && await waitFor(`!document.querySelector('[data-my-clips]') && window.__stayed === 1`, 20000));
+release();
+for (let i = 0; i < 200 && !(notes(C10).length === 0 && notes(C11).length === 1); i++) await wait(100);
+t.equal('...ten is removed all the same, and eleven is out', [tag(stored(C10)[0], 'deleted'), notes(C10).length, stored(C11).length, notes(C11).length], ['1', 0, 1, 1]);
+
 console.log('--- 7. no relay takes it ---');
 const C5 = await makeClip('E2E five');
 refuseKinds = [KIND, 1];

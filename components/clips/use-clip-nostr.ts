@@ -104,7 +104,7 @@ function sentLine({ clip, note }: ClipSendResult): ClipNostrResult {
     if (!out(clip)) return { ok: false, line: 'Posted under the episode, but no relay took the saved clip.', refused };
     if (!out(note)) return { ok: false, line: unsure ? `The clip is saved on Nostr. It was not posted this time: ${noteMissing}` : `The clip is saved on Nostr, but not posted under the episode. ${noteMissing}`, refused };
   }
-  const only = (note ?? clip)!;
+  const only = (clip?.did === 'sent' ? clip : note ?? clip)!; // a note that was there already says nothing new
   if (note && !out(note)) return { ok: false, line: unsure ? `Not posted this time: ${noteMissing}` : `Not posted. ${noteMissing}`, refused };
   if (clip && !out(clip)) return { ok: false, line: 'Not sent. No relay took it.', refused };
   if (only.did === 'kept') return { ok: true, line: 'It was on Nostr already.', refused };
@@ -126,23 +126,23 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const [busy, setBusy] = useState<ClipNostr['busy']>(null);
   const [results, setResults] = useState<ClipNostr['results']>({});
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
-  // Each step of the queue checks that the account is still the one that asked.
-  const account = useRef<string | null>(null);
+  // Each step checks that the account is still the one that asked. The STORE says it, never
+  // this component: a press that waits in the queue runs also when the person left the page, or a
+  // "Hide name" behind a send at the signer was dropped with no word.
+  const same = () => !!identity && useApp.getState().identity?.pubkey === identity.pubkey;
   const asked = useRef(new Set<string>());
   const reads = useRef(0);
 
   const pubkey = identity?.pubkey ?? null;
   useEffect(() => {
-    account.current = pubkey;
     asked.current = new Set();
     setRead(null); setBusy(null); setResults({}); setGone(new Set()); setChecking(false);
-    return () => { account.current = null; };
   }, [pubkey]);
 
   const check = useCallback(async () => {
     if (!CLIP_EVENTS_ON || !identity) return;
     const n = ++reads.current;
-    const current = () => n === reads.current && account.current === identity.pubkey;
+    const current = () => n === reads.current && same();
     setChecking(true);
     try {
       const got = await (await import('@/lib/nostr/clips')).readClipEvents(identity);
@@ -181,8 +181,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   };
 
   const runNow = async (id: string, op: 'send' | 'remove', act: () => Promise<ClipNostrResult | null>, failed: string) => {
-    if (!identity || account.current !== identity.pubkey) return;
-    const mine = () => account.current === identity.pubkey;
+    if (!same()) return;
     setBusy({ id, op });
     setResults((r) => ({ ...r, [id]: undefined }));
     let out: ClipNostrResult | null;
@@ -193,7 +192,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       // A removal is two events: the first may be out, so the state is read again.
       if (op === 'remove') void check();
     }
-    if (!mine()) return;
+    if (!same()) return;
     setBusy(null);
     if (out) setResults((r) => ({ ...r, [id]: out }));
   };
@@ -203,7 +202,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const send = (id: string, parts: readonly ClipPart[] = BOTH, fresh = false) => run(id, 'send', async () => {
     const m = await import('@/lib/nostr/clips');
     const r = await m.sendClip(id, identity!, parts, { fresh, wait: signWait });
-    if (account.current === identity!.pubkey) {
+    if (same()) {
       patch(id, {
         ...(r.clip?.did === 'sent' ? { clip: { event: r.clip.event, at: r.clip.event.created_at } } : {}),
         ...(r.note?.did === 'sent' ? { notes: [r.note.event] } : {}),
@@ -223,7 +222,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       const m = await import('@/lib/nostr/clips');
       const r = await m.removeClipEvent(id, identity!, signWait);
       if (r.state === 'removed') {
-        if (account.current === identity!.pubkey) patch(id, { clip: { event: null, at: r.at }, notes: [] });
+        if (same()) patch(id, { clip: { event: null, at: r.at }, notes: [] });
         return { ok: true, line: `Removed from Nostr. Copies that others made can stay.${r.sure ? '' : ' A relay did not answer: check again later.'}`, refused: r.refused };
       }
       // Found nothing, and a relay did not answer. After a delete, a whole read from before that
