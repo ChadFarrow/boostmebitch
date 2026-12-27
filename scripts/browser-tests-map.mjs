@@ -158,6 +158,7 @@ export const TESTS = {
   livecatchup: { needs: ['ffmpeg', 'pi'], minutes: 10 },
   nativehls: { needs: ['ffmpeg', 'pi'] },
   boosttrack: { needs: ['ffmpeg', 'pi'] },
+  nwcrelay: { needs: ['pi'] }, // its BOOST is on a song of a real playlist
   sheetfit: { profile: 'switches', needs: ['pi'] }, // it looks for the Google row
   modalclose: { needs: ['pi'] },
   rsspay: { needs: ['pi'], minutes: 8 },
