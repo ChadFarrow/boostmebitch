@@ -361,6 +361,7 @@ export const BUNKER_CALL_TIMEOUT_MS = 30_000;
 // never approves, the relay drops, or iOS suspended Safari's WebSocket
 // while the user was in the signer app. 90s gives a comfortable margin
 // for the round-trip + manual approval.
+// `BUNKER_APPROVAL_BUDGET_MS` caps the same wait: raise both or neither.
 const BUNKER_CONNECT_TIMEOUT_MS = 90_000;
 
 // Short timeout for the automatic one-shot retry after a "subscription
@@ -511,7 +512,7 @@ export function subscribeBunkerHealth(fn: (stale: boolean) => void): () => void 
  * cannot describe. `bunkerStale` is set only once the restore SETTLES, and
  * `BunkerApprovalStage` fires only when the signer has answered. Between the
  * two sits the window this exists for: a relay that CONNECTS and then answers
- * nothing costs the full `BUNKER_CONNECT_TIMEOUT_MS` — 90 s in which the app
+ * nothing costs the full `BUNKER_CALL_TIMEOUT_MS` — 30 s in which the app
  * looks signed in, `window.nostr` is not installed, anything the user touches
  * that signs fails with a generic error, and the banner that would have
  * explained it has not rendered yet. A signer that is simply unreachable
@@ -888,6 +889,14 @@ type BunkerCallOpts = {
    * a handshake: it IS the session's health, and `runBunkerRestore` sets it.
    */
   handshake?: boolean;
+  /**
+   * How long this call may wait in silence when there is no `probe` to ask
+   * (`BUNKER_CALL_TIMEOUT_MS` unless set). The first `connect` of a sign-in sets it: a
+   * person has to find the signer app and approve, and that is `BUNKER_CONNECT_TIMEOUT_MS`.
+   * A `withTimeout` INSIDE the call cannot say it: this bound is the outer one, and at 30 s
+   * it ended a 90 s connect from #378 until 2026-12-27.
+   */
+  silenceMs?: number;
 };
 
 /**
@@ -951,13 +960,13 @@ async function trackBunkerCall<T>(
 async function runBunkerCall<T>(
   issue: () => Promise<T>,
   label: string,
-  { probe, deadline, superseded, handshake }: BunkerCallOpts = {},
+  { probe, deadline, superseded, handshake, silenceMs = BUNKER_CALL_TIMEOUT_MS }: BunkerCallOpts = {},
 ): Promise<T> {
   // ISSUED ONCE, outside the loop. Awaiting a settled promise again is free and
   // cannot re-send; calling `issue()` again would be the second approval.
   const inFlight = issue();
   const issuedAt = Date.now();
-  const stop = deadline ?? Date.now() + BUNKER_CALL_TIMEOUT_MS;
+  const stop = deadline ?? Date.now() + silenceMs;
   // A session call that gives up on silence writes `signer.timeout`, and a
   // result that still comes afterwards writes `signer.reply_late after=timeout`
   // with the signer's real reply time. Session calls only (`probe`): a restore's
@@ -971,9 +980,9 @@ async function runBunkerCall<T>(
     );
   };
   for (;;) {
-    // Never longer than the old bound in one go, so a genuinely dead link is
-    // still noticed on the same schedule it always was.
-    const slice = Math.max(1, Math.min(BUNKER_CALL_TIMEOUT_MS, stop - Date.now()));
+    // Never longer than `silenceMs` in one go. A session call sets none, so a genuinely
+    // dead link is still noticed on the schedule it always was (30 s).
+    const slice = Math.max(1, Math.min(silenceMs, stop - Date.now()));
     try {
       const v = await withTimeout(inFlight, slice, label);
       if (bunkerStale) clearBunkerStale();
@@ -1470,10 +1479,16 @@ function sanitizeBunkerUri(input: string): string {
  *
  * `onAuthUrl` fires if the bunker requires the user to open an approval
  * URL during connect (Primal, nsec.app, Clave first-time flows).
+ *
+ * `left` is aborted when the person leaves this sign-in (closes the window, goes Back,
+ * changes the link, starts over). The signer is then asked nothing more, and the attempt
+ * ends and takes its sockets with it: at once, or, when the signer had said "not yet",
+ * after the pause before the next question (8 s at most).
  */
 export async function connectBunkerFromUri(
   uri: string,
   onAuthUrl?: (url: string) => void,
+  left?: AbortSignal,
 ): Promise<BunkerAdapter> {
   const cleaned = sanitizeBunkerUri(uri);
   if (!cleaned) {
@@ -1502,6 +1517,16 @@ export async function connectBunkerFromUri(
   dropPairingWarmup();
   const startedAt = Date.now();
   let up = 0;
+  const LEFT = 'This sign-in was left.';
+  const gone = new Promise<never>((_, reject) => {
+    left?.addEventListener('abort', () => reject(new Error(LEFT)), { once: true });
+  });
+  gone.catch(() => { /* read in `ask`, if a call is on its way */ });
+  // Asked before each call too: `withApprovalWait` issues again after a pause.
+  const ask = <T>(call: () => Promise<T>) => () => {
+    if (left?.aborted) throw new Error(LEFT);
+    return Promise.race([call(), gone]);
+  };
 
   // Try to connect. If the relay subscription closes immediately (iOS
   // suspended the WebSocket while the user switched to Primal), wait 1s
@@ -1517,6 +1542,7 @@ export async function connectBunkerFromUri(
   // the life of the tab until the relay refused the connection the reconnect
   // needed, which presents as the reconnect simply not working.
   async function attempt(timeoutMs: number): Promise<{ inner: BunkerSigner; pubkey: string; pool: SimplePool }> {
+    if (left?.aborted) throw new Error(LEFT);
     const pool = newPool();
     const s = BunkerSigner.fromBunker(sk, bp, { onauth: safeAuthUrl(onAuthUrl), pool });
     try {
@@ -1529,8 +1555,8 @@ export async function connectBunkerFromUri(
       // reaches the call the wait protects. `isApprovalPending` fails closed on
       // anything that is not a bare string off the wire, so a timeout or a dead
       // transport still propagates on the first answer.
-      await withApprovalWait(() => withTimeout(s.connect(), timeoutMs, 'connect'), 'connect', { handshake: true });
-      const pk = await withApprovalWait(() => s.getPublicKey(), 'get_public_key', { handshake: true });
+      await withApprovalWait(ask(() => s.connect()), 'connect', { handshake: true, silenceMs: timeoutMs });
+      const pk = await withApprovalWait(ask(() => s.getPublicKey()), 'get_public_key', { handshake: true });
       up = relaysUp(pool);
       return { inner: s, pubkey: pk, pool };
     } catch (e) {
@@ -1551,6 +1577,7 @@ export async function connectBunkerFromUri(
       return attempt(BUNKER_RECONNECT_TIMEOUT_MS);
     });
   } catch (e) {
+    if (left?.aborted) throw e; // the person's choice, not a failure for the log
     logPair('link', e, bp.relays.length, up, startedAt);
     // No relay took the request: say WHICH (#1042). The error itself has no
     // message in WebKit, and the sheet showed "bunker connect failed".
@@ -2053,7 +2080,7 @@ export async function restoreBunkerFromStorage(): Promise<StoredBunker> {
       // signer that queues, a bare `connect` turns an approval the user has not
       // been asked for yet into `'unreachable'` — the app then says "no answer
       // from your signer" about a signer that answered.
-      await withApprovalWait(() => withTimeout(s.connect(), timeoutMs, 'reconnect'), 'reconnect');
+      await withApprovalWait(() => s.connect(), 'reconnect', { silenceMs: timeoutMs });
       const pk = knownPubkey ?? await withApprovalWait(() => s.getPublicKey(), 'get_public_key');
       return { inner: s, pubkey: pk, pool };
     } catch (e) {
@@ -2064,7 +2091,10 @@ export async function restoreBunkerFromStorage(): Promise<StoredBunker> {
   }
   let conn: { inner: BunkerSigner; pubkey: string; pool: SimplePool };
   try {
-    conn = await attempt(BUNKER_CONNECT_TIMEOUT_MS);
+    // 30 s OF SILENCE, NOT THE SIGN-IN'S 90. Nobody has to approve a pairing that exists;
+    // what this meets is a phone signer that slept through the question, and only asking
+    // again reaches it. The retry ladder (./auth.ts) does that 2 s after this gives up.
+    conn = await attempt(BUNKER_CALL_TIMEOUT_MS);
   } catch (e) {
     if (!isSubscriptionClosed(e)) throw e;
     await new Promise<void>(r => setTimeout(r, 1_000));

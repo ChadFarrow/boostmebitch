@@ -237,7 +237,7 @@ two incompatible things:
 
 For a remote signer on a phone the second is the **ordinary** case, not an
 error: Clave, Amber-as-bunker and nsec.app's mobile mode all lose their relay
-socket when the OS suspends them, and `BUNKER_CONNECT_TIMEOUT_MS` is 90 s of
+socket when the OS suspends them, and a restore spends 30 s
 waiting before the app concludes anything. A network drop during a PWA relaunch
 is enough. `restoreBunkerSigner` now returns `BunkerRestoreResult`, and only `'no-session'`
 may sign the user out. (It has since grown a fourth outcome, `'refused'` — see
@@ -1073,7 +1073,7 @@ itself back for five seconds, and a healthy revive is nowhere near that.
 | `bunkerBusy()` | A failed probe runs `closeStaleBunkerTransport`, which takes a pending `sign_event` down with it — and `publishBoostNote` signs AFTER the sats have moved, with only the user's RETRY NOTE behind it |
 | `reviveRefusedFor` | `refused` is the signer saying this client is not paired; only pairing again helps, so retrying on every foreground return asks a signer that has already answered |
 | `restoreInFlight` | Belt to `restoreBunkerSigner`'s own coalescing, and what keeps the throttle honest when a restore outlives the gap |
-| `visibilityState` / `navigator.onLine === false` | `focus` and `online` both fire for a document nobody is looking at; a known-down radio buys a 90 s connect for nothing |
+| `visibilityState` / `navigator.onLine === false` | `focus` and `online` both fire for a document nobody is looking at; a known-down radio buys a 30 s connect for nothing |
 
 **`bunkerBusy()` needs BOTH of its halves, and reading either alone leaves a
 hole at exactly the wrong moment.** `callsInFlight` — counted in
@@ -1090,7 +1090,7 @@ apps costs the relays rather than protecting anything. Every report of this
 begins with the app having been away long enough for the OS to suspend a socket,
 which is far more than half a minute, so the return that matters is never the
 one skipped. The gap is re-stamped when the restore SETTLES, not when it starts,
-so a 90 s connect is not followed by a second attempt the instant it ends.
+so a 30 s connect is not followed by a second attempt the instant it ends.
 
 **A wake signal is not enough on Android, and this is the half the first cut of
 this section missed.** The report came from the **Zapstore build**, which is a
@@ -1115,8 +1115,8 @@ the subscription; each rung re-arms itself.
 storm.** The two failures are nothing like each other in length, and both are
 measured above: no network rejects in milliseconds, which is the cold-start race
 and is exactly what fixes itself two seconds later; a relay that CONNECTS and
-then answers nothing costs the whole 90 s. Repeating the second spends another
-90 s on the same silence and opens a second socket to a host that already has
+then answers nothing costs the whole 30 s. Repeating the second spends another
+30 s on the same silence and opens a second socket to a host that already has
 one — WebKit 302561 from the other side, and [`android.md`](android.md) row 2
 records Alby's relay answering **28 dials in 83 s with a `429` and
 `Retry-After: 600`**. Past `BUNKER_SLOW_ATTEMPT_MS` the ladder stops and the
@@ -1125,7 +1125,7 @@ banner stands, which is the honest answer for that fault.
 **A wake JOINS a restore already running instead of skipping past it**, and the
 case is the sequence the whole feature is about: press RECONNECT, walk to the
 signer, open it, come back — the press is still on the wire, because a silent
-relay holds it for the full 90 s. Returning early there leaves the failure it is
+relay holds it for the full 30 s. Returning early there leaves the failure it is
 about to report with nothing behind it, which is the state the user would have
 to press through a second time. Arming the ladder off its *answer* lands the
 retry seconds after it settles, with the signer now awake. The wake also resets
@@ -1172,6 +1172,9 @@ one function rather than conditions spread across the listeners.
 
 ### The 90 s before the guard decides, and the second press that made it worse
 
+*(Written when a silent relay held a restore for 90 s. Since #378 it is 30 s, and it stays 30: "A
+sign-in with a pasted link waits 90 s again", below.)*
+
 The section above gives the restore four honest outcomes. This one is about the
 interval before it has any outcome at all.
 
@@ -1182,7 +1185,7 @@ nothing like each other in length:
 | Failure | Time to the banner |
 |---|---|
 | No network at all (Airplane Mode, radio down) | Milliseconds. `s.connect()` publishes over `Promise.any(pool.publish(...))`, every socket fails, the aggregate rejects. |
-| A relay that **connects and then answers nothing** | The full `BUNKER_CONNECT_TIMEOUT_MS` — 90 s. |
+| A relay that **connects and then answers nothing** | 90 s then, 30 s now (`BUNKER_CALL_TIMEOUT_MS`). |
 
 The second one is the fault. For up to 90 s the app looks signed in,
 `window.nostr` is not installed, anything the user touches that signs fails with
@@ -1195,7 +1198,9 @@ not decided.
 padding — the sections above record what it was measured against: a queueing
 signer answers `permission denied` first, on an id `nip46.js` drops, and the
 round trip includes an APNs wake of a closed app. Shortening it would fail the
-case it exists for.
+case it exists for. (That holds for a signer that
+answers "not yet", which still gets 90 s, and for a sign-in. A reopen that meets plain
+silence does better when it asks again after 30.)
 
 **`BunkerRestoreStage` is a fourth observable, for the same reason
 `BunkerApprovalStage` is a third one.** The four say different things and a
@@ -1260,6 +1265,29 @@ The handshake's `connect` runs inside `withApprovalWait` with `handshake: true`,
 and `runBunkerCall` throws a handshake at its first 30 s slice, before the 90 s
 `withTimeout` around it fires. The timing is not changed here; the notice counts
 the seconds itself, so a number in its sentence could only drift.
+
+**A sign-in with a pasted link waits 90 s again (2026-12-27); a reopen still ends at 30.** #378 put
+`connect` inside `withApprovalWait`, so inside `trackBunkerCall`, which has a limit of its own
+(`BUNKER_CALL_TIMEOUT_MS`). The 90 s written at the call never came: a person who needed more than half
+a minute to find the signer app, unlock it and approve came back to "Connection dropped". Now
+`BunkerCallOpts.silenceMs` says how long a call with no `probe` may wait, and the sign-in passes
+`BUNKER_CONNECT_TIMEOUT_MS`. A `withTimeout` INSIDE the call cannot say it: the outer limit wins. The
+reopen (`restoreBunkerFromStorage`) keeps 30 s, because the ladder above was built on it (#428): its
+first rung asks again 2 s after a failure, and that second question is what reaches a signer that slept
+through the first. `e2e:bunkerrestore` 5 approves after 60 s, and pins that a link nobody approves ends
+at 90; its part 6 lets the first question of a reopen get lost, and wants the session back before 45 s.
+
+**The person who left is not signed in by a late approval (review of #1101).** The attempt behind a
+pasted link used to go on after its window was closed, though the window says that closing cancels it.
+An approval then stored and installed the link's account over whoever had signed in by then, with that
+person's wallet and favorites still in the page. Now closing, Back, a change of the link and a new press
+of Connect end every attempt that waits (`leavePaste`, an `AbortSignal` down to `connectBunkerFromUri`,
+which asks the signer nothing more and closes the sockets), and `loginWithBunker` compares `sessionNow()`
+before it stores anything, as the reopen does. With the signal switched off, that guard
+alone still keeps the other account's page.
+A return from the signer app is NOT leaving: it asks once more beside the question that waits, because
+the OS may have killed that one's socket, and either answer signs in, once.
+Only the newest attempt may show an error. `e2e:bunkerrestore` 7.
 
 **Two library sentences are translated where every surface reads an error:
 `getErrorMessage` (`lib/util.ts`, `plainSignerText`).** `Bunker <label> timed
