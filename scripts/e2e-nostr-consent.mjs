@@ -84,12 +84,13 @@ const hex = (b) => Buffer.from(b).toString('hex');
 // ---- the relay -------------------------------------------------------------------------
 // `silent`: the relay takes a REQ of kind 32333 and never answers it.
 // `silentSettings`: the same for kind 30078. `settingsDelay`: it answers that one so much later.
-const state = { silent: false, silentSettings: false, settingsDelay: 0 };
+// `refuse`: an answer for an event that the relay does not take.
+const state = { silent: false, silentSettings: false, settingsDelay: 0, refuse: null };
 const arrived = []; // every event the relay took, in order
 const reads = []; // what each REQ asked the relay for: '10000', '30078 boostmebitch:settings' …
 const settingsReadAt = []; // when each REQ for the app settings came in, ms
 const relay = createRelay({
-  port: 0, log: null, onEvent: (e) => { if (e.kind !== 24133) arrived.push(e); },
+  port: 0, log: null, onEvent: (e) => { if (e.kind !== 24133) arrived.push(e); }, refuse: (e) => state.refuse?.(e),
   reqDelay: (filters) => {
     reads.push(...filters.flatMap((f) => (f.kinds ?? []).map((k) => [k, ...(f['#d'] ?? [])].join(' '))));
     if (filters.some((f) => f['#d']?.includes('boostmebitch:settings'))) settingsReadAt.push(Date.now());
@@ -172,7 +173,18 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       const u = String(url);
       const target = /^wss?:\\/\\/(localhost|127\\.0\\.0\\.1)(:\\d+)?\\/_next\\//.test(u) ? u
         : /nos\\.lol/.test(u) && localStorage.getItem('e2e:slowrelay') ? ${JSON.stringify(SLOW_RELAY)} : ${JSON.stringify(RELAY)};
-      return protocols === undefined ? new Real(target) : new Real(target, protocols);
+      const ws = protocols === undefined ? new Real(target) : new Real(target, protocols);
+      // \`e2e:slowbackup\`: a wallet backup is that many ms on its way, and each one is counted as it leaves.
+      const late = Number(localStorage.getItem('e2e:slowbackup'));
+      if (late) {
+        const out = ws.send.bind(ws);
+        ws.send = (m) => {
+          if (!String(m).startsWith('["EVENT"') || !m.includes('boostmebitch:wallet:spark')) return out(m);
+          (window.__backupsSent ??= new Set()).add(JSON.parse(m)[1].id);
+          setTimeout(out, late, m);
+        };
+      }
+      return ws;
     }
     Local.prototype = Real.prototype;
     Object.assign(Local, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
@@ -259,7 +271,7 @@ async function boot({ signer = 'nip07', extra = '' } = {}) {
     ${signer ? `localStorage.setItem('bmb:npub', ${JSON.stringify(user.npub)}); localStorage.setItem('bmb:signer', ${JSON.stringify(signer)});` : ''}
     ${extra}
     return 1; })()`);
-  forget(); siteSigned.length = 0; refuse = () => false; state.silent = false; state.silentSettings = false; state.settingsDelay = 0; slow.delay = 0; slow.arrived.length = 0;
+  forget(); siteSigned.length = 0; refuse = () => false; state.silent = false; state.silentSettings = false; state.settingsDelay = 0; state.refuse = null; slow.delay = 0; slow.arrived.length = 0;
 }
 const forget = () => { calls.length = 0; arrived.length = 0; reads.length = 0; };
 const PUBLISH = `document.querySelector('[data-publish]')`;
@@ -1614,8 +1626,8 @@ const PARTS = {
       await wait(300);
     };
     /** From the header to the last screen, with nothing pressed on it. */
-    const toCreate = async () => {
-      user = null; await boot({ signer: null, extra }); await go('/listen');
+    const toCreate = async (more = '') => {
+      user = null; await boot({ signer: null, extra: extra + more }); await go('/listen');
       const SIGNIN = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
       const ITEM = `[...document.querySelectorAll('[role=menuitem]')].find((b) => /Google/.test(b.textContent))`;
       await waitFor(SIGNIN, 45000); await wait(2500); await click(SIGNIN);
@@ -1635,7 +1647,11 @@ const PARTS = {
     // One line per event: a profile goes to more than one relay, and each of them is this one.
     const kinds = () => [...new Map(arrived.map((e) => [e.id, e])).values()].map((e) => [String(e.kind), tagOf(e, 'd')].filter(Boolean).join(' ')).sort();
 
-    t.ok('Continue with Google, up to the last screen', await toCreate());
+    /** The record of this device names the backup that the relay holds: a Disconnect marks only that one. */
+    const recordFits = async () => (await js(`localStorage.getItem('bmb:spark:backup:${user.npub}') ?? ''`)).startsWith(sparkBackup()?.id ?? 'none');
+
+    // The backup of the sign-up is 3 s on its way, so the first load of the account always looks for one before it is there.
+    t.ok('Continue with Google, up to the last screen', await toCreate(`localStorage.setItem('e2e:slowbackup', '3000');`));
     t.equal('the box is there, ticked, and both answers are written under it', [await js(`${TICK}?.checked`), await js(`/^Post a starter Nostr profile/.test(${TICK}?.closest('label')?.textContent) && /On: .*Off: nothing goes out/.test(${NOTE}.textContent)`)], [true, true]);
     t.ok('...the label is a target of 24 px or more', await js(`${TICK}.closest('label').getBoundingClientRect().height >= 24`));
     /** A picture in each theme; the sign-up goes on where it is. */
@@ -1649,6 +1665,8 @@ const PARTS = {
     t.ok('Create account, ticked', await create());
     await SPARK.opened(); await quiet(6000);
     t.equal('...the profile and the encrypted wallet backup go out', kinds(), ['0', `30078 ${SPARK_TAG}`]);
+    t.equal('...the backup was sent once, and this device knows it as its own', [await js('window.__backupsSent?.size'), await recordFits()], [1, true]);
+    await js(`(() => { localStorage.removeItem('e2e:slowbackup'); return 1; })()`);
     await openPosting();
     t.equal('...and the switch of the wallet backup is on', await SPARK.on(), 'true');
 
@@ -1673,6 +1691,12 @@ const PARTS = {
     t.ok('...its row offers BACK UP NOW', await js(`!!${SPARK.part('send')}`));
     dropBackup(); await reload();
     t.equal('no backup and no removal: a load puts it back, as before', sentBackups().length, 1);
+
+    // The relay does not take the backup of the sign-up: the same sign-in puts it there.
+    await toCreate(); let refused = null;
+    state.refuse = (e) => (tagOf(e, 'd') === SPARK_TAG && (refused ??= e.id) === e.id ? 'blocked: e2e' : null);
+    await create(); await SPARK.opened(); await quiet(6000);
+    t.equal('the relay refused the backup of the sign-up: a second one goes out and stays', [!!refused, kinds(), await recordFits()], [true, ['0', `30078 ${SPARK_TAG}`], true]);
 
     // This browser does not keep the choice: nothing is made, and the page says so.
     await toCreate(); await click(TICK); await wait(300);
