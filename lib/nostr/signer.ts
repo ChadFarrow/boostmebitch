@@ -576,7 +576,7 @@ export function getNip44(): Nip44Api | null {
  * (a bunker restore that is still on the wire, a key that did not open). Mirrored as SIGNER_WAIT_MS in scripts/e2e-mutes.mjs.
  *
  * Long enough for a phone signer woken by a push (Clave measured at a few
- * seconds); much shorter than `BUNKER_CONNECT_TIMEOUT_MS` (90 s), which is how
+ * seconds); shorter than `BUNKER_CALL_TIMEOUT_MS` (30 s), which is how
  * long a SILENT relay holds a restore. Nothing is on screen while the read
  * waits — this device's cached mutes keep filtering — so the cost of waiting is
  * only that a list another client changed shows its old private half a little
