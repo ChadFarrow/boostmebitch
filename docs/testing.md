@@ -66,7 +66,8 @@ long file names that it makes from there, and `iosapp` no longer knew the file o
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
 last lines name each test that was skipped, red, or not run.
 
-**No Podcast Index key** (a new worktree has none: `ln -s ~/Vibe/boostmebitch/.env.local .env.local` on the Mac).
+**No Podcast Index key.** A new worktree has none. On the Mac: `ln -s ~/Vibe/boostmebitch/.env.local .env.local`,
+and take the link away after the work (`[ -L .env.local ] && rm .env.local`), because that file holds more than this key.
 `all` does not start, exit code 2: 82 tests need the key, and a run without them looked like a full one and cost
 25 minutes (2026-12-27). `all --no-key` runs the others on purpose, and writes no proof file. `changed` and
 `only` run what they can, name the tests that they left out for the key, and end with 1. The runner only

@@ -123,6 +123,8 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   const here = (pi) => ({ ffmpeg: () => '', pgbin: () => '', pi: () => pi });
   const skips = plan(wants, scripts, true, here(KEY_AWAY)).skipped;
   ok(`with no key, each test that needs one is left out for the key (${wants.length})`, wants.length > 50 && skips.length === wants.length && skips.every((s) => s.key));
+  const two = plan(wants, scripts, true, { ...here(KEY_AWAY), ffmpeg: () => 'no ffmpeg' }).skipped;
+  ok('...also one that lacks ffmpeg too, and is named for that', two.every((s) => s.key) && two.some((s) => s.why === 'no ffmpeg'));
   ok('...`all` does not start, and says how to get the key', /^e2e: no run: .*no Podcast Index key/.test(withoutKey('all', skips).stop) && withoutKey('all', skips).stop.includes('.env.local .env.local'));
   const meant = withoutKey('all', skips, true);
   ok('...`all --no-key` starts, and writes no proof file', !meant.stop && !meant.red && meant.noProof.startsWith('e2e: no proof file'));

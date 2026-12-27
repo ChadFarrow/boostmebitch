@@ -833,8 +833,9 @@ export function plan(names, scripts, here = true, have = HAVE) {
   for (const name of names) {
     const m = TESTS[name] ?? {};
     const profile = m.profile ?? 'plain';
+    const leaves = here && !NOT_TESTS[name] && !CANNOT[name]; // left out for what this machine lacks; it can lack two things
     const why = NOT_TESTS[name] ? `no test: ${NOT_TESTS[name]}` : CANNOT[name] ?? (here ? [...(m.needs ?? []).map((n) => have[n]()), m.db ? noPostgres() : ''].find(Boolean) : '');
-    if (why) { skipped.push({ name, why, ...(why === KEY_AWAY ? { key: true } : {}) }); continue; }
+    if (why) { skipped.push({ name, why, ...(leaves && m.needs?.includes('pi') && have.pi() ? { key: true } : {}) }); continue; }
     // One port for the community feeds, and one `next dev` at a time: it takes up to 1 GB.
     const lane = PROFILES[profile].dev && !m.none ? 'dev' : m.feed ? 'feed' : undefined;
     const one = { name, id: name, ...m, profile, lane, command: scripts[`e2e:${name}`] };
@@ -855,7 +856,7 @@ export function withoutKey(mode, skipped, wanted = false) {
   const many = `${names.length} test${names.length === 1 ? '' : 's'}`;
   if (mode !== 'all') return { stop: '', red: `e2e: NOT GREEN: ${many} did not run, for want of the Podcast Index key: ${names.join(', ')}`, noProof: '' };
   if (wanted) return { stop: '', red: '', noProof: `e2e: no proof file: ${many} were left out for want of the Podcast Index key (--no-key)` };
-  return { stop: `e2e: no run: there is no Podcast Index key here, and ${many} need it. On the Mac: ln -s ~/Vibe/boostmebitch/.env.local .env.local\n`
+  return { stop: `e2e: no run: there is no Podcast Index key here, and ${many} need it. On the Mac: ln -s ~/Vibe/boostmebitch/.env.local .env.local (rm .env.local after the work: only the link)\n`
     + '     To run the others on purpose: npm run e2e -- all --no-key (it writes no proof file)', red: '', noProof: '' };
 }
 
