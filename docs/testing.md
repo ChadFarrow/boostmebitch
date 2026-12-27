@@ -32,20 +32,31 @@ fix that already landed.
 One command runs the browser tests (`e2e:*`), several at a time. Do not run them one after
 another by hand: 28 agents of four days in December 2026 waited about 25 hours for tests and builds.
 
-| When | Command |
-| --- | --- |
-| Once, on the final code, before the merge | `npm run e2e -- only queue,mutes`: the handful that fits the change |
-| To find that handful | `npm run e2e -- changed --list` names the tests that the change touches, and why (`--base <commit>`: only what differs from that commit) |
-| All that `changed` names, when they are few | `npm run e2e -- changed` |
-| Every test. No merge needs it | `npm run e2e -- all`, on a clean commit |
+**How much a change is tested goes by its size** (Chad, 2026-12-27: "depending on how big the change is, how much testing
+it gets"). Once, on the final code, before the merge:
 
-**What a merge needs** (Chad, 2026-12-27: "these tests are taken way too long"), into `ui-batch` and into `main`:
-the builder picks the browser tests that fit the change, a handful, runs them once on the final code, and names
-them and the reason in `notes.md` of the review job. `changed --list` helps to find them; it is not a must. For
-payments, boosts, keys and sign-in: the tests of the part that changed. A full run is no condition: it took up to
-two hours, and agents waited for each other's. The reviews, `checks.sh`, the approver and the GitHub checks are
-as before. **A handful can miss a test that nothing in the text links**, so read the list for a group that you did
-not think of.
+| The change | Its browser tests |
+| --- | --- |
+| Small: the look, the words, a small feature | 1 or 2 tests of that part (and the quick checks, as always) |
+| A bigger feature | its own new test, and the tests of its part |
+| It goes right to the main site, not tried on alpha first, also when it is small | the same as a bigger feature |
+| Payment (boosts, streaming, wallets, splits), any size | `npm run e2e -- set money`, and the tests of the changed part that are not in it |
+| Sign-in or keys, any size | `npm run e2e -- set signin`, and the tests of the changed part that are not in it |
+| A batch that goes to the main site | `npm run e2e -- set money signin`, on the final code of the batch |
+
+- **The two video tests, `mainvideo` and `bgvideo`, run only when video code changes.** They take half an hour of test time.
+- **A test that somebody sees red gets a repair or a task of its own at once.** It never just stays red.
+- **No merge and no release needs a full run, and there is no night run,** not for alpha, beta or the main site. A full run took up to two hours, and
+  agents waited for each other's.
+
+`npm run e2e -- only queue,mutes` runs tests by name; `npm run e2e -- changed --list` helps to find them: it names what
+the change touches, and why (`--base <commit>`: only what differs from that commit). It is a help, not a must. **A handful can miss a
+test that nothing in the text links**, so read the list for a group that you did not think of. Name the tests that you ran,
+and the reason, in `notes.md` of the review job. The reviews, `checks.sh`, the approver and the GitHub checks are as before.
+
+**The two sets stand in one place, `SETS` in `scripts/browser-tests-map.mjs`.** `check:e2epick` fails when a set names a
+test that does not exist or cannot run, and a run of a set with a test left out, for any reason, is not green. Measured on 2026-12-27 on the Mac mini, 2 tests at a time, all green, with no wait for the
+lock counted: `money` (16 tests) 18 minutes, `signin` (11 tests) 15 minutes.
 
 `npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
 
@@ -69,8 +80,8 @@ last lines name each test that was skipped, red, or not run.
 **No Podcast Index key.** A new worktree has none. On the Mac: `ln -s ~/Vibe/boostmebitch/.env.local .env.local`,
 and take the link away after the work (`[ -L .env.local ] && rm .env.local`), because that file holds more than this key.
 `all` does not start, exit code 2: 82 tests need the key, and a run without them looked like a full one and cost
-25 minutes (2026-12-27). `all --no-key` runs the others on purpose, and writes no proof file. `changed` and
-`only` run what they can, name the tests that they left out for the key, and end with 1. The runner only
+25 minutes (2026-12-27). `all --no-key` runs the others on purpose, and writes no proof file. `changed`,
+`only` and `set` run what they can, name the tests that they left out for the key, and end with 1. The runner only
 looks if the file is there; it does not read it.
 
 A test on the list "Red before the runner"
