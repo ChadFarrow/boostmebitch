@@ -29,8 +29,9 @@
 //      assertion is a COUNT — one interception, not two — because that is the
 //      only observable difference between a hint that works and a hint that
 //      does nothing at all. `crossOrigin` is part of the spelling: without it
-//      React does not emit the tag, and with the wrong value the credentials
-//      mode disagrees with `fetch`'s default and the match is refused.
+//      the tag is a `no-cors` request that `fetch` cannot use, and with
+//      `use-credentials` the credentials mode disagrees with `fetch`'s default.
+//      Both times the match is refused.
 //      The link lands on `/` and goes on to `/podcasts/view`, and both pages give
 //      the hint: one of them written twice is the second request as well.
 //
