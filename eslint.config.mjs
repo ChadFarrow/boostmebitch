@@ -7,6 +7,7 @@ const config = [
     ignores: [
       'node_modules/**',
       '.next/**',
+      '.e2e/**', // the copies of `npm run e2e`
       'public/sw.js',
       'next-env.d.ts',
       // Git worktrees live under `.claude/worktrees/` by convention and are

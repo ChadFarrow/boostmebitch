@@ -1183,7 +1183,7 @@ async function browserHalf(APP) {
     const playing0 = await playingNow();
     const activeTab = () => js(`(document.querySelector('[data-live-tabs] [role=tab][aria-selected=true]')?.textContent ?? '').trim().toLowerCase()`);
     const flick = async (dx) => {
-      await send('Input.synthesizeScrollGesture', { x: 200, y: 420, xDistance: dx, yDistance: 0, gestureSourceType: 'touch', speed: 1600 });
+      await page.finger(dx < 0 ? 330 : 60, 420, dx);
       await wait(700);
     };
     await flick(-260);
