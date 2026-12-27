@@ -17,7 +17,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANNOT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, redLine, TEST_PORTS, triesAgain, waiterOf, whyWait, workDirs } from './browser-tests.mjs';
+import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, redLine, TEST_PORTS, triesAgain, turns, waiterOf, whyWait, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
@@ -139,6 +139,20 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   ok('...a long run that gets it lets a short one go first, for 20 minutes in all', goesFirst('long', [short], 3000, 0) === 'short' && goesFirst('long', [short], 3000, 1_199_999) === 'short' && goesFirst('long', [short], 3000, 1_200_000) === '');
   ok('...after those 20 minutes it keeps the lock to its end, whoever waits', mayHold('long', [short, plain, long], 9e9, 1_200_000) === Infinity);
   ok('...and a second before that it gives way as before', mayHold('long', [short], 120_001, 1_199_000) < 0 && mayHold('long', [short], 0, 1_199_000) === 120_000);
+  // A run with a clock of its own: short runs come one after the other and have the lock for 8 minutes each.
+  const drive = async (at) => {
+    const run = { waited: 0, back: 0 }; const min = 60_000; let clock = 0; let left = 1; let n = 0; const log = [];
+    await turns(run, {
+      begun: 3000, now: () => clock, rest: async () => {}, say: (l) => log.push(l), open: () => left > 0, kind: () => 'long', who: () => at(log.length),
+      take: async () => { if (n++ === 9) throw new Error('it never keeps the lock'); if (n > 1) clock += 8 * min; return { waited: 0, release: async () => {} }; },
+      work: async (_, k) => { if (mayHold(k, [short], 3 * min, run.back) === Infinity) { left = 0; log.push('done'); } return true; },
+    }).catch((e) => log.push(e.message));
+    return { back: run.back / min, log };
+  };
+  const gone = await drive(() => []); const there = await drive(() => [short]); const older = await drive((n) => (n < 3 ? [long] : []));
+  ok('...each time without the lock counts, also when no short run stands there at its end', gone.back === 24 && gone.log.length === 5 && gone.log.at(-1) === 'done', JSON.stringify(gone));
+  ok('...and when one stands there each time', there.back === 24 && there.log.at(-1) === 'done', JSON.stringify(there));
+  ok('...a turn of an older long run is no part of it', older.back === 24 && older.log.filter((l) => l.includes('began before')).length === 3 && older.log.at(-1) === 'done', JSON.stringify(older));
   const said = whyWait({ keeps: true, parts: 213, of: 236, minutes: 74 });
   ok('...a run that waits for one that keeps it says so in one line, with what is left', /213 of 236 parts left, about 74 minutes/.test(said) && !said.includes('\n'), said);
   ok('...and nothing when that one still gives way, or when nothing is known', [{ keeps: false, parts: 1, of: 2, minutes: 3 }, { keeps: true, parts: '1', of: 2, minutes: 3 }, {}, null].every((x) => whyWait(x) === ''));

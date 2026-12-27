@@ -313,6 +313,33 @@ export function goesFirst(kind, who, begun, backMs) {
   return who.some((w) => w.kind === 'long' && w.begun < begun) ? 'older' : '';
 }
 
+/**
+ * The turns of a run with the lock, until nothing is `open()`. `run` counts: `waited` for the lock in all, and
+ * `back`, how long it was without the lock each time after it gave it to a short run. Each of those counts, also
+ * when no short run stands there at its end: with short runs one after the other none ever did, and the share
+ * was never paid (2026-12-27). An older long run in the line takes its turn in that time too, and it counts as
+ * well: the younger one then stood back long enough. `work` is one turn and says whether the run goes on.
+ */
+export async function turns(run, { begun, open, kind, take, who, work, now = Date.now, rest = () => sleep(3000), say = console.log }) {
+  let gave = null; let told = false;
+  while (open()) {
+    const k = kind(); const lock = await take(k); run.waited += lock.waited;
+    if (gave !== null) { run.back += now() - gave; gave = null; }
+    const first = goesFirst(k, who(), begun, run.back);
+    if (first) {
+      say(first === 'short' ? 'e2e: a short run waits: it goes first' : 'e2e: a long run that began before this one waits: it goes on first');
+      if (first === 'short') gave = now();
+      await lock.release(); await rest(); run.waited += 3000;
+      continue;
+    }
+    if (k === 'long' && !told && run.back >= BACK_MS) { told = true; say(`e2e: short runs went first for ${secs(run.back)} in all: this run keeps the lock to its end now`); }
+    let on = false;
+    try { on = await work(lock, k); if (on && open()) gave = now(); } finally { await lock.release(); }
+    if (!on) break;
+    if (gave !== null) say('e2e: a short run waits: it gets the lock now, then this one goes on');
+  }
+}
+
 /** Who waits for the lock, looked at every 5 s at most. */
 let look = { at: 0, who: [] };
 function waiting(mark) {
@@ -438,7 +465,7 @@ class Run {
     this.nextPort = 4000;
     ({ ms: this.times = {}, tasks: this.tasks = {} } = existsSync(TIMES) ? JSON.parse(readFileSync(TIMES, 'utf8')) : {});
     this.running = new Map();
-    this.back = 0; // how long this run was without the lock each time after it gave it to a short one, in all
+    this.waited = 0; this.back = 0; // `turns`
     this.tests = tests;
     this.results = [];
     this.peak = 0;
@@ -736,7 +763,7 @@ class Run {
     for (const f of existsSync(PI_KEPT) ? readdirSync(PI_KEPT) : []) if (Date.now() - statSync(join(PI_KEPT, f)).mtimeMs > 24 * 60 * MIN) rmSync(join(PI_KEPT, f), { force: true });
     mkdirSync(join(WORK, 'logs'), { recursive: true }); mkdirSync(dirname(TIMES), { recursive: true });
     let queue = [...this.tests].sort((a, b) => this.long(b) - this.long(a)); let again = []; let alone = false; let done = 0;
-    const t0 = Date.now(); let waited = 0; let gave = 0;
+    const t0 = Date.now();
     const left = () => [...queue, ...again, ...this.running.keys()];
     const onEnd = (t, r) => { record(t, r); this.tell(left()); };
     const record = (t, r) => {
@@ -746,44 +773,35 @@ class Run {
       if (alone) { const first = this.results.find((x) => x.id === t.id); Object.assign(first, { state: r.ok ? 'flaky' : 'red', alone: r }); console.log(`${r.ok ? 'GREEN ALONE' : 'RED AGAIN'} ${t.id} ${secs(r.ms)}${r.ok ? '' : `: ${r.why}`}`); return; }
       this.results.push({ id: t.id, name: t.name, state: r.ok ? 'pass' : 'red', ms: r.ms, why: r.why });
       if (!r.ok && triesAgain(t.name, r.why)) { again.push(t); writeFileSync(`${r.log}.first`, readFileSync(r.log)); }
-      console.log(`${r.ok ? 'PASS' : 'RED '} ${t.id} ${secs(r.ms)}  [${++done}/${this.tests.length}, ${secs(Date.now() - t0 - waited)}]${r.ok ? '' : `  ${r.why}`}`);
+      console.log(`${r.ok ? 'PASS' : 'RED '} ${t.id} ${secs(r.ms)}  [${++done}/${this.tests.length}, ${secs(Date.now() - t0 - this.waited)}]${r.ok ? '' : `  ${r.why}`}`);
     };
     const profiles = [...new Set(this.tests.map((t) => t.profile))];
-    while (queue.length || again.length) {
-      const kind = this.kind([...queue, ...again]);
-      this.lock = await takeLock(this.id, this.dir, kind, t0); waited += this.lock.waited; this.lock.kind = kind; look.at = 0;
-      if (gave) { this.back += Date.now() - gave; gave = 0; if (kind === 'long' && this.back >= BACK_MS) console.log(`e2e: short runs went first for ${secs(this.back)} in all: this run keeps the lock to its end now`); }
-      const first = goesFirst(kind, waiting(this.id), t0, this.back);
-      if (first) {
-        console.log(first === 'short' ? 'e2e: a short run waits: it goes first' : 'e2e: a long run that began before this one waits: it goes on first');
-        if (first === 'short') gave = Date.now();
-        await this.lock.release(); await sleep(3000); waited += 3000;
-        continue;
-      }
+    const work = async (lock, kind) => {
+      this.lock = lock; lock.kind = kind;
       mkdirSync(this.dir, { recursive: true, mode: 0o700 }); this.pg = null; this.servers = [];
-      try {
-        this.tell(left());
-        this.startMb = freeMb();
-        utimesSync(WORK, new Date(), new Date()); // in use: the machine cleans that place by age
-        const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
-        if (this.held && now !== snap.tree) throw new Error(`another run in this worktree changed ${WORK_NAME}/ while this one waited for the lock: start it again`);
-        writeFileSync(mark, snap.tree); this.held = true;
-        // What holds the most tests is built first. A copy is looked at again after each wait for the lock.
-        const open = (p) => [...queue, ...again].filter((t) => t.profile === p).length;
-        this.builds = {};
-        const yielded = await this.pool(queue, this.n, onEnd, profiles.filter(open).sort((x, y) => open(y) - open(x)), snap);
-        if (!yielded && !queue.length && again.length && !this.stopped) {
-          alone = true;
-          for (const p of new Set(again.map((t) => t.profile))) if (!this.builds[p]) await this.build(p, snap);
-          await this.pool(again, 1, onEnd);
-          alone = false;
-        }
-        if (this.stopped) break;
-        if (queue.length || again.length) gave = Date.now();
-      } finally { await this.lock.release(); }
-      if (gave) console.log('e2e: a short run waits: it gets the lock now, then this one goes on');
-    }
-    this.left = queue; this.ms = Date.now() - t0 - waited; this.waited = waited;
+      this.tell(left());
+      this.startMb = freeMb();
+      utimesSync(WORK, new Date(), new Date()); // in use: the machine cleans that place by age
+      const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
+      if (this.held && now !== snap.tree) throw new Error(`another run in this worktree changed ${WORK_NAME}/ while this one waited for the lock: start it again`);
+      writeFileSync(mark, snap.tree); this.held = true;
+      // What holds the most tests is built first. A copy is looked at again after each wait for the lock.
+      const open = (p) => [...queue, ...again].filter((t) => t.profile === p).length;
+      this.builds = {};
+      const yielded = await this.pool(queue, this.n, onEnd, profiles.filter(open).sort((x, y) => open(y) - open(x)), snap);
+      if (!yielded && !queue.length && again.length && !this.stopped) {
+        alone = true;
+        for (const p of new Set(again.map((t) => t.profile))) if (!this.builds[p]) await this.build(p, snap);
+        await this.pool(again, 1, onEnd);
+        alone = false;
+      }
+      return !this.stopped;
+    };
+    await turns(this, {
+      begun: t0, work, open: () => queue.length + again.length > 0, kind: () => this.kind([...queue, ...again]),
+      take: async (kind) => { const lock = await takeLock(this.id, this.dir, kind, t0); look.at = 0; return lock; }, who: () => waiting(this.id),
+    });
+    this.left = queue; this.ms = Date.now() - t0 - this.waited;
   }
 }
 
