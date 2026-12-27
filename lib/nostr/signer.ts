@@ -132,12 +132,28 @@ function noteLockedGlobal() {
  *
  * Falls through to `window.nostr` when no polyfill is installed, which is the
  * plain NIP-07 case and the reason most call sites need no other change.
+ *
+ * **BUT NOT WHILE THIS SESSION'S OWN SIGNER IS MISSING: then the app has no signer.**
+ * The bunker and the key this app holds install after the page load, and either can
+ * take a long time: a phone signer that must be woken, a device that does not open
+ * the key (#1077 keeps that session). The page's `window.nostr` is another signer,
+ * possibly of another account, so nothing of this session may go to it, a
+ * signature and a cipher call alike. `waitForListSigner` is how a read waits.
  */
 export function activeNostr(): Window['nostr'] | undefined {
   if (amberInstance) return amberInstance as unknown as Window['nostr'];
   if (bunkerInstance) return bunkerInstance.nostrApi;
   if (localInstance) return localInstance.nostrApi as unknown as Window['nostr'];
+  if (ownSignerMissing()) return undefined;
   return typeof window === 'undefined' ? undefined : window.nostr;
+}
+
+/** This session has a signer of its own, and it is not installed (yet). Amber is not
+ *  here: its adapter is installed in the same tick that paints the session. */
+export function ownSignerMissing(): boolean {
+  if (amberInstance || bunkerInstance || localInstance) return false;
+  const kind = storage.signer.get();
+  return kind === 'bunker' || kind === 'local';
 }
 
 /**
@@ -211,9 +227,10 @@ export function deactivateAmberSigner() {
 }
 
 /** Does this TAB sign with the browser's extension? The stored signer kind is
- *  shared by every tab, and another tab can change it. */
+ *  shared by every tab. When another tab signs in with a signer of its own, this
+ *  tab has none until it loads again (`ownSignerMissing`): it signs nothing. */
 export function isExtensionSigner(): boolean {
-  return !amberInstance && !bunkerInstance && !localInstance;
+  return !amberInstance && !bunkerInstance && !localInstance && !ownSignerMissing();
 }
 
 export function isAmberActive(): boolean {
@@ -241,14 +258,18 @@ export function isAmberActive(): boolean {
  * out, and a transport that is already gone must not block that.
  */
 function closeBunkerTransport() {
-  if (!bunkerInstance) return;
+  if (bunkerInstance) closeBunkerAdapter(bunkerInstance);
+}
+
+/** The same for an adapter that was never installed. */
+export function closeBunkerAdapter(adapter: BunkerAdapter) {
   // BOTH halves. `inner.close()` ends the kind:24133 subscription and stops the
   // signer accepting further calls; it does NOT touch the sockets, because the
   // pool is a separate object. Destroying the pool is what actually returns the
   // connections — and it is safe to destroy outright only because lib/nostr/
   // bunker.ts hands us a pool it created for this one connection.
-  closeBunkerSigner(bunkerInstance.inner);
-  try { bunkerInstance.pool.destroy(); } catch { /* ignore */ }
+  closeBunkerSigner(adapter.inner);
+  try { adapter.pool.destroy(); } catch { /* ignore */ }
 }
 
 /**
@@ -307,10 +328,9 @@ export function activateBunkerSigner(adapter: BunkerAdapter) {
  * of that is a few seconds where an abandoned pool is still open, which is
  * bounded and is the price of the pairing not outliving the session.
  *
- * NOT for `abandonRestoredSession`. That path runs when a restore FAILED — a
- * suspended socket, a relay that did not answer — and the user has not asked to
- * disconnect anything. Revoking there would burn a working pairing over a
- * transient fault and make them pair again from scratch.
+ * NOT for `abandonRestoredSession`. The APP ended that session, on a proof
+ * (./session-end.ts), and the user has not asked to disconnect anything. A
+ * revoke cannot be taken back, so it needs a press.
  */
 export function revokeBunkerSession() {
   const adapter = bunkerInstance;
@@ -321,8 +341,7 @@ export function revokeBunkerSession() {
   notifySigner();
   if (!adapter) return;
   void sendBunkerLogout(adapter).finally(() => {
-    closeBunkerSigner(adapter.inner);
-    try { adapter.pool.destroy(); } catch { /* ignore */ }
+    closeBunkerAdapter(adapter);
   });
 }
 
@@ -540,29 +559,8 @@ export function listDecryptDefault(): boolean {
 type Nip04Api = NonNullable<NonNullable<Window['nostr']>['nip04']>;
 export type Nip44Api = NonNullable<NonNullable<Window['nostr']>['nip44']>;
 
-/**
- * The signer whose ciphers this session may use: `activeNostr()`, EXCEPT while
- * a bunker session is still reconnecting.
- *
- * A BUNKER SESSION NEVER BORROWS THE PAGE'S `window.nostr`. The page-load
- * restore installs the adapter only once the signer answers `connect`, and an
- * iPhone's Clave answers seconds in, after a push wakes it. Until then
- * `activeNostr()` falls back to the global, which is a Safari extension when
- * one is installed — another signer, possibly another key. A decrypt sent there
- * asked the wrong signer; an ENCRYPT sent there (a favorites or settings
- * backup) writes a payload the account's own key cannot open. With no extension
- * the answer was "no cipher", which the mute list reported as "⚠ Your signer
- * couldn't open your private mute list" about a signer nobody had asked
- * (`e2e:mutes` 5k). So: no cipher until the bunker is back. `waitForListSigner`
- * is how a read waits for it.
- */
-function cipherHost(): Window['nostr'] | undefined {
-  if (!bunkerInstance && storage.signer.get() === 'bunker') return undefined;
-  return activeNostr();
-}
-
 export function getNip04(): Nip04Api | null {
-  return cipherHost()?.nip04 ?? null;
+  return activeNostr()?.nip04 ?? null;
 }
 
 // THROUGH `activeNostr`, NOT THE GLOBAL. These two are how the mute list, the
@@ -570,12 +568,12 @@ export function getNip04(): Nip04Api | null {
 // could not be published to `window.nostr` — see `setWindowNostr` — would still
 // be unreachable for every one of them if these read the global directly.
 export function getNip44(): Nip44Api | null {
-  return cipherHost()?.nip44 ?? null;
+  return activeNostr()?.nip44 ?? null;
 }
 
 /**
- * How long a page-load read of a private list waits for a bunker restore that
- * is still on the wire. Mirrored as SIGNER_WAIT_MS in scripts/e2e-mutes.mjs.
+ * How long a page-load read of a private list waits for this session's own signer
+ * (a bunker restore that is still on the wire, a key that did not open). Mirrored as SIGNER_WAIT_MS in scripts/e2e-mutes.mjs.
  *
  * Long enough for a phone signer woken by a push (Clave measured at a few
  * seconds); much shorter than `BUNKER_CONNECT_TIMEOUT_MS` (90 s), which is how
@@ -588,16 +586,17 @@ export function getNip44(): Nip44Api | null {
 export const LIST_SIGNER_WAIT_MS = 20_000;
 
 /**
- * Resolve once the session's signer can serve a cipher call: true at once for
- * every signer but a bunker, and for a bunker that is installed. A bunker still
- * reconnecting is waited for — true when it installs, false when the restore
- * ends without one (unreachable, refused) or `maxMs` passes first.
+ * Resolve once the session's signer can serve a cipher call: true at once when it
+ * is there. A signer of this session's own that is missing (`ownSignerMissing`) is
+ * waited for — true when it installs, false when a bunker's restore ends without
+ * one (unreachable, refused) or `maxMs` passes first.
  *
  * Waits on the two observables, never on a timer loop: `subscribeSigner` fires
- * on `activateBunkerSigner`, `subscribeBunkerRestore` when a restore settles.
+ * when an adapter installs, `subscribeBunkerRestore` when a restore settles.
  */
 export function waitForListSigner(maxMs: number = LIST_SIGNER_WAIT_MS): Promise<boolean> {
-  if (storage.signer.get() !== 'bunker' || bunkerInstance) return Promise.resolve(true);
+  if (!ownSignerMissing()) return Promise.resolve(true);
+  const bunker = storage.signer.get() === 'bunker';
   return new Promise<boolean>((resolve) => {
     let done = false;
     const stops: Array<() => void> = [];
@@ -609,10 +608,10 @@ export function waitForListSigner(maxMs: number = LIST_SIGNER_WAIT_MS): Promise<
       resolve(v);
     };
     const timer = setTimeout(() => finish(false), maxMs);
-    stops.push(subscribeSigner(() => { if (bunkerInstance) finish(true); }));
+    stops.push(subscribeSigner(() => { if (bunkerInstance || localInstance) finish(true); }));
     // Called at once with the current stage. A restore that is not running and
     // left no adapter has already given its answer, and it was no.
-    stops.push(subscribeBunkerRestore((s) => {
+    if (bunker) stops.push(subscribeBunkerRestore((s) => {
       if (bunkerInstance) finish(true);
       else if (!s.restoring) finish(false);
     }));
