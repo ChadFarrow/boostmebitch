@@ -17,7 +17,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANNOT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
-import { atOnce, deadRuns, goesFirst, macFull, macRoom, mayHold, plan, redLine, TEST_PORTS, triesAgain, turns, waiterOf, whyWait, workDirs } from './browser-tests.mjs';
+import { atOnce, deadRuns, goesFirst, KEY_AWAY, macFull, macRoom, mayHold, plan, redLine, TEST_PORTS, triesAgain, turns, waiterOf, whyWait, withoutKey, workDirs } from './browser-tests.mjs';
 import { cachedFetch, heldUntil, withPiCache } from './pi-cache.mjs';
 import { testServerEnv } from './test-server.mjs';
 import { AREAS, changesSince, historyLinks, inArea, pick, readTree, testsOf } from './browser-tests-pick.mjs';
@@ -117,6 +117,19 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
   const every = testsOf(files).map((t) => t.name); const p = plan(every, scripts, false); const run = new Set(p.run.map((t) => t.name));
   ok('each test of package.json is run, or skipped with a reason', run.size + p.skipped.length === Object.keys(scripts).filter((k) => /^e2e:(?!server$)/.test(k)).length && p.skipped.every((s) => s.why));
   ok('a red test is never skipped for being red', Object.keys(KNOWN_RED).every((k) => run.has(k)));
+
+  // No Podcast Index key here (2026-12-27: `all` ran without 90 tests and looked like a full run).
+  const wants = every.filter((n) => TESTS[n]?.needs?.includes('pi') && !CANNOT[n] && !NOT_TESTS[n]); const others = every.filter((n) => !wants.includes(n));
+  const here = (pi) => ({ ffmpeg: () => '', pgbin: () => '', pi: () => pi });
+  const skips = plan(wants, scripts, true, here(KEY_AWAY)).skipped;
+  ok(`with no key, each test that needs one is left out for the key (${wants.length})`, wants.length > 50 && skips.length === wants.length && skips.every((s) => s.key));
+  ok('...`all` does not start, and says how to get the key', /^e2e: no run: .*no Podcast Index key/.test(withoutKey('all', skips).stop) && withoutKey('all', skips).stop.includes('.env.local .env.local'));
+  const meant = withoutKey('all', skips, true);
+  ok('...`all --no-key` starts, and writes no proof file', !meant.stop && !meant.red && meant.noProof.startsWith('e2e: no proof file'));
+  const some = withoutKey('only', skips.slice(0, 2));
+  ok('...`only` and `changed` run the rest, name what is missing, and are not green', !some.stop && some.red.includes('NOT GREEN') && skips.slice(0, 2).every((s) => some.red.includes(s.name)) && withoutKey('changed', skips.slice(0, 1)).red.includes(skips[0].name));
+  const quiet = (mode, list) => Object.values(withoutKey(mode, list)).every((x) => x === '');
+  ok('MUST STILL WORK: with a key, or with a skip for another reason, nothing changes', quiet('all', plan(wants, scripts, true, here('')).skipped) && quiet('only', []) && ['all', 'only', 'changed'].every((m) => quiet(m, plan(others.filter((n) => CANNOT[n] || NOT_TESTS[n]), scripts, true, here(KEY_AWAY)).skipped)));
 }
 
 // ── 5. At once. December: New York is UTC-5; in July it is UTC-4. ──

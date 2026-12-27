@@ -1,9 +1,10 @@
 // `npm run e2e -- changed | all | only <names>`: the one runner of the browser tests (`e2e:*`).
 //
+//   npm run e2e -- only queue,mutes           these tests: the handful that fits a change
 //   npm run e2e -- changed                    the tests that the change against origin/ui-batch touches
 //   npm run e2e -- changed --base <commit>    the same against a commit: a fix after a review round
-//   npm run e2e -- all                        the full set, once, on the final code
-//   npm run e2e -- only queue,mutes           these tests
+//   npm run e2e -- all                        every test; no merge needs it
+//     --no-key        with `all`: leave out the tests that need the Podcast Index key, on purpose
 //   npm run e2e -- clean                      deletes the copies and builds, here and in VIBE_TEMP_DIR
 //     --list          prints the tests and why, and runs nothing
 //     --at-once <n>   to measure; without it the number comes from the machine (`atOnce`)
@@ -815,9 +816,10 @@ function lastWords(text) {
 // ── What this machine has ────────────────────────────────────────────────────
 
 const has = (cmd) => (process.env.PATH ?? '').split(delimiter).some((d) => existsSync(join(d, cmd)));
+export const KEY_AWAY = 'needs a Podcast Index key (.env.local), and this machine has none';
 const HAVE = {
   ffmpeg: () => (has('ffmpeg') ? '' : 'needs ffmpeg, which is not on this machine'),
-  pi: () => (existsSync(join(ROOT, '.env.local')) || process.env.PODCAST_INDEX_KEY ? '' : 'needs a Podcast Index key (.env.local), and this machine has none'),
+  pi: () => (existsSync(join(ROOT, '.env.local')) || process.env.PODCAST_INDEX_KEY ? '' : KEY_AWAY),
   pgbin: () => (PG_BIN ? '' : 'needs the programs of Postgres 17: set PG_BIN to their folder'),
 };
 /** The programs of Postgres 17: `PG_BIN`, or where Homebrew and Debian put them. */
@@ -826,13 +828,13 @@ let docker;
 const noPostgres = () => (docker ??= PG_BIN ? '' : spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 15_000 }).status === 0 ? '' : 'needs a Postgres, and Docker does not run here');
 
 /** The tests with all that the map says, and the ones that cannot run here with the reason. */
-export function plan(names, scripts, here = true) {
+export function plan(names, scripts, here = true, have = HAVE) {
   const run = []; const skipped = [];
   for (const name of names) {
     const m = TESTS[name] ?? {};
     const profile = m.profile ?? 'plain';
-    const why = NOT_TESTS[name] ? `no test: ${NOT_TESTS[name]}` : CANNOT[name] ?? (here ? [...(m.needs ?? []).map((n) => HAVE[n]()), m.db ? noPostgres() : ''].find(Boolean) : '');
-    if (why) { skipped.push({ name, why }); continue; }
+    const why = NOT_TESTS[name] ? `no test: ${NOT_TESTS[name]}` : CANNOT[name] ?? (here ? [...(m.needs ?? []).map((n) => have[n]()), m.db ? noPostgres() : ''].find(Boolean) : '');
+    if (why) { skipped.push({ name, why, ...(why === KEY_AWAY ? { key: true } : {}) }); continue; }
     // One port for the community feeds, and one `next dev` at a time: it takes up to 1 GB.
     const lane = PROFILES[profile].dev && !m.none ? 'dev' : m.feed ? 'feed' : undefined;
     const one = { name, id: name, ...m, profile, lane, command: scripts[`e2e:${name}`] };
@@ -842,18 +844,33 @@ export function plan(names, scripts, here = true) {
   return { run, skipped };
 }
 
+/**
+ * What the tests that were left out for the Podcast Index key mean for a run. `all` does not start: 82 of 224
+ * tests need the key, and a run without them looked like a full one (2026-12-27, 25 minutes). `wanted` (`--no-key`)
+ * says that it is meant so, and then there is no proof file. `changed` and `only` run the rest and are not green.
+ */
+export function withoutKey(mode, skipped, wanted = false) {
+  const names = skipped.filter((s) => s.key).map((s) => s.name);
+  if (!names.length) return { stop: '', red: '', noProof: '' };
+  const many = `${names.length} test${names.length === 1 ? '' : 's'}`;
+  if (mode !== 'all') return { stop: '', red: `e2e: NOT GREEN: ${many} did not run, for want of the Podcast Index key: ${names.join(', ')}`, noProof: '' };
+  if (wanted) return { stop: '', red: '', noProof: `e2e: no proof file: ${many} were left out for want of the Podcast Index key (--no-key)` };
+  return { stop: `e2e: no run: there is no Podcast Index key here, and ${many} need it. On the Mac: ln -s ~/Vibe/boostmebitch/.env.local .env.local\n`
+    + '     To run the others on purpose: npm run e2e -- all --no-key (it writes no proof file)', red: '', noProof: '' };
+}
+
 // ── The command ──────────────────────────────────────────────────────────────
 
-const usage = () => { console.error('Usage: npm run e2e -- changed [--base <commit>] | all | only <name,name> | clean   [--list] [--at-once <n>]'); process.exit(2); };
+const usage = () => { console.error('Usage: npm run e2e -- changed [--base <commit>] | all [--no-key] | only <name,name> | clean   [--list] [--at-once <n>]'); process.exit(2); };
 
 async function main(argv) {
   // What this shell holds to send or to sign reaches no build, server or test: each gets the runner's own values.
   for (const k of SENDING_ENV) delete process.env[k];
   const opt = (k) => { const i = argv.indexOf(k); if (i < 0) return null; const [, v] = argv.splice(i, 2); if (v === undefined) usage(); return v; };
   const flag = (k) => { const i = argv.indexOf(k); if (i >= 0) argv.splice(i, 1); return i >= 0; };
-  const base = opt('--base') ?? 'origin/ui-batch'; const force = opt('--at-once'); const list = flag('--list');
+  const base = opt('--base') ?? 'origin/ui-batch'; const force = opt('--at-once'); const list = flag('--list'); const noKey = flag('--no-key');
   const [mode, ...given] = argv;
-  if (given.some((x) => x.startsWith('-')) || !['changed', 'all', 'only', 'clean'].includes(mode) || (mode === 'only') !== given.length > 0) usage();
+  if (given.some((x) => x.startsWith('-')) || !['changed', 'all', 'only', 'clean'].includes(mode) || (mode === 'only') !== given.length > 0 || (noKey && mode !== 'all')) usage();
   if (force !== null && !/^[1-8]$/.test(force)) usage();
   if (mode === 'clean') {
     for (const d of [DIRS.here, DIRS.there].filter((x) => x && existsSync(x))) { rmSync(d, { recursive: true, force: true }); console.log(`e2e: deleted ${d}`); }
@@ -883,7 +900,9 @@ async function main(argv) {
   const { run: tests, skipped } = plan(names, scripts);
   for (const s of skipped) console.log(`SKIPPED ${s.name}: ${s.why}`);
   if (list) { console.log(`e2e: ${names.length - skipped.length} would run, ${skipped.length} skipped`); return 0; }
-  if (!tests.length) { console.log('e2e: no test runs'); return 0; }
+  const key = withoutKey(mode, skipped, noKey);
+  if (key.stop) { console.error(key.stop); return 2; }
+  if (!tests.length) { console.log(`e2e: no test runs${key.red ? `\n${key.red}` : ''}`); return key.red ? 1 : 0; }
 
   const at = atOnce(machine());
   if (at.n === 0) { console.error(`e2e: no run now: ${at.why}`); return 2; }
@@ -905,8 +924,9 @@ async function main(argv) {
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { console.log(`\ne2e: stopped (${s}); the clean-up runs now`); process.exit(130); });
   try { await run.all(snap); } catch (e) { console.error(`e2e: ${e.message}`); run.stopped ??= e.message; run.left ??= []; }
   const code = report(run, skipped, blind);
-  if (mode === 'all') console.log(proof(run, skipped, head));
-  return code;
+  if (mode === 'all') console.log(key.noProof || proof(run, skipped, head));
+  if (key.red) console.log(key.red);
+  return key.red ? 1 : code;
 }
 
 /** The commit that the checkout is at, exactly: null when a file differs from it or is not in it. */

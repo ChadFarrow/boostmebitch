@@ -34,10 +34,18 @@ another by hand: 28 agents of four days in December 2026 waited about 25 hours f
 
 | When | Command |
 | --- | --- |
-| After a change, and after each fix of a review round | `npm run e2e -- changed` (`--base <commit>`: only what differs from the last commit you tested) |
-| Once, on the final code, before the merge | `npm run e2e -- all`, on a clean commit |
-| One test that you work on | `npm run e2e -- only queue,mutes` |
-| To see what would run, and why | any of them with `--list` |
+| Once, on the final code, before the merge | `npm run e2e -- only queue,mutes`: the handful that fits the change |
+| To find that handful | `npm run e2e -- changed --list` names the tests that the change touches, and why (`--base <commit>`: only what differs from that commit) |
+| All that `changed` names, when they are few | `npm run e2e -- changed` |
+| Every test. No merge needs it | `npm run e2e -- all`, on a clean commit |
+
+**What a merge needs** (Chad, 2026-12-27: "these tests are taken way too long"), into `ui-batch` and into `main`:
+the builder picks the browser tests that fit the change, a handful, runs them once on the final code, and names
+them and the reason in `notes.md` of the review job. `changed --list` helps to find them; it is not a must. For
+payments, boosts, keys and sign-in: the tests of the part that changed. A full run is no condition: it took up to
+two hours, and agents waited for each other's. The reviews, `checks.sh`, the approver and the GitHub checks are
+as before. **A handful can miss a test that nothing in the text links**, so read the list for a group that you did
+not think of.
 
 `npm run lint:fast` is the lint with a cache, for your own runs. The gate runs `npm run lint`, without it.
 
@@ -56,11 +64,19 @@ long file names that it makes from there, and `iosapp` no longer knew the file o
 
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
-last lines name each test that was skipped, red, or not run. A test on the list "Red before the runner"
+last lines name each test that was skipped, red, or not run.
+
+**No Podcast Index key** (a new worktree has none: `ln -s ~/Vibe/boostmebitch/.env.local .env.local` on the Mac).
+`all` does not start, exit code 2: 82 tests need the key, and a run without them looked like a full one and cost
+25 minutes (2026-12-27). `all --no-key` runs the others on purpose, and writes no proof file. `changed` and
+`only` run what they can, name the tests that they left out for the key, and end with 1. The runner only
+looks if the file is there; it does not read it.
+
+A test on the list "Red before the runner"
 gets no second try when it is red at the check that `KNOWN_FIRST` names. Red at another check, the
 report marks it NEW, and it gets its second try.
 
-**The proof of a full run.** `all` on a clean commit that goes to its end writes
+**The record of a full run.** `all` on a clean commit that goes to its end writes
 `~/.local/state/vibe-kit/e2e/boostmebitch/<commit>.json` with what passed, was red, was red and
 then green, and was skipped. `newRed` names the red tests that are not a known fault. With a changed file in the checkout, or after a stop, it writes none.
 
@@ -73,9 +89,6 @@ test; the player, the store and sign-in pick their whole group; **a file on a mo
 every money test**, and so does a helper that `lib/v4v/` uses. When nothing links a file it says
 `CANNOT TELL` and picks every test. A change of comments, types or docs alone picks none.
 `check:e2epick` replays ten real merged PRs against it.
-
-**`changed` is not the proof for a merge.** It can miss a test that nothing in the text links. The
-full run on the final code is what finds that.
 
 **One build for many tests.** Each state of the code is built once per profile, in a copy under
 `.e2e/`, so your own `.next` and dev server are not touched and an edit during the run changes
