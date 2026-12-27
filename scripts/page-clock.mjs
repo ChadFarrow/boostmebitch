@@ -24,6 +24,10 @@
  *  that never answers one on purpose must still get to the app's timeout. */
 export const HOLD_MAX_MS = 2000;
 
+/** Real ms to wait after a skip, before a check that something did NOT happen. A skip holds for the page's
+ *  fetches and sockets, not for a signer behind a CDP binding, a chunk that loads or the script's own relay. */
+export const REST_MS = 400;
+
 /** Runs IN THE PAGE before any page script: its arguments and browser globals only. */
 export function installPageClock(holdMaxMs) {
   if (window.__bmbClock) return;

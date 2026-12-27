@@ -57,11 +57,12 @@ long file names that it makes from there, and `iosapp` no longer knew the file o
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
 last lines name each test that was skipped, red, or not run. A test on the list "Red before the runner"
-gets no second try: it is red after the first one.
+gets no second try when it is red at the check that `KNOWN_FIRST` names. Red at another check, the
+report marks it NEW, and it gets its second try.
 
 **The proof of a full run.** `all` on a clean commit that goes to its end writes
 `~/.local/state/vibe-kit/e2e/boostmebitch/<commit>.json` with what passed, was red, was red and
-then green, and was skipped. With a changed file in the checkout, or after a stop, it writes none.
+then green, and was skipped. `newRed` names the red tests that are not a known fault. With a changed file in the checkout, or after a stop, it writes none.
 
 **How `changed` picks** (`scripts/browser-tests-pick.mjs`, whose header has the list): it lays the
 change over the pieces of a file (a function, a component, one member of `storage`) and looks for
@@ -137,7 +138,8 @@ at most. Every other test gets a server without the key: when it is red, the rep
 
 **Red before the runner.** These tests were red on `ui-batch` on their own when the runner was made
 (2026-12-26). They still run and still count as red, and the report marks them. The list is
-`KNOWN_RED` in `scripts/browser-tests-map.mjs`; take a name off it with the fix.
+`KNOWN_RED` in `scripts/browser-tests-map.mjs`, and `KNOWN_FIRST` there says how the first red check of
+each begins. With the fix, take the name off both and off this table.
 
 | Test | What it says |
 | --- | --- |
@@ -583,16 +585,28 @@ again and its cached bytes played. At an even 10 times the speed it passes (`qui
   app owns and streaming sats counts with.
 - **Two real events race.** The app then sees 0.1 s between a pause and a start as 1 s.
   `e2e:outsidepause` tests limits of 1 to 2 s between such events, so it stays in real time.
-- **The server counts the time** (the 60 s rate window in `e2e:audiopieces`), or Chrome
-  does (`SPACE_FIGURE_MS`).
+- **The server counts the time**, or Chrome does (`SPACE_FIGURE_MS`). Our own rate limit counts per
+  address: `e2e:audiopieces` gives each case an `x-real-ip` of its own and waits for no window.
 - **The script dates its own events.** After a skip the page is ahead, so an event with
   `created_at` from the script's clock is older than one of the page. Add `page.ahead()`.
 - **More than one tab must agree on the time.** A skip moves one tab; the others get the
   new time at their next load. Two devices of one person take `worldTime()`
   (`scripts/two-devices.mjs`): its `wait` and `till` move both together, and its `now` dates
   what the script sends. `e2e:queuesync` and `e2e:sitesettings` do so; `e2e:nowsync` does not,
-  because it measures how far a song played.
-- **A payment.** The sats sections of `e2e:signalwait` (8 and 13) count in real time.
+  because it measures how far a song played. `e2e:claveentries` has two browsers that never compare
+  their times, so there only the signer's dates follow the clock that is ahead (`nowSec`).
+- **A payment.** The sats sections of `e2e:signalwait` (8 and 13) count in real time. `e2e:boostunpaid`
+  skips 55 of the 60 s that the app gives a silent wallet, and only when nothing else is on its way.
+- **A signer, a relay or another stand-in answers in between.** It needs real time, so skip with
+  `{ rate: 10 }`. A local relay that holds a read (`createRelay({ reqDelay })`) counts on the page's
+  clock with `sleep: (ms) => page.hold(ms)`.
+
+**Before a check that something did NOT happen, end the skip with `REST_MS` of real time**
+(`scripts/page-clock.mjs`; the `pause` of `e2e:newopen`): a wrong signature or request that is on its way
+needs it. Not in a loop that waits for a sign: there it only makes the limit longer.
+
+**A skip over one of the app's own limits checks both sides of it**: still waiting shortly before, ended
+after (`e2e:bunkerrestore`: 28 s and 95 s). One look after the limit passes for a timer that ends at once.
 
 A script that moves to `skip` runs before and after, and the two lists of `ok` lines must be
 the same. Then plant a real fault in the app: the faster test must still go red.
@@ -605,6 +619,9 @@ signer and the audio host in the script's process, which run on the real clock.
 
 **Seed the storage on `/robots.txt`, not on a page of the app.** It has the same origin and runs no
 code, so nothing writes over the seed, and the test needs no wait and no second seed.
+
+**Files that a script makes with ffmpeg and that each part of a test needs are made once per run**:
+`madeOnce(name, make)` in `scripts/made-once.mjs`. The first part makes them and the others wait for it.
 
 **Where every second must be real, run the cases side by side, not faster.** `e2e:livestart` plays a
 live stream, so its cases run in two lanes in ONE Chrome, each in a storage of its own
