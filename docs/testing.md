@@ -62,7 +62,7 @@ report marks it NEW, and it gets its second try.
 
 **The proof of a full run.** `all` on a clean commit that goes to its end writes
 `~/.local/state/vibe-kit/e2e/boostmebitch/<commit>.json` with what passed, was red, was red and
-then green, and was skipped. With a changed file in the checkout, or after a stop, it writes none.
+then green, and was skipped. `newRed` names the red tests that are not a known fault. With a changed file in the checkout, or after a stop, it writes none.
 
 **How `changed` picks** (`scripts/browser-tests-pick.mjs`, whose header has the list): it lays the
 change over the pieces of a file (a function, a component, one member of `storage`) and looks for

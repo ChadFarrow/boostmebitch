@@ -241,10 +241,12 @@ function strays(mark, dir) {
 /** Stops the process groups and every stray: first asked (a test then closes its Chrome), then forced. */
 async function stopAll(groups, mark, dir) {
   for (const g of groups) signal(-g, 'SIGTERM');
-  const since = Date.now(); const late = () => Date.now() - since > 30_000; // a `ps` that hangs takes 5 s each time
-  for (let i = 0; i < 40 && !late() && strays(mark, dir)?.length !== 0; i++) { if (i === 5) for (const p of strays(mark, dir) ?? []) signal(p, 'SIGTERM'); await sleep(100); }
+  // A `ps` that hangs takes 5 s each time. Each loop has a clock of its own, so the forced kill always comes.
+  const asked = Date.now();
+  for (let i = 0; i < 40 && Date.now() - asked < 20_000 && strays(mark, dir)?.length !== 0; i++) { if (i === 5) for (const p of strays(mark, dir) ?? []) signal(p, 'SIGTERM'); await sleep(100); }
   for (const g of groups) signal(-g, 'SIGKILL');
-  for (let i = 0; i < 20 && !late(); i++) { const left = strays(mark, dir); if (left?.length === 0) return 0; for (const p of left ?? []) signal(p, 'SIGKILL'); await sleep(100); }
+  const forced = Date.now();
+  for (let i = 0; i < 20 && Date.now() - forced < 20_000; i++) { const left = strays(mark, dir); if (left?.length === 0) return 0; for (const p of left ?? []) signal(p, 'SIGKILL'); await sleep(100); }
   return strays(mark, dir)?.length ?? 'an unknown number of processes: ps gave no list';
 }
 
