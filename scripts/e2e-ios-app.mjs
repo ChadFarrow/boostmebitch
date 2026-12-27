@@ -279,7 +279,7 @@ await signedIn(true);
 sparkRequests = [];
 await load();
 const asked = await (async () => {
-  for (let i = 0; i < RESTORE_WINDOW_MS / 250; i++) {
+  for (let i = 0; i < 45_000 / 250; i++) { // it must come, so a slow machine may take its time; section 3 counts the 16 s
     if (sparkRequests.length > 0) return true;
     await wait(250);
   }

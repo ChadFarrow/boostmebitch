@@ -45,11 +45,13 @@ another by hand: 28 agents of four days in December 2026 waited about 25 hours f
 that when the work is merged. The output of each test is in `.e2e/logs/<test>.log`.
 
 **Another disk for the builds.** With `VIBE_TEMP_DIR` set to a folder that is there and can be written, all
-that is `.e2e/` in this section is `$VIBE_TEMP_DIR/e2e/<worktree>-<mark of its path>/`, and `clean`
-deletes both. There, and only there, Next's build cache (760 MB a build) stays for the next build of
-changed code: 15 s in place of 23 s. The machine that sets the variable cleans that folder. Not set, or
-the disk is away: `.e2e/` in the worktree. The runner says which one it uses. The whole copy goes there,
-never a link to `.next` alone: Next looks for `node_modules` from the real path of the build.
+that is `.e2e/` in this section is `$VIBE_TEMP_DIR/e2e/<worktree>-<mark of its path>.noindex/`, and
+`clean` deletes both. macOS does not index a folder with that end of its name; without it Spotlight read
+49,945 script files of three builds, while the load stood above 40 (2026-12-26). There, and only there, Next's
+build cache (760 MB a build) stays for the next build of changed code: 15 s in place of 23 s. The machine
+that sets the variable cleans that folder. Not set, or the disk is away: `.e2e/` in the worktree. The runner
+says which one it uses. The whole copy goes there, never a link to `.next` alone: Next looks for
+`node_modules` from the real path of the build.
 
 **Exit code.** 0: all green. 1: something is red, or did not run. 3: nothing stayed red, but a
 test was red first and then green alone; that is a state of its own, not a pass. 2: no run. The
@@ -138,10 +140,11 @@ at most. Every other test gets a server without the key: when it is red, the rep
 
 | Test | What it says |
 | --- | --- |
-| `boostdraft` | BOOST on a show crashes the page (`useAsPlaying`, `lib/late-fix.ts`, from #1067); its own PR fixes it |
 | `irc` | The live bar is 102 px high with TAP TO RESUME (the check says 77), and the chat 438 px (450) |
 | `playlist` | A show link asks `/api/by-guid` twice: the page moves from `/` to `/music/view`, which puts in its own preload hint |
-| `history` | back from a show does not reach the show view, and the account menu check finds no "Sign in with Nostr"; one part is the crash of `boostdraft` |
+| `history` | back from a show does not reach the show view, and the account menu check finds no "Sign in with Nostr" |
+| `queuesync` | On the Mac: with the switch off on the phone one read of the list comes. Likely, not proven: the test counts the reads of both devices, and the computer is still on |
+| `communitynote` | None of the songs of its real playlist comes with the title of its album, and the test starts from one that has it: it needs fixtures |
 | `splitsrow` | While the splits are still being read, BOOST does not open in the check; cause not known |
 | `lyrics` | Its real album has 20 tracks now, not 19, and its playlist row has no lyrics any more: it needs fixtures |
 | `communityui` | One song of its real playlist lost its cover, the artist line is not found, and an album search finds nothing; cause not known |

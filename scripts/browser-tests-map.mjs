@@ -198,10 +198,11 @@ export const CANNOT = {
 
 /** Tests that were red on `ui-batch` on their own when the runner was made. They still run, and still count as red. */
 export const KNOWN_RED = {
-  boostdraft: 'BOOST on a show crashes the page (useAsPlaying in lib/late-fix.ts, from #1067); its own PR fixes it',
   irc: 'the live bar is 102 px high with TAP TO RESUME, not 77, and the chat 438 px, not 450; cause not known',
   playlist: 'a show link asks /api/by-guid twice: the page moves from / to /music/view, and that page puts in its own preload hint; one request too many, a fault of the app',
-  history: 'back from a show does not reach the show view, and the check of the account menu finds no "Sign in with Nostr"; one part is the crash of boostdraft',
+  history: 'back from a show does not reach the show view, and the check of the account menu finds no "Sign in with Nostr"',
+  queuesync: 'on the Mac: with the switch off on the phone one read of the list comes; likely, not proven: the test counts the reads of both devices, and the computer is still on',
+  communitynote: 'none of the songs of its real playlist comes with the title of its album, and the test starts from one that has it: it needs fixtures',
   splitsrow: 'while the splits are still being read, BOOST does not open in the check; cause not known',
   lyrics: 'its real album has 20 tracks now, not 19, and its playlist row has no lyrics any more: it needs fixtures',
   communityui: 'one song of its real playlist lost its cover, the artist line is not found, and an album search finds nothing; cause not known',

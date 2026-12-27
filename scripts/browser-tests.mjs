@@ -40,7 +40,8 @@ const ROOT = resolve(dirname(SELF), '..');
 export function workDirs(root, temp = process.env.VIBE_TEMP_DIR) {
   const here = join(root, '.e2e');
   if (!temp || !isAbsolute(temp)) return { here, there: null, used: here };
-  const there = join(temp, 'e2e', `${basename(root)}-${createHash('sha256').update(root).digest('hex').slice(0, 8)}`);
+  // macOS does not index a folder with this end of its name: Spotlight had read 49,945 script files of three builds (2026-12-26).
+  const there = join(temp, 'e2e', `${basename(root)}-${createHash('sha256').update(root).digest('hex').slice(0, 8)}.noindex`);
   try { accessSync(temp, constants.W_OK | constants.X_OK); return { here, there, used: statSync(temp).isDirectory() ? there : here }; } catch { return { here, there, used: here }; }
 }
 const DIRS = workDirs(ROOT);

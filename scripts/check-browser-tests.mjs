@@ -118,7 +118,7 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
 {
   const temp = mkdtempSync(join(tmpdir(), 'e2epick-')); const file = join(temp, 'file'); writeFileSync(file, '');
   const a = workDirs('/w/one/app', temp); const b = workDirs('/w/two/app', temp); const away = join(temp, 'away');
-  ok('VIBE_TEMP_DIR: the copies go in a folder of the worktree there', a.used === a.there && a.there.startsWith(join(temp, 'e2e', 'app-')));
+  ok('VIBE_TEMP_DIR: the copies go in a folder of the worktree there', a.used === a.there && a.there.startsWith(join(temp, 'e2e', 'app-')) && a.there.endsWith('.noindex'));
   ok('...and two worktrees of one name do not share it', a.there !== b.there);
   ok('...not set, relative, a file or away: .e2e in the worktree', [undefined, '', 'tmp', file, away].every((t) => workDirs('/w/one/app', t ?? '').used === '/w/one/app/.e2e'));
   ok('...and a disk that is away does not become a folder, but `clean` still knows its place', !existsSync(away) && workDirs('/w/one/app', away).there !== null);
