@@ -23,6 +23,7 @@ import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, MINI_BAR, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { SMALL_COVER, TWELVE, fixedMedia } from './fixed-feeds.mjs';
+import { COMMUNITY_PLAYLIST_URLS } from '../lib/curated-playlists.ts';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
 
@@ -823,6 +824,18 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       // ('?owner=') of "Your playlists", as when the database cannot be reached.
       if (mode === 'down' && (u === '/api/community-playlists' || u.startsWith('/api/community-playlists?owner='))) {
         return Promise.resolve(new Response('{}', { status: 503 }));
+      }
+      // ...and every curated playlist loads then, a made-up row for each one that does not: "N more couldn't be
+      // loaded" can only be the store's half folded in. An owner takes a feed away now and then (one is a 404
+      // since December 2026), and the page says so, rightly.
+      if (mode === 'down' && u === '/api/curated-playlists') {
+        return f(...a).then((r) => r.json()).then((d) => {
+          const feeds = d.feeds || [], have = new Set(feeds.map((p) => p.url));
+          for (const url of ${JSON.stringify(COMMUNITY_PLAYLIST_URLS)}) {
+            if (!have.has(url)) feeds.push({ id: 'e2e-' + feeds.length, title: 'E2E curated ' + feeds.length, url, medium: 'musicl', isPreview: true });
+          }
+          return new Response(JSON.stringify({ ...d, feeds, listed: feeds.length }), { status: 200, headers: { 'content-type': 'application/json' } });
+        });
       }
       if (mode && u === '/api/community-playlists') {
         if (mode === 'dupe') return Promise.resolve(new Response(JSON.stringify({ playlists: [{ id: '11111111-1111-4111-8111-111111111111', title: 'DUPE STORED', description: '', feedUrl: 'https://v4vmusic.com/playlist/508a029b-020f-4334-9704-e0a9a5f800fb.xml', podcastGuid: 'dupe-guid', ownerPubkey: 'a'.repeat(64), ownerNpub: 'npub1dupe', coverUrl: '', songCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }] }), { status: 200 }));
