@@ -135,8 +135,9 @@ export const subscribeNostrSettings = nostrSettingsObservable.subscribe;
 export type NostrSyncId = 'mutes' | 'settings' | 'spark';
 /** The fields of the synced app settings, by name (`storage.settingsWaiting`). */
 export type SyncedSettingsField = 'railPref' | 'favPrivacy';
-/** A change of one field that has not gone out: when (unix seconds), and the value before it. */
-export interface WaitingSetting { at: number; was: string | null }
+/** A change of one field that has not gone out: when (unix seconds), and the value before it.
+ *  `stays`: made by a boost with "Don't post" (`boostWrites`), so it starts no send of its own. */
+export interface WaitingSetting { at: number; was: string | null; stays?: true }
 export type WaitingSettings = Partial<Record<SyncedSettingsField, WaitingSetting>>;
 /** One version of the now-playing note (`storage.nowCopy`): the event, and what it says. */
 export interface NowCopy extends Heard { id: string; created_at: number }
@@ -718,7 +719,7 @@ function onDisk(key: string): string | null {
  */
 function safeSet(key: string, value: string): boolean {
   const landed = safeSetOnly(key, value);
-  settingWritten?.(key);
+  settingWritten?.(key, staysHere);
   return landed;
 }
 
@@ -728,8 +729,8 @@ function safeSet(key: string, value: string): boolean {
  * gets the key and reads the value back through the typed accessor. Nobody else listens, and
  * with no listener nothing happens.
  */
-let settingWritten: ((key: string) => void) | null = null;
-export function watchSettingWrites(fn: (key: string) => void): () => void {
+let settingWritten: ((key: string, stays: boolean) => void) | null = null;
+export function watchSettingWrites(fn: (key: string, stays: boolean) => void): () => void {
   settingWritten = fn;
   return () => { if (settingWritten === fn) settingWritten = null; };
 }
@@ -738,6 +739,16 @@ export function quietly(write: () => void): void {
   const fn = settingWritten;
   settingWritten = null;
   try { write(); } finally { settingWritten = fn; }
+}
+/**
+ * The settings that a boost writes by itself: the wallet that paid and the "From" name. With
+ * "Don't post" (`stays`) nothing of that boost may go to Nostr, so such a write is kept and
+ * starts no send. It goes out in the note of the next setting that the person changes.
+ */
+let staysHere = false;
+export function boostWrites(stays: boolean, write: () => void): void {
+  staysHere = stays;
+  try { write(); } finally { staysHere = false; }
 }
 
 function safeSetOnly(key: string, value: string): boolean {
@@ -768,7 +779,7 @@ function safeRemove(key: string) {
   memoryMirror.delete(key);
   if (!isBrowser()) return;
   try { localStorage.removeItem(key); } catch { /* ignore */ }
-  settingWritten?.(key);
+  settingWritten?.(key, staysHere);
 }
 
 function safeKeys(): string[] {
@@ -2239,16 +2250,29 @@ export const storage = {
         const v = JSON.parse(safeGet(`${KEYS.settingsWaitingPrefix}:${npub}`) ?? '{}') as Record<string, Partial<WaitingSetting> | undefined>;
         for (const f of ['railPref', 'favPrivacy'] as const) {
           const x = v?.[f];
-          if (x && typeof x.at === 'number') out[f] = { at: x.at, was: typeof x.was === 'string' ? x.was : null };
+          if (x && typeof x.at === 'number') out[f] = { at: x.at, was: typeof x.was === 'string' ? x.was : null, ...(x.stays === true ? { stays: true } : {}) };
         }
       } catch { /* none */ }
       return out;
     },
-    any: (npub: string): boolean => Object.keys(storage.settingsWaiting.get(npub)).length > 0,
-    /** A second change keeps the FIRST `was`: that is the value the copy on Nostr may hold. */
-    add: (npub: string, field: SyncedSettingsField, was: string | null, at = Math.floor(Date.now() / 1000)): void => {
+    /** Is there a change to send? One that `stays` waits for the next of these. */
+    any: (npub: string): boolean => Object.values(storage.settingsWaiting.get(npub)).some((w) => !w.stays),
+    /** Is a change on no relay yet, whether it goes by itself or not? */
+    unsent: (npub: string): boolean => Object.keys(storage.settingsWaiting.get(npub)).length > 0,
+    /** A person asks for a send: what `stays` waits like any other change. */
+    free: (npub: string): void => {
+      const all = Object.entries(storage.settingsWaiting.get(npub)).map(([f, { at, was }]) => [f, { at, was }]);
+      if (all.length) storage.settingsWaiting.set(npub, Object.fromEntries(all) as WaitingSettings);
+    },
+    /** A second change keeps the FIRST `was`: that is the value the copy on Nostr may hold. One
+     *  that waits to be sent still does after a write that `stays`. */
+    add: (npub: string, field: SyncedSettingsField, was: string | null, stays = false): void => {
       const all = storage.settingsWaiting.get(npub);
-      all[field] = { at: Math.max(at, all[field]?.at ?? 0), was: all[field] ? all[field].was : was };
+      const before = all[field];
+      all[field] = {
+        at: Math.max(Math.floor(Date.now() / 1000), before?.at ?? 0), was: before ? before.was : was,
+        ...(stays && (!before || before.stays) ? { stays: true } : {}),
+      };
       storage.settingsWaiting.set(npub, all);
     },
     set: (npub: string, all: WaitingSettings): void => {

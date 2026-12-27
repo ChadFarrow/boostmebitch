@@ -7,7 +7,7 @@ import type { Episode, Podcast, Boostagram, StoredBoost, ValueBlock, ValueRecipi
 import { useApp } from '@/lib/store';
 import { sendBoost, pickRail, paidAny, payStampInvoice, SLOW_LEG_MS, type BoostResult, type Rail } from '@/lib/v4v/boost';
 import { publishBoostNote, publishBoostNoteViaSite, resolvePublishRelays, recordLastRail, publishLiveChat, isLiveStreamId, noteNpubs, mintSummaryReceipt, receiptRefUrls, checkSignerLink, SignStoppedError, STAMP_FAILURE_TEXT, cancelBunkerApprovalWait, type QuotedZapReceipt, type SignerCheck, type SiteNoteState } from '@/lib/nostr';
-import { storage } from '@/lib/storage';
+import { boostWrites, storage } from '@/lib/storage';
 import { useSharePicker } from './use-share-picker';
 import { useWalletFirst } from './use-wallet-first';
 import { boostagramFeedUrl, boostCelebrates, boostedFeedGuid, boostClosesItself, boostFeedId, boostOutcome, getErrorMessage, railAfterWalletChange, hasValueRecipients, itemFeedGuid, payableLeg, payableValue, playlistBoostContext, playsAsTracks, redirectLegs, retryableLegs, storedBoostLegs, randomId, trackSharePct, unreachableWalletRelay, type PayableLeg, windowsKey } from '@/lib/util';
@@ -924,7 +924,7 @@ export function BoostModal(props: Props) {
     // Saved even for an anonymous boost — it's the user's own device-local
     // "From" default, and withholding it from the wire is what anonymity means
     // here, not forgetting what they typed.
-    if (name) storage.senderName.set(identity?.npub, name);
+    if (name) boostWrites(!shareNostr, () => storage.senderName.set(identity?.npub, name));
 
     // The words and the GIF as ONE string: the boostagram's `message`, the LNURL
     // comment, the note body, the live chat line and the local log all read it.
@@ -1000,6 +1000,8 @@ export function BoostModal(props: Props) {
         : {}),
       ...(boostedFeedGuid(redirect) ? { remote_feed_guid: boostedFeedGuid(redirect) } : {}),
       ...(redirect?.remoteItem?.itemGuid ? { remote_item_guid: redirect.remoteItem.itemGuid } : {}),
+      // The choice at this press. RETRY sends this same record, whatever the picker says by then.
+      nostr: shareNostr,
     };
 
     // A Nostr live stream pays like every other boost: sendBoost below, by
@@ -1325,8 +1327,9 @@ export function BoostModal(props: Props) {
     }
 
     // Remember the rail that actually paid as the user's preference (local +
-    // synced to Nostr) so it's preselected here and on their other devices.
-    recordLastRail(opts.rail, identity);
+    // synced to Nostr) so it's preselected here and on their other devices. "Don't post" keeps
+    // that here too: a synced setting is an event.
+    recordLastRail(opts.rail, identity, !sent.shareNostr);
 
     // Persist the boost locally so the user's "view" surface (the global feed)
     // can render it. Logged regardless of rail; maybePublishNote patches in
