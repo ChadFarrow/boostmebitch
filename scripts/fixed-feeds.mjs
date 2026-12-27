@@ -121,6 +121,16 @@ export const LONG_SHOW = show('long-show', {
 /** A publisher of podcasts. (The app sends one that names an album on to the page of the artist.) */
 export const PUBLISHER = show('publisher', { title: 'Invented Publisher', author: 'A Publisher', medium: 'publisher', publishes: [TALK_A, TALK_B, MUSIC_SHOW] });
 
+/** Podcast Index holds it with no title (`blank`), as it does a feed that it never could read. The feed has its name. */
+export const BLANK_RECORD = show('blank-record', { title: 'The Name In The Feed', medium: 'music', blank: true, items: [{ title: 'Only Song' }] });
+/** The same, and the feed is `gone` (404): nothing can name it. */
+export const BLANK_AND_GONE = show('blank-gone', { title: 'Nobody Can Read This', medium: 'music', blank: true, gone: true });
+/** A publisher that answers, and none of its shows does: gone at their host, and unknown to Podcast Index. */
+export const GONE_PUBLISHER = show('gone-publisher', {
+  title: 'A Publisher Of Gone Shows', medium: 'publisher',
+  publishes: [1, 2].map((n) => show(`gone-${n}`, { title: `Gone Show ${n}`, unlisted: true, gone: true })),
+});
+
 // ---- the feeds' documents ---------------------------------------------------------------------------
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const hostUrl = (S, path) => `${new URL(S.url).origin}/${path}`;
@@ -145,7 +155,7 @@ function documentAt(u) {
     return it ? [wavHead(it.duration), 'audio/wav', 206] : null;
   }
   const S = shows.find((s) => new URL(s.url).hostname === u.hostname);
-  if (!S) return null;
+  if (!S || S.gone) return null;
   if (u.pathname === '/feed.xml') return [feedXml(S), 'application/rss+xml'];
   const it = S.items.find((x) => u.pathname === `/${x.guid}.srt` || u.pathname === `/${x.guid}.json`);
   if (u.pathname.endsWith('.srt') && it?.srt) return [it.srt, 'application/srt'];
@@ -156,7 +166,7 @@ function documentAt(u) {
 // ---- what Podcast Index says about them ---------------------------------------------------------------
 const piValue = (S) => ({ model: { type: 'lightning', method: 'keysend', suggested: '0.00000005000' }, destinations: [{ name: S.author, address: S.node, type: 'node', split: 100 }] });
 const piFeed = (S) => ({
-  id: S.id, podcastGuid: S.guid, title: S.title, author: S.author, medium: S.medium.toLowerCase(), url: S.url, originalUrl: S.url, image: S.image, artwork: S.image, description: 'Invented for a test.',
+  id: S.id, podcastGuid: S.guid, title: S.blank ? '' : S.title, author: S.author, medium: S.medium.toLowerCase(), url: S.url, originalUrl: S.url, image: S.image, artwork: S.image, description: 'Invented for a test.',
   dead: 0, lastHttpStatus: 200, episodeCount: S.items.length, newestItemPubdate: S.items[0]?.at ?? NEWEST, value: piValue(S),
 });
 const piEpisode = (it, S = it.show) => ({
