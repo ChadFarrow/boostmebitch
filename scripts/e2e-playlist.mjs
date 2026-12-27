@@ -196,7 +196,8 @@ page.on(async (m) => {
 });
 
 await send('Page.enable');
-await send('Page.navigate', { url: `${APP}/?podcast=${GUID}` });
+const LINK = `${APP}/?podcast=${GUID}`;
+await send('Page.navigate', { url: LINK });
 // Long enough for hydration, the deep-link effect and the list's own fetch on a
 // loaded machine. The assertions are counts, so a slow run reads as a failure
 // rather than as a flake only if a request never happens at all.
@@ -239,6 +240,11 @@ const byGuidReqs = seen.filter((s) => s.path === '/api/by-guid');
 const clientAsked = byGuidReqs.length ? byGuidReqs[byGuidReqs.length - 1] : null;
 if (hint) ok(`the page emitted the preload hint (${hint})`);
 else fail('no <link rel="preload" as="fetch"> in the document — the deep link waits for hydration again');
+// The browser made that document out of what the SERVER sent. A hint that a script adds later saves nothing.
+const sent = await fetch(LINK);
+const html = await sent.text();
+if (hint && (html.includes(`href="${hint.replaceAll('&', '&amp;')}"`) || (sent.headers.get('link') ?? '').includes(`<${hint}>`))) ok('and the server sends it with the page');
+else fail(`the server does not send the hint with the page (Link: ${sent.headers.get('link')})`);
 
 if (hint && clientAsked && hint === `${clientAsked.path}${clientAsked.search}`) {
   ok('and it is spelled exactly as lib/podcast-meta.ts spells the request');
