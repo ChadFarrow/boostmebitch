@@ -226,6 +226,7 @@ async function enableDomains() {
   await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
   await send('Page.enable');
   await send('Runtime.enable');
+  await send('Inspector.enable'); // it says when the page has crashed (docs/testing.md)
 }
 await enableDomains();
 
