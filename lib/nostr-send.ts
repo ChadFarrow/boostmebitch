@@ -17,10 +17,13 @@
 //     playlists, there is no account to send as, so there is no box and no switch.
 //
 // A NEW TYPE IS ONE LINE in `NOSTR_SEND_TYPES`, then one `maySendToNostr(type, npub)` (or
-// `useNostrSend`) before its publish. Nothing else reads the storage key. Clips came here from
-// their own key, `bmb:clip_nostr:<npub>` (#987): `storage.nostrSend` still reads an account's
-// saved choice there until the first change writes the new key, so a person who ticked it
-// before the move finds it ticked.
+// `useNostrSend`) before its publish. Nothing else reads the storage key.
+//
+// A YES IS FOR WHAT THE WORDS SAID. When a type begins to send something that more people see,
+// it gets a NEW id, so that nobody's old yes covers it. Clips are the case: until 2026-12-27
+// their box sent saved data that no follower saw (id `clips`, and `bmb:clip_nostr:<npub>` before
+// that); now it posts a note under the episode, so the id is `clipposts`, off for everybody,
+// and nothing reads the two old keys.
 // docs/nostr.md, "What this app signs, and who asked".
 
 import { storage } from './storage';
@@ -37,6 +40,8 @@ export interface NostrSendType {
   glyph: string;
   /** What goes out, in one short line, while it is on. */
   sends: string;
+  /** While it is off: what it would do, where the label does not say enough for a yes. */
+  ifOn?: string;
   /** False where this build cannot send the type: no switch and no box. */
   offered: boolean;
 }
@@ -52,10 +57,11 @@ export const NOSTR_SEND_TYPES = [
     offered: COMMUNITY_PLAYLISTS_ON && (NOSTR_PLAYLISTS_ON || NOSTR_PLAYLIST_POINTERS_ON),
   },
   {
-    id: 'clips',
+    id: 'clipposts',
     label: 'Clips',
     glyph: '✂', // the menu draws ScissorsIcon instead (SEND_ICONS in account-menu.tsx)
-    sends: 'SAVE also sends the clip to your relays with your Nostr name. A clip with a hidden name is never sent.',
+    sends: 'SAVE also posts the clip under the episode, with your Nostr name, where your followers see it. A clip with a hidden name is never sent.',
+    ifOn: 'When on, SAVE also posts the clip on Nostr, under the episode.',
     offered: CLIP_EVENTS_ON,
   },
 ] as const satisfies readonly NostrSendType[];

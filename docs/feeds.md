@@ -768,20 +768,46 @@ Chad, 2026-12-12: a Podverse-style clipper. The design is `docs/superpowers/spec
   - **No `<podcast:value>`, ever**: the feed would name a payee for somebody else's episode.
 - **Tests run on a LOCAL Postgres only** (`docs/testing.md`): the community DB is the one real database that www and beta read. On the real one the table needs `npm run community:schema`, which only Chad runs (docs/ops.md).
 
-### Clips on Nostr (kind 35333, alpha only)
+### Clips on Nostr (kinds 35333 and 1, alpha only)
 
-A maker can send their own clip to Nostr, as SAVED DATA and not as a post (Chad, 2026-12-20): one addressable event per clip, `d` = the clip's id, so a second send replaces the first and it shows in no timeline. The form is PC20-Nostr `pc20-clips.md`, **a draft** (PC20-Nostr #64): a format change is a PR there first. The switch is `NEXT_PUBLIC_CLIP_EVENTS`, its own and on for alpha only (docs/ops.md). The wire format is the import-free leaf `lib/nostr/clip-event.ts` (the kind is ONE constant), the relay half `lib/nostr/clips.ts`, the presses `components/clips/use-clip-nostr.ts`; the words are in docs/ui.md, "Clips".
+A maker can send their own clip to Nostr. **One press sends TWO events** (Chad, 2026-12-27: clips "could be replies to the episode when they get sent" to Nostr, "similar to how" a boost is sent; it replaces his "saved data, not a post" of 2026-12-20):
+
+- **the saved clip**, kind 35333: addressable, `d` = the clip's id, so a second send replaces the first and it shows in no timeline;
+- **the clip note**, kind 1: a comment under the episode, with the `i` and `k` tags of a boost note, so it stands in the episode's comments here and in other apps, and in the feeds of the maker's followers.
+
+The form is PC20-Nostr `pc20-clips.md`, **a draft** (PC20-Nostr #64): a format change is a PR there first. The switch is `NEXT_PUBLIC_CLIP_EVENTS`, its own and on for alpha only (docs/ops.md). The wire format is the import-free leaf `lib/nostr/clip-event.ts` (the kind is ONE constant), the relay half `lib/nostr/clips.ts`, the presses `components/clips/use-clip-nostr.ts`; the words are in docs/ui.md, "Clips on Nostr".
 
 - **Nothing goes out by itself** (Chad: "we should not be just sending stuff to Nostr for the user"). One press, or SAVE with the checkbox on, sends ONE clip. No old clips in bulk. The one thing that follows another action is a removal, after the maker's own DELETE or "Hide name".
+- **A yes to saved data is no yes to a post.** The box and its switch have the id `clipposts`, off for everybody; the ids from before (`bmb:nostr_send:clips:*`, `bmb:clip_nostr:*`, the setting `sendClips`) are read by nothing.
 - **Only the signed-in account signs.** No function takes a signer, so a guest key and the site key can never sign a clip.
-- **A "hide my name" clip is never sent, and the SITE is asked at the press, not this tab's list**: `sendClipEvent` reads `GET /api/clips/<id>` as a stranger does, and no owner key there (`publicClip`) means hidden, also when that was done in another tab.
-- **A delete is signed ONLY when a relay has the clip now.** A tombstone and a kind 5 name the maker's key beside the clip's id, which is also the public page's address, so one for a clip that was never sent would publish exactly what "hide my name" hides. With nothing found and a relay that did not answer, the app says so and signs nothing.
-- **The database first, then Nostr.** A removal that fails (the signer says no, no relay takes it) leaves the event out, and My clips then shows it: the relays are the record of what is on Nostr, nothing is stored on the device. A clip that Nostr has and the list does not is offered for removal only when `/api/clips/<id>` answers 410: the list stops at 100 clips, so "not in my list" is not "deleted".
-- **Where it goes**: the maker's NIP-65 write relays with `DEFAULT_RELAYS` (`resolvePublishRelays`), **without `relay.onlyboosts.social`**, which takes boosts and refuses clips, also when their own list names it. Reads ask the same relays.
-- **The link in the event (`r`) is the ALPHA page** (`CLIP_EVENT_ORIGIN`, `lib/clip-links.ts`), never `location`. When clips go live: point it at `CLIP_LINK_ORIGIN` and make alpha's `/clip/<id>` redirect there, in one change. Only the maker can sign an event again, so an old one keeps the alpha link until they press SEND AGAIN (a moved link reads as changed); the redirect covers the rest.
-- **The clip is not a boost**: no amount, no `t`, no zap tag, so no boost count takes it. The app does not read other people's clips from Nostr; the lists stay the site's own.
+- **A "hide my name" clip is never sent, and the SITE is asked at the press, not this tab's list**: `sendClip` reads `GET /api/clips/<id>` as a stranger does, and no owner key there (`publicClip`) means hidden, also when that was done in another tab. It asks again after EACH signature; hidden or deleted while the signer had the note, the saved clip that is out is removed again.
 
-Pinned by `check:clipevent` and `npm run e2e:clipnostr`. The kind 1 note of `docs/superpowers/specs/2026-12-17-clips-nostr-draft.md` was not built.
+**The note.**
+
+- Tags: the show's `i` + `k` and the episode's `i` + `k` as `lib/nostr/boost-notes.ts` writes them; ONE `["clip", "<start>", "<duration>"]` in seconds, the Hopp app's form ([version 1](https://gitlab.com/nodesignal/hopp/-/blob/main/docs/clip-format.md)); `["q", "35333:<maker>:<id>"]`, the saved clip, with `["k", "35333"]`; the link as `r`; `client`. The text: title, "Clip from <show>: <episode>", the times, the link.
+- **`q`, not `a` or `e`**: a quote (NIP-18) is no answer, so no client takes the note for a reply to something it cannot show. The saved clip does not name the note: it can be sent first, alone, and again.
+- **The two find each other by that `q`**: `ownClipNotes` reads the maker's kind 1s with `#k` 35333. A note that quotes the clip with no `clip` tag is something the maker wrote elsewhere: never counted, never removed.
+- **A NOTE IS POSTED ONCE.** It cannot be replaced, so an edit and SEND AGAIN renew the saved clip only, and the note keeps its old words and times; its link shows the new ones. With no note found and a relay that did not answer, no note is posted (`unsure`), and the line says so. A clip that this press saved a moment ago needs no such read (`fresh`).
+- **A clip shorter than 3 s carries its true times.** Hopp plays 3 s and more, so there it is a comment with a link; here it plays. Longer times than the clip has would be untrue in every other reader.
+- **It is no boost**: no `amount`, `zap`, `t` or `p`. `notePayment` says so (`check:clipevent`).
+- **The spam rule counts ANSWERS only, so a clip note is never counted**, and the alpha host is one of the site's own (`SITE_HOSTS`), for one that is posted as an answer. A `clip` tag is no pass: a spammer can write one (`check:replyspam`).
+
+**One of the two gets out.** The saved clip goes first. No relay takes it: the note still goes, because many relays take a kind 1 and refuse a kind they do not know. The SIGNER does not sign it: nothing more is asked. The line says which is missing and why, and the next press sends only that one.
+
+**The removal.**
+
+- **Signed ONLY for what a relay has now.** A tombstone and a kind 5 name the maker's key beside the clip's id, which is also the public page's address, so one for a clip that was never sent would publish exactly what "hide my name" hides. With nothing found and a relay that did not answer, the app says so and signs nothing.
+- A tombstone at the address, then ONE kind 5: `a` + `k` 35333 for the saved clip, `e` + `k` 1 for each note. With only the note out, the kind 5 names the note alone. A tombstone that no relay takes does not stop the note's removal.
+- **The database first, then Nostr.** A removal that fails (the signer says no, no relay takes it) leaves the events out, and My clips then shows it: the relays are the record of what is on Nostr, nothing is stored on the device. A clip that Nostr has and the list does not is offered for removal only when `/api/clips/<id>` answers 410: the list stops at 100 clips, so "not in my list" is not "deleted".
+
+**Where and how.**
+
+- **Where it goes**: the maker's NIP-65 write relays with `DEFAULT_RELAYS` (`resolvePublishRelays`), **without `relay.onlyboosts.social`**, which takes boosts and refuses clips, also when their own list names it. Reads ask the same relays.
+- **The link in both events is the ALPHA page** (`CLIP_EVENT_ORIGIN`, `lib/clip-links.ts`), never `location`. When clips go live: point it at `CLIP_LINK_ORIGIN` and make alpha's `/clip/<id>` redirect there, in one change. A saved clip can be sent again (a moved link reads as changed); **a NOTE IS SIGNED FOR GOOD, so each one keeps its alpha link, and that redirect must then stay for as long as the notes do.** Alpha may never answer 404 there.
+- **Other people's clip notes** (any app's, Hopp too) are read where the episode's comments are read already, and drawn by `<ClipNoteCard>` (docs/ui.md). `clipOfNote` takes nothing on trust: exactly one `clip` tag, plain decimal seconds, more than 0 and at most 5 minutes, exactly one episode and one show; anything else is an ordinary comment. The app reads no other person's kind 35333; its clip lists stay the site's own.
+- **With the switch off (beta, www)** nothing is sent, and a clip note is a comment with its text and its link, no card.
+
+Pinned by `check:clipevent`, `npm run e2e:clipnostr` (the maker's side) and `npm run e2e:clipcard` (the card).
 
 ## Podroll (`<podcast:podroll>`, host-recommended shows)
 

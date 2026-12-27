@@ -90,6 +90,7 @@ export const TESTS = {
   playlisttrackids: { profile: 'switches' },
 
   clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
+  clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
   nostrplaylist: { profile: 'switches', needs: ['pi'] },
   nostrmaker: { profile: 'copies', needs: ['pi'], also: [{ ...db, args: '--both' }] },
   nostrconsent: {

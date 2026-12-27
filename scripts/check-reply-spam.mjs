@@ -62,7 +62,8 @@ const L_GERMAN = {"id":"c87696163960428f078bd971f0891f1a05ce06ef02c180f5ae2b3872
 const L_MATT = {"id":"0000d3000fb946647178b3b6f554e221ace3e8221af42b902027f036a76b1fa1","pubkey":"50a63cca15b16b60d329b92f628c432c8c12689b40fe9d0495eb836b5f2df637","created_at":1795679584,"kind":1,"tags":[["e","c921c14df3dd3d70699adcfac771c84864929304472db2f1e82f6c17d12ec03d","wss://relay.primal.net","root"],["p","4d023ce9dfd75a7f3075b8e8e084008be17a1f750c63b5de721e6ef883adc765"],["client","Dark Wisp"],["nonce","2377","16"]],"content":"I'm excited to watch the v4v music culture grow!","sig":"da8f6e787e22bc9b53c277f6eda41986e71617e5191a1d675debe44d5413fbb4df05fb9cfd86cd8e2b7ffa29555044ea9aa4aeb402028c66046bdf98696711c0"};
 const L_DIETBOT = {"id":"908b16bc8213eec0caf538b958abca74a4b41c11d75de881686c86f1184e2afa","pubkey":"5cbbae6636937c3d856474e6cf55abc5151f6edd182ccbfc1efa7eb24c1d7863","created_at":1795673767,"kind":1,"tags":[["e","1bd877400ce3e04e942e245b2f990f93612226fdb33e94dad0cdf24ef33c6c1c","","reply"],["p","a42048d7ea26e9c36a67b5ff266c508882a89dbe36ef603cc9c6726326886c32"]],"content":"The carnivore diet isn't here. But since you value frictionless tech, know that zero-carb diets eliminate sugar cravings better than any checkout flow does.","sig":"17f0d5dfeeaa9c6f4424fd76d2e8ffbfdc1aae029e7a09278fe65eeeb0ab888bb8c2fe300f8188995a9557aae6c8326f780668dd80f981183f8775b36cd4a95b"};
 
-const SITE = ['www.boostmebitch.com', 'www.boostmebuddy.com'];
+// `SITE_HOSTS` in lib/nostr/use-feed.ts, alpha too: the clip notes link there.
+const SITE = ['www.boostmebitch.com', 'www.boostmebuddy.com', 'alpha.boostmebitch.com'];
 const clone = (e) => ({ ...e, tags: e.tags.map((t) => [...t]) });
 // The same event under another key: what a rotating spammer, or a second
 // listener posting the same kind of link, looks like to the rule.
@@ -116,6 +117,20 @@ const foldVectors = [
   fold(`three plain-letter spam replies on one host, under HOST_SPREAD_MIN (${HOST_SPREAD_MIN}), stay open`, [S_PASTGAS, S_WOW, S_VERIFIED, ...REAL], S_WOW, false, { alsoNaive: true }),
   fold('a Russian reply in one script stays open', [withContent(L_GERMAN, 'Хорошо, в четверг подходит? Запись вечером.'), S_GLYPH], withContent(L_GERMAN, 'Хорошо, в четверг подходит? Запись вечером.'), false, { alsoNaive: true }),
 ];
+
+// Clip notes of MANY accounts, all with a link to one host (docs/feeds.md, "Clips on Nostr"). As
+// roots they are never counted; one that somebody posts as an answer must stay open too. The
+// `clip` tag is no pass: the same text with another host is folded.
+const clipNotes = (host) => Array.from({ length: HOST_SPREAD_MIN + 2 }, (_, i) => ({
+  ...withContent(asKey(L_MATT, 40 + i), `Clip title ${i}\n\nClip from Some Show: Episode ${i}\n0:1${i} to 0:4${i}\nhttps://${host}/clip/a1b2c3d4e${i}`),
+  id: `${i}`.repeat(64), tags: [['clip', `1${i}`, '30']],
+}));
+const CLIPS = clipNotes('alpha.boostmebitch.com');
+const FAKE_CLIPS = clipNotes('clips.example');
+foldVectors.push(
+  ...CLIPS.map((c, i) => fold(`clip note ${i} of many accounts, one link host (ours), stays open`, [...CLIPS, ...REAL], c, false, { alsoNaive: true })),
+  fold('...and a `clip` tag does not open a reply that links another host', [...FAKE_CLIPS, ...REAL], FAKE_CLIPS[0], true),
+);
 
 // ONE look-alike reply that links a popular host, beside a real reply to it.
 const YT = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';

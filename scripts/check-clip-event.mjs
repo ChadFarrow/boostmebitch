@@ -20,11 +20,22 @@
 //      an incomplete read that found nothing is `unknown`, never `none`.
 //   6. The switch needs both `NEXT_PUBLIC_CLIPS` and `NEXT_PUBLIC_CLIP_EVENTS`, exactly `on`.
 //   7. `relayRefusal`: a relay's words are cut and stay on one line.
+//   8. The clip NOTE (kind 1): its exact tags and text, the show and episode as a boost note
+//      names them, ONE `clip` tag in Hopp's form, and no payment mark: `notePayment` reads it
+//      as no boost.
+//   9. `clipOfNote` on hostile notes: bad numbers, two `clip` tags, two episodes, a length over
+//      5 minutes. `clipNoteText`: a title with a link is no title, and hidden marks go.
+//  10. `ownClipNotes`: found by the `q` tag, never another key's, never a deleted one, never
+//      a post of the maker that only quotes the clip. A silent relay is `unknown`, so no
+//      second note is ever posted. The kind 5 names what is there and nothing else.
 import { spawnSync } from 'node:child_process';
 import {
   CLIP_EVENT_KIND, buildClipDelete, buildClipTemplate, buildClipTombstone, classifyClipEvent, clipAddress,
   clipEventIsCurrent, clipNostrState, clipSeconds, ownClipEvents, relayRefusal,
+  NOTE_CLIP_MAX_SEC, NOTE_CLIP_TIME_MAX_SEC, buildClipNote, clipNoteFrom, clipNoteState, clipNoteText, clipOfNote, ownClipNotes,
 } from '../lib/nostr/clip-event.ts';
+import { CLIP_MAX_SEC, CLIP_TIME_MAX_SEC, clipRangeLabel } from '../lib/community/clip-rules.ts';
+import { notePayment } from '../lib/nostr/note-payment.ts';
 import { deletedByKind5, newerThan } from '../lib/nostr/playlist-event.ts';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
 
@@ -136,6 +147,76 @@ same('a relay that refuses, in its own words', relayRefusal('wss://relay.example
 same('...that did not answer', relayRefusal('wss://relay.example', 'publish timed out'), 'relay.example: no answer');
 same('...that was not there', relayRefusal('wss://relay.example', 'connection failed'), 'relay.example: could not connect');
 check('...and a long answer is cut, on one line', relayRefusal('wss://r.example', `error: ${'x\n'.repeat(500)}`).length < 130 && !relayRefusal('wss://r.example', 'a\nb').includes('\n'));
+
+// 8
+const RANGE = clipRangeLabel(754.5, 812);
+const noteDraft = (o = {}) => ({
+  ...draft(), from: clipNoteFrom('A Show', 'Episode\n1'), range: RANGE,
+  showUrl: 'https://www.example/?podcast=c9', episodeUrl: 'https://www.example/?podcast=c9&episode=1', ...o,
+});
+const note = buildClipNote(noteDraft(), ME, 1766257201, client);
+same('a clip note: the exact event', note, {
+  kind: 1, created_at: 1766257201,
+  tags: [
+    ['i', 'podcast:guid:c90e609a-df1e-596a-bd5e-57bcc8aad6cc', 'https://www.example/?podcast=c9'], ['k', 'podcast:guid'],
+    ['i', 'podcast:item:guid:https://Example.com/Ep?x=1 ', 'https://www.example/?podcast=c9&episode=1'], ['k', 'podcast:item:guid'],
+    ['clip', '754.5', '57.5'], ['q', `35333:${ME}:a1b2c3d4e5`], ['k', '35333'], ['r', 'https://alpha.example/clip/a1b2c3d4e5'], client,
+  ],
+  content: `Why the feed is the source\n\nClip from A Show: Episode 1\n${RANGE}\nhttps://alpha.example/clip/a1b2c3d4e5`,
+});
+check('no payment mark, no name tag, and no answer to another note', !note.tags.some((t) => ['amount', 'zap', 't', 'p', 'e', 'a'].includes(t[0])));
+check('a page link over 512 characters is left off, never cut', buildClipNote(noteDraft({ episodeUrl: `https://x.example/${'a'.repeat(600)}` }), ME, 1, client).tags[2].length === 2);
+same('the length has no float dust', buildClipNote(noteDraft({ startSec: 0.1, endSec: 0.3 }), ME, 1, client).tags[4], ['clip', '0.1', '0.2']);
+same('a clip under 3 s keeps its own times', buildClipNote(noteDraft({ startSec: 10, endSec: 11 }), ME, 1, client).tags[4], ['clip', '10', '1']);
+check('feed names: one line, cut, no direction marks', (() => {
+  const f = clipNoteFrom(`A\u202e\n${'x'.repeat(500)}`, '');
+  return !/[\u202e\n]/.test(f) && f.length < 140 && f.endsWith('…');
+})());
+const signedNote = { ...note, id: '1'.repeat(64), pubkey: ME, sig: '' };
+check('a clip note is no boost', notePayment(signedNote, new Map(), null).isBoost === false);
+
+// 9
+same('the limits are the clip rules\' own', [NOTE_CLIP_MAX_SEC, NOTE_CLIP_TIME_MAX_SEC], [CLIP_MAX_SEC, CLIP_TIME_MAX_SEC]);
+const readNote = (edit = (t) => t, kind = 1) => clipOfNote({ kind, tags: edit(note.tags.map((t) => [...t])) });
+const clipTag = (...v) => (tags) => tags.map((t) => (t[0] === 'clip' ? ['clip', ...v] : t));
+same('our note reads back', readNote(), { feedGuid: 'c90e609a-df1e-596a-bd5e-57bcc8aad6cc', itemGuid: 'https://Example.com/Ep?x=1 ', startSec: 754.5, endSec: 812 });
+same('a Hopp note: item first, three decimals', clipOfNote({ kind: 1, tags: [
+  ['i', 'podcast:item:guid:ep'], ['k', 'podcast:item:guid'], ['i', 'podcast:guid:AB'], ['k', 'podcast:guid'], ['clip', '1.125', '30.5'],
+] }), { feedGuid: 'ab', itemGuid: 'ep', startSec: 1.125, endSec: 31.625 });
+for (const [n, v] of [
+  ['no clip tag', readNote((t) => t.filter((x) => x[0] !== 'clip'))], ['two clip tags', readNote((t) => [...t, ['clip', '1', '10']])],
+  ['two equal clip tags', readNote((t) => [...t, ['clip', '754.5', '57.5']])],
+  ['length 0', readNote(clipTag('1', '0'))], ['length -5', readNote(clipTag('1', '-5'))], ['length over 5 minutes', readNote(clipTag('1', '300.01'))],
+  ['length 1e2', readNote(clipTag('1', '1e2'))], ['no length', readNote(clipTag('1'))], ['a length that is no text', readNote(clipTag('1', 30))],
+  ['start -1', readNote(clipTag('-1', '10'))], ['start 12:34', readNote(clipTag('12:34', '10'))], ['start NaN', readNote(clipTag('NaN', '10'))],
+  ['start Infinity', readNote(clipTag('Infinity', '10'))], ['start past any file', readNote(clipTag('10000001', '10'))],
+  ['a start of 5,000 digits', readNote(clipTag('1'.repeat(5000), '10'))], ['an empty start', readNote(clipTag('', '10'))],
+  ['no episode', readNote((t) => t.filter((x) => !x[1].startsWith('podcast:item:guid:')))],
+  ['no show', readNote((t) => t.filter((x) => !x[1].startsWith('podcast:guid:')))],
+  ['two episodes', readNote((t) => [...t, ['i', 'podcast:item:guid:other']])], ['two shows', readNote((t) => [...t, ['i', 'podcast:guid:other']])],
+  ['another kind', readNote(undefined, 1111)], ['no event', clipOfNote(undefined)], ['no tags', clipOfNote({ kind: 1 })],
+]) check(`no clip: ${n}`, v === null);
+const text = (body) => clipNoteText(body, RANGE);
+same('our text: the title and the times go to the card', text(note.content), { title: 'Why the feed is the source', rest: 'Clip from A Show: Episode 1\nhttps://alpha.example/clip/a1b2c3d4e5' });
+for (const first of ['See https://evil.example now', 'javascript://x', 'nostr:npub1abc says', 'NOSTR:npub1abc', 'x'.repeat(141)]) {
+  same(`no title: ${first.slice(0, 28)}`, text(`${first}\nmore`), { title: '', rest: `${first}\nmore` });
+}
+same('hidden marks go from a title', text('\u202eTi\u200btle\u0000').title, 'Title');
+
+// 10
+const own = (events, k5s = []) => ownClipNotes(events, k5s, ME).get(D)?.map((e) => e.id);
+const n1 = signedNote; const n2 = { ...signedNote, id: '2'.repeat(64), created_at: 5 };
+const k5n = { ...buildClipDelete(ME, null, 9, client, [n1.id]), pubkey: ME };
+same('found by its q tag, oldest first', own([n1, n2]), [n2.id, n1.id]);
+check('another key\'s note is not ours', own([{ ...n1, pubkey: OTHER }]) === undefined);
+check('a note that quotes another key\'s clip is not ours', own([{ ...n1, tags: n1.tags.map((t) => (t[0] === 'q' ? ['q', `35333:${OTHER}:${D}`] : t)) }]) === undefined);
+check('a post of the maker that only quotes the clip is left alone', own([{ ...n1, tags: n1.tags.filter((t) => t[0] !== 'clip') }]) === undefined);
+same('a deleted note is gone, and its twin stays', own([n1, n2], [k5n]), [n2.id]);
+check('another key\'s kind 5 deletes no note', own([n1], [{ ...k5n, pubkey: OTHER }])?.length === 1);
+same('there / none / unknown', [clipNoteState([n1], false), clipNoteState([], true), clipNoteState(undefined, true), clipNoteState(undefined, false)], ['there', 'none', 'none', 'unknown']);
+const kTags = (t) => t.tags.filter((x) => x[0] !== 'client');
+same('a kind 5 for both', kTags(buildClipDelete(ME, D, 1, client, [n1.id])), [['a', `35333:${ME}:${D}`], ['e', n1.id], ['k', '35333'], ['k', '1']]);
+same('a kind 5 for the note alone does not name the clip', kTags(k5n), [['e', n1.id], ['k', '1']]);
 
 console.log(failed ? `\n${failed} failed` : '\nclip events: all good');
 process.exit(failed ? 1 : 0);
