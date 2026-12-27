@@ -365,7 +365,7 @@ console.log('\nCode-split surfaces');
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   window.__drawn = [];
   const look = () => { const text = document.body?.innerText ?? '';
-    for (const w of ['Live on Nostr', 'Global boosts & comments', 'An Ordinary Episode', 'Discussion']) if (!window.__drawn.includes(w) && text.includes(w)) window.__drawn.push(w); };
+    for (const w of ['Live on Nostr', 'Global boosts & comments', '← BACK TO EPISODES', 'Discussion']) if (!window.__drawn.includes(w) && text.includes(w)) window.__drawn.push(w); };
   new MutationObserver(look).observe(document, { childList: true, subtree: true, characterData: true });
 })();` });
 const mounts = async (url, needle, what) => {
@@ -388,7 +388,7 @@ await mounts(`${APP}/`, 'Global boosts & comments', '<GlobalNostrFeed>');
 
 await mounts(
   `${APP}/?podcast=${SHOW_GUID}&episode=${encodeURIComponent(EPISODE_GUID)}`,
-  'An Ordinary Episode',
+  '← BACK TO EPISODES', // its own button; the title is a row of the show's list too
   '<EpisodeDetailView>',
 );
 await mounts(

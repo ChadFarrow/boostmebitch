@@ -201,7 +201,6 @@ export const CANNOT = {
 /** Tests that were red on `ui-batch` on their own when the runner was made. They still run, and still count as red. */
 export const KNOWN_RED = {
   irc: 'the live bar is 102 px high with TAP TO RESUME, not 77, and the chat 438 px, not 450; cause not known',
-  playlist: 'a show link asks /api/by-guid twice: the page moves from / to /music/view, and that page puts in its own preload hint; one request too many, a fault of the app',
   history: 'back from a show does not reach the show view, and the check of the account menu finds no "Sign in with Nostr"',
   queuesync: 'on the Mac: with the switch off on the phone one read of the list comes; likely, not proven: the test counts the reads of both devices, and the computer is still on',
   communitynote: 'none of the songs of its real playlist comes with the title of its album, and the test starts from one that has it: it needs fixtures',
@@ -224,7 +223,6 @@ export const KNOWN_RED = {
  *  no known one. A list: it begins one way or the other. */
 export const KNOWN_FIRST = {
   irc: '…and tall (',
-  playlist: '/api/by-guid was fetched TWICE',
   history: 'back → the show view',
   queuesync: 'it reads nothing, asks nothing, sends nothing',
   communitynote: 'twelve real songs to store',
