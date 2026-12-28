@@ -6,7 +6,7 @@
 //   npm run dev                                    # in another terminal
 //   npm run e2e:newmusic                           # headless
 //   APP_URL=http://127.0.0.1:3019 npm run e2e:newmusic -- --headed --keep
-//   npm run e2e:newmusic -- --parts=2              # one part (1 to 4); the parts
+//   npm run e2e:newmusic -- --parts=2              # one part (1 to 5); the parts
 //                                                  # share nothing, so they can run side by side
 //
 // WHAT IT PINS:
@@ -50,6 +50,13 @@
 //  16. ♡ ARTIST knows an artist by the feed's ADDRESS: an album that names a
 //      followed artist's guid with another address never takes that follow away,
 //      and both can be followed. A follow made before the update still counts.
+//  17. AN ALBUM LEADS TO ITS ARTIST (Chad, 2026-12-28): the artist's name on the
+//      album page is a link to the artist's page, by a press and by the keyboard,
+//      at 390px and 1440px. Back returns to the album at its place, and the sound
+//      goes on. An album named after its artist: the title is the link. No artist
+//      feed: plain text. A feed that lists playlists or podcasts is a list of
+//      them, never an empty page. An artist's OWN guid opens the artist's page;
+//      a publisher of podcasts, and a listing nobody could read, open as before.
 //
 // Signed out: favorites live in `bmb:favorites:guest` and nothing reaches a
 // relay. `/api/publisher`, `/api/new-episodes` and `/api/feed` are answered
@@ -59,12 +66,13 @@
 // EPISODES does), and a following larger than one pass (20 artists).
 
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { DOMAIN, fixedMedia } from './fixed-feeds.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
 
-/** The sections in four parts that share nothing: 1-6, 7-11, 12-13, 14-15. */
-const PARTS = (process.argv.find((a) => a.startsWith('--parts='))?.slice('--parts='.length) ?? '1,2,3,4').split(',').map(Number);
+/** The sections in five parts that share nothing: 1-6, 7-11, 12-13, 14-16, 17. */
+const PARTS = (process.argv.find((a) => a.startsWith('--parts='))?.slice('--parts='.length) ?? '1,2,3,4,5').split(',').map(Number);
 const runs = (n) => PARTS.includes(n);
 
 // ---- the fixture ----------------------------------------------------------
@@ -119,9 +127,12 @@ listing[pubUrl(9)] = [album(901), album(902)];
 AGE[9901] = 4;
 listing[pubUrl(10)] = [album(1001)];
 AGE[10001] = 6;
+/** Section 17: what `/api/by-guid` answers, by guid. */
+const BY_GUID = {};
 
 // ---- the browser ----------------------------------------------------------
-const { page } = await launchChrome({ name: 'newmusic' });
+const media = await fixedMedia();
+const { page } = await launchChrome({ name: 'newmusic', autoplay: true, args: media.args });
 const { send, js, until } = page;
 const t = checker();
 const pageErrors = [];
@@ -214,6 +225,11 @@ page.on(async (m) => {
     }
     if (u.pathname === '/api/by-guid' && [P9.podcastGuid, P10.podcastGuid].includes(q.get('guid'))) {
       await fulfillJson(requestId, { error: 'not found' }, 404);
+      return;
+    }
+    // Section 17: albums by guid, and an artist's own guid.
+    if (u.pathname === '/api/by-guid' && BY_GUID[q.get('guid')]) {
+      await fulfillJson(requestId, { podcast: BY_GUID[q.get('guid')] });
       return;
     }
     if (u.pathname === '/api/feed' && ALBUM_PAGES[q.get('id')]) {
@@ -831,6 +847,137 @@ console.log('16. ♡ ARTIST goes by the address');
   t.equal('the other artist\'s page stops that follow, and not the first', (await held()).map(([n]) => n), [real.title]);
 }
 }
+
+if (runs(5)) {
+// ---- 17. an album leads to its artist -------------------------------------
+console.log('17. an album leads to its artist');
+{
+  const long = 'An Artist With A Very Long Name Who Plays With Everybody In The Whole Of The Harbour';
+  const make = (id, title, pub, more = {}) => {
+    const a = albumPage(id, title, pub);
+    Object.assign(a.podcast, more);
+    a.episodes = Array.from({ length: 24 }, (_, i) => ({ ...track(id, i + 1), duration: 240, enclosureUrl: `http://media.${DOMAIN}/t-${id}-${i + 1}.wav?s=240` }));
+    ALBUM_PAGES[id] = a;
+    const record = { ...a.podcast };
+    delete record.publisherFeed; // from RSS only
+    BY_GUID[record.podcastGuid] = record;
+    return a.podcast;
+  };
+  const ART = PUB(20, 'Artist Twenty');
+  const demos = make(9420, 'Harbour Demos', ART);
+  const same = make(9421, 'Artist Twenty', ART);
+  const longs = make(9422, 'Long Names', { ...ART, title: long });
+  const none = make(9423, 'No Artist Feed', ART, { publisherFeed: undefined });
+  const byMaker = make(9424, 'Names A Maker', PUB(24, 'A Maker'));
+  const byPods = make(9425, 'Names A Podcast Network', PUB(25, 'A Network'));
+  const short = make(9426, 'Short Name', { ...ART, title: 'X' });
+  listing[ART.url] = [album(2001), album(2002)];
+  listing[pubUrl(24)] = [playlist(2401), playlist(2402)];
+  listing[pubUrl(25)] = [{ ...album(2501, { title: 'A Podcast' }), medium: 'podcast' }];
+  AGE[11001] = 3;
+  AGE[11002] = 9;
+  for (const [n, title] of [[20, 'Artist Twenty'], [24, 'A Maker'], [25, 'A Network'], [27, 'Dead Artist']]) {
+    BY_GUID[guid('pub', n)] = { id: 8000 + n, podcastGuid: guid('pub', n), title, author: title, url: pubUrl(n), medium: 'publisher' };
+    face[pubUrl(n)] = { guid: guid('pub', n), title };
+  }
+
+  const LINK = '[data-artist-link]';
+  const open = async (p) => {
+    await send('Page.navigate', { url: `${APP}/?album=${p.podcastGuid}` });
+    await until(`location.pathname === '/music/view' && document.querySelectorAll('h2').length > 0 && /Track 24/.test(document.body.textContent)`, 20000);
+    await wait(200);
+  };
+  const link = () => js(`(() => { const a = document.querySelector('${LINK}'); if (!a) return null;
+    const r = a.getBoundingClientRect(); const chip = document.querySelector('[data-artist-follow] button').getBoundingClientRect();
+    return { tag: a.tagName, href: a.getAttribute('href'), text: a.textContent, label: a.getAttribute('aria-label'), w: r.width, h: r.height,
+      line: getComputedStyle(a).textDecorationLine, inTitle: !!a.closest('h2'), clearOfChip: r.bottom <= chip.top, right: r.right <= innerWidth,
+      hit: document.elementFromPoint(r.left + r.width / 2, r.top + 2) === a && document.elementFromPoint(r.left + r.width / 2, r.bottom - 2) === a }; })()`);
+  const onArtist = (n) => `location.pathname === '/music/artist' && new URLSearchParams(location.search).get('feed') === ${JSON.stringify(pubUrl(n))}`;
+  const sound = () => js(`(() => { const a = document.querySelector('audio'); return a && !a.paused ? a.currentTime : -1; })()`);
+
+  await seed({ 'bmb:favorites:guest': FAVS([]) });
+  for (const [width, name] of [[390, 'phone'], [1440, 'desktop']]) {
+    if (width === 390) await phone(390);
+    else await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    await open(demos);
+    const a = await link();
+    t.equal(`${name}: the artist's name is a link to the artist's page`, a && [a.tag, a.href, a.text, a.label, a.line, a.inTitle],
+      ['A', `/music/artist?feed=${encodeURIComponent(ART.url)}`, 'Artist Twenty', 'Artist Twenty, artist page', 'underline', false]);
+    t.ok('...24×24 or more, all of it to press, and clear of ♡ ARTIST', a && a.w >= 24 && a.h >= 24 && a.hit && a.clearOfChip, JSON.stringify(a));
+    t.equal('...no horizontal overflow', await overflow(), 0);
+
+    // The sound, then the press.
+    await js(`(window.__same = true, document.querySelector('button[aria-label="Play album from the start"]').click())`);
+    t.ok('the album plays', await until(`(() => { const a = document.querySelector('audio'); return !!a && !a.paused && a.currentTime > 0.3; })()`, 15000));
+    await js(`window.scrollTo(0, 60)`);
+    await wait(200);
+    const was = await js(`[location.pathname + location.search, scrollY]`);
+    const before = await sound();
+    if (name === 'phone') await js(`document.querySelector('${LINK}').click()`);
+    else {
+      // By the keyboard: Tab to it, see the ring, Enter.
+      await js(`document.querySelector('[aria-label="Play album from the start"]').focus()`);
+      const key = async (k, code) => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code, ...(k === 'Enter' && type === 'keyDown' && { text: '\r' }) }); };
+      await key('Tab', 9);
+      t.equal('Tab reaches the name, with a focus ring', await js(`(() => { const a = document.activeElement; const c = getComputedStyle(a); return [a.matches('${LINK}'), c.outlineStyle, c.outlineWidth]; })()`), [true, 'solid', '2px']);
+      await key('Enter', 13);
+    }
+    t.ok('a press opens the artist\'s page', await until(`${onArtist(20)} && document.querySelectorAll('[data-artist-page] li').length === 2`, 10000));
+    t.equal('...with the name', await js(`document.querySelector('h1').textContent`), 'Artist Twenty');
+    await wait(600);
+    const there = await sound();
+    t.ok('...and the sound goes on, with no page load', there > before && await js(`window.__same === true`), `${before} → ${there}`);
+    t.ok('"back to album"', await clickText('/back to album/i'));
+    t.ok('...returns to the album', await until(`location.pathname + location.search === ${JSON.stringify(was[0])} && /Track 24/.test(document.body.textContent) && !!document.querySelector('${LINK}')`, 10000));
+    t.ok('...at its place', await until(`Math.abs(scrollY - ${was[1]}) <= 2`, 5000), `${was[1]} → ${await js('scrollY')}`);
+    await wait(400);
+    const back = await sound();
+    t.ok('...and the sound goes on', back > there && await js(`window.__same === true`), `${there} → ${back}`);
+    // The browser's own Back does the same.
+    await js(`document.querySelector('${LINK}').click()`);
+    await until(onArtist(20), 10000);
+    await js(`history.back()`);
+    t.ok('the browser\'s Back returns to the album too', await until(`location.pathname + location.search === ${JSON.stringify(was[0])} && !!document.querySelector('${LINK}')`, 10000));
+
+    await open(same);
+    const b = await link();
+    t.equal('an album named after its artist: the title is the link, and the name stands once', b && [b.inTitle, b.text, b.label, b.line, await js(`(document.querySelector('header h2').parentElement.innerText.match(/Artist Twenty/g) ?? []).length`)],
+      [true, 'Artist Twenty', 'Artist Twenty, artist page', 'underline', 1]);
+    t.ok('...24×24 or more, clear of ♡ ARTIST', b && b.w >= 24 && b.h >= 24 && b.clearOfChip, JSON.stringify(b));
+    await open(short);
+    const x = await link();
+    t.ok('a name of one letter is 24×24 too', x && x.text === 'X' && x.w >= 24 && x.h >= 24, JSON.stringify(x));
+    await open(longs);
+    const l = await link();
+    t.ok('a long name stays on the screen, clear of ♡ ARTIST', l && l.text === long && l.right && l.clearOfChip && await overflow() === 0, JSON.stringify(l));
+  }
+
+  await phone(390);
+  await open(none);
+  t.equal('an album with no artist feed: the name is plain text', await js(`[!!document.querySelector('${LINK}'), document.querySelector('header h2').nextElementSibling?.textContent]`), [false, 'Artist Twenty']);
+  await open(byMaker);
+  await js(`document.querySelector('${LINK}').click()`);
+  t.ok('a feed of playlists is a list of playlists', await until(`${onArtist(24)} && /2 playlists/.test(document.querySelector('[data-artist-page]').innerText) && document.querySelectorAll('[data-artist-page] li').length === 2`, 10000));
+  await open(byPods);
+  await js(`document.querySelector('${LINK}').click()`);
+  t.ok('a publisher of podcasts is a list of feeds, not "1 album"', await until(`${onArtist(25)} && /1 feed\\b/.test(document.querySelector('[data-artist-page]').innerText) && /A Podcast/.test(document.querySelector('[data-artist-page]').innerText)`, 10000));
+
+  // An artist's own guid.
+  slow[ART.url] = 1200;
+  await send('Page.navigate', { url: `${APP}/?album=${ART.podcastGuid}` });
+  t.ok('an artist\'s own guid says that it loads', await until(`/loading the artist/.test(document.body.textContent)`, 10000));
+  t.ok('...and opens the artist\'s page, with the albums', await until(`${onArtist(20)} && document.querySelectorAll('[data-artist-page] li').length === 2`, 15000));
+  delete slow[ART.url];
+  await send('Page.navigate', { url: `${APP}/?podcast=${ART.podcastGuid}` });
+  t.ok('...by ?podcast= too', await until(`${onArtist(20)} && document.querySelectorAll('[data-artist-page] li').length === 2`, 15000));
+  for (const [n, title, why] of [[25, 'A Network', 'a publisher of podcasts'], [27, 'Dead Artist', 'a listing nobody could read']]) {
+    ALBUM_PAGES[8000 + n] = { podcast: BY_GUID[guid('pub', n)], episodes: [] };
+    await send('Page.navigate', { url: `${APP}/?album=${guid('pub', n)}` });
+    t.ok(`${why} opens as before`, await until(`location.pathname === '/music/view' && document.querySelector('header h2')?.textContent === ${JSON.stringify(title)}`, 15000), await js('location.href'));
+  }
+}
+}
+media.close();
 
 t.equal('no uncaught page errors', pageErrors, []);
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
