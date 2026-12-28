@@ -7,8 +7,8 @@
 //
 // ## Why this exists
 //
-// Amber URL-decodes the WHOLE `nostrsigner:` URI and only then splits it, on
-// `?` first. So percent-encoding the payload does not protect it: a `%3F` we
+// Up to 6.6.9 (October 2026) Amber URL-decodes the WHOLE `nostrsigner:` URI and
+// only then splits it, on `?` first. So percent-encoding the payload does not protect it: a `%3F` we
 // wrote becomes a literal `?` in Amber's hands and the request is truncated
 // there. Measured on 6.3.0 and again on 6.5.2 — the request comes back
 // "Invalid request. Amber received a malformed nostrsigner request."

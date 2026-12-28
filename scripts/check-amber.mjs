@@ -20,18 +20,25 @@
 //      callback URL is truncated at the first of either. That commit's message
 //      says the bug is fixed. It was not, and nothing caught it for months.
 //
-// And a third, 2026-09-03, that was not this repo's doing and broke sign-in
-// outright: Chromium stopped stamping `Browser.EXTRA_APPLICATION_ID` on the
-// intents it fires for a page, and Amber routes on that stamp — without it a
-// bare `nostrsigner:` URL is read from EXTRAS it does not have, and every
-// request from an up-to-date Chrome or Brave is "Unknown signer type: null",
-// shown as the same "Invalid request" screen as the `?` bug. The request is
-// now an `intent:` URL that carries the parameters as `S.` extras, and the
-// `intent` vectors below replay Android's `Intent.parseUri` over it — the
-// data reconstruction and the extras decode, transcribed from Intent.java —
-// so that what Amber's extras branch will read is asserted, not assumed.
+// Then twice the reading side moved, which was not this repo's doing:
 //
-// Both failures are silent: the signer approves, the user comes back, and
+//   3. 2026-09-03. Chromium stopped stamping `Browser.EXTRA_APPLICATION_ID` on
+//      the intents it fires for a page, and Amber chose its reader by that
+//      stamp. Without it a bare `nostrsigner:` URL was read from EXTRAS it does
+//      not have, and sign-in was "Unknown signer type: null". The answer then
+//      was an `intent:` URL with the parameters as `S.` extras.
+//   4. 2026-12-28. Amber 7.2.0 stopped percent-decoding the data of a request
+//      that comes with extras. Every signature was refused, and an ENCRYPT was
+//      worse: Amber encrypted `%5B%5B%22p%22…` and returned a valid ciphertext
+//      of the wrong text, with no error anywhere.
+//
+// So the `intent` vectors replay Android's `Intent.parseUri` (transcribed from
+// Intent.java), and "how Amber reads a request" below replays Amber itself: its
+// readers in five releases, for a browser with the stamp and one without, for
+// all six request types. That model is first held against what the real apps did
+// (`MEASURED`), and only then used to judge the link that ships.
+//
+// The first two are silent: the signer approves, the user comes back, and
 // nothing happens. There is no error to read. So the rule "the callback URL may
 // contain no `?` and no `&`, and must end with the separator" is an assertion in
 // shipping code (`assertCallbackUrlSafe`) and a vector here.
@@ -333,32 +340,49 @@ const VECTORS = [
 
   // -- buildSignerIntentUrl -------------------------------------------------
   {
-    // The bytes sign-in dispatches. The data part IS the legacy URL, so old
-    // Chromium's URL branch parses what it always parsed, and the extras carry
-    // the same facts for the branch new Chromium lands in.
-    label: 'get_public_key keeps the legacy URL as its data and repeats the facts as extras',
+    // The bytes sign-in dispatches: the classic URL as the data, and ONE extra,
+    // the mark of a browser, so every Amber reads the request from that URL.
+    label: 'get_public_key is the classic URL, with the mark of a browser as its one extra',
     fn: 'buildIntent',
     args: [{ type: 'get_public_key' }, 'https://www.boostmebitch.com/amber-callback#r=0123456789abcdef0123456789abcdef;event='],
     expect:
       'intent:?compressionType=none&returnType=signature&type=get_public_key'
       + '&callbackUrl=https%3A%2F%2Fwww.boostmebitch.com%2Famber-callback%23r%3D0123456789abcdef0123456789abcdef%3Bevent%3D'
-      + `#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE};S.type=get_public_key;S.returnType=signature`
-      + ';S.callbackUrl=https%3A%2F%2Fwww.boostmebitch.com%2Famber-callback%23r%3D0123456789abcdef0123456789abcdef%3Bevent%3D;end',
+      + `#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE};S.com.android.browser.application_id=web;end`,
   },
   {
-    // A payload-carrying request sends the payload ALONE as data: the extras
-    // branch decodes the data whole, so a `?type=` tail would be part of the
-    // event it parses.
-    label: 'sign_event sends the bare payload as data, parameters only as extras',
+    label: 'sign_event has the same form: the encoded event, then its parameters',
     fn: 'buildIntent',
     args: [{ type: 'sign_event', payload: '{"kind":1}', returnType: 'event' }],
-    expect: `intent:%7B%22kind%22%3A1%7D#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE};S.type=sign_event;S.returnType=event;end`,
+    expect: 'intent:%7B%22kind%22%3A1%7D?compressionType=none&returnType=event&type=sign_event'
+      + `#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE};S.com.android.browser.application_id=web;end`,
   },
   {
-    label: 'a peer pubkey rides as an extra',
+    label: 'a peer pubkey rides in the query',
     fn: 'buildIntent',
-    args: [{ type: 'nip04_decrypt', payload: 'ct', pubkey: 'ff00' }],
-    expect: `intent:ct#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE};S.type=nip04_decrypt;S.returnType=signature;S.pubkey=ff00;end`,
+    args: [{ type: 'nip44_decrypt', payload: 'AgOo+/==', pubkey: 'ff00' }],
+    expect: 'intent:AgOo%2B%2F%3D%3D?compressionType=none&returnType=signature&type=nip44_decrypt&pubkey=ff00'
+      + `#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE};S.com.android.browser.application_id=web;end`,
+  },
+  {
+    // The one exception. See "how Amber reads a request" for what each part is for.
+    label: 'a nip04_decrypt sends its ciphertext as it is, a third ?iv= behind it, and its parameters twice',
+    fn: 'buildIntent',
+    args: [{ type: 'nip04_decrypt', payload: 'DV+y/A==?iv=z0+/mA==', pubkey: 'ff00' }],
+    expect: 'intent:DV+y/A==?iv=z0+/mA==?iv=%20&compressionType=none&returnType=signature&type=nip04_decrypt&pubkey=ff00'
+      + `#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE};S.type=nip04_decrypt;S.returnType=signature;S.pubkey=ff00;end`,
+  },
+  {
+    // That exception puts text in the link with no encoding, so it is only for
+    // text that is a ciphertext. `#Intent;` in it would write our extras.
+    label: 'a nip04_decrypt text that is no NIP-04 ciphertext is encoded, and cannot add an extra or a package',
+    fn: 'intentAll',
+    args: [{ type: 'nip04_decrypt', payload: 'AA==?iv=#Intent;package=evil;S.type=sign_event;end', pubkey: 'ff00' }],
+    expect: {
+      data: 'nostrsigner:AA%3D%3D%3Fiv%3D%23Intent%3Bpackage%3Devil%3BS.type%3Dsign_event%3Bend?compressionType=none&returnType=signature&type=nip04_decrypt&pubkey=ff00',
+      pkg: AMBER_PACKAGE,
+      extras: { 'com.android.browser.application_id': 'web' },
+    },
   },
   {
     // MUST STILL WORK: the bare-URL builder refused it too, and this one refuses
@@ -369,45 +393,37 @@ const VECTORS = [
     expect: true,
     mustStillWork: true,
   },
+  // An encrypt whose text holds a `?`: up to 6.6.9 Amber cuts it there and
+  // returns a valid ciphertext of the first half ("how Amber reads a request").
+  {
+    label: 'a nip44_encrypt of a text with a ? is never dispatched',
+    fn: 'buildIntentThrows',
+    args: [{ type: 'nip44_encrypt', payload: 'nostr+walletconnect://ab?relay=wss://r.example', pubkey: 'ff00' }],
+    expect: true,
+  },
+  {
+    label: 'nor a nip04_encrypt',
+    fn: 'buildIntentThrows',
+    args: [{ type: 'nip04_encrypt', payload: '[["word","why?"]]', pubkey: 'ff00' }],
+    expect: true,
+  },
+  {
+    label: 'the same text with its ? escaped is',
+    fn: 'buildIntentThrows',
+    args: [{ type: 'nip04_encrypt', payload: '[["word","why\\u003f"]]', pubkey: 'ff00' }],
+    expect: false,
+    mustStillWork: true,
+  },
   // What Android hands Amber, replayed through Intent.parseUri's algorithm.
   {
-    label: 'Android rebuilds the data as nostrsigner:<legacy URL> for get_public_key',
-    fn: 'intentData',
+    label: 'Android rebuilds the data as nostrsigner:<classic URL>, for Amber and nobody else',
+    fn: 'intentAll',
     args: [{ type: 'get_public_key' }, 'https://x.test/amber-callback#r=0123456789abcdef0123456789abcdef;event='],
-    expect: 'nostrsigner:?compressionType=none&returnType=signature&type=get_public_key&callbackUrl=https%3A%2F%2Fx.test%2Famber-callback%23r%3D0123456789abcdef0123456789abcdef%3Bevent%3D',
-  },
-  {
-    label: 'and as nostrsigner:<payload> for sign_event, with no query at all',
-    fn: 'intentData',
-    args: [{ type: 'sign_event', payload: '{"content":"does this work\\u003f yes"}', returnType: 'event' }],
-    expect: 'nostrsigner:%7B%22content%22%3A%22does%20this%20work%5Cu003f%20yes%22%7D',
-  },
-  {
-    // The old-Chromium fall-through: the URL branch finds no `?` in the decoded
-    // data, so `parameters` is empty and Amber reads the extras after all. A
-    // `?` here would become a parameter and a rejected request.
-    label: 'the decoded data of an escaped sign_event carries no ? for the URL branch to split on',
-    fn: 'intentDataDecodedHasQuestion',
-    args: [{ type: 'sign_event', payload: '{"content":"does this work\\u003f yes"}', returnType: 'event' }],
-    expect: false,
-  },
-  {
-    label: 'the extras Amber reads are type, returnType and the callbackUrl, decoded intact',
-    fn: 'intentExtras',
-    args: [{ type: 'get_public_key' }, 'https://x.test/amber-callback#r=0123456789abcdef0123456789abcdef;event='],
-    expect: { type: 'get_public_key', returnType: 'signature', callbackUrl: 'https://x.test/amber-callback#r=0123456789abcdef0123456789abcdef;event=' },
-  },
-  {
-    label: 'a decrypt carries its peer pubkey as an extra, and no callbackUrl',
-    fn: 'intentExtras',
-    args: [{ type: 'nip44_decrypt', payload: 'AgOo+/==', pubkey: 'ff00' }],
-    expect: { type: 'nip44_decrypt', returnType: 'signature', pubkey: 'ff00' },
-  },
-  {
-    label: 'the package is Amber, so no app picker and no other handler',
-    fn: 'intentPackage',
-    args: [{ type: 'get_public_key' }],
-    expect: AMBER_PACKAGE,
+    expect: {
+      data: 'nostrsigner:?compressionType=none&returnType=signature&type=get_public_key&callbackUrl=https%3A%2F%2Fx.test%2Famber-callback%23r%3D0123456789abcdef0123456789abcdef%3Bevent%3D',
+      pkg: AMBER_PACKAGE,
+      extras: { 'com.android.browser.application_id': 'web' },
+    },
   },
 
   // -- looksLikeAmberResult -------------------------------------------------
@@ -520,11 +536,24 @@ const naiveStale = () => false;
 const naiveRequestFingerprint = (opts) => opts.type;
 const naiveMayRepeat = () => true;
 const naiveMatches = () => true;
-// The intent form's wrong implementation is the previous RIGHT one: the bare
-// `nostrsigner:` URL that every browser request used until Chromium stopped
-// marking its intents. It parses as no intent at all — parseIntentUri returns
-// null for it — which is exactly what Amber's extras branch got.
-const naiveBuildIntent = (opts, callbackUrl) => buildSignerUrl(opts, callbackUrl);
+// The intent form has two wrong implementations, and each was the RIGHT one:
+//
+//   naiveIntentBare   the bare `nostrsigner:` URL that every browser request used
+//     until Chromium stopped marking its intents. It parses as no intent at all.
+//   naiveIntentExtras the parameters as extras beside an encoded payload, from
+//     2026-09-03 until Amber 7.2.0 stopped decoding that payload. Frozen here.
+const naiveIntentBare = (opts, callbackUrl) => buildSignerUrl(opts, callbackUrl);
+function naiveIntentExtras(opts, callbackUrl) {
+  const data = opts.type === 'get_public_key'
+    ? buildSignerUrl(opts, callbackUrl).slice('nostrsigner:'.length)
+    : encodeURIComponent(opts.payload ?? '');
+  let url = `intent:${data}#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE}`;
+  url += `;S.type=${opts.type};S.returnType=${opts.returnType ?? 'signature'}`;
+  if (opts.pubkey) url += `;S.pubkey=${opts.pubkey}`;
+  if (callbackUrl) url += `;S.callbackUrl=${encodeURIComponent(callbackUrl)}`;
+  return `${url};end`;
+}
+const NAIVE_INTENTS = [naiveIntentBare, naiveIntentExtras];
 
 /**
  * Android's `Intent.parseUri(uri, URI_INTENT_SCHEME)`, the parts that decide
@@ -558,8 +587,8 @@ function parseIntentUri(uri) {
   return { data, pkg, extras };
 }
 
-// `parser` selects which parse implementation to exercise; the other cases
-// ignore it and branch on `real`.
+// `parser` selects which wrong implementation to exercise, for the functions
+// that have two; the other cases ignore it and branch on `real`.
 function call(impl, v, parser) {
   const real = impl === 'real';
   const p = real ? parseAmberCallback : parser;
@@ -582,20 +611,11 @@ function call(impl, v, parser) {
     case 'buildSignerThrows':
       return threw(() => (real ? buildSignerUrl : naiveBuildSignerUrl)(...v.args));
     case 'buildIntent':
-      return (real ? buildSignerIntentUrl : naiveBuildIntent)(...v.args);
+      return (real ? buildSignerIntentUrl : parser)(...v.args);
     case 'buildIntentThrows':
-      return threw(() => (real ? buildSignerIntentUrl : naiveBuildIntent)(...v.args));
-    case 'intentData':
-      return parseIntentUri((real ? buildSignerIntentUrl : naiveBuildIntent)(...v.args))?.data ?? null;
-    case 'intentDataDecodedHasQuestion': {
-      const parsed = parseIntentUri((real ? buildSignerIntentUrl : naiveBuildIntent)(...v.args));
-      // Amber's URL branch: URL-decode the whole thing, then look for `?`.
-      return parsed ? decodeURIComponent(parsed.data.slice('nostrsigner:'.length)).includes('?') : null;
-    }
-    case 'intentExtras':
-      return parseIntentUri((real ? buildSignerIntentUrl : naiveBuildIntent)(...v.args))?.extras ?? null;
-    case 'intentPackage':
-      return parseIntentUri((real ? buildSignerIntentUrl : naiveBuildIntent)(...v.args))?.pkg ?? null;
+      return threw(() => (real ? buildSignerIntentUrl : parser)(...v.args));
+    case 'intentAll':
+      return parseIntentUri((real ? buildSignerIntentUrl : parser)(...v.args));
     case 'looks':
       return (real ? looksLikeAmberResult : naiveLooks)(...v.args);
     case 'stale':
@@ -614,6 +634,7 @@ function call(impl, v, parser) {
 }
 
 const IS_PARSE = (fn) => fn === 'parse' || fn === 'parseRaw' || fn === 'parseContent';
+const IS_INTENT = (fn) => fn === 'buildIntent' || fn === 'buildIntentThrows' || fn === 'intentAll';
 
 // ---------------------------------------------------------------------------
 console.log('\nvectors');
@@ -629,7 +650,7 @@ console.log('against the wrong implementation proves nothing');
   // and a header claiming totality, which was the defect rather than the
   // design. Exemptions are per-vector, named `mustStillWork`, and are only for
   // legitimate inputs where getting the same answer as naive() is correct.
-  const impls = (v) => (IS_PARSE(v.fn) ? NAIVE_PARSERS : [null]);
+  const impls = (v) => (IS_PARSE(v.fn) ? NAIVE_PARSERS : IS_INTENT(v.fn) ? NAIVE_INTENTS : [null]);
   for (const v of VECTORS) {
     const expected = JSON.stringify(call('real', v, parseAmberCallback));
     const differs = impls(v).some((parser) => {
@@ -654,6 +675,225 @@ console.log('against the wrong implementation proves nothing');
       console.error(`  FAIL  "${v.label}" passes against every wrong impl too — the vector proves nothing.`);
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+console.log('\nhow Amber reads a request');
+// ---------------------------------------------------------------------------
+//
+// A model of Amber's readers, written from reading its source (IntentUtils.kt,
+// Nip55UriParsing.kt) at the tags below. It is not a copy, so it proves nothing
+// until it has predicted what the real apps did: that is `MEASURED`.
+//
+// Amber has two ways to read a request, and each one changed:
+//
+//   which reader   up to 6.6.6 the URL reader runs only for an intent with a
+//                  browser's mark (`Browser.EXTRA_APPLICATION_ID`). From 6.6.7
+//                  also for one with no `type` extra that is BROWSABLE, which
+//                  every browser sends. A `type` extra picks the other reader.
+//   URL reader     up to 6.6.9 it decodes the whole data and THEN splits it on
+//                  `?`. From 7.0.0 it splits first, and decodes each part.
+//   extras reader  up to 7.1.1 it decodes the data when there is one `%XX` in
+//                  it, and else writes `%2b` for each `+`. From 7.2.0 the data
+//                  is the text, as it came.
+{
+  const MARK = 'com.android.browser.application_id';
+  const plusSafeDecode = (t) => decodeURIComponent(t.replace(/\+/g, '%2b'));
+  const parameters = (parts, decode) => Object.fromEntries(parts.flatMap((p) => p.split('&')).filter((p) => p.trim())
+    .map((p) => { const [name, ...rest] = p.split('='); return [name, decode(rest.join('='))]; }));
+
+  const fromExtras = (decodes) => ({ raw, extras }) => {
+    let text = raw;
+    if (decodes) {
+      try { text = /%[0-9a-f]{2}/i.test(raw) ? plusSafeDecode(raw) : raw.replace(/\+/g, '%2b'); } catch { /* as it came */ }
+    }
+    return { ...extras, text };
+  };
+  const decodeThenSplit = (extrasReader) => (request) => {
+    const { raw } = request;
+    let [text, ...rest] = plusSafeDecode(raw).split('?');
+    if (raw.includes('?iv')) {
+      // Its care for a NIP-04 text: two parts as they came, and no parameter
+      // is looked for behind them.
+      text = raw.split('?').slice(0, 2).join('?');
+      rest = [raw.split('?')[1]];
+    }
+    rest = rest.filter((p) => p.trim());
+    return rest.length ? { ...parameters(rest, (x) => x), text } : extrasReader(request);
+  };
+  const splitThenDecode = (extrasReader) => (request) => {
+    const [, payload, query] = /^((?:[^?]+\?iv=[^?&]*)|[^?]*)(?:[?&](.*))?$/s.exec(request.raw);
+    const found = parameters([query ?? ''], decodeURIComponent);
+    return Object.keys(found).length ? { ...found, text: plusSafeDecode(payload) } : extrasReader(request);
+  };
+  const marked = ({ extras }) => MARK in extras;
+  const markedOrNoType = ({ extras }) => MARK in extras || !extras.type;
+  const amber = (isWeb, decodes, urlReader) => (request) =>
+    (isWeb(request) ? urlReader(fromExtras(decodes)) : fromExtras(decodes))(request);
+  const RELEASES = {
+    '6.6.6': amber(marked, true, decodeThenSplit),
+    '6.6.8': amber(markedOrNoType, true, decodeThenSplit), // 6.6.7 and 6.6.9 read as this one
+    '7.1.1': amber(markedOrNoType, true, splitThenDecode),
+    '7.2.0': amber(markedOrNoType, false, splitThenDecode),
+    '7.3.0': amber(markedOrNoType, false, splitThenDecode),
+  };
+  // An older Chromium writes its own package name over a mark in the link; the
+  // current one leaves the extras of the link alone.
+  const BROWSERS = {
+    marks: (extras) => ({ ...extras, [MARK]: 'com.android.chrome' }),
+    plain: (extras) => extras,
+  };
+
+  /** What Amber makes of `link`: 'read' (exactly the text we meant), 'refused'
+   *  ("Invalid request", nothing comes back), 'garbled' (a decrypt that answers
+   *  "Could not decrypt the message"), or 'CHANGED': a valid answer for another
+   *  text, which nobody can see. Only 'CHANGED' can lose data. */
+  function outcome(link, wanted, release, browser) {
+    const intent = parseIntentUri(link);
+    if (!intent) return 'refused';
+    let got;
+    try {
+      got = RELEASES[release]({ raw: intent.data.slice('nostrsigner:'.length), extras: BROWSERS[browser](intent.extras) });
+    } catch { return 'refused'; }
+    if (got.type !== wanted.type) return 'refused';
+    let { text } = got;
+    if (wanted.type === 'sign_event') { try { JSON.parse(text); } catch { return 'refused'; } }
+    if (wanted.type === 'nip04_decrypt') {
+      // Quartz: split on `?iv=`, the first two parts, strict base64.
+      const [body, iv] = text.split('?iv=');
+      const strict = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+      if (!iv || !strict.test(body) || !strict.test(iv)) return 'garbled';
+      text = `${body}?iv=${iv}`;
+    }
+    const same = (wanted.type === 'get_public_key' || text === wanted.payload)
+      && (got.pubkey ?? '') === (wanted.pubkey ?? '')
+      && (got.returnType ?? 'signature') === (wanted.returnType ?? 'signature');
+    return same ? 'read' : wanted.type.endsWith('_decrypt') ? 'garbled' : 'CHANGED';
+  }
+
+  const peer = AMBER_WIRE_PUBKEY.slice(-64);
+  const NIP44 = 'AjHcLVC+YYGDgMjWEiPqRfNbHexFLeHqGA+AQYIlfy5GtIT9Gfb/jpgMXrgUmQLJHPN3OHfph6XuaxtXDT6MN+BROZUfR5uSkVyEEad+BhhNTLSFT6Fi9LOzvmUr35wqAggc';
+  // The first text of each type holds every hard character, as on the device.
+  const TEXTS = {
+    sign_event: ['{"kind":1,"tags":[["t","a+b"]],"content":"Mutton & Mead — 100% %20 a+b 🎸 # ; = why\\u003f"}', '{"kind":7,"content":"+","tags":[]}'],
+    nip44_encrypt: ['[["p","a+b/c=="],["x","Mutton & Mead — 100% %20 é 🎸 # ; = why\\u003f"]]', 'abandon ability able about above absent absorb abstract absurd abuse access accident', 'bmb1.eyJ2IjoxfQ', 'a+b'],
+    nip44_decrypt: [NIP44, 'AgOoabcd'],
+    nip04_encrypt: ['[["p","a+b/c=="],["x","Mutton & Mead — 100% %20 é 🎸 # ; = why\\u003f"]]', 'a+b'],
+    nip04_decrypt: ['DV+yHV2/vnxkvNxm7HgMhA==?iv=z0V+mEgNxnGf/dwoLxmMjw==', 'DVdyHV2wvnxkvNxm7HgMhA==?iv=z0VsmEgNxnGfldwoLxmMjw=='],
+    get_public_key: [undefined],
+  };
+  const TYPES = Object.keys(TEXTS);
+  const requests = (type) => TEXTS[type].map((payload) => ({
+    type, payload, returnType: type === 'sign_event' ? 'event' : undefined, pubkey: /^nip/.test(type) ? peer : undefined,
+  }));
+  /** The worst outcome of a link form over all texts of a type. */
+  const worst = (form, type, release, browser) => ['CHANGED', 'refused', 'garbled', 'read']
+    .find((o) => requests(type).some((r) => outcome(form(r), r, release, browser) === o));
+
+  // The link forms that were tried on the real apps.
+  const classic = (o, extra) => `intent:${buildSignerUrl(o).slice('nostrsigner:'.length)}#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE};${extra}end`;
+  const FORMS = {
+    now: buildSignerIntentUrl, // measured in the bytes that the vectors above pin
+    extras: naiveIntentExtras,
+    nomark: (o) => classic(o, ''),
+    mark: (o) => classic(o, `S.${MARK}=web;`), // also for a nip04_decrypt
+  };
+
+  // MEASURED 2026-12-28 with Amber's own release APKs (hashes checked) in an
+  // Android 16 emulator with no network, on a throwaway key. `marks`: a tap on
+  // the link in Chrome 133. `plain`: the same link through `am start`, which
+  // parses it with Intent.parseUri and adds no mark. Each answer came back over
+  // the clipboard and was opened: a signature verified, a ciphertext decrypted
+  // and compared. A dot was not tried. A NEW link form needs new measurements,
+  // never an edit of these. How: docs/signers.md.
+  const MEASURED = `
+    release browser form    sign_event nip44_encrypt nip44_decrypt nip04_encrypt nip04_decrypt get_public_key
+    6.6.6   plain   extras  read       .             .             .             read          .
+    6.6.6   marks   extras  .          .             .             .             refused       .
+    6.6.6   plain   nomark  refused    .             .             .             refused       .
+    6.6.6   plain   mark    read       read          read          read          garbled       read
+    6.6.6   marks   mark    read       read          read          .             .             read
+    6.6.6   plain   now     read       read          read          read          read          read
+    6.6.6   marks   now     read       read          read          read          refused       read
+    6.6.8   plain   extras  read       read          .             .             read          .
+    6.6.8   marks   extras  .          .             .             .             refused       .
+    6.6.8   plain   nomark  read       .             .             .             garbled       .
+    6.6.8   plain   mark    read       read          read          read          garbled       read
+    6.6.8   marks   mark    read       read          read          read          garbled       read
+    6.6.8   plain   now     read       read          read          read          read          read
+    6.6.8   marks   now     read       read          read          read          refused       read
+    7.1.1   plain   extras  read       read          read          read          read          read
+    7.1.1   marks   extras  read       read          .             .             read          read
+    7.1.1   plain   mark    read       read          read          read          read          read
+    7.1.1   marks   mark    read       read          .             .             read          read
+    7.1.1   plain   now     read       read          read          read          read          read
+    7.1.1   marks   now     read       read          read          read          read          read
+    7.2.0   plain   extras  refused    CHANGED       garbled       CHANGED       garbled       read
+    7.2.0   marks   extras  refused    CHANGED       garbled       .             garbled       read
+    7.2.0   plain   nomark  .          .             .             .             read          .
+    7.2.0   plain   mark    read       read          read          read          read          read
+    7.2.0   marks   mark    read       read          read          .             read          read
+    7.2.0   plain   now     read       read          read          read          read          read
+    7.2.0   marks   now     read       read          read          read          read          read
+    7.3.0   plain   extras  refused    CHANGED       .             .             garbled       .
+    7.3.0   plain   mark    read       read          .             .             read          .
+    7.3.0   plain   now     read       read          read          read          read          read
+    7.3.0   marks   now     read       read          read          read          read          read
+  `.trim().split('\n').map((l) => l.trim().split(/\s+/));
+  const wrong = [];
+  let cells = 0;
+  const [head, ...rows] = MEASURED;
+  for (const [release, browser, form, ...results] of rows) {
+    results.forEach((measured, i) => {
+      if (measured === '.') return;
+      cells++;
+      const type = head[i + 3];
+      const [r] = requests(type);
+      const model = outcome(FORMS[form](r), r, release, browser);
+      if (model !== measured) wrong.push(`${release} ${browser} ${form} ${type}: the app ${measured}, the model ${model}`);
+    });
+  }
+  check(`the model predicts all ${cells} results of the real apps`, wrong, []);
+
+  // The link that ships, for every reader and every text. The one gap is old
+  // and visible: a browser that marks its intents, with Amber up to 6.6.9, has
+  // never been able to ask for a nip04_decrypt ("Invalid request"). No link
+  // can: that reader looks for no parameter behind an `?iv=`.
+  const GAP = { nip04_decrypt: ['6.6.6 marks', '6.6.8 marks'] };
+  const CELLS = Object.keys(RELEASES).flatMap((release) => Object.keys(BROWSERS).map((browser) => `${release} ${browser}`));
+  const table = (form, type) => Object.fromEntries(CELLS.map((cell) => [cell, worst(form, type, ...cell.split(' '))]));
+  for (const type of TYPES) {
+    check(`${type}: every Amber, with both kinds of browser, reads exactly what we meant`, table(FORMS.now, type),
+      Object.fromEntries(CELLS.map((cell) => [cell, GAP[type]?.includes(cell) ? 'refused' : 'read'])));
+  }
+
+  // The controls: each other form fails somewhere, so the check above can fail.
+  const fails = (form, only = '') => TYPES.flatMap((type) => Object.entries(table(FORMS[form], type))
+    .filter(([cell, o]) => o !== 'read' && cell.startsWith(only) && !GAP[type]?.includes(cell)).map(([cell]) => `${cell} ${type}`));
+  check('control: with the parameters as extras, 7.2.0 changes an encrypt without a word', worst(FORMS.extras, 'nip44_encrypt', '7.2.0', 'plain'), 'CHANGED');
+  check('control: with no mark, 6.6.6 refuses every request of a current Chromium', fails('nomark', '6.6.6 plain').length, TYPES.length);
+  check('control: with the classic URL for all, a nip04_decrypt fails on 6.6.6 and 6.6.8', fails('mark'), ['6.6.6 plain nip04_decrypt', '6.6.8 plain nip04_decrypt']);
+
+  // NEVER SILENT. An encrypt that Amber misread returns a ciphertext like any
+  // other, so the guard is that nothing encrypted leaves without a signature.
+  // Both requests have ONE form, and an event begins with `{`, which is always
+  // encoded: an Amber that stops decoding this form refuses the event too.
+  RELEASES.next = ({ raw }) => ({ ...parameters([raw.split('?')[1] ?? ''], decodeURIComponent), text: raw.split('?')[0] });
+  check('a later Amber that stops decoding this form too changes an encrypt, and then refuses the signature',
+    [worst(FORMS.now, 'nip44_encrypt', 'next', 'plain'), ...requests('sign_event').map((r) => outcome(FORMS.now(r), r, 'next', 'plain'))], ['CHANGED', 'refused', 'refused']);
+  const cut = { type: 'nip44_encrypt', payload: 'first half?second half', pubkey: peer };
+  check('control: a ? in an encrypt would be cut without a word on 6.6.8, so the builder throws', outcome(FORMS.mark(cut), cut, '6.6.8', 'plain'), 'CHANGED');
+
+  // Amber 7.3.0 looks at a callback URL before it uses it: http or https, no
+  // white space or control character, no backslash before the query, no user
+  // name. Ours has a fragment, which it keeps, and appends the answer to.
+  const accepts = (url) => /^https?:\/\/[^\s\\/@?#\p{Cc}]+(?:\/[^\s\\?#\p{Cc}]*)?(?:[?#][^\s\p{Cc}]*)?$/u.test(url);
+  const inQuery = (link) => parameters([parseIntentUri(link).data.split('?').slice(1).join('?')], decodeURIComponent).callbackUrl;
+  for (const origin of ['https://www.boostmebitch.com', 'https://boostmebuddy.com', 'http://192.168.1.20:3000']) {
+    const url = buildAmberCallbackUrl(origin, '0'.repeat(32));
+    check(`Amber 7.3.0 takes the callback of ${origin}, whole`, [accepts(url), inQuery(buildSignerIntentUrl({ type: 'get_public_key' }, url))], [true, url]);
+  }
+  check('control: that rule refuses a user name, a backslash and another scheme', ['https://a@b.test/x#e=', 'https://b.test\\x#e=', 'nostr:x'].map(accepts), [false, false, false]);
 }
 
 // ---------------------------------------------------------------------------
