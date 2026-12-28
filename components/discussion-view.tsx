@@ -1,4 +1,5 @@
 'use client';
+import { clipTargetFor } from '@/lib/clips';
 import { useApp } from '@/lib/store';
 import { backOr } from '@/lib/view-history';
 import { EpisodeSocialThread } from './episode-social-thread';
@@ -13,6 +14,7 @@ import { BackBand } from './back-band';
  */
 export function DiscussionView() {
   const episode = useApp((s) => s.discussionEpisode);
+  const podcast = useApp((s) => s.selectedPodcast);
   const closeDiscussion = useApp((s) => s.closeDiscussion);
   const hasEpisodeDetail = useApp((s) => !!s.selectedEpisode);
   if (!episode?.socialInteract?.length) return null;
@@ -32,7 +34,7 @@ export function DiscussionView() {
             <span className="text-muted text-sm"> · {episode.title}</span>
           ) : null}
         </h2>
-        <EpisodeSocialThread entries={episode.socialInteract} label="Episode thread" />
+        <EpisodeSocialThread entries={episode.socialInteract} feedGuid={(podcast && clipTargetFor(episode, podcast)?.feedGuid) ?? null} label="Episode thread" />
       </section>
     </div>
   );

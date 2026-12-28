@@ -523,6 +523,25 @@ for (const f of ['components/boost-modal/index.tsx', 'components/boost-all-modal
     ok(`${f}: no boost payment is routed as a zap`);
   }
 }
+// 2a. The payment record says what the person chose about posting (`Boostagram.nostr`): the value
+//     of the picker at the press, in every record of the two boost windows, never a fixed word.
+//     TypeScript asks each record for the field; this asks for where its value comes from. What
+//     goes out is read by `e2e:nostrchoice`.
+for (const [f, records] of [['components/boost-modal/index.tsx', 1], ['components/boost-all-modal.tsx', 3]]) {
+  const src = readFileSync(f, 'utf8');
+  const literals = [...src.matchAll(/^( *)const \w+: Boostagram = \{\n([\s\S]*?)\n\1\};/gm)].map((m) => m[2]);
+  const said = literals.filter((l) => /^ *nostr: shareNostr,$/m.test(l)).length;
+  if (literals.length !== records || said !== records || (src.match(/\bnostr:/g) ?? []).length !== records) {
+    fail(`${f}: ${said} of ${literals.length} payment records say \`nostr: shareNostr\`, and there must be ${records}, with no other \`nostr:\`.`);
+  } else {
+    ok(`${f}: each payment record says what the person chose about posting`);
+  }
+}
+if (!/^ *nostr: boostagram\.nostr,$/m.test(readFileSync('lib/v4v/boostbox.ts', 'utf8'))) {
+  fail('lib/v4v/boostbox.ts: the BoostBox record of a Lightning-address leg no longer says it too.');
+} else {
+  ok('lib/v4v/boostbox.ts: the BoostBox record says the same');
+}
 {
   const engine = readFileSync('lib/v4v/boost.ts', 'utf8');
   if (/import\(\s*['"]\.\/zap['"]\s*\)|from\s+['"]\.\/zap['"]|sendZap\s*\(/.test(engine)) {

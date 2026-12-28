@@ -14,7 +14,7 @@ The whole codebase reads `window.nostr`. Four paths feed it, swapped by `lib/nos
 - **Clave on iOS** (`lib/nostr/clave.ts`). NIP-46 and nothing else — no NIP-55 surface, no URL-scheme signing round trip, no `window.nostr` injection, and NIP-55 is titled "Android Signer Application" with no iOS section, so there is nothing else to build against. It is therefore a **bunker like any other**: `bmb:signer` stays `'bunker'`, the transport is `bunker.ts`, and `unattendedDecryptOk()` already excluded it. What is Clave-specific is three things and only three: the one-tap hand-off (a real `<a href>` to Clave's Universal Link, the bare `nostrconnect://` URI as the escape hatch, because Clave's App Store build ignores `clave://`), `wss://relay.powr.build` in the URI, and the queued-approval retry — all below.
 - **Primal on iOS and Android** (`lib/nostr/primal.ts`). NIP-46 over the SAME `nostrconnect://` pairing every other method here builds — same client key, same relays, same `perms` — so it needs no new machinery and is a bunker like the rest. What is Primal-specific is one launch URL, and it differs by platform for a reason worth keeping straight. **iOS takes the bare scheme**, dispatched from a scripted click, which a custom scheme (unlike Clave's Universal Link) allows; StableKraft ship exactly that. **Android must name the package**: Amber already claims `nostrconnect://`, so a bare dispatch opens the OS chooser and the *Amber* row and the *Primal* row would do visibly the same thing one list apart — `intent:<connection>#Intent;scheme=nostrconnect;package=net.primal.android;end`, the shape Conduit's `androidSignerConnectUrl` ships. **The query is sliced, never re-encoded**: the URI already carries its own percent-encoded `?relay=…&secret=…&perms=…`, and a second pass through `URLSearchParams` is how a pairing reaches a signer mangled. `primalConnectUrl` returns `null` on a URI carrying a fragment, whitespace or a control character, and the caller then renders no button — safe here because nothing downstream reaches the network with it.
 - **NIP-46 bunker** (`lib/nostr/bunker.ts`, wraps nostr-tools `BunkerSigner`). Paste a `bunker://` URI or generate a `nostrconnect://` one. Reconnect on reload is async (`restoreBunkerSigner()` rebuilds from `bmb:bunker:{uri}` plus the `clientSk` sealed in IndexedDB `bmb-keys` — `lib/nostr/bunker-keys.ts`, docs/storage.md); signing calls before it resolves throw, but nothing signs unprompted post-load. Works with Clave, nsec.app, Amber-as-bunker, Primal. **A bunker is NOT assumed to answer inside the browser** — see "An out-of-browser signer is two signers" below.
-- **Local key** (`lib/nostr/local-signer.ts`). The only path where *we* hold the key. Two doors lead to it: Google onboarding, where the user starts with no Nostr identity, and **a pasted nsec inside the iOS app** ("Paste your nsec" below). Signs in-process via `finalizeEvent`, implements nip04 + nip44 directly. `restoreLocalSigner()` is **async** (IndexedDB read + decrypt), so it follows the bunker pattern, not Amber's. It **refuses a key whose pubkey doesn't match `bmb:npub`** — `putKey` swallows IndexedDB failures, so signing in as B on a device still holding A's ciphertext would run the session off the in-memory copy while disk keeps A, and after a reload sign everything as A while the UI says B.
+- **Local key** (`lib/nostr/local-signer.ts`). The only path where *we* hold the key. Two doors lead to it: Google onboarding, where the user starts with no Nostr identity, and **a pasted nsec inside the iOS app** ("Paste your nsec" below). Signs in-process via `finalizeEvent`, implements nip04 + nip44 directly. The restore on load (`startLocalRestore`) is **async** (IndexedDB read + decrypt), so it follows the bunker pattern, not Amber's. `startLocalRestore` reads it again when it did not open, and ends the session only on a proof ("A session ends on a press, or on a proof" below). `readLocalKey` **refuses a key whose pubkey doesn't match `bmb:npub`** — `putKey` swallows IndexedDB failures, so signing in as B on a device still holding A's ciphertext would run the session off the in-memory copy while disk keeps A, and after a reload sign everything as A while the UI says B.
 
 > **`nostr-tools` is pinned to exact `2.19.4` — do NOT bump or relax the caret.** The `2.20.0+` NIP-46 rewrite added `limit: 0` to the `nostrconnect`/bunker subscription filters (`fromURI` + `setupSubscription`), which on our relays silently drops the remote signer's connect-ack, so **Primal's `nostrconnect://` login hangs and times out**. Latest (`2.25.2`) and `master` still carry it, at both call sites — so the pin also costs us the leaked-relay-socket fix that 2.25.2 shipped, which is applied from our own code instead (`lib/nostr/relay-socket.ts`, reasoning in [`nostr.md`](nostr.md)). `npm update` or a `^`/`~` range reintroduces the break. `NOSTRCONNECT_RELAYS` is a **two**-relay set, and the count is a decision rather than what was left over. **`wss://relay.powr.build` is not redundancy and must not be pruned as if it were.** It is Clave's own persistent proxy — the subscription that fires the APNs wake, which is how a closed Clave answers at all — and Clave's `docs/nip46-compatibility.md` states that a client without `switch_relays` (nostr-tools ~2.17, and we pin exactly 2.19.4) *"cannot successfully complete nostrconnect pairing unless the URI already embeds wss://relay.powr.build"*. **No trailing slash**, and that is not cosmetic: `createNostrConnectURI` writes the string into the URI verbatim, so these are the exact bytes the signer's side reads. It carried one while the flow was slow; Conduit — whose iOS Clave flow works — ship it bare. nostr-tools' `normalizeURL` strips it before opening a socket, so *our* pool never cared; the reader that matters is the other one. **The set used to hold five, and cutting damus, primal and nos.lol is the fix rather than a tidy-up.** The argument for a wide set was ack redundancy across an iOS app-switch. On iOS it buys the opposite. WebKit bug 302561: on affected builds iCloud Private Relay can allow only the **first** WebSocket to a given host and port — recorded by Conduit (github.com/Conduit-BTC) in their mobile-Safari QA baseline, which also insists the exact OS and Private Relay state be written down on every iPhone run. The bunker runs on its **own** `SimplePool`, separate from the app-wide pool by design, and all three of those share a host with `DEFAULT_RELAYS` — so on such a device their sockets are the *second* to their host and may never open: three relays the signer can reach and this page cannot, which presents as a pairing that is merely slow. `relay.nostrconnect.com` and `relay.powr.build` are the only two nothing else in this app connects to, which is what makes them the pair the handshake can rely on. **The second relay must also be UP, because Clave waits for it**: Clave connects to every relay in the URI (10 s timeout each) and publishes its connect ack only after all have settled, so a dead relay delays the ack by 10 s and an iPhone user who returns sooner gets Clave suspended before it sends. `relay.nsec.app` was that relay until it refused connections on 2026-09-25; a simulated Clave-order pairing measured the ack at 10,035 ms with it and 636 ms with `relay.nostrconnect.com`. **Conduit reach the same number from the other side**: `pairRemoteSignerFromNostrConnect` REJECTS a pairing with fewer than 2 or more than 3 relays. Two to three is the interoperable window — do not grow this list back without measuring what the extra relay answers on a phone. The set is unconditional rather than Clave-scoped because `startNostrConnect` memoizes ONE `{uri, clientSk, secret}` per session, shared by the iOS Clave button, the Android Amber button and the QR box — a second URI in one session would invalidate a QR the user had already scanned, which is the exact failure that memo exists to prevent. **And this is not the "adding a relay is a latency decision" rule from [`nostr.md`](nostr.md)**: that one is about broad scans, which resolve at *aggregate* EOSE and so pay a silent relay its full ceiling. A NIP-46 exchange resolves on the first matching kind:24133 response, so a slow or silent relay here costs nothing — the cost here is the socket, not the wait.
 
@@ -139,16 +139,19 @@ already works.
 `connect`, and the mute list is read as soon as the relays answer.** On a local
 relay the restore always won, so `e2e:mutes` 5c passed; on an iPhone Clave
 answers after a push wakes it, and the read got there first. Until the adapter
-installs, `activeNostr()` falls back to `window.nostr`, so the decrypt went to
+installed, `activeNostr()` fell back to `window.nostr`, so the decrypt went to
 **a Safari extension** when one was installed (another signer, maybe another
 key — and an *encrypt* there writes a backup the account cannot open), and with
 none the half parked as *"⚠ Your signer couldn't open your private mute list"*
 about a signer nobody had asked.
 
-- **`getNip04()` / `getNip44()` answer `null` for a `'bunker'` session until its
-  adapter is installed** (`cipherHost`). They never borrow the page's signer.
-- **`waitForListSigner()` is how a read waits**: true at once for every other
-  signer, true when the bunker installs, false when its restore settles without
+- **`activeNostr()` answers `undefined` while the session's own signer is missing**
+  (`ownSignerMissing`: a `'bunker'` whose adapter is not installed, and since #1077 a
+  `'local'` key that did not open). So do `getNip04()`, `getNip44()` and
+  `canSignUnattended()`, and a boost's signer check says `'locked'`. A session never
+  borrows the page's signer, for a cipher or for a signature.
+- **`waitForListSigner()` is how a read waits**: true at once when the signer is
+  there, true when the missing one installs, false when a bunker's restore settles without
   one or after `LIST_SIGNER_WAIT_MS` (20 s). It listens to `subscribeSigner` and
   `subscribeBunkerRestore`; it does not poll.
 - **A half left shut that way is `'withheld'`, never `'private-unreadable'`**,
@@ -213,7 +216,7 @@ than breaking loudly.
 Reported after an iOS PWA relaunch, in two halves that sounded like two bugs:
 *"I was logged out of Nostr and the wallet disconnected."* They are one cause.
 
-`abandonRestoredSession` (`components/nostr-auth/index.tsx`) is the only thing
+`abandonRestoredSession` (`components/nostr-auth/index.tsx`) was the only thing
 the page-load restore could reach on failure, and it clears `bmb:npub`,
 `bmb:signer`, the NWC URI, the Spark connection **and** `storage.bunker`. That
 last one is the part with no way back. `<BunkerHealthBanner>`'s Reconnect button
@@ -229,12 +232,12 @@ two incompatible things:
 
 | What happened | Right answer |
 | --- | --- |
-| Nothing persisted, or the pointer does not parse | Sign out. The session is not recoverable. |
+| Nothing persisted, or the pointer does not parse | Sign out. The session is not recoverable. (Since 2026-12-26 only on a proof: next section.) |
 | The pointer is intact and the signer did not answer | Keep everything. Say so. Offer the retry. |
 
 For a remote signer on a phone the second is the **ordinary** case, not an
 error: Clave, Amber-as-bunker and nsec.app's mobile mode all lose their relay
-socket when the OS suspends them, and `BUNKER_CONNECT_TIMEOUT_MS` is 90 s of
+socket when the OS suspends them, and a restore spends 30 s
 waiting before the app concludes anything. A network drop during a PWA relaunch
 is enough. `restoreBunkerSigner` now returns `BunkerRestoreResult`, and only `'no-session'`
 may sign the user out. (It has since grown a fourth outcome, `'refused'` — see
@@ -242,7 +245,7 @@ may sign the user out. (It has since grown a fourth outcome, `'refused'` — see
 does not sign the user out either.)
 
 **The discriminator is `restoreBunkerFromStorage`'s own two exits**, and it is
-safe to lean on for a reason worth writing down: it returns `null` for the
+safe to lean on for a reason worth writing down: it returns `gone` for the
 storage fact and THROWS for the transport one, and a stored pointer is always
 `bunker://` (`bunkerUriForRestore` converts a `nostrconnect://` one before
 persisting). nostr-tools' `parseBunkerInput` matches that form with
@@ -261,15 +264,79 @@ the banner would trade a brutal failure for a silent one — CLAUDE.md's rule th
 a guard which withholds must say so. The banner names the state and offers the
 retry, and its error strings are different per outcome because each failure needs
 a different act from the user: `'unreachable'` says open your signer and try
-again, `'no-session'` says sign out and back in, `'refused'` quotes the signer
+again, `'locked'` says unlock the device, `'refused'` quotes the signer
 and says pair again. Telling the first user to sign out costs them a pairing for
 nothing.
 
-This is the same rule `clearBunkerSigner` already stated one function away —
-*"A FAILED RESTORE is the opposite case: the socket was suspended or a relay did
-not answer, the user asked for nothing"* — applied for the pairing and not for
-the session or the wallet. **No `check:*` pins it**, for the same reason as the
+This is the same rule `clearBunkerSigner` already had one function away (never
+revoke a pairing when the user asked for nothing), applied for the pairing and not
+for the session or the wallet. **No `check:*` pins it**, for the same reason as the
 section above: `bunker.ts` will not load under `node --experimental-strip-types`.
+
+### A session ends on a press, or on a proof
+
+- **Signed out of the installed iPhone app with no press** (#1077, 2026-12-26). The
+  log: `signer.connect via=app res=ok`, and 25 minutes later, on a load with
+  `vis=hidden` that nobody made, `res=nosess`. That load deleted the signer's
+  address, its key and the wallet connection.
+  **Cause:** iOS loads an installed web app in the background, on a locked phone too.
+  WebKit keeps a stored `CryptoKey` wrapped under a master key in the Keychain, and
+  an item of that kind opens only while the phone is unlocked. `IDBRequest.result` is
+  then **`null` for the wrap key, with no error**; a record that does not exist gives
+  `undefined`. `if (!key)` read the two as one, so "locked" became "gone for good".
+  The log and the code prove the way (one read, a hidden page, a final answer); the
+  locked Keychain is from WebKit's source, not seen on a phone.
+  **Wrong belief it corrects:** "a read that FAILED is an `error`, so a slow disk
+  cannot sign anyone out". This failure has no error to catch.
+
+**The rule: one read that finds nothing is no proof, least of all on a hidden page.**
+`proven` (`lib/nostr/local-key-store.ts`) is the one place that decides it, for every
+sealed secret: the client key, a pending pairing, the nsec, the wallet string.
+
+| Found | Answer |
+| --- | --- |
+| Nothing, twice, 0.5 s apart, on a page that a person sees both times | `absent`: proven |
+| A record that does not decrypt, or a wrap key that stays shut while this browser opens a NEW key that it just stored (`readWrapKey`), seen and twice | `unreadable`: proven |
+| Any of these on a hidden page, or once | `error`: keep everything, read again |
+| `null` for the wrap key, and the browser cannot store or open a new key either | `error`: the phone is locked |
+| An exception, a timeout, no IndexedDB answer | `error` |
+
+**What reads again:** the client key, the revive (`startBunkerRevive`, on the return to
+the app and on its ladder); the nsec, `startLocalRestore`; the wallet string and a
+pending pairing, `onPageSeen`. The restore's own result for it is `'locked'`. **A key
+that opens late loads the profile again** (`onLate`), after the load that ran without it:
+the Spark wallet comes from that key.
+**A wrap key that is there is never replaced** unless it is proven dead, by the same two
+looks (`getOrCreateWrapKey`): a new key over a good one loses every sealed secret on the
+device.
+
+**Who ends it.** `endSession` (`auth.ts`) is the only way out that nobody pressed. It
+writes one log line, `signer.end`, and tells the one listener in `<NostrAuth>`, which
+writes down whose account it was (`bmb:session_ended`), tears the session and its
+wallet down (`abandonRestoredSession`, still never the nsec) and shows
+`<SignedOutNotice>`. It takes the number of the session that the read began in
+(`lib/nostr/session-end.ts`), so an old read never ends a newer sign-in, and it does
+nothing when another tab changed the account. A bunker restore that answers after the
+session changed installs nothing, by the same number. The record goes when a session is
+painted, not only in `completeSignIn`: an Amber sign-in that comes back by navigation
+does not go through that. The ways:
+
+| Signer | It can end by itself when |
+| --- | --- |
+| NIP-46 bunker | the client key is proven gone (`nokey`, `deadkey`), or its address is not stored or is no address (`nopointer`, `badpointer`) |
+| A key this app holds | the key is proven gone, or it is of another account (`otherkey`) |
+| Browser extension | it reports another account and then refuses it (`otherkey`; "Account-change detector" below) |
+| Amber (NIP-55) | never |
+
+**A full `localStorage` signs nobody out**: a write that fails leaves the old value on
+disk, so a saved sign-in survives. Only a sign-in MADE while the store is full is in
+memory alone, and the next load does not find it; the account menu says so at once.
+
+**An error thrown in a restore ends nothing.** `<NostrAuth>` caught it with the
+teardown until this change. It is `'unreachable'` now, and the ladder tries again.
+
+Pinned by `check:sealedstore` (sections 10 and 11) and `npm run e2e:lockedphone`, which
+fakes the phone in the page. A real locked iPhone is not tested by either.
 
 ### A pairing the page loses is one the signer thinks succeeded
 
@@ -669,7 +736,7 @@ the answer back, only into the record it asked for, still as it was read, and
 never over a plaintext `clientSk` an older tab wrote meanwhile (`set` would drop
 it before the migration moves it). **The record's key counts only when it is the
 `bmb:npub` key**: a mismatch (a second copy that drifted) is treated as no key,
-so the restore asks, as `restoreLocalSigner` refuses the same mismatch. The
+so the restore asks, as `readLocalKey` refuses the same mismatch. The
 adapter answers `window.nostr.getPublicKey()` from the same known key, so the
 question does not come back on the first caller instead — which makes it **no
 liveness check**: use `ping`. Pinned by `npm run e2e:bunkeroneanswer`: a
@@ -1016,7 +1083,7 @@ itself back for five seconds, and a healthy revive is nowhere near that.
 | `bunkerBusy()` | A failed probe runs `closeStaleBunkerTransport`, which takes a pending `sign_event` down with it — and `publishBoostNote` signs AFTER the sats have moved, with only the user's RETRY NOTE behind it |
 | `reviveRefusedFor` | `refused` is the signer saying this client is not paired; only pairing again helps, so retrying on every foreground return asks a signer that has already answered |
 | `restoreInFlight` | Belt to `restoreBunkerSigner`'s own coalescing, and what keeps the throttle honest when a restore outlives the gap |
-| `visibilityState` / `navigator.onLine === false` | `focus` and `online` both fire for a document nobody is looking at; a known-down radio buys a 90 s connect for nothing |
+| `visibilityState` / `navigator.onLine === false` | `focus` and `online` both fire for a document nobody is looking at; a known-down radio buys a 30 s connect for nothing |
 
 **`bunkerBusy()` needs BOTH of its halves, and reading either alone leaves a
 hole at exactly the wrong moment.** `callsInFlight` — counted in
@@ -1033,7 +1100,7 @@ apps costs the relays rather than protecting anything. Every report of this
 begins with the app having been away long enough for the OS to suspend a socket,
 which is far more than half a minute, so the return that matters is never the
 one skipped. The gap is re-stamped when the restore SETTLES, not when it starts,
-so a 90 s connect is not followed by a second attempt the instant it ends.
+so a 30 s connect is not followed by a second attempt the instant it ends.
 
 **A wake signal is not enough on Android, and this is the half the first cut of
 this section missed.** The report came from the **Zapstore build**, which is a
@@ -1058,8 +1125,8 @@ the subscription; each rung re-arms itself.
 storm.** The two failures are nothing like each other in length, and both are
 measured above: no network rejects in milliseconds, which is the cold-start race
 and is exactly what fixes itself two seconds later; a relay that CONNECTS and
-then answers nothing costs the whole 90 s. Repeating the second spends another
-90 s on the same silence and opens a second socket to a host that already has
+then answers nothing costs the whole 30 s. Repeating the second spends another
+30 s on the same silence and opens a second socket to a host that already has
 one — WebKit 302561 from the other side, and [`android.md`](android.md) row 2
 records Alby's relay answering **28 dials in 83 s with a `429` and
 `Retry-After: 600`**. Past `BUNKER_SLOW_ATTEMPT_MS` the ladder stops and the
@@ -1068,7 +1135,7 @@ banner stands, which is the honest answer for that fault.
 **A wake JOINS a restore already running instead of skipping past it**, and the
 case is the sequence the whole feature is about: press RECONNECT, walk to the
 signer, open it, come back — the press is still on the wire, because a silent
-relay holds it for the full 90 s. Returning early there leaves the failure it is
+relay holds it for the full 30 s. Returning early there leaves the failure it is
 about to report with nothing behind it, which is the state the user would have
 to press through a second time. Arming the ladder off its *answer* lands the
 retry seconds after it settles, with the signer now awake. The wake also resets
@@ -1115,6 +1182,9 @@ one function rather than conditions spread across the listeners.
 
 ### The 90 s before the guard decides, and the second press that made it worse
 
+*(Written when a silent relay held a restore for 90 s. Since #378 it is 30 s, and it stays 30: "A
+sign-in with a pasted link waits 90 s again", below.)*
+
 The section above gives the restore four honest outcomes. This one is about the
 interval before it has any outcome at all.
 
@@ -1125,7 +1195,7 @@ nothing like each other in length:
 | Failure | Time to the banner |
 |---|---|
 | No network at all (Airplane Mode, radio down) | Milliseconds. `s.connect()` publishes over `Promise.any(pool.publish(...))`, every socket fails, the aggregate rejects. |
-| A relay that **connects and then answers nothing** | The full `BUNKER_CONNECT_TIMEOUT_MS` — 90 s. |
+| A relay that **connects and then answers nothing** | 90 s then, 30 s now (`BUNKER_CALL_TIMEOUT_MS`). |
 
 The second one is the fault. For up to 90 s the app looks signed in,
 `window.nostr` is not installed, anything the user touches that signs fails with
@@ -1138,7 +1208,9 @@ not decided.
 padding — the sections above record what it was measured against: a queueing
 signer answers `permission denied` first, on an id `nip46.js` drops, and the
 round trip includes an APNs wake of a closed app. Shortening it would fail the
-case it exists for.
+case it exists for. (That holds for a signer that
+answers "not yet", which still gets 90 s, and for a sign-in. A reopen that meets plain
+silence does better when it asks again after 30.)
 
 **`BunkerRestoreStage` is a fourth observable, for the same reason
 `BunkerApprovalStage` is a third one.** The four say different things and a
@@ -1203,6 +1275,29 @@ The handshake's `connect` runs inside `withApprovalWait` with `handshake: true`,
 and `runBunkerCall` throws a handshake at its first 30 s slice, before the 90 s
 `withTimeout` around it fires. The timing is not changed here; the notice counts
 the seconds itself, so a number in its sentence could only drift.
+
+**A sign-in with a pasted link waits 90 s again (2026-12-27); a reopen still ends at 30.** #378 put
+`connect` inside `withApprovalWait`, so inside `trackBunkerCall`, which has a limit of its own
+(`BUNKER_CALL_TIMEOUT_MS`). The 90 s written at the call never came: a person who needed more than half
+a minute to find the signer app, unlock it and approve came back to "Connection dropped". Now
+`BunkerCallOpts.silenceMs` says how long a call with no `probe` may wait, and the sign-in passes
+`BUNKER_CONNECT_TIMEOUT_MS`. A `withTimeout` INSIDE the call cannot say it: the outer limit wins. The
+reopen (`restoreBunkerFromStorage`) keeps 30 s, because the ladder above was built on it (#428): its
+first rung asks again 2 s after a failure, and that second question is what reaches a signer that slept
+through the first. `e2e:bunkerrestore` 5 approves after 60 s, and pins that a link nobody approves ends
+at 90; its part 6 lets the first question of a reopen get lost, and wants the session back before 45 s.
+
+**The person who left is not signed in by a late approval (review of #1101).** The attempt behind a
+pasted link used to go on after its window was closed, though the window says that closing cancels it.
+An approval then stored and installed the link's account over whoever had signed in by then, with that
+person's wallet and favorites still in the page. Now closing, Back, a change of the link and a new press
+of Connect end every attempt that waits (`leavePaste`, an `AbortSignal` down to `connectBunkerFromUri`,
+which asks the signer nothing more and closes the sockets), and `loginWithBunker` compares `sessionNow()`
+before it stores anything, as the reopen does. With the signal switched off, that guard
+alone still keeps the other account's page.
+A return from the signer app is NOT leaving: it asks once more beside the question that waits, because
+the OS may have killed that one's socket, and either answer signs in, once.
+Only the newest attempt may show an error. `e2e:bunkerrestore` 7.
 
 **Two library sentences are translated where every surface reads an error:
 `getErrorMessage` (`lib/util.ts`, `plainSignerText`).** `Bunker <label> timed
@@ -1285,6 +1380,9 @@ dead one the 10 s probe runs while the sats move. That is safe only because no
 payment rail touches the signer: `lib/v4v/boost.ts` imports nothing from
 `lib/nostr`, so the rebuild's `closeStaleBunkerTransport` cannot reach a leg.
 **Keep it that way** — a rail that signs would put a payment under the close.
+One answer does reach the wallet: a session that the check PROVES dead ends at once,
+and `abandonRestoredSession` disconnects its wallet. A leg that had not started is not
+sent, and one that waits for its answer reads "unconfirmed", which no RETRY pays again.
 
 | `checkSignerLink` answers | When | The boost does |
 | --- | --- | --- |
@@ -1292,6 +1390,8 @@ payment rail touches the signer: `lib/v4v/boost.ts` imports nothing from
 | `ok` | `bunkerBusy()` — a probe that fails would close a pending request, maybe an earlier boost's note awaiting approval | Signs, as before |
 | `ok` | Pong, or a rebuild that connected | Signs |
 | `unreachable` / `refused` | Nothing answered, or the signer said no | Signs NOTHING; "Note not posted" with the reason and RETRY NOTE |
+| `locked` | This device did not open the key (a local key, or the client key of a bunker) | The same |
+| `ended` | Nobody is signed in any more: the check found the session dead, or it ended while the window was open | Signs NOTHING, and no RETRY NOTE: the window belongs to the account that is gone |
 
 **Skipping the signature on a no is the point, not a shortcut.** After a failed
 check the transport is closed, so a signature would fail at once with "this
@@ -1603,9 +1703,12 @@ report prints, docs/ui.md) carries these signer lines:
 | `signer.reply_held ms= held=` | the hold's `onReply` hook | a result beat a held error; `held` is the number the 5 s window is judged on |
 | `signer.reply_late after=grace ms=` | the same | a result came after the window let the error through |
 | `signer.reply_late after=timeout ms= m=` | `runBunkerCall` | a result came after the call had timed out |
+| `signer.local res=nokey\|ok` | `startLocalRestore` (auth.ts) | the key this app holds did not open on this load; `ok` = a later read opened it. A load that opens it at once writes nothing |
+| `signer.end via=bunker\|local\|ext way=` | `endSession` (auth.ts) | the APP ended the session, nobody pressed sign out. `way`: `nokey`, `deadkey`, `nopointer`, `badpointer`, `otherkey` ("A session ends on a press, or on a proof"). Never dropped as a repeat |
 
 `via` is `app` (page load, RECONNECT), `wake`, `ladder` or `check` (a boost's
-link check); `res` is `ok`, `unreach`, `refused`, `nosess`; `m` is the method
+link check); `res` is `ok`, `unreach`, `refused`, `nosess`, `nokey` (the client key
+did not open on this load; nothing was ended); `m` is the method
 word of the call label, never the label (`sign_event kind:1` → `sign_event`:
 the kind is request content).
 
@@ -1887,7 +1990,7 @@ Ported from **Wisp** (github.com/barrydeen/wisp, `v1.1.0`). The central insight,
 
 **The iOS app's sign-in window has a "Paste your nsec" row; a browser does not** (`nativeIos` in `sign-in-modal.tsx`, from `isNativeIos()`). With Google off in the app, every other way in was a remote signer, and each NIP-46 signature is a relay round trip to Clave and back; a local key signs at once. The owner asked for it on 2026-11-20, for burner keys first. **Browsers do not get it on purpose**: they have NIP-07 extensions and Amber, and a local key in a browser derives a Spark wallet and publishes its seed backup unasked (`deriveSparkFromLocalKey`), which `sparkAvailable()` stops only in the app. **The view and the Google panel each say that a signer app is safer for a larger balance** (#877; the nsec view names Clave, the only one the app offers; the Google panel names Sidecar, Clave and Amber): encryption at rest stops a storage scrape (no plain copy to pick up), not a script running here, a dumped profile or a device backup ("Key at rest"). Each name is a `<SignerLink>`, as in the method rows.
 
-- **`loginWithNsec` (`lib/nostr/auth.ts`) is `loginWithLocalKey(nsecToHex(input))`** — the same store as the Google path: a non-extractable CryptoKey wraps the key in IndexedDB, and `restoreLocalSigner` brings it back on load. Nothing on this path touches the network.
+- **`loginWithNsec` (`lib/nostr/auth.ts`) is `loginWithLocalKey(nsecToHex(input))`** — the same store as the Google path: a non-extractable CryptoKey wraps the key in IndexedDB, and `startLocalRestore` brings it back on load. Nothing on this path touches the network.
 - **`nsecToHex` takes `nsec1…` only.** A 64-character hex string is as often a PUBLIC key, and signing in as a key nobody holds is a silent dead end; an `npub1…` and an `ncryptsec1…` each get a message that says what to paste instead.
 - **Its errors never quote the input.** `nip19.decode` puts the string it failed on into its own error message, so a one-character typo would print most of a real key on screen; `nsecToHex` replaces that error, never passes it on.
 - **The field is `type="password"`** with autocorrect, capitalization and spell check off, so the keyboard neither shows nor learns the key, and the key leaves component state when the screen does (`goto`).
@@ -1939,7 +2042,7 @@ The Google `sub` is **salt, not a secret** — it makes the salt per-account wit
 
 Be precise about what that buys: `extractable: false` is enforced by **WebCrypto, not on disk** — structured-cloning a `CryptoKey` into IndexedDB serializes the raw AES bytes into the record, so an attacker holding the profile directory decrypts offline. What it stops is a storage scrape (no plaintext in `localStorage`) and a call to `exportKey()` or `wrapKey()` on the handle — MDN: the property "indicates whether or not the key may be extracted using SubtleCrypto.exportKey() or SubtleCrypto.wrapKey()", and says nothing about use. **It does NOT stop a script running on this origin** (an XSS, or a browser extension with page access): that script can open `bmb-keys`, read the handle and `{ iv, ct }`, call `crypto.subtle.decrypt` with the handle, and keep the nsec — and with it the derived Spark wallet (`lib/v4v/spark-derive.ts`) and every backup the key can decrypt. That is walking off with the key, not only using it while the tab is open. No change to the wrap key's usages can close it, because any key the app can decrypt with, injected script can decrypt with too; only a secret the user types each session (NIP-49 style) would. `e2e:keyatrest` measures it on the store the real sign-in writes (`exportKey` and `wrapKey` refused, `decrypt` with the stored handle returns the nsec); [`feeds.md`](feeds.md) says the same of the guest playlist key, and `e2e:guestplaylist` measures it there. **So a person who holds a real balance should not keep the key here**: a NIP-07 extension (Sidecar on desktop) or a NIP-46 bunker (Clave on iOS, Amber on Android) keeps the key off this origin, and a script on it can then only ask the signer, which the person sees. The defence for the local key is keeping script off the origin (a `script-src` CSP). Private-mode fallback is memory-only for the session (`isKeyEphemeral()`) — **never silently downgrade to a persistent plaintext copy**. `clearKey()` drops the wrap key too, not just the ciphertext.
 
-**`isKeyEphemeral()` is surfaced in two places** — the panel's `ephemeral` stage and a soft-hint banner in `<AccountMenu>` (`LocalKeyEphemeralBanner`; a hint, not a modal). Both live **within the session that created the key**, since `memoryOnlyKey` is module state. That's not a gap to plug: in a storage-restricted browser the reload signs the user out anyway, so there's no session left to warn about — don't wire up a subscription to "fix" it. Neither warning is fatal; the Drive blob still exists, so Google + PIN gets the user back.
+**`isKeyEphemeral()` is surfaced in two places** — the panel's `ephemeral` stage and a soft-hint banner in `<AccountMenu>` (`EphemeralSignInBanner`; a hint, not a modal; it also speaks for any signer whose sign-in did not reach a full `localStorage`, `storage.npub.isEphemeral()`). Both live **within the session that created the key**, since `memoryOnlyKey` is module state. That's not a gap to plug: in a storage-restricted browser the reload signs the user out anyway, so there's no session left to warn about — don't wire up a subscription to "fix" it. Neither warning is fatal; the Drive blob still exists, so Google + PIN gets the user back.
 
 **Sign-out asks "Still saving" first when a save is on its way** (`useSavingCheck`, `components/nostr-auth/saving-dialog.tsx`; with nothing pending it asks nothing) → [`docs/nostr.md`](docs/nostr.md) ("A sign-out while a save is on its way asks first"). **After that, sign-out is confirmed for `'local'` only** (`confirm` in `signout()` — `useSignOut`, `components/nostr-auth/use-sign-out.tsx`, the one body both account menus call — the repo's pattern for irreversible actions). It's the one signer kind where signing out *destroys* something: `clearLocalSigner()` wipes ciphertext **and** wrap key, and the only way back is the same Google account plus the PIN. The gate reads `storage.signer.get()` before `storage.signer.clear()`.
 
@@ -1963,7 +2066,7 @@ The backup stays authoritative: the relay read continues and **re-inits only whe
 
 Two guards, both needed: `hasSpark()` before the SDK init, and **`sparkSeedIsActive(mnemonic)` before `publishEncryptedMnemonic`** — provisioning is fire-and-forget across seconds of handshake, and a user pasting their own seed in that window would otherwise have their real backup overwritten by the derived one (replaceable event, permanent loss). `hasSpark()` can't be the second guard: after our own init it's unconditionally true. Runs **only on the new-account branch** (on restore, `loadProfile`'s silent restore owns that path and a derived wallet could stomp the real one), best-effort, and `console.warn`s rather than swallowing — a silent rejection is indistinguishable from "still initializing".
 
-**And it throws when the publish reached no relays** — via `assertPublished` inside `publishEncryptedMnemonic`, which covers all four writers rather than this one. `signAndPublish` resolves once every relay has settled, accepted or not, so a total failure returned an empty `acceptedRelays` and awaited exactly like success. This is the worst place for that: a brand-new npub has no kind:10002 yet, so the publish only ever targets `DEFAULT_RELAYS`, and one bad moment during signup left the account with no backup and nothing anywhere saying so. Throwing routes it into the caller's existing `console.warn` — **the message, never the error object**, because this rejection can come from `SparkWallet.initialize({ mnemonicOrSeed })` and SDKs routinely echo their options back in validation errors, which would put the seed in the console. Recovery is the login backfill above.
+**And it throws when the publish reached no relays** — via `assertPublished` inside `publishEncryptedMnemonic`, which covers all four writers rather than this one. `signAndPublish` resolves once every relay has settled, accepted or not, so a total failure returned an empty `acceptedRelays` and awaited exactly like success. This is the worst place for that: a brand-new npub has no kind:10002 yet, so the publish only ever targets `DEFAULT_RELAYS`, and one bad moment during signup left the account with no backup and nothing anywhere saying so. Throwing routes it into the caller's existing `console.warn` — **the message, never the error object**, because this rejection can come from `SparkWallet.initialize({ mnemonicOrSeed })` and SDKs routinely echo their options back in validation errors, which would put the seed in the console. Recovery is the login backfill above, which waits for this publish (`signUpBackupSent`): beside it, it sent the same backup a second time.
 
 **It lives in `lib/v4v/spark-derive.ts`, not `spark.ts`.** `spark.ts` is `'use client'` and statically imports `'../pubsub'` extensionless, so plain Node can't load it — leaving the one function whose silent change costs users their funds with no regression pin. `spark-derive.ts` has no directive and no static imports (crypto stays dynamically imported inside the function, keeping `@noble`/`@scure` out of the initial browser chunk), so `npm run check:spark` runs the *real* function against a frozen vector. It pins `deriveBackupKey` the same way — change the label, the Argon2 params or the salt construction and every user is locked out of their Drive blob. `spark.ts` re-exports, so call sites still import from `@/lib/v4v/spark`.
 
@@ -2053,7 +2156,7 @@ Nothing is behind a tab any more, so a desktop extension user sees the remote-si
 
 ### Account-change detector
 
-One `window.focus` listener in `components/nostr-auth/index.tsx`, active only while signed in via NIP-07 (`bmb:signer` absent). Re-calls `getPublicKey()` (throttled 30 s); on a change, drives `loginWithExtension` + `completeSignIn`. Multi-identity Alby/nos2x users are first-class. Extension presence is otherwise read at modal-open time.
+One `window.focus` listener in `components/nostr-auth/index.tsx`, active only while signed in via NIP-07 (`bmb:signer` absent). Re-calls `getPublicKey()` (throttled 30 s); on a change, drives `loginWithExtension` + `completeSignIn`. When that second answer fails, the account is signed out with no press (`endSession`, `via=ext`), and the app says so: the extension signs with another key now, and what this account publishes would go out under it. Multi-identity Alby/nos2x users are first-class. Extension presence is otherwise read at modal-open time.
 
 **It acts only for the account it started for.** Both answers are awaited, and the effect's cleanup sets `cancelled` only when React commits a new account. A refusal that landed between the store's change and that commit signed out the account that had just become active (review gate, PR #787). So a store subscription in the effect also sets `cancelled` the moment the store holds another pubkey; a new profile on the same pubkey does not. Right after it subscribes, the effect also compares the store's pubkey once: a change between React's commit and the effect is not an event the subscription sees, so the check is then stale from the start. Pinned by `npm run e2e:extrecheck`: case 3 sets the store's account in the same microtask run as the refusal (through the dev build's webpack runtime), and without the subscription it signs that account out at K = 0.
 
@@ -2102,7 +2205,7 @@ Pinned by `e2e-mutes` **5j**, which injects the lock with `Page.addScriptToEvalu
 
 **`revokeBunkerSession` (`signer.ts`) inverts the teardown order, and the order IS the function.** The adapter reference is dropped and `window.nostr` restored FIRST and synchronously, so nothing can sign with a session the user has just ended — but the socket and subscription stay up until the `logout` settles, because closing them first leaves nothing to publish the request on. Every other path correctly does the opposite (`closeBunkerTransport`), which is exactly why this one is easy to "fix" into silence: sign-out succeeds either way, and the leftover connection is only visible inside the signer app.
 
-**`revoke` is opt-in and only `signout()` opts in.** `abandonRestoredSession` must not: it runs when a restore FAILED — a suspended socket, a relay that did not answer — and the user asked to disconnect nothing. Revoking there burns a working pairing over a transient fault. Pinned by `e2e-mutes` scenario **5i**, which signs out through the account menu and asserts the request reached the stub; the stub answers `unsupported: logout` on purpose, because the assertion is about the request going out, never about the answer.
+**`revoke` is opt-in and only `signout()` opts in.** `abandonRestoredSession` must not: nobody pressed anything, and the user asked to disconnect nothing. Revoking there burns a working pairing over a transient fault. Pinned by `e2e-mutes` scenario **5i**, which signs out through the account menu and asserts the request reached the stub; the stub answers `unsupported: logout` on purpose, because the assertion is about the request going out, never about the answer.
 
 **One pairing, many listeners, ONE live at a time — `NostrConnectAttempt.abandon`.** A pairing outlives its listener. The URI, client key and secret are memoized and reused; the *subscription* behind them is replaced whenever the page comes back from the signer app and cannot trust the socket it left with. Re-subscribing is right — iOS suspends a backgrounded WebSocket, and an ack delivered to a dead subscription is unrecoverable because kind:24133 is ephemeral. Doing it **additively** is what was wrong: all three boxes in the modal call `loginWithNostrConnect`, each returning the same URI and a fresh subscription, and the replaced listener kept its own `SimplePool` running for the rest of the 120 s window. Every app-switch stacked another set of sockets — against the per-host limit above, on the exact device the flow exists for, so the replacement's sockets could be the ones that never open.
 
