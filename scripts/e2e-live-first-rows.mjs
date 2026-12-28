@@ -22,6 +22,8 @@
 //     works. A route that answers what no cache may keep is reached past the CDN's copy.
 //  8. A poll whose second request fails keeps the rows and says so; the next one with an answer
 //     lets the ended show go. A poll that meets an old copy waits for the new list.
+//  9. Rows that got old ON SCREEN: after a time in the background, or while no answer comes,
+//     a show on air leaves and PLAY closes, for a row of the visitor's own feeds too.
 //
 // Every `/api/*` answer is a fixture and no relay is reached: nothing leaves this machine.
 //
@@ -45,7 +47,8 @@ const SOON = Array.from({ length: 24 }, (_, i) => row(100 + i, `Soon ${i}`, 'pen
 const FAV_NEXT = row(50, 'My Next Show', 'pending', 86400 * 9);
 const FAV_LIVE = row(51, 'My Live Show', 'live', -7200);
 
-/** What the made-up route says now. `hold`: the second answer waits for this promise. */
+/** What the made-up route says now. `hold`: the second answer waits for this promise,
+ *  `holdShared`: the first one does. */
 let world;
 const asked = [];
 const { page } = await launchChrome({ name: 'livefirst', clock: true, args: ['--disable-gpu', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'] });
@@ -67,6 +70,7 @@ page.on(async (m) => {
       const ids = feeds.split(',').map(Number);
       body = { items: (world.mine ?? []).filter((s) => ids.includes(s.feedId)), unverifiedFeeds: 0, truncated: false };
     } else {
+      await world.holdShared;
       const a = u.search === '?direct=1' && world.direct ? world.direct
         : world.shared.length > 1 ? world.shared.shift() : world.shared[0];
       age = a.age ?? 0;
@@ -188,6 +192,15 @@ try {
   const GUIDED = (value) => ({ ...ALPHA, value });
   const card = (name) => `${cards}.find((a) => a.textContent.includes(${JSON.stringify(name)}))`;
   const play = (name) => `[...(${card(name)}?.querySelectorAll('button') ?? [])].find((b) => /PLAY/.test(b.textContent))`;
+  const openBoost = async () => {
+    const boost = `[...document.querySelectorAll('button')].find((b) => b.title === 'Send a boost' && !b.disabled)`;
+    await until(boost, 10000);
+    await js(`${boost}?.click(); 1`);
+    // The payees are listed once there is an amount to split.
+    const amount = `document.querySelector('[role=dialog] input[inputmode=numeric], [role=dialog] input[type=number]')`;
+    await until(`!!${amount}`, 10000);
+    await js(`(() => { const i = ${amount}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '100'); i.dispatchEvent(new Event('input', { bubbles: true })); })(); 1`);
+  };
   for (const [name, tab, items] of [
     ['Old Station', '24/7', (v) => [station(v), ...SOON]],
     ['Alpha Live', 'Live', (v) => [GUIDED(v), ...SOON]],
@@ -203,13 +216,7 @@ try {
     await skip(5_100);
     t.ok('...and the new list opens it', await until(`${play(name)} && !${play(name)}.disabled`, 10000));
     await js(`${play(name)}.click(); 1`);
-    const boost = `[...document.querySelectorAll('button')].find((b) => b.title === 'Send a boost' && !b.disabled)`;
-    await until(boost, 10000);
-    await js(`${boost}?.click(); 1`);
-    // The payees are listed once there is an amount to split.
-    const amount = `document.querySelector('[role=dialog] input[inputmode=numeric], [role=dialog] input[type=number]')`;
-    await until(`!!${amount}`, 10000);
-    await js(`(() => { const i = ${amount}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '100'); i.dispatchEvent(new Event('input', { bubbles: true })); })(); 1`);
+    await openBoost();
     t.ok('...BOOST pays the payee of the new list', await until(`/New Payee/.test(document.body.textContent)`, 10000));
     t.equal('...and not the old one', await js(`/Old Payee/.test(document.body.textContent)`), false);
   }
@@ -231,10 +238,11 @@ try {
   t.ok('the page says that it could not check', await until(banner, 10000));
   t.equal('...and the old LIVE row is gone, the schedule is not', [await js(has('Ended Long Ago')), await js(has('Soon 1'))], [false, true]);
   t.equal('...after three requests', asked.length, 3);
+  t.equal('...and it does not speak of PLAY, which is open', await js(`/PLAY is off/.test(document.body.innerText)`), false);
   const retry = `[...document.querySelectorAll('main button')].find((b) => /RETRY|CHECKING/.test(b.textContent))`;
   world.direct = { age: 600, items: [ended, ...SOON] };
   await js(`${retry}.click(); 1`);
-  t.ok('RETRY says that it works, and takes no second press', await until(`/CHECKING/.test(${retry}?.textContent) && ${retry}.disabled`, 3000));
+  t.ok('RETRY says that it works, and takes no second press', await until(`/CHECKING/.test(${retry}?.textContent) && ${retry}.getAttribute('aria-disabled') === 'true'`, 3000));
   world.direct = { noStore: true, items: [BRAVO, ...SOON] };
   await skip(11_000);
   t.ok('the route answers what no cache may keep: the page has it', await until(has('Bravo Live') + ` && !${banner}`, 10000), JSON.stringify([await names(), asked]));
@@ -266,6 +274,79 @@ try {
   world.shared = [{ age: 1000, items: [ended] }];
   await skip(72_000);
   t.equal('a poll that gets only a copy older than the rows on screen keeps those rows', await names(), ['Bravo Live']);
+
+  console.log('\n9. Old on screen');
+  const FAV = (value) => ({ ...FAV_LIVE, value });
+  const all = (v) => ({ items: [station(v), GUIDED(v)] });
+  const hidden = (on) => js(`Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${on} }); document.dispatchEvent(new Event('visibilitychange')); 1`);
+  // The page's time at once, as after a sleep: a timer that is due runs once. A skip of 20
+  // minutes runs each second of them, and takes minutes.
+  const jump = async (minutes, then = '') => {
+    const lead = await js('Date.now()') - Date.now();
+    await js(`window.__bmbClock.base(${lead + minutes * 60_000}); ${then}; 1`);
+    await wait(300);
+  };
+  // PLAY of each row that is there: [name, closed].
+  const closed = async () => {
+    const out = [];
+    for (const tab of ['24/7', 'Live']) {
+      await press(tab);
+      await wait(100);
+      out.push(...await js(`${cards}.map((a) => [a.querySelector('button[title^="Open "]').textContent.trim(), [...a.querySelectorAll('button')].find((b) => /PLAY/.test(b.textContent)).disabled])`));
+    }
+    return out;
+  };
+  const OPEN = [['Old Station', false], ['My Live Show', false], ['Alpha Live', false]];
+  await open({ shared: [all(OLD)], mine: [FAV(OLD)] }, [FAV_LIVE]);
+  await until(has('My Live Show'), 30000);
+  t.equal('new rows can be played', await closed(), OPEN);
+  await hidden(true);
+  await jump(20);
+  [hold, go] = gate();
+  Object.assign(world, { holdShared: hold, shared: [{ age: 300, ...all(OLD) }, all(NEW)], mine: [FAV(NEW)] });
+  await hidden(false);
+  t.equal('back after 20 minutes, no answer yet: PLAY is closed on every row', await closed(), OPEN.map(([n]) => [n, true]));
+  go();
+  t.ok('the CDN\'s copy is newer than the screen: it is drawn at once', await until(`${play('Alpha Live')} && !${play('Alpha Live')}.disabled`, 5000) );
+  await skip(5_100);
+  await until(`!${skeletons} && ${has('My Live Show')}`, 5000);
+  t.equal('...and with the new list every row can be played', await closed(), OPEN);
+  await press('24/7');
+  await until(has('Old Station'), 5000);
+  await js(`${play('Old Station')}.click(); 1`);
+  await openBoost();
+  t.ok('...and BOOST pays the payee of the new list', await until(`/New Payee/.test(document.body.textContent)`, 10000));
+
+  await open({ shared: [all(OLD)], mine: [FAV(OLD)] }, [FAV_LIVE]);
+  await until(has('My Live Show'), 30000);
+  Object.assign(world, { shared: [{ fails: true }], direct: { fails: true }, mineFails: true });
+  await jump(3);
+  t.ok('no answer for 3 minutes: the page says so', await until(banner, 15000), JSON.stringify(asked));
+  t.equal('...and the rows stay', await closed(), OPEN);
+  await jump(17);
+  await until(`!${has('Alpha Live')} && ${has('Old Station')}`, 15000);
+  t.equal('...for 20: nobody is called on air, and the station cannot be played', await closed(), [['Old Station', true]]);
+  t.ok('...and the page says why', await js(`/PLAY is off until a check works/.test(document.body.innerText)`));
+  Object.assign(world, { shared: [all(NEW)], mineFails: false, mine: [FAV(NEW)] });
+  await js(`${retry}.click(); 1`);
+  await until(`!${banner}`, 15000);
+  t.equal('...until RETRY gets one', await closed(), OPEN);
+
+  // The computer slept with the page in view: no event, and no timer has run yet.
+  await press('24/7');
+  await until(has('Old Station'), 5000);
+  asked.length = 0;
+  world.holdShared = gate()[0];
+  await jump(30, `${play('Old Station')}.click()`);
+  for (let i = 0; i < 100 && !asked.length; i++) await wait(100);
+  t.equal('PLAY on a row that got old a moment ago plays nothing and asks', [await js(`[location.pathname, ${play('Old Station')}.disabled]`), asked.length > 0], [['/live', true], true]);
+
+  console.log('\n10. The second address has an older copy');
+  await open({ shared: [{ age: 60, items: [ALPHA, ...SOON] }], direct: { age: 7200, items: SOON } });
+  await until(has('Alpha Live'), 30000);
+  await skip(11_000);
+  await until(`!(${looks})`, 5000);
+  t.equal('the newer list stays on screen', [asked, await js(has('Alpha Live')), await js(banner)], [['', '', '?direct=1'], true, false]);
 } finally {
   await send('Browser.close').catch(() => {});
 }
