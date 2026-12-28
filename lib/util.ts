@@ -2861,12 +2861,12 @@ export function planKnownLiveReads<T extends { id: number; alwaysOn: boolean; ha
  * updater twice with the same previous state, and that showed as a jump of
  * two in development. Nothing here is changed in place.
  */
-export function mergeUpcomingSeen(
-  prev: Readonly<Record<number, readonly LiveShow[]>>,
+export function mergeUpcomingSeen<T extends LiveShow>(
+  prev: Readonly<Record<number, readonly T[]>>,
   askedIds: readonly number[],
-  items: readonly LiveShow[],
-): Record<number, LiveShow[]> {
-  const next: Record<number, LiveShow[]> = {};
+  items: readonly T[],
+): Record<number, T[]> {
+  const next: Record<number, T[]> = {};
   for (const [id, list] of Object.entries(prev)) next[Number(id)] = [...list];
   for (const id of askedIds) delete next[id];
   for (const s of items) delete next[s.feedId];

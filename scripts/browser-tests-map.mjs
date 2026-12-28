@@ -117,6 +117,7 @@ export const TESTS = {
 
   pairing: { reads: true },
   liveurl: { args: '$APP_URL' },
+  livefirst: { args: '$APP_URL' },
   audiopieces: { reads: true }, // asks a public audio host itself whether it answers
   artgif: { reads: true },
   favprivate: {
