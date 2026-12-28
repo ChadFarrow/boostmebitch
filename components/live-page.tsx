@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { fmtLiveTime } from '@/lib/format';
@@ -7,7 +7,7 @@ import { orderStations } from '@/lib/live-stations';
 import { useApp } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import {
-  hasValueRecipients, isMusicMedium, isPlaylistMedium, liveShowToEpisode,
+  compareLiveShows, hasValueRecipients, isMusicMedium, isPlaylistMedium, liveShowToEpisode,
   favoriteShowTest, favoritesFirst, liveShowToPodcast, mergeUpcomingSeen, payableValue, showShareUrl,
 } from '@/lib/util';
 import type { LiveShow } from '@/lib/types';
@@ -50,10 +50,11 @@ import { LiveCard, LiveTabCount, LIVE_ACTION, LIVE_GRID, LIVE_PLAY, LIVE_TAB, LI
  * currently-broadcasting rows only and `/podcasts/bytag` has no "publishes live
  * items" tag — so there is no global list to ask for. PI's roster, the feeds
  * this server has watched go live recently, and the visitor's own favorites,
- * which this component sends as `?feeds=`. The last one is why a show you
- * follow shows its schedule here, and it also repairs PI's false NEGATIVES for
- * those feeds: a favorited show that is live but missing from the roster is
- * found by reading it directly.
+ * which this component sends as `?feeds=` in a second request, for the ones the
+ * shared list does not name. The last one is why a show you follow shows its
+ * schedule here, and it also repairs PI's false NEGATIVES for those feeds: a
+ * favorited show that is live but missing from the roster is found by reading it
+ * directly.
  *
  * NO PAGE-LEVEL "NOTHING IS LIVE". Each section makes only the claim its own
  * data supports: the RSS one says nothing is on air over RSS, and the Nostr
@@ -70,6 +71,23 @@ import { LiveCard, LiveTabCount, LIVE_ACTION, LIVE_GRID, LIVE_PLAY, LIVE_TAB, LI
 // so the floor is comfortably above it either way.
 const REFRESH_MS = 60_000;
 const REFRESH_MIN_MS = 45_000;
+
+/**
+ * The shared list comes from the CDN AT ONCE, and past `FRESH_S` it is an old copy: the CDN
+ * asks the route behind it, which takes 2 to 5 s, and has the new list after that
+ * (`LIVE_SHOWS_CACHE`, app/api/live-shows/route.ts). `Age` says how old a copy is.
+ *
+ * So an old copy is only ever the first paint. The page asks again every `RENEW_WAIT_MS`
+ * until the answer is a new one, `RENEW_TRIES` times, and an old copy may not claim
+ * everything: a show ON AIR in a copy older than `FIRST_ON_AIR_S` is left out, and when no
+ * new list comes, one older than `KEPT_ON_AIR_S` leaves too. A schedule and a station are
+ * the same thing an hour later; "on air" is not.
+ */
+const FRESH_S = 30;
+const RENEW_WAIT_MS = 5_000;
+const RENEW_TRIES = 3;
+const FIRST_ON_AIR_S = 60 * 60;
+const KEPT_ON_AIR_S = 5 * 60;
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
 const LIVE_ORIGIN = { path: '/live', label: 'live' };
@@ -129,6 +147,31 @@ interface LiveShowsResponse {
   podpingFeeds?: number;
 }
 
+/** One answer of the route, and how old the CDN's copy of it was, in seconds. */
+type Answer = LiveShowsResponse & { ageS: number };
+
+async function askLive(query: string): Promise<Answer> {
+  const res = await fetch(`/api/live-shows${query}`);
+  if (!res.ok) throw new Error(String(res.status));
+  const json: LiveShowsResponse = await res.json();
+  return { ...json, ageS: Number(res.headers.get('age')) || 0 };
+}
+
+/** The rows of a shared answer that it may still claim at its age. */
+const claims = (shared: Answer, onAirMaxS: number) =>
+  shared.ageS > onAirMaxS ? shared.items.filter((s) => s.liveStatus !== 'live' || s.alwaysOn) : shared.items;
+
+/** The shared list again, until it is a new one; the last answer when none came in time. */
+async function renewed(shared: Answer, wanted: () => boolean): Promise<Answer> {
+  let last = shared;
+  for (let i = 0; i < RENEW_TRIES && last.ageS > FRESH_S; i++) {
+    await new Promise((r) => setTimeout(r, RENEW_WAIT_MS));
+    if (!wanted()) break;
+    last = await askLive('').catch(() => last);
+  }
+  return last;
+}
+
 export function LivePage() {
   const [data, setData] = useState<LiveShowsResponse | null>(null);
   const [state, setState] = useState<LoadState>('loading');
@@ -148,7 +191,18 @@ export function LivePage() {
    */
   const [upcomingSeen, setUpcomingSeen] = useState<Record<number, LiveShow[]>>({});
   const lastLoadRef = useRef(0);
-  const mountedRef = useRef(true);
+  /** The load that may draw: a newer one, or leaving the page, ends the older one. */
+  const runRef = useRef(0);
+  /** Whether rows are up, so that only a page with none paints an old copy. */
+  const drawnRef = useRef(false);
+  /** What the feeds of the visitor's own last said, kept while a new answer is on its way. */
+  const mineRef = useRef<LiveShow[]>([]);
+  /** The feeds an OLD copy named: the next list replaces their rows, also with nothing. */
+  const oldFeedsRef = useRef<number[]>([]);
+  /** The tab this load landed on (`landed`, below). */
+  const landedRef = useRef<RssTab | null>(null);
+  /** The card at the top of the screen, and where it stood before the rows changed. */
+  const anchorRef = useRef<{ card: Element; top: number } | null>(null);
   /**
    * `null` until the reader picks one, so the default can follow the content
    * without overriding a choice they made.
@@ -297,51 +351,96 @@ export function LivePage() {
 
   const load = useCallback(async () => {
     lastLoadRef.current = Date.now();
-    const all = favPoolRef.current ? favPoolRef.current.split(',') : [];
-    // A pinned feed that left the pool (un-favorited) is not asked about.
-    const inPool = new Set(all);
-    const pinned = [...liveFavRef.current]
-      .filter((id) => inPool.has(id))
-      .slice(0, MAX_FAVORITE_FEEDS);
-    const pinnedSet = new Set(pinned);
-    const rest = all.filter((id) => !pinnedSet.has(id));
-    const slots = MAX_FAVORITE_FEEDS - pinned.length;
-    // Wrapped so the window is contiguous around the end of the list.
-    const rotating =
-      rest.length <= slots
-        ? rest
-        : [...rest, ...rest].slice(cursorRef.current % rest.length, (cursorRef.current % rest.length) + slots);
-    const favIds = [...pinned, ...rotating].join(',');
-    const askedIds = favIds ? favIds.split(',').map(Number) : [];
-    try {
-      const res = await fetch(`/api/live-shows${favIds ? `?feeds=${favIds}` : ''}`);
-      if (!res.ok) throw new Error(String(res.status));
-      const json: LiveShowsResponse = await res.json();
-      if (!mountedRef.current) return;
-      setData(json);
-      // Every feed this response describes — asked about, or carrying any
+    const run = ++runRef.current;
+    const wanted = () => run === runRef.current;
+    // Nothing on screen: paint what there is, old or new, and what comes after it moves no
+    // tab. Rows on screen: they are newer than an old copy, so the new list is waited for.
+    const first = !drawnRef.current;
+
+    /** Put one state of the page up: the shared list, and what the visitor's own feeds said. */
+    const draw = (shared: Answer, asked: number[], onAirMaxS: number) => {
+      const rows = claims(shared, onAirMaxS);
+      const inShared = new Set(rows.map((s) => s.feedId));
+      const items = [...rows, ...mineRef.current.filter((s) => !inShared.has(s.feedId))];
+      // Every feed this answer describes — asked about, or carrying any
       // row — gets its upcoming list REPLACED, including with nothing. An
       // append here added a roster show again on every poll (3, 6, 9 on
       // production, 2026-11-14). See `mergeUpcomingSeen`.
       // An entry of Chad's list (no guid) is left out: its feed did not say that row, so it
       // neither replaces the feed's schedule nor pins the feed below. A feed's own station
       // that stands in an entry's place (`ownRank` and a guid) counts.
-      const said = json.items.filter((s) => s.ownRank === undefined || !!s.guid);
-      setUpcomingSeen((prev) => mergeUpcomingSeen(prev, askedIds, said));
-      // Re-pin from what this response said about the feeds it was asked.
+      const said = items.filter((s) => s.ownRank === undefined || !!s.guid);
+      const replaced = [...asked, ...oldFeedsRef.current];
+      oldFeedsRef.current = shared.ageS > FRESH_S ? shared.items.map((s) => s.feedId) : [];
+      setUpcomingSeen((prev) => mergeUpcomingSeen(prev, replaced, said));
+      // Re-pin from what this answer said about the feeds it describes.
       const liveNow = new Set(
         said.filter((s) => s.liveStatus === 'live').map((s) => String(s.feedId)),
       );
-      for (const id of askedIds) {
-        if (liveNow.has(String(id))) liveFavRef.current.add(String(id));
-        else liveFavRef.current.delete(String(id));
+      const pool = new Set(favPoolRef.current.split(','));
+      for (const id of new Set([...asked, ...inShared].map(String))) {
+        if (liveNow.has(id) && pool.has(id)) liveFavRef.current.add(id);
+        else liveFavRef.current.delete(id);
       }
-      setState('ok');
-      // Advance to the next window for the poll after this one — by the
-      // rotating slots actually used, so pinned feeds do not skip anybody.
-      cursorRef.current += rotating.length;
+      const cards = window.scrollY > 0 ? [...document.querySelectorAll('main article')] : [];
+      const card = cards.find((a) => a.getBoundingClientRect().bottom > 0);
+      anchorRef.current = card ? { card, top: card.getBoundingClientRect().top } : null;
+      drawnRef.current = true;
+      if (!first) landedRef.current = null;
+      setData({ ...shared, items });
+    };
+
+    try {
+      let shared = await askLive('');
+      if (!wanted()) return;
+      if (first) draw(shared, [], FIRST_ON_AIR_S);
+      else shared = await renewed(shared, wanted);
+      if (!wanted()) return;
+
+      // The visitor's own feeds, less those the shared list just described: asking for these
+      // again would cost Podcast Index a lookup each.
+      const onAirMaxS = first ? FIRST_ON_AIR_S : KEPT_ON_AIR_S;
+      const described = new Set(claims(shared, onAirMaxS).map((s) => String(s.feedId)));
+      const all = favPoolRef.current.split(',').filter((id) => id && !described.has(id));
+      // A pinned feed that left the pool (un-favorited) is not asked about.
+      const inPool = new Set(all);
+      const pinned = [...liveFavRef.current]
+        .filter((id) => inPool.has(id))
+        .slice(0, MAX_FAVORITE_FEEDS);
+      const pinnedSet = new Set(pinned);
+      const rest = all.filter((id) => !pinnedSet.has(id));
+      const slots = MAX_FAVORITE_FEEDS - pinned.length;
+      // Wrapped so the window is contiguous around the end of the list.
+      const rotating =
+        rest.length <= slots
+          ? rest
+          : [...rest, ...rest].slice(cursorRef.current % rest.length, (cursorRef.current % rest.length) + slots);
+      let asked = [...pinned, ...rotating];
+      let mineFailed = false;
+      if (asked.length) {
+        try {
+          mineRef.current = (await askLive(`?feeds=${asked.join(',')}&only=feeds`)).items;
+          // Advance to the next window for the poll after this one — by the
+          // rotating slots actually used, so pinned feeds do not skip anybody.
+          cursorRef.current += rotating.length;
+        } catch {
+          // The rows these feeds gave last time stay, and the page says that it could not ask.
+          mineFailed = true;
+          asked = [];
+        }
+        if (!wanted()) return;
+      } else {
+        mineRef.current = [];
+      }
+      draw(shared, asked.map(Number), onAirMaxS);
+      if (first && shared.ageS > FRESH_S) {
+        shared = await renewed(shared, wanted);
+        if (!wanted()) return;
+        draw(shared, [], KEPT_ON_AIR_S);
+      }
+      setState(mineFailed || shared.ageS > KEPT_ON_AIR_S ? 'failed' : 'ok');
     } catch {
-      if (!mountedRef.current) return;
+      if (!wanted()) return;
       // Keep whatever we already painted. A retry that fails must not empty a
       // section — the rows on screen were true when they arrived, and the
       // common failure here is a PI 429 that clears within the minute.
@@ -349,8 +448,18 @@ export function LivePage() {
     }
   }, []);
 
+  // Rows that came in above the card at the top of the screen push it down. Put it back
+  // where it stood. Safari has no scroll anchoring of its own, and a browser that has one
+  // did it already, so the difference is 0 there.
+  useLayoutEffect(() => {
+    const at = anchorRef.current;
+    anchorRef.current = null;
+    if (!at?.card.isConnected) return;
+    const moved = at.card.getBoundingClientRect().top - at.top;
+    if (Math.abs(moved) > 1) window.scrollBy({ top: moved, behavior: 'instant' });
+  }, [data]);
+
   useEffect(() => {
-    mountedRef.current = true;
     void load();
     const maybeLoad = () => {
       if (document.hidden) return;
@@ -361,7 +470,7 @@ export function LivePage() {
     document.addEventListener('visibilitychange', maybeLoad);
     window.addEventListener('focus', maybeLoad);
     return () => {
-      mountedRef.current = false;
+      runRef.current += 1;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', maybeLoad);
       window.removeEventListener('focus', maybeLoad);
@@ -379,7 +488,7 @@ export function LivePage() {
   // The visitor's own favorites lead each list (`favoritesFirst`). They only
   // move up: every visitor gets the same rows.
   const onAir = favoritesFirst(
-    items.filter((s) => s.liveStatus === 'live' && !s.alwaysOn), favGuids, favIds,
+    items.filter((s) => s.liveStatus === 'live' && !s.alwaysOn).sort(compareLiveShows), favGuids, favIds,
   );
   // The 24/7 tab has its own order (`orderStations`): Chad's pinned entry, the visitor's
   // favorites, the rest of his list, then the newest start first.
@@ -439,8 +548,14 @@ export function LivePage() {
       : upcoming.length > 0 ? 'upcoming'
         : stations.length > 0 ? 'radio'
           : 'live';
+  // While the page loads, the tab it landed on stays while it has a row: a favorite that the
+  // second answer finds on air shows as `● LIVE 1`, and does not swap the list under a
+  // finger. The next poll lands again.
+  const counts: Record<RssTab, number> = { live: onAir.length, radio: stations.length, upcoming: upcoming.length };
+  if (!landedRef.current || !counts[landedRef.current]) landedRef.current = counts[rssDefault] ? rssDefault : null;
+  const landed = landedRef.current ?? rssDefault;
   const rssActive: RssTab =
-    rssTab === 'radio' && stations.length === 0 ? rssDefault : rssTab ?? rssDefault;
+    rssTab === 'radio' && stations.length === 0 ? landed : rssTab ?? landed;
 
   // A heading over nothing is its own small lie — it says "here is the RSS
   // list" and then shows blank. The groups inside already refuse to speak when
@@ -505,8 +620,7 @@ export function LivePage() {
             <div className={LIVE_TABS}>
               {RSS_TABS.filter((t) => t.key !== 'radio' || stations.length > 0).map((t) => {
                 const on = rssActive === t.key;
-                const count =
-                  t.key === 'live' ? onAir.length : t.key === 'radio' ? stations.length : upcoming.length;
+                const count = counts[t.key];
                 return (
                   <button
                     key={t.key}
@@ -527,7 +641,6 @@ export function LivePage() {
             <ShowGroup
               shows={onAir}
               state={state}
-              hasData={!!data}
               // The one place this page may say a list is empty. It is scoped
               // to RSS, and only spoken once the route has answered — see
               // ShowGroup. Which sentence it is depends on whether the global
@@ -549,7 +662,6 @@ export function LivePage() {
             <ShowGroup
               shows={stations}
               state={state}
-              hasData={!!data}
               // Never shown: the tab exists only while a station is in it.
               emptyLine={null}
               caption="Stations that broadcast around the clock. Some play recorded shows between live ones."
@@ -558,7 +670,6 @@ export function LivePage() {
             <ShowGroup
               shows={upcoming}
               state={state}
-              hasData={!!data}
               // "That we can see", never "nothing is scheduled". This list is
               // what Podcast Index's live list and the shows you have
               // favorited or boosted carry — an empty one is a statement about
@@ -607,7 +718,6 @@ function ShowGroup({
   heading,
   shows,
   state,
-  hasData,
   emptyLine,
   caption,
 }: {
@@ -616,7 +726,6 @@ function ShowGroup({
   heading?: string;
   shows: LiveShow[];
   state: LoadState;
-  hasData: boolean;
   /** What to say when the route answered and this group is genuinely empty.
    *  `null` renders nothing — right for Upcoming, where silence is not a claim
    *  anybody is waiting on. */
@@ -625,7 +734,8 @@ function ShowGroup({
 }) {
   // Three ways to have no rows, and only ONE of them is a claim.
   //
-  // `loading` with nothing in hand is skeletons. `failed` with nothing in hand
+  // `loading` with nothing in hand is skeletons, also while the second answer or the new
+  // list behind an old copy is on its way. `failed` with nothing in hand
   // renders NOTHING — the degraded banner above the sections is the honest
   // answer, and saying "no shows are on air" over a request that never landed
   // is the `<FavoritesPage>` failure exactly: it withholds while asserting the
@@ -636,7 +746,7 @@ function ShowGroup({
   // with no Podcast Index credentials is what showed it, because that is the
   // one configuration where the route always fails.
   const canClaimEmpty = state === 'ok';
-  const showSkeletons = !hasData && state === 'loading';
+  const showSkeletons = !shows.length && state === 'loading';
 
   if (!showSkeletons && !shows.length && !(canClaimEmpty && emptyLine)) return null;
 

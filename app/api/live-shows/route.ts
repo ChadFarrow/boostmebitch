@@ -52,9 +52,16 @@ import type { Episode, LiveShow, Podcast } from '@/lib/types';
 // reader is already looking at, where a stale PENDING locks them out of a
 // broadcast that has started. This is a browsing surface reached by tapping a
 // tab, and the window is what collapses two fan-outs across every visitor
-// inside it. Still far under the 45 s client poll, so a refresh is never served
-// its own previous answer.
-const LIVE_SHOWS_CACHE = { 'Cache-Control': 'public, max-age=30, s-maxage=30' };
+// inside it.
+//
+// After those 30 s the CDN still answers at once, from the old copy, and asks this route
+// behind it, for up to a day (Chad, 2026-12-28: "This page takes a while to load the RSS
+// items on it"). One run of this route takes 2 to 5 s, because it waits for the slowest
+// feed host of ~50, and at 30 s nearly every visitor was the one who waited. An old copy
+// is a first paint, never the page's last word: `<LivePage>` reads its `Age`, leaves out
+// what an old copy may not say (a show on air), and asks again until the new one is there.
+// Vercel strips `s-maxage` and `stale-while-revalidate`, so no browser serves itself an old one.
+const LIVE_SHOWS_CACHE = { 'Cache-Control': 'public, max-age=30, s-maxage=30, stale-while-revalidate=86400' };
 
 // An answer PI could not be fully asked for is never cached — the same rule
 // /api/publisher and /api/playlist apply (`NO_STORE`, lib/api-handler.ts).
@@ -74,6 +81,10 @@ const LIVE_SHOWS_CACHE = { 'Cache-Control': 'public, max-age=30, s-maxage=30' };
  */
 const PERSONAL_CACHE = { 'Cache-Control': 'private, max-age=30' };
 
+/** `?only=feeds`: the sources that name feeds for everybody, all empty and none asked. */
+const NO_ROSTER = [
+  { items: [] as Episode[], rawRows: 0, statusRows: 0 }, null, { status: 'off' as const, feeds: [] },
+] as const;
 
 /**
  * Hard ceiling on how many feeds one request will verify.
@@ -272,6 +283,11 @@ export async function GET(req: Request) {
   // /admin's Stations section: every station the feeds gave, hidden ones too, with his saved
   // list. For a signed admin only, checked before any feed is read, and never cached.
   const forAdmin = searchParams.get('stations') === 'all';
+  // The page's second request: ONLY the feeds that `?feeds=` names. The shared list comes from
+  // the CDN, so reading the whole roster again for each visitor with a favorite cost 2 to 4 s
+  // and ~40 Podcast Index calls for rows the page already has. `?feeds=` alone still answers
+  // both together, for a page that was open before this existed.
+  const onlyAsked = !forAdmin && searchParams.get('only') === 'feeds';
 
   return withErrorHandling(async () => {
     if (forAdmin) {
@@ -287,16 +303,18 @@ export async function GET(req: Request) {
     // viewer is unconfigured or did not answer, which costs this request its
     // podping rows and nothing else.
     const [
-      {
-        items: roster,
-        rawRows: rosterRows,
-        statusRows: rosterStatus,
-      },
-      podpingLive,
-      knownList,
+      [
+        {
+          items: roster,
+          rawRows: rosterRows,
+          statusRows: rosterStatus,
+        },
+        podpingLive,
+        knownList,
+      ],
       saved,
     ] = await Promise.all([
-      getGlobalLiveItemsDetailed(), fetchPodpingLiveFeeds(), readKnownLiveFeeds(),
+      onlyAsked ? NO_ROSTER : Promise.all([getGlobalLiveItemsDetailed(), fetchPodpingLiveFeeds(), readKnownLiveFeeds()]),
       forAdmin ? readStationsNow() : readStationsForPage(),
     ]);
     // `unread`: how many feeds gave no answer, so /admin can say that a station may be missing.
@@ -311,7 +329,7 @@ export async function GET(req: Request) {
     const known = knownList.status;
     const podping: 'ok' | 'off' | 'failed' = podpingLive
       ? 'ok'
-      : podpingConfigured() ? 'failed' : 'off';
+      : podpingConfigured() && !onlyAsked ? 'failed' : 'off';
 
     /**
      * WHY THREE ROSTER COUNTS ARE IN THE RESPONSE.
@@ -375,7 +393,7 @@ export async function GET(req: Request) {
     // allowance — see MAX_ALWAYS_ON_FEEDS. On a cold instance the memory is
     // empty and this is exactly the old slice.
     const now = Date.now();
-    const memory = rememberedFeeds(now);
+    const memory = onlyAsked ? [] : rememberedFeeds(now);
     // The known-live list's stations join this instance's own memory, so a
     // cold instance plans stations into their allowance exactly as a warm one
     // does. Only while Podcast Index lists them
@@ -463,7 +481,7 @@ export async function GET(req: Request) {
     );
     const fromKnown = knownAsSeen.filter((f) => fromKnownIds.has(f.id));
     for (const f of fromKnown) seen.add(f.id);
-    const handUrl = new Map(HAND_LIVE_FEEDS.map((f) => [f.id, f.url]));
+    const handUrl = new Map(onlyAsked ? [] : HAND_LIVE_FEEDS.map((f) => [f.id, f.url]));
     const unlistedStations = knownAsSeen
       .filter((f) => f.alwaysOn && !seen.has(f.id))
       .sort((a, b) => Number(handUrl.has(b.id)) - Number(handUrl.has(a.id)))
@@ -474,7 +492,9 @@ export async function GET(req: Request) {
     for (const id of fromHand) seen.add(id);
     // The shows of Chad's own stations, for their payee. They go through the Podcast Index
     // stage for today's picture, with the saved address behind it, and most are read anyway.
-    const { own, decisions } = saved;
+    // His hidden stations stay hidden in an `onlyAsked` answer; his entries are in the shared list.
+    const { decisions } = saved;
+    const own = onlyAsked ? [] : saved.own;
     const ownFeeds = new Map(own.flatMap((o) => (o.feed ? [[o.feed.id, o.feed] as const] : [])));
     const fromOwn = [...ownFeeds.keys()].filter((id) => !seen.has(id)).slice(0, MAX_OWN_STATIONS);
 
@@ -487,7 +507,7 @@ export async function GET(req: Request) {
     // Personal the moment one favorited feed was read — see PERSONAL_CACHE.
     // The remembered set is server state, identical for every caller, so it
     // does NOT make the answer personal.
-    const personal = fromFavorites.length > 0;
+    const personal = onlyAsked || fromFavorites.length > 0;
 
     if (!feedIds.length) {
       if (forAdmin) return adminAnswer([]);
@@ -496,7 +516,7 @@ export async function GET(req: Request) {
       // every branch where we could not ask.
       return NextResponse.json(
         { items: withStations([], own, new Map(), decisions), unverifiedFeeds: 0, truncated: false, rosterRows, rosterStatus, rosterKept: roster.length, rosterFeeds: 0, podping, podpingFeeds: 0, known, knownFeeds: 0 },
-        { headers: podping === 'failed' ? NO_STORE : LIVE_SHOWS_CACHE },
+        { headers: podping === 'failed' ? NO_STORE : personal ? PERSONAL_CACHE : LIVE_SHOWS_CACHE },
       );
     }
 
@@ -518,8 +538,10 @@ export async function GET(req: Request) {
       const resolved = await mapLimit(needsPi, PI_FANOUT, (id) => getPodcast(id));
       resolved.forEach((p, i) => { if (p) piByFeed.set(needsPi[i], p); });
     } catch (e) {
-      // A PI 429/408 means we could not ask, not that there is nothing.
-      if (piCouldNotAskStatus(e) === null) throw e;
+      // A PI 429/408 means we could not ask, not that there is nothing. With no roster row to
+      // fall back on, the refusal IS the answer: an empty 200 would take a live favorite off
+      // the page.
+      if (onlyAsked || piCouldNotAskStatus(e) === null) throw e;
       couldNotAskPi = true;
     }
 
