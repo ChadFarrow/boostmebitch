@@ -40,12 +40,13 @@ const LIST_GUTTER = 8;
  * TLV 7629169 is the only copy, and it rides in the BOLT 4 onion, whose
  * 1300-byte hop-payload region is shared by every hop on the route.
  *
- * Measured against a realistic boostagram — the fixed fields alone are 646
- * bytes, because `sender_id` is 64 hex chars and the three guids are 36 each —
- * 200 characters serialize to 846 bytes and 250 to 896. The extra 50 cost
- * roughly one hop of routing headroom. That is what puts this at 250 and not at
- * the 639 BoostBox budgets against, or the 500 a generous `commentAllowed`
- * would take: those are LNURL numbers and the keysend rail never sees them.
+ * Measured against a realistic boostagram — the fixed fields alone are 660
+ * bytes, because `sender_id` is 64 hex chars and the three guids are 36 each,
+ * and `,"nostr":false` is 14 — 200 characters serialize to 860 bytes and 250 to
+ * 910. The extra 50 cost roughly one hop of routing headroom. That is what puts
+ * this at 250 and not at the 639 BoostBox budgets against, or the 500 a generous
+ * `commentAllowed` would take: those are LNURL numbers and the keysend rail
+ * never sees them.
  *
  * 250 is also what StableKraft, ITDV-Lightning and TRM-Lightning use. That is
  * the tie-break between two affordable numbers, not the reason for either.

@@ -267,6 +267,8 @@ export interface SummaryUpdateArgs {
   relays: string[];
   /** Human label for `alt`, e.g. the show or album title. */
   label?: string;
+  /** The choice about posting, asked again right before the signature. */
+  mayPublish: () => boolean;
 }
 
 /**
@@ -409,7 +411,7 @@ export async function updateValuePlaybackSummary(args: SummaryUpdateArgs, signal
       console.log(`[33369] no publish (${decision.reason})`, { id: args.id, derived, stored });
       return;
     }
-    if (signal?.aborted) return;
+    if (signal?.aborted || !args.mayPublish()) return;
     // `signal` also drops a signature that arrives after the abort, unpublished.
     const note = await signAndPublish(buildValuePlaybackSummary(args, derived), relays, { signal, owner: args.pubkey });
     console.log(
@@ -431,6 +433,8 @@ interface PendingSummaries {
   ids: Map<string, { idKind: string; label?: string }>;
   pubkey: string;
   relays: string[];
+  /** The choice about posting, asked again before each id and before its signature. */
+  mayPublish: () => boolean;
 }
 
 let pending: PendingSummaries | null = null;
@@ -459,13 +463,15 @@ export function queueSummaryUpdate(args: {
   ids: { id: string; idKind: string; label?: string }[];
   pubkey: string;
   relays: string[];
+  mayPublish: () => boolean;
 }) {
+  const { pubkey, relays, mayPublish } = args;
   if (!args.ids.length || !args.pubkey) return;
-  if (!pending) pending = { ids: new Map(), pubkey: args.pubkey, relays: args.relays };
+  if (!pending) pending = { ids: new Map(), pubkey, relays, mayPublish };
   // A signed-in-as-someone-else flush would derive one account's totals and
   // sign them with another's key. Drop what was queued for the old identity.
   if (pending.pubkey !== args.pubkey) {
-    pending = { ids: new Map(), pubkey: args.pubkey, relays: args.relays };
+    pending = { ids: new Map(), pubkey, relays, mayPublish };
   }
   pending.relays = args.relays;
   for (const entry of args.ids) {
@@ -530,6 +536,7 @@ async function flushSummaries() {
   flushing = true;
   try {
     for (const [id, meta] of batch.ids) {
+      if (!batch.mayPublish()) break; // "Don't post" or "Anonymous" pressed since it was queued
       const abort = new AbortController();
       const gate = addressGate.start(id, async () => {
         cycleAborts.add(abort);
@@ -540,6 +547,7 @@ async function flushSummaries() {
             label: meta.label,
             pubkey: batch.pubkey,
             relays: batch.relays,
+            mayPublish: batch.mayPublish,
           }, abort.signal);
         } finally {
           cycleAborts.delete(abort);
@@ -555,7 +563,7 @@ async function flushSummaries() {
         void gate.busy.then(() => {
           if (generation !== queueGeneration) return;
           if (pending && pending.pubkey !== batch.pubkey) return;
-          queueSummaryUpdate({ ids: [{ id, ...meta }], pubkey: batch.pubkey, relays: batch.relays });
+          queueSummaryUpdate({ ids: [{ id, ...meta }], pubkey: batch.pubkey, relays: batch.relays, mayPublish: batch.mayPublish });
         });
         continue;
       }

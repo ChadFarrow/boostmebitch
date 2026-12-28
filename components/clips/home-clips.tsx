@@ -6,7 +6,8 @@ import { CLIPS_ON } from '@/lib/clips-flag';
 import { fetchClips } from '@/lib/community/clip-client';
 import type { StoredClip } from '@/lib/community/clip-rules';
 import { useClipMakers } from './clip-maker';
-import { ClipRow, resolveClipEpisode } from './clip-row';
+import { ClipRow } from './clip-row';
+import { resolveClipEpisode } from './use-clip-play';
 import { useUnblockedClips } from '@/lib/use-blocked';
 
 /**

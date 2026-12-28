@@ -315,10 +315,35 @@ async function seed(entries) {
     for (const [k, v] of Object.entries(s)) localStorage.setItem(k, typeof v === 'string' ? v : JSON.stringify(v));
     return 1; })()`);
 }
+/** The requests that are out, by id, each with the time it began. */
+const out = new Map();
+on((m) => {
+  if (m.method === 'Network.requestWillBeSent') out.set(m.params.requestId, Date.now());
+  if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') out.delete(m.params.requestId);
+  // Next reads no body of a page it only prefetches, so Chrome never calls that request finished.
+  if (m.method === 'Network.responseReceived' && m.params.response.url.includes('_rsc=')) out.delete(m.params.requestId);
+});
+await send('Network.enable');
+/** The page is ready: React has the dock (its props are on the link), no request is out, and nothing
+ *  in the document changed for 150 ms. A read that hangs, or a page that never stops changing, holds
+ *  this for 3 s at most: some sections hold a read on purpose. */
+async function settled() {
+  await until(`Object.keys(document.querySelector('nav[aria-label="Main"] a') ?? {}).some((k) => k.startsWith('__reactProps'))`, 15000);
+  const end = Date.now() + 3000;
+  while (Date.now() < end) {
+    const quiet = await js(`new Promise((done) => {
+      let timer; const o = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(end, 150, true); });
+      const end = (v) => { o.disconnect(); clearTimeout(timer); clearTimeout(cap); done(v); };
+      const cap = setTimeout(end, 1000, false); timer = setTimeout(end, 150, true);
+      o.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    })`).catch(() => false);
+    if (quiet && ![...out.values()].some((since) => Date.now() - since < 3000)) return;
+  }
+}
 async function go(path) {
   await send('Page.navigate', { url: `${APP}${path}` });
   await until(`document.readyState === "complete" && !!document.querySelector('nav[aria-label="Main"] a')`, 30000);
-  await wait(600);
+  await settled();
 }
 const DOCK = `[...document.querySelectorAll('nav[aria-label="Main"] a')]`;
 const dock = () => js(`${DOCK}.map((a) => [a.children[1]?.textContent ?? '', a.getAttribute('href')])`);
@@ -389,7 +414,7 @@ if (runs(2)) {
   }
   await go('/queue');
   await until(`location.pathname === '/listen'`, 10000);
-  await wait(400);
+  await settled();
   t.equal('/queue lands on /listen with Up Next lit', [await js('location.pathname'), await current()], ['/listen', 'Up Next']);
   // The old New tab of layout E: a bookmark or an installed app's page.
   await go('/new');
@@ -746,7 +771,7 @@ if (runs(7)) {
     '/podcasts/saved?list=podcast&split=feeds', '/podcasts/saved?list=podcast&split=items', '/podcasts/saved?list=downloaded'];
   for (const path of ['/', '/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/recommended', '/podcasts/saved', '/demu', '/listen', '/favorites', '/downloads', '/playlists', ...LISTS]) {
     await go(path);
-    await wait(800);
+    await wait(800); // one element of /podcasts comes after the page is quiet (measured 2026-12-27)
     const m = await js(`(() => {
       const de = document.documentElement;
       const small = [...document.querySelectorAll('${SWITCH}')]
@@ -768,7 +793,6 @@ if (runs(7)) {
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 3, mobile: true });
   for (const path of ['/music', '/music/for-you', '/music/most-favorited', '/music/saved', '/podcasts', '/podcasts/most-favorited', '/podcasts/recommended', '/podcasts/saved', '/favorites', '/downloads', '/playlists']) {
     await go(path);
-    await wait(800);
     const m = await js(`(() => {
       const de = document.documentElement;
       // The dock label is a link's second child; the last is the sr-only count.

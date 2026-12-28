@@ -37,7 +37,7 @@
 // 1217 are distinct). Real wire data carries the shapes nobody invents — a
 // UUID-gated item parser would look correct forever against synthetic vectors.
 import { parsePlaylistRemoteItems, parsePublisherMediums, channelSlice, MAX_PLAYLIST_REFS, parseItemEnclosure, parseFeedMakers } from '../lib/feed-xml.ts';
-import { isPlaylistMedium, playsAsTracks, playlistCoverFallback, PLAYLIST_COVER_STYLE, filterPlaylistsByQuery, nearPlaylistsByQuery, matchPlaylistsByQuery, editDistanceWithin, rankPlaylistsFirst, rankPlaylistSearch, playlistMatch, rankPublishersFirst, piRecordIsBlank, mergeRssOverPi, payableValue, feedItemValue, feedEnclosure, valueNotRead, boostGate, withoutStoredValue, carriesV4V, PLAYLIST_MEDIUMS, SEARCH_TYPES, parseSearchType, matchesSearchType, mergeSearchLanes, curatedNotListed, feedUrlKey, piConfirmedMisses, readsEpisodeDocs, readsTranscript, transcriptWord, feedUrlsMatchBarWhitespace, countRequestUrls, countBatches, readTrackCounts, readPlaylistMakers, PLAYLIST_COUNT_MAX } from '../lib/util.ts';
+import { isPlaylistMedium, playsAsTracks, playlistCoverFallback, PLAYLIST_COVER_STYLE, filterPlaylistsByQuery, nearPlaylistsByQuery, matchPlaylistsByQuery, editDistanceWithin, rankPlaylistsFirst, rankPlaylistSearch, playlistMatch, rankPublishersFirst, piRecordIsBlank, mergeRssOverPi, recordToShow, payableValue, feedItemValue, feedEnclosure, valueNotRead, boostGate, withoutStoredValue, carriesV4V, PLAYLIST_MEDIUMS, SEARCH_TYPES, parseSearchType, matchesSearchType, mergeSearchLanes, curatedNotListed, feedUrlKey, piConfirmedMisses, readsEpisodeDocs, readsTranscript, transcriptWord, feedUrlsMatchBarWhitespace, countRequestUrls, countBatches, readTrackCounts, readPlaylistMakers, PLAYLIST_COUNT_MAX } from '../lib/util.ts';
 import { curatedCopyKey, parseCuratedCopy } from '../lib/curated-copy.ts';
 import { readFileSync } from 'node:fs';
 import { replayVectors } from './replay-vectors.mjs';
@@ -1132,6 +1132,36 @@ console.log('\nA feed Podcast Index registered but never parsed');
   const noGuid = mergeRssOverPi({ ...PI_BLANK, podcastGuid: undefined }, { ...RSS, podcastGuid: 'abc' });
   if (noGuid.podcastGuid === 'abc') ok('falls back to the feed\'s guid when PI has none');
   else fail('must fall back to the feed\'s guid');
+
+  // What a list or a pasted URL shows for one feed. PI's ACTUAL record for "Silvie's
+  // Playlist" on 2026-12-27: the owner's feed answers 404, and PI keeps the blank row.
+  const PI_DEAD = {
+    id: 8138322, podcastGuid: '0d9e377b-26ad-5afe-a3af-3eb11db09363', title: '', author: null,
+    description: '', medium: 'podcast', url: 'https://v4vmusic.com/playlist/39a09b5a-837f-4868-b0da-561cd35929b9.xml',
+  };
+  const PI_GOOD = { id: 42, podcastGuid: 'g-42', title: 'Homegrown Hits Music Playlist', medium: 'musicl' };
+  // The rule until 2026-12-27: it handed the blank record on.
+  const naive = (pi, rss, held) => {
+    if (pi && !piRecordIsBlank(pi)) return pi;
+    if (pi && rss) return mergeRssOverPi(pi, rss);
+    if (held && rss) return mergeRssOverPi(held, rss);
+    return pi ?? rss ?? null;
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  for (const [label, args, want, naiveToo] of [
+    ['a blank PI record, its feed unreadable: nothing, so the list counts it as missing', [PI_DEAD, null], null, false],
+    ['a blank PI record, its feed readable: the repaired record', [PI_BLANK, RSS], merged, true],
+    ['a usable PI record, its feed unreadable: PI\'s record', [PI_GOOD, null], PI_GOOD, true],
+    ['a usable PI record wins over the feed', [PI_GOOD, RSS], PI_GOOD, true],
+    ['not in PI: the feed\'s own record', [null, RSS], RSS, true],
+    ['held by PI under another URL: that record, repaired', [null, RSS, PI_BLANK], merged, true],
+    ['held under another URL, the feed unreadable: nothing', [null, null, PI_BLANK], null, true],
+    ['no source at all: nothing', [null, null], null, true],
+  ]) {
+    if (same(recordToShow(...args), want)) ok(label);
+    else fail(`${label}, got ${JSON.stringify(recordToShow(...args))}`);
+    if (same(naive(...args), want) !== naiveToo) fail(`${label}: the old rule should ${naiveToo ? 'agree' : 'differ'}`);
+  }
 }
 
 // ---------------------------------------------------------------------------

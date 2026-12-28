@@ -7,6 +7,7 @@ import {
   useViewerReposts,
   type DiscoveredNote,
   LocalNoteSink,
+  NotesOfShow,
   SpamReplies,
   useSpamReplyIds,
 } from '@/lib/nostr';
@@ -47,6 +48,7 @@ export function PodcastNostrFeed({
   return (
     <LocalNoteSink.Provider value={addLocal}>
       <SpamReplies.Provider value={spamIds}>
+      <NotesOfShow.Provider value={podcastGuid}>
       <FeedSection
         className="mt-8"
         heading={
@@ -64,6 +66,7 @@ export function PodcastNostrFeed({
           <NoteCard key={n.id} note={n} repostedIds={repostedIds} />
         )}
       />
+      </NotesOfShow.Provider>
       </SpamReplies.Provider>
     </LocalNoteSink.Provider>
   );
