@@ -241,42 +241,41 @@ from the internet.
 > `boostmebitch`. **A green deployment is not evidence the right thing is
 > running** — the package name in the log is.
 
-**`services/nostr-index/railway.json` pins the deploy settings — and it cannot
-pin the one that matters most.** Railway reads a config file from the service's
-ROOT DIRECTORY, so the file only takes effect once `rootDirectory` is set on the
-instance; `rootDirectory` is not a field the schema accepts, so it can never
-move into the repo. Config-as-code overrides the dashboard for the keys it
-names, and leaves everything else a dashboard setting.
+**The deploy settings of the index stand on its Railway service, and nowhere in
+this repo.** `services/nostr-index/railway.json` held them until 2026-12-28. It is
+gone because Railway stops reading `railway.json` and `railway.toml` on 1 January
+2027 ([their docs](https://docs.railway.com/infrastructure-as-code)): a file that
+nothing reads would look like a pin and hold nothing. The service had the same
+values already (read with `railway status --json` on 2026-12-28). **So a
+re-created service starts with Railway's defaults: set these by hand** (service,
+Settings, Deploy), with `rootDirectory`:
 
-| Key | Why it is in the repo rather than on the instance |
+| Setting | Why this value |
 | --- | --- |
-| `restartPolicyMaxRetries: 100` | **This is the field that turned an OOM into a three-day outage** (#301). Railway's default is 10 and the leak took hours to develop, so the container spent its ten retries and set `deploymentStopped: true` rather than restarting. It was raised on the instance during that incident, where a re-created service would have silently reverted to 10. |
-| `restartPolicyType: ON_FAILURE` | Deliberately not `ALWAYS`. A persistent failure has to be able to stop eventually: a container that restarts forever on a bad variable produces nothing that reads as an error. |
-| `startCommand: npm start` | Matches the instance. It is the other half of the wrong-application trap above, and free to pin. |
+| Restart retries: 100 | **This is the field that turned an OOM into a three-day outage** (#301). Railway's default is 10 and the leak took hours to develop, so the container spent its ten retries and set `deploymentStopped: true` rather than restarting. A re-created service silently goes back to 10. |
+| Restart policy: On Failure | Deliberately not Always. A persistent failure has to be able to stop eventually: a container that restarts forever on a bad variable produces nothing that reads as an error. |
+| Start command: `npm start` | It is the other half of the wrong-application trap above. |
 
-**`healthcheckPath` is deliberately NOT in that file, and the reason is a
-correction.** Read back from the live deploy manifest on 2026-09-07, the service
-runs with `healthcheckPath: null` — **no health check is configured at all.**
-The comment in `src/api.ts` about "Railway's check sends a bare `/health`", and
-the note below about a health check that cannot restart-loop the container,
-both describe a safeguard that is not currently wired up. The route is built for
-it and answers HTTP 200 in every case, so turning it on is a small change; it is
-a change, not a pin, so it does not belong in a file whose job is to record what
-already runs.
+**There is no health check, and the reason is a correction.** Read back from the
+live deploy manifest on 2026-09-07, the service runs with `healthcheckPath: null`
+— **no health check is configured at all.** The comment in `src/api.ts` about
+"Railway's check sends a bare `/health`", and the note below about a health check
+that cannot restart-loop the container, both describe a safeguard that is not
+currently wired up. The route is built for it and answers HTTP 200 in every case,
+so turning it on is a small change on the service.
 
 There is deliberately **no `--max-old-space-size`**. It changes when the process
 dies, never whether it leaks, and the #301 leak is fixed in `src/node-yield.ts`.
 Adding one would only move the crash.
 
-**Both services carry a 1 GB memory limit, set on the instance on 2026-09-19 —
-and it is not in `railway.json` yet.** RAM is billed by use, and the plan default
+**Both services carry a 1 GB memory limit, set on the instance on 2026-09-19.**
+RAM is billed by use, and the plan default
 of 32 GB is also how far a leak can grow before anything kills it: about $10 a
 day at the top. The Postgres figure is mostly page cache for a 1.7 GB database,
 which a limit makes the kernel give back — 1.35 → 0.90 GB the moment it applied.
 Set in the dashboard or with `serviceInstanceLimitsUpdate` (GraphQL), a limit
-applies to the running container with no redeploy and no restart. The index's
-could be pinned — the schema accepts `deploy.limitOverride.containers.memoryBytes`
-— and until it is, a re-created service reverts to 32 GB. 1 GB for Postgres is a
+applies to the running container with no redeploy and no restart. A re-created
+service goes back to 32 GB: set the limit again. 1 GB for Postgres is a
 choice, not a measured floor: lower trades cache for disk reads.
 
 **3. Set the service variables.** `DATABASE_URL` (the private string),
