@@ -210,7 +210,9 @@ string, not the public proxy one — the database has no reason to be reachable
 from the internet.
 
 **2. Railway service.** Root directory `services/nostr-index`, start command
-`npm start`. Nothing else; there is no build step.
+`npm start`; there is no build step. Then set the restart policy, the 100 retries
+and the 1 GB memory limit by hand: the settings table and the paragraph on memory
+below say why.
 
 > **The root directory is not optional, and getting it wrong is silent.**
 > `railway up` archives from the **git repository root**, not the working
@@ -246,19 +248,18 @@ this repo.** `services/nostr-index/railway.json` held them until 2026-12-28. It 
 gone because Railway stops reading `railway.json` and `railway.toml` on 1 January
 2027 ([their docs](https://docs.railway.com/infrastructure-as-code)): a file that
 nothing reads would look like a pin and hold nothing. The service had the same
-values already (read with `railway status --json` on 2026-12-28). **So a
+values already (read from the service itself on 2026-12-28). **So a
 re-created service starts with Railway's defaults: set these by hand** (service,
 Settings, Deploy), with `rootDirectory`:
 
 | Setting | Why this value |
 | --- | --- |
-| Restart retries: 100 | **This is the field that turned an OOM into a three-day outage** (#301). Railway's default is 10 and the leak took hours to develop, so the container spent its ten retries and set `deploymentStopped: true` rather than restarting. A re-created service silently goes back to 10. |
-| Restart policy: On Failure | Deliberately not Always. A persistent failure has to be able to stop eventually: a container that restarts forever on a bad variable produces nothing that reads as an error. |
+| Restart retries (`restartPolicyMaxRetries`): 100 | **This is the field that turned an OOM into a three-day outage** (#301). Railway's default is 10 and the leak took hours to develop, so the container spent its ten retries and set `deploymentStopped: true` rather than restarting. A re-created service silently goes back to 10. |
+| Restart policy (`restartPolicyType`): On Failure | Deliberately not Always. A persistent failure has to be able to stop eventually: a container that restarts forever on a bad variable produces nothing that reads as an error. |
 | Start command: `npm start` | It is the other half of the wrong-application trap above. |
 
-**There is no health check, and the reason is a correction.** Read back from the
-live deploy manifest on 2026-09-07, the service runs with `healthcheckPath: null`
-— **no health check is configured at all.** The comment in `src/api.ts` about
+**There is no health check.** The service runs with `healthcheckPath: null` (read
+on 2026-09-07 and on 2026-12-28). The comment in `src/api.ts` about
 "Railway's check sends a bare `/health`", and the note below about a health check
 that cannot restart-loop the container, both describe a safeguard that is not
 currently wired up. The route is built for it and answers HTTP 200 in every case,
