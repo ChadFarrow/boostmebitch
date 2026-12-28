@@ -366,6 +366,7 @@
     "check:irc": "node --experimental-strip-types scripts/check-irc.mjs",
     "check:e2epick": "node --experimental-strip-types scripts/check-browser-tests.mjs",
     "e2e:irc": "node --experimental-strip-types scripts/e2e-irc.mjs",
+    "e2e:livefirst": "node scripts/e2e-live-first-rows.mjs",
     "e2e:livestations": "node --experimental-strip-types scripts/e2e-live-stations.mjs",
     "e2e:adminstations": "node --experimental-strip-types scripts/e2e-admin-stations.mjs",
     "e2e:dbmove": "node scripts/e2e-community-db-move.mjs",
