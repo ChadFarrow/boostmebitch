@@ -107,7 +107,7 @@ Each show link works for any feed that Podcast Index holds. Replace each \`<…>
 - A show by Podcast Index feed id: \`${o}/?feed=<feed id>\`
 - An episode or track: add \`&episode=<item guid>\` to a show link.
 - A moment in an episode: add \`&t=<seconds>\` to an episode link. The app can cue the episode and wait for the person to press play.
-- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`
+- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`. \`${o}/?album=<podcast:guid of that feed>\` goes on to the same page.
 - A playlist maker's publisher feed: \`${o}/?publisher=<https feed URL>\`
 - Boosts sent to a Nostr account: \`${o}/npub/<npub>\`
 - A host's current live stream: \`${o}/live/<npub>\`
