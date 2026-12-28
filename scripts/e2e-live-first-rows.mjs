@@ -74,9 +74,11 @@ page.on(async (m) => {
       const a = u.search === '?direct=1' && world.direct ? world.direct
         : world.shared.length > 1 ? world.shared.shift() : world.shared[0];
       age = a.age ?? 0;
+      // One copy, older at each poll: `made` is the page's time.
+      if (world.frozen) age = Math.round((await js('Date.now()') - world.frozen.made) / 1000);
       if (a.noStore) cache = 'no-store';
       if (a.fails) status = 500;
-      body = { items: a.items, unverifiedFeeds: 0, truncated: false, rosterFeeds: 9, podping: 'ok' };
+      body = { items: (world.frozen ?? a).items, unverifiedFeeds: 0, truncated: false, rosterFeeds: 9, podping: 'ok' };
     }
   }
   await send('Fetch.fulfillRequest', {
@@ -332,6 +334,26 @@ try {
   await until(`!${banner}`, 15000);
   t.equal('...until RETRY gets one', await closed(), OPEN);
 
+  // The route fails and the CDN goes on giving the same copy: a show that left may not come back.
+  await open({ shared: [all(OLD)] });
+  await until(has('Alpha Live'), 30000);
+  await press('Live'); // its list stays in view when it is empty
+  const made = await js('Date.now()');
+  world.frozen = { made, items: all(OLD).items };
+  const back = [];
+  for (const minutes of [6, 6, 6, 6]) {
+    await jump(minutes);
+    // The first draw of this poll, before it gives up on a new list, and the state after it.
+    for (const wait_ of [0, 11_000]) {
+      if (wait_) await skip(wait_);
+      for (let i = 0; i < 10; i++) { back.push(await js(has('Alpha Live'))); await wait(50); }
+    }
+  }
+  t.equal('24 minutes of polls that get the same old copy: the show leaves, and never comes back', back.slice(back.indexOf(false)).filter(Boolean).length, 0);
+  t.ok('...it did leave', back.includes(false));
+
+  await open({ shared: [all(NEW)], mine: [FAV(NEW)] }, [FAV_LIVE]);
+  await until(has('My Live Show'), 30000);
   // The computer slept with the page in view: no event, and no timer has run yet.
   await press('24/7');
   await until(has('Old Station'), 5000);

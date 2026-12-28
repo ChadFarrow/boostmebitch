@@ -454,9 +454,14 @@ export function LivePage() {
       if (!wasOld && shared.kept) addressRef.current = '';
       // Never an older list than the one on screen.
       const newer = (a: Answer) => (onScreen && onScreen.madeMs > a.madeMs ? onScreen : a);
+      // The longer limit is for a list this page did not have yet. While the route fails, the CDN
+      // gives the same copy at each poll, and it may not bring back a show on air that left.
+      // `Age` is in whole seconds, so two reads of one copy differ a little.
+      const known = !!onScreen && shared.madeMs < onScreen.madeMs + 10_000;
+      let onAirMaxS = first && !known ? FIRST_ON_AIR_S : KEPT_ON_AIR_S;
       if (first) {
         shared = newer(shared);
-        draw(shared, [], FIRST_ON_AIR_S);
+        draw(shared, [], onAirMaxS);
       } else {
         await newList();
         if (!wanted()) return;
@@ -503,7 +508,6 @@ export function LivePage() {
           mineFailed = true;
         }
       };
-      let onAirMaxS = first ? FIRST_ON_AIR_S : KEPT_ON_AIR_S;
       const drawMine = () => {
         if (wanted()) draw(shared, mineFailed ? [] : asked.map(Number), onAirMaxS);
       };
