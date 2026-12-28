@@ -287,7 +287,8 @@ export function assertCallbackUrlSafe(url: string): void {
  *    cause in its timeout message and changes nothing else. Throwing here
  *    would fail a boost note the user has already paid for.
  *  - An encrypt throws (`buildSignerIntentUrl`): Amber would return a valid
- *    ciphertext of the first half, and nobody could tell.
+ *    ciphertext of the first half, and nobody could tell. A decrypt is held to
+ *    more than this: its text must be a ciphertext.
  *
  * Measured on Amber 6.3.0 and again on 6.5.2: `"does this work. yes"` signs,
  * `"does this work? yes"` does not.
@@ -333,16 +334,22 @@ export function buildSignerUrl(opts: AmberUrlOptions, callbackUrl?: string): str
   return url;
 }
 
-/** What a NIP-04 ciphertext is made of. Base64 needs no encoding in a URL, and
- *  nothing in it can end the data or add an extra. */
-const NIP04_CIPHERTEXT = /^[A-Za-z0-9+/]+={0,2}\?iv=[A-Za-z0-9+/]+={0,2}$/;
+/** What a ciphertext is made of. Nothing in base64 can end the data, add an
+ *  extra or begin a parameter, and it needs no encoding in a URL. */
+const CIPHERTEXT: Partial<Record<AmberUrlOptions['type'], RegExp>> = {
+  nip44_decrypt: /^[A-Za-z0-9+/]+={0,2}$/,
+  nip04_decrypt: /^[A-Za-z0-9+/]+={0,2}\?iv=[A-Za-z0-9+/]+={0,2}$/,
+};
 
 /**
  * The `intent:` URL this app dispatches: the classic `nostrsigner:` URL, sent to
  * Amber by package, with the mark of a browser as its one extra. The header says
  * why, and why a `nip04_decrypt` goes another way.
  *
- * Throws for an encrypt whose text holds a `?` (see `payloadSurvivesAmber`).
+ * Throws for an encrypt whose text holds a `?` (see `payloadSurvivesAmber`), and
+ * for a decrypt of a text that is no ciphertext. That text is the content of an
+ * event, so somebody else may have written it, and Amber up to 6.6.9 takes a
+ * `?callbackUrl=` in it for ours: it would open that address with the plaintext.
  */
 export function buildSignerIntentUrl(opts: AmberUrlOptions, callbackUrl?: string): string {
   const payload = opts.payload ?? '';
@@ -350,8 +357,11 @@ export function buildSignerIntentUrl(opts: AmberUrlOptions, callbackUrl?: string
   if (encrypts && !payloadSurvivesAmber(payload)) {
     throw new Error('A text with a "?" cannot go to Amber for encryption: an older Amber would encrypt only what stands before it.');
   }
+  if (CIPHERTEXT[opts.type]?.test(payload) === false) {
+    throw new Error('This text is not a ciphertext, so it does not go to Amber.');
+  }
   const target = `scheme=nostrsigner;package=${AMBER_PACKAGE}`;
-  if (opts.type === 'nip04_decrypt' && !callbackUrl && NIP04_CIPHERTEXT.test(payload)) {
+  if (opts.type === 'nip04_decrypt' && !callbackUrl) {
     const query = buildSignerUrl({ ...opts, payload: '' }).slice('nostrsigner:?'.length);
     const extras = `S.type=${opts.type};S.returnType=${opts.returnType ?? 'signature'};${opts.pubkey ? `S.pubkey=${opts.pubkey};` : ''}`;
     return `intent:${payload}?iv=%20&${query}#Intent;${target};${extras}end`;

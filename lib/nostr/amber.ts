@@ -278,6 +278,9 @@ async function invokeAmber(opts: InvokeOptions): Promise<string> {
     if (held && !fresh(held.ts)) storage.amberPending.clear();
   }
 
+  // Not for a `nip04_decrypt`: its text always holds the `?` of `?iv=`, and its
+  // link carries it (`buildSignerIntentUrl`).
+  const hostile = opts.type !== 'nip04_decrypt' && !payloadSurvivesAmber(opts.payload ?? '');
   console.info(
     '[amber] →', opts.type,
     useCallback ? `(callback ${AMBER_CALLBACK_PATH})` : '(clipboard)',
@@ -285,7 +288,7 @@ async function invokeAmber(opts: InvokeOptions): Promise<string> {
     // readable line. A hostile payload never reaches a prompt at all; a
     // dispatch with no transient activation is one Chrome may decline to hand
     // to the intent picker, which looks identical from here.
-    payloadSurvivesAmber(opts.payload ?? '') ? '' : '(payload contains "?" — Amber will reject it)',
+    hostile ? '(payload contains "?" — Amber up to 6.6.9 will reject it)' : '',
     navigator.userActivation && !navigator.userActivation.isActive ? '(no user activation)' : '',
   );
 
@@ -450,9 +453,7 @@ async function invokeAmber(opts: InvokeOptions): Promise<string> {
     // `publishBoostNote` signs after the sats have moved, so refusing to try
     // would turn an Amber limitation into a boost the user paid for and cannot
     // post. A plaintext this app chooses avoids the character instead — see
-    // ./amber-safe-text. Not for a `nip04_decrypt`: its text always holds the
-    // `?` of `?iv=`, and its link carries it (`buildSignerIntentUrl`).
-    const hostile = opts.type !== 'nip04_decrypt' && !payloadSurvivesAmber(opts.payload ?? '');
+    // ./amber-safe-text.
     timer = setTimeout(() => {
       finish(
         null,
