@@ -4,7 +4,7 @@
 
 **What lives here vs `docs/`.** Only what must be in mind *before* you know which file you're opening: money-path and security invariants, boundaries, repo-wide conventions, stop-ship checks. **A new rule goes in the relevant `docs/` file unless it (a) can lose funds or leak a credential, (b) governs where code may go, or (c) applies to edits in files you haven't opened yet** — and even then as a rule plus a pointer, never a narrative. Without that test this file grows back (26,000 words once), so `check:claudemd` measures it.
 
-**Area rules live in `docs/claude-reference/`.** On 2026-11-29 the sections an agent needs in one area only moved there word for word, so this file and the global ones stay under Claude Code's 150,000-character instruction limit. Each moved section leaves its heading and one line that says when to read its file: follow it before you edit in that area. A new rule for that area goes in its reference file. **That narrows the (a)/(b)/(c) test above: a money or security rule stays here only when a file outside its area can break it**; the boost, streaming and signer rules sit behind their pointers. `npm run check:claudemd` holds this file under 50,000 characters.
+**Area rules live in `docs/claude-reference/`.** The sections an agent needs in one area only stand there, so this file and the global ones stay under Claude Code's 150,000-character instruction limit. Each leaves its heading and one line that says when to read its file: follow it before you edit in that area. A new rule for that area goes in its reference file. **That narrows the (a)/(b)/(c) test above: a money or security rule stays here only when a file outside its area can break it**; the boost, streaming and signer rules sit behind their pointers. `npm run check:claudemd` holds this file under 50,000 characters.
 
 ## Report in ASD-STE100 Simplified Technical English
 
@@ -77,7 +77,7 @@ npm run dev / build / start / lint
 
 **A change to what a community playlist FEED contains goes to `main`, never to a branch that is only on beta.** Production serves every published feed and beta answers a feed URL with a `301` to it, so a feed change on a beta-only branch reaches no app. → [`docs/feeds.md`](docs/feeds.md)
 
-**After your PR merges into `main` or `ui-batch`, rebuild beta: `npm run beta -- rebuild`, then the plain `git push origin beta` it prints** (a fast-forward, no box), after the `ui-batch`/`alpha` step. Beta is `main` plus the branches Chad picks, `ui-batch` too since 2026-12-12; a listed branch that no longer merges is left out and named, so tell Chad. → [`docs/ops.md`](docs/ops.md) ("The beta site")
+**After your PR merges into `main` or `ui-batch`, rebuild beta: `npm run beta -- rebuild`, then the plain `git push origin beta` it prints** (a fast-forward, no box), after the `ui-batch`/`alpha` step. Beta is `main` plus the branches Chad picks, `ui-batch` too; a listed branch that no longer merges is left out and named, so tell Chad. → [`docs/ops.md`](docs/ops.md) ("The beta site")
 
 **Re-landing a REVERTED feature: compute what the revert touched — the conflict list will not.** A merge conflicts only where BOTH sides changed a file, so a revert's deletions land unopposed, on a green build. → [`docs/ops.md`](docs/ops.md)
 
