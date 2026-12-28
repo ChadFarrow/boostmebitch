@@ -13,8 +13,14 @@
 //  3. A favorite that only the second answer finds on air does not swap the tab under a finger.
 //  4. An old copy: a show on air an hour ago is not drawn as LIVE, a schedule is; a ten-minute
 //     copy is drawn, and the show that ended leaves with the new list, also from Upcoming.
-//  5. No new list ever comes: the page says so, and the old LIVE row is gone.
-//  6. A poll whose second request fails keeps the rows and says so; the next one with an answer
+//     The new list, not the old copy, says which tab a reader who has not moved lands on.
+//  5. WHO IS PAID: a row of an old copy cannot be played, so its payee reaches neither the
+//     player nor BOOST. The new list opens it, and BOOST pays the payee of that list.
+//  6. A favorite that only the old copy named stays, from its own feed; a slow answer of the
+//     visitor's own feeds does not keep an ended show on screen.
+//  7. No new list ever comes: the page says so, the old LIVE row is gone, RETRY says that it
+//     works. A route that answers what no cache may keep is reached past the CDN's copy.
+//  8. A poll whose second request fails keeps the rows and says so; the next one with an answer
 //     lets the ended show go. A poll that meets an old copy waits for the new list.
 //
 // Every `/api/*` answer is a fixture and no relay is reached: nothing leaves this machine.
@@ -51,7 +57,7 @@ page.on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
   const { requestId, request } = m.params;
   const u = new URL(request.url);
-  let status = 200, body = {}, age = 0;
+  let status = 200, body = {}, age = 0, cache = 'public, max-age=0';
   if (u.pathname === '/api/live-shows') {
     const feeds = u.searchParams.get('feeds');
     asked.push(u.search);
@@ -61,14 +67,17 @@ page.on(async (m) => {
       const ids = feeds.split(',').map(Number);
       body = { items: (world.mine ?? []).filter((s) => ids.includes(s.feedId)), unverifiedFeeds: 0, truncated: false };
     } else {
-      const a = world.shared.length > 1 ? world.shared.shift() : world.shared[0];
+      const a = u.search === '?direct=1' && world.direct ? world.direct
+        : world.shared.length > 1 ? world.shared.shift() : world.shared[0];
       age = a.age ?? 0;
+      if (a.noStore) cache = 'no-store';
+      if (a.fails) status = 500;
       body = { items: a.items, unverifiedFeeds: 0, truncated: false, rosterFeeds: 9, podping: 'ok' };
     }
   }
   await send('Fetch.fulfillRequest', {
     requestId, responseCode: status, body: Buffer.from(JSON.stringify(body)).toString('base64'),
-    responseHeaders: [{ name: 'content-type', value: 'application/json' }, { name: 'cache-control', value: 'no-store' }, { name: 'age', value: String(age) }],
+    responseHeaders: [{ name: 'content-type', value: 'application/json' }, { name: 'cache-control', value: cache }, { name: 'age', value: String(age) }],
   }).catch(() => {});
 });
 
@@ -145,34 +154,101 @@ try {
   t.ok('the next poll lands on Live, as a new visit would', await until(has('My Live Show'), 10000));
 
   console.log('\n4. An old copy');
-  const ended = row(3, 'Ended Long Ago', 'live', -9000), gone = row(4, 'Called Off', 'pending', 7200), station = row(5, 'Old Station', 'live', -9e6, { alwaysOn: true });
-  await open({ shared: [{ age: 7200, items: [ended, gone, station, ...SOON] }, { items: [ALPHA, station, ...SOON] }] });
+  const ended = row(3, 'Ended Long Ago', 'live', -9000), gone = row(4, 'Called Off', 'pending', 7200);
+  const pays = (who, node) => ({ model: { type: 'lightning', method: 'keysend' }, recipients: [{ name: who, type: 'node', address: node.repeat(66), split: 100 }] });
+  // An entry of Chad's own list: no guid, so nothing reads its payee again once it plays.
+  const station = (value) => { const r = row(5, 'Old Station', 'live', -9e6, { alwaysOn: true, ownRank: 0, value }); delete r.guid; return r; };
+  const OLD = pays('Old Payee', '2'), NEW = pays('New Payee', '3');
+  const looks = `document.querySelector('main [role=status]')?.textContent`;
+  await open({ shared: [{ age: 7200, items: [ended, gone, station(OLD), ...SOON] }, { items: [ALPHA, station(NEW), ...SOON] }] });
   t.ok('two hours old: the schedule is up at once', await until(has('Called Off'), 30000));
   t.equal('...the show that was on air then is not called LIVE', [await count('Live'), await js(has('Ended Long Ago'))], [[0, false], false]);
-  t.equal('...a station is', await count('24/7'), [1, false]);
-  await press('Live');
-  t.ok('...and the Live tab says that it still looks, not that nothing is on', await until(`${skeletons} > 0`, 2000) && await js(`!/Nothing is broadcasting/.test(document.body.innerText)`));
+  t.equal('...a station is there', await count('24/7'), [1, false]);
+  t.equal('...and the page says that it still looks', await js(looks), 'Checking for new shows…');
+  const strip = `document.querySelector('main button[aria-pressed]').getBoundingClientRect().top`;
+  const top = await js(strip);
   await skip(5_100);
-  t.ok('5 s later the new list is there', await until(has('Alpha Live'), 10000));
+  t.ok('5 s later the new list is there, and a reader who did nothing lands on Live', await until(has('Alpha Live'), 10000));
+  t.equal('...and the line is empty, with the section at the same height', [await js(looks), await js(strip)], ['', top]);
   await press('Upcoming');
   t.ok('...without the show that was called off', await until(`${has('Soon 1')} && !${has('Called Off')}`, 5000));
+  await open({ shared: [{ age: 7200, items: [ended, ...SOON] }, { items: [ALPHA, ...SOON] }] });
+  await until(has('Soon 1'), 30000);
+  await press('Live');
+  t.ok('a press on Live meanwhile: cards on their way, not that nothing is on', await until(`${skeletons} > 0`, 2000) && await js(`!/Nothing is broadcasting/.test(document.body.innerText)`));
   await open({ shared: [{ age: 600, items: [ended, ALPHA] }, { age: 603, items: [ended, ALPHA] }, { items: [ALPHA] }] });
   t.ok('ten minutes old: its shows are up at once', await until(has('Ended Long Ago'), 30000));
   await skip(5_100);
   t.equal('the CDN has no new list yet: they stay', await names(), ['Alpha Live', 'Ended Long Ago']);
   await skip(5_100);
   t.ok('the new list is there: the ended show leaves', await until(`${has('Alpha Live')} && !${has('Ended Long Ago')}`, 10000));
-  t.equal('...after three requests, no more', asked.length, 3);
+  t.equal('...after three requests, the last one past the CDN\'s copy', asked, ['', '', '?direct=1']);
 
-  console.log('\n5. No new list comes');
-  await open({ shared: [{ age: 600, items: [ended, ...SOON] }] });
+  console.log('\n5. Who is paid');
+  const GUIDED = (value) => ({ ...ALPHA, value });
+  const card = (name) => `${cards}.find((a) => a.textContent.includes(${JSON.stringify(name)}))`;
+  const play = (name) => `[...(${card(name)}?.querySelectorAll('button') ?? [])].find((b) => /PLAY/.test(b.textContent))`;
+  for (const [name, tab, items] of [
+    ['Old Station', '24/7', (v) => [station(v), ...SOON]],
+    ['Alpha Live', 'Live', (v) => [GUIDED(v), ...SOON]],
+  ]) {
+    await open({ shared: [{ age: 1200, items: items(OLD) }, { items: items(NEW) }] });
+    await until(has('Soon 1') + ' || ' + has(name), 30000);
+    await press(tab);
+    await until(has(name), 5000);
+    t.equal(`${name}, twenty minutes old: PLAY and the art are closed`, await js(`[${play(name)}.disabled, !!${card(name)}.querySelector('button[aria-label^="Play "]')]`), [true, false]);
+    await js(`${play(name)}.click(); 1`);
+    await wait(200);
+    t.equal('...so a press gives the player nothing', await js(`[location.pathname, /Old Payee/.test(document.body.textContent)]`), ['/live', false]);
+    await skip(5_100);
+    t.ok('...and the new list opens it', await until(`${play(name)} && !${play(name)}.disabled`, 10000));
+    await js(`${play(name)}.click(); 1`);
+    const boost = `[...document.querySelectorAll('button')].find((b) => b.title === 'Send a boost' && !b.disabled)`;
+    await until(boost, 10000);
+    await js(`${boost}?.click(); 1`);
+    // The payees are listed once there is an amount to split.
+    const amount = `document.querySelector('[role=dialog] input[inputmode=numeric], [role=dialog] input[type=number]')`;
+    await until(`!!${amount}`, 10000);
+    await js(`(() => { const i = ${amount}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, '100'); i.dispatchEvent(new Event('input', { bubbles: true })); })(); 1`);
+    t.ok('...BOOST pays the payee of the new list', await until(`/New Payee/.test(document.body.textContent)`, 10000));
+    t.equal('...and not the old one', await js(`/Old Payee/.test(document.body.textContent)`), false);
+  }
+
+  console.log('\n6. An old copy, and favorites');
+  [hold, go] = gate();
+  await open({ shared: [{ age: 600, items: [FAV_LIVE, ended, ...SOON] }, { items: SOON }], mine: [FAV_LIVE], hold }, [FAV_LIVE]);
   await until(has('Ended Long Ago'), 30000);
-  await skip(16_000);
+  await skip(5_100);
+  t.ok('the ended show leaves while the own feeds still have no answer', await until(`!${has('Ended Long Ago')}`, 10000));
+  t.equal('...which were asked about the favorite that the old copy named', asked[1], '?feeds=51&only=feeds');
+  go();
+  t.ok('...and it is on air by its own feed, though the new list does not name it', await until(`/Live\\s*\\(1\\)/.test(document.querySelector('main').textContent)`, 10000));
+
+  console.log('\n7. No new list comes');
+  await open({ shared: [{ age: 600, items: [ended, ...SOON] }], direct: { fails: true } });
+  await until(has('Ended Long Ago'), 30000);
+  await skip(11_000);
   t.ok('the page says that it could not check', await until(banner, 10000));
   t.equal('...and the old LIVE row is gone, the schedule is not', [await js(has('Ended Long Ago')), await js(has('Soon 1'))], [false, true]);
-  t.equal('...after four requests', asked.length, 4);
+  t.equal('...after three requests', asked.length, 3);
+  const retry = `[...document.querySelectorAll('main button')].find((b) => /RETRY|CHECKING/.test(b.textContent))`;
+  world.direct = { age: 600, items: [ended, ...SOON] };
+  await js(`${retry}.click(); 1`);
+  t.ok('RETRY says that it works, and takes no second press', await until(`/CHECKING/.test(${retry}?.textContent) && ${retry}.disabled`, 3000));
+  world.direct = { noStore: true, items: [BRAVO, ...SOON] };
+  await skip(11_000);
+  t.ok('the route answers what no cache may keep: the page has it', await until(has('Bravo Live') + ` && !${banner}`, 10000), JSON.stringify([await names(), asked]));
+  asked.length = 0;
+  await skip(61_000);
+  t.equal('...and the next poll goes there at once, one request', asked, ['?direct=1']);
+  world.direct = { items: [BRAVO] };
+  await skip(61_000);
+  asked.length = 0;
+  world.shared = [{ items: [ALPHA] }];
+  await skip(61_000);
+  t.equal('...until the CDN may keep an answer again', asked, ['']);
 
-  console.log('\n6. A poll');
+  console.log('\n8. A poll');
   await open({ shared: [{ items: [ALPHA] }], mine: [FAV_LIVE] }, [FAV_LIVE]);
   await until(has('My Live Show'), 30000);
   world.mineFails = true;
@@ -187,6 +263,9 @@ try {
   t.ok('...and shows the new list, with both ended shows gone', await until(`${has('Bravo Live')} && ${cards}.length === 1`, 10000), JSON.stringify(await names()));
   t.equal('...asked in that order', asked, ['', '', '?feeds=51&only=feeds']);
   t.ok('...and the line about the failure is gone', await until(`!${banner}`, 5000));
+  world.shared = [{ age: 1000, items: [ended] }];
+  await skip(72_000);
+  t.equal('a poll that gets only a copy older than the rows on screen keeps those rows', await names(), ['Bravo Live']);
 } finally {
   await send('Browser.close').catch(() => {});
 }

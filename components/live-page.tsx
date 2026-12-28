@@ -77,17 +77,25 @@ const REFRESH_MIN_MS = 45_000;
  * asks the route behind it, which takes 2 to 5 s, and has the new list after that
  * (`LIVE_SHOWS_CACHE`, app/api/live-shows/route.ts). `Age` says how old a copy is.
  *
- * So an old copy is only ever the first paint. The page asks again every `RENEW_WAIT_MS`
- * until the answer is a new one, `RENEW_TRIES` times, and an old copy may not claim
- * everything: a show ON AIR in a copy older than `FIRST_ON_AIR_S` is left out, and when no
- * new list comes, one older than `KEPT_ON_AIR_S` leaves too. A schedule and a station are
- * the same thing an hour later; "on air" is not.
+ * So an old copy is only ever the first paint, and it may not claim everything:
+ *  - A show ON AIR in a copy older than `FIRST_ON_AIR_S` is left out, and when no new list
+ *    comes, one older than `KEPT_ON_AIR_S` leaves too. A schedule and a station are the
+ *    same thing an hour later; "on air" is not.
+ *  - **Past `PAYEE_MAX_S` a row carries no payee, and its PLAY is closed** (`closed`). PLAY
+ *    hands the row to the player for the whole session, so an old `value` would be paid by
+ *    every boost and streamed sat after it. The limit is `/api/feed`'s own (300 + 600 s).
+ *
+ * The page asks again after `RENEW_WAIT_MS`, and once more after as long, that time at
+ * `DIRECT`: an address with a copy of its own. While Podcast Index refuses or podping is
+ * down the route answers `no-store`, so the CDN's copy never gets newer, and the short but
+ * current answer reaches nobody through it.
  */
 const FRESH_S = 30;
 const RENEW_WAIT_MS = 5_000;
-const RENEW_TRIES = 3;
 const FIRST_ON_AIR_S = 60 * 60;
 const KEPT_ON_AIR_S = 5 * 60;
+const PAYEE_MAX_S = 15 * 60;
+const DIRECT = '?direct=1';
 
 /** Read by `<HomePage>`'s back control — see `showOrigin` in lib/store.ts. */
 const LIVE_ORIGIN = { path: '/live', label: 'live' };
@@ -147,34 +155,54 @@ interface LiveShowsResponse {
   podpingFeeds?: number;
 }
 
-/** One answer of the route, and how old the CDN's copy of it was, in seconds. */
-type Answer = LiveShowsResponse & { ageS: number };
+/** A row, and whether its copy is too old to play from (`PAYEE_MAX_S`). */
+type Row = LiveShow & { closed?: true };
+
+/** One answer of the route: when it was made, and whether the CDN may keep it. */
+type Answer = LiveShowsResponse & { madeMs: number; kept: boolean };
 
 async function askLive(query: string): Promise<Answer> {
   const res = await fetch(`/api/live-shows${query}`);
   if (!res.ok) throw new Error(String(res.status));
   const json: LiveShowsResponse = await res.json();
-  return { ...json, ageS: Number(res.headers.get('age')) || 0 };
+  return {
+    ...json,
+    madeMs: Date.now() - (Number(res.headers.get('age')) || 0) * 1000,
+    kept: !/no-store/.test(res.headers.get('cache-control') ?? ''),
+  };
 }
 
-/** The rows of a shared answer that it may still claim at its age. */
-const claims = (shared: Answer, onAirMaxS: number) =>
-  shared.ageS > onAirMaxS ? shared.items.filter((s) => s.liveStatus !== 'live' || s.alwaysOn) : shared.items;
+const olderThan = (a: Answer, seconds: number) => Date.now() - a.madeMs > seconds * 1000;
 
-/** The shared list again, until it is a new one; the last answer when none came in time. */
+/** The rows of a shared answer, less what it may no longer claim at its age. */
+function claims(shared: Answer, onAirMaxS: number): Row[] {
+  const rows = olderThan(shared, onAirMaxS)
+    ? shared.items.filter((s) => s.liveStatus !== 'live' || s.alwaysOn)
+    : shared.items;
+  return olderThan(shared, PAYEE_MAX_S)
+    ? rows.map((s) => ({ ...s, value: null, valueUnread: true, closed: true }))
+    : rows;
+}
+
+/** The shared list again, until it is a new one; the last answer when none came. */
 async function renewed(shared: Answer, wanted: () => boolean): Promise<Answer> {
   let last = shared;
-  for (let i = 0; i < RENEW_TRIES && last.ageS > FRESH_S; i++) {
+  for (const query of ['', DIRECT]) {
+    if (!olderThan(last, FRESH_S)) break;
     await new Promise((r) => setTimeout(r, RENEW_WAIT_MS));
     if (!wanted()) break;
-    last = await askLive('').catch(() => last);
+    last = await askLive(query).catch(() => last);
   }
   return last;
 }
 
 export function LivePage() {
-  const [data, setData] = useState<LiveShowsResponse | null>(null);
+  const [data, setData] = useState<(LiveShowsResponse & { items: Row[] }) | null>(null);
   const [state, setState] = useState<LoadState>('loading');
+  /** An old copy is on screen and the new list is on its way. */
+  const [renewing, setRenewing] = useState(false);
+  /** RETRY was pressed and has no answer yet. */
+  const [retrying, setRetrying] = useState(false);
   /**
    * Upcoming items gathered across polls, keyed by feed and item.
    *
@@ -193,10 +221,13 @@ export function LivePage() {
   const lastLoadRef = useRef(0);
   /** The load that may draw: a newer one, or leaving the page, ends the older one. */
   const runRef = useRef(0);
-  /** Whether rows are up, so that only a page with none paints an old copy. */
-  const drawnRef = useRef(false);
-  /** What the feeds of the visitor's own last said, kept while a new answer is on its way. */
-  const mineRef = useRef<LiveShow[]>([]);
+  /** The newest shared list so far. `null`: nothing is up, so an old copy may be painted. */
+  const sharedRef = useRef<Answer | null>(null);
+  /** The address to ask next: `DIRECT` while the CDN's own copy does not get newer. */
+  const addressRef = useRef('');
+  /** What the visitor's own feeds last said, and which feeds that was, kept while a new
+   *  answer is on its way. */
+  const mineRef = useRef<{ feeds: Set<number>; items: LiveShow[] }>({ feeds: new Set(), items: [] });
   /** The feeds an OLD copy named: the next list replaces their rows, also with nothing. */
   const oldFeedsRef = useRef<number[]>([]);
   /** The tab this load landed on (`landed`, below). */
@@ -353,25 +384,30 @@ export function LivePage() {
     lastLoadRef.current = Date.now();
     const run = ++runRef.current;
     const wanted = () => run === runRef.current;
-    // Nothing on screen: paint what there is, old or new, and what comes after it moves no
-    // tab. Rows on screen: they are newer than an old copy, so the new list is waited for.
-    const first = !drawnRef.current;
+    // Nothing on screen: paint what there is, old or new. Rows on screen: they are newer
+    // than an old copy, so the new list is waited for.
+    const first = !sharedRef.current;
 
     /** Put one state of the page up: the shared list, and what the visitor's own feeds said. */
     const draw = (shared: Answer, asked: number[], onAirMaxS: number) => {
-      const rows = claims(shared, onAirMaxS);
+      const old = olderThan(shared, FRESH_S);
+      const mine = mineRef.current;
+      // An entry of Chad's list (no guid) is left out below: its feed did not say that row, so
+      // it neither replaces the feed's schedule nor pins the feed. A feed's own station that
+      // stands in an entry's place (`ownRank` and a guid) counts.
+      const listed = claims(shared, onAirMaxS);
+      const entries = new Set(listed.filter((s) => s.ownRank !== undefined).map((s) => s.feedId));
+      // A feed of the visitor's own that was just read speaks for itself over an old copy.
+      const rows = old ? listed.filter((s) => entries.has(s.feedId) || !mine.feeds.has(s.feedId)) : listed;
       const inShared = new Set(rows.map((s) => s.feedId));
-      const items = [...rows, ...mineRef.current.filter((s) => !inShared.has(s.feedId))];
+      const items = [...rows, ...mine.items.filter((s) => !inShared.has(s.feedId))];
       // Every feed this answer describes — asked about, or carrying any
       // row — gets its upcoming list REPLACED, including with nothing. An
       // append here added a roster show again on every poll (3, 6, 9 on
       // production, 2026-11-14). See `mergeUpcomingSeen`.
-      // An entry of Chad's list (no guid) is left out: its feed did not say that row, so it
-      // neither replaces the feed's schedule nor pins the feed below. A feed's own station
-      // that stands in an entry's place (`ownRank` and a guid) counts.
       const said = items.filter((s) => s.ownRank === undefined || !!s.guid);
       const replaced = [...asked, ...oldFeedsRef.current];
-      oldFeedsRef.current = shared.ageS > FRESH_S ? shared.items.map((s) => s.feedId) : [];
+      oldFeedsRef.current = old ? shared.items.map((s) => s.feedId) : [];
       setUpcomingSeen((prev) => mergeUpcomingSeen(prev, replaced, said));
       // Re-pin from what this answer said about the feeds it describes.
       const liveNow = new Set(
@@ -385,22 +421,39 @@ export function LivePage() {
       const cards = window.scrollY > 0 ? [...document.querySelectorAll('main article')] : [];
       const card = cards.find((a) => a.getBoundingClientRect().bottom > 0);
       anchorRef.current = card ? { card, top: card.getBoundingClientRect().top } : null;
-      drawnRef.current = true;
-      if (!first) landedRef.current = null;
+      // The tab of the first paint holds, but an old copy has no say in where a reader who
+      // has not moved yet lands: it knows nothing of a show that began since.
+      if (!first || (!old && sharedRef.current !== shared && !window.scrollY)) landedRef.current = null;
+      sharedRef.current = shared;
       setData({ ...shared, items });
     };
 
     try {
-      let shared = await askLive('');
+      let shared = await askLive(addressRef.current);
       if (!wanted()) return;
+      const wasOld = olderThan(shared, FRESH_S);
+      const newList = async () => {
+        if (!wasOld) return;
+        const next = await renewed(shared, wanted);
+        if (!wanted()) return;
+        shared = next;
+        // An answer the CDN may not keep, or none: its copy stays as old as it is.
+        addressRef.current = next.kept && !olderThan(next, FRESH_S) ? '' : DIRECT;
+      };
+      if (!wasOld && shared.kept) addressRef.current = '';
       if (first) draw(shared, [], FIRST_ON_AIR_S);
-      else shared = await renewed(shared, wanted);
-      if (!wanted()) return;
+      else {
+        await newList();
+        if (!wanted()) return;
+        // Never an older list than the one on screen.
+        if (sharedRef.current && sharedRef.current.madeMs > shared.madeMs) shared = sharedRef.current;
+      }
 
-      // The visitor's own feeds, less those the shared list just described: asking for these
-      // again would cost Podcast Index a lookup each.
-      const onAirMaxS = first ? FIRST_ON_AIR_S : KEPT_ON_AIR_S;
-      const described = new Set(claims(shared, onAirMaxS).map((s) => String(s.feedId)));
+      // The visitor's own feeds, less those a new shared list just described: asking for these
+      // again would cost Podcast Index a lookup each. An old list describes nobody.
+      const described = new Set(
+        olderThan(shared, FRESH_S) ? [] : shared.items.map((s) => String(s.feedId)),
+      );
       const all = favPoolRef.current.split(',').filter((id) => id && !described.has(id));
       // A pinned feed that left the pool (un-favorited) is not asked about.
       const inPool = new Set(all);
@@ -415,38 +468,63 @@ export function LivePage() {
         rest.length <= slots
           ? rest
           : [...rest, ...rest].slice(cursorRef.current % rest.length, (cursorRef.current % rest.length) + slots);
-      let asked = [...pinned, ...rotating];
+      const asked = [...pinned, ...rotating];
       let mineFailed = false;
-      if (asked.length) {
+      const ownFeeds = async () => {
+        if (!asked.length) {
+          mineRef.current = { feeds: new Set(), items: [] };
+          return;
+        }
         try {
-          mineRef.current = (await askLive(`?feeds=${asked.join(',')}&only=feeds`)).items;
+          const { items } = await askLive(`?feeds=${asked.join(',')}&only=feeds`);
+          if (!wanted()) return;
+          mineRef.current = { feeds: new Set(asked.map(Number)), items };
           // Advance to the next window for the poll after this one — by the
           // rotating slots actually used, so pinned feeds do not skip anybody.
           cursorRef.current += rotating.length;
         } catch {
           // The rows these feeds gave last time stay, and the page says that it could not ask.
           mineFailed = true;
-          asked = [];
         }
-        if (!wanted()) return;
+      };
+      let onAirMaxS = first ? FIRST_ON_AIR_S : KEPT_ON_AIR_S;
+      const drawMine = () => {
+        if (wanted()) draw(shared, mineFailed ? [] : asked.map(Number), onAirMaxS);
+      };
+      if (first && wasOld) {
+        // Side by side, each drawn when it comes: a slow feed of the visitor's own must not
+        // keep an ended show on screen.
+        setRenewing(true);
+        await Promise.all([
+          ownFeeds().then(drawMine),
+          newList().then(() => {
+            if (!wanted()) return;
+            setRenewing(false);
+            onAirMaxS = KEPT_ON_AIR_S;
+            draw(shared, [], onAirMaxS);
+          }),
+        ]);
       } else {
-        mineRef.current = [];
+        await ownFeeds();
+        drawMine();
       }
-      draw(shared, asked.map(Number), onAirMaxS);
-      if (first && shared.ageS > FRESH_S) {
-        shared = await renewed(shared, wanted);
-        if (!wanted()) return;
-        draw(shared, [], KEPT_ON_AIR_S);
-      }
-      setState(mineFailed || shared.ageS > KEPT_ON_AIR_S ? 'failed' : 'ok');
+      if (!wanted()) return;
+      setState(mineFailed || olderThan(shared, KEPT_ON_AIR_S) ? 'failed' : 'ok');
     } catch {
       if (!wanted()) return;
       // Keep whatever we already painted. A retry that fails must not empty a
       // section — the rows on screen were true when they arrived, and the
       // common failure here is a PI 429 that clears within the minute.
       setState('failed');
+    } finally {
+      if (wanted()) setRenewing(false);
     }
   }, []);
+
+  function retry() {
+    setRetrying(true);
+    void load().finally(() => setRetrying(false));
+  }
 
   // Rows that came in above the card at the top of the screen push it down. Put it back
   // where it stood. Safari has no scroll anchoring of its own, and a browser that has one
@@ -574,8 +652,12 @@ export function LivePage() {
       <main className="max-w-7xl mx-auto px-safe pt-8">
         {/* The tab's word and the yellow dot, as on every other tab. */}
         <h1 className="headline text-2xl sm:text-3xl mb-1">live<span className="text-bolt">.</span></h1>
-        <p className="text-muted text-sm mb-8">
+        <p className="text-muted text-sm mb-2">
           Podcast shows broadcasting right now, and live streams on Nostr.
+        </p>
+        {/* Always there, so the list does not move when the line comes or goes. */}
+        <p role="status" className="text-muted text-xs h-4 mb-2">
+          {renewing ? 'Checking for new shows…' : ''}
         </p>
 
         {/* Degraded, and said out loud. A guard that silently withholds is
@@ -586,8 +668,8 @@ export function LivePage() {
             <span className="text-muted">
               Couldn&apos;t check what&apos;s on air just now — this list may be short or stale.
             </span>
-            <button type="button" onClick={() => void load()} className="btn-ghost text-xs">
-              ↻ RETRY
+            <button type="button" onClick={retry} disabled={retrying} className="btn-ghost text-xs">
+              {retrying ? 'CHECKING…' : '↻ RETRY'}
             </button>
           </div>
         )}
@@ -724,7 +806,7 @@ function ShowGroup({
   /** A sub-heading inside a protocol section. Omitted for the section's own
    *  primary list, which the section heading already names. */
   heading?: string;
-  shows: LiveShow[];
+  shows: Row[];
   state: LoadState;
   /** What to say when the route answered and this group is genuinely empty.
    *  `null` renders nothing — right for Upcoming, where silence is not a claim
@@ -778,7 +860,7 @@ function ShowGroup({
   );
 }
 
-function ShowCard({ show }: { show: LiveShow }) {
+function ShowCard({ show }: { show: Row }) {
   const router = useRouter();
   const play = useApp((s) => s.play);
   const selectPodcast = useApp((s) => s.selectPodcast);
@@ -789,7 +871,7 @@ function ShowCard({ show }: { show: LiveShow }) {
   const episode = liveShowToEpisode(show);
   const podcast = liveShowToPodcast(show);
   const pending = show.liveStatus === 'pending';
-  const playable = !pending && !!show.enclosureUrl;
+  const playable = !pending && !!show.enclosureUrl && !show.closed;
   // A station of Chad's own list has no guid: its stream address is its name.
   const isCurrent = !!current && (show.guid
     ? current.episode.guid === show.guid
@@ -897,7 +979,7 @@ function ShowCard({ show }: { show: LiveShow }) {
             onClick={playAndOpen}
             disabled={!playable}
             className={LIVE_PLAY}
-            title={pending ? 'Not started yet' : undefined}
+            title={pending ? 'Not started yet' : show.closed ? 'Checking this show first' : undefined}
           >
             {isCurrent && isPlaying ? '❚❚ PLAYING' : '▶ PLAY'}
           </button>

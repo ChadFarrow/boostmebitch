@@ -59,7 +59,7 @@ import type { Episode, LiveShow, Podcast } from '@/lib/types';
 // items on it"). One run of this route takes 2 to 5 s, because it waits for the slowest
 // feed host of ~50, and at 30 s nearly every visitor was the one who waited. An old copy
 // is a first paint, never the page's last word: `<LivePage>` reads its `Age`, leaves out
-// what an old copy may not say (a show on air), and asks again until the new one is there.
+// what an old copy may not say (a show on air, and WHO IS PAID), and asks again for the new one.
 // Vercel strips `s-maxage` and `stale-while-revalidate`, so no browser serves itself an old one.
 const LIVE_SHOWS_CACHE = { 'Cache-Control': 'public, max-age=30, s-maxage=30, stale-while-revalidate=86400' };
 
