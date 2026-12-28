@@ -132,7 +132,7 @@ const BY_GUID = {};
 
 // ---- the browser ----------------------------------------------------------
 const media = await fixedMedia();
-const { page } = await launchChrome({ name: 'newmusic', autoplay: true, args: media.args });
+const { page } = await launchChrome({ name: 'newmusic', args: media.args });
 const { send, js, until } = page;
 const t = checker();
 const pageErrors = [];
@@ -907,7 +907,10 @@ console.log('17. an album leads to its artist');
     t.equal('...no horizontal overflow', await overflow(), 0);
 
     // The sound, then the press.
-    await js(`(window.__same = true, document.querySelector('button[aria-label="Play album from the start"]').click())`);
+    // A real press: Chrome plays nothing on a scripted click. Not `autoplay` for the
+    // whole browser: section 4's album then fails on its dead sound and skips a track.
+    const at = await js(`(() => { window.__same = true; const r = document.querySelector('button[aria-label="Play album from the start"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
     t.ok('the album plays', await until(`(() => { const a = document.querySelector('audio'); return !!a && !a.paused && a.currentTime > 0.3; })()`, 15000));
     await js(`window.scrollTo(0, 60)`);
     await wait(200);
