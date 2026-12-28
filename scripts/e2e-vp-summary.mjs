@@ -91,7 +91,7 @@ t.equal('...of the receipt kind', receipts[0].kind, VALUE_PLAYBACK_RECEIPT_KIND)
 
 const summaries = (relay) => [...relay.events.values()].filter((e) => e.kind === VALUE_PLAYBACK_SUMMARY_KIND);
 const countOf = (e) => Number(e?.tags.find((x) => x[0] === 'count')?.[1]);
-const args = { id: ID, idKind: 'podcast:guid', pubkey: pk, relays: [A, B], label: 'e2e' };
+const args = { id: ID, idKind: 'podcast:guid', pubkey: pk, relays: [A, B], label: 'e2e', mayPublish: () => true };
 
 // ---------------------------------------------------------------------------
 console.log('\n1. Every receipt is counted, past both relays\' caps');
@@ -137,6 +137,13 @@ const early = new AbortController();
 early.abort();
 await updateValuePlaybackSummary(args, early.signal);
 t.equal('a cycle aborted before it starts asks the signer nothing', signs - signsBefore, 0);
+
+// "Don't post" pressed while the cycle reads the relays: the choice is asked before the signature.
+let choice = true;
+const reading = updateValuePlaybackSummary({ ...args, mayPublish: () => choice });
+choice = false;
+await reading;
+t.equal('"Don\'t post" pressed during a cycle: the signer is asked nothing, and nothing goes out', [signs - signsBefore, countOf(summaries(relayA)[0])], [0, 250]);
 
 // The same cycle, not aborted, publishes the new receipt: the silence above
 // was the abort, not a broken cycle.

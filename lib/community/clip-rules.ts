@@ -357,6 +357,11 @@ export function clipTimeLabel(totalSec: number): string {
   return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
+/** A clip's times in words, "12:34 to 13:32", as the RSS feed and the note on Nostr say them. */
+export function clipRangeLabel(startSec: number, endSec: number): string {
+  return `${clipTimeLabel(startSec)} to ${clipTimeLabel(endSec)}`;
+}
+
 /**
  * The name a clip shows: its title, else "(Clip) <episode title>". A title is required since
  * 2026-12-16 (`title-empty`); the fallback stays for the rows saved before, which keep "".
@@ -428,7 +433,7 @@ export function clipFeedEntry(c: StoredClip, npubOf: (pubkey: string) => string)
   const s = c.snapshot;
   const makerName = inertText(clip(foldLine(c.ownerName), CLIP_NAME_MAX));
   const from = inertText(s.showTitle ? `From "${s.episodeTitle}", ${s.showTitle}` : `From "${s.episodeTitle}"`);
-  const times = `${clipTimeLabel(c.startSec)} to ${clipTimeLabel(c.endSec)}`;
+  const times = clipRangeLabel(c.startSec, c.endSec);
   const entry: ClipFeedEntry = {
     id: c.id,
     title: inertText(clipDisplayTitle(c)),

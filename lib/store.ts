@@ -1,7 +1,7 @@
 'use client';
 import { create } from 'zustand';
 import type { Episode, Podcast, FavoriteEpisode, FavoritePodcast, HistoryItem, QueueItem, ValueBlock, ValueTimeSplit, AlternateEnclosure } from './types';
-import type { NostrIdentity, PublishReason } from './nostr';
+import type { FavoritesPrivacy, NostrIdentity, PublishReason } from './nostr';
 
 /** Why `favoritesSync` is 'degraded' — see the field for the extra value. */
 export type FavoritesSyncReason = PublishReason | 'private-withheld';
@@ -37,6 +37,8 @@ export interface ClipPlay {
   key: string;
   /** True once `<Player>` paused at `endSec`. */
   ended: boolean;
+  /** With `ended`: it never played, because its start is past the end of the file. */
+  past?: boolean;
 }
 
 /** True when `clip` is playing over `episode` (it holds the resume position and history). */
@@ -107,7 +109,7 @@ interface AppState {
    */
   clip: ClipPlay | null;
   /** Play a clip: the episode at `startSec`, stopping at `endSec`. */
-  playClip: (episode: Episode, podcast: Podcast, c: Omit<ClipPlay, 'key' | 'ended'>) => void;
+  playClip: (episode: Episode, podcast: Podcast, c: Omit<ClipPlay, 'key' | 'ended' | 'past'>) => void;
   setClip: (c: ClipPlay | null) => void;
   /** `play` without starting playback — the item is loaded, paused, at its
    *  saved place. For a surface that opens the now-playing screen on an item
@@ -402,8 +404,8 @@ interface AppState {
   playListForeignShuffle: number | null;
   /**
    * Sign-out and an account switch: remove `bmb:play_list` and keep the
-   * running shuffle off disk. NOT on a failed restore (`abandonRestoredSession`):
-   * that is no new person.
+   * running shuffle off disk. NOT when the app ended a dead session
+   * (`abandonRestoredSession`): that is no new person.
    */
   forgetPlayList: () => void;
 
@@ -702,10 +704,12 @@ interface AppState {
 
   /**
    * May a change that nobody pressed for go into this account's list? What
-   * `mayAddUnasked` said about the last list read or published. False until then.
+   * `mayAddUnasked` said about the last list read or published: the favorites
+   * setting it said yes UNDER, or null for no, and until then. A yes counts only
+   * while the setting is still that one: another device's can arrive after the read.
    */
-  favoritesMayAdd: boolean;
-  setFavoritesMayAdd: (may: boolean) => void;
+  favoritesMayAdd: FavoritesPrivacy | null;
+  setFavoritesMayAdd: (under: FavoritesPrivacy | null) => void;
 
   /**
    * Does the stored kind:10333 carry an encrypted half at all.
@@ -1379,8 +1383,9 @@ export const useApp = create<AppState>((set, get) => ({
   playClip: (episode, podcast, c) => {
     const st = get();
     const clip: ClipPlay = { ...c, key: epKey(episode), ended: false };
-    // The same episode already loaded: seek it, so the element and its buffer stay.
-    if (st.current && epKey(st.current.episode) === clip.key) {
+    // The same episode already loaded: seek it, so the element and its buffer stay. By show AND
+    // guid (`queuePlace`): another feed can use the same item GUID, and is another episode.
+    if (st.current && queuePlace([st.current], episode, podcast) === 0) {
       set({ clip, isPlaying: true, previewKey: null });
       st.requestSeek(c.startSec);
       return;
@@ -2015,8 +2020,8 @@ export const useApp = create<AppState>((set, get) => ({
   favoritesSync: 'idle',
   favoritesSyncReason: null,
   favoritesSyncCount: null,
-  favoritesMayAdd: false,
-  setFavoritesMayAdd: (may) => set({ favoritesMayAdd: may }),
+  favoritesMayAdd: null,
+  setFavoritesMayAdd: (under) => set({ favoritesMayAdd: under }),
   favoritesPrivateHalf: 'unknown',
   setFavoritesPrivateHalf: (h) => set({ favoritesPrivateHalf: h }),
   favoritesPrivateBytes: null,
@@ -2033,7 +2038,7 @@ export const useApp = create<AppState>((set, get) => ({
     }),
   resetFavoritesSync: () => set({
     favoritesSync: 'idle', favoritesSyncReason: null, favoritesSyncCount: null,
-    favoritesMayAdd: false, favoritesPrivateHalf: 'unknown', favoritesPrivateBytes: null,
+    favoritesMayAdd: null, favoritesPrivateHalf: 'unknown', favoritesPrivateBytes: null,
   }),
 
   favPrivacyPrompt: false,

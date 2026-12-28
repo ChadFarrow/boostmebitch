@@ -1,4 +1,5 @@
 'use client';
+import { clipTargetFor } from '@/lib/clips';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   fetchEpisodeNotes,
@@ -11,6 +12,7 @@ import {
   resolvePublishRelays,
   type DiscoveredNote,
   LocalNoteSink,
+  NotesOfShow,
   SpamReplies,
   useSpamReplyIds,
 } from '@/lib/nostr';
@@ -71,6 +73,7 @@ export function EpisodeNostrFeed({
   return (
     <LocalNoteSink.Provider value={addLocal}>
       <SpamReplies.Provider value={spamIds}>
+      <NotesOfShow.Provider value={clipTargetFor(episode, podcast)?.feedGuid ?? null}>
       <FeedSection
         heading={
           <h3 className="font-display text-lg">
@@ -97,6 +100,7 @@ export function EpisodeNostrFeed({
           <NoteCard key={n.id} note={n} repostedIds={repostedIds} />
         )}
       />
+      </NotesOfShow.Provider>
       </SpamReplies.Provider>
     </LocalNoteSink.Provider>
   );

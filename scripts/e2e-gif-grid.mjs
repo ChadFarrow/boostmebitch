@@ -822,7 +822,7 @@ if (BRAND_ID !== 'bmb') {
       return [r.left + r.width / 2, r.top + r.height / 2];
     })()`);
     if (!at) return false;
-    await send('Input.synthesizeTapGesture', { x: at[0], y: at[1], gestureSourceType: 'touch' });
+    await page.finger(at[0], at[1]);
     await wait(300);
     return true;
   };

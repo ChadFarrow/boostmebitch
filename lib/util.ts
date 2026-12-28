@@ -2278,6 +2278,25 @@ export function mergeRssOverPi(pi: Podcast, rss: Podcast): Podcast {
 }
 
 /**
+ * The record to SHOW for one feed URL, or null when no source can name it.
+ *
+ * `pi` is Podcast Index's record for the URL, `rss` the feed's own document, and
+ * `held` PI's record for the same feed under another URL
+ * (`getPodcastByDeclaredGuid`), asked only when `pi` is null.
+ *
+ * **A blank PI record whose feed cannot be read is null, never the blank record.**
+ * PI keeps a record for a feed its owner deleted. Measured 2026-12-27: "Silvie's
+ * Playlist", PI feed 8138322, `title: ""`, its URL a 404. `/playlists` showed it as
+ * a row with no name, and did not count it in "couldn't be loaded".
+ */
+export function recordToShow(pi: Podcast | null, rss: Podcast | null, held: Podcast | null = null): Podcast | null {
+  if (pi && !piRecordIsBlank(pi)) return pi;
+  const known = pi ?? held;
+  if (!rss) return null;
+  return known ? mergeRssOverPi(known, rss) : rss;
+}
+
+/**
  * One feed's live items, with the publisher's own RSS deciding what is true.
  *
  * This is {@link mergeRssOverPi}'s rule pointed at live items instead of feed
@@ -2842,12 +2861,12 @@ export function planKnownLiveReads<T extends { id: number; alwaysOn: boolean; ha
  * updater twice with the same previous state, and that showed as a jump of
  * two in development. Nothing here is changed in place.
  */
-export function mergeUpcomingSeen(
-  prev: Readonly<Record<number, readonly LiveShow[]>>,
+export function mergeUpcomingSeen<T extends LiveShow>(
+  prev: Readonly<Record<number, readonly T[]>>,
   askedIds: readonly number[],
-  items: readonly LiveShow[],
-): Record<number, LiveShow[]> {
-  const next: Record<number, LiveShow[]> = {};
+  items: readonly T[],
+): Record<number, T[]> {
+  const next: Record<number, T[]> = {};
   for (const [id, list] of Object.entries(prev)) next[Number(id)] = [...list];
   for (const id of askedIds) delete next[id];
   for (const s of items) delete next[s.feedId];

@@ -67,6 +67,8 @@ import {
   SIGNER_PAIR_RESULT_WORDS,
   SIGNER_PAIR_VIA_WORDS,
   SIGNER_PING_WORDS,
+  SIGNER_END_VIA_WORDS,
+  SIGNER_END_WAY_WORDS,
   SIGNER_RESULT_WORDS,
   SIGNER_VIA_WORDS,
   SIGNER_HELD_NOTE_MS,
@@ -78,6 +80,8 @@ import {
   signerNotYetLine,
   signerPairLine,
   signerReplyLine,
+  signerEndLine,
+  signerLocalLine,
   signerRestoreLine,
   signerTimeoutLine,
 } from '../lib/nostr/signer-log.ts';
@@ -768,6 +772,8 @@ section('Signer lines in the bug report: closed words only, never what the line 
     'signer.notyet': { m: SIGNER_METHOD_WORDS, n: int, res: ['wait', 'end'] },
     'signer.reply_held': { ms: int, held: int },
     'signer.reply_late': { after: SIGNER_AFTER_WORDS, ms: int, m: SIGNER_METHOD_WORDS },
+    'signer.local': { res: ['ok', 'nokey'] },
+    'signer.end': { via: SIGNER_END_VIA_WORDS, way: SIGNER_END_WAY_WORDS },
   };
   // '' when every field of the line is a closed word or a bounded integer.
   function closedProblem(line) {
@@ -788,6 +794,7 @@ section('Signer lines in the bug report: closed words only, never what the line 
   // code that does not fit is DROPPED with no error. `signer.reply-late` would be.
   for (const code of SIGNER_LOG_CODES) {
     check(`${code} is a code the line format keeps`, fmt({ code, fields: {} }) !== null, true);
+    check(`...and its fields are listed here`, code in SCHEMA, true);
   }
   check('...and a hyphen in a code would have been dropped silently', formatPlaybackLogLine(AT, 'signer.reply-late', {}), null);
 
@@ -803,6 +810,11 @@ section('Signer lines in the bug report: closed words only, never what the line 
     [signerRestoreLine({ rebuilt: true, via: 'wake', kind: 'unreachable', ms: 90_012 }), '12:00:00.000 signer.reconnect via=wake res=unreach ms=90012'],
     [signerRestoreLine({ rebuilt: true, via: 'check', kind: 'refused', ms: 300 }), '12:00:00.000 signer.reconnect via=check res=refused ms=300'],
     [signerRestoreLine({ rebuilt: false, via: 'ladder', kind: 'no-session', ms: 5 }), '12:00:00.000 signer.connect via=ladder res=nosess ms=5'],
+    [signerRestoreLine({ rebuilt: false, via: 'app', kind: 'locked', ms: 79 }), '12:00:00.000 signer.connect via=app res=nokey ms=79'],
+    [signerLocalLine(false), '12:00:00.000 signer.local res=nokey'],
+    [signerLocalLine(true), '12:00:00.000 signer.local res=ok'],
+    [signerEndLine({ via: 'bunker', way: 'nokey' }), '12:00:00.000 signer.end via=bunker way=nokey'],
+    [signerEndLine({ via: 'local', way: 'otherkey' }), '12:00:00.000 signer.end via=local way=otherkey'],
     [signerTimeoutLine('sign_event kind:1', 'dead'), '12:00:00.000 signer.timeout m=sign_event ping=dead'],
     [signerTimeoutLine('nip44_decrypt', 'pong'), '12:00:00.000 signer.timeout m=nip44_decrypt ping=pong'],
     [signerNotYetLine('get_public_key', 1, false), '12:00:00.000 signer.notyet m=get_public_key n=1 res=wait'],
@@ -843,6 +855,8 @@ section('Signer lines in the bug report: closed words only, never what the line 
     signerNotYetLine(h, h, h),
     signerReplyLine({ late: h, after: h, sinceRequestMs: h, sinceErrorMs: h, label: h }),
     signerReplyLine({ late: true, after: h, sinceRequestMs: h, label: h }),
+    signerLocalLine(h),
+    signerEndLine({ via: h, way: h }),
   ];
   let hostileBad = 0;
   let hostileLines = 0;
@@ -876,6 +890,9 @@ section('Signer lines in the bug report: closed words only, never what the line 
     (h) => ({ code: 'signer.connect', fields: { via: 'app', res: h, ms: 1 } }),
     (h) => ({ code: 'signer.reconnect', fields: { via: h, res: 'ok', ms: 1 } }),
     (h) => ({ code: 'signer.reconnect', fields: { via: 'app', res: h, ms: 1 } }),
+    (h) => ({ code: 'signer.local', fields: { res: h } }),
+    (h) => ({ code: 'signer.end', fields: { via: h, way: 'nokey' } }),
+    (h) => ({ code: 'signer.end', fields: { via: 'bunker', way: h } }),
     (h) => ({ code: 'signer.timeout', fields: { m: h, ping: 'dead' } }),
     (h) => ({ code: 'signer.timeout', fields: { m: 'ping', ping: h } }),
     (h) => ({ code: 'signer.notyet', fields: { m: h, n: 1, res: 'wait' } }),

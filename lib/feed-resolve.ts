@@ -1,6 +1,6 @@
 import { getFeedFromRss, getPodcastByDeclaredGuid, getPodcastByFeedUrl } from '@/lib/pi';
 import { piCouldNotAskStatus } from '@/lib/pi-error';
-import { mergeRssOverPi, piRecordIsBlank, mapLimit, probeThenBatch, isPlaylistMedium, PI_FANOUT, FEED_FANOUT } from '@/lib/util';
+import { recordToShow, piRecordIsBlank, mapLimit, probeThenBatch, isPlaylistMedium, PI_FANOUT, FEED_FANOUT } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 
 /**
@@ -91,7 +91,8 @@ export async function resolveFeedUrls(urls: readonly string[]): Promise<Resolved
   // PI still WINS wherever it answered usefully: a real feed id, richer
   // metadata, no outbound fetch. `mergeRssOverPi` keeps its id and guid and
   // takes the rest from the feed. `null` from the fallback too is a genuine
-  // drop: that URL is not a feed.
+  // drop, also when PI holds a blank record: that URL is not a feed any more
+  // (`recordToShow`).
   const needsRss = fromPi
     .map((f, i) => (f === null || piRecordIsBlank(f) ? urls[i] : null))
     .filter((u): u is string => u !== null);
@@ -122,14 +123,8 @@ export async function resolveFeedUrls(urls: readonly string[]): Promise<Resolved
     await probeThenBatch(missed, getPodcastByDeclaredGuid, (url) => url, heldElsewhere);
   }
 
-  const feeds = fromPi.map((f, i) => {
-    const rss = rescued.get(urls[i]);
-    if (f && !piRecordIsBlank(f)) return f;
-    if (f && rss) return mergeRssOverPi(f, rss);
-    const held = heldElsewhere[urls[i]];
-    if (held && rss) return mergeRssOverPi(held, rss);
-    return f ?? rss ?? null;
-  });
+  const feeds = fromPi.map((f, i) =>
+    recordToShow(f, rescued.get(urls[i]) ?? null, heldElsewhere[urls[i]] ?? null));
   return { feeds, couldNotAskPi };
 }
 
