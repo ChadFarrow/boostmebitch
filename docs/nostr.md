@@ -219,8 +219,8 @@ Four things break under a private half, and none of them is optional:
   protect. The union is the honest question because both halves are fed from one
   local list: an unhydrated store empties them together, while a switch moves
   entries across and the total never drops. Pinned both ways in `check:favsync`.
-- **Amber.** `nip44_encrypt` reaches it through the `nostrsigner:` URI, which it
-  URL-decodes whole and only then splits on `?` — and item guids are routinely
+- **Amber.** `nip44_encrypt` reaches it through the `nostrsigner:` URI, which Amber up
+  to 6.6.9 URL-decodes whole and only then splits on `?` — and item guids are routinely
   permalink URLs, which is exactly why `parseItemGuid` is not UUID-gated. One
   favorited track with a query string in its guid would make every private
   publish on Android fail forever, with a message that reads as *"Amber isn't
