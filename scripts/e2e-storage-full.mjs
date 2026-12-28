@@ -303,11 +303,22 @@ const ORIGIN = new URL(APP).origin;
  *
  * Only after a write that was LET THROUGH (`afterWrite`): every other case
  * follows a refusal, which makes Chrome read the figure again. And not
- * everywhere — the same wait before section 3's quota made its RETRY after a
- * delete refused on PR 3's code too (measured), so the cases keep the timing
- * they were written with.
+ * everywhere: the same wait before section 3's quota made its RETRY after a
+ * delete refused (measured 2026-12-06, with 3 MB files; likely the double count
+ * below), so the cases keep the timing they were written with.
  */
 const SPACE_FIGURE_MS = 31_000;
+/**
+ * The sizes that make a refusal certain, and a save too. Chrome counts the space at the write, when
+ * the new file is on the disk already: it counts that file TWICE, unless something asked for the
+ * usage since the last change (then it has a figure from before the file). Measured 2026-12-27, 3 MB
+ * with 5 MB of room: 12 of 12 refused with nobody asking, 12 of 12 stored with a page that asks. So
+ * one that fits must fit twice, and one that does not must not fit once. Before, both were 3 MB, and
+ * a run was green or red by who had asked.
+ */
+const ROOM = 5_000_000;
+const FITS = 2_000_000;
+const TOO_MUCH = 4_000_000;
 /** A quota `bytes` above what the origin uses now (the header says why). */
 const roomAbove = async (bytes, { afterWrite = false } = {}) => {
   // Not while the last case's deleted data is still counted (`idbDrained`).
@@ -384,14 +395,14 @@ await open(['A', 'B']);
 // ---------------------------------------------------------------------------
 section('2. LATE: the limit has room, the store refuses — the run stops at that row, and asks for nothing more');
 // ---------------------------------------------------------------------------
-// 5 MB above what the origin uses; each file is 3 MB: A fits, B does not.
+// A fits in the room, B does not.
 Object.assign(plan, {
-  A: { size: 3_000_000, bps: FAST }, B: { size: 3_000_000, bps: FAST }, C: { size: 3_000_000, bps: FAST },
+  A: { size: FITS, bps: FAST }, B: { size: TOO_MUCH, bps: FAST }, C: { size: FITS, bps: FAST },
 });
 await open(['A', 'B', 'C']);
 {
   // Section 1's refused press wrote its `partials` row, and Chrome let it through.
-  const q = await roomAbove(5_000_000, { afterWrite: true });
+  const q = await roomAbove(ROOM, { afterWrite: true });
   t.ok('Chrome takes a quota 5 MB above what the site uses', !q.error, q.error);
   const est = await js(`navigator.storage.estimate().then((e) => e.quota)`);
   // The real limit: not the 5 MB, and not section 1's stub either.
@@ -401,7 +412,7 @@ await open(['A', 'B', 'C']);
   t.ok('the run ends', !!end, end);
   t.ok('it says NO SPACE, and that the DEVICE may be full', /^No space: this device refused to save it\. This site uses .* of the .* this browser allows it, so the device itself may be full\. Free some space, then retry\./.test(end ?? ''), end);
   t.equal('...with the way to the downloads', await js(`document.querySelector('[data-batch="done"] [data-no-space-link]')?.getAttribute('href') ?? null`), '/downloads');
-  t.equal('A is on the device; B is not (nothing partial)', await stored(), ['A:3000000']);
+  t.equal('A is on the device; B is not (nothing partial)', await stored(), [`A:${FITS}`]);
   t.equal('...and no part of B is left behind', await leftovers(), []);
   t.equal('A and B were each requested once, and C NEVER: the run stopped', ['A', 'B', 'C'].map(asksFor), [1, 1, 0]);
   const b = await rowSays('B');
@@ -416,21 +427,21 @@ await open(['A', 'B', 'C']);
 section('3. Downloads waiting behind a refused one are refused UNSTARTED; after a delete, RETRY works');
 // ---------------------------------------------------------------------------
 Object.assign(plan, {
-  A: { size: 3_000_000, bps: FAST }, B: { size: 3_000_000, bps: FAST },
-  C: { size: 3_000_000, bps: FAST }, D: { size: 3_000_000, bps: FAST },
+  A: { size: FITS, bps: FAST }, B: { size: TOO_MUCH, bps: FAST },
+  C: { size: FITS, bps: FAST }, D: { size: FITS, bps: FAST },
 });
 await open(['A', 'B', 'C', 'D']);
 {
-  await roomAbove(5_000_000);
-  await pressRowDownload('A');
+  await roomAbove(ROOM);
+  t.ok('A can be pressed', await pressRowDownload('A'));
   await until(`!!${rowOf('A')}?.querySelector('button[aria-label^="Remove the download"]')`, 20000);
-  t.equal('A is stored by its own button', await stored(), ['A:3000000']);
+  t.equal('A is stored by its own button', await stored(), [`A:${FITS}`]);
   log.length = 0;
   // One at a time: B runs, C and D wait in the manager's queue.
   for (const L of ['B', 'C', 'D']) await pressRowDownload(L);
   await until(`(() => ['B', 'C', 'D'].every((L) => !!document.querySelector('#fav-new-list')?.querySelector('[aria-label^="Download of Episode ' + L + ' failed"]')))()`, 30000);
   const says = { B: await rowSays('B'), C: await rowSays('C'), D: await rowSays('D') };
-  t.ok('B, which ran, says no space', /^No space: this device refused to save it\./.test(says.B?.text ?? '') && says.B?.link === '/downloads', says.B);
+  t.ok('B, which ran, says no space', /^No space: this device refused to save it\./.test(says.B?.text ?? '') && says.B?.link === '/downloads', JSON.stringify(says.B));
   t.equal('C and D, which waited, are refused without spending anything', { C: says.C, D: says.D }, {
     C: { text: 'Not started: no space for downloads. Remove a download, then retry. Downloads', link: '/downloads' },
     D: { text: 'Not started: no space for downloads. Remove a download, then retry. Downloads', link: '/downloads' },
@@ -467,7 +478,7 @@ await open(['A', 'B', 'C', 'D']);
   const retried = await js(`(() => { const b = ${rowOf('C')}?.querySelector('[data-download-retry]'); if (!b) return false; b.click(); return true; })()`);
   t.ok('C still shows RETRY after the trip', retried);
   await until(`!!${rowOf('C')}?.querySelector('button[aria-label^="Remove the download"]')`, 20000);
-  t.equal('RETRY stores C now that there is room', await stored(), ['C:3000000']);
+  t.equal('RETRY stores C now that there is room', await stored(), [`C:${FITS}`]);
   t.equal('...with one request', asksFor('C'), 1);
 }
 
@@ -523,20 +534,20 @@ await openAlbum(['X', 'Y']);
 }
 await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: albumStub.result?.identifier });
 
-// LATE: three 3 MB tracks under a 5 MB quota. X fits; the store refuses Y;
+// LATE: three tracks in the same room. X fits; the store refuses Y;
 // Z, waiting behind it, is refused unstarted.
 Object.assign(plan, {
-  X: { size: 3_000_000, bps: FAST }, Y: { size: 3_000_000, bps: FAST }, Z: { size: 3_000_000, bps: FAST },
+  X: { size: FITS, bps: FAST }, Y: { size: TOO_MUCH, bps: FAST }, Z: { size: FITS, bps: FAST },
 });
 await openAlbum(['X', 'Y', 'Z']);
 {
-  await roomAbove(5_000_000);
+  await roomAbove(ROOM);
   await pressAlbum();
   const failed = await until(albumAlert('/could not download/'), 30000);
   t.ok('the album says 2 tracks could not download, with the no-space sentence, the way out and the stop red',
     /^2 tracks could not download: No space: this device refused to save it\. .* Downloads$/.test(failed?.text ?? '')
-      && failed?.link === '/downloads' && failed?.stop === true, failed);
-  t.equal('X is on the device; Y is not (nothing partial)', await stored(), ['X:3000000']);
+      && failed?.link === '/downloads' && failed?.stop === true, JSON.stringify(failed));
+  t.equal('X is on the device; Y is not (nothing partial)', await stored(), [`X:${FITS}`]);
   t.equal('...and no part of Y is left behind', await leftovers(), []);
   t.equal('X and Y were each requested once, and Z NEVER', ['X', 'Y', 'Z'].map(asksFor), [1, 1, 0]);
   t.equal('no overflow at 390', await overflow(), 0);
@@ -552,7 +563,7 @@ section('5. IN THE MIDDLE: the store refuses a part — the download stops THERE
 // the space decision arrives at the first part that does not fit — not after
 // the whole file came in (it did before: the Cache path's one `put`). M is 40
 // MB at 2 MB/s (20 s); the quota leaves 20 MB of room, so the refusal lands
-// at the third or fourth part, with the host still sending.
+// at the second or the third part (`FITS` says why not always at one), with the host still sending.
 Object.assign(plan, { M: { size: 40_000_000, bps: FAST } });
 await open(['M']);
 {
@@ -566,13 +577,12 @@ await open(['M']);
   t.ok('the row says NO SPACE, with the way to the downloads', /^No space: this device refused to save it\./.test(said?.text ?? '') && said?.link === '/downloads', said);
   t.equal('M was requested once', asksFor('M'), 1);
   // At 2 MB/s, a refusal only at the END (the Cache path's) would have read all
-  // 40 MB. The figure `roomAbove` reads lags, so which part is refused varies
-  // (the third or the fourth, measured); that the host still had seconds of
-  // file to send does not.
+  // 40 MB. Which part is refused varies (`FITS`); that the host still had
+  // seconds of file to send does not.
   t.ok('the download stopped in the middle: the host still had over 2 MB to send', !!m && m.sent <= 38_000_000, m && m.sent);
   t.ok('...and the connection is closed, not left reading', !!m && m.end !== null, m);
   t.equal('M is not on the device', await stored(), []);
-  t.equal('...and the two parts written before the refusal are deleted', await leftovers(), []);
+  t.equal('...and the parts written before the refusal are deleted', await leftovers(), []);
   t.equal('no overflow at 390', await overflow(), 0);
   await shot('new-row-mid-file-no-space', rowOf('M'));
   await send('Storage.overrideQuotaForOrigin', { origin: ORIGIN }).catch(() => {});

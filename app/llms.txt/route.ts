@@ -44,7 +44,7 @@ const list = (relays: readonly string[]) => relays.map((r) => `\`${r}\``).join('
 
 /** Only where the app writes the kind (`NEXT_PUBLIC_CLIP_EVENTS`: alpha). The spec is a draft,
  *  so this names its pull request, which stays when the branch goes. */
-const CLIP_EVENTS_LINE = `- A maker can also send their own clip to Nostr: one addressable event, kind:35333, signed by their own key, with the two \`i\` tags of a boost note, and \`start\` and \`end\` in seconds. It is not a note and not a boost. Ask a relay for \`{"kinds":[35333],"#k":["podcast:item:guid"]}\`. [The clip spec, a draft](https://github.com/ChadFarrow/PC20-Nostr/pull/64).
+const CLIP_EVENTS_LINE = `- A maker can also send their own clip to Nostr, as two events signed by their own key. The saved clip: one addressable event, kind:35333, with the two \`i\` tags of a boost note, and \`start\` and \`end\` in seconds. The clip note: one kind:1 under the episode, with the same \`i\` tags, one \`["clip", "<start>", "<duration>"]\` tag in seconds, and a \`q\` tag with the address of the saved clip. Neither is a boost. Ask a relay for \`{"kinds":[35333],"#k":["podcast:item:guid"]}\`. [The clip spec, a draft](https://github.com/ChadFarrow/PC20-Nostr/pull/64).
 `;
 
 function llmsTxt(brand: Brand = BRAND, feedsOn: boolean = COMMUNITY_FEEDS_ON, clipsOn: boolean = CLIPS_ON, clipEventsOn: boolean = CLIP_EVENTS_ON): string {
@@ -107,7 +107,7 @@ Each show link works for any feed that Podcast Index holds. Replace each \`<…>
 - A show by Podcast Index feed id: \`${o}/?feed=<feed id>\`
 - An episode or track: add \`&episode=<item guid>\` to a show link.
 - A moment in an episode: add \`&t=<seconds>\` to an episode link. The app can cue the episode and wait for the person to press play.
-- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`
+- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`. \`${o}/?album=<podcast:guid of that feed>\` goes on to the same page.
 - A playlist maker's publisher feed: \`${o}/?publisher=<https feed URL>\`
 - Boosts sent to a Nostr account: \`${o}/npub/<npub>\`
 - A host's current live stream: \`${o}/live/<npub>\`

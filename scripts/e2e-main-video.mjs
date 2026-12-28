@@ -29,12 +29,12 @@
 //
 // NO MONEY: the wallet is a WebLN stand-in that records each keysend and pays nothing.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, STREAM_PENDING, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
+import { madeOnce } from './made-once.mjs';
 import { readVideoSounds } from '../lib/mp4-sound.ts';
 import { readBytesUpTo } from '../lib/capped-body.ts';
 
@@ -54,33 +54,33 @@ const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebK
 const ANDROID = 'Mozilla/5.0 (Linux; Android 16; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36';
 
 // --- the media: made here, never a real feed's file ----------------------------------------
-const dir = mkdtempSync(join(tmpdir(), 'bmb-mainvideo-'));
-const ff = (...a) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...a]);
-const X264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart'];
-const video = (name, size, sec) => ff('-f', 'lavfi', '-i', `testsrc=size=${size}:rate=10:duration=${sec}`, '-f', 'lavfi', '-i', `sine=frequency=440:duration=${sec}`, ...X264, join(dir, name));
 const SHORT_SEC = 6;
-video('long.mp4', '320x180', 240);
-video('short.mp4', '320x180', SHORT_SEC);
-video('square.mp4', '240x240', 60);
-ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=60', '-c:a', 'aac', '-b:a', '48k', join(dir, 'sound.mp4'));
-ff('-f', 'lavfi', '-i', `sine=frequency=330:duration=${SHORT_SEC}`, '-b:a', '48k', join(dir, 'short.mp3'));
-ff('-f', 'lavfi', '-i', 'sine=frequency=330:duration=240', '-b:a', '48k', join(dir, 'long.mp3'));
-ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=240', '-af', "volume='if(lt(t,20),0,0.2)':eval=frame", ...X264, join(dir, 'silent.mp4'));
 const MP3_SEC = 230;
-ff('-f', 'lavfi', '-i', `sine=frequency=330:duration=${MP3_SEC}`, '-b:a', '48k', join(dir, 'full.mp3'));
-// 2 Mbit/s: noise does not pack.
-ff('-f', 'lavfi', '-i', "testsrc=size=320x180:rate=10:duration=120,noise=alls=40:allf=t", '-f', 'lavfi', '-i', 'sine=frequency=440:duration=120', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '2M', '-minrate', '2M', '-maxrate', '2M', '-bufsize', '1M',
-  '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart', join(dir, 'heavy.mp4'));
-ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=40', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=40', ...X264.filter((x) => !/movflags|faststart/.test(x)),
-  '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_flags', 'single_file', '-hls_segment_filename', join(dir, 'extra.m4s'), join(dir, 'extra.m3u8'));
-// MP3 sound in an MP4, as Homegrown Hits 164 has it: the index at the front, and at the end.
-const MP3_IN = ['-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=240', ...X264.slice(0, 8), '-c:a', 'libmp3lame', '-b:a', '48k', '-shortest'];
-ff(...MP3_IN, '-movflags', '+faststart', join(dir, 'mp3front.mp4'));
-ff(...MP3_IN, join(dir, 'mp3end.mp4'));
-ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', ...X264.slice(0, 8), '-movflags', '+faststart', join(dir, 'nosound.mp4'));
-const FILES = Object.fromEntries(['mp3front.mp4', 'mp3end.mp4', 'nosound.mp4', 'extra.m3u8', 'extra.m4s', 'heavy.mp4', 'long.mp4', 'short.mp4', 'square.mp4', 'sound.mp4', 'short.mp3', 'long.mp3', 'silent.mp4', 'full.mp3'].map((n) => [n, readFileSync(join(dir, n))]));
+// The parts of one `npm run e2e` share them (scripts/made-once.mjs): 23 s of ffmpeg on the laptop.
+const FILES = await madeOnce('mainvideo', (dir) => {
+  const ff = (...a) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', ...a]);
+  const X264 = ['-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart'];
+  const video = (name, size, sec) => ff('-f', 'lavfi', '-i', `testsrc=size=${size}:rate=10:duration=${sec}`, '-f', 'lavfi', '-i', `sine=frequency=440:duration=${sec}`, ...X264, join(dir, name));
+  video('long.mp4', '320x180', 240);
+  video('short.mp4', '320x180', SHORT_SEC);
+  video('square.mp4', '240x240', 60);
+  ff('-f', 'lavfi', '-i', 'sine=frequency=440:duration=60', '-c:a', 'aac', '-b:a', '48k', join(dir, 'sound.mp4'));
+  ff('-f', 'lavfi', '-i', `sine=frequency=330:duration=${SHORT_SEC}`, '-b:a', '48k', join(dir, 'short.mp3'));
+  ff('-f', 'lavfi', '-i', 'sine=frequency=330:duration=240', '-b:a', '48k', join(dir, 'long.mp3'));
+  ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=240', '-af', "volume='if(lt(t,20),0,0.2)':eval=frame", ...X264, join(dir, 'silent.mp4'));
+  ff('-f', 'lavfi', '-i', `sine=frequency=330:duration=${MP3_SEC}`, '-b:a', '48k', join(dir, 'full.mp3'));
+  // 2 Mbit/s: noise does not pack.
+  ff('-f', 'lavfi', '-i', "testsrc=size=320x180:rate=10:duration=120,noise=alls=40:allf=t", '-f', 'lavfi', '-i', 'sine=frequency=440:duration=120', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '2M', '-minrate', '2M', '-maxrate', '2M', '-bufsize', '1M',
+    '-pix_fmt', 'yuv420p', '-g', '20', '-c:a', 'aac', '-b:a', '48k', '-shortest', '-movflags', '+faststart', join(dir, 'heavy.mp4'));
+  ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=40', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=40', ...X264.filter((x) => !/movflags|faststart/.test(x)),
+    '-f', 'hls', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4', '-hls_flags', 'single_file', '-hls_segment_filename', join(dir, 'extra.m4s'), join(dir, 'extra.m3u8'));
+  // MP3 sound in an MP4, as Homegrown Hits 164 has it: the index at the front, and at the end.
+  const MP3_IN = ['-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=240', ...X264.slice(0, 8), '-c:a', 'libmp3lame', '-b:a', '48k', '-shortest'];
+  ff(...MP3_IN, '-movflags', '+faststart', join(dir, 'mp3front.mp4'));
+  ff(...MP3_IN, join(dir, 'mp3end.mp4'));
+  ff('-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10:duration=240', ...X264.slice(0, 8), '-movflags', '+faststart', join(dir, 'nosound.mp4'));
+});
 FILES['broken.mp4'] = Buffer.from('this is not a video '.repeat(4000));
-rmSync(dir, { recursive: true, force: true });
 const COVER = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#0a7"/><circle cx="5" cy="5" r="3" fill="#fc0"/></svg>');
 
 let up = true;

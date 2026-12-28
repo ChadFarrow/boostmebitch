@@ -18,8 +18,8 @@
 //      row's ⋯ menu reads the album's record once; the heart then saves the
 //      album's `music`. An album Podcast Index does not hold, and a parent that
 //      is a publisher feed, save NO medium. Never the playlist's `musicl`.
-//   2. Time-split track (real network, The OnlyBoosts Social Hour Ep. 003): the
-//      track heart saves the remote feed's own medium from /api/value-splits.
+//   2. Time-split track (an invented episode with ten songs, through the app's own
+//      routes: scripts/fixed-feeds.mjs): the track heart saves the remote feed's own medium from /api/value-splits.
 //      Must still work: the episode heart on its own show saves the show's
 //      medium, as before.
 //   3. On the wire: a list another device left with two songs and NO medium,
@@ -28,12 +28,12 @@
 //      the new song, under `['medium', 'music']`.
 //
 // Sections 1 and 2 are signed out: no key, so no relay write can happen.
-// Section 1 answers every /api request here; section 2 reads Podcast Index
-// through the app's own API, read-only. Section 3 signs in with a throwaway key
+// Section 1 answers every /api request here; section 2 asks the app's own API. Section 3 signs in with a throwaway key
 // that lives in this process, publishes to a relay on 127.0.0.1 only, and
 // Chrome resolves no host but this one.
 
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MUSIC_SHOW, itemOf } from './fixed-feeds.mjs';
 import { createRelay } from './local-relay.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 
@@ -186,30 +186,32 @@ for (const vp of [
 }
 await send('Fetch.disable');
 
-// ---- 2. a time-split track, real network --------------------------------------
-section('2. A heart on a time-split track (real episode)');
+// ---- 2. a time-split track, through the app's own routes ----------------------
+section('2. A heart on a time-split track');
 stub = false;
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
-const SHOW_GUID = 'de0bcde8-964b-4d71-9280-85d0ca2682c8'; // The OnlyBoosts Social Hour
-const EP_GUID = '42ef86a1-cc21-4e71-9cc9-ed4a6bb77c23';    // Ep. 003, 10 windows
+const SHOW_GUID = MUSIC_SHOW.guid;
+const HOUR = itemOf(MUSIC_SHOW, 'Music Hour 3');
+const EP_GUID = HOUR.guid;
 await freshPage(`/?podcast=${SHOW_GUID}&episode=${encodeURIComponent(EP_GUID)}`);
 const trackHeart = `[...document.querySelectorAll('button[aria-label^="Favorite track "]')]`;
-// The tracks are on their own tab ("Tracks (N)" or "Chapters (N)").
-const contentsTab = `[...document.querySelectorAll('[role="tab"]')].find((b) => /^(tracks|chapters) \\(/i.test(b.innerText.trim()))`;
-if (await until(`!!(${contentsTab})`, 90000)) await js(`(${contentsTab}).click(), 1`);
-const hasTracks = await until(`${trackHeart}.length > 0`, 90000);
+// The tracks are on their own tab ("Tracks N" or "Chapters N", `episodeContentsLabel`).
+const contentsTab = `[...document.querySelectorAll('[role="tab"]')].find((b) => /^(tracks|chapters) \\d/i.test(b.innerText.trim()))`;
+t.ok('the episode has a tab for its tracks', await until(`!!(${contentsTab})`, 20000) && await js(`(${contentsTab}).click(), true`));
+const hasTracks = await until(`${trackHeart}.length > 0`, 20000);
 t.ok('the episode lists its tracks with hearts', hasTracks);
 // The same read the page made, asked again here (the route's CDN cache makes it
 // the same answer): the episode's id from its feed, then its splits.
 let splits = [];
 try {
-  const feed = await (await fetch(`${APP}/api/feed?id=8125803`)).json();
+  const feed = await (await fetch(`${APP}/api/feed?id=${MUSIC_SHOW.id}`)).json();
   const ep = feed.episodes.find((e) => e.guid === EP_GUID);
-  splits = (await (await fetch(`${APP}/api/value-splits?feedId=8125803&episodeId=${ep.id}`)).json()).splits ?? [];
+  splits = (await (await fetch(`${APP}/api/value-splits?feedId=${MUSIC_SHOW.id}&episodeId=${ep.id}`)).json()).splits ?? [];
 } catch { /* stays empty: the checks below fail and say so */ }
 const title = await js(`(${trackHeart})[0]?.getAttribute('aria-label').replace(/^Favorite track /, '') ?? null`);
 const split = splits.find((s) => s.title === title);
-t.ok('the value-splits answer names that track\'s remote feed medium', !!split?.feedMedium, JSON.stringify(split ?? null).slice(0, 300));
+t.equal('all ten songs are read', splits.length, HOUR.windows.length);
+t.equal('the value-splits answer names that track\'s remote feed medium', split?.feedMedium ?? null, 'music');
 t.equal('the host wrote no remoteItem.medium on it (the case this fixes)', split?.remoteItem?.medium ?? null, null);
 await js(`(${trackHeart})[0].click()`);
 await until(`Object.keys(JSON.parse(localStorage.getItem('bmb:favepisodes:guest') || '{}')).length > 0`, 5000);
@@ -218,11 +220,15 @@ t.equal('the track saves its remote feed\'s own medium', trackRow?.medium ?? nul
 
 // Must still work: the episode heart on its own show.
 const epHeart = `[...document.querySelectorAll('button[aria-label="Favorite episode"]')].find((b) => b.offsetParent !== null)`;
+// It is in the page's own ⋯ menu.
+const more = `[...document.querySelectorAll('button[aria-label="More actions"]')].find((b) => b.offsetParent !== null)`;
+t.ok('the episode has its ⋯ menu', await until(`!!(${more})`, 10000) && await js(`(${more}).click(), true`));
 const epPressed = await until(`!!(${epHeart})`, 10000) && await js(`(${epHeart}).click(), true`);
 await until(`!!JSON.parse(localStorage.getItem('bmb:favepisodes:guest') || '{}')[${JSON.stringify(EP_GUID)}]`, 5000);
 const showMedium = await js(`fetch('/api/by-guid?guid=${SHOW_GUID}').then((r) => r.json()).then((j) => j.podcast?.medium ?? null)`);
 t.ok('the episode heart is there', epPressed);
 t.equal('must still work: the episode saves its own show\'s medium', (await saved())[EP_GUID]?.medium ?? null, showMedium);
+t.equal('...which is a podcast', showMedium, 'podcast');
 
 section('2b. The page');
 t.equal('no uncaught exception', exceptions, []);

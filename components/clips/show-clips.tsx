@@ -4,7 +4,8 @@ import { ScissorsIcon } from '@/components/icons';
 import type { StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
 import { useClipMakers } from './clip-maker';
-import { ClipRow, resolveClipEpisode } from './clip-row';
+import { ClipRow } from './clip-row';
+import { resolveClipEpisode } from './use-clip-play';
 
 /** Rows shown before SHOW MORE: the section sits above Podroll and the boosts, so it stays short. */
 const FIRST_ROWS = 5;
