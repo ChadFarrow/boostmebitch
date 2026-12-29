@@ -10,8 +10,8 @@ import { buildClipsFeedXml, CLIPS_FEED_MAX_BYTES } from '../lib/community/feed-d
 import { decodeXmlText, findBlocks, readAttr } from '../lib/feed-xml.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
-import { clipVideoFile, clipVideoOf, episodeVideo, withClipVideo } from '../lib/util.ts';
-import { LOOKS, drawLook, makePercent, videoDataUse } from '../lib/clip-video/looks.ts';
+import { clipCoverUrls, clipVideoFile, clipVideoOf, episodeVideo, withClipVideo } from '../lib/util.ts';
+import { LOOKS, clipFileMb, drawLook, makePercent, videoDataUse } from '../lib/clip-video/looks.ts';
 import { PLAIN, contrast, insideEdges, paletteOf } from '../lib/clip-video/colors.ts';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { generateSecretKey } from 'nostr-tools/pure';
@@ -331,8 +331,26 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
     const dark = a[1] + ((first - a[0]) / (b[0] - a[0])) * (b[1] - a[1]);
     if (contrast([245, 241, 232], [255, 255, 255].map((v) => v * (1 - dark) + 8 * dark)) < 4.5) wrong.push(`${where}: the title cannot be read on white`);
   }
+  // 30 pictures a second: whole pixels, and the same step from each to the next (5.33 px made ragged bars).
+  const places = [150, 151, 152, 153].map((i) => draw('sound', 'Hi', 640, 640, i / 30).filter((c) => c.do === 'round'));
+  const uneven = places.flat().filter((c) => [c.x, c.y, c.w, c.h].some((v) => !Number.isInteger(v)));
+  check(`...each bar on whole pixels of the file (${uneven.length})`, !uneven.length, JSON.stringify(uneven[0]));
+  check('...and 8 of them further in each picture', places.slice(1).every((now, i) => places[i].some((c) => c.x - now[5].x === 8 && c.h === now[5].h)));
   check(`a sound clip: the cover over the width, the words over the waveform, readable on white (${wrong.length})`, !wrong.length);
   for (const b of wrong.slice(0, 5)) console.error('      ' + b);
+}
+
+// The size of a clip's video, and the copy of the cover that is drawn into it.
+{
+  check('two minutes: 12 MB with the picture, 10 MB with the cover and the sound (13 at most)', clipFileMb(120, true) === 12 && clipFileMb(120, false) === 10, `${clipFileMb(120, true)} ${clipFileMb(120, false)}`);
+  const [e, s] = ['https://a.example/e.jpg', 'https://a.example/s.jpg'];
+  const asked = (snapshot, large) => clipCoverUrls(snapshot, large).map((u) => (u.startsWith('/api/art') ? `${/w=(\d+)/.exec(u)[1]} ${/([es])\.jpg/.exec(u)[1]}` : u));
+  const same = (name, got, want) => check(name, JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+  same('a sound look: the cover of 1024, then the one of 640, then the show and the originals', asked({ episodeArt: e, showArt: s }, true), ['1024 e', '640 e', '1024 s', e, s]);
+  same('...with the show\'s cover only', asked({ showArt: s }, true), ['1024 s', '640 s', s]);
+  same('...an address that has no copy is asked once', asked({ showArt: 'data:image/png,x' }, true), ['data:image/png,x']);
+  same('...no cover at all: nothing is asked', asked({}, true), []);
+  same('a look with the picture: 640, as the page shows it', asked({ episodeArt: e, showArt: s }, false), ['640 e', '640 s', e, s]);
 }
 
 // The "Clipped by" credit: the key's own profile wins over the typed name, a typed name alone

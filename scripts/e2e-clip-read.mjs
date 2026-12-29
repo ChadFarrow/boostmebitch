@@ -27,7 +27,7 @@
 // video library reads without it, and the page is told that there is one.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { createReadStream, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,7 +73,7 @@ const file = createServer((q, r) => {
   if (q.url === '/silent.png') return; // the line stands open and nothing comes
   if (q.url === '/slow.png') { setTimeout(() => { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); }, 3500); return; }
   if (q.url === '/other.png') { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(OTHER); return; }
-  if (q.url === '/cover.png') { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); return; }
+  if (/^\/(cover|large)\.png$/.test(q.url)) { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); return; }
   if (q.method === 'OPTIONS') { asks.push(['preflight', '']); r.writeHead(204, { ...cors(), 'access-control-allow-headers': '*' }); r.end(); return; }
   const m = mode.whole ? null : /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? '');
   if (q.method === 'GET') {
@@ -109,25 +109,35 @@ const ID = 'e2eread001';
 const SILENT = 'e2eread002';
 const NONE = 'e2eread003';
 const SLOW = 'e2eread004';
-const IDS = [ID, SILENT, NONE, SLOW];
+/** Its copy of 1024 says nothing, and the one of 640 comes (the page's `fetch`, below). Its show has letters
+ *  that stand in a file of the font that the page loads only when it needs them. */
+const LARGE = 'e2eread005';
+const IDS = [ID, SILENT, NONE, SLOW, LARGE];
 const it = itemOf(SAVE_SHOW, 'On Camera');
 const db = new pg.Client({ connectionString: DB_URL });
 await db.connect();
 await db.query('delete from community_clips where id = any($1)', [IDS]);
 const art = (name) => `http://127.0.0.1:${file.address().port}/${name}.png`;
-for (const [id, episodeArt, showArt] of [[ID, undefined, art('cover')], [SILENT, art('silent'), art('cover')], [NONE, art('silent'), art('silent')], [SLOW, art('slow'), art('other')]]) await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,3600,$6,$7,'Far into it',$8)`,
-  [id, randomBytes(32).toString('hex'), SAVE_SHOW.guid, it.guid, it.enclosure, START, START + LENGTH, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt, ...(episodeArt && { episodeArt }), video: { file: 'main', url: it.enclosure, type: 'video/mp4' } }]);
+for (const [id, episodeArt, showArt] of [[ID, undefined, art('cover')], [SILENT, art('silent'), art('cover')], [NONE, art('silent'), art('silent')], [SLOW, art('slow'), art('other')], [LARGE, undefined, art('large')]]) await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,3600,$6,$7,'Far into it',$8)`,
+  [id, randomBytes(32).toString('hex'), SAVE_SHOW.guid, it.guid, it.enclosure, START, START + LENGTH, { episodeTitle: it.title, showTitle: id === LARGE ? 'Łódź przędzę' : SAVE_SHOW.title, showArt, ...(episodeArt && { episodeArt }), video: { file: 'main', url: it.enclosure, type: 'video/mp4' } }]);
 
 const { browser, page } = await launchWebKit();
 const thrown = [];
 // Two that are not the app's: a page that is left ends its own reads ahead, and the fence sends every relay socket to the closed port 9.
 page.on('pageerror', (e) => { if (!/_rsc=.* due to access control checks|WebSocket port 9 blocked/.test(String(e))) thrown.push(String(e).slice(0, 200)); });
-await page.addInitScript(({ from, to }) => {
+await page.addInitScript(({ from, to, cover }) => {
   localStorage.setItem('bmb:whats_new', 'x');
   if (typeof AudioDecoder === 'undefined') window.AudioDecoder = class { static isConfigSupported(config) { return Promise.resolve({ supported: false, config }); } };
+  // How wide each word is when it is drawn into the picture. In WebKit `fonts.check` says yes to a file that
+  // is not there, and `ctx.font` reads back without the weight: the text that was set is kept.
+  window.__drawn = [];
+  const { get, set } = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'font');
+  Object.defineProperty(CanvasRenderingContext2D.prototype, 'font', { configurable: true, get, set(v) { this.asked = v; set.call(this, v); } });
+  const draw = CanvasRenderingContext2D.prototype.fillText;
+  CanvasRenderingContext2D.prototype.fillText = function (words, ...at) { window.__drawn.push([words, this.asked, this.measureText(words).width]); return draw.call(this, words, ...at); };
   const f = window.fetch;
-  window.fetch = (u, init) => f.call(window, String(u?.url ?? u).split('?')[0].replace(/^https:/, 'http:') === from ? to : u, init);
-}, { from: it.enclosure.replace(/^https:/, 'http:'), to: DOOR });
+  window.fetch = (u, init) => /api\/art.*large\.png/.test(u) ? (/w=1024/.test(u) ? new Promise(() => {}) : f.call(window, /w=640/.test(u) ? cover : u, init)) : f.call(window, String(u?.url ?? u).split('?')[0].replace(/^https:/, 'http:') === from ? to : u, init);
+}, { from: it.enclosure.replace(/^https:/, 'http:'), to: DOOR, cover: art('cover') });
 
 /** Not Playwright's own `waitForFunction`: it needs `eval`, which the app's rules for scripts refuse. */
 const until = async (fn, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await page.evaluate(fn).catch(() => false)) return true; await wait(100); } return false; };
@@ -157,6 +167,14 @@ async function make(how, look = 'square', id = ID) {
   return all;
 }
 const seconds = () => page.evaluate(async () => { const v = document.querySelector('[data-save-result] video'); for (let i = 0; i < 50 && !(v.duration > 0); i += 1) await new Promise((r) => { setTimeout(r, 100); }); return [Math.round(v.duration), v.videoWidth]; });
+
+/** The numbers of the key pictures in the made file. */
+const keys = async () => {
+  const b64 = await page.evaluate(async () => { const b = new Uint8Array(await (await fetch(document.querySelector('[data-save-result] video').src)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); });
+  const made = join(dir, 'made.mp4');
+  writeFileSync(made, Buffer.from(b64, 'base64'));
+  return execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=flags', '-of', 'csv=p=0', made]).toString().trim().split('\n').flatMap((f, i) => (f.includes('K') ? [i] : []));
+};
 
 /** The middle of the cover's place in the square look, in the made video. */
 const coverIsIn = () => page.evaluate(async () => {
@@ -211,6 +229,9 @@ try {
   console.log('\n6. The sound alone');
   out = await make({}, 'sound');
   t.ok('the video is made', out.made, out.message);
+  if (out.made) t.equal('...as large as the drawing, with the cover up to its edges', [await seconds(), await coverIsIn()], [[LENGTH, 1080], true]);
+  // A second one can start a fault of WebKit: a cover of blocks at three times the bytes (`coverAsk`, make.ts).
+  if (out.made) t.equal('...and one key picture, the first', await keys(), [0]);
   t.ok('...and little is sent', out.sent < ENOUGH, mb(out.sent));
 
   console.log('\n7. The cover');
@@ -222,6 +243,16 @@ try {
   await shot('webkit-cover');
   out = await make({}, 'square', SLOW);
   t.ok('...and slow but good: it is taken, not the one after it', out.made && await coverIsIn(), out.report);
+  out = await make({}, 'sound', LARGE);
+  t.ok('a sound look, and its large copy says nothing: the copy of 640 is in it', out.made && await coverIsIn() && !/No cover/.test(out.report), out.report);
+  const wrong = await page.evaluate(async () => {
+    const x = document.createElement('canvas').getContext('2d');
+    const bad = [];
+    for (const [words, font, wide] of window.__drawn) { await document.fonts.load(font, words); x.font = font; if (Math.abs(x.measureText(words).width - wide) > 0.1) bad.push([words, wide, x.measureText(words).width]); }
+    return [window.__drawn.some(([words]) => words.includes('Łódź')), bad];
+  });
+  t.equal('...and every letter of its names is drawn in the font of the app', wrong, [true, []]);
+  await shot('webkit-large-cover');
   out = await make({}, 'square', NONE);
   t.ok('no address gives it: the video is made', out.made && !(await coverIsIn()), out.message);
   t.ok('...and the panel says what each did', /No cover: 1 HTTP 502, 2 no answer\.$/.test(out.report), out.report);
