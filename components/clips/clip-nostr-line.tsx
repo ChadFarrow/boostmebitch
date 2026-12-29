@@ -79,7 +79,7 @@ function standing({ clip, note }: ClipStanding): string {
  * box was off or never seen, and a first press needs no read: no relay can have the clip yet.
  * `hidden`: "Hide name" is on, so there is no send; a copy that is still out gets its removal.
  */
-export function ClipNostrLine({ id, title, state, clip, hidden = false, justSaved = false, nostr, disabled = false }: {
+export function ClipNostrLine({ id, title, state, clip, hidden = false, justSaved = false, making = false, nostr, disabled = false }: {
   id: string;
   title: string;
   state: ClipStanding;
@@ -87,11 +87,13 @@ export function ClipNostrLine({ id, title, state, clip, hidden = false, justSave
   clip?: Pick<StoredClip, 'startSec' | 'endSec' | 'snapshot'>;
   hidden?: boolean;
   justSaved?: boolean;
+  /** SAVE VIDEO beside it makes a video now: a phone makes one at a time, and a post then takes that one. */
+  making?: boolean;
   nostr: ClipNostr;
   disabled?: boolean;
 }) {
   const busy = nostr.busy?.id === id ? nostr.busy.op : null;
-  const box = useStepFocus(busy ?? 'idle'); // the pressed button, STOP too, goes away
+  const box = useStepFocus(busy === 'send' && !nostr.step ? 'signer' : busy ?? 'idle'); // the pressed button, STOP too, goes away
   const result = nostr.results[id];
   const saved = state.clip === 'saved' || state.clip === 'changed';
   const there = saved || state.note === 'there';
@@ -106,7 +108,7 @@ export function ClipNostrLine({ id, title, state, clip, hidden = false, justSave
   /** Nothing of it can be out: it was saved a moment ago, and no press got further than its video. */
   const fresh = justSaved && (!result || !!result.offerLink);
   const button = (label: string, press: () => void, data: string) => (
-    <button type="button" className="btn-mini min-h-11 sm:min-h-6 text-bone disabled:opacity-40" disabled={off} onClick={press}
+    <button type="button" className="btn-mini min-h-11 sm:min-h-6 text-bone disabled:opacity-40" disabled={off || making} onClick={press}
       aria-label={`${label[0]}${label.slice(1).toLowerCase().replace('nostr', 'Nostr')}: ${title}`} {...{ [data]: '' }}>
       {label}
     </button>
@@ -125,7 +127,7 @@ export function ClipNostrLine({ id, title, state, clip, hidden = false, justSave
           {hidden ? 'REMOVE FROM NOSTR' : 'Remove'}
         </button>
       )}
-      {justSaved && clip && !busy && !hidden && state.note !== 'there' && <p className="basis-full" data-clip-post-hint>{clipPostHint(clip.endSec - clip.startSec, !!clip.snapshot.video)}</p>}
+      {justSaved && clip && !busy && !hidden && state.note !== 'there' && <p className="basis-full" data-clip-post-hint>{making ? 'SAVE VIDEO makes a video now. This works after it.' : clipPostHint(clip.endSec - clip.startSec, !!clip.snapshot.video)}</p>}
       {result && !busy && <ClipNostrResultLines result={result} />}
     </div>
   );

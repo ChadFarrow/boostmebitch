@@ -66,7 +66,7 @@ export function MyClipsPage() {
     if (!(await confirm({
       title: 'Delete this clip?',
       body: nostr.isOut(c.id) && onNostr
-        ? `Its link stops working for everyone, and it is removed from Nostr${nostr.read?.notes.get(c.id)?.length ? ', with its post under the episode' : ''}. Copies that others made there can stay. This cannot be undone.`
+        ? `Its link stops working for everyone, and it is removed from Nostr${nostr.read?.notes.get(c.id)?.length ? ', with its post under the episode' : ''}. Copies, and a video on an upload server, can stay. This cannot be undone.`
         : 'Its link stops working for everyone. This cannot be undone.',
       confirmLabel: 'Delete clip',
       danger: true,

@@ -645,6 +645,16 @@ t.equal('...and signs and sends no clip event', [clipKinds().length, stored(S1).
 t.ok('...the saved view offers SEND TO NOSTR', await page.js(`!!document.querySelector('[data-clip-saved] [data-clip-nostr-send]')`));
 t.ok('...and says there that a press posts it in public', await page.js(`/Uploads a ~\\d+ MB video to a public server, in your name/.test(document.querySelector('[data-clip-saved]')?.innerText ?? '')`));
 await shotBoth('sheet-saved-not-sent');
+const SEND = `document.querySelector('[data-clip-saved] [data-clip-nostr-send]')`;
+host = 'hang';
+await press(`document.querySelector('[data-clip-saved] [data-clip-save-video]')`);
+await waitFor(`document.querySelector('[data-clip-saved] [data-save-make]')`, 5000);
+await press(`document.querySelector('[data-clip-saved] [data-save-make]')`);
+t.ok('...while SAVE VIDEO makes a video, SEND TO NOSTR waits and says so', await waitFor(`${SEND}?.disabled && /SAVE VIDEO makes a video now/.test(document.querySelector('[data-clip-post-hint]')?.innerText)`, 5000));
+await shotBoth('sheet-saved-send-waits');
+await press(`[...document.querySelectorAll('[data-clip-saved] [data-save-video] button')].find((b) => b.innerText.trim() === 'STOP')`);
+t.ok('...and works again after STOP', await waitFor(`${SEND} && !${SEND}.disabled`, 5000));
+host = 'open';
 
 await openSheet();
 t.equal('the next sheet is still off', await page.js(`${box}.checked`), false);
@@ -790,6 +800,7 @@ t.equal('the sheet shows it off', await page.js(`${box}.checked`), false);
 await page.js(`${box}.click(), 1`);
 t.ok('checked in the sheet', await waitFor(`${box}.checked === true`));
 await openPosting();
+await shotBoth('settings-clips');
 t.equal('...the menu switch shows it on', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'true');
 t.ok('...and says what it sends', await page.js(`/posts the clip under the episode, with your Nostr name/.test(${SWITCH}.innerText)`));
 t.ok('...with the scissors icon, never the ✂ text glyph', await page.js(`!!${SWITCH}.querySelector('svg') && !${SWITCH}.innerText.includes('✂')`));

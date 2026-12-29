@@ -79,6 +79,7 @@ export async function makeClipFile(clip: StoredClip, url: string, look: LookId, 
     onProgress: (p) => { if (!signal.aborted) onProgress(p); },
   });
   last = { key: fileKey(clip, look), file };
+  onServer.delete(last.key); // a post now sends this one
   return file;
 }
 
@@ -100,8 +101,9 @@ export class NoFileNowError extends Error {
 /** `start`: the site and the relays are read, before it is known what is to be done. */
 export interface FileStep { at: 'start' | 'make' | 'prepare' | 'sign-upload' | 'upload'; part: number }
 
-/** Files that are on a server already, so that a second press after a refused note sends nothing again. */
-const onServer = new Map<string, ClipFile>();
+/** Files that are on a server already, so that a second press after a refused note sends nothing again. By
+ *  `fileKey`, with the account whose server has it. */
+const onServer = new Map<string, { pubkey: string; file: ClipFile }>();
 
 /**
  * The file for a clip's note, or why the note is a link only. IT THROWS where nothing may go out:
@@ -123,9 +125,9 @@ Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
   if (tooLongForVideo(seconds)) return { linkOnly: 'long' };
   const { video } = clip.snapshot;
   const look = made?.look ?? looksOf(!!video)[0].id;
-  const key = JSON.stringify([identity.pubkey, clip.id, look, clip.startSec, clip.endSec, clipFileWords(clip)]);
+  const key = fileKey(clip, look);
   const known = onServer.get(key);
-  if (known) return { file: known };
+  if (known?.pubkey === identity.pubkey) return { file: known.file };
   let at = 'make' as FileStep['at'];
   const step = (s: FileStep) => { at = s.at; onStep(s); };
   try {
@@ -143,7 +145,7 @@ Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
     const { uploadVideo } = await orStop(import('./post'), signal);
     const up = await uploadVideo(file.blob, identity, () => step({ at: 'sign-upload', part: 0 }), (part) => step({ at: 'upload', part }), signal);
     const out: ClipFile = { url: up.url, sha256: up.sha256, size: file.blob.size, width: file.width, height: file.height, seconds };
-    onServer.set(key, out);
+    onServer.set(key, { pubkey: identity.pubkey, file: out });
     if (signal.aborted) throw stopped(true);
     return { file: out };
   } catch (e) {

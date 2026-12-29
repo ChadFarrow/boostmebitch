@@ -168,7 +168,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, postMak
           <div role="radiogroup" aria-label="Look" className="grid grid-cols-2 gap-2">
             {looks.map((l) => (
               <label key={l.id} className={`relative card p-2 sm:p-3 min-h-11 cursor-pointer flex gap-2 sm:gap-3 items-center sm:items-start ${look === l.id ? 'border-bolt' : ''}`}>
-                <input type="radio" name="look" value={l.id} checked={look === l.id} onChange={() => setLook(l.id)} className="shrink-0 sm:mt-1" />
+                <input type="radio" name="look" value={l.id} checked={look === l.id} onChange={() => setLook(l.id)} className="shrink-0 sm:mt-1 accent-bolt" />
                 <span className="min-w-0">
                   <span className="block text-sm sm:text-base font-bold">{l.name}</span>
                   <span className="block sr-only sm:not-sr-only text-xs text-muted">{l.note}</span>

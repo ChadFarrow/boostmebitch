@@ -346,7 +346,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       const r = await m.removeClipEvent(id, identity!, signWait);
       if (r.state === 'removed') {
         if (same()) patch(id, { clip: { event: null, at: r.at }, notes: [] });
-        return { ok: true, line: `Removed from Nostr. Copies that others made can stay.${r.sure ? '' : ' A relay did not answer: check again later.'}`, refused: r.refused };
+        return { ok: true, line: `Removed from Nostr. Copies, and a video on an upload server, can stay.${r.sure ? '' : ' A relay did not answer: check again later.'}`, refused: r.refused };
       }
       // Found nothing, and a relay did not answer. After a delete, a whole read from before that
       // did not have it either is answer enough: most clips were never sent.

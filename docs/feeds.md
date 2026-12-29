@@ -810,7 +810,7 @@ The form is PC20-Nostr `pc20-clips.md`, **a draft** (PC20-Nostr #64): a format c
   - **The video is SQUARE** (Chad, 2026-12-29, of one in Nostur on an iPhone: "Square is much nicer and shows the whole thing on mobile"): the picture with the names under it, or for a sound clip the cover with the waveform (`looksOf(...)[0]`, `lib/clip-video/looks.ts`). On the clip page the person picks the look and may change the words.
   - **A clip whose note is a link with no video gets no second note** when a video is posted later: the line says so, and that Remove on My clips makes room for it. A video note of the form before #1120 has no link and no tag that names the clip, so it counts for nothing here.
 - **Only the signed-in account signs.** No function takes a signer, so a guest key and the site key can never sign a clip.
-- **A "hide my name" clip is never sent, and the SITE is asked at the press, not this tab's list**: `sendClip` reads `GET /api/clips/<id>` as a stranger does, and no owner key there (`publicClip`) means hidden, also when that was done in another tab. It asks again after EACH signature; hidden or deleted while the signer had the note, the saved clip that is out is removed again.
+- **A "hide my name" clip is never sent from the sheet or My clips (its clip page does not know the maker, so a post there is a visitor's, see below), and the SITE is asked at the press, not this tab's list**: `sendClip` reads `GET /api/clips/<id>` as a stranger does, and no owner key there (`publicClip`) means hidden, also when that was done in another tab. It asks again after EACH signature; hidden or deleted while the signer had the note, the saved clip that is out is removed again.
 
 **The note.**
 

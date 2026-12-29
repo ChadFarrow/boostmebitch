@@ -399,7 +399,7 @@ export function ClipSheet({
             {CLIP_EVENTS_ON && identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName && (
               // Its own box: the line is `basis-full`, which in this column is the height of the whole window.
               <div>
-                <ClipNostrLine id={saved.id} title={saved.clip.title} clip={saved.clip} justSaved
+                <ClipNostrLine id={saved.id} title={saved.clip.title} clip={saved.clip} justSaved making={video === 'making'}
                   state={{ clip: nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none', note: nostr.read?.notes.get(saved.id)?.length ? 'there' : 'none' }} nostr={nostr} />
               </div>
             )}

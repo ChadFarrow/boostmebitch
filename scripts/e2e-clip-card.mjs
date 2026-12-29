@@ -155,6 +155,7 @@ if (OFF) {
   t.equal('...a title with a link is no title, and the link stays in the text', [await title(LINK_TITLE), /evil\.example\/win/.test(await textOf(LINK_TITLE)), await js(`!!${card(LINK_TITLE)}.querySelector('a')`)], ['Clip', true, false]);
   t.equal('...marks that turn text go from a title', await title(BIDI), 'Turned title');
   await shot(OURS[0], 'clip-note-card');
+  await shot(OURS[1], 'clip-note-video');
   await shot(HOPP, 'clip-note-hopp');
 
   for (const width of [390, 320]) {

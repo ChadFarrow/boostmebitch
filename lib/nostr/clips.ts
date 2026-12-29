@@ -332,6 +332,8 @@ export async function removeClipEvent(id: string, identity: NostrIdentity, wait?
       at = nextCreatedAt(at, own.at);
     }
   }
+  // The next note of this clip is a new event: a relay may refuse the id that the kind 5 names.
+  for (const key of signedAt.keys()) if (key.includes(id)) signedAt.delete(key);
   const del = await send(buildClipDelete(identity.pubkey, own?.event ? id : null, at, clientTag(), notes), relays, identity, wait?.());
   // With no note, the tombstone's answer is the one that counts: a relay that took it no longer
   // serves the clip, whatever it does with a kind 5. A note has only the kind 5.
