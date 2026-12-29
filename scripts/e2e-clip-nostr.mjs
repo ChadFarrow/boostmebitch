@@ -48,6 +48,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } f
 import { getToken } from 'nostr-tools/nip98';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { goSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:3147');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start the server (see the top of this file).`);
@@ -216,10 +217,7 @@ if (OFF) {
   t.ok('off: no Nostr line, note or control', await page.js(`!document.querySelector('[data-clip-nostr], [data-clip-nostr-note], [data-clip-nostr-send]')`));
   t.ok('off: no relay is asked for the kind', await page.js(`!window.__sent.some(([, d]) => d.includes('${KIND}'))`));
   t.equal('off: no clip event signed', clipKinds(), []);
-  const trigger = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
-  await page.js(`${trigger}?.click(), 1`);
-  await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000);
-  await page.js(`document.querySelector('[data-menu-row="posting"]')?.click(), 1`);
+  await goSettings(page.js, 'nostr');
   t.ok('off: "Nostr settings" has no Clips switch', await waitFor(`document.querySelector('[data-menu-screen=posting]')`, 5000) && await page.js(`!document.querySelector('[data-nostr-send="clipposts"]')`));
   await call(A, 'DELETE', `/api/clips/${c}`);
   good.kill(); picky.kill();
@@ -531,15 +529,12 @@ const SWITCH = `document.querySelector('[data-menu-screen=posting] [data-nostr-s
 const openPosting = async () => {
   await page.send('Page.navigate', { url: `${APP}/` }); // the home page has the header; /privacy has none
   const trigger = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
-  if (!(await waitFor(trigger, 20000))) return false;
-  await page.js(`${trigger}.click(), 1`);
-  if (!(await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000))) return false;
-  await page.js(`document.querySelector('[data-menu-row="posting"]').click(), 1`);
+  if (!(await waitFor(trigger, 20000)) || !(await goSettings(page.js, 'nostr'))) return false;
   return waitFor(SWITCH, 5000);
 };
 // A yes from when the box sent saved data that no follower saw.
 await page.js(`(() => { localStorage.removeItem(${KEY}); for (const k of ${OLD_KEYS}) localStorage.setItem(k, '1'); return 1; })()`);
-t.ok('the menu has a Clips switch', await openPosting());
+t.ok('Settings › Nostr has a Clips switch', await openPosting());
 t.equal('...off: an old yes was not a yes to a post', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'false');
 t.ok('...and it says what on would do', await page.js(`/posts the clip on Nostr, under the episode/.test(${SWITCH}.innerText)`));
 t.ok('the sheet has it off too', await openSheet() && await page.js(`${box}.checked === false`));
@@ -557,7 +552,7 @@ t.equal('the sheet shows it off', await page.js(`${box}.checked`), false);
 await page.js(`${box}.click(), 1`);
 t.ok('checked in the sheet', await waitFor(`${box}.checked === true`));
 await openPosting();
-t.equal('...the menu switch shows it on', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'true');
+t.equal('...the switch of the settings shows it on', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'true');
 t.ok('...and says what it sends', await page.js(`/posts the clip under the episode, with your Nostr name/.test(${SWITCH}.innerText)`));
 t.ok('...with the scissors icon, never the ✂ text glyph', await page.js(`!!${SWITCH}.querySelector('svg') && !${SWITCH}.innerText.includes('✂')`));
 await shotBoth('posting-clips-on');

@@ -14,7 +14,7 @@ import { otherDialogOpen } from '../whats-new';
 
 /**
  * The settings of this site on every device (alpha only, lib/nostr/site-settings-run.ts): the
- * lines at the top of "Nostr settings", and the window of the first meeting. docs/nostr.md,
+ * lines under "My settings" on Settings › Nostr, and the window of the first meeting. docs/nostr.md,
  * "The settings of a site".
  */
 
@@ -23,8 +23,6 @@ export const useSiteState = () => useSyncExternalStore(subscribeSite, siteState,
 
 /** A setting that stays here, on a site where others do not. */
 export const DEVICE_ONLY = SETTINGS_SITE ? 'this device only' : null;
-/** Beside a switch of something that is on Nostr: the thing goes to other devices, on or off does not. */
-export const SWITCH_ONLY = SETTINGS_SITE ? 'this switch: this device only' : null;
 export function DeviceOnly() {
   return DEVICE_ONLY && <span data-device-only className="text-[11px] normal-case tracking-normal text-muted whitespace-nowrap">{DEVICE_ONLY}</span>;
 }
@@ -59,12 +57,11 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
       : untested ? 'Changes wait for this button. The first press tests your signer: one that answers by itself needs no button after that.'
         : 'Your signer asks you each time, so your changes, and the ones of your other devices, wait for this button.';
   return (
-    <div data-site-settings={!on ? 'off' : site.question ? 'asks' : signer} className="card p-3 mb-3">
-      <p className="text-sm">These are the settings of {SITE_NAME}.</p>
-      <p className="text-[11px] text-muted mt-1">
+    <div data-site-settings={!on ? 'off' : site.question ? 'asks' : signer} className="py-3 pl-8 border-b border-bone/15">
+      <p className="text-[11px] text-muted">
         {on
-          ? `They are the same on every device where you use ${SITE_NAME} with “App settings” on. The other versions of the app keep their own. “This device only” marks what does not sync.`
-          : '“App settings” is off on this device, so nothing syncs. What you change here waits until you turn it on again.'}
+          ? `The same on your devices that use ${SITE_NAME}. Other versions of the app keep their own.`
+          : 'What you change here waits until you turn “My settings” on again.'}
       </p>
       {on && (
         <>
@@ -83,7 +80,7 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
             // Not `disabled`: that would take the focus away in the middle.
             aria-disabled={site.busy}
             onClick={() => { if (site.busy) return; if (site.question) askAgain(); else void syncNow(identity); }}
-            className="btn-ghost text-xs mt-2 min-h-11 px-4 aria-disabled:opacity-60"
+            className="btn-ghost mt-2 min-h-11 px-4 aria-disabled:opacity-60"
           >
             {site.question ? 'CHOOSE' : site.busy ? 'SYNCING…' : 'SYNC NOW'}
           </button>
@@ -120,9 +117,9 @@ export function AmountSyncs({ ownAmount }: { ownAmount: boolean }) {
   return syncs && (
     <div className="mt-2" data-stream-syncs>
       <p className="text-[11px] text-muted">
-        {question ? 'Another device has other settings. This device keeps what you see here until you choose on “Nostr settings”.'
+        {question ? 'Another device has other settings. This device keeps what you see here until you choose in Settings, Nostr.'
           : ownAmount ? 'The amount of one show stays on this device. The name on streamed payments syncs.'
-            : 'The amount and the name sync, on or off does not: what you set on another device counts here too. If an item is open here, it starts when you load the app again. “Anonymous” starts at once.'}
+            : 'The amount and the name are the same on your other devices. A new amount from there starts when you load the app again; “Anonymous” starts at once.'}
       </p>
       <WaitsHere npub={storage.npub.get() ?? ''} ownAmount={ownAmount} />
     </div>

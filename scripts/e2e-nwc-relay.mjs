@@ -303,7 +303,7 @@ section('7. Disconnect and paste again: the old workaround still works');
   await until(`() => !document.querySelector('[role="dialog"]')`, 5000);
   await js(`document.querySelector('button[aria-label="Manage Lightning wallet"]')?.click()`);
   await until(`() => !!document.querySelector('[role="dialog"]')`, 5000);
-  // Disconnect is on the Wallet settings screen, one row of the first screen.
+  // Disconnect is on the Backup and disconnect screen, one row of the first screen.
   await until(`() => !!document.querySelector('[role="dialog"] [data-wallet-row="settings"]')`, 8000);
   await js(`document.querySelector('[role="dialog"] [data-wallet-row="settings"]')?.click()`);
   await until(`() => [...document.querySelectorAll('[role="dialog"] button')].some((b) => /disconnect/i.test(b.innerText) && b.getClientRects().length > 0)`, 8000);

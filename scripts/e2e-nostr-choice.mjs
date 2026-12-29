@@ -22,6 +22,7 @@ import { createServer } from 'node:http';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { MINI_BAR, PICK_WEBLN, SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { createRelay } from './local-relay.mjs';
+import { goSettings } from './settings-nav.mjs';
 import { localAppUrl } from './local-target.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:4060');
@@ -381,10 +382,8 @@ section(6, 'What a "Don\'t post" boost kept here: "Nostr settings" says so, and 
   await L.open({ ...L.SIGNED_IN, ...CHOICE.off });
   t.equal('the boost sends nothing', (await L.boost({ from: 'New Name' })).went, []);
   const mark = L.out.length;
-  await L.tap(`document.querySelector('button[aria-label^="Account"], header button[aria-haspopup="menu"]')`);
-  await L.until(`!!document.querySelector('[data-menu-row="posting"]')`, 5000);
-  await L.tap(`document.querySelector('[data-menu-row="posting"]')`);
-  const [WHERE, TEXT, NONE] = ALPHA ? ['[data-site-status]', '2 changes wait.', 'No change waits.'] : ['[data-nostr-sync="settings"]', 'A change made here is not on Nostr yet', 'On: your last wallet'];
+  t.ok('Settings › Nostr opens', await goSettings(L.js, 'nostr'));
+  const [WHERE, TEXT, NONE] = ALPHA ? ['[data-site-status]', '2 changes wait.', 'No change waits.'] : ['[data-nostr-sync="settings"]', 'A change made here is not on Nostr yet', 'Your last wallet and your favorites choice'];
   const text = `(document.querySelector('${WHERE}')?.innerText ?? '')`;
   t.ok('the screen says that something waits', await L.until(`${text}.includes(${JSON.stringify(TEXT)})`, 10000), await L.js(text));
   await wait(QUIET_MS);

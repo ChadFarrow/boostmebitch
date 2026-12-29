@@ -45,7 +45,7 @@ import { readHoldSnapshot, holdSnapshotFresh, MAX_SAVED_ROWS, type IrcHoldSnapsh
 
 // Rail-pref changes need to reach live UI (account-menu summary, balance
 // chip, open wallet modal) no matter who wrote them — recordLastRail after
-// a boost, the Nostr settings restore in loadProfile, or the wallet modal's
+// a boost, the settings restore from Nostr in loadProfile, or the wallet modal's
 // switch picker. Notifying from the setter is the one choke point that
 // covers every writer.
 const railPrefObservable = createObservable();
@@ -63,8 +63,12 @@ export const subscribeRailPref = railPrefObservable.subscribe;
 const favPrivacyObservable = createObservable();
 export const subscribeFavPrivacy = favPrivacyObservable.subscribe;
 
+/** Where a boost note goes changed. The settings list says it beside the control that sets it. */
+const boostShareObservable = createObservable();
+export const subscribeBoostShare = boostShareObservable.subscribe;
+
 // Streaming-rate changes reach three live surfaces that don't share a parent:
-// the wallet modal's global control, the per-show chip in the episode list, and
+// the global control on the settings page, the per-show chip in the episode list, and
 // the streaming engine itself (which reads the rate every tick but must react
 // immediately when a user turns streaming off mid-listen). Same one-choke-point
 // reasoning as railPrefObservable — notify from the setter, not the callers.
@@ -108,9 +112,8 @@ export type PlaylistDraftSlot = 'default' | `new-${string}` | (string & {});
 /** The prefix of an extra unpublished draft's slot id; a server id is a UUID, so it never starts so. */
 export const NEW_DRAFT_PREFIX = 'new-';
 
-// A default boost amount changed. It is shown in two places that can be open
-// AT ONCE — the wallet modal's Default amounts section opens on top of a boost
-// modal, whose SET AS DEFAULT control shows the same key — so a write from
+// A default boost amount changed. It is shown in two places: Settings ›
+// Wallet and payments, and the SET AS DEFAULT control of each pay window — so a write from
 // either one has to reach the other. Notified from the setter, as above.
 const amountDefaultObservable = createObservable();
 export const subscribeAmountDefaults = amountDefaultObservable.subscribe;
@@ -119,13 +122,13 @@ export const subscribeAmountDefaults = amountDefaultObservable.subscribe;
 const playlistDraftChanged = createObservable();
 
 // "Also send to Nostr" changed (`storage.nostrSend`). Its box in a form and its switch on
-// "Nostr settings" can be on screen at once (the account menu opens over the form), so a
+// Settings › Nostr show one value, so a
 // write from either one has to reach the other.
 const nostrSendObservable = createObservable();
 export const subscribeNostrSend = nostrSendObservable.subscribe;
 
 // A sync switch (`storage.nostrSync`) or "Open my private lists by themselves"
-// (`storage.listUnlock`) changed. Both have more than one reader on screen in the account menu.
+// (`storage.listUnlock`) changed. Both have more than one reader on screen.
 const nostrSettingsObservable = createObservable();
 export const subscribeNostrSettings = nostrSettingsObservable.subscribe;
 
@@ -218,7 +221,7 @@ const KEYS = {
   nwcBackupPrefix: 'bmb:nwc_backup',  // per-npub `<eventId>@<created_at>` (or legacy '1') when the user opted in to backing up their NWC connection string to Nostr (kind:30078, boostmebitch:wallet:nwc)
   followsPrefix: 'bmb:follows',       // per-npub last-known-good kind:3 follow set ({ at, hexes }) — a nuke-guard signal, see lib/nostr/follows.ts
   writeRelaysPrefix: 'bmb:wrelays',   // + ':<npub>' — that account's NIP-65 (kind:10002) WRITE relays, cached so the next load can read the shared lists from the same relays it publishes them to. NOT evictable: losing it re-opens the read-narrower-than-write window, see lib/nostr/relays.ts.
-  listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, '0' once it pressed "ask me again instead". Either lets or stops the two hydrators decrypting those two coordinates on load. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "never chosen", and the signer kind then decides (`listDecryptOnLoadOk`): a NIP-46 bunker opens them, Amber does not. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently undoes a choice the user made, which reads as the setting not sticking.
+  listUnlockPrefix: 'bmb:list_unlock', // + ':<npub>' — '1' once THIS account has explicitly opened its private favorites/mutes on this device, '0' once it turned the switch off. Either lets or stops the two hydrators decrypting those two coordinates on load. LISTS ONLY: the wallet mnemonic is never covered, and reads `unattendedDecryptOk()` alone. Absent means "never chosen", and the signer kind then decides (`listDecryptOnLoadOk`): a NIP-46 bunker opens them, Amber does not. Deliberately absent from EVICTABLE_PREFIXES — evicting it silently undoes a choice the user made, which reads as the setting not sticking.
   favPrivatePlainPrefix: 'bmb:fav_private_plain', // + ':<npub>' — `{ content, plaintext }`: the private half of this account's kind:10333 as this device last opened or wrote it. Reused only for a `content` byte-identical to the one on the wire, so an unchanged list asks the signer nothing on the next load. A CACHE: evicting it costs one decrypt, so it is in EVICTABLE_PREFIXES.
   sparkOptOutPrefix: 'bmb:spark:opted_out', // + ':<npub>' — set when THAT account explicitly disconnects Spark or replaces a CONNECTED Spark with another rail; suppresses auto-restore on its next login. Never set when Spark wasn't connected (connecting NWC/WebLN on a Spark-less device must not block a later restore). Cleared by every Spark connect path. The account's BACKUP now carries the same word as `["status","retired"]` (#736), and the newer of the two wins — see `sparkMarkAtPrefix` and lib/nostr/spark-backup-state.ts.
   sparkMarkAtPrefix: 'bmb:spark:mark_at', // + ':<npub>' — WHEN `bmb:spark:opted_out:<npub>` was last written (ms), so the sign-in can tell whether the backup's retired tag or this device's mark is newer (#736). A separate key so the mark itself stays '1'/'0' and a build from before this rule still reads it. Absent = a mark written before the time was kept; see `markTime` in lib/nostr/spark-backup-state.ts for what that is worth. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
@@ -267,7 +270,7 @@ const KEYS = {
   boostAllDefault: 'bmb:boost_all_default', // boost-all, PER TRACK
   zapDefault: 'bmb:zap_default',            // the note card's zap dialog
   deleteAfterPlay: 'bmb:dl_delete_played', // '1' when a podcast episode's download is deleted once it plays to the end; absent = keep (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
-  newBadgeOff: 'bmb:new_badge_off', // '1' when the top-right menu's "New count on the tab" switch is OFF on this device: the New tab shows no number, and the app does not run the New checks when it opens (New's own check still runs when New opens). Absent = ON (the default, Chad 2026-12-05). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES, as bmb:spam_fold.
+  newBadgeOff: 'bmb:new_badge_off', // '1' when the "New count on the tab" switch is OFF on this device: the New tab shows no number, and the app does not run the New checks when it opens (New's own check still runs when New opens). Absent = ON (the default, Chad 2026-12-05). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES, as bmb:spam_fold.
   whatsNew: 'bmb:whats_new', // the id of the newest "What's new" entry (lib/whats-new.ts) this device has seen and closed, or stamped on a first visit. DEVICE-wide, not per-npub: the note is about the app, not an account. A READ MARKER, not a cache — deliberately absent from EVICTABLE_PREFIXES: evicting it shows the note again.
   spamFold: 'bmb:spam_fold', // '1' when the "Hide likely spam" switch is OFF on this device, so a reply the spam rule marks is folded behind "N replies hidden as likely spam · SHOW"; absent = hidden, no fold (the default, Chad 2026-11-29). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   gifMotion: 'bmb:gif_motion', // '1' when the GIF picker plays its GIFs although Reduce Motion is on (its "Play anyway"); absent = still pictures under Reduce Motion (the default). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -1111,7 +1114,7 @@ function collapsedKeys(key: string) {
  * from a background tab of www: "stop the 3369/33369 events for now").
  *
  * `NEXT_PUBLIC_STREAM_RECEIPTS=1` at BUILD time brings the feature back as it
- * was: the switches in "Nostr settings" and the wallet's Streaming screen,
+ * was: the switches on the settings page (Nostr, and Wallet and payments),
  * and the publishing behind them. Written as the literal
  * `process.env.NEXT_PUBLIC_…` so Next inlines it into the browser bundle.
  * This is the ONE switch: nothing else needs to change.
@@ -1159,9 +1162,12 @@ function setBoostShare(key: string, value: string): boolean {
   const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
   if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
     memoryMirror.set(key, value);
+    boostShareObservable.notify();
     return false;
   }
-  return safeSet(key, value);
+  const landed = safeSet(key, value);
+  boostShareObservable.notify();
+  return landed;
 }
 
 const streamPendingKey = (id: string) => (id ? `${KEYS.streamPending}:${id}` : KEYS.streamPending);
@@ -1459,11 +1465,11 @@ export const storage = {
    * "off". Chad: decrypt both lists on load for a NIP-46 bunker with no press,
    * "because I guess the user could set permissions in their signer for this".
    * So absent now lets the signer kind decide (`chosen` answers `null`), and
-   * "ask me again instead" must write an explicit `'0'` — removing the key,
+   * the switch turned off must write an explicit `'0'` — removing the key,
    * as it did, would turn the default straight back on for a bunker.
    */
   listUnlock: {
-    /** Pressed ON (`'1'`). What `<ListUnlockSection>` shows its way back for. */
+    /** Pressed ON (`'1'`). */
     get: (npub: string | null | undefined): boolean =>
       safeGet(identityKey(KEYS.listUnlockPrefix, npub)) === '1',
     /** The user's choice, or `null` when they never made one. The gate's read. */
@@ -2393,7 +2399,7 @@ export const storage = {
     },
   },
 
-  /** The top-right menu's "New count on the tab" switch, stored INVERTED:
+  /** The "New count on the tab" switch, stored INVERTED:
    *  `true` means the switch is OFF — the New tab shows no number and the app
    *  does not check for new episodes and albums when it opens (`<NewCheckOnOpen>`).
    *  Absent = on (the default, Chad 2026-12-05); on removes the key. Read
@@ -2424,7 +2430,7 @@ export const storage = {
    *  PAST visit. Used by the "What's new" note only. */
   hasPastUse: (): boolean =>
     rawKeys().some((k) => k.startsWith('bmb:') && k !== KEYS.whatsNew && !isEvictableKey(k)),
-  /** The top-right menu's "Hide likely spam" switch, stored INVERTED: `true`
+  /** The "Hide likely spam" switch, stored INVERTED: `true`
    *  means the switch is OFF and a reply the spam rule marks is folded behind
    *  "N replies hidden as likely spam · SHOW" (`<NoteCard>`). Absent = hidden,
    *  with no fold (the default, Chad 2026-11-29); on removes the key. Read

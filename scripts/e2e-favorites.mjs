@@ -112,6 +112,7 @@ const PORT = await relay.ready;
 // things then get proved that one relay cannot: the whole cycle still succeeds
 // when a relay refuses, and `<FavoritesSyncNotice>` says so (scenario 2b).
 import { WebSocketServer } from 'ws';
+import { FAV_MODE_SAYS, favModeButton, leaveSettings } from './settings-nav.mjs';
 const bad = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 bad.on('connection', (sock) => {
   sock.on('message', (raw) => {
@@ -177,10 +178,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 ` });
 
 const t = checker();
-// THE MODE CONTROL AND THE RELAY TOOLS LIVE IN THE "YOUR FAVORITES" WINDOW
-// (components/favorites-settings.tsx, since PR 4), not on the page. /favorites
-// opens it from its header button. The window is a `role="dialog"` too, so every
-// read of "the dialog" below means the topmost one that is NOT the window.
+// THE MODE CONTROL AND THE RELAY TOOLS LIVE ON SETTINGS › FAVORITES
+// (components/favorites-settings.tsx). /favorites opens it from its header button.
 const SWITCH_DIALOG = `[...document.querySelectorAll('[role="dialog"]')].filter((d) => !d.querySelector('[data-fav-settings]')).at(-1)`;
 async function openSettings() {
   if (await js(`!!document.querySelector('[data-fav-settings]')`)) return true;
@@ -194,25 +193,16 @@ async function chooseMode(label) {
   // [role=dialog]" then means whichever the DOM happens to hold first.
   await js(`(() => { document.querySelectorAll('[role="dialog"]').forEach(d => { const c=[...d.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancel'); if(c) c.click(); }); return 1; })()`);
   await pause(600);
-  // The mode control is a `<SelectMenu>`, so this is two clicks: open the
-  // trigger, then pick the `role="menuitemradio"`. It was a segmented row of
-  // buttons under `aria-label="Where your favorites are stored"` when this
-  // harness was written, and that selector had silently matched nothing since —
-  // every click a no-op, every scenario after the first driving an app in a
-  // state it had not been put into.
   await openSettings();
-  await js(`(() => { const t=document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); if (t) t.click(); return 1; })()`);
-  await pause(400);
-  await js(`(() => { const b=[...document.querySelectorAll('[role="menuitemradio"]')].find(x=>x.textContent.trim()===${JSON.stringify(label)}); if (b && !b.disabled) b.click(); return 1; })()`);
+  await until(`!!(${favModeButton(label)})`, 5000);
+  await js(`(() => { const b=${favModeButton(label)}; if (b && !b.disabled) b.click(); return 1; })()`);
   await pause(1200);
   const heading = await js(`(() => { const d=${SWITCH_DIALOG}; return d ? d.querySelector('h3')?.textContent.trim() : null; })()`);
   check(`the dialog is about ${label}`, heading, `Switch to ${label}?`);
   await js(`(() => { const d=${SWITCH_DIALOG}; const b=[...d.querySelectorAll('button')].find(x=>['Switch','Save'].includes(x.textContent.trim())); b.click(); return 1; })()`);
 }
-// What the mode control says WITHOUT being opened — the trigger's own
-// `aria-label`, which is `${label}: ${triggerText}` and reads "Favorites are:
-// Not set" for an account that has not chosen.
-const modeControlSays = async () => (await openSettings(), js(`(() => { const t=document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]'); return t ? t.getAttribute('aria-label') : null; })()`));
+// What the mode control says: the pressed choice, "Not set" for an account that has not chosen.
+const modeControlSays = async () => (await openSettings(), js(FAV_MODE_SAYS));
 const check = (l, a, b) => t.equal(l, a, b);
 
 // Is the private-half control on screen, and what does its panel say?
@@ -266,12 +256,14 @@ await send('Page.navigate', { url: `${APP}/favorites` }); await pause(15000);
 // now a REGRESSION, so it is checked for rather than driven.
 check('no dialog stands in front of the first favorite',
   await js(`(() => !!document.querySelector('[role="dialog"]'))()`), false);
-check('and the control already shows Public', await modeControlSays(), 'Favorites are: Public');
+check('and the control already shows Public', await modeControlSays(), 'Public');
 // A PAGE LOAD DOES NOT CREATE THE LIST ON ITS OWN ANY MORE (issue #600). The
 // read found no list, so this publish would make one, and a create cannot know
 // what it replaces — a sign-in made one over an 81-entry list that the read had
 // missed. The notice asks instead; the user's "save as new list" is the publish.
 check('nothing is published before the user answers', published.length, 0);
+await leaveSettings(js); // the notice is on the favorites page
+await until(`/No favorites list was found/.test(document.body.innerText)`, 10000);
 const asks = await js(`(() => { const n = [...document.querySelectorAll('[role="status"]')].find((x) => /No favorites list was found/.test(x.textContent)); return !!n; })()`);
 check('the notice asks before creating the list', asks, true);
 await js(`(() => { const b = [...document.querySelectorAll('[role="status"] button')].find((x) => x.textContent.trim() === 'save as new list'); if (b) b.click(); return !!b; })()`);
@@ -289,6 +281,7 @@ check('and `content` is empty', last?.content, '');
 // state the app is genuinely in rather than a seeded flag.
 check('with no private half, the private-half control is hidden',
   (await privateTool()).present, false);
+await leaveSettings(js);
 check('...and the page says nothing about an encrypted half',
   await js(`!!document.querySelector('[data-fav-private-half]')`), false);
 
@@ -298,13 +291,13 @@ check('...and the page says nothing about an encrypted half',
 await openSettings();
 await send('Page.setDownloadBehavior', { behavior: 'deny' });
 await js(`(() => { const b = [...document.querySelectorAll('[data-fav-settings] button')].find((x) => x.textContent.trim().toLowerCase() === '⇩ backup'); if (b) b.click(); return !!b; })()`);
-check('BACKUP in the window reads the list and says what it saved',
+check('BACKUP reads the list and says what it saved',
   await until(`/saved 2 public entries/.test(document.querySelector('[data-fav-settings]')?.innerText ?? '')`, 20000), true);
 
 console.log('\n--- 2. SWITCH TO PRIVATE: the entries move ---');
 const before = published.length;
 check('the control shows Public as chosen before the switch',
-  await modeControlSays(), 'Favorites are: Public');
+  await modeControlSays(), 'Public');
 await chooseMode('Private');
 await pause(22000);
 const dlgErr = await js(`(() => { const d=${SWITCH_DIALOG}; return d ? (d.querySelector('[role="alert"]')?.textContent ?? 'still open, no error shown') : null; })()`);

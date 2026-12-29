@@ -72,6 +72,7 @@ import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { favModeButton, goSettings, leaveSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:4040');
 const ONLY = (process.argv.find((a) => a.startsWith('--only=')) ?? '').slice(7).split(',').filter(Boolean);
@@ -283,12 +284,10 @@ const ENTRY = `document.querySelector('[data-testid=nostr-entry]')?.dataset.stat
 const click = (expr) => js(`(() => { const el = ${expr}; if (!el) return false; el.click(); return true; })()`);
 const buttonWith = (re, root = 'document') => `[...(${root}?.querySelectorAll('button') ?? [])].find((b) => ${re}.test(b.textContent.trim()))`;
 const DIALOG = `[...document.querySelectorAll('[role=dialog][aria-modal=true]:not([data-fullscreen-player])')].at(-1)`;
-// In the open "Your favorites" window: pick another mode, and Switch.
+// On Settings › Favorites: pick another mode, and Switch.
 const switchFavorites = async (label, also) => {
-  const MODE = `document.querySelector('button[aria-haspopup="menu"][aria-label^="Favorites are"]')`;
-  await waitFor(MODE, 8000); await click(MODE);
-  const ITEM = `[...document.querySelectorAll('[role="menuitemradio"]')].find((x) => x.textContent.trim() === ${JSON.stringify(label)})`;
-  await waitFor(ITEM, 5000); await click(ITEM);
+  const ITEM = favModeButton(label);
+  await waitFor(ITEM, 8000); await click(ITEM);
   const OK = buttonWith('/^Switch$/', DIALOG);
   await waitFor(OK, 5000); forget(); if (also) await click(also);
   await click(OK);
@@ -330,12 +329,7 @@ const POSTING = `document.querySelector('[data-menu-screen=posting]')`;
 const SWITCH = `${POSTING}?.querySelector('[data-nostr-send="playlists"]')`;
 async function openPosting() {
   await waitFor(TRIGGER, 20000);
-  if (!(await js(`!!${POSTING}`))) {
-    if (!(await js(`!!document.querySelector('[data-menu-screen=main]')`))) await click(TRIGGER);
-    await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000);
-    await click(`document.querySelector('[data-menu-row="posting"]')`);
-  }
-  return waitFor(POSTING, 5000);
+  return goSettings(js, 'nostr');
 }
 /** Text against what is painted behind it (WCAG 1.4.3), in both themes. The theme is put back. */
 const contrastOf = (el) => js(`(async () => {
@@ -356,7 +350,16 @@ const contrastOf = (el) => js(`(async () => {
   if (was) root.dataset.theme = was; else delete root.dataset.theme;
   return out;
 })()`);
-const closeMenu = () => js(`(() => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); return 1; })()`);
+/** Back from the settings to the page before them. */
+const closeMenu = () => leaveSettings(js);
+/** Out of the account, from the header's own menu. */
+const pressSignOut = async () => {
+  const ITEM = `document.querySelector('[role=menu] [data-menu-row="signout"]')`;
+  if (!(await js(`!!${ITEM}`))) await click(TRIGGER);
+  await waitFor(ITEM, 5000); return click(ITEM);
+};
+/** "Copies on Nostr" is open: its REMOVE FROM NOSTR buttons are there. */
+const openCopies = async () => { if (!(await js(`!!document.querySelector('[data-nostr-copies]')`))) await click(`document.querySelector('[data-menu-row="copies"]')`); return waitFor(`document.querySelector('[data-nostr-copies]')`, 5000); };
 const pointers = (pk = user.pk) => onRelay(PLAYLIST, pk);
 
 // The Spark wallet backup of `user`. Every seed is made here and holds nothing; no check prints one.
@@ -408,7 +411,7 @@ async function shoot(name, what, target) {
     const m = await js(`(() => {
       const el = ${JSON.stringify(target ?? '')} && document.querySelector(${JSON.stringify(target ?? '')});
       const box = (e) => { const r = e.getBoundingClientRect(); return Math.round(r.width) + ' x ' + Math.round(r.height); };
-      const ctl = el ? [...el.querySelectorAll('button, a, label, input, [role=menuitemcheckbox]')].filter((e) => e.getClientRects().length).map((e) => (e.textContent.trim().slice(0, 30) || e.getAttribute('aria-label') || e.tagName) + ': ' + box(e)) : [];
+      const ctl = el ? [...el.querySelectorAll('button, a, label, input, [role=switch]')].filter((e) => e.getClientRects().length).map((e) => (e.textContent.trim().slice(0, 30) || e.getAttribute('aria-label') || e.tagName) + ': ' + box(e)) : [];
       return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, ctl };
     })()`);
     const shot = await send('Page.captureScreenshot', { format: 'png' });
@@ -451,10 +454,10 @@ async function startBunker() {
     localStorage.setItem('bmb:bunker', ${JSON.stringify(JSON.stringify({ uri: `bunker://${bunkerPk}?relay=${RELAY}`, clientSk: hex(clientSk) }))});`;
   return { deny, setup, close: () => ws.close() };
 }
-/** "Nostr settings" is open: the NWC row, and the WebLN stand-in as the new wallet. */
+/** The wallet window, from the header, and the WebLN stand-in as the new wallet. */
 async function newWallet() {
   const WEBLN = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
-  await click(`document.querySelector('[data-menu-row="nwc-backup"]')`);
+  await click(`document.querySelector('header [aria-label*="allet"]')`);
   await waitFor(WEBLN, 10000); await wait(1000); await click(WEBLN);
   return waitFor(`localStorage.getItem('bmb:rail_pref') === 'webln'`, 8000);
 }
@@ -604,8 +607,8 @@ const PARTS = {
     t.equal('"Nostr settings" shows the same value', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'true');
     await click(SWITCH);
     t.equal('the switch off', await js(`${SWITCH}?.getAttribute('aria-checked')`), 'false');
-    t.equal('...unticks the open form at once', await js(`${BOX}?.checked`), false);
     await closeMenu();
+    t.ok('...and Back: the box of the form is not ticked', await waitFor(`${BOX}?.checked === false`, 10000));
     await openNew('Consent three');
     t.equal('...and stays off after a reload', await js(`${BOX}?.checked`), false);
 
@@ -846,7 +849,7 @@ const PARTS = {
     await go('/listen'); await quiet(5000);
     t.ok('on, the default: the list is read and opened', reads.includes('10000') && calls.includes('nip44.decrypt') && (await held()) === 2);
     await openPosting();
-    t.equal('the row says ON, and its default', [await isOn(), await js(`${MUTES}?.querySelector('[data-row-note]')?.textContent`)], ['true', 'Default: on']);
+    t.equal('the row says ON', await isOn(), 'true');
     forget();
     await click(MUTES); await quiet(3000);
     t.equal('OFF: the press itself reads, asks and sends nothing', [await isOn(), reads.filter((k) => k === '10000').length, asked(), arrived.length], ['false', 0, [], 0]);
@@ -930,7 +933,7 @@ const PARTS = {
     note('a favorites choice with the switch off');
     t.equal('OFF: a favorites choice sends the favorites list only', [await stored(), arrived.map((e) => e.kind)], ['private', [10333]]);
     await openPosting();
-    t.equal('the row says OFF, and its default', [await isOn(), await js(`${ROW}?.querySelector('[data-row-note]')?.textContent`)], ['false', 'Default: on']);
+    t.equal('the row says OFF', await isOn(), 'false');
 
     forget();
     await click(ROW);
@@ -948,23 +951,23 @@ const PARTS = {
     await click(ROW); await quiet(1500); forget();
     const GO = `${REMOVE}?.querySelector('button')`;
     refuse = () => true;
-    await click(GO);
+    await openCopies(); await click(GO);
     t.ok('REMOVE FROM NOSTR, and the signer says no: the row says so', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'failed'`, 20000));
     t.equal('...asked once, and the copy is as it was', [signs(), !!mine()[0]?.content], [[30078], true]);
     refuse = () => false; forget();
-    await click(GO);
+    await openCopies(); await click(GO);
     t.ok('pressed again: removed', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'removed'`, 20000));
     t.equal('...one event, empty, at the same address, and no other', [arrived.map((e) => [e.kind, tagOf(e, 'd'), e.content]), signs()], [[[30078, 'boostmebitch:settings', '']], [30078]]);
     t.equal('...this device keeps its own choice', await stored(), 'private');
     await go('/listen'); await openPosting(); forget();
-    await click(GO);
+    await openCopies(); await click(GO);
     t.ok('nothing there any more: it says so', await waitFor(`${REMOVE}?.dataset.settingsRemove === 'none'`, 20000));
     t.equal('...and signs nothing', signs(), []);
     await click(ROW);
     for (let i = 0; i < 60 && !arrived.length; i++) await wait(250);
     await quiet(2500);
     t.equal('ON after a removal: one new copy', [sentSettings(), opened(mine()[0])], [1, { favPrivacy: 'private' }]);
-    await click(ROW); await click(GO);
+    await click(ROW); await openCopies(); await click(GO);
     await waitFor(`${REMOVE}?.dataset.settingsRemove === 'removed'`, 20000);
     state.silentSettings = true; forget(); await click(ROW); await quiet(9000);
     t.equal('the same while no relay answers the read: nothing is signed', [signs(), sentSettings()], [[], 0]);
@@ -1097,9 +1100,7 @@ const PARTS = {
     other({ favPrivacy: 'public' }, -3600);
     state.settingsDelay = 5000;
     await click(ROW); await wait(300);
-    await click(`document.querySelector('[data-menu-back]')`);
-    await waitFor(`document.querySelector('[data-menu-row="signout"]')`, 5000);
-    await click(`document.querySelector('[data-menu-row="signout"]')`);
+    await pressSignOut();
     t.ok('sign-out while the settings are read', await waitFor(`!localStorage.getItem('bmb:npub')`, 4000));
     await quiet(9000);
     t.equal('...the signer is asked nothing for the account that left, and nothing is sent', [asked(), arrived.length], [[], 0]);
@@ -1151,19 +1152,19 @@ const PARTS = {
   // One page, two accounts: the first one signs out while its change waits, the next one signs in.
   async settingsaccount() {
     const now = () => Math.floor(Date.now() / 1000);
-    // With a wallet connected the header has one button for it, and no menu.
-    const SIGNIN = `[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === '◆Sign in')`;
+    // The header's menu, with a wallet connected too, and its row "Sign in with Nostr".
+    const SIGNIN = `[...document.querySelectorAll('header button[aria-haspopup="menu"]')].find((b) => /Sign in/.test(b.textContent))`;
+    const SIGNIN_ROW = `document.querySelector('[role=menu] [data-menu-row="sign-in"]')`;
     const signOut = async () => {
       if (await js(`!!${DIALOG}`)) { await click(`${DIALOG}?.querySelector('[aria-label="Close"]')`); await wait(400); }
-      await openPosting(); await click(`document.querySelector('[data-menu-back]')`);
-      await waitFor(`document.querySelector('[data-menu-row="signout"]')`, 5000); await click(`document.querySelector('[data-menu-row="signout"]')`); await wait(600);
+      await openPosting(); await pressSignOut(); await wait(600);
       const asks = await js(`!!${buttonWith('/^Sign out anyway$/', DIALOG)}`);
       if (asks) await click(buttonWith('/^Sign out anyway$/', DIALOG));
       return { asks, out: await waitFor(`!localStorage.getItem('bmb:npub')`, 5000) };
     };
     const signIn = async (who) => {
       user = who;
-      await waitFor(SIGNIN, 8000); await click(SIGNIN);
+      await waitFor(SIGNIN, 8000); await click(SIGNIN); await waitFor(SIGNIN_ROW, 5000); await click(SIGNIN_ROW);
       await waitFor(buttonWith('/^Browser Extension/', DIALOG), 8000); await click(buttonWith('/^Browser Extension/', DIALOG));
       return waitFor(`localStorage.getItem('bmb:npub') === ${JSON.stringify(who.npub)}`, 10000);
     };
@@ -1216,14 +1217,14 @@ const PARTS = {
     const e = finalizeEvent({ kind: 10000, created_at: Math.floor(Date.now() / 1000) - 3600, tags: [], content: nip44.v2.encrypt(JSON.stringify([['p', SECRET]]), self) }, user.sk);
     relay.events.set(e.id, e);
     const ROW = `document.querySelector('[data-list-unlock]')`;
-    const noteOf = () => js(`${ROW}?.querySelector('[data-row-note]')?.textContent ?? null`);
     const key = `bmb:list_unlock:${user.npub}`;
     const choose = `localStorage.setItem('bmb:fav_privacy:${user.npub}', 'public');`;
     await boot({ extra: choose });
     await go('/listen'); await quiet(4000);
     t.ok('an extension, never chosen: the private half opens at the load', calls.includes('nip44.decrypt'));
-    await openPosting();
-    t.equal('the row: on, and the real default', [await js(`${ROW}?.getAttribute('aria-checked')`), await noteOf()], ['true', 'Default: on for a browser extension']);
+    const openAccount = () => goSettings(js, 'account');
+    await waitFor(TRIGGER, 20000); await openAccount();
+    t.equal('the row on "Account and key": on', await js(`${ROW}?.getAttribute('aria-checked')`), 'true');
     await click(ROW);
     t.equal('OFF is kept', await js(`localStorage.getItem('${key}')`), '0');
     await js(`(() => { localStorage.removeItem('bmb:muted:${user.npub}'); return 1; })()`);
@@ -1234,13 +1235,10 @@ const PARTS = {
     t.ok('...and the menu says the private half is closed, with "load"', await waitFor(LOAD, 8000));
     await click(LOAD); await quiet(2500);
     t.equal('"load" opens it, and turns the switch on again', [calls.includes('nip44.decrypt'), await js(`localStorage.getItem('${key}')`)], [true, '1']);
-    await waitFor(`document.querySelector('[data-menu-row="keys"]')`, 5000);
-    await click(`document.querySelector('[data-menu-row="keys"]')`);
-    await waitFor(buttonWith('/ask me again instead/i'), 5000);
-    await click(buttonWith('/ask me again instead/i'));
-    await click(`document.querySelector('[data-menu-back]')`);
+    await openAccount();
+    t.equal('...which its row shows', await js(`${ROW}?.getAttribute('aria-checked')`), 'true');
+    await click(ROW);
     await openPosting();
-    t.equal('"ask me again instead" under Keys & private lists turns the same switch off', await js(`${ROW}?.getAttribute('aria-checked')`), 'false');
 
     // Everything off its default, then RESET.
     await click(SPARK.row);
@@ -1249,8 +1247,9 @@ const PARTS = {
     await click(SWITCH);
     await click(buttonWith("/^Don't post$/", POSTING)); await quiet(2500); forget();
     await click(`document.querySelector('[data-nostr-reset]')`); await quiet(4000);
-    t.equal('RESET TO DEFAULTS: every switch, in order', await js(`[...${POSTING}.querySelectorAll('[role=menuitemcheckbox]')].map((b) => b.dataset.menuRow + ':' + b.getAttribute('aria-checked')).join(' ')`),
-      `send-playlists:false ${await js(`!!document.querySelector('[data-nostr-send=clipposts]')`) ? 'send-clipposts:false ' : ''}sync-mutes:true sync-settings:true spark-backup:true list-unlock:true`);
+    t.equal('RESET TO DEFAULTS: every switch, in order', await js(`[...${POSTING}.querySelectorAll('[role=switch]')].filter((b) => !/^sync-(now|queue)$/.test(b.dataset.menuRow)).map((b) => b.dataset.menuRow + ':' + b.getAttribute('aria-checked')).join(' ')`),
+      `send-playlists:false ${await js(`!!document.querySelector('[data-nostr-send=clipposts]')`) ? 'send-clipposts:false ' : ''}sync-mutes:true sync-settings:true spark-backup:true`);
+    t.equal('...and the reading switch of the other page stays as it is', await js(`localStorage.getItem('${key}')`), '0');
     t.equal('...My feed again', await js(`[...${POSTING}.querySelectorAll('button[aria-pressed=true]')].map((b) => b.textContent.trim())`), ['My feed']);
     t.equal('...and the press reads, asks and sends nothing', [reads.filter((k) => /^(10000|30078)/.test(k)), asked(), arrived.length], [[], [], 0]);
     t.ok('...and says so', await js(`/Nothing was sent/.test(document.querySelector('[data-nostr-reset-said]')?.textContent ?? '')`));
@@ -1258,8 +1257,8 @@ const PARTS = {
 
     // Amber: no switch, and the truth.
     await boot({ signer: 'amber', extra: choose });
-    await go('/listen'); await openPosting();
-    t.equal('Amber: a line and no switch', [await js(`${ROW}?.dataset.listUnlock`), await js(`${ROW}?.tagName`), await noteOf()], ['amber', 'DIV', 'Default: off for Amber']);
+    await go('/listen'); await waitFor(TRIGGER, 20000); await openAccount();
+    t.equal('Amber: a line and no switch', await js(`[${ROW}?.dataset.listUnlock, ${ROW}?.tagName, ${ROW}?.getAttribute('role')]`), ['amber', 'DIV', null]);
   },
 
   // ---- a remote signer ---------------------------------------------------------------------------
@@ -1270,8 +1269,8 @@ const PARTS = {
     await go('/playlists/make'); await quiet(5000);
     note('page load');
     t.equal('a page load asks the remote signer for no signature', asked(), []);
-    await openPosting();
-    t.equal('the reading switch is there, on by default for a remote signer', await js(`[document.querySelector('[data-list-unlock]')?.getAttribute('aria-checked'), document.querySelector('[data-list-unlock] [data-row-note]')?.textContent]`), ['true', 'Default: on for a remote signer']);
+    await waitFor(TRIGGER, 20000); await goSettings(js, 'account');
+    t.equal('the reading switch is there, on by default for a remote signer', await js(`document.querySelector('[data-list-unlock]')?.getAttribute('aria-checked')`), 'true');
     await openNew('Remote one');
     await waitFor(`!!window.nostr`, 20000);
     let r = await press(3500);
@@ -1365,7 +1364,7 @@ const PARTS = {
     const first = putBackup(seed);
     const ready = async (path = '/listen') => { forget(); await go(path); const up = await SPARK.opened(); await openPosting(); await quiet(2500); return up; };
     t.ok('a backup on Nostr opens the wallet at a load', await ready());
-    t.equal('the switch is there, on, with its default', [await SPARK.on(), await js(`${SPARK.row}?.querySelector('[data-row-note]')?.textContent`)], ['true', 'Default: on']);
+    t.equal('the switch is there, on', await SPARK.on(), 'true');
     t.equal('...and the load sent nothing', arrived.length, 0);
     t.equal('...the status line of the switch is there before it has something to say', await js(`(() => { const p = document.querySelector('[data-spark-said]'); return [p?.getAttribute('role'), p?.textContent, p?.offsetHeight]; })()`), ['status', '', 0]);
 
@@ -1484,7 +1483,7 @@ const PARTS = {
     await click(`${DIALOG}?.querySelector('[data-spark-show]')`); await wait(300);
     const shown = await js(`!!${DIALOG}?.querySelector('[data-spark-words]')`);
     await click(`${DIALOG}?.querySelector('[data-wallet-back]')`); await wait(300); await click(SETTINGS_ROW); await wait(400);
-    t.equal('the words in Wallet settings are gone after a visit to the first screen', [shown, await js(`!!${DIALOG}?.querySelector('[data-spark-words]')`)], [true, false]);
+    t.equal('the words in Backup and disconnect are gone after a visit to the first screen', [shown, await js(`!!${DIALOG}?.querySelector('[data-spark-words]')`)], [true, false]);
     await click(CLOSE); await wait(500); await openPosting();
 
     await sparkOff(); forget(); await click(`document.querySelector('[data-nostr-reset]')`); await quiet(4000);
@@ -1514,13 +1513,12 @@ const PARTS = {
     t.equal('no wallet is open: off at once, no words are at risk', await SPARK.on(), 'false');
     await closeMenu();
     const pasted = newSeed();
-    await click(`document.querySelector('[data-menu-row="nwc-backup"]')`);
-    await openPosting(); await click(`document.querySelector('[data-menu-row="nwc-backup"]')`);
+    await click(WALLET);
     const SPARKROW = `[...(${DIALOG}?.querySelectorAll('button') ?? [])].find((b) => /spark/i.test(b.textContent))`;
     await waitFor(SPARKROW, 10000); await wait(600); await click(SPARKROW);
     const SEEDBOX = `${DIALOG}?.querySelector('textarea[aria-label="Seed phrase"]')`;
     await waitFor(SEEDBOX, 8000);
-    t.ok('the form says that its backup is off', await js(`/Its backup is off in Nostr settings/.test(${DIALOG}.textContent)`));
+    t.ok('the form says that its backup is off', await js(`/Its backup is off in Settings, Nostr/.test(${DIALOG}.textContent)`));
     await js(`(() => { const el = ${SEEDBOX};
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, ${JSON.stringify(pasted)});
       el.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
@@ -1834,7 +1832,7 @@ const PARTS = {
       await shoot(`settings-on${sfx}`, 'App settings ON: what it does, and that one new copy goes out after a removal', ROW);
       await click(`document.querySelector('${ROW}')`); await wait(500);
       await shoot(`settings-off${sfx}`, 'App settings OFF, with REMOVE FROM NOSTR under it', ROW);
-      await click(buttonWith('/^REMOVE FROM NOSTR$/i', POSTING));
+      await openCopies(); await click(buttonWith('/^REMOVE FROM NOSTR$/i', POSTING));
       t.ok(`${theme}: removed`, await waitFor(`/Removed: the copy on Nostr is empty now/.test(${POSTING}.textContent)`, 15000));
       await shoot(`settings-removed${sfx}`, 'After REMOVE FROM NOSTR: what turning it on again does, here and on another device', ROW);
       await boot({ extra: `${look} localStorage.setItem('bmb:fav_privacy:${U.npub}', 'private'); localStorage.setItem('bmb:settings_waiting:${U.npub}', ${JSON.stringify(JSON.stringify({ favPrivacy: { at: Math.floor(Date.now() / 1000), was: 'public' } }))});` });
@@ -1902,9 +1900,7 @@ const PARTS = {
       const sfx = theme === 'light' ? '-light' : '';
       const look = theme === 'light' ? `localStorage.setItem('bmb:theme', 'light');` : '';
       newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
-      putBackup(newSeed()); await go('/listen'); await SPARK.opened(); await waitFor(TRIGGER, 20000); await click(TRIGGER);
-      await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000); await quiet(2500);
-      await shoot(`menu-row${sfx}`, 'The row "Nostr settings" of the account menu also says "wallet backup on"', '[data-menu-row="posting"]');
+      putBackup(newSeed()); await go('/listen'); await SPARK.opened();
       await openPosting(); await wait(400);
       await shoot(`settings-top${sfx}`, 'The first line: the choices are for this account on this device', '[data-menu-screen=posting] p');
       await shoot(`settings-reset${sfx}`, 'The text under RESET: the backups on Nostr stay as they are', '[data-nostr-reset]');
@@ -1920,17 +1916,17 @@ const PARTS = {
       await shoot(`spark-remove${sfx}`, 'REMOVE BACKUP FROM NOSTR asks once more', PANEL);
       await click(SPARK.part('remove-yes')); await sparkSaid('/^Removed/');
       await shoot(`spark-removed${sfx}`, 'The backup is removed: what opens the wallet now', PANEL);
-      await click(`document.querySelector('[data-menu-row="nwc-backup"]')`);
+      await click(`document.querySelector('header [aria-label*="allet"]')`);
       await waitFor(`!!document.querySelector('[data-spark-unbacked="off"]')`, 10000); await wait(800);
       await shoot(`spark-wallet${sfx}`, 'The wallet window says that this wallet has no backup', '[data-spark-unbacked]');
-      await click(`[...(${DIALOG}?.querySelectorAll('[data-wallet-row]') ?? [])].find((b) => /Wallet settings/.test(b.textContent))`); await wait(600);
-      await shoot(`spark-wallet-settings${sfx}`, 'The same switch in Wallet settings', '[role=dialog] [data-spark-backup]');
+      await click(`[...(${DIALOG}?.querySelectorAll('[data-wallet-row]') ?? [])].find((b) => /Backup and disconnect/.test(b.textContent))`); await wait(600);
+      await shoot(`spark-wallet-settings${sfx}`, 'The same switch in Backup and disconnect', '[role=dialog] [data-spark-backup]');
       // On, and the backup on Nostr is of another wallet.
       newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
       putBackup(newSeed()); await go('/listen'); await SPARK.opened(); await openPosting(); await quiet(2500);
       await sparkOff(); putBackup(newSeed(), 5); await click(SPARK.row); await sparkSaid('/of another wallet/');
       await shoot(`spark-other${sfx}`, 'On again over the backup of another wallet: nothing is sent, and SHOW 12 WORDS is there', PANEL);
-      await click(`document.querySelector('[data-menu-row="nwc-backup"]')`);
+      await click(`document.querySelector('header [aria-label*="allet"]')`);
       await waitFor(`!!document.querySelector('[data-spark-unbacked="on"]')`, 10000); await wait(800);
       await shoot(`spark-wallet-on${sfx}`, 'The switch is on, and no backup of this wallet is known: the card warns', '[data-spark-unbacked]');
       await click(`${DIALOG}?.querySelector('[data-wallet-row="settings"]')`); await waitFor(buttonWith('/^Disconnect$/', DIALOG), 8000);
@@ -1944,9 +1940,9 @@ const PARTS = {
       await shoot(`spark-no-wallet${sfx}`, 'Off with no Spark wallet open on this device', ROW);
       newUser(); await boot({ extra: `${look} localStorage.setItem('e2e:spark', '1');` });
       putBackup(newSeed()); await go('/listen'); await SPARK.opened(); await openPosting(); await quiet(2500);
-      await click(`document.querySelector('[data-menu-row="nwc-backup"]')`); await wait(800);
+      await click(`document.querySelector('header [aria-label*="allet"]')`); await wait(800);
       await click(`${DIALOG}?.querySelector('[data-wallet-row="settings"]')`); await waitFor(buttonWith('/^Disconnect$/', DIALOG), 8000); await wait(400);
-      await shoot(`spark-wallet-settings-on${sfx}`, 'Wallet settings with a known backup: the switch is on, and nothing is open under it', '[role=dialog] [data-nostr-sync="spark"]');
+      await shoot(`spark-wallet-settings-on${sfx}`, 'Backup and disconnect with a known backup: the switch is on, and nothing is open under it', '[role=dialog] [data-nostr-sync="spark"]');
     }
   },
 };

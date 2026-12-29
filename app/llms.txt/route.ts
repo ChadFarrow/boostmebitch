@@ -96,6 +96,7 @@ The app runs in the browser. A plain HTTP GET of a page returns the app shell, n
 - [DeMu](${o}/demu): self-hosted music albums, newest first.
 - [Favorites](${o}/favorites): the signed-in person's saved shows and tracks.
 - [Listen](${o}/listen): Up Next and play history, kept on this device.
+- [Settings](${o}/settings): every setting, in groups: \`/settings/general\`, \`/settings/wallet\`, \`/settings/nostr\`, \`/settings/favorites\`, \`/settings/account\`, \`/settings/help\`. Only the person changes them.
 
 ## Link forms
 

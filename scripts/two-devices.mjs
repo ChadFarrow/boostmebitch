@@ -8,6 +8,7 @@ import { MINI_BAR, SEEN_WHATS_NEW, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { newClock } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { goSettings, leaveSettings } from './settings-nav.mjs';
 
 export const APP = localAppUrl('http://127.0.0.1:4010');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}.`);
@@ -167,14 +168,10 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
     /** The app was behind another one, and comes back. */
     async front() { await d.hide(true); await time.wait(5200); d.s.calls.length = 0; await d.hide(false); },
     async shot(file) { if (!SHOTS) return; await send('Page.bringToFront'); writeFileSync(`${SHOTS}/${file}-${width}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result?.data ?? '', 'base64')); },
-    /** "Nostr settings", from the account menu. */
-    async settings() {
-      // The server's HTML shows the button before React answers a tap on it: tap until the menu is open.
-      const open = `!!document.querySelector('[data-menu-row="posting"]')`;
-      for (let i = 0; i < 8 && !(await js(open)); i++) { await tap(TRIGGER); await until(open, 2000); }
-      await tap(`document.querySelector('[data-menu-row="posting"]')`);
-      return until(`!!document.querySelector('[data-menu-screen="posting"]')`, 5000);
-    },
+    /** Settings › Nostr, from the account menu, as a step inside the app. */
+    settings: () => goSettings(js, 'nostr'),
+    /** The page that was there before the settings. */
+    leave: () => leaveSettings(js),
   });
 }
 

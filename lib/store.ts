@@ -537,7 +537,9 @@ interface AppState {
   // <WalletControl> in the header) without prop-drilling. Wallet auth is fully
   // independent of Nostr: connecting a wallet never requires an identity.
   walletOpen: boolean;
-  setWalletOpen: (b: boolean) => void;
+  /** `'backup'`: the window opens on its Backup and disconnect screen (Settings › Nostr). */
+  walletScreen: 'backup' | null;
+  setWalletOpen: (b: boolean, screen?: 'backup') => void;
 
   // True while a wallet we have positive evidence for is coming back up on
   // page load. Without it the header reads `hasAnyWallet()`, which is false
@@ -773,19 +775,6 @@ interface AppState {
   favPrivacyPrompt: boolean;
   setFavPrivacyPrompt: (open: boolean) => void;
 
-  /**
-   * The "Your favorites" window is open (components/favorites-settings.tsx):
-   * who can see the list, BACKUP, CHECK PRIVATE FAVORITES, RESTORE and OPML.
-   *
-   * Lifted for the reason `walletOpen` is, and one more: the account menu that
-   * opens it is a dropdown that closes on any press outside it, and these
-   * controls publish the shared kind:10333 event from dialogs of their own. A
-   * dialog that is the menu's child is unmounted mid-publish by the press that
-   * lands in it. Mounted once in app/layout.tsx, the window outlives the menu,
-   * the fullscreen player and the page under it.
-   */
-  favSettings: boolean;
-  setFavSettings: (open: boolean) => void;
 
   // Everybody this screen BLOCKS: the signed-in account's NIP-51 kind:10000 mute
   // list, hydrated on login from the user's relay event, plus the people blocked
@@ -797,7 +786,7 @@ interface AppState {
    *  reply whose text contains one is hidden like a muted author's
    *  (`mutedWordHit`). This app writes no word mutes; another client does. */
   mutedWords: string[];
-  /** The top-right menu's "Hide likely spam" switch (`storage.spamFold`,
+  /** The "Hide likely spam" switch (`storage.spamFold`,
    *  inverted). True: a reply the spam rule marks is not rendered and no fold
    *  box is either. False: it is folded behind "N replies hidden as likely
    *  spam · SHOW". ON by default (Chad, 2026-11-29). `<NoteCard>` selects it. */
@@ -805,7 +794,7 @@ interface AppState {
   /** Writes the switch through and then reads it BACK, so the control shows
    *  what persisted (or what `safeSet`'s memory mirror holds this visit). */
   setHideSpam: (hide: boolean) => void;
-  /** The top-right menu's "New count on the tab" switch (`storage.newBadgeOff`,
+  /** The "New count on the tab" switch (`storage.newBadgeOff`,
    *  inverted). True: the New tab shows how many new episodes and albums wait,
    *  and the app checks for them when it opens (`<NewCheckOnOpen>`). False: no
    *  number and no check on open; New still checks when it opens. ON by default
@@ -1966,7 +1955,8 @@ export const useApp = create<AppState>((set, get) => ({
   setSignInOpen: (b, intent) => set({ signInOpen: b, signInIntent: b ? (intent ?? 'default') : 'default' }),
 
   walletOpen: false,
-  setWalletOpen: (b) => set({ walletOpen: b }),
+  walletScreen: null,
+  setWalletOpen: (b, screen) => set({ walletOpen: b, walletScreen: (b && screen) || null }),
 
   walletRestoring: false,
   setWalletRestoring: (b) => set({ walletRestoring: b }),
@@ -2110,8 +2100,6 @@ export const useApp = create<AppState>((set, get) => ({
 
   favPrivacyPrompt: false,
   setFavPrivacyPrompt: (open) => set({ favPrivacyPrompt: open }),
-  favSettings: false,
-  setFavSettings: (open) => set({ favSettings: open }),
 
   // Hydrate from the guest cache; once the user signs in, hydrateMutes
   // replaces this with their NIP-51 set reconciled against the relay event.

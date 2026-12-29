@@ -33,21 +33,19 @@ export function useNostrSync(id: NostrSyncId, identity: NostrIdentity):
 }
 
 /**
- * "Open my private lists by themselves" (`storage.listUnlock`), one value for the Reading
- * group of "Nostr settings" and for "Keys & private lists". `asked`: the person pressed
- * "load" on a notice, which is what the second place exists to take back.
+ * "Open my private lists by themselves" (`storage.listUnlock`), the switch on
+ * Settings › Account and key.
  */
 export function useListUnlock(npub: string):
-  { on: boolean; asked: boolean; set: (v: boolean) => void; thisVisitOnly: boolean } {
+  { on: boolean; set: (v: boolean) => void; thisVisitOnly: boolean } {
   const on = useSyncExternalStore(subscribeNostrSettings, () => listDecryptOnLoadOk(npub), () => false);
-  const asked = useSyncExternalStore(subscribeNostrSettings, () => storage.listUnlock.get(npub), () => false);
   const [lost, setLost] = useState<string | null>(null);
   const set = useCallback((v: boolean) => {
     // Back at the signer's own default is "never chosen", not one more choice to remember.
     if (v === listDecryptDefault()) { storage.listUnlock.clear(npub); setLost(null); return; }
     setLost(storage.listUnlock.set(npub, v) ? null : npub);
   }, [npub]);
-  return { on, asked, set, thisVisitOnly: lost !== null && lost === npub };
+  return { on, set, thisVisitOnly: lost !== null && lost === npub };
 }
 
 /** Counts the signer tests, for every mount of the row: RESET TO DEFAULTS draws a new one. */

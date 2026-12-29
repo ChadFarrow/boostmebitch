@@ -47,7 +47,7 @@ of favorites and mutes, and nothing else**. It is the user's choice
 (`storage.listUnlock.chosen`: `true` / `false`), else — never chosen — the signer's
 default (`listDecryptDefault`): on for an extension, a key this app keeps and a
 bunker, off for Amber. **The choice wins with every signer since 2026-12-21**: "Open
-my private lists by themselves" on "Nostr settings" is a switch, and a stored `'0'`
+private lists without asking" on Settings › Account and key is a switch, and a stored `'0'`
 used to do nothing for an extension. Amber gets a line there and no switch, because an
 unattended decrypt is refused for it whatever is stored.
 
@@ -85,7 +85,7 @@ not a one-time consent but a permanent tax.
 
 `storage.listUnlock` is written **only** from a control the user pressed — the
 `unlock` on `<FavoritesSyncNotice>` and the `load` on `<MutesSyncNotice>` write
-`'1'`, "ask me again instead" and the switch on "Nostr settings" write `'0'` — and never
+`'1'`, the switch on Settings › Account and key writes `'0'` — and never
 inferred. The switch put back at the signer's own default removes the key. `'0'` is
 explicit rather than a removed key because an absent key now means "let the
 signer kind decide", which is ON for a bunker. Both write it BEFORE the pass that spends it, because a success
@@ -96,15 +96,9 @@ approve *each* request manually now prompts on cold start instead of showing a
 notice — for each half only when its ciphertext changed since this device last
 opened or wrote it (the mutes read asks `alreadyOpened` and the favorites read
 asks `plainCache` in place of the decrypt request; see "A half we have opened once" in
-nostr.md). That is a worse trade for that user. `<ListUnlockSection>` in the account
-menu is the way back, and it renders **only when the flag is set (`'1'`)** —
-granting it removes both notices, so the surface it was granted from is gone, and
-nothing else would mention the setting. A bunker that is on by default shows no
-such block: the signer's own permission is the control Chad named, and the
-section lives in a different screen on `ui-batch`, so a change to it would have
-routed this logic change through the UI batch. The failure is visible and one tap from
-reversible, which is the direction to fail in; it is the same asymmetry
-`storage.sparkOptOut` argues from the other side.
+nostr.md). That is a worse trade for that user. The switch on Settings
+› Account and key is the way back, and it always shows there: granting it removes both
+notices, so the surface it was granted from is gone. Amber gets a line in place of a switch.
 
 `unattendedDecryptOk()` (`lib/nostr/signer.ts`) is the one predicate for "may we
 decrypt on a cycle nobody asked for". It used to exclude Amber alone, on the

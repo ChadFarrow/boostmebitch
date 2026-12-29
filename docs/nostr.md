@@ -299,7 +299,7 @@ entry this device holds then feeds the PUBLIC merge, and only the private
 baseline claims these, so the merge reads them as new local favorites. An
 ordinary cycle would publish them as plaintext `i` tags, which relays index and
 nobody can take back. So **"restore them" is not offered** (the notice says the
-list is public now and points at Private in "Your favorites"; a cycle that
+list is public now and points at Private in "Settings, Favorites"; a cycle that
 settles on public ignores `restorePrivate`), **"remove them here" takes the
 claimed entries off this device first**, with their private claims
 (`dropPrivateClaimsHere`), before the cycle runs, **and no `removalConfirmed`
@@ -1537,8 +1537,8 @@ sound**, so where something plays the text says who (MUTE MAKER, UNMUTE HOST, th
   the store always had. **It keeps working after a sign-in, and is never merged into the account's
   list**, because that list is PUBLISHED and the visitor never asked for that. `blockedPubkeys`
   (`lib/store.ts`) is the union; an unblock takes the person off both, and publishes only when the
-  account's own list held them. "Muted accounts" is in the account menu, and in the footer for a
-  visitor who is not signed in (with a wallet connected there is no menu at all).
+  account's own list held them. "Muted accounts" is on Settings › General, and in the footer for a
+  visitor who is not signed in.
 - **A playlist is somebody's only when that is a fact** (`playlistAuthor`): our store's row or the
   author of a kind:32333. A third-party feed names any key it likes in `<podcast:txt>`, so MUTE is
   not offered on one. The curated list still HIDES a feed that names a blocked key.
@@ -2577,7 +2577,7 @@ screen is the only "yes" the person sees**. The rule since then: **nothing publi
 under the person's key unless a screen said so before the press, or the person turned it on**. A
 save on this site never posts by itself: a type it could send has a box "Also send to Nostr" ("Post to Nostr" for a clip),
 OFF until ticked, then remembered (`lib/nostr-send.ts`, `storage.nostrSend`; docs/feeds.md).
-"Nostr settings" in the account menu lists all of it, and turns most of it off (below).
+"Nostr settings" (the Nostr group of the settings page) lists all of it, and turns most of it off (below).
 
 `e2e:nostrconsent` proves the rows marked ✓ in a real browser with a fake signer that logs each
 call and can refuse one kind: the NIP-07 extension, a remote signer (a NIP-46 stub on the local
@@ -2616,13 +2616,13 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ **ALPHA ONLY.** A changed setting, while "App settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:alpha`, NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
-| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
+| ✓ **ALPHA ONLY.** A change of Up Next, while the switch "My queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 32334 `boostmebitch`, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
 
 ### "Nostr settings": the switches of what goes out, and is read, by itself
 
-Chad, 2026-12-20, asked for a more granular Nostr settings menu; the screen is in docs/ui.md ("The
-account menu"). Two switches stop what the app sends AND reads by itself, each per account on one device
+Chad, 2026-12-20, asked for a more granular Nostr settings menu; it is Settings › Nostr (docs/ui.md, "The
+settings page"). Two switches stop what the app sends AND reads by itself, each per account on one device
 (`storage.nostrSync`, unset = ON): **Mute list** (kind 10000) and **App settings** (kind 30078,
 `boostmebitch:settings`). Another device has its own, so the screen says "for this device".
 
@@ -2688,11 +2688,16 @@ account menu"). Two switches stop what the app sends AND reads by itself, each p
 
 **A third switch, "Spark wallet backup", stops the sends only** (`docs/wallets.md`, "The backup
 switch"): the sign-in still reads the backup, because it opens the wallet. The three switches are
-per account on one device, and the screen says so: in its first line, and on a site with its own settings
-note beside each switch ("this switch: this device only").
+per account on one device. The page says so under "More about what is sent"; Streaming sats, on Wallet and
+payments, says it beside its switch. **The Spark switch shows on every account, also with an NWC wallet
+connected**: a Spark wallet that is opened next sends its encrypted seed by itself, so the "no" must be
+possible before (security review of #1110).
 
-"Open my private lists by themselves" on the same screen is `storage.listUnlock` (docs/signers.md),
-and "ask me again instead" under Keys & private lists is the same value.
+"Open private lists without asking" is `storage.listUnlock` (docs/signers.md), on Settings › Account
+and key.
+
+**Every REMOVE FROM NOSTR of this group is behind one row, "Copies on Nostr"** (2026-12-27): a switch
+that is on says there to turn it off first.
 
 **The site key never signs in place of a refused signature** (✓ for a refused playlist entry and
 a refused boost note). A refusal is asked once: the remote signer's "approval pending" wait
@@ -3201,8 +3206,8 @@ How it runs, and why each part is shaped the way it is:
 **On 2026-11-26 the signed-out home page showed 159 reply cards, and 53 were crypto "airdrop" spam.** The relay forest under the home page's notes held 67 spam replies out of 118. Of 32 keys measured, 20 had posted their first note less than a day earlier, and the keys follow each other (4 to 24 followers each). So a mute list is always behind, a follower count proves nothing, and a signed-out visitor has no mute list at all. Chad chose the rule ("A plus D, with a fold and SHOW button"); the measurement is in the header of `lib/nostr/reply-spam.ts`.
 
 - **`spamReplyIds` (`lib/nostr/reply-spam.ts`, pinned by `check:replyspam`) marks a reply on two signals, never on its text.** The spam rotates about ten templates and swaps letters for Cyrillic, Greek, Cherokee and Armenian look-alikes, so an exact text match caught 0 of 67. (1) **The link**: a host that `HOST_SPREAD_MIN` (4) different keys link in one feed's replies, or that look-alike replies from `SEED_KEYS_MIN` (2) different keys link, marks every reply linking it — two, so one look-alike reply that links a video site cannot fold every real reply to it. A link to a media file does not count, and the two deploys' own hosts are exempt. (2) **The look-alikes**: `MIXED_WORDS_MIN` (2) words that mix ASCII letters with look-alike letters. Together: 67 of 67 spam, 0 of 51 real replies.
-- **What happens to a marked reply is the viewer's switch: "Hide likely spam" in the top-right menu, ON by default (Chad, 2026-11-29).** ON, `<NoteCard>` renders nothing for it — no card, no fold box, and no empty reply column under a thread whose replies are all marked. OFF, it renders "N replies hidden as likely spam · SHOW" under the thread, and SHOW renders them dimmed; a false hit then costs a tap. The replies under a marked reply go with it either way. **Why the default flipped:** a network-wide airdrop wave (Fountain's home feed showed it too) put the fold under 72 of 97 home-page posts on 2026-11-29, and 85 of the 85 replies folded that day linked `ai.evmnest.cc` or `ai.solhub.cc`; Chad did not want to see even the box. The cost is that a wrong hit is now invisible until the viewer turns the switch off, so **a rule that widens `spamReplyIds` must be measured against real replies first**, as the two in place were.
-- **The switch is read in ONE place, a `useApp((s) => s.hideSpam)` selector inside `<NoteCard>`**, so every surface that renders a card follows it with no prop to forget (the card is memoized). It lives in BOTH top-right menus, the signed-out sign-in dropdown and `<AccountMenu>` (`<SpamMenuRow>`, `components/spam-toggle.tsx`), for the theme control's reason: the feed works signed out. Not in the `overlay` form, as the theme is not. The one header state with no menu — a wallet connected and no Nostr identity — has no switch and keeps the default. Stored device-wide as `bmb:spam_fold` (`'1'` = OFF, absent = ON; [`storage.md`](storage.md)); not in the Nostr settings backup, like the theme.
+- **What happens to a marked reply is the viewer's switch: "Hide likely spam" on Settings › General, ON by default (Chad, 2026-11-29).** ON, `<NoteCard>` renders nothing for it — no card, no fold box, and no empty reply column under a thread whose replies are all marked. OFF, it renders "N replies hidden as likely spam · SHOW" under the thread, and SHOW renders them dimmed; a false hit then costs a tap. The replies under a marked reply go with it either way. **Why the default flipped:** a network-wide airdrop wave (Fountain's home feed showed it too) put the fold under 72 of 97 home-page posts on 2026-11-29, and 85 of the 85 replies folded that day linked `ai.evmnest.cc` or `ai.solhub.cc`; Chad did not want to see even the box. The cost is that a wrong hit is now invisible until the viewer turns the switch off, so **a rule that widens `spamReplyIds` must be measured against real replies first**, as the two in place were.
+- **The switch is read in ONE place, a `useApp((s) => s.hideSpam)` selector inside `<NoteCard>`**, so every surface that renders a card follows it with no prop to forget (the card is memoized). The control is on Settings › General (`<SpamRow>`, `components/spam-toggle.tsx`), signed in and signed out: the feed works signed out. Stored device-wide as `bmb:spam_fold` (`'1'` = OFF, absent = ON; [`storage.md`](storage.md)); not in the Nostr settings backup, like the theme.
 - **There is no list, no job and no stored verdict, so there is nothing to "run again".** `spamReplyIds` runs in the browser over the replies a feed holds, every time it renders, so a new key or a new host is judged on the next page load. A daily job would add nothing to the two signals; what they miss (below) needs a different signal, not a fresher run.
 - **The count runs over the WHOLE FEED, not one thread** — the spam spreads one or two replies over many threads. A surface that renders a list of cards provides the set through `SpamReplies` (`useSpamReplyIds`, `lib/nostr/use-feed.ts`): the global, podcast and episode feeds, the npub explorer and the social thread. Where no surface provides it, a top-level `<NoteCard>` counts over its own thread and hands the answer down, so a new surface is weaker without it, never unprotected.
 - **What it does not catch**: AI reply bots on old keys that post no link (a diet account and a stoic account the same day). A key mute still hides them. **What it can fold wrongly** (none occurred in the measured data): 4 people linking one page host in one feed's replies; look-alike spam from 2 keys that links a popular host; a writer who mixes scripts inside two words.

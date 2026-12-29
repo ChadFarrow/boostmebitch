@@ -4,11 +4,11 @@ import { storage, subscribeAmountDefaults, type AmountDefaultKind } from '@/lib/
 import { MIN_BOOST_SATS, readAmountDefault } from './amount-input';
 
 /**
- * The wallet modal's "Default amounts" section: the amount each boost surface
- * OPENS with, all three in one place. The surfaces set the same keys from their
+ * "Amounts to start with", on Settings › Wallet and payments: the amount each boost
+ * surface OPENS with, all three in one place. The surfaces set the same keys from their
  * own SET AS DEFAULT control (`<DefaultAmountControl>`); both read and write
  * through `storage.amountDefault` and re-read on `subscribeAmountDefaults`,
- * because this section opens on top of an open boost modal.
+ * because a surface and this page can be open in two tabs.
  *
  * One field per surface, never a shared one: boost-all's number is PER TRACK
  * and is multiplied by the track count. docs/money-boosts.md, "Default amounts".
@@ -23,35 +23,14 @@ const ROWS: { kind: AmountDefaultKind; label: string }[] = [
   { kind: 'zap', label: 'Zap' },
 ];
 
-/**
- * The wallet modal's Default amounts row: what each surface OPENS WITH, in one
- * line. Blank means a boost opens blank and boost-all and the zap dialog open
- * at 100: the fallbacks in `<BoostModal>`, `<BoostAllModal>` and `<ZapDialog>`
- * (`readAmountDefault(kind) ?? …`). Change one there and change it here.
- */
-export function useDefaultAmountsSummary(): string {
-  const read = () => {
-    const boost = readAmountDefault('boost');
-    const all = readAmountDefault('boostAll') ?? 100;
-    const zap = readAmountDefault('zap') ?? 100;
-    return `Boost ${boost === null ? '—' : boost.toLocaleString()} · All ${all.toLocaleString()} · Zap ${zap.toLocaleString()}`;
-  };
-  const [text, setText] = useState(read);
-  useEffect(() => subscribeAmountDefaults(() => setText(read())), []);
-  return text;
-}
-
 export function DefaultAmounts() {
   const hintId = useId();
   return (
-    <div>
-      <p className="text-[11px] uppercase tracking-widest text-muted mb-2">Default amounts</p>
-      <div className="space-y-2">
-        {ROWS.map((row) => (
-          <DefaultAmountRow key={row.kind} kind={row.kind} label={row.label} hintId={hintId} />
-        ))}
-      </div>
-      <p id={hintId} className="text-[11px] text-muted mt-2">
+    <div data-default-amounts>
+      {ROWS.map((row) => (
+        <DefaultAmountRow key={row.kind} kind={row.kind} label={row.label} hintId={hintId} />
+      ))}
+      <p id={hintId} className="text-[0.8125rem] leading-normal text-muted mt-2">
         The amount each one opens with. Blank means none: a boost opens blank, boost all and
         zap open at 100. Minimum {MIN_BOOST_SATS} sats. Nothing is sent until you press Send.
       </p>
@@ -94,9 +73,9 @@ function DefaultAmountRow({
   }
 
   return (
-    <div className="flex items-center justify-between gap-3">
-      <label htmlFor={id} className="text-xs text-bone">{label}</label>
-      <span className="inline-flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 min-h-14 py-1.5 pl-8 border-b border-bone/15">
+      <label htmlFor={id} className="text-base grow basis-24">{label}</label>
+      <span className="inline-flex items-center gap-1.5 ml-auto">
         {visitOnly && saved !== null && (
           <span className="text-[11px] text-bolt/80">this visit only</span>
         )}
@@ -107,7 +86,7 @@ function DefaultAmountRow({
           pattern="[0-9]*"
           aria-describedby={hintId}
           placeholder="none"
-          className="input !py-1 !px-2 !w-24 sm:!w-20 min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs text-right tabular-nums"
+          className="input !w-24 min-h-11 text-base text-right tabular-nums"
           value={draft}
           onChange={(e) => setDraft(e.target.value.replace(/\D/g, ''))}
           onBlur={commit}
