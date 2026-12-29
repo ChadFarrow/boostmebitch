@@ -136,7 +136,11 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy 
   const title = plainLine(clipTitleShows(clip.title) ? clip.title : episodeTitle);
   const show = [showTitle, episodeTitle].filter(Boolean).join(' · ');
   const busy = part !== null;
-  useEffect(() => { onBusy?.(busy); }, [busy, onBusy]);
+  useEffect(() => {
+    if (!busy || !onBusy) return;
+    onBusy(true);
+    return () => onBusy(false);
+  }, [busy, onBusy]);
   const panel = useRef<HTMLElement | null>(null);
   // On a phone the panel opens under the player and the dock, so a press looked like no answer
   // (Chad, 2026-12-29: "Save video doesn't seem to work").
@@ -210,18 +214,18 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy 
         <fieldset disabled={busy || posting} className="disabled:opacity-60">
           <div role="radiogroup" aria-label="Look" className="grid grid-cols-2 gap-2">
             {looks.map((l) => (
-              <label key={l.id} className={`card p-2 sm:p-3 min-h-11 cursor-pointer flex gap-2 sm:gap-3 items-center sm:items-start ${look === l.id ? 'border-bolt' : ''}`}>
+              <label key={l.id} className={`relative card p-2 sm:p-3 min-h-11 cursor-pointer flex gap-2 sm:gap-3 items-center sm:items-start ${look === l.id ? 'border-bolt' : ''}`}>
                 <input type="radio" name="look" value={l.id} checked={look === l.id} onChange={() => setLook(l.id)} className="shrink-0 sm:mt-1" />
                 <span className="min-w-0">
                   <span className="block text-sm sm:text-base font-bold">{l.name}</span>
-                  <span className="hidden sm:block text-xs text-muted">{l.note}</span>
+                  <span className="block sr-only sm:not-sr-only text-xs text-muted">{l.note}</span>
                 </span>
               </label>
             ))}
           </div>
           {/* A phone has the note of the chosen look only, so MAKE VIDEO is on the screen too. Two lines
               high for each of them, so that the button stays where it is. */}
-          <p className="sm:hidden mt-2 min-h-8 text-xs text-muted" data-look-note>{looks.find((l) => l.id === look)!.note}</p>
+          <p aria-hidden="true" className="sm:hidden mt-2 min-h-8 text-xs text-muted" data-look-note>{looks.find((l) => l.id === look)!.note}</p>
         </fieldset>
       )}
       {secret && <p className="text-sm text-stop" role="alert">{PROBLEMS.secret}</p>}

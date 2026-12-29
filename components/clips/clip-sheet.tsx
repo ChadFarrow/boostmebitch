@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { ModalShell } from '@/components/modal-shell';
@@ -169,13 +169,27 @@ export function ClipSheet({
 
   /** The "Clip saved" window makes a video, which ends with the window. */
   const [making, setMaking] = useState(false);
-  const mayLeave = async () => !making || confirm({
-    title: 'Stop the video?',
-    body: 'The clip is saved. Its video is not ready yet, so you must make it again later.',
-    confirmLabel: 'Stop the video',
-    cancelLabel: 'Keep it going',
-    danger: true,
-  });
+  const makingNow = useRef(false);
+  const onMaking = useCallback((busy: boolean) => { makingNow.current = busy; setMaking(busy); }, []);
+  const mayLeave = async () => {
+    if (!making) return true;
+    const stop = await confirm({
+      title: 'Stop the video?',
+      body: 'The clip is saved. If you stop the video, you must make it again later.',
+      confirmLabel: 'Stop the video',
+      cancelLabel: 'Keep it going',
+      danger: true,
+    });
+    // Ready while the question was open: the window stays, with the video in it.
+    if (!stop || !makingNow.current) return false;
+    // The question was a history entry of its own. Its step back must land before a caller goes to
+    // another page, or it undoes that (components/use-modal-history.ts, rule 3).
+    await new Promise<void>((done) => {
+      const timer = setTimeout(done, 1000);
+      window.addEventListener('popstate', () => { clearTimeout(timer); setTimeout(done, 50); }, { once: true });
+    });
+    return true;
+  };
 
   const close = async () => {
     if (saving) return;
@@ -292,7 +306,8 @@ export function ClipSheet({
   // Short enough for one line at 375 px: on a low screen the keyboard is right under it.
   const timeErrorLine = timeError && <p id="clip-time-error" className="text-xs text-bone" role="alert" data-clip-time-error>{timeError.line}</p>;
 
-  if (!target) return null;
+  // The player can go on to an item that has no clips while the saved clip stands here.
+  if (!target && !saved) return null;
   // Two columns on desktop only when there is a transcript for the right one (PR #902
   // review: a transcript-less episode drew a 1024 px sheet with an empty half). The saved
   // view is one short card, so it keeps the narrow sheet too.
@@ -333,7 +348,7 @@ export function ClipSheet({
         </header>
 
         {saved ? (
-          <SavedView url={saved.url} clip={saved.clip} episodeUrl={episode.enclosureUrl} mayLeave={mayLeave} onMaking={setMaking} onLeave={onClose}>
+          <SavedView url={saved.url} clip={saved.clip} mayLeave={mayLeave} onMaking={onMaking} onLeave={onClose}>
             {saved.lostVideo && (
               <p className="text-sm" role="status" data-clip-lost-video>
                 Saved as a sound clip: {saved.lostVideo === 'address' ? 'the address of the video was not found' : 'the video stopped'}. To try again, delete this clip and make it again.
@@ -561,7 +576,7 @@ export function ClipSheet({
 type Box = 'start' | 'end';
 
 /** A phone's number keys have a point and no colon, so the point types the colon. */
-const TYPE_HINT = '5:45 or 1:02:03. Press . for a colon.';
+const TYPE_HINT = '545 or 5:45. Press . for a colon.';
 
 /** START or END: the time, which can be typed, NOW (sets it to the time playing) and ▶. No
  *  ±1s buttons in the box (Chad, 2026-12-12: they took too much room): fine-tune with the
@@ -885,8 +900,8 @@ function TranscriptPick({
 
 const MY_CLIPS = '/podcasts/clips';
 
-function SavedView({ url, clip, episodeUrl, mayLeave, onMaking, onLeave, children }: {
-  url: string; clip: StoredClip; episodeUrl: string; mayLeave: () => Promise<boolean>; onMaking: (busy: boolean) => void; onLeave: () => void; children?: React.ReactNode;
+function SavedView({ url, clip, mayLeave, onMaking, onLeave, children }: {
+  url: string; clip: StoredClip; mayLeave: () => Promise<boolean>; onMaking: (busy: boolean) => void; onLeave: () => void; children?: React.ReactNode;
 }) {
   /** As on the clip page: once opened, the panel stays, so a made video is not lost. */
   const [video, setVideo] = useState<'never' | 'open' | 'shut'>('never');
@@ -938,8 +953,8 @@ function SavedView({ url, clip, episodeUrl, mayLeave, onMaking, onLeave, childre
       </div>
       {video !== 'never' && (
         <div hidden={video !== 'open'}>
-          <SaveVideo inWindow clip={clip} panelId="clip-saved-video" shown={video === 'open'} onBusy={onMaking}
-            url={clip.snapshot.video?.file === 'alternate' ? clip.snapshot.video.url : episodeUrl} />
+          {/* The clip's own file, never the player's: that can be at the next episode by now. */}
+          <SaveVideo inWindow clip={clip} panelId="clip-saved-video" shown={video === 'open'} onBusy={onMaking} url={clip.snapshot.video?.url ?? clip.enclosureUrl} />
         </div>
       )}
       {children}

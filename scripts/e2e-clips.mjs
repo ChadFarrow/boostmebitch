@@ -242,7 +242,7 @@ t.ok('a box is no higher than before the times could be typed (56 px)', calm.box
 await typeTime('start', '5.45');
 t.equal('the point of a number keyboard types the colon', await timeIn('start'), '5:45');
 t.equal('typing makes the window no higher', await sheetHeights(), calm);
-t.ok('...the words say how to type', /5:45 or 1:02:03/.test(await text('[data-clip-time-words]')), await text('[data-clip-time-words]'));
+t.ok('...the words say how to type', /545 or 5:45/.test(await text('[data-clip-time-words]')), await text('[data-clip-time-words]'));
 await shot('clip-sheet-typing');
 await key('Enter');
 t.equal('Enter takes the time and leaves the field', [await timeIn('start'), await inField()], ['5:45', '']);

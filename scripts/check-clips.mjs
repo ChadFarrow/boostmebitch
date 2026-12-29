@@ -21,7 +21,7 @@ const fail = (m) => { console.error('  ✗ ' + m); failed++; };
 const ok = (m) => console.log('  ok   ' + m);
 const check = (name, cond) => (cond ? ok(name) : fail(name));
 
-for (const f of ['lib/community/clip-rules.ts', 'lib/clips-flag.ts']) {
+for (const f of ['lib/community/clip-rules.ts', 'lib/clips-flag.ts', 'lib/clip-video/looks.ts']) {
   const p = importFreeProblems(f);
   if (p.length) { explainImportFree(f, p); failed++; } else ok(f + ' import-free');
 }
