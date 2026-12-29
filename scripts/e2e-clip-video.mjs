@@ -170,7 +170,7 @@ async function saveInWindow(name, look) {
   await js('window.__hostGo(), 1');
   t.ok('...the video is made there', await until(`!!${inWindow('[data-save-result] video')}`, 60000), await js(`${inWindow('[data-save-message]')}?.innerText ?? ''`));
   const bar = await js('window.__bar');
-  t.ok('...the bar went up with the read and never back, and the words said how much of about how much', bar.every(([n], i) => !i || n >= bar[i - 1][0]) && bar.at(-1)[0] > 0 && bar.some(([n, s]) => n > 0 && /^Reading the episode, [\d.]+ [KM]B of about [\d.]+ [KM]B$/.test(s)), JSON.stringify([bar.map(([n]) => n).join(), ...new Set(bar.map(([, s]) => s))]));
+  t.ok('...the bar went up with the read and never back, and the words said how much of about how much', bar.every(([n], i) => !i || n >= bar[i - 1][0]) && bar.at(-1)[0] > 0 && bar.some(([n, s]) => n > 0 && /^Reading the episode, [\d.]+ [KM]B of about [\d.]+ [KM]B\.$/.test(s)), JSON.stringify([bar.map(([n]) => n).join(), ...new Set(bar.map(([, s]) => s))]));
   t.ok('...to save, and not to post: this clip is a guest\'s', await js(`!!${inWindow('[data-save-result] a[download]')} && !${inWindow('[data-post-open]')}`));
   await wait(400);
   await shot(`saved-${name}-made`);
