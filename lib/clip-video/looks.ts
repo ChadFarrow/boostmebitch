@@ -26,6 +26,25 @@ export function videoDataUse(fileBytes: number, fileSec: number | null | undefin
   return Math.min(fileBytes, perSec * seconds + fileSec * 600 + 8 * 1024 ** 2);
 }
 
+/** How far a video is while it is made. */
+export interface MakeStep {
+  /** 0..1 of the frames that are drawn. */
+  part: number;
+  /** Bytes that came from the podcast host. */
+  read: number;
+  /** The connection broke, and the read is tried again. */
+  lost: boolean;
+}
+
+/**
+ * The bar, 0 to 100. The first frame comes after some MB on a phone line, and a bar of frames only
+ * stood empty all that time (Chad, 2026-12-29: "So what's being made here?"). So half of it is the
+ * read, when it is known how much that is about. It never goes back.
+ */
+export function makePercent({ part, read }: MakeStep, about: number | null): number {
+  return Math.round(100 * (about ? (Math.min(1, read / about) + part) / 2 : part));
+}
+
 /** The long side of a file. People look at a clip on a phone (Chad, 2026-12-29: "we don't need these
  *  to be super high res"), and the file goes up from one. */
 export const FILE_MAX = 1280;
@@ -52,6 +71,8 @@ export type LookId = 'square' | 'vertical' | 'original' | 'sound' | 'sound-tall'
 export interface Look {
   id: LookId;
   name: string;
+  /** In "MAKE SQUARE VIDEO" and "Making your square video", so that a person knows what is made. */
+  word: string;
   note: string;
   /** `null` keeps the shape of the source, and its size when that is smaller than a file may be. */
   size: { w: number; h: number } | null;
@@ -60,11 +81,11 @@ export interface Look {
 }
 
 export const LOOKS: readonly Look[] = [
-  { id: 'square', name: 'Square 1:1', note: 'The whole picture in the middle, with a band above it and one below it.', size: { w: 1080, h: 1080 } },
-  { id: 'vertical', name: 'Vertical 9:16', note: 'The whole picture in the middle, as high as a phone.', size: { w: 1080, h: 1920 } },
-  { id: 'original', name: 'Original', note: 'The picture of the episode, with nothing added.', size: null },
-  { id: 'sound', name: 'Cover + waveform', note: 'The cover fills the square, the names and the sound on it.', size: { w: 1080, h: 1080 }, soundOnly: true },
-  { id: 'sound-tall', name: 'Tall cover 9:16', note: 'The cover, the names and the sound, as high as a phone.', size: { w: 1080, h: 1920 }, soundOnly: true },
+  { id: 'square', name: 'Square 1:1', word: 'square', note: 'The whole picture in the middle, with a band above it and one below it.', size: { w: 1080, h: 1080 } },
+  { id: 'vertical', name: 'Vertical 9:16', word: 'vertical', note: 'The whole picture in the middle, as high as a phone.', size: { w: 1080, h: 1920 } },
+  { id: 'original', name: 'Original', word: 'original', note: 'The picture of the episode, with nothing added.', size: null },
+  { id: 'sound', name: 'Cover + waveform', word: 'square', note: 'The cover fills the square, the names and the sound on it.', size: { w: 1080, h: 1080 }, soundOnly: true },
+  { id: 'sound-tall', name: 'Tall cover 9:16', word: 'tall', note: 'The cover, the names and the sound, as high as a phone.', size: { w: 1080, h: 1920 }, soundOnly: true },
 ];
 
 /** The looks to choose from. The first one is chosen at first and is what a post makes: a feed shows
@@ -188,7 +209,8 @@ function fitText(ctx: Ctx, words: LookWords, text: string, o: TextBox): { size: 
   if (lines.length > most) {
     let end = lines[most - 1];
     while (end && wide(`${end}…`) > o.width) end = [...end].slice(0, -1).join('').trimEnd();
-    lines = [...lines.slice(0, most - 1), `${end}…`];
+    // A long show name leaves its " · " at the end, with nothing of the episode after it.
+    lines = [...lines.slice(0, most - 1), `${end.replace(/[\s·]+$/, '')}…`];
   }
   const out = { size, lines };
   kept.set(key, out);

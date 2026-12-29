@@ -18,7 +18,7 @@ import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { httpUrl } from '@/lib/util';
 import { insideEdges, paletteOf, type Palette } from './colors';
 import { readMp3Window, type ReadRange } from './mp3';
-import { COVER_BITS, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawLook, type LookId, type LookWords, type Picture, type SpokenLine } from './looks';
+import { COVER_BITS, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawLook, type LookId, type LookWords, type MakeStep, type Picture, type SpokenLine } from './looks';
 
 /** Files that hold their own sound and picture. Never the library's `ALL_FORMATS`: the address comes
  *  from a feed, and a stream list (HLS) can name other addresses for the visitor's browser to read. */
@@ -31,10 +31,32 @@ const PICTURE_MAX = 8192 * 4320;
 const SOUND_MAX = 6 * 48_000;
 const pictureQuality = (w: number, h: number, bits: number) => new Quality({ bitrate: Math.round(w * h * bits) });
 
+/** Tries of one read: before the host gave a byte, and once it did. A phone loses its line for a
+ *  moment often, and a read that was given up then cost the whole video. The second is about 45 s of
+ *  waits, from the last byte on. A host that refuses the browser is told after 3 s. `all`:
+ *  for the whole video, because a host that gives a little and breaks off would be asked for ever. */
+const TRIES = { first: 3, later: 9, all: 60 };
+/** No answer and no byte for this long: the line is dead, also when the browser does not say so. */
+const STALL_MS = 20_000;
+
+/** A page in the background reads nothing on a phone: its tries would be used up when the person is back. */
+const seen = (signal?: AbortSignal | null): Promise<void> => new Promise((resolve) => {
+  if (!document.hidden || signal?.aborted) { resolve(); return; }
+  const go = () => {
+    if (document.hidden && !signal?.aborted) return;
+    document.removeEventListener('visibilitychange', go);
+    signal?.removeEventListener('abort', go);
+    resolve();
+  };
+  document.addEventListener('visibilitychange', go);
+  signal?.addEventListener('abort', go);
+});
+
 /** Once ours is registered the library answers yes for it, so `canEncodeAudio` can be asked only once. */
 let wasmRegistered = false;
 
-export type MakeProblem = 'no-codecs' | 'no-h264' | 'host' | 'no-video' | 'no-sound' | 'past-end' | 'format' | 'secret' | 'cancelled';
+/** `host`: it gave nothing or refuses. `lost`: it gave a part, and then the connection was gone. */
+export type MakeProblem = 'no-codecs' | 'no-h264' | 'host' | 'lost' | 'no-video' | 'no-sound' | 'past-end' | 'format' | 'secret' | 'cancelled';
 
 export class MakeError extends Error {
   constructor(readonly problem: MakeProblem, detail = '') {
@@ -65,7 +87,7 @@ export interface MakeOptions {
   cover?: Picture | null;
   /** What is said, for the looks with a picture. */
   spoken?: readonly SpokenLine[];
-  onProgress?: (part: number) => void;
+  onProgress?: (step: MakeStep) => void;
   signal?: AbortSignal;
 }
 
@@ -147,26 +169,69 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   const began = performance.now();
   const length = Math.min(o.endSec - o.startSec, MAKE_MAX_SEC);
 
-  let readBytes = 0;
+  const now: MakeStep = { part: 0, read: 0, lost: false };
   let hostError: unknown = null;
+  let told = 0;
+  /** A read comes in hundreds of small parts, and the screen needs a few of them in a second. */
+  const tell = (did: Partial<MakeStep>) => {
+    const always = did.lost !== undefined && did.lost !== now.lost;
+    Object.assign(now, did);
+    if (!always && performance.now() - told < 150) return;
+    told = performance.now();
+    o.onProgress?.({ ...now });
+  };
+  const got = (bytes: number) => { hostError = null; tell({ read: now.read + bytes, lost: false }); };
+
+  /** The library's `fetch`: it counts the bytes, and it ends a request on a line that is dead. */
+  const read = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (hostError) await seen(init?.signal);
+    const control = new AbortController();
+    const stop = () => control.abort(init?.signal?.reason);
+    if (init?.signal?.aborted) stop();
+    init?.signal?.addEventListener('abort', stop, { once: true });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    /** Only while something is waited for: the library reads ahead, and then takes nothing for a while. */
+    const inTime = async <T>(p: Promise<T>): Promise<T> => {
+      timer = setTimeout(() => control.abort(new Error('no byte came')), STALL_MS);
+      try { return await p; } finally { clearTimeout(timer); }
+    };
+    const res = await inTime(fetch(input, { ...init, signal: control.signal }));
+    if (!res.ok) {
+      hostError = new Error(`HTTP ${res.status}`);
+      // A server that is busy: worth another try. The library takes every other one as final.
+      if (res.status >= 500 || res.status === 429) { void res.body?.cancel().catch(() => {}); throw hostError; }
+    }
+    if (!res.body) return res;
+    const body = res.body.getReader();
+    const copy = new Response(new ReadableStream<Uint8Array>({
+      async pull(c) {
+        const { done, value } = await inTime(body.read());
+        if (done) { init?.signal?.removeEventListener('abort', stop); c.close(); return; }
+        got(value.byteLength);
+        c.enqueue(value);
+      },
+      cancel: (why) => body.cancel(why),
+    }, { highWaterMark: 0 }), { status: res.status, statusText: res.statusText, headers: res.headers });
+    // A made Response has no `url`, and the library reads it after a redirect.
+    Object.defineProperty(copy, 'url', { value: res.url });
+    return copy;
+  };
 
   /** The clip's seconds in the file that is read: the episode's own, or in a part of its MP3. */
   let startSec = o.startSec;
   let part: Blob | null = null;
   if (look.soundOnly) {
-    const read: ReadRange = async (from, to) => {
-      const res = await fetch(url, { headers: { Range: `bytes=${from}-${to}` }, signal: o.signal });
+    const range: ReadRange = async (from, to) => {
+      const res = await read(url, { headers: { Range: `bytes=${from}-${to}` }, signal: o.signal });
       // A 200 is the whole episode: it is not read here.
       if (res.status !== 206) { void res.body?.cancel().catch(() => {}); return res.status === 416 ? 'end' : null; }
       // Not every host shows this header to a page. One that does must have sent the right bytes.
       const sent = /^bytes (\d+)-/.exec(res.headers.get('content-range') ?? '');
       if (sent && Number(sent[1]) !== from) { void res.body?.cancel().catch(() => {}); return null; }
-      const b = await readCappedBytes(res, to - from + 1);
-      readBytes += b?.length ?? 0;
-      return b;
+      return readCappedBytes(res, to - from + 1);
     };
     // A failure here is told by the library's own read below, which tries again.
-    const found = await readMp3Window(read, o.startSec, o.startSec + length).catch(() => null);
+    const found = await readMp3Window(range, o.startSec, o.startSec + length).catch(() => null);
     if (o.signal?.aborted) throw new MakeError('cancelled');
     if (found) {
       part = new Blob([found.bytes as BlobPart], { type: 'audio/mpeg' });
@@ -175,24 +240,18 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   }
   const endSec = startSec + length;
 
+  let breaks = 0;
   const input = new Input({
     formats: FORMATS,
     source: part ? new BlobSource(part) : new UrlSource(url, {
-      // Two tries, then the press fails with a message: the library's own rule tries for ever.
-      getRetryDelay: (tries, error) => { hostError = error; return tries < 2 ? 1 : null; },
-      fetchFn: async (...args) => {
-        const res = await fetch(...args);
-        // A read that works again takes the old failure back.
-        hostError = res.ok ? null : new Error(`HTTP ${res.status}`);
-        if (!res.body) return res;
-        const counted = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, c) { readBytes += chunk.byteLength; c.enqueue(chunk); },
-        }));
-        const copy = new Response(counted, { status: res.status, statusText: res.statusText, headers: res.headers });
-        // A made Response has no `url`, and the library reads it after a redirect.
-        Object.defineProperty(copy, 'url', { value: res.url });
-        return copy;
+      // Its own rule tries for ever.
+      getRetryDelay: (tries, error) => {
+        hostError = error;
+        if (++breaks > TRIES.all || tries >= (now.read ? TRIES.later : TRIES.first)) return null;
+        if (now.read) tell({ lost: true });
+        return Math.min(2 ** (tries - 1), 8);
       },
+      fetchFn: read,
     }),
   });
 
@@ -258,7 +317,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
         }
         drawLook(ctx, tiny, look, { picture: cover, words, t, length, peaks });
         await frames.add(t, 1 / FPS);
-        o.onProgress?.(i / total);
+        tell({ part: i / total });
       }
       for (; next < buffers.length; next += 1) await audio.add(buffers[next]);
       await output.finalize();
@@ -316,7 +375,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       if (!conversion.isValid || conversion.discardedTracks.length) {
         throw new Error(`Cannot convert: ${conversion.discardedTracks.map((d) => d.reason).join(', ') || 'unknown'}`);
       }
-      conversion.onProgress = (part) => o.onProgress?.(part);
+      conversion.onProgress = (part) => tell({ part });
       if (stopped()) throw new MakeError('cancelled');
       await conversion.execute();
     }
@@ -326,13 +385,13 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       width,
       height,
       tookSec: (performance.now() - began) / 1000,
-      readBytes,
+      readBytes: now.read,
     };
   } catch (e) {
     if (stopped()) throw new MakeError('cancelled');
     if (e instanceof MakeError) throw e;
     if (e instanceof UnsupportedInputFormatError) throw new MakeError('format');
-    if (hostError) throw new MakeError('host', String((hostError as Error)?.message ?? hostError));
+    if (hostError) throw new MakeError(now.read && !/^HTTP /.test((hostError as Error).message) ? 'lost' : 'host', String((hostError as Error)?.message ?? hostError));
     throw e;
   } finally {
     o.signal?.removeEventListener('abort', onAbort);
