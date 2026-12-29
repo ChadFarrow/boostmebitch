@@ -5,8 +5,8 @@
 //
 //   npm run e2e -- only clippost        # and `--off` on the plain build
 //
-// ASKED FOR (Chad, 2026-12-28): "native post on Nostr, so it's not like a link to Boost Me Bitch
-// that's getting shared", "a native MP4 in a Nostr note".
+// ASKED FOR (Chad, 2026-12-28): "a native MP4 in a Nostr note"; and of the link beside it, 2026-12-29:
+// "I think it just being embedded is better or maybe both".
 //
 // NOTHING LEAVES THIS MACHINE. The podcast host and every upload server are one small server here
 // (the page's `fetch` and XMLHttpRequest are sent to it), the relays are local, and the signer is a
@@ -18,7 +18,7 @@
 //      end of the file makes no empty one. The device's file is an MP4 with picture and sound.
 //   2. Signed out: the button asks for a sign-in, and nothing is signed or sent.
 //   3. Nothing is signed or uploaded before POST in the panel, which shows the words and says that
-//      the note and the video are public. An nsec or a wallet connection in the words: no POST.
+//      the video goes to a public server, and how big it is. An nsec or a wallet connection in the words: no POST.
 //   4. The signer says no, says nothing (STOP), or is on another account: nothing is uploaded, also
 //      when the signature comes after the STOP.
 //   5. One server refuses, one says yes and does not serve the file, the third takes it: ONE upload
@@ -26,7 +26,11 @@
 //      server answered. The server must serve the file BEFORE the note is signed.
 //   6. The signer refuses the note, then no relay takes it, then one does: the video is sent once,
 //      the screen says that it is on the server, and the note is the same event each time.
-//   7. The exact words and tags; nothing goes to the OnlyBoosts relay.
+//   7. The exact words and tags, with the link and the file; nothing goes to the OnlyBoosts relay.
+//      The same clip again, on a page that knows nothing of it: no second note.
+//   7b. The maker's own clip: SEND TO NOSTR on My clips makes the video itself, and POST on the clip
+//      page then posts no second note. The other way round: a clip posted on its page, in the look
+//      that was picked, reads as posted on My clips.
 //   8. The person's own server takes it: Primal's is never asked. STOP in an upload: no note.
 //   9. A sign-out while the note is at the signer: the note goes nowhere.
 //  10. A sound clip at minute 10 of an MP3: one look, the RIGHT ten seconds, and under 1 MB read.
@@ -191,7 +195,7 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
   window.__sent = [];
   // Every text of the panel's step line, in order, and whether MAKE VIDEO could be pressed then.
   window.__steps = [];
-  new MutationObserver(() => { const s = document.querySelector('[data-post-step]')?.innerText.replace(/\\d+/, 'N'); if (s && window.__steps.at(-1)?.[0] !== s) window.__steps.push([s, !document.querySelector('[data-save-make]')?.disabled]); }).observe(document, { subtree: true, childList: true, characterData: true });
+  new MutationObserver(() => { const s = document.querySelector('[data-clip-send-step] span')?.innerText.replace(/\\d+/, 'N'); if (s && window.__steps.at(-1)?.[0] !== s) window.__steps.push([s, !document.querySelector('[data-save-make]')?.disabled]); }).observe(document, { subtree: true, childList: true, characterData: true });
   const Real = window.WebSocket;
   window.WebSocket = class extends Real {
     constructor(url, protocols) { const u = String(url); const to = u.startsWith('ws://127.0.0.1') ? u : ${JSON.stringify(GOOD)}; protocols === undefined ? super(to) : super(to, protocols); this.asked = u; }
@@ -222,20 +226,22 @@ const libraryIn = async (urls) => (await Promise.all(urls.map(async (u) => LIBRA
 // ---- the clips -----------------------------------------------------------------------------------
 const owner = randomBytes(32).toString('hex');
 const TITLE = 'Ten seconds on camera';
-const CLIPS = { video: 'e2epost001', secret: 'e2epost002', late: 'e2epost003', long: 'e2epost004', sound: 'e2epost005', closed: 'e2epost006', list: 'e2epost007' };
+const CLIPS = { mine: 'e2epost008', picked: 'e2epost009', video: 'e2epost001', secret: 'e2epost002', late: 'e2epost003', long: 'e2epost004', sound: 'e2epost005', closed: 'e2epost006', list: 'e2epost007' };
 let db;
 if (!OFF) {
   const DB_URL = localDbUrl();
   if (!DB_URL) { console.error('COMMUNITY_DB_URL (a LOCAL Postgres) is needed'); await exit(2); }
   db = new pg.Client({ connectionString: DB_URL });
   await db.connect();
-  const row = (id, item, title, start, end, tagged) => {
+  const row = (id, item, title, start, end, tagged, by = owner) => {
     const it = itemOf(SAVE_SHOW, item);
     return db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [id, owner, SAVE_SHOW.guid, it.guid, it.enclosure, it.duration, start, end, title, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt: SAVE_SHOW.image, ...(tagged ? { video: { file: 'main', url: it.enclosure, type: 'video/mp4' } } : {}) }]);
+      [id, by, SAVE_SHOW.guid, it.guid, it.enclosure, it.duration, start, end, title, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt: SAVE_SHOW.image, ...(tagged ? { video: { file: 'main', url: it.enclosure, type: 'video/mp4' } } : {}) }]);
   };
   await db.query('delete from community_clips where id = any($1)', [Object.values(CLIPS)]);
   await row(CLIPS.video, 'On Camera', TITLE, 2, 12, true);
+  await row(CLIPS.mine, 'On Camera', 'My own clip', 3, 8, true, aHex);
+  await row(CLIPS.picked, 'On Camera', 'My picked look', 5, 9, true, aHex);
   await row(CLIPS.secret, 'On Camera', `my key ${nip19.nsecEncode(B)}`, 2, 12, true);
   await row(CLIPS.late, 'On Camera', 'Not there any more', 100, 110, true);
   await row(CLIPS.long, 'On Tape', 'Three minutes', 0, 186);
@@ -245,7 +251,7 @@ if (!OFF) {
 }
 
 async function done() {
-  if (db) { await db.query('delete from community_clips where owner_pubkey = $1', [owner]); await db.end(); }
+  if (db) { await db.query('delete from community_clips where owner_pubkey = any($1)', [[owner, aHex]]); await db.end(); }
   t.equal('no exception in the page', exceptions, []);
   good.kill();
   servers.closeAllConnections(); servers.close();
@@ -287,11 +293,14 @@ const make = async (look = 'original') => {
   await wait(200);
   return until(`!!${q('[data-save-make]')} && (!!${q('[data-save-result]')} || !!${q('[data-save-message]')}?.innerText)`, 60000);
 };
-const STOP = `(() => { const b = [...document.querySelectorAll('[data-post-panel] button')].find((x) => x.innerText.trim() === 'STOP'); b?.focus(); b?.click(); return !!b; })()`;
+const STOP = `(() => { const b = ${q('[data-clip-send-stop]')}; b?.focus(); b?.click(); return !!b; })()`;
+const RESULT = '[data-post-panel] [data-clip-nostr-result]';
+const stepIs = (re, ms) => until(`${re}.test(${q('[data-clip-send-step] span')}?.innerText ?? '')`, ms);
 const focusIn = (sel) => js(`!!${q(sel)}?.contains(document.activeElement)`);
-const idle = (ms = 30000) => until(`!!${q('[data-post-send]')} && !!${q('[data-post-message]')}?.innerText`, ms);
-const postAndWait = async () => { await js(`${q('[data-post-message]')}.textContent = '', 1`); return await press('[data-post-send]') && idle(); };
-const message = () => text('[data-post-message]');
+const idle = (ms = 30000) => until(`!!${q('[data-post-send]')} && !!${q(RESULT)}?.innerText`, ms);
+/** The press takes the last answer off the screen at once. */
+const postAndWait = async () => { if (!(await press('[data-post-send]'))) return false; await wait(50); return idle(); };
+const message = () => text(RESULT);
 
 console.log('--- 1. the video is made here, by a press ---');
 t.ok('the page opens', await visit(false));
@@ -320,8 +329,8 @@ t.ok('signed in: a new video', await visit(true) && await make() && await js(`!!
 mark = log.length;
 signed.length = 0;
 t.ok('POST TO NOSTR opens the panel', await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000));
-t.equal('...with the words of the note', await js(`${q('[data-post-panel] textarea')}.value`), `${TITLE}\n\nClip from ${SAVE_SHOW.title}: On Camera`);
-t.ok('...which says that both are public, where the video goes, and how often the signer asks', /The note and the video are public/.test(await text('[data-post-panel]')) && /or if yours does not take it/.test(await text('[data-post-panel]')) && /two times/.test(await text('[data-post-panel]')), await text('[data-post-panel]'));
+t.equal('...with the words of the note', await js(`${q('[data-post-panel] textarea')}.value`), `${TITLE}\n\nClip from ${SAVE_SHOW.title}: On Camera\n0:02 to 0:12`);
+t.ok('...which says what is posted, how big it is, that the server is public, and which one', /Under these words come the link to this clip and the video\. Posts a video, [\d.]+ [KM]B, to a public server, in your name\. Copies can stay after a delete\. It goes to your own upload server \(Blossom\), or to Primal's if none is found or yours does not take it\./.test(await text('[data-post-hint]')), await text('[data-post-hint]'));
 t.ok('...and has the focus', await js(`${q('[data-post-panel]')}.contains(document.activeElement)`));
 await shot('panel');
 await press('[data-post-panel] .btn-ghost');
@@ -340,21 +349,21 @@ t.equal('nothing was signed or uploaded so far', since(mark), []);
 
 console.log('--- 4. a signer that does not sign the upload ---');
 refuses = [24242];
-t.ok('it says no', await postAndWait() && /did not sign\. No note was posted\.$/.test(await message()), await message());
+t.ok('it says no', await postAndWait() && /^Not sent\. Your signer did not sign the upload\.$/.test(await message()), await message());
 refuses = [];
 otherAccount = true;
 t.ok('it is on another account', await postAndWait() && /another account/.test(await message()), await message());
 otherAccount = false;
 holdKind(24242);
 await press('[data-post-send]');
-t.ok('it says nothing: the panel says what it waits for', await until(`/Approve the upload in your signer/.test(${q('[data-post-step]')}?.innerText ?? '')`, 8000));
+t.ok('it says nothing: the panel says what it waits for', await stepIs(/Approve the upload in your signer/, 8000));
 await wait(500);
-t.ok('...STOP ends the wait', await js(STOP) && await idle(5000) && /^Stopped\. No note was posted\.$/.test(await message()), await message());
+t.ok('...STOP ends the wait', await js(STOP) && await idle(5000) && /^Stopped\. Nothing was posted\.$/.test(await message()), await message());
 letGo();
 slowList = true;
 const asked = since(mark, /asked/).length;
 await press('[data-post-send]');
-t.ok('STOP while the server list is read, before the signer is asked', await until(`/^Preparing the video/.test(${q('[data-post-step]')}?.innerText ?? '')`, 5000) && await js(STOP) && await idle(1500) && /^Stopped\. No note was posted\.$/.test(await message()), await message());
+t.ok('STOP while the server list is read, before the signer is asked', await stepIs(/^Preparing the upload/, 5000) && await js(STOP) && await idle(1500) && /^Stopped\. Nothing was posted\.$/.test(await message()), await message());
 await wait(4500);
 slowList = false;
 t.equal('...the signer is not asked after it', since(mark, /asked/).length, asked);
@@ -363,7 +372,7 @@ t.equal('...and nothing was uploaded, also not by the signature that came later'
 console.log('--- 5. three servers, one file ---');
 mark = log.length;
 refuses = [1];
-t.ok('the signer refuses the note: said, with the video on the server', await postAndWait() && /did not sign\. No note was posted\. The video is on the upload server already/.test(await message()), await message());
+t.ok('the signer refuses the note: said, with the video on the server', await postAndWait() && /^Not posted\. Your signer did not sign\. The video is on the upload server already\./.test(await message()), await message());
 t.equal('the order: one upload signature, each server in turn, the file served, and only then the note', since(mark), [
   'asked 24242', 'signed 24242', `PUT ${ONE}`, `HEAD ${ONE} 404`, `PUT ${TWO}`, `HEAD ${TWO} 404`, `PUT ${PRIMAL}`, `HEAD ${PRIMAL} 200`, 'asked 1']);
 const up = uploads.at(-1);
@@ -382,7 +391,7 @@ console.log('--- 6. no relay takes the note, then one does ---');
 mark = log.length;
 refuses = [];
 relayRefuses = true;
-t.ok('no relay takes it: said', await postAndWait() && /No relay took the note\. Try again\. The video is on the upload server/.test(await message()), await message());
+t.ok('no relay takes it: said', await postAndWait() && /^Not posted\. No relay took it\. The video is on the upload server already\./.test(await message()), await message());
 await shot('no-relay');
 await wait(1100); // a new note would have a later second
 relayRefuses = false;
@@ -390,36 +399,75 @@ await press('[data-post-send]');
 t.ok('the next try is posted', await until(`!!${q('[data-post-done]')}`, 30000));
 const tries = signed.filter((e) => e.kind === 1);
 t.equal('...the SAME event, and no new upload', [tries.length, new Set(tries.map((e) => e.id)).size, since(mark, /PUT|24242/)], [2, 1, []]);
-t.ok('...and the screen has the note and the file, with the focus', /Posted to Nostr/.test(await text('[data-post-done]')) && await js(`${q('[data-post-done]')}.contains(document.activeElement)`));
+t.ok('...and the screen has the note and the file, with the focus', /^Posted under the episode\. \d+ relays? took it\. The video is in it\./.test(await text('[data-post-done]')) && await js(`${q('[data-post-done]')}.contains(document.activeElement)`));
 await shot('posted');
 
 console.log('--- 7. the note ---');
 const [note, ...more] = notes();
 const URL_ = `https://${PRIMAL}/${up.hash}.mp4`;
 t.equal('one note, by the person', [more.length, note?.pubkey], [0, aHex]);
-t.equal('the words, then the address of the file alone on the last line', note?.content, `${WORDS}\n\n${URL_}`);
+const LINK = (id) => `https://alpha.boostmebitch.com/clip/${id}`;
+t.equal('the words, the link to the clip, then the address of the file alone on the last line', note?.content, `${WORDS}\n${LINK(CLIPS.video)}\n\n${URL_}`);
 t.equal('its tags', note?.tags, [
-  ['imeta', `url ${URL_}`, 'm video/mp4', `x ${up.hash}`, `size ${up.body.length}`, 'dim 320x180', 'duration 10'],
   ['i', `podcast:guid:${SAVE_SHOW.guid}`], ['k', 'podcast:guid'],
-  ['i', `podcast:item:guid:${itemOf(SAVE_SHOW, 'On Camera').guid}`], ['k', 'podcast:item:guid'], ['client', 'BoostMeBitch']]);
+  ['i', `podcast:item:guid:${itemOf(SAVE_SHOW, 'On Camera').guid}`], ['k', 'podcast:item:guid'],
+  ['clip', '2', '10'], ['r', LINK(CLIPS.video)],
+  ['imeta', `url ${URL_}`, 'm video/mp4', `x ${up.hash}`, `size ${up.body.length}`, 'dim 320x180', 'duration 10'], ['client', 'BoostMeBitch']]);
 t.equal('SEE THE FILE goes there', await js(`[...document.querySelectorAll('[data-post-done] a')].at(-1).href`), URL_);
 t.equal('no note went to the OnlyBoosts relay', await js(`window.__sent.filter(([u, k]) => k === 1 && u.includes('onlyboosts')).length`), 0);
 
-const steps = await js(`window.__steps.slice(window.__steps.findLastIndex(([s]) => s.startsWith('Preparing')))`);
-t.ok('the last try said each step', JSON.stringify(steps.map(([s]) => s)) === JSON.stringify(['Preparing the video…', 'Approve the note in your signer…', 'Sending the note to your relays…']), JSON.stringify(steps));
+const steps = await js(`window.__steps.slice(window.__steps.findLastIndex(([s]) => s.startsWith('Getting ready')))`);
+t.ok('the last try said each step', JSON.stringify(steps.map(([s]) => s)) === JSON.stringify(['Getting ready…', 'Sending to Nostr. Approve it in your signer…']), JSON.stringify(steps));
 t.ok('...and MAKE VIDEO was off in every step of every try', (await js(`window.__steps.length`)) > 8 && await js(`window.__steps.every(([, on]) => !on)`));
 
+/** A page that knows nothing of the last one: a made video, and the panel. */
+const panelOf = async (id, look) => await visit(true, id) && await make(look) && await press('[data-post-open]') && until(`!!${q('[data-post-panel]')}`, 5000);
+/** POST on a clip that has its note: the words that say so, and what was signed and uploaded. */
+const postsNothing = async () => {
+  signed.length = 0; const ups = uploads.length;
+  await press('[data-post-send]');
+  return [await until(`!!${q('[data-post-done]')}`, 30000), (await text('[data-post-done]')).trim(), signed.filter((e) => e.kind !== 27235).map((e) => e.kind), uploads.length - ups];
+};
+const ALREADY = [true, 'It was on Nostr already.', [], 0];
+t.ok('the same clip on a new page', await panelOf(CLIPS.video));
+t.equal('...POST finds the note: no second one, nothing signed, nothing uploaded', await postsNothing(), ALREADY);
+
+console.log("--- 7b. the maker's own clips ---");
+const noteOf = (id) => notes().filter((e) => e.content.includes(LINK(id)));
+const savedOf = (id) => [...good.events.values()].filter((e) => e.kind === 35333 && e.tags.some(([k, v]) => k === 'd' && v === id));
+const tagOf = (e, name) => e?.tags.find(([k]) => k === name);
+const ROW = (id) => q(`[data-my-clip="${id}"]`);
+const isPosted = (id) => until(`/On Nostr, posted under the episode/.test(${ROW(id)}?.innerText ?? '')`, 45000);
+const openMine = () => send('Page.navigate', { url: `${APP}/podcasts/clips` });
+await visit(true);
+await openMine();
+t.ok('My clips has it', await until(`!!${ROW(CLIPS.mine)}?.querySelector('[data-clip-nostr-send]:not(:disabled)')`, 45000));
+await js(`${ROW(CLIPS.mine)}.querySelector('[data-clip-nostr-send]').click(), 1`);
+t.ok('SEND TO NOSTR makes the video and posts it', await isPosted(CLIPS.mine), await js(`${ROW(CLIPS.mine)}?.innerText`));
+t.equal("...one saved clip and one note, with the episode's own picture", [savedOf(CLIPS.mine).length, noteOf(CLIPS.mine).length, tagOf(noteOf(CLIPS.mine)[0], 'imeta')?.slice(-2), tagOf(noteOf(CLIPS.mine)[0], 'q')], [1, 1, ['dim 320x180', 'duration 5'], ['q', `35333:${aHex}:${CLIPS.mine}`]]);
+t.ok('its own page', await panelOf(CLIPS.mine));
+t.equal('...POST there posts nothing more', await postsNothing(), ALREADY);
+t.ok('another clip, posted on its page in the square look', await panelOf(CLIPS.picked, 'square'));
+await press('[data-post-send]');
+t.ok('...posted', await until(`!!${q('[data-post-done]')}`, 30000), await message());
+t.equal('...one saved clip and one note, with the look that was picked', [savedOf(CLIPS.picked).length, noteOf(CLIPS.picked).length, tagOf(noteOf(CLIPS.picked)[0], 'imeta')?.slice(-2), tagOf(noteOf(CLIPS.picked)[0], 'q')], [1, 1, ['dim 720x720', 'duration 4'], ['q', `35333:${aHex}:${CLIPS.picked}`]]);
+await openMine();
+t.ok('...and My clips says that it is posted', await isPosted(CLIPS.picked), await js(`${ROW(CLIPS.picked)}?.innerText`));
+/** The next sections post the first clip again. */
+const forget = () => { for (const [id, e] of good.events) if (e.kind === 1) good.events.delete(id); };
+
 console.log("--- 8. the person's own server ---");
+forget();
 setServers(ONE);
 mode[ONE] = 'hang';
 t.ok('a new video', await visit(true) && await make() && await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000));
 mark = log.length;
 await press('[data-post-send]');
-t.ok('an upload that hangs', await until(`/The server is saving|Uploading/.test(${q('[data-post-step]')}?.innerText ?? '')`, 20000));
+t.ok('an upload that hangs', await stepIs(/The server is saving|Uploading/, 20000));
 await wait(500);
 await shot('uploading');
 await js(STOP);
-t.ok('STOP: no note, and the file may be there', await idle(5000) && /^Stopped\. No note was posted\. The video may be on the upload server already\.$/.test(await message()), await message());
+t.ok('STOP: no note, and the file may be there', await idle(5000) && /^Stopped\. Nothing was posted\. The video can be on the upload server already\.$/.test(await message()), await message());
 t.equal('...and no second server was asked', since(mark, /PUT|asked 1$/), [`PUT ${ONE}`]);
 mode[ONE] = 'ok';
 mark = log.length;
@@ -429,12 +477,13 @@ t.equal("...and Primal's was not asked", since(mark, /PUT|HEAD/), [`PUT ${ONE}`,
 t.ok('...the note names their server', notes().some((e) => e.content.endsWith(`https://${ONE}/${uploads.at(-1).hash}.mp4`)));
 
 console.log('--- 9. a sign-out while the note is at the signer ---');
+forget();
 t.ok('a new video', await visit(true) && await make() && await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000));
 const before = notes().length;
 mark = log.length;
 holdKind(1);
 await press('[data-post-send]');
-t.ok('the note waits at the signer', await until(`/Approve the note in your signer/.test(${q('[data-post-step]')}?.innerText ?? '')`, 20000));
+t.ok('the note waits at the signer', await stepIs(/^Sending to Nostr/, 20000));
 await press('header button[aria-haspopup="menu"][aria-label^="Account:"]');
 await until(`!!${q('[data-menu-row="signout"]')}`, 5000);
 await js(`(() => { const r = ${q('[data-menu-row="signout"]')}; (r.matches('button') ? r : r.querySelector('button')).click(); })()`);

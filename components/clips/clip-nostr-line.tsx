@@ -9,9 +9,10 @@ import type { ClipNostr, ClipNostrResult, ClipStanding } from './use-clip-nostr'
  * that anybody can read, and it costs the person's data. `bytes`: of a video that is made already.
  */
 export function clipPostHint(seconds: number, video: boolean, bytes?: number): string {
-  const long = seconds > MAKE_MAX_SEC;
-  const size = bytes ? fmtBytes(bytes) : `about ${clipFileMb(seconds, video)} MB`;
-  return `Public, with your name. ${long ? `Over ${clipTimeLabel(MAKE_MAX_SEC)}, so it is a link with no video.` : `Your device uploads a video, ${size}, to a public server.`} Copies can stay after a delete.`;
+  // Two lines at 375 px, where the whole form must fit (`e2e:clipnostr` 8).
+  const what = seconds > MAKE_MAX_SEC ? `Over ${clipTimeLabel(MAKE_MAX_SEC)}: posts a link with no video`
+    : `Posts a video, ${bytes ? fmtBytes(bytes) : `~${clipFileMb(seconds, video)} MB`}, to a public server`;
+  return `${what}, in your name. Copies can stay after a delete.`;
 }
 
 /** What the device does for a post, with STOP until the post itself is at the signer. */
@@ -19,12 +20,14 @@ export function ClipSendStep({ nostr }: { nostr: ClipNostr }) {
   const { step } = nostr;
   const pct = step ? Math.floor(step.part * 100) : 0;
   const words = !step ? 'Sending to Nostr. Approve it in your signer…'
+    : step.at === 'start' ? 'Getting ready…'
+    : step.at === 'prepare' ? 'Preparing the upload…'
     : step.at === 'sign-upload' ? 'Approve the upload in your signer…'
     : step.at === 'make' ? `Making the video${pct ? `: ${pct}%` : ''}. Keep this page open.`
     : pct >= 100 ? 'The server is saving the video…' : `Uploading the video: ${pct}%. Keep this page open.`;
   return (
     <div className="basis-full flex flex-col gap-2" data-clip-send-step={step?.at ?? 'send'}>
-      {step && step.at !== 'sign-upload' && (
+      {(step?.at === 'make' || step?.at === 'upload') && (
         <div role="progressbar" aria-label={step.at === 'make' ? 'Making the video' : 'Uploading the video'} aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-3 rounded bg-line overflow-hidden">
           <div className="h-full bg-bolt" style={{ width: `${pct}%` }} />
         </div>
@@ -32,7 +35,7 @@ export function ClipSendStep({ nostr }: { nostr: ClipNostr }) {
       <div className="flex items-center justify-between gap-3">
         {/* Each step is said once; the percent is on the bar. */}
         <span className="text-bone" aria-live={pct > 0 && pct < 100 ? 'off' : 'polite'}>{words}</span>
-        {step && <button type="button" className="btn-ghost min-h-11" onClick={nostr.stop} data-clip-send-stop>STOP</button>}
+        {step && step.at !== 'start' && <button type="button" className="btn-ghost min-h-11" onClick={nostr.stop} data-clip-send-stop>STOP</button>}
       </div>
     </div>
   );

@@ -6,6 +6,7 @@ import { LOOKS, MAKE_MAX_SEC, type LookId } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
 import { clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
+import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { fmtBytes } from '@/lib/format';
 import { PostVideo } from './post-video';
 import { useClipNostr } from './use-clip-nostr';
@@ -153,7 +154,7 @@ export function SaveVideo({ clip, url, shown }: { clip: StoredClip; url: string;
             )}
             <a className="btn-ghost min-h-11" href={made.src} download={made.file.name}>DOWNLOAD</a>
           </div>
-          <PostVideo key={made.src} clip={clip} made={made.clip} look={made.look} nostr={nostr} />
+          {CLIP_EVENTS_ON && <PostVideo key={made.src} clip={clip} made={made.clip} look={made.look} nostr={nostr} />}
           <p className="text-xs text-muted" data-save-report>
             {LOOKS.find((l) => l.id === made.look)!.name}, {clipTimeLabel(seconds)}, {made.clip.width}×{made.clip.height}, {fmtBytes(made.clip.blob.size)}. Made in {made.clip.tookSec.toFixed(1)} s,
             with {fmtBytes(made.clip.readBytes) ?? '0 B'} from the podcast host.

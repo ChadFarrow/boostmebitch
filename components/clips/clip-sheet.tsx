@@ -584,6 +584,8 @@ function TimeBox({
   // 1:02:03 always fits its field. The two buttons share the rest, up to 44 px each: 42 px at a
   // width of 390, 38 at 375, 24 at 320.
   const small = 'basis-6 grow-[1000] max-w-11 flex items-center justify-center rounded active:bg-bone/10';
+  /** Between the focus and the end of the tap that gave it. */
+  const tapped = useRef(false);
   return (
     <div className={`card flex items-stretch transition-colors ${flash ? 'border-bolt' : ''}`} data-clip-box={box}>
       {/* The label is inside the field's own box, so all of it takes the tap. */}
@@ -597,8 +599,11 @@ function TimeBox({
           maxLength={10}
           className={`block w-full h-12 pt-4 pl-[3px] bg-transparent font-mono text-base rounded-none underline decoration-dotted underline-offset-4 focus:no-underline focus-visible:-outline-offset-2 ${bad ? 'decoration-stop' : 'decoration-bone/70'}`}
           value={text}
-          onChange={(e) => onType(e.target.value.replace(/\s/g, '').replace(/[.,;]/g, ':'))}
-          onFocus={(e) => { onFocus(); e.currentTarget.select(); }}
+          onChange={(e) => { tapped.current = false; onType(e.target.value.replace(/\s/g, '').replace(/[.,;]/g, ':')); }}
+          onFocus={(e) => { onFocus(); tapped.current = true; e.currentTarget.select(); }}
+          // A phone puts the caret where the finger was AFTER the focus, and typed digits then join the old
+          // time. Only the tap that gave the focus: a second one still puts the caret.
+          onClick={(e) => { if (tapped.current) e.currentTarget.select(); tapped.current = false; }}
           onBlur={onLeave}
           onKeyDown={(e) => {
             const field = e.currentTarget;

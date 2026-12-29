@@ -135,7 +135,8 @@ function refusedLines(clip: ClipPartResult | undefined, note: ClipPartResult | u
 /** What a send did, in plain words, with the video or why there is none. */
 function sentLine(r: ClipSendResult): ClipNostrResult {
   const out = partsLine(r);
-  if (r.note?.did !== 'sent') return out;
+  // Public from the upload on, so a person must know that it is there.
+  if (r.note?.did !== 'sent') return r.file ? { ...out, line: `${out.line} The video is on the upload server already.` } : out;
   const about = r.file ? ' The video is in it.' : r.linkOnly ? ` It is a link with no video: ${LINK_ONLY[r.linkOnly as LinkOnly] ?? LINK_ONLY.other}` : '';
   return { ...out, line: out.line + about, nevent: r.note.nevent, fileUrl: r.file?.url };
 }
@@ -251,13 +252,14 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
     } catch (e) {
       const inVideo = wasInVideo.current;
       out = (e as { problem?: string } | null)?.problem === 'cancelled'
-        ? { ok: false, line: 'Stopped. Nothing was posted.', refused: [], offerLink: true }
+        ? { ok: false, line: `Stopped. Nothing was posted.${(e as { uploading?: boolean }).uploading ? ' The video can be on the upload server already.' : ''}`, refused: [], offerLink: true }
         : { ok: false, line: `${failed} ${inVideo ? why(e).replace('did not sign.', 'did not sign the upload.') : why(e)}`, refused: refusedOf(e), offerLink: inVideo };
       // A removal is two events: the first may be out, so the state is read again.
       if (op === 'remove') void check();
     }
     if (!same()) return;
     setBusy(null);
+    setStep(null);
     if (out) setResults((r) => ({ ...r, [id]: out }));
   };
 
@@ -276,14 +278,17 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       return got;
     } finally {
       job.current = null;
-      setStep(null);
+      setStep((s) => s && { at: 'start', part: 0 });
     }
   };
 
   const send = (id: string, { parts = BOTH, fresh = false, link = false, made, words, shared = false }: ClipSendPress = {}) => run(id, 'send', async () => {
     wasInVideo.current = false;
+    setStep({ at: 'start', part: 0 });
+    // Asked once for each event, when it goes to the signer: the work before it is over.
+    const wait = () => { setStep(null); return signWait(); };
     const m = await import('@/lib/nostr/clips');
-    const r = await m.sendClip(id, identity!, parts, { fresh, wait: signWait, words, shared, attach: link ? undefined : attach(made) });
+    const r = await m.sendClip(id, identity!, parts, { fresh, wait, words, shared, attach: link ? undefined : attach(made) });
     if (same()) {
       patch(id, {
         ...(r.clip?.did === 'sent' ? { clip: { event: r.clip.event, at: r.clip.event.created_at } } : {}),

@@ -12,8 +12,9 @@ import { MAKE_MAX_SEC, type LookId, type Picture } from './looks';
 import type { MadeClip, MakeProblem } from './make';
 import type { PostProblem } from './post';
 
-/** STOP: an error with the `problem` that both halves use for it. */
-export const stopped = (): Error & { problem: 'cancelled' } => Object.assign(new Error('cancelled'), { problem: 'cancelled' as const });
+/** STOP: an error with the `problem` that both halves use for it. `uploading`: a server may have the file. */
+export const stopped = (uploading = false): Error & { problem: 'cancelled'; uploading: boolean } =>
+  Object.assign(new Error('cancelled'), { problem: 'cancelled' as const, uploading });
 
 /** STOP answers at once, also while the library, a font or the cover still loads. */
 function orStop<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -73,7 +74,8 @@ export async function makeClipFile(clip: StoredClip, url: string, look: LookId, 
 /** Why a note is a link with no video. `missing`: the index does not have the episode now. */
 export type LinkOnly = 'long' | 'missing' | 'other' | Exclude<MakeProblem | PostProblem, 'cancelled' | 'no-signer' | 'secret'>;
 
-export interface FileStep { at: 'make' | 'sign-upload' | 'upload'; part: number }
+/** `start`: the site and the relays are read, before it is known what is to be done. */
+export interface FileStep { at: 'start' | 'make' | 'prepare' | 'sign-upload' | 'upload'; part: number }
 
 /** Files that are on a server already, so that a second press after a refused note sends nothing again. */
 const onServer = new Map<string, ClipFile>();
@@ -98,15 +100,16 @@ Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
   let at = 'make' as FileStep['at'];
   const step = (s: FileStep) => { at = s.at; onStep(s); };
   try {
-    step({ at: 'make', part: 0 });
     let file = made?.file;
     if (!file) {
+      step({ at: 'make', part: 0 });
       // The file that ▶ plays: a sound clip and a `main` one follow the episode to a new address.
       const url = video?.file === 'alternate' ? video.url
         : (await orStop(resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid), signal))?.enclosureUrl;
       if (!url) return { linkOnly: 'missing' };
       file = await makeClipFile(clip, url, look, (part) => step({ at: 'make', part }), signal);
     }
+    step({ at: 'prepare', part: 0 });
     const { uploadVideo } = await orStop(import('./post'), signal);
     const up = await uploadVideo(file.blob, identity, () => step({ at: 'sign-upload', part: 0 }), (part) => step({ at: 'upload', part }), signal);
     const out: ClipFile = { url: up.url, sha256: up.sha256, size: file.blob.size, width: file.width, height: file.height, seconds };
@@ -114,7 +117,7 @@ Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
     return { file: out };
   } catch (e) {
     const problem = (e as { problem?: MakeProblem | PostProblem }).problem;
-    if (signal.aborted || problem === 'cancelled') throw stopped();
+    if (signal.aborted || problem === 'cancelled') throw stopped(at === 'upload');
     if (at === 'sign-upload' || problem === 'no-signer' || problem === 'secret') throw e;
     console.warn('[clip-video] no file for the note', e);
     return { linkOnly: problem ?? 'other' };
