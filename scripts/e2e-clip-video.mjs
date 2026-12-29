@@ -13,7 +13,7 @@
 //      in the transcript view, with every control on the screen; also at 375 x 553 and on desktop.
 //      SAVE tags the clip `main`, with the file's address as the SERVER read it.
 //   2. An episode with an extra video: a clip made on Video is tagged `alternate`; one made on
-//      Audio has no tag. A request with an address of its own changes nothing.
+//      Audio has no tag. (`e2e:clipsapi` sends a false address.)
 //   3. The clip page shows the art and asks for no video before ▶, the picture after it, from
 //      START to END; and the picture goes to the bar when the page is left.
 //   4. ▶ in a list starts the picture too. A video clip has a mark with a name; a sound clip none.
@@ -131,6 +131,8 @@ async function saveClip(title, from, to) {
   return (await js(`${q('[data-clip-url]')}?.innerText ?? ''`)).split('/clip/')[1]?.trim();
 }
 const stored = async (id) => (await (await fetch(`${APP}/api/clips/${id}`)).json()).clip;
+/** Postgres gives the keys back in an order of its own. `'no clip'` is not `undefined`, which is a sound clip. */
+const tagOf = (c) => { const v = c ? c.snapshot.video : 'no clip'; return v?.file ? { file: v.file, url: v.url, type: v.type } : v; };
 /** Every control and field of the sheet that is off the screen, or under something. */
 const lost = () => js(`[...document.querySelectorAll('[data-clip-sheet] button, [data-clip-sheet] input')].filter((e) => !e.closest('[data-clip-transcript]') && e.offsetParent).map((e) => {
   const r = e.getBoundingClientRect(); const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
@@ -144,7 +146,7 @@ async function row(it, title, video, more = {}) {
   const id = `e2evid${String(++rowN).padStart(4, '0')}`;
   await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,$6,$7,$8,$9,$10)`,
     [id, owner, VIDEO_SHOW.guid, it.guid, it.enclosure, more.duration ?? 240, more.start ?? 100, more.end ?? 130, title,
-      { episodeTitle: it.title, showTitle: VIDEO_SHOW.title, ...(video ? { video: { file: video, url: video === 'main' ? it.enclosure : it.alternates[0].source, type: 'video/mp4' } } : {}) }]);
+      { episodeTitle: it.title, showTitle: VIDEO_SHOW.title, showArt: VIDEO_SHOW.image, ...(video ? { video: { file: video, url: video === 'main' ? it.enclosure : it.alternates[0].source, type: 'video/mp4' } } : {}) }]);
   return id;
 }
 const playPage = async (id) => { await go(`${APP}/clip/${id}`); if (!(await until(`/PLAY CLIP/.test(${q('[data-clip-play]')}?.textContent ?? '')`, 30000))) return false; return click('[data-clip-play]'); };
@@ -203,7 +205,7 @@ try {
     const main = await saveClip('Main picture', 60, 72);
     made.push(main);
     const mainRow = main ? await stored(main) : null;
-    t.equal('the clip is tagged with the main file', mainRow?.snapshot.video, { file: 'main', url: MAIN.enclosure, type: 'video/mp4' });
+    t.equal('the clip is tagged with the main file', tagOf(mainRow), { file: 'main', url: MAIN.enclosure, type: 'video/mp4' });
   }
   if (runs(2)) {
     section('2. An episode with an extra video');
@@ -213,7 +215,7 @@ try {
     t.ok('no picture in the maker on Audio', await js(`!document.querySelector('[data-clip-picture=sheet]')`));
     const sound = await saveClip('Only the sound', 60, 72);
     made.push(sound);
-    t.equal('a clip made on Audio has no tag', (await stored(sound))?.snapshot.video, undefined);
+    t.equal('a clip made on Audio has no tag', tagOf(await stored(sound)), undefined);
     await click('[data-clip-done]');
     await wait(600);
     await js(`(${TOGGLE('Video')}).click()`);
@@ -222,7 +224,7 @@ try {
     t.ok('...with the picture', await pictureIn('[data-clip-picture=sheet]'));
     const extra = await saveClip('Extra picture', 90, 102);
     made.push(extra);
-    t.equal('a clip made on Video is tagged with the alternate', (await stored(extra))?.snapshot.video, { file: 'alternate', url: EXTRA.alternates[0].source, type: 'video/mp4' });
+    t.equal('a clip made on Video is tagged with the alternate', tagOf(await stored(extra)), { file: 'alternate', url: EXTRA.alternates[0].source, type: 'video/mp4' });
   }
   if (runs(3)) {
     section('3. The clip page');
@@ -338,7 +340,7 @@ try {
     await openSheet();
     const hls = await saveClip('Of a stream', 10, 20);
     made.push(hls);
-    t.equal('an episode whose picture is a stream makes a sound clip', (await stored(hls))?.snapshot.video, undefined);
+    t.equal('an episode whose picture is a stream makes a sound clip', tagOf(await stored(hls)), undefined);
     const xml = await (await fetch(`${APP}/feeds/clips.xml`)).text();
     t.ok('the RSS feed names the file that the times belong to', xml.includes(`${CUT.alternates[0].source}#t=250,262`) && xml.includes(`${EXTRA.enclosure.replace(/&/g, '&amp;')}#t=60,72`));
   }

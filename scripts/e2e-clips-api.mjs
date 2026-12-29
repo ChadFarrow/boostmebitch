@@ -135,6 +135,18 @@ check('GET one → the stored fields', r.status === 200 && r.body?.clip?.startSe
   check('no transcript text is stored', !!c.id && !c.snapshot?.transcript && !JSON.stringify(c).includes('made-up quote'), show(r));
   check('the Podcast Index ids come from the index', Number.isSafeInteger(c.feedId) && Number.isSafeInteger(c.itemId), show(r));
 }
+// "Video" is only a word: the address comes from the index, or from the show's own feed
+// (docs/feeds.md, "Video clips"). This episode is sound only, so neither word gives a tag.
+{
+  const spoof = { file: 'main', url: 'https://spoof.example.com/x.mp4', type: 'video/mp4' };
+  const made = await Promise.all(['main', 'alternate'].map((video) => call('POST', '/api/clips',
+    { sk: owner, body: { draft: draft({ title: `says ${video}`, video, snapshot: { episodeTitle: 'E', showTitle: 'S', video: spoof } }) } })));
+  for (const [i, m] of made.entries()) {
+    check(`a request that says video (${['main', 'alternate'][i]}) of an audio episode, with an address of its own → a sound clip`,
+      m.status === 201 && !!m.body?.clip && !m.body.clip.snapshot?.video && !JSON.stringify(m.body).includes('spoof'), show(m));
+    if (m.body?.id) await call('DELETE', `/api/clips/${m.body.id}`, { sk: owner });
+  }
+}
 check('GET one is never cached', (r.headers?.get('cache-control') ?? '').includes('no-store'));
 
 r = await call('GET', `/api/clips/${linkId}`);

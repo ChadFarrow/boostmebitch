@@ -10,6 +10,7 @@ import { buildClipsFeedXml, CLIPS_FEED_MAX_BYTES } from '../lib/community/feed-d
 import { decodeXmlText, findBlocks, readAttr } from '../lib/feed-xml.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
+import { clipVideoFile, clipVideoOf, episodeVideo, withClipVideo } from '../lib/util.ts';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -270,6 +271,44 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   const snap = (feedUrl) => validateClipDraft(base({ snapshot: { episodeTitle: 'Ep', showTitle: 'S', feedUrl } }), textHoldsSecret);
   check('the snapshot keeps the show\'s feed address', snap('https://show.example/rss').draft?.snapshot.feedUrl === 'https://show.example/rss');
   check('...and drops one that is not http(s)', snap('javascript:alert(1)').ok && snap('javascript:alert(1)').draft.snapshot.feedUrl === undefined);
+}
+
+// ── Video clips (docs/feeds.md, "Video clips") ───────────────────────────────
+{
+  const MP4 = 'https://cdn.example/ep.mp4', MP3 = 'https://cdn.example/ep.mp3', EXTRA = 'https://cdn.example/extra.mp4';
+  const tag = (video) => V(base({ snapshot: { episodeTitle: 'Ep', showTitle: 'S', video } })).draft?.snapshot.video;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  check('the request says which file, by a word', V(base({ video: 'main' })).draft?.video === 'main' && V(base({ video: 'alternate' })).draft?.video === 'alternate');
+  check('...and nothing else', [undefined, null, true, 'MAIN', EXTRA, { file: 'main' }].every((video) => V(base({ video })).ok && !('video' in V(base({ video })).draft)));
+  check('the tag keeps file, address and type', same(tag({ file: 'alternate', url: EXTRA, type: 'video/mp4', x: 1 }), { file: 'alternate', url: EXTRA, type: 'video/mp4' }));
+  check('...a tag with no file, or an address that is not http(s), is none', [{ url: EXTRA }, { file: 'other', url: EXTRA }, { file: 'main' }, { file: 'main', url: 'javascript:alert(1)' }, 'main', []].every((v) => tag(v) === undefined));
+  check('an old clip has no tag', !('video' in V(base()).draft.snapshot));
+
+  const alt = (source, type, more = {}) => ({ source, type, ...more });
+  const sound = { enclosureUrl: MP3, enclosureType: 'audio/mpeg' };
+  const film = { enclosureUrl: MP4, enclosureType: 'video/mp4' };
+  const extra = alt(EXTRA, 'video/mp4'), hls = alt('https://cdn.example/s.m3u8', 'application/x-mpegURL'), mp3 = alt(MP3, 'audio/mpeg');
+  check('main: only an episode whose main file is a video', clipVideoFile(film, 'main')?.source === MP4 && !clipVideoFile({ ...sound, alternateEnclosures: [extra] }, 'main'));
+  check('alternate: the extra video, never a sound file or a stream', clipVideoFile({ ...sound, alternateEnclosures: [mp3, extra] }, 'alternate')?.source === EXTRA
+    && !clipVideoFile({ ...sound, alternateEnclosures: [mp3] }, 'alternate') && !clipVideoFile({ ...sound, alternateEnclosures: [hls] }, 'alternate') && !clipVideoFile(sound, 'alternate'));
+  check('which file the picture on the screen is', clipVideoOf(film) === 'main' && clipVideoOf({ ...sound, alternateEnclosures: [extra] }) === 'alternate'
+    && clipVideoOf(sound) === undefined && clipVideoOf({ ...sound, alternateEnclosures: [hls] }) === undefined);
+
+  const clip = { file: 'alternate', url: EXTRA, type: 'video/mp4' };
+  const plays = (ep, c) => episodeVideo(withClipVideo(ep, c))?.source;
+  check('an episode with no list of files plays the clip\'s own video', plays(sound, clip) === EXTRA);
+  check('...the feed\'s list wins when it is known', plays({ ...sound, alternateEnclosures: [mp3] }, clip) === undefined
+    && plays({ ...sound, alternateEnclosures: [alt(`${EXTRA}?new`, 'video/mp4')] }, clip) === `${EXTRA}?new`);
+  check('...and of two videos it is the one of the clip', plays({ ...sound, alternateEnclosures: [alt(`${EXTRA}?big`, 'video/mp4', { default: true }), extra] }, clip) === EXTRA);
+  check('a clip of the main file plays the main file', plays({ ...film, alternateEnclosures: [extra, mp3] }, { file: 'main', url: MP4 }) === MP4);
+  check('...and the sound files stay', withClipVideo({ ...film, alternateEnclosures: [extra, mp3] }, { file: 'main', url: MP4 }).alternateEnclosures?.some((a) => a.source === MP3));
+  check('nothing to change gives the same object', withClipVideo(film, { file: 'main', url: MP4 }) === film);
+
+  const row = { ...base(), id: 'abcdefghij', ownerPubkey: 'a'.repeat(64), createdAt: '2026-12-28T10:00:00.000Z', updatedAt: '2026-12-28T10:00:00.000Z' };
+  const entry = (video) => clipFeedEntry({ ...row, snapshot: { ...row.snapshot, video } }, () => 'npub');
+  check('the RSS feed names the file that the times belong to', clipAudioUrl({ ...row, snapshot: { ...row.snapshot, video: clip } }) === `${EXTRA}#t=120,174`);
+  check('...with its type', entry(clip).audioType === 'video/mp4' && entry({ file: 'main', url: 'https://cdn.example/x', type: 'video/webm; codecs="vp9"' }).audioType === 'video/webm'
+    && entry({ file: 'main', url: MP4, type: '"><x' }).audioType === 'video/mp4' && entry(undefined).audioType === 'audio/mpeg');
 }
 
 if (failed) {
