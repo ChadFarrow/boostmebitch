@@ -744,9 +744,9 @@ section('boostallfail', 'BOOST ALL is open, and the list cannot be read again af
   t.equal('it does not say that the episode has none, and nothing can be sent', await L.js(`[/No resolvable value blocks/.test(document.body.innerText), !!(${ALL})]`), [false, false]);
 });
 
-// With both amounts on, the fixed one needs the proof that Song A is music: the medium that the
-// app's own server read out of the song's feed. By the minute alone Song A gets some 28 here.
-for (const [name, mode] of [['pertrack', 'track'], ['bothamounts', 'both']]) section(name, `Sats per track${mode === 'both' ? ' and per minute' : ''}: the correction comes after Song A earned its amount`, async (t) => {
+// A song earns its fixed amount when it ends. With both amounts on that needs the proof that it is
+// music: the medium that the app's own server read out of the song's feed.
+for (const [name, mode] of [['pertrack', 'track'], ['bothamounts', 'both']]) section(name, mode === 'both' ? 'Sats per track and per minute: the correction comes while Song A plays' : 'Sats per track: the correction comes after Song A ended', async (t) => {
   const S = makeShow();
   S.publish(FIRST);
   const L = await listener(t, S);
@@ -755,31 +755,28 @@ for (const [name, mode] of [['pertrack', 'track'], ['bothamounts', 'both']]) sec
   await L.openEpisode();
   await L.playAt(100);
   await L.sees('A');
-  const sorted = (o) => Object.fromEntries(Object.entries(o).sort());
   // Half a minute heard in one step: the clock and the position go on together.
-  // Per minute too, some sats are there before the amount is earned.
-  const hears = async (k) => {
-    let s = {};
-    const all = () => s[k] >= 180;
-    for (let n = 0; n < 5 && !all(); n++) {
-      await S.clock(31000);
-      await L.js(`(localStorage.setItem('e2e:skew', '${S.skewMs}'), ${AU}.currentTime += 31, 1)`);
-      for (let i = 0; i < 12 && !all(); i++) { await wait(250); s = await L.streamed(); }
-    }
-    return s;
+  const hears = async () => {
+    await S.clock(31000);
+    await L.js(`(localStorage.setItem('e2e:skew', '${S.skewMs}'), ${AU}.currentTime += 31, 1)`);
+    await wait(1500);
   };
-  const earned = sorted(await hears('A'));
-  if (mode === 'both') {
-    t.ok('Song A earns its amount, and no minutes beside it', earned.A === 180 && earned.show >= 20, JSON.stringify(earned));
-    return;
+  // The first window ends at 300 with both versions of the feed.
+  const ends = async (k, mark = 0) => { await L.seek(280); await hears(); return L.earns(k, mark); };
+  const sorted = (o) => Object.fromEntries(Object.entries(o).sort());
+  if (mode === 'track') {
+    t.equal('Song A earns its amount at its end', sorted(await ends('A')), { A: 180, show: 20 });
+    await L.seek(100);
+  } else {
+    await hears();
+    t.ok('nothing is owed to Song A while it plays', !(await L.streamed()).A, JSON.stringify(await L.streamed()));
   }
-  t.equal('Song A earns its amount', earned, { A: 180, show: 20 });
-  await L.seek(100);
   S.correct();
   await L.later(6 * MIN);
   t.ok('Song C comes on the screen', await L.sees('C'));
-  await L.seek(100);
-  t.equal('Song C earns its amount; the one of Song A goes to nobody', sorted(await hears('C')), { C: 180, show: 40 });
+  const got = sorted(await ends('C'));
+  if (mode === 'track') t.equal('Song C earns its amount at its end, and Song A keeps what it was paid', got, { A: 180, C: 180, show: 40 });
+  else t.ok('Song C earns its amount at its end, and the minutes that were heard as Song A go to the show', got.C === 180 && !got.A && got.show >= 20 + 31 && got.show <= 20 + 60, JSON.stringify(got));
 });
 
 section('download', 'A downloaded episode, played after the correction', async (t) => {

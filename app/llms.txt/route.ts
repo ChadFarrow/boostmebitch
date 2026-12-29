@@ -133,7 +133,7 @@ ${IS_ALPHA ? '  - kind:32334 with `d` "boostmebitch": the person\'s Up Next queu
 
 - A boost pays each recipient in the feed's value block: by keysend with the boostagram in TLV record \`7629169\`, or by LNURL-pay to a Lightning address. Its \`app_name\` is \`${brand.wireName}\`.
 - The person's own wallet pays: Nostr Wallet Connect (NWC), a WebLN browser extension, or a Spark wallet in the browser. The site never holds the person's money.
-- Streaming sats pays an amount per minute, a fixed amount per song, or both, from a timer while the person listens, with no prompt for each payment. It is off until the person turns it on.
+- Streaming sats pays an amount per minute, a fixed amount per song when the song ends, or both, while the person listens, with no prompt for each payment. It is off until the person turns it on.
 
 ## Rules for AI agents
 

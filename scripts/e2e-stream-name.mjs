@@ -73,13 +73,15 @@ const node = (n) => `02${String(n).padStart(64, '0')}`;
 const pays = (name, n) => ({ type: 'lightning', method: 'keysend', recipients: [{ name, type: 'node', address: node(n), split: 100 }] });
 const guid = (k) => `bada5500-0000-4000-8000-0000000001${String(k).padStart(2, '0')}`;
 const SHOW = { id: 900950, podcastGuid: 'bada5500-0000-4000-8000-000000000001', title: 'E2E Name Show', author: 'e2e', medium: 'podcast', url: 'https://feeds.example.invalid/n1.xml', value: pays('Show', 90) };
-const SONG = { startTime: 0, duration: 1200, remotePercentage: 100, title: 'Song', feedTitle: 'Album', remoteItem: { feedGuid: 'bada5500-0000-4000-8000-000000000201', itemGuid: guid(71) }, value: pays('Artist', 31) };
+// The first minute of the item, from a feed that says it is music.
+const SONG_END = 60;
+const SONG = { startTime: 0, duration: SONG_END, feedMedium: 'music', remotePercentage: 100, title: 'Song', feedTitle: 'Album', remoteItem: { feedGuid: 'bada5500-0000-4000-8000-000000000201', itemGuid: guid(71) }, value: pays('Artist', 31) };
 const item = (k, extra = {}) => ({
   id: 99600 + k, guid: guid(k), podcastGuid: SHOW.podcastGuid, feedId: SHOW.id, title: `Name item ${k}`, episode: k + 1,
   duration: 1800, enclosureUrl: `${HOST}/long.wav?k=${k}`, enclosureType: 'audio/wav', value: pays(`Host ${k}`, k + 1), ...extra,
 });
 // As the feed says it: the window names the song, and `/api/value-splits` finds the receiver.
-const EPISODES = [item(0), item(1, { valueTimeSplits: [{ ...SONG, value: undefined }] })];
+const EPISODES = [item(0), item(1, { valueTimeSplits: [{ ...SONG, value: undefined, feedMedium: undefined }] })];
 
 const AU = `document.querySelector('${MINI_BAR} audio')`;
 const DIALOG = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1)`;
@@ -195,6 +197,15 @@ async function listener(t, n) {
     await until(`${AU}?.paused === true`, 5000, 50);
     await wait(1300); // the engine's next tick puts the balance on hold
   };
+  /** The song plays its last `sec` seconds, to its end, and its fixed sum goes out. */
+  async function songEnds(sec = 12) {
+    const mark = legs.length;
+    await js(`${AU}.currentTime = ${SONG_END} - ${sec}; true`);
+    t.ok('…the song ends', await until(`${AU}.currentTime > ${SONG_END} + 1`, (sec + 15) * 1000, 100));
+    for (let i = 0; i < 24 && legs.length === mark; i++) await wait(250);
+    await wait(500);
+    return { sats: legs.slice(mark).reduce((n, l) => n + l.sats, 0), who: sent(mark) };
+  }
   /** Item `k` plays for `ms` at 10 sats a second, then a pause: over 20 sats wait. */
   async function hear(k = 0, ms = 3200) {
     if (!(await js(`/Name item ${k}(\\D|$)/.test(document.querySelector('${MINI_BAR}')?.innerText ?? '')`))) await row(k);
@@ -275,7 +286,7 @@ async function listener(t, n) {
     writeFileSync(join(SHOTS, `${name}.png`), Buffer.from((r.result ?? r).data, 'base64'));
   }
   return {
-    t, space, legs, signed, send, js, until, tap, get, open, load, hear, press, heardAndSent, nameComesBack, pause, plays, row, owed, sent, chosen, says, choose, setBoosts,
+    t, space, legs, signed, send, js, until, tap, get, open, load, hear, songEnds, press, heardAndSent, nameComesBack, pause, plays, row, owed, sent, chosen, says, choose, setBoosts,
     openShowDialog, openWallet, openNostrSettings, escape, shot, width, close: () => space.close(),
   };
 }
@@ -452,24 +463,24 @@ section(9, 'Per track: one second of the song as Anonymous hides its payment', a
   t.ok('the song plays', await L.plays());
   await wait(3000);
   await L.choose('My name');
-  t.ok('…its fixed sum is earned after 30 s', await L.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).buckets).includes(100000))`, 45000));
-  await L.pause();
-  t.equal('100 sats for the song, without a name', [await L.owed(), await L.press()], [100, [HIDDEN]]);
+  t.equal('100 sats at its end, without a name', await L.songEnds(), { sats: 100, who: [HIDDEN] });
 });
 
-section(15, 'Per track: Anonymous pressed after the song earned its sum hides it too', async (t, L) => {
+section(15, 'Per track: Anonymous pressed for a moment, and a reload before the song ends', async (t, L) => {
   await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:stream_mode': 'track', 'bmb:stream_amount': '100' });
   await L.row(1);
   t.ok('the song plays', await L.plays());
-  t.ok('…its fixed sum is earned after 30 s', await L.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).buckets).includes(100000))`, 45000));
+  await wait(1500);
   await L.choose('Anonymous');
-  // The mirror to the disk runs 10 s after the last write, and that was the credit. An app that is killed
-  // before it must not leave the sats without their mark. Measured: 0.6 to 0.95 s after the press.
-  t.ok('…and the mark is on the disk with them, long before the 10 s mirror', await L.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && Object.values(JSON.parse(localStorage.getItem(k)).anonMsat ?? {}).includes(100000))`, 4000));
+  // The mirror to the disk runs every 10 s. An app that is killed before it must not forget who
+  // the song was heard as: the mark goes to the disk at once.
+  t.ok('…the mark is on the disk long before the 10 s mirror', await L.until(`Object.keys(localStorage).some((k) => k.startsWith('bmb:stream_pending') && JSON.parse(localStorage.getItem(k)).run?.anonymous === true)`, 4000));
   await wait(1000);
   await L.choose('My name');
-  await L.pause();
-  t.equal('100 sats for the song, without a name', [await L.owed(), await L.press()], [100, [HIDDEN]]);
+  await L.load();
+  await L.row(1);
+  t.ok('…after a reload the song goes on', await L.plays());
+  t.equal('100 sats at its end, without a name', await L.songEnds(), { sats: 100, who: [HIDDEN] });
 });
 
 section(10, 'The control: both places, both states, at 390 px', async (t, L) => {
@@ -636,9 +647,7 @@ section(18, 'None per track, and None that only memory holds', async (t, L) => {
   t.ok('the song plays', await L.plays());
   await wait(3000);
   await L.choose('My name');
-  await wait(31_000);
-  await L.pause();
-  t.equal('three seconds of the song under None: its whole payment is None', await L.press(), [NONE]);
+  t.equal('three seconds of the song under None: its whole payment is None', await L.songEnds(), { sats: 100, who: [NONE] });
 
   // A store too full for the choice, and boost keys that say Anonymous: a boost choice of My feed
   // must not reach the disk alone, or the next load streams with the name.
