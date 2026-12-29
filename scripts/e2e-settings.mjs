@@ -168,14 +168,14 @@ const sections = {
       const seen = {};
       for (const g of GROUPS) {
         await goSettings(js, g); await until(`!!document.querySelector('[data-settings-group="${g}"]')`, 8000); await wait(400);
-        for (const [id, colour, edge] of await js(`[...document.querySelectorAll('[data-settings-group] [data-row-onoff]')].filter((x) => x.textContent === 'On').map((x) => [x.closest('[data-menu-row]').dataset.menuRow, getComputedStyle(x).color, getComputedStyle(x).borderTopColor])`)) {
+        for (const [id, colour, edge] of await js(`[...document.querySelectorAll('[data-settings-group] [data-row-onoff]')].filter((x) => x.textContent === 'On').map((x) => [x.closest('[data-menu-row]')?.dataset.menuRow ?? 'stream-' + x.closest('[data-stream-amount]').dataset.streamAmount, getComputedStyle(x).color, getComputedStyle(x).borderTopColor])`)) {
           seen[`${g}/${id}`] = colour === pink && edge === pink ? 'pink' : colour;
         }
       }
       const general = Object.keys(seen).filter((k) => k.startsWith('general/')).sort();
       t.equal(`${theme}: the ON boxes of General`, general, ['general/new-badge', 'general/spam', ...(theme === 'light' ? ['general/theme'] : [])]);
       t.ok('...Nostr has some too', Object.keys(seen).some((k) => k.startsWith('nostr/')), JSON.stringify(seen));
-      t.equal('...and only an ON that spends sats is not pink', Object.keys(seen).filter((k) => seen[k] !== 'pink').map((k) => k.split('/')[0]), ['wallet']);
+      t.equal('...and only an ON that spends sats is not pink', Object.keys(seen).filter((k) => seen[k] !== 'pink'), ['wallet/streaming', 'wallet/stream-rate']);
     }
   },
 
@@ -298,8 +298,9 @@ const sections = {
     await goSettings(js, 'general'); await wait(500);
     t.equal('General: light, no count on the tabs, spam folded', [await on('theme'), await on('new-badge'), await on('spam')], ['true', 'false', 'false']);
     await goSettings(js, 'wallet'); await wait(500);
-    t.equal('Wallet: streaming on, 250 a track, and the two amounts', [await on('streaming'), await js(`document.querySelector('[data-stream-settings] input').value`), await js(`document.querySelector('[data-stream-settings] select').value`),
-      await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', '250', 'track', '21000,2100']);
+    t.equal('Wallet: streaming on, 250 a track, 25 a minute off, and the two amounts', [await on('streaming'),
+      await js(`[...document.querySelectorAll('[data-stream-amount]')].map((r) => [r.dataset.streamAmount, r.querySelector('input').value, r.querySelector('[role="switch"]').getAttribute('aria-checked')].join(' ')).join()`),
+      await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', 'rate 25 false,track 250 true', '21000,2100']);
     t.ok('...streamed payments without a name', await js(`[...document.querySelectorAll('[data-stream-settings] button[aria-pressed="true"]')].some((b) => b.textContent.trim() === 'Anonymous')`));
     await goSettings(js, 'nostr'); await wait(500);
     t.equal('Nostr: boosts anonymous; mutes, settings and Spark backup off', [await js(`document.querySelector('[data-choice="boosts"] [aria-pressed="true"]').textContent.trim()`), await on('sync-mutes'), await on('sync-settings'), await on('spark-backup')], ['Anonymous', 'false', 'false', 'false']);

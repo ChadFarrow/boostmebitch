@@ -69,6 +69,8 @@ export const TESTS = {
   accountmenu: { also: [{ profile: 'alphafull', env: { PLAYLISTS: '1' } }] },
   npmenu: { also: [{ profile: 'alphafull', env: { PLAYLISTS: '1' } }] },
   favoldcopy: { profile: 'alpha' },
+  // The button "None" is on alpha only.
+  streamname: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '17,18,19' } }] },
   // Alpha syncs more settings, so there a boost has more to keep to itself. Its picker is one: no section 2.
   nostrchoice: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '1,3,6' } }] },
 
@@ -193,6 +195,7 @@ export const TESTS = {
   boostdraftsend: { needs: ['pi'] },
   mentionlinks: { needs: ['pi'] },
   mutes: { minutes: 14, parts: { by: '--only=', found: /\bsection\('(\w+)',/g, lists: ['1,2,2b,3,4,6,7', '5'] } },
+  streamboth: { minutes: 10, parts: { by: 'ONLY', found: /^ {2}async (\w+)\(t\) \{/gm, lists: ['show,early,reload', 'album,switches,before,oneshow'] } },
   heldsats: { minutes: 10, parts: { by: 'ONLY', found: /^section\((\d+),/gm, lists: ['1,2,3,4', '5,6,7,8', '9,10,17,11', '12,13,14,18', '19,20,15,16'] } },
   signalwait: { minutes: 8, parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,13', '11,12,14,15,16,17'] } },
 };
@@ -204,7 +207,7 @@ export const TESTS = {
  * No real payment is in them. `check:e2epick` fails on a name that the runner cannot run.
  */
 export const SETS = {
-  money: ['boosttrack', 'boostunpaid', 'unconfirmed', 'heldsats', 'valuetotal', 'livepayees', 'zappayee', 'boosttap', 'rsspay', 'renumbered', 'streamname', 'weblnrail', 'walletfirst', 'nwcrelay', 'sitestamp', 'latesplits'],
+  money: ['boosttrack', 'boostunpaid', 'unconfirmed', 'heldsats', 'valuetotal', 'livepayees', 'zappayee', 'boosttap', 'rsspay', 'renumbered', 'streamname', 'streamboth', 'weblnrail', 'walletfirst', 'nwcrelay', 'sitestamp', 'latesplits'],
   signin: ['signin-favorites', 'nostrconsent', 'lockedphone', 'sealedsecrets', 'keyatrest', 'accountswitch', 'claveentries', 'bunkerrestore', 'signoutsaving', 'favprivate', 'mutesafe'],
 };
 

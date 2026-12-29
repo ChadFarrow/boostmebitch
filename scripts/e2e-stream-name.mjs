@@ -8,6 +8,7 @@
 //   ONLY=1,3 runs those sections; SIDE=1 runs them one after the other (default: 6 at a time,
 //   in ONE browser, each with its own storage and wallet); SHOTS=<dir> saves pictures
 //   RECEIPTS=1 for a build with NEXT_PUBLIC_STREAM_RECEIPTS=1, BRAND=boostmebuddy for a Buddy build
+//   ALPHA=1 with ONLY=17,18,19 for an alpha build: only there the button "None" is on the screen
 //   (`-- --shots-only` takes the pictures and checks nothing, also of a build without the choice)
 //
 // Chad, 2026-12-23: "in bmb this setting is also applied to your streaming sats which is nice
@@ -32,6 +33,7 @@ const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
 const SIDE = Number(process.env.SIDE ?? 6);
 const SHOTS = process.env.SHOTS ?? '';
 const SHOTS_ONLY = process.argv.includes('--shots-only');
+const ALPHA = process.env.ALPHA === '1';
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const sections = [];
 const section = (n, name, run) => { if (!ONLY.length || ONLY.includes(String(n))) sections.push({ n, name, run }); };
@@ -102,6 +104,8 @@ const SIGNED_IN = { 'bmb:npub': npub, 'bmb:signer': 'nip07', 'bmb:relays': JSON.
 
 const MINE = 'Chad Test, key, stream';
 const HIDDEN = `${ANON}, no key, stream`;
+/** "None": the record has no `sender_name` at all, and says that it stays off Nostr. */
+const NONE = 'no name, no key, stream, nostr false';
 
 async function listener(t, n) {
   const opened = Date.now();
@@ -202,7 +206,8 @@ async function listener(t, n) {
   /** What the wallet was asked for since `mark`: each payment's sender, once. */
   const sent = (mark) => {
     const by = new Map();
-    for (const { b } of legs.slice(mark)) by.set(b?.uuid, [b?.sender_name, b?.sender_id === undefined ? 'no key' : b.sender_id === pk ? 'key' : 'another key', b?.action]);
+    for (const { b } of legs.slice(mark)) by.set(b?.uuid, [b?.sender_name ?? 'no name', b?.sender_id === undefined ? 'no key' : b.sender_id === pk ? 'key' : 'another key', b?.action,
+      ...(b?.sender_name === undefined ? [`nostr ${b?.nostr}`] : [])]);
     return [...by.values()].map((p) => p.join(', '));
   };
   /** A press on play sends what waits. The answer is who it says it is from. */
@@ -220,9 +225,9 @@ async function listener(t, n) {
   const heardAndSent = async (k = 0) => { await hear(k); return press(); };
   /** After sats heard as Anonymous went out: what is under one sat stayed behind and hides one
    *  payment more at the most (`drain`), and then the name is back. */
-  async function nameComesBack() {
+  async function nameComesBack(hidden = HIDDEN) {
     const got = [await heardAndSent()];
-    if (got[0].join() === HIDDEN) got.push(await heardAndSent());
+    if (got[0].join() === hidden) got.push(await heardAndSent());
     t.equal('…and the name and the key are back by the second payment', got.at(-1), [MINE]);
   }
 
@@ -581,6 +586,103 @@ section(16, 'The boost window: Anonymous says that streamed sats have their own 
   await L.escape();
 });
 
+// Chad, 2026-12-29: "Named on streaming payments also needs a "none" option", and "Yes, lightning
+// only like boosts". The button is on alpha only; a build that finds the choice stored obeys it.
+const goNone = (L) => (ALPHA ? L.choose('None') : L.js(`(localStorage.setItem('bmb:stream_name', 'none'), 'none')`));
+
+section(17, 'None: no name, no key, and "keep off Nostr", also for sats that waited', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  await L.hear();
+  t.equal('None chosen, with sats that wait', await goNone(L), 'none');
+  t.equal('the boost keys did not move', [await L.get('bmb:share_nostr'), await L.get('bmb:share_nostr_as')], ['1', 'self']);
+  let mark = L.legs.length;
+  t.equal('the sats that waited go out as None', await L.press(), [NONE]);
+  const b = L.legs[mark].b;
+  t.equal('…the record has neither field, and says false', ['sender_name' in b, 'sender_id' in b, b.nostr], [false, false, false]);
+  t.equal('…and who is paid still sees what was played', [b.podcast, b.episode, b.action, b.value_msat_total > 0], [SHOW.title, 'Name item 0', 'stream', true]);
+  await L.load();
+  t.equal('after a reload too', await L.heardAndSent(), [NONE]);
+
+  await L.hear();
+  t.equal('My name pressed, with sats heard under None that wait', await L.choose('My name'), 'name');
+  t.equal('…those go out as None', await L.press(), [NONE]);
+  await L.nameComesBack(NONE);
+
+  await goNone(L);
+  await L.hear();
+  // All of it but the part of a sat that stayed behind when the name was back.
+  const marked = await L.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).flatMap((k) => Object.values(JSON.parse(localStorage.getItem(k)).noneMsat ?? {})).reduce((a, b) => a + b, 0) / 1000`);
+  const waits = await L.owed();
+  t.ok('the mark is on the disk with the sats', waits >= 10 && waits - marked < 1, `${marked} of ${waits} sats`);
+  await L.js('window.__refuse = true');
+  t.equal('heard under None, and refused by the wallet', await L.press(), [NONE]);
+  await L.js('window.__refuse = false');
+  await L.choose('Anonymous');
+  const again = await L.press();
+  t.ok('Anonymous pressed before the retry: it still goes out as None', again.length > 0 && again.every((p) => p === NONE), JSON.stringify(again));
+  // An older build drops the mark it does not know. What it must not do is send the name.
+  await goNone(L);
+  await L.hear();
+  await L.choose('My name');
+  await L.js(`Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).forEach((k) => { const r = JSON.parse(localStorage.getItem(k)); delete r.noneMsat; localStorage.setItem(k, JSON.stringify(r)); })`);
+  t.equal('a record that lost the mark in an older build: Anonymous', await L.press(), [HIDDEN]);
+  // (The settings of alpha sync by themselves, and sign their own notes.)
+  t.equal('nothing was signed for a payment', L.signed.filter((k) => ![30078, 27235, 22242].includes(k)), []);
+});
+
+section(18, 'None per track, and None that only memory holds', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:stream_mode': 'both', 'bmb:stream_rate': '60', 'bmb:stream_amount': '100', 'bmb:stream_name': 'none' });
+  await L.row(1);
+  t.ok('the song plays', await L.plays());
+  await wait(3000);
+  await L.choose('My name');
+  await wait(31_000);
+  await L.pause();
+  t.equal('three seconds of the song under None: its whole payment is None', await L.press(), [NONE]);
+
+  // A store too full for the choice, and boost keys that say Anonymous: a boost choice of My feed
+  // must not reach the disk alone, or the next load streams with the name.
+  await L.open({ ...SIGNED_IN, ...OLD.anonymous, 'bmb:stream_name': 'none' });
+  await L.js(`(() => { const set = Storage.prototype.setItem; localStorage.removeItem('bmb:stream_name');
+    Storage.prototype.setItem = function (k, v) { if (k === 'bmb:stream_name') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()`);
+  if (ALPHA) t.equal('full store: None counts in memory', [await L.choose('None'), await L.get('bmb:stream_name')], ['none', null]);
+  await L.setBoosts('My feed');
+  t.equal('…and My feed for boosts waits in memory with it', [await L.get('bmb:share_nostr_as'), await L.heardAndSent()], ['site', [ALPHA ? NONE : HIDDEN]]);
+  await L.load();
+  // On alpha the part of a sat that stayed behind was heard under None, so the first one says None.
+  const first = await L.heardAndSent();
+  t.equal('…so after a reload there is no name either', [await L.get('bmb:stream_name'), first, await L.heardAndSent()], ['anonymous', [ALPHA ? NONE : HIDDEN], [HIDDEN]]);
+  // Another tab stored None, and this one holds an Anonymous that found no room.
+  await L.open({ ...SIGNED_IN, ...OLD.mine });
+  await L.js(`(() => { const set = Storage.prototype.setItem; window.__full = true;
+    Storage.prototype.setItem = function (k, v) { if (window.__full && k === 'bmb:stream_name') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()`);
+  await L.choose('Anonymous');
+  await L.js(`window.__full = false; localStorage.setItem('bmb:stream_name', 'none')`);
+  t.equal('None from another tab counts over an Anonymous in memory', await L.heardAndSent(), [NONE]);
+});
+
+section(19, 'The control with None, in both places', async (t, L) => {
+  await L.open({ ...SIGNED_IN, ...OLD.mine, 'bmb:stream_name': 'none' });
+  for (const [where, open] of [['the show\'s dialog', L.openShowDialog], ['Settings, Wallet and payments', L.openWallet]]) {
+    for (const w of [390, 320]) {
+      await L.width(w);
+      t.ok(`${where} opens at ${w} px`, await open());
+      await L.js(`${CHOICE}?.scrollIntoView({ block: 'center' })`);
+      t.equal('None is pressed, also on a site that does not offer it', await L.js(`[...${CHOICE}.querySelectorAll('button')].map((b) => b.textContent + ':' + b.getAttribute('aria-pressed'))`), ['My name:false', 'Anonymous:false', 'None:true']);
+      t.ok('…the words: no name, no key, off Nostr, and what a boost does', (await L.says()).includes('Each payment has no name and no Nostr key, and says to keep it off Nostr. A boost on “Don’t post” still shows your name to the people you pay.'), await L.says());
+      t.equal('…no overflow, and each button is 44 px or more', await L.js(`(() => { const c = ${CHOICE}, de = document.documentElement, d = c.closest('[role="dialog"], main');
+        return [de.scrollWidth - de.clientWidth, d.scrollWidth - d.clientWidth, [...c.querySelectorAll('button')].filter((b) => { const r = b.getBoundingClientRect(); return r.height < 44 || r.width < 44; }).length]; })()`), [0, 0, 0]);
+      await L.shot(`none-${where.startsWith('the') ? 'show' : 'settings'}-${w}`);
+      await L.escape();
+    }
+  }
+  await L.width(390);
+  await L.choose('My name');
+  await L.openShowDialog();
+  t.equal('My name pressed: None stays on the screen on alpha only', await L.js(`${CHOICE}.querySelectorAll('button').length`), ALPHA ? 3 : 2);
+  t.ok('…and the words name what hides a part of a payment', (await L.says()).includes(`If part of it is for time on ${ALPHA ? 'Anonymous or None' : 'Anonymous'}, it shows neither.`), await L.says());
+});
+
 // The parked receipts (kind:3369), on a build with NEXT_PUBLIC_STREAM_RECEIPTS=1 only: a receipt
 // is signed by the listener's key, so a payment without a name must not have one.
 if (process.env.RECEIPTS === '1') section(13, 'A receipt is signed for a payment with a name, and for no other', async (t, L) => {
@@ -605,6 +707,9 @@ if (process.env.RECEIPTS === '1') section(13, 'A receipt is signed for a payment
   t.equal('"Don\'t post" for boosts: the name stays on the payment, and no receipt', await receipts(L.heardAndSent), [MINE, '0 receipt']);
   await L.setBoosts('Anonymous');
   t.equal('Anonymous for boosts: the same', await receipts(L.heardAndSent), [MINE, '0 receipt']);
+  await L.setBoosts('My feed');
+  await goNone(L);
+  t.equal('None: no name, and no receipt', await receipts(L.heardAndSent), [NONE, '0 receipt']);
 });
 
 async function pictures(L) {

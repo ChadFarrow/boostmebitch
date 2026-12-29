@@ -2737,7 +2737,7 @@ the shared list, and it needs a signer test with another kind of event. A press 
 
 **The first meeting.** A device with nothing changed takes the note with no question. Where a value that was CHOSEN
 here stands against another one there, one window asks: the other device's settings, or this one's. It lists every
-difference. **A device that streams sats, for all shows or for one, is also asked about another amount or unit when
+difference. **A device that streams sats, for all shows or for one, is also asked about another amount, or another choice of the two amounts, when
 its own is the default** (`firm`): 10 sats a minute with the switch on is a choice about money, and the other
 number would be paid at the next press on play. Nothing is applied or sent before the answer; closed, it asks again at the next load, and CHOOSE on
 "Nostr settings" opens it. A setting that only one side has goes to the other with either answer. With no note yet,
@@ -2746,13 +2746,18 @@ the device sends all it holds, so the next one has something to differ from; one
 **An amount that nobody agreed on here is asked about later too** (`unsettled`, `SiteRecord.settled`). A device can
 join before a note names an amount, or start to stream after it joined, and its own default stands nowhere in `doc`:
 the first note with 500 then won with no question (review of #1062). So a device that streams takes a rate, a
-per-track amount or a unit from the note only when it agreed on one before: a press here, an answer, or the same
+per-track amount or `streamUnit` (which of the two are on) from the note only when it agreed on one before: a press here, an answer, or the same
 value. Otherwise the same window asks, for the amounts alone, and the other settings go on. An account that leaves this
 device leaves its agreement too, so a sign-in on a device that streams by another amount asks. While an item is open
 the answer starts at the next load, as every amount from another device: the window says so before the press, and
 "Nostr settings" and the streaming window after it (`waitsHere`). After that a later change
 of the amount comes in, as for every setting, and the streaming window says so. The default that `setOn` writes at the
 press on the switch is no choice of an amount.
+
+**Both amounts off (`bmb:stream_mode` = `none`, since 2026-12-29) stays on its device**, like the main switch, because
+it is one: sent, a press here would stop the payments of another device, and a value from there over it would start
+payments here with no press. So `none` is no value of `streamUnit`, no question is asked about it, and `staysHere` keeps
+what stands here. `both` does travel. A version that knows `rate` and `track` only does not take it and carries it on.
 
 **A read that is not complete.** A relay that stayed silent is not "no settings": no first meeting and no send,
 and two more tries. A newer note that did come is taken, because each setting has its own time.
@@ -2761,8 +2766,8 @@ and two more tries. A newer note that did come is taken, because each setting ha
 while the streaming engine of this tab has an item (`engineBusy`; another tab of the same browser is not seen, and the
 wallet and the name are read from the disk at each payment): a change is that engine's sign to settle and to try a failed
 payment again, and both need a press on this device. Until then the screen shows the old number, which is
-the one that is paid, and the same two lines name what waits: the amount, the name, the wallet. **"Anonymous" on
-streamed sats does not wait**: the engine reads the name at each payment, and less is shown at once. The wallet also
+the one that is paid, and the same two lines name what waits: the amount, the name, the wallet. **"Anonymous" and
+"None" on streamed sats do not wait**: the engine reads the name at each payment, and less is shown at once. The wallet also
 waits while another window is open, because a zap takes it at the press. Streaming on or off is no field.
 
 **What a boost with "Don't post" writes stays here** (`boostWrites`, `SiteRecord.held`): the wallet that paid and

@@ -20,6 +20,9 @@
 //      opens the visitor's own section of /playlists, its heading just under the pinned switch.
 //   6. 320 x 568 and 390: no horizontal overflow, and the last row is in reach above the dock.
 //      375 x 667 with something playing: all of it, with no scroll.
+//   8. "Streaming sats" (Chad, 2026-12-29: "some other main items that a user might need quickly"):
+//      only with a wallet, never beside the theme, the same switch as on the settings page, its
+//      state in words, in colour and for a screen reader, and never the row with the first focus.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { checker, exit, wait } from './cdp.mjs';
 import { openSignedInPage } from './signed-in-page.mjs';
@@ -142,6 +145,93 @@ await P.openMenu(); await wait(500);
 const small = await js(`(() => { const m = ${MENU}, b = m.getBoundingClientRect(); return { need: m.scrollHeight, room: m.clientHeight, top: Math.round(b.top), bottom: Math.round(b.bottom), mini: Math.round(document.querySelector('[data-mini-player]').getBoundingClientRect().top), low: Math.min(...[...m.querySelectorAll('[data-menu-row]')].map((r) => Math.round(r.getBoundingClientRect().height))), rows: m.querySelectorAll('[data-menu-row]').length }; })()`);
 t.ok('375 x 667, something playing: the whole menu, no scroll, rows of 44 px', small.need <= small.room && small.bottom <= small.mini && small.low >= 44, JSON.stringify(small));
 if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(`${process.env.SHOTS}/menu-small.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
+
+console.log('\n8. Streaming sats');
+{
+  const WALLET = { 'bmb:webln_picked': 'balance', 'bmb:rail_pref': 'webln' };
+  const BOTH = { 'bmb:stream_mode': 'both', 'bmb:stream_rate': '50', 'bmb:stream_amount': '100' };
+  /** A page with a wallet, and the menu open on it. The balance chip says that the wallet is there. */
+  const open = async (extra = {}, path = '/listen') => {
+    await P.start({ extra: { ...WALLET, ...extra }, path });
+    await until(`!!document.querySelector('button[aria-label*="wallet" i]')`, 15000);
+    return P.openMenu();
+  };
+  const seen = async () => ({ on: await js(`${row('streaming')}?.getAttribute('aria-checked')`), box: await js(`${row('streaming')}?.querySelector('[data-row-onoff]')?.textContent`), says: await P.value('streaming') });
+  /** What a screen reader gets for the row. */
+  const heard = async () => {
+    const nodes = (await send('Accessibility.getFullAXTree')).result.nodes;
+    const n = nodes.find((x) => x.role?.value === 'menuitemcheckbox' && /^Streaming sats/.test(x.name?.value ?? ''));
+    return n && { name: n.name.value.replace(/\s+/g, ' '), checked: n.properties.find((x) => x.name === 'checked')?.value.value };
+  };
+  await P.size(390, 844);
+  await P.start(); await P.openMenu();
+  t.ok('no wallet: no row', !(await js(`!!${row('streaming')}`)));
+
+  t.ok('with a wallet the menu opens', await open());
+  const order = await rows();
+  const at = order.indexOf('streaming');
+  t.ok('the row is there, and never beside the theme', at > 0 && ![order[at - 1], order[at + 1]].includes('theme'), order.join());
+  t.equal('off, and the line says what ON pays', await seen(), { on: 'false', box: 'Off', says: 'When on: 10 sats/min' });
+  t.equal('...a screen reader hears the same', await heard(), { name: 'Streaming sats When on: 10 sats/min', checked: 'false' });
+  const height = await js(`${MENU}.getBoundingClientRect().height`);
+  await press(row('streaming'));
+  t.ok('a press turns it on, and the menu stays', await until(`${row('streaming')}?.getAttribute('aria-checked') === 'true'`, 3000));
+  t.equal('...in words', await seen(), { on: 'true', box: 'On', says: 'Pays 10 sats/min' });
+  t.equal('...for a screen reader', await heard(), { name: 'Streaming sats Pays 10 sats/min', checked: 'true' });
+  t.equal('...in Lightning yellow', await js(`getComputedStyle(${row('streaming')}.querySelector('[data-row-onoff]')).color`), await colour('text-bolt'));
+  t.equal('...and nothing in the menu moved', await js(`${MENU}.getBoundingClientRect().height`), height);
+  t.equal('it is the stored switch', await P.ls('bmb:stream_on'), '1');
+  await P.closeMenu(); await P.openMenu();
+  t.ok('opened again: the first focus is not on the switch', await until(`document.activeElement === ${row('all-favorites')}`, 3000), await js(`document.activeElement?.textContent`));
+
+  // The settings page and the menu show one switch.
+  const PAGE = `document.querySelector('[data-stream-settings] [data-menu-row="streaming"]')`;
+  const IN_MENU = `${MENU}?.querySelector('[data-menu-row="streaming"]')`;
+  await P.go('/settings/wallet');
+  t.ok('Settings, Wallet and payments says ON too', await until(`${PAGE}?.getAttribute('aria-checked') === 'true'`, 15000));
+  await P.openMenu(); await press(IN_MENU);
+  t.ok('off in the menu is off on the page behind it', await until(`${PAGE}.getAttribute('aria-checked') === 'false' && ${IN_MENU}.getAttribute('aria-checked') === 'false'`, 3000));
+  t.ok('...and stored', (await P.ls('bmb:stream_on')) !== '1', String(await P.ls('bmb:stream_on')));
+  await P.closeMenu();
+  // A number that is typed on the page and not stored yet: the way to the menu stores it.
+  await js(`(() => { const f = document.querySelector('[data-stream-amount="rate"] input'); f.scrollIntoView({ block: 'center' }); f.focus(); f.select(); })()`);
+  await send('Input.insertText', { text: '21' });
+  await P.openMenu();
+  t.ok('a number typed on the page counts in the menu', await until(`/^When on: 21 sats\\/min$/.test(${IN_MENU}?.querySelector('[data-row-value]')?.textContent ?? '')`, 3000), await js(`${IN_MENU}?.textContent`));
+
+  for (const [why, extra, says] of [
+    ['both amounts, on', { ...BOTH, 'bmb:stream_on': '1' }, 'Pays 50 sats/min · 100 sats/track'],
+    ['both amounts, off', BOTH, 'When on: 50 sats/min · 100 sats/track'],
+    ['on, with both amounts off', { 'bmb:stream_on': '1', 'bmb:stream_mode': 'none' }, 'Both amounts are off: pays nothing'],
+    ['off, but one show streams', { 'bmb:stream_on:a': '1' }, 'When on: 10 sats/min. Already on for 1 show'],
+    ['both amounts off, but one show has its own', { 'bmb:stream_on': '1', 'bmb:stream_mode': 'none', 'bmb:stream_on:a': '1', 'bmb:stream_mode:a': 'rate' }, 'Both amounts are off, but 1 show still streams'],
+    ['...and two shows, with the switch off', { 'bmb:stream_mode': 'none', 'bmb:stream_on:a': '1', 'bmb:stream_mode:a': 'rate', 'bmb:stream_on:b': '1', 'bmb:stream_mode:b': 'track' }, 'Both amounts are off, but 2 shows still stream'],
+  ]) {
+    await open(extra);
+    t.equal(why, await P.value('streaming'), says);
+  }
+
+  // A store with no room: the switch works for this visit, and the row says so. Off as well: a
+  // reload would stream again.
+  await open({ 'bmb:stream_on': '1' });
+  await js(`(() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'bmb:stream_on') throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); }; })()`);
+  const note = () => js(`${row('streaming')}?.querySelector('[data-row-note]')?.textContent ?? null`);
+  t.equal('stored: the row says nothing about a reload', await note(), null);
+  await press(row('streaming'));
+  await until(`${row('streaming')}?.getAttribute('aria-checked') === 'false'`, 3000);
+  t.equal('off, but not stored: it says so', [(await seen()).box, await note(), await P.ls('bmb:stream_on')], ['Off', 'Not saved: a reload undoes it.', '1']);
+
+  // The sizes: Chad's iPhone 11, a small iPhone with something playing, the smallest screen, a desktop.
+  // Then the longest words that the row has.
+  for (const [w, h, long] of [[414, 896], [375, 667], [320, 568], [1280, 900], [414, 896, true], [375, 667, true], [320, 568, true]]) {
+    await P.size(w, h, w < 1000);
+    await open({ ...PLAYING, ...BOTH, ...(long ? { 'bmb:stream_on:a': '1' } : { 'bmb:stream_on': '1' }) }); await wait(500);
+    const m = await js(`(() => { const m = ${MENU}, b = m.getBoundingClientRect(), de = document.documentElement; return { need: m.scrollHeight, room: m.clientHeight, over: de.scrollWidth - de.clientWidth + m.scrollWidth - m.clientWidth,
+      above: b.bottom <= document.querySelector('[data-mini-player]').getBoundingClientRect().top, low: Math.min(...[...m.querySelectorAll('[data-menu-row]')].map((r) => Math.round(r.getBoundingClientRect().height))), rows: m.querySelectorAll('[data-menu-row]').length }; })()`);
+    t.ok(`${w} x ${h}, something playing, both amounts${long ? ', off, one show on' : ''}: ${h > 600 ? 'the whole menu with no scroll' : 'no sideways scroll'}, targets of 44 px`, m.over === 0 && m.above && m.low >= 44 && (h < 600 || m.need <= m.room), JSON.stringify(m));
+    if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(`${process.env.SHOTS}/menu-streaming-${w}${long ? '-long' : ''}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
+  }
+}
 
 if (process.env.PLAYLISTS) {
   console.log('\n7. My playlists');

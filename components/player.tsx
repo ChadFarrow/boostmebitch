@@ -3005,7 +3005,7 @@ export function Player() {
   function onMediaTime(el: HTMLMediaElement): void {
     // ONLY THE ELEMENT THAT PLAYS NOW MAY SAY WHERE THE ITEM IS. The other one, emptied by
     // a hand-over, reports 0 once: written to the store, that moved the per-song streaming
-    // (`applyTrackCredit`) out of its song and back, and the song could be paid twice
+    // (`streamTick`) out of its song and back, and the song could be paid twice
     // (review of #1030). A <video> with no metadata has no place either.
     if (el !== (isVideoRef.current ? video.current : audio.current)) return;
     if (isVideoRef.current && el.readyState === 0) return;

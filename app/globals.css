@@ -265,8 +265,11 @@ body::before {
            active:translate-y-px;
   }
   /* THE ACCOUNT MENU on a low screen (375 x 667, with the mini-player over the dock): its rows
-     are 44px and Settings names no groups, so all of it shows without a scroll. */
+     are 44px, Settings names no groups, and the stamp and the name share one line, so all of it
+     shows without a scroll. */
   @media (max-height: 700px) {
+    .menu-head { @apply flex items-center gap-2; }
+    .menu-head [data-menu-stamp] { @apply mb-0 shrink-0 tracking-wider; }
     .menu-rows [data-menu-row] { min-height: 2.75rem; padding-top: 0.25rem; padding-bottom: 0.25rem; }
     .menu-rows [data-menu-row="settings"] [data-row-value] { display: none; }
   }

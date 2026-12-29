@@ -1,8 +1,9 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import type { Podcast } from '@/lib/types';
+import { IS_ALPHA } from '@/lib/beta';
 import { BRAND } from '@/lib/brand';
-import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry, type StreamMode } from '@/lib/storage';
+import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
 import {
   streamShowKey,
@@ -10,13 +11,15 @@ import {
   subscribeStreaming,
   type StreamingStatus,
 } from '@/lib/v4v/streaming';
-import { STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, type StreamName } from '@/lib/v4v/stream-ledger';
+import { modeOf, modeParts, STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STREAM_RATE_MAX_PER_MIN, type StreamMode, type StreamName } from '@/lib/v4v/stream-ledger';
 import { canSignUnattended } from '@/lib/nostr/signer';
 import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
 import { useBtcUsd } from '@/lib/btc-usd-client';
+import { useWalletChange } from '@/lib/use-wallet-change';
+import { pickRail } from '@/lib/v4v/boost';
 import { useApp } from '@/lib/store';
 import { ModalShell } from './modal-shell';
-import { MenuRowFrame, OnOffBox, RowChevron } from './menu-row';
+import { MenuRowFrame, OnOffBox, PageRows, RowChevron } from './menu-row';
 import { ChoiceRow, UnderRow } from './settings/parts';
 import { AmountSyncs, DEVICE_ONLY, DeviceOnly } from './nostr-auth/site-settings';
 
@@ -108,78 +111,102 @@ function StreamSwitch({
 }
 
 /**
- * The amount and its unit, as one control. Commits on blur and Enter; never
- * touches the switch.
+ * The text of one amount field, what a commit WOULD store, and the commit.
  *
- * The unit is a picker where the static "sats / min" text used to be, rather
- * than a second toggle beside the on/off switch. An amount and its unit read as
- * one setting; two switches read as two settings that might disagree — and this
- * panel already carries an on/off switch plus, at show scope, a "use default"
- * escape.
- *
- * The two numbers are stored SEPARATELY (`bmb:stream_rate`, `bmb:stream_amount`)
- * and this component is handed whichever is in force, so switching the unit
- * never destroys the other one — the same discipline that keeps the on/off
- * switch from wiping the rate. The ceiling follows the unit too, since a
- * per-track amount is bounded differently from a per-minute rate.
- *
- * **The 16px font floor on mobile is required, not a style choice.** iOS Safari
- * zooms the whole viewport when an input smaller than 16px takes focus, and
- * this app sets no `maximumScale` (deliberately — that would kill pinch-zoom
- * for everyone). At `text-xs` the page lurched on every tap of this field and
- * scrolled the switch out of view mid-edit, which reads as the control
- * fighting you. Desktop keeps the compact size from `sm:` up. **The `<select>`
- * carries the same floor for the same reason.**
+ * The text is read by the lines around the field while the person types: read from the disk,
+ * they said the STORED number until blur, so the field said 25 over "Streams 10 sats/min"
+ * (Chad's beta screenshot, 2026-12-16).
  */
-function RateField({
-  draft,
-  mode,
-  onDraft,
-  onCommit,
-  onModeChange,
-  dimmed = false,
-  disabled = false,
-}: {
-  draft: string;
-  mode: StreamMode;
-  onDraft: (text: string) => void;
-  onCommit: () => void;
-  onModeChange: (m: StreamMode) => void;
-  dimmed?: boolean;
-  disabled?: boolean;
+function useAmountField(stored: number, min: number, max: number, following: boolean, save: (n: number) => void) {
+  const [draft, setDraft] = useState(String(stored));
+  // Another surface can change the stored number underneath us. `following` too: USE DEFAULT can
+  // be pressed with a typed number still in the field (a tap that does not blur it), and the
+  // default can be the same number, so `stored` alone would not reset the text.
+  useEffect(() => setDraft(String(stored)), [stored, following]);
+  // The same parse and clamp for the commit and for the lines. Junk or empty text shows the
+  // stored number, because that is what a commit goes back to.
+  const typed = parseRateDraft(draft, min, max);
+
+  function commit() {
+    // Following, the field is the DEFAULT's and read-only: stored, it would be a number of this
+    // show under a line that says "Follows your default". An empty or junk field reverts rather
+    // than being read as an amount: this number is paid with no prompt.
+    if (following || typed === null) return setDraft(String(stored));
+    setDraft(String(typed));
+    if (typed !== stored) save(typed);
+  }
+  // Closing the dialog with the text still in the field (×, Escape, the backdrop, Back) unmounts
+  // it with no blur. The line said "Streams 25" the whole time, so keep that promise: store it.
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(() => () => commitRef.current(), []);
+  return { draft, setDraft, commit, shown: typed ?? stored };
+}
+
+/**
+ * One of the two amounts, with its own number and its own ON/OFF: "Per minute" or "Per track".
+ *
+ * Until 2026-12-29 this was one amount with a menu for its unit, so one of the two at a time.
+ * Chad: "Let's add a setting for per minute and per track here", and "Yes both and not the
+ * selector". Both can be on, and a moment is still paid one way (`streamTick`,
+ * lib/v4v/stream-ledger.ts), which the line under "Streaming sats" says.
+ *
+ * The number stays, and stays editable, while its switch is off: neither switch ever costs the
+ * person a number (`bmb:stream_rate`, `bmb:stream_amount`).
+ *
+ * **The 16px font floor on mobile is required, not a style choice.** iOS Safari zooms the whole
+ * viewport when an input smaller than 16px takes focus, and this app sets no `maximumScale`
+ * (deliberately — that would kill pinch-zoom for everyone). At `text-xs` the page lurched on
+ * every tap of this field and scrolled the switch out of view mid-edit, which reads as the
+ * control fighting you. Desktop keeps the compact size from `sm:` up.
+ */
+function AmountRow({ unit, field, on, onToggle, usd, readOnly }: {
+  unit: 'rate' | 'track';
+  field: ReturnType<typeof useAmountField>;
+  on: boolean;
+  onToggle: () => void;
+  usd: string | null;
+  /** A show that follows the default: the number and the switch are the DEFAULT's. */
+  readOnly: boolean;
 }) {
-  // The typed text lives in <StreamRate>, not here: the line under the control
-  // and the dollar figure read it as you type. Held here, they read the STORED
-  // number until blur, so the field said 25 over "Streams 10 sats/min" (Chad's
-  // beta screenshot, 2026-12-16).
+  const page = useContext(PageRows);
+  const id = useId();
   return (
-    <span className={`inline-flex flex-wrap items-center gap-1.5 ${dimmed ? 'opacity-60' : ''}`}>
-      <input
-        type="text"
-        inputMode="numeric"
-        pattern="[0-9]*"
-        aria-label={mode === 'track' ? 'Sats per track' : 'Sats per minute'}
-        className="input !py-1 !px-2 !w-20 sm:!w-16 min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs text-right tabular-nums"
-        value={draft}
-        disabled={disabled}
-        onChange={(e) => onDraft(e.target.value.replace(/\D/g, ''))}
-        onBlur={onCommit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') e.currentTarget.blur();
-        }}
-      />
-      <span className="text-[11px] text-muted">sats /</span>
-      <select
-        aria-label="Streaming unit"
-        className="input !py-1 !pl-2 !pr-6 !w-auto min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs"
-        value={mode}
-        disabled={disabled}
-        onChange={(e) => onModeChange(e.target.value as StreamMode)}
-      >
-        <option value="rate">minute</option>
-        <option value="track">track</option>
-      </select>
-    </span>
+    <div data-stream-amount={unit} className={`py-2 border-b border-bone/15 ${page ? 'pl-8 min-h-14' : 'min-h-[52px]'}`}>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <span id={id} className={page ? 'text-base' : 'text-sm'}>{unit === 'track' ? 'Per track' : 'Per minute'}</span>
+        {/* It wraps: at a text size of 200% the three do not fit on a phone (e2e:settings, `layout`). */}
+        <span className={`inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-1 min-w-0 max-w-full ${readOnly ? 'opacity-60' : ''}`}>
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            aria-label={unit === 'track' ? 'Sats per track' : 'Sats per minute'}
+            className="input !py-1 !px-2 !w-20 sm:!w-16 min-h-[44px] sm:min-h-0 text-[16px] sm:text-xs text-right tabular-nums"
+            value={field.draft}
+            disabled={readOnly}
+            onChange={(e) => field.setDraft(e.target.value.replace(/\D/g, ''))}
+            onBlur={field.commit}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+            }}
+          />
+          <span className="text-[11px] text-muted">sats</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={on}
+            aria-labelledby={id}
+            disabled={readOnly}
+            onClick={onToggle}
+            className="inline-flex items-center justify-end min-h-11 min-w-11"
+          >
+            <OnOffBox on={on} tone="bolt" />
+          </button>
+        </span>
+      </div>
+      {usd && <p className="text-[11px] text-muted tabular-nums" data-stream-usd>{usd}</p>}
+    </div>
   );
 }
 
@@ -212,15 +239,24 @@ interface StreamRateView {
  * expensive direction; see the notes on each.
  */
 function streamRateDescription(v: StreamRateView): string {
-  // Per-track pays when the payment TARGET changes, so a show that never
-  // switches target has nothing to trigger on and streams nothing at all.
+  // Per-track alone pays when the payment TARGET changes, so a show that never
+  // switches target has nothing to trigger on and streams nothing at all. An
+  // album is one of those: it has no redirect. (This named "music albums" as
+  // shows that pay until 2026-12-29, and they never did.)
   // Saying so is the same obligation the global switch carries: a settings
   // screen must never let a user believe money is moving when it isn't.
   const trackCaveat =
-    ' Only pays on shows that switch payment target (live V4V shows, music albums) — an ordinary podcast streams nothing in this mode.';
+    ' Only pays on shows that switch payment target (live V4V shows, podcasts that play V4V music) — with this alone, an ordinary podcast or an album streams nothing.';
+  // "Can tell is music": a song that it cannot tell pays by the minute, and so does one that is
+  // left before its 30 seconds.
+  const both = `A song that the app can tell is music pays ${v.amount.toLocaleString()} sats once, after 30 seconds. All else pays ${v.rate.toLocaleString()} sats/min, ~${(
+    v.rate * 60
+  ).toLocaleString()} sats/hour.`;
 
   if (v.following) {
     if (!v.globalOn) return 'Follows your default: streaming off.';
+    if (v.mode === 'none') return 'Follows your default: both amounts are off, so nothing streams.';
+    if (v.mode === 'both') return `Follows your default. ${both}`;
     return v.mode === 'track'
       ? `Follows your default: ${v.amount.toLocaleString()} sats per target change, after 30 seconds.${trackCaveat}`
       : `Follows your default: ${v.globalRate.toLocaleString()} sats/min.`;
@@ -242,6 +278,17 @@ function streamRateDescription(v: StreamRateView): string {
         : `Off by default — but ${v.showsOn} shows you turned on individually still stream.`;
     }
     return 'Off — nothing is sent while you listen. Boosts are unaffected.';
+  }
+  if (v.mode === 'none') {
+    // On, and it pays nothing: the one ON that must not read as one. A show with its own
+    // choice can still stream, so this has the same limit as "Off" above.
+    if (v.perShow) return 'Both amounts are off, so nothing streams on this show.';
+    return v.showsOn > 0
+      ? `Both amounts are off, so nothing streams by default — but ${v.showsOn === 1 ? '1 show you turned on individually still streams' : `${v.showsOn} shows you turned on individually still stream`}.`
+      : 'Both amounts are off, so nothing streams.';
+  }
+  if (v.mode === 'both') {
+    return v.perShow ? `On this show, overriding your default: ${both[0].toLowerCase()}${both.slice(1)}` : both;
   }
   if (v.mode === 'track') {
     // "each track" was wrong, and wrong in the expensive direction: what
@@ -279,7 +326,7 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
   if (!canSignUnattended()) return 'no-signer';
   if (!storage.shareNostr.get()) return 'not-posting';
   if (storage.shareNostrAs.get() === 'site') return 'anonymous';
-  if (storage.streamName.get() === 'anonymous') return 'stream-anonymous';
+  if (storage.streamName.get() !== 'name') return 'stream-anonymous';
   return 'none';
 }
 
@@ -430,7 +477,7 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
       )}
       {on && withheld === 'stream-anonymous' && (
         <p className="text-[11px] text-nostr mt-2">
-          Nothing is published while streamed payments are set to Anonymous. The
+          Nothing is published while streamed payments are set to {storage.streamName.get() === 'none' ? 'None' : 'Anonymous'}. The
           receipt is signed by your key, so there is no anonymous version of it
           to send. To change it, open Settings, Wallet and payments: “Name on
           streamed payments”.
@@ -455,6 +502,10 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
  * than the payment does is a leak that nobody sees.
  *
  * One choice for every show, so the per-show dialog shows the same one and says so.
+ *
+ * "None" is on alpha only (Chad, 2026-12-29: "Named on streaming payments also needs a "none"
+ * option", and "Yes, lightning only like boosts"). A site that finds it stored obeys it, so
+ * the button is there too: a control with no button pressed would say nothing.
  */
 function StreamNameChoice({ page = false }: { page?: boolean }) {
   const [name, setName] = useState(() => storage.streamName.get());
@@ -465,17 +516,22 @@ function StreamNameChoice({ page = false }: { page?: boolean }) {
     setEphemeral(storage.streamName.isEphemeral());
   }), []);
 
+  const none = IS_ALPHA || name === 'none';
   const options: { value: StreamName; label: string }[] = [
     { value: 'name', label: 'My name' },
     { value: 'anonymous', label: 'Anonymous' },
+    ...(none ? [{ value: 'none' as const, label: 'None' }] : []),
   ];
+  const hidden = none ? 'Anonymous or None' : 'Anonymous';
   const typed = storage.senderName.get(null)?.trim();
-  const says = name === 'anonymous'
-    ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.`
+  const says = name === 'none'
+    ? 'Each payment has no name and no Nostr key, and says to keep it off Nostr. A boost on “Don’t post” still shows your name to the people you pay.'
+    : name === 'anonymous'
+    ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.${none ? ' If part of it is for time on None, it goes out as None.' : ''}`
     : signedIn
-      ? 'Each payment shows your name and Nostr key. If part of it is for time on Anonymous, it shows neither.'
+      ? `Each payment shows your name and Nostr key. If part of it is for time on ${hidden}, it shows neither.`
       : typed
-        ? `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${typed}”. If part of it is for time on Anonymous, it shows no name.`
+        ? `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${typed}”. If part of it is for time on ${hidden}, it shows no name.`
         : `You are signed out and typed no name in a boost, so each payment says “${BRAND.senderName}” and shows no Nostr key.`;
   const visitOnly = ephemeral && (
     <p className="text-[11px] text-bolt/80 mt-2">
@@ -527,17 +583,17 @@ function StreamNameChoice({ page = false }: { page?: boolean }) {
 }
 
 /**
- * "Streaming sats — [on/off] [N] sats/min."
+ * "Streaming sats — [on/off]", and its two amounts: per minute and per track.
  *
  * Two scopes from one component. `podcast` omitted = the global default
  * (Settings › Wallet and payments, as rows of that page); `podcast` given = that show's override, which carries a third
  * state — **explicitly off, which must outrank a global rate raised later** —
  * plus a "use default" escape back to following the global.
  *
- * The rate field stays live while the switch is off, on purpose: that is what
+ * The two amounts stay live while the switch is off, on purpose: that is what
  * makes "turning it off didn't lose my number" visible, and it lets a user set
- * a rate before committing to it. The one exception is a show that FOLLOWS the
- * default: there the number and unit are the default's, read-only, and store
+ * them before committing to it. The one exception is a show that FOLLOWS the
+ * default: there both rows are the default's, read-only, and store
  * nothing; the switch gives the show its own setting.
  */
 export function StreamRate({
@@ -557,8 +613,8 @@ export function StreamRate({
     globalRate: storage.streaming.getRemembered(),
     showOn: showKey ? storage.streaming.getShowOn(showKey) : null,
     showRate: showKey ? storage.streaming.getShowRemembered(showKey) : null,
-    // The unit and the per-track amount resolve show → global → default, the
-    // same chain as the rate, so the control and the engine can't disagree.
+    // Which amounts are on, and the per-track one, resolve show → global → default,
+    // the same chain as the rate, so the control and the engine can't disagree.
     mode: storage.streaming.getEffectiveMode(showKey),
     amount: storage.streaming.getEffectiveAmount(showKey),
     // Only the global control needs this, and only to avoid lying — see below.
@@ -581,87 +637,53 @@ export function StreamRate({
   const on = showKey ? (following ? s.globalOn : s.showOn === true) : s.globalOn;
   const rate = showKey ? (following ? s.globalRate : s.showRate ?? s.globalRate) : s.globalRate;
 
-  function setOn(v: boolean) {
-    if (showKey) storage.streaming.setShowOn(showKey, v);
-    else storage.streaming.setOn(v);
-  }
-  function setRate(n: number) {
-    if (s.mode === 'track') {
-      if (showKey) storage.streaming.setShowAmount(showKey, n);
-      else storage.streaming.setAmount(n);
-      return;
-    }
-    if (showKey) storage.streaming.setShowRate(showKey, n);
-    else storage.streaming.setRate(n);
-  }
   function setMode(m: StreamMode) {
     if (showKey) storage.streaming.setShowMode(showKey, m);
     else storage.streaming.setMode(m);
   }
-  // The number the field shows follows the unit — two separate remembered
-  // values, so flipping back and forth never loses either.
-  const amount = s.mode === 'track' ? s.amount : rate;
-  const min = s.mode === 'track' ? STREAM_AMOUNT_MIN_SATS : 1;
-  const max = s.mode === 'track' ? STREAM_AMOUNT_MAX_SATS : STREAM_RATE_MAX_PER_MIN;
-
-  // The field's text. Another surface (the other scope's control, a second
-  // wallet-modal open) can change the stored number underneath us; re-sync
-  // when it does. `mode` is a dep because flipping the unit swaps in an
-  // entirely different remembered number.
-  const [draft, setDraft] = useState(String(amount));
-  // `following` too: USE DEFAULT can be pressed with a typed number still in
-  // the field (a tap that does not blur it), and the default's amount can be
-  // the same number, so `amount` alone would not reset the text.
-  useEffect(() => setDraft(String(amount)), [amount, s.mode, following]);
-
-  // What a commit WOULD store, through the same parse and clamp the commit
-  // uses — so the line and the dollar figure say what the blur will write.
-  // Junk or empty text previews the stored number, because that is what a
-  // commit reverts to.
-  const typed = parseRateDraft(draft, min, max);
-  const shown = typed ?? amount;
-
-  function commit() {
-    // Following, the field is the DEFAULT's and read-only: nothing it holds is
-    // this show's. Stored, it would be a per-show rate or amount the engine
-    // pays under a line that says "Follows your default".
-    if (following) {
-      setDraft(String(amount));
-      return;
-    }
-    if (typed === null) {
-      // An empty or junk field reverts rather than being read as an amount —
-      // this number is paid with no prompt.
-      setDraft(String(amount));
-      return;
-    }
-    setDraft(String(typed));
-    if (typed !== amount) setRate(typed);
+  const { perMinute, perTrack } = modeParts(s.mode);
+  /** The pressed one changes from what is on the screen; the other one stays as it is stored,
+   *  which another tab can have changed meanwhile. */
+  function flip(unit: 'rate' | 'track') {
+    const now = modeParts(storage.streaming.getEffectiveMode(showKey));
+    setMode(unit === 'rate' ? modeOf(!perMinute, now.perTrack) : modeOf(now.perMinute, !perTrack));
+    keepTyped();
   }
-
-  // Closing the dialog with the text still in the field (×, Escape, the
-  // backdrop, Back) unmounts it with no blur. The line said "Streams 25" the
-  // whole time, so keep that promise: store it.
-  const commitRef = useRef(commit);
-  commitRef.current = commit;
-  useEffect(() => () => commitRef.current(), []);
+  function setOn(v: boolean) {
+    if (showKey) storage.streaming.setShowOn(showKey, v);
+    else storage.streaming.setOn(v);
+    keepTyped();
+  }
+  const minute = useAmountField(rate, 1, STREAM_RATE_MAX_PER_MIN, following, (n) => {
+    if (showKey) storage.streaming.setShowRate(showKey, n);
+    else storage.streaming.setRate(n);
+  });
+  const track = useAmountField(s.amount, STREAM_AMOUNT_MIN_SATS, STREAM_AMOUNT_MAX_SATS, following, (n) => {
+    if (showKey) storage.streaming.setShowAmount(showKey, n);
+    else storage.streaming.setAmount(n);
+  });
+  /** A tap on an iPhone does not take the focus out of a field, so there is no blur: a press on a
+   *  switch stores the numbers that the lines around it already say. */
+  function keepTyped() {
+    minute.commit();
+    track.commit();
+  }
 
   const description = streamRateDescription({
     perShow: !!showKey,
     following,
     on,
     mode: s.mode,
-    rate: s.mode === 'rate' ? shown : rate,
-    amount: s.mode === 'track' ? shown : s.amount,
+    rate: minute.shown,
+    amount: track.shown,
     globalOn: s.globalOn,
     globalRate: s.globalRate,
     showsOn: s.showsOn,
   });
 
-  // The dollar figure after the unit: for the number in the field, in the
-  // field's unit, whatever the switch says — the cost of THIS setting.
+  // The dollar figure of each amount: for the number in its field, whatever the
+  // switches say — the cost of THIS setting.
   const usdPerBtc = useBtcUsd(true);
-  const usd = streamUsdLabel(s.mode, shown, usdPerBtc);
 
   // A show that is explicitly OFF looks identical to one that is merely off,
   // yet it is the one state the global switch cannot undo — so it reads as
@@ -670,22 +692,16 @@ export function StreamRate({
   // hatch, since [Use default] is the only way out and nothing said so.
   const pinnedOff = !!showKey && !following && !on;
 
-  const field = (
-    <RateField
-      draft={draft}
-      mode={s.mode}
-      onDraft={setDraft}
-      onCommit={commit}
-      onModeChange={setMode}
-      dimmed={following}
-      // Following, the number and the unit are the DEFAULT's, shown so
-      // the user sees what this show does. Editable, a typed number had
-      // nowhere honest to go: a bare per-show rate hid behind "Follows
-      // your default", and an override pinned the show ON past a later
-      // global OFF from one keystroke. The switch is the way to give a
-      // show its own setting.
-      disabled={following}
-    />
+  // Following, both rows are the DEFAULT's, shown so the user sees what this
+  // show does. Editable, a typed number had nowhere honest to go: a bare
+  // per-show rate hid behind "Follows your default", and an override pinned the
+  // show ON past a later global OFF from one keystroke. The switch above is the
+  // way to give a show its own setting.
+  const amounts = (
+    <>
+      <AmountRow unit="rate" field={minute} on={perMinute} onToggle={() => flip('rate')} usd={streamUsdLabel('rate', minute.shown, usdPerBtc)} readOnly={following} />
+      <AmountRow unit="track" field={track} on={perTrack} onToggle={() => flip('track')} usd={streamUsdLabel('track', track.shown, usdPerBtc)} readOnly={following} />
+    </>
   );
 
   if (!showKey) {
@@ -707,14 +723,8 @@ export function StreamRate({
           note={DEVICE_ONLY ? <span data-device-only>This switch: this device only</span> : undefined}
           trailing={<OnOffBox on={on} tone="bolt" />}
         />
-        <div className="py-2 pl-8 min-h-14 border-b border-bone/15">
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <span className="text-base">Amount</span>
-            {field}
-          </div>
-          {usd && <p className="text-[11px] text-muted tabular-nums" data-stream-usd>{usd}</p>}
-          <AmountSyncs ownAmount={false} />
-        </div>
+        {amounts}
+        <div className="pl-8"><AmountSyncs ownAmount={false} /></div>
         {s.ephemeral && (
           <UnderRow>
             <p className="text-[11px] text-bolt">
@@ -743,25 +753,9 @@ export function StreamRate({
           Use default
         </button>
         <StreamSwitch on={on} onChange={setOn} dimmed={following} />
-        {/* The number and the unit sync, on or off never does; for one show nothing does. */}
+        {/* The amounts sync, this switch never does; for one show nothing does. */}
         <DeviceOnly />
-        {field}
-        {usd && (
-          <span
-            className={`text-[11px] text-muted tabular-nums whitespace-nowrap ${following ? 'opacity-60' : ''}`}
-            data-stream-usd
-          >
-            {usd}
-          </span>
-        )}
       </div>
-      <AmountSyncs ownAmount={!following} />
-      {s.ephemeral && (
-        <p className="text-[11px] text-bolt/80 mt-2">
-          Storage is restricted or full — this setting works now but won&apos;t
-          survive a reload.
-        </p>
-      )}
       <p className={`text-[11px] mt-2 ${pinnedOff ? 'text-nostr' : 'text-muted'}`}>
         {description}
         {pinnedOff && (
@@ -777,6 +771,14 @@ export function StreamRate({
           </>
         )}
       </p>
+      <div className="mt-2 border-t border-bone/15">{amounts}</div>
+      <AmountSyncs ownAmount={!following} />
+      {s.ephemeral && (
+        <p className="text-[11px] text-bolt/80 mt-2">
+          Storage is restricted or full — this setting works now but won&apos;t
+          survive a reload.
+        </p>
+      )}
       <StreamNameChoice />
       {onDone && (
         <button
@@ -831,7 +833,7 @@ export function useStreamPanel(podcast: Podcast | null | undefined, enabled: boo
       onClick={() => setOpen(true)}
       className="btn-ghost btn-compact"
       aria-haspopup="dialog"
-      title="Stream sats per minute while this show plays"
+      title="Stream sats while this show plays"
     >
       ≋ STREAM
     </button>
@@ -894,6 +896,21 @@ function sentClause(s: StreamingStatus): string {
   return 'nothing was sent';
 }
 
+/**
+ * The amount that counts for what plays NOW: with both on, a song has the fixed one and all else
+ * has the one per minute. Streaming that stopped counts nothing, so then it names both.
+ */
+function amountNow(s: StreamingStatus): { unit: 'rate' | 'track'; sats: number; label: string } {
+  const unit = s.mode === 'track' || s.songNow ? 'track' : 'rate';
+  const perMinute = `${s.ratePerMin.toLocaleString()} sats/min`;
+  const perTrack = `${s.amountPerTrack.toLocaleString()} sats/track`;
+  return {
+    unit,
+    sats: unit === 'track' ? s.amountPerTrack : s.ratePerMin,
+    label: s.mode === 'both' && !s.active ? `${perMinute} · ${perTrack}` : unit === 'track' ? perTrack : perMinute,
+  };
+}
+
 export function StreamMeter({ className = '' }: { className?: string }) {
   const [status, setStatus] = useState(streamingStatus);
 
@@ -908,13 +925,8 @@ export function StreamMeter({ className = '' }: { className?: string }) {
   // makes no price request.
   const live = status.active && status.ratePerMin > 0;
   const usdPerBtc = useBtcUsd(live);
-  const usd = live
-    ? streamUsdLabel(
-        status.mode,
-        status.mode === 'track' ? status.amountPerTrack : status.ratePerMin,
-        usdPerBtc,
-      )
-    : null;
+  const now = amountNow(status);
+  const usd = live ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
 
   if (!status.active && !status.lastError) return null;
 
@@ -927,21 +939,17 @@ export function StreamMeter({ className = '' }: { className?: string }) {
   // show still streaming at 10 that had merely given up, which is the one
   // distinction this line has to make.
   const off = status.ratePerMin === 0;
-  const amountLabel =
-    status.mode === 'track'
-      ? `${status.amountPerTrack.toLocaleString()} sats/track`
-      : `${status.ratePerMin} sats/min`;
   return (
     <div className={`text-[11px] ${className}`}>
       <span className="text-bolt">
         {off
           ? '≋ streaming off for this show'
           : status.active
-            ? `≋ streaming ${amountLabel}`
-            : `≋ streaming paused · ${amountLabel}`}
+            ? `≋ streaming ${now.label}`
+            : `≋ streaming paused · ${now.label}`}
       </span>
       {usd && <span className="text-muted tabular-nums" data-stream-usd> {usd}</span>}
-      {/* Track mode with nothing to pay for. The rate path always accrues, so a
+      {/* Per track alone, with nothing to pay for. The rate path always accrues, so a
           rising number is its own proof it's working; this mode can sit at zero
           forever on a show with no per-track splits, and silence there reads as
           "working" too. */}
@@ -1024,9 +1032,8 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
   useEffect(() => subscribeStreaming(() => setS(streamingStatus())), []);
   const live = s.active && s.ratePerMin > 0;
   const usdPerBtc = useBtcUsd(live);
-  const usd = live
-    ? streamUsdLabel(s.mode, s.mode === 'track' ? s.amountPerTrack : s.ratePerMin, usdPerBtc)
-    : null;
+  const now = amountNow(s);
+  const usd = live ? streamUsdLabel(now.unit, now.sats, usdPerBtc) : null;
 
   // Costs a streaming-off user nothing at all.
   if (!s.active && !s.stopped && !s.lastError) return null;
@@ -1054,9 +1061,7 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
     <span
       className={`text-[11px] text-bolt shrink-0 tabular-nums ${roomForNote ? 'hidden sm:inline' : ''} ${s.settling ? 'animate-bolt' : ''}`}
       title={
-        (s.mode === 'track'
-          ? `Streaming ${s.amountPerTrack.toLocaleString()} sats/track`
-          : `Streaming ${s.ratePerMin} sats/min`)
+        `Streaming ${now.label}`
         + (usd ? ` ${usd}` : '')
         + ` · ${s.accruedSats} accrued`
         + (s.currentTrack ? ` · to ${s.currentTrack}` : '')
@@ -1078,17 +1083,68 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
  */
 export function useStreamingSummary(): string {
   const read = () => {
-    if (storage.streaming.isOn()) {
-      return storage.streaming.getEffectiveMode(null) === 'track'
-        ? `on · ${storage.streaming.getEffectiveAmount(null).toLocaleString()} sats/track`
-        : `on · ${storage.streaming.getRemembered().toLocaleString()} sats/min`;
-    }
     const shows = storage.streaming.showsExplicitlyOn();
-    return shows > 0 ? `off · ${shows} ${shows === 1 ? 'show' : 'shows'} on` : 'off';
+    const pays = amountWords();
+    if (storage.streaming.isOn() && pays) return `on · ${pays}`;
+    // On with both amounts off pays nothing, so it does not say "on" alone.
+    const off = storage.streaming.isOn() ? 'on, both amounts off' : 'off';
+    return shows > 0 ? `${off} · ${shows} ${shows === 1 ? 'show' : 'shows'} on` : off;
   };
   const [text, setText] = useState(read);
   useEffect(() => subscribeStreamRate(() => setText(read())), []);
   return text;
+}
+
+/**
+ * The line under the menu's switch. It says what ON pays before the press, and it never says
+ * "nothing" while a show with its own setting still streams, whatever the switch says.
+ */
+function menuRowWords(on: boolean, pays: string, shows: number): string {
+  const n = `${shows} ${shows === 1 ? 'show' : 'shows'}`;
+  if (!pays) return shows > 0 ? `Both amounts are off, but ${n} still ${shows === 1 ? 'streams' : 'stream'}` : 'Both amounts are off: pays nothing';
+  if (on) return `Pays ${pays}`;
+  return `When on: ${pays}${shows > 0 ? `. Already on for ${n}` : ''}`;
+}
+
+/** What the default pays: "10 sats/min · 100 sats/track", or '' with both amounts off. */
+function amountWords(): string {
+  const { perMinute, perTrack } = modeParts(storage.streaming.getMode());
+  return [
+    ...(perMinute ? [`${storage.streaming.getRemembered().toLocaleString()} sats/min`] : []),
+    ...(perTrack ? [`${storage.streaming.getAmountRemembered().toLocaleString()} sats/track`] : []),
+  ].join(' · ');
+}
+
+/**
+ * "Streaming sats" in the account menu (Chad, 2026-12-29: "We also have room to add some other
+ * main items that a user might need quickly"). THE SAME stored switch as the first row of
+ * `<StreamRate>`, never a second one. A press can start payments, so the line under it says
+ * what ON pays before the press, and what it pays after it.
+ *
+ * Only for a wallet that was there when the menu opened: a row that comes in while the menu
+ * is open (a wallet that reconnects at a page load) would move under a finger.
+ */
+export function StreamMenuRow() {
+  const [, bump] = useState(0);
+  useWalletChange(() => bump((n) => n + 1));
+  useEffect(() => subscribeStreamRate(() => bump((n) => n + 1)), []);
+  const [hadWallet] = useState(() => !!pickRail());
+  if (!hadWallet || !pickRail()) return null;
+  const on = storage.streaming.isOn();
+  return (
+    <MenuRowFrame
+      id="streaming"
+      role="menuitemcheckbox"
+      checked={on}
+      onClick={() => storage.streaming.setOn(!on)}
+      glyph="≋"
+      glyphClass="text-bolt"
+      label="Streaming sats"
+      value={menuRowWords(on, amountWords(), storage.streaming.showsExplicitlyOn())}
+      note={storage.streaming.isEphemeral() ? 'Not saved: a reload undoes it.' : undefined}
+      trailing={<OnOffBox on={on} tone="bolt" />}
+    />
+  );
 }
 
 /**

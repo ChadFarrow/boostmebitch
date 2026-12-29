@@ -118,8 +118,8 @@ export function AmountSyncs({ ownAmount }: { ownAmount: boolean }) {
     <div className="mt-2" data-stream-syncs>
       <p className="text-[11px] text-muted">
         {question ? 'Another device has other settings. This device keeps what you see here until you choose in Settings, Nostr.'
-          : ownAmount ? 'The amount of one show stays on this device. The name on streamed payments syncs.'
-            : 'The amount and the name are the same on your other devices. A new amount from there starts when you load the app again; “Anonymous” starts at once.'}
+          : ownAmount ? 'The amounts of one show stay on this device. The name on streamed payments syncs.'
+            : 'The amounts, which of the two are on, and the name are the same on your other devices. Both amounts off stays on this device. A new amount from there starts when you load the app again; “Anonymous” and “None” start at once.'}
       </p>
       <WaitsHere npub={storage.npub.get() ?? ''} ownAmount={ownAmount} />
     </div>
