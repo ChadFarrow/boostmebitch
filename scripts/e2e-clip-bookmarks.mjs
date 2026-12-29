@@ -76,6 +76,15 @@ const shot = async (name) => {
   const r = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
 };
+/** One look on the phone and the desktop, dark and light, as the review gate wants it. */
+const shotAll = async (name) => {
+  if (!SHOTS) return;
+  await shot(`${name}-phone`);
+  const theme = (v) => js(`(() => { const d = document.documentElement.dataset; ${v === 'light' ? `d.theme = 'light'` : 'delete d.theme'}; return 1; })()`);
+  await theme('light'); await shot(`${name}-phone-light`); await theme('dark');
+  await size(1280, 800); await shot(`${name}-desktop`); await size(390, 844);
+  await wait(300);
+};
 const click = (sel) => js(`(() => { const e = ${q(sel)}; if (!e) return false; e.click(); return true; })()`);
 const go = async (url) => { await send('Page.navigate', { url }); };
 let visits = 0;
@@ -231,7 +240,7 @@ try {
     t.ok('...and plays on in My clips', await until(`!!${q('[data-clip-bookmark-make]')} && ${PLAYS}`, 20000));
     t.ok('the row has the episode, the show, the time, the date and the cover', await js(`(() => { const r = ${q('[data-clip-bookmark]')}; return r.innerText.includes(${JSON.stringify(TALK.title)}) && r.innerText.includes(${JSON.stringify(LONG_SHOW.title)}) && r.innerText.includes('3:20') && r.innerText.includes(String(new Date().getFullYear())) && !!r.querySelector('img, [data-cover]'); })()`), await js(`${q('[data-clip-bookmark]')}.innerText`));
     await js(`${q('[data-clip-bookmarks]')}.scrollIntoView(), 1`);
-    await shot('my-clips');
+    await shotAll('my-clips');
     await size(320, 568); await wait(400);
     t.ok('...no sideways scroll at 320 px, and targets of 44 px', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth && [...document.querySelectorAll('[data-clip-bookmark] button')].every((b) => b.offsetHeight >= 44 && b.offsetWidth >= 44)`));
     await shot('my-clips-320');
@@ -246,7 +255,7 @@ try {
     t.ok('...nothing plays', await until(`!(${PLAYS})`, 3000) && (await wait(700), !(await js(PLAYS))));
     t.ok('...with the transcript and the length of the episode', await until(`!!${q('[data-clip-lines-open]')} && Number(${q('[data-clip-sheet] input[type=range]')}?.max) > 3500`, 15000));
     t.ok('...and no word of a changed file', await js(`!${q('[data-clip-bookmark-moved]')}`));
-    await shot('maker');
+    await shotAll('maker');
     await js(`document.querySelector('[data-clip-box=start] button[aria-label^="Play the clip"]')?.click(), 1`);
     t.ok('...▶ plays from START', await until(`${PLAYS} && (${SOUND}).currentTime >= 139.5 && (${SOUND}).currentTime < 160`, 20000), await js(`(${SOUND}).currentTime`));
     await click('[data-clip-cancel]');
@@ -286,7 +295,7 @@ try {
     await click('[data-bookmark]');
     t.ok('it keeps the file', await until(`${MARKS}[0]?.video?.file === 'alternate'`, 3000), JSON.stringify(await js(`${MARKS}[0]`)));
     t.ok('...and nothing of the picture lies over UNDO and LIST', await js(`[...document.querySelectorAll('[data-bookmark-line] button')].length === 2 && [...document.querySelectorAll('[data-bookmark-line] button')].every((b) => { const r = b.getBoundingClientRect(); return [0.1, 0.5, 0.9].every((x) => b.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height / 2))); })`));
-    await shot('player-video-tapped');
+    await shotAll('player-video-tapped');
     await toMyClips();
     t.ok('the maker has the picture', await make() && await until(`!!${q('[data-clip-picture=sheet] video')}`, 20000));
     t.ok('...and nothing plays', !(await js(PLAYS)));
