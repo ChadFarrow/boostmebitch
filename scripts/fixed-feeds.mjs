@@ -14,6 +14,7 @@ import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import dns from 'node:dns/promises';
 import { deflateSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
 
 export const DOMAIN = 'fixed.e2e.example';
 const MEDIA = `http://media.${DOMAIN}`;
@@ -212,13 +213,47 @@ const listed = () => shows.filter((s) => !s.unlisted);
 const byGuid = (g) => listed().find((s) => s.guid === String(g).toLowerCase());
 const byId = (id) => listed().find((s) => String(s.id) === String(id));
 
+// ---- the Community list, when a test asks for it (`BMB_FIXED_CURATED=1` on its server) ------------------
+// The addresses are the app's own list, so the route, the page and the files read what they always read. What
+// each one ANSWERS is invented here, by its place in the list and never by its name: no real playlist is asked,
+// and one that its owner deletes, or that is taken off the list, turns no test red.
+export const CURATED = (() => {
+  const src = readFileSync(new URL('../lib/curated-playlists.ts', import.meta.url), 'utf8');
+  const list = [...src.split('export const COMMUNITY_PLAYLIST_URLS')[1].split('];')[0].matchAll(/'(https:\/\/[^']+)'/g)].map((m) => m[1]);
+  const hosts = Map.groupBy([...new Set(list)], (u) => new URL(u).host);
+  const bySize = [...hosts.values()].sort((a, b) => b.length - a.length);
+  const [big, broken] = bySize;
+  const lone = bySize.find((urls) => urls.length === 1) ?? [];
+  const kind = (url) => (url === big[0] ? 'deleted' : url === big[1] ? 'down' : broken.includes(url) ? 'hostgone' : lone.includes(url) ? 'lonegone' : 'alive');
+  return [...hosts.values()].flat().map((url, i) => ({ url, kind: kind(url), title: `Invented list ${i + 1}`, id: 991_000_000 + i }));
+})();
+const CURATED_STATUS = { deleted: 404, down: 500, hostgone: 404, lonegone: 404, alive: 200 };
+const CHADF_LIST = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/';
+const curatedOn = () => process.env.BMB_FIXED_CURATED === '1';
+const curatedDocument = (url) => {
+  if (!curatedOn()) return null;
+  if (url.startsWith(CHADF_LIST)) return ['<?xml version="1.0"?><rss version="2.0"><channel><title>Nobody</title></channel></rss>', 'application/rss+xml', 200];
+  const c = CURATED.find((x) => x.url === url);
+  if (!c) return null;
+  const status = CURATED_STATUS[c.kind];
+  return [status === 200 ? feedXml({ url, title: c.title, author: 'Nobody', medium: 'musicL', guid: `f2f2f2f2-0000-4000-8000-${String(c.id).padStart(12, '0')}`, node: `02${'77'.repeat(32)}`, image: `${MEDIA}/cover-77.png`, items: [], list: [] }) : '', 'application/rss+xml', status];
+};
+/** Podcast Index keeps a record of a deleted feed: one with no title (feed 8138322), one that still has its name. */
+const curatedRecord = (url) => {
+  const c = curatedOn() && CURATED.find((x) => x.url === url);
+  if (!c) return null;
+  if (c.kind !== 'deleted' && c.kind !== 'lonegone') return { feed: [], status: 'false' };
+  return { feed: { id: c.id, title: c.kind === 'deleted' ? '' : c.title, author: '', medium: 'podcast', url, originalUrl: url, image: '', artwork: '', description: '', dead: 0, episodeCount: 0 } };
+};
+
 /** Podcast Index's answer when the question is about these shows only; `{ rest }` when about others too; else null. */
 function piAnswer(path, q, body) {
   if (path === '/podcasts/byguid') { const S = byGuid(q('guid')); return S && { feed: piFeed(S) }; }
   if (path === '/podcasts/byfeedid') { const S = byId(q('id')); return S && { feed: piFeed(S) }; }
   if (path === '/podcasts/byfeedurl') {
     const S = shows.find((s) => s.url === q('url'));
-    return S && (S.unlisted ? { feed: [], status: 'false' } : { feed: piFeed(S) });
+    if (!S) return curatedRecord(q('url'));
+    return S.unlisted ? { feed: [], status: 'false' } : { feed: piFeed(S) };
   }
   if (path === '/podcasts/batch/byguid') {
     const guids = JSON.parse(body || '[]');
@@ -267,6 +302,8 @@ export function fixedFetch(realFetch) {
       const doc = documentAt(u);
       return doc ? answer(...doc) : answer('', 'text/plain', 404);
     }
+    const listedDoc = curatedDocument(url);
+    if (listedDoc) return answer(...listedDoc);
     if (init?.method === 'POST' && /^\/pi\/(podcasts|episodes)$/.test(u.pathname) && typeof init.body === 'string') {
       const { mine, rest, more } = indexAnswer(u.pathname, init.body);
       if (!more) return answer(mine);
@@ -289,7 +326,8 @@ export function fixedFetch(realFetch) {
 export function fixedDns() {
   const lookup = dns.lookup;
   const at = { address: '93.184.216.34', family: 4 };
-  dns.lookup = async (host, o) => (String(host).endsWith(`.${DOMAIN}`) ? (o?.all ? [at] : at) : lookup(host, o));
+  const known = new Set(curatedOn() ? [new URL(CHADF_LIST).host, ...CURATED.map((c) => new URL(c.url).host)] : []);
+  dns.lookup = async (host, o) => (String(host).endsWith(`.${DOMAIN}`) || known.has(String(host)) ? (o?.all ? [at] : at) : lookup(host, o));
   syncBuiltinESMExports();
 }
 

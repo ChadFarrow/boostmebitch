@@ -17,6 +17,7 @@ import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
 import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
+import { PLAYLIST_GONE_TEXT } from '@/lib/curated-gone';
 import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
 import { PlaylistZapButton, playlistMaker } from './playlist-zap';
 import { BlockButton, BlockedNotice } from '../block-button';
@@ -274,6 +275,8 @@ export function EpisodeList({
   // says the show doesn't exist when what actually happened is that the network
   // dropped. Separate state, separate message, and a way back.
   const [loadError, setLoadError] = useState(false);
+  // A playlist that its owner deleted (`PlaylistResponse.gone`): no network fault, no RETRY.
+  const [gone, setGone] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   // Generation counter for the feed fetch — the same guard lib/nostr/use-feed.ts
   // and components/podroll.tsx already use. See the effect below for why this
@@ -357,6 +360,7 @@ export function EpisodeList({
     // empty, and the page rendered `not found`.
     const gen = ++feedGenRef.current;
     setLoadError(false);
+    setGone(false);
     // `loadFeed` rather than a bare fetch, and it also owns the URL: a preview
     // (not-in-PI) feed loads by URL because its synthetic id cannot be resolved
     // server-side, and a PI feed by numeric id. It coalesces a request already
@@ -388,7 +392,7 @@ export function EpisodeList({
         if (playlistUrl) {
           const p = await loadPlaylistPage({ feedUrl: playlistUrl });
           if (gen !== feedGenRef.current) return;
-          if (!p?.podcast) { setLoadError(true); return; }
+          if (!p?.podcast) { if (p?.gone) setGone(true); else setLoadError(true); return; }
           applyFirstPage(p, p.podcast);
           return;
         }
@@ -603,6 +607,7 @@ export function EpisodeList({
     );
   }
   if (loading) return <div ref={containerRef} className={`${VIEW_TOP} text-muted text-sm py-8`}>loading episodes…</div>;
+  if (gone) return <div ref={containerRef} className={`${VIEW_TOP} text-muted text-sm py-8`} data-testid="playlist-gone">{PLAYLIST_GONE_TEXT}</div>;
   // A dropped connection is not the same answer as "this show doesn't exist",
   // and telling a user the second when the first happened sends them looking
   // for a problem that isn't there.
