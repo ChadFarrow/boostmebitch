@@ -27,8 +27,10 @@ import {
   CLAVE_APP_STORE_URL,
   primalConnectUrl,
   PRIMAL_PLAY_URL,
+  sessionEndText,
   type NostrIdentity,
 } from '@/lib/nostr';
+import type { EndedSession } from '@/lib/storage';
 import { openAppLink } from '@/lib/app-link';
 import { getLatestPendingAmber, submitManualAmberResult } from '@/lib/nostr/amber';
 import { isGoogleAuthConfigured, preloadGis, startGoogleSignIn } from '@/lib/nostr/google-auth';
@@ -413,9 +415,12 @@ function ClaveSchemeButton({ uri, label, onTap }: { uri: string | null; label: s
 // onSuccess so the parent runs its usual completeSignIn (Spark disconnect on
 // identity switch, profile hydration).
 export function SignInModal({
+  ended,
   onClose,
   onSuccess,
 }: {
+  /** The sign-in that this app ended by itself, if there is one to tell about. */
+  ended?: EndedSession | null;
   onClose: () => void;
   onSuccess: (id: NostrIdentity, kind: 'extension' | 'amber' | 'bunker' | 'local') => void;
 }) {
@@ -598,6 +603,11 @@ export function SignInModal({
   const [pasteBusy, setPasteBusy] = useState(false);
   const [pasteErr, setPasteErr] = useState<string | null>(null);
   const [pasteAuthUrl, setPasteAuthUrl] = useState<string | null>(null);
+  // The pasted link's half of the rules above: only the newest attempt may report
+  // (`pasteAttempt`), and `pasteStop` ends every attempt that still waits, so that an approval
+  // that comes after the person left, or a second one, signs nobody in.
+  const pasteAttempt = useRef(0);
+  const pasteStop = useRef<AbortController | null>(null);
   // The camera of the bunker screen (<BunkerScanner>). A phone or a tablet only
   // (Chad, 2026-12-24: "Obviously that's not a desktop feature we need"), and
   // not the iOS app: iOS opens no camera for an app that states no reason for
@@ -1009,19 +1019,38 @@ export function SignInModal({
     }
   }
 
-  async function onPasteSubmit(link = pasteValue) {
+  /** `again`: back from the signer app. The OS may have killed the socket of the attempt that
+   *  waits, so ask once more BESIDE it; either one may bring the approval. A press starts over. */
+  async function onPasteSubmit(link = pasteValue, { again = false }: { again?: boolean } = {}) {
+    if (!again) leavePaste();
+    const stop = pasteStop.current ??= new AbortController();
+    const attempt = ++pasteAttempt.current;
+    const isCurrent = () => pasteAttempt.current === attempt;
     setPasteBusy(true);
     setPasteErr(null);
     setPasteAuthUrl(null);
     try {
-      const id = await loginWithBunker(link, (url) => setPasteAuthUrl(url));
+      const id = await loginWithBunker(link, (url) => { if (!stop.signal.aborted) setPasteAuthUrl(url); }, stop.signal);
+      if (stop.signal.aborted) return; // the attempt beside this one was first
+      leavePaste();
       onSuccess(id, 'bunker');
       onClose();
     } catch (e) {
+      if (!isCurrent()) return;
       setPasteErr(getErrorMessage(e, 'bunker connect failed'));
     } finally {
-      setPasteBusy(false);
+      if (isCurrent()) setPasteBusy(false);
     }
+  }
+
+  /** Ends every attempt that waits, and none of them reports any more. The button is free at
+   *  once: an attempt can need some seconds to end (`connectBunkerFromUri`). */
+  function leavePaste() {
+    pasteAttempt.current += 1;
+    pasteStop.current?.abort();
+    pasteStop.current = null;
+    setPasteBusy(false);
+    setPasteAuthUrl(null);
   }
 
   async function onNsecSubmit() {
@@ -1167,7 +1196,7 @@ export function SignInModal({
     if (!pasteBusy && !pasteErr) return;
     if (typeof document === 'undefined') return;
     const onVisible = () => {
-      if (document.visibilityState === 'visible') onPasteSubmit();
+      if (document.visibilityState === 'visible') onPasteSubmit(pasteValue, { again: pasteBusy });
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
@@ -1267,6 +1296,7 @@ export function SignInModal({
       closedRef.current = true;
       liveAttempt.current?.abandon();
       liveAttempt.current = null;
+      pasteStop.current?.abort();
     };
   }, []);
 
@@ -1300,6 +1330,7 @@ export function SignInModal({
     genAttempt.current += 1;
     liveAttempt.current?.abandon();
     liveAttempt.current = null;
+    leavePaste();
     if (next === 'menu') clavePrepared.current = false;
     if (next !== 'qr') qrPrepared.current = false;
     if (next !== 'primal') primalPrepared.current = false;
@@ -1327,6 +1358,7 @@ export function SignInModal({
     // minutes later — against the per-host socket limit the next attempt needs.
     liveAttempt.current?.abandon();
     liveAttempt.current = null;
+    leavePaste();
     // A prepare still waiting for the stored pairing's key must not open a
     // listener after this (`nostrConnectReady`).
     closedRef.current = true;
@@ -1375,6 +1407,9 @@ export function SignInModal({
             <>
               <div className="stamp text-nostr border-nostr/60 mb-2">◆ NOSTR</div>
               <h3 className="font-display text-2xl leading-tight">Sign in with Nostr</h3>
+              {ended && view === 'menu' && (
+                <p className="text-[11px] text-muted mt-2 break-words">{sessionEndText(ended.via, ended.name)}</p>
+              )}
             </>
           )}
         </div>
@@ -1827,7 +1862,12 @@ export function SignInModal({
                   <div className={`flex gap-2 ${canScan ? 'flex-wrap' : ''}`}>
                     <input
                       value={pasteValue}
-                      onChange={(e) => setPasteValue(e.target.value)}
+                      onChange={(e) => {
+                        // Another link is another account: an approval of the old one must not
+                        // sign in while the field shows the new one.
+                        leavePaste();
+                        setPasteValue(e.target.value);
+                      }}
                       placeholder="bunker://…"
                       aria-label="bunker:// URI"
                       autoCapitalize="off"
