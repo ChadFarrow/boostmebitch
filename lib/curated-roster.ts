@@ -5,6 +5,7 @@ import { feedUrlKey, matchPlaylistsByQuery, communityPlaylistToPodcast } from '@
 import { MUSICL_PUBLISHER_URL, MUSICL_PUBLISHER_MAKER, COMMUNITY_PLAYLIST_URLS, COMMUNITY_PLAYLISTS_ON } from '@/lib/curated-playlists';
 import { communityStoreConfigured, listPlaylists } from '@/lib/community/store';
 import { summaryOf } from '@/lib/community/http';
+import { findGoneFeeds } from '@/lib/curated-gone-server';
 import { curatedCopyKey, parseCuratedCopy, type CuratedCopy } from '@/lib/curated-copy';
 import { runAfter, vercelRuntime, type VercelRuntime } from '@/lib/vercel-runtime';
 import type { Podcast } from '@/lib/types';
@@ -25,7 +26,8 @@ import type { Podcast } from '@/lib/types';
  * the two collections `/playlists` renders, read from the one list in
  * `lib/curated-playlists.ts` — resolved the way `/api/publisher` resolves them
  * (`resolveFeedUrls`): Podcast Index first, so a playlist PI holds keeps its PI
- * id, guid and favorite heart; the feed's own RSS for the rest.
+ * id, guid and favorite heart; the feed's own RSS for the rest. A Community playlist
+ * that its owner deleted is left out, as on `/playlists` (`lib/curated-gone.ts`).
  *
  * **An accelerator, never an authority**, like the PI playlist roster in
  * `lib/pi.ts` it sits beside: every failure is `[]`, so this lane can only make
@@ -111,7 +113,10 @@ function curatedUrls(children: readonly string[]): string[] {
 interface Refreshed { feeds: Podcast[] | null; copy?: CuratedCopy<Podcast> }
 
 async function refreshCuratedRoster(): Promise<Refreshed> {
-  const prev = roster.get(ROSTER_KEY, Date.now())?.value;
+  // Asked beside the resolve. The publisher's own children are not asked about: that feed
+  // is their list, and its owner takes a playlist off it.
+  const asked = findGoneFeeds([...new Set(COMMUNITY_PLAYLIST_URLS)]);
+  const was = roster.get(ROSTER_KEY, Date.now())?.value;
   // null = the publisher feed could not be READ, which is not "it lists
   // nothing". The community half is still worth resolving, but the result is
   // missing ChadF's own playlists and is treated as degraded below.
@@ -123,8 +128,11 @@ async function refreshCuratedRoster(): Promise<Refreshed> {
   } catch {
     // PI failing outright (auth, a 5xx). Byterm is failing too, so the search
     // this was for is already an error; keep whatever we had.
-    return { feeds: prev ?? null };
+    return { feeds: was ?? null };
   }
+  const gone = new Set([...await asked].map(feedUrlKey));
+  // The last roster too: a degraded refresh serves it again, below.
+  const prev = was?.filter((f) => !gone.has(feedUrlKey(f.url)));
   // Every curated entry is a playlist, so the lane's medium test must see the
   // feed's own list medium where PI holds a base one (`withFeedListMedium`).
   const listed = await withFeedListMedium(resolved.feeds);
@@ -133,7 +141,7 @@ async function refreshCuratedRoster(): Promise<Refreshed> {
   // Asked by the address we sent, which answers in place: Podcast Index may hold
   // the same feed under another one.
   const own = new Set((children ?? []).map(feedUrlKey));
-  const feeds = listed.flatMap((f, i) => (!f ? []
+  const feeds = listed.flatMap((f, i) => (!f || gone.has(feedUrlKey(urls[i])) ? []
     : [!f.author && own.has(feedUrlKey(urls[i])) ? { ...f, author: MUSICL_PUBLISHER_MAKER } : f]));
   const degraded = children === null || resolved.couldNotAskPi;
   if (degraded) {
