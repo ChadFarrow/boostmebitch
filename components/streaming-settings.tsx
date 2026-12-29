@@ -173,7 +173,8 @@ function AmountRow({ unit, field, on, onToggle, usd, readOnly }: {
     <div data-stream-amount={unit} className={`py-2 border-b border-bone/15 ${page ? 'pl-8 min-h-14' : 'min-h-[52px]'}`}>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span id={id} className={page ? 'text-base' : 'text-sm'}>{unit === 'track' ? 'Per track' : 'Per minute'}</span>
-        <span className={`inline-flex items-center gap-2 ${readOnly ? 'opacity-60' : ''}`}>
+        {/* It wraps: at a text size of 200% the three do not fit on a phone (e2e:settings, `layout`). */}
+        <span className={`inline-flex flex-wrap items-center justify-end gap-x-2 gap-y-1 min-w-0 max-w-full ${readOnly ? 'opacity-60' : ''}`}>
           <input
             type="text"
             inputMode="numeric"
