@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useApp } from '@/lib/store';
 import { clipTargetFor } from '@/lib/clips';
 import { resolveEpisodeByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
-import type { StoredClip } from '@/lib/community/clip-rules';
+import type { ClipVideo, StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
 
 export type ClipEpisode = { episode: Episode; podcast: Podcast };
@@ -51,7 +51,7 @@ export type ClipPlayState = 'idle' | 'busy' | 'missing' | 'past';
 
 /** The ▶ of one clip, in a list and in a note: play the stretch, pause it, play it again. */
 export function useClipPlay(
-  clip: { id: string; startSec: number; endSec: number; title: string },
+  clip: { id: string; startSec: number; endSec: number; title: string; video?: ClipVideo },
   resolve: () => Promise<ClipEpisode | null>,
 ): { on: boolean; state: ClipPlayState; press: () => Promise<void> } {
   const playClip = useApp((s) => s.playClip);
@@ -67,7 +67,7 @@ export function useClipPlay(
     if (mine !== pressSeq) { setState('idle'); return; }
     if (!r) { setState('missing'); return; }
     setState('idle');
-    playClip(r.episode, r.podcast, { id: clip.id, startSec: clip.startSec, endSec: clip.endSec, title: clip.title });
+    playClip(r.episode, r.podcast, { id: clip.id, startSec: clip.startSec, endSec: clip.endSec, title: clip.title, video: clip.video });
   };
   return { on, state: past ? 'past' : state, press };
 }
