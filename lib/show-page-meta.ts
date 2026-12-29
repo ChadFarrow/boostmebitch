@@ -5,6 +5,7 @@
  * the same on all three. SERVER-ONLY: it imports `lib/pi.ts`.
  */
 import type { Metadata } from 'next';
+import { preload } from 'react-dom';
 import { getPodcastByGuid, getPodcast, getEpisodeByGuid } from '@/lib/pi';
 import { linkedShowGuid, stripHtml } from '@/lib/util';
 
@@ -82,10 +83,16 @@ export async function showMetadata(sp: Record<string, string | string[] | undefi
  * The URL is fully known from `searchParams` at render time, so the wait buys
  * nothing.
  *
- * `<link rel="preload" as="fetch">` moves it to the head, where the browser
- * starts it while the JavaScript is still downloading. React 19 hoists the tag
- * from anywhere in the tree, and by the time `resolveVia` (or `loadFeed`) calls
- * `fetch` the response is already in the preload cache.
+ * React's `preload()` puts a `<link rel="preload" as="fetch">` in the head, where
+ * the browser starts it while the JavaScript is still downloading, and by the
+ * time `resolveVia` (or `loadFeed`) calls `fetch` the response is already in the
+ * preload cache.
+ *
+ * **`preload()`, never the tag in the page's JSX.** A shared link lands on `/` and
+ * goes on to its tab's detail route (`landingTabFor`), and both pages give this
+ * hint. React writes a tag from JSX once more for the second page, and the browser
+ * asks again; `preload()` leaves out a hint that the document already has.
+ * `npm run e2e:playlist` counts the requests.
  *
  * **The href must be spelled EXACTLY as the client spells it, or the browser
  * fetches twice** — a hint that misses is a wasted request, not a broken page,
@@ -98,7 +105,12 @@ export async function showMetadata(sp: Record<string, string | string[] | undefi
  * `?album=<guid>` are not: they restore through `/api/by-guid` exactly as
  * `?podcast=` does.
  */
-export function showPreloadHref(sp: Record<string, string | string[] | undefined>): string | null {
+export function preloadShow(sp: Record<string, string | string[] | undefined>): void {
+  const href = showPreloadHref(sp);
+  if (href) preload(href, { as: 'fetch', crossOrigin: 'anonymous' });
+}
+
+function showPreloadHref(sp: Record<string, string | string[] | undefined>): string | null {
   const guid = linkedShowGuid((k) => firstParam(sp[k]));
   if (guid) return `/api/by-guid?guid=${encodeURIComponent(guid)}`;
   const feedId = firstParam(sp.feed);

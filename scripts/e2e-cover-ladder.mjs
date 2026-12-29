@@ -41,11 +41,12 @@ const BLOCKED = 'episode-157.'; // that episode's own art, in both its URLs. No 
 
 const sk = generateSecretKey();
 const pubkey = getPublicKey(sk);
+// The `amount` tag is what makes it a boost: a saved one without it is dropped (`savedStampHolds`, #1032).
 const rawEvent = finalizeEvent({
   kind: 1, created_at: Math.floor(Date.now() / 1000) + 3600, content: 'E2E-LADDER a note',
   tags: [
     ['i', `podcast:guid:${HGH}`], ['k', 'podcast:guid'],
-    ['i', `podcast:item:guid:${HGH_ITEM}`], ['k', 'podcast:item:guid'],
+    ['i', `podcast:item:guid:${HGH_ITEM}`], ['k', 'podcast:item:guid'], ['amount', '21000'],
   ],
 }, sk);
 const NOTES = [{
