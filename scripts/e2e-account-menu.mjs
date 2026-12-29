@@ -222,13 +222,14 @@ console.log('\n8. Streaming sats');
   t.equal('off, but not stored: it says so', [(await seen()).box, await note(), await P.ls('bmb:stream_on')], ['Off', 'Not saved: a reload undoes it.', '1']);
 
   // The sizes: Chad's iPhone 11, a small iPhone with something playing, the smallest screen, a desktop.
-  for (const [w, h] of [[414, 896], [375, 667], [320, 568], [1280, 900]]) {
+  // Then the longest words that the row has.
+  for (const [w, h, long] of [[414, 896], [375, 667], [320, 568], [1280, 900], [414, 896, true], [375, 667, true], [320, 568, true]]) {
     await P.size(w, h, w < 1000);
-    await open({ ...PLAYING, ...BOTH, 'bmb:stream_on': '1' }); await wait(500);
+    await open({ ...PLAYING, ...BOTH, ...(long ? { 'bmb:stream_on:a': '1' } : { 'bmb:stream_on': '1' }) }); await wait(500);
     const m = await js(`(() => { const m = ${MENU}, b = m.getBoundingClientRect(), de = document.documentElement; return { need: m.scrollHeight, room: m.clientHeight, over: de.scrollWidth - de.clientWidth + m.scrollWidth - m.clientWidth,
       above: b.bottom <= document.querySelector('[data-mini-player]').getBoundingClientRect().top, low: Math.min(...[...m.querySelectorAll('[data-menu-row]')].map((r) => Math.round(r.getBoundingClientRect().height))), rows: m.querySelectorAll('[data-menu-row]').length }; })()`);
-    t.ok(`${w} x ${h}, something playing, both amounts: ${h > 600 ? 'the whole menu with no scroll' : 'no sideways scroll'}, targets of 44 px`, m.over === 0 && m.above && m.low >= 44 && (h < 600 || m.need <= m.room), JSON.stringify(m));
-    if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(`${process.env.SHOTS}/menu-streaming-${w}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
+    t.ok(`${w} x ${h}, something playing, both amounts${long ? ', off, one show on' : ''}: ${h > 600 ? 'the whole menu with no scroll' : 'no sideways scroll'}, targets of 44 px`, m.over === 0 && m.above && m.low >= 44 && (h < 600 || m.need <= m.room), JSON.stringify(m));
+    if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(`${process.env.SHOTS}/menu-streaming-${w}${long ? '-long' : ''}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
   }
 }
 
