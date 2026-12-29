@@ -58,7 +58,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       // URL resolves against `metadataBase` (BRAND.origin), the site that served the page.
       url: clipPublicUrl(clip.id),
       ...(image ? { images: [{ url: image }] } : {}),
-      audio: [{ url: clipAudioUrl(clip) }],
+      // Not for a video clip: its times belong to the video, which is no audio file and can be GBs.
+      ...(clip.snapshot.video ? {} : { audio: [{ url: clipAudioUrl(clip) }] }),
     },
     twitter: { card: image ? 'summary_large_image' : 'summary', title, description, ...(image ? { images: [image] } : {}) },
   };

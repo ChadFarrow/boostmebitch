@@ -64,6 +64,21 @@ export async function sparkIsFromKey(): Promise<boolean> {
   return !!skHex && sparkSeedIsActive(await sparkMnemonicFromKey(skHex));
 }
 
+/** The sign-ups that run now, by npub: did a relay take the wallet backup that the sign-up sent? */
+const signUps = new Map<string, Promise<boolean>>();
+
+/**
+ * True when the sign-up of this account, still running when this is called, got its wallet
+ * backup onto a relay. False for every other account, and when that backup did not go out.
+ *
+ * ONE SIGN-UP SENDS ONE BACKUP. `doLoadProfile` repairs a missing backup, and it runs beside
+ * the sign-up: both wait for the same wallet to open, so its read reached the relays before
+ * the sign-up's backup did, found none, and sent the same words again as a second event. Ask
+ * at the start of the load; the answer comes when the sign-up is done.
+ */
+export const signUpBackupSent = (npub: string): Promise<boolean> =>
+  signUps.get(npub) ?? Promise.resolve(false);
+
 /**
  * Give a brand-new Google-onboarded account a working boost rail, instead of
  * landing them on an empty wallet modal. Mirrors Wisp's "derive default wallet
@@ -80,12 +95,16 @@ export async function sparkIsFromKey(): Promise<boolean> {
  * from "the wallet is still initializing", and cost a full debugging session
  * once already.
  */
-export async function provisionSparkFromKey(
-  skHex: string,
-  identity: NostrIdentity,
-): Promise<void> {
+export function provisionSparkFromKey(skHex: string, identity: NostrIdentity): Promise<boolean> {
+  const run = provision(skHex, identity);
+  signUps.set(identity.npub, run.catch(() => false).finally(() => signUps.delete(identity.npub)));
+  return run;
+}
+
+/** The body of `provisionSparkFromKey`: true when a relay took the backup. */
+async function provision(skHex: string, identity: NostrIdentity): Promise<boolean> {
   // Something already connected a wallet mid-flow; don't fight it.
-  if (hasSpark()) return;
+  if (hasSpark()) return false;
 
   // Record "this account wants Spark" FIRST, before any await.
   //
@@ -124,7 +143,7 @@ export async function provisionSparkFromKey(
   // these, the derived wallet replaces the one they just connected and — worse
   // — the publish below overwrites their real kind:30078 backup, which is
   // replaceable and therefore unrecoverable.
-  if (hasSpark()) return;
+  if (hasSpark()) return false;
   await sparkInitFromMnemonic({ mnemonic, ownerPubkey: identity.pubkey });
 
   // Back the seed up the same way every other Spark connect path does, so the
@@ -137,7 +156,7 @@ export async function provisionSparkFromKey(
   // theirs is the active wallet and publishing here would replace their real
   // backup with the derived one. kind:30078 is replaceable: that loss is
   // permanent.
-  if (!sparkSeedIsActive(mnemonic)) return;
+  if (!sparkSeedIsActive(mnemonic)) return false;
 
   // A publish that reached nobody throws — `publishEncryptedMnemonic` asserts it.
   // This is the spot where that matters most: a seconds-old npub has no kind:10002
@@ -146,10 +165,10 @@ export async function provisionSparkFromKey(
   // anywhere saying so.
   //
   // Letting it propagate is enough, because it's now recoverable both ways: the
-  // caller console.warns it, and doLoadProfile's backfill republishes on the next
-  // sign-in once it can confirm the backup really is missing.
+  // caller console.warns it, and doLoadProfile's backfill republishes, in the load of
+  // this same sign-in or the next one, once it can confirm the backup really is missing.
   //
   // It sends nothing when the sign-up's box was not ticked: that turned "Spark wallet
   // backup" off for this account before the key was used (google-auth-panel.tsx).
-  await publishEncryptedMnemonic(identity, mnemonic);
+  return !!(await publishEncryptedMnemonic(identity, mnemonic));
 }

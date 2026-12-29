@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { HomePage } from '@/components/home-page';
-import { showMetadata, showPreloadHref } from '@/lib/show-page-meta';
+import { preloadShow, showMetadata } from '@/lib/show-page-meta';
 
 /**
  * A show, album, playlist or episode opened from a Music page, under the Music
@@ -18,11 +18,6 @@ export async function generateMetadata(
 export default async function Page(
   { searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> },
 ) {
-  const href = showPreloadHref(await searchParams);
-  return (
-    <>
-      {href && <link rel="preload" as="fetch" href={href} crossOrigin="anonymous" />}
-      <HomePage tab="music" />
-    </>
-  );
+  preloadShow(await searchParams);
+  return <HomePage tab="music" />;
 }

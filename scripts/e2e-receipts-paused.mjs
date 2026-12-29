@@ -57,6 +57,7 @@
 import { createRelay } from './local-relay.mjs';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip19, nip44 } from 'nostr-tools';
+import { goSettings } from './settings-nav.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const OFFERED = process.env.RECEIPTS === '1';
@@ -310,27 +311,30 @@ if (OFFERED) {
 section('4. The wallet\'s streaming settings, then streaming OFF (it releases the listen)');
 const MANAGE = `document.querySelector('button[aria-label="Manage Lightning wallet"]')`;
 const RECEIPTS_SWITCH = `(() => {
-  const label = [...document.querySelectorAll('[role="dialog"] span, [role="dialog"] label')].find((x) => /^(publish receipts to nostr|public record of my streaming payments)$/i.test(x.textContent.trim()));
+  const label = [...document.querySelectorAll('[data-settings-group="wallet"] span, [data-settings-group="wallet"] label')].find((x) => /^(publish receipts to nostr|public record of my streaming payments)$/i.test(x.textContent.trim()));
   return label ? label.parentElement?.querySelector('[role="switch"]') ?? null : null;
 })()`;
 // The receipts switches use the same StreamSwitch (and aria-label); the
 // streaming switch is the first one that is not inside the receipts block.
 const STREAM_SWITCH = `(() => {
-  const label = [...document.querySelectorAll('[role="dialog"] span, [role="dialog"] label')].find((x) => /^(publish receipts to nostr|public record of my streaming payments)$/i.test(x.textContent.trim()));
+  const label = [...document.querySelectorAll('[data-settings-group="wallet"] span, [data-settings-group="wallet"] label')].find((x) => /^(publish receipts to nostr|public record of my streaming payments)$/i.test(x.textContent.trim()));
   const block = label?.closest('.border-t') ?? null;
-  return [...document.querySelectorAll('[role="dialog"] [role="switch"]')].find((s) => !block || !block.contains(s)) ?? null;
+  return [...document.querySelectorAll('[data-settings-group="wallet"] [role="switch"]')].find((s) => !block || !block.contains(s)) ?? null;
 })()`;
 let streamingOff = false;
 if (t.ok('the header offers "Manage Lightning wallet"', await until(`!!(${MANAGE})`, 10000))) {
-  await js(`(${MANAGE}).click()`);
-  await until(`!!document.querySelector('[role="dialog"]')`, 10000);
-  // On a wallet with screens (ui-batch), the streaming settings are one row away.
-  // The row's text starts with its "≋" mark, so find it by data-wallet-row first.
-  await js(`(() => { const b = document.querySelector('[role="dialog"] [data-wallet-row="streaming"]') ?? [...document.querySelectorAll('[role="dialog"] button')].find((x) => /^≋?\\s*streaming/i.test(x.textContent.trim())); b?.click(); return 1; })()`);
+  await goSettings(js, 'wallet');
   await wait(800);
   const sw = await js(`(() => { const s = ${RECEIPTS_SWITCH}; return s ? s.getAttribute('aria-checked') : 'absent'; })()`);
   if (sw === 'absent') t.pass('the receipts switch is not drawn (the ui-batch hide, #829)');
   else t.equal(`the receipts switch still shows and reads ${OFFERED ? 'ON' : 'OFF'}`, sw, OFFERED ? 'true' : 'false');
+  if (OFFERED) {
+    // The two disclosures (docs/streaming.md, "Its words name both disclosures"). A plainer rewrite
+    // dropped the second one once (#827): a failure here means the words lost a fact.
+    const words = await js(`document.querySelector('[data-settings-group="wallet"]').textContent.replace(/\\s+/g, ' ')`);
+    t.ok('the receipts say that together they are a public list of what you listen to', words.includes('a public list of what you listen to'));
+    t.ok('the totals say that one lookup lists everyone who streamed to a show', words.includes('One lookup also lists everyone who streamed to that show'));
+  }
   t.equal('the streaming switch reads ON', await js(`${STREAM_SWITCH}?.getAttribute('aria-checked') ?? null`), 'true');
   await js(`${STREAM_SWITCH}.click()`);
   streamingOff = await until(`${STREAM_SWITCH}?.getAttribute('aria-checked') === 'false'`, 5000);
@@ -361,6 +365,14 @@ const legsAtEnd = await js('window.__legs.length');
 t.equal('no payment after the settle (streaming OFF pays nothing more here)', legsAtEnd, parsed.length);
 
 // ---------------------------------------------------------------------------
+if (OFFERED) {
+  await goSettings(js, 'nostr');
+  const withheld = `/Nothing is published while boosts are set to Anonymous/.test(document.querySelector('[data-settings-group="nostr"]').textContent)`;
+  const before = await js(withheld);
+  await js(`[...document.querySelectorAll('[data-choice="boosts"] button')].find((b) => b.textContent.trim() === 'Anonymous').click()`);
+  t.equal('Nostr: "Nothing is published" follows a press on Anonymous at once', [before, await until(withheld, 3000)], [false, true]);
+}
+
 section('6. The stored opt-ins are kept');
 t.equal('bmb:stream_receipts and bmb:stream_summaries still read \'1\'',
   await js(`[localStorage.getItem('bmb:stream_receipts'), localStorage.getItem('bmb:stream_summaries')]`), ['1', '1']);

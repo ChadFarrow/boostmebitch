@@ -33,7 +33,7 @@
 //      reload the app opens what the backup holds, not this wallet. So the
 //      window stays open on the card, which says so, with no seed words in it;
 //      the other rail is still cleared; the notice survives a close and reopen
-//      and fits a phone, the Wallet settings row and screen (Disconnect) say it
+//      and fits a phone, the Backup and disconnect row and screen (Disconnect) say it
 //      too; and "Back up again", with the relay accepting, saves
 //      this seed and takes the notice away. Until the full-code review of
 //      2026-11-19 the failure was a console warning and the window closed.
@@ -191,7 +191,7 @@ async function click(text, ms = 10000) {
   await js(`(() => { (${BUTTON(text)}).click(); return 1; })()`);
   return true;
 }
-// Disconnect is on the Wallet settings screen (one row of the first screen).
+// Disconnect is on the Backup and disconnect screen (one row of the first screen).
 // A JS click would reach it on the first screen too, hidden, so open the
 // screen first, as a user does, and check that the button has a box.
 async function disconnect() {
@@ -348,7 +348,7 @@ await click('done');
 
 // --- 3 ------------------------------------------------------------------------
 console.log('\n3. A pasted seed opens the wallet check:spark pins');
-t.ok('Disconnect is pressed, on the Wallet settings screen', await disconnect());
+t.ok('Disconnect is pressed, on the Backup and disconnect screen', await disconnect());
 await page.until(`!!document.querySelector('[role="dialog"] button.card')`, 5000);
 await js(`(() => { [...document.querySelectorAll('[role="dialog"] button.card')].find((b) => /Spark/.test(b.textContent))?.click(); return 1; })()`);
 await page.until(`!!document.querySelector('[role="dialog"] textarea[aria-label="Seed phrase"]')`, 5000);
@@ -381,7 +381,7 @@ const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 // throwaway NWC connection on the local relay: nothing ever answers it.
 const FAKE_NWC = `nostr+walletconnect://${getPublicKey(generateSecretKey())}?relay=${encodeURIComponent(`ws://127.0.0.1:${PORT}`)}&secret=${hex(generateSecretKey())}`;
 await openWallet();
-t.ok('Disconnect is pressed (the step-3 wallet), on the Wallet settings screen', await disconnect());
+t.ok('Disconnect is pressed (the step-3 wallet), on the Backup and disconnect screen', await disconnect());
 await closeWallet();
 await js(`(() => { localStorage.setItem('bmb:nwc_uri', ${JSON.stringify(FAKE_NWC)}); return 1; })()`);
 await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -417,12 +417,12 @@ t.ok('no seed words are on the page', !(await js(`document.body.innerText.includ
 await closeWallet();
 await openWallet();
 t.ok('the notice is still there after a close and reopen', await noticeShown());
-// Disconnect is on the Wallet settings screen, away from the notice: the row
+// Disconnect is on the Backup and disconnect screen, away from the notice: the row
 // that leads there and the screen itself say it too.
-t.equal('the Wallet settings row says to check the backup',
+t.equal('the Backup and disconnect row says to check the backup',
   await js(`document.querySelector('[role="dialog"] [data-wallet-row="settings"] [data-row-value]')?.textContent ?? null`), '⚠ check the backup');
 await js(`(() => { document.querySelector('[role="dialog"] [data-wallet-row="settings"]')?.click(); return 1; })()`);
-t.ok('the Wallet settings screen warns above Disconnect', await page.until(`(() => {
+t.ok('the Backup and disconnect screen warns above Disconnect', await page.until(`(() => {
   const p = document.querySelector('[role="dialog"] [data-card-part="settings"]');
   const warn = p && [...p.querySelectorAll('p')].find((x) => /no backup on Nostr/.test(x.textContent));
   const d = (${BUTTON('Disconnect')});
