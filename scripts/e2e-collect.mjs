@@ -82,7 +82,8 @@ const SITES = process.argv.includes('--sites');
 // Every part but --off writes the words and the sites: the local database only, before anything else.
 if (!OFF && !localDbUrl()) { console.error('e2e:collect needs COMMUNITY_DB_URL (the local Postgres)'); await exit(2); }
 const t = checker();
-const VIEWER_PORT = Number(process.env.VIEWER_PORT || 3152);
+// Fixed: the server gets it in PODPING_VIEWER_URL (browser-tests-map.mjs).
+const VIEWER_PORT = 3152;
 
 // ---- 1. the wiring -------------------------------------------------------------------
 
