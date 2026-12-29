@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useState, useSyncExternalStore } from 'react';
-import { hydrateMutes, hydrateSettings, listDecryptDefault, listDecryptOnLoadOk, nowSyncState, queueSwitchFor, queueSyncState, setNowSync, testQueueSigner, testSigner, type NostrIdentity, type NowSyncState, type QueueSyncState } from './nostr';
+import { hydrateMutes, hydrateSettings, listDecryptDefault, listDecryptOnLoadOk, nowSyncState, queueSwitchFor, queueSyncState, setNowSync, bookmarkSyncState, testBookmarkSigner, testQueueSigner, testSigner, type BookmarkSyncState, type NostrIdentity, type NowSyncState, type QueueSyncState } from './nostr';
 import { placeChosen, siteSwitched } from './nostr/site-settings-run';
+import { switchBookmarkSyncOff, switchBookmarkSyncOn, useBookmarkSyncStatus, type BookmarkSyncStatus } from './bookmark-sync-run';
 import { storage, subscribeNostrSettings, type NostrSyncId } from './storage';
 import {
   queueChangesWaiting, queueSyncStatus, queueSyncStatusOnServer, runQueueSync, subscribeQueueSync, switchQueueSyncOff, switchQueueSyncOn, type QueueSyncStatus,
@@ -83,6 +84,30 @@ export function useNowSync(identity: NostrIdentity):
     });
   };
   return { state, said, press, thisVisitOnly: lost };
+}
+
+let bookmarkSyncTest = 0;
+export const stopBookmarkSyncTest = () => { bookmarkSyncTest += 1; };
+
+/** "Sync my bookmarks" (alpha only): on only where the signer answers by itself, as
+ *  `useNowSync`. A press during the test stops it. */
+export function useBookmarkSync(identity: NostrIdentity):
+  { state: BookmarkSyncState; status: BookmarkSyncStatus; said: 'testing' | 'asks' | 'no' | 'full' | null; press: () => void } {
+  const { npub } = identity;
+  const state = useSyncExternalStore(subscribeNostrSettings, () => bookmarkSyncState(npub), () => 'off' as const);
+  const status = useBookmarkSyncStatus();
+  const [said, setSaid] = useState<'testing' | 'asks' | 'no' | 'full' | null>(null);
+  const press = () => {
+    const id = ++bookmarkSyncTest;
+    if (said === 'testing') { setSaid(null); return; }
+    if (state === 'on') { setSaid(null); switchBookmarkSyncOff(npub); return; }
+    setSaid('testing');
+    void testBookmarkSigner(identity).then((r) => {
+      if (id !== bookmarkSyncTest || storage.npub.get() !== npub) return;
+      setSaid(r !== 'ok' ? r : switchBookmarkSyncOn(npub) ? null : 'full');
+    });
+  };
+  return { state, status, said, press };
 }
 
 let queueSyncTest = 0;

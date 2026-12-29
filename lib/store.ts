@@ -21,7 +21,7 @@ import {
   sameFile, withAlternatesIfAbsent, withClipVideo, type ShowList,
 } from './util';
 import type { ClipVideo } from './community/clip-rules';
-import { bookmarkRange, type ClipBookmark } from './community/bookmark-rules';
+import { bookmarkVideo, bookmarkRange, type ClipBookmark } from './community/bookmark-rules';
 import { dataSaverOn } from './slow-video';
 import { resumeKey, savedStartSec } from './resume-position';
 import { downloadManager } from './downloads/download-manager';
@@ -76,7 +76,7 @@ export function clipBringsPicture(s: Pick<AppState, 'clip' | 'current'>): boolea
 /** The file that a video clip, or the bookmark in the clip maker, put on the episode in the player
  *  (`withClipVideo`): the feed's own list still has to say whether it is there. */
 export const broughtVideo = (s: Pick<AppState, 'clip' | 'clipMaker' | 'current'>) =>
-  (clipBringsPicture(s) ? s.clip?.video : makerHolds(s, s.current?.episode) ? s.clipMaker?.mark.video : undefined);
+  (clipBringsPicture(s) ? s.clip?.video : makerHolds(s, s.current?.episode) && s.clipMaker ? bookmarkVideo(s.clipMaker.mark) : undefined);
 
 /** See `favoritesSync` below. */
 export type FavoritesSyncStatus = 'idle' | 'loading' | 'ok' | 'degraded' | 'off';
@@ -1488,7 +1488,8 @@ export const useApp = create<AppState>((set, get) => ({
     // One that names no show makes no clip: the item that was looked up takes its place.
     const keep = same && !!(current.podcast.podcastGuid || current.episode.podcastGuid);
     const from = keep ? current.episode : asked;
-    const episode = mark.video ? withClipVideo(from, mark.video) : from;
+    const video = bookmarkVideo(mark);
+    const episode = video ? withClipVideo(from, video) : from;
     const t = bookmarkRange(mark.t).start;
     set({
       clipMaker: { mark, key: epKey(episode), before: { current, positionSec, videoMode, shuffle, keptQueue, previewKey, clip } },

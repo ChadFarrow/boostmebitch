@@ -1,10 +1,16 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { PodcastCover } from '@/components/podcast-cover';
 import { BookmarkIcon } from '@/components/icons';
 import { useApp } from '@/lib/store';
 import { putBackClipBookmark, removeClipBookmark, rereadClipBookmarks, useClipBookmarks } from '@/lib/clip-bookmarks';
 import type { ClipBookmark } from '@/lib/community/bookmark-rules';
+import { bookmarkPlaceLine, lookForBookmarks, useBookmarkSyncStatus } from '@/lib/bookmark-sync-run';
+import { bookmarkSyncState } from '@/lib/nostr';
+import { subscribeNostrSettings } from '@/lib/storage';
+import { IS_ALPHA } from '@/lib/beta';
+import { clipVideoFile } from '@/lib/util';
+import type { Podcast } from '@/lib/types';
 import { clipTimeLabel } from '@/lib/community/clip-rules';
 import { episodeAnsweredMissing, guidAnsweredMissing, loadEpisodeFromFeed, resolvePodcastByGuid } from '@/lib/podcast-meta';
 import { resolveClipEpisode } from './use-clip-play';
@@ -15,15 +21,41 @@ export const CLIP_BOOKMARKS_ID = 'clip-bookmarks';
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 
 /**
- * The bookmarks at the top of My clips, newest first (docs/ui.md, "Bookmarks for a clip"): on this
- * device, so signed out too. A removed one keeps its row, with UNDO, until the page is left.
+ * The bookmarks at the top of My clips, newest first (docs/ui.md, "Bookmarks for a clip"): signed
+ * out too. A removed one keeps its row, with UNDO, until the page is left.
  */
 export function ClipBookmarks() {
+  // Another account has another list: nothing of the one before stays, a removed row neither.
+  const npub = useApp((s) => s.identity?.npub);
+  return <Bookmarks key={npub ?? ''} npub={npub} />;
+}
+
+/** Where they are, in words that are true in each state of "Sync my bookmarks". */
+function WhereLine({ npub }: { npub: string | undefined }) {
+  const state = useSyncExternalStore(subscribeNostrSettings, () => (npub ? bookmarkSyncState(npub) : 'off'), () => 'off' as const);
+  const status = useBookmarkSyncStatus();
+  return <p className="text-sm text-muted" data-clip-bookmarks-where={state === 'on' ? status.why ?? 'same' : state}>Places to clip later. {bookmarkPlaceLine(state, status, !!npub && IS_ALPHA)}</p>;
+}
+
+/** The cover of one that came from another device: that of its show, by its guid. */
+function BookmarkCover({ b }: { b: ClipBookmark }) {
+  const none = !b.image && !b.showImage;
+  const [show, setShow] = useState<Podcast | null>(null);
+  useEffect(() => {
+    if (!none) return;
+    let left = false;
+    void resolvePodcastByGuid(b.feedGuid).catch(() => null).then((p) => { if (!left) setShow(p); });
+    return () => { left = true; };
+  }, [none, b.feedGuid]);
+  return <PodcastCover image={b.image} artwork={b.showImage ?? show?.artwork ?? show?.image} title={b.showTitle || b.episodeTitle} seed={b.feedGuid} lowPriority className="w-12 h-12 shrink-0 rounded" />;
+}
+
+function Bookmarks({ npub }: { npub: string | undefined }) {
   const marks = useClipBookmarks();
   const [removed, setRemoved] = useState<ClipBookmark[]>([]);
   const [state, setState] = useState<{ id: string; what: 'busy' | 'gone' | 'unread' } | null>(null);
   const [said, setSaid] = useState('');
-  useEffect(rereadClipBookmarks, []);
+  useEffect(() => { rereadClipBookmarks(); lookForBookmarks(); }, []);
   /** The last press counts, and none after the page is left. */
   const press = useRef(0);
   useEffect(() => () => { press.current = -1; }, []);
@@ -45,8 +77,17 @@ export function ClipBookmarks() {
     }
     if (mine !== press.current) return;
     if (!found) { setState({ id: b.id, what: gone ? 'gone' : 'unread' }); return; }
+    // One from another device names its video file and no address: the feed has that.
+    let mark = b;
+    if (b.video && !b.video.url) {
+      const { file } = b.video;
+      const more = clipVideoFile(found.episode, file) ? null : await loadEpisodeFromFeed(found.episode.feedId || found.podcast.id, b.itemGuid);
+      if (mine !== press.current) return;
+      const video = clipVideoFile(more?.episode ?? found.episode, file);
+      if (video) mark = { ...b, video: { file, url: video.source, ...(video.type ? { type: video.type } : {}) } };
+    }
     setState(null);
-    useApp.getState().openClipMaker(found.episode, found.podcast, b);
+    useApp.getState().openClipMaker(found.episode, found.podcast, mark);
   };
 
   // A SAVE takes the row away, and with it the button that the focus would go back to.
@@ -76,7 +117,7 @@ export function ClipBookmarks() {
         </p>
       ) : (
         <>
-          <p className="text-sm text-muted">Places to clip later. They are on this device only.</p>
+          <WhereLine npub={npub} />
           <ul className="flex flex-col divide-y divide-bone/10">
             {rows.map(({ b, gone }) => (gone ? (
               <li key={b.id} className="flex items-center justify-between gap-3 py-2" data-clip-bookmark-removed={b.id}>
@@ -100,9 +141,9 @@ export function ClipBookmarks() {
             ) : (
               <li key={b.id} className="py-3" data-clip-bookmark={b.id}>
                 <div className="flex items-start gap-3">
-                  <PodcastCover image={b.image} artwork={b.showImage} title={b.showTitle || b.episodeTitle} seed={b.feedGuid} lowPriority className="w-12 h-12 shrink-0 rounded" />
+                  <BookmarkCover b={b} />
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm text-bone break-words">{b.episodeTitle}</p>
+                    <p className="text-sm text-bone break-words">{b.episodeTitle || 'An episode'}</p>
                     {b.showTitle && <p className="text-xs text-muted break-words">{b.showTitle}</p>}
                     <p className="text-xs text-muted"><span className="font-mono text-bone" data-clip-bookmark-time>{clipTimeLabel(b.t)}</span> · {day(b.at)}</p>
                   </div>

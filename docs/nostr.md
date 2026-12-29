@@ -2616,6 +2616,8 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ **ALPHA ONLY.** A changed setting, while "App settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:alpha`, NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
+| ✓ **ALPHA ONLY.** A clip bookmark made or removed, while the switch "Sync my bookmarks" is on (off until the person turns it on) | the bookmarks, kind 30078 `boostmebitch:bookmarks`, NIP-44 encrypted ("Clip bookmarks on your other devices" below) | no: only a signer that answers by itself can turn it on. Two requests 10 s after the last change, one for each list that another device wrote | the switch, with one line that says what goes out | the change waits on the device and My clips says so; two in a row stop the switch |
+| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:bookmarks`; nothing when the relays hold none | yes | the button | "Not removed" |
 | ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 32334 `boostmebitch`, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
 
@@ -2874,6 +2876,52 @@ reload does, and the payment code is not touched (`check:nowsync` refuses an imp
 **Sign-out and another account** (`forgetSyncedItem`, beside `forgetPlayList`): the records go, and with
 the switch on the item leaves the player and the disk too. An item that still plays goes on, but its
 listening is written for nobody (`heardForeign`).
+
+### Clip bookmarks on your other devices (ALPHA ONLY)
+
+Chad, 2026-12-29, of the bookmarks for a clip (docs/ui.md, "Bookmarks for a clip"): "Sinking would be
+nice" (syncing), and "Yes" to one encrypted list on his own relays with a switch that is off until he
+turns it on; "That works" to kind 30078 with a label of its own. The switch is "Sync my bookmarks" on
+"Nostr settings", per account and per device. Behind `IS_ALPHA`: elsewhere nothing shows, reads, writes
+or signs.
+
+`lib/community/bookmark-rules.ts` holds the merge and the text (`check:bookmarksync`),
+`lib/nostr/bookmark-list.ts` the note, `lib/bookmark-sync-run.ts` the reads and sends. The signer goes
+by the rules of "Now playing on another device" above (`quiet-signer.ts`): only one that answers by
+itself, never Amber, two failures in a row stop the switch. `e2e:bookmarksync` runs two devices.
+
+**The note.** Kind 30078, d `boostmebitch:bookmarks` at the user's pubkey (not per brand), NIP-44 to the
+person's own key: `{ v: 1, app, marks: [{ id, at, back?, t, feed, item, d?, v?, title, show }], gone:
+[[id, at]] }`. **Others cannot read it, but they can see that the account saved something, and when.** The
+row says so.
+- **No address is in it**: an enclosure or picture address can hold the key of a private feed. The device
+  that reads finds the file, the video (`v` says which one) and the cover through the two guids.
+- **A show that Podcast Index does not know stays on the device**, as it can be a private feed. My clips
+  counts those. One that is in the list already stays in it.
+- 60,000 bytes at most: the oldest rows lose their titles first, and then nothing is sent and My clips
+  says so. What a relay gives is bounded too (400 rows, the length of each field), and a note that cannot
+  be read, or one with a later `v`, is never written over.
+
+**The merge** (`mergeBookmarks`): for each id the LAST act wins, made, removed or put back; at the same
+moment removed wins. So one added here and one removed there are both kept. A removal is told for 180 days
+(300 at most). An act is dated after the one it answers, so a wrong clock cannot hold a bookmark. Never
+drop a row for a date in the future: the other device would send it again, without end.
+
+**When.** At the start, when the app comes to the front, when My clips opens, and 10 s after the last
+change, so a signer is asked once for some taps. **The newest list is read before each write, and a read
+that proves nothing writes nothing.** After a send it looks again in 20 s: two devices that wrote at the
+same moment both hold all of theirs. The two TEXTS are compared, made by one function with one app name; a
+raw text would differ between the two brands, and they would send to each other for ever. 30 sends an hour
+at most. `bmb:bookmark_copy` keeps the last opened note, so nothing new costs the signer nothing.
+
+**Whose list.** With the switch off, bookmarks belong to the DEVICE (`bmb:clip_bookmarks`), signed in or
+out. **Turning it on moves them into the account's list on this device** (`bmb:clip_bookmarks:<npub>`),
+also those made while signed out; turning it off moves the list back to the device. So a signed-out
+person, and another account, see only those of the device (`owner` in `lib/clip-bookmarks.ts`). The
+account's list stays on the disk at a sign-out, as its queue does.
+
+**REMOVE FROM NOSTR** (while the switch is off) writes an empty note. A device that knew a list with
+content then turns its switch off and keeps its bookmarks; one that turns it on later starts a new list.
 
 ### The queue on your other devices (ALPHA ONLY)
 
