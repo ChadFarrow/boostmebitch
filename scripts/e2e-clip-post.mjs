@@ -742,6 +742,13 @@ awayUntil = 0;
 t.equal('...NOTHING was posted by itself', await nothingOut(CLIPS.alone), NOTHING);
 t.equal('...a post with no video is a choice, and its button says so', [(await text('[data-post-open]')).trim(), await press('[data-post-open]'), await until(`!!${q('[data-post-send]')}`, 5000), (await text('[data-post-send]')).trim(), /^This post has no video\./.test((await text('[data-post-hint]')).trim())],
   ['Post only the link to Nostr, with no video', true, true, 'POST THE LINK, NO VIDEO', true]);
+await type('[data-post-panel] textarea', 'My own words');
+breaks = { after: 60_000, ms: 60_000 };
+await press('[data-save-make]');
+await until(`!!${q('[data-save-busy]')}`, 5000);
+t.ok('MAKE again, and the line breaks again', await until(`!${q('[data-save-busy]')} && /was lost, so no video was made/.test(${q('[data-save-message]')}?.innerText ?? '')`, 30000), await text('[data-save-message]'));
+awayUntil = 0;
+t.equal('...the words in the note are still there', await js(`${q('[data-post-panel] textarea')}?.value`), 'My own words');
 await press('[data-post-send]');
 t.ok('...and the press posts it', await until(`!!${q('[data-post-done]')}`, 30000) && /It is a link with no video\./.test(await text('[data-post-done]')), await message().catch(() => ''));
 t.equal('...a note that ends with the link', [noteOf(CLIPS.alone).length, noteOf(CLIPS.alone)[0]?.content.split('\n').at(-1), tagOf(noteOf(CLIPS.alone)[0], 'imeta')], [1, LINK(CLIPS.alone), undefined]);

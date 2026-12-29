@@ -727,7 +727,25 @@ const postSheet = async (title, how) => {
   return id;
 };
 // Closed in the upload: the sheet asks, and a yes leaves nothing on Nostr.
-const S6 = await postSheet('E2E closed too soon', () => { blossom = 'hang'; });
+// A link post at the signer has put no video on a server, so the made one would be lost.
+const S6 = await postSheet('E2E closed too soon', () => { blossom = 'refuse'; });
+await waitFor(inWin('[data-post-no-video]'), 20000);
+await press(inWin('[data-post-no-video]'));
+await waitFor(inWin('[data-post-send=link]'), 5000);
+holdSigner();
+await press(inWin('[data-post-send=link]'));
+t.ok('a link post is at the signer', await atSigner());
+await press(`document.querySelector('[data-clip-done]')`);
+t.ok('...DONE asks about the video that was made', await waitFor(dialogBtn('stay here'), 5000));
+await press(dialogBtn('stay here'));
+await waitFor(`!${dialogBtn('stay here')}`, 5000);
+await press(inWin('[data-clip-send-stop]'));
+t.ok('...STOP: nothing was posted', await waitFor(`/^Stopped\\. Nothing was posted\\./.test(${inWin('[data-clip-nostr-result]')}?.innerText ?? '')`, 5000), await winText());
+release();
+await press(inWin('[data-post-panel=link] .btn-ghost'));
+await waitFor(inWin('[data-post-send=video]'), 5000);
+blossom = 'hang';
+await press(inWin('[data-post-send=video]'));
 await waitFor(inWin('[data-clip-send-step=upload]'), 10000);
 await press(`document.querySelector('[data-clip-done]')`);
 t.ok('DONE in the upload asks first', await waitFor(dialogBtn('stop the post'), 5000));

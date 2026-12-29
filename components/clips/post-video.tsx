@@ -47,8 +47,9 @@ export function PostVideo({ clip, made, nostr, fresh = false }: { clip: StoredCl
   // Their own clip goes with the saved clip. For anybody else it is one note.
   const post = () => void nostr.send(clip.id, {
     words, shared: !mine, ...(mine ? {} : { parts: ['note'] as const }),
-    fresh: fresh && (!result || !!result.nothingOut),
-    ...(link ? {} : { made: { file: made, startSec: clip.startSec, endSec: clip.endSec } }),
+    // A video post reads the relays after its upload. A link has no such second look, so it is never `fresh`:
+    // this window can be old, and the clip posted on another device by now.
+    ...(link ? {} : { made: { file: made, startSec: clip.startSec, endSec: clip.endSec }, fresh: fresh && (!result || !!result.nothingOut) }),
   });
 
   if (!panel && !out) {

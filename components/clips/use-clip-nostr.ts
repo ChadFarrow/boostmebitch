@@ -71,7 +71,8 @@ export interface ClipNostr {
   read: ClipEventsRead | null;
   /** A read is on its way. */
   checking: boolean;
-  busy: { id: string; op: ClipOp } | null;
+  /** `video`: the press uploads one. */
+  busy: { id: string; op: ClipOp; video: boolean } | null;
   /** What this device does for the post on its way, or null once the post itself is at the signer. */
   step: FileStep | null;
   /** Ends the press: nothing more of it is signed or sent. */
@@ -243,7 +244,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   const run = (id: string, op: ClipOp, act: () => Promise<Omit<ClipNostrResult, 'op'> | null>, failed: string, mine?: Press): Promise<void> => {
     if (!CLIP_EVENTS_ON || !identity) return Promise.resolve();
     const { pubkey: who } = identity;
-    setBusy((b) => b ?? { id, op }); // said now, also while another press is in front
+    setBusy((b) => b ?? { id, op, video: !!mine?.video }); // said now, also while another press is in front
     const step = (queues.get(who) ?? Promise.resolve()).then(() => runNow(id, op, act, failed, mine));
     queues.set(who, step.catch(() => {}));
     return step;
@@ -251,7 +252,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
 
   const runNow = async (id: string, op: ClipOp, act: () => Promise<Omit<ClipNostrResult, 'op'> | null>, failed: string, mine?: Press) => {
     if (!same()) return;
-    setBusy({ id, op });
+    setBusy({ id, op, video: !!mine?.video });
     setResults((r) => ({ ...r, [id]: undefined }));
     let out: ClipNostrResult | null;
     try {
@@ -312,7 +313,8 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
         });
         const r = await m.sendClip(id, identity!, parts, { fresh, wait, words, shared, still: () => same() && !signal.aborted, attach });
         // The note alone was at the signer: STOP, and not a signer that gave no answer.
-        if (signal.aborted && r.clip?.did !== 'sent' && r.note?.did === 'failed') throw new m.ClipNotOursError('stopped');
+        // Not when a relay was asked already: it can have taken the note with no answer.
+        if (signal.aborted && r.clip?.did !== 'sent' && r.note?.did === 'failed' && !(r.note.error instanceof m.ClipNotTakenError)) throw new m.ClipNotOursError('stopped');
         return sent(id, r, { op, video: mine.video, shared });
       } finally {
         if (press.current === mine) press.current = null;

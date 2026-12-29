@@ -140,7 +140,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
   const busy = step !== null;
   const [taken, setTaken] = useState(false);
   /** A post that is at the signer has its video on the server already. */
-  const uploaded = !!post?.fileUrl || (posting && !nostr.step);
+  const uploaded = !!post?.fileUrl || (posting && !!nostr.busy?.video && !nostr.step);
   const held: VideoHeld = busy ? 'making' : made && !taken && !uploaded ? 'made' : null;
   useEffect(() => {
     if (!held || !onHeld) return;
@@ -170,7 +170,6 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
     setMade(null);
     setTaken(false);
     setMessage('');
-    setFailed(false);
     setStep({ part: 0, read: 0, lost: false });
     setPct(0);
     // The size of the file can come while it is read, and must not move the bar back.
