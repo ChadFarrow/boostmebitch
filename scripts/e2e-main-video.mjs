@@ -1777,16 +1777,14 @@ if (section(28, 'A scrub before the first second has played: the cover or the pi
   console.log('   the seek bar, and the small player');
   await start();
   await closeFull();
+  t.equal('the tile: the cover, and the video is out of sight under it', [await js(tile), await js(`!!${VI}.closest('.opacity-0')`)], ['cover over video', true]);
+  await shot('tile');
   await comes(`const i = document.querySelector('${MINI_BAR} input[type="range"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 80);
     i.dispatchEvent(new Event('input', { bubbles: true }));`);
-  const TILE = `${VI}.closest('.w-12')`;
-  const small = new Set();
-  for (const end = Date.now() + 2500; Date.now() < end;) small.add(await seen(TILE, [[0.5, 0.15], [0.1, 0.5]]));
-  t.ok('the tile shows one or the other', [...small].every((x) => !/video/.test(x) || !/cover/.test(x)), JSON.stringify([...small]));
   flow();
   await until(`${VI}.readyState >= 3`, 8000);
   await wait(300);
-  t.equal('…and then the picture', await js(tile), 'video', await log());
+  t.equal('…and then the picture, in sight', [await js(tile), await js(`!!${VI}.closest('.opacity-0')`)], ['video', false], await log());
   await js(`(window.__still = false, 1)`);
 
   console.log('   paused before it ever played');

@@ -669,9 +669,11 @@ export function Player() {
     // NOT `played` for a picture: WebKit leaves it empty until the clock moves, and after a
     // scrub on a slow host the frame of the new place stood under the cover for seconds.
     if (el.videoWidth > 0) {
-      // While it seeks, its frame can be of the place before. And one that nobody started
-      // stands at 0:00, also when its item waits at another place (`armStartSeek`).
-      if (el.seeking || (el.paused && !played.length && !el.currentTime)) return;
+      // While it seeks, its frame can be of the place before.
+      if (el.seeking) return;
+      // The frame of 0:00 is often black, and one that nobody started stands there also when
+      // its item waits at another place (`armStartSeek`): not before it can play.
+      if (!played.length && !el.currentTime && (el.paused || el.readyState < HAVE_FUTURE_DATA)) return;
       setNoPicture(null);
       setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' }));
       return;
