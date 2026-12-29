@@ -248,14 +248,6 @@ function ClipPage({ clip }: { clip: StoredClip }) {
         <ClipZap clip={clip} profiles={makers} />
       </div>
 
-      {saving !== 'never' && ready && (
-        <div hidden={saving !== 'open'}>
-          {/* The file that ▶ plays: a sound clip and a `main` one follow the episode when its
-              feed names a new file, as the player does. */}
-          <SaveVideo key={clip.id} clip={clip} url={video?.file === 'alternate' ? video.url : ready.episode.enclosureUrl} />
-        </div>
-      )}
-
       {resolved === 'missing' && (
         <p className="text-sm text-muted" role="status">
           This episode could not be found right now, so the clip cannot play. Try again later.
@@ -270,6 +262,15 @@ function ClipPage({ clip }: { clip: StoredClip }) {
           This episode changed since the clip was made, so the clip may start in the wrong place.
         </p>
       ))}
+
+      {/* After the lines about a wrong place: a person reads them before a video of it is posted. */}
+      {saving !== 'never' && ready && (
+        <div hidden={saving !== 'open'}>
+          {/* The file that ▶ plays: a sound clip and a `main` one follow the episode when its
+              feed names a new file, as the player does. */}
+          <SaveVideo key={clip.id} clip={clip} shown={saving === 'open'} url={video?.file === 'alternate' ? video.url : ready.episode.enclosureUrl} />
+        </div>
+      )}
 
       {ready && (rangeCues.length > 0 || cuesLoading) && (
         <section className="card p-4" data-clip-transcript aria-label="Transcript of the clip">

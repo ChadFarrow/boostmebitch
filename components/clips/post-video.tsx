@@ -147,7 +147,7 @@ export function PostVideo({ made, seconds, title, from, guids, onBusy }: {
       </label>
       <p className="text-xs text-muted">
         The video plays under these words. The note and the video are public, and copies can stay after you delete them.
-        The video goes to your own Blossom server. It goes to Primal&apos;s if none is found, or if yours does not take it. Your signer asks two times: for the upload and for the note.
+        The video goes to your own upload server (Blossom). It goes to Primal&apos;s if none is found, or if yours does not take it. Your signer asks two times: for the upload and for the note.
       </p>
       {secret && <p className="text-stop" role="alert">These words hold a secret key or a wallet connection. Take it out.</p>}
       {busy ? (
