@@ -341,6 +341,15 @@ try {
     await fresh(`${APP}/privacy`);
     await playPage(slow);
     t.ok('too slow: the sound of the same stretch plays', await playsAt('AUDIO', 99.5, 108, 45000), JSON.stringify(await plays()));
+    await js(`${q(MINI_BAR)}.click()`);
+    await wait(900);
+    await js(`${TOGGLE('Video')}.click()`);
+    // Past SLOW_WAIT_MS (8 s), with room for the count to start.
+    await wait(14000);
+    t.ok('...and a press on Video is not taken back', await js(`${TOGGLE('Video')}.getAttribute('aria-pressed') === 'true'`), JSON.stringify(await plays()));
+    t.equal('...and is no choice for the episode', JSON.parse(await picks() || '{}').picks ?? {}, {});
+    await js(`${TOGGLE('Audio')}.click()`);
+    await playsAt('AUDIO', 99.5, 129);
     await js(`(() => { document.querySelector('audio').currentTime = 128; })()`);
     t.ok('...and it stops at END', await stoppedAt('audio', 130));
     // `holdsSound`: the download of a video with an audio file beside it is that audio file.

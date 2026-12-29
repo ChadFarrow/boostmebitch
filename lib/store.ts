@@ -42,6 +42,8 @@ export interface ClipPlay {
   past?: boolean;
   /** A VIDEO clip, and the file it was made from: it starts with the picture. */
   video?: ClipVideo;
+  /** The listener pressed Video in this video clip: its picture stays, also when it is slow. */
+  asked?: boolean;
 }
 
 /** True when `clip` is playing over `episode` (it holds the resume position and history). */
@@ -119,7 +121,7 @@ interface AppState {
   clip: ClipPlay | null;
   /** Play a clip: the episode at `startSec`, stopping at `endSec`. `asIs` is the clip maker's
    *  own preview: the picture or the sound that is on stays on. */
-  playClip: (episode: Episode, podcast: Podcast, c: Omit<ClipPlay, 'key' | 'ended' | 'past'>, asIs?: boolean) => void;
+  playClip: (episode: Episode, podcast: Podcast, c: Omit<ClipPlay, 'key' | 'ended' | 'past' | 'asked'>, asIs?: boolean) => void;
   setClip: (c: ClipPlay | null) => void;
   /** Goes up when a video clip took another video file of the episode that is loaded, so that
    *  `<Player>` loads that file. */
@@ -1511,13 +1513,13 @@ export const useApp = create<AppState>((set, get) => ({
     if (!current || !takesPick(current.episode)) { set({ videoMode: b }); return; }
     const key = resumeKey(current.episode, current.podcast);
     const v = b ? 'video' : 'audio';
-    // In a video clip the press is about the clip, so the episode keeps the choice it had.
+    // In a video clip the press is about the clip (`asked`), so the episode keeps the choice it had.
     const keeps = !clipBringsPicture(get());
     if (keeps) editPlayAs((p) => p.picks.set(key, { v, at: Date.now() }));
     const video = episodeVideo(current.episode)?.source;
     set((s) => ({
       videoMode: b,
-      ...(keeps ? { picks: new Map(s.picks).set(key, v) } : {}),
+      ...(keeps ? { picks: new Map(s.picks).set(key, v) } : { clip: s.clip && { ...s.clip, asked: b } }),
       ...(b && s.failedPictures.size ? { failedPictures: new Set([...s.failedPictures].filter((url) => url !== video)) } : {}),
     }));
   },
@@ -1598,7 +1600,7 @@ export const useApp = create<AppState>((set, get) => ({
         return {
           current: { podcast, episode },
           ...(moved ? { clipFiles: s.clipFiles + 1 } : {}),
-          videoMode: s.videoMode && startsWithPicture(episode, podcast, true),
+          videoMode: s.videoMode && (!!s.clip?.asked || startsWithPicture(episode, podcast, true)),
         };
       }
       // A main file that is a video plays its picture already: another video under it would

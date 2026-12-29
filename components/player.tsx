@@ -504,6 +504,7 @@ export function Player() {
   // Keyed on the video too: that of an episode Podcast Index built comes later.
   const cameWithPicture = useRef({ key: '', yes: false });
   const inVideoClip = useApp(clipBringsPicture);
+  const askedInClip = useApp((s) => clipBringsPicture(s) && !!s.clip?.asked);
   const pictureKey = `${itemKey} ${!!(current && episodeVideo(current.episode))}`;
   if (cameWithPicture.current.key !== pictureKey) cameWithPicture.current = { key: pictureKey, yes: videoMode };
   else if (!videoMode) cameWithPicture.current.yes = false;
@@ -598,7 +599,7 @@ export function Player() {
     : videoMode ? null
     : videoIsMute && refused ? 'refused'
     : noPicture?.key === itemKey ? (downloadManager.localKeyFor(current.episode) ? 'failed' : 'failedNoCopy')
-    : soundInstead(current.episode, current.podcast) ?? (inVideoClip && pickOf(current.episode, current.podcast) !== 'video' ? clipSoundInstead(current.episode) : null);
+    : soundInstead(current.episode, current.podcast) ?? (inVideoClip && !askedInClip && pickOf(current.episode, current.podcast) !== 'video' ? clipSoundInstead(current.episode) : null);
   const soundNote = soundWhy === 'silent' || soundWhy === 'mute' || soundWhy === 'refused'
     ? muteNote(soundWhy, noSoundFiles.get(itemVideo!.source), !!beside)
     : soundWhy && SOUND_NOTES[soundWhy];
@@ -1839,10 +1840,11 @@ export function Player() {
   // listener asked for the picture (./player/use-slow-video, lib/slow-video.ts).
   // Also while it loads behind the sound: then only the loading stops.
   // The picture of a video clip does so for an extra video too. Not when the picture
-  // is on the device; in a clip, a download that is the SOUND is what to go to.
+  // is on the device; in a clip, a download that is the SOUND is what to go to. A press on
+  // Video in the clip counts like a pick, for as long as the clip holds.
   const mayGoToSound = !!current && (isVideo || !!warmUrl)
     && ((mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl) || (inVideoClip && !!beside))
-    && pickOf(current.episode, current.podcast) !== 'video' && !(mainFileIsVideo(current.episode) && downloadManager.localKeyFor(current.episode) && !(inVideoClip && downloadManager.holdsSound(current.episode)));
+    && !askedInClip && pickOf(current.episode, current.podcast) !== 'video' && !(mainFileIsVideo(current.episode) && downloadManager.localKeyFor(current.episode) && !(inVideoClip && downloadManager.holdsSound(current.episode)));
   useSlowVideo({
     media: () => video.current,
     // The wait behind the sound was not heard, so it does not count against the picture later.
