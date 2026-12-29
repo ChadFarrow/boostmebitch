@@ -494,7 +494,8 @@ make room: it only protects what is stored from eviction.
 with 4.7 GB used refuses the press and a row's own ↓ before one request, with the
 numbers and the link. LATE: CDP `Storage.overrideQuotaForOrigin` gives the origin
 5 MB while `estimate()` still reports the real limit (Chad's case): the run stores
-the first 3 MB file, the store refuses the second, the run stops, the third is never
+the first file (2 MB, which fits twice: Chrome can count a new file twice), the store refuses the
+second (4 MB), the run stops, the third is never
 requested; downloads waiting behind a refused one are refused unstarted; the link
 opens `/downloads`, a delete makes room, and RETRY stores the file. Section 4 does
 both on DOWNLOAD ALBUM (`/?feed=<id>`, every other app route answered 404 so

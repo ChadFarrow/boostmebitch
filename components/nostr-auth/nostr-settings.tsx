@@ -15,7 +15,6 @@ import { placeChosen, siteSigner, siteSwitched } from '@/lib/nostr/site-settings
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
 import { DEVICE_ONLY, SiteSettingsHead, SWITCH_ONLY, usePlaceElsewhere, useSiteState } from './site-settings';
-import { ScissorsIcon } from '../icons';
 import { SparkBackupSwitch } from '../spark-backup-switch';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
@@ -129,17 +128,13 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 
 const Rows = ({ children }: { children: ReactNode }) => <div className="border-t border-bone/15">{children}</div>;
 
-// A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
-// most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
-const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clips: <ScissorsIcon /> };
-
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
   return (
     <SwitchRow
       id={`send-${type.id}`}
       data={{ 'data-nostr-send': type.id }}
-      glyph={SEND_ICONS[type.id] ?? type.glyph}
+      glyph={type.glyph}
       label={type.label}
       on={on}
       onChange={setOn}
@@ -172,9 +167,11 @@ function MuteListRow({ identity }: { identity: NostrIdentity }) {
 
 function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
   const [on, setOn, visitOnly] = useNostrSync('settings', identity);
-  const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
-  // True while a send is on its way, and after one that failed.
-  const waitsText = unattendedDecryptOk()
+  const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.unsent(identity.npub), () => false);
+  // True while a send is on its way, and after one that failed. What a "Don't post" boost kept
+  // here goes by no signer's answer, only by a press, so it takes the second text.
+  const goes = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
+  const waitsText = unattendedDecryptOk() && goes
     ? ' A change made here is not on Nostr yet: it waits for your signer and your relays.'
     : ' A change made here is not on Nostr yet. If your signer asks, approve it. If this line stays, turn this off and on.';
   const siteText = on
@@ -462,7 +459,7 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
               {sendTypes.map((x) => <NostrSendRow key={x.id} type={x} npub={npub} />)}
             </div>
             <p className="text-[11px] text-muted mt-1.5">
-              The box “Also send to Nostr” beside SAVE is the same switch.
+              The box about Nostr beside SAVE is the same switch.
             </p>
           </>
         )}

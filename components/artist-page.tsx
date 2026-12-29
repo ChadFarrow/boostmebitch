@@ -11,7 +11,7 @@ import { useArtistFollows } from '@/lib/use-artist-follows';
 import { storage } from '@/lib/storage';
 import { loadCollection } from '@/lib/playlist-collection';
 import { readCappedJson } from '@/lib/capped-body';
-import { httpUrl, isPlaylistMedium, NEW_EPISODES_LATEST_MAX_FEEDS } from '@/lib/util';
+import { httpUrl, isMusicMedium, isPlaylistMedium, NEW_EPISODES_LATEST_MAX_FEEDS } from '@/lib/util';
 import { coverForArtist, sameFeedAddress, splitListing } from '@/lib/new-music';
 import { ARTISTS_PATH, artistHref, useArrival, usePageStep } from '@/lib/page-step';
 import { useFollowedArtists } from '@/lib/use-followed-artists';
@@ -149,7 +149,9 @@ function Artist({ npub, feedUrl }: { npub: string | null; feedUrl: string }) {
   const name = data?.name || known?.name || (failed ? 'Artist' : '');
   const guid = known?.podcastGuid ?? data?.guid;
   const list = data ? splitListing(data.albums, isPlaylistMedium) : null;
-  const word = list?.maker ? 'playlist' : 'album';
+  // An album can name a publisher that lists only podcasts or videos.
+  const word = list?.maker ? 'playlist'
+    : data?.albums.length && data.albums.every((a) => a.medium && !isMusicMedium(a)) ? 'feed' : 'album';
 
   // The answer names this artist and shows their picture: keep both for the
   // Following page of a reader who follows them.
