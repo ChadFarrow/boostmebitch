@@ -56,7 +56,7 @@ async function loadCover(clip: StoredClip): Promise<Picture> {
 
 /** The names that are drawn into the picture. The clip's maker can be anybody. */
 export function clipFileWords({ title, snapshot: { episodeTitle, showTitle } }: StoredClip): { title: string; show: string } {
-  return { title: plainLine(clipTitleShows(title) ? title : episodeTitle), show: [showTitle, episodeTitle].filter(Boolean).join(' · ') };
+  return { title: plainLine(clipTitleShows(title) ? title : episodeTitle), show: plainLine([showTitle, episodeTitle].filter(Boolean).join(' · ')) };
 }
 
 /** `url` is the file that the clip's times belong to, as the page plays it. */
