@@ -16,7 +16,7 @@ import type { Episode, Podcast } from '@/lib/types';
 import { ClipMaker, useClipMakers } from './clip-maker';
 import { ClipPicture } from './clip-picture';
 import { ClipZap } from './clip-zap';
-import { SaveVideo } from './save-video';
+import { SaveVideo, SaveVideoButton } from './save-video';
 import { BlockButton, BlockedNotice } from '@/components/block-button';
 import { makerCredit } from '@/lib/community/clip-rules';
 import { useBlocked } from '@/lib/use-blocked';
@@ -231,16 +231,7 @@ function ClipPage({ clip }: { clip: StoredClip }) {
         )}
         <CopyLinkButton url={shareUrl} title="Copy link to this clip" className="btn-ghost min-h-11" />
         {ready && (
-          <button
-            type="button"
-            className="btn-ghost min-h-11"
-            aria-expanded={saving === 'open'}
-            aria-controls="clip-save-video"
-            onClick={() => setSaving(saving === 'open' ? 'shut' : 'open')}
-            data-clip-save-video
-          >
-            SAVE VIDEO
-          </button>
+          <SaveVideoButton open={saving === 'open'} panelId="clip-save-video" onClick={() => setSaving(saving === 'open' ? 'shut' : 'open')} />
         )}
         {/* Last in the row, so its late arrival (the maker's kind:0 is read first)
             moves none of the buttons before it. docs/money-boosts.md, "A clip
@@ -268,7 +259,7 @@ function ClipPage({ clip }: { clip: StoredClip }) {
         <div hidden={saving !== 'open'}>
           {/* The file that ▶ plays: a sound clip and a `main` one follow the episode when its
               feed names a new file, as the player does. */}
-          <SaveVideo key={clip.id} clip={clip} shown={saving === 'open'} url={video?.file === 'alternate' ? video.url : ready.episode.enclosureUrl} />
+          <SaveVideo key={clip.id} clip={clip} panelId="clip-save-video" shown={saving === 'open'} url={video?.file === 'alternate' ? video.url : ready.episode.enclosureUrl} />
         </div>
       )}
 
