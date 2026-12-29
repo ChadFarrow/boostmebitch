@@ -46,6 +46,7 @@ import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-valu
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { noteHeard, startNowSync } from '@/lib/now-sync-run';
 import { startQueueSync } from '@/lib/queue-sync-run';
+import { startBookmarkSync } from '@/lib/bookmark-sync-run';
 import { isLikelyIOS } from '@/lib/nostr';
 import type { Episode, Podcast } from '@/lib/types';
 import { logPlayback, playbackItemId, startPlaybackLog, watchMediaElement } from '@/lib/playback-log';
@@ -2541,6 +2542,8 @@ export function Player() {
   useEffect(() => startNowSync(LOAD_SEARCH), []);
   // Here because the player is mounted on every page.
   useEffect(() => startQueueSync(), []);
+  // "Sync my bookmarks" (alpha only).
+  useEffect(() => startBookmarkSync(), []);
 
   if (!current) return null;
   const { episode, podcast } = current;
