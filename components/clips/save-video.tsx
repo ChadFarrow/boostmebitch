@@ -12,8 +12,8 @@ import { fmtBytes } from '@/lib/format';
 import { PostVideo } from './post-video';
 import { useStepFocus } from './use-step-focus';
 
-// SAVE VIDEO on the clip page: the clip as an MP4 that this device makes by itself, to save, to
-// share or to post to Nostr. docs/ui.md, "Clips".
+// SAVE VIDEO on the clip page and in the "Clip saved" window: the clip as an MP4 that this device
+// makes by itself, to save, to share or to post to Nostr. docs/ui.md, "Clips".
 
 const PROBLEMS: Record<MakeProblem, string> = {
   'no-codecs': 'This browser cannot make videos. Update the browser or the phone, then try again.',
@@ -70,8 +70,45 @@ const fileName = (title: string) => `${title.toLowerCase().replace(/[^\p{L}\p{N}
 
 type Made = MadeClip & { src: string; file: File; look: string };
 
-/** `url` is the file that the clip's times belong to, as the page plays it. `shown`: the panel is open. */
-export function SaveVideo({ clip, url, shown }: { clip: StoredClip; url: string; shown: boolean }) {
+/** The button that opens the panel, and that shows that it is open. */
+export function SaveVideoButton({ open, panelId, onClick }: { open: boolean; panelId: string; onClick: () => void }) {
+  return (
+    <button type="button" className={`btn-ghost min-h-11 ${open ? 'border-bolt text-bolt' : ''}`} aria-expanded={open} aria-controls={panelId} onClick={onClick} data-clip-save-video>
+      SAVE VIDEO <span aria-hidden="true" className="ml-1">{open ? '▴' : '▾'}</span>
+    </button>
+  );
+}
+
+/**
+ * About how much a video of these seconds reads from the podcast host: their part of the file. The
+ * size is the host's own answer to a HEAD, because a feed's `length` is often wrong. Null when the
+ * host does not say it to a page, or when the two numbers cannot be of one file.
+ */
+function useDataUse(url: string, seconds: number, fileSec: number | null | undefined, shown: boolean): number | null {
+  const [bytes, setBytes] = useState<number | null>(null);
+  useEffect(() => {
+    if (!shown || !fileSec) return;
+    const control = new AbortController();
+    const timer = setTimeout(() => control.abort(), 8000);
+    // As `make.ts` reads it.
+    const file = location.protocol === 'https:' ? url.replace(/^http:/, 'https:') : url;
+    fetch(file, { method: 'HEAD', signal: control.signal }).then((r) => {
+      const size = r.ok ? Number(r.headers.get('content-length')) : 0;
+      const perSec = size / fileSec;
+      if (perSec > 2e3 && perSec < 6e6) setBytes(Math.min(size, perSec * seconds));
+    }).catch(() => {}).finally(() => clearTimeout(timer));
+    return () => control.abort();
+  }, [url, seconds, fileSec, shown]);
+  return bytes;
+}
+
+/**
+ * `url` is the file that the clip's times belong to, as the page plays it. `shown`: the panel is open.
+ * `inWindow`: it stands in the "Clip saved" window, which has its own line for Nostr and no bars over it.
+ */
+export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy }: {
+  clip: StoredClip; url: string; shown: boolean; panelId: string; inWindow?: boolean; onBusy?: (busy: boolean) => void;
+}) {
   const { episodeTitle, showTitle, video } = clip.snapshot;
   // A sound clip has no picture of its own, so it has one look and nothing to choose.
   const looks = video ? LOOKS : LOOKS.filter((l) => l.soundOnly);
@@ -103,6 +140,16 @@ export function SaveVideo({ clip, url, shown }: { clip: StoredClip; url: string;
   const title = plainLine(clipTitleShows(clip.title) ? clip.title : episodeTitle);
   const show = [showTitle, episodeTitle].filter(Boolean).join(' · ');
   const busy = part !== null;
+  useEffect(() => { onBusy?.(busy); }, [busy, onBusy]);
+  const panel = useRef<HTMLElement | null>(null);
+  // On a phone the panel opens under the player and the dock, so a press looked like no answer
+  // (Chad, 2026-12-29: "Save video doesn't seem to work").
+  useEffect(() => {
+    if (!shown) return;
+    panel.current?.focus({ preventScroll: true });
+    panel.current?.scrollIntoView({ block: 'nearest' });
+  }, [shown]);
+  const dataUse = useDataUse(url, seconds, clip.durationSec, shown);
   const step = useStepFocus(busy ? 'busy' : made ? 'made' : 'ready');
   /** Both are drawn into the picture, where no later check can read them. */
   const secret = textHoldsSecret(`${title} ${show}`);
@@ -148,25 +195,37 @@ export function SaveVideo({ clip, url, shown }: { clip: StoredClip; url: string;
   const pct = Math.round((part ?? 0) * 100);
 
   return (
-    <section id="clip-save-video" className="card p-4 flex flex-col gap-4" aria-label="Save video" data-save-video>
+    <section
+      ref={panel}
+      id={panelId}
+      tabIndex={-1}
+      // The header over it, and the player bar on the dock under it.
+      style={inWindow ? undefined : { scrollMarginTop: '5rem', scrollMarginBottom: 'calc(var(--dock-b) + 6rem)' }}
+      className="card p-4 flex flex-col gap-4"
+      aria-label="Save video"
+      data-save-video
+    >
       <p className="text-sm text-muted">
-        Your device makes the video by itself. Nothing is uploaded unless you post it. Keep this page open while it works.
+        Your device makes the video. {inWindow ? 'Nothing is uploaded.' : 'Nothing is uploaded unless you post it.'} Keep this page open.
         {whole > MAKE_MAX_SEC && ` A video can be ${MAKE_MAX_SEC / 60} minutes long, so it has the first ${MAKE_MAX_SEC / 60} minutes of this ${clipTimeLabel(whole)} clip.`}
       </p>
 
       {looks.length > 1 && (
         <fieldset disabled={busy || posting} className="disabled:opacity-60">
-          <div role="radiogroup" aria-label="Look" className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div role="radiogroup" aria-label="Look" className="grid grid-cols-2 gap-2">
             {looks.map((l) => (
-              <label key={l.id} className={`card p-3 cursor-pointer flex gap-3 items-start ${look === l.id ? 'border-bolt' : ''}`}>
-                <input type="radio" name="look" value={l.id} checked={look === l.id} onChange={() => setLook(l.id)} className="mt-1" />
+              <label key={l.id} className={`card p-2 sm:p-3 min-h-11 cursor-pointer flex gap-2 sm:gap-3 items-center sm:items-start ${look === l.id ? 'border-bolt' : ''}`}>
+                <input type="radio" name="look" value={l.id} checked={look === l.id} onChange={() => setLook(l.id)} className="shrink-0 sm:mt-1" />
                 <span className="min-w-0">
-                  <span className="block font-bold">{l.name}</span>
-                  <span className="block text-xs text-muted">{l.note}</span>
+                  <span className="block text-sm sm:text-base font-bold">{l.name}</span>
+                  <span className="hidden sm:block text-xs text-muted">{l.note}</span>
                 </span>
               </label>
             ))}
           </div>
+          {/* A phone has the note of the chosen look only, so MAKE VIDEO is on the screen too. Two lines
+              high for each of them, so that the button stays where it is. */}
+          <p className="sm:hidden mt-2 min-h-8 text-xs text-muted" data-look-note>{looks.find((l) => l.id === look)!.note}</p>
         </fieldset>
       )}
       {secret && <p className="text-sm text-stop" role="alert">{PROBLEMS.secret}</p>}
@@ -182,9 +241,14 @@ export function SaveVideo({ clip, url, shown }: { clip: StoredClip; url: string;
           </div>
         </div>
       ) : (
-        <button ref={(el) => { if (!made) step.current = el; }} type="button" className="btn-bolt min-h-11 self-start disabled:opacity-40" disabled={secret || posting} onClick={() => void make()} data-save-make>
-          {made ? 'MAKE IT AGAIN' : 'MAKE VIDEO'}
-        </button>
+        <div className="flex items-center gap-3">
+          <button ref={(el) => { if (!made) step.current = el; }} type="button" className="btn-bolt min-h-11 shrink-0 disabled:opacity-40" disabled={secret || posting} onClick={() => void make()} data-save-make>
+            {made ? 'MAKE IT AGAIN' : 'MAKE VIDEO'}
+          </button>
+          {/* Beside the button: it comes a moment later, and must not move it. The cover look of a video
+              reads the sound only, and how much of the file that is, nobody knows before. */}
+          {dataUse && !(video && look === 'sound') && <p className="text-xs text-muted" data-save-data>Uses about {fmtBytes(dataUse)} of data.</p>}
+        </div>
       )}
       {/* Always in the page, or a screen reader can miss its first words. The margin closes the gap. */}
       <p role="status" className="text-sm empty:-mt-4" data-save-message>{message}</p>
@@ -208,7 +272,7 @@ export function SaveVideo({ clip, url, shown }: { clip: StoredClip; url: string;
             )}
             <a className="btn-ghost min-h-11" href={made.src} download={made.file.name}>DOWNLOAD</a>
           </div>
-          <PostVideo key={made.src} made={made} seconds={seconds} title={title} from={clipNoteFrom(showTitle, episodeTitle)} guids={clip} onBusy={setPosting} />
+          {!inWindow && <PostVideo key={made.src} made={made} seconds={seconds} title={title} from={clipNoteFrom(showTitle, episodeTitle)} guids={clip} onBusy={setPosting} />}
           <p className="text-xs text-muted" data-save-report>
             {made.look}, {clipTimeLabel(seconds)}, {made.width}×{made.height}, {fmtBytes(made.blob.size)}. Made in {made.tookSec.toFixed(1)} s,
             with {fmtBytes(made.readBytes) ?? '0 B'} from the podcast host.

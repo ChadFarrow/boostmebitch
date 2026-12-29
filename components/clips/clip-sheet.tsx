@@ -26,6 +26,7 @@ import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { useNostrSend } from '@/lib/use-nostr-send';
 import type { StoredClip } from '@/lib/community/clip-rules';
 import { CLIP_POST_HINT, ClipNostrLine } from './clip-nostr-line';
+import { SaveVideo, SaveVideoButton } from './save-video';
 import { useClipNostr } from './use-clip-nostr';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
@@ -166,8 +167,19 @@ export function ClipSheet({
     return () => clearTimeout(t);
   }, [flash]);
 
+  /** The "Clip saved" window makes a video, which ends with the window. */
+  const [making, setMaking] = useState(false);
+  const mayLeave = async () => !making || confirm({
+    title: 'Stop the video?',
+    body: 'The clip is saved. Its video is not ready yet, so you must make it again later.',
+    confirmLabel: 'Stop the video',
+    cancelLabel: 'Keep it going',
+    danger: true,
+  });
+
   const close = async () => {
     if (saving) return;
+    if (!(await mayLeave())) return;
     if (dirty && !(await confirm({
       title: 'Discard this clip?',
       body: 'The start, the end and the title you set are not saved.',
@@ -295,7 +307,8 @@ export function ClipSheet({
     <ModalShell
       onClose={() => { if (linesView) closeLines(); else void close(); }}
       label="Make a clip"
-      dismissable={!saving}
+      // A tap beside the window, Back and Escape do nothing while a video is made: Close asks.
+      dismissable={!saving && !making}
       clearsPlayer={false}
       className={`w-full max-w-lg h-full sm:h-[min(52rem,100%)] max-h-full flex flex-col overflow-hidden${lg('lg:max-w-5xl lg:h-[min(42rem,100%)]')}`}
     >
@@ -310,7 +323,7 @@ export function ClipSheet({
           )}
           <h2 className="font-display text-lg">{saved ? 'Clip saved' : linesView ? 'Transcript' : 'Make a clip'}</h2>
           {saved ? (
-            <button type="button" className="btn-inline min-h-11 px-3 text-bolt" onClick={onClose} data-clip-done>Done</button>
+            <button type="button" className="btn-inline min-h-11 px-3 text-bolt" onClick={() => { void close(); }} data-clip-done>Done</button>
           ) : (
             <button type="button" className="btn-inline min-h-11 px-3 text-bolt font-bold" onPointerDown={() => { pressedOnBad.current = !!typed && !typedGood; }}
               onClick={() => { void save(); }} disabled={saving} aria-busy={saving} data-clip-save>
@@ -320,7 +333,7 @@ export function ClipSheet({
         </header>
 
         {saved ? (
-          <SavedView url={saved.url} onLeave={onClose}>
+          <SavedView url={saved.url} clip={saved.clip} episodeUrl={episode.enclosureUrl} mayLeave={mayLeave} onMaking={setMaking} onLeave={onClose}>
             {saved.lostVideo && (
               <p className="text-sm" role="status" data-clip-lost-video>
                 Saved as a sound clip: {saved.lostVideo === 'address' ? 'the address of the video was not found' : 'the video stopped'}. To try again, delete this clip and make it again.
@@ -872,7 +885,11 @@ function TranscriptPick({
 
 const MY_CLIPS = '/podcasts/clips';
 
-function SavedView({ url, onLeave, children }: { url: string; onLeave: () => void; children?: React.ReactNode }) {
+function SavedView({ url, clip, episodeUrl, mayLeave, onMaking, onLeave, children }: {
+  url: string; clip: StoredClip; episodeUrl: string; mayLeave: () => Promise<boolean>; onMaking: (busy: boolean) => void; onLeave: () => void; children?: React.ReactNode;
+}) {
+  /** As on the clip page: once opened, the panel stays, so a made video is not lost. */
+  const [video, setVideo] = useState<'never' | 'open' | 'shut'>('never');
   const [copied, setCopied] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
@@ -890,19 +907,20 @@ function SavedView({ url, onLeave, children }: { url: string; onLeave: () => voi
       leave();
     }
   }); // every render: `leave` reads the current `onLeave`
-  const toMyClips = (e: React.MouseEvent<HTMLAnchorElement>) => {
+  const toMyClips = async (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
+    if (!(await mayLeave())) return;
     if (pathname === MY_CLIPS) { leave(); return; }
     leaveOnArrival.current = true;
     router.push(MY_CLIPS);
   };
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
   return (
-    <div className="p-5 flex flex-col gap-4" data-clip-saved>
+    <div className="p-5 flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col gap-4 [&>*]:shrink-0" data-clip-saved>
       <p className="text-sm">Anyone with this link can listen to the clip.</p>
       <p className="font-mono text-sm break-all select-all card p-3" data-clip-url>{url}</p>
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
           className="btn-bolt min-h-11"
@@ -916,7 +934,14 @@ function SavedView({ url, onLeave, children }: { url: string; onLeave: () => voi
             SHARE
           </button>
         )}
+        <SaveVideoButton open={video === 'open'} panelId="clip-saved-video" onClick={() => setVideo(video === 'open' ? 'shut' : 'open')} />
       </div>
+      {video !== 'never' && (
+        <div hidden={video !== 'open'}>
+          <SaveVideo inWindow clip={clip} panelId="clip-saved-video" shown={video === 'open'} onBusy={onMaking}
+            url={clip.snapshot.video?.file === 'alternate' ? clip.snapshot.video.url : episodeUrl} />
+        </div>
+      )}
       {children}
       {/* Leaves the player for the page: the sheet and the full player close on arrival
           (toMyClips), or they would cover it. */}

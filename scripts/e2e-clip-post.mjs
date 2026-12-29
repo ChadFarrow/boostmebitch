@@ -41,7 +41,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { SAVE_SHOW, itemOf } from './fixed-feeds.mjs';
 import { createRelay } from './local-relay.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
@@ -447,6 +447,34 @@ t.ok('...the button asks for a sign-in', await until(`/^SIGN IN TO POST/.test(${
 await wait(1500);
 t.equal('...and the note that is signed after it goes nowhere', [notes().length - before, since(mark, /relay|signed 1$/)], [0, ['signed 1']]);
 t.equal('390: no sideways scroll, every control 44 high', await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, [...document.querySelectorAll('[data-save-result] button, [data-save-result] a')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.innerText)]`), [0, []]);
+console.log('--- 9b. a phone with the player on the screen ---');
+// Chad, 2026-12-29: "Save video doesn't seem to work": the panel opened under the player and the dock.
+for (const [w, h] of [[390, 664], [375, 553]]) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: true });
+  await visit(false);
+  await press('[data-clip-save-video]'); // shut again: the press below is the one to look at
+  await press('[data-clip-play]');
+  t.ok(`${w} x ${h}: the player is on the screen`, await until(`!!${q(MINI_BAR)}`, 10000));
+  await js('scrollTo(0, 0), 1');
+  await wait(300);
+  t.equal('...the button says that the panel is shut', await js(`${q('[data-clip-save-video]')}.getAttribute('aria-expanded')`), 'false');
+  await press('[data-clip-save-video]');
+  await until(`!!${q('[data-save-data]')}`, 5000);
+  await wait(500);
+  const at = await js(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(); const p = r('[data-save-video]'), b = r('[data-save-make]');
+    return { top: Math.round(p.top - document.querySelector('header').getBoundingClientRect().bottom), under: Math.round(r(${JSON.stringify(MINI_BAR)}).top - b.bottom), hit: !!document.elementFromPoint(b.x + 9, b.y + 9)?.closest('[data-save-make]') }; })()`);
+  t.ok('...a press brings MAKE VIDEO over the player, and the panel starts under the header', at.under >= 0 && at.hit && (h < 600 || at.top >= 0), JSON.stringify(at));
+  t.ok('...with the focus in the panel, and the button says that it is open', await focusIn('[data-save-video]') && await js(`${q('[data-clip-save-video]')}.getAttribute('aria-expanded')`) === 'true');
+  // 10 of the file's seconds: a part of the file, and not all of it.
+  t.ok('...and it says how much data it uses', /^Uses about [\d.]+ (KB|MB) of data\.$/.test(await text('[data-save-data]')), await text('[data-save-data]'));
+  t.equal('...no sideways scroll, every control 44 high', await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, [...document.querySelectorAll('[data-save-video] label, [data-save-make]')].filter((e) => e.getBoundingClientRect().height < 44).length]`), [0, 0]);
+  if (SHOTS) {
+    mkdirSync(SHOTS, { recursive: true });
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(`${SHOTS}/panel-player-${w}x${h}-phone.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
+  }
+}
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 console.log('--- 10. looks, a sound clip and a long one ---');
 const size = () => js(`(async () => { const v = document.querySelector('[data-save-result] video'); for (let i = 0; i < 50 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 100)); return [v.videoWidth, v.videoHeight, Math.round(v.duration)]; })()`);
 const bytes = async () => Buffer.from(await js(`(async () => { const b = new Uint8Array(await (await fetch(document.querySelector('[data-save-result] video').src)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); })()`), 'base64');
