@@ -534,9 +534,11 @@ try {
       [EXTRA.guid, EXTRA.enclosure, EXTRA.title, 65, 77, 'Stays on its episode', null]);
 
     await leaveIt();
-    await js(`${q('[data-clip-return]')}.focus(), 1`);
+    t.equal('...no line of the transcript looks as if it plays', await js(`document.querySelectorAll('[data-clip-cue].text-bolt').length`), 0);
+    await js(`${q('[data-clip-hush]')}.focus(), 1`);
     await click('[data-clip-hush]');
     t.ok('❚❚ stops the other episode, and the window stays', await until(`!(${PLAYS}) && !!${q('[data-clip-left]')}`, 5000));
+    t.ok('...with the focus in it, though ❚❚ is gone', await until(`!${q('[data-clip-hush]')} && document.activeElement === ${q('[data-clip-return]')}`, 3000), await js('document.activeElement?.outerHTML.slice(0, 120)'));
     await click('[data-clip-return]');
     t.ok('PLAY THIS EPISODE goes back to it, at START', await playsAt('AUDIO', 64.5, 75), JSON.stringify(await plays()));
     t.ok('...with the focus still in the window', await until(`${q('[data-clip-sheet]')}.contains(document.activeElement)`, 3000));

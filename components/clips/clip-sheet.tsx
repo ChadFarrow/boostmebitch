@@ -103,8 +103,9 @@ export function ClipSheet({
   if (picture && !hadPicture) setHadPicture(true);
   const knownDuration = Number.isFinite(duration) && duration > 0 ? duration : null;
 
-  /** The player's row and the line in its place take each other away, with the button that was pressed. */
-  const row = useStepFocus(here ? 'here' : 'away');
+  /** The player's row and the line in its place take each other away, with the button that was
+   *  pressed. So does the ❚❚ beside that line, which is there only while something plays. */
+  const row = useStepFocus(here ? 'here' : isPlaying ? 'away-playing' : 'away');
 
   // Opens AT THE TIME PLAYING. Nothing moves: playback keeps going.
   const [initial] = useState(() => {
@@ -528,6 +529,7 @@ export function ClipSheet({
               <TranscriptPick
                 cues={cues}
                 positionSec={here ? positionSec : start}
+                playing={here}
                 start={start}
                 end={end}
                 picked={picked}
@@ -695,10 +697,12 @@ const SCROLL_SLOP = 8;
  * list stay while the phone goes back and forth.
  */
 function TranscriptPick({
-  cues, positionSec, start, end, picked, view, onOpen, onPick, onSetStart, onSetEnd,
+  cues, positionSec, playing, start, end, picked, view, onOpen, onPick, onSetStart, onSetEnd,
 }: {
   cues: TranscriptCue[];
   positionSec: number;
+  /** False while the player is on another episode: `positionSec` is the clip's START then, and no line plays. */
+  playing: boolean;
   start: number;
   end: number;
   picked: number | null;
@@ -895,7 +899,7 @@ function TranscriptPick({
           {rows.map(({ c, i }) => {
             const e = cueEnd(cues, i);
             const inClip = e > start && c.startTime < end;
-            const now = i === nowIdx;
+            const now = playing && i === nowIdx;
             return (
               <li key={i} className={`border-l-2 ${inClip ? 'border-bolt bg-bolt/10' : 'border-transparent'}`} data-clip-in={inClip ? '' : undefined}>
                 <button
@@ -919,7 +923,7 @@ function TranscriptPick({
           })}
         </ol>
         {/* The way back to the line playing, only after a finger scrolled away from it. */}
-        {wayBack && (
+        {wayBack && playing && (
           <button
             type="button"
             className="btn-ghost bg-ink absolute bottom-2 right-3 min-h-11 !px-3 normal-case"
