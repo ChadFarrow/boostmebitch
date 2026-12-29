@@ -149,7 +149,9 @@ const MENU = `${BAR}?.querySelector('[role="menu"]')`;
 async function signedInPlayerOpen(beforePlay = null) {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear();
+  // Both: `/playlists` on a server with no Podcast Index key leaves "Podcast Index is down" in the
+  // tab's own storage (`bmb:pi:dead`), and the show of the next load would then not open.
+  await js(`(() => { localStorage.clear(); sessionStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
     localStorage.setItem('bmb:signer', 'nip07');
@@ -262,12 +264,6 @@ await signedInPlayerOpen();
 await js(`${TRIGGER}.click()`);
 await until(`!!${MENU}`, 5000);
 await js(`[...${MENU}.querySelectorAll('button')].find((b) => /sign out/i.test(b.textContent)).click()`);
-// On alpha a save of Up Next or of what plays can still be on its way: the app asks first.
-const STILL = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /^sign out anyway$/i.test(b.textContent.trim()))`;
-if (await until(`!!${STILL} || localStorage.getItem('bmb:npub') === null`, 5000) && await js(`!!${STILL}`)) {
-  t.ok('"Still saving" asks first', true);
-  await js(`${STILL}.click()`);
-}
 t.ok('bmb:npub is gone', await until(`localStorage.getItem('bmb:npub') === null`, 10000));
 t.ok('the bar offers SIGN IN instead of the menu', await until(`!${TRIGGER} && /sign in/i.test(${BAR}?.textContent ?? '')`, 10000), await js(`${BAR}?.textContent`));
 
