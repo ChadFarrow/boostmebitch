@@ -177,7 +177,10 @@ async function saveInWindow(name, look) {
   await wait(400);
   await shot(`saved-${name}-made`);
   t.ok('...no sideways scroll', await js(`${q('[data-clip-saved]')}.scrollWidth <= ${q('[data-clip-saved]')}.clientWidth`));
-  // Nobody saved it yet, so it would be lost.
+  // Nobody saved it yet, so it would be lost. Back asked, and "Stay here" got the question again without end.
+  await js('history.back(), 1');
+  await wait(800);
+  t.ok('...Back keeps the window and the video, with no question', await js(`!!${inWindow('[data-save-result] video')} && !(${dialogButton('leave without it')})`));
   await click('[data-clip-done]');
   t.ok('...Done asks while nobody saved the video', await until(`!!(${dialogButton('leave without it')})`, 5000));
   await shot(`saved-${name}-ask`);
@@ -514,7 +517,7 @@ try {
       t.ok('...the player goes on under it', await until(NEXT_PLAYS, 20000), JSON.stringify(await plays()));
     };
     await leaveIt();
-    t.ok('...the window names its own episode, and says that the player left', await until(`(() => { const s = ${q('[data-clip-sheet]')}; return s.innerText.includes(${JSON.stringify(EXTRA.title)}) && !s.innerText.includes(${JSON.stringify(MAIN.title)}) && /The player went on/.test(${q('[data-clip-left]')}?.innerText ?? ''); })()`, 5000), await js(`${q('[data-clip-sheet]')}?.innerText`));
+    t.ok('...the window names its own episode, and says that the player left', await until(`(() => { const s = ${q('[data-clip-sheet]')}; return s.innerText.includes(${JSON.stringify(EXTRA.title)}) && !s.innerText.includes(${JSON.stringify(MAIN.title)}) && /The player went on/.test(${q('[data-clip-left-line]')}?.innerText ?? '') && !!${q('[data-clip-left]')}; })()`, 5000), await js(`${q('[data-clip-sheet]')}?.innerText`));
     t.equal('...it does not take the time or the picture of the other episode', await js(`[...document.querySelectorAll('[data-clip-set]')].map((b) => b.disabled).concat(!!document.querySelector('[data-clip-picture=sheet]'))`), [true, true, false]);
     await size(390, 664);
     await shot('maker-left');
@@ -531,8 +534,12 @@ try {
       [EXTRA.guid, EXTRA.enclosure, EXTRA.title, 65, 77, 'Stays on its episode', null]);
 
     await leaveIt();
+    await js(`${q('[data-clip-return]')}.focus(), 1`);
+    await click('[data-clip-hush]');
+    t.ok('❚❚ stops the other episode, and the window stays', await until(`!(${PLAYS}) && !!${q('[data-clip-left]')}`, 5000));
     await click('[data-clip-return]');
     t.ok('PLAY THIS EPISODE goes back to it, at START', await playsAt('AUDIO', 64.5, 75), JSON.stringify(await plays()));
+    t.ok('...with the focus still in the window', await until(`${q('[data-clip-sheet]')}.contains(document.activeElement)`, 3000));
     t.ok('...with NOW and the player again', await until(`!${q('[data-clip-left]')} && !document.querySelector('[data-clip-set]:disabled')`, 5000));
     t.equal('...and the times as they were', await js(`['start', 'end'].map((b) => document.querySelector('[data-clip-value=' + b + ']').value)`), ['1:05', '1:17']);
 

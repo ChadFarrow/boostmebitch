@@ -28,6 +28,7 @@ import type { StoredClip } from '@/lib/community/clip-rules';
 import { CLIP_POST_HINT, ClipNostrLine } from './clip-nostr-line';
 import { SaveVideo, SaveVideoButton, type VideoHeld } from './save-video';
 import { useClipNostr } from './use-clip-nostr';
+import { useStepFocus } from './use-step-focus';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /** From here on the sheet has its two columns, and the transcript its own one. */
@@ -101,6 +102,9 @@ export function ClipSheet({
   const [hadPicture, setHadPicture] = useState(picture);
   if (picture && !hadPicture) setHadPicture(true);
   const knownDuration = Number.isFinite(duration) && duration > 0 ? duration : null;
+
+  /** The player's row and the line in its place take each other away, with the button that was pressed. */
+  const row = useStepFocus(here ? 'here' : 'away');
 
   // Opens AT THE TIME PLAYING. Nothing moves: playback keeps going.
   const [initial] = useState(() => {
@@ -340,8 +344,9 @@ export function ClipSheet({
     <ModalShell
       onClose={() => { if (linesView) closeLines(); else void close(); }}
       label="Make a clip"
-      // A tap beside the window, Back and Escape do nothing while a video is made: Close asks.
-      dismissable={!saving && video !== 'making'}
+      // A tap beside the window, Back and Escape do nothing while a video would be lost: Close and
+      // Done ask. Asked by Back, "Stay here" got the same question again, without end.
+      dismissable={!saving && !video}
       clearsPlayer={false}
       className={`w-full max-w-lg h-full sm:h-[min(52rem,100%)] max-h-full flex flex-col overflow-hidden${lg('lg:max-w-5xl lg:h-[min(42rem,100%)]')}`}
     >
@@ -537,6 +542,10 @@ export function ClipSheet({
             )}
 
             <footer className={`border-t border-bone/10 px-4 ${linesView ? 'pt-2 pb-2' : 'pt-3 pb-3'}${lg('lg:col-start-1 lg:row-start-2 lg:border-t-0 lg:pt-1')}`}>
+              {/* Always in the page, or a screen reader can miss its words. */}
+              <p role="status" className={here ? 'sr-only' : 'text-sm line-clamp-3 mb-3'} data-clip-left-line>
+                {!here && <>The player went on. This clip stays on <bdi className="font-bold break-words">{episode.title}</bdi>.</>}
+              </p>
               {here ? (<>
               {knownDuration && (
                 <input
@@ -562,16 +571,17 @@ export function ClipSheet({
               <div className={`flex items-center justify-center gap-2 ${linesView ? 'mt-1' : 'mt-2'}`}>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(-10)} aria-label="Back 10 seconds"><SkipBackIcon seconds={10} className="w-5 h-5" /></button>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(-1)} aria-label="Back 1 second">−1</button>
-                <button type="button" className="btn !p-0 w-14 h-14 text-2xl mx-2" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'} data-clip-toggle>
+                <button ref={(el) => { if (el) row.current = el; }} type="button" className="btn !p-0 w-14 h-14 text-2xl mx-2" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'} data-clip-toggle>
                   {isPlaying ? '❚❚' : '▶'}
                 </button>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(1)} aria-label="Forward 1 second">+1</button>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(30)} aria-label="Forward 30 seconds"><SkipForwardIcon seconds={30} className="w-5 h-5" /></button>
               </div>
               </>) : (
-                <div className="flex flex-col gap-3" data-clip-left>
-                  <p className="text-sm line-clamp-3" role="status">The player went on. This clip stays on <bdi className="font-bold break-words">{episode.title}</bdi>.</p>
-                  <button type="button" className="btn min-h-11 self-start" onClick={() => play(episode, podcast, start)} data-clip-return>▶ PLAY THIS EPISODE</button>
+                <div className="flex flex-wrap items-center gap-2" data-clip-left>
+                  <button ref={(el) => { if (el) row.current = el; }} type="button" className="btn min-h-11" onClick={() => play(episode, podcast, start)} data-clip-return>▶ PLAY THIS EPISODE</button>
+                  {isPlaying && <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={togglePlay} aria-label="Pause what plays now" data-clip-hush>❚❚</button>}
+                  {linesView && <span className="text-xs font-mono" data-clip-length>Length {clipTimeLabel(length)}</span>}
                 </div>
               )}
             </footer>
