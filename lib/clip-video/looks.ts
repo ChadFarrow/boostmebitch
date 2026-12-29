@@ -3,8 +3,8 @@
 //
 // Sizes are in the pixels of the DRAWING, 1080 wide; the file has `FILE_SCALE` of them. In a 9:16
 // look the words stay out of the top 200 px and the bottom 400 px of 1920, where TikTok, Reels and
-// Shorts put their own controls. In a square one they stay out of the two bottom corners: a Nostr
-// app puts the length there (Nostur covered the site's name, 2026-12-29).
+// Shorts put their own controls. In a square one the site's name stays out of the bottom LEFT corner:
+// Nostur puts the length there, and covered it (2026-12-29).
 
 /** The most a video may be (Chad, 2026-12-29: "minute or 2 minute clips"): the whole file is in
  *  the memory of the device until it is saved. A longer clip gives its first two minutes to save, and
@@ -253,7 +253,7 @@ function drawCoverLook(ctx: Ctx, f: LookFrame, w: number, h: number, top: number
   drawSite(ctx, words, words.site, down + 1018, w, 32, BOLT);
 }
 
-/** In the middle of the last line: an app's length or sound button stands in a corner. */
+/** On a cover: in the middle of the last line. */
 function drawSite(ctx: Ctx, words: LookWords, text: string, y: number, w: number, size: number, color: string) {
   const font = words.displayFont;
   drawLines(ctx, fitText(ctx, words, text, { width: w - 400, font, weight: 600, sizes: [size, size], max: 1 }), { x: w / 2, y, font, weight: 600, color, align: 'center' });
@@ -287,21 +287,19 @@ function drawInfo(ctx: Ctx, f: LookFrame, c: BandColors, w: number, top: number,
 }
 
 /**
- * Under the picture: what is said now, two lines at a time, and the site. A line of a transcript can
+ * Under the picture: what is said now, two lines at a time, and the site's name, small in the bottom
+ * right corner, also where nothing is said (Chad, 2026-12-29: "I just want a small water mark to people
+ * know it was from BMB"). `inset` is its room at the right side. A line of a transcript can
  * be longer than two lines here: its parts come one after the other, each for its share of the time.
  * A transcript has the time of a line and not of its words, so which word is said is its share too.
- * Where nothing is said the band has one line (Chad, 2026-12-29: "we should just have that").
  */
-function drawSpoken(ctx: Ctx, f: LookFrame, c: BandColors, w: number, top: number, bottom: number) {
+function drawSpoken(ctx: Ctx, f: LookFrame, c: BandColors, w: number, top: number, bottom: number, inset: number) {
   const { words, spoken } = f;
   const font = words.displayFont;
   const size = bottom - top > 280 ? 74 : 62;
+  drawLines(ctx, { size: 38, lines: [words.site] }, { x: w - inset, y: bottom - 66, font, weight: 700, color: css(c.title), align: 'right' });
   const now = spoken?.find((l) => f.t >= l.from && f.t < l.to);
-  if (!now) {
-    const line = fitText(ctx, words, `Listen at ${words.site}`, { width: w - 72, font, weight: 800, sizes: [68, 40], max: 1 });
-    drawLines(ctx, line, { x: w / 2, y: (top + bottom - line.size) / 2, font, weight: 800, color: css(c.words), align: 'center' });
-    return;
-  }
+  if (!now) return;
   const lastLine = bottom - 56;
   const y = top + Math.max(12, (lastLine - top - 2 * size * LINE) / 2);
   const { lines } = fitText(ctx, words, now.text, { width: w - 72, font, weight: 800, sizes: [size, size], max: 999 });
@@ -322,7 +320,6 @@ function drawSpoken(ctx: Ctx, f: LookFrame, c: BandColors, w: number, top: numbe
     if (end) ctx.fillText(line.slice(0, end), 36, y + i * size * LINE);
     said -= line.length;
   }
-  drawSite(ctx, words, words.site, lastLine, w, 34, css(c.title));
 }
 
 /**
@@ -334,7 +331,7 @@ function drawSpoken(ctx: Ctx, f: LookFrame, c: BandColors, w: number, top: numbe
  * The picture is at most `tallest` high, so the bands always have room for the words: a picture that
  * is not 16:9 has the band's colour at its sides too. `from` and `to` are where words may stand.
  */
-function drawPictureLook(ctx: Ctx, f: LookFrame, c: BandColors, w: number, h: number, from: number, to: number, tallest: number) {
+function drawPictureLook(ctx: Ctx, f: LookFrame, c: BandColors, w: number, h: number, from: number, to: number, tallest: number, inset: number) {
   const { picture: p } = f;
   ctx.fillStyle = css(c.band);
   ctx.fillRect(0, 0, w, h);
@@ -347,7 +344,7 @@ function drawPictureLook(ctx: Ctx, f: LookFrame, c: BandColors, w: number, h: nu
   ctx.fillStyle = css(c.title);
   ctx.fillRect(0, line, w * Math.min(1, Math.max(0, f.length > 0 ? f.t / f.length : 0)), 14);
   drawInfo(ctx, f, c, w, from, top);
-  drawSpoken(ctx, f, c, w, line + 14, to);
+  drawSpoken(ctx, f, c, w, line + 14, to, inset);
 }
 
 export function drawLook(ctx: Ctx, tiny: Canvas, look: Look, f: LookFrame) {
@@ -357,8 +354,9 @@ export function drawLook(ctx: Ctx, tiny: Canvas, look: Look, f: LookFrame) {
   }
   const { w, h } = look.size;
   if (look.id === 'square' || look.id === 'vertical') {
-    if (look.id === 'square') drawPictureLook(ctx, f, f.colors!, w, h, 0, h, 608);
-    else drawPictureLook(ctx, f, f.colors!, w, h, 200, h - 400, 840);
+    if (look.id === 'square') drawPictureLook(ctx, f, f.colors!, w, h, 0, h, 608, 36);
+    // The buttons of TikTok, Reels and Shorts stand along the right side.
+    else drawPictureLook(ctx, f, f.colors!, w, h, 200, h - 400, 840, 130);
     return;
   }
   drawBackdrop(ctx, tiny, f.picture, w, h, 0.62);
