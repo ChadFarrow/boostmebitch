@@ -109,25 +109,27 @@ const ID = 'e2eread001';
 const SILENT = 'e2eread002';
 const NONE = 'e2eread003';
 const SLOW = 'e2eread004';
-const IDS = [ID, SILENT, NONE, SLOW];
+/** Its copy of 1024 says nothing, and the one of 640 comes (the page's `fetch`, below). */
+const LARGE = 'e2eread005';
+const IDS = [ID, SILENT, NONE, SLOW, LARGE];
 const it = itemOf(SAVE_SHOW, 'On Camera');
 const db = new pg.Client({ connectionString: DB_URL });
 await db.connect();
 await db.query('delete from community_clips where id = any($1)', [IDS]);
 const art = (name) => `http://127.0.0.1:${file.address().port}/${name}.png`;
-for (const [id, episodeArt, showArt] of [[ID, undefined, art('cover')], [SILENT, art('silent'), art('cover')], [NONE, art('silent'), art('silent')], [SLOW, art('slow'), art('other')]]) await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,3600,$6,$7,'Far into it',$8)`,
+for (const [id, episodeArt, showArt] of [[ID, undefined, art('cover')], [SILENT, art('silent'), art('cover')], [NONE, art('silent'), art('silent')], [SLOW, art('slow'), art('other')], [LARGE, undefined, art('large')]]) await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,3600,$6,$7,'Far into it',$8)`,
   [id, randomBytes(32).toString('hex'), SAVE_SHOW.guid, it.guid, it.enclosure, START, START + LENGTH, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt, ...(episodeArt && { episodeArt }), video: { file: 'main', url: it.enclosure, type: 'video/mp4' } }]);
 
 const { browser, page } = await launchWebKit();
 const thrown = [];
 // Two that are not the app's: a page that is left ends its own reads ahead, and the fence sends every relay socket to the closed port 9.
 page.on('pageerror', (e) => { if (!/_rsc=.* due to access control checks|WebSocket port 9 blocked/.test(String(e))) thrown.push(String(e).slice(0, 200)); });
-await page.addInitScript(({ from, to }) => {
+await page.addInitScript(({ from, to, cover }) => {
   localStorage.setItem('bmb:whats_new', 'x');
   if (typeof AudioDecoder === 'undefined') window.AudioDecoder = class { static isConfigSupported(config) { return Promise.resolve({ supported: false, config }); } };
   const f = window.fetch;
-  window.fetch = (u, init) => f.call(window, String(u?.url ?? u).split('?')[0].replace(/^https:/, 'http:') === from ? to : u, init);
-}, { from: it.enclosure.replace(/^https:/, 'http:'), to: DOOR });
+  window.fetch = (u, init) => /api\/art.*large\.png/.test(u) ? (/w=1024/.test(u) ? new Promise(() => {}) : f.call(window, /w=640/.test(u) ? cover : u, init)) : f.call(window, String(u?.url ?? u).split('?')[0].replace(/^https:/, 'http:') === from ? to : u, init);
+}, { from: it.enclosure.replace(/^https:/, 'http:'), to: DOOR, cover: art('cover') });
 
 /** Not Playwright's own `waitForFunction`: it needs `eval`, which the app's rules for scripts refuse. */
 const until = async (fn, ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end;) { if (await page.evaluate(fn).catch(() => false)) return true; await wait(100); } return false; };
@@ -211,6 +213,7 @@ try {
   console.log('\n6. The sound alone');
   out = await make({}, 'sound');
   t.ok('the video is made', out.made, out.message);
+  if (out.made) t.equal('...as large as the drawing, with the cover up to its edges', [await seconds(), await coverIsIn()], [[LENGTH, 1080], true]);
   t.ok('...and little is sent', out.sent < ENOUGH, mb(out.sent));
 
   console.log('\n7. The cover');
@@ -222,6 +225,9 @@ try {
   await shot('webkit-cover');
   out = await make({}, 'square', SLOW);
   t.ok('...and slow but good: it is taken, not the one after it', out.made && await coverIsIn(), out.report);
+  out = await make({}, 'sound', LARGE);
+  t.ok('a sound look, and its large copy says nothing: the copy of 640 is in it', out.made && await coverIsIn() && !/No cover/.test(out.report), out.report);
+  await shot('webkit-large-cover');
   out = await make({}, 'square', NONE);
   t.ok('no address gives it: the video is made', out.made && !(await coverIsIn()), out.message);
   t.ok('...and the panel says what each did', /No cover: 1 HTTP 502, 2 no answer\.$/.test(out.report), out.report);

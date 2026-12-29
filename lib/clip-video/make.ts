@@ -19,7 +19,7 @@ import { httpUrl } from '@/lib/util';
 import { insideEdges, paletteOf, type Palette } from './colors';
 import { readMp3Window, type ReadRange } from './mp3';
 import { partReader } from './part-reader';
-import { COVER_BITS, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawLook, readLimit, type LookId, type LookWords, type MakeStep, type Picture, type SpokenLine } from './looks';
+import { COVER_BITRATE, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawBars, drawLook, drawStill, readLimit, type LookId, type LookWords, type MakeStep, type Picture, type SpokenLine } from './looks';
 
 /** Files that hold their own sound and picture. Never the library's `ALL_FORMATS`: the address comes
  *  from a feed, and a stream list (HLS) can name other addresses for the visitor's browser to read. */
@@ -30,6 +30,17 @@ const PICTURE_MAX = 8192 * 4320;
 /** Values of sound in a second, all channels: 5.1 at 48 kHz. Two minutes of it are 138 MB unpacked,
  *  however small the file is. Counted too, because a broken file can give one second many times. */
 const SOUND_MAX = 6 * 48_000;
+/**
+ * What a sound look asks of the encoder. WebKit (each browser of an iPhone, and Safari) compares the bytes
+ * with the clock on the WALL and lowers the rate to as little as half, because a file is made many times
+ * faster than it plays (`bitrate_adjuster.cc` in its libwebrtc, read 2026-12-29). That starved Chad's cover from
+ * the 30th picture on. So it is asked for more. Measured: 0.5 Mbit/s when the file is made
+ * 7 times faster than it plays, 0.65 at 3 times, 0.75 at 2 times.
+ */
+const coverRate = () => COVER_BITRATE * (/^Apple/.test(navigator.vendor) ? 1.6 : 1);
+/** Seconds between two key pictures of a sound look. A jump in the video decodes from the last one on: with
+ *  one key at the start that was 6 s on a Mac. Each new one costs what 1 or 2 seconds of the rest do. */
+const COVER_KEY_SEC = 10;
 const pictureQuality = (w: number, h: number, bits: number) => new Quality({ bitrate: Math.round(w * h * bits) });
 
 /** Tries of one read: before the host gave a byte, and once it did. A phone loses its line for a
@@ -236,8 +247,8 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
 
     if (look.soundOnly) {
       if (!cover) throw new Error('This look needs a cover.');
-      width = look.size!.w * FILE_SCALE;
-      height = look.size!.h * FILE_SCALE;
+      width = look.size!.w;
+      height = look.size!.h;
       if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
       const buffers: AudioBuffer[] = [];
       let values = 0;
@@ -250,8 +261,9 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       const peaks = peaksOf(buffers);
       const canvas = newCanvas(width, height);
       const ctx = canvas.getContext('2d', { alpha: false })!;
-      ctx.scale(FILE_SCALE, FILE_SCALE);
-      const frames = new CanvasSource(canvas, { codec: 'avc', quality: pictureQuality(width, height, COVER_BITS), keyFrameInterval: 5 });
+      const still = newCanvas(width, height);
+      drawStill(still.getContext('2d', { alpha: false })!, tiny, look, { picture: cover, words, t: 0, length });
+      const frames = new CanvasSource(canvas, { codec: 'avc', quality: new Quality({ bitrate: coverRate() }), keyFrameInterval: COVER_KEY_SEC });
       const audio = new AudioBufferSource({ codec: 'aac', bitrate: SOUND_BITRATE });
       output.addVideoTrack(frames, { frameRate: FPS });
       output.addAudioTrack(audio);
@@ -268,7 +280,8 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
           await audio.add(buffers[next]);
           next += 1;
         }
-        drawLook(ctx, tiny, look, { picture: cover, words, t, length, peaks });
+        ctx.drawImage(still, 0, 0);
+        drawBars(ctx, look, peaks, t);
         await frames.add(t, 1 / FPS);
         tell({ part: i / total });
       }

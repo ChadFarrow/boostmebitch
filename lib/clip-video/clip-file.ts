@@ -2,7 +2,7 @@
 // note (Chad, 2026-12-29: the clip "embedded", and the link). Browser-only. The video library is
 // behind an `import()`, so a page that only offers it stays small.
 
-import { artCandidates, initialOf } from '@/lib/util';
+import { clipCoverUrls, initialOf } from '@/lib/util';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
 import { clipSpoken, clipTitleShows, untimed, type StoredClip } from '@/lib/community/clip-rules';
 import type { NostrIdentity } from '@/lib/nostr/auth';
@@ -40,18 +40,18 @@ async function canvasFont(name: string): Promise<string> {
 async function letterTile(clip: StoredClip): Promise<Picture> {
   const name = clip.snapshot.showTitle || clip.snapshot.episodeTitle || '';
   const plain = document.createElement('canvas');
-  plain.width = plain.height = 640;
+  plain.width = plain.height = 1080;
   const ctx = plain.getContext('2d')!;
   let hash = 0;
   for (const c of name) hash = (hash * 31 + c.charCodeAt(0)) | 0;
   ctx.fillStyle = `hsl(${Math.abs(hash) % 360}, 40%, 22%)`;
-  ctx.fillRect(0, 0, 640, 640);
+  ctx.fillRect(0, 0, 1080, 1080);
   ctx.fillStyle = 'rgba(245, 241, 232, 0.9)';
-  ctx.font = `700 260px ${await canvasFont('--font-display')}`;
+  ctx.font = `700 440px ${await canvasFont('--font-display')}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(initialOf(name) || '♪', 320, 200);
-  return { image: plain, w: 640, h: 640 };
+  ctx.fillText(initialOf(name) || '♪', 540, 338);
+  return { image: plain, w: 1080, h: 1080 };
 }
 
 /** The names that are drawn into the picture. The clip's maker can be anybody. */
@@ -88,12 +88,9 @@ export async function makeClipFile(clip: StoredClip, url: string, look: LookId, 
   if (signal.aborted) throw stopped();
   if (last && !again && isMade(clip, look, spoken)) return last.file;
   const { size, soundOnly } = LOOKS.find((l) => l.id === look)!;
-  // The small copies first: the page shows one already.
-  const { snapshot } = clip;
-  const art = artCandidates(snapshot.episodeArt, snapshot.showArt, 640, { smallFirst: true });
   const [{ makeClipVideo }, displayFont, { picture, why }, { lines, missing }] = await orStop(Promise.all([
     import('./make'), canvasFont('--font-display'),
-    size ? loadCover(art, signal) : { picture: null, why: '' },
+    size ? loadCover(clipCoverUrls(clip.snapshot, !!soundOnly), signal) : { picture: null, why: '' },
     size && !soundOnly && spoken ? spokenOf(clip) : { lines: [] } as Spoken,
   ]), signal);
   const cover = picture ?? (soundOnly ? await letterTile(clip) : null);
