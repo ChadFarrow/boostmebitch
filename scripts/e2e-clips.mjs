@@ -267,10 +267,27 @@ for (const [v, why] of [['5:75', /^“5:75” is not a time\. START stays 5:45\.
   t.ok('...marked, spoken, and the field is ready for a new try', await js(`(() => { const i = ${q('[data-clip-value=start]')}, e = ${q('[data-clip-time-error]')}; return i.getAttribute('aria-invalid') === 'true' && i.getAttribute('aria-describedby').includes(e.id) && e.getAttribute('role') === 'alert' && document.activeElement === i && i.selectionStart === 0 && i.selectionEnd === i.value.length; })()`));
 }
 await shot('clip-sheet-time-error');
+if (SHOTS) {
+  await js(`document.documentElement.dataset.theme = 'light'`);
+  await shot('clip-sheet-time-error-light');
+  await js(`delete document.documentElement.dataset.theme`);
+}
 t.ok('the window is no higher with the reason in it', (await sheetHeights()).form <= calm.form, JSON.stringify([await sheetHeights(), calm]));
 await tap(q('[data-clip-set=start]'));
 await wait(200);
 t.ok('NOW clears the reason', await js(`!document.querySelector('[data-clip-time-error]')`) && await timeIn('start') === await text('[data-clip-now]'), await timeIn('start'));
+// NOW on one box is about that box only: what is typed in the other counts, or says why not.
+await typeTime('end', '6:40');
+await js(`${q('[data-clip-set=start]')}.click()`); // no blur first, as on an iPhone
+await wait(200);
+t.equal('NOW on START keeps the time that is typed in END', [await timeIn('end'), await timeIn('start')], ['6:40', await text('[data-clip-now]')]);
+await js(`document.activeElement.blur()`); // the click above left the focus in END
+await typeTime('end', '5:75');
+await tap(q('[data-clip-set=start]'));
+await wait(200);
+t.ok('...and a time in END that cannot be read still says why', /^“5:75” is not a time\. END stays 6:40\.$/.test(await timeError()), await timeError());
+await typeTime('end', '6:15');
+await key('Enter');
 await typeTime('start', '5:45');
 // SAVE over a time that cannot be read: the press takes the focus first, and the old time stands again.
 const typeTitle = (v) => js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);

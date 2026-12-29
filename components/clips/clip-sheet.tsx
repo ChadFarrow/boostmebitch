@@ -194,12 +194,17 @@ export function ClipSheet({
   const myName = (identity?.profile?.display_name?.trim() || identity?.profile?.name?.trim() || '').slice(0, 80);
 
   const now = () => Math.floor(useApp.getState().positionSec);
-  const dropTyped = () => { setTyped(null); setTimeError(null); };
+  const put = (box: Box, t: number) => {
+    const cap = box === 'end' && knownDuration ? Math.floor(knownDuration) + 1 : Infinity;
+    setTyped(null);
+    (box === 'start' ? setStart : setEnd)(Math.min(Math.max(0, t), cap));
+    setFlash(box);
+  };
   /** The typed time is set, or the old one stays and a line says why. False: it stayed. */
   const keepTyped = (): boolean => {
     if (!typed) return true;
     const { box, text } = typed;
-    if (typedGood) { (box === 'start' ? setStartAt : setEndAt)(typedSec); return true; }
+    if (typedGood) { put(box, typedSec); return true; }
     setTyped(null);
     const stays = `${box.toUpperCase()} stays ${clipTimeLabel(box === 'start' ? startSet : endSet)}`;
     setTimeError({
@@ -213,12 +218,12 @@ export function ClipSheet({
   /** SAVE was pressed over a time that cannot be read. The press takes the focus from the field
    *  first, so at the click the old time stands again, and it would be saved unseen. */
   const pressedOnBad = useRef(false);
-  const setStartAt = (t: number) => { dropTyped(); setStart(Math.max(0, t)); setFlash('start'); };
-  const setEndAt = (t: number) => {
-    dropTyped();
-    const cap = knownDuration ? Math.floor(knownDuration) + 1 : Infinity;
-    setEnd(Math.min(Math.max(0, t), cap));
-    setFlash('end');
+  /** NOW, or a line of the transcript. What is typed in the OTHER box counts first, as when its
+   *  field is left, and a reason about that box stays: only its own box is new. */
+  const setAt = (box: Box, t: number) => {
+    if (typed && typed.box !== box) keepTyped();
+    setTimeError((e) => (e?.box === box ? null : e));
+    put(box, t);
   };
 
   const preview = (from: number, to: number) => {
@@ -445,12 +450,12 @@ export function ClipSheet({
                     text={typed?.box === box ? typed.text : clipTimeLabel(box === 'start' ? start : end)}
                     flash={flash === box}
                     bad={timeError?.box === box}
-                    onType={(text) => { setTimeError(null); setTyped({ box, text }); }}
+                    onType={(text) => { pressedOnBad.current = false; setTimeError(null); setTyped({ box, text }); }}
                     onFocus={() => setTyping(true)}
                     onLeave={() => { setTyping(false); keepTyped(); }}
                     onEnter={keepTyped}
                     onUndo={typed ? () => setTyped(null) : undefined}
-                    onNow={() => (box === 'start' ? setStartAt : setEndAt)(now())}
+                    onNow={() => setAt(box, now())}
                     onPreview={() => preview(box === 'start' ? start : Math.max(start, end - 3), end)}
                     previewLabel={box === 'start' ? 'Play the clip' : 'Play the last 3 seconds'}
                   />
@@ -489,8 +494,8 @@ export function ClipSheet({
                 view={isLg ? 'column' : linesView ? 'open' : 'peek'}
                 onOpen={(i) => { setLinesOpen(true); setPicked(i); }}
                 onPick={setPicked}
-                onSetStart={(i) => { setStartAt(Math.floor(cues[i].startTime)); setPicked(null); }}
-                onSetEnd={(i) => { setEndAt(Math.ceil(cueEnd(cues, i))); setPicked(null); }}
+                onSetStart={(i) => { setAt('start', Math.floor(cues[i].startTime)); setPicked(null); }}
+                onSetEnd={(i) => { setAt('end', Math.ceil(cueEnd(cues, i))); setPicked(null); }}
               />
             ) : (
               <div className="flex-1 min-h-0" />
