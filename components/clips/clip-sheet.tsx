@@ -17,13 +17,15 @@ import {
   cueEnd, type ClipDraft, type ClipProblem,
 } from '@/lib/community/clip-rules';
 import { clipTargetFor } from '@/lib/clips';
+import { clipVideoOf } from '@/lib/util';
+import { ClipPicture } from './clip-picture';
 import { announceClipsChanged } from './episode-clips';
 import type { TranscriptCue } from '@/lib/transcript';
 import type { Episode, Podcast } from '@/lib/types';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { useNostrSend } from '@/lib/use-nostr-send';
 import type { StoredClip } from '@/lib/community/clip-rules';
-import { ClipNostrLine } from './clip-nostr-line';
+import { CLIP_POST_HINT, ClipNostrLine } from './clip-nostr-line';
 import { useClipNostr } from './use-clip-nostr';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
@@ -55,6 +57,7 @@ export function ClipSheet({
   episode,
   podcast,
   duration,
+  picture,
   cues,
   onSeek,
   onSkip,
@@ -63,6 +66,8 @@ export function ClipSheet({
   episode: Episode;
   podcast: Podcast;
   duration: number;
+  /** The picture is on: the sheet shows it, and SAVE makes a VIDEO clip of the file it is from. */
+  picture: boolean;
   cues: TranscriptCue[] | null;
   onSeek: (t: number) => void;
   onSkip: (deltaSec: number) => void;
@@ -75,6 +80,11 @@ export function ClipSheet({
   const identity = useApp((s) => s.identity);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
   const target = useMemo(() => clipTargetFor(episode, podcast), [episode, podcast]);
+  /** None for a picture that is a stream (HLS): it has no file with fixed times. */
+  const videoFile = picture ? clipVideoOf(episode) : undefined;
+  // It went to the sound while the sheet is open (too slow, dead): the clip is a sound clip then.
+  const [hadPicture, setHadPicture] = useState(picture);
+  if (picture && !hadPicture) setHadPicture(true);
   const knownDuration = Number.isFinite(duration) && duration > 0 ? duration : null;
 
   // Opens AT THE TIME PLAYING. Nothing moves: playback keeps going.
@@ -92,16 +102,16 @@ export function ClipSheet({
   // name, no profile and no owner key to others (publicClip); the owner can switch it back on
   // My clips. A guest has no switch: leaving the name empty already shows none.
   const [hideName, setHideName] = useState(false);
-  // "Also send to Nostr" (Chad, 2026-12-20): off at first; once checked it stays checked for
-  // every next clip of this account until it is unchecked. The switch "Clips" on "Posting to
-  // Nostr" (the account menu) is the same value (`useNostrSend`, lib/nostr-send.ts).
+  // "Post to Nostr" (Chad, 2026-12-20 and 2026-12-27): off at first; once
+  // checked it stays checked for every next clip of this account until it is unchecked. The
+  // switch "Clips" on "Nostr settings" is the same value (`useNostrSend`, lib/nostr-send.ts).
   const npub = identity?.npub ?? null;
-  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clips', npub);
+  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clipposts', npub);
   const nostr = useClipNostr();
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<{ id: string; url: string; clip: StoredClip } | null>(null);
+  const [saved, setSaved] = useState<{ id: string; url: string; clip: StoredClip; lostVideo: 'address' | 'stopped' | null } | null>(null);
   const [choice, setChoice] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);
   const [linesOpen, setLinesOpen] = useState(false);
@@ -169,7 +179,7 @@ export function ClipSheet({
   };
 
   const preview = (from: number, to: number) => {
-    playClip(episode, podcast, { id: 'draft', startSec: from, endSec: to, title: title || episode.title });
+    playClip(episode, podcast, { id: 'draft', startSec: from, endSec: to, title: title || episode.title }, true);
   };
 
   const draft = (): ClipDraft | null => {
@@ -183,6 +193,8 @@ export function ClipSheet({
       visibility: 'public',
       ownerName: identity ? myName : guestName.trim(),
       ...(identity && hideName ? { hideName: true } : {}),
+      // Which file only: the server finds its address (docs/feeds.md, "Video clips").
+      ...(videoFile ? { video: videoFile } : {}),
       snapshot: {
         episodeTitle: episode.title,
         showTitle: podcast.title ?? '',
@@ -202,10 +214,10 @@ export function ClipSheet({
     setError(null);
     try {
       const out = await publishClip(d, useGuest ? { signer: guestSigner } : undefined);
-      setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip });
+      setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip, lostVideo: out.clip.snapshot.video ? null : d.video ? 'address' : hadPicture && !picture ? 'stopped' : null });
       announceClipsChanged();
       // The clip is saved whatever Nostr answers: the saved view says what the relays did.
-      if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id);
+      if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id, undefined, true);
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
@@ -265,9 +277,15 @@ export function ClipSheet({
 
         {saved ? (
           <SavedView url={saved.url} onLeave={onClose}>
+            {saved.lostVideo && (
+              <p className="text-sm" role="status" data-clip-lost-video>
+                Saved as a sound clip: {saved.lostVideo === 'address' ? 'the address of the video was not found' : 'the video stopped'}. To try again, delete this clip and make it again.
+              </p>
+            )}
             {/* A clip made a moment ago is on no relay, so nothing is read first. */}
             {CLIP_EVENTS_ON && identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName && (
-              <ClipNostrLine id={saved.id} title={saved.clip.title} state={nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none'} nostr={nostr} />
+              <ClipNostrLine id={saved.id} title={saved.clip.title} justSaved
+                state={{ clip: nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none', note: nostr.read?.notes.get(saved.id)?.length ? 'there' : 'none' }} nostr={nostr} />
             )}
           </SavedView>
         ) : (
@@ -280,14 +298,23 @@ export function ClipSheet({
               {/* A small phone in a browser with its bars (375 x 553): without this line and the
                   hint under the times, the whole player fits. */}
               {!linesView && <p className="text-xs text-muted truncate max-lg:[@media(max-height:600px)]:hidden">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>}
-              <label className="flex flex-col gap-1">
+              {/* The picture, over the title where the screen is high, and small beside it on a
+                  low one and in the transcript view: no control and no line leaves the screen. */}
+              <div className={picture ? `flex ${linesView ? 'items-center gap-2' : 'flex-col gap-3 [@media(max-height:760px)]:flex-row [@media(max-height:760px)]:items-center [@media(max-width:350px)_and_(max-height:760px)]:gap-2'}` : 'contents'}>
+              {picture && (
+                <ClipPicture
+                  place="sheet" on image={episode.image} artwork={podcast.image || episode.feedImage} title={podcast.title || episode.title} seed={podcast.podcastGuid}
+                  className={linesView ? 'h-14 shrink-0' : 'h-[16dvh] max-w-full self-center shrink-0 lg:h-36 [@media(max-height:760px)]:h-14 [@media(min-width:351px)_and_(max-width:380px)_and_(max-height:760px)]:!h-12 [@media(max-width:350px)_and_(max-height:760px)]:!h-9'}
+                />
+              )}
+              <label className={`flex flex-col gap-1${picture ? ' min-w-0 flex-1' : ''}`}>
                 <span className="sr-only">Clip title, required</span>
                 {/* Required (Chad, 2026-12-16): the placeholder says so before SAVE; SAVE
                     with none names it under the times and puts the focus here. */}
                 <input
                   ref={titleRef}
                   className="input text-base max-lg:min-h-11"
-                  placeholder="Clip title (required)"
+                  placeholder={picture ? 'Title (required)' : 'Clip title (required)'}
                   aria-required="true"
                   aria-invalid={titleMissing || undefined}
                   value={title}
@@ -297,6 +324,12 @@ export function ClipSheet({
                   data-clip-title
                 />
               </label>
+              </div>
+              {!linesView && (picture ? !videoFile : hadPicture) && (
+                <p className="text-xs text-muted" role="status" data-clip-as-sound>
+                  {picture ? 'This picture is a stream' : 'The video stopped'}, so the clip will play as sound.
+                </p>
+              )}
               {linesView ? null : identity ? (
                 <div className="flex flex-col gap-1">
                   <p className={`text-xs text-muted break-words${hideName ? ' line-through' : ''}`} data-clip-by>
@@ -324,13 +357,15 @@ export function ClipSheet({
                           aria-describedby="clip-to-nostr-hint"
                           data-clip-to-nostr
                         />
-                        Also send to Nostr
+                        Post to Nostr
                       </label>
                     )}
                   </div>
-                  {CLIP_EVENTS_ON && npub && (toNostr || hideName || toNostrVisitOnly) && (
+                  {/* Shown while the box is off too: it says what a yes is for. Two lines at 375 px,
+                      where the whole form must fit with no scroll (`e2e:clipnostr` 8). */}
+                  {CLIP_EVENTS_ON && npub && (
                     <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
-                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : toNostr ? 'It goes to your relays with your Nostr name. Copies can stay after a delete.' : null}
+                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : CLIP_POST_HINT}
                       {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
                     </p>
                   )}
