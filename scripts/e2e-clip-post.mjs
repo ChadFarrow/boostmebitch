@@ -37,6 +37,7 @@
 //   9. A sign-out while the note is at the signer: the note goes nowhere.
 //  10. A sound clip at minute 10 of an MP3: one look, the RIGHT ten seconds, and under 1 MB read.
 //      Each look has its size. A clip over 2 minutes says that the video has the first 2.
+//      The words of the transcript are on the video, or not ("Show the words"). A key in them: no video.
 //  11. A host that refuses the browser: said, and our own server is not asked for the file. A stream
 //      list: said, and no address in it is read. STOP. A closed panel keeps the video.
 //   `--off` (beta, www, Buddy): the page is a 404 with no control, and no page loads the library.
@@ -228,7 +229,7 @@ const libraryIn = async (urls) => (await Promise.all(urls.map(async (u) => LIBRA
 // ---- the clips -----------------------------------------------------------------------------------
 const owner = randomBytes(32).toString('hex');
 const TITLE = 'Ten seconds on camera';
-const CLIPS = { mine: 'e2epost008', picked: 'e2epost009', video: 'e2epost001', secret: 'e2epost002', late: 'e2epost003', long: 'e2epost004', sound: 'e2epost005', closed: 'e2epost006', list: 'e2epost007' };
+const CLIPS = { mine: 'e2epost008', picked: 'e2epost009', video: 'e2epost001', secret: 'e2epost002', late: 'e2epost003', said: 'e2epost010', long: 'e2epost004', sound: 'e2epost005', closed: 'e2epost006', list: 'e2epost007' };
 let db;
 if (!OFF) {
   const DB_URL = localDbUrl();
@@ -245,6 +246,7 @@ if (!OFF) {
   await row(CLIPS.mine, 'On Camera', 'My own clip', 3, 8, true, aHex);
   await row(CLIPS.picked, 'On Camera', 'My picked look', 5, 9, true, aHex);
   await row(CLIPS.secret, 'On Camera', `my key ${nip19.nsecEncode(B)}`, 2, 12, true);
+  await row(CLIPS.said, 'On Camera', 'A key in the words', 14, 18, true);
   await row(CLIPS.late, 'On Camera', 'Not there any more', 100, 110, true);
   await row(CLIPS.long, 'On Tape', 'Three minutes', 0, 186);
   await row(CLIPS.sound, 'On Tape', 'The high tone', 600, 610);
@@ -549,6 +551,17 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 console.log('--- 10. looks, a sound clip and a long one ---');
 const size = () => js(`(async () => { const v = document.querySelector('[data-save-result] video'); for (let i = 0; i < 50 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 100)); return [v.videoWidth, v.videoHeight, Math.round(v.duration)]; })()`);
 const bytes = async () => Buffer.from(await js(`(async () => { const b = new Uint8Array(await (await fetch(document.querySelector('[data-save-result] video').src)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); })()`), 'base64');
+/** A part of the picture at one second, as shares of its sides: its mean colour, and the share of it that is far from its first pixel. */
+const area = (x0, y0, x1, y1) => js(`(async () => {
+  const v = document.querySelector('[data-save-result] video');
+  await new Promise((r) => { v.addEventListener('seeked', r, { once: true }); v.currentTime = 1; });
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+  const x = c.getContext('2d'); x.drawImage(v, 0, 0);
+  const [a, b, w, h] = [${x0} * c.width, ${y0} * c.height, ${x1 - x0} * c.width, ${y1 - y0} * c.height].map(Math.round);
+  const d = x.getImageData(a, b, w, h).data; const sum = [0, 0, 0]; let ink = 0;
+  for (let i = 0; i < d.length; i += 4) { for (const k of [0, 1, 2]) sum[k] += d[i + k]; if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 150) ink += 1; }
+  return { mean: sum.map((n) => Math.round(n / (w * h))), ink: ink / (w * h) };
+})()`);
 t.ok('the clip page of a video clip', await visit(false));
 t.equal('...every look to choose from', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => i.value)`), ['square', 'vertical', 'original', 'sound']);
 t.equal('...with the square one chosen', await js(`document.querySelector('input[name=look]:checked').value`), 'square');
@@ -560,6 +573,18 @@ for (const [look, w, h] of [['vertical', 720, 1280], ['square', 720, 720]]) {
   t.ok(`...and it is small: 2 minutes of it are under 22 MB`, mb > 0.1 && mb * 12 < 22, `${mb.toFixed(2)} MB in 10 s`);
   await shot(`look-${look}`);
 }
+// The said words begin at the left edge, over the site's name; "Listen at" is one line in the middle.
+const WORDS_AT = [[0.03, 0.81, 0.07, 0.93], [0.3, 0.945, 0.7, 0.985]];
+const inkOf = async () => { const out = []; for (const a of WORDS_AT) out.push((await area(...a)).ink > 0.02); return out; };
+const wordsBox = () => js(`${q('[data-save-words]')} ? ${q('[data-save-words]')}.checked : null`);
+t.ok('"Show the words" is there for an episode with a transcript, and on', await until(`${q('[data-save-words]')}?.checked`, 5000));
+t.equal('...the words that are said stand under the picture, and the site under them', await inkOf(), [true, true]);
+t.equal('...turned off and made again, one line stands there', [await press('[data-save-words]'), await make('square'), await wordsBox(), await inkOf()], [true, true, false, [false, false]]);
+await shot('look-no-words');
+t.equal('...a look with no words does not offer them', [await press('input[name=look][value=original]'), await wait(100), await wordsBox(), await press('input[name=look][value=sound]'), await wait(100), await wordsBox()], [true, undefined, null, true, undefined, null]);
+t.ok('a clip with a wallet connection in its words', await visit(false, CLIPS.said) && await until(`${q('[data-save-words]')}?.checked`, 5000));
+t.equal('...makes no video with them', [await make('square'), /The names or the words on the video hold a secret key/.test(await text('[data-save-message]')), await made()], [true, true, false]);
+t.equal('...and one without them', [await press('[data-save-words]'), await make('square'), await made()], [true, true, true]);
 t.ok('a sound clip', await visit(false, CLIPS.sound));
 t.equal('...a square one and a tall one, with the square one chosen', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => [i.value, i.checked])`), [['sound', true], ['sound-tall', false]]);
 given = 0;
@@ -567,6 +592,9 @@ t.equal('...makes a video of 10 seconds', [await make(), await size()], [true, [
 await wait(300);
 t.ok('...and reads less than 1 of its 19 MB', given > 160_000 && given < 1_000_000, String(given));
 await shot('sound');
+const art = await js(`(async () => { const i = new Image(); i.src = '/api/art?w=640&url=' + encodeURIComponent(${JSON.stringify(SAVE_SHOW.image)}); await i.decode(); const c = document.createElement('canvas'); c.width = c.height = 100; const x = c.getContext('2d'); x.drawImage(i, 0, 0, 100, 100); const d = x.getImageData(0, 0, 100, 25).data; return [0, 1, 2].map((k) => { let n = 0; for (let j = k; j < d.length; j += 4) n += d[j]; return Math.round(n / 2500); }); })()`);
+const top = (await area(0, 0, 1, 0.25)).mean;
+t.ok('...the cover fills the frame up to its edges', top.every((n, k) => Math.abs(n - art[k]) < 12), JSON.stringify([top, art]));
 const tones = mkdtempSync(join(tmpdir(), 'bmb-clippost-'));
 writeFileSync(join(tones, 's.mp4'), await bytes());
 const pcm = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', join(tones, 's.mp4'), '-f', 's16le', '-ac', '1', '-ar', '8000', '-'], { maxBuffer: 1e7 });

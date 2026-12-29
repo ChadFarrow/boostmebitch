@@ -140,6 +140,13 @@ export function parseTranscript(text: string, type: string | undefined): Transcr
   return plain ? [{ startTime: 0, text: plain }] : [];
 }
 
+/** An episode's transcript, read once: null when the server answers with an error. Network first,
+ *  the downloaded copy on a rejection — see the note on the same line in lib/chapters.ts. */
+export async function readTranscript(url: string, type?: string): Promise<TranscriptCue[] | null> {
+  const r = await fetchDoc(transcriptRequestUrl(url, type) ?? '');
+  return r.ok ? parseTranscript(await r.text(), type) : null;
+}
+
 /** Fetch and parse an episode's transcript. Re-fetches when `url`/`type` change.
  *  Proxied through /api/transcript because many hosts serve without CORS. */
 export function useTranscript(url: string, type?: string): { cues: TranscriptCue[] | null; loading: boolean } {
@@ -155,15 +162,8 @@ export function useTranscript(url: string, type?: string): { cues: TranscriptCue
     let cancelled = false;
     setLoading(true);
     setCues(null);
-    // Network first, cache on a rejection — see the note on the same line in
-    // lib/chapters.ts.
-    const q = transcriptRequestUrl(url, type) ?? '';
-    fetchDoc(q)
-      .then((r) => (r.ok ? r.text() : null))
-      .then((text) => {
-        if (cancelled) return;
-        setCues(text != null ? parseTranscript(text, type) : []);
-      })
+    readTranscript(url, type)
+      .then((read) => { if (!cancelled) setCues(read ?? []); })
       .catch(() => { if (!cancelled) setCues([]); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };

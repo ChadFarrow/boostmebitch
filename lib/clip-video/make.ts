@@ -9,15 +9,16 @@
 
 import {
   ADTS, AudioBufferSink, AudioBufferSource, BlobSource, BufferTarget, CanvasSource, Conversion, EncodedPacketSink,
-  FLAC, Input, MATROSKA, MP3, MP4, Mp4OutputFormat, OGG, Output, QTFF, Quality, UnsupportedInputFormatError, UrlSource,
+  FLAC, Input, type InputVideoTrack, MATROSKA, MP3, MP4, Mp4OutputFormat, OGG, Output, QTFF, Quality, UnsupportedInputFormatError, UrlSource, VideoSampleSink,
   WAVE, WEBM,
   canEncodeAudio, canEncodeVideo,
 } from 'mediabunny';
 import { readCappedBytes } from '@/lib/capped-body';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { httpUrl } from '@/lib/util';
+import { insideEdges, paletteOf, type Palette } from './colors';
 import { readMp3Window, type ReadRange } from './mp3';
-import { COVER_BITS, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawLook, type LookId, type LookWords, type Picture } from './looks';
+import { COVER_BITS, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawLook, type LookId, type LookWords, type Picture, type SpokenLine } from './looks';
 
 /** Files that hold their own sound and picture. Never the library's `ALL_FORMATS`: the address comes
  *  from a feed, and a stream list (HLS) can name other addresses for the visitor's browser to read. */
@@ -58,8 +59,10 @@ export interface MakeOptions {
   endSec: number;
   look: LookId;
   words: LookWords;
-  /** Needed by the `sound` look. */
-  cover?: Picture;
+  /** The show's cover: every look but `original` has it, and a `sound` one is made of it. */
+  cover?: Picture | null;
+  /** What is said, for the looks with a picture. */
+  spoken?: readonly SpokenLine[];
   onProgress?: (part: number) => void;
   signal?: AbortSignal;
 }
@@ -90,6 +93,42 @@ function peaksOf(buffers: readonly AudioBuffer[]): number[] {
   return top > 0 ? out.map((v) => v / top) : out;
 }
 
+/** The pixels of a small copy. */
+function smallCopy(draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, w: number, h: number): number[] {
+  const ctx = newCanvas(w, h).getContext('2d', { willReadFrequently: true })!;
+  draw(ctx, w, h);
+  return insideEdges(ctx.getImageData(0, 0, w, h).data, w, h);
+}
+
+/** Pictures of the clip that its colours are judged by. */
+const LOOKS_AT = 6;
+
+/**
+ * The colours of the bands, from pictures spread over the clip, before the first one is drawn. Key
+ * frames only: each is one packet to read and to decode, whatever is between them. They are in the
+ * library's cache when the clip is read. A picture that does not come changes only a colour.
+ */
+async function colorsOf(video: InputVideoTrack, startSec: number, length: number, cover: Picture | null | undefined): Promise<Palette> {
+  const packets = new EncodedPacketSink(video);
+  const sink = new VideoSampleSink(video);
+  const seen = new Set<number>();
+  const pixels: number[] = [];
+  try {
+    for (let i = 0; i < LOOKS_AT; i += 1) {
+      const key = await packets.getKeyPacket(startSec + ((i + 0.5) / LOOKS_AT) * length, { metadataOnly: true });
+      if (!key || seen.has(key.timestamp)) continue;
+      seen.add(key.timestamp);
+      const sample = await sink.getSample(key.timestamp);
+      if (!sample) continue;
+      pixels.push(...smallCopy((ctx, w, h) => sample.draw(ctx, 0, 0, w, h), 64, 64));
+      sample.close();
+    }
+  } catch (e) {
+    console.warn('[clip-video] no picture for the colours', e);
+  }
+  return paletteOf(pixels, cover ? smallCopy((ctx, w, h) => ctx.drawImage(cover.image, 0, 0, w, h), 48, 48) : []);
+}
+
 /** http(s) only, and https where the page is: a browser refuses an http read from an https page. */
 function mediaUrl(raw: string): string {
   const url = httpUrl(raw);
@@ -100,7 +139,7 @@ function mediaUrl(raw: string): string {
 export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   // Drawn into the picture, where no later check can read it. The screen says it before; this is
   // for one that forgets.
-  if (textHoldsSecret(`${o.words.title} ${o.words.show}`)) throw new MakeError('secret');
+  if (textHoldsSecret([o.words.title, o.words.show, ...(o.spoken ?? []).map((l) => l.text)].join(' '))) throw new MakeError('secret');
   const url = mediaUrl(o.url);
   if (typeof VideoEncoder === 'undefined' || typeof AudioDecoder === 'undefined') throw new MakeError('no-codecs');
   const look = LOOKS.find((l) => l.id === o.look)!;
@@ -180,9 +219,10 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
     let width: number;
     let height: number;
     const tiny = newCanvas(1, 1);
+    const { words, cover, spoken } = o;
 
     if (look.soundOnly) {
-      if (!o.cover) throw new Error('This look needs a cover.');
+      if (!cover) throw new Error('This look needs a cover.');
       width = look.size!.w * FILE_SCALE;
       height = look.size!.h * FILE_SCALE;
       if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
@@ -215,7 +255,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
           await audio.add(buffers[next]);
           next += 1;
         }
-        drawLook(ctx, tiny, look, { picture: o.cover, words: o.words, t, length, peaks });
+        drawLook(ctx, tiny, look, { picture: cover, words, t, length, peaks });
         await frames.add(t, 1 / FPS);
         o.onProgress?.(i / total);
       }
@@ -240,6 +280,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       const fast = (await video.computePacketStats(60)).averagePacketRate > FPS * 1.1;
       const picture = newCanvas(srcW, srcH);
       const pictureCtx = picture.getContext('2d', { alpha: false })!;
+      const colors = look.size ? await colorsOf(video, startSec, length, cover) : undefined;
       conversion = await Conversion.init({
         input,
         output,
@@ -262,7 +303,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
                 processedHeight: height,
                 process: (sample) => {
                   sample.draw(pictureCtx, 0, 0, srcW, srcH);
-                  drawLook(ctx, tiny, look, { picture: { image: picture, w: srcW, h: srcH }, words: o.words, t: sample.timestamp, length });
+                  drawLook(ctx, tiny, look, { picture: { image: picture, w: srcW, h: srcH }, words, colors, cover, spoken, t: sample.timestamp, length });
                   return canvas;
                 },
               }

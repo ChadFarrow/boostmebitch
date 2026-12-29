@@ -6,6 +6,7 @@ import { clipFileWords, isMade, makeClipFile } from '@/lib/clip-video/clip-file'
 import { LOOKS, MAKE_MAX_SEC, looksOf, videoDataUse, type LookId } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
 import { clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
+import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { fmtBytes } from '@/lib/format';
@@ -25,7 +26,7 @@ const PROBLEMS: Record<MakeProblem, string> = {
   'no-sound': 'This file has no sound.',
   'past-end': 'The episode ends before this clip. Its file changed since the clip was made.',
   format: 'This kind of file cannot be made into a video here.',
-  secret: 'The names on the video hold a secret key or a wallet connection, so no video was made.',
+  secret: 'The names or the words on the video hold a secret key or a wallet connection, so no video was made.',
   cancelled: 'Stopped.',
 };
 
@@ -75,6 +76,15 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, postMak
   const { video } = clip.snapshot;
   const looks = looksOf(!!video);
   const [look, setLook] = useState<LookId>(looks[0].id);
+  const { size, soundOnly } = LOOKS.find((l) => l.id === look)!;
+  /** Chad, 2026-12-29, is "not 100% sure" that a video needs the words, so they can be left out. */
+  const [words, setWords] = useState(true);
+  const [hasWords, setHasWords] = useState(false);
+  useEffect(() => {
+    let gone = false;
+    if (shown && video) void resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid).then((e) => { if (!gone) setHasWords(!!e?.transcriptUrl); }, () => {});
+    return () => { gone = true; };
+  }, [shown, video, clip.feedGuid, clip.itemGuid]);
   const [part, setPart] = useState<number | null>(null);
   const [message, setMessage] = useState('');
   const [made, setMade] = useState<Made | null>(null);
@@ -131,7 +141,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, postMak
     setMessage('');
     setPart(0);
     try {
-      const out = await makeClipFile(clip, url, look, setPart, signal, { again: made?.look === look });
+      const out = await makeClipFile(clip, url, look, setPart, signal, { again: made?.look === look, spoken: words });
       if (signal.aborted) return;
       setMade({ clip: out, file: new File([out.blob], fileName(title), { type: 'video/mp4' }), src: URL.createObjectURL(out.blob), look });
     } catch (e) {
@@ -194,14 +204,20 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, postMak
           </div>
         </div>
       ) : (
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <button ref={(el) => { if (!made) step.current = el; }} type="button" className="btn-bolt min-h-11 shrink-0 disabled:opacity-40" disabled={secret || posting || postMakes} onClick={() => void make()} data-save-make>
             {made ? 'MAKE IT AGAIN' : 'MAKE VIDEO'}
           </button>
-          {/* Beside the button: it comes a moment later, and must not move it. A look with the sound
+          {hasWords && size && !soundOnly && (
+            <label className="flex items-center gap-2 min-h-11 text-sm cursor-pointer">
+              <input type="checkbox" checked={words} disabled={posting} onChange={(e) => setWords(e.target.checked)} className="accent-bolt" data-save-words />
+              Show the words
+            </label>
+          )}
+          {/* Beside the button or under it: it comes a moment later, and must not move it. A look with the sound
               only reads much less, and how much nobody knows before. */}
           {postMakes ? <p className="text-xs text-muted" data-save-wait>Your post makes a video now. This works after it.</p>
-            : dataUse && !LOOKS.find((l) => l.id === look)!.soundOnly && !isMade(clip, look) && <p className="text-xs text-muted" data-save-data>Uses about {fmtBytes(dataUse)} of data.</p>}
+            : dataUse && !soundOnly && !isMade(clip, look, words) && <p className="text-xs text-muted" data-save-data>Uses about {fmtBytes(dataUse)} of data.</p>}
         </div>
       )}
       {/* Always in the page, or a screen reader can miss its first words. The margin closes the gap. */}

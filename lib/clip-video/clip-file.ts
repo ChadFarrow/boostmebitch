@@ -4,11 +4,12 @@
 
 import { artCandidates, initialOf } from '@/lib/util';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
-import { clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
+import { clipSpoken, clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
 import type { NostrIdentity } from '@/lib/nostr/auth';
 import { plainLine, type ClipFile } from '@/lib/nostr/clip-event';
 import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
-import { LOOKS, looksOf, tooLongForVideo, type LookId, type Picture } from './looks';
+import { readTranscript } from '@/lib/transcript';
+import { LOOKS, looksOf, tooLongForVideo, type LookId, type Picture, type SpokenLine } from './looks';
 import type { MadeClip, MakeProblem } from './make';
 import type { PostProblem } from './post';
 
@@ -29,16 +30,15 @@ function orStop<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 /** `var(--font-display)` as the family names a canvas can use, loaded. */
 async function canvasFont(name: string): Promise<string> {
   const family = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || 'sans-serif';
-  await Promise.all([500, 700].map((w) => document.fonts.load(`${w} 40px ${family}`))).catch(() => {});
+  await Promise.all([600, 800].map((w) => document.fonts.load(`${w} 40px ${family}`))).catch(() => {});
   return family;
 }
 
 /**
  * The cover, from the first address that loads: the small copies that the page shows already, then
- * the podcast host's own. With none of them the tile that the site shows then: the first letter of
- * the show on a dark colour. The letter stands high, because the names cover the lower part.
+ * the podcast host's own.
  */
-async function loadCover(clip: StoredClip): Promise<Picture> {
+async function loadCover(clip: StoredClip): Promise<Picture | null> {
   for (const src of artCandidates(clip.snapshot.episodeArt, clip.snapshot.showArt, 640, { smallFirst: true })) {
     const img = new Image();
     // Without this the canvas is tainted, and no frame can be read back from it.
@@ -47,6 +47,12 @@ async function loadCover(clip: StoredClip): Promise<Picture> {
     const loaded = await img.decode().then(() => img.naturalWidth > 0, () => false);
     if (loaded) return { image: img, w: img.naturalWidth, h: img.naturalHeight };
   }
+  return null;
+}
+
+/** For a sound clip with no cover, the tile that the site shows then: the first letter of the show on
+ *  a dark colour. The letter stands high, because the names cover the lower part. */
+async function letterTile(clip: StoredClip): Promise<Picture> {
   const name = clip.snapshot.showTitle || clip.snapshot.episodeTitle || '';
   const plain = document.createElement('canvas');
   plain.width = plain.height = 640;
@@ -68,26 +74,42 @@ export function clipFileWords({ title, snapshot: { episodeTitle, showTitle } }: 
   return { title: plainLine(clipTitleShows(title) ? title : episodeTitle), show: plainLine([showTitle, episodeTitle].filter(Boolean).join(' · ')) };
 }
 
+/** What is said in the clip, from the episode's own transcript. None when it does not come in time:
+ *  a video never waits long for it, and never fails without it. */
+async function spokenOf(clip: StoredClip): Promise<SpokenLine[]> {
+  const read = async () => {
+    const episode = await resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid);
+    const cues = episode?.transcriptUrl ? await readTranscript(episode.transcriptUrl, episode.transcriptType) : null;
+    return clipSpoken(cues, clip.startSec, clip.endSec).map((l) => ({ ...l, text: plainLine(l.text) })).filter((l) => l.text);
+  };
+  return Promise.race([read().catch(() => []), new Promise<SpokenLine[]>((r) => { setTimeout(() => r([]), 9000); })]);
+}
+
 /** The last file that was made here. A post and SAVE VIDEO make the same one, so the second of them
  *  takes it: on a phone it is minutes of work and many MB. One only, because it is in the memory. */
-let last: { key: string; file: MadeClip } | null = null;
+let last: { key: string; file: MadeClip; spoken: boolean } | null = null;
 const fileKey = (clip: StoredClip, look: LookId) => JSON.stringify([clip.id, look, clip.startSec, clip.endSec, clipFileWords(clip)]);
-export const isMade = (clip: StoredClip, look: LookId): boolean => last?.key === fileKey(clip, look);
+/** `spoken` absent: with or without the words that are said. */
+export const isMade = (clip: StoredClip, look: LookId, spoken?: boolean): boolean => last?.key === fileKey(clip, look) && (spoken === undefined || last.spoken === spoken);
 
-/** `url` is the file that the clip's times belong to, as the page plays it. `again`: the person does not want the last one. */
+/** `url` is the file that the clip's times belong to, as the page plays it. `again`: the person does not want the last one.
+ *  `spoken`: with the words that are said. A post does not say it, so it takes the video that the person made, as it is. */
 export async function makeClipFile(clip: StoredClip, url: string, look: LookId, onProgress: (part: number) => void, signal: AbortSignal,
-  { again = false }: { again?: boolean } = {}): Promise<MadeClip> {
+  { again = false, spoken }: { again?: boolean; spoken?: boolean } = {}): Promise<MadeClip> {
   if (signal.aborted) throw stopped();
-  if (last && !again && isMade(clip, look)) return last.file;
-  const [{ makeClipVideo }, displayFont, monoFont, cover] = await orStop(Promise.all([
-    import('./make'), canvasFont('--font-display'), canvasFont('--font-mono'), LOOKS.find((l) => l.id === look)!.soundOnly ? loadCover(clip) : undefined,
+  if (last && !again && isMade(clip, look, spoken)) return last.file;
+  const { size, soundOnly } = LOOKS.find((l) => l.id === look)!;
+  const [{ makeClipVideo }, displayFont, cover, lines] = await orStop(Promise.all([
+    import('./make'), canvasFont('--font-display'),
+    size ? loadCover(clip).then((c) => c ?? (soundOnly ? letterTile(clip) : null)) : null,
+    size && !soundOnly && spoken !== false ? spokenOf(clip) : [],
   ]), signal);
   const file = await makeClipVideo({
-    url, startSec: clip.startSec, endSec: clip.endSec, look, cover, signal,
-    words: { ...clipFileWords(clip), site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont, monoFont },
+    url, startSec: clip.startSec, endSec: clip.endSec, look, cover, spoken: lines, signal,
+    words: { ...clipFileWords(clip), site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont },
     onProgress: (p) => { if (!signal.aborted) onProgress(p); },
   });
-  last = { key: fileKey(clip, look), file };
+  last = { key: fileKey(clip, look), file, spoken: spoken !== false };
   onServer.delete(last.key); // a post now sends this one
   return file;
 }
