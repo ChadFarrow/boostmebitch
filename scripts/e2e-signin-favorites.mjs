@@ -447,7 +447,7 @@ const noticeG = await waitFor(async () => { const n = await notice(); return n &
 await pause(5000);
 check('G: a page load publishes nothing and asks for no signature', [published.length - beforeG, signed - signedG], [0, 0]);
 check('G: the notice says so, with the count and who can see them', noticeG,
-  'Your favorites list on Nostr is empty. The 3 favorites on this device are not in it yet. If you save them, everyone can see them. For a private list, first choose Private in favorites settings. save to Nostr');
+  'Your favorites list on Nostr is empty. The 3 favorites on this device are not in it yet. If you save them, everyone can see them. For a private list, first choose Private in Settings, Favorites. save to Nostr');
 const boxG = JSON.parse(await js(`(() => {
   const n = [...document.querySelectorAll('[role="status"]')].find((x) => /list on Nostr is empty/.test(x.textContent));
   const r = n?.getBoundingClientRect(); const b = n?.querySelector('button')?.getBoundingClientRect();

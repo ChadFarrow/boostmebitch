@@ -5,7 +5,7 @@
 //
 // Two surfaces, one vocabulary, one file:
 //
-//   <FavoritesPrivacyControl>  the mode menu in the "Your favorites" window
+//   <FavoritesPrivacyControl>  the choice on Settings › Favorites
 //   <FavoritesPrivacyModal>    the first-favorite question, and every
 //                              confirmation for a switch
 //
@@ -20,7 +20,6 @@ import { useApp } from '@/lib/store';
 import { storage, subscribeFavPrivacy } from '@/lib/storage';
 import { getErrorMessage } from '@/lib/util';
 import { ModalShell } from './modal-shell';
-import { SelectMenu } from './select-menu';
 import {
   favoritesMode,
   hydrateFavorites,
@@ -35,7 +34,7 @@ import {
   type FavoritesCycleOutcome,
   type FavoritesPrivacy,
 } from '@/lib/nostr';
-import { useReportFavoritesBusy } from './favorites-busy';
+import { ChoiceRow } from './settings/parts';
 
 // ---------------------------------------------------------------------------
 // Vocabulary
@@ -43,8 +42,8 @@ import { useReportFavoritesBusy } from './favorites-busy';
 
 const MODES: FavoritesPrivacy[] = ['public', 'private', 'off'];
 
-// Exported for the account menu's "Nostr settings" screen, whose Favorites
-// row shows the current mode in the same words as the control.
+// Exported for the settings page, whose list and Nostr group
+// show the current mode in the same words as the control.
 export const LABEL: Record<FavoritesPrivacy, string> = {
   public: 'Public',
   private: 'Private',
@@ -151,7 +150,7 @@ export function useFavoritesMode(): { mode: FavoritesPrivacy | null; mounted: bo
 }
 
 /**
- * The control in the "Your favorites" window (components/favorites-settings.tsx).
+ * The control on Settings › Favorites (components/favorites-settings.tsx).
  *
  * Renders nothing signed out: favorites are already local-only then, so all
  * three options describe the same behaviour and offering a choice between them
@@ -163,9 +162,6 @@ export function FavoritesPrivacyControl() {
   const [pending, setPending] = useState<FavoritesPrivacy | null>(null);
   const privateBytes = useApp((s) => s.favoritesPrivateBytes);
   const gated = mounted && !privateFavoritesEnabled();
-  // The switch dialog is this control's child, so the window around it must
-  // not close while it is up — see components/favorites-busy.ts.
-  useReportFavoritesBusy('privacy-dialog', pending !== null);
 
   if (!identity || !mounted) return null;
 
@@ -177,53 +173,36 @@ export function FavoritesPrivacyControl() {
 
   return (
     <>
-      {/* ONE ROW for the whole "where this list lives" question: the mode, and
-          the controls that get a copy of the list out or put one back.
-          This was three segments spanning the page, and at 390px "Not on
-          Nostr" wrapped inside its own segment — so the tallest thing above a
-          287-entry library was the control saying where the library is stored.
-          A menu is one line at every width and it still states the current
-          mode without being opened, which is the property that matters here:
-          "private" and "not on Nostr" are both invisible from the outside.
-
-          THE CONSEQUENCE SENTENCE STAYS ON SCREEN. It is not a tooltip and not
-          a menu subtitle — it is the whole point of the feature, since a user
-          who cannot tell which of the two silent modes they are in has no way
-          to find out. `w-full` puts it on its own line under the controls
-          rather than in the middle of them. */}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <SelectMenu
-          options={MODES.map((m) => ({
-            id: m,
-            label: LABEL[m],
-            // Never disable the mode the account is ALREADY in. The gate stops
-            // you choosing private; it does not retire a private list that
-            // exists, and a control showing the current state as unavailable
-            // reads as a broken app rather than a withheld feature.
-            disabled: m === 'private' && gated && current !== 'private',
-            title: m === 'private' && gated && current !== 'private' ? GATE_REASON : describe(m),
-          }))}
-          active={current}
-          // Null is rendered as "not set", never as Public. Public is a real
-          // claim — it means a relay can be asked who favorited a show — and
-          // showing it selected for an account that has not chosen tells the
-          // user something about their data that is not true yet.
-          placeholder="Not set"
-          // A switch is never applied straight from the control. Each one moves
-          // entries on a shared event — into the encrypted half, into
-          // plaintext, or off the relays entirely — and two of the three are
-          // not undoable by picking the old one again.
-          onChange={(m) => { if (m !== current) setPending(m); }}
-          label="Favorites are"
-          className="shrink-0"
-        />
-        <p className="w-full text-[11px] text-muted">
-          {current
-            ? describe(current)
-            : 'Not set yet — you will be asked when you save your first favorite.'}
-        </p>
+      {/* THE CONSEQUENCE SENTENCE STAYS ON SCREEN. It is not a tooltip — it is the whole point of
+          the feature, since a user who cannot tell which of the two silent modes they are in has
+          no way to find out. */}
+      <ChoiceRow
+        id="fav-mode"
+        glyph="♡"
+        glyphClass="text-nostr"
+        label="Who can see them"
+        options={MODES.map((m) => ({
+          value: m,
+          label: LABEL[m],
+          // Never disable the mode the account is ALREADY in. The gate stops
+          // you choosing private; it does not retire a private list that
+          // exists, and a control showing the current state as unavailable
+          // reads as a broken app rather than a withheld feature.
+          disabled: m === 'private' && gated && current !== 'private',
+        }))}
+        value={current}
+        // A switch is never applied straight from the control. Each one moves
+        // entries on a shared event — into the encrypted half, into
+        // plaintext, or off the relays entirely — and two of the three are
+        // not undoable by picking the old one again.
+        onChange={(m) => { if (m !== current) setPending(m); }}
+        tone="nostr"
+        help={current
+          ? describe(current)
+          : 'Not set yet — you will be asked when you save your first favorite.'}
+      >
         {gated && (
-          <p className="w-full text-[11px] text-muted/70">Private: {GATE_REASON}</p>
+          <p className="text-[11px] text-muted mt-1">Private: {GATE_REASON}</p>
         )}
         {/* The spec's size warning (PC20-Nostr, "Private lists"). Past this
             line the event is larger than many relays accept, and a remote
@@ -231,12 +210,12 @@ export function FavoritesPrivacyControl() {
             keeps growing stops syncing. Said while there is still room, in
             the place the person would go to change where the list lives. */}
         {current === 'private' && privateBytes !== null && privateBytes > PRIVATE_PLAINTEXT_WARN && (
-          <p className="w-full text-[11px] text-nostr/80" data-private-size-warning>
+          <p className="text-[11px] text-nostr mt-1" data-private-size-warning>
             ⚠ Your private favorites take {Math.ceil(privateBytes / 1024)} KB. Many relays refuse a list
             this large, and a remote signer cannot sign it. Remove some to keep the list in sync.
           </p>
         )}
-      </div>
+      </ChoiceRow>
 
       {pending && (
         // Keyed by the target, so changing it REMOUNTS. `choice` is seeded from

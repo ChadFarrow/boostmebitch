@@ -237,7 +237,7 @@ export function readTrackCounts(body: unknown, asked: readonly string[]): Record
  *
  * Only keys the client ASKED about, only lower-case 64-hex pubkeys, at most four
  * a feed: anything else is dropped, never guessed. `/playlists` compares them to
- * the signed-in key, and a match lists the feed under "Your music playlists"
+ * the signed-in key, and a match lists the feed under "My music playlists"
  * (Chad, 2026-12-14). An absent URL is "names no maker, or could not read it".
  */
 export function readPlaylistMakers(body: unknown, asked: readonly string[]): Record<string, string[]> {

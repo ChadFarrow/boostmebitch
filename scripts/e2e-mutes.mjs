@@ -48,6 +48,7 @@ import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
+import { goSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:3000'); // APP_URL overrides it, on this machine only
 const KEEP = process.argv.includes('--keep');
@@ -292,17 +293,10 @@ const noticeText = async () => {
   })()`);
 };
 /** Press the notice's own load/retry button, in the open menu. */
-// Unmute one account through the account menu: "Muted accounts" opens the
-// list in place on main; on ui-batch it is a row that opens its own screen.
+// Unmute one account on Settings › General: the row "Muted accounts" opens the list under it.
 async function unmuteViaMenu(pubkeyHex) {
-  if (!await openAccountMenu()) return false;
-  await js(`(() => {
-    const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || ''));
-    const row = m && (m.querySelector('[data-menu-row="muted"]')
-      || [...m.querySelectorAll('button')].find((b) => (b.textContent || '').trim().startsWith('Muted accounts (')));
-    if (row) row.click();
-    return !!row;
-  })()`);
+  if (!await goSettings(js, 'general')) return false;
+  await js(`(() => { if (!document.querySelector('[data-muted-list]')) document.querySelector('[data-menu-row="muted"]')?.click(); return 1; })()`);
   await wait(500);
   return js(`(() => {
     const span = document.querySelector('li span[title=${JSON.stringify(nip19.npubEncode(pubkeyHex))}]');
@@ -656,14 +650,7 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   await pressLoad();
   await wait(1500);
   check('while the signer is asked, the button waits', await loadButton(), waiting);
-  // The way back ("ask me again instead") is one row down since the menu
-  // cleanup: the "Keys & private lists" row shows in this same open menu, and
-  // its value says the lists now open by themselves (e2e:accountmenu §5
-  // presses it). The row only, so the notice above stays on screen.
-  check('...and the way back is in the same open menu', await js(`(() => {
-    const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || ''));
-    return m?.querySelector('[data-menu-row="keys"] [data-row-value]')?.textContent ?? null;
-  })()`), 'Private lists open by themselves');
+  // The way back is the switch on Settings › Account and key (5l below presses it).
   check('...and the signer was asked once', decryptsSeen(), 1);
   await js(`[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || '')).click()`);
   await wait(300);
@@ -784,24 +771,14 @@ if (section('5', 'A REAL NIP-46 bunker: after "ask me again instead", no cold-st
   // The way back, for a user who pressed "load" once (so the block shows):
   // "ask me again instead" writes an explicit '0', so the bunker default
   // cannot turn itself back on. New versions of both lists then stay shut,
-  // calmly. The block is inline in the menu on main, and behind the "Keys &
-  // private lists" row on ui-batch. That row opens a sub-screen with no "Sign
-  // out" on it, so the menu is found by its keys screen too.
+  // calmly. It is the switch "Open private lists without asking" on Settings › Account and key.
   await js(`(() => { localStorage.setItem(${JSON.stringify(unlockKey)}, '1'); return 1; })()`);
   await send('Page.navigate', { url: APP }); await pause(8000);
-  await openAccountMenu();
-  const pressAskAgain = () => js(`(() => {
-    const m = [...document.querySelectorAll('[role="menu"]')].find((el) => /sign out/i.test(el.innerText || '') || el.querySelector('[data-menu-screen="keys"]'));
-    const b = m && [...m.querySelectorAll('button')].find((x) => /ask me again instead/i.test(x.textContent || ''));
-    if (b) { b.click(); return 'pressed'; }
-    const row = m && m.querySelector('[data-menu-row="keys"]');
-    if (row) { row.click(); return 'row'; }
-    return null;
-  })()`);
-  let askAgain = await pressAskAgain();
-  if (askAgain === 'row') { await wait(500); askAgain = await pressAskAgain(); }
-  const optedOut = askAgain === 'pressed';
-  check('5l: "ask me again instead" was pressed', optedOut, true);
+  const UNLOCK = `document.querySelector('[data-list-unlock="switch"]')`;
+  await goSettings(js, 'account');
+  check('5l: the switch says that the lists open by themselves', await js(`${UNLOCK}?.getAttribute('aria-checked') ?? null`), 'true');
+  const optedOut = await js(`(() => { ${UNLOCK}?.click(); return !!${UNLOCK}; })()`);
+  check('5l: it was turned off', optedOut, true);
   check('5l: ...and it is stored as an explicit no', await js(`localStorage.getItem(${JSON.stringify(unlockKey)})`), '0');
   favContent = nip44.v2.encrypt(favPlain, convo);
   seedFavorites(favContent, T0 + 860);

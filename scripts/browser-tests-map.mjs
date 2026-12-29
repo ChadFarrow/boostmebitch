@@ -58,6 +58,7 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  *   none      it opens no app server of the runner (it starts its own, or needs none)
  */
 export const TESTS = {
+  settings: { profile: 'alphafull', minutes: 10 }, // the page with every switch that a build can have
   queuesync: { profile: 'alpha', minutes: 10 },
   nowsync: { profile: 'alpha' },
   bookmarksync: { profile: 'alphafull' },
@@ -65,6 +66,9 @@ export const TESTS = {
     profile: 'alphafull', minutes: 12,
     parts: { by: 'ONLY', found: /^ {4}async (?!notalpha)([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue'] },
   },
+  // The row "My playlists" is only in a build with community playlists.
+  accountmenu: { also: [{ profile: 'alphafull', env: { PLAYLISTS: '1' } }] },
+  npmenu: { also: [{ profile: 'alphafull', env: { PLAYLISTS: '1' } }] },
   favoldcopy: { profile: 'alpha' },
   // Alpha syncs more settings, so there a boost has more to keep to itself. Its picker is one: no section 2.
   nostrchoice: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '1,3,6' } }] },

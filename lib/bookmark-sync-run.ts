@@ -61,14 +61,14 @@ const LATER: Partial<Record<NonNullable<BookmarkSyncWhy>, string>> = {
 };
 /** What keeps the list from being the same everywhere, for the switch. Null: nothing. */
 export const bookmarkSyncTrouble = ({ why }: BookmarkSyncStatus) => (why && why !== 'start' && why !== 'soon' ? LATER[why] ?? null : null);
-const STOPPED = 'Syncing has stopped, because your signer no longer answers by itself: turn “Sync my bookmarks” on again in Nostr settings.';
+const STOPPED = 'Syncing has stopped, because your signer no longer answers by itself: turn “Sync my bookmarks” on again in Settings, Nostr.';
 
 /** Where the bookmarks are, for My clips. `may`: there is a switch to name. */
 export function bookmarkPlaceLine(state: BookmarkSyncState, { why, here }: BookmarkSyncStatus, may: boolean): string {
   if (state === 'stopped') return `They are on this device. ${STOPPED}`;
   if (state !== 'on') {
     if (state === 'off' && why === 'closed') return 'They are on this device only: the list was removed from Nostr on another device.';
-    return `They are on this device only.${may && state === 'off' ? ' To have them on your other devices, turn on “Sync my bookmarks” in Nostr settings.' : ''}`;
+    return `They are on this device only.${may && state === 'off' ? ' To have them on your other devices, turn on “Sync my bookmarks” in Settings, Nostr.' : ''}`;
   }
   if (why) return `They are on this device. ${LATER[why] ?? ''}`;
   return `They are the same on each device where “Sync my bookmarks” is on.${here ? ` ${here === 1 ? 'One stays on this device only: Podcast Index does not know its show.' : `${here} stay on this device only: Podcast Index does not know their shows.`}` : ''}`;

@@ -850,7 +850,7 @@ if (runs(8)) {
     // PRECACHED.
     await send('Page.navigate', { url: `${OFFLINE_APP}/` });
     await until(`document.readyState === "complete" && !!document.querySelector('nav[aria-label="Main"] a')`, 30000);
-    const PRECACHED = ['/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view', '/music/for-you', '/music/artists', '/music/artist'];
+    const PRECACHED = ['/downloads', '/favorites', '/music', '/podcasts', '/music/saved', '/podcasts/saved', '/music/view', '/podcasts/view', '/music/for-you', '/music/artists', '/music/artist', '/settings'];
     const kept = await until(`(async () => {
       await navigator.serviceWorker.ready;
       for (const n of await caches.keys()) {
@@ -963,6 +963,16 @@ if (runs(8)) {
         && location.pathname.startsWith('/podcasts')
         && document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.children[1]?.textContent === 'Podcasts'`, 20000),
       await js(`JSON.stringify({ path: location.pathname + location.search, lit: document.querySelector('nav[aria-label="Main"] a[aria-current="page"]')?.children[1]?.textContent ?? null })`));
+    // The settings (2026-12-27): one saved page for the list and for every group.
+    await send('Page.navigate', { url: `${OFFLINE_APP}/settings/wallet` });
+    t.equal('a direct load of a settings group offline opens that group, not the home shell',
+      await until(`location.pathname === '/settings/wallet' && !!document.querySelector('[data-settings-group="wallet"] [data-menu-row="wallet"]')`, 15000), true);
+    await js(`[...document.querySelectorAll('main a')].find((a) => /back to settings/.test(a.textContent))?.click(); true`);
+    t.equal('...its back button opens the list',
+      await until(`location.pathname === '/settings' && document.querySelector('main')?.dataset.settings === 'list' && !!document.querySelector('[data-menu-row="group-general"]')`, 15000), true);
+    await js(`document.querySelector('[data-menu-row="group-general"]').click(); true`);
+    t.equal('...and a press there opens another group',
+      await until(`location.pathname === '/settings/general' && document.querySelector('main')?.dataset.settings === 'general' && !!document.querySelector('[data-settings-group="general"] [data-menu-row="spam"]')`, 15000), true);
     await send('Page.navigate', { url: `${OFFLINE_APP}/favorites?tab=music&split=feeds` });
     t.equal('a link with a query offline (/favorites?tab=…) opens /favorites, not the home shell',
       await until(`location.pathname === '/favorites' && document.querySelector('nav[aria-label="Library"] a[aria-current="page"]')?.textContent?.trim() === 'Favorites'`, 15000), true);

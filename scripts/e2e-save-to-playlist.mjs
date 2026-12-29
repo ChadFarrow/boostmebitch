@@ -334,7 +334,7 @@ try {
       const hs = [...document.querySelectorAll('main h2, h2')].map((h) => h.textContent.trim());
       return { first: hs[0], stub: y.textContent.includes(${JSON.stringify(STUB_TITLE)}), tracks: y.textContent.includes('10 tracks'),
         drafts: y.textContent.includes('Repro one'), empty: y.textContent.includes('No music playlists yet') }; })()`);
-    t.equal('/playlists: Your music playlists is the first section', page.first, 'Your music playlists');
+    t.equal('/playlists: My music playlists is the first section', page.first, 'My music playlists');
     t.ok('it lists the published playlist with its track count', page.stub && page.tracks, JSON.stringify(page));
     t.ok('and this device\'s drafts under it, with no "No music playlists yet"', page.drafts && !page.empty, JSON.stringify(page));
     t.equal('/playlists at 390 px: no sideways overflow', await C.js(`document.documentElement.scrollWidth - document.documentElement.clientWidth`), 0);

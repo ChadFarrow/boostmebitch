@@ -126,7 +126,7 @@ export function FavoritesSyncNotice() {
   // renders (`seedFavoritesMode`). Restoring there would publish these PRIVATE
   // entries as plaintext tags. So the notice says where things stand and offers
   // the removal only; the entries stay on this device until the user answers,
-  // and switching to Private in "Your favorites" restores them encrypted.
+  // and switching to Private on Settings › Favorites restores them encrypted.
   if (reason === 'private-missing' && count?.removed !== undefined) {
     const removed = count.removed;
     const plural = removed === 1 ? 'favorite' : 'favorites';
@@ -137,7 +137,7 @@ export function FavoritesSyncNotice() {
       <QuestionNotice
         message={privateList
           ? `${missing} Another app may have removed ${them}.`
-          : `${missing} Your list is public now, so ${removed === 1 ? 'it is' : 'they are'} not put back there. Switch to Private in "Your favorites" first to put ${them} back encrypted.`}
+          : `${missing} Your list is public now, so ${removed === 1 ? 'it is' : 'they are'} not put back there. Switch to Private in Settings, Favorites first to put ${them} back encrypted.`}
         busy={retrying}
         actions={[
           ...(privateList ? [{ label: `restore ${them}`, run: () => restorePrivateFavorites(identity) }] : []),
@@ -198,7 +198,7 @@ export function FavoritesSyncNotice() {
     const one = count.total === 1;
     return (
       <QuestionNotice
-        message={`Your favorites list on Nostr is empty. ${one ? 'The favorite' : `The ${count.total} favorites`} on this device ${one ? 'is' : 'are'} not in it yet.${favoritesMode(identity.npub) === 'public' ? ` If you save ${one ? 'it' : 'them'}, everyone can see ${one ? 'it' : 'them'}. For a private list, first choose Private in favorites settings.` : ''}`}
+        message={`Your favorites list on Nostr is empty. ${one ? 'The favorite' : `The ${count.total} favorites`} on this device ${one ? 'is' : 'are'} not in it yet.${favoritesMode(identity.npub) === 'public' ? ` If you save ${one ? 'it' : 'them'}, everyone can see ${one ? 'it' : 'them'}. For a private list, first choose Private in Settings, Favorites.` : ''}`}
         busy={retrying}
         actions={[{ label: 'save to Nostr', run: () => syncFavoritesNow(identity) }]}
         setBusy={setRetrying}
@@ -217,7 +217,7 @@ export function FavoritesSyncNotice() {
         // both halves hold entries, so this device cannot tell which one it
         // owns, and it renders the public half alone rather than guess. A
         // shorter list with an 'ok' status is indistinguishable from a bug.
-        ? '⚠ Your list has both a public and a private half, so this device can\u2019t tell which is yours. Showing the public half only — choose one in favorites settings.'
+        ? '⚠ Your list has both a public and a private half, so this device can\u2019t tell which is yours. Showing the public half only — choose one in Settings, Favorites.'
         : "⚠ Couldn't confirm your list — showing what's on this device.";
 
   async function retry() {
