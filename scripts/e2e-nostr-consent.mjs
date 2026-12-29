@@ -1248,7 +1248,7 @@ const PARTS = {
     await click(buttonWith("/^Don't post$/", POSTING)); await quiet(2500); forget();
     await click(`document.querySelector('[data-nostr-reset]')`); await quiet(4000);
     t.equal('RESET TO DEFAULTS: every switch, in order', await js(`[...${POSTING}.querySelectorAll('[role=switch]')].filter((b) => !/^sync-(now|queue)$/.test(b.dataset.menuRow)).map((b) => b.dataset.menuRow + ':' + b.getAttribute('aria-checked')).join(' ')`),
-      `send-playlists:false ${await js(`!!document.querySelector('[data-nostr-send=clipvideos]')`) ? 'send-clipvideos:false ' : ''}sync-mutes:true sync-settings:true spark-backup:true`);
+      'send-playlists:false sync-mutes:true sync-settings:true spark-backup:true');
     t.equal('...and the reading switch of the other page stays as it is', await js(`localStorage.getItem('${key}')`), '0');
     t.equal('...My feed again', await js(`[...${POSTING}.querySelectorAll('button[aria-pressed=true]')].map((b) => b.textContent.trim())`), ['My feed']);
     t.equal('...and the press reads, asks and sends nothing', [reads.filter((k) => /^(10000|30078)/.test(k)), asked(), arrived.length], [[], [], 0]);

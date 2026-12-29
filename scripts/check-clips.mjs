@@ -11,7 +11,7 @@ import { decodeXmlText, findBlocks, readAttr } from '../lib/feed-xml.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
 import { clipVideoFile, clipVideoOf, episodeVideo, withClipVideo } from '../lib/util.ts';
-import { LOOKS, drawLook, videoDataUse } from '../lib/clip-video/looks.ts';
+import { LOOKS, drawLook, makePercent, videoDataUse } from '../lib/clip-video/looks.ts';
 import { PLAIN, contrast, insideEdges, paletteOf } from '../lib/clip-video/colors.ts';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { generateSecretKey } from 'nostr-tools/pure';
@@ -239,6 +239,8 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
     return calls;
   };
   const over = (a, b) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+  const ends = Array.from({ length: 70 }, (_, n) => draw('square', 'Hi', 1920, 1080, 1, { words: { title: 'Hi', show: `${'S'.repeat(n + 8)} · ${'E'.repeat(60)}`, site: 'boostmebuddy.com', displayFont: 'x' } })).flat().filter((c) => c.do === 'text' && c.s.endsWith('…')).map((c) => c.s);
+  check('a show and an episode that do not fit: never " ·…" at the end', ends.length > 5 && !ends.some((x) => /[\s·]…$/.test(x)), String(ends.filter((x) => /[\s·]…$/.test(x))));
   const PLAIN_TITLE = `rgb(${PLAIN.title.join(', ')})`;
   const LAST = { square: 1080, sound: 1080, vertical: 1520, 'sound-tall': 1520 };
   const bad = [];
@@ -447,6 +449,8 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
 {
   // Bowl After Bowl 470: 6.1 GB, 3:45:26. Its first two minutes read 85 MB (Chad's iPhone, 2026-12-29).
   const mb = (n) => n === null ? null : Math.round(n / 1e6);
+  check('the bar of a video: half of it is the read, against the size that is promised, and it ends at 100',
+    [[0, 0], [0, 25], [0, 50], [0.5, 75], [1, 100]].every(([part, pct], i) => makePercent({ part, read: [0, 5, 20, 10, 10][i], lost: false }, 10) === pct) && makePercent({ part: 0.4, read: 7, lost: false }, null) === 40);
   check('SAVE VIDEO: about how much data a video reads', mb(videoDataUse(6137227661, 13525.63, 120)) === 71 && videoDataUse(4.6e6, 240, 12) === 4.6e6);
   check('...and nothing is said for a size that is not there, or does not fit the length',
     [videoDataUse(0, 600, 10), videoDataUse(NaN, 600, 10), videoDataUse(9e5, 600, 10), videoDataUse(6e9, 60, 10), videoDataUse(1e8, null, 10), videoDataUse(1e8, 0, 10), videoDataUse(1e8, 5, 10)].every((n) => n === null));

@@ -20,7 +20,6 @@ import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
 import { ProfileEditor } from '../profile-editor';
 import { DEVICE_ONLY, SiteSettingsHead, usePlaceElsewhere, useSiteState } from './site-settings';
 import { ChoiceRow, Section, UnderRow } from '../settings/parts';
-import { ScissorsIcon } from '../icons';
 import { SparkBackupSwitch } from '../spark-backup-switch';
 import { StreamedSatsNote, shareNostrOptions } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
@@ -33,7 +32,7 @@ import { LABEL as FAVORITES_MODE_LABEL, useFavoritesMode } from '../favorites-pr
  * 2026-12-27). docs/nostr.md, "Nostr settings".
  *
  * Every row shows the ONE value that its own place shows too: the boost choice is the boost
- * window's (`useSharePicker`), Playlists and Clips are the box beside SAVE (`useNostrSend`),
+ * window's (`useSharePicker`), Playlists is the box beside SAVE (`useNostrSend`),
  * the Spark backup is the switch of the wallet's own settings (`<SparkBackupSwitch>`), and the
  * favorites and NWC rows open the control that owns them. My mutes and My settings are set here
  * (`lib/use-nostr-sync.ts`). The rows here never decide what is sent: the code that sends reads
@@ -78,10 +77,7 @@ function SwitchRow({ id, glyph, label, on, onChange, text, warn = false, visitOn
   );
 }
 
-// A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
-// most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
-const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clipvideos: <ScissorsIcon /> };
-const SEND_LABELS: Record<NostrSendTypeId, string> = { playlists: 'Playlists I save', clipvideos: 'Clips I save' };
+const SEND_LABELS: Record<NostrSendTypeId, string> = { playlists: 'Playlists I save' };
 
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
@@ -89,11 +85,11 @@ function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTyp
     <SwitchRow
       id={`send-${type.id}`}
       data={{ 'data-nostr-send': type.id }}
-      glyph={SEND_ICONS[type.id] ?? type.glyph}
+      glyph={type.glyph}
       label={SEND_LABELS[type.id]}
       on={on}
       onChange={setOn}
-      text={on ? type.sends : `Saved on this site only.${type.ifOn ? ` ${type.ifOn}` : ''}`}
+      text={on ? type.sends : 'Saved on this site only.'}
       visitOnly={visitOnly}
     />
   );
