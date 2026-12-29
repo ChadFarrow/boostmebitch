@@ -503,13 +503,14 @@ export function Player() {
   // it, so it does what its sound would: a dead one gives way, and its end moves the list on.
   // Keyed on the video too: that of an episode Podcast Index built comes later.
   const cameWithPicture = useRef({ key: '', yes: false });
+  const inVideoClip = useApp(clipBringsPicture);
   const pictureKey = `${itemKey} ${!!(current && episodeVideo(current.episode))}`;
   if (cameWithPicture.current.key !== pictureKey) cameWithPicture.current = { key: pictureKey, yes: videoMode };
   else if (!videoMode) cameWithPicture.current.yes = false;
-  // The picture of a video clip comes the same way: the clip asked for it, and gives it up.
-  const inVideoClip = useApp(clipBringsPicture);
+  // The picture of a video clip comes the same way, also when the item was there as sound: the
+  // clip asked for it, and nobody watches over it when the episode plays on after the clip.
+  else if (inVideoClip) cameWithPicture.current.yes = true;
   const clipFiles = useApp((s) => s.clipFiles);
-  const pictureCame = () => cameWithPicture.current.yes || clipBringsPicture(useApp.getState());
   const [route, setRoute] = useState({ key: null as string | null, video: false, playing: false });
   if (route.key !== itemKey || route.video !== wantVideo || route.playing !== isPlaying) {
     const playsOn = hiddenPlays.current === itemKey && video.current?.paused === false;
@@ -1465,7 +1466,7 @@ export function Player() {
             // diagnosable from the UI instead of reading as a silent black box.
             const detail = data.details ? ` (${data.details})` : '';
             // An extra video that came with the item and never loaded: as in `fileIsDead`.
-            if (!isHls && !everBuffered && pictureCame()) {
+            if (!isHls && !everBuffered && cameWithPicture.current.yes) {
               clearRecover();
               inst.destroy();
               if (hls.current === inst) hls.current = null;
@@ -1837,10 +1838,11 @@ export function Player() {
   // A picture that the connection cannot carry goes to the item's audio file, unless the
   // listener asked for the picture (./player/use-slow-video, lib/slow-video.ts).
   // Also while it loads behind the sound: then only the loading stops.
-  // The picture of a video clip does so for an extra video too.
+  // The picture of a video clip does so for an extra video too. A download of the main video IS
+  // the picture; one of an episode with an extra video is the sound to go to.
   const mayGoToSound = !!current && (isVideo || !!warmUrl)
     && ((mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl) || (inVideoClip && !!beside))
-    && pickOf(current.episode, current.podcast) !== 'video' && !downloadManager.localKeyFor(current.episode);
+    && pickOf(current.episode, current.podcast) !== 'video' && !(mainFileIsVideo(current.episode) && downloadManager.localKeyFor(current.episode));
   useSlowVideo({
     media: () => video.current,
     // The wait behind the sound was not heard, so it does not count against the picture later.
@@ -2922,7 +2924,7 @@ export function Player() {
       return;
     }
     // An extra video that came with the item: nobody pressed Video now, so the sound goes on.
-    if (isVideoRef.current && videoUrl && videoUrl !== episode.enclosureUrl && pictureCame()) {
+    if (isVideoRef.current && videoUrl && videoUrl !== episode.enclosureUrl && cameWithPicture.current.yes) {
       sayNoPicture(episode);
       toSound('error', code ?? 0);
       return;

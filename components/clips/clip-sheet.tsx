@@ -82,6 +82,9 @@ export function ClipSheet({
   const target = useMemo(() => clipTargetFor(episode, podcast), [episode, podcast]);
   /** None for a picture that is a stream (HLS): it has no file with fixed times. */
   const videoFile = picture ? clipVideoOf(episode) : undefined;
+  // It went to the sound while the sheet is open (too slow, dead): the clip is a sound clip then.
+  const [hadPicture, setHadPicture] = useState(picture);
+  if (picture && !hadPicture) setHadPicture(true);
   const knownDuration = Number.isFinite(duration) && duration > 0 ? duration : null;
 
   // Opens AT THE TIME PLAYING. Nothing moves: playback keeps going.
@@ -276,7 +279,7 @@ export function ClipSheet({
           <SavedView url={saved.url} onLeave={onClose}>
             {saved.lostVideo && (
               <p className="text-sm" role="status" data-clip-lost-video>
-                Saved as a sound clip: the show&apos;s feed did not give the address of the video.
+                Saved as a sound clip: the address of the video was not found. To try again, delete this clip and make it again.
               </p>
             )}
             {/* A clip made a moment ago is on no relay, so nothing is read first. */}
@@ -297,11 +300,11 @@ export function ClipSheet({
               {!linesView && <p className="text-xs text-muted truncate max-lg:[@media(max-height:600px)]:hidden">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>}
               {/* The picture, over the title where the screen is high, and small beside it on a
                   low one and in the transcript view: no control and no line leaves the screen. */}
-              <div className={picture ? `flex ${linesView ? 'items-center gap-2' : 'flex-col gap-3 [@media(max-height:760px)]:flex-row [@media(max-height:760px)]:items-center [@media(max-width:350px)]:gap-2'}` : 'contents'}>
+              <div className={picture ? `flex ${linesView ? 'items-center gap-2' : 'flex-col gap-3 [@media(max-height:760px)]:flex-row [@media(max-height:760px)]:items-center [@media(max-width:350px)_and_(max-height:760px)]:gap-2'}` : 'contents'}>
               {picture && (
                 <ClipPicture
                   place="sheet" on image={episode.image} artwork={podcast.image || episode.feedImage} title={podcast.title || episode.title} seed={podcast.podcastGuid}
-                  className={linesView ? 'h-14 shrink-0' : 'h-[22dvh] max-w-full self-center shrink-0 lg:h-36 [@media(max-height:760px)]:h-14 [@media(min-width:351px)_and_(max-width:380px)]:!h-12 [@media(max-width:350px)]:!h-9'}
+                  className={linesView ? 'h-14 shrink-0' : 'h-[16dvh] max-w-full self-center shrink-0 lg:h-36 [@media(max-height:760px)]:h-14 [@media(min-width:351px)_and_(max-width:380px)_and_(max-height:760px)]:!h-12 [@media(max-width:350px)_and_(max-height:760px)]:!h-9'}
                 />
               )}
               <label className={`flex flex-col gap-1${picture ? ' min-w-0 flex-1' : ''}`}>
@@ -322,8 +325,10 @@ export function ClipSheet({
                 />
               </label>
               </div>
-              {picture && !videoFile && !linesView && (
-                <p className="text-xs text-muted" data-clip-stream>This picture is a stream, so the clip will play as sound.</p>
+              {!linesView && (picture ? !videoFile : hadPicture) && (
+                <p className="text-xs text-muted" role="status" data-clip-as-sound>
+                  {picture ? 'This picture is a stream' : 'The video stopped'}, so the clip will play as sound.
+                </p>
               )}
               {linesView ? null : identity ? (
                 <div className="flex flex-col gap-1">

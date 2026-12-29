@@ -184,6 +184,8 @@ try {
     await shot('maker-phone');
     t.equal('every control is on the screen (390 x 844)', await lost(), []);
     t.ok('the transcript peek is there', await js(`(() => { const r = ${q('[data-clip-lines-open]')}.getBoundingClientRect(); return r.height >= 44 && r.bottom <= innerHeight; })()`));
+    // About 36 px more for the rows of a signed-in maker, 81 px for the safe areas of an installed iPhone.
+    t.ok('...with room for a signed-in maker on an installed iPhone', await js(`${q('[data-clip-lines-open]')}.parentElement.getBoundingClientRect().height >= 48 + 36 + 81`), await js(`${q('[data-clip-lines-open]')}.parentElement.getBoundingClientRect().height`));
     await click('[data-clip-lines-open]');
     await wait(500);
     t.ok('the transcript view keeps the picture', await pictureIn('[data-clip-picture=sheet]'));
@@ -192,7 +194,7 @@ try {
     t.ok('...and the lines have at least 40% of the screen', await js(`${q('ol[data-clip-transcript]')}.getBoundingClientRect().height >= innerHeight * 0.4`), await js(`${q('ol[data-clip-transcript]')}.getBoundingClientRect().height + ' of ' + innerHeight`));
     await click('[data-clip-lines-back]');
     await wait(400);
-    for (const [w, h] of [[375, 667], [375, 553], [320, 568], [1280, 800], [1280, 640]]) {
+    for (const [w, h] of [[375, 667], [375, 553], [320, 568], [360, 800], [375, 812], [1280, 800], [1280, 640]]) {
       await size(w, h);
       await wait(700);
       t.equal(`${w} x ${h}: every control is on the screen`, await lost(), []);
@@ -202,6 +204,7 @@ try {
         const w = e.getBoundingClientRect().width; e.remove(); return [w, i.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)]; })()`);
       // At 320 px the last letters of the hint are cut; the field's name says it whole.
       t.ok(`${w} x ${h}: the title field shows its hint`, hint <= room + (w === 320 ? 24 : 0.5), `${hint} px in ${room} px`);
+      if (w < 600 && h > 760) t.ok(`${w} x ${h}: a high screen has the big picture over the title`, await js(`(() => { const p = ${q('[data-clip-picture=sheet]')}.getBoundingClientRect(); return p.height > 110 && p.bottom <= ${q('[data-clip-title]')}.getBoundingClientRect().top; })()`));
       t.ok(`${w} x ${h}: no sideways scroll`, await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
       await shot(`maker-${w}x${h}`);
     }
@@ -308,7 +311,15 @@ try {
     await js(`(${TOGGLE('Audio')}).click()`);
     t.ok('Audio in the clip plays the sound at the same place', await until(`(() => { const p = ${PLAYS}; const v = document.querySelector('video'); return !!p && p.t >= 60 && p.t < 72.5 && ${TOGGLE('Audio')}.getAttribute('aria-pressed') === 'true'; })()`, 15000), JSON.stringify(await plays()));
     await js(`(${TOGGLE('Video')}).click()`);
+    await js(`(() => { document.querySelectorAll('video, audio').forEach((e) => { if (!e.paused) e.currentTime = 70; }); })()`);
+    t.ok('...and the clip still stops at END', await until(`!${PLAYS}`, 15000) && await js(`[...document.querySelectorAll('video, audio')].some((e) => e.currentTime >= 71.7 && e.currentTime < 73.6)`), await js(`JSON.stringify([...document.querySelectorAll('video, audio')].map((e) => e.currentTime))`));
+    await playPage(main);
+    await until(`!!${PLAYS}`, 15000);
+    await js(`${q(MINI_BAR)}.click()`);
+    await wait(900);
     t.ok('...and Video the picture again', await until(`${TOGGLE('Video')}.getAttribute('aria-pressed') === 'true'`, 15000));
+    await seekVideo(70);
+    t.ok('...which stops at END too', await stoppedAt('video', 72));
     t.equal('his choice for the episode is as it was', await picks(), before);
     await playEpisode(MAIN);
     t.ok('...and the episode still starts as Audio', await until(`${TOGGLE('Audio')}?.getAttribute('aria-pressed') === 'true'`, 10000));
@@ -326,6 +337,16 @@ try {
     await fresh(`${APP}/privacy`);
     await playPage(slow);
     t.ok('too slow: the sound of the same stretch plays', await playsAt('AUDIO', 99.5, 108, 45000), JSON.stringify(await plays()));
+    await js(`(() => { document.querySelector('audio').currentTime = 128; })()`);
+    t.ok('...and it stops at END', await stoppedAt('audio', 130));
+    await fresh(`${APP}/privacy`);
+    await playEpisode(SLOW);
+    await click('button[aria-label="More actions for this episode"]');
+    await wait(500);
+    await js(`[...document.querySelectorAll('[role="menu"] button')].find((b) => /DOWNLOAD/.test(b.textContent))?.click()`);
+    t.ok('the episode is downloaded, as sound', await until(`/✓\\s*DOWNLOAD/.test(document.querySelector('[role="menu"]')?.textContent ?? '')`, 30000), await js(`document.querySelector('[role="menu"]')?.textContent.slice(0, 300)`));
+    await playPage(slow);
+    t.ok('too slow, with the sound on the device: that plays', await until(`(() => { const e = document.querySelector('audio'); return !!e && !e.paused && e.currentSrc.startsWith('blob:') && e.currentTime >= 99.5 && e.currentTime < 108; })()`, 45000), JSON.stringify(await plays()));
   }
   if (runs(7)) {
     section('7. Another cut, and a stream');

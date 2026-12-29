@@ -1585,6 +1585,20 @@ export const useApp = create<AppState>((set, get) => ({
   refreshCurrentAlternates: (guid, read) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
+      // A video clip brought its own file to an episode with no list (`withClipVideo`). Now the
+      // feed's list is here, and it wins.
+      const own = clipBringsPicture(s) ? s.clip!.video! : undefined;
+      const had = s.current.episode.alternateEnclosures;
+      if (own && read?.length && had?.length === 1 && had[0].source === own.url) {
+        const { podcast } = s.current;
+        const episode = withClipVideo({ ...s.current.episode, alternateEnclosures: read }, own);
+        const moved = episodeVideo(episode)?.source !== own.url;
+        return {
+          current: { podcast, episode },
+          ...(moved ? { clipFiles: s.clipFiles + 1 } : {}),
+          videoMode: s.videoMode && startsWithPicture(episode, podcast, true),
+        };
+      }
       // A main file that is a video plays its picture already: another video under it would
       // change what plays. Its audio file is wanted (`episodeSound`).
       const alts = mainFileIsVideo(s.current.episode) ? soundAlternates(read) : read;

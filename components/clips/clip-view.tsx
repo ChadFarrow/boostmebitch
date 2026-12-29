@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { PodcastCover } from '@/components/podcast-cover';
 import { CopyLinkButton } from '@/components/copy-link-button';
-import { useApp, clearShowSelection } from '@/lib/store';
+import { clipHolds, useApp, clearShowSelection } from '@/lib/store';
 import { showShareUrl } from '@/lib/util';
 import { loadEpisodeFromFeed, resolveEpisodeByGuid, resolvePodcastByGuid } from '@/lib/podcast-meta';
 import { transcriptIndexAt, useTranscript, type TranscriptCue } from '@/lib/transcript';
@@ -65,7 +65,7 @@ function ClipPage({ clip }: { clip: StoredClip }) {
   const playClip = useApp((s) => s.playClip);
   const togglePlay = useApp((s) => s.togglePlay);
   const playing = useApp((s) => s.clip?.id === clip.id && !s.clip.ended && s.isPlaying);
-  const loaded = useApp((s) => s.clip?.id === clip.id);
+  const loaded = useApp((s) => s.clip?.id === clip.id && clipHolds(s.clip, s.current?.episode));
   const makers = useClipMakers(useMemo(() => [clip.ownerPubkey], [clip.ownerPubkey]));
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   useEffect(() => setShareUrl(`${location.origin}/clip/${clip.id}`), [clip.id]);
@@ -238,7 +238,7 @@ function ClipPage({ clip }: { clip: StoredClip }) {
       )}
       {ready && clipDrifted(clip, ready.episode) && (video?.file === 'alternate' ? (
         <p className="text-sm text-muted" role="note" data-clip-cut>
-          The video and the audio of this episode have different lengths. The clip has the times of the video, so on Audio you can hear other words.
+          The video and the audio of this episode have different lengths. The clip has the times of the video, so on Audio you can hear different words.
         </p>
       ) : (
         <p className="text-sm text-muted" role="note" data-clip-drift>
