@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import type { LookId } from '@/lib/clip-video/looks';
+import { MAKE_MAX_SEC, tooLongForVideo, type LookId } from '@/lib/clip-video/looks';
 import type { MadeClip } from '@/lib/clip-video/make';
 import { clipRangeLabel, clipDisplayTitle, type StoredClip } from '@/lib/community/clip-rules';
 import { clipNoteFrom, clipNoteWords } from '@/lib/nostr/clip-event';
@@ -31,7 +31,7 @@ export function PostVideo({ clip, made, look, nostr }: { clip: StoredClip; made:
   const box = useStepFocus(out ? 'out' : !panel ? 'closed' : !busy ? 'panel' : nostr.step ? 'busy' : 'note');
   const secret = textHoldsSecret(words);
   // Their own clip goes as SAVE sends it, with the saved clip. For anybody else it is one note.
-  const post = (link = false) => void nostr.send(clip.id, { made: { file: made, look }, words, link, shared: !mine, ...(mine ? {} : { parts: ['note'] as const }) });
+  const post = (link = false) => void nostr.send(clip.id, { made: { file: made, look, startSec: clip.startSec, endSec: clip.endSec }, words, link, shared: !mine, ...(mine ? {} : { parts: ['note'] as const }) });
 
   if (!panel && !out) {
     return (
@@ -60,8 +60,12 @@ export function PostVideo({ clip, made, look, nostr }: { clip: StoredClip; made:
         <textarea className="input" rows={5} maxLength={1000} value={words} disabled={busy} onChange={(e) => setWords(e.target.value)} />
       </label>
       <p className="text-xs text-muted" data-post-hint>
-        Under these words come the link to this clip and the video. {clipPostHint(clip.endSec - clip.startSec, true, made.blob.size)}
-        {' '}The server is your own (Blossom), or Primal&apos;s if none is found or yours does not take it. Your signer asks for each step.
+        {tooLongForVideo(clip.endSec - clip.startSec) ? (
+          <>Under these words comes the link to this clip. The video is not posted: in a post it can be {MAKE_MAX_SEC / 60} minutes long, and this clip is longer. Public, in your name. A delete can leave copies.</>
+        ) : (
+          <>Under these words come the link to this clip and the video. {clipPostHint(clip.endSec - clip.startSec, true, made.blob.size)}
+            {' '}The server is your own (Blossom), or Primal&apos;s if none is found or yours does not take it. If the upload fails, the link goes alone. Your signer asks for each step.</>
+        )}
       </p>
       {secret && <p className="text-stop" role="alert">These words hold a secret key or a wallet connection. Take it out.</p>}
       {busy ? <ClipSendStep nostr={nostr} /> : (

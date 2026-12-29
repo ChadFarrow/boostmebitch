@@ -58,7 +58,7 @@ export type ClipPartResult =
 
 /** The site does not give this clip as this account's own, shown with its name. Nothing was sent. */
 export class ClipNotOursError extends Error {
-  constructor(public readonly why: 'gone' | 'hidden' | 'changed' | 'unreadable' | 'secret' | 'signed-out') {
+  constructor(public readonly why: 'gone' | 'hidden' | 'changed' | 'unreadable' | 'secret' | 'stopped') {
     super(`clip not sent: ${why}`);
     this.name = 'ClipNotOursError';
   }
@@ -195,7 +195,7 @@ export interface ClipSendResult {
  * note is a link only (`lib/clip-video/clip-file.ts`). A throw means that NOTHING goes out: STOP,
  * or a signer that did not sign the upload.
  */
-export type Attach = (stored: StoredClip) => Promise<{ file: ClipFile } | { linkOnly: string }>;
+export type Attach = (stored: StoredClip, mayUpload: () => Promise<void>) => Promise<{ file: ClipFile } | { linkOnly: string }>;
 
 export interface ClipSendOptions {
   fresh?: boolean;
@@ -206,7 +206,7 @@ export interface ClipSendOptions {
   words?: string;
   /** Somebody else's clip: one note, and no saved clip. */
   shared?: boolean;
-  /** False once the account that pressed is signed out: what the signer signs after that stays here. */
+  /** False after a STOP, and once the account that pressed is signed out: what the signer signs after that stays here. */
   still?: () => boolean;
 }
 
@@ -245,16 +245,17 @@ export async function sendClip(id: string, identity: NostrIdentity, parts: reado
   const [stored, relays] = await Promise.all([siteClip(id, owner), clipRelays(identity)]);
   const draft = clipNoteDraft(stored);
   const none: ClipEventsRead = { own: new Map(), notes: new Map(), complete: true };
-  let read = none;
-  if (shared) {
+  const look = async (): Promise<ClipEventsRead> => {
+    if (!shared) return readOn(relays, pubkey);
     const { notes, complete } = await readShared(relays, pubkey, draft.url);
-    read = { own: new Map(), notes: new Map([[id, notes]]), complete };
-  } else if (!fresh) read = await readOn(relays, pubkey);
-  const at = clipStateIn(read, stored);
+    return { own: new Map(), notes: new Map([[id, notes]]), complete };
+  };
+  let read = fresh && !shared ? none : await look();
+  let at = clipStateIn(read, stored);
   // Asked again after each signature: a signer can wait minutes, and "Hide name" or DELETE in
   // another tab in that time must still stop the send. A changed clip is not sent either: the
   // signed event would say what the site no longer says.
-  const here = () => { if (!still()) throw new ClipNotOursError('signed-out'); };
+  const here = () => { if (!still()) throw new ClipNotOursError('stopped'); };
   const again = async () => {
     here();
     const was = clipEventDraft(await siteClip(id, owner));
@@ -270,8 +271,11 @@ export async function sendClip(id: string, identity: NostrIdentity, parts: reado
   // The names come from a feed and from the clip's maker, and `words` from a box to type in.
   if (textHoldsSecret(words ?? clipNoteWords(draft))) throw new ClipNotOursError('secret');
   if (parts.includes('note') && at.note === 'none' && attach) {
-    Object.assign(out, await attach(stored));
-    await again(); // that took a minute or more
+    Object.assign(out, await attach(stored, again));
+    // That can take minutes. Another tab or device may have posted it by now, and the clip may be hidden.
+    const now = await look();
+    if (clipStateIn(now, stored).note === 'there') { read = now; at = clipStateIn(now, stored); }
+    await again();
   }
   if (parts.includes('clip') && !shared) {
     if (at.clip === 'saved') out.clip = { did: 'kept' };

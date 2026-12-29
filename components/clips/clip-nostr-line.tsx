@@ -1,8 +1,9 @@
 'use client';
 import { fmtBytes } from '@/lib/format';
-import { MAKE_MAX_SEC, clipFileMb } from '@/lib/clip-video/looks';
+import { MAKE_MAX_SEC, clipFileMb, tooLongForVideo } from '@/lib/clip-video/looks';
 import { clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import type { ClipNostr, ClipNostrResult, ClipStanding } from './use-clip-nostr';
+import { useStepFocus } from './use-step-focus';
 
 /**
  * What a yes is for. Said before the first press, wherever that press is: the video is on a server
@@ -10,7 +11,7 @@ import type { ClipNostr, ClipNostrResult, ClipStanding } from './use-clip-nostr'
  */
 export function clipPostHint(seconds: number, video: boolean, bytes?: number): string {
   // Two lines of 42 characters at 375 px, where the whole form must fit (`e2e:clipnostr` 8).
-  const what = seconds > MAKE_MAX_SEC ? `Over ${clipTimeLabel(MAKE_MAX_SEC)}: posts a link with no video`
+  const what = tooLongForVideo(seconds) ? `Over ${clipTimeLabel(MAKE_MAX_SEC)}: posts a link with no video`
     : `Uploads a ${bytes ? fmtBytes(bytes) : `~${clipFileMb(seconds, video)} MB`} video to a public server`;
   return `${what}, in your name. A delete can leave copies.`;
 }
@@ -90,6 +91,7 @@ export function ClipNostrLine({ id, title, state, clip, hidden = false, justSave
   disabled?: boolean;
 }) {
   const busy = nostr.busy?.id === id ? nostr.busy.op : null;
+  const box = useStepFocus(busy ?? 'idle'); // the pressed button, STOP too, goes away
   const result = nostr.results[id];
   const saved = state.clip === 'saved' || state.clip === 'changed';
   const there = saved || state.note === 'there';
@@ -104,13 +106,13 @@ export function ClipNostrLine({ id, title, state, clip, hidden = false, justSave
   /** Nothing of it can be out: it was saved a moment ago, and no press got further than its video. */
   const fresh = justSaved && (!result || !!result.offerLink);
   const button = (label: string, press: () => void, data: string) => (
-    <button type="button" className="btn-mini min-h-11 sm:min-h-6 text-bone" disabled={off} onClick={press}
+    <button type="button" className="btn-mini min-h-11 sm:min-h-6 text-bone disabled:opacity-40" disabled={off} onClick={press}
       aria-label={`${label[0]}${label.slice(1).toLowerCase().replace('nostr', 'Nostr')}: ${title}`} {...{ [data]: '' }}>
       {label}
     </button>
   );
   return (
-    <div className="basis-full mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted" data-clip-nostr={state.clip} data-clip-note={state.note} data-clip-nostr-busy={busy ?? undefined}>
+    <div ref={(el) => { box.current = el; }} tabIndex={-1} className="basis-full mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted" data-clip-nostr={state.clip} data-clip-note={state.note} data-clip-nostr-busy={busy ?? undefined}>
       {busy === 'send' && <ClipSendStep nostr={nostr} />}
       {words && <span role={busy ? 'status' : undefined}>{words}</span>}
       {canSend && (state.clip === 'none' || state.clip === 'unknown') && state.note !== 'there' && button('SEND TO NOSTR', () => void nostr.send(id, { fresh }), 'data-clip-nostr-send')}

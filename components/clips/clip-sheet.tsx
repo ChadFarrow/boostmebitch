@@ -166,14 +166,16 @@ export function ClipSheet({
     return () => clearTimeout(t);
   }, [flash]);
 
-  /** The video is made and uploaded by this sheet, so the post ends with it. */
-  const mayLeave = async () => !nostr.step || confirm({
+  /** This sheet does the work of a post, so the post ends with it. The work goes on behind the
+   *  question: when the post was at the signer by the time of a yes, the sheet stays and shows
+   *  what came of it. */
+  const mayLeave = async () => !nostr.step || (await confirm({
     title: 'Stop the post to Nostr?',
-    body: 'The clip is saved. Its video is not ready yet, so nothing is posted if you go on. You can post it later on My clips.',
+    body: 'The clip is saved, and its post is not out yet. You can post it later on My clips.',
     confirmLabel: 'Stop the post',
     cancelLabel: 'Keep it going',
     danger: true,
-  });
+  }) && nostr.stopToLeave());
 
   const close = async () => {
     if (saving) return;
@@ -305,7 +307,9 @@ export function ClipSheet({
     <ModalShell
       onClose={() => { if (linesView) closeLines(); else void close(); }}
       label="Make a clip"
-      dismissable={!saving}
+      // Back and Escape do nothing while a post is prepared, as in a payment: STOP is on the screen, and
+      // Close asks. A Back that asked came again after each "Keep it going".
+      dismissable={!saving && !nostr.step}
       clearsPlayer={false}
       className={`w-full max-w-lg h-full sm:h-[min(52rem,100%)] max-h-full flex flex-col overflow-hidden${lg('lg:max-w-5xl lg:h-[min(42rem,100%)]')}`}
     >

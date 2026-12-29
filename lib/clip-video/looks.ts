@@ -9,6 +9,8 @@
  *  the memory of the device until it is saved. A longer clip gives its first two minutes to save, and
  *  goes to Nostr as a link only. */
 export const MAKE_MAX_SEC = 120;
+/** Rounded as the clip tag is, so float dust never makes a clip of 2:00 too long. */
+export const tooLongForVideo = (seconds: number): boolean => Math.round(seconds * 100) / 100 > MAKE_MAX_SEC;
 
 /** The long side of a file. People look at a clip on a phone (Chad, 2026-12-29: "we don't need these
  *  to be super high res"), and the file goes up from one. */

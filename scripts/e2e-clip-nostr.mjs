@@ -96,8 +96,11 @@ async function makeClip(title, o = {}) {
 const { 'tape.mp3': TAPE } = OFF ? {} : await madeOnce('clipnostr', (dir) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=900', '-c:a', 'libmp3lame', '-b:a', '64k', join(dir, 'tape.mp3')]));
 /** 'open' gives the tape, 'closed' answers with no CORS header, 'hang' never answers. */
 let host = 'closed';
-/** 'ok' takes the file and serves it, 'refuse' says 403, 'hang' never answers. */
+/** 'ok' takes the file and serves it, 'refuse' says 403, 'hang' never answers, 'late' takes it and
+ *  answers "do you serve it?" only at `serveNow()`. */
 let blossom = 'ok';
+const asking = [];
+const serveNow = () => { blossom = 'ok'; for (const go of asking.splice(0)) go(); };
 const uploads = [];
 const files = createServer((req, res) => {
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*, authorization, content-type, x-sha-256, range', 'access-control-allow-methods': '*, PUT, HEAD', 'access-control-expose-headers': '*' };
@@ -120,12 +123,13 @@ const files = createServer((req, res) => {
       const body = Buffer.concat(parts);
       const hash = createHash('sha256').update(body).digest('hex');
       uploads.push({ hash, size: body.length, answer: blossom });
-      if (blossom === 'ok') say(200, '{}', { 'content-type': 'application/json' });
+      if (blossom === 'ok' || blossom === 'late') say(200, '{}', { 'content-type': 'application/json' });
       else if (blossom === 'refuse') say(403, 'no');
     });
     return;
   }
-  say(uploads.some((u) => u.answer === 'ok' && req.url.endsWith(`/${u.hash}.mp4`)) ? 200 : 404);
+  const serve = () => say(uploads.some((u) => /ok|late/.test(u.answer) && req.url.endsWith(`/${u.hash}.mp4`)) ? 200 : 404);
+  if (blossom === 'late') asking.push(serve); else serve();
 });
 await new Promise((r) => { files.listen(0, '127.0.0.1', r); });
 files.unref();
@@ -296,7 +300,7 @@ t.ok('My clips lists the clips', await openMine(C1));
 t.ok('a clip that was never sent: "Not on Nostr." and SEND TO NOSTR', await stateIs(C1, 'none') && /Not on Nostr\.[\s\S]*SEND TO NOSTR/.test(await lineOf(C1)), await lineOf(C1));
 t.equal('a hidden clip has no send', await page.js(`!!${row(C3)}.querySelector('[data-clip-nostr-send]')`), false);
 t.equal('...opening the page signed no clip event', clipKinds(), []);
-t.ok('...and the page says what it does before the first press', /posts the clip with your Nostr name\. It is public, and your followers see it\. Your device makes a video of the clip and uploads it to a public server: up to 19 MB for 2 minutes\. A longer clip is a link with no video/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
+t.ok('...and the page says what it does before the first press', /posts the clip with your Nostr name\. It is public, and your followers see it\. Your device makes a video of the clip and uploads it to a public server: up to 19 MB for 2 minutes\. A longer clip, or one whose upload fails, is a link with no video/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
 await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-not-sent');
 
@@ -381,7 +385,16 @@ await press(`${row(V.line)}.querySelector('[data-clip-send-stop]')`);
 t.ok('STOP in the upload: nothing was posted', await resultOf(V.line, '/Stopped\\. Nothing was posted\\./', 5000), await lineOf(V.line));
 await wait(1000);
 t.equal('...no event', [clipKinds(), stored(V.line).length, notes(V.line).length], [[], 0, 0]);
-blossom = 'ok';
+// The last moment: the server has the file, and is asked whether it shows it.
+blossom = 'late';
+await sendOf(V.line);
+for (let i = 0; i < 200 && !asking.length; i++) await wait(100);
+await press(`${row(V.line)}.querySelector('[data-clip-send-stop]')`);
+t.ok('STOP while the server is asked for the file: at once, and the file can be there', await resultOf(V.line, '/Stopped\\. Nothing was posted\\. The video can be on the upload server already\\./', 2000), await lineOf(V.line));
+t.ok('...the focus stays in the row', await page.js(`${row(V.line)}.contains(document.activeElement)`));
+serveNow();
+await wait(1500);
+t.equal('...and nothing goes out when it answers', [clipKinds(), stored(V.line).length, notes(V.line).length], [[], 0, 0]);
 signerRefuses = [24242];
 await sendOf(V.signer);
 t.ok('the signer does not sign the upload: nothing was posted', await resultOf(V.signer, '/Not sent\\. Your signer did not sign the upload\\./'), await lineOf(V.signer));
@@ -644,6 +657,43 @@ t.ok('..."Stop the post" closes it', await waitFor(`!document.querySelector('[da
 host = 'closed';
 await wait(2500);
 t.equal('...and nothing is on Nostr', [stored(S6).length, notes(S6).length], [0, 0]);
+
+// The work goes on behind the question. A yes that comes too late must not say that nothing is out.
+const uploadHeld = async (title) => {
+  await openSheet();
+  host = 'open'; blossom = 'late';
+  const id = await saveSheet(title);
+  for (let i = 0; i < 300 && !asking.length; i++) await wait(100);
+  return id;
+};
+const S7 = await uploadHeld('E2E asked too late');
+await page.js('history.back(), 1');
+await wait(600);
+t.ok('the phone\'s Back in that time changes nothing', await page.js(`!!document.querySelector('[data-clip-saved] [data-clip-send-stop]') && !${dialogBtn('stop the post')}`));
+await press(`document.querySelector('[data-clip-done]')`);
+await waitFor(dialogBtn('stop the post'), 5000);
+serveNow();
+for (let i = 0; i < 150 && !notes(S7).length; i++) await wait(100);
+await waitFor(`document.querySelector('[data-clip-saved] [data-clip-nostr-result=ok]')`, 10000);
+await press(dialogBtn('stop the post'));
+await wait(600);
+t.ok('the post went out behind the question: "Stop the post" keeps the sheet, which says so', notes(S7).length === 1 && await page.js(`/Posted\\./.test(document.querySelector('[data-clip-saved] [data-clip-nostr-result]')?.innerText ?? '')`), await page.js(`document.querySelector('[data-clip-saved]')?.innerText ?? 'closed'`));
+await press(`document.querySelector('[data-clip-done]')`);
+t.ok('...and DONE then closes it', await waitFor(`!document.querySelector('[data-clip-sheet]')`, 5000));
+
+const S8 = await uploadHeld('E2E asked at the signer');
+await press(`document.querySelector('[data-clip-done]')`);
+await waitFor(dialogBtn('stop the post'), 5000);
+holdSigner();
+serveNow();
+t.ok('the signer has the saved clip behind the question', await atSigner());
+await press(dialogBtn('stop the post'));
+await wait(600);
+t.ok('..."Stop the post" keeps the sheet', await page.js(`!!document.querySelector('[data-clip-saved]')`));
+release();
+t.ok('...and what the signer signs after it goes nowhere', await waitFor(`/Stopped\\. Nothing was posted\\. The video is on the upload server already\\./.test(document.querySelector('[data-clip-saved] [data-clip-nostr-result]')?.innerText ?? '')`, 10000), await page.js(`document.querySelector('[data-clip-saved]')?.innerText ?? 'closed'`));
+t.equal('...no event', [stored(S8).length, notes(S8).length], [0, 0]);
+host = 'closed';
 
 // The signer holds the note, and the person goes to My clips and presses there: one note.
 await openSheet();

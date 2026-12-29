@@ -99,7 +99,7 @@ Promise<{ url: string; sha256: string; server: string }> {
       onProgress(0);
       const status = await put(server, blob, hash, auth, onProgress, signal);
       // Also after a refusal: a server that holds this very file already may refuse the copy.
-      if (await serves(server, `${hash}.mp4`)) return { url: `${server}/${hash}.mp4`, sha256: hash, server };
+      if (await unlessStopped(serves(server, `${hash}.mp4`), signal)) return { url: `${server}/${hash}.mp4`, sha256: hash, server };
       last = new PostError(status === 413 ? 'too-big' : status >= 200 && status < 300 ? 'not-served' : 'refused', String(status));
     } catch (e) {
       if (signal.aborted) throw e;

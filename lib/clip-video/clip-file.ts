@@ -8,7 +8,7 @@ import { clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
 import type { NostrIdentity } from '@/lib/nostr/auth';
 import { plainLine, type ClipFile } from '@/lib/nostr/clip-event';
 import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
-import { MAKE_MAX_SEC, type LookId, type Picture } from './looks';
+import { tooLongForVideo, type LookId, type Picture } from './looks';
 import type { MadeClip, MakeProblem } from './make';
 import type { PostProblem } from './post';
 
@@ -88,10 +88,15 @@ const onServer = new Map<string, ClipFile>();
  * A clip over the limit gets no file: a note is for good, and half a clip in it would be too.
  */
 export async function clipFileForNote(clip: StoredClip, identity: NostrIdentity,
-  { made, signal, onStep }: { made?: { file: MadeClip; look: LookId }; signal: AbortSignal; onStep: (s: FileStep) => void }):
+  { made, signal, onStep, mayUpload }: {
+    made?: { file: MadeClip; look: LookId }; signal: AbortSignal; onStep: (s: FileStep) => void;
+    /** Asked before the upload, because the file is public from then on: throws when the clip is gone, hidden or changed. */
+    mayUpload: () => Promise<void>;
+  }):
 Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
   const seconds = Math.round((clip.endSec - clip.startSec) * 100) / 100;
-  if (seconds > MAKE_MAX_SEC) return { linkOnly: 'long' };
+  if (signal.aborted) throw stopped();
+  if (tooLongForVideo(seconds)) return { linkOnly: 'long' };
   const { video } = clip.snapshot;
   const look = made?.look ?? (video ? 'original' : 'sound');
   const key = JSON.stringify([identity.pubkey, clip.id, look, clip.startSec, clip.endSec, clipFileWords(clip)]);
@@ -110,15 +115,17 @@ Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
       file = await makeClipFile(clip, url, look, (part) => step({ at: 'make', part }), signal);
     }
     step({ at: 'prepare', part: 0 });
+    await orStop(mayUpload(), signal);
     const { uploadVideo } = await orStop(import('./post'), signal);
     const up = await uploadVideo(file.blob, identity, () => step({ at: 'sign-upload', part: 0 }), (part) => step({ at: 'upload', part }), signal);
     const out: ClipFile = { url: up.url, sha256: up.sha256, size: file.blob.size, width: file.width, height: file.height, seconds };
     onServer.set(key, out);
+    if (signal.aborted) throw stopped(true);
     return { file: out };
   } catch (e) {
     const problem = (e as { problem?: MakeProblem | PostProblem }).problem;
     if (signal.aborted || problem === 'cancelled') throw stopped(at === 'upload');
-    if (at === 'sign-upload' || problem === 'no-signer' || problem === 'secret') throw e;
+    if ((e as Error | null)?.name === 'ClipNotOursError' || at === 'sign-upload' || problem === 'no-signer' || problem === 'secret') throw e;
     console.warn('[clip-video] no file for the note', e);
     return { linkOnly: problem ?? 'other' };
   }

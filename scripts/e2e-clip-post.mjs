@@ -330,7 +330,7 @@ mark = log.length;
 signed.length = 0;
 t.ok('POST TO NOSTR opens the panel', await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000));
 t.equal('...with the words of the note', await js(`${q('[data-post-panel] textarea')}.value`), `${TITLE}\n\nClip from ${SAVE_SHOW.title}: On Camera\n0:02 to 0:12`);
-t.ok('...which says what is posted, how big it is, that the server is public, and which one', /Under these words come the link to this clip and the video\. Uploads a [\d.]+ [KM]B video to a public server, in your name\. A delete can leave copies\. The server is your own \(Blossom\), or Primal's if none is found or yours does not take it\./.test(await text('[data-post-hint]')), await text('[data-post-hint]'));
+t.ok('...which says what is posted, how big it is, that the server is public, and which one', /Under these words come the link to this clip and the video\. Uploads a [\d.]+ [KM]B video to a public server, in your name\. A delete can leave copies\. The server is your own \(Blossom\), or Primal's if none is found or yours does not take it\. If the upload fails, the link goes alone\./.test(await text('[data-post-hint]')), await text('[data-post-hint]'));
 t.ok('...and has the focus', await js(`${q('[data-post-panel]')}.contains(document.activeElement)`));
 await shot('panel');
 await press('[data-post-panel] .btn-ghost');
@@ -527,6 +527,8 @@ const hz = Array.from({ length: Math.floor(pcm.length / 16000) }, (_, s) => { le
 t.equal('...of the RIGHT ten seconds: the high tone from the first to the last', hz, Array(10).fill(880));
 t.ok('a clip of 3:06', await visit(false, CLIPS.long));
 t.ok('...says that the video has its first 2 minutes', /it has the first 2 minutes of this 3:06 clip/.test(await text('[data-save-video]')), await text('[data-save-video]'));
+t.ok('...and the panel says that a post has the link only', await visit(true, CLIPS.long) && await make() && await press('[data-post-open]') && await until(`!!${q('[data-post-hint]')}`, 5000)
+  && /^Under these words comes the link to this clip\. The video is not posted: in a post it can be 2 minutes long, and this clip is longer\. Public, in your name\. A delete can leave copies\.$/.test((await text('[data-post-hint]')).trim()), await text('[data-post-hint]'));
 
 console.log('--- 11. what does not work ---');
 t.ok('a name with a secret key', await visit(false, CLIPS.secret));
