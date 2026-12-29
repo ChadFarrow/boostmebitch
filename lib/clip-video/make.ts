@@ -72,7 +72,7 @@ export interface MakeOptions {
   cover?: Picture | null;
   /** What is said, for the looks with a picture. */
   spoken?: readonly SpokenLine[];
-  /** About how many bytes this reads, when it is known (`videoDataUse`). */
+  /** About how many bytes the picture and the sound of the clip are, when it is known (`videoDataUse`). */
   about?: number | null;
   onProgress?: (step: MakeStep) => void;
   signal?: AbortSignal;
@@ -166,7 +166,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
     told = performance.now();
     o.onProgress?.({ ...now });
   };
-  const host = partReader(url, readLimit(length, o.about, look.soundOnly), (bytes) => tell({ read: now.read + bytes, lost: false }));
+  const host = partReader(url, readLimit(length, o.about, look.soundOnly ? o.startSec + length : 0), (bytes) => tell({ read: now.read + bytes, lost: false }));
 
   /** The clip's seconds in the file that is read: the episode's own, or in a part of its MP3. */
   let startSec = o.startSec;

@@ -18,6 +18,8 @@ export const PART_BYTES = 4 * 1024 ** 2;
 export const SMALL_FILE = 25e6;
 /** No answer and no byte for this long: the line is dead, also when the browser does not say so. */
 const STALL_MS = 20_000;
+/** What a 200 that is ended at once is counted as: some of it was on the way, and no one can say how much. */
+const REFUSED_BYTES = 1e6;
 
 /** For good: no other try. `no-parts`: the host sends the whole episode. `too-much`: the limit. */
 export class ReadOverError extends Error {
@@ -105,16 +107,18 @@ export function partReader(url: string, limit: number, onBytes: (n: number) => v
       if (!res.ok) {
         // 416 is an answer about the file: there is nothing after its end.
         if (res.status !== 416 && at !== url) { leave(); straight = null; continue; }
-        self.error = new Error(`HTTP ${res.status}`);
+        // The words of an error are not read, also when they have no end.
+        leave();
+        if (res.status !== 416) self.error = new Error(`HTTP ${res.status}`);
         // A server that is busy: worth another try. The library takes every other one as final.
-        if (res.status >= 500 || res.status === 429) { leave(); throw self.error; }
-        free();
-        return res;
+        if (res.status >= 500 || res.status === 429) throw self.error;
+        return new Response(null, { status: res.status, statusText: res.statusText, headers: res.headers });
       }
       const whole = res.status !== 206;
       const size = Number(res.headers.get('content-length'));
       if (whole && !(size > 0 && size <= SMALL_FILE)) {
         leave();
+        spend(REFUSED_BYTES);
         // Fault 1 above, or a host that sends no parts: the end address tells which.
         const next = at === url && res.redirected ? res.url : '';
         if (!next) throw end('no-parts');

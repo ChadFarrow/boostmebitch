@@ -171,7 +171,7 @@ try {
 
   console.log('\n4. A host that sends no parts');
   out = await make({ whole: true });
-  t.ok('refused in plain words', !out.made && /sends the whole episode and not only the clip, which would use a lot of your data\. So no video was made\./.test(out.message), out.message);
+  t.ok('refused in plain words', !out.made && /sends the whole episode and not only the clip, which would use a lot of your data\. So no video was made, and another try will not help\./.test(out.message), out.message);
   t.ok('...and next to nothing was sent', out.sent < 12e6, mb(out.sent));
   t.ok('...and the words stand above the dock', await page.evaluate(() => { const m = document.querySelector('[data-save-message]').getBoundingClientRect(); const at = document.elementFromPoint(m.left + 4, m.bottom - 4); return m.top > 0 && !!at?.closest('[data-save-message]'); }));
   await shot('webkit-no-parts');

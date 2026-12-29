@@ -97,7 +97,7 @@ const fileKey = (clip: StoredClip, look: LookId) => JSON.stringify([clip.id, loo
 export const isMade = (clip: StoredClip, look: LookId, spoken: boolean): boolean => last?.key === fileKey(clip, look) && last.spoken === spoken;
 
 /** `url` is the file that the clip's times belong to, as the page plays it. `again`: the person does not want the last one.
- *  `spoken`: with the words that are said. `about`: the bytes that the screen said it reads. */
+ *  `spoken`: with the words that are said. `about`: the bytes of the clip in a video file (`videoDataUse`). */
 export async function makeClipFile(clip: StoredClip, url: string, look: LookId, onProgress: (step: MakeStep) => void, signal: AbortSignal,
   { again, spoken, about }: { again: boolean; spoken: boolean; about?: number | null }): Promise<MadeClip> {
   if (signal.aborted) throw stopped();

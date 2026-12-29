@@ -21,6 +21,8 @@ import { explainImportFree, importFreeProblems } from './import-free.mjs';
 globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
 let fails = 0;
 let count = 0;
+let problem;
+let tries;
 const equal = (name, got, want) => {
   count += 1;
   if (JSON.stringify(got) !== JSON.stringify(want)) { fails += 1; console.error(`FAIL ${name}\n  got  ${JSON.stringify(got)}\n  want ${JSON.stringify(want)}`); }
@@ -31,12 +33,15 @@ if (problems.length) { explainImportFree('lib/clip-video/part-reader.ts', proble
 const BIG = 6_000_000_000;
 let sent = 0;
 let asked = [];
+const seen = {};
 /** What the host does: `size`, `whole` (no parts), `gone` (status after n asks), `cut` (bytes, then the line breaks), `more` (ignores the end). */
 let host = {};
 const file = createServer((q, r) => {
   asked.push(`file ${q.headers.range ?? '-'}`);
   const size = host.size ?? BIG;
-  if (host.gone?.(q.url)) { r.writeHead(403); r.end(); return; }
+  if (host.gone?.(q.url)) { r.writeHead(403); if (host.sorry) { const more = () => { while (!r.destroyed && r.write(Buffer.alloc(65536))) sent += 65536; }; r.on('drain', more); more(); } else r.end(); return; }
+  // Good for the 200 that names it and for one part, then gone.
+  if (host.once && (seen[q.url] = (seen[q.url] ?? 0) + 1) > 2) { r.writeHead(403); r.end(); return; }
   const m = host.whole ? null : /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? '');
   const from = m ? Number(m[1]) : 0;
   const to = Math.min(m?.[2] && !host.more ? Number(m[2]) : size - 1, size - 1);
@@ -128,6 +133,21 @@ start({ shift: 7 });
 reader = partReader(DIRECT, 100e6, () => {});
 equal('other bytes than were asked: refused', await fault(reader.fetch(DIRECT, range('bytes=100-199'))), 'no-parts');
 
+// ---- an error answer -----------------------------------------------------------------------------
+start({ gone: () => true, sorry: true });
+reader = partReader(DIRECT, 100e6, () => {});
+res = await reader.fetch(DIRECT, range('bytes=0-9'));
+await new Promise((r) => { setTimeout(r, 100); });
+equal('an error with words that have no end: the status, and the words are not read', [res.status, res.body, sent < 30e6], [403, null, true]);
+start({ once: true });
+turn = 0;
+reader = partReader(DOOR, 10e6, () => {});
+globalThis.fetch = webkit;
+problem = 'none';
+tries = 0;
+for (; problem === 'none' && tries < 30; tries += 1) problem = await fault(reader.fetch(DOOR, range(`bytes=${tries * 100}-${tries * 100 + 99}`)).then(bytes));
+equal('a host whose end address is good for one part, in WebKit: each refused answer counts, so it ends', [problem !== 'none', tries < 12], [true, true]);
+
 // ---- the limit -----------------------------------------------------------------------------------
 start();
 got = 0;
@@ -135,7 +155,7 @@ reader = partReader(DIRECT, 10e6, (n) => { got += n; });
 const idle = await reader.fetch(DIRECT, range('bytes=900000000-'));
 const idleBody = idle.body.getReader();
 await idleBody.read();
-let problem = 'none';
+problem = 'none';
 for (let at = 0; problem === 'none' && at < 100e6; at += PART_BYTES) problem = await fault(reader.fetch(DIRECT, range(`bytes=${at}-`)).then(bytes));
 equal('the limit ends it', [problem, reader.over?.problem], ['too-much', 'too-much']);
 equal('...at once', got > 9e6 && got < 10.2e6, true);
@@ -145,13 +165,16 @@ equal('...and no request goes out after it', [await fault(reader.fetch(DIRECT, r
 start({ cut: 1_000_000 });
 got = 0;
 reader = partReader(DIRECT, 10e6, (n) => { got += n; });
-let tries = 0;
+tries = 0;
 for (problem = 'other'; problem === 'other' && tries < 100; tries += 1) problem = await fault(reader.fetch(DIRECT, range('bytes=0-')).then(bytes));
 equal('tries count too: a line that breaks again and again', [problem, tries < 30, got < 10.2e6], ['too-much', true, true]);
 
 // ---- how much ------------------------------------------------------------------------------------
-equal('the limit: about twice what the screen said, and never 100 MB over it', [readLimit(120, 71e6), readLimit(30, 11e6), readLimit(120, 700e6)], [158e6, 38e6, 800e6]);
-equal('...with nothing said, 10 Mbit a second; the sound alone 100 MB', [readLimit(120, null), readLimit(10, undefined), readLimit(120, 71e6, true)], [166e6, 28.5e6, 100e6]);
+equal('the limit: about twice what the screen said, never 100 MB over it, never 900 MB', [readLimit(120, 71e6), readLimit(30, 11e6), readLimit(120, 700e6), readLimit(120, 6e9)], [158e6, 38e6, 800e6, 900e6]);
+equal('...with nothing said, 10 Mbit a second', [readLimit(120, null), readLimit(10, undefined)], [180e6, 42.5e6]);
+// An MP3 joined from parts is read from its start: 192 kbit a second up to a clip at 2:58:00 is 257 MB.
+equal('...the sound alone, late in a long MP3: enough for the read from its start', readLimit(120, null, 10_800) > 10_800 * 24e3, true);
+equal('...and of a video file: as much as with the picture', [readLimit(120, 120e6, 6236), readLimit(120, null, 200)], [readLimit(120, 120e6), readLimit(120, null)]);
 
 for (const s of [file, door]) { s.closeAllConnections(); s.close(); }
 console.log(fails ? `check:clipread — ${fails} failed` : `check:clipread — all ${count} ok`);

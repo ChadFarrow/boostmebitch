@@ -27,14 +27,16 @@ export function videoDataUse(fileBytes: number, fileSec: number | null | undefin
 }
 
 /**
- * The most bytes that one video may take from the podcast host, whatever goes wrong. About twice what
- * the screen said, because a part of a file can hold more than its average, and never 100 MB more than
- * it said. Nothing said: 10 Mbit a second, twice a usual 1080p podcast. The sound alone needs a few MB,
- * but an MP3 of more than one bitrate is read from its start up to the clip.
+ * The most bytes that one video may take from the podcast host, whatever goes wrong. `about` is what
+ * `videoDataUse` says of a video file: about twice that, because a part of a file can hold more than its
+ * average, never 100 MB more than it, and never 900 MB, because it comes from two numbers of strangers.
+ * Not known: 10 Mbit a second, twice a usual 1080p podcast. `soundTo` is where the clip ends, for a look
+ * with the sound only: an MP3 of more than one bitrate is read from its start up to there, at up to
+ * 320 kbit a second. The sound of a video file stands between its pictures and costs up to as much.
  */
-export function readLimit(seconds: number, about: number | null | undefined, soundOnly = false): number {
-  if (soundOnly) return 100e6;
-  return about ? Math.min(2 * about + 16e6, about + 100e6) : seconds * 1.25e6 + 16e6;
+export function readLimit(seconds: number, about: number | null | undefined, soundTo = 0): number {
+  if (about) return Math.min(2 * about + 16e6, about + 100e6, 900e6);
+  return Math.max(seconds * 1.25e6, soundTo * 40e3) + 30e6;
 }
 
 /** How far a video is while it is made. */
