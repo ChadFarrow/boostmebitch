@@ -378,7 +378,7 @@ t.ok('the signer refuses the note: said, with the video on the server', await po
 t.equal('the order: one upload signature, each server in turn, the file served, and only then the note', since(mark), [
   'asked 24242', 'signed 24242', `PUT ${ONE}`, `HEAD ${ONE} 404`, `PUT ${TWO}`, `HEAD ${TWO} 404`, `PUT ${PRIMAL}`, `HEAD ${PRIMAL} 200`, 'asked 1']);
 const upsBefore = uploads.length;
-t.ok('MAKE IT AGAIN, then POST: the new file goes up, not the one that is there', await make() && await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000) && await postAndWait() && uploads.length === upsBefore + 1, `${uploads.length - upsBefore} uploads; ${await message()}`);
+t.ok('MAKE IT AGAIN, then POST: the new file goes up (to each of the three), not the one that is there', await make() && await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000) && (await type('[data-post-panel] textarea', WORDS), await postAndWait()) && uploads.length === upsBefore + 3, `${uploads.length - upsBefore} uploads; ${await message()}`);
 const up = uploads.at(-1);
 const auth = signed.findLast((e) => e.kind === 24242);
 t.equal('the upload signature is for this file only, and ends', [auth.tags.slice(0, 2), Number(auth.tags[2][1]) - auth.created_at], [[['t', 'upload'], ['x', up.hash]], 3600]);
