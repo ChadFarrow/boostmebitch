@@ -76,7 +76,7 @@ A clip is a named moment of a podcast episode: a start, an end and a title. No a
 
 - [The clips feed](${CLIP_LINK_ORIGIN}/feeds/clips.xml) (RSS 2.0, every public clip, newest first, no key, no paging). It is at this address only. A clip that is made, changed or deleted shows at the next request. Pages for people: [all clips](${CLIP_LINK_ORIGIN}/clips), and one clip at \`${CLIP_LINK_ORIGIN}/clip/<id>\`.
 - The episode: \`<podcast:remoteItem feedGuid itemGuid feedUrl title>\` inside each \`<item>\`. The podcast namespace defines that tag under \`<channel>\`; inside an \`<item>\` it is this site's extension. \`feedUrl\`, and RSS \`<source>\` with the show's name, are there when the show's address is known.
-- The times: \`<podcast:soundbite startTime duration>\`, in seconds. \`<enclosure>\` is the episode's file with a media fragment, \`#t=<start>,<end>\`; an app that reads neither plays the whole episode.
+- The times: \`<podcast:soundbite startTime duration>\`, in seconds. \`<enclosure>\` is the episode's file with a media fragment, \`#t=<start>,<end>\`; an app that reads neither plays the whole episode. For a clip made from the episode's video it is that video file, with a \`video/\` type, because the times belong to it.
 - The maker: \`<itunes:author>\` and \`<dc:creator>\` are the name the maker typed, so it does not prove who they are. \`<podcast:txt purpose="npub">\` is the Nostr key that signed the save; it can be a key made in the browser with no profile. A maker who hides their name has none of these.
 - The feed names nobody to pay. To pay a clip's show, read \`<podcast:value>\` in the episode's own feed.
 ${clipEventsOn ? CLIP_EVENTS_LINE : ''}`
@@ -108,7 +108,7 @@ Each show link works for any feed that Podcast Index holds. Replace each \`<…>
 - A show by Podcast Index feed id: \`${o}/?feed=<feed id>\`
 - An episode or track: add \`&episode=<item guid>\` to a show link.
 - A moment in an episode: add \`&t=<seconds>\` to an episode link. The app can cue the episode and wait for the person to press play.
-- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`
+- An artist and their albums: \`${o}/music/artist?feed=<https URL of the artist's publisher feed>\`. \`${o}/?album=<podcast:guid of that feed>\` goes on to the same page.
 - A playlist maker's publisher feed: \`${o}/?publisher=<https feed URL>\`
 - Boosts sent to a Nostr account: \`${o}/npub/<npub>\`
 - A host's current live stream: \`${o}/live/<npub>\`

@@ -841,7 +841,10 @@ export function plan(names, scripts, here = true, have = HAVE) {
     const lane = PROFILES[profile].dev && !m.none ? 'dev' : m.feed ? 'feed' : undefined;
     const one = { name, id: name, ...m, profile, lane, command: scripts[`e2e:${name}`] };
     if (!m.parts) [{}, ...(m.also ?? [])].forEach((x, i) => run.push({ ...one, ...x, id: i ? `${name} ${i + 1}` : name }));
-    else m.parts.lists.forEach((l, i) => run.push({ ...one, id: `${name} ${i + 1}of${m.parts.lists.length}`, ...(m.parts.by.startsWith('-') ? { args: `${m.args ?? ''} ${m.parts.by}${l}` } : { env: { ...m.env, [m.parts.by]: l } }) }));
+    else {
+      m.parts.lists.forEach((l, i) => run.push({ ...one, id: `${name} ${i + 1}of${m.parts.lists.length}`, ...(m.parts.by.startsWith('-') ? { args: `${m.args ?? ''} ${m.parts.by}${l}` } : { env: { ...m.env, [m.parts.by]: l } }) }));
+      (m.also ?? []).forEach((x, i) => run.push({ ...one, ...x, id: `${name} also${i + 1}` }));
+    }
   }
   return { run, skipped };
 }

@@ -227,9 +227,10 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       const real = HTMLAnchorElement.prototype.click;
       HTMLAnchorElement.prototype.click = function () {
         if (!this.href.startsWith('intent:')) return real.call(this);
-        const [data, extras] = this.href.slice(7).split('#Intent;');
-        const type = decodeURIComponent(/S\.type=([^;]*)/.exec(extras)?.[1] ?? '');
-        window.bmbSigner(JSON.stringify({ rid: '', fn: 'amber', args: [type, decodeURIComponent(data)] }));
+        const data = this.href.slice('intent:'.length, this.href.lastIndexOf('#Intent;'));
+        const cut = data.lastIndexOf('?');
+        const type = new URLSearchParams(data.slice(cut + 1)).get('type') ?? '';
+        window.bmbSigner(JSON.stringify({ rid: '', fn: 'amber', args: [type, decodeURIComponent(data.slice(0, cut))] }));
       };
     }
     if (localStorage.getItem('e2e:noext')) return;

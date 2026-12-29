@@ -219,8 +219,8 @@ Four things break under a private half, and none of them is optional:
   protect. The union is the honest question because both halves are fed from one
   local list: an unhydrated store empties them together, while a switch moves
   entries across and the total never drops. Pinned both ways in `check:favsync`.
-- **Amber.** `nip44_encrypt` reaches it through the `nostrsigner:` URI, which it
-  URL-decodes whole and only then splits on `?` — and item guids are routinely
+- **Amber.** `nip44_encrypt` reaches it through the `nostrsigner:` URI, which Amber up
+  to 6.6.9 URL-decodes whole and only then splits on `?` — and item guids are routinely
   permalink URLs, which is exactly why `parseItemGuid` is not UUID-gated. One
   favorited track with a query string in its guid would make every private
   publish on Android fail forever, with a message that reads as *"Amber isn't
@@ -2595,6 +2595,7 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ DELETE of a playlist never sent, box off, a relay silent | nothing | — | — | "could not check" with REMOVE IT FROM NOSTR |
 | PUBLISH with "Nostr only" (alpha) | the playlist, kind 32333, public | yes | the choice | nothing published |
 | A clip saved with "Post to Nostr" on, SEND TO NOSTR, SEND AGAIN, POST IT (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, and one note under the episode, kind 1, both public; DELETE and "Hide name" remove what is out (an empty 35333 and a kind 5) | yes, once per event | the box in the clip sheet (the switch "Clips" on "Nostr settings" is the same value), the button | docs/feeds.md, "Clips on Nostr" |
+| ALPHA ONLY. POST under a made clip video (SAVE VIDEO on `/clip/<id>`, `lib/clip-video/post.ts`) | Blossom auth, kind 24242, for the upload server only, then one note, kind 1, public, with the MP4's address in its body | yes, two | the panel: the words of the note, and that both are public | nothing posted; after a refused note the file stays on the upload server, and the next try does not upload it again |
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |

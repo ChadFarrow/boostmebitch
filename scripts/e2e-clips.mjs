@@ -10,9 +10,15 @@
 // WHAT IT PINS, at 390 x 844 (CDP device emulation, mobile):
 //   1. A podcast episode's ⋯ menu holds ✂ CLIP; a press closes the menu and opens the
 //      sheet AT THE TIME PLAYING (START = now, END = now + 30 s).
-//   2. A tap on START or END sets it to the time playing now; no ±1s in the boxes (the
-//      sheet's −1 skip, then a tap, fine-tunes); the length
-//      follows. Every control of the sheet is at least 44 x 44; no sideways scroll.
+//   2. NOW beside START or END sets it to the time playing now; no ±1s in the boxes (the
+//      sheet's −1 skip, then NOW, fine-tunes); the length
+//      follows. Every control of the sheet is at least 44 x 44 (NOW and ▶
+//      are 38 to 42 wide on a phone, so that 1:02:03 fits); no sideways scroll.
+//  2b. START and END can be typed (Chad, 2026-12-29: "I can't edit the time for the clip"):
+//      5:45, 1:02:03 or digits alone (200 is 2:00), the point of a phone's number keys as the colon. A time that
+//      cannot be read, or is past the end, leaves the old one and says why, also when SAVE is
+//      the next press. Escape takes back what was typed. The boxes do not make the sheet higher,
+//      and what is typed and its words stand above a phone's keyboard, also in the transcript view.
 //   3. A clip over 5 minutes, NO TITLE (empty or spaces only; Chad, 2026-12-16: "for clips
 //      in alpha require a title"), a title over 100 characters and an nsec in the title are
 //      refused on the page, with words, before any request. The title rule is quiet until
@@ -115,6 +121,7 @@ const tap = async (find) => {
   return true;
 };
 const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
+const timeIn = (box) => js(`${q(`[data-clip-value=${box}]`)}?.value ?? ''`);
 const text = (sel) => js(`(${q(sel)}?.innerText ?? '').trim()`);
 const audio = () => js(`(() => { const a = document.querySelector('audio'); return a ? { t: a.currentTime, paused: a.paused, ready: a.readyState } : null; })()`);
 const setTime = (s) => js(`(() => { const a = document.querySelector('audio'); a.currentTime = ${s}; return true; })()`);
@@ -169,28 +176,28 @@ await wait(1200);
 t.ok('the ⋯ menu holds ✂ CLIP and it opens the sheet', await openSheet());
 t.ok('...and the ⋯ menu closed', await js(`!document.querySelector('[role=menu]')`));
 const now0 = (await audio()).t;
-const startShown = await text('[data-clip-value=start]');
+const startShown = await timeIn('start');
 const toSec = (l) => l.split(':').reduce((a, x) => a * 60 + Number(x), 0);
 t.ok('START is the time playing (±2 s: the store keeps whole seconds at 1 Hz)', Math.abs(toSec(startShown) - now0) <= 2, `${startShown} vs ${now0}`);
-t.equal('END is 30 s later', toSec(await text('[data-clip-value=end]')) - toSec(startShown), 30);
+t.equal('END is 30 s later', toSec(await timeIn('end')) - toSec(startShown), 30);
 // Pause with the sheet's own ▶/❚❚, so the steps below read a still playhead.
 await tap(q('[data-clip-toggle]'));
 t.ok('the sheet\'s ❚❚ pauses', await until(`document.querySelector('audio')?.paused === true`, 5000));
 t.equal('the length reads 0:30', await text('[data-clip-length]'), 'Length 0:30');
 
 // ---------------------------------------------------------------------------
-section('2. A tap on START / END sets it to now; −1 then a tap; sizes');
+section('2. NOW sets START / END to the time playing; −1 then NOW; sizes');
 // ---------------------------------------------------------------------------
 await seekSheet(700);
 await tap(q('[data-clip-set=end]'));
 await wait(200);
-t.equal('a tap on END sets it to now', await text('[data-clip-value=end]'), label(700));
+t.equal('NOW beside END sets it to now', await timeIn('end'), label(700));
 await seekSheet(690);
 await tap(q('[data-clip-set=start]'));
 await wait(200);
-t.equal('a tap on START sets it to now', await text('[data-clip-value=start]'), label(690));
+t.equal('NOW beside START sets it to now', await timeIn('start'), label(690));
 // The boxes hold the label, the time and ▶ only (Chad, 2026-12-12: the ±1s took too much room).
-t.equal('each box has two buttons (the time, ▶), no ±1s', await js(`[...document.querySelectorAll('[data-clip-box]')].map(b => b.querySelectorAll('button').length)`), [2, 2]);
+t.equal('each box has two buttons (NOW, ▶), no ±1s', await js(`[...document.querySelectorAll('[data-clip-box]')].map(b => b.querySelectorAll('button').length)`), [2, 2]);
 // Paused, so the clock stays where −1 puts it (it is a playing episode otherwise).
 if (!(await audio()).paused) { await tap(q('[data-clip-toggle]')); await until(`document.querySelector('audio').paused`, 5000); }
 await seekSheet(690);
@@ -200,12 +207,12 @@ await js(`${q('[data-clip-sheet] button[aria-label="Back 1 second"]')}.click(); 
 await until(`(${q('[data-clip-now]')}?.innerText ?? '').trim() === ${JSON.stringify(label(689))}`, 10000);
 await tap(q('[data-clip-set=start]'));
 await wait(200);
-t.equal('−1 below, then a tap on START, sets START one second earlier', await text('[data-clip-value=start]'), label(689));
+t.equal('−1 below, then NOW beside START, sets START one second earlier', await timeIn('start'), label(689));
 t.equal('the length follows', await text('[data-clip-length]'), 'Length 0:11');
-const small = await js(`(() => [...document.querySelectorAll('[data-clip-sheet] button, [data-clip-sheet] select')]
-  .filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect(); return { t: (b.getAttribute('aria-label') || b.textContent).trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) }; })
-  .filter(b => b.w < 44 || b.h < 44))()`);
-t.equal('every control is at least 44 x 44', small, []);
+const small = await js(`(() => [...document.querySelectorAll('[data-clip-sheet] button, [data-clip-sheet] select, [data-clip-value]')]
+  .filter(b => b.offsetParent).map(b => { const r = b.getBoundingClientRect(); return { t: (b.getAttribute('aria-label') || b.textContent).trim().slice(0, 30), w: Math.round(r.width), h: Math.round(r.height), least: b.closest('[data-clip-box]') ? 40 : 44 }; })
+  .filter(b => b.w < b.least || b.h < 44))()`);
+t.equal('every control is at least 44 x 44 (NOW and ▶ in the boxes: 40 wide)', small, []);
 t.ok('no sideways scroll', await js(`document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
 const onScreen = await js(`(() => { const r = ${q('[data-clip-sheet]')}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight + 1 && r.left >= 0 && r.right <= innerWidth + 1; })()`);
 t.ok('the sheet is wholly on the screen', onScreen);
@@ -220,6 +227,116 @@ const narrow = await js(`(() => { const s = ${q('[data-clip-sheet]')}; return { 
 t.ok('desktop with no transcript: the sheet stays narrow (512 px or less), no grid', narrow.w <= 512 && narrow.grid !== 'grid', JSON.stringify(narrow));
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 await wait(800);
+
+// ---------------------------------------------------------------------------
+section('2b. START and END can be typed');
+// ---------------------------------------------------------------------------
+const key = async (name) => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: name === 'Enter' ? 13 : 27, ...(name === 'Enter' && type === 'keyDown' ? { text: '\r' } : {}) }); await wait(150); };
+/** A tap on the time, then keys: the tap selects the old time, so the keys take its place. */
+const typeTime = async (box, v) => { if (await inField() !== box) await tap(q(`[data-clip-value=${box}]`)); await wait(100); await send('Input.insertText', { text: v }); await wait(100); };
+const timeError = () => text('[data-clip-time-error]');
+const inField = () => js(`document.activeElement?.dataset?.clipValue ?? ''`);
+const sheetHeights = () => js(`(() => { const f = ${q('[data-clip-length]')}.parentElement.parentElement; return { form: Math.round(f.getBoundingClientRect().height), box: Math.round(${q('[data-clip-box=start]')}.getBoundingClientRect().height) }; })()`);
+const calm = await sheetHeights();
+t.ok('a box is no higher than before the times could be typed (56 px)', calm.box <= 56, JSON.stringify(calm));
+await typeTime('start', '5.45');
+t.equal('the point of a number keyboard types the colon', await timeIn('start'), '5:45');
+t.equal('typing makes the window no higher', await sheetHeights(), calm);
+t.ok('...the words say how to type', /545 or 5:45/.test(await text('[data-clip-time-words]')), await text('[data-clip-time-words]'));
+await shot('clip-sheet-typing');
+await key('Enter');
+t.equal('Enter takes the time and leaves the field', [await timeIn('start'), await inField()], ['5:45', '']);
+await typeTime('end', '200');
+await key('Enter');
+t.equal('digits alone: the last two are the seconds', await timeIn('end'), '2:00');
+await typeTime('end', '615');
+await tap(q('[data-clip-title]'));
+await wait(150);
+t.equal('...and leaving the field takes them too', [await timeIn('end'), await text('[data-clip-length]')], ['6:15', 'Length 0:30']);
+await typeTime('start', '1:2:3');
+t.equal('the length follows while a time is typed', await text('[data-clip-length]'), 'Length 0:00');
+t.ok('...with no complaint about half a time', await js(`!document.querySelector('[data-clip-problems]')`));
+await key('Escape');
+t.ok('Escape takes back what was typed, and the sheet stays', await js(`!!document.querySelector('[data-clip-sheet]') && !/Discard this clip/.test(document.body.innerText)`) && await timeIn('start') === '5:45', await timeIn('start'));
+await typeTime('start', '1:02:03');
+await key('Enter');
+t.equal('hours, minutes and seconds', await timeIn('start'), '1:02:03');
+await typeTime('start', '5:45');
+await key('Enter');
+for (const [v, why] of [['5:75', /^“5:75” is not a time\. START stays 5:45\.$/], ['275', /^“275” is not a time\. START stays 5:45\.$/], ['abc', /^“abc” is not a time\. START stays 5:45\.$/], ['9:59:59', /^Past the end \(\d:\d\d:\d\d\)\. START stays 5:45\.$/]]) {
+  await typeTime('start', v);
+  await key('Enter');
+  t.ok(`"${v}" keeps the old time and says why`, why.test(await timeError()) && await timeIn('start') === '5:45', `${await timeIn('start')} / ${await timeError()}`);
+  t.ok('...marked, spoken, and the field is ready for a new try', await js(`(() => { const i = ${q('[data-clip-value=start]')}, e = ${q('[data-clip-time-error]')}; return i.getAttribute('aria-invalid') === 'true' && i.getAttribute('aria-describedby').includes(e.id) && e.getAttribute('role') === 'alert' && document.activeElement === i && i.selectionStart === 0 && i.selectionEnd === i.value.length; })()`));
+}
+await shot('clip-sheet-time-error');
+if (SHOTS) {
+  await js(`document.documentElement.dataset.theme = 'light'`);
+  await shot('clip-sheet-time-error-light');
+  await js(`delete document.documentElement.dataset.theme`);
+}
+t.ok('the window is no higher with the reason in it', (await sheetHeights()).form <= calm.form, JSON.stringify([await sheetHeights(), calm]));
+await tap(q('[data-clip-set=start]'));
+await wait(200);
+t.ok('NOW clears the reason', await js(`!document.querySelector('[data-clip-time-error]')`) && await timeIn('start') === await text('[data-clip-now]'), await timeIn('start'));
+// NOW on one box is about that box only: what is typed in the other counts, or says why not.
+await typeTime('end', '6:40');
+await js(`${q('[data-clip-set=start]')}.click()`); // no blur first, as on an iPhone
+await wait(200);
+t.equal('NOW on START keeps the time that is typed in END', [await timeIn('end'), await timeIn('start')], ['6:40', await text('[data-clip-now]')]);
+await js(`document.activeElement.blur()`); // the click above left the focus in END
+await typeTime('end', '5:75');
+await tap(q('[data-clip-set=start]'));
+await wait(200);
+t.ok('...and a time in END that cannot be read still says why', /^“5:75” is not a time\. END stays 6:40\.$/.test(await timeError()), await timeError());
+await typeTime('end', '6:15');
+await key('Enter');
+await typeTime('start', '5:45');
+// SAVE over a time that cannot be read: the press takes the focus first, and the old time stands again.
+const typeTitle = (v) => js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(v)}); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+await typeTitle('e2e typed');
+await typeTime('end', '6:7x');
+await tap(q('[data-clip-save]'));
+await wait(500);
+t.ok('SAVE over a time that cannot be read saves nothing, and says why', /END stays 6:15/.test(await timeError()) && await js(`!document.querySelector('[data-start-guest], [data-clip-saved]')`) && await js('window.__clipPosts') === 0, await timeError());
+await typeTime('end', '6:20');
+await js(`${q('[data-clip-save]')}.click()`); // no blur first, as on an iPhone
+await wait(500);
+t.ok('SAVE straight from the field takes the typed time', await js(`!!document.querySelector('[data-start-guest]')`) && await timeIn('end') === '6:20', await timeIn('end'));
+await key('Escape');
+await until(`!document.querySelector('[data-start-guest]')`, 3000);
+await typeTitle('');
+await js(`document.activeElement?.blur?.()`);
+// Above the keyboard: its height with the bar over it is taken off the bottom of the screen
+// (375 x 553 is Safari with its bars, which the keyboard covers too).
+for (const [w, h, keyboard] of [[390, 844, 336], [375, 553, 260], [320, 568, 253]]) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 3, mobile: true });
+  await wait(500);
+  await typeTime('end', '1:45:12');
+  const m = await js(`(() => { const r = (s) => document.querySelector(s)?.getBoundingClientRect(); const i = ${q('[data-clip-value=end]')}, sheet = ${q('[data-clip-sheet]')};
+    return { box: Math.round(r('[data-clip-box=end]').bottom), words: Math.round(r('[data-clip-time-words]').bottom), foot: Math.round(r('[data-clip-sheet] footer').bottom), cut: i.scrollWidth - i.clientWidth, wide: sheet.scrollWidth - sheet.clientWidth, right: Math.round(r('[data-clip-box=end]').right) }; })()`);
+  t.ok(`${w} x ${h}: the field and its words stand above the keyboard`, m.words > 0 && m.words <= h - keyboard && m.box <= h - keyboard, JSON.stringify(m));
+  t.ok(`...the whole time is in its field, and nothing leaves the screen`, m.cut <= 0 && m.wide <= 0 && m.right <= w && m.foot <= h, JSON.stringify(m));
+  await shot(`clip-sheet-typing-${w}`);
+  await send('Input.insertText', { text: 'x' });
+  await key('Enter');
+  const e = await js(`(() => { const r = (s) => document.querySelector(s)?.getBoundingClientRect() ?? { bottom: 9999 }; return { error: Math.round(r('[data-clip-time-error]').bottom), foot: Math.round(r('[data-clip-sheet] footer').bottom) }; })()`);
+  t.ok('...and so does the reason', e.error <= h - keyboard && e.foot <= h, JSON.stringify(e));
+  await shot(`clip-sheet-time-error-${w}`);
+  await typeTime('end', '6:20');
+  await key('Enter');
+}
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+await wait(500);
+// A new sheet: the ones below test the words before the first SAVE.
+await tap(q('[data-clip-cancel]'));
+const discard = `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Discard')`;
+await until(`!!(${discard})`, 3000);
+await js(`(${discard}).click()`);
+await until(`!document.querySelector('[data-clip-sheet]')`, 5000);
+t.ok('a new sheet opens', await openSheet());
+await typeTime('start', String(689));
+await key('Enter');
 
 // ---------------------------------------------------------------------------
 section('3. Refusals before any request');
@@ -480,7 +597,7 @@ if (await until(`!!(${playBtn})`, 30000)) {
     return { share: ol.height / sheet.getBoundingClientRect().height, low: Math.min(...rows.map(b => b.height)), list: Math.round(ol.height), top: Math.round(ol.top),
       stacked: order.every((b, i) => b && b.top >= 0 && b.bottom <= innerHeight && (i === 0 || b.top >= order[i - 1].bottom - 1)),
       search: r('[data-clip-search]')?.bottom ?? 9999,
-      small: [...sheet.querySelectorAll('button, input:not([type=range])')].filter(b => b.offsetParent).map(b => b.getBoundingClientRect()).filter(b => b.width < 44 || b.height < 44).length,
+      small: [...sheet.querySelectorAll('button, input:not([type=range])')].filter(b => b.offsetParent).filter(b => { const r = b.getBoundingClientRect(); return r.width < (b.closest('[data-clip-box]') ? 36 : 44) || r.height < 44; }).length,
       flat: document.documentElement.scrollWidth <= document.documentElement.clientWidth && sheet.scrollWidth <= sheet.clientWidth }; })()`);
   t.ok('phone: it opens on the form, with the lines under it and no search field', await formOpen());
   await shot('clip-form-view');
@@ -500,7 +617,7 @@ if (await until(`!!(${playBtn})`, 30000)) {
     if (h === 844) t.ok('...the transcript has at least half of the sheet', m.share >= 0.5, m.share);
     t.ok(`...${w} x ${h}: room for at least 5 lines, each 44 px or more`, m.list >= 5 * 44 && m.low >= 44, JSON.stringify(m));
     t.ok('...SAVE, the title, START / END, the length and the player are on the screen, over and under the lines', m.stacked, JSON.stringify(m));
-    t.equal('...every control is at least 44 x 44', m.small, 0);
+    t.equal('...every control is at least 44 x 44 (NOW and ▶ in the boxes: 36 wide)', m.small, 0);
     t.ok('...no sideways scroll', m.flat);
     t.ok('...the search field and room for two lines stay above a keyboard', m.search < h - keyboard && m.top + 2 * 44 <= h - keyboard, JSON.stringify(m));
     await shot(`clip-lines-view-${w}`);
@@ -591,7 +708,7 @@ if (await until(`!!(${playBtn})`, 30000)) {
   await until(`!!document.querySelector('[data-clip-cue-start]')`, 3000);
   await tap(q('[data-clip-cue-start]'));
   await wait(300);
-  t.equal('SET START on a found line sets START to its time', await text('[data-clip-value=start]'), firstTime);
+  t.equal('SET START on a found line sets START to its time', await timeIn('start'), firstTime);
   await typeSearch('zzqx no such words');
   await wait(300);
   t.ok('a search with no match says so', /No line says/.test(await text('[data-clip-transcript]')));
@@ -643,6 +760,12 @@ if (await until(`!!(${playBtn})`, 30000)) {
       tall: list.bottom - list.top > sheet.height * 0.6, inside: sheet.left >= 0 && sheet.right <= innerWidth && sheet.bottom <= innerHeight,
       sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }; })()`);
   t.ok('desktop: no transcript view, the search beside the form', await js(`!${q('[data-clip-lines-back]')} && !${q('[data-clip-lines-open]')} && !!${q('[data-clip-search]')} && !!${q('[data-clip-name]')}`));
+  await typeTime('start', '2:05');
+  await key('Enter');
+  await typeTime('end', '2:3b');
+  await key('Enter');
+  t.ok('desktop: the times can be typed too', await timeIn('start') === '2:05' && /is not a time/.test(await timeError()), await timeError());
+  await tap(q('[data-clip-set=end]'));
   t.ok('desktop: the sheet is 900 px wide or more, the transcript beside the form, the player under it', wide.w >= 900 && wide.right && wide.under && wide.tall && wide.inside && wide.sw === wide.cw, JSON.stringify(wide));
   if (SHOTS) {
     const { writeFileSync } = await import('node:fs');
@@ -653,6 +776,14 @@ if (await until(`!!(${playBtn})`, 30000)) {
   await wait(800);
   // Done closes the saved sheet (section 6 leaves by "See all my clips" instead): a short
   // clip from two lines, saved with this browser's guest key from section 6.
+  await tap(q('[data-clip-lines-open]'));
+  await until(`!!${q('[data-clip-lines-back]')}`, 3000);
+  await typeTime('start', '1:30');
+  await key('Enter');
+  await typeTime('end', '1:9x');
+  await key('Enter');
+  t.ok('the transcript view: a time can be typed, and the reason stands there too', await timeIn('start') === '1:30' && /is not a time/.test(await timeError()) && await js(`!!${q('[data-clip-lines-back]')} && ${q('[data-clip-time-error]')}.getBoundingClientRect().bottom <= 844 - 336`), await timeError());
+  await shot('clip-lines-time-error');
   await tap(`document.querySelector('[data-clip-cue="${far}"]')`);
   await until(`!!document.querySelector('[data-clip-cue-start]')`, 3000);
   await tap(q('[data-clip-cue-start]'));
@@ -661,7 +792,7 @@ if (await until(`!!(${playBtn})`, 30000)) {
   await until(`!!document.querySelector('[data-clip-cue-end]')`, 3000);
   await tap(q('[data-clip-cue-end]'));
   await wait(300);
-  t.equal('START and END come from two lines', [toSec(await text('[data-clip-value=start]')), toSec(await text('[data-clip-value=end]')) > farAt], [farAt, true]);
+  t.equal('START and END come from two lines', [toSec(await timeIn('start')), toSec(await timeIn('end')) > farAt], [farAt, true]);
   await js(`(() => { const i = ${q('[data-clip-title]')}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'e2e done check'); i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   await tap(q('[data-clip-save]'));
   if (await until(`!!document.querySelector('[data-start-guest]') || !!document.querySelector('[data-clip-saved]')`, 10000) && await js(`!!document.querySelector('[data-start-guest]')`)) await tap(q('[data-start-guest]'));
