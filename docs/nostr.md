@@ -2594,11 +2594,12 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ DELETE of a playlist that is on Nostr, REMOVE IT FROM NOSTR | an empty 32333 version and a kind 5, public | yes, two | the dialog names Nostr | "was not removed" with RETRY |
 | ✓ DELETE of a playlist never sent, box off, a relay silent | nothing | — | — | "could not check" with REMOVE IT FROM NOSTR |
 | PUBLISH with "Nostr only" (alpha) | the playlist, kind 32333, public | yes | the choice | nothing published |
-| A clip saved with its "Also send to Nostr" on, SEND TO NOSTR (alpha, `NEXT_PUBLIC_CLIP_EVENTS`) | the clip, kind 35333, public; DELETE and "Hide name" remove a copy that is out | yes | the box in the clip sheet (the switch "Clips" on "Nostr settings" is the same value), the button | docs/feeds.md, "Clips on Nostr" |
+| ALPHA ONLY (`NEXT_PUBLIC_CLIP_EVENTS`). POST under a made clip video (the "Clip saved" window, `/clip/<id>`, My clips) | Blossom auth, kind 24242, for the upload server only; then for the maker's own clip the saved clip, kind 35333, and one note under the episode, kind 1, both public, with the link and the video. For anybody else's clip the upload and the note. DELETE and "Hide name" remove what is out (an empty 35333 and a kind 5; the file stays on its server) | yes, two or three | the panel: the words of the note, the size of the upload, and that both are public | nothing posted, also after a refused upload. After a refused note the file stays on the upload server, and the next try in that tab does not upload it again |
+| ALPHA ONLY. POST THE LINK, NO VIDEO (no video can go out); SEND AGAIN on My clips (the clip changed) | the same with no upload and no video; SEND AGAIN: the saved clip, kind 35333, only | yes, once per event | the button, which says that there is no video | nothing posted |
 | UPLOAD of a playlist's art | Blossom auth, kind 24242, sent to the upload server only | yes | the button | no upload |
 | ✓ SEND in the boost window, "My feed" | the boost note, kind 1 (on a live stream also a chat line, kind 1311), public | yes | the picker in the boost window | asked once, never posted with the site key; RETRY NOTE |
 | SEND, "Anonymous" | nothing by you: the site key signs (`/api/nostr/site-sign`) | — | the picker | — |
-| ✓ The first boost with a wallet, a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
+| ✓ The first boost with a wallet (not with "Don't post"), a wallet change, a favorites privacy choice | app settings, kind 30078 `boostmebitch:settings`, NIP-44 encrypted, 1.5 s later, after a read of the copy on Nostr | yes: encrypt and sign, and first one decrypt when this device does not know that copy yet | its switch "App settings" on "Nostr settings" (off: nothing) | nothing sent; the change waits, and is asked again on the next change, and once per load where the signer may be asked at a load |
 | ✓ MUTE on a person (its dialog), and a load where a mute or unmute made here is on no relay yet | the list the relays hold, kind 10000, with that change in it; a new mute in its encrypted half | yes, once per load | the dialog; its switch "Mute list" on "Nostr settings" (off: nothing, and the dialog says so) | nothing sent; asked again on the next load, never in a loop |
 | A page load that finds an older copy of the favorites list on a relay (alpha) | nothing: the newest signed event goes to that relay again ("An older copy on a relay") | — | no; the relays of the list hold it already | nothing sent; a console line says why |
 | A heart, and a hydration that carries a change | the favorites list, kind 10333, public or private as chosen | yes | the privacy choice ("Your favorites") | the sync notice; retried by itself |
@@ -2615,6 +2616,8 @@ no phone in the sandbox). For the app settings a stand-in answers Amber's intent
 | ✓ **ALPHA ONLY.** Listening, while the switch "Keep my place on my other devices" is on (off until the person turns it on) | the now-playing note, kind 30078 `boostmebitch:now-playing`, NIP-44 encrypted ("Now playing on another device" below) | no: only a signer that answers by itself can turn it on. About 30 notes in an hour of listening, two requests each | the switch, with one line that says what goes out | nothing sent; two in a row stop the switch, and its row says so |
 | ✓ **ALPHA ONLY.** A changed setting, while "App settings" is on (default on) | the settings of this site, kind 30078 `boostmebitch:settings:alpha`, NIP-44 encrypted ("The settings of a site" below) | only a signer that answers by itself, once, about 6 s after the last change; every other signer on SYNC NOW | the control that was changed, or SYNC NOW | the change waits; "Nostr settings" says how many |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:now-playing`; nothing when the relays hold none | yes | the button | "Not removed" |
+| ✓ **ALPHA ONLY.** A clip bookmark made or removed, while the switch "Sync my bookmarks" is on (off until the person turns it on) | the bookmarks, kind 30078 `boostmebitch:bookmarks`, NIP-44 encrypted ("Clip bookmarks on your other devices" below) | no: only a signer that answers by itself can turn it on. Two requests 10 s after the last change, one for each list that another device wrote | the switch, with one line that says what goes out | the change waits on the device and My clips says so; two in a row stop the switch |
+| ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | an empty kind 30078 `boostmebitch:bookmarks`; nothing when the relays hold none | yes | the button | "Not removed" |
 | ✓ **ALPHA ONLY.** A change of Up Next, while the switch "Sync my queue" is on (off until the person turns it on) | the queue, kind 32334 `boostmebitch`, NIP-44 encrypted ("The queue on your other devices" below) | with a signer that answers by itself no: two requests for each change, one for each list that another device wrote, one for each add note (kind 8334) of another app. With Amber, and a signer that asks each time, only on a press of SYNC QUEUE | the switch, with one line that says what goes out | the change waits on the device and the page says so; two in a row stop the automatic part |
 | ✓ ALPHA ONLY. REMOVE FROM NOSTR beside that switch, offered while it is off | a closed kind 32334 `boostmebitch`, with no content; nothing when the relays hold none | yes | the button | "Not removed" |
 
@@ -2647,6 +2650,10 @@ account menu"). Two switches stop what the app sends AND reads by itself, each p
   Else the change waits. **The row says "not on Nostr yet" from the change until a relay has it**,
   so its text must be true while a send is on its way too. A
   load with nothing to send keeps the fast read, because a new device's favorites wait for it.
+- **A boost with "Don't post" starts no send** (`boostWrites`, `stays`): the wallet that it paid from is
+  marked and kept, and goes out in the note of the next change that is no such boost, or when the switch
+  comes on. The row says "not on Nostr yet" for it too. Without the mark a page load would put the old
+  wallet back; with a mark that sends, "Don't post" would post an event.
 - **A change is marked in `storage.settingsWaiting` BEFORE the publish**, always, and the mark goes
   only when a relay took it. A publish that fails leaves it, so the next load keeps the change over
   the older copy and sends it. One scheduler and one function serve every change, and the newest run
@@ -2755,6 +2762,13 @@ the one that is paid, and the same two lines name what waits: the amount, the na
 streamed sats does not wait**: the engine reads the name at each payment, and less is shown at once. The wallet also
 waits while another window is open, because a zap takes it at the press. Streaming on or off is no field.
 
+**What a boost with "Don't post" writes stays here** (`boostWrites`, `SiteRecord.held`): the wallet that paid and
+the "From" name. SEND saves both by itself, so the boost sent an event 6 s later. They are kept with their time, start
+no send, also not when another device's note comes in, and go out in the note of the next change that a person makes,
+or at SYNC NOW or the switch turned on (`freed`). The line above that button counts them. The press on "Don't post"
+itself is a setting, and it does sync: else the person's other device would go on posting. Its note goes out about 6 s
+after the press with every setting as it is then, so a boost sent within these seconds has its wallet and name in it.
+
 **What is no choice.** `keepStreamName` writes the name when a boost choice changes, and a signer test that a person
 stops turns "Keep my place" off here: neither is recorded, or it would undo a choice of another device. A value that
 the note cannot hold (a "From" name of more than 100 characters) stays on its device, and nothing replaces it.
@@ -2862,6 +2876,59 @@ reload does, and the payment code is not touched (`check:nowsync` refuses an imp
 **Sign-out and another account** (`forgetSyncedItem`, beside `forgetPlayList`): the records go, and with
 the switch on the item leaves the player and the disk too. An item that still plays goes on, but its
 listening is written for nobody (`heardForeign`).
+
+### Clip bookmarks on your other devices (ALPHA ONLY)
+
+Chad, 2026-12-29, of the bookmarks for a clip (docs/ui.md, "Bookmarks for a clip"): "Sinking would be
+nice" (syncing), and "Yes" to one encrypted list on his own relays with a switch that is off until he
+turns it on; "That works" to kind 30078 with a label of its own. The switch is "Sync my bookmarks" on
+"Nostr settings", per account and per device. Behind `IS_ALPHA`: elsewhere nothing shows, reads, writes
+or signs.
+
+`lib/community/bookmark-rules.ts` holds the merge and the text (`check:bookmarksync`),
+`lib/nostr/bookmark-list.ts` the note, `lib/bookmark-sync-run.ts` the reads and sends. The signer goes
+by the rules of "Now playing on another device" above (`quiet-signer.ts`): only one that answers by
+itself, never Amber, two failures in a row stop the switch. `e2e:bookmarksync` runs two devices.
+
+**The note.** Kind 30078, d `boostmebitch:bookmarks` at the user's pubkey (not per brand), NIP-44 to the
+person's own key: `{ v: 1, app, shows: [[feed guid, title]], marks: [[id, at, back, t, index in shows,
+item guid, length, 'main' | 'alternate' | '', title]], gone: [[id, at]] }`. It goes to
+`resolvePublishRelays`: the person's write relays and the app's default ones. **Others cannot read it, but they can see that the account saved something, and when.** The
+row says so.
+- **No address is in it**: an enclosure or picture address can hold the key of a private feed. The device
+  that reads finds the file, the video (the note says which one) and the cover through the two guids.
+- **A show that Podcast Index does not know stays on the device**, as it can be a private feed. My clips
+  counts those. One that is in the list already stays in it.
+- **40,960 bytes at most, counted with each `?` escaped: what a remote signer can sign** ("Size" above).
+  Rows are arrays and each show stands once, so 200 bookmarks fit. The oldest removals and the titles of the
+  oldest rows go first; if it is still too big, nothing is sent and My clips says so. What a relay gives is bounded too (400 rows, the length of each field), and a note that cannot
+  be read, or one with a later `v`, is never written over.
+
+**The merge** (`mergeBookmarks`): for each id the LAST act wins, made, removed or put back; at the same
+moment removed wins. So one added here and one removed there are both kept. A removal is told for 180 days
+(150 at most, 50 when the list is full), **and always when the list that is replaced still has the row**: the
+device that sent it does not know, and would send it again without end. An old one gets the date of now then, or
+a third device that writes next leaves it out before the first one has read it. An act is dated after the one it answers, so a wrong clock cannot hold a bookmark. Never
+drop a row for a date in the future: the other device would send it again, without end.
+
+**When.** At the start, when the app comes to the front, when My clips opens, and 10 s after the last
+change (at once when the app goes to the back), so a signer is asked once for some taps. **The newest list is read before each write, and a read
+that proves nothing writes nothing.** After a send it looks again in 20 s: two devices that wrote at the
+same moment both hold all of theirs. `sameBookmarks` compares the rows, not the titles, the removals or the app's
+name: how many of those fit differs between devices, and they would send to each other for ever.
+`check:bookmarksync` plays 300 rounds of devices that were away and wants silence at the end. 30 sends an hour
+at most. `bmb:bookmark_copy` keeps the last opened note, so nothing new costs the signer nothing.
+
+**Whose list.** With the switch off, bookmarks belong to the DEVICE (`bmb:clip_bookmarks`), signed in or
+out. **Turning it on moves them into the account's list on this device** (`bmb:clip_bookmarks:<npub>`),
+also those made while signed out; turning it off moves the list back to the device. So a signed-out
+person, and another account, see only those of the device (`owner` in `lib/clip-bookmarks.ts`) **while the
+switch is on**; off again, everybody who uses that browser sees them, and the row says so. A switch that
+stopped, and one with Amber since, has TURN SYNC OFF. The
+account's list stays on the disk at a sign-out, as its queue does.
+
+**REMOVE FROM NOSTR** (while the switch is off) writes an empty note. A device that knew a list with
+content then turns its switch off and keeps its bookmarks; one that turns it on later starts a new list.
 
 ### The queue on your other devices (ALPHA ONLY)
 
@@ -3261,13 +3328,15 @@ A boost that only a bot announced keeps its card. No real boost may vanish, and 
 
 **A bot's note with words or a name but no key goes under a listener's own note only by its own match with that note, never by way of another bot's** (review of #1060). The `sender` and the amount a bot writes are what the payer's app sent, so for 1 sat a stranger gets their own key beside somebody else's words into a listed bot's note. By that way their free note would take the real card, and the host's answers under it.
 
+**The one exception is the bot on the listener's OWN node (`owner` in `ACCOUNTS`, `nodeSays`; 2026-12-27).** Hopp puts a name and no key into the boost, so `candr_boost_bot` can name nobody, and Chad's boost to episode 019 stood on two cards. `chadf_boostbot` posts only what ChadF's node SENT, so nobody else can get a note from it: that note proves who paid, which a `sender` in any other bot's note does not. A bot's note with no key goes under the listener's own note when the node's bot is in the same boost, names its `owner` as the `sender`, and matches that bot's note itself: every fact above, the exact sats (no fee), and the same name of a person. Never a website's note, which may be a second boost sent without an account. **Give `owner` to a bot only when a stranger's payment can not make it post.** A bot that announces what a show RECEIVES never qualifies.
+
 **A stranger's text is read only after the payer or the receipt fits, and with one pass over it.** The pass runs on the page's main thread on each change of a feed, and nothing limits the length of a note: `check:echo` times a note of 22,000 paragraphs, and a note with more than 20 `i` tags (`GUIDS_MAX`; real ones have five at most) is about no boost.
 
 **The figures are for pairing only.** They are never a stamp, a sum, a ranking, a zap or a payment; `check:echo` fails when another file reads `announcedBoost`. A show bot's note that stays alone gets the amountless `⚡ boost` stamp, not `💬 COMMENT` and not the figure of its text: "Whose payment is it" below allows sats for the note's own payment data only. `isBoost` stays false, so the explorer's lists and sums do not change.
 
-**Measured on 62 days (3,559 notes that pass the other filters, read 2026-12-25):** 539 notes are hidden, 368 before the list covered every show. 58 boosts still stand on two cards or more, 213 before. The new pairs were read by eye. The websites are read since 2026-12-26, tested on the real notes in `scripts/boost-echo-events.mjs` only; the 62 days were not counted again. **Known double, on purpose:**
+**Measured on 62 days (3,559 notes that pass the other filters, read 2026-12-25):** 539 notes are hidden, 368 before the list covered every show. 58 boosts still stand on two cards or more, 213 before. The new pairs were read by eye. The rule for the listener's own node took away one more card of 3,478 notes of 60 days, the one it is for (2026-12-27). The websites are read since 2026-12-26, tested on the real notes in `scripts/boost-echo-events.mjs` only; the 62 days were not counted again. **Known double, on purpose:**
 - `chadf_boostbot`'s notes from before 2026-11-29: the text names nobody (its `sender` tag still works);
-- a listener's own note with no Fountain receipt, beside a bot that names no key, also when another bot names it;
+- a listener's own note with no Fountain receipt, beside a bot that names no key, also when another bot names it, but for the bot on the listener's own node (above). So a boost from Hopp by anybody but ChadF stands on two cards where the show's bot posts too. Only the app can end that: with the listener's key in the boost (`sender_npub`), the bot writes a `sender`;
 - a website's note that says more than the bot's: "🎧 Heard on <playlist>", an artist or a person that the bot leaves out, a message that the bot cut at 400 or 500 characters, a bot that adds a fee to the sats, a web address in the message that the bot joined to the next line;
 - a visitor's boost with no words and no name of their own ("boostmebitch.com user"): two people can send that in one minute;
 - a boost with no message and no key, or with a name that an app gives everybody;
@@ -3278,9 +3347,12 @@ A boost that only a bot announced keeps its card. No real boost may vanish, and 
 
 **`chadf_boostbot` is absorbed beside ChadF's own note since 2026-11-08.** `chadf_boostbot` (`f3bd42a9…`) posts every boost ChadF's node sends ("⚡ 333 sats 📱 via BoostMeBitch"), with no `amount` tag, and quotes a kind:9735 **it signed itself** (`P` = the bot). Until 2026-11-08 it wrote no `sender` tag either, and on 2026-10-02 Chad wanted its notes to show beside his own. On 2026-11-08 he chose the other way, for OnlyBoosts' duplicate filter: the bot now writes `["sender", <ChadF's npub>]` on every note (Helipad-to-Nostr-BoostBot #22), so this pass absorbs it like any other announcement. `check:echo` pins both shapes: a real note from before that day still shows, and the same note with the tag is absorbed. Its notes for apps that post nothing of their own (PodcastGuru, Castamatic) have no partner here and still show.
 
-**Whose payment is it (`notePayment`, `parseQuoteRefs`, `lib/nostr/note-payment.ts`; pinned by `check:paidstamp`, `e2e:paidnotes`, `e2e:paidstamp`).** A card shows a sats stamp for the note's own payment and for no other: its own boost data (an `amount` tag, a boost `t` tag), or a kind:9735 that it QUOTES, by a `q` tag or by a `nostr:nevent1…` / `nostr:note1…` address in the text (NIP-18, NIP-27). A kind:9735 that opens an episode thread shows its own figure, also when only the invoice states it. **An `e` tag is a place in a thread and never a quote, with any marker.** Until 2026-12-24 the reader took each `e` tag for a quote, so a note that only answered a zap was drawn with its sats, and `quotedEventIds` took that zap out of the explorer's list.
+**Whose payment is it (`notePayment`, `parseQuoteRefs`, `lib/nostr/note-payment.ts`; pinned by `check:paidstamp`, `e2e:paidnotes`, `e2e:paidstamp`).** A card shows a sats stamp for the note's own payment and for no other: its own boost data (an `amount` tag, a boost `t` tag, Hopp's line below), or a kind:9735 that it QUOTES, by a `q` tag or by a `nostr:nevent1…` / `nostr:note1…` address in the text (NIP-18, NIP-27). A kind:9735 that opens an episode thread shows its own figure, also when only the invoice states it. **An `e` tag is a place in a thread and never a quote, with any marker.** Until 2026-12-24 the reader took each `e` tag for a quote, so a note that only answered a zap was drawn with its sats, and `quotedEventIds` took that zap out of the explorer's list.
   - **No real boost loses its stamp by it, and that is measured, not assumed.** 5,831 kind:1 notes from the live read index (2025-02 to 2026-12, read 2026-12-24): not one names a receipt in an `e` tag, and not one boost carries an `e` tag at all. The old and the new reader give each of them the same stamp. The 15 old `mention` tags all name a kind:1 that has its address in the text too, so a `mention` tag needs no exception.
-  - **The forms are one list, `scripts/paid-note-forms.mjs`**: this app (old and new), OnlyBoosts, Fountain, Helipad through a bot, the BoostBot (old and new), StableKraft, a bare quote, and a receipt that opens a thread. Another app's new form goes there first.
+  - **The forms are one list, `scripts/paid-note-forms.mjs`**: this app (old and new), OnlyBoosts, Fountain, Helipad through a bot, the BoostBot (old and new), StableKraft, Hopp, a bare quote, and a receipt that opens a thread. Another app's new form goes there first.
+  - **Hopp writes its amount in the text and in no tag** (`hoppBoostMsat`, 2026-12-27; its [ADR 0021](https://gitlab.com/nodesignal/hopp/-/blob/main/docs/adr/0021-nostr-in-hopp.md)): `⚡ 210 sats` as a paragraph of its own, after the message or alone, then the address of the show's note, or `🎧 <show> – <episode>` with the page under it, or nothing. The line is the same in German, and Hopp posts a note for an episode or a song only, never for a boost to a whole show. A comment from Hopp is the same note without the line, so until that day each of its boosts was a "comment". **The form is exact on purpose**: `client` is `Hopp`, an episode in an `i` tag, no `e` tag, nothing else behind the line, and an address at the end is the one of the `q` tag. A comment that only speaks of sats is no boost.
+  - **That line is the writer's claim, as an `amount` tag is, and it gets the same trust**: the stamp, the lists "Boosts sent" and "Boosts received", and the sum of the first. It is no proof of a payment for anything else. An `amount` tag comes first when there is one.
+  - **Known limit:** with the app's name switched off in Hopp the note has no `client` tag, and it stays a comment.
   - **Known limit: a quote is a claim too.** A note that quotes ANOTHER person's receipt shows its sats, and takes that zap out of the explorer's list. That is older than the rule and it is what a quote means here; the amount comes from the receipt and the stamp says nothing about who paid.
   - **The feed cache drops a copy whose stamp cannot be its own** (`savedStampHolds`, one line in `useNostrFeed`). `richer` never takes an amount away, so a false stamp saved before that day would have stayed on a top-level card, and in the explorer's list of boosts, for as long as the cache lived.
   - **The read index sends more than this uses, on purpose.** Its `quotedEvents` serves what every `q` and `e` tag names; the client decides what is a quote.

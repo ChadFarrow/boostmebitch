@@ -48,7 +48,7 @@ import { storage } from '../storage';
 import { createObservable } from '../pubsub';
 import { answerIsForConnectedWallet } from '../util';
 import { createSealedSlot, migrateLegacySecret, sealedIdVerdict } from '../sealed-slot';
-import { sealDelete, sealedStoreAvailable, sealPut, sealRead } from '../nostr/local-key-store';
+import { onPageSeen, pageSeen, sealDelete, sealedStoreAvailable, sealPut, sealRead } from '../nostr/local-key-store';
 
 // Components reading hasNwc() during render need to refresh when an outside
 // actor flips the connect state — most commonly the wallet modal showing the
@@ -277,7 +277,8 @@ export function migrateLegacyNwc(): Promise<void> {
  * PROVEN absent (a reload after a write that never reached disk, or a record
  * an old build's sign-out orphaned) is disconnected: there is nothing left to
  * pay with. A read that FAILED keeps the id — the string may be there — and
- * `nwcUnreadable()` says so.
+ * `nwcUnreadable()` says so. A locked phone gives such a read (`readWrapKey`,
+ * lib/nostr/local-key-store.ts), so it runs again when the person opens the app.
  */
 function hydrateNwc(): Promise<void> {
   const id = nwcConnectionId();
@@ -298,7 +299,7 @@ function hydrateNwc(): Promise<void> {
     // not land after a wallet swap: the string the id names is gone, and the
     // one on disk belongs to a wallet the user replaced. Both cases leave
     // nothing to pay with, so the wallet is disconnected and says so.
-    const verdict = sealedIdVerdict(state, v === null ? null : nwcIdOf(v) === id, sealedStoreAvailable());
+    const verdict = sealedIdVerdict(state, v === null ? null : nwcIdOf(v) === id, sealedStoreAvailable() || !pageSeen());
     if (verdict !== 'keep') {
       storage.nwcId.clear();
       storage.nwcMethods.clear();
@@ -320,6 +321,7 @@ export function nwcStateReady(): Promise<void> {
 
 if (typeof window !== 'undefined') {
   void nwcStateReady();
+  onPageSeen(() => { if (nwcSlot.state() === 'error' && nwcConnectionId()) void hydrateNwc(); });
   // ANOTHER TAB CONNECTED, SWITCHED OR DISCONNECTED. `hasNwc()` and
   // `loadNwcUri()` read the id live, so a disconnect is seen at once; a new
   // wallet's string is read here. A `storage` event fires only in the OTHER

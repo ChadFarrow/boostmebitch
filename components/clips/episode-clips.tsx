@@ -5,15 +5,17 @@ import { fetchClips, markClipsChanged } from '@/lib/community/clip-client';
 import type { StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
 import { useClipMakers } from './clip-maker';
-import { ClipRow, resolveClipEpisode } from './clip-row';
+import { ClipRow } from './clip-row';
+import { resolveClipEpisode } from './use-clip-play';
 import { useUnblockedClips } from '@/lib/use-blocked';
 
-/** Fired after a clip is saved or deleted, so an open CLIPS tab reads its list again. */
+/** Fired after a clip is saved or deleted, so an open CLIPS tab reads its list again. `detail`: the
+ *  clip that was saved, for My clips, whose own read would ask a remote signer once more. */
 export const CLIPS_CHANGED = 'bmb:clips-changed';
-export function announceClipsChanged(): void {
+export function announceClipsChanged(saved?: StoredClip): void {
   // Before the event: the lists it wakes must skip the CDN copy (`fetchClips`).
   markClipsChanged();
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CLIPS_CHANGED));
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent<StoredClip | undefined>(CLIPS_CHANGED, { detail: saved }));
 }
 
 /**

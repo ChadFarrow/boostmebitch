@@ -55,12 +55,13 @@
 //      pings answer (each 30 s slice probes, and a pong keeps it waiting):
 //      `timeout ping=pong`, then `reply_late after=timeout`;
 //   7. a wake whose ping goes unanswered: `reconnect via=wake res=ok`;
-//   8. the audit: each code at least once, the first-of-page `reply_held` only,
+//   8. the audit: each code of a restore at least once, the first-of-page `reply_held` only,
 //      every signer line inside its closed word sets, and nothing in the whole
 //      ring that names a key, an npub, a relay or a signer's own words.
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 import { isPlaybackLogLine } from '../lib/playback-log-line.ts';
 import {
@@ -79,7 +80,12 @@ const GRACE_MS = 5000;
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.
 (and \`rm -rf .next\` first if you have just run a production build)`);
 
-const { page } = await launchChrome({ name: 'two-signers', args: ['--disable-gpu'] });
+const { page } = await launchChrome({ name: 'two-signers', clock: true, args: ['--disable-gpu'] });
+
+/** The page's time in ms: what this script dates or times must be on the same clock as the app's timers. */
+const time = () => Date.now() + page.ahead();
+/** `ms` of that time, ten times as fast and evenly: the signer and the relay answer in real time. */
+const pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
 
 // The user's key, held by BOTH responders. That is the whole condition.
 const sk = generateSecretKey();
@@ -111,12 +117,12 @@ async function responder(name, decide, delayMs) {
     if (!reply) return;
     const sendIt = () => ws.send(JSON.stringify(['EVENT', finalizeEvent({
       kind: 24133,
-      created_at: Math.floor(Date.now() / 1000),
+      created_at: Math.floor(time() / 1000),
       tags: [['p', clientPk]],
       content: nip44.v2.encrypt(JSON.stringify(reply), rpcKey),
     }, sk)]));
     const d = typeof delayMs === 'function' ? delayMs(req) : delayMs;
-    if (d) setTimeout(sendIt, d); else sendIt();
+    if (d) page.hold(d).then(sendIt); else sendIt(); // on the page's clock, so a skip skips it too
   });
   return seen;
 }
@@ -172,7 +178,7 @@ const bootstrap = () => `(() => { localStorage.clear();
   return 1; })()`;
 
 async function coldLoad() {
-  await send('Page.navigate', { url: APP }); await wait(2000);
+  await send('Page.navigate', { url: `${APP}/robots.txt` }); // no app code: nothing writes after the seed
   await js(bootstrap());
   realSeen.length = 0;
   imposterSeen.length = 0;
@@ -199,7 +205,7 @@ await send('Page.enable'); await send('Runtime.enable');
 // ---- 1. the restore, with the imposter answering first ---------------------
 console.log('\n1. a cold-load restore while a second signer app answers "no permission" first');
 await coldLoad();
-await wait(9000);
+await pause(9000);
 check('the real signer saw the restore connect', count(realSeen, 'connect') >= 1, true);
 check('...and the imposter saw it too — both hold the key', count(imposterSeen, 'connect') >= 1, true);
 check('connect went out ONCE — no re-issue', count(realSeen, 'connect'), 1);
@@ -210,7 +216,7 @@ check('the restore completed: window.nostr is live', await hasWindowNostr(), tru
 // ---- 2. a signature, with the imposter answering first ---------------------
 console.log('\n2. a signature while the imposter answers "no permission" first');
 await startSign('two-signers probe');
-await wait(4000);
+await pause(4000);
 const signed = await js(`window.__signed`);
 check('the signature completed', signed?.ok, true);
 check('...signed by the user key, through the real signer', signed?.pubkey, pk);
@@ -222,7 +228,7 @@ console.log('\n3. the real signer refuses — the refusal still lands, in its ow
 realMode = 'reject-sign';
 realSeen.length = 0;
 await startSign('two-signers refusal');
-await wait(GRACE_MS + 4000);
+await pause(GRACE_MS + 4000);
 const refused = await js(`window.__signed`);
 const refusedAt = await js(`window.__signedAt`);
 check('the call failed', refused?.ok, false);
@@ -244,12 +250,12 @@ realSeen.length = 0;
 imposterSeen.length = 0;
 await startSign('two-signers silent');
 // The window, then the first 2.5 s gap, then the re-issue's own round trip.
-await wait(GRACE_MS + 5000);
+await pause(GRACE_MS + 5000);
 check('the approval notice is up', await approvalNotice(), true);
 check('the request was re-issued after the grace window', count(imposterSeen, 'sign_event') >= 2, true);
 check('the call is still outstanding, not failed', await js(`window.__signed`), null);
 await js(`(() => { const b = [...document.querySelectorAll('button')].find((el) => /^Stop waiting/i.test((el.innerText || '').trim())); if (b) b.click(); return !!b; })()`);
-await wait(7000);
+await pause(7000);
 check('Stop waiting ends it', (await js(`window.__signed`))?.ok, false);
 check('...and the notice is gone', await approvalNotice(), false);
 
@@ -259,10 +265,8 @@ const signerLines = async () => (await plog()).filter((l) => / signer\./.test(l)
 const codeOf = (l) => l.split(' ')[1];
 const fieldsOf = (l) => Object.fromEntries(l.split(' ').slice(2).map((kv) => kv.split('=')));
 const linesWith = async (re) => (await signerLines()).filter((l) => re.test(l));
-async function until(fn, ms) {
-  const end = Date.now() + ms;
-  for (;;) { const v = await fn(); if (v || Date.now() > end) return v; await wait(500); }
-}
+/** `ms` is the page's time. */
+const until = async (fn, ms) => (await page.skipUntil(fn, ms, { step: 500, rate: 10 })) !== null;
 
 // ---- 5. Clave slower than the window, Amber up ------------------------------
 //
@@ -281,7 +285,7 @@ const lateMs = Number(fieldsOf((await linesWith(/signer\.reply_late after=grace/
 check('...with the signer\'s reply time from the request (about 6.5 s)', lateMs >= 6400 && lateMs < 9000, true);
 console.log(`  (recorded, not asserted: the approval notice is ${await approvalNotice() ? 'UP' : 'down'} — the open item of the Clave PR)`);
 await js(`(() => { const b = [...document.querySelectorAll('button')].find((el) => /^Stop waiting/i.test((el.innerText || '').trim())); if (b) b.click(); return 1; })()`);
-await wait(8000);
+await pause(8000);
 
 // ---- 6. a timeout with a live link, and its late answer ---------------------
 console.log('\n6. no imposter; the signature comes after its 90 s budget, pings answer');
@@ -290,7 +294,7 @@ imposterOn = false;
 // ends in a pong keeps waiting, so only the end of the budget gives up.
 signDelayMs = 93_000;
 await startSign('two-signers timeout');
-await wait(40_000);
+await pause(40_000);
 check('a pong at 30 s keeps the signature waiting: no timeout line yet', (await linesWith(/signer\.timeout /)).length, 0);
 const timedOut = await until(async () => (await linesWith(/signer\.timeout /)).length > 0, 60_000);
 check('the timeout writes signer.timeout', timedOut, true);
@@ -312,7 +316,7 @@ let rebuilt = await until(async () => (await linesWith(/signer\.reconnect /)).le
 if (!rebuilt) {
   // A wake within 30 s of the last one is throttled (BUNKER_REVIVE_MIN_GAP_MS).
   dropPings = 1;
-  await wait(31_000);
+  await pause(31_000);
   await wake();
   rebuilt = await until(async () => (await linesWith(/signer\.reconnect /)).length > 0, 25_000);
 }
@@ -326,8 +330,11 @@ console.log('\n8. the signer lines in the ring');
 const all = await plog();
 const sl = all.filter((l) => / signer\./.test(l));
 console.log(sl.map((l) => `    ${l}`).join('\n'));
-// This run restores a session; the line of a NEW sign-in is e2e:bunkerrelays' to pin.
-for (const code of SIGNER_LOG_CODES.filter((c) => c !== 'signer.pair')) {
+// This run restores a session that works. Other tests pin the line of a NEW sign-in
+// (e2e:bunkerrelays), and of a key that did not open or a session that ended by itself
+// (e2e:lockedphone).
+const ELSEWHERE = ['signer.pair', 'signer.local', 'signer.end'];
+for (const code of SIGNER_LOG_CODES.filter((c) => !ELSEWHERE.includes(c))) {
   check(`${code} was written by the app`, sl.some((l) => codeOf(l) === code), true);
 }
 check('the restore wrote signer.connect via=app res=ok', sl.some((l) => / signer\.connect via=app res=ok ms=\d+$/.test(l)), true);

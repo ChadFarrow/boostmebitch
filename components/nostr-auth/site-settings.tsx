@@ -35,7 +35,8 @@ export function SiteSettingsHead({ identity }: { identity: NostrIdentity }) {
   // One text per state, so this draws again when the switch, the record or the signer changes.
   const key = useSyncExternalStore(subscribeNostrSettings, () => {
     const r = storage.siteSettings.get(npub);
-    return JSON.stringify([siteOn(npub), siteSigner(npub), r.synced, r.wait.length, siteSignerUntested(npub)]);
+    // What a "Don't post" boost kept here (`held`) waits too: SYNC NOW sends it.
+    return JSON.stringify([siteOn(npub), siteSigner(npub), r.synced, r.wait.length + (r.held?.length ?? 0), siteSignerUntested(npub)]);
   }, () => 'null');
   const site = useSiteState();
   // "2 min ago" goes on while the screen is open.

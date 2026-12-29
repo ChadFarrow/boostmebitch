@@ -1,21 +1,21 @@
 'use client';
 import { useState, useSyncExternalStore, type ReactNode } from 'react';
-import { listDecryptDefault, nowSyncState, queueSyncState, removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
+import { bookmarkSyncState, listDecryptDefault, nowSyncState, queueSyncState, removeBookmarkList, removeNowPlaying, removeSettingsFromNostr, setNowSync, unattendedDecryptOk, type NostrIdentity } from '@/lib/nostr';
 import { storage, STREAM_RECEIPTS_OFFERED, subscribeNostrSettings } from '@/lib/storage';
 import { hasNwc } from '@/lib/v4v/nwc-state';
 import { sparkAvailable } from '@/lib/v4v/spark';
 import { useWalletChange } from '@/lib/use-wallet-change';
 import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTypeId } from '@/lib/nostr-send';
 import { useNostrSend } from '@/lib/use-nostr-send';
-import { stopNowSyncTest, stopQueueSyncTest, useListUnlock, useNostrSync, useNowSync, useQueueSync } from '@/lib/use-nostr-sync';
+import { stopBookmarkSyncTest, stopNowSyncTest, stopQueueSyncTest, useBookmarkSync, useListUnlock, useNostrSync, useNowSync, useQueueSync } from '@/lib/use-nostr-sync';
 import { removeQueueFromNostr, switchQueueSyncOff } from '@/lib/queue-sync-run';
+import { bookmarkSyncTrouble, switchBookmarkSyncOff } from '@/lib/bookmark-sync-run';
 import { QueueSyncButton, queueSyncLine } from '../lists/queue-sync-bar';
 import { IS_ALPHA, SETTINGS_SITE } from '@/lib/beta';
 import { placeChosen, siteSigner, siteSwitched } from '@/lib/nostr/site-settings-run';
-import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
+import { CLIPS_ON, CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
 import { DEVICE_ONLY, SiteSettingsHead, SWITCH_ONLY, usePlaceElsewhere, useSiteState } from './site-settings';
-import { ScissorsIcon } from '../icons';
 import { SparkBackupSwitch } from '../spark-backup-switch';
 import { ShareNostrPicker } from '../boost-modal/share-nostr-picker';
 import { useSharePicker } from '../boost-modal/use-share-picker';
@@ -57,7 +57,7 @@ export function nostrSettingsSummary(identity: NostrIdentity): string {
     ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => onOff(x.label.toLowerCase(), maySendToNostr(x.id, npub))),
     onOff('mutes', storage.nostrSync.on('mutes', npub)),
     onOff('settings', storage.nostrSync.on('settings', npub)),
-    ...(IS_ALPHA ? [onOff('my place', nowSyncState(npub) === 'on'), onOff('queue', ['on', 'press'].includes(queueSyncState(npub)))] : []),
+    ...(IS_ALPHA ? [onOff('my place', nowSyncState(npub) === 'on'), onOff('queue', ['on', 'press'].includes(queueSyncState(npub))), ...(CLIPS_ON ? [onOff('bookmarks', bookmarkSyncState(npub) === 'on')] : [])] : []),
     ...(sparkAvailable() ? [onOff('wallet backup', storage.nostrSync.on('spark', npub))] : []),
   ].join(' · ');
 }
@@ -129,17 +129,13 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 
 const Rows = ({ children }: { children: ReactNode }) => <div className="border-t border-bone/15">{children}</div>;
 
-// A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
-// most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
-const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clips: <ScissorsIcon /> };
-
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
   return (
     <SwitchRow
       id={`send-${type.id}`}
       data={{ 'data-nostr-send': type.id }}
-      glyph={SEND_ICONS[type.id] ?? type.glyph}
+      glyph={type.glyph}
       label={type.label}
       on={on}
       onChange={setOn}
@@ -172,9 +168,11 @@ function MuteListRow({ identity }: { identity: NostrIdentity }) {
 
 function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
   const [on, setOn, visitOnly] = useNostrSync('settings', identity);
-  const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
-  // True while a send is on its way, and after one that failed.
-  const waitsText = unattendedDecryptOk()
+  const waits = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.unsent(identity.npub), () => false);
+  // True while a send is on its way, and after one that failed. What a "Don't post" boost kept
+  // here goes by no signer's answer, only by a press, so it takes the second text.
+  const goes = useSyncExternalStore(subscribeNostrSettings, () => storage.settingsWaiting.any(identity.npub), () => false);
+  const waitsText = unattendedDecryptOk() && goes
     ? ' A change made here is not on Nostr yet: it waits for your signer and your relays.'
     : ' A change made here is not on Nostr yet. If your signer asks, approve it. If this line stays, turn this off and on.';
   const siteText = on
@@ -208,10 +206,10 @@ function AppSettingsRow({ identity }: { identity: NostrIdentity }) {
 }
 
 /**
- * REMOVE FROM NOSTR, for App settings, the now-playing note and the queue, only while the switch is off: with it on, the next change sends a new
+ * REMOVE FROM NOSTR, for App settings, the now-playing note, the queue and the bookmarks, only while the switch is off: with it on, the next change sends a new
  * copy. The signer is asked by this press alone, and a no or a silence ends in a line here.
  */
-function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy on Nostr with an empty one.' }: { id: 'settings' | 'now' | 'queue'; remove: () => Promise<unknown>; after: string; before?: string }) {
+function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy on Nostr with an empty one.' }: { id: 'settings' | 'now' | 'queue' | 'bookmarks'; remove: () => Promise<unknown>; after: string; before?: string }) {
   const [state, setState] = useState<'idle' | 'busy' | 'removed' | 'none' | 'failed'>('idle');
   async function remove() {
     setState('busy');
@@ -231,7 +229,7 @@ function RemoveCopy({ id, remove: removeIt, after, before = 'Replaces the copy o
   return (
     <div className="pl-7 py-2 border-b border-bone/15" {...{ [`data-${id}-remove`]: state }}>
       {state !== 'removed' && state !== 'none' && (
-        <button type="button" onClick={() => void remove()} disabled={state === 'busy'} aria-label={state === 'busy' ? undefined : `Remove from Nostr: ${{ now: 'my place', queue: 'my queue', settings: 'app settings' }[id]}`} className="btn-ghost text-[11px] py-1 px-2 min-h-6">
+        <button type="button" onClick={() => void remove()} disabled={state === 'busy'} aria-label={state === 'busy' ? undefined : `Remove from Nostr: ${{ now: 'my place', queue: 'my queue', bookmarks: 'my bookmarks', settings: 'app settings' }[id]}`} className="btn-ghost text-[11px] py-1 px-2 min-h-6">
           {state === 'busy' ? 'REMOVING…' : 'REMOVE FROM NOSTR'}
         </button>
       )}
@@ -329,6 +327,61 @@ function QueueSyncRow({ identity }: { identity: NostrIdentity }) {
   );
 }
 
+/** "Sync my bookmarks": the clip bookmarks (alpha only, `lib/bookmark-sync-run.ts`). */
+function BookmarkSyncRow({ identity }: { identity: NostrIdentity }) {
+  const { state, status, said, press } = useBookmarkSync(identity);
+  const label = 'Sync my bookmarks';
+  const kept = useSyncExternalStore(subscribeNostrSettings, () => storage.bookmarkSync.get(identity.npub) !== null, () => false);
+  // The button goes with the press, so the focus goes to the switch.
+  const turnOff = () => { switchBookmarkSyncOff(identity.npub); document.querySelector<HTMLElement>('button[data-bookmark-sync]')?.focus(); };
+  // One that no press can turn on still has a way off: the account's list goes back to the device.
+  const wayOff = (
+    <div className="pl-7 py-2 border-b border-bone/15">
+      <button type="button" onClick={turnOff} data-bookmark-sync-off aria-label="Turn sync off: my bookmarks" className="btn-ghost text-[11px] py-1 px-2 min-h-6">TURN SYNC OFF</button>
+      <p className="text-[11px] text-muted mt-1">The bookmarks stay on this device, for everybody who uses it.</p>
+    </div>
+  );
+  if (state === 'cannot') {
+    return (
+      <>
+        <MenuRowFrame id="sync-bookmarks" data={{ 'data-bookmark-sync': 'cannot' }} glyph="⚑" label={label} value="Not with Amber: it would open again and again." note="Default: off" />
+        {kept && wayOff}
+      </>
+    );
+  }
+  const on = state === 'on';
+  const what = 'one private list of the places you marked for a clip, the same on each device where this is on. Only you can read it, but others can see that you saved something, and when.';
+  const text = said === 'testing' ? 'Testing your signer. If it asks, approve it, and choose “always” if you can.'
+    : said === 'asks' ? 'Still off: your signer asks you each time. This works only with a signer that answers by itself.'
+      : said === 'no' ? 'Still off: your signer said no, did not answer, or cannot encrypt.'
+        : said === 'full' ? 'Still off: the storage of this device is full or blocked.'
+          : state === 'stopped' ? 'Stopped: your signer no longer answers by itself. Turn this on to test it again.'
+            : on ? `On: ${what} ${bookmarkSyncTrouble(status) ?? ''} Off again, they stay on this device for everybody who uses it.`
+              : status.why === 'closed' ? 'Off: the list was removed from Nostr on another device. The bookmarks stay on this device, for everybody who uses it.'
+                : `Off. On, it is ${what} The bookmarks on this device join it, and show only while you are signed in.`;
+  return (
+    <>
+      <SwitchRow
+        id="sync-bookmarks"
+        data={{ 'data-bookmark-sync': said ?? state }}
+        glyph="⚑"
+        label={label}
+        on={on || said === 'testing'}
+        onChange={press}
+        text={text}
+        visitOnly={false}
+        dflt="off"
+        here="switch"
+      />
+      {/* `kept` and off: it came on with another signer, and the account still has its own list. */}
+      {(state === 'stopped' || (state === 'off' && kept)) && said !== 'testing' && wayOff}
+      {state === 'off' && said !== 'testing' && (
+        <RemoveCopy id="bookmarks" remove={() => removeBookmarkList(identity)} before="Empties the list on Nostr. Your other devices stop syncing, and each keeps its bookmarks." after="Your other devices stop syncing, and each keeps its bookmarks. Turning this on again sends a new list." />
+      )}
+    </>
+  );
+}
+
 /** "Open my private lists by themselves". Its default is the signer's (`listDecryptDefault`). */
 function ReadingRow({ npub }: { npub: string }) {
   const { on, set, thisVisitOnly } = useListUnlock(npub);
@@ -420,7 +473,7 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
     ];
     // As a press on that switch: read first, then send what changed here.
     if (SETTINGS_SITE && wasOff) siteSwitched(npub);
-    if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); }
+    if (IS_ALPHA) { stopNowSyncTest(); setNowSync(npub, false); placeChosen(npub, false); stopQueueSyncTest(); switchQueueSyncOff(npub); stopBookmarkSyncTest(); switchBookmarkSyncOff(npub); }
     storage.listUnlock.clear(npub);
     const edits = storage.muted.edits(npub);
     // With a signer that opens nothing by itself, the App settings row says what to do instead.
@@ -462,7 +515,7 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
               {sendTypes.map((x) => <NostrSendRow key={x.id} type={x} npub={npub} />)}
             </div>
             <p className="text-[11px] text-muted mt-1.5">
-              The box “Also send to Nostr” beside SAVE is the same switch.
+              The box about Nostr beside SAVE is the same switch.
             </p>
           </>
         )}
@@ -487,6 +540,7 @@ function Controls({ identity, onFavorites, onWallet }: ScreenProps) {
           <AppSettingsRow identity={identity} />
           {IS_ALPHA && <NowSyncRow key={`now:${npub}:${reset?.n ?? 0}`} identity={identity} />}
           {IS_ALPHA && <QueueSyncRow key={`queue:${npub}:${reset?.n ?? 0}`} identity={identity} />}
+          {IS_ALPHA && CLIPS_ON && <BookmarkSyncRow key={`bookmarks:${npub}:${reset?.n ?? 0}`} identity={identity} />}
           {/* Not in the iOS app, which has no Spark wallet. */}
           {sparkAvailable() && (
             <SparkBackupSwitch key={`${npub}:${reset?.n ?? 0}`} identity={identity} place="menu" />
