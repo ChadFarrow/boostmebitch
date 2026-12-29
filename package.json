@@ -71,6 +71,7 @@
     "e2e:cliphidename": "node scripts/e2e-clip-hidename.mjs",
     "e2e:clipnostr": "node scripts/e2e-clip-nostr.mjs",
     "e2e:clipvideo": "node scripts/e2e-clip-video.mjs",
+    "e2e:clipbookmarks": "node scripts/e2e-clip-bookmarks.mjs",
     "e2e:clipread": "node scripts/e2e-clip-read.mjs",
     "e2e:askback": "node scripts/e2e-ask-back.mjs",
     "e2e:askbackwebkit": "node scripts/e2e-ask-back.mjs --webkit",

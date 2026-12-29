@@ -11,7 +11,8 @@ import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/communit
 import type { SignOptions } from '@/lib/community/client';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MAKE_MAX_SEC, clipFileMb } from '@/lib/clip-video/looks';
-import { announceClipsChanged } from './episode-clips';
+import { CLIPS_CHANGED, announceClipsChanged } from './episode-clips';
+import { ClipBookmarks } from './clip-bookmarks';
 import { ClipNostrLine, ClipNostrResultLines } from './clip-nostr-line';
 import { SaveVideo, SaveVideoButton, type VideoHeld } from './save-video';
 import { useClipNostr, type ClipNostr, type ClipStanding } from './use-clip-nostr';
@@ -28,7 +29,9 @@ const LEFT: ClipStanding = { clip: 'saved', note: 'there' };
 export function MyClipsPage() {
   const identity = useApp((s) => s.identity);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
-  const guest = useGuestKey();
+  // The first clip of a guest makes the key, and it can be saved over this page (a bookmark's).
+  const [keyRead, setKeyRead] = useState(0);
+  const guest = useGuestKey(keyRead);
   const [clips, setClips] = useState<StoredClip[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -60,6 +63,19 @@ export function MyClipsPage() {
     if (who === 'account' || who === 'guest') void load();
     else { seq.current++; setClips(null); }
   }, [who, identity?.pubkey, load]);
+
+  // A clip made from a bookmark is saved over this page.
+  useEffect(() => {
+    const onSaved = (e: Event) => {
+      const clip = (e as CustomEvent<StoredClip | undefined>).detail;
+      if (!clip) return;
+      if (who === 'none' || who === 'wait') setKeyRead((n) => n + 1);
+      else if (clips === null) void load();
+      else setClips([clip, ...clips.filter((c) => c.id !== clip.id)]);
+    };
+    window.addEventListener(CLIPS_CHANGED, onSaved);
+    return () => window.removeEventListener(CLIPS_CHANGED, onSaved);
+  }, [who, clips, load]);
 
   // What the account has on Nostr, once its list is here. Relay reads only: no signer is asked.
   // Guest clips are never sent, so a guest has no Nostr line at all.
@@ -127,6 +143,7 @@ export function MyClipsPage() {
   return (
     <section data-my-clips>
       <h2 className="font-display text-2xl mb-1">My clips</h2>
+      <ClipBookmarks />
       <p className="text-sm text-muted mb-4">
         {who === 'guest'
           ? 'The clips saved in this browser without Nostr.'
