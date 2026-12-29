@@ -26,7 +26,7 @@ import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { useNostrSend } from '@/lib/use-nostr-send';
 import type { StoredClip } from '@/lib/community/clip-rules';
 import { CLIP_POST_HINT, ClipNostrLine } from './clip-nostr-line';
-import { SaveVideo, SaveVideoButton } from './save-video';
+import { SaveVideo, SaveVideoButton, type VideoHeld } from './save-video';
 import { useClipNostr } from './use-clip-nostr';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
@@ -56,11 +56,11 @@ const subscribeLg = (cb: () => void) => {
  * and fight the lock screen.
  */
 export function ClipSheet({
-  episode,
-  podcast,
-  duration,
-  picture,
-  cues,
+  episode: liveEpisode,
+  podcast: livePodcast,
+  duration: liveDuration,
+  picture: livePicture,
+  cues: liveCues,
   onSeek,
   onSkip,
   onClose,
@@ -79,9 +79,22 @@ export function ClipSheet({
   const isPlaying = useApp((s) => s.isPlaying);
   const togglePlay = useApp((s) => s.togglePlay);
   const playClip = useApp((s) => s.playClip);
+  const play = useApp((s) => s.play);
   const identity = useApp((s) => s.identity);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
+  // The props follow the PLAYER, which can go on to the next episode while the sheet is open. The
+  // clip stays on the episode that the sheet was opened for: SAVE put its times and its title on
+  // the next one. Once the player has left, nothing of what it says about another episode is kept.
+  const [kept, setKept] = useState({ episode: liveEpisode, podcast: livePodcast, duration: liveDuration, cues: liveCues, picture: livePicture, left: false });
+  const { episode, podcast, duration, cues, picture } = kept;
   const target = useMemo(() => clipTargetFor(episode, podcast), [episode, podcast]);
+  const live = useMemo(() => clipTargetFor(liveEpisode, livePodcast), [liveEpisode, livePodcast]);
+  /** The player is on the clip's own episode. */
+  const here = !!live && !!target && live.itemGuid === target.itemGuid && live.feedGuid === target.feedGuid;
+  const next = !here ? { ...kept, left: true }
+    : kept.left ? { ...kept, picture: livePicture }
+    : { episode: liveEpisode, podcast: livePodcast, duration: liveDuration, cues: liveCues, picture: livePicture, left: false };
+  if ((Object.keys(next) as (keyof typeof next)[]).some((k) => !Object.is(next[k], kept[k]))) setKept(next);
   /** None for a picture that is a stream (HLS): it has no file with fixed times. */
   const videoFile = picture ? clipVideoOf(episode) : undefined;
   // It went to the sound while the sheet is open (too slow, dead): the clip is a sound clip then.
@@ -167,21 +180,27 @@ export function ClipSheet({
     return () => clearTimeout(t);
   }, [flash]);
 
-  /** The "Clip saved" window makes a video, which ends with the window. */
-  const [making, setMaking] = useState(false);
-  const makingNow = useRef(false);
-  const onMaking = useCallback((busy: boolean) => { makingNow.current = busy; setMaking(busy); }, []);
+  /** The "Clip saved" window makes a video, or has one that nobody saved yet: it ends with the window. */
+  const [video, setVideo] = useState<VideoHeld>(null);
+  const videoNow = useRef<VideoHeld>(null);
+  const onVideo = useCallback((held: VideoHeld) => { videoNow.current = held; setVideo(held); }, []);
   const mayLeave = async () => {
-    if (!making) return true;
-    const stop = await confirm({
+    if (!video) return true;
+    const leave = await confirm(video === 'making' ? {
       title: 'Stop the video?',
-      body: 'The clip is saved. If you stop the video, you must make it again later.',
+      body: 'The clip is saved. If you stop the video, you can make it again later on the page of the clip.',
       confirmLabel: 'Stop the video',
       cancelLabel: 'Keep it going',
       danger: true,
+    } : {
+      title: 'Leave without the video?',
+      body: 'You did not save or share the video yet. The clip is saved, and you can make the video again later on its page.',
+      confirmLabel: 'Leave without it',
+      cancelLabel: 'Stay here',
+      danger: true,
     });
     // Ready while the question was open: the window stays, with the video in it.
-    if (!stop || !makingNow.current) return false;
+    if (!leave || (video === 'making' && videoNow.current === 'made')) return false;
     // The question was a history entry of its own. Its step back must land before a caller goes to
     // another page, or it undoes that (components/use-modal-history.ts, rule 3).
     await new Promise<void>((done) => {
@@ -306,8 +325,7 @@ export function ClipSheet({
   // Short enough for one line at 375 px: on a low screen the keyboard is right under it.
   const timeErrorLine = timeError && <p id="clip-time-error" className="text-xs text-bone" role="alert" data-clip-time-error>{timeError.line}</p>;
 
-  // The player can go on to an item that has no clips while the saved clip stands here.
-  if (!target && !saved) return null;
+  if (!target) return null;
   // Two columns on desktop only when there is a transcript for the right one (PR #902
   // review: a transcript-less episode drew a 1024 px sheet with an empty half). The saved
   // view is one short card, so it keeps the narrow sheet too.
@@ -323,7 +341,7 @@ export function ClipSheet({
       onClose={() => { if (linesView) closeLines(); else void close(); }}
       label="Make a clip"
       // A tap beside the window, Back and Escape do nothing while a video is made: Close asks.
-      dismissable={!saving && !making}
+      dismissable={!saving && video !== 'making'}
       clearsPlayer={false}
       className={`w-full max-w-lg h-full sm:h-[min(52rem,100%)] max-h-full flex flex-col overflow-hidden${lg('lg:max-w-5xl lg:h-[min(42rem,100%)]')}`}
     >
@@ -348,7 +366,7 @@ export function ClipSheet({
         </header>
 
         {saved ? (
-          <SavedView url={saved.url} clip={saved.clip} mayLeave={mayLeave} onMaking={onMaking} onLeave={onClose}>
+          <SavedView url={saved.url} clip={saved.clip} mayLeave={mayLeave} onVideo={onVideo} onLeave={onClose}>
             {saved.lostVideo && (
               <p className="text-sm" role="status" data-clip-lost-video>
                 Saved as a sound clip: {saved.lostVideo === 'address' ? 'the address of the video was not found' : 'the video stopped'}. To try again, delete this clip and make it again.
@@ -375,7 +393,7 @@ export function ClipSheet({
               <div className={picture ? `flex ${linesView ? 'items-center gap-2' : 'flex-col gap-3 [@media(max-height:760px)]:flex-row [@media(max-height:760px)]:items-center [@media(max-width:350px)_and_(max-height:760px)]:gap-2'}` : 'contents'}>
               {picture && (
                 <ClipPicture
-                  place="sheet" on image={episode.image} artwork={podcast.image || episode.feedImage} title={podcast.title || episode.title} seed={podcast.podcastGuid}
+                  place="sheet" on={here} image={episode.image} artwork={podcast.image || episode.feedImage} title={podcast.title || episode.title} seed={podcast.podcastGuid}
                   className={linesView ? 'h-14 shrink-0' : 'h-[16dvh] max-w-full self-center shrink-0 lg:h-36 [@media(max-height:760px)]:h-14 [@media(min-width:351px)_and_(max-width:380px)_and_(max-height:760px)]:!h-12 [@media(max-width:350px)_and_(max-height:760px)]:!h-9'}
                 />
               )}
@@ -472,7 +490,7 @@ export function ClipSheet({
                     onLeave={() => { setTyping(false); keepTyped(); }}
                     onEnter={keepTyped}
                     onUndo={typed ? () => setTyped(null) : undefined}
-                    onNow={() => setAt(box, now())}
+                    onNow={here ? () => setAt(box, now()) : undefined}
                     onPreview={() => preview(box === 'start' ? start : Math.max(start, end - 3), end)}
                     previewLabel={box === 'start' ? 'Play the clip' : 'Play the last 3 seconds'}
                   />
@@ -485,7 +503,7 @@ export function ClipSheet({
                   <p className={`text-sm font-mono${typing || timeError ? ' max-lg:[@media(max-height:600px)]:hidden' : ''}`} data-clip-length>Length {clipTimeLabel(length)}</p>
                   {!timeError && (
                     <p className={`text-xs text-muted${typing ? '' : ' max-lg:[@media(max-height:600px)]:hidden'}`} data-clip-time-words>
-                      {typing ? TYPE_HINT : 'Type a time, or NOW for the time playing.'}
+                      {typing ? TYPE_HINT : here ? 'Type a time, or NOW for the time playing.' : 'Type a time.'}
                     </p>
                   )}
                   {timeErrorLine}
@@ -504,7 +522,7 @@ export function ClipSheet({
             {cues?.length ? (
               <TranscriptPick
                 cues={cues}
-                positionSec={positionSec}
+                positionSec={here ? positionSec : start}
                 start={start}
                 end={end}
                 picked={picked}
@@ -519,6 +537,7 @@ export function ClipSheet({
             )}
 
             <footer className={`border-t border-bone/10 px-4 ${linesView ? 'pt-2 pb-2' : 'pt-3 pb-3'}${lg('lg:col-start-1 lg:row-start-2 lg:border-t-0 lg:pt-1')}`}>
+              {here ? (<>
               {knownDuration && (
                 <input
                   type="range"
@@ -549,6 +568,12 @@ export function ClipSheet({
                 <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(1)} aria-label="Forward 1 second">+1</button>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(30)} aria-label="Forward 30 seconds"><SkipForwardIcon seconds={30} className="w-5 h-5" /></button>
               </div>
+              </>) : (
+                <div className="flex flex-col gap-3" data-clip-left>
+                  <p className="text-sm" role="status">The player went on to another episode. This clip stays on <bdi className="font-bold break-words">{episode.title}</bdi>.</p>
+                  <button type="button" className="btn min-h-11 self-start" onClick={() => play(episode, podcast, start)} data-clip-return>▶ PLAY THIS EPISODE</button>
+                </div>
+              )}
             </footer>
           </div>
         )}
@@ -595,7 +620,8 @@ function TimeBox({
   onEnter: () => boolean;
   /** Set while something is typed: Escape takes it back, and does not close the sheet. */
   onUndo?: () => void;
-  onNow: () => void;
+  /** Not set while the player is on another episode: its time is not this clip's. */
+  onNow?: () => void;
   onPreview: () => void;
   previewLabel: string;
 }) {
@@ -635,7 +661,8 @@ function TimeBox({
       </label>
       <button
         type="button"
-        className={`${small} text-xs font-bold tracking-wide text-bolt`}
+        className={`${small} text-xs font-bold tracking-wide text-bolt disabled:opacity-40`}
+        disabled={!onNow}
         onClick={onNow}
         aria-label={`Now: set the ${box} to the time playing`}
         data-clip-set={box}
@@ -900,8 +927,8 @@ function TranscriptPick({
 
 const MY_CLIPS = '/podcasts/clips';
 
-function SavedView({ url, clip, mayLeave, onMaking, onLeave, children }: {
-  url: string; clip: StoredClip; mayLeave: () => Promise<boolean>; onMaking: (busy: boolean) => void; onLeave: () => void; children?: React.ReactNode;
+function SavedView({ url, clip, mayLeave, onVideo, onLeave, children }: {
+  url: string; clip: StoredClip; mayLeave: () => Promise<boolean>; onVideo: (held: VideoHeld) => void; onLeave: () => void; children?: React.ReactNode;
 }) {
   /** As on the clip page: once opened, the panel stays, so a made video is not lost. */
   const [video, setVideo] = useState<'never' | 'open' | 'shut'>('never');
@@ -954,7 +981,7 @@ function SavedView({ url, clip, mayLeave, onMaking, onLeave, children }: {
       {video !== 'never' && (
         <div hidden={video !== 'open'}>
           {/* The clip's own file, never the player's: that can be at the next episode by now. */}
-          <SaveVideo inWindow clip={clip} panelId="clip-saved-video" shown={video === 'open'} onBusy={onMaking} url={clip.snapshot.video?.url ?? clip.enclosureUrl} />
+          <SaveVideo inWindow clip={clip} panelId="clip-saved-video" shown={video === 'open'} onHeld={onVideo} url={clip.snapshot.video?.url ?? clip.enclosureUrl} />
         </div>
       )}
       {children}

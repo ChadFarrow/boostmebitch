@@ -68,6 +68,9 @@ function orStop<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
 
 const fileName = (title: string) => `${title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'clip'}.mp4`;
 
+/** A video that would be lost now: it is being made, or it is made and nobody saved or shared it. */
+export type VideoHeld = 'making' | 'made' | null;
+
 type Made = MadeClip & { src: string; file: File; look: string };
 
 /** The button that opens the panel, and that shows that it is open. */
@@ -102,8 +105,8 @@ function useDataUse(url: string, seconds: number, fileSec: number | null | undef
  * `url` is the file that the clip's times belong to, as the page plays it. `shown`: the panel is open.
  * `inWindow`: it stands in the "Clip saved" window, which has its own line for Nostr and no bars over it.
  */
-export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy }: {
-  clip: StoredClip; url: string; shown: boolean; panelId: string; inWindow?: boolean; onBusy?: (busy: boolean) => void;
+export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onHeld }: {
+  clip: StoredClip; url: string; shown: boolean; panelId: string; inWindow?: boolean; onHeld?: (held: VideoHeld) => void;
 }) {
   const { episodeTitle, showTitle, video } = clip.snapshot;
   // A sound clip has no picture of its own, so it has one look and nothing to choose.
@@ -136,11 +139,13 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy 
   const title = plainLine(clipTitleShows(clip.title) ? clip.title : episodeTitle);
   const show = [showTitle, episodeTitle].filter(Boolean).join(' · ');
   const busy = part !== null;
+  const [taken, setTaken] = useState(false);
+  const held: VideoHeld = busy ? 'making' : made && !taken ? 'made' : null;
   useEffect(() => {
-    if (!busy || !onBusy) return;
-    onBusy(true);
-    return () => onBusy(false);
-  }, [busy, onBusy]);
+    if (!held || !onHeld) return;
+    onHeld(held);
+    return () => onHeld(null);
+  }, [held, onHeld]);
   const panel = useRef<HTMLElement | null>(null);
   // On a phone the panel opens under the player and the dock, so a press looked like no answer
   // (Chad, 2026-12-29: "Save video doesn't seem to work").
@@ -159,6 +164,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy 
     const { signal } = control;
     job.current = control;
     setMade(null);
+    setTaken(false);
     setMessage('');
     setPart(0);
     try {
@@ -266,11 +272,11 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onBusy 
           />
           <div className="flex flex-wrap gap-2">
             {canShare && (
-              <button type="button" className="btn-bolt min-h-11" onClick={() => { void navigator.share({ files: [made.file] }).catch(() => {}); }}>
+              <button type="button" className="btn-bolt min-h-11" onClick={() => { void navigator.share({ files: [made.file] }).then(() => setTaken(true), () => {}); }}>
                 SHARE OR SAVE
               </button>
             )}
-            <a className="btn-ghost min-h-11" href={made.src} download={made.file.name}>DOWNLOAD</a>
+            <a className="btn-ghost min-h-11" href={made.src} download={made.file.name} onClick={() => setTaken(true)}>DOWNLOAD</a>
           </div>
           {!inWindow && <PostVideo key={made.src} made={made} seconds={seconds} title={title} from={clipNoteFrom(showTitle, episodeTitle)} guids={clip} onBusy={setPosting} />}
           <p className="text-xs text-muted" data-save-report>
