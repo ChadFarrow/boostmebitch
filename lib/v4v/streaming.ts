@@ -76,6 +76,7 @@ import {
   resumeAt,
   saysLess,
   songGone,
+  songMoved,
   msUntilSettle,
   settleBatch,
   splitRetryDelayMs,
@@ -381,8 +382,12 @@ function correct(c: StreamContext, windows: readonly ValueTimeSplit[], of: Parti
   // Before the record is written again below: another page can have taken it while this one slept.
   if (ledger) ledger = stillOurs(ledger);
   const songs = new Set(windows.map((w) => trackBucket(w)));
-  // The minutes of the song that plays are not in its bucket yet.
-  if (ledger?.run && !songs.has(ledger.run.target) && splitOf(c, ledger.run.target)) ledger = leaveSong(ledger);
+  // The song that plays, by the old windows. Its window can also have moved away from here: then
+  // the target changes with no end, and it plays later.
+  if (ledger?.run && splitOf(c, ledger.run.target)) {
+    const here = splitAtPosition(windows, ledger.lastPositionSec);
+    if (!here || trackBucket(here) !== ledger.run.target) ledger = songMoved(ledger);
+  }
   // Paused, the ledger is a view of the records: all of it is saved.
   for (const bucket of ledger && owned ? fundedBuckets(ledger) : []) {
     if (!songs.has(bucket)) ledger = songGone(ledger!, bucket, c.savedMsat?.[bucket] ?? 0, c.mode);

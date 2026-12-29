@@ -84,6 +84,7 @@ import {
   modeParts,
   readStreamMode,
   songGone,
+  songMoved,
   streamTick,
   DEFAULT_STREAM_AMOUNT_PER_TRACK,
   DEFAULT_STREAM_RATE_PER_MIN,
@@ -1730,10 +1731,16 @@ console.log('\nstreamTick — a track pays when it ends, and each moment is paid
   check('…and the next song starts clean', marks(play([song(60, 't:a', { anonymous: true }), song(60, 't:b'), talk(1)])), 't:a=200:true t:b=200:false');
 
   // A song that the podcaster took out: it never played.
-  const gone = (parts, mode) => sats(songGone(leaveSong(play(parts, { ...BOTH, mode })), 't:a', 0, mode));
+  const gone = (parts, mode) => sats(songGone(songMoved(play(parts, { ...BOTH, mode })), 't:a', 0, mode));
   check('a song that is taken out while it plays: its minutes are the show\'s', gone([song(20, 't:a')], 'both'), 'show=20');
   check('…after its end: the amount is not sent', gone([song(60, 't:a'), talk(1)], 'both'), 'show=1');
   check('…with one amount', [gone([song(20, 't:a')], 'rate'), gone([song(20, 't:a'), talk(1)], 'track')].join(), 'show=20,');
+
+  // Its window moved to a later place while it "played": no end, and it plays later (2026-12-29,
+  // `e2e:latesplits`: the first engine that paid at the end took this for one, and paid it twice).
+  const moved = (mode) => sats(play([song(15, 't:a'), talk(20, { settle: songMoved }), song(180, 't:a'), talk(1)], { ...BOTH, mode }));
+  check('a song whose window moves away while it plays: paid once, at its real end, and the show for the time before', [moved('both'), moved('track')].join(' | '), 'show=36 t:a=200 | t:a=200');
+  check('…heard as Anonymous, that time stays so', marks(songMoved(play([song(15, 't:a', { anonymous: true })]))), 'show=15:true');
 
   // What is stored.
   check('each stored word, and what an older or a broken one means',
@@ -1791,6 +1798,7 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // in-flight guard).
   const { readFileSync } = await import('node:fs');
   const engine = readFileSync(new URL('../lib/v4v/streaming.ts', import.meta.url), 'utf8');
+  check('a correction asks who plays, at the place that it counted last', /const here = splitAtPosition\(windows, ledger\.lastPositionSec\);\s*if \(!here \|\| trackBucket\(here\) !== ledger\.run\.target\) ledger = songMoved\(ledger\);/.test(engine), true);
   check('streaming.ts never REPLACES a context\'s splits map', /\b(?:ctx|c)\.splits\s*=[^=]/.test(engine), false);
   check('the /api/value-splits fetch carries a timeout signal',
     /fetch\(`\/api\/value-splits[^`]*`,\s*\{\s*signal: AbortSignal\.timeout\(/.test(engine), true);

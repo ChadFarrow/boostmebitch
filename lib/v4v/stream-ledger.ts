@@ -633,6 +633,19 @@ export function leaveSong(ledger: StreamLedger): StreamLedger {
   return ledger.run ? { ...bankMinutes(ledger), run: undefined } : ledger;
 }
 
+/** The podcaster's correction says that this song does not play here (`correct`,
+ *  lib/v4v/streaming.ts). That is no end of it, and its minutes are the show's: they were heard. */
+export function songMoved(ledger: StreamLedger): StreamLedger {
+  const { run } = ledger;
+  if (!run) return ledger;
+  const toHost = (from: Record<string, number>): Record<string, number> => {
+    const msat = Object.values(from).reduce((n, v) => n + v, 0);
+    return msat > 0 ? { [HOST_BUCKET]: msat } : {};
+  };
+  const { buckets, anonMsat, noneMsat } = run.minutes ?? NOTHING;
+  return { ...ledger, ...addSats(ledger, { buckets: toHost(buckets), anonMsat: toHost(anonMsat), noneMsat: toHost(noneMsat) }), run: undefined };
+}
+
 /**
  * The song that plays ENDED, and the listener heard it end: the fixed amount is due, once, and
  * takes the place of its minutes. Without a fixed amount for it here, it is left like any other.
