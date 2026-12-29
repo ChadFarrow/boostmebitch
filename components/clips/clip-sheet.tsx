@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { ModalShell } from '@/components/modal-shell';
@@ -13,18 +13,20 @@ import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { ensureGuestKey, guestSigner, loadGuestKey } from '@/lib/community/guest-key';
 import { clipErrorLine, publishClip } from '@/lib/community/clip-client';
 import {
-  CLIP_DEFAULT_SEC, CLIP_NAME_MAX, CLIP_TITLE_MAX, clipProblemLine, clipTimeLabel, clipTimeProblems, validateClipFields,
-  cueEnd, type ClipDraft, type ClipProblem,
+  CLIP_DEFAULT_SEC, CLIP_NAME_MAX, CLIP_TITLE_MAX, clipProblemLine, clipTimeLabel, clipTimeProblems, parseClipTime,
+  validateClipFields, cueEnd, type ClipDraft, type ClipProblem,
 } from '@/lib/community/clip-rules';
 import { clipTargetFor } from '@/lib/clips';
+import { clipVideoOf } from '@/lib/util';
+import { ClipPicture } from './clip-picture';
 import { announceClipsChanged } from './episode-clips';
 import type { TranscriptCue } from '@/lib/transcript';
 import type { Episode, Podcast } from '@/lib/types';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
-import { useNostrSend } from '@/lib/use-nostr-send';
 import type { StoredClip } from '@/lib/community/clip-rules';
-import { ClipNostrLine } from './clip-nostr-line';
-import { useClipNostr } from './use-clip-nostr';
+import { SaveVideo, type VideoHeld } from './save-video';
+import { useClipNostr, type ClipNostr } from './use-clip-nostr';
+import { useStepFocus } from './use-step-focus';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
 /** From here on the sheet has its two columns, and the transcript its own one. */
@@ -38,9 +40,10 @@ const subscribeLg = (cb: () => void) => {
 /**
  * "Make a clip" (docs/ui.md, "Clips"; the spec's sketch in
  * docs/superpowers/specs/2026-12-12-clips-design.md). Chad's model is Podverse's mobile
- * clipper: it opens at the time playing, and a TAP ON A TIME BOX SETS IT TO NOW ("you
- * don't have to type in the times which is really nice"), so the listener plays, taps
- * START, plays on, taps END. A tap on a transcript line offers SET START / SET END.
+ * clipper: it opens at the time playing, and ONE TAP SETS A TIME TO NOW ("you don't have
+ * to type in the times which is really nice"), so the listener plays, taps NOW beside
+ * START, plays on, taps NOW beside END. The time itself is a field (Chad, 2026-12-29: "I
+ * can't edit the time for the clip"). A tap on a transcript line offers SET START / SET END.
  *
  * Below `lg:` a transcript gives the sheet TWO VIEWS (Chad, 2026-12-24: "the transcript box
  * is really small and it's hard to kinda scroll through"). It opens on the form, with a few
@@ -52,10 +55,11 @@ const subscribeLg = (cb: () => void) => {
  * and fight the lock screen.
  */
 export function ClipSheet({
-  episode,
-  podcast,
-  duration,
-  cues,
+  episode: liveEpisode,
+  podcast: livePodcast,
+  duration: liveDuration,
+  picture: livePicture,
+  cues: liveCues,
   onSeek,
   onSkip,
   onClose,
@@ -63,6 +67,8 @@ export function ClipSheet({
   episode: Episode;
   podcast: Podcast;
   duration: number;
+  /** The picture is on: the sheet shows it, and SAVE makes a VIDEO clip of the file it is from. */
+  picture: boolean;
   cues: TranscriptCue[] | null;
   onSeek: (t: number) => void;
   onSkip: (deltaSec: number) => void;
@@ -72,10 +78,32 @@ export function ClipSheet({
   const isPlaying = useApp((s) => s.isPlaying);
   const togglePlay = useApp((s) => s.togglePlay);
   const playClip = useApp((s) => s.playClip);
+  const play = useApp((s) => s.play);
   const identity = useApp((s) => s.identity);
   const setSignInOpen = useApp((s) => s.setSignInOpen);
+  // The props follow the PLAYER, which can go on to the next episode while the sheet is open. The
+  // clip stays on the episode that the sheet was opened for: SAVE put its times and its title on
+  // the next one. Once the player has left, nothing of what it says about another episode is kept.
+  const [kept, setKept] = useState({ episode: liveEpisode, podcast: livePodcast, duration: liveDuration, cues: liveCues, picture: livePicture, left: false });
+  const { episode, podcast, duration, cues, picture } = kept;
   const target = useMemo(() => clipTargetFor(episode, podcast), [episode, podcast]);
+  const live = useMemo(() => clipTargetFor(liveEpisode, livePodcast), [liveEpisode, livePodcast]);
+  /** The player is on the clip's own episode. */
+  const here = !!live && !!target && live.itemGuid === target.itemGuid && live.feedGuid === target.feedGuid;
+  const next = !here ? { ...kept, left: true }
+    : kept.left ? { ...kept, picture: livePicture }
+    : { episode: liveEpisode, podcast: livePodcast, duration: liveDuration, cues: liveCues, picture: livePicture, left: false };
+  if ((Object.keys(next) as (keyof typeof next)[]).some((k) => !Object.is(next[k], kept[k]))) setKept(next);
+  /** None for a picture that is a stream (HLS): it has no file with fixed times. */
+  const videoFile = picture ? clipVideoOf(episode) : undefined;
+  // It went to the sound while the sheet is open (too slow, dead): the clip is a sound clip then.
+  const [hadPicture, setHadPicture] = useState(picture);
+  if (picture && !hadPicture) setHadPicture(true);
   const knownDuration = Number.isFinite(duration) && duration > 0 ? duration : null;
+
+  /** The player's row and the line in its place take each other away, with the button that was
+   *  pressed. So does the ❚❚ beside that line, which is there only while something plays. */
+  const row = useStepFocus(here ? 'here' : isPlaying ? 'away-playing' : 'away');
 
   // Opens AT THE TIME PLAYING. Nothing moves: playback keeps going.
   const [initial] = useState(() => {
@@ -83,8 +111,17 @@ export function ClipSheet({
     const end = knownDuration ? Math.min(start + CLIP_DEFAULT_SEC, Math.floor(knownDuration)) : start + CLIP_DEFAULT_SEC;
     return { start, end: end > start ? end : start + CLIP_DEFAULT_SEC };
   });
-  const [start, setStart] = useState(initial.start);
-  const [end, setEnd] = useState(initial.end);
+  const [startSet, setStart] = useState(initial.start);
+  const [endSet, setEnd] = useState(initial.end);
+  /** The words in a time field, from the first key until the field is left. While they are a good
+   *  time they ARE that time, everywhere on the sheet: a phone can press SAVE with no blur first. */
+  const [typed, setTyped] = useState<{ box: Box; text: string } | null>(null);
+  const [timeError, setTimeError] = useState<{ box: Box; line: string } | null>(null);
+  const [typing, setTyping] = useState(false);
+  const typedSec = typed ? parseClipTime(typed.text) : null;
+  const typedGood = typedSec !== null && !(knownDuration && typedSec > Math.floor(knownDuration));
+  const start = typed?.box === 'start' && typedGood ? typedSec : startSet;
+  const end = typed?.box === 'end' && typedGood ? typedSec : endSet;
   const [title, setTitle] = useState('');
   // A guest's credit: typed, optional, shown on the clip with no link (makerCredit).
   const [guestName, setGuestName] = useState('');
@@ -92,16 +129,13 @@ export function ClipSheet({
   // name, no profile and no owner key to others (publicClip); the owner can switch it back on
   // My clips. A guest has no switch: leaving the name empty already shows none.
   const [hideName, setHideName] = useState(false);
-  // "Also send to Nostr" (Chad, 2026-12-20): off at first; once checked it stays checked for
-  // every next clip of this account until it is unchecked. The switch "Clips" on "Posting to
-  // Nostr" (the account menu) is the same value (`useNostrSend`, lib/nostr-send.ts).
-  const npub = identity?.npub ?? null;
-  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clips', npub);
+  // SAVE saves the clip and NOTHING ELSE. The post is a button in the "Clip saved" window, once the
+  // video is made (Chad, 2026-12-29: "I think a post to Nostr button is better then the checkbox").
   const nostr = useClipNostr();
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<{ id: string; url: string; clip: StoredClip } | null>(null);
+  const [saved, setSaved] = useState<{ id: string; url: string; clip: StoredClip; lostVideo: 'address' | 'stopped' | null } | null>(null);
   const [choice, setChoice] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);
   const [linesOpen, setLinesOpen] = useState(false);
@@ -122,7 +156,9 @@ export function ClipSheet({
   // always has (an end not yet past the start, and no title yet: a new sheet opens with no
   // title, so "Give the clip a title." would greet every listener); a louder problem, such
   // as a clip over 5 minutes, shows at once. After SAVE, every problem shows.
-  const shown = tried ? problems
+  // Half a time ("1:0" on the way to "1:02:03") is no problem yet.
+  const shown = typed ? []
+    : tried ? problems
     : problems.some((p) => p !== 'end' && p !== 'too-short' && p !== 'title-empty') ? problems.filter((p) => p !== 'title-empty')
     : [];
   const titleMissing = tried && problems.includes('title-empty');
@@ -144,8 +180,56 @@ export function ClipSheet({
     return () => clearTimeout(t);
   }, [flash]);
 
+  /** The "Clip saved" window makes a video, or has one that nobody saved yet: it ends with the window. */
+  const [video, setVideo] = useState<VideoHeld>(null);
+  const videoNow = useRef<VideoHeld>(null);
+  const onVideo = useCallback((held: VideoHeld) => { videoNow.current = held; setVideo(held); }, []);
+  /** A video that is made or uploaded here ends with this sheet. */
+  const mayLeave = async () => {
+    // A question is a history entry of its own. Its step back must land before a caller goes to
+    // another page, or it undoes that (components/use-modal-history.ts, rule 3).
+    const steppedBack = () => new Promise<void>((done) => {
+      const timer = setTimeout(done, 1000);
+      window.addEventListener('popstate', () => { clearTimeout(timer); setTimeout(done, 50); }, { once: true });
+    });
+    if (nostr.step) {
+      const stop = await confirm({
+        title: 'Stop the post to Nostr?',
+        body: 'The clip is saved, and its post is not out yet. If you stop it, a video that was made here is lost too. You can make and post one later on My clips.',
+        confirmLabel: 'Stop the post',
+        cancelLabel: 'Keep it going',
+        danger: true,
+      });
+      // The work goes on behind the question: when the post was at the signer by the time of a yes,
+      // the sheet stays and shows what came of it.
+      if (!stop || !nostr.stopToLeave()) return false;
+      await steppedBack();
+      return true;
+    }
+    const held = videoNow.current;
+    if (!held) return true;
+    const leave = await confirm(held === 'making' ? {
+      title: 'Stop the video?',
+      body: 'The clip is saved. If you stop the video, you can make it again later on the page of the clip.',
+      confirmLabel: 'Stop the video',
+      cancelLabel: 'Keep it going',
+      danger: true,
+    } : {
+      title: 'Leave without the video?',
+      body: 'You did not save or share the video yet. The clip is saved, and you can make the video again later on its page.',
+      confirmLabel: 'Leave without it',
+      cancelLabel: 'Stay here',
+      danger: true,
+    });
+    // Ready while the question was open: the window stays, with the video in it.
+    if (!leave || (held === 'making' && videoNow.current === 'made')) return false;
+    await steppedBack();
+    return true;
+  };
+
   const close = async () => {
     if (saving) return;
+    if (!(await mayLeave())) return;
     if (dirty && !(await confirm({
       title: 'Discard this clip?',
       body: 'The start, the end and the title you set are not saved.',
@@ -161,15 +245,40 @@ export function ClipSheet({
   const myName = (identity?.profile?.display_name?.trim() || identity?.profile?.name?.trim() || '').slice(0, 80);
 
   const now = () => Math.floor(useApp.getState().positionSec);
-  const setStartAt = (t: number) => { setStart(Math.max(0, t)); setFlash('start'); };
-  const setEndAt = (t: number) => {
-    const cap = knownDuration ? Math.floor(knownDuration) + 1 : Infinity;
-    setEnd(Math.min(Math.max(0, t), cap));
-    setFlash('end');
+  const put = (box: Box, t: number) => {
+    const cap = box === 'end' && knownDuration ? Math.floor(knownDuration) + 1 : Infinity;
+    setTyped(null);
+    (box === 'start' ? setStart : setEnd)(Math.min(Math.max(0, t), cap));
+    setFlash(box);
+  };
+  /** The typed time is set, or the old one stays and a line says why. False: it stayed. */
+  const keepTyped = (): boolean => {
+    if (!typed) return true;
+    const { box, text } = typed;
+    if (typedGood) { put(box, typedSec); return true; }
+    setTyped(null);
+    const stays = `${box.toUpperCase()} stays ${clipTimeLabel(box === 'start' ? startSet : endSet)}`;
+    setTimeError({
+      box,
+      line: !text ? `No time typed. ${stays}.`
+        : typedSec === null ? `“${text}” is not a time. ${stays}.`
+        : `Past the end (${clipTimeLabel(knownDuration!)}). ${stays}.`,
+    });
+    return false;
+  };
+  /** SAVE was pressed over a time that cannot be read. The press takes the focus from the field
+   *  first, so at the click the old time stands again, and it would be saved unseen. */
+  const pressedOnBad = useRef(false);
+  /** NOW, or a line of the transcript. What is typed in the OTHER box counts first, as when its
+   *  field is left, and a reason about that box stays: only its own box is new. */
+  const setAt = (box: Box, t: number) => {
+    if (typed && typed.box !== box) keepTyped();
+    setTimeError((e) => (e?.box === box ? null : e));
+    put(box, t);
   };
 
   const preview = (from: number, to: number) => {
-    playClip(episode, podcast, { id: 'draft', startSec: from, endSec: to, title: title || episode.title });
+    playClip(episode, podcast, { id: 'draft', startSec: from, endSec: to, title: title || episode.title }, true);
   };
 
   const draft = (): ClipDraft | null => {
@@ -183,6 +292,8 @@ export function ClipSheet({
       visibility: 'public',
       ownerName: identity ? myName : guestName.trim(),
       ...(identity && hideName ? { hideName: true } : {}),
+      // Which file only: the server finds its address (docs/feeds.md, "Video clips").
+      ...(videoFile ? { video: videoFile } : {}),
       snapshot: {
         episodeTitle: episode.title,
         showTitle: podcast.title ?? '',
@@ -202,10 +313,8 @@ export function ClipSheet({
     setError(null);
     try {
       const out = await publishClip(d, useGuest ? { signer: guestSigner } : undefined);
-      setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip });
+      setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip, lostVideo: out.clip.snapshot.video ? null : d.video ? 'address' : hadPicture && !picture ? 'stopped' : null });
       announceClipsChanged();
-      // The clip is saved whatever Nostr answers: the saved view says what the relays did.
-      if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id);
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
@@ -214,6 +323,9 @@ export function ClipSheet({
   };
 
   const save = async () => {
+    const bad = pressedOnBad.current;
+    pressedOnBad.current = false;
+    if (!keepTyped() || bad) return;
     setTried(true);
     // No title: the field takes the focus, so the keyboard is up where the words go.
     if (problems.includes('title-empty')) titleRef.current?.focus();
@@ -224,6 +336,9 @@ export function ClipSheet({
     if (await loadGuestKey().catch(() => null)) return send(true);
     setChoice(true);
   };
+
+  // Short enough for one line at 375 px: on a low screen the keyboard is right under it.
+  const timeErrorLine = timeError && <p id="clip-time-error" className="text-xs text-bone" role="alert" data-clip-time-error>{timeError.line}</p>;
 
   if (!target) return null;
   // Two columns on desktop only when there is a transcript for the right one (PR #902
@@ -240,7 +355,10 @@ export function ClipSheet({
     <ModalShell
       onClose={() => { if (linesView) closeLines(); else void close(); }}
       label="Make a clip"
-      dismissable={!saving}
+      // A tap beside the window, Back and Escape do nothing while a post is prepared, as in a payment,
+      // and while a video would be lost: Close and Done ask. Asked by Back, "Stay here" got the same
+      // question again, without end.
+      dismissable={!saving && !nostr.step && !video}
       clearsPlayer={false}
       className={`w-full max-w-lg h-full sm:h-[min(52rem,100%)] max-h-full flex flex-col overflow-hidden${lg('lg:max-w-5xl lg:h-[min(42rem,100%)]')}`}
     >
@@ -255,19 +373,21 @@ export function ClipSheet({
           )}
           <h2 className="font-display text-lg">{saved ? 'Clip saved' : linesView ? 'Transcript' : 'Make a clip'}</h2>
           {saved ? (
-            <button type="button" className="btn-inline min-h-11 px-3 text-bolt" onClick={onClose} data-clip-done>Done</button>
+            <button type="button" className="btn-inline min-h-11 px-3 text-bolt" onClick={() => { void close(); }} data-clip-done>Done</button>
           ) : (
-            <button type="button" className="btn-inline min-h-11 px-3 text-bolt font-bold" onClick={() => { void save(); }} disabled={saving} aria-busy={saving} data-clip-save>
+            <button type="button" className="btn-inline min-h-11 px-3 text-bolt font-bold" onPointerDown={() => { pressedOnBad.current = !!typed && !typedGood; }}
+              onClick={() => { void save(); }} disabled={saving} aria-busy={saving} data-clip-save>
               {saving ? 'Saving…' : 'Save'}
             </button>
           )}
         </header>
 
         {saved ? (
-          <SavedView url={saved.url} onLeave={onClose}>
-            {/* A clip made a moment ago is on no relay, so nothing is read first. */}
-            {CLIP_EVENTS_ON && identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName && (
-              <ClipNostrLine id={saved.id} title={saved.clip.title} state={nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none'} nostr={nostr} />
+          <SavedView url={saved.url} clip={saved.clip} mayLeave={mayLeave} onVideo={onVideo} nostr={nostr} mayPost={!!identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName} onLeave={onClose}>
+            {saved.lostVideo && (
+              <p className="text-sm" role="status" data-clip-lost-video>
+                Saved as a sound clip: {saved.lostVideo === 'address' ? 'the address of the video was not found' : 'the video stopped'}. To try again, delete this clip and make it again.
+              </p>
             )}
           </SavedView>
         ) : (
@@ -280,14 +400,23 @@ export function ClipSheet({
               {/* A small phone in a browser with its bars (375 x 553): without this line and the
                   hint under the times, the whole player fits. */}
               {!linesView && <p className="text-xs text-muted truncate max-lg:[@media(max-height:600px)]:hidden">{episode.title}{podcast.title ? ` · ${podcast.title}` : ''}</p>}
-              <label className="flex flex-col gap-1">
+              {/* The picture, over the title where the screen is high, and small beside it on a
+                  low one and in the transcript view: no control and no line leaves the screen. */}
+              <div className={picture ? `flex ${linesView ? 'items-center gap-2' : 'flex-col gap-3 [@media(max-height:760px)]:flex-row [@media(max-height:760px)]:items-center [@media(max-width:350px)_and_(max-height:760px)]:gap-2'}` : 'contents'}>
+              {picture && (
+                <ClipPicture
+                  place="sheet" on={here} image={episode.image} artwork={podcast.image || episode.feedImage} title={podcast.title || episode.title} seed={podcast.podcastGuid}
+                  className={linesView ? 'h-14 shrink-0' : 'h-[16dvh] max-w-full self-center shrink-0 lg:h-36 [@media(max-height:760px)]:h-14 [@media(min-width:351px)_and_(max-width:380px)_and_(max-height:760px)]:!h-12 [@media(max-width:350px)_and_(max-height:760px)]:!h-9'}
+                />
+              )}
+              <label className={`flex flex-col gap-1${picture ? ' min-w-0 flex-1' : ''}`}>
                 <span className="sr-only">Clip title, required</span>
                 {/* Required (Chad, 2026-12-16): the placeholder says so before SAVE; SAVE
                     with none names it under the times and puts the focus here. */}
                 <input
                   ref={titleRef}
                   className="input text-base max-lg:min-h-11"
-                  placeholder="Clip title (required)"
+                  placeholder={picture ? 'Title (required)' : 'Clip title (required)'}
                   aria-required="true"
                   aria-invalid={titleMissing || undefined}
                   value={title}
@@ -297,43 +426,27 @@ export function ClipSheet({
                   data-clip-title
                 />
               </label>
+              </div>
+              {!linesView && (picture ? !videoFile : hadPicture) && (
+                <p className="text-xs text-muted" role="status" data-clip-as-sound>
+                  {picture ? 'This picture is a stream' : 'The video stopped'}, so the clip will play as sound.
+                </p>
+              )}
               {linesView ? null : identity ? (
                 <div className="flex flex-col gap-1">
                   <p className={`text-xs text-muted break-words${hideName ? ' line-through' : ''}`} data-clip-by>
                     Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
                   </p>
-                  <div className="flex flex-wrap gap-x-5">
-                    <label className="flex items-center gap-2 text-xs text-muted cursor-pointer min-h-11 sm:min-h-6 self-start">
-                      <input
-                        type="checkbox"
-                        className="accent-bolt"
-                        checked={hideName}
-                        onChange={(e) => setHideName(e.target.checked)}
-                        data-clip-hide-name
-                      />
-                      Hide my name
-                    </label>
-                    {CLIP_EVENTS_ON && npub && (
-                      <label className={`flex items-center gap-2 text-xs text-muted min-h-11 sm:min-h-6 self-start ${hideName ? 'opacity-50' : 'cursor-pointer'}`}>
-                        <input
-                          type="checkbox"
-                          className="accent-bolt"
-                          checked={toNostr && !hideName}
-                          disabled={hideName}
-                          onChange={(e) => setToNostr(e.target.checked)}
-                          aria-describedby="clip-to-nostr-hint"
-                          data-clip-to-nostr
-                        />
-                        Also send to Nostr
-                      </label>
-                    )}
-                  </div>
-                  {CLIP_EVENTS_ON && npub && (toNostr || hideName || toNostrVisitOnly) && (
-                    <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
-                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : toNostr ? 'It goes to your relays with your Nostr name. Copies can stay after a delete.' : null}
-                      {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
-                    </p>
-                  )}
+                  <label className="flex items-center gap-2 text-xs text-muted cursor-pointer min-h-11 sm:min-h-6 self-start">
+                    <input
+                      type="checkbox"
+                      className="accent-bolt"
+                      checked={hideName}
+                      onChange={(e) => setHideName(e.target.checked)}
+                      data-clip-hide-name
+                    />
+                    Hide my name
+                  </label>
                 </div>
               ) : (
                 <label className="flex flex-col gap-1">
@@ -352,29 +465,40 @@ export function ClipSheet({
                 </label>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <TimeBox
-                  label="START" value={start} flash={flash === 'start'}
-                  onSet={() => setStartAt(now())}
-                  onPreview={() => preview(start, end)}
-                  previewLabel="Play the clip"
-                  attr="start"
-                />
-                <TimeBox
-                  label="END" value={end} flash={flash === 'end'}
-                  onSet={() => setEndAt(now())}
-                  onPreview={() => preview(Math.max(start, end - 3), end)}
-                  previewLabel="Play the last 3 seconds"
-                  attr="end"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                {(['start', 'end'] as const).map((box) => (
+                  <TimeBox
+                    key={box}
+                    box={box}
+                    text={typed?.box === box ? typed.text : clipTimeLabel(box === 'start' ? start : end)}
+                    flash={flash === box}
+                    bad={timeError?.box === box}
+                    onType={(text) => { pressedOnBad.current = false; setTimeError(null); setTyped({ box, text }); }}
+                    onFocus={() => setTyping(true)}
+                    onLeave={() => { setTyping(false); keepTyped(); }}
+                    onEnter={keepTyped}
+                    onUndo={typed ? () => setTyped(null) : undefined}
+                    onNow={here ? () => setAt(box, now()) : undefined}
+                    onPreview={() => preview(box === 'start' ? start : Math.max(start, end - 3), end)}
+                    previewLabel={box === 'start' ? 'Play the clip' : 'Play the last 3 seconds'}
+                  />
+                ))}
               </div>
-              {/* The transcript view has the length under the scrubber. */}
+              {/* The transcript view has the length under the scrubber. On a low screen there is
+                  one line: how to type while a time is typed, else the length. */}
               {!linesView && (
                 <div className="flex flex-col gap-1">
-                  <p className="text-sm font-mono" data-clip-length>Length {clipTimeLabel(length)}</p>
-                  <p className="text-xs text-muted max-lg:[@media(max-height:600px)]:hidden">Tap START or END to set it to the time playing now.</p>
+                  <p className={`text-sm font-mono${typing || timeError ? ' max-lg:[@media(max-height:600px)]:hidden' : ''}`} data-clip-length>Length {clipTimeLabel(length)}</p>
+                  {!timeError && (
+                    <p className={`text-xs text-muted${typing ? '' : ' max-lg:[@media(max-height:600px)]:hidden'}`} data-clip-time-words>
+                      {typing ? TYPE_HINT : here ? 'Type a time, or NOW for the time playing.' : 'Type a time.'}
+                    </p>
+                  )}
+                  {timeErrorLine}
                 </div>
               )}
+              {linesView && timeErrorLine}
+              <span id="clip-type-hint" className="hidden">{TYPE_HINT}</span>
               {shown.length > 0 && (
                 <ul className="text-sm text-bone" role="alert" data-clip-problems>
                   {[...new Set(shown.map(clipProblemLine))].map((l) => <li key={l}>{l}</li>)}
@@ -386,21 +510,27 @@ export function ClipSheet({
             {cues?.length ? (
               <TranscriptPick
                 cues={cues}
-                positionSec={positionSec}
+                positionSec={here ? positionSec : start}
+                playing={here}
                 start={start}
                 end={end}
                 picked={picked}
                 view={isLg ? 'column' : linesView ? 'open' : 'peek'}
                 onOpen={(i) => { setLinesOpen(true); setPicked(i); }}
                 onPick={setPicked}
-                onSetStart={(i) => { setStartAt(Math.floor(cues[i].startTime)); setPicked(null); }}
-                onSetEnd={(i) => { setEndAt(Math.ceil(cueEnd(cues, i))); setPicked(null); }}
+                onSetStart={(i) => { setAt('start', Math.floor(cues[i].startTime)); setPicked(null); }}
+                onSetEnd={(i) => { setAt('end', Math.ceil(cueEnd(cues, i))); setPicked(null); }}
               />
             ) : (
               <div className="flex-1 min-h-0" />
             )}
 
             <footer className={`border-t border-bone/10 px-4 ${linesView ? 'pt-2 pb-2' : 'pt-3 pb-3'}${lg('lg:col-start-1 lg:row-start-2 lg:border-t-0 lg:pt-1')}`}>
+              {/* Always in the page, or a screen reader can miss its words. */}
+              <p role="status" className={here ? 'sr-only' : 'text-sm line-clamp-3 mb-3'} data-clip-left-line>
+                {!here && <>The player went on. This clip stays on <bdi className="font-bold break-words">{episode.title}</bdi>.</>}
+              </p>
+              {here ? (<>
               {knownDuration && (
                 <input
                   type="range"
@@ -425,12 +555,19 @@ export function ClipSheet({
               <div className={`flex items-center justify-center gap-2 ${linesView ? 'mt-1' : 'mt-2'}`}>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(-10)} aria-label="Back 10 seconds"><SkipBackIcon seconds={10} className="w-5 h-5" /></button>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(-1)} aria-label="Back 1 second">−1</button>
-                <button type="button" className="btn !p-0 w-14 h-14 text-2xl mx-2" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'} data-clip-toggle>
+                <button ref={(el) => { if (el) row.current = el; }} type="button" className="btn !p-0 w-14 h-14 text-2xl mx-2" onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'} data-clip-toggle>
                   {isPlaying ? '❚❚' : '▶'}
                 </button>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11 normal-case" onClick={() => onSkip(1)} aria-label="Forward 1 second">+1</button>
                 <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={() => onSkip(30)} aria-label="Forward 30 seconds"><SkipForwardIcon seconds={30} className="w-5 h-5" /></button>
               </div>
+              </>) : (
+                <div className="flex flex-wrap items-center gap-2" data-clip-left>
+                  <button ref={(el) => { if (el) row.current = el; }} type="button" className="btn min-h-11" onClick={() => play(episode, podcast, start)} data-clip-return>▶ PLAY THIS EPISODE</button>
+                  {isPlaying && <button type="button" className="btn-ghost !p-0 w-11 h-11" onClick={togglePlay} aria-label="Pause what plays now" data-clip-hush>❚❚</button>}
+                  {linesView && <span className="text-xs font-mono" data-clip-length>Length {clipTimeLabel(length)}</span>}
+                </div>
+              )}
             </footer>
           </div>
         )}
@@ -455,35 +592,83 @@ export function ClipSheet({
   );
 }
 
-/** START or END: the label and the time (a tap sets it to the time playing now) and ▶. No
+type Box = 'start' | 'end';
+
+/** A phone's number keys have a point and no colon, so the point types the colon. */
+const TYPE_HINT = '545 or 5:45. Press . for a colon.';
+
+/** START or END: the time, which can be typed, NOW (sets it to the time playing) and ▶. No
  *  ±1s buttons in the box (Chad, 2026-12-12: they took too much room): fine-tune with the
- *  sheet's own −1 / +1 skip buttons, then tap the box again. */
+ *  sheet's own −1 / +1 skip buttons and NOW, or type the time. */
 function TimeBox({
-  label, value, flash, onSet, onPreview, previewLabel, attr,
+  box, text, flash, bad, onType, onFocus, onLeave, onEnter, onUndo, onNow, onPreview, previewLabel,
 }: {
-  label: string;
-  value: number;
+  box: Box;
+  text: string;
   flash: boolean;
-  onSet: () => void;
+  bad: boolean;
+  onType: (text: string) => void;
+  onFocus: () => void;
+  onLeave: () => void;
+  /** False: the time was not taken, and the field keeps the focus. */
+  onEnter: () => boolean;
+  /** Set while something is typed: Escape takes it back, and does not close the sheet. */
+  onUndo?: () => void;
+  /** Not set while the player is on another episode: its time is not this clip's. */
+  onNow?: () => void;
   onPreview: () => void;
   previewLabel: string;
-  attr: 'start' | 'end';
 }) {
+  // 1:02:03 always fits its field. The two buttons share the rest, up to 44 px each: 42 px at a
+  // width of 390, 38 at 375, 24 at 320.
+  const small = 'basis-6 grow-[1000] max-w-11 flex items-center justify-center rounded active:bg-bone/10';
+  /** Between the focus and the end of the tap that gave it. */
+  const tapped = useRef(false);
   return (
-    <div className={`card p-1 transition-colors ${flash ? 'border-bolt' : ''}`} data-clip-box={attr}>
-      <div className="flex items-stretch gap-1">
-        <button
-          type="button"
-          className="flex-1 min-h-11 text-left px-2 rounded active:bg-bone/10"
-          onClick={onSet}
-          aria-label={`Set ${label.toLowerCase()} to the time playing now (${clipTimeLabel(value)})`}
-          data-clip-set={attr}
-        >
-          <span className="block text-[11px] uppercase tracking-widest text-muted">{label}</span>
-          <span className="block font-mono text-lg" data-clip-value={attr}>{clipTimeLabel(value)}</span>
-        </button>
-        <button type="button" className="min-h-11 min-w-11 flex items-center justify-center text-bone/80 hover:text-bone rounded active:bg-bone/10" onClick={onPreview} aria-label={previewLabel} data-clip-preview={attr}>▶</button>
-      </div>
+    <div className={`card flex items-stretch transition-colors ${flash ? 'border-bolt' : ''}`} data-clip-box={box}>
+      {/* The label is inside the field's own box, so all of it takes the tap. */}
+      <label className="relative basis-[4.5rem] shrink-0 grow">
+        <span className="absolute left-[3px] top-1 text-[11px] leading-4 uppercase tracking-widest text-muted pointer-events-none">{box}</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          enterKeyHint="done"
+          maxLength={10}
+          className={`block w-full h-12 pt-4 pl-[3px] bg-transparent font-mono text-base rounded-none underline decoration-dotted underline-offset-4 focus:no-underline focus-visible:-outline-offset-2 ${bad ? 'decoration-stop' : 'decoration-bone/70'}`}
+          value={text}
+          onChange={(e) => { tapped.current = false; onType(e.target.value.replace(/\s/g, '').replace(/[.,;]/g, ':')); }}
+          onFocus={(e) => { onFocus(); tapped.current = true; e.currentTarget.select(); }}
+          // A phone puts the caret where the finger was AFTER the focus, and typed digits then join the old
+          // time. Only the tap that gave the focus: a second one still puts the caret.
+          onClick={(e) => { if (tapped.current) e.currentTarget.select(); tapped.current = false; }}
+          onBlur={onLeave}
+          onKeyDown={(e) => {
+            const field = e.currentTarget;
+            if (e.key === 'Escape' && onUndo) {
+              e.stopPropagation(); e.preventDefault(); onUndo();
+              requestAnimationFrame(() => field.select());
+            }
+            if (e.key !== 'Enter') return;
+            if (onEnter()) field.blur();
+            else requestAnimationFrame(() => field.select());
+          }}
+          aria-invalid={bad || undefined}
+          aria-describedby={bad ? 'clip-time-error clip-type-hint' : 'clip-type-hint'}
+          data-clip-value={box}
+        />
+      </label>
+      <button
+        type="button"
+        className={`${small} text-xs font-bold tracking-wide text-bolt disabled:opacity-40`}
+        disabled={!onNow}
+        onClick={onNow}
+        aria-label={`Now: set the ${box} to the time playing`}
+        data-clip-set={box}
+      >
+        NOW
+      </button>
+      <button type="button" className={`${small} text-bone/80 hover:text-bone`} onClick={onPreview} aria-label={previewLabel} data-clip-preview={box}>▶</button>
     </div>
   );
 }
@@ -499,10 +684,12 @@ const SCROLL_SLOP = 8;
  * list stay while the phone goes back and forth.
  */
 function TranscriptPick({
-  cues, positionSec, start, end, picked, view, onOpen, onPick, onSetStart, onSetEnd,
+  cues, positionSec, playing, start, end, picked, view, onOpen, onPick, onSetStart, onSetEnd,
 }: {
   cues: TranscriptCue[];
   positionSec: number;
+  /** False while the player is on another episode: `positionSec` is the clip's START then, and no line plays. */
+  playing: boolean;
   start: number;
   end: number;
   picked: number | null;
@@ -699,7 +886,7 @@ function TranscriptPick({
           {rows.map(({ c, i }) => {
             const e = cueEnd(cues, i);
             const inClip = e > start && c.startTime < end;
-            const now = i === nowIdx;
+            const now = playing && i === nowIdx;
             return (
               <li key={i} className={`border-l-2 ${inClip ? 'border-bolt bg-bolt/10' : 'border-transparent'}`} data-clip-in={inClip ? '' : undefined}>
                 <button
@@ -723,7 +910,7 @@ function TranscriptPick({
           })}
         </ol>
         {/* The way back to the line playing, only after a finger scrolled away from it. */}
-        {wayBack && (
+        {wayBack && playing && (
           <button
             type="button"
             className="btn-ghost bg-ink absolute bottom-2 right-3 min-h-11 !px-3 normal-case"
@@ -741,7 +928,9 @@ function TranscriptPick({
 
 const MY_CLIPS = '/podcasts/clips';
 
-function SavedView({ url, onLeave, children }: { url: string; onLeave: () => void; children?: React.ReactNode }) {
+function SavedView({ url, clip, mayLeave, onVideo, nostr, mayPost, onLeave, children }: {
+  url: string; clip: StoredClip; mayLeave: () => Promise<boolean>; onVideo: (held: VideoHeld) => void; nostr: ClipNostr; mayPost: boolean; onLeave: () => void; children?: React.ReactNode;
+}) {
   const [copied, setCopied] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
@@ -759,19 +948,20 @@ function SavedView({ url, onLeave, children }: { url: string; onLeave: () => voi
       leave();
     }
   }); // every render: `leave` reads the current `onLeave`
-  const toMyClips = (e: React.MouseEvent<HTMLAnchorElement>) => {
+  const toMyClips = async (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
+    if (!(await mayLeave())) return;
     if (pathname === MY_CLIPS) { leave(); return; }
     leaveOnArrival.current = true;
     router.push(MY_CLIPS);
   };
   const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
   return (
-    <div className="p-5 flex flex-col gap-4" data-clip-saved>
+    <div className="p-5 flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col gap-4 [&>*]:shrink-0" data-clip-saved>
       <p className="text-sm">Anyone with this link can listen to the clip.</p>
       <p className="font-mono text-sm break-all select-all card p-3" data-clip-url>{url}</p>
-      <div className="flex flex-wrap gap-3">
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
           className="btn-bolt min-h-11"
@@ -787,6 +977,10 @@ function SavedView({ url, onLeave, children }: { url: string; onLeave: () => voi
         )}
       </div>
       {children}
+      {/* Open from the start (Chad, 2026-12-29: "You pick the kind you want and then send it to Nostr or save it").
+          The clip's own file, never the player's: that can be at the next episode by now. */}
+      <SaveVideo inWindow shown clip={clip} panelId="clip-saved-video" onHeld={onVideo} nostr={nostr} mayPost={mayPost} url={clip.snapshot.video?.url ?? clip.enclosureUrl} />
+      {CLIP_EVENTS_ON && clip.hideName && <p className="text-xs text-muted" data-clip-hidden-no-post>A clip with a hidden name is not posted to Nostr.</p>}
       {/* Leaves the player for the page: the sheet and the full player close on arrival
           (toMyClips), or they would cover it. */}
       <Link

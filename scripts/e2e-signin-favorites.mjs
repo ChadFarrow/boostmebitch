@@ -47,6 +47,7 @@
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { WebSocket, WebSocketServer } from 'ws';
 import { baselineOfList, parseFavoritesList } from '../lib/nostr/favorites-list.ts';
@@ -59,6 +60,7 @@ await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` 
 // which is a separate process and still reaches Podcast Index.
 const { page } = await launchChrome({
   name: 'signin-favorites',
+  clock: true,
   args: [
     '--disable-gpu',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',
@@ -69,6 +71,10 @@ const sk = generateSecretKey();
 const pk = getPublicKey(sk);
 const npub = nip19.npubEncode(pk);
 const t = checker();
+/** The page's time in ms: what this script dates must be on the same clock as what the app dates. */
+const time = () => Date.now() + page.ahead();
+/** `ms` of that time, ten times as fast and evenly: the signer and the relays answer in real time. */
+const pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
 const check = (l, a, b) => t.equal(l, a, b);
 const section = (s) => console.log(`\n--- ${s} ---`);
 
@@ -134,7 +140,7 @@ async function seedHolder() {
   // it REPLACES; then a pause, so the app's next publish is newer than it.
   const newest = Math.max(0, ...published.map((p) => p.event.created_at));
   seededAt = Math.max(seededAt + 1, newest + 1);
-  while (Math.floor(Date.now() / 1000) <= seededAt) await wait(250);
+  while (Math.floor(time() / 1000) <= seededAt) await wait(250);
   await publishTo(holder.url, finalizeEvent({ kind: 10333, created_at: seededAt, tags: WIRE, content: '' }, sk));
 }
 
@@ -188,13 +194,14 @@ const press = (label) => js(`(() => {
   if (b) b.click();
   return !!b;
 })()`);
+/** `ms` is the page's time. */
 async function waitFor(fn, ms = 30000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { const v = await fn(); if (v) return v; await wait(500); }
-  return null;
+  let v = null;
+  await page.skipUntil(async () => (v = await fn()), ms, { step: 500, rate: 10 });
+  return v || null;
 }
 async function fresh(relays, extra = '') {
-  await send('Page.navigate', { url: APP }); await wait(1500);
+  await send('Page.navigate', { url: `${APP}/robots.txt` }); // no app code: nothing writes after the seed
   await js(`(() => { localStorage.clear(); sessionStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify(relays))});
     ${extra}
@@ -208,14 +215,14 @@ section('A. sign in with 2 signed-out favorites; ONE relay says "no list", the h
 // ===========================================================================
 await seedHolder(); // the list exists — on a relay this read will not reach
 await fresh([deadUrl, empty1.url], `localStorage.setItem('bmb:favorites:guest', ${JSON.stringify(twoShows)});`);
-await send('Page.navigate', { url: APP }); await wait(4000);
+await send('Page.navigate', { url: APP }); await pause(4000);
 // The incident's own path: the sign-in modal, then the extension row.
 const opened = await js(`(() => {
   const b = [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((x) => x.textContent.trim().startsWith('Sign in'));
   if (b) b.click(); return !!b; })()`);
 await wait(800);
 await js(`(() => { const b = [...document.querySelectorAll('[role="menuitem"]')].find((x) => x.textContent.includes('Sign in with Nostr')); if (b) b.click(); return !!b; })()`);
-await wait(1200);
+await pause(1200);
 const viaModal = await js(`(() => {
   const b = [...document.querySelectorAll('button')].find((x) => x.textContent.includes('Browser Extension'));
   if (b) b.click(); return !!b; })()`);
@@ -223,7 +230,7 @@ check('signed in through the modal\'s Browser Extension row', { opened, viaModal
 const signedInAs = await waitFor(() => js(`localStorage.getItem('bmb:npub')`), 15000);
 check('the app is signed in as the throwaway key', signedInAs, npub);
 const noticeA = await waitFor(notice, 30000);
-await wait(8000); // past the 1.5 s publish debounce, several times over
+await pause(8000); // past the 1.5 s publish debounce, several times over
 check('nothing was published', published.filter((p) => p.relay !== 'holder').length, 0);
 check('and no kind:10333 signature was asked for', signed, 0);
 check('the notice says the list could not be confirmed', /Couldn.t confirm your list/.test(noticeA ?? ''), true);
@@ -248,7 +255,7 @@ await fresh([deadUrl, empty1.url, empty2.url], `
 const beforeB = published.length;
 await send('Page.navigate', { url: APP });
 const noticeB = await waitFor(async () => { const n = await notice(); return n && /No favorites list was found/.test(n) ? n : null; }, 40000);
-await wait(6000);
+await pause(6000);
 check('a page load does not create the list on its own', published.length - beforeB, 0);
 check('it asks, with the count', /save the 2 on this device as a new list/.test(noticeB ?? ''), true);
 check('and offers retry first', await js(`[...document.querySelectorAll('[role="status"] button')].map((b) => b.textContent.trim())`), ['retry', 'save as new list']);
@@ -272,7 +279,7 @@ const beforeC = published.length;
 const signedBeforeC = signed;
 await send('Page.navigate', { url: APP });
 const noticeC = await waitFor(async () => { const n = await notice(); return n && /would remove/.test(n) ? n : null; }, 40000);
-await wait(5000);
+await pause(5000);
 check('the notice names the numbers', noticeC?.match(/remove \d+ of your \d+ favorites/)?.[0], `remove ${LIST_SIZE - 1} of your ${LIST_SIZE} favorites`);
 check('nothing was published while it asks', published.length - beforeC, 0);
 check('and nothing was signed', signed - signedBeforeC, 0);
@@ -283,7 +290,7 @@ const keptC = published.slice(beforeC).map((p) => p.event).at(-1);
 check('"keep them" publishes the list WITH the new show (8 + 1)', keptC?.tags.filter((x) => x[0] === 'i').length, LIST_SIZE + 1);
 check('...keeps `visibility` right after `alt`', keptC?.tags.slice(0, 2), [['alt', 'PC 2.0 Favorites'], ['visibility', 'public']]);
 check('...keeps a `k` for both kinds', keptC?.tags.filter((x) => x[0] === 'k'), [['k', 'podcast:item:guid'], ['k', 'podcast:guid']]);
-await wait(3000);
+await pause(3000);
 check('and the notice is gone', await notice(), null);
 
 // ===========================================================================
@@ -338,7 +345,7 @@ let beforeF = published.length;
 let signedBeforeF = signed;
 await send('Page.navigate', { url: APP });
 await waitFor(async () => (await buttonsNow()).length > 0, 40000);
-await wait(6000);
+await pause(6000);
 check('F1: nothing was published', published.length - beforeF, 0);
 check('F1: and nothing was signed', signed - signedBeforeF, 0);
 check('F1: the ONLY button is retry', await buttonsNow(), ['retry']);
@@ -353,7 +360,7 @@ signedBeforeF = signed;
 const logF = pageLog.length;
 await send('Page.navigate', { url: APP });
 const noticeF = await waitFor(async () => { const n = await notice(); return n && /saw it before/.test(n) ? n : null; }, 40000);
-await wait(6000);
+await pause(6000);
 check('F2: the notice says this device saw the list', /No relay returned your favorites list, but this device saw it before/.test(noticeF ?? ''), true);
 if (!noticeF) console.log(`         notice: ${await notice()}\n         log: ${pageLog.slice(logF).join('\n              ')}`);
 check('F2: nothing was published', published.length - beforeF, 0);
@@ -368,7 +375,7 @@ await send('Page.navigate', { url: APP + '/favorites' });
 const hearts = await waitFor(async () => (await js(`document.querySelectorAll('button[aria-pressed="true"][aria-label^="Unfavorite"]').length`)) || null, 40000);
 check('F3: the saved shows render with their hearts', (hearts ?? 0) >= 1, true);
 const tapped = await js(`(() => { const b = document.querySelector('button[aria-pressed="true"][aria-label^="Unfavorite"]'); if (b) b.click(); return b ? b.getAttribute('aria-label') : null; })()`);
-await wait(12000); // the 1.5 s debounce, the read's 4 s ceiling, and margin
+await pause(12000); // the 1.5 s debounce, the read's 4 s ceiling, and margin
 check(`F3: the ♡ ("${tapped}") published nothing`, published.length - beforeF, 0);
 check('F3: and asked for no signature', signed - signedBeforeF, 0);
 check('F3: the notice still offers retry only', await buttonsNow(), ['retry']);
@@ -377,7 +384,7 @@ check('F3: the notice still offers retry only', await buttonsNow(), ['retry']);
 // the 8-entry list. Retry finds it, and the change goes up as an EDIT of that
 // list — 9 entries, `visibility` kept — never as a small new one.
 const late = await relay('late', latePort);
-await publishTo(late.url, finalizeEvent({ kind: 10333, created_at: Math.floor(Date.now() / 1000) - 5, tags: WIRE, content: '' }, sk));
+await publishTo(late.url, finalizeEvent({ kind: 10333, created_at: Math.floor(time() / 1000) - 5, tags: WIRE, content: '' }, sk));
 const beforeRetry = published.length; // the seed above is not the app's
 await press('retry'); // the read retry may have found it first; either way the notice must go
 const clearedF = await waitFor(async () => (await notice()) === null, 30000);
@@ -437,7 +444,7 @@ const beforeG = published.length;
 const signedG = signed;
 await send('Page.navigate', { url: APP });
 const noticeG = await waitFor(async () => { const n = await notice(); return n && /list on Nostr is empty/.test(n) ? n : null; }, 40000);
-await wait(5000);
+await pause(5000);
 check('G: a page load publishes nothing and asks for no signature', [published.length - beforeG, signed - signedG], [0, 0]);
 check('G: the notice says so, with the count and who can see them', noticeG,
   'Your favorites list on Nostr is empty. The 3 favorites on this device are not in it yet. If you save them, everyone can see them. For a private list, first choose Private in favorites settings. save to Nostr');

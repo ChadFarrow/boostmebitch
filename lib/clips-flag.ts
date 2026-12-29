@@ -8,8 +8,8 @@
 // Import-free: `scripts/check-clips.mjs` loads it under `--experimental-strip-types`.
 export const CLIPS_ON: boolean = process.env.NEXT_PUBLIC_CLIPS === 'on';
 
-// SAVE TO NOSTR for the maker's own clips (kind 35333, `lib/nostr/clip-event.ts`). Its OWN
-// switch: the form is a draft, so it is on for ALPHA ONLY, also after the clips themselves
-// reach www (Chad, 2026-12-20). OFF means this deploy neither reads nor writes the kind.
+// CLIPS ON NOSTR (kinds 35333 and 1, `lib/nostr/clip-event.ts`): POST TO NOSTR under a
+// clip's video, and the card of a clip note in the comments. Its OWN switch: the form is a draft, so it is on for ALPHA ONLY, also after the clips themselves
+// reach www (Chad, 2026-12-20). OFF means this deploy sends neither, and a clip note is an ordinary comment.
 // It does nothing without the clips.
 export const CLIP_EVENTS_ON: boolean = CLIPS_ON && process.env.NEXT_PUBLIC_CLIP_EVENTS === 'on';

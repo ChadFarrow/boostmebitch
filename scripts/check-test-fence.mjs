@@ -77,12 +77,15 @@ for (const [m, u] of [
     const a = await window.fetch('https://tardbox.com/boost', { method: 'POST' }).then(() => 'sent', () => 'refused');
     const b = await window.fetch('/api/lightning/boostbox', { method: 'POST' });
     new XMLHttpRequest().open('POST', 'https://hook.example.com/x');
-    return [a, b, navigator.sendBeacon('https://hook.example.com/y', ''), navigator.sendBeacon('/z', '')];
+    // A test's stand-in extends the fence's socket: the fence turns it, and its own \`send\` stays (e2e:communitynote).
+    class StandIn extends window.WebSocket { send() { return 'its own'; } }
+    const own = new StandIn('wss://relay.primal.net').send?.();
+    return [a, b, navigator.sendBeacon('https://hook.example.com/y', ''), navigator.sendBeacon('/z', ''), own];
   })()`, ctx);
-  same('page: outside refused, local passes', [...outcome], ['refused', 'ok', false, true]);
-  same('page: an outside socket goes to the dead local port', opened, ['ws://127.0.0.1:9/', 'ws://127.0.0.1:7777']);
+  same('page: outside refused, local passes, a stand-in keeps its own send', [...outcome], ['refused', 'ok', false, true, 'its own']);
+  same('page: an outside socket goes to the dead local port', opened, ['ws://127.0.0.1:9/', 'ws://127.0.0.1:7777', 'ws://127.0.0.1:9/']);
   same('page: only local requests went out', fetched, ['/api/lightning/boostbox', 'POST http://127.0.0.1:9/', 'beacon /z']);
-  same('page: each refusal is told once, with no query', told, ['socket wss://relay.damus.io/', 'POST https://tardbox.com/boost', 'POST https://hook.example.com/x', 'POST https://hook.example.com/y']);
+  same('page: each refusal is told once, with no query', told, ['socket wss://relay.damus.io/', 'POST https://tardbox.com/boost', 'POST https://hook.example.com/x', 'socket wss://relay.primal.net/', 'POST https://hook.example.com/y']);
 }
 {
   const env = testServerEnv({ PATH: process.env.PATH, SITE_NOSTR_SK: 'given', NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --no-warnings` });

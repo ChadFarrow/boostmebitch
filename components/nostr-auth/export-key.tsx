@@ -11,7 +11,7 @@
 // stand and neither is weakened here.
 //
 // What this does instead is a single user-initiated read into component state,
-// rendered once, cleared on unmount. `getKey()` is already the sanctioned
+// rendered once, cleared on unmount. `readKey()` is already the sanctioned
 // in-app read path — provision-spark.ts uses it to derive the wallet seed. The
 // difference that matters is that a person asked, and nothing is left reachable
 // afterwards.
@@ -26,7 +26,7 @@ import { useEffect, useState } from 'react';
 import { useFlash } from '@/lib/use-flash';
 import { nip19 } from 'nostr-tools';
 import { hexToBytes } from '@noble/hashes/utils.js';
-import { getKey } from '@/lib/nostr/local-key-store';
+import { readKey } from '@/lib/nostr/local-key-store';
 import { storage } from '@/lib/storage';
 import { getErrorMessage } from '@/lib/util';
 
@@ -49,9 +49,10 @@ export function ExportKeySection() {
     setBusy(true);
     setErr(null);
     try {
-      const skHex = await getKey();
-      if (!skHex) throw new Error('No key stored on this device.');
-      setNsec(nip19.nsecEncode(hexToBytes(skHex)));
+      const r = await readKey();
+      if (r.kind === 'error') throw new Error('This device did not open your key just now. Unlock the device and try again.');
+      if (r.kind !== 'value') throw new Error('No key stored on this device.');
+      setNsec(nip19.nsecEncode(hexToBytes(r.value)));
     } catch (e) {
       setErr(getErrorMessage(e, 'could not read your key'));
     } finally {

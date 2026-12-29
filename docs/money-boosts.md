@@ -202,6 +202,23 @@ One definition is the structural fix for that class of bug: there is no longer a
 
 **The `!!identity` gate is load-bearing and survives the extraction unchanged.** Signed out, the picker degrades to a bare checkbox with no anonymous option, every note is site-signed, and the typed "From" name is that note's *only* attribution. But `bmb:share_nostr_as` is a single **global** key, not per-identity — so without the gate a user who chose Anonymous while signed in would sign out and silently have their name replaced by the default, with no control anywhere on screen to turn it back on. `sender_id` is unaffected either way: it is `identity?.pubkey`, already absent when signed out.
 
+### The person's choice about posting (`nostr`)
+
+**EXPERIMENTAL: the top-level field `nostr` of the boostagram (TLV `7629169`, and the BoostBox record of a Lightning-address leg) says what the sender chose about posting that payment to Nostr: `true` = to post it (here "My feed", "Anonymous", or the ticked box of somebody signed out), `false` = "Don't post" or the empty box, absent = the app showed no such choice.** For an app that reads it:
+
+- **It records a choice and is no proof**: nobody signs it.
+- **Never wait for `true`.** Most apps do not send the field, so a payment without it is treated as always. `false` is the one value that asks for something: do not post this payment.
+- `true` with no `sender_id` is "Anonymous": to post, without the sender's key.
+- `true` is the choice that stood on the screen at the press, also when the person left it as it was.
+
+It is in no shared spec. Rules on this side:
+
+- **The value is the picker's at the press** (`shareNostr` of `useSharePicker`), in every record of the boost: each split, the show's share, every song of BOOST ALL, and a RETRY, which sends the same record. Never a fixed `true` (`check:zapreceipt`). The type is not optional, so a new record cannot forget it.
+- **A streamed payment says `false` with "Don't post" and nothing else ever**, because no screen asks whether to post one ([`streaming.md`](streaming.md)).
+- It changes nothing else in the record: the name, the message and the key go to the recipients as before. It costs 14 bytes of the onion (`BOOSTAGRAM_MAX`).
+
+**With "Don't post" the app sends nothing to Nostr for that boost** (Chad, 2026-12-27: *"don't post means that none of this should go to Nostr ever"*): no note, no receipt, no zap request, no chat line, no request to `/api/nostr/*`, no question to the signer, **and no settings event either**. The last one did go out: a boost also saves the wallet that paid and the "From" name, and those are settings that sync (kind 30078). They now stay on the device (`boostWrites`, [`nostr.md`](nostr.md)) until the person changes a setting or presses for a sync; that note is encrypted to the person's own key, as ever. What is left is not the boost's: an NWC wallet gets its payment request as an encrypted event on its own relay, because that is how NWC pays. Driven by `npm run e2e:nostrchoice`.
+
 ### What a leg actually logs
 
 Three console lines, one per rail-shape, because "I don't see any payment metadata being sent" was previously unanswerable from a console — **the LNURL path logged nothing at all**, working or broken, and a `type="node"` recipient logged nothing either.
