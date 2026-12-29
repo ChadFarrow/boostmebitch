@@ -17,6 +17,7 @@ import { IS_ALPHA, SETTINGS_SITE } from '@/lib/beta';
 import { placeChosen, siteSigner, siteSwitched } from '@/lib/nostr/site-settings-run';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { MenuRowFrame, OnOffBox, RowChevron } from '../menu-row';
+import { ProfileEditor } from '../profile-editor';
 import { DEVICE_ONLY, SiteSettingsHead, usePlaceElsewhere, useSiteState } from './site-settings';
 import { ChoiceRow, Section, UnderRow } from '../settings/parts';
 import { ScissorsIcon } from '../icons';
@@ -403,6 +404,7 @@ export function NostrSettingsScreen({ identity }: { identity: NostrIdentity }) {
   return (
     // The id stays "posting": this was a screen of the account menu, named so.
     <div data-menu-screen="posting">
+      <ProfileRow identity={identity} />
       <PublicPosts key={`posts:${k}`} identity={identity} />
       <SharedLists key={`lists:${k}`} identity={identity} />
       <Section title="The same on all my devices">
@@ -413,6 +415,17 @@ export function NostrSettingsScreen({ identity }: { identity: NostrIdentity }) {
       <MoreAboutThis />
       <ResetRow identity={identity} said={reset.said} onReset={(said) => setReset((r) => ({ n: r.n + 1, said }))} />
     </div>
+  );
+}
+
+/** The one way to the editor (Chad, 2026-12-29: out of the menu, "should be in the Nostr and Lightning settings"). */
+function ProfileRow({ identity }: { identity: NostrIdentity }) {
+  const [editing, setEditing] = useState(false);
+  return (
+    <Section title="Your profile">
+      <MenuRowFrame id="edit-profile" glyph="◆" label="Edit profile" value="Name, picture, Lightning address" onClick={() => setEditing(true)} trailing={<RowChevron />} />
+      {editing && <ProfileEditor identity={identity} onClose={() => setEditing(false)} />}
+    </Section>
   );
 }
 

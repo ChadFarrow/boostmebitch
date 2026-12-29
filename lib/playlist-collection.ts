@@ -256,7 +256,7 @@ export async function playlistTrackCounts(
 ): Promise<{ counts: Record<string, number>; makers: Record<string, string[]> }> {
   const counts: Record<string, number> = {};
   // The keys each feed names as its maker (`readPlaylistMakers`), read from the
-  // same answer: "Your music playlists" lists a curated feed that names the
+  // same answer: "My music playlists" lists a curated feed that names the
   // signed-in key.
   const makers: Record<string, string[]> = {};
   for (const batch of countBatches(feedUrls)) {

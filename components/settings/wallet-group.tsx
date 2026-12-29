@@ -46,6 +46,12 @@ export function WalletGroup() {
         {identity && wallet === 'NWC' && <NwcBackupRow npub={identity.npub} />}
         {identity && wallet === 'Spark' && <SparkBackupLink npub={identity.npub} />}
       </Section>
+      {/* The one link to it: the podcast search box takes an npub, and nobody has their own to hand. */}
+      {identity && (
+        <Section title="Your boosts">
+          <MenuRowFrame id="my-boosts" glyph="⚡" glyphClass="text-bolt" label="My boosts" value="Your public boost page" href={`/npub/${identity.npub}`} trailing={<RowChevron />} />
+        </Section>
+      )}
       <Section title="While you listen">
         <StreamRate hasWallet={!!wallet || restoring} />
         <StreamedRow npub={identity?.npub} />

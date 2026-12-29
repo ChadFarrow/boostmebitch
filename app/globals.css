@@ -264,6 +264,12 @@ body::before {
            border border-bone/30 text-muted transition
            active:translate-y-px;
   }
+  /* THE ACCOUNT MENU on a low screen (375 x 667, with the mini-player over the dock): its rows
+     are 44px and Settings names no groups, so all of it shows without a scroll. */
+  @media (max-height: 700px) {
+    .menu-rows [data-menu-row] { min-height: 2.75rem; padding-top: 0.25rem; padding-bottom: 0.25rem; }
+    .menu-rows [data-menu-row="settings"] [data-row-value] { display: none; }
+  }
   /* THE SETTINGS PAGE (`<SettingsPage>`): shared controls, at page size. The parts it holds
      also stand in a window or a menu, where small print is 11px and a button 27 to 38px. On a
      page a person sets things with a thumb, so here small print is 13px and a control 44px
