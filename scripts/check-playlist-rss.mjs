@@ -72,7 +72,7 @@ const SCAN_DIRS = ['components/lists', 'app/playlists'];
 const LISTED_READS = [
   [HEADER, 'url={httpUrl(podcast.url)}', 1, 'CopyRssButton: the address goes to the clipboard, never onto the page'],
   [HEADER, "feedUrl: podcast.url ?? '',", 1, 'a playlist page request'],
-  [HEADER, 'if (!episodes.length && d.podcast.url) {', 1, 'the first playlist page load, and the question whether a show with no episodes was deleted'],
+  [HEADER, "if (!episodes.length && d.podcast.url && d.podcast.medium !== 'publisher') {", 1, 'the first playlist page load, and the question whether a show with no episodes was deleted'],
   [HEADER, 'const p = await loadPlaylistPage({ feedUrl: d.podcast.url }).catch((e) => { if (isList) throw e; return null; });', 1, 'the first playlist page load'],
   [HEADER, '{data.podcast.isPreview && (isNostrPlaylistRef(data.podcast.url) ? (', 1, 'the NOSTR ONLY stamp: a prefix test, nothing of the URL is rendered'],
   ['components/lists/moved-offer.tsx', 'const host = hostLabel(c.podcast.url);', 1, 'a moved feed: the HOST only'],

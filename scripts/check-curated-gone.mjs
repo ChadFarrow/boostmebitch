@@ -125,6 +125,10 @@ eq('the OPML directory: before its groups', (() => {
   const d = src('lib/community/directory.ts');
   return d.indexOf('await findGoneFeeds(') > 0 && d.indexOf('await findGoneFeeds(') < d.indexOf('app.urls.filter((u) => !gone.has(u))');
 })(), true);
+// A publisher whose shows are all deleted now has no row at all, so its answer is a 502. Without `upstream` the page
+// takes Podcast Index for down, and no show in that tab gets its data any more (#1109).
+const failures = [...src('app/api/publisher/route.ts').matchAll(/NextResponse\.json\(\s*\{([^}]*)\},\s*\{ status: 502/g)].map((m) => m[1]);
+eq("/api/publisher: each 502 says that the FEEDS failed", [failures.length, failures.every((b) => b.includes("upstream: 'feed'"))], [2, true]);
 const half = src('lib/curated-gone-server.ts');
 eq('every request: safeFetch, the time limit (its User-Agent: check:brand)', /safeFetch\(url, \{ method, headers: [^\n]*, signal \}, hops\)/.test(half) && /AbortSignal\.timeout\(GONE_ASK_MS\)/.test(half), true);
 eq('...a 404 behind a redirect is another address', /hops\.length && !res\.ok \? null/.test(half), true);
