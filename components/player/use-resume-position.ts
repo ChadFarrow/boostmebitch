@@ -17,6 +17,8 @@ interface Args {
   /** The item whose source the element holds. While the next one's is on its way (a
    *  download being read, a list that just moved on) its clock is not `current`'s place. */
   sourced: RefObject<{ key: string } | null>;
+  /** The element is paused and its place waits for ▶: its clock is still another place. Never changes. */
+  placeWaits: () => boolean;
   /** Told of each write, after it. */
   onPlace: (p: Place) => void;
 }
@@ -70,7 +72,7 @@ export const isTrailer = (ep: Episode, el: HTMLVideoElement | null) =>
  * the page does is that pause, with a store that stopped minutes ago. Only ahead: an
  * element that loads again, or lost its buffer, reads less than the place.
  */
-export function useResumePosition({ audio, video, isVideoRef, sourced, onPlace }: Args): void {
+export function useResumePosition({ audio, video, isVideoRef, sourced, placeWaits, onPlace }: Args): void {
   useEffect(() => {
     const media = () => (isVideoRef.current ? video.current : audio.current);
     let lastWritten = NaN;
@@ -91,8 +93,8 @@ export function useResumePosition({ audio, video, isVideoRef, sourced, onPlace }
       onPlace({ item, t, duration: duration ?? NaN, ended, listening: !!listening, stopped });
     };
 
-    /** The element's clock when it plays THIS item, else NaN. */
-    const clockOf = (item: Item) => (sourced.current?.key === epKey(item.episode) ? media()?.currentTime ?? NaN : NaN);
+    /** The element's clock when it plays THIS item and stands at its place, else NaN. */
+    const clockOf = (item: Item) => (sourced.current?.key === epKey(item.episode) && !placeWaits() ? media()?.currentTime ?? NaN : NaN);
     const newest = (item: Item, t: number) => { const c = clockOf(item); return c > t ? c : t; };
 
     const unsubscribe = useApp.subscribe((s, prev) => {
@@ -141,5 +143,5 @@ export function useResumePosition({ audio, video, isVideoRef, sourced, onPlace }
       document.removeEventListener('pause', onPause, true);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [audio, video, isVideoRef, sourced, onPlace]);
+  }, [audio, video, isVideoRef, sourced, placeWaits, onPlace]);
 }

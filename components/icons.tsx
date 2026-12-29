@@ -431,6 +431,25 @@ export function ScissorsIcon({ className = 'w-4 h-4' }: { className?: string }) 
   );
 }
 
+/** A film camera: a clip that was made from the video of its episode. */
+export function VideoIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={`flex-shrink-0 ${className}`}
+    >
+      <rect x="2" y="6" width="13" height="12" rx="2" />
+      <path d="m15 11 7-4v10l-7-4" />
+    </svg>
+  );
+}
+
 /** A door with an arrow out of it: "Sign out" in the account menu. */
 export function SignOutIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (

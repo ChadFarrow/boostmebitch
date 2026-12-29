@@ -17,6 +17,7 @@ import { storage } from '@/lib/storage';
 import { Chip } from '@/components/chip';
 import { applyLiveStatuses } from '@/lib/live-status';
 import { loadFeed, loadItemValue, loadPlaylistPage } from '@/lib/podcast-meta';
+import { FEED_GONE_TEXT, PLAYLIST_GONE_TEXT } from '@/lib/curated-gone';
 import { useLiveStatusPoll } from '@/lib/use-live-status-poll';
 import { PlaylistZapButton, playlistMaker } from './playlist-zap';
 import { BlockButton, BlockedNotice } from '../block-button';
@@ -50,6 +51,7 @@ import { ShowClips, EpisodeClipMark, clipCountsByItem } from '../clips/show-clip
 import { EpisodeRowMarks, EpisodeRowMenu } from './episode-row-menu';
 import { CoverPlayMark } from './cover-play-mark';
 import { ActionsMenu } from '../actions-menu';
+import { ArtistNameLink } from './artist-name';
 
 /**
  * The two surfaces below the list, deferred in BYTES as well as on screen.
@@ -273,6 +275,8 @@ export function EpisodeList({
   // says the show doesn't exist when what actually happened is that the network
   // dropped. Separate state, separate message, and a way back.
   const [loadError, setLoadError] = useState(false);
+  // A playlist that its owner deleted (`PlaylistResponse.gone`): no network fault, no RETRY.
+  const [gone, setGone] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   // Generation counter for the feed fetch — the same guard lib/nostr/use-feed.ts
   // and components/podroll.tsx already use. See the effect below for why this
@@ -356,6 +360,7 @@ export function EpisodeList({
     // empty, and the page rendered `not found`.
     const gen = ++feedGenRef.current;
     setLoadError(false);
+    setGone(null);
     // `loadFeed` rather than a bare fetch, and it also owns the URL: a preview
     // (not-in-PI) feed loads by URL because its synthetic id cannot be resolved
     // server-side, and a PI feed by numeric id. It coalesces a request already
@@ -387,7 +392,7 @@ export function EpisodeList({
         if (playlistUrl) {
           const p = await loadPlaylistPage({ feedUrl: playlistUrl });
           if (gen !== feedGenRef.current) return;
-          if (!p?.podcast) { setLoadError(true); return; }
+          if (!p?.podcast) { if (p?.gone) setGone(PLAYLIST_GONE_TEXT); else setLoadError(true); return; }
           applyFirstPage(p, p.podcast);
           return;
         }
@@ -404,10 +409,17 @@ export function EpisodeList({
         // (which does not reliably index the tag) gave us nothing to go on.
         // `episodes.length` is part of the test on purpose: a hybrid feed that
         // declares musicL and ALSO publishes real items keeps its items.
-        if (!episodes.length && isPlaylistMedium(d.podcast) && d.podcast.url) {
-          const p = await loadPlaylistPage({ feedUrl: d.podcast.url });
+        //
+        // A feed that its owner deleted is asked about under ANY medium: Podcast Index
+        // keeps a record of it, often as `podcast` and with no title, and a link or a
+        // favorite by guid opens that record. It drew a page with no name and no rows.
+        if (!episodes.length && d.podcast.url) {
+          const isList = isPlaylistMedium(d.podcast);
+          // For a show with no episodes it is only a question: no answer changes nothing.
+          const p = await loadPlaylistPage({ feedUrl: d.podcast.url }).catch((e) => { if (isList) throw e; return null; });
           if (gen !== feedGenRef.current) return;
-          if (p?.podcast) { applyFirstPage(p, p.podcast); return; }
+          if (isList && p?.podcast) { applyFirstPage(p, p.podcast); return; }
+          if (p?.gone) { setGone(isList ? PLAYLIST_GONE_TEXT : FEED_GONE_TEXT); return; }
         }
         setData({ podcast: d.podcast, episodes, truncated: !!d.truncated });
         // The queue is derived from the DISPLAY order by an effect below, not
@@ -602,6 +614,7 @@ export function EpisodeList({
     );
   }
   if (loading) return <div ref={containerRef} className={`${VIEW_TOP} text-muted text-sm py-8`}>loading episodes…</div>;
+  if (gone) return <div ref={containerRef} className={`${VIEW_TOP} text-muted text-sm py-8`} role="status" data-testid="playlist-gone">{gone}</div>;
   // A dropped connection is not the same answer as "this show doesn't exist",
   // and telling a user the second when the first happened sends them looking
   // for a problem that isn't there.
@@ -664,6 +677,9 @@ export function EpisodeList({
   }
   const isMusic = isMusicMedium(data.podcast);
   const isPlaylist = isPlaylistMedium(data.podcast);
+  // The feed of the album's ARTIST. A playlist's channel is the curator's, so it has none.
+  const artistFeed = isMusic && !isPlaylist ? data.podcast.publisherFeed : undefined;
+  const author = authorLine(data.podcast.title, data.podcast.author);
   // A row here is a TRACK on both, so it plays on tap and the header cover is a
   // play button. `isMusic` alone keeps the two things a playlist must NOT do:
   // render every row at once, and sort by track number.
@@ -814,21 +830,32 @@ export function EpisodeList({
               past the clamp, ellipsizing an ordinary album title. The clamp
               bounds a STICKY header, so it has to stay, but at this size three
               lines hold ~60 characters before anything is lost. */}
-          <h2 className="font-display text-lg sm:text-3xl leading-tight font-semibold break-words line-clamp-3 sm:line-clamp-none">
-            {data.podcast.title}
-          </h2>
-          {authorLine(data.podcast.title, data.podcast.author) && (
-            <p className="text-sm text-muted mt-1">{authorLine(data.podcast.title, data.podcast.author)}</p>
+          {artistFeed && data.podcast.author?.trim() && !author ? (
+            // A record named after its artist prints no author line
+            // (`authorLine`), so the title, which IS the name, is the link.
+            // The clamp sits on the link: on the <h2> it would cut the focus ring.
+            <h2 className="font-display text-lg sm:text-3xl leading-tight font-semibold">
+              <ArtistNameLink feedUrl={artistFeed.feedUrl} name={data.podcast.title} className="w-fit py-0.5 -my-0.5 line-clamp-3 sm:line-clamp-none" />
+            </h2>
+          ) : (
+            <h2 className="font-display text-lg sm:text-3xl leading-tight font-semibold break-words line-clamp-3 sm:line-clamp-none">
+              {data.podcast.title}
+            </h2>
+          )}
+          {author && (
+            <p className="text-sm text-muted mt-1">
+              {artistFeed ? <ArtistNameLink feedUrl={artistFeed.feedUrl} name={author} className="inline-block py-1 -my-1" /> : author}
+            </p>
           )}
           {/* ♡ ARTIST — follow the album's artist for Music › Following,
               on this device only (see <ArtistFollowChip>). Under the artist's
               name, not in the tile row below: that row is measured tight at
               390px. Albums only — a playlist's channel is the curator's. */}
-          {isMusic && !isPlaylist && data.podcast.publisherFeed && (
+          {artistFeed && (
             <div className="mt-1.5">
               <ArtistFollowChip
-                feedGuid={data.podcast.publisherFeed.feedGuid}
-                feedUrl={data.podcast.publisherFeed.feedUrl}
+                feedGuid={artistFeed.feedGuid}
+                feedUrl={artistFeed.feedUrl}
                 artistName={data.podcast.author}
               />
             </div>

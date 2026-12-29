@@ -18,6 +18,7 @@ import { SEARCH_TYPES, isMusicMedium, isNostrPlaylistRef, isPlaylistMedium, link
 import type { SearchType } from '@/lib/util';
 
 import { loadCollection } from '@/lib/playlist-collection';
+import { PLAYLIST_GONE_TEXT } from '@/lib/curated-gone';
 import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { useUnblockedPlaylists } from '@/lib/use-blocked';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
@@ -211,8 +212,11 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
    * 429 is not this cause (`guidAnsweredMissing`).
    */
   const [playlistLinkOff, setPlaylistLinkOff] = useState(false);
+  // An artist's own guid was opened, and its listing is being read (the restore below).
+  const [artistWait, setArtistWait] = useState(false);
   // A `?playlist=naddr1…` (a Nostr-only playlist) that opened nothing, and why:
-  // deleted, not on the relays, or the relays did not answer (`retry`). A link
+  // deleted, not on the relays, or the relays did not answer (`retry`). Also a
+  // `?playlist=<feed url>` whose owner deleted the playlist (`page.gone`). A link
   // that falls back to browse with no word reads as a broken site.
   const [nostrLinkNote, setNostrLinkNote] = useState<{ text: string; retry: boolean } | null>(null);
   // Set once the visitor opens anything: a store answer that lands after that
@@ -399,6 +403,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           // been a third distinct cache key answering nobody.
           const page = await loadPlaylistPage({ feedUrl: playlistParam });
           podcast = page.podcast ?? null;
+          if (!podcast && page.gone && !cancelled) setNostrLinkNote({ text: PLAYLIST_GONE_TEXT, retry: false });
           if (!podcast && isNostrPlaylistRef(playlistParam) && NOSTR_PLAYLISTS_ON && !cancelled) {
             setNostrLinkNote({ text: page.error ?? 'This playlist could not be opened.', retry: /did not answer/.test(page.error ?? '') });
           }
@@ -432,6 +437,21 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
         moved = true;
         router.replace(`${DETAIL_PATHS.music}${initialSearch.current}`);
         return;
+      }
+      // An ARTIST'S OWN GUID goes on to the artist's page (Chad, 2026-12-28): a
+      // publisher feed has no tracks, so here it was a page with no albums. The
+      // listing decides, as for `?publisher=` below: a playlist maker, a
+      // publisher of podcasts and a feed nobody could read open as before.
+      if (podcast?.medium === 'publisher' && podcast.url) {
+        setArtistWait(true);
+        const music = (await loadCollection(podcast.url))?.feeds.some(isMusicMedium);
+        if (cancelled) return;
+        setArtistWait(false);
+        if (music && !useApp.getState().selectedPodcast) {
+          moved = true;
+          router.replace(artistHref(podcast.url));
+          return;
+        }
       }
       setEntryResolved(true);
       // Only a bare `?playlist=<guid>` (an album's or a show's own link keeps
@@ -914,6 +934,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           header. Its one level-1 heading names the tab, as each tab's other
           pages do with their big title; the show's own title follows it. */}
       {tab && <h1 className="sr-only">{tab === 'music' ? 'Music' : 'Podcasts'}</h1>}
+      {artistWait && <p role="status" className="max-w-7xl mx-auto px-safe pt-6 text-sm text-muted">loading the artist…</p>}
 
       {/* Hero. From lg: a drilled-in view (show, episode, discussion) drops
           the headline from SIGHT and keeps it for screen readers: at 1440px

@@ -508,7 +508,7 @@ const WIRE_NAMES = ['BoostMeBitch', 'BoostMeBuddy'];
 // Every key a keysend TLV of this boost may carry, signed out. A new key is
 // bytes in the onion every hop shares, so it is a decision, not a side effect.
 const TLV_KEYS = ['action', 'app_name', 'app_version', 'episode', 'episode_guid', 'feedID', 'itemID',
-  'message', 'name', 'podcast', 'remote_feed_guid', 'remote_item_guid', 'sender_name', 'ts', 'url',
+  'message', 'name', 'nostr', 'podcast', 'remote_feed_guid', 'remote_item_guid', 'sender_name', 'ts', 'url',
   'uuid', 'value_msat', 'value_msat_total'];
 // The song's payees (97 sats) and the show's (3 sats), as the two feeds name them.
 const SONG_NODES = { HeyCitizenNode: 67000, 'The Doerfels': 29000 };
@@ -565,6 +565,7 @@ if (section(5, 'Chad and Reeds 014 at 7525 s, 100 sats: every field on every leg
   t.equal('sender_name is what From says', one(tlvs.map((b) => b?.sender_name)), [FROM]);
   t.equal('message is what was typed', one(tlvs.map((b) => b?.message)), [MSG]);
   t.equal('action is boost', one(tlvs.map((b) => b?.action)), ['boost']);
+  t.equal('nostr is false: this device is on "Don\'t post"', one(tlvs.map((b) => b?.nostr)), [false]);
   t.ok('app_name is a wire name, app_version is 0.1.0', tlvs.every((b) => WIRE_NAMES.includes(b?.app_name) && b?.app_version === '0.1.0'));
   t.equal('no key beyond the listed ones (the onion\'s bytes are budgeted)',
     one(tlvs.flatMap((b) => Object.keys(b ?? {}).filter((k) => !TLV_KEYS.includes(k)))), []);
@@ -594,6 +595,7 @@ if (section(5, 'Chad and Reeds 014 at 7525 s, 100 sats: every field on every leg
   t.equal('sender_name is what From says', one(records.map((r) => r.sender_name)), [FROM]);
   t.equal('message is what was typed', one(records.map((r) => r.message)), [MSG]);
   t.equal('action is boost', one(records.map((r) => r.action)), ['boost']);
+  t.equal('nostr is false', one(records.map((r) => r.nostr)), [false]);
   t.ok('app_name is a wire name, app_version is 0.1.0', records.every((r) => WIRE_NAMES.includes(r.app_name) && r.app_version === '0.1.0'));
   t.equal('signed out: no sender_id, no sender_npub', one(records.flatMap((r) => [r.sender_id, r.sender_npub])), ['(absent)']);
   t.ok('timestamp is an ISO time', records.every((r) => !Number.isNaN(Date.parse(r.timestamp))));

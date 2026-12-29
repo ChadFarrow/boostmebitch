@@ -59,16 +59,19 @@
 
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { REST_MS } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04, verifyEvent } from 'nostr-tools';
 
 const APP = process.env.BMB_APP ?? 'http://localhost:3000';
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.
 (and \`rm -rf .next\` first if you have just run a production build)`);
 
-const { page } = await launchChrome({ name: 'ios-app', args: ['--disable-gpu'] });
+const { page } = await launchChrome({ name: 'ios-app', clock: true, args: ['--disable-gpu'] });
 const { send } = page;
 const js = page.jsOrThrow;
 const t = checker();
+/** `ms` of the page's time, ten times as fast and evenly: the signer and the relay answer in real time. */
+const pause = async (ms) => { await page.skip(ms, { rate: 10 }); await wait(REST_MS); };
 
 const sk = generateSecretKey();
 const pk = getPublicKey(sk);
@@ -103,7 +106,13 @@ page.on((m) => {
   }
   if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
     const text = (m.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-    if (/hydrat/i.test(text)) hydrationErrors.push(text.slice(0, 200));
+    if (/hydrat/i.test(text)) {
+      // React marks what differs with + and -. Every browser hides a script's nonce, and the dev build
+      // of React says that as a difference: that one alone is no fault (as in e2e-block.mjs).
+      const differs = text.split('\n').filter((l) => /^[+-]\s{3,}\S/.test(l));
+      const real = differs.filter((l) => !/nonce=/.test(l));
+      if (real.length || !differs.length) hydrationErrors.push([text.slice(0, 80), ...real].join('\n').slice(0, 900));
+    }
   }
 });
 
@@ -157,7 +166,7 @@ async function asIosApp(on) {
 async function load(path = '/') {
   await send('Page.navigate', { url: APP + path });
   await page.until(`document.readyState === 'complete' && !!document.querySelector('header')`, 30000);
-  await wait(1500);
+  await pause(1500);
 }
 
 // The header's wallet entry: signed out it is a row in the SIGN IN menu,
@@ -259,7 +268,7 @@ await signedIn(true);
 sparkRequests = [];
 await load();
 await page.until(`!!document.querySelector('button[aria-label="Connect Lightning wallet"], button[aria-label="Wallet connecting"], button[aria-label="Manage Lightning wallet"]')`, 20000);
-await wait(RESTORE_WINDOW_MS);
+await pause(RESTORE_WINDOW_MS);
 t.ok('the app never asked for the Spark SDK', sparkRequests.length === 0, JSON.stringify(sparkRequests));
 await openWallet();
 v = await walletView();
@@ -272,13 +281,7 @@ await asIosApp(false);
 await signedIn(true);
 sparkRequests = [];
 await load();
-const asked = await (async () => {
-  for (let i = 0; i < RESTORE_WINDOW_MS / 250; i++) {
-    if (sparkRequests.length > 0) return true;
-    await wait(250);
-  }
-  return false;
-})();
+const asked = (await page.skipUntil(() => sparkRequests.length > 0, RESTORE_WINDOW_MS, { rate: 10 })) !== null;
 t.ok('the app asked for the Spark SDK (blocked here, so nothing reached Spark)', asked, 'no Spark SDK request in the restore window');
 
 // The note is Amber's case: `unattendedDecryptOk()` is false for it, so the
@@ -312,7 +315,7 @@ await closeWallet();
 await asIosApp(true);
 await amberSession();
 await load();
-await wait(RESTORE_WINDOW_MS);
+await pause(RESTORE_WINDOW_MS);
 const nwcReqs = [];
 const stopWatch = page.on((m) => {
   if (m.method === 'Network.webSocketFrameSent' && (m.params.response?.payloadData ?? '').includes('boostmebitch:wallet:nwc')) nwcReqs.push(1);
@@ -322,7 +325,7 @@ note = await withheldNote();
 t.ok('iOS app: the note is on the NWC form, names its restore button, and does not name Spark', !!note && /Restore from Nostr/.test(note) && !/Spark/.test(note), String(note));
 f = await nwcFormAlone();
 t.ok('iOS app: the window opened on the NWC form', f.field && f.rows === 0, JSON.stringify(f));
-await wait(3000);
+await pause(3000);
 t.ok('iOS app: opening the window did not read the backup (no signer request without a tap)', nwcReqs.length === 0, `${nwcReqs.length} REQ(s) for the NWC backup`);
 await js(`(() => { [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.includes('Restore from Nostr')).click(); return 1; })()`);
 const read = await (async () => { for (let i = 0; i < 40; i++) { if (nwcReqs.length > 0) return true; await wait(250); } return false; })();
@@ -452,7 +455,7 @@ if (rowThere) {
   const signed = await js(`(async () => { const t0 = performance.now(); const e = await window.nostr.signEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [], content: 'e2e: local signature, never published' }); return JSON.stringify({ e, ms: performance.now() - t0 }); })()`).then(JSON.parse);
   t.ok('it signs an event that verifies, under the burner key', signed.e.pubkey === burnerPk && verifyEvent(signed.e), JSON.stringify(signed.e).slice(0, 200));
   t.ok('the signature took under 1 s (no round trip)', signed.ms < 1000, `${Math.round(signed.ms)} ms`);
-  await wait(RESTORE_WINDOW_MS);
+  await pause(RESTORE_WINDOW_MS);
   t.ok('no Spark wallet started from the key', sparkRequests.length === 0, JSON.stringify(sparkRequests));
   await load();
   await page.until(`!!document.querySelector(${JSON.stringify(ACCOUNT)})`, 15000);
@@ -472,7 +475,7 @@ if (rowThere) {
   await js(`(() => { [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Sign out and erase').click(); return 1; })()`);
   await page.until(`[...document.querySelectorAll('header button')].some((b) => /^SIGN IN/i.test(b.textContent.trim()))`, 10000);
   await load();
-  await wait(4000);
+  await pause(4000);
   t.ok('after a reload it is still signed out (the key was erased)', !(await js(`!!document.querySelector(${JSON.stringify(ACCOUNT)})`)));
 } else {
   await closeWallet();

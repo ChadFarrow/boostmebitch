@@ -35,6 +35,8 @@ export const SIGNER_LOG_CODES = [
   'signer.notyet', // the signer said "not yet": the first time, and when the wait ran out
   'signer.reply_held', // a result beat an error held for it (two apps on one key)
   'signer.reply_late', // a result came after the app had stopped waiting for it
+  'signer.local', // the key this app holds did not open on this load, or opened later
+  'signer.end', // the app ended the session itself: nobody pressed sign out
 ] as const;
 export type SignerLogCode = (typeof SIGNER_LOG_CODES)[number];
 
@@ -44,8 +46,9 @@ export const SIGNER_METHOD_WORDS = [
 ] as const;
 export type SignerMethodWord = (typeof SIGNER_METHOD_WORDS)[number];
 
-/** `restoreBunkerSigner`'s result kinds, shortened. */
-export const SIGNER_RESULT_WORDS = ['ok', 'unreach', 'refused', 'nosess', 'other'] as const;
+/** `restoreBunkerSigner`'s result kinds, shortened. `nokey`: the sealed client key
+ *  did not open on this load, so nobody was asked and the session stays. */
+export const SIGNER_RESULT_WORDS = ['ok', 'unreach', 'refused', 'nosess', 'nokey', 'other'] as const;
 export type SignerResultWord = (typeof SIGNER_RESULT_WORDS)[number];
 
 /** What started a restore. `app` is a caller that names none: the page-load
@@ -67,6 +70,13 @@ export type SignerPairVia = (typeof SIGNER_PAIR_VIA_WORDS)[number];
 /** How it ended. `norelay`: no relay took the request (#1042). */
 export const SIGNER_PAIR_RESULT_WORDS = ['ok', 'norelay', 'timeout', 'refused', 'other'] as const;
 export type SignerPairResult = (typeof SIGNER_PAIR_RESULT_WORDS)[number];
+
+/** Whose session the app ended by itself, and what proved that it was dead
+ *  (./session-end.ts says what each word means). */
+export const SIGNER_END_VIA_WORDS = ['bunker', 'local', 'ext', 'other'] as const;
+export type SignerEndVia = (typeof SIGNER_END_VIA_WORDS)[number];
+export const SIGNER_END_WAY_WORDS = ['nokey', 'deadkey', 'nopointer', 'badpointer', 'otherkey', 'other'] as const;
+export type SignerEndWay = (typeof SIGNER_END_WAY_WORDS)[number];
 
 /** The largest `ms` a line carries: an hour. A wait longer than that is a page
  *  that slept, and the exact number tells nobody anything. */
@@ -108,6 +118,7 @@ export function signerResultWord(kind: unknown): SignerResultWord {
     case 'unreachable': return 'unreach';
     case 'refused': return 'refused';
     case 'no-session': return 'nosess';
+    case 'locked': return 'nokey';
     default: return 'other';
   }
 }
@@ -122,6 +133,17 @@ export function signerRestoreLine(o: { rebuilt: boolean; via: unknown; kind: unk
     res: signerResultWord(o.kind),
     ms: boundedInt(o.ms, SIGNER_LOG_MAX_MS),
   });
+}
+
+/** The key this app holds: `ok` false when it did not open on this load, true when
+ *  a later read opened it. A load that opens it at once writes no line. */
+export function signerLocalLine(ok: boolean): SignerLogLine {
+  return line('signer.local', { res: ok === true ? 'ok' : 'nokey' });
+}
+
+/** The app ended a session itself. Two words and nothing else. */
+export function signerEndLine(o: { via: unknown; way: unknown }): SignerLogLine {
+  return line('signer.end', { via: member(SIGNER_END_VIA_WORDS, o.via, 'other'), way: member(SIGNER_END_WAY_WORDS, o.way, 'other') });
 }
 
 /**
