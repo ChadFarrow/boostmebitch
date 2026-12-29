@@ -1,5 +1,5 @@
 // The looks of a clip that is saved as a video file: what stands on each frame. Drawing on a
-// 2D canvas only: no network, no library, no DOM. `make.ts` calls `drawLook` once per frame.
+// 2D canvas only: no network, no library, no DOM, and no import (`check:clips`). `make.ts` calls `drawLook` once per frame.
 //
 // Sizes are in the pixels of the DRAWING, 1080 wide; the file has `FILE_SCALE` of them. In a 9:16
 // look the words stay out of the top 200 px and the bottom 400 px of 1920, where TikTok, Reels and
@@ -60,11 +60,11 @@ export interface Look {
 }
 
 export const LOOKS: readonly Look[] = [
-  { id: 'square', name: 'Square 1:1', note: 'The picture on top, names under it.', size: { w: 1080, h: 1080 } },
-  { id: 'vertical', name: 'Vertical 9:16', note: 'The whole picture in the middle, names above it.', size: { w: 1080, h: 1920 } },
+  { id: 'square', name: 'Square 1:1', note: 'The whole picture in the middle, with a band above it and one below it.', size: { w: 1080, h: 1080 } },
+  { id: 'vertical', name: 'Vertical 9:16', note: 'The whole picture in the middle, as high as a phone.', size: { w: 1080, h: 1920 } },
   { id: 'original', name: 'Original', note: 'The picture of the episode, with nothing added.', size: null },
-  { id: 'sound', name: 'Cover + waveform', note: 'Square: the cover and the sound, without a picture.', size: { w: 1080, h: 1080 }, soundOnly: true },
-  { id: 'sound-tall', name: 'Tall cover 9:16', note: 'The same, as high as a phone.', size: { w: 1080, h: 1920 }, soundOnly: true },
+  { id: 'sound', name: 'Cover + waveform', note: 'The cover fills the square, the names and the sound on it.', size: { w: 1080, h: 1080 }, soundOnly: true },
+  { id: 'sound-tall', name: 'Tall cover 9:16', note: 'The cover, the names and the sound, as high as a phone.', size: { w: 1080, h: 1920 }, soundOnly: true },
 ];
 
 /** The looks to choose from. The first one is chosen at first and is what a post makes: a feed shows
@@ -78,8 +78,15 @@ export interface LookWords {
   site: string;
   /** CSS font families, resolved: a canvas does not read `var(--font-display)`. */
   displayFont: string;
-  monoFont: string;
 }
+
+type Rgb = readonly [number, number, number];
+/** `paletteOf` (colors.ts) makes them from the clip's own pictures. */
+export interface BandColors { band: Rgb; title: Rgb; text: Rgb; words: Rgb; soon: Rgb; rest: Rgb }
+
+/** A line of the transcript, in seconds from the start of the clip (`clipSpoken`). `said` is where
+ *  its words end; it stays on the screen until `to`. */
+export interface SpokenLine { from: number; said: number; to: number; text: string }
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Canvas = HTMLCanvasElement | OffscreenCanvas;
@@ -94,6 +101,10 @@ export interface LookFrame {
   length: number;
   /** Loudness 0..1, `PEAKS_PER_SEC` a second, for the waveform. */
   peaks?: readonly number[];
+  /** For the bands round a picture: the show's cover, their colours, and what is said. */
+  cover?: Picture | null;
+  colors?: BandColors;
+  spoken?: readonly SpokenLine[];
 }
 
 export const PEAKS_PER_SEC = 12;
@@ -130,76 +141,213 @@ export function drawBackdrop(ctx: Ctx, tiny: Canvas, p: Picture, w: number, h: n
   ctx.fillRect(0, 0, w, h);
 }
 
-/** Breaks a text into at most `max` lines that fit `width`; the last one ends in … when cut. */
-export function wrapLines(measure: (s: string) => number, text: string, width: number, max: number): string[] {
-  const lines: string[] = [];
-  let rest = text.trim().split(/\s+/).filter(Boolean);
-  while (rest.length && lines.length < max) {
-    let n = 1;
-    while (n < rest.length && measure(rest.slice(0, n + 1).join(' ')) <= width) n += 1;
-    lines.push(rest.slice(0, n).join(' '));
-    rest = rest.slice(n);
-  }
-  return lines.map((line, i) => {
-    const cut = i === lines.length - 1 && rest.length > 0;
-    if (!cut && measure(line) <= width) return line;
-    let s = line;
-    while (s && measure(`${s}…`) > width) s = s.slice(0, -1).trimEnd();
-    return `${s}…`;
+/** Breaks a text into lines that fit `width`. A word that is wider than a line goes on in the next one. */
+export function wrapLines(measure: (s: string) => number, text: string, width: number): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean).flatMap((word) => {
+    const parts: string[] = [];
+    let part = '';
+    if (measure(word) <= width) return [word];
+    for (const c of word) {
+      if (part && measure(part + c) > width) { parts.push(part); part = ''; }
+      part += c;
+    }
+    return [...parts, part];
   });
+  const lines: string[] = [];
+  for (const word of words) {
+    const longer = lines.length ? `${lines[lines.length - 1]} ${word}` : word;
+    if (lines.length && measure(longer) <= width) lines[lines.length - 1] = longer;
+    else lines.push(word);
+  }
+  return lines;
 }
 
-/** Text from its top edge down; returns the y under its last line. */
-export function drawText(
-  ctx: Ctx, text: string,
-  o: { x: number; y: number; width: number; size: number; font: string; weight?: number; color?: string; max?: number; align?: CanvasTextAlign },
-): number {
-  ctx.font = `${o.weight ?? 700} ${o.size}px ${o.font}`;
-  ctx.fillStyle = o.color ?? BONE;
-  ctx.textAlign = o.align ?? 'center';
+interface TextBox { width: number; font: string; weight: number; /** The largest and the smallest size. */ sizes: readonly [number, number]; max: number; room?: number }
+const LINE = 1.06;
+
+/** What was measured for a video, by its words: a frame has the same texts as the one before it. */
+const measured = new WeakMap<LookWords, Map<string, { size: number; lines: string[] }>>();
+
+/** The text at the largest size that has room for all of it. At the smallest one it is cut, with …. */
+function fitText(ctx: Ctx, words: LookWords, text: string, o: TextBox): { size: number; lines: string[] } {
+  const kept = measured.get(words) ?? new Map<string, { size: number; lines: string[] }>();
+  measured.set(words, kept);
+  const key = JSON.stringify([text, o]);
+  const known = kept.get(key);
+  if (known) return known;
+  const wide = (s: string) => ctx.measureText(s).width;
+  let [size] = o.sizes;
+  let lines: string[];
+  let most: number;
+  for (;; size -= 2) {
+    ctx.font = `${o.weight} ${size}px ${o.font}`;
+    most = Math.max(1, Math.min(o.max, o.room ? Math.floor(o.room / (size * LINE)) : o.max));
+    lines = wrapLines(wide, text, o.width);
+    if (lines.length <= most || size - 2 < o.sizes[1]) break;
+  }
+  if (lines.length > most) {
+    let end = lines[most - 1];
+    while (end && wide(`${end}…`) > o.width) end = [...end].slice(0, -1).join('').trimEnd();
+    lines = [...lines.slice(0, most - 1), `${end}…`];
+  }
+  const out = { size, lines };
+  kept.set(key, out);
+  return out;
+}
+
+/** Lines from their top edge down; returns the y under the last one. */
+function drawLines(ctx: Ctx, { size, lines }: { size: number; lines: string[] }, o: { x: number; y: number; font: string; weight: number; color: string; align?: CanvasTextAlign }): number {
+  ctx.font = `${o.weight} ${size}px ${o.font}`;
+  ctx.fillStyle = o.color;
+  ctx.textAlign = o.align ?? 'left';
   ctx.textBaseline = 'top';
-  const step = o.size * 1.14;
-  const lines = wrapLines((s) => ctx.measureText(s).width, text, o.width, o.max ?? 2);
-  lines.forEach((line, i) => ctx.fillText(line, o.x, o.y + i * step));
-  return o.y + lines.length * step;
+  lines.forEach((line, i) => ctx.fillText(line, o.x, o.y + i * size * LINE));
+  return o.y + lines.length * size * LINE;
 }
 
-function drawProgress(ctx: Ctx, x: number, y: number, w: number, h: number, part: number) {
-  ctx.fillStyle = 'rgba(245, 241, 232, 0.28)';
-  ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = BOLT;
-  ctx.fillRect(x, y, w * Math.min(1, Math.max(0, part)), h);
-}
-
-/** Bars that move past a fixed middle: what was heard is yellow, what comes is pale. */
-export function drawWaveform(ctx: Ctx, peaks: readonly number[], t: number, x: number, y: number, w: number, h: number) {
-  const step = 24;
-  const mid = x + w / 2;
+/** Bars over the full width that move past its middle: what was heard is yellow, what comes is pale. */
+export function drawWaveform(ctx: Ctx, peaks: readonly number[], t: number, y: number, w: number, h: number) {
+  const step = 20;
   const now = t * PEAKS_PER_SEC;
-  const side = Math.ceil(w / 2 / step);
+  const side = Math.ceil(w / 2 / step) + 1;
   for (let i = Math.floor(now) - side; i <= Math.ceil(now) + side; i += 1) {
-    const cx = mid + (i - now) * step;
-    if (cx < x || cx > x + w) continue;
     const bar = Math.max(10, (peaks[i] ?? 0) * h);
-    ctx.fillStyle = i <= now ? BOLT : 'rgba(245, 241, 232, 0.55)';
+    ctx.fillStyle = i >= 0 && i <= now ? BOLT : 'rgba(245, 241, 232, 0.6)';
     ctx.beginPath();
-    ctx.roundRect(cx - 7, y + (h - bar) / 2, 14, bar, 7);
+    ctx.roundRect(w / 2 + (i - now) * step - 6.5, y + (h - bar) / 2, 13, bar, 6.5);
     ctx.fill();
   }
 }
 
-function drawCover(ctx: Ctx, p: Picture, x: number, y: number, side: number) {
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(x, y, side, side, 28);
-  ctx.clip();
-  drawFit(ctx, p, x, y, side, side, 'cover');
-  ctx.restore();
+/**
+ * A sound clip (Chad, 2026-12-29, of drawing F: "I like F for audio"): the cover as wide as the
+ * frame, and on its dark lower part the title, the show, the waveform and the site.
+ *
+ * The cover is never cut at its sides, where a wide one has its words: a wide one leaves the blurred
+ * copy under it, a high one goes on under the dark part. The words stand on the waveform and grow
+ * UP, and the dark part begins over their first line, so that a long title on a white cover is
+ * read as well as a short one. `top` is where the cover starts, `down` moves the words.
+ */
+function drawCoverLook(ctx: Ctx, f: LookFrame, w: number, h: number, top: number, down: number) {
+  const { picture: p, words } = f;
+  ctx.drawImage(p.image, 0, 0, p.w, p.h, 0, top, w, (w * p.h) / p.w);
+
+  const font = words.displayFont;
+  const width = w - 112;
+  // 100 characters fit in three lines of the smallest size.
+  const name = fitText(ctx, words, words.title, { width, font, weight: 800, sizes: [88, 58], max: 3, room: 200 });
+  const y = down + 790 - name.lines.length * name.size * LINE;
+
+  const dark = ctx.createLinearGradient(0, y - 225, 0, h);
+  const at = (from: number) => (from + 225) / (h - y + 225);
+  dark.addColorStop(0, 'rgba(8, 8, 12, 0)');
+  dark.addColorStop(at(0), 'rgba(8, 8, 12, 0.64)');
+  dark.addColorStop(at(100), 'rgba(8, 8, 12, 0.86)');
+  dark.addColorStop(1, 'rgba(8, 8, 12, 0.97)');
+  ctx.fillStyle = dark;
+  ctx.fillRect(0, y - 225, w, h - y + 225);
+
+  drawLines(ctx, name, { x: 56, y, font, weight: 800, color: BONE });
+  drawLines(ctx, fitText(ctx, words, words.show, { width, font, weight: 600, sizes: [40, 40], max: 1 }), { x: 56, y: down + 802, font, weight: 600, color: BONE });
+  drawWaveform(ctx, f.peaks ?? [], f.t, down + 868, w, 130);
+  drawSite(ctx, words, words.site, down + 1018, w, 32, BOLT);
 }
 
 /** In the middle of the last line: an app's length or sound button stands in a corner. */
-function drawSquareSite(ctx: Ctx, words: LookWords, w: number, h: number) {
-  drawText(ctx, words.site, { x: w / 2, y: h - 88, width: w - 480, size: 32, font: words.monoFont, weight: 500, color: BOLT, max: 1 });
+function drawSite(ctx: Ctx, words: LookWords, text: string, y: number, w: number, size: number, color: string) {
+  const font = words.displayFont;
+  drawLines(ctx, fitText(ctx, words, text, { width: w - 400, font, weight: 600, sizes: [size, size], max: 1 }), { x: w / 2, y, font, weight: 600, color, align: 'center' });
+}
+
+const css = ([r, g, b]: Rgb) => `rgb(${r}, ${g}, ${b})`;
+
+/** Over the picture: the cover, the title and the show, in the middle of the room between two heights. */
+function drawInfo(ctx: Ctx, f: LookFrame, c: BandColors, w: number, top: number, bottom: number) {
+  const { words, cover } = f;
+  const font = words.displayFont;
+  const side = Math.min(250, bottom - top - 60);
+  const y = Math.round((top + bottom - side) / 2);
+  if (cover) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(32, y, side, side, 12);
+    ctx.clip();
+    drawFit(ctx, cover, 32, y, side, side, 'cover');
+    ctx.restore();
+  }
+  const x = cover ? 32 + side + 32 : 48;
+  const width = w - x - 36;
+  const show = fitText(ctx, words, words.show, { width, font, weight: 600, sizes: [42, 34], max: side > 200 ? 2 : 1 });
+  const under = show.lines.length * show.size * LINE;
+  const name = fitText(ctx, words, words.title, { width, font, weight: 800, sizes: [92, 38], max: 3, room: side - under - 8 });
+  const high = name.lines.length * name.size * LINE;
+  const at = y + (side - high - 14 - under) / 2;
+  drawLines(ctx, name, { x, y: at, font, weight: 800, color: css(c.title) });
+  drawLines(ctx, show, { x, y: at + high + 14, font, weight: 600, color: css(c.text) });
+}
+
+/**
+ * Under the picture: what is said now, two lines at a time, and the site. A line of a transcript can
+ * be longer than two lines here: its parts come one after the other, each for its share of the time.
+ * A transcript has the time of a line and not of its words, so which word is said is its share too.
+ * Where nothing is said the band has one line (Chad, 2026-12-29: "we should just have that").
+ */
+function drawSpoken(ctx: Ctx, f: LookFrame, c: BandColors, w: number, top: number, bottom: number) {
+  const { words, spoken } = f;
+  const font = words.displayFont;
+  const size = bottom - top > 280 ? 74 : 62;
+  const now = spoken?.find((l) => f.t >= l.from && f.t < l.to);
+  if (!now) {
+    const line = fitText(ctx, words, `Listen at ${words.site}`, { width: w - 72, font, weight: 800, sizes: [68, 40], max: 1 });
+    drawLines(ctx, line, { x: w / 2, y: (top + bottom - line.size) / 2, font, weight: 800, color: css(c.words), align: 'center' });
+    return;
+  }
+  const lastLine = bottom - 56;
+  const y = top + Math.max(12, (lastLine - top - 2 * size * LINE) / 2);
+  const { lines } = fitText(ctx, words, now.text, { width: w - 72, font, weight: 800, sizes: [size, size], max: 999 });
+  const all = lines.reduce((n, l) => n + l.length, 0);
+  let said = Math.min(1, (f.t - now.from) / Math.max(0.1, now.said - now.from)) * all;
+  let first = 0;
+  for (; first + 2 < lines.length; first += 2) {
+    const two = lines[first].length + lines[first + 1].length;
+    if (said < two) break;
+    said -= two;
+  }
+  const part = { size, lines: lines.slice(first, first + 2) };
+  drawLines(ctx, part, { x: 36, y, font, weight: 800, color: css(c.soon) });
+  // Whole words, over the pale ones.
+  for (const [i, line] of part.lines.entries()) {
+    const end = said >= line.length ? line.length : said < 0 ? 0 : (line.indexOf(' ', said) + 1 || line.length + 1) - 1;
+    ctx.fillStyle = css(c.words);
+    if (end) ctx.fillText(line.slice(0, end), 36, y + i * size * LINE);
+    said -= line.length;
+  }
+  drawSite(ctx, words, words.site, lastLine, w, 34, css(c.title));
+}
+
+/**
+ * A clip with a picture (Chad, 2026-12-29: "I don't really wanna put anything over top of the video
+ * itself"): the whole picture in the middle with NOTHING on it, and bands in the clip's own colours.
+ * Over it the show's info, under it what is said and the site ("on the square center of the video and
+ * then below it kind of put the Boost Me Buddy's info and maybe something about the show transcript").
+ *
+ * The picture is at most `tallest` high, so the bands always have room for the words: a picture that
+ * is not 16:9 has the band's colour at its sides too. `from` and `to` are where words may stand.
+ */
+function drawPictureLook(ctx: Ctx, f: LookFrame, c: BandColors, w: number, h: number, from: number, to: number, tallest: number) {
+  const { picture: p } = f;
+  ctx.fillStyle = css(c.band);
+  ctx.fillRect(0, 0, w, h);
+  const box = Math.min(tallest, Math.max(608, Math.round((w * p.h) / p.w)));
+  const top = Math.round((from + to - box) / 2);
+  drawFit(ctx, p, 0, top, w, box, 'contain');
+  const line = top + box;
+  ctx.fillStyle = css(c.rest);
+  ctx.fillRect(0, line, w, 14);
+  ctx.fillStyle = css(c.title);
+  ctx.fillRect(0, line, w * Math.min(1, Math.max(0, f.length > 0 ? f.t / f.length : 0)), 14);
+  drawInfo(ctx, f, c, w, from, top);
+  drawSpoken(ctx, f, c, w, line + 14, to);
 }
 
 export function drawLook(ctx: Ctx, tiny: Canvas, look: Look, f: LookFrame) {
@@ -208,50 +356,12 @@ export function drawLook(ctx: Ctx, tiny: Canvas, look: Look, f: LookFrame) {
     return;
   }
   const { w, h } = look.size;
-  const { words } = f;
-  const part = f.length > 0 ? f.t / f.length : 0;
-  drawBackdrop(ctx, tiny, f.picture, w, h, look.soundOnly ? 0.62 : 0.5);
-
-  if (look.id === 'square') {
-    const ph = 608;
-    drawFit(ctx, f.picture, 0, 0, w, ph, 'contain');
-    drawProgress(ctx, 0, ph, w, 12, part);
-    const y = drawText(ctx, words.title, { x: 60, y: ph + 64, width: w - 120, size: 68, font: words.displayFont, align: 'left' });
-    drawText(ctx, words.show, { x: 60, y: y + 18, width: w - 120, size: 38, font: words.displayFont, weight: 500, max: 1, align: 'left' });
-    drawSquareSite(ctx, words, w, h);
+  if (look.id === 'square' || look.id === 'vertical') {
+    if (look.id === 'square') drawPictureLook(ctx, f, f.colors!, w, h, 0, h, 608);
+    else drawPictureLook(ctx, f, f.colors!, w, h, 200, h - 400, 840);
     return;
   }
-
-  if (look.id === 'vertical') {
-    const ph = Math.min(1080, Math.round((w * f.picture.h) / f.picture.w));
-    const top = Math.round((h - ph) / 2) - 60;
-    drawFit(ctx, f.picture, 0, top, w, ph, 'contain');
-    drawProgress(ctx, 0, top + ph, w, 14, part);
-    ctx.font = `700 84px ${words.displayFont}`;
-    const n = wrapLines((s) => ctx.measureText(s).width, words.title, w - 140, 3).length;
-    const y = drawText(ctx, words.title, { x: w / 2, y: top - 120 - n * 96, width: w - 140, size: 84, font: words.displayFont, max: 3 });
-    drawText(ctx, words.show, { x: w / 2, y: y + 14, width: w - 140, size: 42, font: words.displayFont, weight: 500, max: 1 });
-    drawText(ctx, words.site, { x: w / 2, y: top + ph + 70, width: w - 140, size: 38, font: words.monoFont, weight: 500, color: BOLT, max: 1 });
-    return;
-  }
-
-  if (look.id === 'sound') {
-    const side = 440;
-    const top = 60;
-    drawCover(ctx, f.picture, (w - side) / 2, top, side);
-    const y = drawText(ctx, words.title, { x: w / 2, y: top + side + 40, width: w - 120, size: 58, font: words.displayFont });
-    drawText(ctx, words.show, { x: w / 2, y: y + 10, width: w - 120, size: 36, font: words.displayFont, weight: 500, max: 1 });
-    drawWaveform(ctx, f.peaks ?? [], f.t, 60, 770, w - 120, 170);
-    drawSquareSite(ctx, words, w, h);
-    return;
-  }
-
-  // sound-tall
-  const side = 700;
-  const top = 240;
-  drawCover(ctx, f.picture, (w - side) / 2, top, side);
-  const y = drawText(ctx, words.title, { x: w / 2, y: top + side + 56, width: w - 140, size: 72, font: words.displayFont });
-  drawText(ctx, words.show, { x: w / 2, y: y + 12, width: w - 140, size: 40, font: words.displayFont, weight: 500, max: 1 });
-  drawWaveform(ctx, f.peaks ?? [], f.t, 90, top + side + 320, w - 180, 170);
-  drawText(ctx, words.site, { x: w / 2, y: top + side + 520, width: w - 140, size: 36, font: words.monoFont, weight: 500, color: BOLT, max: 1 });
+  drawBackdrop(ctx, tiny, f.picture, w, h, 0.62);
+  if (look.id === 'sound') drawCoverLook(ctx, f, w, h, 0, 0);
+  else drawCoverLook(ctx, f, w, h, 200, 440);
 }
