@@ -49,7 +49,8 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  *   parts     a long script that can run some of its sections: one run per list, side by side. `by` is
  *             how it takes the list (a value, or a flag); `found` finds the sections in the
  *             script, and `check:e2epick` compares them with the lists
- *   also      more runs of the same script, each with what differs from the first one
+ *   also      more runs of the same script, each with what differs from the first one (with `parts`:
+ *             beside the lists)
  *   feed      it reads a community feed at its address, so its server is at COMMUNITY_PORT
  *   chromes   how many browsers it has at the same time, when it is more than one; the runner
  *             measures the real need at the first run
@@ -94,6 +95,10 @@ export const TESTS = {
 
   clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
   clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
+  clipvideo: {
+    profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
+    parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },
+  },
   nostrplaylist: { profile: 'switches', needs: ['pi'] },
   nostrmaker: { profile: 'copies', needs: ['pi'], also: [{ ...db, args: '--both' }] },
   nostrconsent: {
