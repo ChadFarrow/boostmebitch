@@ -313,6 +313,8 @@ const PARKED = RECEIPTS ? [] : ['switch Public record of my streaming payments',
 // right names: the second and third entries of each run were those two.
 // 2026-12-29: the unit menu went, on Chad's word ("Yes both and not the selector"): the
 // amount per track has its own field, and each of the two amounts its own switch.
+// 2026-12-29: "Boost all, per track" went from the settings, on Chad's word ("Also remove this
+// setting - Boost all, per track"): its number is in the BOOST ALL window (e2e:boostdefault).
 const EXPECTED = {
   "nwc signed out, streaming on, receipts on": [
     "button Close",
@@ -322,7 +324,6 @@ const EXPECTED = {
     "button \u2193 Top up",
     "input:checkbox Encrypt & back up this connection to NostrSign in with Nostr to enable.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
     "input:text Sats per track",
     "input:text Zap",
@@ -340,7 +341,6 @@ const EXPECTED = {
     "button \u2193 Top up",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
     "input:text Sats per track",
     "input:text Zap",
@@ -358,7 +358,6 @@ const EXPECTED = {
     "button \u21bb Back up again",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
     "input:text Sats per track",
     "input:text Zap",
@@ -376,7 +375,6 @@ const EXPECTED = {
     "button \u21bb Back up again",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
     "input:text Sats per track",
     "input:text Zap",
@@ -394,7 +392,6 @@ const EXPECTED = {
     "button \u21a9 Use the backup instead",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
     "input:text Sats per track",
     "input:text Zap",
@@ -412,7 +409,6 @@ const EXPECTED = {
     "button \u21bb Back up again",
     "input:checkbox Encrypt & back up this connection to NostrRestores automatically when you sign in on another device. Removed from Nostr if you turn this off or disconnect.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
     "input:text Sats per track",
     "input:text Zap",
@@ -427,7 +423,6 @@ const EXPECTED = {
     "button Streamed (#) \u00b7 # sats",
     "button Switch wallet \u2192",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
     "input:text Sats per track",
     "input:text Zap",
@@ -443,7 +438,6 @@ const EXPECTED = {
     "button \u2193 Top up",
     "input:checkbox Encrypt & back up this connection to NostrSign in with Nostr to enable.",
     "input:text Boost",
-    "input:text Boost all, per track",
     "input:text Sats per minute",
     "input:text Sats per track",
     "input:text Zap",
