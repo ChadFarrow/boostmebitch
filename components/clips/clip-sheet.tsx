@@ -415,7 +415,7 @@ export function ClipSheet({
                       </label>
                     )}
                   </div>
-                  {/* Shown while the box is off too: it says what a yes is for. Three lines at 375 px,
+                  {/* Shown while the box is off too: it says what a yes is for. Two lines at 375 px,
                       where the whole form must fit with no scroll (`e2e:clipnostr` 8). */}
                   {CLIP_EVENTS_ON && npub && (
                     <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>

@@ -330,7 +330,7 @@ mark = log.length;
 signed.length = 0;
 t.ok('POST TO NOSTR opens the panel', await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000));
 t.equal('...with the words of the note', await js(`${q('[data-post-panel] textarea')}.value`), `${TITLE}\n\nClip from ${SAVE_SHOW.title}: On Camera\n0:02 to 0:12`);
-t.ok('...which says what is posted, how big it is, that the server is public, and which one', /Under these words come the link to this clip and the video\. Posts a video, [\d.]+ [KM]B, to a public server, in your name\. Copies can stay after a delete\. It goes to your own upload server \(Blossom\), or to Primal's if none is found or yours does not take it\./.test(await text('[data-post-hint]')), await text('[data-post-hint]'));
+t.ok('...which says what is posted, how big it is, that the server is public, and which one', /Under these words come the link to this clip and the video\. Uploads a [\d.]+ [KM]B video to a public server, in your name\. A delete can leave copies\. It goes to your own upload server \(Blossom\), or to Primal's if none is found or yours does not take it\./.test(await text('[data-post-hint]')), await text('[data-post-hint]'));
 t.ok('...and has the focus', await js(`${q('[data-post-panel]')}.contains(document.activeElement)`));
 await shot('panel');
 await press('[data-post-panel] .btn-ghost');
@@ -408,9 +408,11 @@ const URL_ = `https://${PRIMAL}/${up.hash}.mp4`;
 t.equal('one note, by the person', [more.length, note?.pubkey], [0, aHex]);
 const LINK = (id) => `https://alpha.boostmebitch.com/clip/${id}`;
 t.equal('the words, the link to the clip, then the address of the file alone on the last line', note?.content, `${WORDS}\n${LINK(CLIPS.video)}\n\n${URL_}`);
+const ITEM = itemOf(SAVE_SHOW, 'On Camera').guid;
+const SHOW_URL = `https://www.boostmebitch.com/?podcast=${SAVE_SHOW.guid}`;
 t.equal('its tags', note?.tags, [
-  ['i', `podcast:guid:${SAVE_SHOW.guid}`], ['k', 'podcast:guid'],
-  ['i', `podcast:item:guid:${itemOf(SAVE_SHOW, 'On Camera').guid}`], ['k', 'podcast:item:guid'],
+  ['i', `podcast:guid:${SAVE_SHOW.guid}`, SHOW_URL], ['k', 'podcast:guid'],
+  ['i', `podcast:item:guid:${ITEM}`, `${SHOW_URL}&episode=${ITEM}`], ['k', 'podcast:item:guid'],
   ['clip', '2', '10'], ['r', LINK(CLIPS.video)],
   ['imeta', `url ${URL_}`, 'm video/mp4', `x ${up.hash}`, `size ${up.body.length}`, 'dim 320x180', 'duration 10'], ['client', 'BoostMeBitch']]);
 t.equal('SEE THE FILE goes there', await js(`[...document.querySelectorAll('[data-post-done] a')].at(-1).href`), URL_);

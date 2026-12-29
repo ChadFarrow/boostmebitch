@@ -597,7 +597,7 @@ const saveSheet = async (title) => {
 await signIn();
 t.ok('the sheet opens', await openSheet());
 t.ok('"Post to Nostr" is there and off, and says what a yes is for', await page.js(`!!${box} && ${box}.checked === false && /Post to Nostr/.test(${box}.closest('label').innerText)
-  && /Posts a video, ~\\d+ MB, to a public server, in your name\\. Copies can stay after a delete/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
+  && /Uploads a ~\\d+ MB video to a public server, in your name\\. A delete can leave copies/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
 await shotBoth('sheet-checkbox-off');
 signed.length = 0;
 const S1 = await saveSheet('E2E sheet off');
@@ -605,7 +605,7 @@ t.ok('SAVE with it off saves the clip', !!S1);
 await wait(2000);
 t.equal('...and signs and sends no clip event', [clipKinds().length, stored(S1).length, notes(S1).length], [0, 0, 0]);
 t.ok('...the saved view offers SEND TO NOSTR', await page.js(`!!document.querySelector('[data-clip-saved] [data-clip-nostr-send]')`));
-t.ok('...and says there that a press posts it in public', await page.js(`/Posts a video, ~\\d+ MB, to a public server, in your name/.test(document.querySelector('[data-clip-saved]')?.innerText ?? '')`));
+t.ok('...and says there that a press posts it in public', await page.js(`/Uploads a ~\\d+ MB video to a public server, in your name/.test(document.querySelector('[data-clip-saved]')?.innerText ?? '')`));
 await shotBoth('sheet-saved-not-sent');
 
 await openSheet();

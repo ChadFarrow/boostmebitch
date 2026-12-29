@@ -58,7 +58,7 @@ export type ClipPartResult =
 
 /** The site does not give this clip as this account's own, shown with its name. Nothing was sent. */
 export class ClipNotOursError extends Error {
-  constructor(public readonly why: 'gone' | 'hidden' | 'changed' | 'unreadable' | 'secret') {
+  constructor(public readonly why: 'gone' | 'hidden' | 'changed' | 'unreadable' | 'secret' | 'signed-out') {
     super(`clip not sent: ${why}`);
     this.name = 'ClipNotOursError';
   }
@@ -206,6 +206,8 @@ export interface ClipSendOptions {
   words?: string;
   /** Somebody else's clip: one note, and no saved clip. */
   shared?: boolean;
+  /** False once the account that pressed is signed out: what the signer signs after that stays here. */
+  still?: () => boolean;
 }
 
 /** The time of a note that was signed and that no relay took. The same words then make the same
@@ -236,7 +238,7 @@ function noteAgain(t: ClipEventTemplate, pubkey: string): { note: ClipEventTempl
  * uploaded then leaves nothing on Nostr.
  */
 export async function sendClip(id: string, identity: NostrIdentity, parts: readonly ClipPart[],
-  { fresh = false, wait, attach, words, shared = false }: ClipSendOptions = {}): Promise<ClipSendResult> {
+  { fresh = false, wait, attach, words, shared = false, still = () => true }: ClipSendOptions = {}): Promise<ClipSendResult> {
   if (!CLIP_EVENTS_ON) throw new ClipNotOursError('unreadable');
   const { pubkey } = identity;
   const owner = shared ? null : pubkey;
@@ -252,11 +254,15 @@ export async function sendClip(id: string, identity: NostrIdentity, parts: reado
   // Asked again after each signature: a signer can wait minutes, and "Hide name" or DELETE in
   // another tab in that time must still stop the send. A changed clip is not sent either: the
   // signed event would say what the site no longer says.
+  const here = () => { if (!still()) throw new ClipNotOursError('signed-out'); };
   const again = async () => {
+    here();
     const was = clipEventDraft(await siteClip(id, owner));
     if (was.title !== draft.title || was.startSec !== draft.startSec || was.endSec !== draft.endSec) throw new ClipNotOursError('changed');
+    here();
   };
   const go = async (t: ClipEventTemplate): Promise<ClipPartResult> => {
+    here();
     const n = await send(t, relays, identity, wait?.(), again);
     return { did: 'sent', event: n.event, nevent: n.nevent, accepted: n.acceptedRelays.length, refused: n.refused };
   };

@@ -288,7 +288,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
     // Asked once for each event, when it goes to the signer: the work before it is over.
     const wait = () => { setStep(null); return signWait(); };
     const m = await import('@/lib/nostr/clips');
-    const r = await m.sendClip(id, identity!, parts, { fresh, wait, words, shared, attach: link ? undefined : attach(made) });
+    const r = await m.sendClip(id, identity!, parts, { fresh, wait, words, shared, still: same, attach: link ? undefined : attach(made) });
     if (same()) {
       patch(id, {
         ...(r.clip?.did === 'sent' ? { clip: { event: r.clip.event, at: r.clip.event.created_at } } : {}),

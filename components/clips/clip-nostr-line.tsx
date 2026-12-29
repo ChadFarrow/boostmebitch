@@ -9,10 +9,10 @@ import type { ClipNostr, ClipNostrResult, ClipStanding } from './use-clip-nostr'
  * that anybody can read, and it costs the person's data. `bytes`: of a video that is made already.
  */
 export function clipPostHint(seconds: number, video: boolean, bytes?: number): string {
-  // Two lines at 375 px, where the whole form must fit (`e2e:clipnostr` 8).
+  // Two lines of 42 characters at 375 px, where the whole form must fit (`e2e:clipnostr` 8).
   const what = seconds > MAKE_MAX_SEC ? `Over ${clipTimeLabel(MAKE_MAX_SEC)}: posts a link with no video`
-    : `Posts a video, ${bytes ? fmtBytes(bytes) : `~${clipFileMb(seconds, video)} MB`}, to a public server`;
-  return `${what}, in your name. Copies can stay after a delete.`;
+    : `Uploads a ${bytes ? fmtBytes(bytes) : `~${clipFileMb(seconds, video)} MB`} video to a public server`;
+  return `${what}, in your name. A delete can leave copies.`;
 }
 
 /** What the device does for a post, with STOP until the post itself is at the signer. */
