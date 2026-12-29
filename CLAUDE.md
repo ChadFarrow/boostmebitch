@@ -4,7 +4,7 @@
 
 **What lives here vs `docs/`.** Only what must be in mind *before* you know which file you're opening: money-path and security invariants, boundaries, repo-wide conventions, stop-ship checks. **A new rule goes in the relevant `docs/` file unless it (a) can lose funds or leak a credential, (b) governs where code may go, or (c) applies to edits in files you haven't opened yet** — and even then as a rule plus a pointer, never a narrative. Without that test this file grows back (it reached 26,000 words once), which is why `npm run check:claudemd` measures it.
 
-**Area rules live in `docs/claude-reference/`.** On 2026-11-29 the sections an agent needs in one area only moved there word for word, so this file and the global ones stay under Claude Code's 150,000-character instruction limit. Each moved section leaves its heading and one line that says when to read its file: follow it before you edit in that area. A new rule for that area goes in its reference file. **That narrows the (a)/(b)/(c) test above: a money or security rule stays here only when a file outside its area can break it**; the boost, streaming and signer rules sit behind their pointers. `npm run check:claudemd` holds this file under 50,000 characters.
+**Area rules live in `docs/claude-reference/`.** The sections an agent needs in one area only stand there, so this file and the global ones stay under Claude Code's 150,000-character instruction limit. Each leaves its heading and one line that says when to read its file: follow it before you edit in that area. A new rule for that area goes in its reference file. **That narrows the (a)/(b)/(c) test above: a money or security rule stays here only when a file outside its area can break it**; the boost, streaming and signer rules sit behind their pointers. `npm run check:claudemd` holds this file under 50,000 characters.
 
 ## Report in ASD-STE100 Simplified Technical English
 
@@ -59,15 +59,17 @@ cp .env.example .env.local       # PI key + secret (Spark rail needs no key)
 npm run dev / build / start / lint
 ```
 
-**No test runner, no formatter.** Checks are `npm run typecheck` (`tsc --noEmit`, strict), `npm run lint` (ESLint 9, `eslint.config.mjs`), and `next build`. Path alias `@/*` → repo root.
+**No formatter.** Checks are `npm run typecheck` (`tsc --noEmit`, strict), `npm run lint` (ESLint 9, `eslint.config.mjs`), and `next build`. Path alias `@/*` → repo root.
 
 **The `check:*` scripts are this repo's tests: treat a failure as a stop, and read a script's header before you edit the module it pins. If a vector fails, fix the code — never edit the vector to match.** What each script pins, and the rules for writing one, are in [`docs/claude-reference/check-scripts.md`](docs/claude-reference/check-scripts.md). **Read it before you add or change a `check:*` script, a module one pins, or an import in a leaf module.** `check:claudemd` fails when a script is missing from that table, or a `docs/` file from this one.
 
-**They are PURE-FUNCTION pins, and the wiring BETWEEN them is where this repo's bugs live.** No `check:*` sees a cycle that never decrypts, a planner answering "nothing changed" about a half it could not read, or a hydrator recording a baseline for a publish it refused: all three shipped on one branch and were found only by driving the real app against a real signer and relay — `npm run e2e:favorites`. Reach for it when a change spans modules.
+**They are PURE-FUNCTION pins, and the wiring BETWEEN them is where this repo's bugs live.** No `check:*` sees a cycle that never decrypts, a planner answering "nothing changed" about a half it could not read, or a hydrator recording a baseline for a publish it refused: all three shipped on one branch and were found only by driving the real app against a real signer and relay — `npm run e2e:favorites`.
 
 **`services/nostr-index` has its own checks and this repo's `check:*` do not run them** — `cd services/nostr-index && npm run typecheck && DATABASE_URL=... npm run verify`. → [`docs/nostr-index.md`](docs/nostr-index.md)
 
-**`npm run check:claudemd`** guards this file's size and completeness, and **`check:conformance`** runs the spec's 35 vectors against the favorites merge (needs `../PC20-Nostr` or `PC20_NOSTR_DIR`). Neither pins a pure function. **`npm run check` runs every `check:*`** (conformance reported, never gating); **run it with typecheck/lint/build before shipping.**
+**`npm run check:claudemd`** guards this file's size and completeness, and **`check:conformance`** runs the spec's 35 vectors against the favorites merge (needs `../PC20-Nostr` or `PC20_NOSTR_DIR`). **`npm run check` runs every `check:*`** (conformance reported, never gating); **run it with typecheck/lint/build before shipping.**
+
+**Browser tests go by the change's size, once, on the final code; payment: `npm run e2e -- set money`; sign-in, keys: `set signin`; both + the changed part's.** → [`docs/testing.md`](docs/testing.md)
 
 **Stop the dev server before `npm run build`, and `rm -rf .next` before starting `dev` again** — the collision runs BOTH ways, and the dev-side symptom is a React Refresh error that reads as an application bug.
 
@@ -75,13 +77,13 @@ npm run dev / build / start / lint
 
 **A change to what a community playlist FEED contains goes to `main`, never to a branch that is only on beta.** Production serves every published feed and beta answers a feed URL with a `301` to it, so a feed change on a beta-only branch reaches no app. → [`docs/feeds.md`](docs/feeds.md)
 
-**After your PR merges into `main` or `ui-batch`, rebuild beta: `npm run beta -- rebuild`, then the plain `git push origin beta` it prints** (a fast-forward, no box), after the `ui-batch`/`alpha` step. Beta is `main` plus the branches Chad picks, `ui-batch` too since 2026-12-12; a listed branch that no longer merges is left out and named, so tell Chad. → [`docs/ops.md`](docs/ops.md) ("The beta site")
+**After your PR merges into `main` or `ui-batch`, rebuild beta: `npm run beta -- rebuild`, then the plain `git push origin beta` it prints** (a fast-forward, no box), after the `ui-batch`/`alpha` step. Beta is `main` plus the branches Chad picks, `ui-batch` too; a listed branch that no longer merges is left out and named, so tell Chad. → [`docs/ops.md`](docs/ops.md) ("The beta site")
 
 **Re-landing a REVERTED feature: compute what the revert touched — the conflict list will not.** A merge conflicts only where BOTH sides changed a file, so a revert's deletions land unopposed, on a green build. → [`docs/ops.md`](docs/ops.md)
 
 ## Review gate
 
-**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): node_modules against the lockfile, `typecheck`, `lint`, `npm run check`, network and DNS blocked on macOS (its `net` step proves both), ~25 s. It runs no `next build` (GitHub Actions builds both brands per PR) and no `e2e:*` (rule 10). A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
+**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`): the lockfile, `typecheck`, `lint`, `npm run check`, with no network on macOS. It runs no `next build` (GitHub Actions builds both brands per PR) and no `e2e:*`. A UI job shoots its pages with `scripts/review-screens.mjs` on a dev server at port 5100–5199. → [`docs/testing.md`](docs/testing.md) ("Review gate screenshots")
 
 **Chad tests every UI change at ONE address: https://alpha.boostmebitch.com** (branch `alpha`, `ui-batch`'s tree). Give him that link only, never a per-PR or per-commit Vercel URL. **After each merge into `ui-batch`, push a new `alpha` commit with its tree**, and say when its deploy is Ready. → [`docs/ops.md`](docs/ops.md) ("The alpha site")
 
@@ -153,7 +155,7 @@ Each of these has cost something real, and you can break it from a file that loo
 ### Signers and secrets
 
 - **`nostr-tools` is pinned to exact `2.19.4` — do NOT bump it or relax the caret.** `2.20.0+` breaks `nostrconnect://` login (2.25.2 included), so its leaked-socket fix is ours (`lib/nostr/relay-socket.ts`): **build a pool with `newPool()`, never `new SimplePool()`**. A bump must re-run `verify:yield` (2.19.4 leaks a `MessagePort` per message in Node, `src/node-yield.ts`), and **that fix must not be ported to the browser** (React's scheduler reads `MessageChannel`; the `setTimeout` fallback clamps the drain, #313). → [`docs/signers.md`](docs/signers.md)
-- **The other signer rules** (Amber's disk records, a `?` in a signer's plaintext, a decrypt's `purpose`, `unattendedDecryptOk()`, a bunker's rejection, `nostrApi`, `withDecryptTimeout`) are in [`docs/claude-reference/signer-rules.md`](docs/claude-reference/signer-rules.md). **Read it before you change code that signs, decrypts, or stores what a signer returns.**
+- **Other signer rules** (Amber's disk records, a `?` in a signer's plaintext, a decrypt's `purpose`, `unattendedDecryptOk()`, a bunker's rejection, `nostrApi`, `withDecryptTimeout`) are in [`docs/claude-reference/signer-rules.md`](docs/claude-reference/signer-rules.md). **Read it before you touch code that signs, decrypts, ends a session or stores what a signer returns.**
 
 ### Publishing to relays
 

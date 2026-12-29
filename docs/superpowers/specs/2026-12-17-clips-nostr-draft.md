@@ -2,6 +2,8 @@
 
 **Superseded on 2026-12-20.** Chad chose saved data, not a note: one addressable event per clip, kind 35333 (docs/feeds.md, "Clips on Nostr"; PC20-Nostr `pc20-clips.md`). The kind 1 form below was not built.
 
+**On 2026-12-27 a kind 1 note came back, beside the saved clip** (Chad: like a boost, under the episode). Its form is in docs/feeds.md, not below: Hopp's `clip` tag, no `zap` tag, the alpha link.
+
 `draft` — 2026-12-17, plan only. No event code, no event sent. Chad decides the open questions.
 
 ## Goal

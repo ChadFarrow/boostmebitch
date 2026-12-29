@@ -593,6 +593,7 @@ section('slept', 'The page slept while another page sent its sats, and wakes int
   const all = (o) => Object.values(o).reduce((n, v) => n + v, 0);
   for (let n = 0; n < 60 && all(await L.streamed(mark)) < 60; n++) await wait(250); // the engine writes every 10 s
   await L.js('window.__asleep = true, 1');
+  const slept = await L.js(`${AU}.currentTime`);
   const had = all(await L.streamed(mark));
   // Another page takes the record and pays it: here the record is gone.
   await L.js(`(Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream_pending')).forEach((k) => localStorage.removeItem(k)), 1)`);
@@ -603,7 +604,10 @@ section('slept', 'The page slept while another page sent its sats, and wakes int
   await L.js('window.__asleep = false, 1');
   await wait(1500);
   const now = all(await L.streamed(mark));
-  t.ok(`the ${had} sats that are gone do not come back`, had >= 60 && now < had / 2, `${now} on the disk or sent`);
+  // The sound went on while the engine slept, so those seconds count: 1,000 sats a minute, from
+  // the last tick before the sleep. How long the wake took is a matter of the machine's load.
+  const heard = Math.ceil(((await L.js(`${AU}.currentTime`)) - slept + 1.3) * (1000 / 60));
+  t.ok(`the ${had} sats that are gone do not come back: only what was heard since`, had >= 60 && now <= heard, `${now} on the disk or sent, at most ${heard} heard since`);
 });
 
 section('pausedline', 'Paused for two hours; the correction lands while the payments of the press stand in line', async (t) => {

@@ -1,4 +1,5 @@
 'use client';
+import { clipTargetFor } from '@/lib/clips';
 import { ClipTile } from './clips/clip-tile';
 import { ClipSheet } from './clips/clip-sheet';
 import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
@@ -9,7 +10,7 @@ import { createPortal } from 'react-dom';
 import { useAnchoredMenu } from './use-anchored-menu';
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { InPortal, OutPortal, createHtmlPortalNode, type HtmlPortalNode } from 'react-reverse-portal';
-import { isMusicItem, useApp } from '@/lib/store';
+import { clipBringsPicture, isMusicItem, useApp } from '@/lib/store';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import { fmt } from '@/lib/format';
 import { chapterState, buildChapterNav, type ChapterEntry } from '@/lib/chapters';
@@ -953,6 +954,9 @@ export function FullscreenPlayer({
         r.episode.value,
         r.episode.valueTimeSplits,
       );
+      // `<Player>`'s own read of the item gives up once the value is here, and that read brings
+      // a video clip the feed's list of files. This one has the same list.
+      if (clipBringsPicture(useApp.getState())) useApp.getState().refreshCurrentAlternates(guid, r.episode.alternateEnclosures);
     }).catch(() => {
       // OFFLINE IS THE ORDINARY CASE HERE, not an exception: this is the surface
       // a listener opens to play a DOWNLOADED episode with no connection.
@@ -1363,7 +1367,7 @@ export function FullscreenPlayer({
 
       {episode.socialInteract?.length ? (
         <div className="border-t border-bone/10 pt-5">
-          <Pane id={episode.id} label="EpisodeSocialThread"><EpisodeSocialThread entries={episode.socialInteract} /></Pane>
+          <Pane id={episode.id} label="EpisodeSocialThread"><EpisodeSocialThread entries={episode.socialInteract} feedGuid={clipTargetFor(episode, podcast)?.feedGuid ?? null} /></Pane>
         </div>
       ) : null}
     </>
@@ -2024,6 +2028,7 @@ export function FullscreenPlayer({
           episode={episode}
           podcast={podcast}
           duration={duration}
+          picture={isVideo}
           cues={transcriptCues}
           onSeek={onSeek}
           onSkip={onSkip}

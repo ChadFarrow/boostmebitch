@@ -5,7 +5,8 @@ import { fetchClips, markClipsChanged } from '@/lib/community/clip-client';
 import type { StoredClip } from '@/lib/community/clip-rules';
 import type { Episode, Podcast } from '@/lib/types';
 import { useClipMakers } from './clip-maker';
-import { ClipRow, resolveClipEpisode } from './clip-row';
+import { ClipRow } from './clip-row';
+import { resolveClipEpisode } from './use-clip-play';
 import { useUnblockedClips } from '@/lib/use-blocked';
 
 /** Fired after a clip is saved or deleted, so an open CLIPS tab reads its list again. */
