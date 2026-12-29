@@ -619,10 +619,15 @@ const openSheet = async () => {
   return waitFor(`document.querySelector('[data-clip-sheet]')`, 5000);
 };
 const box = `document.querySelector('[data-clip-to-nostr]')`;
+/** The site takes 6 saves a minute from one address. */
+const saves = [];
 const saveSheet = async (title) => {
+  if (saves.length >= 6) await wait(Math.max(0, saves.at(-6) + 61_000 - Date.now()));
+  saves.push(Date.now());
   await page.js(`(() => { const i = document.querySelector('[data-clip-title]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(title)}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
   await page.js(`document.querySelector('[data-clip-save]').click(), 1`);
-  const ok = await waitFor(`document.querySelector('[data-clip-saved]')`, 30000);
+  const ok = await waitFor(`document.querySelector('[data-clip-saved], [data-clip-error]')`, 30000) && await page.js(`!!document.querySelector('[data-clip-saved]')`);
+  if (!ok) console.log(`not saved: ${await page.js(`document.querySelector('[data-clip-error]')?.innerText ?? 'no answer'`)}`);
   const id = (await page.js(`document.querySelector('[data-clip-url]')?.innerText ?? ''`)).split('/clip/')[1]?.trim();
   if (id) made.push(id);
   return ok ? id : null;
