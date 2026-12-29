@@ -56,14 +56,12 @@ export const COMMUNITY_OPML_HEADERS = {
  * write, so it carries the same tag and the same drop. The outside half (other apps' and
  * the curated playlists) changes with no write here, so the CDN keeps it an hour, not a
  * day; and a file built while a read failed (`degraded`) only a minute, so one bad minute
- * of a host is not an hour without its title. With found playlists in it (`foundSeconds`)
- * it is kept no longer than `/playlists` keeps them, or a HIDE would reach the page first.
+ * of a host is not an hour without its title.
  */
-export function communityDirectoryHeaders(degraded: boolean, foundSeconds: number | null = null): Record<string, string> {
+export function communityDirectoryHeaders(degraded: boolean): Record<string, string> {
   return {
     ...COMMUNITY_OPML_HEADERS,
     'Vercel-CDN-Cache-Control': degraded ? 'max-age=60' : 'max-age=3600',
-    ...(foundSeconds !== null && !degraded ? { 'Vercel-CDN-Cache-Control': `max-age=${foundSeconds}` } : {}),
   };
 }
 

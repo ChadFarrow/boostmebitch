@@ -73,12 +73,6 @@ export const TESTS = {
   clips: { profile: 'switches', ...db, needs: ['pi'] },
   clipspublic: { profile: 'switches', ...db, needs: ['pi'] },
   clipsshow: { profile: 'switches', ...db, needs: ['pi'] },
-  collect: { profile: 'copies', ...db, needs: ['pi'], feed: true, reads: true, minutes: 12,
-    server: { ADMIN_NPUBS: '$(node scripts/e2e-collect.mjs --admin-npub)', COMMUNITY_COLLECT_PODPING: 'on', PODPING_VIEWER_URL: 'http://127.0.0.1:3152' },
-    also: [
-      { args: '--sites', server: { ADMIN_NPUBS: '$(node scripts/e2e-collect.mjs --admin-npub)', COMMUNITY_COLLECT_LISTS: 'on' } },
-      { args: '--off', server: { ADMIN_NPUBS: '$(node scripts/e2e-collect.mjs --admin-npub)' } },
-    ] },
   clipsadmin: { profile: 'switches', ...db, needs: ['pi'] },
   clipzap: { profile: 'switches', ...db, needs: ['pi'] },
   clippage: { profile: 'switches', ...db, needs: ['pi'] },
@@ -101,6 +95,7 @@ export const TESTS = {
 
   clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
   clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
+  clippost: { profile: 'switches', needs: ['ffmpeg'], also: [{ profile: 'plain', args: '--off' }] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },
