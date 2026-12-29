@@ -205,7 +205,7 @@ async function world(section) {
       console.log('\nstopped: the switch stopped, and the person wants it off');
       const me = person(); const extra = { [`bmb:bookmark_sync:${me.npub}`]: 'stopped' };
       await phone.setup(me, { mine: [mark('a', 0)], extra }); await phone.clips();
-      t.ok('My clips says so', /Syncing has stopped/.test(await phone.words()), await phone.words());
+      t.ok('My clips says so', await till(async () => /Syncing has stopped/.test(await phone.words())), await phone.words());
       await phone.settings(); await phone.js(`${SWITCH}.scrollIntoView({ block: 'center' }); 1`); await phone.shot('switch-stopped');
       await phone.press(OFF);
       t.ok('TURN SYNC OFF gives the bookmarks back to the device', await till(async () => (await phone.sw()) === null) && same(await phone.disk(), ['a']) && same(await phone.ids(), ['a']), await phone.said());
