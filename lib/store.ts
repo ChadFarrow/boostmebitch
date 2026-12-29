@@ -73,6 +73,11 @@ export function clipBringsPicture(s: Pick<AppState, 'clip' | 'current'>): boolea
   return !!s.clip?.video && clipHolds(s.clip, s.current?.episode);
 }
 
+/** The file that a video clip, or the bookmark in the clip maker, put on the episode in the player
+ *  (`withClipVideo`): the feed's own list still has to say whether it is there. */
+export const broughtVideo = (s: Pick<AppState, 'clip' | 'clipMaker' | 'current'>) =>
+  (clipBringsPicture(s) ? s.clip?.video : makerHolds(s, s.current?.episode) ? s.clipMaker?.mark.video : undefined);
+
 /** See `favoritesSync` below. */
 export type FavoritesSyncStatus = 'idle' | 'loading' | 'ok' | 'degraded' | 'off';
 
@@ -1655,9 +1660,9 @@ export const useApp = create<AppState>((set, get) => ({
   refreshCurrentAlternates: (guid, read) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
-      // A video clip brought its own file to an episode with no list (`withClipVideo`). Now the
-      // feed's list is here, and it wins.
-      const own = clipBringsPicture(s) ? s.clip!.video! : undefined;
+      // A video clip, or a bookmark of one, brought its own file to an episode with no list
+      // (`withClipVideo`). Now the feed's list is here, and it wins.
+      const own = broughtVideo(s);
       const had = s.current.episode.alternateEnclosures;
       if (own && read?.length && had?.length === 1 && had[0].source === own.url) {
         const { podcast } = s.current;

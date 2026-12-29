@@ -6,8 +6,7 @@ import { useApp } from '@/lib/store';
 import { putBackClipBookmark, removeClipBookmark, rereadClipBookmarks, useClipBookmarks } from '@/lib/clip-bookmarks';
 import type { ClipBookmark } from '@/lib/community/bookmark-rules';
 import { clipTimeLabel } from '@/lib/community/clip-rules';
-import { guidAnsweredMissing, loadEpisodeFromFeed, resolvePodcastByGuid } from '@/lib/podcast-meta';
-import { clipTargetFor } from '@/lib/clips';
+import { episodeAnsweredMissing, guidAnsweredMissing, loadEpisodeFromFeed, resolvePodcastByGuid } from '@/lib/podcast-meta';
 import { resolveClipEpisode } from './use-clip-play';
 
 /** `CLIP_BOOKMARKS_ID` is where the player's LIST lands (`landOnBookmarks`, ./bookmark-tap). */
@@ -41,8 +40,8 @@ export function ClipBookmarks() {
       // Podcast Index can be hours behind a new episode, and the app lists that one from the feed.
       const show = await resolvePodcastByGuid(b.feedGuid).catch(() => null);
       const read = show && show.id > 0 ? await loadEpisodeFromFeed(show.id, b.itemGuid) : null;
-      if (read?.episode && clipTargetFor(read.episode, read.podcast)) found = { episode: read.episode, podcast: read.podcast };
-      gone = !!read && !read.episode;
+      if (read?.episode) found = await resolveClipEpisode(b, { podcast: read.podcast, episodes: [read.episode] }).catch(() => null);
+      gone = !!read && !read.episode && episodeAnsweredMissing(b.feedGuid, b.itemGuid);
     }
     if (mine !== press.current) return;
     if (!found) { setState({ id: b.id, what: gone ? 'gone' : 'unread' }); return; }

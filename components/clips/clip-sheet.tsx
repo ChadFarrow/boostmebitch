@@ -368,8 +368,7 @@ export function ClipSheet({
       onClose={() => { if (linesView) closeLines(); else void close(); }}
       label="Make a clip"
       // A tap beside the window, Back and Escape do nothing while a post is prepared, as in a payment,
-      // and while a video would be lost: Close and Done ask. Asked by Back, "Stay here" got the same
-      // question again, without end.
+      // and while a video would be lost: Close and Done ask.
       dismissable={!saving && !nostr.step && !video}
       clearsPlayer={false}
       className={`w-full max-w-lg h-full sm:h-[min(52rem,100%)] max-h-full flex flex-col overflow-hidden${lg('lg:max-w-5xl lg:h-[min(42rem,100%)]')}`}

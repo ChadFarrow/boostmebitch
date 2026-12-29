@@ -11,7 +11,7 @@ import { createPortal } from 'react-dom';
 import { useAnchoredMenu } from './use-anchored-menu';
 import { cloneElement, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { InPortal, OutPortal, createHtmlPortalNode, type HtmlPortalNode } from 'react-reverse-portal';
-import { clipBringsPicture, isMusicItem, useApp } from '@/lib/store';
+import { broughtVideo, isMusicItem, useApp } from '@/lib/store';
 import { loadEpisodeFromFeed } from '@/lib/podcast-meta';
 import { fmt } from '@/lib/format';
 import { chapterState, buildChapterNav, type ChapterEntry } from '@/lib/chapters';
@@ -960,8 +960,8 @@ export function FullscreenPlayer({
         r.episode.valueTimeSplits,
       );
       // `<Player>`'s own read of the item gives up once the value is here, and that read brings
-      // a video clip the feed's list of files. This one has the same list.
-      if (clipBringsPicture(useApp.getState())) useApp.getState().refreshCurrentAlternates(guid, r.episode.alternateEnclosures);
+      // a video clip (or a bookmark of a video) the feed's list of files. This one has the same list.
+      if (broughtVideo(useApp.getState())) useApp.getState().refreshCurrentAlternates(guid, r.episode.alternateEnclosures);
     }).catch(() => {
       // OFFLINE IS THE ORDINARY CASE HERE, not an exception: this is the surface
       // a listener opens to play a DOWNLOADED episode with no connection.

@@ -313,6 +313,13 @@ try {
     t.ok('...and nothing plays', !(await js(PLAYS)));
     t.equal('...at the times', await js(TIMES), [clock((await js(`${MARKS}[0].t`)) - 60), clock(await js(`${MARKS}[0].t`))]);
     await shot('maker-video');
+
+    // The feed has another file for the picture now: that one is in the maker, not the old address.
+    const old = await js(`${MARKS}[0]`);
+    const newUrl = old.video.url;
+    await fresh(seed([{ ...old, video: { ...old.video, url: newUrl.replace(/([^/]+)$/, 'old-$1') } }]));
+    await toMyClips();
+    t.ok('a video that the feed replaced: the maker takes the file of the feed', await make() && await until(`${q('[data-clip-picture=sheet] video')}?.src === ${JSON.stringify(newUrl)}`, 15000), await js(`${q('[data-clip-picture=sheet] video')}?.src`));
   }
   if (runs(7)) {
     section('7. The list');

@@ -673,7 +673,7 @@ export function Player() {
   const coverOverVideo = !showsStill && (!!warmUrl || (isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on'));
   const showsVideo = showsStill || !!warmUrl || (isVideo && !(coverOverVideo && picture === 'none'));
   // 0 while the picture still loads behind the sound too: the length is the sound's then.
-  const fileSec = current && isVideo === showsVideo && timed.key === fileKeyOf(current.episode, clipFiles, isVideo) ? duration : 0;
+  const fileSec = current && (isVideo || !showsVideo) && timed.key === fileKeyOf(current.episode, clipFiles, isVideo) ? duration : 0;
   // Who has the one <video>: the clip maker, the full player's stage, a clip's page, the bar.
   const pictureBoxes = useApp((s) => s.pictureBoxes);
   const pictureBox = showsVideo ? pictureBoxes.sheet ?? (playerExpanded ? null : pictureBoxes.page) : null;

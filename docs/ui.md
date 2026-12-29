@@ -1899,7 +1899,7 @@ What a clip is, its routes and its switch: docs/feeds.md, "Clips". Tested by `np
   - **A video is 2 minutes at most (`MAKE_MAX_SEC`), a clip 5**: a longer clip gives its first 2 minutes, and the panel says so before the press.
   - **The panel stays mounted once it was opened**: the button again only hides it, because a made video, or a note that waits at the signer, would be lost.
   - **A press on that button brings the panel into view, over the player bar and the dock, with the focus in it** (Chad, 2026-12-29: "Save video doesn't seem to work": it had opened out of sight under them). The looks are two by two on a phone, with the note of the chosen one only, so MAKE VIDEO is on the screen at 390 x 664 with the player on. Do not put more text over that button.
-  - **The "Clip saved" window has the panel open from the start**, with COPY LINK and SHARE of the link over it, and all of that on the screen at 375 x 553. The video ends with the window, so while one is made, or is neither saved, shared nor on a server yet, Escape, Back and a press beside the window do nothing (asked by Back, "Stay here" got the question again without end: the window's history entry was gone), and Close, Done and "See all my clips" ask first, once. The file is the clip's own (`snapshot.video.url`, else `enclosureUrl`), never the player's `episode`: the queue goes on under the window, and the video was then cut from the next episode. `mayLeave` waits for the question's history step, or that step undoes "See all my clips" (`e2e:clipvideo` 8).
+  - **The "Clip saved" window has the panel open from the start**, with COPY LINK and SHARE of the link over it, and all of that on the screen at 375 x 553. The video ends with the window, so while one is made, or is neither saved, shared nor on a server yet, Escape, Back and a press beside the window do nothing (chosen when a question asked by Back came again without end; that fault is repaired, "An open modal is a history entry", and the rule stays), and Close, Done and "See all my clips" ask first, once. The file is the clip's own (`snapshot.video.url`, else `enclosureUrl`), never the player's `episode`: the queue goes on under the window, and the video was then cut from the next episode. `mayLeave` waits for the question's history step, or that step undoes "See all my clips" (`e2e:clipvideo` 8).
   - **EVERY BYTE FROM THE PODCAST HOST COMES THROUGH `partReader` (`lib/clip-video/part-reader.ts`; `check:clipread`, `e2e:clipread`), in closed parts of 4 MB and never past a limit.** Chad's iPhone, 2026-12-29: a clip that needs 71 MB had read 730 MB of his mobile data and stood at 50%.
     - **Cause: WebKit drops the Range header on a redirect to another origin WHEN THE PAGE HAS A SERVICE WORKER**, as ours has, and op3.dev is such a redirect. The end host then sends the whole file with a 200, and the video library reads it from byte 0 up to the clip. Did not show it: Chrome, `curl`, and a WebKit page with no service worker, which all keep the range. So a test of a read in WebKit needs the real app and `navigator.serviceWorker.controller`.
     - **WebKit also goes on with a download that nobody reads.** The library asks for "from here on" and stops when it has enough; the host had sent 3.3 GB by then. So an open range never goes out: each request has an end.
@@ -1931,6 +1931,7 @@ Chad, 2026-12-29: "if you hear something that you might want to clip later, you 
 - **MAKE A CLIP opens the sheet with END at the bookmark and START 60 seconds before it**, because people tap AFTER they heard it; never below 0:00. `<Player>` shows the sheet (`clipMaker` in the store), not the full player, so it opens over My clips and closes to it. A SAVE takes the bookmark away; a close does not, and an unchanged sheet closes with no question.
 - **What played is paused and comes back, paused, when the maker closes** (`openClipMaker`, `closeClipMaker`, `lib/store.ts`): the item, its place, the shuffle. While the maker holds the bookmark's episode (`makerHolds`), nothing counts as listening: the kept place, the history, the order of Up Next, what a reload opens and a download that goes after play stay as they are, and nothing plays after its end. A new writer of what was listened to must ask `makerHolds` too. **Streaming sats is no part of that**: a ▶ in the maker is heard and pays, as in the clip sheet of the full player.
 - **The length belongs to the file that said it** (`fileSec` in `player.tsx`: the item, and Audio or Video). Until the next file says its own, the last one's stands in `duration`; a bookmark that kept that one, or a maker that read it, would say "changed" of a file that did not change.
+- **A bookmark of a video brings the address of its file, and the feed's list wins over it** (`broughtVideo` in `lib/store.ts`, as for a video clip): both readers of the feed ask it, or the maker plays an old file.
 - **The maker loads a file at that moment, over the player's own lines**, so the sheet says them itself: the error, and "waiting for signal".
 - **An episode that is gone, one that cannot be read now, and a file with another length are three different lines.** Podcast Index can be hours behind a new episode, so an episode that it does not know is looked for in the feed (`loadEpisodeFromFeed`), and only when that was read too is it "not found". A length more than 2 seconds off says that the place can be wrong: most hosts put other ads in.
 - **On this device only.** Each bookmark has a stable id and the time it was made, and a removed one leaves its id and the time of that (500 at most), so a sync can come later. Whether it does is Chad's decision.
@@ -2945,6 +2946,16 @@ its own entry for one.
   at once; measured on the GIF picker, Close then + Add a GIF kept the picker 3
   times in 4 with no gap and 4 in 4 from a 5 ms gap up. No person reopens that
   fast; a script does, so `e2e:gifgrid` waits for the step (`closePicker`).
+- **A modal that asks in its `onClose` and stays open gets its entry back** (Chad, 2026-12-29:
+  "Fix that discard this clip bug"). Back steps off the entry and calls `onClose`, the question
+  opens with an entry of its own, and "Keep editing" steps back off that one. That step is a
+  `popstate` too, on an entry that did not name the clip maker, so it was asked again without
+  end; and a back with the question open left the page, with what was typed. Now a modal that a
+  step has asked once (`asked`) is not asked again when the next step lands on the entry it
+  opened over: its entry is pushed again, as in a payment. One back is one question.
+  **Today the clip maker is the one modal whose `onClose` asks**; its "Clip saved" window is
+  `dismissable={false}` while a video or a post would be lost, so back does nothing there, and
+  every other modal closes at once. Pinned by `e2e:askback` and, in WebKit, `e2e:askbackwebkit`.
 - **Tokens are per page load**, like the player's: an entry from before a reload
   is left alone.
 - **A press that leaves the page is pinned twice** (Chad, 2026-12-13, after #904):
@@ -2967,7 +2978,9 @@ its own entry for one.
 the page under it, unchanged (its state is gone, so it cannot reopen the way the
 player does), and the next back — the browser's, or an in-app one through
 `backOr` or `stepBackToOrigin`, which read the same view record — lands on the
-entry under it, one press with no change on screen; a modal that closed under a navigation leaves its entry behind the
+entry under it, one press with no change on screen; a jump over two entries at once (the
+long-press history menu) from the clip maker's transcript view shows the form and leaves it
+without an entry, so the next back steps the page; a modal that closed under a navigation leaves its entry behind the
 new page, one back with no change on screen — the Amber callback is one, as the
 sign-in modal is open when Amber's answer loads the page again. `npm run
 e2e:history` section 13 pins the rest: the BOOST modal, the GIF picker over it,

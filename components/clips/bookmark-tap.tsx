@@ -130,7 +130,7 @@ export function BookmarkLine({ tap, className = '' }: { tap: BookmarkTap; classN
           {note !== 'removed' && (
             <button type="button" className={action} onClick={toList} aria-label="List of bookmarks" data-bookmark-list>LIST</button>
           )}
-          {stays && <button type="button" className={action} onClick={hide} aria-label="Close this message">×</button>}
+          {stays && <button type="button" className={action} onClick={() => { hide(); tap.button.current?.focus({ preventScroll: true }); }} aria-label="Close this message">×</button>}
         </div>
       )}
     </>
