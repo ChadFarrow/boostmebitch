@@ -15,12 +15,14 @@
 //      Nothing in the player moves for it. Music has none.
 //   2. ONE TAP WITH NO NETWORK: the sound goes on, nothing opens, the line and the screen reader say
 //      the time, UNDO takes it back, a double tap is one bookmark, and the line goes by itself.
+//      A tap before the next episode's file has said its length keeps no other length.
 //   3. It is there after a reload, and LIST lands on it.
 //   4. MAKE A CLIP: END at the bookmark, START 60 s before. Nothing plays. Closed: no question, the
 //      bookmark is still there, and the player, the kept places, Up Next and what a reload opens are as before.
 //   5. SAVE takes the bookmark away, and only that. The clip is in My clips.
 //   6. Made on Video: the maker has the picture.
-//   7. Remove with UNDO; an episode that is gone, that cannot be read, and whose file changed.
+//   7. Remove with UNDO; an episode that is gone, that cannot be read, that only the feed has, whose file
+//      changed, and whose file does not load.
 //   8. A full list, and a device that cannot keep it, say so.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -146,6 +148,8 @@ const db = new pg.Client({ connectionString: DB_URL });
 await db.connect();
 const made = [];
 const mark = { id: 'made-by-the-test', at: Date.now(), t: 200, feedGuid: LONG_SHOW.guid, itemGuid: TALK.guid, enclosureUrl: TALK.enclosure, durationSec: 3600, episodeTitle: TALK.title, showTitle: LONG_SHOW.title, image: SMALL_COVER };
+/** A row of Up Next, as the app writes it. */
+const queued = (S, it) => ({ episode: { id: it.id, guid: it.guid, title: it.title, enclosureUrl: it.enclosure, enclosureType: 'audio/wav', feedId: S.id, podcastGuid: S.guid }, podcast: { id: S.id, title: S.title, podcastGuid: S.guid } });
 const seed = (marks) => ({ [KEY]: JSON.stringify({ marks, gone: [] }) });
 
 /** SAVE as a guest. `d` drives a browser: js, until, type. The id of the new clip. */
@@ -180,7 +184,7 @@ try {
   }
   if (runs(2)) {
     section('2. One tap, with no network');
-    await fresh();
+    await fresh({ 'bmb:listen_queue:guest': JSON.stringify([queued(LONG_SHOW, TALK), queued(TALK_B, QUEUED)]) });
     await playEpisode(LONG_SHOW, TALK, 200);
     await openPlayer();
     t.ok('(the player is open)', await until(`!!${q('[data-bookmark]')}`, 10000));
@@ -203,6 +207,7 @@ try {
     await wait(800);
     t.ok('...the sound goes on', await js(`${PLAYS} && (${SOUND}).currentTime > ${from + 0.5}`), await js(`(${SOUND}).currentTime`));
     t.ok('...nothing opened, and nothing moved', await js(`!${q('[role=dialog] [role=dialog], [data-clip-sheet], [role=menu]')}`) && JSON.stringify(await js(places)) === JSON.stringify(before), JSON.stringify([before, await js(places)]));
+    t.ok('...UNDO and LIST come right after the button, before ⋯', await js(`(() => { const all = [...document.querySelectorAll('[data-fullscreen-player] button')].filter((b) => b.offsetParent); const i = all.indexOf(${q('[data-bookmark]')}); return all[i + 1] === ${q('[data-bookmark-undo]')} && all[i + 2] === ${q('[data-bookmark-list]')} && /^More actions/.test(all[i + 3].getAttribute('aria-label')); })()`));
     t.ok('...it keeps what finds the place again', first?.feedGuid === LONG_SHOW.guid && first.itemGuid === TALK.guid && first.enclosureUrl === TALK.enclosure && first.episodeTitle === TALK.title && first.showTitle === LONG_SHOW.title && Math.abs(first.durationSec - 3600) < 1 && first.t >= 200 && first.t < 230 && !!first.id && !!first.at && !first.video, JSON.stringify(first));
     await click('[data-bookmark-undo]');
     t.ok('UNDO takes it back and says so', await until(`${LINE} === 'Bookmark removed' && ${MARKS}.length === 0`, 3000));
@@ -212,6 +217,13 @@ try {
     t.ok('a double tap is one bookmark, and its UNDO is still there', await until(`${MARKS}.length === 1 && !!${q('[data-bookmark-undo]')}`, 3000));
     await page.skip(9000);
     t.ok('the line goes away by itself', await until(`!${q('[data-bookmark-line]')} && ${q('[data-bookmark]')}.dataset.bookmark === ''`, 3000));
+    // Up Next goes on with no network: the next file cannot say its length, and the last one's is there.
+    await js(`[...document.querySelectorAll('[data-fullscreen-player] button[aria-label="Next in queue"]')].find((b) => b.offsetParent).click(), 1`);
+    await until(`JSON.parse(localStorage.getItem('bmb:now_playing') ?? '{}').episode?.guid === ${JSON.stringify(QUEUED.guid)} && !!${q('[data-bookmark]')}`, 5000);
+    await click('[data-bookmark]');
+    t.ok('a tap before the next file has its length keeps no other length', await until(`${MARKS}[0]?.itemGuid === ${JSON.stringify(QUEUED.guid)}`, 3000) && await js(`!('durationSec' in ${MARKS}[0])`), JSON.stringify(await js(`${MARKS}[0]`)));
+    await click('[data-bookmark-undo]');
+    await until(`${MARKS}.length === 1`, 3000);
     await online(true);
     section('3. After a reload');
     const kept = await js(`${MARKS}[0]`);
@@ -230,7 +242,6 @@ try {
     section('4. MAKE A CLIP while something else is in the player');
       await fresh(seed([mark]));
     // The bookmark's episode stands second in Up Next: a start of it would put it first.
-    const queued = (S, it) => ({ episode: { id: it.id, guid: it.guid, title: it.title, enclosureUrl: it.enclosure, enclosureType: 'audio/wav', feedId: S.id, podcastGuid: S.guid }, podcast: { id: S.id, title: S.title, podcastGuid: S.guid } });
     await js(`localStorage.setItem('bmb:listen_queue:guest', ${JSON.stringify(JSON.stringify([queued(TALK_B, QUEUED), queued(LONG_SHOW, TALK)]))}), 1`);
     t.ok('another episode plays', await playEpisode(TALK_A, OTHER, 100));
     // In the app, not by a load: what plays plays on.
@@ -279,6 +290,7 @@ try {
     t.ok('...the bookmark is gone, under the open window', await js(`${MARKS}.length === 0 && !${q('[data-clip-bookmark]')}`));
     await click('[data-clip-done]');
     t.ok('...the clip is in My clips, and the list says how to add a bookmark', await until(`!${q('[data-clip-sheet]')} && !!${q(`[data-my-clip="${id}"]`)} && !!${q('[data-clip-bookmarks-empty]')}`, 15000));
+    t.ok('...the focus is on the heading of the bookmarks', await until(`document.activeElement?.innerText === 'Bookmarks'`, 3000), await js(`document.activeElement?.outerHTML.slice(0, 120)`));
     await shot('my-clips-empty');
   }
   if (runs(6)) {
@@ -304,7 +316,7 @@ try {
   }
   if (runs(7)) {
     section('7. The list');
-    await fresh(seed([{ ...mark, id: 'c', at: 3000, durationSec: 3500 }, { ...mark, id: 'b', at: 2000, itemGuid: 'no-such-item' }, { ...mark, id: 'a', at: 1000 }]));
+    await fresh(seed([{ ...mark, id: 'c', at: Date.now() - 1000, durationSec: 3500 }, { ...mark, id: 'b', at: Date.now() - 2000, itemGuid: 'no-such-item' }, { ...mark, id: 'a', at: Date.now() - 3000, feedGuid: TALK_A.guid, itemGuid: OTHER.guid, episodeTitle: OTHER.title, showTitle: TALK_A.title }]));
     await toMyClips();
     const ORDER = `[...document.querySelectorAll('[data-clip-bookmark], [data-clip-bookmark-removed]')].map((e) => e.dataset.clipBookmark ?? '-' + e.dataset.clipBookmarkRemoved).join()`;
     t.ok('newest first', await until(`${ORDER} === 'c,b,a'`, 10000), await js(ORDER));
@@ -317,12 +329,30 @@ try {
     t.ok('an episode that is not in the feed any more', await until(`!!${q('[data-clip-bookmark=b] [data-clip-bookmark-problem=gone]')}`, 20000), await js(`${q('[data-clip-bookmark-problem]')}?.innerText`));
     await online(false);
     await click('[data-clip-bookmark=a] [data-clip-bookmark-make]');
+    // Of a show that this page has not read: one that it has read opens with no network too.
     t.ok('one that cannot be read now is not called gone', await until(`!!${q('[data-clip-bookmark=a] [data-clip-bookmark-problem=unread]')}`, 20000), await js(`${q('[data-clip-bookmark-problem]')}?.innerText`));
     await online(true);
     await shot('my-clips-problem');
     await click('[data-clip-bookmark=c] [data-clip-bookmark-make]');
     t.ok('a file with another length says that the place can be wrong', await until(`!!${q('[data-clip-bookmark-moved]')}`, 20000));
     await shot('maker-moved');
+    await click('[data-clip-cancel]');
+    await until(`!${q('[data-clip-sheet]')}`, 5000);
+
+    // Podcast Index has not read it yet, and the feed has it: the app lists such an episode.
+    await fresh(seed([mark]));
+    await toMyClips();
+    await js(`(() => { const f = window.fetch; window.fetch = (u, ...o) => (String(u?.url ?? u).includes('/api/episode-by-guid') ? Promise.resolve(new Response('{"error":"not found"}', { status: 404, headers: { 'content-type': 'application/json' } })) : f(u, ...o)); return 1; })()`);
+    t.ok('an episode that Podcast Index does not have yet is found in its feed', await make() && await until(`${TIMES}.join() === '2:20,3:20'`, 3000), await js(`${q('[data-clip-bookmark-problem]')}?.innerText`));
+
+    await send('Network.setBlockedURLs', { urls: ['*media.fixed.e2e.example*'] });
+    await fresh(seed([mark]));
+    await toMyClips();
+    await make();
+    await js(`${q('[data-clip-toggle]')}.click(), 1`);
+    t.ok('a file that does not load: the maker says so', await until(`!!(${q('[data-clip-error-line]')}?.innerText || ${q('[data-clip-waiting]')}?.innerText)`, 20000));
+    await shot('maker-no-file');
+    await send('Network.setBlockedURLs', { urls: [] });
   }
   if (runs(8)) {
     section('8. A full list, and a device that cannot keep it');

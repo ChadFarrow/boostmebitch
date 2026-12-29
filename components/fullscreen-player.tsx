@@ -639,6 +639,7 @@ function ShareTargets({ podcast, episode }: { podcast: Podcast; episode: Episode
 export function FullscreenPlayer({
   open,
   duration,
+  fileSec,
   onSeek,
   onSkip,
   videoNode,
@@ -672,6 +673,8 @@ export function FullscreenPlayer({
 }: {
   open: boolean;
   duration: number;
+  /** The length of the file that plays now, 0 until that one said it (`duration` can be the last one's). */
+  fileSec: number;
   /** Seek the active media element (audio or video) — owned by <Player>, which
       knows which element is live. Also updates the store position. */
   onSeek: (s: number) => void;
@@ -868,7 +871,7 @@ export function FullscreenPlayer({
   const [clipOpen, setClipOpen] = useState(false);
   // Public clips of what is playing (alpha only; nothing is asked while the switch is off).
   const clips = useEpisodeClips(current?.episode, current?.podcast);
-  const bookmark = useBookmarkTap(current?.episode, current?.podcast, duration, isVideo);
+  const bookmark = useBookmarkTap(current?.episode, current?.podcast, fileSec, isVideo);
 
   // The boxes the cover's size is measured against, plus the cover itself.
   // See the effect below the `everOpened` latch.
@@ -1863,8 +1866,6 @@ export function FullscreenPlayer({
         </InPortal>
       )}
       <div className="relative flex items-center justify-between px-5 pt-4 pb-2 flex-shrink-0 border-b border-bone/10">
-        {/* Under the bar, near its button and always in sight: the title scrolls away on a phone. */}
-        {bookmark && <BookmarkLine tap={bookmark} className="absolute top-full right-3 mt-2 max-w-[calc(100%-1.5rem)]" />}
         <div className="flex items-center gap-3">
           {/* ONE CLOSE, a ⌄ at the top left (UI review, 2026-12-08, finding 12).
               ← BACK here and ✕ at the right both ran `onClose`, so the bar had
@@ -1909,6 +1910,9 @@ export function FullscreenPlayer({
           {/* ONE TAP MARKS THE PLACE, so it is not in the ⋯ menu (Chad, 2026-12-29: of three places,
               "3 for bookmarks"). `mr-1.5` keeps its 44px target and that of ⋯ apart. */}
           {bookmark && <BookmarkButton tap={bookmark} className={`btn-ghost hit-44 px-2 py-1 leading-none flex-shrink-0 mr-1.5 lg:mr-0 ${BAR_CHIP_LG}`} />}
+          {/* Hangs under the BAR (the `relative` one), always in sight: the title scrolls away on a phone.
+              After its button, so UNDO is the next stop of a keyboard and a screen reader. */}
+          {bookmark && <BookmarkLine tap={bookmark} className="absolute top-full right-3 mt-2 max-w-[calc(100%-1.5rem)]" />}
           {/* THE SEVEN SECONDARY ACTIONS, one tap away instead of on the screen.
               The now-playing screen is for the show, the transport and BOOST;
               both favorites, DOWNLOAD, the two SHAREs, STREAM and SPEED are
@@ -2040,6 +2044,8 @@ export function FullscreenPlayer({
           cues={transcriptCues}
           onSeek={onSeek}
           onSkip={onSkip}
+          audioErr={audioErr}
+          waiting={waiting}
           onClose={() => setClipOpen(false)}
         />
       )}

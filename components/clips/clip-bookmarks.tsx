@@ -6,7 +6,8 @@ import { useApp } from '@/lib/store';
 import { putBackClipBookmark, removeClipBookmark, rereadClipBookmarks, useClipBookmarks } from '@/lib/clip-bookmarks';
 import type { ClipBookmark } from '@/lib/community/bookmark-rules';
 import { clipTimeLabel } from '@/lib/community/clip-rules';
-import { episodeAnsweredMissing, guidAnsweredMissing } from '@/lib/podcast-meta';
+import { guidAnsweredMissing, loadEpisodeFromFeed, resolvePodcastByGuid } from '@/lib/podcast-meta';
+import { clipTargetFor } from '@/lib/clips';
 import { resolveClipEpisode } from './use-clip-play';
 
 /** `CLIP_BOOKMARKS_ID` is where the player's LIST lands (`landOnBookmarks`, ./bookmark-tap). */
@@ -34,15 +35,32 @@ export function ClipBookmarks() {
     const mine = ++press.current;
     setState({ id: b.id, what: 'busy' });
     const now = useApp.getState().current;
-    const found = await resolveClipEpisode(b, now ? { podcast: now.podcast, episodes: [now.episode] } : undefined).catch(() => null);
-    if (mine !== press.current) return;
-    if (!found) {
-      setState({ id: b.id, what: guidAnsweredMissing(b.feedGuid) || episodeAnsweredMissing(b.feedGuid, b.itemGuid) ? 'gone' : 'unread' });
-      return;
+    let found = await resolveClipEpisode(b, now ? { podcast: now.podcast, episodes: [now.episode] } : undefined).catch(() => null);
+    let gone = guidAnsweredMissing(b.feedGuid);
+    if (!found && !gone) {
+      // Podcast Index can be hours behind a new episode, and the app lists that one from the feed.
+      const show = await resolvePodcastByGuid(b.feedGuid).catch(() => null);
+      const read = show && show.id > 0 ? await loadEpisodeFromFeed(show.id, b.itemGuid) : null;
+      if (read?.episode && clipTargetFor(read.episode, read.podcast)) found = { episode: read.episode, podcast: read.podcast };
+      gone = !!read && !read.episode;
     }
+    if (mine !== press.current) return;
+    if (!found) { setState({ id: b.id, what: gone ? 'gone' : 'unread' }); return; }
     setState(null);
     useApp.getState().openClipMaker(found.episode, found.podcast, b);
   };
+
+  // A SAVE takes the row away, and with it the button that the focus would go back to.
+  const heading = useRef<HTMLHeadingElement | null>(null);
+  const making = useApp((s) => s.clipMaker?.mark.id);
+  const made = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const was = made.current;
+    made.current = making;
+    if (making || !was || marks.some((b) => b.id === was)) return;
+    const t = setTimeout(() => { if (!document.activeElement || document.activeElement === document.body) heading.current?.focus({ preventScroll: true }); }, 100);
+    return () => clearTimeout(t);
+  }, [making]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = [
     ...marks.map((b) => ({ b, gone: false })),
@@ -51,7 +69,7 @@ export function ClipBookmarks() {
 
   return (
     <div id={CLIP_BOOKMARKS_ID} className="mb-6 scroll-mt-[calc(var(--app-header-h)+1rem)]" data-clip-bookmarks>
-      <h3 tabIndex={-1} className="font-display text-lg mb-1 outline-none">Bookmarks</h3>
+      <h3 ref={heading} tabIndex={-1} className="font-display text-lg mb-1 outline-none">Bookmarks</h3>
       <p role="status" className="sr-only">{said}</p>
       {rows.length === 0 ? (
         <p className="text-sm text-muted" data-clip-bookmarks-empty>
@@ -119,7 +137,7 @@ export function ClipBookmarks() {
                 {state?.id === b.id && state.what !== 'busy' && (
                   <p className="text-sm mt-2 pl-[3.75rem]" role="alert" data-clip-bookmark-problem={state.what}>
                     {state.what === 'gone'
-                      ? 'This episode is not in its feed any more, so no clip can be made of it.'
+                      ? 'This episode was not found, so no clip can be made of it now. It may be gone from its feed. The bookmark stays here.'
                       : 'This episode could not be read right now. Check the connection and try again. The bookmark stays here.'}
                   </p>
                 )}

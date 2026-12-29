@@ -407,11 +407,6 @@ export function BugIcon({ className = 'w-4 h-4' }: { className?: string }) {
   );
 }
 
-/**
- * Open scissors: ✂ CLIP and "My clips". It replaced the ✂ text glyph, which most
- * fonts draw thin and small, so it was hard to see on the tile (Chad, alpha,
- * 2026-12-12: "The scissors are kind of hard to see").
- */
 /** A place in an episode, marked to clip later. `filled` for a moment after the tap. */
 export function BookmarkIcon({ className = 'w-4 h-4', filled = false }: { className?: string; filled?: boolean }) {
   return (
@@ -430,6 +425,11 @@ export function BookmarkIcon({ className = 'w-4 h-4', filled = false }: { classN
   );
 }
 
+/**
+ * Open scissors: ✂ CLIP and "My clips". It replaced the ✂ text glyph, which most
+ * fonts draw thin and small, so it was hard to see on the tile (Chad, alpha,
+ * 2026-12-12: "The scissors are kind of hard to see").
+ */
 export function ScissorsIcon({ className = 'w-4 h-4' }: { className?: string }) {
   return (
     <svg

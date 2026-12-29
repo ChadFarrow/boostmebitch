@@ -66,6 +66,8 @@ export function ClipSheet({
   onSkip,
   onClose,
   bookmark,
+  audioErr,
+  waiting,
 }: {
   episode: Episode;
   podcast: Podcast;
@@ -78,6 +80,9 @@ export function ClipSheet({
   onClose: () => void;
   /** Opened from this bookmark: the first times are its times, and a SAVE takes it off the list. */
   bookmark?: ClipBookmark;
+  /** The player's own words for a file that does not load: its lines are under this sheet. */
+  audioErr?: string | null;
+  waiting?: boolean;
 }) {
   const positionSec = useApp((s) => s.positionSec);
   const isPlaying = useApp((s) => s.isPlaying);
@@ -434,9 +439,14 @@ export function ClipSheet({
                 />
               </label>
               </div>
-              {!linesView && bookmark && bookmarkMoved(bookmark.durationSec, knownDuration) && (
+              {!linesView && bookmark && !!bookmark.video === picture && bookmarkMoved(bookmark.durationSec, knownDuration) && (
                 <p className="text-xs text-bone" role="status" data-clip-bookmark-moved>
                   This episode’s file changed after your bookmark at {clipTimeLabel(bookmark.t)}, so the place can be wrong. Listen before you save.
+                </p>
+              )}
+              {!linesView && bookmark?.video && !picture && !hadPicture && (
+                <p className="text-xs text-muted" role="status" data-clip-no-picture>
+                  You bookmarked the video, but it cannot play now, so the clip will play as sound.
                 </p>
               )}
               {!linesView && (picture ? !videoFile : hadPicture) && (
@@ -542,6 +552,8 @@ export function ClipSheet({
               <p role="status" className={here ? 'sr-only' : 'text-sm line-clamp-3 mb-3'} data-clip-left-line>
                 {!here && <>The player went on. This clip stays on <bdi className="font-bold break-words">{episode.title}</bdi>.</>}
               </p>
+              <p role="alert" className="text-xs text-nostr break-words" data-clip-error-line>{here && audioErr ? `⚠ ${audioErr}` : ''}</p>
+              <p role="status" className="text-xs text-muted" data-clip-waiting>{here && waiting && !audioErr ? '⋯ waiting for signal' : ''}</p>
               {here ? (<>
               {knownDuration && (
                 <input

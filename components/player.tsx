@@ -294,6 +294,9 @@ const SOUND_NOTES = {
 };
 const NOTE_MS = 12_000;
 
+/** One file: the item, which of its videos, and Audio or Video. */
+const fileKeyOf = (ep: Episode, files: number, video: boolean) => `${epKey(ep)} ${files} ${video ? 'v' : 'a'}`;
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -327,13 +330,13 @@ export function Player() {
   // The mini-bar title: focus comes back here when the fullscreen player
   // closes (`usePlayerDialog`), the control that opened it.
   const miniTitleRef = useRef<HTMLButtonElement | null>(null);
-  // With the item it is the length OF: until the next item's file has said its own, the last one
-  // stands here, and the clip maker must not take it for the bookmark's episode.
+  // With the file it is the length OF: until the next one has said its own, the last one stands
+  // here. `fileSec` below is for what must not take it for its own: a bookmark, the clip maker.
   const [timed, setTimed] = useState({ sec: 0, key: '' });
   const duration = timed.sec;
   const setDuration = useCallback((sec: number) => {
     const s = useApp.getState();
-    setTimed({ sec, key: s.current ? `${epKey(s.current.episode)} ${s.clipFiles}` : '' });
+    setTimed({ sec, key: s.current ? fileKeyOf(s.current.episode, s.clipFiles, isVideoRef.current) : '' });
   }, []);
   // What the BOOST modal was opened for, taken at the press — null while it is
   // closed. NOT `current` alone, which moves on by itself: a list that plays as
@@ -669,6 +672,8 @@ export function Player() {
   const showsStill = stillForSound || (hasStill && isVideo && picture === 'wait' && pausedReturn === itemKey);
   const coverOverVideo = !showsStill && (!!warmUrl || (isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on'));
   const showsVideo = showsStill || !!warmUrl || (isVideo && !(coverOverVideo && picture === 'none'));
+  // 0 while the picture still loads behind the sound too: the length is the sound's then.
+  const fileSec = current && isVideo === showsVideo && timed.key === fileKeyOf(current.episode, clipFiles, isVideo) ? duration : 0;
   // Who has the one <video>: the clip maker, the full player's stage, a clip's page, the bar.
   const pictureBoxes = useApp((s) => s.pictureBoxes);
   const pictureBox = showsVideo ? pictureBoxes.sheet ?? (playerExpanded ? null : pictureBoxes.page) : null;
@@ -3487,6 +3492,7 @@ export function Player() {
       <FullscreenPlayer
         open={playerExpanded}
         duration={duration}
+        fileSec={fileSec}
         onSeek={seekMedia}
         onSkip={skipBy}
         videoNode={pictureBox ? null : videoNode}
@@ -3530,8 +3536,10 @@ export function Player() {
           bookmark={clipMaker.mark}
           episode={episode}
           podcast={podcast}
-          duration={timed.key === `${epKey(episode)} ${clipFiles}` ? duration : 0}
+          duration={fileSec}
           picture={showsVideo}
+          audioErr={audioErr}
+          waiting={signal.shown}
           cues={transcriptCues}
           onSeek={seekMedia}
           onSkip={skipBy}

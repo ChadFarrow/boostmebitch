@@ -50,7 +50,8 @@ export function bookmarkNow(episode: Episode, podcast: Podcast, at: { t: number;
       ...target,
       id: randomId(), at: Date.now(), t: Math.max(0, Math.floor(at.t)),
       episodeTitle: episode.title, showTitle: podcast.title ?? '',
-      ...(at.duration > 0 && Number.isFinite(at.duration) ? { durationSec: at.duration } : {}),
+      // A stream's length is not that of the sound file, which is what this bookmark is of.
+      ...(at.duration > 0 && Number.isFinite(at.duration) && !(at.picture && !video) ? { durationSec: at.duration } : {}),
       ...(episode.image ? { image: episode.image } : {}),
       ...(showImage ? { showImage } : {}),
       ...(file && video ? { video: { file, url: video.source, ...(video.type ? { type: video.type } : {}) } } : {}),

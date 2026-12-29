@@ -28,7 +28,7 @@ export interface BookmarkTap {
  * ONE TAP marks the place that plays, to clip it later (docs/ui.md, "Bookmarks for a clip"; Chad,
  * 2026-12-29). The sound goes on, nothing opens and nothing is asked. Null where no clip can be
  * made (`clipTargetFor`). `<BookmarkButton>` can stand anywhere in the player, and
- * `<BookmarkLine>` is what it says.
+ * `<BookmarkLine>` is what it says. `duration`: of the file that plays now, 0 until it is known.
  */
 export function useBookmarkTap(episode: Episode | undefined, podcast: Podcast | undefined, duration: number, picture: boolean): BookmarkTap | null {
   const [said, setSaid] = useState<{ note: BookmarkTap['note']; n: number }>({ note: null, n: 0 });

@@ -1480,12 +1480,14 @@ export const useApp = create<AppState>((set, get) => ({
     const st = get();
     const { current, positionSec, videoMode, shuffle, keptQueue, previewKey, clip } = st;
     const same = !!current && queuePlace([current], asked, podcast) === 0;
-    const from = same ? current.episode : asked;
+    // One that names no show makes no clip: the item that was looked up takes its place.
+    const keep = same && !!(current.podcast.podcastGuid || current.episode.podcastGuid);
+    const from = keep ? current.episode : asked;
     const episode = mark.video ? withClipVideo(from, mark.video) : from;
     const t = bookmarkRange(mark.t).start;
     set({
       clipMaker: { mark, key: epKey(episode), before: { current, positionSec, videoMode, shuffle, keptQueue, previewKey, clip } },
-      current: same && episode === from ? current : { episode, podcast: same ? current.podcast : podcast },
+      current: keep && episode === from ? current : { episode, podcast: keep ? current.podcast : podcast },
       ...(same && episode !== from ? { clipFiles: st.clipFiles + 1 } : {}),
       videoMode: !!mark.video && startsWithPicture(episode, podcast, true),
       positionSec: t,
