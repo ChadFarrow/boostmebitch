@@ -144,7 +144,7 @@ export function SaveVideo({ clip, url }: { clip: StoredClip; url: string }) {
     <section id="clip-save-video" className="card p-4 flex flex-col gap-4" aria-label="Save video" data-save-video>
       <p className="text-sm text-muted">
         Your device makes the video by itself. Nothing is uploaded unless you post it. Keep this page open while it works.
-        {whole > MAKE_MAX_SEC && ` A video can be 2 minutes long, so it has the first 2 minutes of this ${clipTimeLabel(whole)} clip.`}
+        {whole > MAKE_MAX_SEC && ` A video can be ${MAKE_MAX_SEC / 60} minutes long, so it has the first ${MAKE_MAX_SEC / 60} minutes of this ${clipTimeLabel(whole)} clip.`}
       </p>
 
       {looks.length > 1 && (

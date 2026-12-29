@@ -11,7 +11,8 @@
 //   - the whole clip is inside, and little more than it is read;
 //   - a clip at second 0, at the end, and after the end (`'past-end'`, never an empty video);
 //   - `null`, so the caller reads the file whole: more than one bitrate (`Xing`, `VBRI`, or found on
-//     the way), a file of joined parts, no MP3 at all, a host with no ranges.
+//     the way), a file of joined parts, no MP3 at all, a host with no ranges;
+//   - a hostile or broken file: at most three reads, none longer than the clip can need, and an end.
 import { readMp3Window } from '../lib/clip-video/mp3.ts';
 
 let fails = 0;
@@ -36,7 +37,7 @@ function frames(v, hz, kbps, n, { mono = false, from = 0 } = {}) {
     owed -= pad;
     const f = Buffer.alloc(Math.floor(exact) + pad);
     f[0] = 0xff; f[1] = v.b1; f[2] = (v.rates.indexOf(rate) << 4) | (v.hz.indexOf(hz) << 2) | (pad << 1); f[3] = mono ? 0xc0 : 0;
-    f.writeUInt32BE(i, 40);
+    if (f.length >= 44) f.writeUInt32BE(i, 40);
     out.push(f);
   }
   return Buffer.concat(out);
@@ -96,6 +97,44 @@ for (const [name, file] of [
 ]) equal(`read whole: ${name}`, (await run(file, 200, 230)).r, null);
 equal('read whole: a host with no ranges', (await run(plain, 200, 230, false)).r, null);
 equal('an empty file', (await run(Buffer.alloc(0), 0, 10)).r, null);
+
+// The file is a stranger's. Whatever its bytes say, the reader asks at most three times, for no more
+// than 32 KB or the clip at the highest bitrate, and it comes back soon.
+let seed = 7;
+const noise = (n) => Buffer.from(Uint8Array.from({ length: n }, () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed >> 16; }));
+const hugeTag = id3(100); hugeTag.fill(0x7f, 6, 10); // says 256 MB
+const loud = frames(V1, 32000, 320, 5000);
+const every = (word) => Buffer.from(word.repeat(Math.ceil(6_000_000 / word.length)), 'latin1');
+const cut = Buffer.concat([frames(V1, 44100, 128, 9000), noise(3)]);
+for (const [name, file] of [
+  ['noise', noise(6_000_000)],
+  ['a good start, then noise', Buffer.concat([frames(V1, 44100, 128, 20), noise(6_000_000)])],
+  ['only 0xff', Buffer.alloc(6_000_000, 0xff)],
+  ['frame headers and nothing between them', every('\xff\xfb\x90\x00')],
+  ['the smallest frames there are', frames(V2, 24000, 8, 200_000)],
+  ['the largest frames', loud],
+  ['a tag that says 256 MB', Buffer.concat([hugeTag, frames(V1, 44100, 128, 9000)])],
+  ['a tag cut off in its header', Buffer.from('ID3')],
+  ['a tag and nothing after it', id3(40_000)],
+  ['a tag in a tag', Buffer.concat(Array.from({ length: 2000 }, () => id3(10)))],
+  ['cut inside a frame header', cut],
+]) {
+  const asked = [];
+  const from = performance.now();
+  const got = await readMp3Window(async (a, b) => {
+    asked.push(b - a + 1);
+    return a >= file.length ? 'end' : new Uint8Array(file.subarray(a, b + 1));
+  }, 100, 220).then((r) => (r?.bytes ? 'window' : r), (e) => `threw ${e}`);
+  const ms = performance.now() - from;
+  equal(`hostile: ${name}: an answer`, [null, 'past-end', 'window'].includes(got), true);
+  equal(`hostile: ${name}: few and small reads`, [asked.length <= 3, asked.every((n) => Number.isSafeInteger(n) && n > 0 && n <= Math.max(32 * 1024, 123 * 40_000))], [true, true]);
+  equal(`hostile: ${name}: no long loop`, ms < 2000, true);
+}
+// A host that answers a range with other bytes than the ones asked for.
+for (const [name, answer] of [['nothing', () => new Uint8Array(0)], ['one byte', () => new Uint8Array([0xff])], ['the start each time', () => new Uint8Array(plain.subarray(0, 32 * 1024))]]) {
+  const r = await readMp3Window(async () => answer(), 100, 130).then((x) => (x?.bytes ? 'window' : x), (e) => `threw ${e}`);
+  equal(`hostile: a host that always sends ${name}`, [null, 'past-end', 'window'].includes(r), true);
+}
 
 console.log(`${count - fails}/${count} passed`);
 process.exit(fails ? 1 : 0);

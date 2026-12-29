@@ -453,14 +453,17 @@ const bytes = async () => Buffer.from(await js(`(async () => { const b = new Uin
 t.ok('the clip page of a video clip', await visit(false));
 t.equal('...every look to choose from', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => i.value)`), ['original', 'vertical', 'square', 'sound']);
 await shot('looks');
-for (const [look, w, h] of [['vertical', 1080, 1920], ['square', 1080, 1080]]) {
+for (const [look, w, h] of [['vertical', 720, 1280], ['square', 720, 720]]) {
   t.equal(`...${look}`, [await make(look), await size()], [true, [w, h, 10]]);
+  // The test picture is the hard case of a real one. 1.2 Mbit/s and the sound are 1.6 MB in 10 s.
+  const mb = (await bytes()).length / 1e6;
+  t.ok(`...and it is small: 2 minutes of it are under 22 MB`, mb > 0.1 && mb * 12 < 22, `${mb.toFixed(2)} MB in 10 s`);
   await shot(`look-${look}`);
 }
 t.ok('a sound clip', await visit(false, CLIPS.sound));
 t.equal('...one look, so nothing to choose', await js(`document.querySelectorAll('input[name=look]').length`), 0);
 given = 0;
-t.equal('...makes a video of 10 seconds', [await make(), await size()], [true, [1080, 1920, 10]]);
+t.equal('...makes a video of 10 seconds', [await make(), await size()], [true, [720, 1280, 10]]);
 await wait(300);
 t.ok('...and reads less than 1 of its 19 MB', given > 160_000 && given < 1_000_000, String(given));
 await shot('sound');

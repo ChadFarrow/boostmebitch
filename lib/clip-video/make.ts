@@ -17,18 +17,27 @@ import { readCappedBytes } from '@/lib/capped-body';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { httpUrl } from '@/lib/util';
 import { readMp3Window, type ReadRange } from './mp3';
-import { LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, drawLook, type LookId, type LookWords, type Picture } from './looks';
+import { FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, drawLook, type LookId, type LookWords, type Picture } from './looks';
 
 /** Files that hold their own sound and picture. Never the library's `ALL_FORMATS`: the address comes
  *  from a feed, and a stream list (HLS) can name other addresses for the visitor's browser to read. */
 const FORMATS = [MP4, QTFF, MATROSKA, WEBM, MP3, ADTS, WAVE, OGG, FLAC];
 const FPS = 30;
-/** The long side of the `original` look. A 4K podcast would make a file too big to send. */
-const ORIGINAL_MAX = 1920;
 /** A picture larger than 8K is no podcast: it would only fill the memory. */
 const PICTURE_MAX = 8192 * 4320;
-/** `medium`, not `high`: a two-minute vertical clip was about 94 MB, and it goes up from a phone. */
-const PICTURE = new Quality('medium');
+/** Values of sound in a second, all channels: 5.1 at 48 kHz. Two minutes of it are 138 MB unpacked,
+ *  however small the file is. */
+const SOUND_MAX = 6 * 48_000;
+/**
+ * Fixed bit rates, so that the size of a file follows from its length and a person's data and the
+ * upload servers are spared (Chad, 2026-12-29: "make sure these are compressed"). Bits for each
+ * pixel in a second: 1.2 Mbit/s at 720 x 1280, half that at 720 x 720. A cover with a waveform
+ * hardly moves. Two minutes are 19 MB at most, measured (docs/ui.md).
+ */
+const PICTURE_BITS = 1.3;
+const COVER_BITS = 0.4;
+const SOUND_BITRATE = 96_000;
+const pictureQuality = (w: number, h: number, bits: number) => new Quality({ bitrate: Math.round(w * h * bits) });
 
 /** Once ours is registered the library answers yes for it, so `canEncodeAudio` can be asked only once. */
 let wasmRegistered = false;
@@ -172,6 +181,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
 
     const sound = await input.getPrimaryAudioTrack();
     if (!sound) throw new MakeError('no-sound');
+    if ((await sound.getSampleRate()) * (await sound.getNumberOfChannels()) > SOUND_MAX) throw new MakeError('format', 'too much sound');
     // The library makes an empty file of seconds that are not there, with no error. It gives the
     // last packet for a time after the end. Not `computeDuration`: that reads an MP3 to its end.
     const at = await new EncodedPacketSink(sound).getPacket(startSec, { metadataOnly: true });
@@ -183,7 +193,8 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
 
     if (look.soundOnly) {
       if (!o.cover) throw new Error('This look needs a cover.');
-      ({ w: width, h: height } = look.size!);
+      width = look.size!.w * FILE_SCALE;
+      height = look.size!.h * FILE_SCALE;
       if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
       const buffers: AudioBuffer[] = [];
       for await (const b of new AudioBufferSink(sound).buffers(startSec, endSec)) {
@@ -193,8 +204,9 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       const peaks = peaksOf(buffers);
       const canvas = newCanvas(width, height);
       const ctx = canvas.getContext('2d', { alpha: false })!;
-      const frames = new CanvasSource(canvas, { codec: 'avc', quality: PICTURE, keyFrameInterval: 2 });
-      const audio = new AudioBufferSource({ codec: 'aac', bitrate: 160_000 });
+      ctx.scale(FILE_SCALE, FILE_SCALE);
+      const frames = new CanvasSource(canvas, { codec: 'avc', quality: pictureQuality(width, height, COVER_BITS), keyFrameInterval: 5 });
+      const audio = new AudioBufferSource({ codec: 'aac', bitrate: SOUND_BITRATE });
       output.addVideoTrack(frames, { frameRate: FPS });
       output.addAudioTrack(audio);
       await output.start();
@@ -222,14 +234,17 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       const srcW = await video.getDisplayWidth();
       const srcH = await video.getDisplayHeight();
       if (!srcW || !srcH || srcW * srcH > PICTURE_MAX) throw new MakeError('format', `${srcW}x${srcH}`);
-      const less = Math.min(1, ORIGINAL_MAX / Math.max(srcW, srcH));
+      const less = Math.min(1, FILE_MAX / Math.max(srcW, srcH));
       // H.264 takes even sizes only.
       const even = (n: number) => Math.max(2, Math.floor((n * less) / 2) * 2);
-      width = look.size?.w ?? even(srcW);
-      height = look.size?.h ?? even(srcH);
+      width = look.size ? look.size.w * FILE_SCALE : even(srcW);
+      height = look.size ? look.size.h * FILE_SCALE : even(srcH);
       if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
       const canvas = newCanvas(width, height);
       const ctx = canvas.getContext('2d', { alpha: false })!;
+      ctx.scale(FILE_SCALE, FILE_SCALE);
+      // At 60 pictures a second each one would get half of the bits.
+      const fast = (await video.computePacketStats(60)).averagePacketRate > FPS * 1.1;
       const picture = newCanvas(srcW, srcH);
       const pictureCtx = picture.getContext('2d', { alpha: false })!;
       conversion = await Conversion.init({
@@ -242,8 +257,9 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
         tags: { title: o.words.title },
         video: {
           codec: 'avc',
-          quality: PICTURE,
-          keyFrameInterval: 2,
+          quality: pictureQuality(width, height, PICTURE_BITS),
+          keyFrameInterval: 5,
+          ...(fast ? { frameRate: FPS } : {}),
           // Always encoded again: a copy can start only at a key frame, and those are 8 s
           // apart in the file this was measured on (Homegrown Hits 164).
           forceTranscode: true,
@@ -260,7 +276,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
             : { width, height, fit: 'fill' as const }),
         },
         // Instagram takes AAC only; the MP3 inside some podcast videos is not enough.
-        audio: { codec: 'aac', bitrate: 160_000 },
+        audio: { codec: 'aac', bitrate: SOUND_BITRATE },
       });
       if (!conversion.isValid || conversion.discardedTracks.length) {
         throw new Error(`Cannot convert: ${conversion.discardedTracks.map((d) => d.reason).join(', ') || 'unknown'}`);
