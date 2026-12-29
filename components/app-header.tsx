@@ -145,8 +145,8 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
         {/* `ml-auto` rather than a `flex-1` spacer: the spacer sat between two
             gaps and cost a whole gap of width on mobile for nothing. Identical
             on desktop — an auto margin and a flex-1 spacer lay out the same
-            wherever there is slack. */}
-        <div className="ml-auto flex items-center gap-[calc(0.25*var(--header-rem))] sm:gap-4 shrink-0">
+            wherever there is slack. `relative`: <SignedOutNotice> hangs from it. */}
+        <div className="ml-auto relative flex items-center gap-[calc(0.25*var(--header-rem))] sm:gap-4 shrink-0">
           {/* The theme control is NOT here. It was, as the one bare 32px
               icon in a row of 38px bordered chips, and it read as a control
               dropped in rather than placed — a rarely-touched preference

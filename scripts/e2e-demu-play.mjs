@@ -212,10 +212,12 @@ const cover = (title) => js(`(() => {
 })()`);
 // What the overlay looks like, unhovered unless a test forces :hover. `bolt`,
 // `nostr` and `bone` are the palette colours, read from a probe so a palette change
-// does not break the test.
+// does not break the test. The overlay fades in (150 ms), so a fade that runs is
+// brought to its end first: what is read is where the overlay comes to rest.
 const look = (title) => js(`JSON.stringify((() => {
   const b = ${coverOf(title)};
   if (!b) return null;
+  for (const a of b.getAnimations({ subtree: true })) if (a instanceof CSSTransition) a.finish();
   const g = getComputedStyle(b.querySelector('[data-cover-play-glyph]'));
   const probe = document.createElement('span');
   document.body.append(probe);

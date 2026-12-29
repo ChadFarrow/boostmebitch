@@ -1601,6 +1601,19 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
   // streaming "Anonymous".
   check('a receipt asks both choices: all three terms stay',
     /function streamingMayPublish\(\): boolean \{\s*return storage\.shareNostr\.get\(\) && storage\.shareNostrAs\.get\(\) !== 'site' && !streamingIsAnonymous\(\);\s*\}/.test(engine), true);
+  // A summary waits up to 30 s and its ids go out one by one, so the choice is asked again
+  // before each, and once more right before the signature: "Don't post" pressed meanwhile stops
+  // the rest.
+  const summaries = readFileSync(new URL('../lib/nostr/value-playback.ts', import.meta.url), 'utf8');
+  check('a queued summary asks the choice again before each id goes out', [
+    /queueSummaryUpdate\(\{[^;]*mayPublish: streamingMayPublish,\s*\}\);/.test(engine),
+    /for \(const \[id, meta\] of batch\.ids\) \{\s*if \(!batch\.mayPublish\(\)\) break;/.test(summaries),
+    /if \(signal\?\.aborted \|\| !args\.mayPublish\(\)\) return;(\s*\/\/.*)*\s*const note = await signAndPublish\(/.test(summaries),
+  ].join(), 'true,true,true');
+  // The record says `nostr: false` with "Don't post" and leaves the field out else: no choice
+  // about posting is on the screen for a streamed payment. Behaviour: `e2e:nostrchoice`.
+  check('a streamed payment says "Don\'t post", and never that posting is wanted',
+    /\n    nostr: storage\.shareNostr\.get\(\) \? undefined : false,\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''), true);
   // A start that a LINK made is no press: a press lets out the waiting sats of every item.
   check('a start by a link or by a refresh is not a press',
     /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);

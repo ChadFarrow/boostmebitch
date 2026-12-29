@@ -22,6 +22,8 @@
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, MINI_BAR, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
+import { SMALL_COVER, TWELVE, fixedMedia } from './fixed-feeds.mjs';
+import { COMMUNITY_PLAYLIST_URLS } from '../lib/curated-playlists.ts';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
 
@@ -45,9 +47,10 @@ const published = []; // every event that reached the LOCAL relay
 const relay = createRelay({ port: 0, log: null, onEvent: (e) => published.push(e) });
 const PORT = await relay.ready;
 
+const media = await fixedMedia();
 const { page } = await launchChrome({
   name: `communityui-${process.env.CLAUDE_CODE_SESSION_ID || 'local'}`,
-  args: ['--disable-gpu'],
+  args: ['--disable-gpu', ...media.args],
   autoplay: true, // the song preview plays real audio with no user gesture inside the headless tab
 });
 const { send } = page;
@@ -81,8 +84,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
 ` });
 
 const t = checker();
-const SONG_SOURCE = 'https://v4vmusic.com/playlist/334bb12d-1f72-4c0e-88e1-266bd1e2dff9.xml';
-const ART_TOO_SMALL = 'https://headstarts.uk/msp/hear-my-roar/hearmyroar%20logo.jpg';
+const SONG_SOURCE = TWELVE.url;
+const ART_TOO_SMALL = SMALL_COVER;
 const KEY = `bmb:playlist_draft:${npub}`;
 const editKey = (id) => `${KEY}:${id}`;
 await send('Page.navigate', { url: APP });
@@ -136,10 +139,10 @@ const pressPublish = async () => (await click(byText('PUBLISH'))) && waitFor(`do
 const closeCheck = async () => (await click(checkButton('OK'))) && waitFor(`!document.querySelector('[data-publish-check]')`, 3000);
 const countWrites = () => js(`(() => { window.__cpWrites = 0; const f0 = window.fetch; window.fetch = (u, i) => { if (String(u).includes('/api/community-playlists') && i?.method && i.method !== 'GET') window.__cpWrites++; return f0(u, i); }; return 1; })()`);
 
-// ---- twelve real songs from the app's own resolver ---------------------------
+// ---- twelve invented songs, read by the app's own resolver --------------------
 const src = await fetch(`${APP}/api/playlist?url=${encodeURIComponent(SONG_SOURCE)}&limit=40`).then((r) => r.json()).catch(() => ({}));
 const real = (src.episodes ?? []).filter((e) => !e.unresolved && e.guid && e.podcastGuid).slice(0, 12);
-t.ok('twelve real songs to seed with', real.length === 12, `got ${real.length}`);
+t.ok('twelve songs to seed with', real.length === 12, `got ${real.length}`);
 const songs = real.map((e) => ({ feedGuid: e.podcastGuid, itemGuid: e.guid }));
 const labels = Object.fromEntries(real.map((e) => [e.guid, { title: e.title, ...(e.feedTitle ? { artist: e.feedTitle } : {}), ...((e.image || e.feedImage) ? { image: e.image || e.feedImage } : {}) }]));
 const withArt = real.filter((e) => e.image || e.feedImage).length;
@@ -263,9 +266,9 @@ if (NODB) {
   const slowAt = Date.now();
   await go(`/?playlist=${NO_SUCH}`);
   await waitFor(`!!document.querySelector('input[type=search], main input[placeholder*="earch" i]')`, 30000);
-  await js(`(() => { const i = document.querySelector('input[type=search], main input[placeholder*="earch" i]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, 'bowl after bowl'); i.dispatchEvent(new Event('input', { bubbles: true })); i.form?.requestSubmit?.(); return 1; })()`);
-  await waitFor(`[...document.querySelectorAll('main button')].some((x) => /Bowl After Bowl/.test(x.innerText))`, 30000);
-  const openedEarly = await js(`(() => { const a = [...document.querySelectorAll('main button')].find((x) => /^B?\\s*Bowl After Bowl/.test(x.innerText.trim())); if (!a) return false; a.click(); return true; })()`);
+  await js(`(() => { const i = document.querySelector('input[type=search], main input[placeholder*="earch" i]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, 'invented talk a'); i.dispatchEvent(new Event('input', { bubbles: true })); i.form?.requestSubmit?.(); return 1; })()`);
+  await waitFor(`[...document.querySelectorAll('main button')].some((x) => /Invented Talk A/.test(x.innerText))`, 30000);
+  const openedEarly = await js(`(() => { const a = [...document.querySelectorAll('main button')].find((x) => /^I?\\s*Invented Talk A/.test(x.innerText.trim())); if (!a) return false; a.click(); return true; })()`);
   t.ok('late store answer: a show opened before it landed', openedEarly && Date.now() - slowAt < 12000, `${Date.now() - slowAt} ms`);
   await wait(Math.max(0, 14000 - (Date.now() - slowAt)));
   await js(`[...document.querySelectorAll('button')].find((x) => /BACK/.test(x.innerText))?.click()`);
@@ -822,6 +825,18 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
       if (mode === 'down' && (u === '/api/community-playlists' || u.startsWith('/api/community-playlists?owner='))) {
         return Promise.resolve(new Response('{}', { status: 503 }));
       }
+      // ...and every curated playlist loads then, a made-up row for each one that does not: "N more couldn't be
+      // loaded" can only be the store's half folded in. An owner takes a feed away now and then (one is a 404
+      // since December 2026), and the page says so, rightly.
+      if (mode === 'down' && u === '/api/curated-playlists') {
+        return f(...a).then((r) => r.json()).then((d) => {
+          const feeds = d.feeds || [], have = new Set(feeds.map((p) => p.url));
+          for (const url of ${JSON.stringify(COMMUNITY_PLAYLIST_URLS)}) {
+            if (!have.has(url)) feeds.push({ id: 'e2e-' + feeds.length, title: 'E2E curated ' + feeds.length, url, medium: 'musicl', isPreview: true });
+          }
+          return new Response(JSON.stringify({ ...d, feeds, listed: feeds.length }), { status: 200, headers: { 'content-type': 'application/json' } });
+        });
+      }
       if (mode && u === '/api/community-playlists') {
         if (mode === 'dupe') return Promise.resolve(new Response(JSON.stringify({ playlists: [{ id: '11111111-1111-4111-8111-111111111111', title: 'DUPE STORED', description: '', feedUrl: 'https://v4vmusic.com/playlist/508a029b-020f-4334-9704-e0a9a5f800fb.xml', podcastGuid: 'dupe-guid', ownerPubkey: 'a'.repeat(64), ownerNpub: 'npub1dupe', coverUrl: '', songCount: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }] }), { status: 200 }));
       }
@@ -991,11 +1006,11 @@ await wait(700);
 t.ok('an nsec is refused in words', await js(`!!document.querySelector('[data-testid=search-secret]')`));
 t.equal('and no search request left', await js(`window.__searchCalls`), 0);
 await js(`window.__fetch429 = true; if (!window.__origFetch) { window.__origFetch = window.fetch; window.fetch = (...a) => (window.__fetch429 && String(a[0]).includes('/api/search') ? Promise.resolve(new Response('{}', { status: 429 })) : window.__origFetch(...a)); } 1`);
-await setValue('[role=dialog] [data-add-songs-search]', 'bitcoin');
+await setValue('[role=dialog] [data-add-songs-search]', 'harbour exercises');
 t.ok('a 429 says the search failed, not that nothing matched', await waitFor(`document.querySelector('[role=dialog]').innerText.includes('Search failed. Try again.') && !document.querySelector('[role=dialog]').innerText.includes('No albums found')`, 10000));
 await js(`window.__fetch429 = false; 1`);
 await setValue('[role=dialog] [data-add-songs-search]', '');
-await setValue('[role=dialog] [data-add-songs-search]', 'bitcoin');
+await setValue('[role=dialog] [data-add-songs-search]', 'harbour exercises');
 t.ok('SEARCH lists albums', await waitFor(`document.querySelectorAll('[data-album-row]').length > 0`, 30000));
 t.equal('the secret message is gone', await js(`!!document.querySelector('[data-testid=search-secret]')`), false);
 t.ok('the sheet: no horizontal overflow', await overflowFree() && await js(`(() => { const c = document.querySelector('[role=dialog]'); return c.scrollWidth <= c.clientWidth; })()`));

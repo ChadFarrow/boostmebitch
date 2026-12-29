@@ -22,15 +22,18 @@
 //      then fell back to `/api/playlist`. `/api/by-guid` now repairs the record
 //      from the feed's own RSS, so the medium is right at the first answer.
 //
-//   2. **The `<link rel="preload">` in `app/page.tsx` must match the URL
+//   2. **The `<link rel="preload">` of `lib/show-page-meta.ts` must match the URL
 //      `lib/podcast-meta.ts` builds, byte for byte.** A hint that misses is not
 //      an error anywhere: the browser simply fetches the same document twice and
 //      the page keeps working, one round trip slower than it reads. So the
 //      assertion is a COUNT — one interception, not two — because that is the
 //      only observable difference between a hint that works and a hint that
 //      does nothing at all. `crossOrigin` is part of the spelling: without it
-//      React does not emit the tag, and with the wrong value the credentials
-//      mode disagrees with `fetch`'s default and the match is refused.
+//      the tag is a `no-cors` request that `fetch` cannot use, and with
+//      `use-credentials` the credentials mode disagrees with `fetch`'s default.
+//      Both times the match is refused.
+//      The link lands on `/` and goes on to `/podcasts/view`, and both pages give
+//      the hint: one of them written twice is the second request as well.
 //
 // Every `/api/*` request is intercepted at the browser and answered from a
 // canned body, so this needs no Podcast Index key, no database and no network.
@@ -40,7 +43,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { checker, exit, launchChrome, requireApp } from './cdp.mjs';
 
-const APP = 'http://localhost:3000';
+const APP = process.env.APP_URL ?? 'http://localhost:3000';
 const GUID = 'bdf5a0f9-d803-5d6d-81b6-d99bfba58e4e';
 const FEED_URL = 'https://example.com/greatest-hits.xml';
 const BLANK = process.argv.includes('--blank');
@@ -194,7 +197,8 @@ page.on(async (m) => {
 });
 
 await send('Page.enable');
-await send('Page.navigate', { url: `${APP}/?podcast=${GUID}` });
+const LINK = `${APP}/?podcast=${GUID}`;
+await send('Page.navigate', { url: LINK });
 // Long enough for hydration, the deep-link effect and the list's own fetch on a
 // loaded machine. The assertions are counts, so a slow run reads as a failure
 // rather than as a flake only if a request never happens at all.
@@ -235,8 +239,13 @@ const hint = await js('document.querySelector(\'link[rel="preload"][as="fetch"]\
 // The last is the client's own, which is the spelling that has to be matched.
 const byGuidReqs = seen.filter((s) => s.path === '/api/by-guid');
 const clientAsked = byGuidReqs.length ? byGuidReqs[byGuidReqs.length - 1] : null;
-if (hint) ok(`app/page.tsx emitted the preload hint (${hint})`);
+if (hint) ok(`the page emitted the preload hint (${hint})`);
 else fail('no <link rel="preload" as="fetch"> in the document — the deep link waits for hydration again');
+// The browser made that document out of what the SERVER sent. A hint that a script adds later saves nothing.
+const sent = await fetch(LINK);
+const html = await sent.text();
+if (hint && (html.includes(`href="${hint.replaceAll('&', '&amp;')}"`) || (sent.headers.get('link') ?? '').includes(`<${hint}>`))) ok('and the server sends it with the page');
+else fail(`the server does not send the hint with the page (Link: ${sent.headers.get('link')})`);
 
 if (hint && clientAsked && hint === `${clientAsked.path}${clientAsked.search}`) {
   ok('and it is spelled exactly as lib/podcast-meta.ts spells the request');
@@ -246,7 +255,7 @@ if (hint && clientAsked && hint === `${clientAsked.path}${clientAsked.search}`) 
 
 if (byGuid === 1 && hint) ok('/api/by-guid crossed the network ONCE — the fetch reused the preload');
 else if (byGuid === 1) ok('/api/by-guid crossed the network once (no hint to reuse)');
-else if (byGuid === 2) fail('/api/by-guid was fetched TWICE: the hint missed, most likely on crossOrigin/credentials mode');
+else if (byGuid === 2) fail('/api/by-guid was fetched TWICE: the hint missed (crossOrigin, credentials mode), or both pages of the link gave it');
 else fail(`/api/by-guid was requested ${byGuid} times`);
 
 if (feed === 0) ok('/api/feed is never requested — the medium was right at the first answer');
@@ -357,11 +366,19 @@ if (await srcHas('t=0', 5000)) {
 // the split is free — and exactly why nobody would notice one of them never
 // coming back. So each is mounted here, once, on the route that renders it.
 console.log('\nCode-split surfaces');
+// The page itself notes each of the words that it drew, at the commit that drew them. A look every
+// 250 ms missed a section that came and went between two looks: with no relay to wait for, the
+// skeleton of `<NostrLiveStreams>` is on screen for less than that.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+  window.__drawn = [];
+  const look = () => { const text = document.body?.innerText ?? '';
+    for (const w of ['Live on Nostr', 'Global boosts & comments', '← BACK TO EPISODES', 'Discussion']) if (!window.__drawn.includes(w) && text.includes(w)) window.__drawn.push(w); };
+  new MutationObserver(look).observe(document, { childList: true, subtree: true, characterData: true });
+})();` });
 const mounts = async (url, needle, what) => {
   await send('Page.navigate', { url });
   for (let i = 0; i < 40; i += 1) {
-    const hit = await js(`document.body.innerText.includes(${JSON.stringify(needle)})`);
-    if (hit) { ok(`${what} mounts`); return; }
+    if (await js(`(window.__drawn ?? []).includes(${JSON.stringify(needle)})`)) { ok(`${what} mounts`); return; }
     await new Promise((r) => setTimeout(r, 250));
   }
   fail(`${what} never appeared — check its dynamic() import resolves the named export`);
@@ -378,7 +395,7 @@ await mounts(`${APP}/`, 'Global boosts & comments', '<GlobalNostrFeed>');
 
 await mounts(
   `${APP}/?podcast=${SHOW_GUID}&episode=${encodeURIComponent(EPISODE_GUID)}`,
-  'An Ordinary Episode',
+  '← BACK TO EPISODES', // its own button; the title is a row of the show's list too
   '<EpisodeDetailView>',
 );
 await mounts(

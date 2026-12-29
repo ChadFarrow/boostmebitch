@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { MINI_BAR, SEEN_WHATS_NEW, requireApp, wait } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
+import { newClock } from './page-clock.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
 
 export const APP = localAppUrl('http://127.0.0.1:4010');
@@ -16,6 +17,42 @@ if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const hex = (b) => Buffer.from(b).toString('hex');
 export const now = () => Math.floor(Date.now() / 1000);
 export const till = async (f, ms = 12000) => { for (const end = Date.now() + ms; Date.now() < end; await wait(100)) if (await f()) return true; return !!(await f()); };
+const REAL = { clock: undefined, tabs: null, now, wait, till, hold: wait };
+
+/**
+ * One time for the devices of one world (`openDevice`'s `time`), in a browser of
+ * `launchChrome({ clock: true })`. `wait` and `till` move every device on together, evenly at 10
+ * times the speed, so two devices never disagree about which change is the later one. Two waits
+ * side by side share one move. `now` and `ms` date what the script sends; `hold` is how long a
+ * signer waits with its answer. Not for a script that measures what a song plays: a song keeps
+ * the real time.
+ */
+export function worldTime() {
+  const clock = newClock(); const tabs = new Set();
+  const ms = () => Date.now() + clock.at;
+  let waits = 0; let moving = false; let failed = null;
+  // A device that its section closed is no longer in `tabs`: its broken skip ends nothing.
+  const move = async () => {
+    moving = true;
+    try { while (waits) await Promise.all([wait(5), ...[...tabs].map((t) => t.skip(100, { rate: 10 }).catch((e) => { if (tabs.has(t)) throw e; }))]); } catch (e) { failed = e; }
+    moving = false;
+  };
+  const time = {
+    clock, tabs, ms, now: () => Math.floor(ms() / 1000),
+    async wait(n) {
+      const end = ms() + n; waits += 1;
+      if (!moving) move();
+      try { while (ms() < end) { if (failed) throw failed; await wait(5); } } finally { waits -= 1; }
+    },
+    // `n` of the page's time, and never less than 3 s of ours: a busy machine is not a late app.
+    async till(f, n = 12000) {
+      for (const end = ms() + n, real = Date.now() + 3000; ms() < end || Date.now() < real; await time.wait(100)) if (await f()) return true;
+      return !!(await f());
+    },
+    hold: (n) => [...tabs][0].hold(n),
+  };
+  return time;
+}
 
 // --- the audio host: 30 minutes of silence ---------------------------------------------------
 export const SEC = 1800; const RATE = 8000;
@@ -50,7 +87,7 @@ export const AU = `document.querySelector('${MINI_BAR} audio')`;
 export const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 
 /** A NIP-46 signer for one device. `mode`: ok, no, silent, dead (no ping either), pending. */
-export async function makeSigner(RELAY, p) {
+export async function makeSigner(RELAY, p, time = REAL) {
   const sk = generateSecretKey(); const pk = getPublicKey(sk);
   const clientSk = generateSecretKey(); const client = getPublicKey(clientSk);
   const rpc = nip44.v2.utils.getConversationKey(sk, client);
@@ -75,21 +112,22 @@ export async function makeSigner(RELAY, p) {
     else if (q.method === 'nip44_encrypt') a.result = nip44.v2.encrypt(q.params[1], own(p));
     else if (q.method === 'nip44_decrypt') try { a.result = nip44.v2.decrypt(q.params[1], own(p)); } catch { a.error = 'invalid MAC'; }
     else a.error = `unsupported: ${q.method}`;
-    if (work && s.delay) await wait(s.delay);
-    ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: now(), tags: [['p', client]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, sk)]));
+    if (work && s.delay) await time.hold(s.delay);
+    ws.send(JSON.stringify(['EVENT', finalizeEvent({ kind: 24133, created_at: time.now(), tags: [['p', client]], content: nip44.v2.encrypt(JSON.stringify(a), rpc) }, sk)]));
   });
   return s;
 }
 
 /**
  * One device. `answer(path, query, d)` answers an /api/ request: a value, null for a 404, a
- * number for that status, undefined for `{}`. `source` runs first on each page.
+ * number for that status, undefined for `{}`. `source` runs first on each page. `time`: the
+ * `worldTime()` that this device shares with the others of its world.
  */
-export async function openDevice(browser, { name, width, signerRelay, relays = [signerRelay], answer, source = '' }) {
-  const space = await browser.openSpace();
+export async function openDevice(browser, { name, width, signerRelay, relays = [signerRelay], answer, source = '', time = REAL }) {
+  const space = await browser.openSpace({ clock: time.clock });
   const page = await space.openTab();
   const { send, js, until, on, tap } = page;
-  const d = { name, send, js, until, tap, on, errors: [], close: () => space.close() };
+  const d = { name, send, js, until, tap, on, errors: [], close: () => { time.tabs?.delete(page); return space.close(); } };
   on(async (m) => {
     if (m.method === 'Runtime.exceptionThrown') { d.errors.push(`${d.at}: ` + (m.params.exceptionDetails?.exception?.description ?? '').slice(0, 300)); return; }
     if (m.method !== 'Fetch.requestPaused') return;
@@ -104,10 +142,15 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
   await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
   await send('Page.enable'); await send('Runtime.enable'); await send('Network.enable');
   await send('Emulation.setDeviceMetricsOverride', { width, height: width < 500 ? 844 : 800, deviceScaleFactor: 1, mobile: width < 500 });
+  if (time.tabs) { // the first page of a tab has no clock yet
+    await send('Page.navigate', { url: `${APP}/llms.txt` });
+    await until(`location.pathname === '/llms.txt' && document.readyState === 'complete'`);
+    time.tabs.add(page);
+  }
   return Object.assign(d, {
     /** A device that `p` is signed in on, with nothing else in its storage but `extra`. */
     async setup(p, { kind = 'bunker', extra = {} } = {}) {
-      d.p = p; d.s = await makeSigner(signerRelay, p); d.errors.length = 0;
+      d.p = p; d.s = await makeSigner(signerRelay, p, time); d.errors.length = 0;
       await send('Page.navigate', { url: `${APP}/llms.txt` });
       await until(`location.pathname === '/llms.txt' && document.readyState === 'complete'`);
       const set = {
@@ -122,7 +165,7 @@ export async function openDevice(browser, { name, width, signerRelay, relays = [
     async open(path = '/') { d.at = path; if (d.s) d.s.calls.length = 0; await send('Page.navigate', { url: `${APP}${path}` }); await until(`document.readyState === 'complete' && location.pathname !== '/llms.txt'`, 20000); },
     hide: (hidden) => js(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => '${hidden ? 'hidden' : 'visible'}' }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${hidden} }); document.dispatchEvent(new Event('visibilitychange')); return 1; })()`),
     /** The app was behind another one, and comes back. */
-    async front() { await d.hide(true); await wait(5200); d.s.calls.length = 0; await d.hide(false); },
+    async front() { await d.hide(true); await time.wait(5200); d.s.calls.length = 0; await d.hide(false); },
     async shot(file) { if (!SHOTS) return; await send('Page.bringToFront'); writeFileSync(`${SHOTS}/${file}-${width}.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result?.data ?? '', 'base64')); },
     /** "Nostr settings", from the account menu. */
     async settings() {

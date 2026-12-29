@@ -50,6 +50,7 @@ import { ShowClips, EpisodeClipMark, clipCountsByItem } from '../clips/show-clip
 import { EpisodeRowMarks, EpisodeRowMenu } from './episode-row-menu';
 import { CoverPlayMark } from './cover-play-mark';
 import { ActionsMenu } from '../actions-menu';
+import { ArtistNameLink } from './artist-name';
 
 /**
  * The two surfaces below the list, deferred in BYTES as well as on screen.
@@ -664,6 +665,9 @@ export function EpisodeList({
   }
   const isMusic = isMusicMedium(data.podcast);
   const isPlaylist = isPlaylistMedium(data.podcast);
+  // The feed of the album's ARTIST. A playlist's channel is the curator's, so it has none.
+  const artistFeed = isMusic && !isPlaylist ? data.podcast.publisherFeed : undefined;
+  const author = authorLine(data.podcast.title, data.podcast.author);
   // A row here is a TRACK on both, so it plays on tap and the header cover is a
   // play button. `isMusic` alone keeps the two things a playlist must NOT do:
   // render every row at once, and sort by track number.
@@ -814,21 +818,32 @@ export function EpisodeList({
               past the clamp, ellipsizing an ordinary album title. The clamp
               bounds a STICKY header, so it has to stay, but at this size three
               lines hold ~60 characters before anything is lost. */}
-          <h2 className="font-display text-lg sm:text-3xl leading-tight font-semibold break-words line-clamp-3 sm:line-clamp-none">
-            {data.podcast.title}
-          </h2>
-          {authorLine(data.podcast.title, data.podcast.author) && (
-            <p className="text-sm text-muted mt-1">{authorLine(data.podcast.title, data.podcast.author)}</p>
+          {artistFeed && data.podcast.author?.trim() && !author ? (
+            // A record named after its artist prints no author line
+            // (`authorLine`), so the title, which IS the name, is the link.
+            // The clamp sits on the link: on the <h2> it would cut the focus ring.
+            <h2 className="font-display text-lg sm:text-3xl leading-tight font-semibold">
+              <ArtistNameLink feedUrl={artistFeed.feedUrl} name={data.podcast.title} className="w-fit py-0.5 -my-0.5 line-clamp-3 sm:line-clamp-none" />
+            </h2>
+          ) : (
+            <h2 className="font-display text-lg sm:text-3xl leading-tight font-semibold break-words line-clamp-3 sm:line-clamp-none">
+              {data.podcast.title}
+            </h2>
+          )}
+          {author && (
+            <p className="text-sm text-muted mt-1">
+              {artistFeed ? <ArtistNameLink feedUrl={artistFeed.feedUrl} name={author} className="inline-block py-1 -my-1" /> : author}
+            </p>
           )}
           {/* ♡ ARTIST — follow the album's artist for Music › Following,
               on this device only (see <ArtistFollowChip>). Under the artist's
               name, not in the tile row below: that row is measured tight at
               390px. Albums only — a playlist's channel is the curator's. */}
-          {isMusic && !isPlaylist && data.podcast.publisherFeed && (
+          {artistFeed && (
             <div className="mt-1.5">
               <ArtistFollowChip
-                feedGuid={data.podcast.publisherFeed.feedGuid}
-                feedUrl={data.podcast.publisherFeed.feedUrl}
+                feedGuid={artistFeed.feedGuid}
+                feedUrl={artistFeed.feedUrl}
                 artistName={data.podcast.author}
               />
             </div>
