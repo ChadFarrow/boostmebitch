@@ -21,6 +21,8 @@
 //   4. A host that sends no parts: refused in plain words, with next to nothing sent.
 //   5. A host that shows no Content-Range to a page (most of them): made too.
 //   6. The sound alone, of the same file.
+//   7. The show's cover is in the picture, also when the first address of it says nothing (Chad's first
+//      posted video had none). With no cover at all the video is made, and the panel says what each address did.
 // Playwright's WebKit has no AudioDecoder, which an iPhone has. The file's sound is plain PCM, which the
 // video library reads without it, and the page is told that there is one.
 import { execFileSync } from 'node:child_process';
@@ -51,6 +53,9 @@ execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsr
   '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30', '-c:a', 'pcm_s16le', minute]);
 execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-stream_loop', '59', '-i', minute, '-c', 'copy', '-movflags', '+faststart', FILE]);
 const SIZE = statSync(FILE).size;
+const png = (color) => execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', `color=c=${color}:size=600x600`, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-']);
+const COVER = png('0xff00ff');
+const OTHER = png('0x00ff00');
 const START = 3000;
 const LENGTH = 20;
 /** The clip's own part, the index, and the parts of 4 MB that are asked at its edges and for its colours. */
@@ -65,6 +70,10 @@ let mode = {};
 const uses = new Map();
 const cors = () => ({ 'access-control-allow-origin': '*', ...(mode.hidden ? {} : { 'access-control-expose-headers': '*' }) });
 const file = createServer((q, r) => {
+  if (q.url === '/silent.png') return; // the line stands open and nothing comes
+  if (q.url === '/slow.png') { setTimeout(() => { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); }, 3500); return; }
+  if (q.url === '/other.png') { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(OTHER); return; }
+  if (q.url === '/cover.png') { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); return; }
   if (q.method === 'OPTIONS') { asks.push(['preflight', '']); r.writeHead(204, { ...cors(), 'access-control-allow-headers': '*' }); r.end(); return; }
   const m = mode.whole ? null : /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? '');
   if (q.method === 'GET') {
@@ -96,12 +105,18 @@ const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
 
 // ---- the clip ----------------------------------------------------------------------------------------
 const ID = 'e2eread001';
+/** Clips whose cover is on the host here: `/api/art` refuses such an address, so the page asks it itself. */
+const SILENT = 'e2eread002';
+const NONE = 'e2eread003';
+const SLOW = 'e2eread004';
+const IDS = [ID, SILENT, NONE, SLOW];
 const it = itemOf(SAVE_SHOW, 'On Camera');
 const db = new pg.Client({ connectionString: DB_URL });
 await db.connect();
-await db.query('delete from community_clips where id = $1', [ID]);
-await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,3600,$6,$7,'Far into it',$8)`,
-  [ID, randomBytes(32).toString('hex'), SAVE_SHOW.guid, it.guid, it.enclosure, START, START + LENGTH, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt: SAVE_SHOW.image, video: { file: 'main', url: it.enclosure, type: 'video/mp4' } }]);
+await db.query('delete from community_clips where id = any($1)', [IDS]);
+const art = (name) => `http://127.0.0.1:${file.address().port}/${name}.png`;
+for (const [id, episodeArt, showArt] of [[ID, undefined, art('cover')], [SILENT, art('silent'), art('cover')], [NONE, art('silent'), art('silent')], [SLOW, art('slow'), art('other')]]) await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,3600,$6,$7,'Far into it',$8)`,
+  [id, randomBytes(32).toString('hex'), SAVE_SHOW.guid, it.guid, it.enclosure, START, START + LENGTH, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt, ...(episodeArt && { episodeArt }), video: { file: 'main', url: it.enclosure, type: 'video/mp4' } }]);
 
 const { browser, page } = await launchWebKit();
 const thrown = [];
@@ -120,9 +135,9 @@ const text = (sel) => page.evaluate((s) => document.querySelector(s)?.innerText 
 const press = (sel) => page.evaluate((s) => { const e = document.querySelector(s); if (!e || e.disabled) return false; e.click(); return true; }, sel);
 const shot = async (name) => { if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: `${SHOTS}/${name}.png` }); } };
 /** One press on MAKE, with the host as `how`. What came of it, and what the host saw. */
-async function make(how, look = 'square') {
+async function make(how, look = 'square', id = ID) {
   mode = how;
-  await page.goto(`${APP}/clip/${ID}`);
+  await page.goto(`${APP}/clip/${id}`);
   if (!(await until(() => !!document.querySelector('[data-clip-save-video]')))) return { made: false, message: 'no button', said: [], sent: 0, asks: [] };
   await press('[data-clip-save-video]');
   await until(() => !!document.querySelector('[data-save-make]'));
@@ -142,6 +157,18 @@ async function make(how, look = 'square') {
   return all;
 }
 const seconds = () => page.evaluate(async () => { const v = document.querySelector('[data-save-result] video'); for (let i = 0; i < 50 && !(v.duration > 0); i += 1) await new Promise((r) => { setTimeout(r, 100); }); return [Math.round(v.duration), v.videoWidth]; });
+
+/** The middle of the cover's place in the square look, in the made video. */
+const coverIsIn = () => page.evaluate(async () => {
+  const v = document.querySelector('[data-save-result] video');
+  v.currentTime = 1;
+  await new Promise((r) => { v.onseeked = r; setTimeout(r, 3000); });
+  const c = Object.assign(document.createElement('canvas'), { width: 1080, height: 1080 });
+  const x = c.getContext('2d');
+  x.drawImage(v, 0, 0, 1080, 1080);
+  const [r, g, b] = x.getImageData(110, 118, 1, 1).data;
+  return r > 200 && g < 60 && b > 200;
+});
 
 try {
   console.log('\n1. The fault of the browser');
@@ -185,9 +212,23 @@ try {
   out = await make({}, 'sound');
   t.ok('the video is made', out.made, out.message);
   t.ok('...and little is sent', out.sent < ENOUGH, mb(out.sent));
+
+  console.log('\n7. The cover');
+  out = await make({});
+  t.ok('the cover stands in the band over the picture', out.made && await coverIsIn(), out.report);
+  t.ok('...and no word about it', !/No cover/.test(out.report), out.report);
+  out = await make({}, 'square', SILENT);
+  t.ok('its first address says nothing: the next one gives it', out.made && await coverIsIn(), out.report);
+  await shot('webkit-cover');
+  out = await make({}, 'square', SLOW);
+  t.ok('...and slow but good: it is taken, not the one after it', out.made && await coverIsIn(), out.report);
+  out = await make({}, 'square', NONE);
+  t.ok('no address gives it: the video is made', out.made && !(await coverIsIn()), out.message);
+  t.ok('...and the panel says what each did', /No cover: 1 HTTP 502, 2 no answer\.$/.test(out.report), out.report);
+  await shot('webkit-no-cover');
   t.equal('nothing threw', thrown, []);
 } finally {
-  await db.query('delete from community_clips where id = $1', [ID]).catch(() => {});
+  await db.query('delete from community_clips where id = any($1)', [IDS]).catch(() => {});
   await db.end();
   await browser.close();
   for (const s of [file, door]) { s.closeAllConnections(); s.close(); }
