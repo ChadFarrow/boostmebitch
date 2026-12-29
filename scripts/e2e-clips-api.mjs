@@ -136,16 +136,17 @@ check('GET one → the stored fields', r.status === 200 && r.body?.clip?.startSe
   check('the Podcast Index ids come from the index', Number.isSafeInteger(c.feedId) && Number.isSafeInteger(c.itemId), show(r));
 }
 // "Video" is only a word: the address comes from the index, or from the show's own feed
-// (docs/feeds.md, "Video clips"). This episode is sound only, so neither word gives a tag.
+// (docs/feeds.md, "Video clips"). The main file of this episode is sound, and its feed has an
+// extra video.
 {
   const spoof = { file: 'main', url: 'https://spoof.example.com/x.mp4', type: 'video/mp4' };
-  const made = await Promise.all(['main', 'alternate'].map((video) => call('POST', '/api/clips',
+  const [main, extra] = await Promise.all(['main', 'alternate'].map((video) => call('POST', '/api/clips',
     { sk: owner, body: { draft: draft({ title: `says ${video}`, video, snapshot: { episodeTitle: 'E', showTitle: 'S', video: spoof } }) } })));
-  for (const [i, m] of made.entries()) {
-    check(`a request that says video (${['main', 'alternate'][i]}) of an audio episode, with an address of its own → a sound clip`,
-      m.status === 201 && !!m.body?.clip && !m.body.clip.snapshot?.video && !JSON.stringify(m.body).includes('spoof'), show(m));
-    if (m.body?.id) await call('DELETE', `/api/clips/${m.body.id}`, { sk: owner });
-  }
+  check('"video: main" of an episode whose main file is sound → a sound clip', main.status === 201 && !!main.body?.clip && !main.body.clip.snapshot?.video, show(main));
+  const tag = extra.body?.clip?.snapshot?.video;
+  check('"video: alternate" → the address of the show\'s feed', extra.status === 201 && tag?.file === 'alternate' && /bowlafterbowl\.com\/.*\.mp4/.test(tag.url), show(extra));
+  check('...and the address in the request is stored nowhere', !JSON.stringify([main.body, extra.body]).includes('spoof'));
+  for (const m of [main, extra]) if (m.body?.id) await call('DELETE', `/api/clips/${m.body.id}`, { sk: owner });
 }
 check('GET one is never cached', (r.headers?.get('cache-control') ?? '').includes('no-store'));
 
