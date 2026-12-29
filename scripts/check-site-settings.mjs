@@ -92,6 +92,20 @@ eq('...but not after a time from a wrong clock', changeAt(NOW, [1, AHEAD]), NOW)
 
 console.log('\n4. A note is input');
 eq('its text comes back', readNote(noteText({ zap: [900, NOW] }, 'alpha', 'App')), { zap: [900, NOW] });
+// "None" on streamed sats. A tab from before 2026-12-29 knows 'name' and 'anonymous' only, drops
+// any other value and would go on with the name. So the note says Anonymous, and a mark beside it.
+{
+  const none = noteText({ streamName: ['none', NOW], zap: [900, NOW] }, 'alpha', 'App');
+  const set = JSON.parse(none).set;
+  eq('"None" in the note: an older version reads Anonymous', set.streamName, ['anonymous', NOW]);
+  eq('...and this one reads None, with no mark left over', readNote(none), { streamName: ['none', NOW], zap: [900, NOW] });
+  const from = (o) => readNote(JSON.stringify({ v: 1, site: 'alpha', app: 'App', set: { ...set, ...o } }));
+  eq('...also after an older version sent it on unread', from({ zap: [21, NOW + 5] }).streamName, ['none', NOW]);
+  eq('an older version chose My name later: the old mark says nothing', from({ streamName: ['name', NOW + 5] }), { streamName: ['name', NOW + 5], zap: [900, NOW] });
+  eq('...or Anonymous later', from({ streamName: ['anonymous', NOW + 5] }).streamName, ['anonymous', NOW + 5]);
+  eq('a mark that is not true says nothing', from({ streamNone: [1, NOW] }).streamName, ['anonymous', NOW]);
+  eq('a mark alone is no choice', readNote(JSON.stringify({ v: 1, set: { streamNone: [true, NOW] } })), {});
+}
 eq('a field from a newer version is carried on', readNote(noteText({ zap: [900, NOW], glow: [{ a: 1 }, NOW] }, 'alpha', 'App')), { zap: [900, NOW], glow: [{ a: 1 }, NOW] });
 eq('...and through a change here', changed({ ...freshRecord(), joined: true, doc: readDoc({ glow: [[1], 5] }) }, 'theme', 'light', NOW).doc, { glow: [[1], 5], theme: ['light', NOW] });
 eq('...and is not applied', valueOf({ glow: [1, 5] }, 'glow', find), undefined);
@@ -114,7 +128,7 @@ console.log('\n5. The limits of each value are those of the screen');
 const good = {
   theme: ['light', 'dark'], speed: PLAYBACK_RATES, boost: [null, boostMin, 5000], boostAll: [boostMin], zap: [boostMin], from: ['Ann?'], rail: ['nwc', 'spark', 'webln'],
   streamRate: [1, STREAM_RATE_MAX_PER_MIN], streamAmount: [STREAM_AMOUNT_MIN_SATS, STREAM_AMOUNT_MAX_SATS], streamUnit: ['rate', 'track', 'both'],
-  postBoosts: [true, false], postAs: ['self', 'site'], streamName: ['name', 'anonymous'], sendPlaylists: [true], postClipVideos: [false], hideSpam: [true], newCount: [false],
+  postBoosts: [true, false], postAs: ['self', 'site'], streamName: ['name', 'anonymous', 'none'], sendPlaylists: [true], postClipVideos: [false], hideSpam: [true], newCount: [false],
   favView: ['recent/all/all', 'az/feeds/~music', 'recent/items/podcast'], place: [true, false],
 };
 const bad = {
@@ -230,7 +244,7 @@ eq('...nor is the name that stays when a boost choice changes', nameWrites.map((
 eq('...nor a signer test that a person stops', /if \(state === 'on'\) placeChosen\(npub, false\);/.test(src('lib/use-nostr-sync.ts')), true);
 eq('both amounts off here: nothing comes over it, nothing "waits" for it, and an answer does not send it', [
   /if \(staysHere\(name, here\)\) continue;/.test(run), /!staysHere\(n, here\) && !asks/.test(run), /if \(!staysHere\(name, v\)\) r = changed\(/.test(run)], [true, true, true]);
-eq('"Anonymous" does not wait for the engine', /name in WAITS && !\(name === 'streamName' && v === 'anonymous'\)/.test(run), true);
+eq('"Anonymous" and "None" do not wait for the engine', /name in WAITS && !\(name === 'streamName' && \(v === 'anonymous' \|\| v === 'none'\)\)/.test(run), true);
 eq('no :has in a selector: an older Firefox throws on it', /:has\(\[/.test(run + src('components/nostr-auth/site-settings.tsx')), false);
 eq('no sound starts, and nothing is paid', /setPlaying|togglePlay|\.play\(|isPlaying: true|sendBoost|payInvoice|keysend/.test(run + noteFile), false);
 eq('Amber is never asked by itself', /return kind !== 'amber' && /.test(noteFile), true);

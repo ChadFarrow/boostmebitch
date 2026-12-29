@@ -70,6 +70,7 @@ import {
   HOST_BUCKET,
   isStaleLedger,
   mergeBalances,
+  saysLess,
   songGone,
   msUntilSettle,
   settleBatch,
@@ -84,6 +85,7 @@ import {
   type StreamBalance,
   type StreamLedger,
   type StreamMode,
+  type StreamName,
   type TrackRun,
 } from './stream-ledger';
 
@@ -546,8 +548,8 @@ let pressDue = false;
 /** When `sweep` runs next. Twice per press: at once, and when a page that was ended while it
  *  played has been silent for long enough (`STREAM_OWNER_SILENT_MS`). */
 let sweepAtMs = Infinity;
-/** The choice was Anonymous at the last tick. */
-let wasHidden = false;
+/** The choice about the name at the last tick. */
+let wasHeard: StreamName = 'name';
 /** `ledger` is this page's own, with an `open` record on the disk. False = it is only a view,
  *  for the meter, of what waits there. */
 let owned = false;
@@ -913,7 +915,7 @@ function leave(c: StreamContext, l: StreamLedger, itemOnly = false) {
 }
 
 /** A ledger's money, gone: every field that says how much, for how long, and heard how. */
-const NO_SATS: Pick<StreamLedger, 'buckets' | 'anonMsat' | 'billedMs' | 'timed'> = { buckets: {}, anonMsat: {}, billedMs: 0, timed: {} };
+const NO_SATS: Pick<StreamLedger, 'buckets' | 'anonMsat' | 'noneMsat' | 'billedMs' | 'timed'> = { buckets: {}, anonMsat: {}, noneMsat: {}, billedMs: 0, timed: {} };
 
 /** This page's own ledger, unless another page took its record (this one was silent for so
  *  long that it read as gone). Then those sats are that page's to send. */
@@ -1047,10 +1049,13 @@ function maySend(now: number): boolean {
  * rely on the setting in the Boostagram section").
  *
  * It is one of two reasons for a payment without a name. The other is on the sats: time heard
- * as Anonymous stays so (`StreamLedger.anonMsat`), whatever the choice is when they go out.
+ * as Anonymous or under None stays so (`StreamLedger.anonMsat`, `noneMsat`), whatever the
+ * choice is when they go out.
  */
+const streamingName = (): StreamName => storage.streamName.get();
+/** Anonymous, or None. */
 function streamingIsAnonymous(): boolean {
-  return storage.streamName.get() === 'anonymous';
+  return streamingName() !== 'name';
 }
 
 /**
@@ -1066,8 +1071,8 @@ function streamingIsAnonymous(): boolean {
  *    notice explaining the suppression goes away at the same moment.
  *  - `shareNostrAs !== 'site'`: "Anonymous", in the boost modal. That listener can have "My
  *    name" on streamed payments, so `streamingIsAnonymous` says nothing about them.
- *  - `!streamingIsAnonymous()`: "Anonymous", in the streaming section. A receipt is signed,
- *    so the signature is the name that such a payment does not carry.
+ *  - `!streamingIsAnonymous()`: "Anonymous" or "None", in the streaming section. A receipt is
+ *    signed, so the signature is the name that such a payment does not carry.
  *
  * `receiptsWithheld` mirrors this.
  */
@@ -1075,8 +1080,10 @@ function streamingMayPublish(): boolean {
   return storage.shareNostr.get() && storage.shareNostrAs.get() !== 'site' && !streamingIsAnonymous();
 }
 
-/** Who the payment says it's from: name and key, or neither. */
-function senderFields(anonymous: boolean): { sender_name: string; sender_id: string | undefined } {
+/** Who the payment says it's from: name and key, the site's name, or nobody. */
+function senderFields(as: StreamName): { sender_name?: string; sender_id?: string } {
+  if (as === 'none') return {};
+  const anonymous = as === 'anonymous';
   const identity = useApp.getState().identity;
   const typed =
     storage.senderName.get(identity?.npub)
@@ -1187,7 +1194,7 @@ function buildBoostagram(
   bucket: string,
   sats: number,
   atPositionSec: number,
-  anonymous: boolean,
+  as: StreamName,
 ): Boostagram {
   const { episode, podcast } = c;
   const { feedGuid, itemGuid } = paymentIds(c, bucket);
@@ -1211,11 +1218,11 @@ function buildBoostagram(
     // usually moved on. Absent for every other kind of payment, and
     // JSON.stringify drops undefined keys, so those stay byte-identical.
     ...(bucket !== HOST_BUCKET ? c.liveEvents?.get(bucket) ?? {} : {}),
-    ...senderFields(anonymous),
-    // "Don't post" is an answer about every payment, and is read when this one goes out, as
-    // `streamingMayPublish` reads it. No other choice is one: nothing on the screen asks whether
-    // to post a STREAMED payment, so the record then says nothing.
-    nostr: storage.shareNostr.get() ? undefined : false,
+    ...senderFields(as),
+    // Two choices keep a streamed payment off Nostr: None, and "Don't post" for boosts, which is
+    // an answer about every payment and is read when this one goes out, as `streamingMayPublish`
+    // reads it. No other one is an answer, so the record then says nothing. Never `true` here.
+    nostr: as === 'none' || !storage.shareNostr.get() ? false : undefined,
   };
 }
 
@@ -1254,8 +1261,9 @@ interface SettleRun {
   sats: number;
   /** Some of it waited on the disk, with its receivers (`savedMsat`). */
   saved: boolean;
-  /** The part of `sats` that was heard as Anonymous, msat. */
+  /** The part of `sats` that was heard as Anonymous, msat, and the part of that under None. */
   anonMsat: number;
+  noneMsat: number;
   atPositionSec: number;
   /** Wall-clock ms this billing window opened — the receipt's `start`. */
   windowStartMs: number;
@@ -1280,7 +1288,7 @@ interface SettleRun {
  */
 function refund(from: StreamContext, run: SettleRun, tried = true) {
   const c = newest(from);
-  const { sats, anonMsat } = run;
+  const { sats, anonMsat, noneMsat } = run;
   const bucket = bucketNow(c, run);
   if (ctx?.key === c.key && owned && ledger) {
     const l = stillOurs(ledger); // first: it clears `savedMsat` with the sats
@@ -1291,11 +1299,12 @@ function refund(from: StreamContext, run: SettleRun, tried = true) {
       ...l,
       buckets: { ...l.buckets, [bucket]: (l.buckets[bucket] ?? 0) + sats * 1000 },
       anonMsat: { ...l.anonMsat, [bucket]: (l.anonMsat[bucket] ?? 0) + anonMsat },
+      noneMsat: { ...l.noneMsat, [bucket]: (l.noneMsat[bucket] ?? 0) + noneMsat },
     };
     persist(ctx, ledger);
     return;
   }
-  const back = { ...createLedger(c.key, run.heardMs), lastPositionSec: run.atPositionSec, lastSettleMs: run.windowStartMs, buckets: { [bucket]: sats * 1000 }, anonMsat: { [bucket]: anonMsat } };
+  const back = { ...createLedger(c.key, run.heardMs), lastPositionSec: run.atPositionSec, lastSettleMs: run.windowStartMs, buckets: { [bucket]: sats * 1000 }, anonMsat: { [bucket]: anonMsat }, noneMsat: { [bucket]: noneMsat } };
   leave(c, back, tried);
   if (ctx?.key === c.key) ledger = viewOf(ctx, Date.now());
 }
@@ -1502,13 +1511,13 @@ async function runSettle(c: StreamContext, run: SettleRun) {
   let indeterminate = false;
   // Decided here, at the moment it goes out, so a press on Anonymous counts for a payment that
   // stands in line or that waited since yesterday. The other way round it does not: sats that
-  // were heard as Anonymous go out without a name after a press on "My name" too.
-  const anonymous = streamingIsAnonymous() || run.anonMsat > 0;
+  // were heard as Anonymous go out without a name after a press on "My name" too. None as well.
+  const as = saysLess(streamingName(), run.noneMsat > 0 ? 'none' : run.anonMsat > 0 ? 'anonymous' : 'name');
   try {
     const results = await sendBoost({
       value,
       totalSats: sats,
-      boostagram: buildBoostagram(c, bucket, sats, atPositionSec, anonymous),
+      boostagram: buildBoostagram(c, bucket, sats, atPositionSec, as),
       // The feed that holds `episode_guid`, for an LNURL leg's BoostBox
       // record — never a track bucket's feed, which rides in remote_*.
       feedGuid: c.episode.podcastGuid ?? c.podcast.podcastGuid,
@@ -1536,7 +1545,7 @@ async function runSettle(c: StreamContext, run: SettleRun) {
     // swallows everything precisely because this sits inside a try whose catch
     // refunds the bucket. Last in the branch so the local log is already
     // written whatever happens here.
-    if (!anonymous) maybePublishReceipt(c, bucket, results, windowStartMs, atPositionSec);
+    if (as === 'name') maybePublishReceipt(c, bucket, results, windowStartMs, atPositionSec);
   } catch (e) {
     // A partial failure never lands here — paidAny() means money moved, and
     // re-sending the whole batch to recover one failed leg would pay the
@@ -1600,8 +1609,8 @@ function maybeSettle(c: StreamContext, l: StreamLedger, force: boolean, atEnd = 
   chain = chain.then(() => {
     batchSentSats = 0;
   });
-  for (const { bucket, sats, anonMsat } of runs) {
-    const run = { bucket, sats, anonMsat, atPositionSec, windowStartMs, heardMs, atEnd, saved: !!c.savedMsat?.[bucket] };
+  for (const { bucket, sats, anonMsat, noneMsat } of runs) {
+    const run = { bucket, sats, anonMsat, noneMsat, atPositionSec, windowStartMs, heardMs, atEnd, saved: !!c.savedMsat?.[bucket] };
     if (run.saved) c.savedMsat = { ...c.savedMsat, [bucket]: 0 };
     pendingSettles++;
     chain = chain
@@ -1771,9 +1780,9 @@ function tick() {
   const now = Date.now();
   noteSound(st, key, now);
   // The second before a press was heard under the choice before it, so both ticks count.
-  const hidden = streamingIsAnonymous();
-  const anonymous = hidden || wasHidden;
-  wasHidden = hidden;
+  const name = streamingName();
+  const heard = saysLess(name, wasHeard);
+  wasHeard = name;
 
   // Whatever the current item is, decide whether it's streamable at all.
   let next: StreamContext | null = null;
@@ -1905,7 +1914,8 @@ function tick() {
     ratePerMin: ctx.ratePerMin,
     amountPerTrack: ctx.amountPerTrack,
     allocation,
-    anonymous,
+    anonymous: heard !== 'name',
+    none: heard === 'none',
     song: ctx.song,
     known: targetKnown(ctx, liveTarget, st.positionSec),
   });

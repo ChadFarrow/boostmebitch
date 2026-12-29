@@ -145,8 +145,8 @@ function write(name: string, v: Value, npub: string): void {
  * number, which is the one that is paid, and say what waits (`waitsHere`).
  */
 const WAITS: Record<string, string> = { streamRate: 'amount', streamAmount: 'amount', streamUnit: 'amount', streamName: 'name', rail: 'wallet' };
-/** "Anonymous" never waits: the engine reads the name at each payment, and less is shown at once. */
-const waitsForEngine = (name: string, v: Value | undefined) => name in WAITS && !(name === 'streamName' && v === 'anonymous');
+/** "Anonymous" and "None" never wait: the engine reads the name at each payment, and less is shown at once. */
+const waitsForEngine = (name: string, v: Value | undefined) => name in WAITS && !(name === 'streamName' && (v === 'anonymous' || v === 'none'));
 /** `'amount name wallet'`, or less of it, in that order. */
 const kinds = (names: string[]) => ['amount', 'name', 'wallet'].filter((k) => names.some((n) => WAITS[n] === k)).join(' ');
 /** What a device pays by. One that streams keeps its own, also a default,

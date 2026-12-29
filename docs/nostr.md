@@ -2766,8 +2766,8 @@ and two more tries. A newer note that did come is taken, because each setting ha
 while the streaming engine of this tab has an item (`engineBusy`; another tab of the same browser is not seen, and the
 wallet and the name are read from the disk at each payment): a change is that engine's sign to settle and to try a failed
 payment again, and both need a press on this device. Until then the screen shows the old number, which is
-the one that is paid, and the same two lines name what waits: the amount, the name, the wallet. **"Anonymous" on
-streamed sats does not wait**: the engine reads the name at each payment, and less is shown at once. The wallet also
+the one that is paid, and the same two lines name what waits: the amount, the name, the wallet. **"Anonymous" and
+"None" on streamed sats do not wait**: the engine reads the name at each payment, and less is shown at once. The wallet also
 waits while another window is open, because a zap takes it at the press. Streaming on or off is no field.
 
 **What a boost with "Don't post" writes stays here** (`boostWrites`, `SiteRecord.held`): the wallet that paid and

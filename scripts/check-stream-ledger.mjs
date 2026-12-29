@@ -60,6 +60,7 @@ import {
   parseStreamBalance,
   hideWaiting,
   readStreamName,
+  saysLess,
   STREAM_OWNER_SILENT_MS,
   allocationTrackBucket,
   clearCreditedRun,
@@ -1438,9 +1439,15 @@ console.log('\nreadStreamName — each device keeps what its payments did; after
     if ((before(...v.raw) === (v.want === 'anonymous')) !== !v.unclear) { console.error(`  FAIL the old rule and this vector disagree about what it proves: ${v.why}`); failures++; }
   }
   for (const { raw } of VECTORS) {
-    check(`stored, the boost choice (${raw.join()}) changes neither`, [readStreamName('name', ...raw), readStreamName('anonymous', ...raw)].join(), 'name,anonymous');
+    check(`stored, the boost choice (${raw.join()}) changes none`, [readStreamName('name', ...raw), readStreamName('anonymous', ...raw), readStreamName('none', ...raw)].join(), 'name,anonymous,none');
   }
   check('a stored text that no build wrote: Anonymous', ['', 'self', 'NAME'].map((s) => readStreamName(s, '1', 'self')).join(), 'anonymous,anonymous,anonymous');
+  // The function of a build from before "None", which can meet a stored one (another tab, an older site).
+  const old = (stored) => (stored === 'name' ? 'name' : 'anonymous');
+  check('an older build reads a stored "none" as Anonymous, never as the name', old('none'), 'anonymous');
+  const ALL = ['name', 'anonymous', 'none'];
+  check('of two choices the one that says less counts, in any order', ALL.map((a) => ALL.map((b) => saysLess(a, b)).join()).join(' '),
+    'name,anonymous,none anonymous,anonymous,none none,none,none');
 }
 
 console.log('\nanonMsat — time heard as Anonymous never carries a name');
@@ -1501,6 +1508,63 @@ console.log('\nanonMsat — time heard as Anonymous never carries a name');
   check('…also that none of it was', JSON.stringify(read({ anonMsat: {} })), '{}');
   for (const [why, anonMsat] of [['a record of an older build, which did not keep it', undefined], ['a text', 'x'], ['a negative part', { '': -1 }], ['a part that is text', { '': '5' }], ['null', null]]) {
     check(`${why}: not clear, so all of it is Anonymous, and no sat is lost`, JSON.stringify(read({ anonMsat })), '{"":25000,"t:1":11000}');
+  }
+}
+
+// Chad, 2026-12-29, about a "none" option: "Yes, lightning only like boosts". Such a payment has
+// no name, no key and `nostr: false`, also when the choice changed before it went out.
+console.log('\nnoneMsat — time heard under None goes out as None, whatever the choice is then');
+{
+  const HOST = [{ bucket: HOST_BUCKET, fraction: 1 }];
+  const hear = (l, from, seconds, as, allocation = HOST) => {
+    for (let s = from + 1; s <= from + seconds; s++) l = accrue(l, { nowMs: T0 + s * 1000, positionSec: s, playing: true, ratePerMin: 60, allocation, anonymous: as !== 'name', none: as === 'none' });
+    return l;
+  };
+  const force = (l) => settleBatch(l, { nowMs: T0, force: true, recipientCountFor: () => 1 });
+  /** What the engine says for each payment, with "My name" chosen when it goes out (`runSettle`). */
+  const as = (l) => force(l).runs.map((r) => `${r.bucket || 'show'}=${r.sats}:${r.noneMsat > 0 ? 'none' : r.anonMsat > 0 ? 'anonymous' : 'name'}`).join(' ');
+  /** The same record in a build that has no `noneMsat`. */
+  const older = (l) => as({ ...l, noneMsat: {} });
+  const fresh = () => createLedger('k', T0);
+
+  check('heard under None', as(hear(fresh(), 0, 30, 'none')), 'show=30:none');
+  check('…an older build sends it as Anonymous, never with the name', older(hear(fresh(), 0, 30, 'none')), 'show=30:anonymous');
+  check('Anonymous is not None', as(hear(fresh(), 0, 30, 'anonymous')), 'show=30:anonymous');
+  for (const order of [['none', 'anonymous', 'name'], ['name', 'none', 'anonymous'], ['anonymous', 'name', 'none']]) {
+    let l = fresh(); order.forEach((a, i) => { l = hear(l, i * 20, 20, a); });
+    check(`${order.join(', then ')}: one payment, and it goes out as None`, as(l), 'show=60:none');
+    checkClose('…it knows how much of it that was', force(l).runs[0].noneMsat, 20_000);
+    check('…and the next payment has the name', as(hear(force(l).nextLedger, 60, 20, 'name')), 'show=20:name');
+  }
+  const dust = (none, anon) => force({ ...fresh(), buckets: { [HOST_BUCKET]: 20_400 }, anonMsat: { [HOST_BUCKET]: anon }, noneMsat: { [HOST_BUCKET]: none } }).nextLedger;
+  checkClose('0.4 sat stays behind, and it stays None', dust(20_400, 20_400).noneMsat[HOST_BUCKET], 400);
+  check('…but what was heard under None leaves first', [dust(5_000, 20_400).noneMsat[HOST_BUCKET], Math.round(dust(5_000, 20_400).anonMsat[HOST_BUCKET])].join(), ',400');
+
+  // Per track: one fixed sum, so one second under None is enough, before and after it is earned.
+  const SPLIT = [{ bucket: 't:1', fraction: 0.9 }, { bucket: HOST_BUCKET, fraction: 0.1 }];
+  const song = (parts) => {
+    let [l, run, s] = [fresh(), undefined, 0];
+    for (const [seconds, a] of parts) for (let i = 0; i < seconds; i++) {
+      s += 1;
+      ({ ledger: l, run } = streamTick(l, run, { nowMs: T0 + s * 1000, positionSec: s, playing: true, mode: 'track', ratePerMin: 0, amountPerTrack: 100, allocation: SPLIT, anonymous: a !== 'name', none: a === 'none', song: true, known: true }));
+    }
+    return as(l);
+  };
+  check('per track, one second under None before the sum is earned', song([[10, 'name'], [1, 'none'], [30, 'name']]), 'show=10:none t:1=90:none');
+  check('…one after it, while the song waits', song([[40, 'name'], [1, 'none'], [10, 'name']]), 'show=10:none t:1=90:none');
+  check('…also after a second as Anonymous', song([[40, 'name'], [1, 'anonymous'], [1, 'none'], [10, 'name']]), 'show=10:none t:1=90:none');
+  check('…and a second as Anonymous after None takes nothing back', song([[40, 'name'], [1, 'none'], [1, 'anonymous']]), 'show=10:none t:1=90:none');
+  check('Anonymous alone stays Anonymous', song([[10, 'anonymous'], [30, 'name']]), 'show=10:anonymous t:1=90:anonymous');
+
+  // Every other way that sats move takes the mark along.
+  const rec = (l, savedMs) => ({ ...l, savedMs });
+  check('two records as one', as(mergeBalances([rec(hear(fresh(), 0, 12, 'name'), 2), rec(hear(fresh(), 0, 11, 'none'), 1)])), 'show=23:none');
+  check('a song that is taken out: its minutes go to the show, and stay None', as(songGone(hear(fresh(), 0, 20, 'none', [{ bucket: 't:1', fraction: 1 }]), 't:1', 0, 'rate')), 'show=20:none');
+  const read = (o) => parseStreamBalance(JSON.stringify({ ...fresh(), buckets: { [HOST_BUCKET]: 25_000 }, anonMsat: { [HOST_BUCKET]: 9_000 }, ...o }));
+  check('the disk keeps it', JSON.stringify(read({ noneMsat: { [HOST_BUCKET]: 4_000 } }).noneMsat), '{"":4000}');
+  check('a record from before None: none of it', JSON.stringify(read({ noneMsat: undefined }).noneMsat), '{}');
+  for (const [why, noneMsat] of [['a text', 'x'], ['a negative part', { '': -1 }], ['a part that is text', { '': '5' }], ['null', null]]) {
+    check(`${why}: not clear, so all that is Anonymous counts as None, and no sat is lost`, JSON.stringify([read({ noneMsat }).noneMsat, read({ noneMsat }).buckets]), '[{"":9000},{"":25000}]');
   }
 }
 
@@ -1759,13 +1823,21 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
     correctBody.indexOf('stillOurs(ledger)') > 0 && correctBody.indexOf('stillOurs(ledger)') < correctBody.indexOf('persist('), true);
   // Whose name a payment carries. The ledger marks the sats (pinned above); these are the lines
   // that read the mark. Lose one and a name goes out in silence. Behaviour: `e2e:streamname`.
-  check('a payment has no name if the choice is Anonymous OR any of its sats were heard so',
-    /const anonymous = streamingIsAnonymous\(\) \|\| run\.anonMsat > 0;/.test(engine)
-      && /boostagram: buildBoostagram\(c, bucket, sats, atPositionSec, anonymous\),/.test(engine), true);
+  // Rewritten 2026-12-29 for the third choice, "None": two states became three, and the one that
+  // says less wins (`saysLess`, pinned above).
+  check('a payment says no more than the choice, NOR than the way its sats were heard',
+    /const as = saysLess\(streamingName\(\), run\.noneMsat > 0 \? 'none' : run\.anonMsat > 0 \? 'anonymous' : 'name'\);/.test(engine)
+      && /boostagram: buildBoostagram\(c, bucket, sats, atPositionSec, as\),/.test(engine), true);
+  check('a second counts under the choice before it and the one after it',
+    /const heard = saysLess\(name, wasHeard\);\s*wasHeard = name;/.test(engine)
+      && /anonymous: heard !== 'name',\s*none: heard === 'none',/.test(engine), true);
+  check('None: no name and no key, not even the site\'s name',
+    /function senderFields\(as: StreamName\)[^{]*\{[^}]*\} \{\s*if \(as === 'none'\) return \{\};/.test(engine), true);
   check('…and a payment without a name gets no receipt, which its key would sign',
-    [engine.match(/if \(!anonymous\) maybePublishReceipt\(/g)?.length, engine.match(/^(?!function).*\bmaybePublishReceipt\(/gm)?.length].join(), '1,1');
+    [engine.match(/if \(as === 'name'\) maybePublishReceipt\(/g)?.length, engine.match(/^(?!function).*\bmaybePublishReceipt\(/gm)?.length].join(), '1,1');
   check('the choice is streaming\'s own, never the boost modal\'s',
-    /function streamingIsAnonymous\(\): boolean \{\s*return storage\.streamName\.get\(\) === 'anonymous';\s*\}/.test(engine), true);
+    /const streamingName = \(\): StreamName => storage\.streamName\.get\(\);/.test(engine)
+      && /function streamingIsAnonymous\(\): boolean \{\s*return streamingName\(\) !== 'name';\s*\}/.test(engine), true);
   // Three refusals, none of which repeats another: "Don't post", boost "Anonymous", and
   // streaming "Anonymous".
   check('a receipt asks both choices: all three terms stay',
@@ -1779,10 +1851,10 @@ console.log('\nsplitRetryDelayMs / splitRetryDue — a failed split load is aske
     /for \(const \[id, meta\] of batch\.ids\) \{\s*if \(!batch\.mayPublish\(\)\) break;/.test(summaries),
     /if \(signal\?\.aborted \|\| !args\.mayPublish\(\)\) return;(\s*\/\/.*)*\s*const note = await signAndPublish\(/.test(summaries),
   ].join(), 'true,true,true');
-  // The record says `nostr: false` with "Don't post" and leaves the field out else: no choice
-  // about posting is on the screen for a streamed payment. Behaviour: `e2e:nostrchoice`.
-  check('a streamed payment says "Don\'t post", and never that posting is wanted',
-    /\n    nostr: storage\.shareNostr\.get\(\) \? undefined : false,\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''), true);
+  // The record says `nostr: false` with "Don't post" for boosts and with "None" here, and leaves
+  // the field out else: no other choice is about posting. Behaviour: `e2e:nostrchoice`, `e2e:streamname`.
+  check('a streamed payment says "Don\'t post" or "None", and never that posting is wanted',
+    /\n    nostr: as === 'none' \|\| !storage\.shareNostr\.get\(\) \? false : undefined,\n/.test(/\nfunction buildBoostagram\([\s\S]*?\n\}\n/.exec(engine)?.[0] ?? ''), true);
   // A start that a LINK made is no press: a press lets out the waiting sats of every item.
   check('a start by a link or by a refresh is not a press',
     /pressed = s\.isPlaying && !s\.autoResumeKey && s\.linkStarts === prev\.linkStarts;/.test(engine), true);

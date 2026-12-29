@@ -258,7 +258,7 @@ const KEYS = {
   streamRate: 'bmb:stream_rate',      // remembered sats-per-minute — a positive number or absent; never 0, and never removed by the toggle
   streamMode: 'bmb:stream_mode',      // which of the two amounts are on: 'rate' (per minute), 'track', 'both', 'none'; absent = 'rate'. Show-scope entry overrides the global one, same precedence as the rate.
   streamAmount: 'bmb:stream_amount',  // remembered sats-per-TRACK, kept separate from streamRate so flipping the unit never destroys the other number
-  streamName: 'bmb:stream_name',      // 'name' | 'anonymous': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  streamName: 'bmb:stream_name',      // 'name' | 'anonymous' | 'none': do streamed payments carry the listener's name and key? For every show. First value: see `readStreamName`; any other text reads as 'anonymous'. A device SETTING, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   playbackRate: 'bmb:playback_rate', // player speed from PLAYBACK_RATES; absent = 1×. Also the prefix for a podcast's own speed `…:<speedShowKey>`, which overrides the global one. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   volume: 'bmb:volume',            // the player's volume, '0.05'..'0.95' in 0.05 steps; absent = full (1). Mute is NOT stored: a reload that starts silent reads as a broken player. A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
   epOrder: 'bmb:ep_order',            // per-SHOW episode order: 'oldest' when the user flipped that show to oldest-first; absent = newest-first (the feed's own order). A device SETTING, not a cache — deliberately absent from EVICTABLE_PREFIXES.
@@ -1127,11 +1127,13 @@ export const STREAM_RECEIPTS_OFFERED: boolean = process.env.NEXT_PUBLIC_STREAM_R
 /**
  * A "name" that only memory holds (a store too full for it) gives way to whatever the disk has:
  * another tab stored that later. This tab's own "name" is the shorter text, so over a stored
- * "anonymous" it always fits. An "anonymous" in memory gives way to nothing.
+ * "anonymous" it always fits. An "anonymous" in memory gives way to a "none" on the disk only,
+ * and a "none" to nothing.
  */
 const streamNameNow = () => {
   const held = safeGet(KEYS.streamName);
-  return readStreamName(held === 'name' ? onDisk(KEYS.streamName) ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
+  const disk = onDisk(KEYS.streamName);
+  return readStreamName(held === 'name' || disk === 'none' ? disk ?? held : held, safeGet(KEYS.shareNostr), safeGet(KEYS.shareNostrAs));
 };
 /** Before a boost choice changes: what streamed payments do now stays, whatever it becomes.
  *  Quietly: nobody chose a name here, and as a choice it would undo "Anonymous" of another device. */
@@ -1154,7 +1156,7 @@ function setBoostShare(key: string, value: string): boolean {
   // There may be room by now. `kept` is never less private than what another tab stored.
   if (isMemoryOnly(KEYS.streamName)) quietly(() => { safeSet(KEYS.streamName, kept); });
   const reloadSays = (read: (k: string) => string | null) => readStreamName(read(KEYS.streamName), read(KEYS.shareNostr), read(KEYS.shareNostrAs));
-  if (kept === 'anonymous' && reloadSays(onDisk) === 'anonymous' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
+  if (kept !== 'name' && reloadSays(onDisk) !== 'name' && reloadSays((k) => (k === key ? value : onDisk(k))) === 'name') {
     memoryMirror.set(key, value);
     boostShareObservable.notify();
     return false;
@@ -2869,7 +2871,8 @@ export const storage = {
   },
 
   /**
-   * Do streamed payments carry the listener's name and Nostr key, or neither? One choice for
+   * Do streamed payments carry the listener's name and Nostr key, the site's name, or nobody's
+   * (`none`: also `nostr: false`; on the screen on alpha only, `StreamName`)? One choice for
    * the device, as the streaming default is, and for every show. It is about the PAYMENT; the
    * boost share choice (`shareNostr`, `shareNostrAs`) is about boosts and decided this too
    * until 2026-12-24 (`readStreamName` has what each device kept).

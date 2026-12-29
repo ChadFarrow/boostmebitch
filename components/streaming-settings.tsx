@@ -1,6 +1,7 @@
 'use client';
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import type { Podcast } from '@/lib/types';
+import { IS_ALPHA } from '@/lib/beta';
 import { BRAND } from '@/lib/brand';
 import { STREAM_RECEIPTS_OFFERED, storage, subscribeStreamName, subscribeStreamRate, type StreamedEntry } from '@/lib/storage';
 import { timeAgo } from '@/lib/format';
@@ -322,7 +323,7 @@ export function receiptsWithheld(identity: unknown): ReceiptsWithheld {
   if (!canSignUnattended()) return 'no-signer';
   if (!storage.shareNostr.get()) return 'not-posting';
   if (storage.shareNostrAs.get() === 'site') return 'anonymous';
-  if (storage.streamName.get() === 'anonymous') return 'stream-anonymous';
+  if (storage.streamName.get() !== 'name') return 'stream-anonymous';
   return 'none';
 }
 
@@ -473,7 +474,7 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
       )}
       {on && withheld === 'stream-anonymous' && (
         <p className="text-[11px] text-nostr mt-2">
-          Nothing is published while streamed payments are set to Anonymous. The
+          Nothing is published while streamed payments are set to {storage.streamName.get() === 'none' ? 'None' : 'Anonymous'}. The
           receipt is signed by your key, so there is no anonymous version of it
           to send. To change it, open Settings, Wallet and payments: “Name on
           streamed payments”.
@@ -498,6 +499,10 @@ function StreamReceiptsSwitches({ recheck, tone = 'bolt' }: StreamReceiptsProps)
  * than the payment does is a leak that nobody sees.
  *
  * One choice for every show, so the per-show dialog shows the same one and says so.
+ *
+ * "None" is on alpha only (Chad, 2026-12-29: "Named on streaming payments also needs a "none"
+ * option", and "Yes, lightning only like boosts"). A site that finds it stored obeys it, so
+ * the button is there too: a control with no button pressed would say nothing.
  */
 function StreamNameChoice({ page = false }: { page?: boolean }) {
   const [name, setName] = useState(() => storage.streamName.get());
@@ -508,17 +513,22 @@ function StreamNameChoice({ page = false }: { page?: boolean }) {
     setEphemeral(storage.streamName.isEphemeral());
   }), []);
 
+  const none = IS_ALPHA || name === 'none';
   const options: { value: StreamName; label: string }[] = [
     { value: 'name', label: 'My name' },
     { value: 'anonymous', label: 'Anonymous' },
+    ...(none ? [{ value: 'none' as const, label: 'None' }] : []),
   ];
+  const hidden = none ? 'Anonymous or None' : 'Anonymous';
   const typed = storage.senderName.get(null)?.trim();
-  const says = name === 'anonymous'
-    ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.`
+  const says = name === 'none'
+    ? 'Each payment has no name and no Nostr key, and says to keep it off Nostr. A boost on “Don’t post” still shows your name to whom you pay.'
+    : name === 'anonymous'
+    ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.${none ? ' If part of it is for time on None, it goes out as None.' : ''}`
     : signedIn
-      ? 'Each payment shows your name and Nostr key. If part of it is for time on Anonymous, it shows neither.'
+      ? `Each payment shows your name and Nostr key. If part of it is for time on ${hidden}, it shows neither.`
       : typed
-        ? `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${typed}”. If part of it is for time on Anonymous, it shows no name.`
+        ? `You are signed out, so each payment shows no Nostr key, only the name from your boosts: “${typed}”. If part of it is for time on ${hidden}, it shows no name.`
         : `You are signed out and typed no name in a boost, so each payment says “${BRAND.senderName}” and shows no Nostr key.`;
   const visitOnly = ephemeral && (
     <p className="text-[11px] text-bolt/80 mt-2">

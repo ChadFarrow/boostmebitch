@@ -204,7 +204,7 @@ One definition is the structural fix for that class of bug: there is no longer a
 
 ### The person's choice about posting (`nostr`)
 
-**EXPERIMENTAL: the top-level field `nostr` of the boostagram (TLV `7629169`, and the BoostBox record of a Lightning-address leg) says what the sender chose about posting that payment to Nostr: `true` = to post it (here "My feed", "Anonymous", or the ticked box of somebody signed out), `false` = "Don't post" or the empty box, absent = the app showed no such choice.** For an app that reads it:
+**EXPERIMENTAL: the top-level field `nostr` of the boostagram (TLV `7629169`, and the BoostBox record of a Lightning-address leg) says what the sender chose about posting that payment to Nostr: `true` = to post it (here "My feed", "Anonymous", or the ticked box of somebody signed out), `false` = "Don't post" or the empty box, or "None" for streamed sats, absent = the app showed no such choice.** For an app that reads it:
 
 - **It records a choice and is no proof**: nobody signs it.
 - **Never wait for `true`.** Most apps do not send the field, so a payment without it is treated as always. `false` is the one value that asks for something: do not post this payment.

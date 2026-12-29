@@ -73,7 +73,7 @@ export function fieldsOf(l: Limits): Record<string, Field> {
     postBoosts: { label: 'Post boosts to Nostr', dflt: true, ok: flag, say: onOff },
     postAs: { label: 'Boost posts are from', dflt: 'self', ok: oneOf('self', 'site'), say: (v) => (v === 'site' ? 'Anonymous' : 'you') },
     // After the two above: a change of those can fill this one in (`keepStreamName`).
-    streamName: { label: 'Name on streamed sats', dflt: 'name', ok: oneOf('name', 'anonymous'), say: (v) => (v === 'name' ? 'your name' : 'Anonymous') },
+    streamName: { label: 'Name on streamed sats', dflt: 'name', ok: oneOf('name', 'anonymous', 'none'), say: (v) => ({ name: 'your name', none: 'no name, off Nostr' })[String(v)] ?? 'Anonymous' },
     sendPlaylists: { label: 'Send playlists to Nostr', dflt: false, account: true, ok: flag, say: onOff },
     // Not `sendClips`, the name until 2026-12-27: a yes from then was for saved data that nobody
     // saw, and an old note or an old tab still carries it (lib/nostr-send.ts). Nor `postClips`, the
@@ -142,14 +142,31 @@ function cap(doc: Doc): Doc {
   return out;
 }
 
-export const noteText = (doc: Doc, site: string, app: string) => JSON.stringify({ v: 1, site, app, set: doc });
+/**
+ * "None" on streamed sats, in the text of a note: `streamName` says "anonymous", and this name,
+ * with the SAME time, says that it is None. A tab from before 2026-12-29 cannot use "none" and
+ * would go on with the person's name, so it gets Anonymous. A later change by such a tab has
+ * another time, and then the mark says nothing.
+ */
+const NONE_MARK = 'streamNone';
+
+export function noteText(doc: Doc, site: string, app: string): string {
+  const e = doc.streamName;
+  const set = e?.[0] === 'none' ? { ...doc, streamName: ['anonymous', e[1]], [NONE_MARK]: [true, e[1]] } : doc;
+  return JSON.stringify({ v: 1, site, app, set });
+}
 
 /** What a note says, or null for a text this version cannot read. Null is NOT "no settings":
  *  nothing may go over it. */
 export function readNote(raw: string): Doc | null {
   try {
     const v = JSON.parse(raw) as { v?: unknown; set?: unknown } | null;
-    return v?.v === 1 && v.set && typeof v.set === 'object' && !Array.isArray(v.set) ? readDoc(v.set) : null;
+    if (v?.v !== 1 || !v.set || typeof v.set !== 'object' || Array.isArray(v.set)) return null;
+    const doc = readDoc(v.set);
+    const { [NONE_MARK]: mark, streamName: e } = doc;
+    delete doc[NONE_MARK];
+    if (mark?.[0] === true && e?.[0] === 'anonymous' && mark[1] === e[1]) doc.streamName = ['none', e[1]];
+    return doc;
   } catch { return null; }
 }
 
