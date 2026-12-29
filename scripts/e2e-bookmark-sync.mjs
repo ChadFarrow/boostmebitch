@@ -213,6 +213,10 @@ async function world(section) {
       await mac.clips(); await mac.settings(); await mac.press(OFF);
       t.ok('...also with Amber, after another signer', await till(async () => (await mac.sw()) === null) && same(await mac.disk(), ['a']), await mac.said());
       t.ok('...and the button goes', await till(async () => !(await mac.js(`!!${OFF}`))));
+      await phone.setup(me, { mine: [mark('a', 0)], extra: { [`bmb:bookmark_sync:${me.npub}`]: 'extension' } });
+      await phone.clips(); await phone.settings(); await phone.press(OFF);
+      t.ok('...and with another signer than the one it came on with', await till(async () => (await phone.sw()) === null) && same(await phone.disk(), ['a']), await phone.said());
+      t.equal('the focus goes to the switch', await phone.js(`document.activeElement === ${SWITCH}`), true);
       t.equal('nothing was sent and nobody was asked', [arrived.length, phone.s.calls.length], [0, 0]);
     },
     async leave() {
@@ -279,6 +283,10 @@ async function world(section) {
       await phone.remove('a'); await phone.undo('a'); await wait(20000);
       t.equal('nothing goes over it', [held(me).id, arrived.length], [was, 0]);
       t.ok('My clips says that they do not sync', /They do not sync: this version of the app cannot read the list on Nostr/.test(await phone.words()), await phone.words());
+      relay.events.delete([...relay.events].find(([, e]) => e.id === was)[0]);
+      await phone.clips(); await wait(20000);
+      t.equal('...also when the relays that answer do not have it', arrived.length, 0);
+      t.ok('...and My clips still says so', /cannot read the list on Nostr/.test(await phone.words()), await phone.words());
     },
     async signer() {
       console.log('\nsigner: one that says no, and one that is silent');

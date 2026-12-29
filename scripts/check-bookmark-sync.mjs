@@ -31,10 +31,10 @@ const mark = (id, at, x = {}) => ({ id, at, t: 200, feedGuid: 'feed-1', itemGuid
 const list = (marks, gone = []) => ({ marks, gone });
 const ids = (s) => s.marks.map((b) => b.id).join();
 const all = () => true;
-const same = (a, b, goes = all) => sameBookmarks(a, b, goes, NOW);
+const same = (a, b, goes = all) => sameBookmarks(a, b, goes);
 /** The rows of a note, by name. */
 const rowsOf = (t) => { const v = JSON.parse(t); return v.marks.map((m) => ({ id: m[0], title: m[8], show: v.shows[m[4]] })); };
-const text = (s, goes = all, now = NOW) => bookmarkNoteText(s, goes, now, 'App');
+const text = (s, goes = all, now = NOW, theirs = null) => bookmarkNoteText(s, goes, now, 'App', theirs);
 /** What the other device has after it read the note of this one. */
 const over = (from, to) => mergeBookmarks(to, readBookmarkNote(text(from)));
 
@@ -70,7 +70,8 @@ eq('what this device knows of its own file stays', over(there, list([full])).mar
 console.log('\n4. The same bookmarks: nothing is sent');
 eq('after one trip', same(over(list([full, mark('b', 5)]), list([])), list([full, mark('b', 5)])), true);
 eq('one that stays here is no reason to send', same(list([full, mark('b', 5)]), list([mark('b', 5)]), (b) => b.id === 'b'), true);
-eq('one more, one less, one put back: each is a reason', [list([full]), list([full, mark('b', 5), mark('c', 4)]), list([full, mark('b', 5, { back: 9 })]), list([full, mark('b', 5)], [{ id: 'z', gone: NOW - 5 }])].map((s) => same(s, list([full, mark('b', 5)]))), [false, false, false, false]);
+eq('one more, one less, one put back: each is a reason', [list([full]), list([full, mark('b', 5), mark('c', 4)]), list([full, mark('b', 5, { back: 9 })])].map((s) => same(s, list([full, mark('b', 5)]))), [false, false, false]);
+eq('a removal of one that the other list does not have is none', same(list([full], [{ id: 'z', gone: NOW - 5 }]), list([full])), true);
 const odd = list([mark('a', 10, { itemGuid: 'g'.repeat(2001) }), mark('b', 9, { feedGuid: 'f'.repeat(201) }), mark('c', 8, { durationSec: 0.4 }), mark('d', 7, { episodeTitle: '😀'.repeat(90) })]);
 eq('one that the reader would drop is not sent, again and again', same(odd, over(odd, list([]))), true);
 eq('...and the others are', rowsOf(text(odd)).map((m) => m.id), ['c', 'd']);
@@ -101,6 +102,57 @@ const goneMany = list([], [...Array(500).keys()].map((i) => ({ id: `g${i}`, gone
 eq('the newest removals are told', JSON.parse(text(goneMany)).gone.length, SYNC_GONE_CAP);
 eq('...and the other device has the same', same(goneMany, readBookmarkNote(text(goneMany))), true);
 eq('an old removal is not told any more', JSON.parse(text(list([], [{ id: 'a', gone: NOW - SYNC_GONE_MS }]))).gone, []);
+{
+  const old = list([], [{ id: 'a', gone: NOW - SYNC_GONE_MS * 2 }]);
+  eq('...but always to the device that still has the row', JSON.parse(text(old, all, NOW, list([mark('a', 10)]))).gone, [['a', NOW - SYNC_GONE_MS * 2]]);
+  const heavy = { ...long(BOOKMARK_CAP, { itemGuid: `https://show.example/${'p'.repeat(105)}` }) };
+  const oldest = heavy.gone.at(-1).id;
+  const cut = (theirs) => JSON.parse(text(heavy, all, NOW, theirs)).gone.map((g) => g[0]);
+  eq('...also when there is no room for all of them', [cut(null).length < SYNC_GONE_CAP, cut(null).includes(oldest), cut(list([mark(oldest, 1)])).includes(oldest)], [true, false, true]);
+}
+{
+  // Three devices, away for up to 400 days, with full lists: in the end nobody has a reason to send.
+  let seed = 7; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  let big3 = 0, loud = 0, apart = 0, trimmed = 0, late = 0;
+  for (let round = 0; round < 300; round += 1) {
+    const guid = `https://show.example/${'p'.repeat(round % 3 ? 20 : 110)}`;
+    const many = round % 3 ? 5 : 185;
+    const first = list([...Array(many).keys()].map((i) => mark(`r${i}`, 1000 + i, { itemGuid: `${guid}${i}`, episodeTitle: 'T'.repeat(rnd(200)) })));
+    const all3 = [0, 1, 2].map(() => mergeBookmarks(first, list([])));
+    let note = null; let now = NOW;
+    const made = new Map(first.marks.map((b) => [b.id, b])); const make = (b) => { made.set(b.id, b); return b; };
+    // One look of one device, as `cycle` does it. True: it sent.
+    const look = (i) => {
+      const theirs = note === null ? null : readBookmarkNote(note);
+      if (theirs) all3[i] = mergeBookmarks(all3[i], theirs, now);
+      if (theirs && same(all3[i], theirs)) return false;
+      const next = text(all3[i], all, now, theirs);
+      if (next === null) { big3 += 1; return false; }
+      note = next;
+      return true;
+    };
+    for (let step = 0; step < 40; step += 1) {
+      now += rnd(20) * 86_400_000;
+      const i = rnd(3); const s = all3[i]; const what = rnd(5);
+      if (what === 0) look(i);
+      else if (what === 1 && s.marks.length < BOOKMARK_CAP) all3[i] = { ...s, marks: [make(mark(`n${round}-${step}`, now, { itemGuid: guid })), ...s.marks] };
+      else if (what === 2 && s.gone.length) all3[i] = putBackBookmark(s, made.get(s.gone[0].id), now);
+      else if (s.marks.length) for (let k = rnd(9); k >= 0 && all3[i].marks.length; k -= 1) all3[i] = removeBookmark(all3[i], all3[i].marks[rnd(all3[i].marks.length)].id, now);
+    }
+    for (let k = 0; k < 4; k += 1) for (const i of [0, 1, 2]) look(i);
+    if ([0, 1, 2].some((i) => look(i))) loud += 1;
+    if (new Set(all3.map((s) => s.marks.map((b) => b.id).sort().join())).size !== 1) apart += 1;
+    if (JSON.parse(note).gone.length < Math.min(all3[0].gone.length, SYNC_GONE_CAP)) trimmed += 1;
+    if (all3.some((s) => s.gone.some((g) => now - g.gone > SYNC_GONE_MS))) late += 1;
+  }
+  eq('300 rounds of three devices: all are silent and the same in the end', [loud, apart], [0, 0]);
+  eq('...with old removals and full lists among them, and none too big', [trimmed > 20, late > 20, big3], [true, true, 0]);
+}
+{
+  const away = list([mark('a', 10)]), old = list([], [{ id: 'a', gone: NOW - SYNC_GONE_MS * 2 }]);
+  eq('...and it is a removal of now, so the next device tells it too', mergeBookmarks(old, away, NOW).gone, [{ id: 'a', gone: NOW }]);
+  eq('...but one of today keeps its time', mergeBookmarks(list([], [{ id: 'a', gone: NOW - 5000 }]), away, NOW).gone, [{ id: 'a', gone: NOW - 5000 }]);
+}
 eq('an old title from one device fills an empty one', mergeBookmarks(list([mark('a', 10, { episodeTitle: '' })]), list([mark('a', 10)])).marks[0].episodeTitle, 'Episode a');
 
 console.log('\n5. A note is not trusted');

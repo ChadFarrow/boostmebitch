@@ -332,10 +332,12 @@ function BookmarkSyncRow({ identity }: { identity: NostrIdentity }) {
   const { state, status, said, press } = useBookmarkSync(identity);
   const label = 'Sync my bookmarks';
   const kept = useSyncExternalStore(subscribeNostrSettings, () => storage.bookmarkSync.get(identity.npub) !== null, () => false);
+  // The button goes with the press, so the focus goes to the switch.
+  const turnOff = () => { switchBookmarkSyncOff(identity.npub); document.querySelector<HTMLElement>('button[data-bookmark-sync]')?.focus(); };
   // One that no press can turn on still has a way off: the account's list goes back to the device.
   const wayOff = (
     <div className="pl-7 py-2 border-b border-bone/15">
-      <button type="button" onClick={() => switchBookmarkSyncOff(identity.npub)} data-bookmark-sync-off aria-label="Turn sync off: my bookmarks" className="btn-ghost text-[11px] py-1 px-2 min-h-6">TURN SYNC OFF</button>
+      <button type="button" onClick={turnOff} data-bookmark-sync-off aria-label="Turn sync off: my bookmarks" className="btn-ghost text-[11px] py-1 px-2 min-h-6">TURN SYNC OFF</button>
       <p className="text-[11px] text-muted mt-1">The bookmarks stay on this device, for everybody who uses it.</p>
     </div>
   );
@@ -354,8 +356,8 @@ function BookmarkSyncRow({ identity }: { identity: NostrIdentity }) {
       : said === 'no' ? 'Still off: your signer said no, did not answer, or cannot encrypt.'
         : said === 'full' ? 'Still off: the storage of this device is full or blocked.'
           : state === 'stopped' ? 'Stopped: your signer no longer answers by itself. Turn this on to test it again.'
-            : on ? `On: ${what} ${bookmarkSyncTrouble(status) ?? 'Off again, they stay on this device for everybody who uses it.'}`
-              : status.why === 'closed' ? 'Off: the list was removed from Nostr on another device. The bookmarks on this device stay.'
+            : on ? `On: ${what} ${bookmarkSyncTrouble(status) ?? ''} Off again, they stay on this device for everybody who uses it.`
+              : status.why === 'closed' ? 'Off: the list was removed from Nostr on another device. The bookmarks stay on this device, for everybody who uses it.'
                 : `Off. On, it is ${what} The bookmarks on this device join it, and show only while you are signed in.`;
   return (
     <>
@@ -371,7 +373,8 @@ function BookmarkSyncRow({ identity }: { identity: NostrIdentity }) {
         dflt="off"
         here="switch"
       />
-      {state === 'stopped' && said !== 'testing' && wayOff}
+      {/* `kept` and off: it came on with another signer, and the account still has its own list. */}
+      {(state === 'stopped' || (state === 'off' && kept)) && said !== 'testing' && wayOff}
       {state === 'off' && said !== 'testing' && (
         <RemoveCopy id="bookmarks" remove={() => removeBookmarkList(identity)} before="Empties the list on Nostr. Your other devices stop syncing, and each keeps its bookmarks." after="Your other devices stop syncing, and each keeps its bookmarks. Turning this on again sends a new list." />
       )}

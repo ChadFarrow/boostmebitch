@@ -151,7 +151,7 @@ export const bookmarkMoved = (was: number | undefined, now: number | null): bool
 export const SYNC_MAX_BYTES = 40_960;
 /** The most rows that are read from a note: it can be older or odder than this app. */
 export const SYNC_READ_CAP = 400;
-/** A removal is told this long. A device that was away for longer brings the bookmark back. */
+/** A removal is told this long, and again to a device that was away for longer and still has it. */
 export const SYNC_GONE_MS = 180 * 86_400_000;
 export const SYNC_GONE_CAP = 150;
 /** A full list lets the oldest removals go, down to this many. */
@@ -165,8 +165,11 @@ const MAX = { id: 64, feed: 200, item: 2000 };
 const fits = (b: ClipBookmark) => b.id.length <= MAX.id && b.feedGuid.length <= MAX.feed && b.itemGuid.length <= MAX.item;
 const last = (b: ClipBookmark) => Math.max(b.at, b.back ?? 0);
 
-/** Both lists as one. `mine` keeps what only this device knows of a row (its file, its cover). */
-export function mergeBookmarks(mine: BookmarkStore, theirs: BookmarkStore): BookmarkStore {
+/** Both lists as one. `mine` keeps what only this device knows of a row (its file, its cover).
+ *  `now`, for a list from Nostr: an old removal of a row that is in it happens again now. The
+ *  device that sent the row was away for so long that nobody told it any more, and with its old
+ *  date the next device that writes would leave it out again, before the first one has read it. */
+export function mergeBookmarks(mine: BookmarkStore, theirs: BookmarkStore, now = 0): BookmarkStore {
   const gone = new Map<string, number>();
   for (const g of [...mine.gone, ...theirs.gone]) gone.set(g.id, Math.max(gone.get(g.id) ?? 0, g.gone));
   const marks = new Map<string, ClipBookmark>();
@@ -178,52 +181,59 @@ export function mergeBookmarks(mine: BookmarkStore, theirs: BookmarkStore): Book
     } : b);
   }
   const alive = (b: ClipBookmark) => last(b) > (gone.get(b.id) ?? 0);
+  for (const b of theirs.marks) if (!alive(marks.get(b.id)!) && now - gone.get(b.id)! > 86_400_000) gone.set(b.id, now);
   const there = [...marks.values()].filter(alive).sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1));
   const ids = new Set(there.map((b) => b.id));
   return { marks: there, gone: [...gone].filter(([id]) => !ids.has(id)).map(([id, at]) => ({ id, gone: at })).sort(byGone).slice(0, SYNC_READ_CAP * 2) };
 }
 const byGone = (a: GoneBookmark, b: GoneBookmark) => b.gone - a.gone || (a.id < b.id ? -1 : 1);
 
-/** The note's parts with no title in them, for the bookmarks that may leave (`goes`). It depends
- *  on the bookmarks alone, so two devices with the same ones have the same parts. Null: too big. */
-function noteParts(s: BookmarkStore, goes: (b: ClipBookmark) => boolean, now: number) {
+/** The note's rows with no title in them, for the bookmarks that may leave (`goes`). They depend
+ *  on the bookmarks alone, so two devices with the same ones have the same rows. */
+function noteRows(s: BookmarkStore, goes: (b: ClipBookmark) => boolean) {
   const rows = s.marks.filter((b) => fits(b) && goes(b)).sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1)).slice(0, SYNC_READ_CAP);
   const feeds = [...new Set(rows.map((b) => b.feedGuid))];
   const shows = feeds.map((g) => [g, '']);
   const marks = rows.map((b) => [
     b.id, b.at, b.back ?? 0, Math.floor(b.t), feeds.indexOf(b.feedGuid), b.itemGuid, Math.round(b.durationSec ?? 0), b.video?.file ?? '', '',
   ]);
-  const gone = s.gone.filter((g) => now - g.gone < SYNC_GONE_MS).sort(byGone).slice(0, SYNC_GONE_CAP).map((g) => [g.id, g.gone]);
-  // 200 is room for the frame around them and the name of the app.
-  const size = () => bytes(JSON.stringify([shows, marks, gone])) + 200;
-  while (size() > SYNC_MAX_BYTES && gone.length > SYNC_GONE_MIN) gone.splice(-10);
-  return size() > SYNC_MAX_BYTES ? null : { rows, shows, marks, gone, size: size() };
+  return { rows, shows, marks };
 }
 
 /**
  * The text of the note. NO ADDRESS IS IN IT, of a file or of a picture: a private feed's address
  * opens the feed. The ids are what every device finds the episode by. `goes`: may this one leave
  * the device? Titles go in while there is room, the newest first: another device can ask for the
- * rest by the ids. Null: too big, also without titles.
+ * rest by the ids. `theirs`: the list that this one replaces. The removal of a row in it is always
+ * told, however old: the device that sent the row does not know of it, and would send it again.
+ * Null: too big, also without titles.
  */
-export function bookmarkNoteText(s: BookmarkStore, goes: (b: ClipBookmark) => boolean, now: number, app: string): string | null {
-  const parts = noteParts(s, goes, now);
-  if (!parts) return null;
-  const { rows, shows, marks, gone } = parts;
-  let { size } = parts;
+export function bookmarkNoteText(s: BookmarkStore, goes: (b: ClipBookmark) => boolean, now: number, app: string, theirs: BookmarkStore | null): string | null {
+  const { rows, shows, marks } = noteRows(s, goes);
+  const there = new Set(theirs?.marks.map((b) => b.id));
+  const all = [...s.gone].sort(byGone);
+  const must = all.filter((g) => there.has(g.id));
+  const more = all.filter((g) => !there.has(g.id) && now - g.gone < SYNC_GONE_MS);
+  const gone = [...must, ...more.slice(0, Math.max(0, SYNC_GONE_CAP - must.length))].map((g) => [g.id, g.gone]);
+  // 200 is room for the frame around them and the name of the app.
+  const bare = () => bytes(JSON.stringify([shows, marks, gone])) + 200;
+  while (bare() > SYNC_MAX_BYTES && gone.length > Math.max(SYNC_GONE_MIN, must.length)) gone.pop();
+  let size = bare();
+  if (size > SYNC_MAX_BYTES) return null;
   const add = (row: unknown[], at: number, title: string) => {
     const t = title.slice(0, TITLE);
-    const more = row[at] ? 0 : bytes(JSON.stringify(t));
-    if (more && size + more <= SYNC_MAX_BYTES) { row[at] = t; size += more; }
+    const cost = row[at] ? 0 : bytes(JSON.stringify(t));
+    if (cost && size + cost <= SYNC_MAX_BYTES) { row[at] = t; size += cost; }
   };
   rows.forEach((b, i) => { add(marks[i], 8, b.episodeTitle); add(shows[marks[i][4] as number], 1, b.showTitle); });
   return JSON.stringify({ v: 1, app, shows, marks, gone });
 }
 
-/** Do both lists say the same? The titles do not count: how many fit differs between devices, and
- *  they would send to each other without end. */
-export function sameBookmarks(a: BookmarkStore, b: BookmarkStore, goes: (b: ClipBookmark) => boolean, now: number): boolean {
-  const facts = (s: BookmarkStore, f: typeof goes) => { const p = noteParts(s, f, now); return p && JSON.stringify([p.shows, p.marks, p.gone]); };
+/** Do both lists have the same bookmarks? The titles and the removals do not count: how many of
+ *  them fit differs between devices, and they would send to each other without end. A removal that
+ *  matters took a row out, and that shows here. */
+export function sameBookmarks(a: BookmarkStore, b: BookmarkStore, goes: (b: ClipBookmark) => boolean): boolean {
+  const facts = (s: BookmarkStore, f: typeof goes) => { const { shows, marks } = noteRows(s, f); return JSON.stringify([shows, marks]); };
   return facts(a, goes) === facts(b, () => true);
 }
 

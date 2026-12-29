@@ -2906,14 +2906,17 @@ row says so.
 
 **The merge** (`mergeBookmarks`): for each id the LAST act wins, made, removed or put back; at the same
 moment removed wins. So one added here and one removed there are both kept. A removal is told for 180 days
-(150 at most, 50 when the list is full). An act is dated after the one it answers, so a wrong clock cannot hold a bookmark. Never
+(150 at most, 50 when the list is full), **and always when the list that is replaced still has the row**: the
+device that sent it does not know, and would send it again without end. An old one gets the date of now then, or
+a third device that writes next leaves it out before the first one has read it. An act is dated after the one it answers, so a wrong clock cannot hold a bookmark. Never
 drop a row for a date in the future: the other device would send it again, without end.
 
 **When.** At the start, when the app comes to the front, when My clips opens, and 10 s after the last
 change (at once when the app goes to the back), so a signer is asked once for some taps. **The newest list is read before each write, and a read
 that proves nothing writes nothing.** After a send it looks again in 20 s: two devices that wrote at the
-same moment both hold all of theirs. `sameBookmarks` compares all but the titles and the app's name: how many
-titles fit differs between devices, and they would send to each other for ever. 30 sends an hour
+same moment both hold all of theirs. `sameBookmarks` compares the rows, not the titles, the removals or the app's
+name: how many of those fit differs between devices, and they would send to each other for ever.
+`check:bookmarksync` plays 300 rounds of devices that were away and wants silence at the end. 30 sends an hour
 at most. `bmb:bookmark_copy` keeps the last opened note, so nothing new costs the signer nothing.
 
 **Whose list.** With the switch off, bookmarks belong to the DEVICE (`bmb:clip_bookmarks`), signed in or

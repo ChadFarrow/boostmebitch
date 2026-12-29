@@ -68,7 +68,7 @@ function Bookmarks({ npub }: { npub: string | undefined }) {
   const marks = useClipBookmarks();
   const shows = useShowsOf(marks);
   const [removed, setRemoved] = useState<ClipBookmark[]>([]);
-  const [state, setState] = useState<{ id: string; what: 'busy' | 'gone' | 'unread' } | null>(null);
+  const [state, setState] = useState<{ id: string; what: 'busy' | 'gone' | 'unread' | 'novideo' } | null>(null);
   const [said, setSaid] = useState('');
   useEffect(() => { rereadClipBookmarks(); lookForBookmarks(); }, []);
   /** The last press counts, and none after the page is left. */
@@ -100,7 +100,9 @@ function Bookmarks({ npub }: { npub: string | undefined }) {
       if (mine !== press.current) return;
       if (!more && !clipVideoFile(found.episode, file)) { setState({ id: b.id, what: 'unread' }); return; }
       const video = clipVideoFile(more?.episode ?? found.episode, file);
-      if (video) mark = { ...b, video: { file, url: video.source, ...(video.type ? { type: video.type } : {}) } };
+      // The time is a place in that video, so it is no place in the sound.
+      if (!video) { setState({ id: b.id, what: 'novideo' }); return; }
+      mark = { ...b, video: { file, url: video.source, ...(video.type ? { type: video.type } : {}) } };
     }
     setState(null);
     useApp.getState().openClipMaker(found.episode, found.podcast, mark);
@@ -194,6 +196,7 @@ function Bookmarks({ npub }: { npub: string | undefined }) {
                   <p className="text-sm mt-2 pl-[3.75rem]" role="alert" data-clip-bookmark-problem={state.what}>
                     {state.what === 'gone'
                       ? 'This episode was not found, so no clip can be made of it now. It may be gone from its feed. The bookmark stays here.'
+                      : state.what === 'novideo' ? 'This place is in the video of the episode, and its feed has that video no longer. So no clip can be made of it. The bookmark stays here.'
                       : 'This episode could not be read right now. Check the connection and try again. The bookmark stays here.'}
                   </p>
                 )}

@@ -102,7 +102,8 @@ const take = (npub: string, next: (s: BookmarkStore) => BookmarkStore) => {
 
 function wake(ms: number): void {
   clearTimeout(timer);
-  timer = setTimeout(run, ms);
+  // A change that came in the middle of a look does not wait for the look after that one.
+  timer = setTimeout(run, waiting ? Math.min(ms, QUIET_MS) : ms);
 }
 
 function run(): void {
@@ -176,8 +177,11 @@ async function cycle(identity: NostrIdentity): Promise<boolean> {
     }
   }
 
+  // The relays that answered do not have the list that this app could not read: nothing goes over it.
+  if (!theirs && copy?.text && !readBookmarkNote(copy.text)) { say({ why: 'unread' }); return false; }
+
   const there = new Set(theirs?.marks.map((b) => b.id));
-  let mine = take(npub, (s) => (theirs ? mergeBookmarks(s, theirs) : s));
+  let mine = take(npub, (s) => (theirs ? mergeBookmarks(s, theirs, Date.now()) : s));
   // A feed that Podcast Index does not know can be a private one, so nothing of it goes out.
   const known = new Map<string, boolean>();
   const feeds = [...new Set(mine.marks.filter((b) => !there.has(b.id)).map((b) => b.feedGuid))];
@@ -193,10 +197,10 @@ async function cycle(identity: NostrIdentity): Promise<boolean> {
   say({ here: mine.marks.filter((b) => !there.has(b.id) && known.get(b.feedGuid) === false).length });
 
   const now = Date.now();
-  const text = bookmarkNoteText(mine, goes, now, BRAND.wireName);
+  const text = bookmarkNoteText(mine, goes, now, BRAND.wireName, theirs);
   if (text === null) { say({ why: 'too-big' }); return false; }
   // Removals alone are no reason for a first list.
-  const same = theirs ? sameBookmarks(mine, theirs, goes, now) : !mine.marks.some(goes);
+  const same = theirs ? sameBookmarks(mine, theirs, goes) : !mine.marks.some(goes);
   if (!same) {
     sent = sent.filter((t) => now - t < 3_600_000);
     if (sent.length >= SENDS_AN_HOUR) { say({ why: 'limit' }); wake(600_000); return false; }
@@ -211,7 +215,7 @@ async function cycle(identity: NostrIdentity): Promise<boolean> {
     }
     wake(AFTER_SEND_MS);
   } else if (notAsked) wake(60_000);
-  if (still()) say({ why: notAsked ? 'index' : null });
+  if (still()) say({ why: notAsked ? 'index' : waiting ? 'soon' : null });
   return false;
 }
 
@@ -258,7 +262,7 @@ export function startBookmarkSync(): (() => void) | undefined {
       say(START);
       if (s.identity) run();
     }),
-    subscribeClipBookmarks(() => { if (!own && isOn()) { waiting = true; say({ why: 'soon' }); wake(QUIET_MS); } }),
+    subscribeClipBookmarks(() => { if (!own && isOn()) { waiting = true; if (!bookmarkSyncTrouble(status)) say({ why: 'soon' }); wake(QUIET_MS); } }),
   ];
   let on = isOn();
   stops.push(subscribeNostrSettings(() => {
