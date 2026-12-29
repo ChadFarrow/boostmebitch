@@ -175,7 +175,7 @@ async function saveInWindow(name, look) {
   await wait(400);
   await shot(`saved-${name}-made`);
   t.ok('...no sideways scroll', await js(`${q('[data-clip-saved]')}.scrollWidth <= ${q('[data-clip-saved]')}.clientWidth`));
-  // Nobody saved it yet, so it would be lost. Back asked, and "Stay here" got the question again without end.
+  // Nobody saved it yet, so it would be lost. Back does nothing here; Done asks.
   await js('history.back(), 1');
   await wait(800);
   t.ok('...Back keeps the window and the video, with no question', await js(`!!${inWindow('[data-save-result] video')} && !(${dialogButton('leave without it')})`));
