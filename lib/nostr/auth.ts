@@ -145,12 +145,26 @@ export function clearAmberSigner() {
  * `onAuthUrl` fires when the bunker requires the user to open a URL to
  * approve the connection (e.g. nsec.app's first-time flow). Surface that
  * URL in the UI so the user can complete it.
+ *
+ * A LATE APPROVAL MUST NOT TAKE THE PAGE FROM WHOEVER HAS IT BY THEN. The signer has 90 s,
+ * and in that time the person can leave this sign-in (`left`) or sign in another way. The
+ * adapter was then stored and installed all the same: the page was signed in as the link's
+ * account with the other account's wallet and favorites still in it (review of #1101).
+ * Checked HERE, before `finalizeBunkerLogin`, because that one writes. `sessionNow` is the
+ * reopen's own guard (`restoreBunkerSigner`). No logout: the signer keeps its row, and the
+ * next Connect asks with a new client key.
  */
 export async function loginWithBunker(
   input: string,
   onAuthUrl?: (url: string) => void,
+  left?: AbortSignal,
 ): Promise<NostrIdentity> {
-  const adapter = await connectBunkerFromUri(input, onAuthUrl);
+  const startedIn = sessionNow();
+  const adapter = await connectBunkerFromUri(input, onAuthUrl, left);
+  if (left?.aborted || sessionNow() !== startedIn) {
+    closeBunkerAdapter(adapter);
+    throw new Error('Your sign-in changed while this link was waiting. Tap Connect to use the link.');
+  }
   return finalizeBunkerLogin(adapter);
 }
 
@@ -219,7 +233,7 @@ function finalizeBunkerLogin(adapter: BunkerAdapter): NostrIdentity {
  * load (a phone that is locked, a slow disk), or the proof was found on a page that
  * nobody sees. It keeps everything, as `unreachable` does, and the revive reads
  * again when the person opens the app. `unreachable` is a fact about the transport: the pointer is
- * intact and the signer did not answer within `BUNKER_CONNECT_TIMEOUT_MS`.
+ * intact and the signer did not answer within `BUNKER_CALL_TIMEOUT_MS`.
  * A phone that suspends a WebSocket produces the second one every time, and
  * `abandonRestoredSession` — the only thing the old `false` could lead to —
  * clears `bmb:npub`, `bmb:signer`, the NWC URI *and* `storage.bunker`. Losing
@@ -299,7 +313,7 @@ let restoreInFlightUri: string | null = null;
  * fail are nothing like each other in length. No network at all rejects in
  * milliseconds: `s.connect()` publishes over `Promise.any(pool.publish(...))`
  * and every socket fails at once. A relay that CONNECTS and then answers
- * nothing costs the whole `BUNKER_CONNECT_TIMEOUT_MS` — 90 s during which the
+ * nothing costs the whole `BUNKER_CALL_TIMEOUT_MS` — 30 s during which the
  * app looks signed in, `window.nostr` is not installed, and anything the user
  * touches that signs fails with a generic error. `setBunkerRestorePhase`
  * publishes the progress state that `<BunkerRestoreNotice>` renders; see its
@@ -309,7 +323,7 @@ let restoreInFlightUri: string | null = null;
  * CONCURRENT RESTORES ARE COALESCED, and that is a transport fact rather than a
  * tidy-up. Both entry points call this — the page-load effect in
  * <NostrAuth> and the account menu's RECONNECT button — and a user who presses
- * the button during the 90 s window used to start a SECOND handshake, with its
+ * the button during that window used to start a SECOND handshake, with its
  * own pool and its own sockets, against the same relays the first one is still
  * holding. On iOS that is the WebKit 302561 hazard this file already documents
  * from the pairing side: the second socket to a host may never open at all, so
@@ -503,8 +517,8 @@ const BUNKER_RETRY_GAPS_MS = [2_000, 8_000, 20_000];
  * `docs/signers.md` measures both. No network rejects in milliseconds — nothing
  * was reached, which is exactly what a cold launch looks like for its first
  * second or two, and exactly what comes back on its own. A relay that CONNECTS
- * and then answers nothing costs the whole 90 s `BUNKER_CONNECT_TIMEOUT_MS`;
- * repeating that spends another 90 s on the same silence and opens another
+ * and then answers nothing costs the whole 30 s `BUNKER_CALL_TIMEOUT_MS`;
+ * repeating that spends another 30 s on the same silence and opens another
  * socket to a host that already has one (WebKit 302561, and Alby's relay
  * rate-limits connections OPENED — 28 dials in 83 s earned a 10-minute 429).
  *
@@ -670,7 +684,7 @@ async function maybeReviveBunker({ throttled }: { throttled: boolean }): Promise
   // says so. A page load on a hidden page left that to this return (issue #1077).
   const uri = storage.bunker.get()?.uri ?? null;
   if (uri && reviveRefusedFor === uri) return;
-  // Offline is known, not guessed: skip rather than spend a 90 s connect on a
+  // Offline is known, not guessed: skip rather than spend a 30 s connect on a
   // radio that is down. `navigator.onLine === true` says nothing, so only the
   // explicit false is acted on.
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -697,7 +711,7 @@ async function maybeReviveBunker({ throttled }: { throttled: boolean }): Promise
   // this an `await` rather than a `return` is the one the whole feature is
   // about. The user presses RECONNECT, walks to their signer, opens it, and
   // comes back: the press is still on the wire (a silent relay holds it for
-  // BUNKER_CONNECT_TIMEOUT_MS), so the foreground return finds one in flight.
+  // BUNKER_CALL_TIMEOUT_MS), so the foreground return finds one in flight.
   // Returning there leaves the failure it is about to report with nothing
   // behind it, which is the state they would then have to press through again.
   // Arming the ladder off its ANSWER means the retry lands seconds after it

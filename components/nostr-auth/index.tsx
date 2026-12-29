@@ -45,7 +45,7 @@ import { cancelQueuedSummaries } from '@/lib/nostr/value-playback';
 // Direct import, not the barrel: lib/nostr/follows.ts is deliberately
 // store-free to avoid a cycle with lib/store, and it isn't re-exported.
 import { resetFollows } from '@/lib/nostr/follows';
-import { deriveSparkFromLocalKey } from './provision-spark';
+import { deriveSparkFromLocalKey, signUpBackupSent } from './provision-spark';
 import { AccountMenu } from './account-menu';
 import { SignInModal } from './sign-in-modal';
 import { SignedOutNotice } from './signed-out-notice';
@@ -214,6 +214,8 @@ export function NostrAuth() {
       && (storage.signer.get() === 'local' || storage.walletBalance.get(id.npub) !== null);
     if (expectWallet) setWalletRestoring(true);
 
+    // Asked here, while a sign-up that started this load still runs.
+    const signUpSent = signUpBackupSent(id.npub);
     const derivedSparkPromise = shouldRestoreSpark
       ? (async () => {
           const m = await deriveSparkFromLocalKey(id).catch(() => null);
@@ -308,6 +310,11 @@ export function NostrAuth() {
           // signer the wallet is typically up by now. Null for every other
           // signer kind, and when this device opted out.
           const derived = await derivedSparkPromise;
+
+          // A sign-up sends this account's first backup itself. Wait for its answer: a read
+          // beside it finds nothing yet, and the repair below then sent the same wallet twice.
+          // A relay took it: nothing to restore and nothing to repair. None did: go on.
+          if (await signUpSent) return;
 
           // Read the backup's HEAD first and decide before any decrypt (#736):
           // a retired backup is not restored by itself, so the signer is never

@@ -5,8 +5,8 @@
 // Two ways a result can come back, and the app uses both:
 //
 //   CLIPBOARD (the original, still the default). Same-tab navigation to
-//   Amber with NO callbackUrl — as an `intent:` URL carrying the NIP-55
-//   parameters as extras, see buildSignerIntentUrl for why not `nostrsigner:`
+//   Amber with NO callbackUrl — as an `intent:` URL around the classic
+//   `nostrsigner:` one, see buildSignerIntentUrl for why not that one
 //   directly. Per
 //   NIP-55: "If you don't send a callback url, Signer Application will copy
 //   the result to the clipboard." Returning to the page is then the USER's
@@ -223,13 +223,6 @@ async function invokeAmber(opts: InvokeOptions): Promise<string> {
     return parked;
   }
 
-  // Cancel any prior pending request — the user has restarted the flow.
-  if (pendingResolver) {
-    pendingResolver.reject(new Error('Amber request superseded'));
-    pendingResolver = null;
-  }
-  setStage('awaiting');
-
   // A callbackUrl is what makes Amber navigate back at all, but it costs a page
   // reload — so only the types that can afford one get it. See RESUMABLE_TYPES.
   const rid = newAmberRequestId();
@@ -237,9 +230,18 @@ async function invokeAmber(opts: InvokeOptions): Promise<string> {
   const useCallback = RESUMABLE_TYPES.has(opts.type) && typeof location !== 'undefined';
   const callbackUrl = useCallback ? buildAmberCallbackUrl(location.origin, rid) : undefined;
   // An `intent:` URL, never a bare `nostrsigner:` one: Chromium no longer
-  // marks the intent as a browser's, and without that mark Amber reads the
-  // request from extras a bare URL cannot carry. See amber-callback-url.ts.
+  // marks the intent as a browser's, and an older Amber then reads the request
+  // from extras that a bare URL cannot carry. See amber-callback-url.ts. It
+  // throws for a request that Amber would misread, so it comes before anything
+  // here changes: a refused request must not end the one that is waiting.
   const signerUrl = buildSignerIntentUrl(opts, callbackUrl);
+
+  // Cancel any prior pending request — the user has restarted the flow.
+  if (pendingResolver) {
+    pendingResolver.reject(new Error('Amber request superseded'));
+    pendingResolver = null;
+  }
+  setStage('awaiting');
 
   if (useCallback) {
     // Park what the callback page needs to recognise the answer. No payload and
@@ -276,6 +278,9 @@ async function invokeAmber(opts: InvokeOptions): Promise<string> {
     if (held && !fresh(held.ts)) storage.amberPending.clear();
   }
 
+  // Not for a `nip04_decrypt`: its text always holds the `?` of `?iv=`, and its
+  // link carries it (`buildSignerIntentUrl`).
+  const hostile = opts.type !== 'nip04_decrypt' && !payloadSurvivesAmber(opts.payload ?? '');
   console.info(
     '[amber] →', opts.type,
     useCallback ? `(callback ${AMBER_CALLBACK_PATH})` : '(clipboard)',
@@ -283,7 +288,7 @@ async function invokeAmber(opts: InvokeOptions): Promise<string> {
     // readable line. A hostile payload never reaches a prompt at all; a
     // dispatch with no transient activation is one Chrome may decline to hand
     // to the intent picker, which looks identical from here.
-    payloadSurvivesAmber(opts.payload ?? '') ? '' : '(payload contains "?" — Amber will reject it)',
+    hostile ? '(payload contains "?" — Amber up to 6.6.9 will reject it)' : '',
     navigator.userActivation && !navigator.userActivation.isActive ? '(no user activation)' : '',
   );
 
@@ -449,7 +454,6 @@ async function invokeAmber(opts: InvokeOptions): Promise<string> {
     // would turn an Amber limitation into a boost the user paid for and cannot
     // post. A plaintext this app chooses avoids the character instead — see
     // ./amber-safe-text.
-    const hostile = !payloadSurvivesAmber(opts.payload ?? '');
     timer = setTimeout(() => {
       finish(
         null,
@@ -541,8 +545,8 @@ export class AmberSigner implements AmberSignerInterface {
   }
 
   async signEvent(template: EventTemplate): Promise<Event> {
-    // Amber URL-decodes the whole `nostrsigner:` URI and splits it on `?`
-    // BEFORE it parses the JSON, so a literal `?` anywhere in the template —
+    // Up to 6.6.9 Amber URL-decodes the whole `nostrsigner:` URI and splits it on
+    // `?` BEFORE it parses the JSON, so a literal `?` anywhere in the template —
     // a typed message, a permalink item guid, and the two URLs `formatContent`
     // writes into EVERY boost note — truncated the request and Amber answered
     // "Invalid request". `\u003f` is the same string to Amber's JSON parser

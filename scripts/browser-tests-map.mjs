@@ -49,7 +49,8 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  *   parts     a long script that can run some of its sections: one run per list, side by side. `by` is
  *             how it takes the list (a value, or a flag); `found` finds the sections in the
  *             script, and `check:e2epick` compares them with the lists
- *   also      more runs of the same script, each with what differs from the first one
+ *   also      more runs of the same script, each with what differs from the first one (with `parts`:
+ *             beside the lists)
  *   feed      it reads a community feed at its address, so its server is at COMMUNITY_PORT
  *   chromes   how many browsers it has at the same time, when it is more than one; the runner
  *             measures the real need at the first run
@@ -64,6 +65,8 @@ export const TESTS = {
     parts: { by: 'ONLY', found: /^ {4}async (?!notalpha)([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue'] },
   },
   favoldcopy: { profile: 'alpha' },
+  // Alpha syncs more settings, so there a boost has more to keep to itself. Its picker is one: no section 2.
+  nostrchoice: { also: [{ profile: 'alpha', env: { ALPHA: '1', ONLY: '1,3,6' } }] },
 
   communityapi: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   clipsapi: { profile: 'switches', ...db, needs: ['pi'] },
@@ -80,7 +83,7 @@ export const TESTS = {
   clipzap: { profile: 'switches', ...db, needs: ['pi'] },
   clippage: { profile: 'switches', ...db, needs: ['pi'] },
   cliphidename: { profile: 'switches', ...db, needs: ['pi'] },
-  communityui: { profile: 'switches', ...db, needs: ['pi'] },
+  communityui: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   guestplaylist: { profile: 'switches', ...db, needs: ['pi'], feed: true },
   playlistopml: { profile: 'switches', ...db, feed: true },
   playlistarchive: { profile: 'switches', ...db, needs: ['pi'], feed: true },
@@ -91,11 +94,18 @@ export const TESTS = {
   savetoplaylist: { profile: 'switches', needs: ['pi'] },
   addalbum: { profile: 'switches' },
   addsongsart: { profile: 'switches', needs: ['pi'] },
+  deadfeed: { profile: 'switches', needs: ['pi'] },
   coverpreview: { profile: 'switches' },
   playlistzap: { profile: 'pointer' }, // its playlists have the default feed address
   playlisttrackids: { profile: 'switches' },
 
   clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
+  clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
+  clippost: { profile: 'switches', needs: ['ffmpeg'], also: [{ profile: 'plain', args: '--off' }] },
+  clipvideo: {
+    profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
+    parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },
+  },
   nostrplaylist: { profile: 'switches', needs: ['pi'] },
   nostrmaker: { profile: 'copies', needs: ['pi'], also: [{ ...db, args: '--both' }] },
   nostrconsent: {
@@ -119,6 +129,7 @@ export const TESTS = {
 
   pairing: { reads: true },
   liveurl: { args: '$APP_URL' },
+  livefirst: { args: '$APP_URL' },
   audiopieces: { reads: true }, // asks a public audio host itself whether it answers
   artgif: { reads: true },
   favprivate: {
@@ -164,7 +175,8 @@ export const TESTS = {
   livecatchup: { needs: ['ffmpeg', 'pi'], minutes: 10 },
   nativehls: { needs: ['ffmpeg', 'pi'] },
   boosttrack: { needs: ['ffmpeg', 'pi'] },
-  sheetfit: { needs: ['pi'] },
+  nwcrelay: { needs: ['pi'] }, // its BOOST is on a song of a real playlist
+  sheetfit: { profile: 'switches', needs: ['pi'] }, // it looks for the Google row
   modalclose: { needs: ['pi'] },
   rsspay: { needs: ['pi'], minutes: 8 },
   history: { needs: ['pi'] },
@@ -186,6 +198,17 @@ export const TESTS = {
   signalwait: { minutes: 8, parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,13', '11,12,14,15,16,17'] } },
 };
 
+/**
+ * The tests of a payment change and of a sign-in change, by name (Chad, 2026-12-27). `npm run e2e -- set money`
+ * runs one, `set money signin` both; when, is in docs/testing.md, "The test runner". Each guards who is paid, how
+ * much, how often and from which wallet; or that a sign-in, a switch or a sign-out loses, leaks and signs nothing.
+ * No real payment is in them. `check:e2epick` fails on a name that the runner cannot run.
+ */
+export const SETS = {
+  money: ['boosttrack', 'boostunpaid', 'unconfirmed', 'heldsats', 'valuetotal', 'livepayees', 'zappayee', 'boosttap', 'rsspay', 'renumbered', 'streamname', 'weblnrail', 'walletfirst', 'nwcrelay', 'sitestamp', 'latesplits'],
+  signin: ['signin-favorites', 'nostrconsent', 'lockedphone', 'sealedsecrets', 'keyatrest', 'accountswitch', 'claveentries', 'bunkerrestore', 'signoutsaving', 'favprivate', 'mutesafe'],
+};
+
 /** Scripts that measure or look, and fail on nothing. They are not in the full set. */
 export const NOT_TESTS = {
   nostrperf: 'measures how long the feed takes, and asserts nothing',
@@ -203,24 +226,9 @@ export const CANNOT = {
   playlistpings: 'needs its own stub process and six values at the server: the header of the script has the commands',
 };
 
-/** Tests that were red on `ui-batch` on their own when the runner was made. They still run, and still count as red. */
-export const KNOWN_RED = {
-  irc: 'the live bar is 102 px high with TAP TO RESUME, not 77, and the chat 438 px, not 450; cause not known',
-  playlist: 'a show link asks /api/by-guid twice: the page moves from / to /music/view, and that page puts in its own preload hint; one request too many, a fault of the app',
-  history: 'back from a show does not reach the show view, and the check of the account menu finds no "Sign in with Nostr"',
-  queuesync: 'on the Mac: with the switch off on the phone one read of the list comes; likely, not proven: the test counts the reads of both devices, and the computer is still on',
-  communitynote: 'none of the songs of its real playlist comes with the title of its album, and the test starts from one that has it: it needs fixtures',
-  splitsrow: 'while the splits are still being read, BOOST does not open in the check; cause not known',
-  lyrics: 'its real album has 20 tracks now, not 19, and its playlist row has no lyrics any more: it needs fixtures',
-  communityui: 'one song of its real playlist lost its cover, the artist line is not found, and an album search finds nothing; cause not known',
-  favnewmedium: 'a real episode does not list its tracks with hearts; cause not known',
-  playsource: 'the rows of a real show do not come (Homegrown Hits); cause not known',
-  resume: 'a chapter tap plays from another second than the chapter, and the finish is not recorded; cause not known',
-  'speed-gaps': 'after "next in queue" the speed is that of the other show; cause not known',
-  playbacklog: 'the first play() is logged with an empty element (rs=0), the check wants a loaded one (rs=4); cause not known',
-  storagefull: 'the first download is not on the device, and one that should wait is requested; cause not known',
-  slowdl: 'after a broken download, RETRY is not found in the list again; cause not known',
-  livecatchup: 'a gap of 12 s shows no delay in some runs; likely, not proven: since #814 the player collects about 10 s before it goes on, so the gap is too short',
-  savetoplaylist: 'a letter typed into the title is not saved, and "Your playlists" does not list the stub; cause not known',
-  nostrmaker: 'the run with both switches on: no "NOSTR COPY" stamp; cause not known',
-};
+/** Tests that are red on `ui-batch` on their own, each with what is known of the cause. They still run, and still count as red. */
+export const KNOWN_RED = {};
+
+/** How the first red check of each of them begins. Another first line is another fault, and
+ *  no known one. A list: it begins one way or the other. */
+export const KNOWN_FIRST = {};

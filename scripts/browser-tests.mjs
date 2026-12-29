@@ -1,9 +1,11 @@
-// `npm run e2e -- changed | all | only <names>`: the one runner of the browser tests (`e2e:*`).
+// `npm run e2e -- set <money|signin> | only <names> | changed | all`: the one runner of the browser tests (`e2e:*`).
 //
+//   npm run e2e -- only queue,mutes           these tests, by name
+//   npm run e2e -- set money                  the tests of a payment change; `set signin` those of a sign-in change
 //   npm run e2e -- changed                    the tests that the change against origin/ui-batch touches
 //   npm run e2e -- changed --base <commit>    the same against a commit: a fix after a review round
-//   npm run e2e -- all                        the full set, once, on the final code
-//   npm run e2e -- only queue,mutes           these tests
+//   npm run e2e -- all                        every test; no merge needs it
+//     --no-key        with `all`: leave out the tests that need the Podcast Index key, on purpose
 //   npm run e2e -- clean                      deletes the copies and builds, here and in VIBE_TEMP_DIR
 //     --list          prints the tests and why, and runs nothing
 //     --at-once <n>   to measure; without it the number comes from the machine (`atOnce`)
@@ -12,7 +14,7 @@
 // VIBE_TEMP_DIR when that is set and can be written (`workDirs`) (so an edit during the run, or a
 // dev server in the worktree, changes nothing), starts fenced servers from that build, and runs
 // a fixed number of tests at a time. One run per machine: the lock is `LOCK`; a long run gives
-// it to a short one that waits, never to another long one.
+// it to short ones that wait, for `BACK_MS` in all, never to another long one.
 // What it knows about single tests is in browser-tests-map.mjs, how `changed` picks in
 // browser-tests-pick.mjs. Exit code: 0 all green; 1 something is red or did not run to its
 // end; 3 nothing stayed red, but a test was red first and green alone; 2 no run.
@@ -26,7 +28,7 @@ import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CANNOT, COMMUNITY_PORT, KNOWN_RED, NOT_TESTS, PROFILES, TESTS } from './browser-tests-map.mjs';
+import { CANNOT, COMMUNITY_PORT, KNOWN_FIRST, KNOWN_RED, NOT_TESTS, PROFILES, SETS, TESTS } from './browser-tests-map.mjs';
 import { heldUntil, withPiCache } from './pi-cache.mjs';
 import { SENDING_ENV, testServerEnv } from './test-server.mjs';
 
@@ -62,8 +64,11 @@ const SHORT_MS = 10 * MIN;
  *  test once. */
 const HOLD_MS = 2 * MIN;
 const END_MS = 2 * MIN;
-/** A long run steps back for short ones this long in total, and then it takes its turn. */
-const BACK_MS = 30 * MIN;
+/** A long run steps back for short ones this long in total. Then it keeps the lock to its end: with short runs
+ *  that kept coming, one got 23 of 236 parts done in 2 hours, in turns of 2 minutes (2026-12-27). */
+const BACK_MS = 20 * MIN;
+/** So often a run that waits looks whether the one with the lock keeps it to its end. */
+const ASK_MS = 20_000;
 /** With nothing of its own running and no room for a test, a run ends after this. */
 const STUCK_MS = 30 * MIN;
 /** No new test starts with less free memory than this: a test's Chrome and its share of a server take up to 1 GB. */
@@ -143,7 +148,7 @@ export function atOnce({ mac, threads, totalMb, idleMs = null, now }) {
   return { n: 3, why: 'nobody was at the Mac for an hour' };
 }
 
-const ask = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout : ''; };
+const ask = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 2 ** 20 }); return r.status === 0 ? r.stdout : ''; };
 function idleMs() {
   const m = /"HIDIdleTime" = (\d+)/.exec(ask('/usr/sbin/ioreg', ['-rd1', '-c', 'IOHIDSystem']));
   return m ? Number(m[1]) / 1e6 : null;
@@ -217,7 +222,7 @@ function tight(mb, since) {
 
 const signal = (pid, sig) => { try { process.kill(pid, sig); } catch { /* gone */ } };
 
-/** Processes that carry the run's mark in their environment, or (with `dir`) its folder in their command line; not this one, nor the `flock` above it. */
+/** null when the list could not be read. Processes that carry the run's mark in their environment, or (with `dir`) its folder in their command line; not this one, nor the `flock` above it. */
 function strays(mark, dir) {
   const named = (l) => !!dir && l.includes(dir);
   const own = new Set([process.pid, process.ppid]);
@@ -229,7 +234,9 @@ function strays(mark, dir) {
     }
     return out;
   }
-  for (const l of ask('/bin/ps', ['-axEww', '-o', 'pid=,command=']).split('\n')) {
+  const all = ask('/bin/ps', ['-axEww', '-o', 'pid=,command=']); // 0.7 MB on 2026-12-26: it holds every environment
+  if (!all) return null;
+  for (const l of all.split('\n')) {
     const pid = Number(/^\s*(\d+)/.exec(l)?.[1]);
     if (pid && !own.has(pid) && (l.includes(mark) || named(l))) out.push(pid);
   }
@@ -239,10 +246,13 @@ function strays(mark, dir) {
 /** Stops the process groups and every stray: first asked (a test then closes its Chrome), then forced. */
 async function stopAll(groups, mark, dir) {
   for (const g of groups) signal(-g, 'SIGTERM');
-  for (let i = 0; i < 40 && strays(mark, dir).length; i++) { if (i === 5) for (const p of strays(mark, dir)) signal(p, 'SIGTERM'); await sleep(100); }
+  // A `ps` that hangs takes 5 s each time. Each loop has a clock of its own, so the forced kill always comes.
+  const asked = Date.now();
+  for (let i = 0; i < 40 && Date.now() - asked < 20_000 && strays(mark, dir)?.length !== 0; i++) { if (i === 5) for (const p of strays(mark, dir) ?? []) signal(p, 'SIGTERM'); await sleep(100); }
   for (const g of groups) signal(-g, 'SIGKILL');
-  for (let i = 0; i < 20; i++) { const left = strays(mark, dir); if (!left.length) return 0; for (const p of left) signal(p, 'SIGKILL'); await sleep(100); }
-  return strays(mark, dir).length;
+  const forced = Date.now();
+  for (let i = 0; i < 20 && Date.now() - forced < 20_000; i++) { const left = strays(mark, dir); if (left?.length === 0) return 0; for (const p of left ?? []) signal(p, 'SIGKILL'); await sleep(100); }
+  return strays(mark, dir)?.length ?? 'an unknown number of processes: ps gave no list';
 }
 
 /** The folders of runs whose keeper is gone too: a tool that kills a whole tree of processes by force kills
@@ -257,7 +267,9 @@ async function sweepDead() {
   const dirs = readdirSync('/tmp').filter((n) => n.startsWith('be-')).map((name) => ({ name, s: lstatSync(`/tmp/${name}`) }))
     .filter(({ s }) => s.isDirectory() && s.uid === process.getuid()).map(({ name, s }) => ({ name, born: s.birthtimeMs || s.ctimeMs }));
   if (!dirs.length) return;
-  for (const { mark, dir } of deadRuns(dirs, ask('ps', ['-axww', '-o', 'command=']).split('\n'), Date.now())) {
+  const lines = ask('ps', ['-axww', '-o', 'command=']);
+  if (!lines) return; // no list: nobody is known to be dead
+  for (const { mark, dir } of deadRuns(dirs, lines.split('\n'), Date.now())) {
     await stopAll(new Set(), `BMB_E2E_RUN=${mark}`); // no folder: a shell that only names it is somebody's work
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     console.error(`e2e: deleted ${dir}, left by a run that was killed`);
@@ -290,9 +302,10 @@ export function waiterOf(line) {
   return m ? { kind: m[1], begun: m[2] ? Number(m[2]) : Infinity } : { kind: 'short', begun: Infinity };
 }
 
-/** How long a run may still hold the lock. Only a long one ends its turn, and only for a short one: two long
- *  runs that took turns stopped each other's tests every 10 minutes, and both were slow (2026-12-26). */
-export const mayHold = (kind, who, heldMs) => (kind === 'long' && who.some((w) => w.kind === 'short') ? HOLD_MS - heldMs : Infinity);
+/** How long a run may still hold the lock. Only a long one ends its turn, only for a short one, and only until it
+ *  stood back for BACK_MS in all: two long runs that took turns stopped each other's tests every 10 minutes, and
+ *  both were slow (2026-12-26). */
+export const mayHold = (kind, who, heldMs, backMs) => (kind === 'long' && backMs < BACK_MS && who.some((w) => w.kind === 'short') ? HOLD_MS - heldMs : Infinity);
 
 /** Who goes before a run that just got the lock: '' for nobody. A long run lets a short one go first, for BACK_MS
  *  in all; and a long run that began before it, which gave the lock to a short one and wants to go on. */
@@ -302,26 +315,67 @@ export function goesFirst(kind, who, begun, backMs) {
   return who.some((w) => w.kind === 'long' && w.begun < begun) ? 'older' : '';
 }
 
+/**
+ * The turns of a run with the lock, until nothing is `open()`. `run` counts: `waited` for the lock in all, and
+ * `back`, how long it was without the lock each time after it gave it to a short run. Each of those counts, also
+ * when no short run stands there at its end: with short runs one after the other none ever did, and the share
+ * was never paid (2026-12-27). An older long run in the line takes its turn in that time too, and it counts as
+ * well: the younger one then stood back long enough. `work` is one turn and says whether the run goes on.
+ */
+export async function turns(run, { begun, open, kind, take, who, work, now = Date.now, rest = () => sleep(3000), say = console.log }) {
+  let gave = null; let told = false;
+  while (open()) {
+    const k = kind(); const lock = await take(k); run.waited += lock.waited;
+    if (gave !== null) { run.back += now() - gave; gave = null; }
+    const first = goesFirst(k, who(), begun, run.back);
+    if (first) {
+      say(first === 'short' ? 'e2e: a short run waits: it goes first' : 'e2e: a long run that began before this one waits: it goes on first');
+      if (first === 'short') gave = now();
+      await lock.release(); await rest(); run.waited += 3000;
+      continue;
+    }
+    if (k === 'long' && !told && run.back >= BACK_MS) { told = true; say(`e2e: short runs went first for ${secs(run.back)} in all: this run keeps the lock to its end now`); }
+    let on = false;
+    try { on = await work(lock, k); if (on && open()) gave = now(); } finally { await lock.release(); }
+    if (!on) break;
+    if (gave !== null) say('e2e: a short run waits: it gets the lock now, then this one goes on');
+  }
+}
+
 /** Who waits for the lock, looked at every 5 s at most. */
 let look = { at: 0, who: [] };
 function waiting(mark) {
   if (Date.now() - look.at > 5000) look = { at: Date.now(), who: waiters(mark) };
   return look.who;
 }
-function waiters(mark) {
+const waiters = (mark) => lockLines(false).filter((l) => !l.includes(` --keeper ${mark} `)).map(waiterOf);
+
+/** The command lines of the one that holds the lock (`held`), or of the ones that wait for it. */
+function lockLines(held) {
   if (!existsSync(LOCK)) return [];
-  let lines;
   if (MAC) {
     // `lockf` waits inside its open of the file, so `lsof` names only the one that holds it.
     const holds = new Set(ask('/usr/sbin/lsof', ['-t', LOCK]).split('\n').filter(Boolean));
-    lines = ask('/bin/ps', ['-axo', 'pid=,command=']).split('\n').map((l) => /^\s*(\d+)\s+(\S*lockf\s.*)$/.exec(l))
-      .filter((m) => m && !holds.has(m[1]) && m[2].includes(LOCK.replace(/^\/private/, ''))).map((m) => m[2]);
-  } else {
-    const ino = statSync(LOCK).ino;
-    lines = readFileSync('/proc/locks', 'utf8').split('\n').filter((l) => l.includes('->') && l.includes(`:${ino} `))
-      .map((l) => { try { return readFileSync(`/proc/${/(?:READ|WRITE)\s+(\d+)/.exec(l)[1]}/cmdline`, 'utf8').split('\0').join(' ').trim(); } catch { return ''; } });
+    return ask('/bin/ps', ['-axo', 'pid=,command=']).split('\n').map((l) => /^\s*(\d+)\s+(\S*lockf\s.*)$/.exec(l))
+      .filter((m) => m && holds.has(m[1]) === held && m[2].includes(LOCK.replace(/^\/private/, ''))).map((m) => m[2]);
   }
-  return lines.filter((l) => !l.includes(` --keeper ${mark} `)).map(waiterOf);
+  const ino = statSync(LOCK).ino;
+  return readFileSync('/proc/locks', 'utf8').split('\n').filter((l) => l.includes('->') !== held && l.includes(`:${ino} `))
+    .map((l) => { try { return readFileSync(`/proc/${/(?:READ|WRITE)\s+(\d+)/.exec(l)[1]}/cmdline`, 'utf8').split('\0').join(' ').trim(); } catch { return ''; } });
+}
+
+/** What a run that waits says about the one with the lock, from that one's `left.json`: '' when it still lets
+ *  short runs go first, or when nothing is known. */
+export function whyWait(left) {
+  if (left?.keeps !== true || ![left.parts, left.of, left.minutes].every(Number.isFinite)) return '';
+  return `e2e: the long run with the lock let short runs go first for ${BACK_MS / MIN} minutes, so it keeps the lock to its end now: ${left.parts} of ${left.of} parts left, about ${left.minutes} minutes. Another machine may be free sooner.`;
+}
+function askHolder() {
+  for (const l of lockLines(true)) {
+    const dir = / --keeper (\w+) (\/tmp\/be-\1-\w+) /.exec(l)?.[2];
+    try { if (dir) return whyWait(JSON.parse(readFileSync(join(dir, 'left.json'), 'utf8'))); } catch { /* it has no lock yet, or writes the file now */ }
+  }
+  return '';
 }
 
 async function takeLock(mark, dir, kind, begun) {
@@ -332,15 +386,18 @@ async function takeLock(mark, dir, kind, begun) {
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const ended = new Promise((r) => { child.on('exit', () => r(null)); child.on('error', (e) => { console.error(`e2e: no lock: ${e.message}`); r(null); }); });
   const first = lines.next();
-  const since = Date.now();
+  const since = Date.now(); let asking;
   // A run that is stopped while it waits leaves no waiter in the line behind it. (After kill -9
   // the waiter stays, gets the lock once, sees that its run is gone, cleans and lets go.)
   const giveUp = () => { signal(-child.pid, 'SIGTERM'); rmSync(dir, { recursive: true, force: true }); };
   process.once('exit', giveUp);
   if (!(await Promise.race([first.then(() => true), sleep(700).then(() => false), ended.then(() => true)]))) {
     console.log(`e2e: another run holds ${LOCK}. This one waits for it.`);
+    const say = () => { const why = askHolder(); if (why) { console.log(why); clearInterval(asking); } };
+    asking = setInterval(say, ASK_MS); say();
   }
   const got = await Promise.race([first, ended]);
+  clearInterval(asking);
   process.off('exit', giveUp);
   if (got?.value !== 'locked') throw new Error('could not take the machine lock');
   if (Date.now() - since > 700) console.log(`e2e: got the lock after ${secs(Date.now() - since)}`);
@@ -397,6 +454,10 @@ function syncCopy(snap, profile) {
 
 const isFree = (p) => new Promise((r) => { const s = createServer().once('error', () => r(false)); s.listen(p, '127.0.0.1', () => s.close(() => r(true))); });
 
+/** Every port that a test opens itself. One that is not here keeps its own fixed number, and a server of the run can
+ *  have that: `latesplits` died on 4011 (2026-12-26). */
+export const TEST_PORTS = ['AUDIO_PORT', 'MEDIA_PORT', 'HOST_PORT', 'E2E_PORT', 'E2E_CDN_PORT', 'BUDDY_PORT'];
+
 class Run {
   constructor(tests, n) {
     this.id = randomBytes(3).toString('hex');
@@ -406,6 +467,7 @@ class Run {
     this.nextPort = 4000;
     ({ ms: this.times = {}, tasks: this.tasks = {} } = existsSync(TIMES) ? JSON.parse(readFileSync(TIMES, 'utf8')) : {});
     this.running = new Map();
+    this.waited = 0; this.back = 0; // `turns`
     this.tests = tests;
     this.results = [];
     this.peak = 0;
@@ -439,9 +501,15 @@ class Run {
   long(t) { return this.times[t.id] ?? (t.minutes ?? 1) * 40_000; }
 
   /** 'short' when what is left takes a few minutes, else 'long'. */
-  kind(left) { return left.reduce((sum, t) => sum + this.long(t), 0) / this.n < SHORT_MS ? 'short' : 'long'; }
+  kind(left) { return this.work(left) < SHORT_MS ? 'short' : 'long'; }
+  work(left) { return left.reduce((sum, t) => sum + this.long(t), 0) / this.n; }
 
-  turn() { return mayHold(this.lock.kind, waiting(this.id), Date.now() - this.lock.at); }
+  turn() { return mayHold(this.lock.kind, waiting(this.id), Date.now() - this.lock.at, this.back); }
+
+  /** For the runs that wait (`whyWait`). The folder goes with the lock, so nobody reads an old one. */
+  tell(left) {
+    writeFileSync(join(this.dir, 'left.json'), JSON.stringify({ keeps: this.lock.kind === 'long' && this.back >= BACK_MS, parts: left.length, of: this.tests.length, minutes: Math.ceil(this.work(left) / MIN) }));
+  }
 
   /** The processes and threads that a test needs at its peak: as the last time, else a guess. */
   need(t) { return this.tasks[t.id] ?? (t.none ? 40 : 40 + 170 * (t.chromes ?? 1)); }
@@ -609,7 +677,7 @@ class Run {
         ...(PG_BIN ? { PG_BIN } : {}),
         ...(await this.values(t.env ?? {}, extra, cwd)),
       };
-      for (const k of ['AUDIO_PORT', 'MEDIA_PORT', 'HOST_PORT', 'E2E_PORT', 'BUDDY_PORT']) { let p = await this.port(ports); if (k === 'E2E_PORT') for (let q; (q = await this.port(ports)) !== p + 1;) p = q; env[k] = String(p); } // a test takes the port after E2E_PORT too
+      for (const k of TEST_PORTS) { let p = await this.port(ports); if (k === 'E2E_PORT') for (let q; (q = await this.port(ports)) !== p + 1;) p = q; env[k] = String(p); } // a test takes the port after E2E_PORT too
       // The command of package.json itself, so its own flags count here too.
       const line = `exec ${t.command.replace(/^node /, `"${process.execPath}" `)} ${(t.args ?? '').replace('$APP_URL', url)}`;
       const [cmd, ...args] = [...this.wrap.map((x) => (x === '--test' && t.reads ? '--read' : x)), 'sh', '-c', line];
@@ -629,7 +697,7 @@ class Run {
         if (/Missing PODCAST_INDEX_KEY/.test(said)) why += `  [the server asked Podcast Index and had no key${asksPi(t) ? '' : ": if the test needs it, give it needs: ['pi'] in browser-tests-map.mjs"}]`;
       }
       await this.stop(child);
-      for (const p of strays('\0none\0', tmp)) signal(p, 'SIGKILL');
+      for (const p of strays('\0none\0', tmp) ?? []) signal(p, 'SIGKILL');
     } catch (e) { why = `the runner: ${e.message}`; } finally { await this.stop(own); if (lent) { lent.busy = false; lent.since = Date.now(); } for (const p of ports) this.given.delete(p); }
     this.running.delete(t);
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
@@ -697,48 +765,45 @@ class Run {
     for (const f of existsSync(PI_KEPT) ? readdirSync(PI_KEPT) : []) if (Date.now() - statSync(join(PI_KEPT, f)).mtimeMs > 24 * 60 * MIN) rmSync(join(PI_KEPT, f), { force: true });
     mkdirSync(join(WORK, 'logs'), { recursive: true }); mkdirSync(dirname(TIMES), { recursive: true });
     let queue = [...this.tests].sort((a, b) => this.long(b) - this.long(a)); let again = []; let alone = false; let done = 0;
-    const t0 = Date.now(); let waited = 0; let back = 0;
-    const onEnd = (t, r) => {
+    const t0 = Date.now();
+    const left = () => [...queue, ...again, ...this.running.keys()];
+    const onEnd = (t, r) => { record(t, r); this.tell(left()); };
+    const record = (t, r) => {
       this.times[t.id] = r.ok || !this.times[t.id] ? r.ms : this.times[t.id];
       if (t.tasks) this.tasks[t.id] = Math.max(t.tasks, r.ok ? 0 : this.tasks[t.id] ?? 0);
       writeFileSync(TIMES, JSON.stringify({ ms: this.times, tasks: this.tasks }, null, 1));
       if (alone) { const first = this.results.find((x) => x.id === t.id); Object.assign(first, { state: r.ok ? 'flaky' : 'red', alone: r }); console.log(`${r.ok ? 'GREEN ALONE' : 'RED AGAIN'} ${t.id} ${secs(r.ms)}${r.ok ? '' : `: ${r.why}`}`); return; }
       this.results.push({ id: t.id, name: t.name, state: r.ok ? 'pass' : 'red', ms: r.ms, why: r.why });
-      if (!r.ok && triesAgain(t.name)) { again.push(t); writeFileSync(`${r.log}.first`, readFileSync(r.log)); }
-      console.log(`${r.ok ? 'PASS' : 'RED '} ${t.id} ${secs(r.ms)}  [${++done}/${this.tests.length}, ${secs(Date.now() - t0 - waited)}]${r.ok ? '' : `  ${r.why}`}`);
+      if (!r.ok && triesAgain(t.name, r.why)) { again.push(t); writeFileSync(`${r.log}.first`, readFileSync(r.log)); }
+      console.log(`${r.ok ? 'PASS' : 'RED '} ${t.id} ${secs(r.ms)}  [${++done}/${this.tests.length}, ${secs(Date.now() - t0 - this.waited)}]${r.ok ? '' : `  ${r.why}`}`);
     };
     const profiles = [...new Set(this.tests.map((t) => t.profile))];
-    while (queue.length || again.length) {
-      const kind = this.kind([...queue, ...again]);
-      this.lock = await takeLock(this.id, this.dir, kind, t0); waited += this.lock.waited; this.lock.kind = kind; look.at = 0;
-      const first = goesFirst(kind, waiting(this.id), t0, back);
-      if (first) {
-        console.log(first === 'short' ? 'e2e: a short run waits: it goes first' : 'e2e: a long run that began before this one waits: it goes on first');
-        await this.lock.release(); await sleep(3000); waited += 3000; if (first === 'short') back += this.lock.waited + 3000;
-        continue;
-      }
+    const work = async (lock, kind) => {
+      this.lock = lock; lock.kind = kind;
       mkdirSync(this.dir, { recursive: true, mode: 0o700 }); this.pg = null; this.servers = [];
-      try {
-        this.startMb = freeMb();
-        utimesSync(WORK, new Date(), new Date()); // in use: the machine cleans that place by age
-        const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
-        if (this.held && now !== snap.tree) throw new Error(`another run in this worktree changed ${WORK_NAME}/ while this one waited for the lock: start it again`);
-        writeFileSync(mark, snap.tree); this.held = true;
-        // What holds the most tests is built first. A copy is looked at again after each wait for the lock.
-        const open = (p) => [...queue, ...again].filter((t) => t.profile === p).length;
-        this.builds = {};
-        const yielded = await this.pool(queue, this.n, onEnd, profiles.filter(open).sort((x, y) => open(y) - open(x)), snap);
-        if (!yielded && !queue.length && again.length && !this.stopped) {
-          alone = true;
-          for (const p of new Set(again.map((t) => t.profile))) if (!this.builds[p]) await this.build(p, snap);
-          await this.pool(again, 1, onEnd);
-          alone = false;
-        }
-        if (this.stopped) break;
-      } finally { await this.lock.release(); }
-      if (queue.length || again.length) console.log('e2e: a short run waits: it gets the lock now, then this one goes on');
-    }
-    this.left = queue; this.ms = Date.now() - t0 - waited; this.waited = waited;
+      this.tell(left());
+      this.startMb = freeMb();
+      utimesSync(WORK, new Date(), new Date()); // in use: the machine cleans that place by age
+      const mark = join(WORK, '.tree'); const now = existsSync(mark) ? readFileSync(mark, 'utf8') : '';
+      if (this.held && now !== snap.tree) throw new Error(`another run in this worktree changed ${WORK_NAME}/ while this one waited for the lock: start it again`);
+      writeFileSync(mark, snap.tree); this.held = true;
+      // What holds the most tests is built first. A copy is looked at again after each wait for the lock.
+      const open = (p) => [...queue, ...again].filter((t) => t.profile === p).length;
+      this.builds = {};
+      const yielded = await this.pool(queue, this.n, onEnd, profiles.filter(open).sort((x, y) => open(y) - open(x)), snap);
+      if (!yielded && !queue.length && again.length && !this.stopped) {
+        alone = true;
+        for (const p of new Set(again.map((t) => t.profile))) if (!this.builds[p]) await this.build(p, snap);
+        await this.pool(again, 1, onEnd);
+        alone = false;
+      }
+      return !this.stopped;
+    };
+    await turns(this, {
+      begun: t0, work, open: () => queue.length + again.length > 0, kind: () => this.kind([...queue, ...again]),
+      take: async (kind) => { const lock = await takeLock(this.id, this.dir, kind, t0); look.at = 0; return lock; }, who: () => waiting(this.id),
+    });
+    this.left = queue; this.ms = Date.now() - t0 - this.waited;
   }
 }
 
@@ -752,9 +817,10 @@ function lastWords(text) {
 // ── What this machine has ────────────────────────────────────────────────────
 
 const has = (cmd) => (process.env.PATH ?? '').split(delimiter).some((d) => existsSync(join(d, cmd)));
+export const KEY_AWAY = 'needs a Podcast Index key (.env.local), and this machine has none';
 const HAVE = {
   ffmpeg: () => (has('ffmpeg') ? '' : 'needs ffmpeg, which is not on this machine'),
-  pi: () => (existsSync(join(ROOT, '.env.local')) || process.env.PODCAST_INDEX_KEY ? '' : 'needs a Podcast Index key (.env.local), and this machine has none'),
+  pi: () => (existsSync(join(ROOT, '.env.local')) || process.env.PODCAST_INDEX_KEY ? '' : KEY_AWAY),
   pgbin: () => (PG_BIN ? '' : 'needs the programs of Postgres 17: set PG_BIN to their folder'),
 };
 /** The programs of Postgres 17: `PG_BIN`, or where Homebrew and Debian put them. */
@@ -763,34 +829,55 @@ let docker;
 const noPostgres = () => (docker ??= PG_BIN ? '' : spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 15_000 }).status === 0 ? '' : 'needs a Postgres, and Docker does not run here');
 
 /** The tests with all that the map says, and the ones that cannot run here with the reason. */
-export function plan(names, scripts, here = true) {
+export function plan(names, scripts, here = true, have = HAVE) {
   const run = []; const skipped = [];
   for (const name of names) {
     const m = TESTS[name] ?? {};
     const profile = m.profile ?? 'plain';
-    const why = NOT_TESTS[name] ? `no test: ${NOT_TESTS[name]}` : CANNOT[name] ?? (here ? [...(m.needs ?? []).map((n) => HAVE[n]()), m.db ? noPostgres() : ''].find(Boolean) : '');
-    if (why) { skipped.push({ name, why }); continue; }
+    const leaves = here && !NOT_TESTS[name] && !CANNOT[name]; // left out for what this machine lacks; it can lack two things
+    const why = NOT_TESTS[name] ? `no test: ${NOT_TESTS[name]}` : CANNOT[name] ?? (here ? [...(m.needs ?? []).map((n) => have[n]()), m.db ? noPostgres() : ''].find(Boolean) : '');
+    if (why) { skipped.push({ name, why, ...(leaves && m.needs?.includes('pi') && have.pi() ? { key: true } : {}) }); continue; }
     // One port for the community feeds, and one `next dev` at a time: it takes up to 1 GB.
     const lane = PROFILES[profile].dev && !m.none ? 'dev' : m.feed ? 'feed' : undefined;
     const one = { name, id: name, ...m, profile, lane, command: scripts[`e2e:${name}`] };
     if (!m.parts) [{}, ...(m.also ?? [])].forEach((x, i) => run.push({ ...one, ...x, id: i ? `${name} ${i + 1}` : name }));
-    else m.parts.lists.forEach((l, i) => run.push({ ...one, id: `${name} ${i + 1}of${m.parts.lists.length}`, ...(m.parts.by.startsWith('-') ? { args: `${m.args ?? ''} ${m.parts.by}${l}` } : { env: { ...m.env, [m.parts.by]: l } }) }));
+    else {
+      m.parts.lists.forEach((l, i) => run.push({ ...one, id: `${name} ${i + 1}of${m.parts.lists.length}`, ...(m.parts.by.startsWith('-') ? { args: `${m.args ?? ''} ${m.parts.by}${l}` } : { env: { ...m.env, [m.parts.by]: l } }) }));
+      (m.also ?? []).forEach((x, i) => run.push({ ...one, ...x, id: `${name} also${i + 1}` }));
+    }
   }
   return { run, skipped };
 }
 
+/**
+ * What the tests that were left out for the Podcast Index key mean for a run. `all` does not start: 82 of 224
+ * tests need the key, and a run without them looked like a full one (2026-12-27, 25 minutes). `wanted` (`--no-key`)
+ * says that it is meant so, and then there is no proof file. `changed` and `only` run the rest and are not green.
+ * A `set` is not green when a test of it was left out for ANY reason: it would be a smaller set, and nobody sees it.
+ */
+export function withoutKey(mode, skipped, wanted = false) {
+  if (mode === 'set' && skipped.length) return { stop: '', red: `e2e: NOT GREEN: the set is not whole, these did not run: ${skipped.map((s) => `${s.name} (${s.why})`).join(', ')}`, noProof: '' };
+  const names = skipped.filter((s) => s.key).map((s) => s.name);
+  if (!names.length) return { stop: '', red: '', noProof: '' };
+  const many = `${names.length} test${names.length === 1 ? '' : 's'}`;
+  if (mode !== 'all') return { stop: '', red: `e2e: NOT GREEN: ${many} did not run, for want of the Podcast Index key: ${names.join(', ')}`, noProof: '' };
+  if (wanted) return { stop: '', red: '', noProof: `e2e: no proof file: ${many} were left out for want of the Podcast Index key (--no-key)` };
+  return { stop: `e2e: no run: there is no Podcast Index key here, and ${many} need it. On the Mac: ln -s ~/Vibe/boostmebitch/.env.local .env.local (rm .env.local after the work: only the link)\n`
+    + '     To run the others on purpose: npm run e2e -- all --no-key (it writes no proof file)', red: '', noProof: '' };
+}
+
 // ── The command ──────────────────────────────────────────────────────────────
 
-const usage = () => { console.error('Usage: npm run e2e -- changed [--base <commit>] | all | only <name,name> | clean   [--list] [--at-once <n>]'); process.exit(2); };
+const usage = () => { console.error(`Usage: npm run e2e -- only <name,name> | set <${Object.keys(SETS).join('|')}> | changed [--base <commit>] | all [--no-key] | clean   [--list] [--at-once <n>]`); process.exit(2); };
 
 async function main(argv) {
   // What this shell holds to send or to sign reaches no build, server or test: each gets the runner's own values.
   for (const k of SENDING_ENV) delete process.env[k];
   const opt = (k) => { const i = argv.indexOf(k); if (i < 0) return null; const [, v] = argv.splice(i, 2); if (v === undefined) usage(); return v; };
   const flag = (k) => { const i = argv.indexOf(k); if (i >= 0) argv.splice(i, 1); return i >= 0; };
-  const base = opt('--base') ?? 'origin/ui-batch'; const force = opt('--at-once'); const list = flag('--list');
+  const base = opt('--base') ?? 'origin/ui-batch'; const force = opt('--at-once'); const list = flag('--list'); const noKey = flag('--no-key');
   const [mode, ...given] = argv;
-  if (given.some((x) => x.startsWith('-')) || !['changed', 'all', 'only', 'clean'].includes(mode) || (mode === 'only') !== given.length > 0) usage();
+  if (given.some((x) => x.startsWith('-')) || !['changed', 'all', 'only', 'set', 'clean'].includes(mode) || ['only', 'set'].includes(mode) !== given.length > 0 || (noKey && mode !== 'all')) usage();
   if (force !== null && !/^[1-8]$/.test(force)) usage();
   if (mode === 'clean') {
     for (const d of [DIRS.here, DIRS.there].filter((x) => x && existsSync(x))) { rmSync(d, { recursive: true, force: true }); console.log(`e2e: deleted ${d}`); }
@@ -800,8 +887,14 @@ async function main(argv) {
   const { scripts } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const every = Object.keys(scripts).filter((k) => k.startsWith('e2e:') && k !== 'e2e:server').map((k) => k.slice(4));
   let names = every; let blind = [];
-  if (mode === 'only') {
-    names = [...new Set(given.flatMap((x) => x.split(',')).filter(Boolean).map((x) => x.replace(/^e2e:/, '')))];
+  let asked = given.flatMap((x) => x.split(',')).filter(Boolean);
+  if (mode === 'set') {
+    const wrong = asked.filter((x) => !Object.hasOwn(SETS, x));
+    if (wrong.length || !asked.length) { console.error(`e2e: no such set: ${wrong.join(', ')}. The sets: ${Object.keys(SETS).join(', ')}`); return 2; }
+    asked = asked.flatMap((x) => SETS[x]);
+  }
+  if (mode === 'only' || mode === 'set') {
+    names = [...new Set(asked.map((x) => x.replace(/^e2e:/, '')))];
     const wrong = names.filter((x) => !every.includes(x));
     if (wrong.length) { console.error(`e2e: no such test: ${wrong.join(', ')}`); return 2; }
   }
@@ -820,7 +913,9 @@ async function main(argv) {
   const { run: tests, skipped } = plan(names, scripts);
   for (const s of skipped) console.log(`SKIPPED ${s.name}: ${s.why}`);
   if (list) { console.log(`e2e: ${names.length - skipped.length} would run, ${skipped.length} skipped`); return 0; }
-  if (!tests.length) { console.log('e2e: no test runs'); return 0; }
+  const key = withoutKey(mode, skipped, noKey);
+  if (key.stop) { console.error(key.stop); return 2; }
+  if (!tests.length) { console.log(`e2e: no test runs${key.red ? `\n${key.red}` : ''}`); return key.red ? 1 : 0; }
 
   const at = atOnce(machine());
   if (at.n === 0) { console.error(`e2e: no run now: ${at.why}`); return 2; }
@@ -842,8 +937,9 @@ async function main(argv) {
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { console.log(`\ne2e: stopped (${s}); the clean-up runs now`); process.exit(130); });
   try { await run.all(snap); } catch (e) { console.error(`e2e: ${e.message}`); run.stopped ??= e.message; run.left ??= []; }
   const code = report(run, skipped, blind);
-  if (mode === 'all') console.log(proof(run, skipped, head));
-  return code;
+  if (mode === 'all') console.log(key.noProof || proof(run, skipped, head));
+  if (key.red) console.log(key.red);
+  return key.red ? 1 : code;
 }
 
 /** The commit that the checkout is at, exactly: null when a file differs from it or is not in it. */
@@ -859,7 +955,7 @@ function proof(run, skipped, head) {
   const dir = join(homedir(), '.local', 'state', 'vibe-kit', 'e2e', 'boostmebitch'); const file = join(dir, `${head.commit}.json`);
   const names = countTests(run);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(`${file}.new`, `${JSON.stringify({ ...head, mode: 'all', started: run.started, finished: new Date().toISOString(), passed: names('pass').length, red: names('red'), flaky: names('flaky'), skipped: skipped.map((s) => ({ name: s.name, reason: s.why })) }, null, 1)}\n`);
+  writeFileSync(`${file}.new`, `${JSON.stringify({ ...head, mode: 'all', started: run.started, finished: new Date().toISOString(), passed: names('pass').length, red: names('red'), newRed: [...new Set(run.results.filter((r) => r.state === 'red' && !isKnown(r.name, r.why)).map((r) => r.name))], flaky: names('flaky'), skipped: skipped.map((s) => ({ name: s.name, reason: s.why })) }, null, 1)}\n`);
   renameSync(`${file}.new`, file);
   return `e2e: the proof of this run is ${file}`;
 }
@@ -871,9 +967,18 @@ const countTests = (run) => (state) => {
   return [...worst].filter(([, w]) => rank[w] === state).map(([n]) => n);
 };
 
-/** A red test runs once more alone, but for one that is red for a known fault of its own: 17 of them, one after
+/** A red test runs once more alone, but for one that is red at the check that the known list names: 17 of them, one after
  *  another, were half an hour of a full run and told nothing new. */
-export const triesAgain = (name) => !Object.hasOwn(KNOWN_RED, name);
+export const isKnown = (name, why) => Object.hasOwn(KNOWN_RED, name) && [KNOWN_FIRST[name]].flat().some((l) => why.replace(/^FAIL\s+/, '').startsWith(l));
+export const triesAgain = (name, why) => !isKnown(name, why);
+
+/** The line of a red test. A known test that was red at another check: the line shows that first fault and its log, for the
+ *  second try can end at the known check and say nothing of it. */
+export function redLine(r) {
+  const log = `${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log`; const known = Object.hasOwn(KNOWN_RED, r.name);
+  if (known && !isKnown(r.name, r.why)) return `RED ${r.id}: ${r.why}   [NEW: this test is on the known list, but it failed at another check than the list says]   (${log}${r.alone ? '.first' : ''})${r.alone ? `   alone: ${r.alone.why}   (${log})` : ''}`;
+  return `RED ${r.id}: ${r.alone?.why ?? r.why}${known ? `   [on the known list: ${KNOWN_RED[r.name]}]` : ''}   (${log})`;
+}
 
 /** The table and the last lines. Every test that is not a pass is named here. */
 function report(run, skipped, blind) {
@@ -887,7 +992,7 @@ function report(run, skipped, blind) {
   for (const t of left) console.log(`NOT RUN ${t.id}: ${run.stopped ?? 'the run stopped before it'}`);
   if (blind.length) console.log(`CANNOT TELL what ${blind.join(', ')} touches`);
   for (const r of flaky) console.log(`RED, THEN GREEN ALONE ${r.id}: ${r.why}   (${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log.first)`);
-  for (const r of red) console.log(`RED ${r.id}: ${r.alone?.why ?? r.why}${KNOWN_RED[r.name] ? `   [red on ui-batch before this change too: ${KNOWN_RED[r.name]}]` : ''}   (${WORK_NAME}/logs/${r.id.replace(' ', '-')}.log)`);
+  for (const r of red) console.log(redLine(r));
   return red.length || left.length ? 1 : flaky.length ? 3 : 0;
 }
 

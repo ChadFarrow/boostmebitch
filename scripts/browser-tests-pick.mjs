@@ -40,12 +40,12 @@ const STORE_CODE = /bmb:(favorites|favorite_|mutes|muted|queue|identity|npub)|tw
 
 export const AREAS = [
   { name: 'the harness of every test', tests: 'all',
-    files: /^scripts\/(cdp|no-public-relays|test-server|local-relay)\.mjs$/ },
+    files: /^scripts\/(cdp|no-public-relays|test-server|local-relay|pi-cache|page-clock)\.mjs$/ },
   { name: 'the build and the packages', tests: 'all',
     files: /^(package-lock\.json|next\.config\.mjs|middleware\.ts|tailwind\.config\.ts|postcss\.config\.mjs|tsconfig\.json|app\/layout\.tsx|app\/globals\.css)$/ },
   { name: 'a money path', tests: MONEY_CODE,
     // lib/feed-xml.ts and the feed route read the payee, and the money code gets it over HTTP. Not lib/pi.ts:
-    // most changes there are to its lists (#1019), and the full run before a merge sees the others.
+    // most changes there are to its lists (#1019).
     files: /^(lib\/(v4v\/|feed-xml\.ts)|app\/api\/feed\/|components\/boost-modal\/|components\/(boost-all-modal|zap-dialog|rail-picker|streaming-settings|wallet-modal|wallet-balance|spark-backup-switch|splits[\w-]*|value-split[\w-]*|[\w-]+-wallet)\.tsx|components\/(lists|clips)\/[\w-]*zap\.tsx|components\/lists\/maker-read\.ts|app\/api\/(lightning|lnurl|item-value|value-splits|keysend)|app\/api\/nostr\/(site|zap)|lib\/(use-pay-arm|use-wallet-change|use-item-value|stream-[\w-]+|site-stamp[\w-]*|site-sign-template|stamp-address|spark-backup-tag)\.ts|lib\/nostr\/(value-playback[\w-]*|live-payees|spark-backup-state|zap[\w-]*)\.ts)/ },
   { name: 'the player', tests: PLAYER_CODE,
     files: /^components\/(player(\/.*|\.tsx)|fullscreen-player\.tsx|transport-controls\.tsx)/ },
@@ -53,7 +53,7 @@ export const AREAS = [
     files: /^(app\/sw\.js\/|components\/sw-register\.tsx|lib\/build-id\.ts)/ },
   { name: 'the store', tests: STORE_CODE, files: /^lib\/store\.ts$/ },
   { name: 'sign-in', tests: SIGN_IN_CODE,
-    files: /^(components\/nostr-auth\/|components\/auth-control\.tsx|lib\/nostr\/(auth|signer|signer-log|quiet-signer|amber[\w-]*|bunker[\w-]*|nip46-[\w-]*|clave|local-signer|local-key-store|google-auth|drive-backup|backup-crypto|wallet-backup|settings-backup|relay-reach)\.ts)/ },
+    files: /^(components\/nostr-auth\/|components\/auth-control\.tsx|lib\/nostr\/(auth|signer|signer-log|quiet-signer|amber[\w-]*|bunker[\w-]*|nip46-[\w-]*|clave|local-signer|local-key-store|session-end|google-auth|drive-backup|backup-crypto|wallet-backup|settings-backup|relay-reach)\.ts)/ },
   // An account's lists: one event that replaces the last one, with no undo.
   { name: 'the favorites list', tests: /\b10333\b|bmb:favorites/,
     files: /^(lib\/nostr\/favorites[\w-]*\.ts|components\/(favorites-(sync-notice|privacy|settings)|fav-heart)\.tsx)/ },

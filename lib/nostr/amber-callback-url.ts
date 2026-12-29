@@ -7,9 +7,11 @@
 // bytes drifted, which is the failure the arrangement exists to prevent — see
 // scripts/import-free.mjs. Nothing here may import anything, type-only included.
 //
-// EVERYTHING BELOW WAS MEASURED, 2026-08-21, against Amber 6.3.0 on a Pixel 6
-// (Android 17, Brave the default browser, no Chrome installed). It is not read
-// off the NIP-55 text, because the NIP-55 text does not say most of it.
+// EVERYTHING BELOW WAS MEASURED: the callback parts 2026-08-21, against Amber
+// 6.3.0 on a Pixel 6 (Android 17, Brave the default browser, no Chrome
+// installed), the request parts 2026-12-28, against five releases of Amber in
+// an emulator. It is not read off the NIP-55 text, because the NIP-55 text does
+// not say most of it.
 //
 // ## Why there is a callbackUrl at all
 //
@@ -23,9 +25,10 @@
 //
 // ## Why the callback URL may contain NO `?` and NO `&`
 //
-// Amber URL-decodes the WHOLE `nostrsigner:` URI and only then splits it — on
-// `?` first, then on `&` — to recover the payload and the parameters. So a
-// callback URL carrying either character is silently truncated there:
+// Up to 6.6.9 Amber URL-decodes the WHOLE `nostrsigner:` URI and only then
+// splits it — on `?` first, then on `&` — to recover the payload and the
+// parameters. (From 7.0.0 it splits first; both are in use.) So a callback URL
+// carrying either character is silently truncated there:
 //
 //     sent      …/amber-callback?rid=SPIKE123#result=
 //     Amber →   …/amber-callback<result>          ← the terminator was eaten
@@ -64,7 +67,7 @@
 // ## The same bug, one field over: a `?` in the PAYLOAD
 //
 // A literal `?` ANYWHERE in the event JSON breaks `sign_event` outright — same
-// split-on-`?` cause, and Amber splits BEFORE it parses the JSON. Measured:
+// split-on-`?` cause, and Amber up to 6.6.9 splits BEFORE it parses the JSON. Measured:
 // `"does this work. yes"` signs; `"does this work? yes"` returns "Invalid
 // request. Amber received a malformed nostrsigner request." `&` is fine
 // (`"Mutton & Mead — track 3"` round-tripped intact, em-dash included). NIP-55's
@@ -82,62 +85,73 @@
 //     connection string, whose `?relay=` is structural) in `bmb1.<base64url>`.
 // `payloadSurvivesAmber` below is the predicate both read; `invokeAmber` still
 // uses it to NAME this cause in its timeout message for any payload neither
-// fix reached.
+// fix reached. **For an ENCRYPT it is no message but a throw**
+// (`buildSignerIntentUrl`): a cut event is no JSON and is refused, but a cut
+// text encrypts well, and comes back as a valid ciphertext of its first half.
 //
-// ## Why the request is an `intent:` URL and not a bare `nostrsigner:` one
+// ## Why the request is an `intent:` URL with the mark of a browser in it
 //
-// Found 2026-09-03: sign-in — `get_public_key`, no JSON, no `?` anywhere —
-// came back "Invalid request" too. That one is not the parser above; it is
-// the branch BEFORE it. Amber's `getIntentData` (IntentUtils.kt) routes on
-// whether the intent carries `Browser.EXTRA_APPLICATION_ID`:
+// Amber has two ways to read a request, and which one it takes, and what each
+// one decodes, changed three times in 2026. `check:amber` holds the whole table
+// ("how Amber reads a request"), with what the real apps did. In short:
 //
-//     intent.extras?.getString(Browser.EXTRA_APPLICATION_ID) == null
-//         → getIntentDataFromIntent      reads type/callbackUrl/… from EXTRAS
-//         → getIntentDataWithoutExtras   parses the nostrsigner: URL
+//   the URL reader     takes payload and parameters from the `nostrsigner:`
+//                      URL, and has always percent-decoded the payload;
+//   the extras reader  takes `type`, `pubkey` and the rest from the intent's
+//                      extras, and the payload from the data. Up to 7.1.1 it
+//                      decoded that data. From 7.2.0 (21 December 2026) it
+//                      takes it as it came.
 //
-// Chromium set that extra on every intent it fired for a page, which is why
-// the URL form ever worked from a browser. It stopped: `ExternalNavigation-
-// Handler.prepareExternalIntent` now skips it behind
-// `DontClobberTabsWithChromeAppId` (landed 2026-07-20, ENABLED_BY_DEFAULT,
-// in stable by late August; Brave inherits it). So a bare `nostrsigner:` URL
-// from an up-to-date Chromium reaches the extras branch with no `type`
-// extra, and Amber answers "Unknown signer type: null" — the same screen as
-// the `?` bug, for a different reason, with nothing this app can read.
+// A page can only write a URL, and a URL needs percent-encoding, so a page
+// needs the URL reader. An Amber up to 6.6.6 runs that one only for an intent
+// with `Browser.EXTRA_APPLICATION_ID`, the mark that Chromium used to put on
+// every intent it fired for a page, and since late August 2026 no longer does
+// (`DontClobberTabsWithChromeAppId`; Brave inherits it). From 6.6.7 it also runs
+// for an intent with no `type` extra.
 //
-// The extras are reachable from a page: Android's `Intent.parseUri` turns
+// **So the link says itself what the browser no longer says.** Android's
+// `Intent.parseUri` turns
 //
-//     intent:<data>#Intent;scheme=nostrsigner;package=<pkg>;S.type=…;end
+//     intent:<data>#Intent;scheme=nostrsigner;package=<pkg>;S.<name>=<value>;end
 //
-// into `ACTION_VIEW nostrsigner:<data>` with one String extra per `S.` field
-// (Intent.java: `data = scheme + ':' + data.substring(7)`, `putExtra(
-// Uri.decode(key), Uri.decode(value))`). Chromium parses an `intent:` URL
-// with exactly that call and passes the extras through (it strips only
-// `browser_fallback_url`). `buildSignerIntentUrl` writes that form.
+// into `ACTION_VIEW nostrsigner:<data>` with one String extra per `S.` field.
+// Chromium parses an `intent:` URL with exactly that call and passes the extras
+// on (an older one then writes its own package name over ours). With the mark
+// there, every Amber reads the classic URL, from any browser.
 //
-// Two shapes, on purpose, because BOTH Chromium generations must work:
+// **Never send `S.type` with an encoded payload.** That was this link from
+// 2026-09-03 to 2026-12-28. It picks the extras reader, and 7.2.0 then took
+// `%7B%22kind%22…` for the event ("Invalid request") and, worse, ENCRYPTED such
+// a text: a valid ciphertext of the wrong words, with no error. Nothing went
+// out, because every encrypted text of this app needs a signature next, and
+// that one was refused. `sign_event` and the encrypts keep one form for that
+// reason: an Amber that stops decoding it refuses the event too.
 //
-//  - `get_public_key` keeps the whole legacy `nostrsigner:?…&callbackUrl=…`
-//    as its data. Old Chromium still sets the extra, takes the URL branch,
-//    and parses it as it always has; new Chromium takes the extras branch,
-//    which never looks at a `get_public_key`'s data. The bytes `check:amber`
-//    pinned for that request are therefore unchanged. It also sidesteps a
-//    third branch: a data of exactly `nostrsigner:` is swallowed whenever
-//    Amber holds a pending bunker request.
-//  - Every request WITH a payload sends `nostrsigner:<payload>` alone, no
-//    query. The extras branch decodes the data whole — JSON, ciphertext — so
-//    a trailing `?type=…` would be parsed as part of the event. Old Chromium
-//    still lands in the extras branch: the URL branch finds no `?`, so
-//    `parameters` is empty, and Amber falls through to
-//    `getIntentDataFromIntent` itself. That fall-through is what makes the
-//    `?` escape above load-bearing twice over — a `?` in the data would
-//    become a parameter and a rejected request on the old branch.
+// ## The one exception: `nip04_decrypt`
+//
+// A NIP-04 ciphertext is `<base64>?iv=<base64>`, and the URL reader up to 6.6.9
+// loses everything from the `?` on. There only the extras reader opens it, which
+// takes the text as it came from 7.2.0 on, and decodes it before. So this link
+// carries a text that is the same both ways:
+//
+//     intent:<base64>?iv=<base64>?iv=%20&…&type=nip04_decrypt&pubkey=…#Intent;…;S.type=nip04_decrypt;S.pubkey=…;end
+//
+//  - The ciphertext is not encoded. Base64 needs no encoding in a URL.
+//  - Amber's library splits on `?iv=` and uses the first two parts, so what
+//    stands behind a second `?iv=` is not read.
+//  - `%20` is there because up to 7.1.1 the extras reader decodes only a text
+//    with a `%XX` in it, and writes `%2b` for each `+` in one without.
+//  - The parameters are in the query too, for a browser that still sets the mark
+//    with Amber from 7.0.0 on.
+//
+// What is left: a browser that still sets the mark, with an Amber up to 6.6.9,
+// answers "Invalid request", as it always has. Raw text in a link could write
+// extras of its own, so only a text that IS a NIP-04 ciphertext goes this way.
 //
 // Values inside the fragment are sliced at `;` and `=` BEFORE `Uri.decode`,
-// and the data part ends at the LAST `#`, so every value is
-// `encodeURIComponent`'d and the callback URL's own `#` and `;` ride as
-// `%23` and `%3B`. `assertCallbackUrlSafe` still applies: the extras branch
-// hands `callbackUrl` to `Uri.encode(result)` appended verbatim, same as
-// the URL branch.
+// and the data part ends at the LAST `#`, so the callback URL's own `#` and `;`
+// ride as `%23` and `%3B`. Amber 7.3.0 checks that URL (http or https, no white
+// space, backslash or user name); ours passes.
 // ---------------------------------------------------------------------------
 
 /** The six NIP-55 methods this app asks for. */
@@ -168,6 +182,11 @@ export const AMBER_CALLBACK_PATH = '/amber-callback';
 /** Amber's application id — the `package=` of the `intent:` URL, so the
  *  browser resolves the request to Amber without an app picker. */
 export const AMBER_PACKAGE = 'com.greenart7c3.nostrsigner';
+
+/** `Browser.EXTRA_APPLICATION_ID`: what a browser puts on an intent that it fires
+ *  for a page, and what sends Amber to the reader that decodes a URL. Amber asks
+ *  if it is there, not what it says. */
+const BROWSER_MARK = 'com.android.browser.application_id';
 
 /** Separates the request id from the result inside the fragment. Safe because
  *  Amber's `Uri.encode` escapes `;` in whatever it appends. */
@@ -249,15 +268,15 @@ export function assertCallbackUrlSafe(url: string): void {
 /**
  * True when Amber's parser will hand the payload to the signer intact.
  *
- * Same split-on-`?` cause as `assertCallbackUrlSafe`, one field over. Amber
- * URL-decodes the whole `nostrsigner:` URI and only then splits it, so a `?`
+ * Same split-on-`?` cause as `assertCallbackUrlSafe`, one field over. Up to 6.6.9
+ * Amber URL-decodes the whole `nostrsigner:` URI and only then splits it, so a `?`
  * anywhere in the PAYLOAD — event JSON, plaintext, ciphertext — truncates the
  * request there and Amber answers "Invalid request. Amber received a malformed
  * nostrsigner request." Percent-encoding does not help: the `%3F` we write is
  * exactly what Amber decodes back into the `?` it then splits on. `&` is fine;
  * it separates parameters, which start after the payload ends.
  *
- * This is a PREDICATE, not an assertion, and that is deliberate. Two callers
+ * This is a PREDICATE, not an assertion, and that is deliberate. Its callers
  * want different things from the same fact:
  *
  *  - A payload this app shapes avoids the character (see `./amber-safe-text`):
@@ -267,6 +286,9 @@ export function assertCallbackUrlSafe(url: string): void {
  *    silence that reads as "Amber didn't come back": `invokeAmber` names this
  *    cause in its timeout message and changes nothing else. Throwing here
  *    would fail a boost note the user has already paid for.
+ *  - An encrypt throws (`buildSignerIntentUrl`): Amber would return a valid
+ *    ciphertext of the first half, and nobody could tell. A decrypt is held to
+ *    more than this: its text must be a ciphertext.
  *
  * Measured on Amber 6.3.0 and again on 6.5.2: `"does this work. yes"` signs,
  * `"does this work? yes"` does not.
@@ -312,29 +334,40 @@ export function buildSignerUrl(opts: AmberUrlOptions, callbackUrl?: string): str
   return url;
 }
 
+/** What a ciphertext is made of. Nothing in base64 can end the data, add an
+ *  extra or begin a parameter, and it needs no encoding in a URL. */
+const CIPHERTEXT: Partial<Record<AmberUrlOptions['type'], RegExp>> = {
+  nip44_decrypt: /^[A-Za-z0-9+/]+={0,2}$/,
+  nip04_decrypt: /^[A-Za-z0-9+/]+={0,2}\?iv=[A-Za-z0-9+/]+={0,2}$/,
+};
+
 /**
- * The `intent:` URL that reaches Amber's extras branch — the request this
- * app actually dispatches. See the header for why it is not `buildSignerUrl`.
+ * The `intent:` URL this app dispatches: the classic `nostrsigner:` URL, sent to
+ * Amber by package, with the mark of a browser as its one extra. The header says
+ * why, and why a `nip04_decrypt` goes another way.
  *
- * Android rebuilds it as `nostrsigner:<data>` plus one String extra per `S.`
- * field. `type` and `returnType` are always sent; `pubkey` when the request
- * has a peer; `callbackUrl` when the caller can survive the reload it costs.
- * The data part is the legacy URL for `get_public_key` and the bare encoded
- * payload for everything else — the header says why each is what it is.
+ * Throws for an encrypt whose text holds a `?` (see `payloadSurvivesAmber`), and
+ * for a decrypt of a text that is no ciphertext. That text is the content of an
+ * event, so somebody else may have written it, and Amber up to 6.6.9 takes a
+ * `?callbackUrl=` in it for ours: it would open that address with the plaintext.
  */
 export function buildSignerIntentUrl(opts: AmberUrlOptions, callbackUrl?: string): string {
-  const legacy = buildSignerUrl(opts, callbackUrl);
-  const data = opts.type === 'get_public_key'
-    ? legacy
-    : `nostrsigner:${encodeURIComponent(opts.payload ?? '')}`;
-  let url = `intent:${data.slice('nostrsigner:'.length)}`;
-  url += `#Intent;scheme=nostrsigner;package=${AMBER_PACKAGE}`;
-  url += `;S.type=${opts.type}`;
-  url += `;S.returnType=${opts.returnType ?? 'signature'}`;
-  if (opts.pubkey) url += `;S.pubkey=${opts.pubkey}`;
-  if (callbackUrl) url += `;S.callbackUrl=${encodeURIComponent(callbackUrl)}`;
-  url += ';end';
-  return url;
+  const payload = opts.payload ?? '';
+  const encrypts = opts.type === 'nip04_encrypt' || opts.type === 'nip44_encrypt';
+  if (encrypts && !payloadSurvivesAmber(payload)) {
+    throw new Error('A text with a "?" cannot go to Amber for encryption: an older Amber would encrypt only what stands before it.');
+  }
+  if (CIPHERTEXT[opts.type]?.test(payload) === false) {
+    throw new Error('This text is not a ciphertext, so it does not go to Amber.');
+  }
+  const target = `scheme=nostrsigner;package=${AMBER_PACKAGE}`;
+  if (opts.type === 'nip04_decrypt' && !callbackUrl) {
+    const query = buildSignerUrl({ ...opts, payload: '' }).slice('nostrsigner:?'.length);
+    const extras = `S.type=${opts.type};S.returnType=${opts.returnType ?? 'signature'};${opts.pubkey ? `S.pubkey=${opts.pubkey};` : ''}`;
+    return `intent:${payload}?iv=%20&${query}#Intent;${target};${extras}end`;
+  }
+  const url = buildSignerUrl(opts, callbackUrl).slice('nostrsigner:'.length);
+  return `intent:${url}#Intent;${target};S.${BROWSER_MARK}=web;end`;
 }
 
 export interface AmberCallback {
