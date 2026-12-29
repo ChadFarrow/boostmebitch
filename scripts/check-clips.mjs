@@ -2,7 +2,7 @@
 // (lib/clips-flag.ts): validateClipDraft and validateClipPatch with the REAL secret-key test,
 // the time rules, the labels and the id maker. Imports the real modules.
 import {
-  validateClipDraft, validateClipPatch, publicClip, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
+  validateClipDraft, validateClipPatch, publicClip, clipTimeProblems, clipTimeLabel, parseClipTime, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
   cuesOfRange, cueEnd, makerCredit, clipZapShown, clipAudioUrl, clipFeedEntry,
 } from '../lib/community/clip-rules.ts';
@@ -128,6 +128,12 @@ check('label 0:54', clipTimeLabel(54) === '0:54');
 check('label 12:04', clipTimeLabel(724) === '12:04');
 check('label 1:02:03', clipTimeLabel(3723) === '1:02:03');
 check('label floors and clamps', clipTimeLabel(59.9) === '0:59' && clipTimeLabel(-5) === '0:00');
+// A typed time. The app's own label must read back as the same second.
+for (const [typed, sec] of [['5:45', 345], ['1:02:03', 3723], ['345', 345], ['0:05', 5], ['5:5', 305], ['75:30', 4530], ['0', 0], ['0:00:59', 59],
+  ['', null], ['abc', null], ['5:75', null], ['1:75:00', null], [':45', null], ['5:', null], ['-5', null], ['5.45', null], ['1:2:3:4', null], ['5:045', null], ['1e3', null], ['99999999', null], ['9999:59:59', null]]) {
+  check(`typed "${typed}" is ${sec}`, parseClipTime(typed) === sec);
+}
+check('every label reads back', [0, 59, 60, 3599, 3600, 35999, 86400].every((x) => parseClipTime(clipTimeLabel(x)) === x));
 check('display title', clipDisplayTitle({ title: 'T', snapshot: { episodeTitle: 'E' } }) === 'T'
   && clipDisplayTitle({ title: '', snapshot: { episodeTitle: 'E' } }) === '(Clip) E'
   // A row saved before titles were required keeps its title; a zero-width one shows the fallback.
