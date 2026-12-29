@@ -226,6 +226,7 @@ async function enableDomains() {
   await send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*', requestStage: 'Request' }] });
   await send('Page.enable');
   await send('Runtime.enable');
+  await send('Inspector.enable'); // it says when the page has crashed (docs/testing.md)
 }
 await enableDomains();
 
@@ -256,14 +257,21 @@ async function openShow(guidOrUrl, text) {
   await wait(600);
   return ok;
 }
+let crashed = false;
+page.on((m) => { if (m.method === 'Inspector.targetCrashed') crashed = true; });
 /**
  * What iOS does to a page in the background: the process goes, with no
  * `pagehide` and no `visibilitychange`, and the next open is a fresh load at
  * the start URL. `Page.crash` ends the renderer the same way.
  */
 async function discard(url = `${APP}/`) {
-  // The renderer dies before it can answer, so the reply never comes: race it.
-  await Promise.race([send('Page.crash').catch(() => {}), wait(1000)]);
+  // The renderer dies before it can answer, so the reply never comes; Chrome says when it is
+  // gone. After a fixed second, on a busy machine, the next command can go to the page that
+  // is going, and is never answered.
+  crashed = false;
+  void send('Page.crash').catch(() => {});
+  for (let i = 0; i < 300 && !crashed; i++) await wait(50);
+  if (!crashed) throw new Error('the page did not end after Page.crash');
   await send('Page.navigate', { url });
   await enableDomains();
   await until('document.readyState === "complete"');
@@ -491,12 +499,15 @@ await pressMini('/^Pause$/');
 console.log('\n6. A shuffle ended before the discard does not come back');
 await fresh();
 await shuffleAlbumAndWalk('6');
-t.ok('6: a row tap plays the album in order (and ends the shuffle)', await rowPlay('Resume track 0') && await waitSrc(/f1(=|%3D)0(\D|$)/), tag(await src()));
+// A row that is not the song the shuffle stands on: that one's row says "Resume", and keeps the shuffle.
+const row6 = tag(await src()) === 'f1=0' ? 1 : 0;
+const onRow6 = new RegExp(`f1(=|%3D)${row6}(\\D|$)`);
+t.ok('6: a row tap plays the album in order (and ends the shuffle)', await rowPlay(`Resume track ${row6}`) && await waitSrc(onRow6), tag(await src()));
 t.equal('6: ⏭ is the album\'s now', (await miniNext())?.label, 'Next track');
 await pressMini('/^Pause$/');
 await until(`document.querySelector('audio')?.paused === true`, 5000);
 await discard();
-t.ok('6: track 0 comes back', await waitSrc(/f1(=|%3D)0(\D|$)/), tag(await src()));
+t.ok('6: the track of that row comes back', await waitSrc(onRow6), tag(await src()));
 t.equal('6: ⏭ is the album\'s, never the old shuffle\'s', await miniNext(), { label: 'Next track', disabled: false });
 
 // ---------------------------------------------------------------------------
