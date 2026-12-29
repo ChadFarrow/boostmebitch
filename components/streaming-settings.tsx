@@ -15,6 +15,8 @@ import { modeOf, modeParts, STREAM_AMOUNT_MAX_SATS, STREAM_AMOUNT_MIN_SATS, STRE
 import { canSignUnattended } from '@/lib/nostr/signer';
 import { parseRateDraft, streamUsdLabel } from '@/lib/stream-cost';
 import { useBtcUsd } from '@/lib/btc-usd-client';
+import { useWalletChange } from '@/lib/use-wallet-change';
+import { pickRail } from '@/lib/v4v/boost';
 import { useApp } from '@/lib/store';
 import { ModalShell } from './modal-shell';
 import { MenuRowFrame, OnOffBox, PageRows, RowChevron } from './menu-row';
@@ -1082,12 +1084,8 @@ export function StreamPulse({ roomForNote = false }: { roomForNote?: boolean }) 
 export function useStreamingSummary(): string {
   const read = () => {
     const shows = storage.streaming.showsExplicitlyOn();
-    const { perMinute, perTrack } = modeParts(storage.streaming.getMode());
-    if (storage.streaming.isOn() && (perMinute || perTrack)) {
-      return ['on',
-        ...(perMinute ? [`${storage.streaming.getRemembered().toLocaleString()} sats/min`] : []),
-        ...(perTrack ? [`${storage.streaming.getAmountRemembered().toLocaleString()} sats/track`] : [])].join(' · ');
-    }
+    const pays = amountWords();
+    if (storage.streaming.isOn() && pays) return `on · ${pays}`;
     // On with both amounts off pays nothing, so it does not say "on" alone.
     const off = storage.streaming.isOn() ? 'on, both amounts off' : 'off';
     return shows > 0 ? `${off} · ${shows} ${shows === 1 ? 'show' : 'shows'} on` : off;
@@ -1095,6 +1093,51 @@ export function useStreamingSummary(): string {
   const [text, setText] = useState(read);
   useEffect(() => subscribeStreamRate(() => setText(read())), []);
   return text;
+}
+
+/** What the default pays: "10 sats/min · 100 sats/track", or '' with both amounts off. */
+function amountWords(): string {
+  const { perMinute, perTrack } = modeParts(storage.streaming.getMode());
+  return [
+    ...(perMinute ? [`${storage.streaming.getRemembered().toLocaleString()} sats/min`] : []),
+    ...(perTrack ? [`${storage.streaming.getAmountRemembered().toLocaleString()} sats/track`] : []),
+  ].join(' · ');
+}
+
+/**
+ * "Streaming sats" in the account menu (Chad, 2026-12-29: "We also have room to add some other
+ * main items that a user might need quickly"). THE SAME stored switch as the first row of
+ * `<StreamRate>`, never a second one. A press can start payments, so the line under it says
+ * what ON pays before the press, and what it pays after it.
+ *
+ * Only for a wallet that was there when the menu opened: a row that comes in while the menu
+ * is open (a wallet that reconnects at a page load) would move under a finger.
+ */
+export function StreamMenuRow() {
+  const [, bump] = useState(0);
+  useWalletChange(() => bump((n) => n + 1));
+  useEffect(() => subscribeStreamRate(() => bump((n) => n + 1)), []);
+  const [hadWallet] = useState(() => !!pickRail());
+  if (!hadWallet || !pickRail()) return null;
+  const on = storage.streaming.isOn();
+  const shows = storage.streaming.showsExplicitlyOn();
+  const pays = amountWords();
+  return (
+    <MenuRowFrame
+      id="streaming"
+      role="menuitemcheckbox"
+      checked={on}
+      onClick={() => storage.streaming.setOn(!on)}
+      glyph="≋"
+      glyphClass="text-bolt"
+      label="Streaming sats"
+      value={!on && shows > 0 ? `Off, but on for ${shows} ${shows === 1 ? 'show' : 'shows'}`
+        : !pays ? 'Both amounts are off: pays nothing'
+          : on ? `Pays ${pays}` : `When on: ${pays}`}
+      note={storage.streaming.isEphemeral() ? 'Not saved: storage is full. A reload undoes it.' : undefined}
+      trailing={<OnOffBox on={on} tone="bolt" />}
+    />
+  );
 }
 
 /**
