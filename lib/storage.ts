@@ -167,7 +167,7 @@ const KEYS = {
   shareNostrAs: 'bmb:share_nostr_as', // 'site' when a signed-in user prefers boost notes signed by the site key; absent = own key
   streamReceipts: 'bmb:stream_receipts', // '1' when the listener opted into publishing kind:3369 value-playback receipts for streaming settles. Absent = OFF, unlike shareNostr — see the accessor.
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
-  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clipposts`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clipvideos`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
   nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). Removed at sign-out.
@@ -2340,7 +2340,7 @@ export const storage = {
     }
     return key === `${KEYS.senderNamePrefix}:${npub}` ? 'from'
       : key === `${KEYS.nostrSendPrefix}:playlists:${npub}` ? 'sendPlaylists'
-        : key === `${KEYS.nostrSendPrefix}:clipposts:${npub}` ? 'postClips' : null;
+        : key === `${KEYS.nostrSendPrefix}:clipvideos:${npub}` ? 'postClipVideos' : null;
   },
   /**
    * Whether a finished listen also publishes a kind:33369 running total.

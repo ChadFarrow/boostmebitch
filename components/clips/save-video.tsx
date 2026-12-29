@@ -1,15 +1,16 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '@/lib/store';
-import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
-import { artCandidates, httpUrl } from '@/lib/util';
-import { LOOKS, MAKE_MAX_SEC, videoDataUse, type LookId, type Picture } from '@/lib/clip-video/looks';
+import { httpUrl } from '@/lib/util';
+import { clipFileWords, isMade, makeClipFile } from '@/lib/clip-video/clip-file';
+import { LOOKS, MAKE_MAX_SEC, looksOf, videoDataUse, type LookId } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
-import { clipTimeLabel, clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
-import { clipNoteFrom, plainLine } from '@/lib/nostr/clip-event';
+import { clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
+import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
 import { fmtBytes } from '@/lib/format';
 import { PostVideo } from './post-video';
+import { useClipNostr } from './use-clip-nostr';
 import { useStepFocus } from './use-step-focus';
 
 // SAVE VIDEO on the clip page and in the "Clip saved" window: the clip as an MP4 that this device
@@ -28,50 +29,12 @@ const PROBLEMS: Record<MakeProblem, string> = {
   cancelled: 'Stopped.',
 };
 
-/** `var(--font-display)` as the family names a canvas can use, loaded. */
-async function canvasFont(name: string): Promise<string> {
-  const family = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || 'sans-serif';
-  await Promise.all([500, 700].map((w) => document.fonts.load(`${w} 40px ${family}`))).catch(() => {});
-  return family;
-}
-
-/**
- * The cover, from the first address that loads: the small copies that the page shows already, then
- * the podcast host's own. With none of them a plain dark square, because the clip is the sound.
- */
-async function loadCover(clip: StoredClip): Promise<Picture> {
-  for (const src of artCandidates(clip.snapshot.episodeArt, clip.snapshot.showArt, 640, { smallFirst: true })) {
-    const img = new Image();
-    // Without this the canvas is tainted, and no frame can be read back from it.
-    img.crossOrigin = 'anonymous';
-    img.src = src;
-    const loaded = await img.decode().then(() => img.naturalWidth > 0, () => false);
-    if (loaded) return { image: img, w: img.naturalWidth, h: img.naturalHeight };
-  }
-  const plain = document.createElement('canvas');
-  plain.width = plain.height = 64;
-  const ctx = plain.getContext('2d')!;
-  ctx.fillStyle = '#2a2430';
-  ctx.fillRect(0, 0, 64, 64);
-  return { image: plain, w: 64, h: 64 };
-}
-
-/** STOP answers at once, also while the library, a font or the cover still loads. */
-function orStop<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const stop = () => reject({ problem: 'cancelled' satisfies MakeProblem });
-    if (signal.aborted) { stop(); return; }
-    signal.addEventListener('abort', stop, { once: true });
-    p.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
-  });
-}
-
 const fileName = (title: string) => `${title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'clip'}.mp4`;
 
 /** A video that would be lost now: it is being made, or it is made and nobody saved or shared it. */
 export type VideoHeld = 'making' | 'made' | null;
 
-type Made = MadeClip & { src: string; file: File; look: string };
+type Made = { clip: MadeClip; src: string; file: File; look: LookId };
 
 /** The button that opens the panel, and that shows that it is open. */
 export function SaveVideoButton({ open, panelId, onClick }: { open: boolean; panelId: string; onClick: () => void }) {
@@ -104,21 +67,23 @@ function useDataUse(url: string, seconds: number, fileSec: number | null | undef
 /**
  * `url` is the file that the clip's times belong to, as the page plays it. `shown`: the panel is open.
  * `inWindow`: it stands in the "Clip saved" window, which has its own line for Nostr and no bars over it.
+ * `postMakes`: that line makes a video now. A phone makes one at a time, and this panel can take that one.
  */
-export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onHeld }: {
-  clip: StoredClip; url: string; shown: boolean; panelId: string; inWindow?: boolean; onHeld?: (held: VideoHeld) => void;
+export function SaveVideo({ clip, url, shown, panelId, inWindow = false, postMakes = false, onHeld }: {
+  clip: StoredClip; url: string; shown: boolean; panelId: string; inWindow?: boolean; postMakes?: boolean; onHeld?: (held: VideoHeld) => void;
 }) {
-  const { episodeTitle, showTitle, video } = clip.snapshot;
-  // A sound clip has no picture of its own, so it has one look and nothing to choose.
-  const looks = video ? LOOKS : LOOKS.filter((l) => l.soundOnly);
-  const [look, setLook] = useState<LookId>(video ? 'vertical' : 'sound');
+  const { video } = clip.snapshot;
+  const looks = looksOf(!!video);
+  const [look, setLook] = useState<LookId>(looks[0].id);
   const [part, setPart] = useState<number | null>(null);
   const [message, setMessage] = useState('');
   const [made, setMade] = useState<Made | null>(null);
   const job = useRef<AbortController | null>(null);
   const result = useRef<HTMLElement | null>(null);
+  /** Here and not in the panel: a post that runs keeps its answer when a new video is made. */
+  const nostr = useClipNostr();
   /** The post of the made video runs: a new video would take it off the screen half-way. */
-  const [posting, setPosting] = useState(false);
+  const posting = !!nostr.busy;
 
   useEffect(() => () => job.current?.abort(), []);
   useEffect(() => {
@@ -135,9 +100,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onHeld 
 
   const whole = clip.endSec - clip.startSec;
   const seconds = Math.min(whole, MAKE_MAX_SEC);
-  /** The clip's maker can be anybody. */
-  const title = plainLine(clipTitleShows(clip.title) ? clip.title : episodeTitle);
-  const show = [showTitle, episodeTitle].filter(Boolean).join(' · ');
+  const { title, show } = clipFileWords(clip);
   const busy = part !== null;
   const [taken, setTaken] = useState(false);
   const held: VideoHeld = busy ? 'making' : made && !taken ? 'made' : null;
@@ -168,25 +131,9 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onHeld 
     setMessage('');
     setPart(0);
     try {
-      const [{ makeClipVideo }, displayFont, monoFont, cover] = await orStop(Promise.all([
-        import('@/lib/clip-video/make'),
-        canvasFont('--font-display'),
-        canvasFont('--font-mono'),
-        look === 'sound' ? loadCover(clip) : undefined,
-      ]), signal);
-      const out = await makeClipVideo({
-        url,
-        startSec: clip.startSec,
-        endSec: clip.startSec + seconds,
-        look,
-        cover,
-        words: { title, show, site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont, monoFont },
-        onProgress: (p) => { if (!signal.aborted) setPart(p); },
-        signal,
-      });
+      const out = await makeClipFile(clip, url, look, setPart, signal, { again: made?.look === look });
       if (signal.aborted) return;
-      const file = new File([out.blob], fileName(title), { type: 'video/mp4' });
-      setMade({ ...out, file, src: URL.createObjectURL(out.blob), look: LOOKS.find((l) => l.id === look)!.name });
+      setMade({ clip: out, file: new File([out.blob], fileName(title), { type: 'video/mp4' }), src: URL.createObjectURL(out.blob), look });
     } catch (e) {
       const problem = (e as { problem?: MakeProblem }).problem;
       if (problem !== 'cancelled') console.warn('[clip-video] not made', e);
@@ -212,7 +159,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onHeld 
       data-save-video
     >
       <p className="text-sm text-muted">
-        Your device makes the video. {inWindow ? 'Nothing is uploaded.' : 'Nothing is uploaded unless you post it.'} Keep this page open.
+        Your device makes the video. {inWindow ? 'Nothing is uploaded from here.' : 'Nothing is uploaded unless you post it.'} Keep this page open.
         {whole > MAKE_MAX_SEC && ` A video can be ${MAKE_MAX_SEC / 60} minutes long, so it has the first ${MAKE_MAX_SEC / 60} minutes of this ${clipTimeLabel(whole)} clip.`}
       </p>
 
@@ -221,7 +168,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onHeld 
           <div role="radiogroup" aria-label="Look" className="grid grid-cols-2 gap-2">
             {looks.map((l) => (
               <label key={l.id} className={`relative card p-2 sm:p-3 min-h-11 cursor-pointer flex gap-2 sm:gap-3 items-center sm:items-start ${look === l.id ? 'border-bolt' : ''}`}>
-                <input type="radio" name="look" value={l.id} checked={look === l.id} onChange={() => setLook(l.id)} className="shrink-0 sm:mt-1" />
+                <input type="radio" name="look" value={l.id} checked={look === l.id} onChange={() => setLook(l.id)} className="shrink-0 sm:mt-1 accent-bolt" />
                 <span className="min-w-0">
                   <span className="block text-sm sm:text-base font-bold">{l.name}</span>
                   <span className="block sr-only sm:not-sr-only text-xs text-muted">{l.note}</span>
@@ -248,12 +195,13 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onHeld 
         </div>
       ) : (
         <div className="flex items-center gap-3">
-          <button ref={(el) => { if (!made) step.current = el; }} type="button" className="btn-bolt min-h-11 shrink-0 disabled:opacity-40" disabled={secret || posting} onClick={() => void make()} data-save-make>
+          <button ref={(el) => { if (!made) step.current = el; }} type="button" className="btn-bolt min-h-11 shrink-0 disabled:opacity-40" disabled={secret || posting || postMakes} onClick={() => void make()} data-save-make>
             {made ? 'MAKE IT AGAIN' : 'MAKE VIDEO'}
           </button>
           {/* Beside the button: it comes a moment later, and must not move it. A look with the sound
               only reads much less, and how much nobody knows before. */}
-          {dataUse && look !== 'sound' && <p className="text-xs text-muted" data-save-data>Uses about {fmtBytes(dataUse)} of data.</p>}
+          {postMakes ? <p className="text-xs text-muted" data-save-wait>Your post makes a video now. This works after it.</p>
+            : dataUse && !LOOKS.find((l) => l.id === look)!.soundOnly && !isMade(clip, look) && <p className="text-xs text-muted" data-save-data>Uses about {fmtBytes(dataUse)} of data.</p>}
         </div>
       )}
       {/* Always in the page, or a screen reader can miss its first words. The margin closes the gap. */}
@@ -278,10 +226,10 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, onHeld 
             )}
             <a className="btn-ghost min-h-11" href={made.src} download={made.file.name} onClick={() => setTaken(true)}>DOWNLOAD</a>
           </div>
-          {!inWindow && <PostVideo key={made.src} made={made} seconds={seconds} title={title} from={clipNoteFrom(showTitle, episodeTitle)} guids={clip} onBusy={setPosting} />}
+          {CLIP_EVENTS_ON && !inWindow && <PostVideo key={made.src} clip={clip} made={made.clip} look={made.look} nostr={nostr} />}
           <p className="text-xs text-muted" data-save-report>
-            {made.look}, {clipTimeLabel(seconds)}, {made.width}×{made.height}, {fmtBytes(made.blob.size)}. Made in {made.tookSec.toFixed(1)} s,
-            with {fmtBytes(made.readBytes) ?? '0 B'} from the podcast host.
+            {LOOKS.find((l) => l.id === made.look)!.name}, {clipTimeLabel(seconds)}, {made.clip.width}×{made.clip.height}, {fmtBytes(made.clip.blob.size)}. Made in {made.clip.tookSec.toFixed(1)} s,
+            with {fmtBytes(made.clip.readBytes) ?? '0 B'} from the podcast host.
           </p>
         </section>
       )}
