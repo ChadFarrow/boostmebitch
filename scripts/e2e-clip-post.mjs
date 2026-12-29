@@ -108,7 +108,8 @@ const LOCAL = `http://127.0.0.1:${servers.address().port}`;
 const A = generateSecretKey(); const aHex = getPublicKey(A); const aNpub = nip19.npubEncode(aHex);
 const B = generateSecretKey();
 let relayRefuses = false;
-const good = createRelay({ port: 0, log: null, refuse: (e) => {
+let slowList = false; // the read of the person's server list takes 3 seconds
+const good = createRelay({ port: 0, log: null, reqDelay: (f) => (slowList && f.some((x) => x.kinds?.includes(10063)) ? 3000 : 0), refuse: (e) => {
   if (e.kind === 1) log.push(`relay ${relayRefuses ? 'refuses' : 'takes'} the note`);
   return relayRefuses ? 'blocked: not today' : null;
 } });
@@ -172,6 +173,9 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
     nip04: { encrypt: (p, x) => call('nip04.encrypt', p, x), decrypt: (p, x) => call('nip04.decrypt', p, x) } };
   // The address the app ASKED for, beside every EVENT it sent there.
   window.__sent = [];
+  // Every text of the panel's step line, in order, and whether MAKE VIDEO could be pressed then.
+  window.__steps = [];
+  new MutationObserver(() => { const s = document.querySelector('[data-post-step]')?.innerText.replace(/\\d+/, 'N'); if (s && window.__steps.at(-1)?.[0] !== s) window.__steps.push([s, !document.querySelector('[data-save-make]')?.disabled]); }).observe(document, { subtree: true, childList: true, characterData: true });
   const Real = window.WebSocket;
   window.WebSocket = class extends Real {
     constructor(url, protocols) { const u = String(url); const to = u.startsWith('ws://127.0.0.1') ? u : ${JSON.stringify(GOOD)}; protocols === undefined ? super(to) : super(to, protocols); this.asked = u; }
@@ -240,6 +244,8 @@ const make = async (from = '0:02') => {
   await wait(200);
   return until(`!!${q('[data-save-make]')} && (!!${q('[data-save-result]')} || !!${q('[data-save-message]')}?.innerText)`, 60000);
 };
+const STOP = `(() => { const b = [...document.querySelectorAll('[data-post-panel] button')].find((x) => x.innerText.trim() === 'STOP'); b?.focus(); b?.click(); return !!b; })()`;
+const focusIn = (sel) => js(`!!${q(sel)}?.contains(document.activeElement)`);
 const idle = (ms = 30000) => until(`!!${q('[data-post-send]')} && !!${q('[data-post-message]')}?.innerText`, ms);
 const postAndWait = async () => { await js(`${q('[data-post-message]')}.textContent = '', 1`); return await press('[data-post-send]') && idle(); };
 const message = () => text('[data-post-message]');
@@ -255,9 +261,17 @@ t.equal('a title with a secret key: MAKE VIDEO is off, and why', [await press('[
 await type('[data-save-test] label input:not([type=radio])', 'E2E video');
 t.equal('a start after the end of the file: said, and no empty video', [await make('1:00:00'), await text('[data-save-message]'), await js(`!!${q('[data-save-result]')}`)],
   [true, 'The episode ends before this time. Type an earlier start time.', false]);
+await js(`(() => { const s = ${q('[data-save-test] select')}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, '120'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+await type('[data-save-test] input.w-32', '2:41:30');
+await wait(200);
+t.ok('a start that leaves less than the length: the last one that works', /For 120 seconds, type a start time from 0:00 to 2:41:06\./.test(await text('[data-save-test] fieldset')));
+await js(`(() => { const s = ${q('[data-save-test] select')}; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, '10'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
 requests.length = 0;
 t.ok('MAKE VIDEO makes one', await make() && await js(`!!${q('[data-save-result]')}`), await text('[data-save-message]'));
 t.ok('...with the library, loaded by the press', await libraryIn(await scripts()));
+t.ok('...the focus is on the result', await focusIn('[data-save-result]'));
+const ownAac = await js(`(async () => (await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 1, bitrate: 160000 })).supported)()`);
+t.ok(`...the report names the encoder that ran (${ownAac ? "the browser's" : 'ours'}), also for a second video`, (await text('[data-save-report]')).includes(ownAac ? 'made by the browser' : 'made by our own encoder'), await text('[data-save-report]'));
 t.ok('...from the podcast host', since(0, /^host GET/).length > 0);
 t.equal('...and our own server was asked for no sound, picture or upload', requests.filter((r) => r.url.startsWith(APP) && (r.method !== 'GET' || /\/api\/(audio|art|feed|community)/.test(r.url))).map((r) => `${r.method} ${r.url}`), []);
 const file = await js(`(async () => { const v = document.querySelector('[data-save-result] video'); const b = new Uint8Array(await (await fetch(v.src)).arrayBuffer()); return { box: String.fromCharCode(...b.slice(4, 8)), w: v.videoWidth, h: v.videoHeight, sec: Math.round(v.duration) }; })()`);
@@ -280,7 +294,7 @@ t.ok('...which says that both are public, where the video goes, and how often th
 t.ok('...and has the focus', await js(`${q('[data-post-panel]')}.contains(document.activeElement)`));
 await shot('panel');
 await press('[data-post-panel] .btn-ghost');
-t.ok('CANCEL closes it', await until(`!${q('[data-post-panel]')} && !!${q('[data-post-open]')}`, 5000));
+t.ok('CANCEL closes it, with the focus on the button', await until(`!${q('[data-post-panel]')} && !!${q('[data-post-open]')}`, 5000) && await focusIn('[data-post-open]'));
 await press('[data-post-open]');
 await until(`!!${q('[data-post-panel]')}`, 5000);
 const WORDS = 'E2E clip words';
@@ -304,9 +318,15 @@ holdKind(24242);
 await press('[data-post-send]');
 t.ok('it says nothing: the panel says what it waits for', await until(`/Approve the upload in your signer/.test(${q('[data-post-step]')}?.innerText ?? '')`, 8000));
 await wait(500);
-t.ok('...STOP ends the wait', await js(`(() => { const b = [...document.querySelectorAll('[data-post-panel] button')].find((x) => x.innerText.trim() === 'STOP'); b?.focus(); b?.click(); return !!b; })()`) && await idle(5000) && /^Stopped\. No note was posted\.$/.test(await message()), await message());
+t.ok('...STOP ends the wait', await js(STOP) && await idle(5000) && /^Stopped\. No note was posted\.$/.test(await message()), await message());
 letGo();
-await wait(1500);
+slowList = true;
+const asked = since(mark, /asked/).length;
+await press('[data-post-send]');
+t.ok('STOP while the server list is read, before the signer is asked', await until(`/^Preparing the video/.test(${q('[data-post-step]')}?.innerText ?? '')`, 5000) && await js(STOP) && await idle(8000) && /^Stopped\. No note was posted\.$/.test(await message()), await message());
+await wait(3500);
+slowList = false;
+t.equal('...the signer is not asked after it', since(mark, /asked/).length, asked);
 t.equal('...and nothing was uploaded, also not by the signature that came later', since(mark, /PUT|HEAD|relay|signed 1$/), []);
 
 console.log('--- 5. three servers, one file ---');
@@ -354,6 +374,10 @@ t.equal('its tags', note?.tags, [
 t.equal('SEE THE FILE goes there', await js(`[...document.querySelectorAll('[data-post-done] a')].at(-1).href`), URL_);
 t.equal('no note went to the OnlyBoosts relay', await js(`window.__sent.filter(([u, k]) => k === 1 && u.includes('onlyboosts')).length`), 0);
 
+const steps = await js(`window.__steps.slice(window.__steps.findLastIndex(([s]) => s.startsWith('Preparing')))`);
+t.ok('the last try said each step', JSON.stringify(steps.map(([s]) => s)) === JSON.stringify(['Preparing the video…', 'Approve the note in your signer…', 'Sending the note to your relays…']), JSON.stringify(steps));
+t.ok('...and MAKE VIDEO was off in every step of every try', (await js(`window.__steps.length`)) > 8 && await js(`window.__steps.every(([, on]) => !on)`));
+
 console.log("--- 8. the person's own server ---");
 setServers(ONE);
 mode[ONE] = 'hang';
@@ -363,8 +387,8 @@ await press('[data-post-send]');
 t.ok('an upload that hangs', await until(`/The server is saving|Uploading/.test(${q('[data-post-step]')}?.innerText ?? '')`, 20000));
 await wait(500);
 await shot('uploading');
-await js(`[...document.querySelectorAll('[data-post-panel] button')].find((x) => x.innerText.trim() === 'STOP')?.click(), 1`);
-t.ok('STOP: no note', await idle(5000) && /^Stopped\. No note was posted\./.test(await message()), await message());
+await js(STOP);
+t.ok('STOP: no note, and the file may be there', await idle(5000) && /^Stopped\. No note was posted\. The video may be on the upload server already\.$/.test(await message()), await message());
 t.equal('...and no second server was asked', since(mark, /PUT|asked 1$/), [`PUT ${ONE}`]);
 mode[ONE] = 'ok';
 mark = log.length;

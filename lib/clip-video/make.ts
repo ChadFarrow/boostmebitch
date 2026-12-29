@@ -20,6 +20,9 @@ const FPS = 30;
 /** `medium`, not `high`: a two-minute vertical clip was about 94 MB, and it goes up from a phone. */
 const PICTURE = new Quality('medium');
 
+/** Once ours is registered the library answers yes for it, so `canEncodeAudio` can be asked only once. */
+let wasmRegistered = false;
+
 export type MakeProblem = 'no-codecs' | 'no-h264' | 'host' | 'no-video' | 'no-sound' | 'past-end' | 'cancelled';
 
 export class MakeError extends Error {
@@ -41,6 +44,8 @@ export interface MadeClip {
 }
 
 export interface MakeOptions {
+  /** A constant today. One from a feed goes through `httpUrl` first, and then `ALL_FORMATS` gets
+   *  shorter too: a playlist format can name other addresses to fetch. */
   url: string;
   startSec: number;
   endSec: number;
@@ -115,8 +120,11 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   o.signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    const wasmAac = !(await canEncodeAudio('aac'));
-    if (wasmAac) (await import('@mediabunny/aac-encoder')).registerAacEncoder();
+    const wasmAac = wasmRegistered || !(await canEncodeAudio('aac'));
+    if (wasmAac && !wasmRegistered) {
+      (await import('@mediabunny/aac-encoder')).registerAacEncoder();
+      wasmRegistered = true;
+    }
 
     const sound = await input.getPrimaryAudioTrack();
     if (!sound) throw new MakeError('no-sound');
