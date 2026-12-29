@@ -397,8 +397,11 @@ export function ClipSheet({
             )}
             {/* A clip made a moment ago is on no relay, so nothing is read first. */}
             {CLIP_EVENTS_ON && identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName && (
-              <ClipNostrLine id={saved.id} title={saved.clip.title} clip={saved.clip} justSaved
-                state={{ clip: nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none', note: nostr.read?.notes.get(saved.id)?.length ? 'there' : 'none' }} nostr={nostr} />
+              // Its own box: the line is `basis-full`, which in this column is the height of the whole window.
+              <div>
+                <ClipNostrLine id={saved.id} title={saved.clip.title} clip={saved.clip} justSaved
+                  state={{ clip: nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none', note: nostr.read?.notes.get(saved.id)?.length ? 'there' : 'none' }} nostr={nostr} />
+              </div>
             )}
           </SavedView>
         ) : (
