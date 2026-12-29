@@ -1,4 +1,5 @@
-// A listener's own clips on Nostr (kind 35333): read, send, remove. Browser-only.
+// A listener's own clips on Nostr: read, send, remove. Browser-only. A clip is TWO events, the
+// saved clip (kind 35333) and the note under the episode (kind 1).
 //
 // The wire format and every rule about what an event says are in the import-free leaf
 // `./clip-event.ts`; this module only moves events. docs/feeds.md, "Clips on Nostr".
@@ -8,19 +9,22 @@
 // just sending stuff to Nostr for the user"). Only the signed-in account signs: no function
 // takes a signer, so the guest key and the site key can never sign a clip.
 
-import type { Event } from 'nostr-tools';
+import type { Event, Filter } from 'nostr-tools';
 import { clientTag } from '../brand';
 import { clipEventUrl } from '../clip-links';
 import { CLIP_EVENTS_ON } from '../clips-flag';
 import { fetchClip } from '../community/clip-client';
-import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '../community/clip-rules';
+import { clipDisplayTitle, clipRangeLabel, clipTimeLabel, type StoredClip } from '../community/clip-rules';
 import type { NostrIdentity } from './auth';
+import { siteLandingUrl } from './boost-notes';
 import { BOOST_NOTE_RELAY } from './boost-relay';
 import {
-  CLIP_EVENT_KIND, buildClipDelete, buildClipTemplate, buildClipTombstone, clipNostrState, ownClipEvents, relayRefusal,
-  type ClipEventDraft, type ClipEventTemplate, type ClipNostrState, type OwnClipEvent,
+  CLIP_EVENT_KIND, buildClipDelete, buildClipNote, buildClipTemplate, buildClipTombstone, clipNostrState, clipNoteFrom,
+  clipNoteWords, clipNoteState, noteFiles, ownClipEvents, ownClipNotes, relayRefusal, sharedClipNotes,
+  type ClipEventDraft, type ClipEventTemplate, type ClipFile, type ClipNoteDraft, type ClipNoteState, type ClipNostrState, type OwnClipEvent,
 } from './clip-event';
 import { collectEventsDetailed } from './event-queries';
+import { textHoldsSecret } from './npub-input';
 import { deletedByKind5, newerThan, nextCreatedAt } from './playlist-event';
 import { QUERY_MAX_WAIT_MS } from './pool';
 import { signAndPublish, type PublishedNote } from './publish';
@@ -29,7 +33,9 @@ import { fetchRelayList, resolvePublishRelays, sanitizeRelays } from './relays';
 /** What the maker's relays hold of their own clips, by clip id. */
 export interface ClipEventsRead {
   own: Map<string, OwnClipEvent<Event>>;
-  /** Every relay reached answered, so a clip that is not in `own` is not on Nostr. */
+  /** The notes under the episode, oldest first. One each, unless two devices posted at once. */
+  notes: Map<string, Event[]>;
+  /** Every relay reached answered, so a clip that is in neither map is not on Nostr. */
   complete: boolean;
 }
 
@@ -39,9 +45,20 @@ export interface ClipSent {
   refused: string[];
 }
 
+export type ClipPart = 'clip' | 'note';
+
+/** What one press did with one of the two events. */
+export type ClipPartResult =
+  | ({ did: 'sent'; event: Event; nevent: string } & ClipSent)
+  /** It was there already, as it should be: nothing was signed. `noFile`: a note with no video in it. */
+  | { did: 'kept'; noFile?: boolean }
+  /** Not posted: a relay did not answer, so a note could be out already. */
+  | { did: 'unsure' }
+  | { did: 'failed'; error: unknown };
+
 /** The site does not give this clip as this account's own, shown with its name. Nothing was sent. */
 export class ClipNotOursError extends Error {
-  constructor(public readonly why: 'gone' | 'hidden' | 'changed' | 'unreadable') {
+  constructor(public readonly why: 'gone' | 'hidden' | 'changed' | 'unreadable' | 'secret' | 'stopped') {
     super(`clip not sent: ${why}`);
     this.name = 'ClipNotOursError';
   }
@@ -70,9 +87,22 @@ export function clipEventDraft(c: StoredClip): ClipEventDraft {
   };
 }
 
+export function clipNoteDraft(c: StoredClip): ClipNoteDraft {
+  return {
+    ...clipEventDraft(c),
+    from: clipNoteFrom(c.snapshot.showTitle, c.snapshot.episodeTitle),
+    range: clipRangeLabel(c.startSec, c.endSec),
+    showUrl: siteLandingUrl(c.feedGuid),
+    episodeUrl: siteLandingUrl(c.feedGuid, c.itemGuid),
+  };
+}
+
 /** Where `c` stands on Nostr, as `read` found it. */
-export function clipStateIn(read: ClipEventsRead, c: StoredClip): ClipNostrState {
-  return clipNostrState(read.own.get(c.id), read.complete, clipEventDraft(c));
+export function clipStateIn(read: ClipEventsRead, c: StoredClip): { clip: ClipNostrState; note: ClipNoteState } {
+  return {
+    clip: clipNostrState(read.own.get(c.id), read.complete, clipEventDraft(c)),
+    note: clipNoteState(read.notes.get(c.id), read.complete),
+  };
 }
 
 /**
@@ -85,27 +115,47 @@ const notBoostRelay = (u: string): boolean => {
   try { return new URL(u).hostname.toLowerCase().replace(/\.$/, '') !== new URL(BOOST_NOTE_RELAY).hostname; } catch { return false; }
 };
 
-async function clipRelays(identity: NostrIdentity): Promise<string[]> {
+export async function clipRelays(identity: NostrIdentity): Promise<string[]> {
   const writeRelays = identity.writeRelays
     ?? (await fetchRelayList(identity.pubkey).catch(() => null))?.write;
   return resolvePublishRelays(writeRelays ? { ...identity, writeRelays } : identity)
     .filter(notBoostRelay);
 }
 
+/** `#e` values in one query: a relay limits how many it takes. */
+const IDS_PER_QUERY = 100;
+
 async function readOn(relays: string[], pubkey: string): Promise<ClipEventsRead> {
-  const [mine, dels] = await Promise.all([
-    collectEventsDetailed(relays, { kinds: [CLIP_EVENT_KIND], authors: [pubkey] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: [CLIP_EVENT_KIND] }),
-    collectEventsDetailed(relays, { kinds: [5], authors: [pubkey], '#k': [String(CLIP_EVENT_KIND)] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: [5] }),
+  const k = [String(CLIP_EVENT_KIND)];
+  const ask = (filter: Filter & { kinds: number[] }) =>
+    collectEventsDetailed(relays, { ...filter, authors: [pubkey] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: filter.kinds });
+  const [mine, posts, dels] = await Promise.all([
+    ask({ kinds: [CLIP_EVENT_KIND] }), ask({ kinds: [1], '#k': k }), ask({ kinds: [5], '#k': k }),
   ]);
+  // A note can be deleted in any app, and that kind 5 names the note's id only.
+  const ids = posts.events.map((e) => e.id);
+  const more = await Promise.all(Array.from({ length: Math.ceil(ids.length / IDS_PER_QUERY) }, (_, i) =>
+    ask({ kinds: [5], '#e': ids.slice(i * IDS_PER_QUERY, (i + 1) * IDS_PER_QUERY) })));
   return {
     own: ownClipEvents(mine.events, dels.events, pubkey, { newerThan, deletedByKind5 }),
-    complete: mine.complete && dels.complete,
+    notes: ownClipNotes(posts.events, [dels, ...more].flatMap((d) => d.events), pubkey),
+    complete: [mine, posts, dels, ...more].every((r) => r.complete),
   };
+}
+
+/** The person's own notes about a clip that somebody else made. */
+async function readShared(relays: string[], pubkey: string, url: string): Promise<{ notes: Event[]; complete: boolean }> {
+  const ask = (filter: Filter & { kinds: number[] }) =>
+    collectEventsDetailed(relays, { ...filter, authors: [pubkey] }, QUERY_MAX_WAIT_MS, { pubkey, kinds: filter.kinds });
+  const posts = await ask({ kinds: [1], '#r': [url] });
+  const ids = posts.events.map((e) => e.id).slice(0, IDS_PER_QUERY);
+  const dels = ids.length ? await ask({ kinds: [5], '#e': ids }) : { events: [], complete: true };
+  return { notes: sharedClipNotes(posts.events, dels.events, pubkey, url), complete: posts.complete && dels.complete };
 }
 
 /** What the signed-in maker has on Nostr. Reads only: it asks no signer. */
 export async function readClipEvents(identity: NostrIdentity): Promise<ClipEventsRead> {
-  if (!CLIP_EVENTS_ON) return { own: new Map(), complete: true };
+  if (!CLIP_EVENTS_ON) return { own: new Map(), notes: new Map(), complete: true };
   return readOn(await clipRelays(identity), identity.pubkey);
 }
 
@@ -118,52 +168,176 @@ async function send(t: ClipEventTemplate, relays: string[], identity: NostrIdent
 }
 
 /**
- * Sends one clip, after the maker's press. The SITE's copy is read first, as anyone sees it:
- * a clip deleted, or with its name hidden, in another tab or on another device since this list was
- * read is not sent. (`publicClip` gives no owner key for a hidden name.)
+ * The SITE's copy of a clip, read after the maker's press as anyone sees it: a clip deleted,
+ * or with its name hidden, in another tab or on another device since this list was read is
+ * not sent. (`publicClip` gives no owner key for a hidden name.) `pubkey` null: anybody's clip.
  */
-async function siteClip(id: string, pubkey: string): Promise<StoredClip> {
+async function siteClip(id: string, pubkey: string | null): Promise<StoredClip> {
   const stored = await fetchClip(id);
   if (stored === 'gone') throw new ClipNotOursError('gone');
   if (!stored) throw new ClipNotOursError('unreadable');
-  if (stored.ownerPubkey !== pubkey) throw new ClipNotOursError('hidden');
+  if (pubkey !== null && stored.ownerPubkey !== pubkey) throw new ClipNotOursError('hidden');
   return stored;
 }
 
-export async function sendClipEvent(id: string, identity: NostrIdentity, signal?: AbortSignal): Promise<ClipSent & { clip: StoredClip; event: Event }> {
-  if (!CLIP_EVENTS_ON) throw new ClipNotOursError('unreadable');
-  const [stored, relays] = await Promise.all([siteClip(id, identity.pubkey), clipRelays(identity)]);
-  const at = (await readOn(relays, identity.pubkey)).own.get(id)?.at ?? null;
-  const draft = clipEventDraft(stored);
-  // Asked again after the signature: a signer can wait minutes, and "Hide name" or DELETE in
-  // another tab in that time must still stop the send. A changed clip is not sent either: the
-  // signed event would say what the site no longer says.
-  const again = async () => {
-    const now = await siteClip(id, identity.pubkey);
-    const was = clipEventDraft(now);
-    if (was.title !== draft.title || was.startSec !== draft.startSec || was.endSec !== draft.endSec) throw new ClipNotOursError('changed');
-  };
-  const n = await send(buildClipTemplate(draft, nextCreatedAt(nowSec(), at), clientTag()), relays, identity, signal, again);
-  return { accepted: n.acceptedRelays.length, refused: n.refused, clip: stored, event: n.event };
+export interface ClipSendResult {
+  stored: StoredClip;
+  /** Undefined: this press was not about that event. */
+  clip?: ClipPartResult;
+  note?: ClipPartResult;
+  /** With a note that went out: the video in it, or why it is only a link. */
+  file?: ClipFile;
+  linkOnly?: string;
 }
 
 /**
- * Removes one clip from Nostr: a tombstone at its address, then a NIP-09 kind 5.
+ * Makes the clip's video and puts it on the person's upload server, or says in one word why the
+ * note is a link only (`lib/clip-video/clip-file.ts`). A throw means that NOTHING goes out: STOP,
+ * or a signer that did not sign the upload.
+ */
+export type Attach = (stored: StoredClip, mayUpload: () => Promise<void>) => Promise<{ file: ClipFile } | { linkOnly: string }>;
+
+export interface ClipSendOptions {
+  fresh?: boolean;
+  wait?: () => AbortSignal;
+  /** Not given: the note is a link, and nothing is said about a video. */
+  attach?: Attach;
+  /** The person's own words in place of the clip's names. */
+  words?: string;
+  /** Somebody else's clip: one note, and no saved clip. */
+  shared?: boolean;
+  /** False after a STOP, and once the account that pressed is signed out: what the signer signs after that stays here. */
+  still?: () => boolean;
+}
+
+/** The time of a note that was signed and that no relay took, never of one that was refused or stopped at the signer. The same words then make the same
+ *  event, so a relay that took it without an answer gets no second post. */
+const signedAt = new Map<string, number>();
+function noteAgain(t: ClipEventTemplate, pubkey: string): { note: ClipEventTemplate; key: string } {
+  const key = JSON.stringify([pubkey, t.tags, t.content]);
+  return { note: { ...t, created_at: signedAt.get(key) ?? t.created_at }, key };
+}
+
+/**
+ * Sends what `parts` names of one clip, and only what is missing: the saved clip when it is not
+ * there or has changed, the note when none is out. A NOTE IS NEVER POSTED TWICE: it cannot be
+ * replaced, so with a relay that did not answer it is not posted either (`unsure`). The limit:
+ * a relay that cannot be reached at all counts for nothing, here as in every read of this app.
+ * A note that is on such a relay only is not found, and a press can then post a second one.
  *
- * ONLY when a relay has the clip now. A delete names the maker's key beside the clip's id, so
+ * `fresh`: the clip was saved by this press, so nothing about it can be on a relay yet.
+ * `wait`: a signal for each request to the signer, which may be a person with a second app.
+ *
+ * The saved clip goes first. When no relay takes it the note still goes out, because many
+ * relays take a kind 1 and refuse a kind they do not know; when the SIGNER does not sign it,
+ * nothing more is asked of the signer.
+ *
+ * THE VIDEO COMES BEFORE BOTH, and only when a note will go out: a STOP while it is made or
+ * uploaded then leaves nothing on Nostr.
+ */
+export async function sendClip(id: string, identity: NostrIdentity, parts: readonly ClipPart[],
+  { fresh = false, wait, attach, words, shared = false, still = () => true }: ClipSendOptions = {}): Promise<ClipSendResult> {
+  if (!CLIP_EVENTS_ON) throw new ClipNotOursError('unreadable');
+  const { pubkey } = identity;
+  const owner = shared ? null : pubkey;
+  const [stored, relays] = await Promise.all([siteClip(id, owner), clipRelays(identity)]);
+  const draft = clipNoteDraft(stored);
+  const none: ClipEventsRead = { own: new Map(), notes: new Map(), complete: true };
+  const look = async (): Promise<ClipEventsRead> => {
+    if (!shared) return readOn(relays, pubkey);
+    const { notes, complete } = await readShared(relays, pubkey, draft.url);
+    return { own: new Map(), notes: new Map([[id, notes]]), complete };
+  };
+  let read = fresh && !shared ? none : await look();
+  let at = clipStateIn(read, stored);
+  // Asked again after each signature: a signer can wait minutes, and "Hide name" or DELETE in
+  // another tab in that time must still stop the send. A changed clip is not sent either: the
+  // signed event would say what the site no longer says.
+  const here = () => { if (!still()) throw new ClipNotOursError('stopped'); };
+  const again = async () => {
+    here();
+    const was = clipEventDraft(await siteClip(id, owner));
+    if (was.title !== draft.title || was.startSec !== draft.startSec || was.endSec !== draft.endSec) throw new ClipNotOursError('changed');
+    here();
+  };
+  const go = async (t: ClipEventTemplate): Promise<ClipPartResult> => {
+    here();
+    const n = await send(t, relays, identity, wait?.(), again);
+    return { did: 'sent', event: n.event, nevent: n.nevent, accepted: n.acceptedRelays.length, refused: n.refused };
+  };
+  const out: ClipSendResult = { stored };
+  // The names come from a feed and from the clip's maker, and `words` from a box to type in.
+  if (textHoldsSecret(words ?? clipNoteWords(draft))) throw new ClipNotOursError('secret');
+  if (parts.includes('note') && at.note === 'none' && attach) {
+    Object.assign(out, await attach(stored, again));
+    // That can take minutes. Another tab or device may have posted it by now, and the clip may be hidden.
+    const now = await look();
+    if (clipStateIn(now, stored).note === 'there') { read = now; at = clipStateIn(now, stored); }
+    await again();
+  }
+  if (parts.includes('clip') && !shared) {
+    if (at.clip === 'saved') out.clip = { did: 'kept' };
+    else {
+      const after = read.own.get(id)?.at ?? null;
+      out.clip = await go(buildClipTemplate(draft, nextCreatedAt(nowSec(), after), clientTag())).catch((error: unknown): ClipPartResult => {
+        if (!(error instanceof ClipNotTakenError)) throw error;
+        return { did: 'failed', error };
+      });
+    }
+  }
+  if (parts.includes('note')) {
+    if (at.note === 'there') out.note = { did: 'kept', noFile: !read.notes.get(id)?.some((n) => noteFiles(n.tags).length) };
+    else if (at.note === 'unknown') out.note = { did: 'unsure' };
+    else {
+      const t = noteAgain(buildClipNote(draft, owner, nowSec(), clientTag(), { file: out.file, words }), pubkey);
+      out.note = await go(t.note).catch((error: unknown): ClipPartResult => {
+        if (error instanceof ClipNotTakenError) signedAt.set(t.key, t.note.created_at);
+        return { did: 'failed', error };
+      });
+      // Out: a note after a removal is a new one, with a time of its own.
+      if (out.note.did === 'sent') signedAt.delete(t.key);
+    }
+  }
+  return out;
+}
+
+/**
+ * Removes one clip from Nostr: a tombstone at the saved clip's address, then one NIP-09 kind 5
+ * for the address and for each note.
+ *
+ * ONLY what a relay has now is named. A delete names the maker's key beside the clip's id, so
  * one for a clip that was never sent would publish exactly what "Hide name" hides. `absent`:
  * every relay answered and none has it. `unknown`: nothing found, but not every relay answered.
  */
-export async function removeClipEvent(id: string, identity: NostrIdentity, signal?: AbortSignal):
-  Promise<{ state: 'absent' | 'unknown' } | ({ state: 'removed'; at: number } & ClipSent)> {
+export async function removeClipEvent(id: string, identity: NostrIdentity, wait?: () => AbortSignal):
+  Promise<{ state: 'absent' | 'unknown' } | ({ state: 'removed'; at: number; sure: boolean } & ClipSent)> {
   if (!CLIP_EVENTS_ON) return { state: 'absent' };
   const relays = await clipRelays(identity);
   const read = await readOn(relays, identity.pubkey);
   const own = read.own.get(id);
-  if (!own?.event) return { state: read.complete ? 'absent' : 'unknown' };
-  const tomb = await send(buildClipTombstone(id, nextCreatedAt(nowSec(), own.at), clientTag()), relays, identity, signal);
-  const at = Math.max(tomb.event.created_at, nowSec());
-  await send(buildClipDelete(identity.pubkey, id, at, clientTag()), relays, identity, signal);
-  // The tombstone's answer is the one that counts: a relay that took it no longer serves the clip.
-  return { state: 'removed', at, accepted: tomb.acceptedRelays.length, refused: tomb.refused };
+  const notes = (read.notes.get(id) ?? []).map((e) => e.id);
+  if (!own?.event && !notes.length) return { state: read.complete ? 'absent' : 'unknown' };
+  let at = nowSec();
+  let tomb: ClipSent | null = null;
+  let tombRefused: string[] = [];
+  if (own?.event) {
+    try {
+      const t = await send(buildClipTombstone(id, nextCreatedAt(at, own.at), clientTag()), relays, identity, wait?.());
+      tomb = { accepted: t.acceptedRelays.length, refused: t.refused };
+      at = Math.max(t.event.created_at, nowSec());
+    } catch (e) {
+      // No relay took the tombstone. The note is what people see, so its removal still goes out.
+      if (!notes.length || !(e instanceof ClipNotTakenError)) throw e;
+      tombRefused = e.refused;
+      at = nextCreatedAt(at, own.at);
+    }
+  }
+  // The next note of this clip is a new event: a relay may refuse the id that the kind 5 names.
+  for (const key of signedAt.keys()) if (key.includes(id)) signedAt.delete(key);
+  const del = await send(buildClipDelete(identity.pubkey, own?.event ? id : null, at, clientTag(), notes), relays, identity, wait?.());
+  // With no note, the tombstone's answer is the one that counts: a relay that took it no longer
+  // serves the clip, whatever it does with a kind 5. A note has only the kind 5.
+  const said: ClipSent = tomb && !notes.length ? tomb : { accepted: del.acceptedRelays.length, refused: [...new Set([...del.refused, ...(tomb?.refused ?? tombRefused)])] };
+  // A relay that did not answer can hold a note this read never saw.
+  return { state: 'removed', at, sure: read.complete, ...said };
 }
