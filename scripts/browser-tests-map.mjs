@@ -98,6 +98,8 @@ export const TESTS = {
   clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
   clippost: { profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }] },
   clipread: { profile: 'switches', ...db, needs: ['pi', 'ffmpeg', 'webkit'] }, // Playwright's WebKit, not Chrome
+  askback: { profile: 'switches', needs: ['pi'] },
+  askbackwebkit: { profile: 'switches', needs: ['pi', 'webkit'] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },
