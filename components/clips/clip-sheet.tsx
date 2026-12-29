@@ -17,6 +17,8 @@ import {
   validateClipFields, cueEnd, type ClipDraft, type ClipProblem,
 } from '@/lib/community/clip-rules';
 import { clipTargetFor } from '@/lib/clips';
+import { bookmarkMoved, bookmarkRange, type ClipBookmark } from '@/lib/community/bookmark-rules';
+import { removeClipBookmark } from '@/lib/clip-bookmarks';
 import { clipVideoOf } from '@/lib/util';
 import { ClipPicture } from './clip-picture';
 import { announceClipsChanged } from './episode-clips';
@@ -63,6 +65,9 @@ export function ClipSheet({
   onSeek,
   onSkip,
   onClose,
+  bookmark,
+  audioErr,
+  waiting,
 }: {
   episode: Episode;
   podcast: Podcast;
@@ -73,6 +78,11 @@ export function ClipSheet({
   onSeek: (t: number) => void;
   onSkip: (deltaSec: number) => void;
   onClose: () => void;
+  /** Opened from this bookmark: the first times are its times, and a SAVE takes it off the list. */
+  bookmark?: ClipBookmark;
+  /** The player's own words for a file that does not load: its lines are under this sheet. */
+  audioErr?: string | null;
+  waiting?: boolean;
 }) {
   const positionSec = useApp((s) => s.positionSec);
   const isPlaying = useApp((s) => s.isPlaying);
@@ -107,6 +117,7 @@ export function ClipSheet({
 
   // Opens AT THE TIME PLAYING. Nothing moves: playback keeps going.
   const [initial] = useState(() => {
+    if (bookmark) return bookmarkRange(bookmark.t);
     const start = Math.floor(useApp.getState().positionSec);
     const end = knownDuration ? Math.min(start + CLIP_DEFAULT_SEC, Math.floor(knownDuration)) : start + CLIP_DEFAULT_SEC;
     return { start, end: end > start ? end : start + CLIP_DEFAULT_SEC };
@@ -314,7 +325,8 @@ export function ClipSheet({
     try {
       const out = await publishClip(d, useGuest ? { signer: guestSigner } : undefined);
       setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip, lostVideo: out.clip.snapshot.video ? null : d.video ? 'address' : hadPicture && !picture ? 'stopped' : null });
-      announceClipsChanged();
+      if (bookmark) removeClipBookmark(bookmark.id);
+      announceClipsChanged(out.clip);
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
@@ -426,6 +438,16 @@ export function ClipSheet({
                 />
               </label>
               </div>
+              {!linesView && bookmark && !!bookmark.video === picture && bookmarkMoved(bookmark.durationSec, knownDuration) && (
+                <p className="text-xs text-bone" role="status" data-clip-bookmark-moved>
+                  This episode’s file changed after your bookmark at {clipTimeLabel(bookmark.t)}, so the place can be wrong. Listen before you save.
+                </p>
+              )}
+              {!linesView && bookmark?.video && !picture && !hadPicture && (
+                <p className="text-xs text-muted" role="status" data-clip-no-picture>
+                  You bookmarked the video, but it cannot play now, so the clip will play as sound.
+                </p>
+              )}
               {!linesView && (picture ? !videoFile : hadPicture) && (
                 <p className="text-xs text-muted" role="status" data-clip-as-sound>
                   {picture ? 'This picture is a stream' : 'The video stopped'}, so the clip will play as sound.
@@ -529,6 +551,8 @@ export function ClipSheet({
               <p role="status" className={here ? 'sr-only' : 'text-sm line-clamp-3 mb-3'} data-clip-left-line>
                 {!here && <>The player went on. This clip stays on <bdi className="font-bold break-words">{episode.title}</bdi>.</>}
               </p>
+              <p role="alert" className="text-xs text-nostr break-words" data-clip-error-line>{here && audioErr ? `⚠ ${audioErr}` : ''}</p>
+              <p role="status" className="text-xs text-muted" data-clip-waiting>{here && waiting && !audioErr ? '⋯ waiting for signal' : ''}</p>
               {here ? (<>
               {knownDuration && (
                 <input
