@@ -207,7 +207,7 @@ const sections = {
       const who = signedIn ? 'signed in' : 'signed out';
       await P.size(390, 844); await P.start({ signedIn }); await goSettings(js, 'wallet');
       t.ok(`${who}, no wallet: "Connect a wallet"`, await js(`/Connect a wallet/.test(${row('wallet')}?.textContent ?? '')`));
-      t.ok('...the amounts to start with are there all the same', await js(`document.querySelectorAll('[data-default-amounts] input').length === 3`));
+      t.ok('...the amounts to start with are there all the same', await js(`document.querySelectorAll('[data-default-amounts] input').length === 2`));
       await P.start({ signedIn, extra: { ...WALLET, 'bmb:stream_receipts': '1' } });
       await until(`!!document.querySelector('button[aria-label="Manage Lightning wallet"]')`, 10000);
       await goSettings(js, 'wallet');
@@ -232,6 +232,29 @@ const sections = {
     t.ok('...and one Back returns, with no window', await until(`location.pathname === '/listen' && !document.querySelector('[role="dialog"]')`, 8000), await path());
   },
 
+  async profile() {
+    await P.size(390, 844); await P.start(); await goSettings(js, 'nostr');
+    await press(row('edit-profile'));
+    t.ok('Edit profile opens the editor over the page', await until(`!!document.querySelector('[role="dialog"]')`, 5000));
+    // The one way to the editor since the menu lost its button (2026-12-29): it must save here.
+    const box = `document.querySelector('[role="dialog"] input')`;
+    const says = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => /^publish/i.test(b.textContent.trim()))`;
+    t.ok('...it reads the profile', await until(`!!${box} && !!${says}`, 20000));
+    t.equal('...and fits a phone', await js(`(() => { const r = document.querySelector('[role="dialog"]').getBoundingClientRect(); return [r.left >= 0 && r.right <= innerWidth, document.documentElement.scrollWidth <= innerWidth]; })()`), [true, true]);
+    await js(`(${box}.focus(), ${box}.select(), 1)`); await send('Input.insertText', { text: 'Menu Tester' });
+    await press(says);
+    t.ok('...Publish sends the new name', await until(`!document.querySelector('[role="dialog"]')`, 20000)
+      && [...P.relay.events.values()].some((e) => e.kind === 0 && e.pubkey === P.pk && JSON.parse(e.content).display_name === 'Menu Tester'));
+    t.ok('...the header has it at once, on the same page', await until(`location.pathname === '/settings/nostr' && /Menu Tester/.test(document.querySelector('header button[aria-haspopup="menu"]')?.getAttribute('aria-label') ?? '')`, 5000));
+    await press(row('edit-profile')); await until(`!!document.querySelector('[role="dialog"]')`, 5000);
+    await key('Escape', 'Escape', 27); await until(`!document.querySelector('[role="dialog"]')`, 5000); await wait(400);
+    await goSettings(js, 'wallet');
+    await press(row('my-boosts'));
+    t.ok('My boosts, on Wallet and payments, opens your boost page', await until(`location.pathname === '/npub/${npub}'`, 15000), await path());
+    await back();
+    t.ok('...and Back returns', await open('wallet'), await path());
+  },
+
   async account() {
     await P.size(390, 844); await P.start(); await goSettings(js, 'account');
     t.ok('the key is where it is: in the extension', await js(`/browser extension/.test(${row('key')}?.textContent ?? '')`));
@@ -239,9 +262,7 @@ const sections = {
     t.equal('"Open private lists without asking" is on for an extension', await js(`${lock}?.getAttribute('aria-checked')`), 'true');
     await press(lock);
     t.ok('...a press stores the no', await until(`localStorage.getItem('bmb:list_unlock:${npub}') === '0' && ${lock}.getAttribute('aria-checked') === 'false'`, 3000));
-    await press(row('edit-profile'));
-    t.ok('Edit profile opens the editor over the page', await until(`!!document.querySelector('[role="dialog"]')`, 5000));
-    await key('Escape', 'Escape', 27); await until(`!document.querySelector('[role="dialog"]')`, 5000); await wait(400);
+    t.ok('Edit profile and My boosts are not here', !(await js(`!!${row('edit-profile')} || !!${row('my-boosts')}`)));
     await press(`document.querySelector('main [data-menu-row="signout"]')`);
     t.ok('Sign out signs out', await until(`!localStorage.getItem('bmb:npub')`, 8000));
     t.ok('...and the page stays, with a way in', await until(`location.pathname === '/settings/account' && !!document.querySelector('[data-settings-group="account"] [data-settings-sign-in]')`, 5000), await path());
@@ -277,9 +298,9 @@ const sections = {
     await goSettings(js, 'general'); await wait(500);
     t.equal('General: light, no count on the tabs, spam folded', [await on('theme'), await on('new-badge'), await on('spam')], ['true', 'false', 'false']);
     await goSettings(js, 'wallet'); await wait(500);
-    t.equal('Wallet: streaming on, 250 a track, 25 a minute off, and the three amounts', [await on('streaming'),
+    t.equal('Wallet: streaming on, 250 a track, 25 a minute off, and the two amounts', [await on('streaming'),
       await js(`[...document.querySelectorAll('[data-stream-amount]')].map((r) => [r.dataset.streamAmount, r.querySelector('input').value, r.querySelector('[role="switch"]').getAttribute('aria-checked')].join(' ')).join()`),
-      await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', 'rate 25 false,track 250 true', '21000,1000,2100']);
+      await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', 'rate 25 false,track 250 true', '21000,2100']);
     t.ok('...streamed payments without a name', await js(`[...document.querySelectorAll('[data-stream-settings] button[aria-pressed="true"]')].some((b) => b.textContent.trim() === 'Anonymous')`));
     await goSettings(js, 'nostr'); await wait(500);
     t.equal('Nostr: boosts anonymous; mutes, settings and Spark backup off', [await js(`document.querySelector('[data-choice="boosts"] [aria-pressed="true"]').textContent.trim()`), await on('sync-mutes'), await on('sync-settings'), await on('spark-backup')], ['Anonymous', 'false', 'false', 'false']);

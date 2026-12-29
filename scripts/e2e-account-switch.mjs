@@ -606,7 +606,8 @@ if (runs('3c')) {
   };
   await loadAs(A, null);
   await pause(1500);
-  await press([openMenu, `() => [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^edit profile$/i.test(b.textContent.trim()))`]);
+  await goSettings(js, 'nostr');
+  await press([`() => document.querySelector('[data-menu-row="edit-profile"]')`]);
   t.equal('the editor holds the new name', await typeName('from the app'), 'from the app');
   active = B; // no sign-out in the app
   await press([publish]);

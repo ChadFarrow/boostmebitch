@@ -3405,8 +3405,7 @@ correct, must not have the page moved out from under them; this is the same rule
 `onResults` already follows by refusing to navigate when results arrive.
 
 Nobody has their own npub to hand, so "my boosts" is **not** in that box — it
-sits beside "edit profile" in `<AccountMenu>`, where the rest of the user's
-identity already is.
+is on Settings › Wallet and payments. "Edit profile" is on Settings › Nostr.
 
 ### Latency
 

@@ -4,14 +4,15 @@ import { storage, subscribeAmountDefaults, type AmountDefaultKind } from '@/lib/
 import { MIN_BOOST_SATS, readAmountDefault } from './amount-input';
 
 /**
- * "Amounts to start with", on Settings › Wallet and payments: the amount each boost
- * surface OPENS with, all three in one place. The surfaces set the same keys from their
+ * "Amounts to start with", on Settings › Wallet and payments: the amount that a boost and a
+ * zap OPEN with. The surfaces set the same keys from their
  * own SET AS DEFAULT control (`<DefaultAmountControl>`); both read and write
  * through `storage.amountDefault` and re-read on `subscribeAmountDefaults`,
  * because a surface and this page can be open in two tabs.
  *
- * One field per surface, never a shared one: boost-all's number is PER TRACK
- * and is multiplied by the track count. docs/money-boosts.md, "Default amounts".
+ * One field per surface, never a shared one. BOOST ALL has no field here (Chad, 2026-12-29:
+ * "remove this setting - Boost all, per track"): its number, PER TRACK, is set, changed and
+ * cleared in its own window alone. docs/money-boosts.md, "Default amounts".
  *
  * A field commits on blur or Enter, like the streaming rate beside it. Blank
  * clears the default; a number under the minimum is refused and the field goes
@@ -19,7 +20,6 @@ import { MIN_BOOST_SATS, readAmountDefault } from './amount-input';
  */
 const ROWS: { kind: AmountDefaultKind; label: string }[] = [
   { kind: 'boost', label: 'Boost' },
-  { kind: 'boostAll', label: 'Boost all, per track' },
   { kind: 'zap', label: 'Zap' },
 ];
 
@@ -31,8 +31,8 @@ export function DefaultAmounts() {
         <DefaultAmountRow key={row.kind} kind={row.kind} label={row.label} hintId={hintId} />
       ))}
       <p id={hintId} className="text-[0.8125rem] leading-normal text-muted mt-2">
-        The amount each one opens with. Blank means none: a boost opens blank, boost all and
-        zap open at 100. Minimum {MIN_BOOST_SATS} sats. Nothing is sent until you press Send.
+        The amount each one opens with. Blank means none: a boost opens blank, a zap opens
+        at 100. Minimum {MIN_BOOST_SATS} sats. Nothing is sent until you press Send.
       </p>
     </div>
   );

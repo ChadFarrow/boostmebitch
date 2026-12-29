@@ -9,7 +9,7 @@
 // (e2e:settings), and this test goes red when one lands in the menu.
 //
 // WHAT IT PINS:
-//   1. The rows, signed in: All favorites, the theme, Settings, Report a bug, Sign out. One x for
+//   1. The rows, signed in: All favorites, Downloads, the theme, Settings, Report a bug, Sign out. One x for
 //      every label, a glyph, 44 px or more, and no scroll on a phone of 390 x 844.
 //   2. A row's hover colour shows only where the device can hover: iOS keeps :hover on the last
 //      tapped element (Chad's photo, 2026-12-06).
@@ -19,6 +19,7 @@
 //   7. PLAYLISTS=1, a build with community playlists: "My playlists" stands after All favorites and
 //      opens the visitor's own section of /playlists, its heading just under the pinned switch.
 //   6. 320 x 568 and 390: no horizontal overflow, and the last row is in reach above the dock.
+//      375 x 667 with something playing: all of it, with no scroll.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { checker, exit, wait } from './cdp.mjs';
 import { openSignedInPage } from './signed-in-page.mjs';
@@ -34,8 +35,8 @@ await P.size(390, 844);
 console.log('\n1. The rows');
 await P.start();
 t.ok('the menu opens', await P.openMenu());
-t.equal('what is used often, and nothing else', await rows(), ['all-favorites', ...(process.env.PLAYLISTS ? ['my-playlists'] : []), 'theme', 'settings', 'bug', 'signout']);
-t.ok('the header has the stamp, Edit profile and My boosts', await js(`/NOSTR ACCOUNT/.test(${MENU}.querySelector('[data-menu-stamp]')?.textContent ?? '') && /edit profile/i.test(${MENU}.textContent) && /my boosts/i.test(${MENU}.textContent)`));
+t.equal('what is used often, and nothing else', await rows(), ['all-favorites', ...(process.env.PLAYLISTS ? ['my-playlists'] : []), 'downloads', 'theme', 'settings', 'bug', 'signout']);
+t.ok('the header has the stamp, and no Edit profile or My boosts (Chad, 2026-12-29)', await js(`/NOSTR ACCOUNT/.test(${MENU}.querySelector('[data-menu-stamp]')?.textContent ?? '') && !/edit profile|my boosts/i.test(${MENU}.textContent)`));
 const look = await js(`[...${MENU}.querySelectorAll('[data-menu-row]')].map((b) => { const l = b.querySelector('[data-row-label]'); const g = b.querySelector('[data-row-glyph]');
   return { id: b.dataset.menuRow, role: b.getAttribute('role'), h: Math.round(b.getBoundingClientRect().height), x: l && Math.round(l.getBoundingClientRect().left), glyph: !!(g?.textContent.trim() || b.querySelector('svg')) }; })`);
 t.ok('every row is 44 px or more, with a glyph', look.every((r) => r.h >= 44 && r.glyph), JSON.stringify(look));
@@ -75,6 +76,18 @@ t.ok('two shows: the row counts them', await until(`${row('all-favorites')}?.que
 await press(row('all-favorites'));
 t.ok('it goes to /favorites, the menu closed', await until(`location.pathname === '/favorites' && !${MENU}`, 15000));
 t.ok('...whose header says the same count', await until(`[...document.querySelectorAll('main span')].some((x) => /^2 saved$/i.test(x.textContent.trim()))`, 15000));
+
+await P.start(); await P.openMenu();
+t.equal('Downloads: nothing on the device, no count', await P.value('downloads'), null);
+await press(row('downloads'));
+t.ok('Downloads opens /downloads, the menu closed', await until(`location.pathname === '/downloads' && !${MENU}`, 15000));
+// A record as the app stores it (lib/downloads/downloads-db.ts), with no file behind it: only the count is read.
+const put = await js(`new Promise((done) => { const r = indexedDB.open('BmbDownloadsDB'); r.onerror = () => done(String(r.error));
+  r.onsuccess = () => { const db = r.result, store = db.objectStoreNames[0], tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).put({ key: 'menu-1', enclosureUrl: 'http://127.0.0.1:9/d.mp3', sizeBytes: 1000, createdAt: Date.now(), title: 'Saved here' });
+    tx.oncomplete = () => { db.close(); done('ok'); }; tx.onabort = () => done(String(tx.error)); }; })`);
+await P.go('/listen'); await P.openMenu();
+t.ok('one download: the row counts it', put === 'ok' && await until(`${row('downloads')}?.querySelector('[data-row-value]')?.textContent === '1'`, 8000), `${put}, ${await P.value('downloads')}`);
 
 console.log('\n4. The keyboard');
 await P.start();
@@ -121,6 +134,14 @@ for (const signedIn of [true, false]) {
     await P.closeMenu();
   }
 }
+
+// The normal case on the smallest iPhone of today: the mini-player over the dock, nothing cut and no scroll.
+const PLAYING = { 'bmb:now_playing': JSON.stringify({ episode: { id: 7001, guid: 'menu-1', title: 'An episode', feedId: 71, feedTitle: 'A show', enclosureUrl: 'http://127.0.0.1:9/a.mp3', enclosureType: 'audio/mpeg', duration: 600 }, podcast: { id: 71, title: 'A show', url: 'http://127.0.0.1:9/feed.xml', podcastGuid: '00000000-0000-4000-8000-000000000071', medium: 'podcast' } }) };
+await P.size(375, 667); await P.start({ extra: PLAYING }); await until(`!!document.querySelector('[data-mini-player]')`, 15000);
+await P.openMenu(); await wait(500);
+const small = await js(`(() => { const m = ${MENU}, b = m.getBoundingClientRect(); return { need: m.scrollHeight, room: m.clientHeight, top: Math.round(b.top), bottom: Math.round(b.bottom), mini: Math.round(document.querySelector('[data-mini-player]').getBoundingClientRect().top), low: Math.min(...[...m.querySelectorAll('[data-menu-row]')].map((r) => Math.round(r.getBoundingClientRect().height))), rows: m.querySelectorAll('[data-menu-row]').length }; })()`);
+t.ok('375 x 667, something playing: the whole menu, no scroll, rows of 44 px', small.need <= small.room && small.bottom <= small.mini && small.low >= 44, JSON.stringify(small));
+if (process.env.SHOTS) { mkdirSync(process.env.SHOTS, { recursive: true }); writeFileSync(`${process.env.SHOTS}/menu-small.png`, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')); }
 
 if (process.env.PLAYLISTS) {
   console.log('\n7. My playlists');

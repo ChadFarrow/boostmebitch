@@ -7,14 +7,15 @@ import { usePathname, useRouter } from 'next/navigation';
 import { subscribeBunkerHealth, subscribeBunkerRestore, subscribeLocalKeyWait, bunkerRefusal, restoreBunkerSigner, isKeyEphemeral, shortNpub, type NostrIdentity } from '@/lib/nostr';
 import { storage } from '@/lib/storage';
 import { useApp } from '@/lib/store';
+import { downloadManager } from '@/lib/downloads/download-manager';
+import { useDownloadsVersion } from '@/lib/downloads/use-downloads';
 import { getErrorMessage } from '@/lib/util';
 import { rememberListPlace } from '@/lib/list-place';
 import { putStep } from '@/lib/page-step';
 import { SETTINGS_PATH, originOf } from '@/lib/settings-groups';
-import { ProfileEditor } from '../profile-editor';
 import { ThemeRow } from '../theme-toggle';
 import { MenuRowFrame, RowChevron } from '../menu-row';
-import { BugIcon, PlaylistIcon, ScissorsIcon, SignOutIcon } from '../icons';
+import { BugIcon, PlaylistIcon, SavedIcon, ScissorsIcon, SignOutIcon } from '../icons';
 import { useFavoritesTotal } from '../favorites-settings';
 import { BugReportModal } from '../bug-report-modal';
 import { BunkerApprovalNotice } from '../bunker-approval-notice';
@@ -215,7 +216,6 @@ export function AccountMenu({
   triggerClassName?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
   const [reporting, setReporting] = useState(false);
   // `overlay` only: where the panel's top goes, just under the button. In the
   // header the button is the last thing on the right, so `right-0` lines the
@@ -467,18 +467,6 @@ export function AccountMenu({
               <span className="text-sm truncate">{name || 'Anon'}</span>
               <span className="text-[11px] text-muted shrink-0">{shortNpub(identity.npub, 4)}</span>
             </div>
-            <div className="grid grid-cols-2 gap-2 mt-2">
-              <button type="button" onClick={() => { setEditing(true); setOpen(false); }} className={MENU_BUTTON}>
-                Edit profile
-              </button>
-              {/* The one place "my boosts" belongs now that the lookup lives in
-                  the podcast search box: that box takes an npub the user has to
-                  have to hand, and nobody has their own npub to hand. This is
-                  where the rest of their identity already is. */}
-              <button type="button" onClick={() => goTo(`/npub/${identity.npub}`)} className={MENU_BUTTON}>
-                My boosts
-              </button>
-            </div>
           </div>
 
           {/* Beside the health banner, never instead of it: they say opposite
@@ -508,22 +496,25 @@ export function AccountMenu({
           {/* WHAT IS USED OFTEN, AND THE WAY TO THE REST (Chad, 2026-12-27: "in that top right
               menu we have some like general settings, and then there's a button where it just
               opens up a page"). Every setting is on the settings page; a new one goes there and
-              not here, so that this menu fits a small phone without a scroll. */}
-          <div data-menu-screen="main">
+              not here, so that this menu fits a small phone without a scroll (`.menu-rows`: lower
+              rows on a low screen). Edit profile and My boosts left it for Settings › Nostr and
+              › Wallet and payments (Chad, 2026-12-29: "I don't think edit profile needs to be
+              here", "Or my boosts either"). */}
+          <div data-menu-screen="main" className="menu-rows">
             <MenuRowFrame
               role="menuitem"
               id="all-favorites"
               glyph="♡"
               label="All favorites"
-              value={favTotal > 0 ? String(favTotal) : null}
               onClick={() => goTo('/favorites')}
-              trailing={<RowChevron />}
+              trailing={<CountChevron n={favTotal} />}
             />
             {/* The visitor's own section of the page (Chad, 2026-12-29: "Let's add my playlists here
                 also"). No count: the number is known only after a request to our store. */}
             {COMMUNITY_PLAYLISTS_ON && <MenuRowFrame role="menuitem" id="my-playlists" glyph={<PlaylistIcon className="w-4 h-4" />} label="My playlists" onClick={() => goTo('/playlists#my-playlists')} trailing={<RowChevron />} />}
             {/* Alpha only (NEXT_PUBLIC_CLIPS): the listener's own clips, link-only ones too. */}
             {CLIPS_ON && <MenuRowFrame role="menuitem" id="my-clips" glyph={<ScissorsIcon />} label="My clips" onClick={() => goTo('/podcasts/clips')} trailing={<RowChevron />} />}
+            <DownloadsRow onClick={() => goTo('/downloads')} />
             {/* Not in the overlay form: the fullscreen player is a media surface, and the
                 header on every other route carries it. */}
             {!overlay && <ThemeRow />}
@@ -553,10 +544,37 @@ export function AccountMenu({
         </div>
       )}
 
-      {/* Outside the `open &&` block: the editor portals to <body> and must
+      {/* Outside the `open &&` block: the window portals to <body> and must
           survive the menu closing behind it. */}
-      {editing && <ProfileEditor identity={identity} onClose={() => setEditing(false)} />}
       {reporting && <BugReportModal onClose={() => setReporting(false)} />}
     </div>
+  );
+}
+
+/** A count beside the `›`, so that a row with one is no higher than its neighbours. 0: nothing. */
+function CountChevron({ n }: { n: number }) {
+  return (
+    <>
+      {n > 0 && <span data-row-value className="text-[11px] text-muted shrink-0 tabular-nums">{n}</span>}
+      <RowChevron />
+    </>
+  );
+}
+
+/** What is saved on this device: the dock does not lead there (2026-12-29). The count is what the
+ *  player already read from the device, so it asks for nothing. A component of its own, because a
+ *  running download draws its subscriber again at each step. */
+function DownloadsRow({ onClick }: { onClick: () => void }) {
+  useDownloadsVersion();
+  const known = downloadManager.ready() && !downloadManager.readError();
+  return (
+    <MenuRowFrame
+      role="menuitem"
+      id="downloads"
+      glyph={<SavedIcon className="w-4 h-4" />}
+      label="Downloads"
+      onClick={onClick}
+      trailing={<CountChevron n={known ? downloadManager.listDownloads().length : 0} />}
+    />
   );
 }

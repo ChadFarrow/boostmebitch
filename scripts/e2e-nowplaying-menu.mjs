@@ -12,9 +12,9 @@
 // WHAT IT PINS:
 //   1. The avatar in the player's bar is a menu button, and a press opens the
 //      account menu ON TOP of the player, inside the screen, at phone width.
-//   2. It is the header's menu: edit profile, my boosts, report a bug, sign out
+//   2. It is the header's menu: all favorites, downloads, settings, report a bug, sign out
 //      — and no theme link, which was asked off this screen before.
-//   3. "my boosts" closes the player and opens the boosts page.
+//   3. "Downloads" closes the player and opens /downloads.
 //   4. "sign out" from this menu signs out: `bmb:npub` is gone and the bar
 //      offers SIGN IN. Its own copy of the function (`useSignOut`), so it does
 //      not depend on a <NostrAuth> being mounted on the route.
@@ -149,7 +149,9 @@ const MENU = `${BAR}?.querySelector('[role="menu"]')`;
 async function signedInPlayerOpen(beforePlay = null) {
   await send('Page.navigate', { url: `${APP}/privacy` });
   await until('document.readyState === "complete"');
-  await js(`(() => { localStorage.clear();
+  // Both: `/playlists` on a server with no Podcast Index key leaves "Podcast Index is down" in the
+  // tab's own storage (`bmb:pi:dead`), and the show of the next load would then not open.
+  await js(`(() => { localStorage.clear(); sessionStorage.clear();
     localStorage.setItem('bmb:relays', ${JSON.stringify(JSON.stringify([`ws://127.0.0.1:${PORT}`]))});
     localStorage.setItem('bmb:npub', ${JSON.stringify(npub)});
     localStorage.setItem('bmb:signer', 'nip07');
@@ -185,7 +187,7 @@ t.ok('…and on top of the player, not under it', geo.onTop, JSON.stringify(geo)
 // ---------------------------------------------------------------------------
 console.log('\n2. It is the header\'s menu');
 const items = JSON.parse(await js(`JSON.stringify([...${MENU}.querySelectorAll('button')].map((b) => b.textContent.trim().toLowerCase()))`));
-for (const want of ['edit profile', 'my boosts', 'report a bug', 'sign out']) {
+for (const want of ['all favorites', 'downloads', 'settings', 'report a bug', 'sign out']) {
   t.ok(`it offers "${want}"`, items.some((x) => x.includes(want)), JSON.stringify(items));
 }
 t.ok('no theme link on this screen', !items.some((x) => /light mode|dark mode/.test(x)), JSON.stringify(items));
@@ -221,13 +223,13 @@ for (const [name, width] of [['320', 320], ['390', 390]]) {
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
 
 // ---------------------------------------------------------------------------
-console.log('\n3. "my boosts" closes the player and opens the boosts page');
+console.log('\n3. "Downloads" closes the player and opens its page');
 await js(`${TRIGGER}.click()`);
 await until(`!!${MENU}`, 5000);
 // Where the address was at the moment the player closed. A live page
 // (`/live/<npub>`, `/stream/<naddr>`) sends a CLOSING player home, and a newer
 // push discards the pending one — so the player must close only once the
-// address is already the boosts page (review of #549).
+// address is already the new page (review of #549, found on "my boosts").
 // The ROOT's class, not the ✕'s visibility: `invisible` waits out the 300 ms
 // slide, `translate-y-full` lands in the render that closes it.
 await js(`(() => { window.__closedAt = null;
@@ -235,13 +237,13 @@ await js(`(() => { window.__closedAt = null;
   const tick = () => {
     if (root.classList.contains('translate-y-full')) { window.__closedAt = location.pathname; return; }
     requestAnimationFrame(tick); }; requestAnimationFrame(tick); return 1; })()`);
-await js(`[...${MENU}.querySelectorAll('button')].find((b) => /my boosts/i.test(b.textContent)).click()`);
-t.ok('the boosts page opens', await until(`location.pathname === ${JSON.stringify(`/npub/${npub}`)}`, 15000), await js('location.pathname'));
+await js(`${MENU}.querySelector('[data-menu-row="downloads"]').click()`);
+t.ok('the page opens', await until(`location.pathname === '/downloads'`, 15000), await js('location.pathname'));
 // Closed is `invisible` on the player's root (fullscreen-player.tsx), so its ✕
 // computes `visibility: hidden`.
 t.ok('…and the player is closed, not covering it', await until(`(() => { const x = document.querySelector('[aria-label="Close fullscreen player"]'); return !x || getComputedStyle(x).visibility === 'hidden'; })()`, 5000));
-t.ok('…closed only once the address was the boosts page, so a live page cannot send it home',
-  ((await js('window.__closedAt')) ?? '').startsWith('/npub/'), await js('window.__closedAt'));
+t.ok('…closed only once the address was the new page, so a live page cannot send it home',
+  (await js('window.__closedAt')) === '/downloads', await js('window.__closedAt'));
 
 // ---------------------------------------------------------------------------
 if (process.env.PLAYLISTS) { // a build with community playlists

@@ -19,7 +19,7 @@
 //   3. The zap dialog on a note card: the same, with its own key.
 //   4. At 390 and 320 wide, no surface overflows sideways and the control
 //      clears 24×24 (WCAG 2.5.8).
-//   5. The wallet modal's Default amounts screen sets and clears all three,
+//   5. The settings page sets and clears the boost's and the zap's, and has no boost-all,
 //      refuses a number under the minimum, and an open boost modal under it
 //      hears the change. Its connected view needs a wallet: a WebLN stand-in
 //      whose every payment method rejects.
@@ -403,7 +403,7 @@ await send('Emulation.clearDeviceMetricsOverride');
 await relay.close();
 
 // ---------------------------------------------------------------------------
-section('5. Settings › Wallet and payments: the amounts to start with, all three');
+section('5. Settings › Wallet and payments: the amounts to start with, for a boost and a zap');
 // Signed out and with no wallet too. The WebLN stand-in can enable and report a balance and
 // CAN PAY NOTHING: every payment method rejects.
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `
@@ -439,17 +439,17 @@ async function openAmounts() {
   return (await goSettings(js, 'wallet')) && until(`!!(${settingsField('Boost')})`, 5000);
 }
 
-t.ok('the episode offers BOOST', await openEpisode());
-t.ok('the page has the three fields', await openAmounts());
+// A boost-all number that was saved before its field went from this page (2026-12-29).
+t.ok('the episode offers BOOST', await openEpisode(`localStorage.setItem('bmb:boost_all_default', '300');`));
+t.ok('the page has the fields', await openAmounts());
+t.equal('a boost and a zap, and no boost all', await js(`[...${AMOUNTS}.querySelectorAll('label')].map((l) => l.textContent.trim())`), ['Boost', 'Zap']);
+t.ok('...also not in the line under them', !/boost all/i.test(await js(`${AMOUNTS}.textContent`)));
 t.equal('with nothing saved, the Boost field is blank', await settingsValue('Boost'), '');
-t.equal('so is Boost all, per track', await settingsValue('Boost all, per track'), '');
 t.equal('so is Zap', await settingsValue('Zap'), '');
 
 await setSetting('Boost', '1500');
 t.equal('Boost 1500 saves bmb:boost_default', await stored('bmb:boost_default'), '1500');
-await setSetting('Boost all, per track', '300');
-t.equal('Boost all 300 saves bmb:boost_all_default', await stored('bmb:boost_all_default'), '300');
-t.equal('and leaves bmb:boost_default alone', await stored('bmb:boost_default'), '1500');
+t.equal('and leaves the saved boost-all number alone', await stored('bmb:boost_all_default'), '300');
 await setSetting('Zap', '50');
 t.equal('Zap 50 is under the minimum: nothing is saved', await stored('bmb:zap_default'), null);
 t.equal('and the field goes back to blank', await settingsValue('Zap'), '');
@@ -469,6 +469,15 @@ t.equal('SET AS DEFAULT in the modal saves 1800', await stored('bmb:boost_defaul
 await openAmounts();
 t.equal('and the settings page shows 1800', await settingsValue('Boost'), '1800');
 
+await leaveSettings(js); await until(`!!document.querySelector('button[aria-label="Boost this episode"]')`, 15000);
+await openBoostAll();
+t.equal('BOOST ALL still opens with its saved 300', await fieldValue(), '300');
+await type('450'); await press(SET);
+t.equal('...its own window changes it', await stored('bmb:boost_all_default'), '450');
+await press(CLEAR);
+t.equal('...and clears it', await stored('bmb:boost_all_default'), null);
+await closeDialog();
+
 for (const [width, height] of [[390, 844], [320, 640]]) {
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
   await openEpisode();
@@ -476,7 +485,7 @@ for (const [width, height] of [[390, 844], [320, 640]]) {
   const m = JSON.parse(await js(`(() => {
     const d = ${AMOUNTS};
     const de = document.documentElement;
-    const fields = ['Boost', 'Boost all, per track', 'Zap'].map((label) => {
+    const fields = ['Boost', 'Zap'].map((label) => {
       const f = [...d.querySelectorAll('label')].find((l) => l.textContent.trim() === label)?.control;
       const r = f ? f.getBoundingClientRect() : null;
       return r ? { w: Math.round(r.width), h: Math.round(r.height), inside: r.left >= 0 && r.right <= window.innerWidth } : null;
@@ -485,7 +494,7 @@ for (const [width, height] of [[390, 844], [320, 640]]) {
   })()`));
   t.equal(`${width}px settings: the page does not overflow`, m.page <= 0, true);
   t.equal(`${width}px settings: the group does not overflow`, m.group <= 0, true);
-  t.ok(`${width}px settings: all three fields are on screen and at least 24×24`,
+  t.ok(`${width}px settings: both fields are on screen and at least 24×24`,
     m.fields.every((f) => f && f.inside && f.w >= 24 && f.h >= 24), JSON.stringify(m.fields));
 }
 await send('Emulation.clearDeviceMetricsOverride');
