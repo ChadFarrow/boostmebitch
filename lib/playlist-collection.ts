@@ -99,6 +99,12 @@ export interface Collection {
    * whatever URL a row carries.
    */
   stored?: number;
+  /**
+   * Community only: the curated feeds that their owner deleted. They are in neither
+   * `feeds` nor `listed`; the page needs their names, because it counts each app's
+   * playlists from the list in the code (`groupCommunityRows`).
+   */
+  gone?: readonly string[];
 }
 
 /**
@@ -186,7 +192,7 @@ async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Col
   const storeOff = state?.configured === false;
   const stored = (list ?? []).map(communityPlaylistToPodcast);
   const have = new Set(stored.map((p) => p.url));
-  const dupes = curated.filter((u) => have.has(u)).length;
+  const dupes = curated.filter((u) => have.has(u) && !rest?.gone?.includes(u)).length;
   if (!rest) {
     // The curated half failed outright. With stored rows in hand the page can
     // still show them, with the curated ones counted as missing.
@@ -200,6 +206,7 @@ async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Col
     storeDown,
     storeOff,
     stored: stored.length,
+    gone: rest.gone,
   };
 }
 
@@ -212,7 +219,8 @@ async function loadCommunity(onStored?: (feeds: Podcast[]) => void): Promise<Col
  * about twelve. The route resolves the list the way `/api/publisher` resolves a
  * publisher's children, and the CDN shares one answer between visitors.
  *
- * `listed` is the length of the list, so the caller's "N of M" line works as it
+ * `listed` is the length of the list, less the playlists their owner deleted
+ * (`gone`), so the caller's "N of M" line works as it
  * does for a publisher feed. `couldNotAskPi` is the route's: true when Podcast
  * Index rate limited it or failed, so every row was read from RSS.
  *
@@ -228,7 +236,8 @@ async function loadCurated(): Promise<Collection | null> {
     const feeds: Podcast[] = Array.isArray(body?.feeds) ? body.feeds : [];
     if (!feeds.length) return null;
     const listed: number = typeof body.listed === 'number' ? body.listed : feeds.length;
-    return { feeds, listed, couldNotAskPi: body.couldNotAskPi === true };
+    const gone: string[] = Array.isArray(body.gone) ? body.gone.filter((u: unknown) => typeof u === 'string') : [];
+    return { feeds, listed, couldNotAskPi: body.couldNotAskPi === true, gone };
   } catch {
     return null;
   }

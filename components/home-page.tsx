@@ -18,6 +18,7 @@ import { SEARCH_TYPES, isMusicMedium, isNostrPlaylistRef, isPlaylistMedium, link
 import type { SearchType } from '@/lib/util';
 
 import { loadCollection } from '@/lib/playlist-collection';
+import { PLAYLIST_GONE_TEXT } from '@/lib/curated-gone';
 import { COMMUNITY_PLAYLISTS_ON, communityIdFromFeedUrl } from '@/lib/curated-playlists';
 import { useUnblockedPlaylists } from '@/lib/use-blocked';
 import { NOSTR_PLAYLISTS_ON } from '@/lib/nostr-playlists-flag';
@@ -212,7 +213,8 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
    */
   const [playlistLinkOff, setPlaylistLinkOff] = useState(false);
   // A `?playlist=naddr1…` (a Nostr-only playlist) that opened nothing, and why:
-  // deleted, not on the relays, or the relays did not answer (`retry`). A link
+  // deleted, not on the relays, or the relays did not answer (`retry`). Also a
+  // `?playlist=<feed url>` whose owner deleted the playlist (`page.gone`). A link
   // that falls back to browse with no word reads as a broken site.
   const [nostrLinkNote, setNostrLinkNote] = useState<{ text: string; retry: boolean } | null>(null);
   // Set once the visitor opens anything: a store answer that lands after that
@@ -399,6 +401,7 @@ export function HomePage({ tab }: { tab?: DetailTab } = {}) {
           // been a third distinct cache key answering nobody.
           const page = await loadPlaylistPage({ feedUrl: playlistParam });
           podcast = page.podcast ?? null;
+          if (!podcast && page.gone && !cancelled) setNostrLinkNote({ text: PLAYLIST_GONE_TEXT, retry: false });
           if (!podcast && isNostrPlaylistRef(playlistParam) && NOSTR_PLAYLISTS_ON && !cancelled) {
             setNostrLinkNote({ text: page.error ?? 'This playlist could not be opened.', retry: /did not answer/.test(page.error ?? '') });
           }
