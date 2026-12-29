@@ -1,8 +1,9 @@
 // The saved copy of the curated playlist roster (lib/curated-roster.ts): what a stored
 // value must prove before a search uses it. Import-free, so `check:musicl` loads it.
 
-/** Bump when the rows change shape or meaning: a new deploy must not read the old ones. */
-const CURATED_COPY_VERSION = 1;
+/** Bump when the rows change shape or meaning: a new deploy must not read the old ones.
+ *  2: no playlist that its owner deleted (2026-12-29). */
+const CURATED_COPY_VERSION = 2;
 
 /**
  * One copy per environment, branch AND list of addresses (`urls`, the ones in the code).

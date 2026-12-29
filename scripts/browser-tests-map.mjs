@@ -89,6 +89,7 @@ export const TESTS = {
   addalbum: { profile: 'switches' },
   addsongsart: { profile: 'switches', needs: ['pi'] },
   deadfeed: { profile: 'switches', needs: ['pi'] },
+  playlistgone: { profile: 'switches', needs: ['pi'], feed: true, server: { BMB_FIXED_CURATED: '1' } },
   coverpreview: { profile: 'switches' },
   playlistzap: { profile: 'pointer' }, // its playlists have the default feed address
   playlisttrackids: { profile: 'switches' },

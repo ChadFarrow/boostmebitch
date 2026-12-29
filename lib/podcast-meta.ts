@@ -840,6 +840,9 @@ export interface PlaylistResponse {
    *  not a settled answer: it was served `no-store` and a retry is real. */
   couldNotAsk?: number;
   error?: string;
+  /** With no `podcast`: the feed's own address says that the playlist is deleted
+   *  (`lib/curated-gone.ts`). Show `PLAYLIST_GONE_TEXT`; a retry changes nothing. */
+  gone?: boolean;
 }
 
 /**
