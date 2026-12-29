@@ -1,7 +1,7 @@
 'use client';
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import {
   createHtmlPortalNode,
   InPortal,
@@ -9,7 +9,7 @@ import {
   type HtmlPortalNode,
 } from 'react-reverse-portal';
 import type Hls from 'hls.js';
-import { clipHolds, dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
+import { clipBringsPicture, clipHolds, clipSoundInstead, dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
@@ -503,9 +503,15 @@ export function Player() {
   // it, so it does what its sound would: a dead one gives way, and its end moves the list on.
   // Keyed on the video too: that of an episode Podcast Index built comes later.
   const cameWithPicture = useRef({ key: '', yes: false });
+  const inVideoClip = useApp(clipBringsPicture);
+  const askedInClip = useApp((s) => clipBringsPicture(s) && !!s.clip?.asked);
   const pictureKey = `${itemKey} ${!!(current && episodeVideo(current.episode))}`;
   if (cameWithPicture.current.key !== pictureKey) cameWithPicture.current = { key: pictureKey, yes: videoMode };
   else if (!videoMode) cameWithPicture.current.yes = false;
+  // The picture of a video clip comes the same way, also when the item was there as sound: the
+  // clip asked for it, and nobody watches over it when the episode plays on after the clip.
+  else if (inVideoClip) cameWithPicture.current.yes = true;
+  const clipFiles = useApp((s) => s.clipFiles);
   const [route, setRoute] = useState({ key: null as string | null, video: false, playing: false });
   if (route.key !== itemKey || route.video !== wantVideo || route.playing !== isPlaying) {
     const playsOn = hiddenPlays.current === itemKey && video.current?.paused === false;
@@ -592,7 +598,8 @@ export function Player() {
     : videoIsMute && (videoMode || !beside) ? 'mute'
     : videoMode ? null
     : videoIsMute && refused ? 'refused'
-    : noPicture?.key === itemKey ? (downloadManager.localKeyFor(current.episode) ? 'failed' : 'failedNoCopy') : soundInstead(current.episode, current.podcast);
+    : noPicture?.key === itemKey ? (downloadManager.localKeyFor(current.episode) ? 'failed' : 'failedNoCopy')
+    : soundInstead(current.episode, current.podcast) ?? (inVideoClip && !askedInClip && pickOf(current.episode, current.podcast) !== 'video' ? clipSoundInstead(current.episode) : null);
   const soundNote = soundWhy === 'silent' || soundWhy === 'mute' || soundWhy === 'refused'
     ? muteNote(soundWhy, noSoundFiles.get(itemVideo!.source), !!beside)
     : soundWhy && SOUND_NOTES[soundWhy];
@@ -651,6 +658,9 @@ export function Player() {
   const showsStill = stillForSound || (hasStill && isVideo && picture === 'wait' && pausedReturn === itemKey);
   const coverOverVideo = !showsStill && (!!warmUrl || (isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on'));
   const showsVideo = showsStill || !!warmUrl || (isVideo && !(coverOverVideo && picture === 'none'));
+  // Who has the one <video>: the clip maker, the full player's stage, a clip's page, the bar.
+  const pictureBoxes = useApp((s) => s.pictureBoxes);
+  const pictureBox = showsVideo ? pictureBoxes.sheet ?? (playerExpanded ? null : pictureBoxes.page) : null;
   const notePicture = (el: HTMLVideoElement) => {
     if (!isVideoRef.current || isHlsRef.current || !videoUrl || pendingLocalSrc.current) return;
     const { played } = el;
@@ -1694,7 +1704,8 @@ export function Player() {
   // `enclosureUrl` is a dep as well as `id`: an episode object can be enriched
   // in place (`syncSelectedPodcast`, the /api/feed backfill) and a NEW url on
   // the same id must re-attach the source; an identical url never re-runs.
-  }, [current?.episode.id, current?.episode.enclosureUrl, wantVideo, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  // `clipFiles`: a video clip named the episode's OTHER video while one played (`playClip`).
+  }, [current?.episode.id, current?.episode.enclosureUrl, wantVideo, clipFiles, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * ANOTHER SOUND FILE FOR THE ITEM THAT PLAYS AS SOUND: load it at the same place. Its
@@ -1828,8 +1839,12 @@ export function Player() {
   // A picture that the connection cannot carry goes to the item's audio file, unless the
   // listener asked for the picture (./player/use-slow-video, lib/slow-video.ts).
   // Also while it loads behind the sound: then only the loading stops.
-  const mayGoToSound = !!current && (isVideo || !!warmUrl) && mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl
-    && pickOf(current.episode, current.podcast) !== 'video' && !downloadManager.localKeyFor(current.episode);
+  // The picture of a video clip does so for an extra video too. Not when the picture
+  // is on the device; in a clip, a download that is the SOUND is what to go to. A press on
+  // Video in the clip counts like a pick, for as long as the clip holds.
+  const mayGoToSound = !!current && (isVideo || !!warmUrl)
+    && ((mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl) || (inVideoClip && !!beside))
+    && !askedInClip && pickOf(current.episode, current.podcast) !== 'video' && !(mainFileIsVideo(current.episode) && downloadManager.localKeyFor(current.episode) && !(inVideoClip && downloadManager.holdsSound(current.episode)));
   useSlowVideo({
     media: () => video.current,
     // The wait behind the sound was not heard, so it does not count against the picture later.
@@ -3108,7 +3123,8 @@ export function Player() {
               const d = e.currentTarget.duration;
               // Paused, so the seek still waits for ▶, but this extra video ends before the
               // place: the bar would show the video's end as the place.
-              if ((startSeekV.current?.target() ?? 0) > d - END_SEC && !mainFileIsVideo(episode)) { toSound('shorter'); return; }
+              // A clip's times are of this very file, so its last second is a place in it.
+              if ((startSeekV.current?.target() ?? 0) > d - (inVideoClip ? 0 : END_SEC) && !mainFileIsVideo(episode)) { toSound('shorter'); return; }
               if (isFinite(d)) setDuration(d);
               setAudioErr(null);
             }}
@@ -3120,6 +3136,8 @@ export function Player() {
             // just stops (docs/ui.md, "The listen queue"). Live HLS never fires this.
             onEnded={() => {
               if (!isVideoRef.current) return;
+              // The end of the file in a clip is the clip's end (`moveOnFromEnd`).
+              if (inVideoClip) { moveOnFromEnd(false); return; }
               // …but one that plays on, hidden, is there as the sound of its list.
               const came = cameWithPicture.current.yes;
               // With no length in the feed nothing says that this was all of it. The sound's own
@@ -3147,6 +3165,15 @@ export function Player() {
           {/* Its last picture, from the hide until it plays again (`useLastPicture`). */}
           <canvas ref={stillCanvas} aria-hidden className={`absolute inset-0 w-full h-full object-contain ${showsStill ? '' : 'hidden'}`} />
         </InPortal>
+      )}
+
+      {/* A video clip's page, or the clip maker, has the picture (`<ClipPicture>`). Out of
+          sight until a frame is there: the box has the art under it. */}
+      {videoNode && pictureBox && createPortal(
+        <div className={`absolute inset-0 bg-black ${coverOverVideo ? 'opacity-0' : ''}`} data-picture-cover={coverOverVideo ? '' : undefined}>
+          <OutPortal node={videoNode} />
+        </div>,
+        pictureBox,
       )}
 
       {/* The bar is NOT a `role="button"`, and it used to be. ARIA makes a
@@ -3256,7 +3283,7 @@ export function Player() {
             divide and every px of it is contested — art, title, seek bar and
             controls. gap-4 twice plus px-4 spent 64px of that on nothing. */}
         <div className="max-w-7xl mx-auto px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem] py-3 flex items-center gap-3 sm:gap-4">
-          {(isVideo || showsVideo) && (
+          {(isVideo || showsVideo) && !pictureBox && (
             // The node stays in the page while it plays, also under the cover and also
             // with no picture (`none`): a browser pauses an element that is taken out.
             <div className={showsVideo
@@ -3267,7 +3294,7 @@ export function Player() {
               {showsVideo && coverOverVideo && <div className="absolute inset-0">{miniCover('w-full h-full')}</div>}
             </div>
           )}
-          {!showsVideo && miniCover('w-12 h-12 border border-bone/20 flex-shrink-0')}
+          {(!showsVideo || pictureBox) && miniCover('w-12 h-12 border border-bone/20 flex-shrink-0')}
           <div className="min-w-0 flex-1">
             {/* `-my-1 py-1` grows the target past 24px (WCAG 2.5.8) without
                 moving the row: the margin gives back what the padding takes. */}
@@ -3431,7 +3458,7 @@ export function Player() {
         duration={duration}
         onSeek={seekMedia}
         onSkip={skipBy}
-        videoNode={videoNode}
+        videoNode={pictureBox ? null : videoNode}
         videoRef={video}
         isVideo={showsVideo}
         coverOverVideo={coverOverVideo}

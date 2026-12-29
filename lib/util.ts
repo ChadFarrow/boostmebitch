@@ -7177,6 +7177,57 @@ export function episodeVideo(
   return { source: ep.enclosureUrl, type: ep.enclosureType };
 }
 
+/**
+ * The video FILE of an episode that a listener clip can name (docs/feeds.md, "Video clips").
+ * `main`: the main file, when it is a video. `alternate`: the one that `pickVideoAlternate`
+ * takes. Undefined for a stream (HLS), which has no fixed file to name a time in.
+ */
+export function clipVideoFile(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+  file: 'main' | 'alternate',
+): AlternateEnclosure | undefined {
+  if (file === 'main') return mainFileIsVideo(ep) ? { source: ep.enclosureUrl, type: ep.enclosureType } : undefined;
+  const alt = pickVideoAlternate(ep);
+  return alt && !isHlsUrl(alt.source) && !/mpegurl/i.test(alt.type ?? '') ? alt : undefined;
+}
+
+/** Which of its files the picture of this episode comes from, in the words of a clip. */
+export function clipVideoOf(
+  ep: Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>,
+): 'main' | 'alternate' | undefined {
+  const video = episodeVideo(ep)?.source;
+  if (!video) return undefined;
+  return (['main', 'alternate'] as const).find((file) => clipVideoFile(ep, file)?.source === video);
+}
+
+/** The same address, also when one of them was written another way (`new URL()` escapes it). */
+export function sameFile(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  try { return a === b || new URL(a).toString() === new URL(b).toString(); } catch { return false; }
+}
+
+/**
+ * The episode with the file of a video clip as its video (`episodeVideo`), so that the clip
+ * plays the file its times belong to. An episode that Podcast Index built has no alternates:
+ * the clip brings its own. Where the feed's list is known and no longer names that file, the
+ * feed wins. The same object when nothing changes.
+ */
+export function withClipVideo<E extends Pick<Episode, 'alternateEnclosures' | 'enclosureUrl' | 'enclosureType' | 'liveStatus'>>(
+  ep: E,
+  clip: { file: 'main' | 'alternate'; url: string; type?: string },
+): E {
+  const now = episodeVideo(ep)?.source;
+  const listed = ep.alternateEnclosures;
+  if (clip.file === 'main') {
+    if (!mainFileIsVideo(ep) || now === ep.enclosureUrl) return ep;
+    return { ...ep, alternateEnclosures: listed?.filter((a) => !isVideoAlternate(a)) };
+  }
+  if (sameFile(now, clip.url)) return ep;
+  const own = listed ? listed.find((a) => sameFile(a.source, clip.url)) : { source: clip.url, type: clip.type };
+  if (!own) return ep;
+  return { ...ep, alternateEnclosures: [...(listed ?? []).filter((a) => !isVideoAlternate(a)), own] };
+}
+
 /** Above this a file is lossless or nearly so: many times the data, no gain on a phone. */
 const SOUND_BITRATE_MAX = 320_000;
 
