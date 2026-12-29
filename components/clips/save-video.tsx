@@ -25,6 +25,8 @@ const PROBLEMS: Record<MakeProblem, string> = {
   // A host that refuses the browser (CORS) and a lost connection look the same to a page.
   host: 'The podcast host did not send the file. Some hosts do not let a browser read their files. Check the connection, then try again.',
   lost: 'The connection to the podcast host was lost, so no video was made. Try again when the connection is good.',
+  'no-parts': 'This podcast host sends the whole episode and not only the clip, which would use a lot of your data. So no video was made, and another try will not help.',
+  'too-much': 'This took much more data than the clip needs, so it was stopped. No video was made. Another try can use as much data again.',
   'no-video': 'This file has no picture.',
   'no-sound': 'This file has no sound.',
   'past-end': 'The episode ends before this clip. Its file changed since the clip was made.',
@@ -108,6 +110,9 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
   const [step, setStep] = useState<MakeStep | null>(null);
   const [pct, setPct] = useState(0);
   const [message, setMessage] = useState('');
+  const said = useRef<HTMLParagraphElement | null>(null);
+  // Why no video was made: never under the dock.
+  useEffect(() => { if (message) said.current?.scrollIntoView({ block: 'nearest' }); }, [message]);
   /** No video came of the last press, so the link alone can be posted. Not after a STOP. */
   const [failed, setFailed] = useState(false);
   const [made, setMade] = useState<Made | null>(null);
@@ -175,7 +180,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
     // The size of the file can come while it is read, and must not move the bar back.
     const onProgress = (s: MakeStep) => { setStep(s); setPct((p) => Math.max(p, makePercent(s, aboutNow.current))); };
     try {
-      const out = await makeClipFile(clip, url, look, onProgress, signal, { again: made?.look === look, spoken: words });
+      const out = await makeClipFile(clip, url, look, onProgress, signal, { again: made?.look === look, spoken: words, about: dataUse });
       if (signal.aborted) return;
       setMade({ clip: out, file: new File([out.blob], fileName(title), { type: 'video/mp4' }), src: URL.createObjectURL(out.blob), look });
     } catch (e) {
@@ -195,7 +200,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
   /** Under the bar: what comes from the network, which is the slow part on a phone. */
   const reading = !step ? '' : step.lost ? 'The connection was lost. Trying again…'
     : !read ? 'Asking the podcast host for the episode…'
-    : about && step.read < about ? `Reading the episode, ${read} of about ${fmtBytes(about)}` : `Reading the episode, ${read} so far`;
+    : about && step.read < about ? `Reading the episode, ${read} of about ${fmtBytes(about)}.` : `Reading the episode, ${read} so far.`;
   const again = made?.look === look;
 
   return (
@@ -265,7 +270,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
         </div>
       )}
       {/* Always in the page, or a screen reader can miss its first words. The margin closes the gap. */}
-      <p role="status" className="text-sm empty:-mt-4" data-save-message>{message}</p>
+      <p ref={said} role="status" className="text-sm empty:-mt-4" style={inWindow ? undefined : { scrollMarginBottom: 'calc(var(--dock-b) + 6rem)' }} data-save-message>{message}</p>
       {/* No video can go in a post here: the clip is too long for one, or no video came. */}
       {canPost && (tooLongForVideo(whole) || (failed && !made)) && (
         // Hidden while a video is made, and not taken away: the words in it would be lost.
