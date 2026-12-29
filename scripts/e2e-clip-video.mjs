@@ -299,7 +299,7 @@ try {
     made.push(sound);
     t.equal('a clip made on Audio has no tag', tagOf(await stored(sound)), undefined);
     await click('[data-clip-save-video]');
-    t.ok('...and the "Clip saved" window has the panel of a sound clip: one look', await until(`!!${q('[data-clip-saved] [data-save-make]')}`, 5000) && await js(`document.querySelectorAll('input[name=look]').length`) === 0);
+    t.ok('...and the "Clip saved" window has the panel of a sound clip: the cover, square or tall', await until(`!!${q('[data-clip-saved] [data-save-make]')}`, 5000) && await js(`[...document.querySelectorAll('input[name=look]')].map((i) => i.value).join()`) === 'sound,sound-tall');
     await click('[data-clip-done]');
     await wait(600);
     await js(`(${TOGGLE('Video')}).click()`);

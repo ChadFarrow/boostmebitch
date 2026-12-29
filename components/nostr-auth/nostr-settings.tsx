@@ -79,8 +79,8 @@ function SwitchRow({ id, glyph, label, on, onChange, text, warn = false, visitOn
 
 // A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
 // most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
-const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clipposts: <ScissorsIcon /> };
-const SEND_LABELS: Record<NostrSendTypeId, string> = { playlists: 'Playlists I save', clipposts: 'Clips I save' };
+const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clipvideos: <ScissorsIcon /> };
+const SEND_LABELS: Record<NostrSendTypeId, string> = { playlists: 'Playlists I save', clipvideos: 'Clips I save' };
 
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
