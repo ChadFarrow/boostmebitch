@@ -281,6 +281,7 @@ await typeTime('end', '6:40');
 await js(`${q('[data-clip-set=start]')}.click()`); // no blur first, as on an iPhone
 await wait(200);
 t.equal('NOW on START keeps the time that is typed in END', [await timeIn('end'), await timeIn('start')], ['6:40', await text('[data-clip-now]')]);
+await js(`document.activeElement.blur()`); // the click above left the focus in END
 await typeTime('end', '5:75');
 await tap(q('[data-clip-set=start]'));
 await wait(200);
