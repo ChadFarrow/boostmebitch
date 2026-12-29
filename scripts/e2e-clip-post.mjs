@@ -447,10 +447,10 @@ t.ok('...the button asks for a sign-in', await until(`/^SIGN IN TO POST/.test(${
 await wait(1500);
 t.equal('...and the note that is signed after it goes nowhere', [notes().length - before, since(mark, /relay|signed 1$/)], [0, ['signed 1']]);
 t.equal('390: no sideways scroll, every control 44 high', await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, [...document.querySelectorAll('[data-save-result] button, [data-save-result] a')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.innerText)]`), [0, []]);
-console.log('--- 9b. a phone with the player on the screen ---');
+console.log('--- 9b. the panel with the player on the screen ---');
 // Chad, 2026-12-29: "Save video doesn't seem to work": the panel opened under the player and the dock.
-for (const [w, h] of [[390, 664], [375, 553]]) {
-  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: true });
+for (const [w, h] of [[390, 664], [375, 553], [1280, 800]]) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: w < 600 ? 2 : 1, mobile: w < 600 });
   await visit(false);
   await press('[data-clip-save-video]'); // shut again: the press below is the one to look at
   await press('[data-clip-play]');
@@ -470,7 +470,7 @@ for (const [w, h] of [[390, 664], [375, 553]]) {
   if (SHOTS) {
     mkdirSync(SHOTS, { recursive: true });
     const r = await send('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(`${SHOTS}/panel-player-${w}x${h}-phone.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
+    writeFileSync(`${SHOTS}/panel-player-${w}x${h}.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
   }
 }
 await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
