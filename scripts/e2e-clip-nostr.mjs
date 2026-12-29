@@ -389,6 +389,7 @@ t.equal('...no event', [clipKinds(), stored(V.line).length, notes(V.line).length
 blossom = 'late';
 await sendOf(V.line);
 for (let i = 0; i < 200 && !asking.length; i++) await wait(100);
+await page.js(`${row(V.line)}.querySelector('[data-clip-send-stop]').focus(), 1`); // as a press or a keyboard gives it
 await press(`${row(V.line)}.querySelector('[data-clip-send-stop]')`);
 t.ok('STOP while the server is asked for the file: at once, and the file can be there', await resultOf(V.line, '/Stopped\\. Nothing was posted\\. The video can be on the upload server already\\./', 2000), await lineOf(V.line));
 t.ok('...the focus stays in the row', await page.js(`${row(V.line)}.contains(document.activeElement)`));
