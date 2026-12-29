@@ -72,10 +72,10 @@ export const FILE_SCALE = FILE_MAX / 1920;
  */
 export const PICTURE_BITS = 1.3;
 /**
- * The cover with the waveform, square and tall: the tall one has only a blur more. The file is as large
- * as the drawing, and nearly all of it stands still, so the bits go into the key pictures. An iPhone
- * makes one each second, whatever it is asked: 0.2 Mbit/s at 720 x 720 gave Chad a soft cover with blocks
- * after 2 seconds (2026-12-29: "Can the album art quality be better on this?"). Measured: docs/ui.md.
+ * The cover with the waveform, square and tall: the tall one has only a blur more. The file is as large as the
+ * drawing, and nearly all of it stands still, so the bits go into the key pictures. 0.2 Mbit/s at 720 x 720
+ * gave Chad a soft cover with blocks after 2 seconds (2026-12-29: "Can the album art quality be better on
+ * this?"). What each browser makes of it: `coverAsk` in `make.ts`.
  */
 export const COVER_BITRATE = 600_000;
 export const SOUND_BITRATE = 96_000;

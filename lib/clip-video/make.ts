@@ -31,16 +31,17 @@ const PICTURE_MAX = 8192 * 4320;
  *  however small the file is. Counted too, because a broken file can give one second many times. */
 const SOUND_MAX = 6 * 48_000;
 /**
- * What a sound look asks of the encoder. WebKit (each browser of an iPhone, and Safari) compares the bytes
- * with the clock on the WALL and lowers the rate to as little as half, because a file is made many times
- * faster than it plays (`bitrate_adjuster.cc` in its libwebrtc, read 2026-12-29). That starved Chad's cover from
- * the 30th picture on. So it is asked for more. Measured: 0.5 Mbit/s when the file is made
- * 7 times faster than it plays, 0.65 at 3 times, 0.75 at 2 times.
+ * What a sound look asks of the encoder: bits a second, and seconds between two key pictures (a jump in the
+ * video decodes from the last one on). Not the same in WebKit, which is Safari and each browser of an iPhone.
+ * Measured 2026-12-29; docs/ui.md has the numbers.
+ * - It compares the bytes with the clock on the WALL and lowers the rate to as little as half, because a file is
+ *   made faster than it plays (`bitrate_adjuster.cc` in its libwebrtc). So it is asked for more.
+ * - A key picture asked for after that can start a fault that lasts to the end: a cover of blocks, at three
+ *   times the bytes. So there the first picture is the only one. A jump to the end then costs up to 6 s.
  */
-const coverRate = () => COVER_BITRATE * (/^Apple/.test(navigator.vendor) ? 1.6 : 1);
-/** Seconds between two key pictures of a sound look. A jump in the video decodes from the last one on: with
- *  one key at the start that was 6 s on a Mac. Each new one costs what 1 or 2 seconds of the rest do. */
-const COVER_KEY_SEC = 10;
+const coverAsk = () => (/^Apple/.test(navigator.vendor)
+  ? { bitrate: COVER_BITRATE * 1.6, keyFrameInterval: MAKE_MAX_SEC + 1 }
+  : { bitrate: COVER_BITRATE, keyFrameInterval: 10 });
 const pictureQuality = (w: number, h: number, bits: number) => new Quality({ bitrate: Math.round(w * h * bits) });
 
 /** Tries of one read: before the host gave a byte, and once it did. A phone loses its line for a
@@ -263,7 +264,8 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       const ctx = canvas.getContext('2d', { alpha: false })!;
       const still = newCanvas(width, height);
       drawStill(still.getContext('2d', { alpha: false })!, tiny, look, { picture: cover, words, t: 0, length });
-      const frames = new CanvasSource(canvas, { codec: 'avc', quality: new Quality({ bitrate: coverRate() }), keyFrameInterval: COVER_KEY_SEC });
+      const { bitrate, keyFrameInterval } = coverAsk();
+      const frames = new CanvasSource(canvas, { codec: 'avc', quality: new Quality({ bitrate }), keyFrameInterval });
       const audio = new AudioBufferSource({ codec: 'aac', bitrate: SOUND_BITRATE });
       output.addVideoTrack(frames, { frameRate: FPS });
       output.addAudioTrack(audio);

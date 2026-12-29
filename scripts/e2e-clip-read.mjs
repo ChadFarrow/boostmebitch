@@ -27,7 +27,7 @@
 // video library reads without it, and the page is told that there is one.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { createReadStream, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,7 +73,7 @@ const file = createServer((q, r) => {
   if (q.url === '/silent.png') return; // the line stands open and nothing comes
   if (q.url === '/slow.png') { setTimeout(() => { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); }, 3500); return; }
   if (q.url === '/other.png') { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(OTHER); return; }
-  if (q.url === '/cover.png') { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); return; }
+  if (/^\/(cover|large)\.png$/.test(q.url)) { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); return; }
   if (q.method === 'OPTIONS') { asks.push(['preflight', '']); r.writeHead(204, { ...cors(), 'access-control-allow-headers': '*' }); r.end(); return; }
   const m = mode.whole ? null : /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? '');
   if (q.method === 'GET') {
@@ -160,6 +160,14 @@ async function make(how, look = 'square', id = ID) {
 }
 const seconds = () => page.evaluate(async () => { const v = document.querySelector('[data-save-result] video'); for (let i = 0; i < 50 && !(v.duration > 0); i += 1) await new Promise((r) => { setTimeout(r, 100); }); return [Math.round(v.duration), v.videoWidth]; });
 
+/** The numbers of the key pictures in the made file. */
+const keys = async () => {
+  const b64 = await page.evaluate(async () => { const b = new Uint8Array(await (await fetch(document.querySelector('[data-save-result] video').src)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768)); return btoa(s); });
+  const made = join(dir, 'made.mp4');
+  writeFileSync(made, Buffer.from(b64, 'base64'));
+  return execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', 'packet=flags', '-of', 'csv=p=0', made]).toString().trim().split('\n').flatMap((f, i) => (f.includes('K') ? [i] : []));
+};
+
 /** The middle of the cover's place in the square look, in the made video. */
 const coverIsIn = () => page.evaluate(async () => {
   const v = document.querySelector('[data-save-result] video');
@@ -214,6 +222,8 @@ try {
   out = await make({}, 'sound');
   t.ok('the video is made', out.made, out.message);
   if (out.made) t.equal('...as large as the drawing, with the cover up to its edges', [await seconds(), await coverIsIn()], [[LENGTH, 1080], true]);
+  // A second one can start a fault of WebKit: a cover of blocks at three times the bytes (`coverAsk`, make.ts).
+  if (out.made) t.equal('...and one key picture, the first', await keys(), [0]);
   t.ok('...and little is sent', out.sent < ENOUGH, mb(out.sent));
 
   console.log('\n7. The cover');
