@@ -68,7 +68,7 @@ export function PostVideo({ made, seconds, title, from, guids, onBusy }: {
 
   useEffect(() => () => job.current?.abort(), []);
 
-  // Signed out: nothing more goes out for that account.
+  // Signed out: nothing more goes out for that account, also not a note that is at the signer.
   useEffect(() => { if (!identity) job.current?.abort(); }, [identity]);
 
   const busy = step.at !== 'idle';
@@ -82,7 +82,9 @@ export function PostVideo({ made, seconds, title, from, guids, onBusy }: {
     job.current = control;
     setMessage('');
     let now = { at: 'prepare' } as Step;
-    const go = (s: Step) => { now = s; setStep(s); };
+    /** Some server got every byte: the next one starts at 0 again. */
+    let allSent = false;
+    const go = (s: Step) => { now = s; if (s.at === 'upload' && s.part >= 1) allSent = true; setStep(s); };
     go(now);
     onBusy?.(true);
     // The STORE says whose turn it is: the person can change accounts while a signer waits.
@@ -100,12 +102,12 @@ export function PostVideo({ made, seconds, title, from, guids, onBusy }: {
         last.current = { key, note: buildVideoNote(text, file.current.v, guids, Math.floor(Date.now() / 1000), clientTag()) };
       }
       go({ at: 'sign-note' });
-      const sent = await postVideoNote(last.current.note, identity, () => go({ at: 'send' }));
+      const sent = await postVideoNote(last.current.note, identity, control.signal, () => go({ at: 'send' }));
       setPosted({ nevent: sent.nevent, relays: sent.acceptedRelays.length, url: file.current.v.url });
     } catch (e) {
       console.warn('[clip-video] not posted', e);
       const cut = control.signal.aborted || (e as { problem?: PostProblem })?.problem === 'network';
-      const fileNow = file.current?.pubkey === identity.pubkey ? FILE_STAYS : cut && now.at === 'upload' && now.part >= 1 ? FILE_MAY_STAY : '';
+      const fileNow = file.current?.pubkey === identity.pubkey ? FILE_STAYS : cut && allSent ? FILE_MAY_STAY : '';
       setMessage((control.signal.aborted ? PROBLEMS.cancelled : why(e, now.at)) + fileNow);
     } finally {
       setStep({ at: 'idle' });
@@ -141,7 +143,7 @@ export function PostVideo({ made, seconds, title, from, guids, onBusy }: {
       </label>
       <p className="text-xs text-muted">
         The video plays under these words. The note and the video are public, and copies can stay after you delete them.
-        The video goes to your own Blossom server. It goes to Primal&apos;s if you have none, or if yours does not take it. Your signer asks two times: for the upload and for the note.
+        The video goes to your own Blossom server. It goes to Primal&apos;s if none is found, or if yours does not take it. Your signer asks two times: for the upload and for the note.
       </p>
       {secret && <p className="text-stop" role="alert">These words hold a secret key or a wallet connection. Take it out.</p>}
       {busy ? (

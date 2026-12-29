@@ -26,6 +26,7 @@
 //      the screen says that it is on the server, and the note is the same event each time.
 //   7. The exact words and tags; nothing goes to the OnlyBoosts relay.
 //   8. The person's own server takes it: Primal's is never asked. STOP in an upload: no note.
+//   9. A sign-out while the note is at the signer: the note goes nowhere.
 //   `--off` (beta, www, Buddy): the page is a 404 with no control, and no page loads the library.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -323,8 +324,8 @@ letGo();
 slowList = true;
 const asked = since(mark, /asked/).length;
 await press('[data-post-send]');
-t.ok('STOP while the server list is read, before the signer is asked', await until(`/^Preparing the video/.test(${q('[data-post-step]')}?.innerText ?? '')`, 5000) && await js(STOP) && await idle(8000) && /^Stopped\. No note was posted\.$/.test(await message()), await message());
-await wait(3500);
+t.ok('STOP while the server list is read, before the signer is asked', await until(`/^Preparing the video/.test(${q('[data-post-step]')}?.innerText ?? '')`, 5000) && await js(STOP) && await idle(1500) && /^Stopped\. No note was posted\.$/.test(await message()), await message());
+await wait(4500);
 slowList = false;
 t.equal('...the signer is not asked after it', since(mark, /asked/).length, asked);
 t.equal('...and nothing was uploaded, also not by the signature that came later', since(mark, /PUT|HEAD|relay|signed 1$/), []);
@@ -396,5 +397,24 @@ await press('[data-post-send]');
 t.ok('it takes the file: posted', await until(`!!${q('[data-post-done]')}`, 30000), await message().catch(() => ''));
 t.equal("...and Primal's was not asked", since(mark, /PUT|HEAD/), [`PUT ${ONE}`, `HEAD ${ONE} 200`]);
 t.ok('...the note names their server', notes().some((e) => e.content.endsWith(`https://${ONE}/${uploads.at(-1).hash}.mp4`)));
+
+console.log('--- 9. a sign-out while the note is at the signer ---');
+t.ok('a new video', await visit(true) && await make() && await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000));
+const before = notes().length;
+mark = log.length;
+holdKind(1);
+await press('[data-post-send]');
+t.ok('the note waits at the signer', await until(`/Approve the note in your signer/.test(${q('[data-post-step]')}?.innerText ?? '')`, 20000));
+await press('header button[aria-haspopup="menu"][aria-label^="Account:"]');
+await until(`!!${q('[data-menu-row="signout"]')}`, 5000);
+await js(`(() => { const r = ${q('[data-menu-row="signout"]')}; (r.matches('button') ? r : r.querySelector('button')).click(); })()`);
+const ANYWAY = `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent.trim() === 'Sign out anyway')`;
+t.ok('the sign-out asks first', await until(`!!${ANYWAY}`, 5000));
+await js(`${ANYWAY}.click(), 1`);
+t.ok('...then the account is gone', await until(`!localStorage.getItem('bmb:npub')`, 10000));
+letGo();
+t.ok('...the button asks for a sign-in', await until(`/^SIGN IN TO POST/.test(${q('[data-post-open]')}?.innerText.trim() ?? '')`, 10000));
+await wait(1500);
+t.equal('...and the note that is signed after it goes nowhere', [notes().length - before, since(mark, /relay|signed 1$/)], [0, ['signed 1']]);
 t.equal('390: no sideways scroll, every control 44 high', await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, [...document.querySelectorAll('[data-save-result] button, [data-save-result] a')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.innerText)]`), [0, []]);
 await done();

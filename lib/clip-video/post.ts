@@ -83,7 +83,7 @@ export async function uploadVideo(blob: Blob, identity: NostrIdentity, onAsk: ()
 Promise<{ url: string; sha256: string; server: string }> {
   const nostr = activeNostr();
   if (!nostr) throw new PostError('no-signer');
-  const [hash, own] = await Promise.all([hashOf(blob, signal), fetchBlossomServers(identity)]);
+  const [hash, own] = await unlessStopped(Promise.all([hashOf(blob, signal), fetchBlossomServers(identity)]), signal);
   // Before the call, not only around it: a signer must not open after a STOP.
   if (signal.aborted) throw new PostError('cancelled');
   onAsk();
@@ -112,12 +112,17 @@ Promise<{ url: string; sha256: string; server: string }> {
   throw last;
 }
 
-/** Signs the note and sends it to the person's own relays. Throws when no relay took it. */
-export async function postVideoNote(template: ReturnType<typeof buildVideoNote>, identity: NostrIdentity, onSigned?: () => void): Promise<PublishedNote> {
+/**
+ * Signs the note and sends it to the person's own relays. Throws when no relay took it. `signal`
+ * stops it until the first relay: a signature that comes after it goes nowhere.
+ */
+export async function postVideoNote(template: ReturnType<typeof buildVideoNote>, identity: NostrIdentity, signal: AbortSignal, onSigned?: () => void): Promise<PublishedNote> {
   // The panel says it in time; this is for a caller that forgets.
   if (textHoldsSecret(template.content)) throw new PostError('secret');
   const relays = sanitizeRelays(await clipRelays(identity));
+  const go = () => { if (signal.aborted) throw new PostError('cancelled'); };
+  go();
   return assertPublished(await signAndPublish(template, relays, {
-    owner: identity.pubkey, onSigned, signal: AbortSignal.timeout(SIGN_WAIT_MS),
+    owner: identity.pubkey, onSigned, signal: AbortSignal.timeout(SIGN_WAIT_MS), beforePublish: async () => go(),
   }), 'clip video');
 }
