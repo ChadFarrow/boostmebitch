@@ -9,6 +9,7 @@ import type { NostrIdentity } from '@/lib/nostr/auth';
 import { plainLine, type ClipFile } from '@/lib/nostr/clip-event';
 import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
 import { readTranscript } from '@/lib/transcript';
+import { EXTRA_MS, loadCover } from './cover';
 import { LOOKS, tooLongForVideo, type LookId, type MakeStep, type Picture, type SpokenLine } from './looks';
 import type { MadeClip } from './make';
 import type { PostProblem } from './post';
@@ -32,22 +33,6 @@ async function canvasFont(name: string): Promise<string> {
   const family = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || 'sans-serif';
   await Promise.all([600, 800].map((w) => document.fonts.load(`${w} 40px ${family}`))).catch(() => {});
   return family;
-}
-
-/**
- * The cover, from the first address that loads: the small copies that the page shows already, then
- * the podcast host's own.
- */
-async function loadCover(clip: StoredClip): Promise<Picture | null> {
-  for (const src of artCandidates(clip.snapshot.episodeArt, clip.snapshot.showArt, 640, { smallFirst: true })) {
-    const img = new Image();
-    // Without this the canvas is tainted, and no frame can be read back from it.
-    img.crossOrigin = 'anonymous';
-    img.src = src;
-    const loaded = await img.decode().then(() => img.naturalWidth > 0, () => false);
-    if (loaded) return { image: img, w: img.naturalWidth, h: img.naturalHeight };
-  }
-  return null;
 }
 
 /** For a sound clip with no cover, the tile that the site shows then: the first letter of the show on
@@ -74,9 +59,9 @@ export function clipFileWords({ title, snapshot: { episodeTitle, showTitle } }: 
   return { title: plainLine(clipTitleShows(title) ? title : episodeTitle), show: plainLine([showTitle, episodeTitle].filter(Boolean).join(' · ')) };
 }
 
-/** A video never waits longer than this for something that it can do without. */
+/** See `EXTRA_MS`. */
 const inTime = <T>(p: Promise<T>, late: T): Promise<T> =>
-  Promise.race([p.catch(() => late), new Promise<T>((r) => { setTimeout(() => r(late), 9000); })]);
+  Promise.race([p.catch(() => late), new Promise<T>((r) => { setTimeout(() => r(late), EXTRA_MS); })]);
 
 /** What is said in the clip, from the episode's own transcript. A video never fails without it, but it
  *  says so (`missing`): an empty band where words were asked for reads as a fault of the app. */
@@ -103,17 +88,21 @@ export async function makeClipFile(clip: StoredClip, url: string, look: LookId, 
   if (signal.aborted) throw stopped();
   if (last && !again && isMade(clip, look, spoken)) return last.file;
   const { size, soundOnly } = LOOKS.find((l) => l.id === look)!;
-  const [{ makeClipVideo }, displayFont, cover, { lines, missing }] = await orStop(Promise.all([
+  // The small copies first: the page shows one already.
+  const { snapshot } = clip;
+  const art = artCandidates(snapshot.episodeArt, snapshot.showArt, 640, { smallFirst: true });
+  const [{ makeClipVideo }, displayFont, { picture, why }, { lines, missing }] = await orStop(Promise.all([
     import('./make'), canvasFont('--font-display'),
-    size ? inTime(loadCover(clip), null).then((c) => c ?? (soundOnly ? letterTile(clip) : null)) : null,
+    size ? loadCover(art, signal) : { picture: null, why: '' },
     size && !soundOnly && spoken ? spokenOf(clip) : { lines: [] } as Spoken,
   ]), signal);
+  const cover = picture ?? (soundOnly ? await letterTile(clip) : null);
   const made = await makeClipVideo({
     url, startSec: clip.startSec, endSec: clip.endSec, look, cover, spoken: lines, signal, about,
     words: { ...clipFileWords(clip), site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont },
     onProgress: (p) => { if (!signal.aborted) onProgress(p); },
   });
-  const file: MadeClip = missing ? { ...made, noWords: missing } : made;
+  const file: MadeClip = { ...made, ...(missing && { noWords: missing }), ...(size && !picture && { noCover: why }) };
   // One whose transcript did not come is not "with the words": the next press for them tries again.
   last = { key: fileKey(clip, look), file, spoken: spoken && missing !== 'late' };
   return file;
