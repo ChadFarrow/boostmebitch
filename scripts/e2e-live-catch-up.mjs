@@ -20,9 +20,9 @@
 //
 // Part 2 needs the app: `npm run dev` (or `npm run build && npm start`) in
 // another terminal, `APP_URL` if it is not on :3000. It needs `ffmpeg` for the
-// test tone. Nothing in it depends on a real show being on air: `/api/feed`
-// and `/api/live-status` are rewritten in the browser so one item of Homegrown
-// Hits is live and its enclosure is the local stream.
+// test tone. Nothing in it depends on a real show: `/api/feed` and
+// `/api/live-status` are rewritten in the browser so one item of an invented show
+// (scripts/fixed-feeds.mjs) is live and its enclosure is the local stream.
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -30,6 +30,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { liveLag, behindToShow, LIVE_BEHIND_MIN_SEC } from '../lib/live-lag.ts';
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { TALK_A } from './fixed-feeds.mjs';
 
 const t = checker();
 
@@ -73,8 +74,6 @@ const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`,
   `Nothing is serving ${APP}. Start it with \`npm run dev\` (or \`npm run build && npm start\`) in another terminal.`);
 
-/** Homegrown Hits — the show of the report. Any feed would do: one item is rewritten. */
-const HGH = 'ac746d09-7c3b-5bcd-b28a-f12d6456ca8f';
 const GUID = 'e2e-live';
 
 // A LOCAL LIVE STREAM, shaped like the real one: a 54 KB burst on connect,
@@ -120,7 +119,12 @@ const release = () => {
   held = false;
   for (const c of clients) for (const b of c.backlog.splice(0)) c.res.write(b);
 };
-/** A network gap of `secs`, then `settle` seconds of play so the next tick has measured it. */
+/**
+ * A network gap of `secs`, then `settle` seconds of play so the next tick has measured it. The LISTENER's
+ * network is gone, so nothing answers `/api/audio-probe` either (the handler below): with an answer the
+ * wait for the signal (#1017) loads the stream again 10 s into the gap, and there is no delay to show.
+ * That case is step 7.
+ */
 const gap = async (secs, settle = 4) => { hold(); await wait(secs * 1000); release(); await wait(settle * 1000); };
 
 const { page } = await launchChrome({ name: `livecatchup-${process.env.CLAUDE_CODE_SESSION_ID ?? 'run'}`, autoplay: true, args: ['--window-size=1280,900'] });
@@ -148,7 +152,11 @@ await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, dev
 await send('Fetch.enable', { patterns: [
   { urlPattern: '*/api/feed?*', requestStage: 'Response' },
   { urlPattern: '*/api/live-status?*', requestStage: 'Request' },
+  { urlPattern: '*/api/audio-probe?*', requestStage: 'Request' },
 ] });
+/** The app asked about the stream while it was held: what it was told. */
+const probes = [];
+let serverAnswers = false;
 on(async (m) => {
   if (m.method !== 'Fetch.requestPaused') return;
   const { requestId, request, responseStatusCode, responseHeaders } = m.params;
@@ -157,6 +165,13 @@ on(async (m) => {
   try {
     if (request.url.includes('/api/live-status')) {
       await fulfill(JSON.stringify({ ok: true, items: [{ guid: GUID, status: 'live' }] }));
+      return;
+    }
+    if (request.url.includes('/api/audio-probe')) {
+      const none = held && !serverAnswers;
+      probes.push(none ? 'none' : 200);
+      if (none) await send('Fetch.failRequest', { requestId, errorReason: 'InternetDisconnected' });
+      else await fulfill(JSON.stringify({ status: 200 }));
       return;
     }
     const r = await send('Fetch.getResponseBody', { requestId });
@@ -182,10 +197,12 @@ const A = `document.querySelector('${MINI_BAR} audio')`;
 const EDGE = (where) => `document.querySelector('[data-live-edge="${where}"]')`;
 const edgeText = (where) => js(`${EDGE(where)}?.textContent ?? null`);
 const goLive = (where) => `${EDGE(where)}?.querySelector('[data-go-live]')`;
+/** What the player did, in its own words (lib/playback-log.ts): the detail of a red check. */
+const did = async () => `${await edgeText('mini')} | ${(await js(`JSON.parse(localStorage.getItem('bmb:plog:device') || '[]').slice(-12).map((l) => l.replace(/ item=\\w+/, '')).join(' | ')`))}`;
 const behindIn = async (where) => Number((await edgeText(where))?.match(/(\d+) s behind/)?.[1] ?? NaN);
 const playing = () => until(`(() => { const a = ${A}; return !!a && a.src === ${JSON.stringify(STREAM)} && !a.paused && a.readyState >= 3; })()`, 20000);
 
-await send('Page.navigate', { url: `${APP}/?podcast=${HGH}&episode=${GUID}&t=0` });
+await send('Page.navigate', { url: `${APP}/?podcast=${TALK_A.guid}&episode=${GUID}&t=0` });
 if (!await playing()) {
   t.fail('the live item plays from the local stream', JSON.stringify(await js(`(() => { const a = ${A}; return a && { src: a.src, paused: a.paused, rs: a.readyState }; })()`)));
   await finish();
@@ -195,7 +212,7 @@ t.pass('the live item plays from the local stream');
 /** The mini-bar's height: GO LIVE appearing must not grow it (the docblock claims so). */
 const barHeight = () => js(`Math.round(document.querySelector('${MINI_BAR}').getBoundingClientRect().height * 10) / 10`);
 /** A connection the browser opened reaches this process a moment after the click. */
-const connectionsReach = async (n) => { for (let i = 0; i < 40 && connections < n; i++) await wait(150); return connections === n; };
+const connectionsReach = async (n, ms = 6000) => { for (let i = 0; i < ms / 150 && connections < n; i++) await wait(150); return connections === n; };
 
 // 1. On time: the row says so, and offers nothing.
 await wait(8000);
@@ -206,7 +223,7 @@ const deskBar = await barHeight();
 // 2. A 12 s gap: the row names the delay and offers GO LIVE.
 await gap(12);
 const n1 = await behindIn('mini');
-t.ok('after a 12 s gap: "N s behind" with N in 9..14', n1 >= 9 && n1 <= 14, await edgeText('mini'));
+t.ok('after a 12 s gap: "N s behind" with N in 9..14', n1 >= 9 && n1 <= 14, await did());
 t.ok('after a 12 s gap: GO LIVE is offered', await js(`!!${goLive('mini')}`));
 await shot('desktop-mini-behind.png');
 /** GO LIVE's box and the play/pause button's, in the mini-bar. */
@@ -279,5 +296,21 @@ t.ok('390 px: GO LIVE is at least 24 × 24 and on screen', phone.go && phone.go.
 t.ok('390 px: GO LIVE ends before the play/pause button', uncovered(phone), JSON.stringify(phone));
 t.ok('390 px: play/pause stays on screen', phone.toggle && phone.toggle.r <= 390, JSON.stringify(phone.toggle));
 t.ok('390 px: the delay is still said, once', (phone.text.match(/\d+ s behind/g) ?? []).length === 1, phone.text);
+
+// 7. The stream's host stalls and the network is there: our server answers, so the wait for the signal
+//    (docs/ui.md, "A lost signal waits, then goes on") connects again by itself, at the live edge.
+//    There is no delay to show, and the held bytes are never played.
+await js(`${goLive('mini')}?.click()`);
+await playing();
+await wait(4000);
+serverAnswers = true;
+probes.length = 0;
+const before4 = connections;
+hold();
+const again = await connectionsReach(before4 + 1, 20_000);
+release();
+t.ok('a host that stalls: the player connects again by itself', again, `connections ${before4} → ${connections}, probes ${JSON.stringify(probes)}; ${await did()}`);
+t.ok('...after it asked our server', probes.includes(200), JSON.stringify(probes));
+t.ok('...and it plays, on time, with no GO LIVE', await playing() && !await js(`!!${goLive('mini')}`) && /streaming now/.test(await edgeText('mini') ?? ''), await did());
 
 await finish();

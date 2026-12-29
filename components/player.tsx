@@ -1,7 +1,7 @@
 'use client';
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import {
   createHtmlPortalNode,
   InPortal,
@@ -9,7 +9,7 @@ import {
   type HtmlPortalNode,
 } from 'react-reverse-portal';
 import type Hls from 'hls.js';
-import { dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
+import { clipBringsPicture, clipHolds, clipSoundInstead, dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
@@ -503,9 +503,15 @@ export function Player() {
   // it, so it does what its sound would: a dead one gives way, and its end moves the list on.
   // Keyed on the video too: that of an episode Podcast Index built comes later.
   const cameWithPicture = useRef({ key: '', yes: false });
+  const inVideoClip = useApp(clipBringsPicture);
+  const askedInClip = useApp((s) => clipBringsPicture(s) && !!s.clip?.asked);
   const pictureKey = `${itemKey} ${!!(current && episodeVideo(current.episode))}`;
   if (cameWithPicture.current.key !== pictureKey) cameWithPicture.current = { key: pictureKey, yes: videoMode };
   else if (!videoMode) cameWithPicture.current.yes = false;
+  // The picture of a video clip comes the same way, also when the item was there as sound: the
+  // clip asked for it, and nobody watches over it when the episode plays on after the clip.
+  else if (inVideoClip) cameWithPicture.current.yes = true;
+  const clipFiles = useApp((s) => s.clipFiles);
   const [route, setRoute] = useState({ key: null as string | null, video: false, playing: false });
   if (route.key !== itemKey || route.video !== wantVideo || route.playing !== isPlaying) {
     const playsOn = hiddenPlays.current === itemKey && video.current?.paused === false;
@@ -592,7 +598,8 @@ export function Player() {
     : videoIsMute && (videoMode || !beside) ? 'mute'
     : videoMode ? null
     : videoIsMute && refused ? 'refused'
-    : noPicture?.key === itemKey ? (downloadManager.localKeyFor(current.episode) ? 'failed' : 'failedNoCopy') : soundInstead(current.episode, current.podcast);
+    : noPicture?.key === itemKey ? (downloadManager.localKeyFor(current.episode) ? 'failed' : 'failedNoCopy')
+    : soundInstead(current.episode, current.podcast) ?? (inVideoClip && !askedInClip && pickOf(current.episode, current.podcast) !== 'video' ? clipSoundInstead(current.episode) : null);
   const soundNote = soundWhy === 'silent' || soundWhy === 'mute' || soundWhy === 'refused'
     ? muteNote(soundWhy, noSoundFiles.get(itemVideo!.source), !!beside)
     : soundWhy && SOUND_NOTES[soundWhy];
@@ -627,8 +634,9 @@ export function Player() {
   const onShorterVideo = !current || mainFileIsVideo(current.episode) ? onShorter : () => { toSound('shorter'); return false; };
   /**
    * What the <video> shows, for a FILE (an HLS stream keeps the box it always had):
-   * - `wait`: no frame yet. The surfaces draw the cover over it, never a black box.
-   * - `on`: it played with a picture.
+   * - `wait`: no frame yet. The surfaces draw the cover and hide the <video> (`opacity-0`),
+   *   so the cover and a frame never stand together, and nothing is a black box.
+   * - `on`: it has a frame of the place it was sent to. It stays so through every later seek.
    * - `none`: a second of sound and still no picture: the file holds only sound. The
    *   cover comes back and, for a main file, the switch goes (`soundOnlyFiles`); the sound
    *   plays on where it is, because moving it to the <audio> would only add a gap.
@@ -651,12 +659,26 @@ export function Player() {
   const showsStill = stillForSound || (hasStill && isVideo && picture === 'wait' && pausedReturn === itemKey);
   const coverOverVideo = !showsStill && (!!warmUrl || (isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on'));
   const showsVideo = showsStill || !!warmUrl || (isVideo && !(coverOverVideo && picture === 'none'));
+  // Who has the one <video>: the clip maker, the full player's stage, a clip's page, the bar.
+  const pictureBoxes = useApp((s) => s.pictureBoxes);
+  const pictureBox = showsVideo ? pictureBoxes.sheet ?? (playerExpanded ? null : pictureBoxes.page) : null;
   const notePicture = (el: HTMLVideoElement) => {
     if (!isVideoRef.current || isHlsRef.current || !videoUrl || pendingLocalSrc.current) return;
     const { played } = el;
-    if (!played.length || el.readyState < HAVE_CURRENT_DATA) return;
-    if (el.videoWidth > 0) { setNoPicture(null); setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' })); return; }
-    if (played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
+    if (el.readyState < HAVE_CURRENT_DATA) return;
+    // NOT `played` for a picture: WebKit leaves it empty until the clock moves, and after a
+    // scrub on a slow host the frame of the new place stood under the cover for seconds.
+    if (el.videoWidth > 0) {
+      // While it seeks, its frame can be of the place before.
+      if (el.seeking) return;
+      // The frame of 0:00 is often black, and one that nobody started stands there also when
+      // its item waits at another place (`armStartSeek`): not before it can play.
+      if (!played.length && !el.currentTime && (el.paused || el.readyState < HAVE_FUTURE_DATA)) return;
+      setNoPicture(null);
+      setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' }));
+      return;
+    }
+    if (!played.length || played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
     setPicture({ of: pictureOf, is: 'none' });
     // Not for an EXTRA video: the switch is the listener's only way back to the episode's
     // own file.
@@ -738,6 +760,17 @@ export function Player() {
    *  cannot take one moves its target rather than being lost (`moveHead`). */
   const startSeekA = useRef<StartSeek | null>(null);
   const startSeekV = useRef<StartSeek | null>(null);
+  /**
+   * A PAUSED ELEMENT WHOSE PLACE WAITS FOR ▶ (`armStartSeek`) IS NOT AT THAT PLACE YET, so its clock
+   * may not say where the item is: not to the bar (`onMediaTime`), and not to the saved place
+   * (`useResumePosition`). Its new source says 0 once, and the bar said 0:00. And after RESUME, a
+   * pause while the saved place loaded and a move of the bar, that old place arrived and took the
+   * bar back, and a page that closed then saved it (e2e:signalwait 14).
+   */
+  const placeWaits = useCallback(() => {
+    const el = isVideoRef.current ? video.current : audio.current;
+    return !!el?.paused && ((isVideoRef.current ? startSeekV : startSeekA).current?.target() ?? null) !== null;
+  }, []);
   /**
    * Every control seek goes through here — the seek bar and chapter ⏮/⏭ (`seekMedia`),
    * ±15/30 (`skipBy`), the lock screen's `seekto` and `requestSeek` — never a bare
@@ -1683,7 +1716,8 @@ export function Player() {
   // `enclosureUrl` is a dep as well as `id`: an episode object can be enriched
   // in place (`syncSelectedPodcast`, the /api/feed backfill) and a NEW url on
   // the same id must re-attach the source; an identical url never re-runs.
-  }, [current?.episode.id, current?.episode.enclosureUrl, wantVideo, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  // `clipFiles`: a video clip named the episode's OTHER video while one played (`playClip`).
+  }, [current?.episode.id, current?.episode.enclosureUrl, wantVideo, clipFiles, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * ANOTHER SOUND FILE FOR THE ITEM THAT PLAYS AS SOUND: load it at the same place. Its
@@ -1817,8 +1851,12 @@ export function Player() {
   // A picture that the connection cannot carry goes to the item's audio file, unless the
   // listener asked for the picture (./player/use-slow-video, lib/slow-video.ts).
   // Also while it loads behind the sound: then only the loading stops.
-  const mayGoToSound = !!current && (isVideo || !!warmUrl) && mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl
-    && pickOf(current.episode, current.podcast) !== 'video' && !downloadManager.localKeyFor(current.episode);
+  // The picture of a video clip does so for an extra video too. Not when the picture
+  // is on the device; in a clip, a download that is the SOUND is what to go to. A press on
+  // Video in the clip counts like a pick, for as long as the clip holds.
+  const mayGoToSound = !!current && (isVideo || !!warmUrl)
+    && ((mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl) || (inVideoClip && !!beside))
+    && !askedInClip && pickOf(current.episode, current.podcast) !== 'video' && !(mainFileIsVideo(current.episode) && downloadManager.localKeyFor(current.episode) && !(inVideoClip && downloadManager.holdsSound(current.episode)));
   useSlowVideo({
     media: () => video.current,
     // The wait behind the sound was not heard, so it does not count against the picture later.
@@ -2444,10 +2482,10 @@ export function Player() {
 
   // Saves where each episode was left, so the next play() of it resumes there.
   // See ./player/use-resume-position and lib/resume-position.ts.
-  useClipStop({ audio, video, isVideoRef });
+  useClipStop({ audio, video, isVideoRef, pendingLocalSrc });
   // Another app takes the audio, a call, headphones out: the store says paused too.
   useOutsidePause({ audio, video, isVideoRef, isHeld: (el) => liveHold.current?.el === el });
-  useResumePosition({ audio, video, isVideoRef, sourced, onPlace: noteHeard });
+  useResumePosition({ audio, video, isVideoRef, sourced, placeWaits, onPlace: noteHeard });
 
   // Plays each podcast at the speed last chosen for it. Subscribes before the
   // reveal effect below sets `current`. See ./player/use-show-speed.
@@ -2684,6 +2722,19 @@ export function Player() {
       setPlaying(false);
       return;
     }
+    // The file ended INSIDE a clip: its end is past the end of the file, as one from a note on
+    // Nostr can be. That is the clip's end, so nothing is stepped to and nothing is deleted.
+    const clip = useApp.getState().clip;
+    if (clip && current && clipHolds(clip, current.episode)) {
+      if (early) return;
+      logPlayback('advance', { via: 'clip' });
+      settlePlayedOut();
+      // A start past the end lands ON the end when the file is loaded already (`useClipStop` has the other way).
+      const el = isVideoRef.current ? video.current : audio.current;
+      useApp.getState().setClip({ ...clip, ended: true, past: !!el && clip.startSec >= el.duration });
+      setPlaying(false);
+      return;
+    }
     if (current && !playsAsTracks(current.podcast) && storage.deleteAfterPlay.get()) {
       const key = downloadManager.deletableAfterPlay(current.episode);
       if (key) void downloadManager.remove(key);
@@ -2735,7 +2786,7 @@ export function Player() {
     if (!advanceBeforeEnd({ ...state, hasNext: true })) return false;
     const s = useApp.getState();
     const now = s.current;
-    if (!now || s.previewKey === epKey(now.episode)) return false;
+    if (!now || s.previewKey === epKey(now.episode) || clipHolds(s.clip, now.episode)) return false;
     const next = s.peekNextOnEnd();
     // The source effect re-runs on a new id or enclosure. A "next" that is the
     // same file (a one-track list on repeat) would leave this one playing to an
@@ -2976,9 +3027,7 @@ export function Player() {
     // `advancedEarly`. Its position must not land on the next item.
     if (advancedEarly.current) return;
     const t = el.currentTime;
-    // A paused item was replaced by another one: the element says 0 once for its new source,
-    // which waits at its start place for ▶ (`armStartSeek`). The bar said 0:00 then.
-    if (t === 0 && el.paused && (isVideoRef.current ? startSeekV : startSeekA).current?.target()) return;
+    if (placeWaits()) return;
     // An element that loads again after a lost signal is not at its place yet.
     if (signal.onTime(el)) return;
     // PUT IT BACK. A large jump BACKWARDS that no control asked for is
@@ -3077,7 +3126,8 @@ export function Player() {
               lastGoodPos.current = el.currentTime;
               restoreTries.current = 0;
             }}
-            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; syncMusicHold(e.currentTarget.currentTime); }}
+            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; notePicture(e.currentTarget); syncMusicHold(e.currentTarget.currentTime); }}
+            onLoadedData={(e) => notePicture(e.currentTarget)}
             // A video alternateEnclosure has a finite duration (unlike a live HLS
             // stream, whose duration is Infinity) — feed the seek bar. Guard on
             // isFinite so a live stream doesn't set a bogus duration.
@@ -3086,7 +3136,8 @@ export function Player() {
               const d = e.currentTarget.duration;
               // Paused, so the seek still waits for ▶, but this extra video ends before the
               // place: the bar would show the video's end as the place.
-              if ((startSeekV.current?.target() ?? 0) > d - END_SEC && !mainFileIsVideo(episode)) { toSound('shorter'); return; }
+              // A clip's times are of this very file, so its last second is a place in it.
+              if ((startSeekV.current?.target() ?? 0) > d - (inVideoClip ? 0 : END_SEC) && !mainFileIsVideo(episode)) { toSound('shorter'); return; }
               if (isFinite(d)) setDuration(d);
               setAudioErr(null);
             }}
@@ -3098,6 +3149,8 @@ export function Player() {
             // just stops (docs/ui.md, "The listen queue"). Live HLS never fires this.
             onEnded={() => {
               if (!isVideoRef.current) return;
+              // The end of the file in a clip is the clip's end (`moveOnFromEnd`).
+              if (inVideoClip) { moveOnFromEnd(false); return; }
               // …but one that plays on, hidden, is there as the sound of its list.
               const came = cameWithPicture.current.yes;
               // With no length in the feed nothing says that this was all of it. The sound's own
@@ -3125,6 +3178,15 @@ export function Player() {
           {/* Its last picture, from the hide until it plays again (`useLastPicture`). */}
           <canvas ref={stillCanvas} aria-hidden className={`absolute inset-0 w-full h-full object-contain ${showsStill ? '' : 'hidden'}`} />
         </InPortal>
+      )}
+
+      {/* A video clip's page, or the clip maker, has the picture (`<ClipPicture>`). Out of
+          sight until a frame is there: the box has the art under it. */}
+      {videoNode && pictureBox && createPortal(
+        <div className={`absolute inset-0 bg-black ${coverOverVideo ? 'opacity-0' : ''}`} data-picture-cover={coverOverVideo ? '' : undefined}>
+          <OutPortal node={videoNode} />
+        </div>,
+        pictureBox,
       )}
 
       {/* The bar is NOT a `role="button"`, and it used to be. ARIA makes a
@@ -3234,18 +3296,18 @@ export function Player() {
             divide and every px of it is contested — art, title, seek bar and
             controls. gap-4 twice plus px-4 spent 64px of that on nothing. */}
         <div className="max-w-7xl mx-auto px-safe [--px-floor:0.75rem] sm:[--px-floor:1rem] py-3 flex items-center gap-3 sm:gap-4">
-          {(isVideo || showsVideo) && (
+          {(isVideo || showsVideo) && !pictureBox && (
             // The node stays in the page while it plays, also under the cover and also
             // with no picture (`none`): a browser pauses an element that is taken out.
             <div className={showsVideo
               ? `relative w-12 h-12 flex-shrink-0 overflow-hidden border border-bone/20 ${coverOverVideo || !isHlsUrl(videoUrl) ? 'bg-bone/5' : 'bg-black'}`
               : 'absolute w-px h-px overflow-hidden opacity-0 pointer-events-none'}
             >
-              {videoNode && !(playerExpanded && showsVideo) && <OutPortal node={videoNode} />}
+              {videoNode && !(playerExpanded && showsVideo) && <div className={`w-full h-full ${coverOverVideo ? 'opacity-0' : ''}`}><OutPortal node={videoNode} /></div>}
               {showsVideo && coverOverVideo && <div className="absolute inset-0">{miniCover('w-full h-full')}</div>}
             </div>
           )}
-          {!showsVideo && miniCover('w-12 h-12 border border-bone/20 flex-shrink-0')}
+          {(!showsVideo || pictureBox) && miniCover('w-12 h-12 border border-bone/20 flex-shrink-0')}
           <div className="min-w-0 flex-1">
             {/* `-my-1 py-1` grows the target past 24px (WCAG 2.5.8) without
                 moving the row: the margin gives back what the padding takes. */}
@@ -3409,7 +3471,7 @@ export function Player() {
         duration={duration}
         onSeek={seekMedia}
         onSkip={skipBy}
-        videoNode={videoNode}
+        videoNode={pictureBox ? null : videoNode}
         videoRef={video}
         isVideo={showsVideo}
         coverOverVideo={coverOverVideo}

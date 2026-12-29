@@ -5,13 +5,19 @@ import { useApp } from '@/lib/store';
 import { useConfirm } from '@/components/confirm-dialog';
 import { useGuestKey } from '@/lib/community/use-guest-key';
 import { guestSigner } from '@/lib/community/guest-key';
+import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
 import { clipErrorLine, deleteOwnClip, fetchMyClips, markClipsChanged, setClipNameHidden } from '@/lib/community/clip-client';
 import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import type { SignOptions } from '@/lib/community/client';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
+import { MAKE_MAX_SEC, clipFileMb } from '@/lib/clip-video/looks';
 import { announceClipsChanged } from './episode-clips';
 import { ClipNostrLine, ClipNostrResultLines } from './clip-nostr-line';
-import { useClipNostr } from './use-clip-nostr';
+import { SaveVideo, SaveVideoButton, type VideoHeld } from './save-video';
+import { useClipNostr, type ClipNostr, type ClipStanding } from './use-clip-nostr';
+
+/** A clip that is deleted here: what is out is out, so the row offers its removal only. */
+const LEFT: ClipStanding = { clip: 'saved', note: 'there' };
 
 /**
  * "My clips". Signed in, the account's clips; signed out, the clips of this browser's
@@ -28,6 +34,10 @@ export function MyClipsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, confirmElement] = useConfirm();
   const nostr = useClipNostr(clips);
+  /** The row whose video panel is open. One at a time: a phone makes one video at a time, and a made one
+   *  stays in the row until another row's panel is opened. */
+  const [panel, setPanel] = useState<{ id: string; shown: boolean } | null>(null);
+  const [held, setHeld] = useState<VideoHeld>(null);
 
   const who: 'account' | 'guest' | 'none' | 'wait' = identity ? 'account' : guest === undefined ? 'wait' : guest ? 'guest' : 'none';
   const opts: SignOptions | undefined = who === 'guest' ? { signer: guestSigner } : undefined;
@@ -61,8 +71,8 @@ export function MyClipsPage() {
   const remove = async (c: StoredClip) => {
     if (!(await confirm({
       title: 'Delete this clip?',
-      body: nostr.read?.own.get(c.id)?.event && onNostr
-        ? 'Its link stops working for everyone, and it is removed from Nostr. Copies that others made there can stay. This cannot be undone.'
+      body: nostr.isOut(c.id) && onNostr
+        ? `Its link stops working for everyone, and it is removed from Nostr${nostr.read?.notes.get(c.id)?.length ? ', with its post under the episode' : ''}. Copies, and a video on an upload server, can stay. This cannot be undone.`
         : 'Its link stops working for everyone. This cannot be undone.',
       confirmLabel: 'Delete clip',
       danger: true,
@@ -104,6 +114,16 @@ export function MyClipsPage() {
   // A hidden clip is still in the list, so its own row says that a copy is out.
   const left = nostr.left.filter((x) => !clips?.some((c) => c.id === x.id));
 
+  const videoButton = (c: StoredClip, mayPost: boolean) => {
+    const open = panel?.id === c.id && panel.shown;
+    return (
+      <SaveVideoButton open={open} panelId={`my-clip-video-${c.id}`} mayPost={mayPost} of={clipDisplayTitle(c)}
+        // Another row's video is being made, or its post is on its way: opening this one would end it.
+        disabled={panel?.id !== c.id && (held === 'making' || nostr.busy?.op === 'post')}
+        onClick={() => setPanel({ id: c.id, shown: !open })} />
+    );
+  };
+
   return (
     <section data-my-clips>
       <h2 className="font-display text-2xl mb-1">My clips</h2>
@@ -114,9 +134,9 @@ export function MyClipsPage() {
       </p>
       {onNostr && clips && clips.length > 0 && (
         <p className="text-xs text-muted -mt-2 mb-4" data-clip-nostr-note>
-          SEND TO NOSTR puts a clip on your relays with your Nostr name. You can remove it later, but copies that others made can stay.
+          Under POST OR SAVE VIDEO, your device makes a video of the clip. Nothing goes out before you press POST. A post is public, with your Nostr name, and your followers see it. Its video goes to a public server: up to {clipFileMb(MAKE_MAX_SEC, true)} MB for {MAKE_MAX_SEC / 60} minutes. Remove, “Hide name” and DELETE take the post off again, but the video and copies that others made can stay.
           {nostr.read && !nostr.read.complete && !nostr.checking && (
-            <> Not every relay answered. <button type="button" className="btn-inline" onClick={() => void check()} data-clip-nostr-check>Check again</button></>
+            <> Not every relay answered. <button type="button" className="btn-inline" onClick={nostr.checkAgain} data-clip-nostr-check>Check again</button></>
           )}
         </p>
       )}
@@ -164,7 +184,7 @@ export function MyClipsPage() {
               )}
               <button
                 type="button"
-                className="btn-ghost min-h-11 shrink-0"
+                className="btn-ghost min-h-11 shrink-0 disabled:opacity-40"
                 disabled={busy === c.id || nostr.busy?.id === c.id}
                 aria-label={`Delete ${clipDisplayTitle(c)}`}
                 onClick={() => void remove(c)}
@@ -172,8 +192,16 @@ export function MyClipsPage() {
               >
                 {busy === c.id ? '…' : 'DELETE'}
               </button>
-              {onNostr && (
-                <ClipNostrLine id={c.id} title={clipDisplayTitle(c)} state={nostr.stateOf(c)} hidden={!!c.hideName} nostr={nostr} disabled={busy === c.id} />
+              {/* A guest's clip and one with a hidden name are never posted, and their video can be saved. */}
+              {onNostr ? (
+                <ClipNostrLine id={c.id} title={clipDisplayTitle(c)} state={nostr.stateOf(c)} hidden={!!c.hideName} nostr={nostr} disabled={busy === c.id} panelOpen={panel?.id === c.id && panel.shown}>
+                  {videoButton(c, !c.hideName && nostr.stateOf(c).note !== 'there')}
+                </ClipNostrLine>
+              ) : <div className="basis-full">{videoButton(c, false)}</div>}
+              {panel?.id === c.id && (
+                <div className="basis-full mt-2" hidden={!panel.shown}>
+                  <RowVideo clip={c} shown={panel.shown} nostr={nostr} mayPost={onNostr && !c.hideName && nostr.stateOf(c).note !== 'there'} onHeld={setHeld} />
+                </div>
               )}
             </li>
           ))}
@@ -186,7 +214,7 @@ export function MyClipsPage() {
             {left.map((x) => (
               <li key={x.id} className="py-2" data-clip-nostr-left-id={x.id}>
                 <p className="text-sm text-bone break-words">{x.title}</p>
-                <ClipNostrLine id={x.id} title={x.title} state="saved" hidden nostr={nostr} />
+                <ClipNostrLine id={x.id} title={x.title} state={LEFT} hidden nostr={nostr} />
               </li>
             ))}
           </ul>
@@ -200,4 +228,18 @@ export function MyClipsPage() {
       {confirmElement}
     </section>
   );
+}
+
+/** The panel of the clip page in a row. A clip follows its episode when the feed names a new file, as ▶ does. */
+function RowVideo({ clip, shown, nostr, mayPost, onHeld }: { clip: StoredClip; shown: boolean; nostr: ClipNostr; mayPost: boolean; onHeld: (held: VideoHeld) => void }) {
+  const { video } = clip.snapshot;
+  const [url, setUrl] = useState<string | null>(video?.file === 'alternate' ? video.url : null);
+  useEffect(() => {
+    if (url) return;
+    let gone = false;
+    void resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid).catch(() => null).then((e) => { if (!gone) setUrl(e?.enclosureUrl || clip.enclosureUrl); });
+    return () => { gone = true; };
+  }, [url, clip]);
+  if (!url) return <p className="text-sm text-muted" role="status">Loading the episode…</p>;
+  return <SaveVideo clip={clip} url={url} shown={shown} panelId={`my-clip-video-${clip.id}`} nostr={nostr} mayPost={mayPost} onHeld={onHeld} />;
 }
