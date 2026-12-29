@@ -7,7 +7,7 @@ import { CLIP_ID_RE, type StoredClip } from '@/lib/community/clip-rules';
 import type { Attach, ClipEventsRead, ClipPart, ClipPartResult, ClipSendResult } from '@/lib/nostr/clips';
 import { clipNoteText, noteFiles, type ClipNoteState, type ClipNostrState } from '@/lib/nostr/clip-event';
 import type { FileStep, LinkOnly, NoFileNowError } from '@/lib/clip-video/clip-file';
-import { MAKE_MAX_SEC, type LookId } from '@/lib/clip-video/looks';
+import { MAKE_MAX_SEC, tooLongForVideo, type LookId } from '@/lib/clip-video/looks';
 import type { MadeClip } from '@/lib/clip-video/make';
 import { useApp } from '@/lib/store';
 
@@ -146,8 +146,12 @@ function refusedLines(clip: ClipPartResult | undefined, note: ClipPartResult | u
 }
 
 /** What a send did, in plain words, with the video or why there is none. */
-function sentLine(r: ClipSendResult): ClipNostrResult {
+function sentLine(r: ClipSendResult, { video, shared }: { video: boolean; shared: boolean }): ClipNostrResult {
   const out = partsLine(r);
+  // A post cannot be changed, so a clip that went out as a link gets its video in a new post only.
+  if (video && r.note?.did === 'kept' && r.note.noFile && r.clip?.did !== 'sent' && !tooLongForVideo(r.stored.endSec - r.stored.startSec)) {
+    return { ...out, line: `It was on Nostr already, as a link with no video.${shared ? '' : ' To post the video, press Remove at this clip on My clips, then post it again.'}` };
+  }
   // Public from the upload on, so a person must know that it is there.
   if (r.note?.did !== 'sent') return r.file ? { ...out, line: `${out.line} The video is on the upload server already.` } : out;
   const about = r.file ? ' The video is in it.' : r.linkOnly ? ` It is a link with no video: ${LINK_ONLY[r.linkOnly as LinkOnly]}` : '';
@@ -305,7 +309,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
           return got;
         };
         const r = await m.sendClip(id, identity!, parts, { fresh, wait, words, shared, still: () => same() && !signal.aborted, attach: link ? undefined : attach });
-        return sent(id, r);
+        return sent(id, r, { video: mine.video, shared });
       } finally {
         if (press.current === mine) press.current = null;
       }
@@ -320,7 +324,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
   };
 
   /** What a send left on Nostr, and its words. */
-  const sent = (id: string, r: ClipSendResult): ClipNostrResult => {
+  const sent = (id: string, r: ClipSendResult, asked: { video: boolean; shared: boolean }): ClipNostrResult => {
     if (same()) {
       patch(id, {
         ...(r.clip?.did === 'sent' ? { clip: { event: r.clip.event, at: r.clip.event.created_at } } : {}),
@@ -332,7 +336,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       if ([r.clip, r.note].some((p) => p?.did === 'kept' || p?.did === 'unsure')) void check();
       if (r.clip?.did === 'sent' && (stop === 'gone' || stop === 'hidden')) void remove(id, true);
     }
-    return sentLine(r);
+    return sentLine(r, asked);
   };
 
   const remove = (id: string, afterDelete = false) => {

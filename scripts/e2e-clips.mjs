@@ -15,7 +15,7 @@
 //      follows. Every control of the sheet is at least 44 x 44 (NOW and ▶
 //      are 38 to 42 wide on a phone, so that 1:02:03 fits); no sideways scroll.
 //  2b. START and END can be typed (Chad, 2026-12-29: "I can't edit the time for the clip"):
-//      5:45, 1:02:03 or seconds, the point of a phone's number keys as the colon. A time that
+//      5:45, 1:02:03 or digits alone (200 is 2:00), the point of a phone's number keys as the colon. A time that
 //      cannot be read, or is past the end, leaves the old one and says why, also when SAVE is
 //      the next press. Escape takes back what was typed. The boxes do not make the sheet higher,
 //      and what is typed and its words stand above a phone's keyboard, also in the transcript view.
@@ -242,7 +242,7 @@ t.ok('a box is no higher than before the times could be typed (56 px)', calm.box
 await typeTime('start', '5.45');
 t.equal('the point of a number keyboard types the colon', await timeIn('start'), '5:45');
 t.equal('typing makes the window no higher', await sheetHeights(), calm);
-t.ok('...the words say how to type', /5:45 or 1:02:03/.test(await text('[data-clip-time-words]')), await text('[data-clip-time-words]'));
+t.ok('...the words say how to type', /545 or 5:45/.test(await text('[data-clip-time-words]')), await text('[data-clip-time-words]'));
 await shot('clip-sheet-typing');
 await key('Enter');
 t.equal('Enter takes the time and leaves the field', [await timeIn('start'), await inField()], ['5:45', '']);
@@ -255,10 +255,13 @@ await js(`(() => { const i = ${q('[data-clip-value=start]')}; i.setSelectionRang
 t.equal('...and a second tap keeps the caret where the finger is', await js(`(() => { const i = ${q('[data-clip-value=start]')}; return [i.selectionStart, i.selectionEnd]; })()`), [1, 1]);
 await key('Escape');
 await key('Enter');
-await typeTime('end', '375');
+await typeTime('end', '200');
+await key('Enter');
+t.equal('digits alone: the last two are the seconds', await timeIn('end'), '2:00');
+await typeTime('end', '615');
 await tap(q('[data-clip-title]'));
 await wait(150);
-t.equal('seconds alone are a time too, and leaving the field takes it', [await timeIn('end'), await text('[data-clip-length]')], ['6:15', 'Length 0:30']);
+t.equal('...and leaving the field takes them too', [await timeIn('end'), await text('[data-clip-length]')], ['6:15', 'Length 0:30']);
 await typeTime('start', '1:2:3');
 t.equal('the length follows while a time is typed', await text('[data-clip-length]'), 'Length 0:00');
 t.ok('...with no complaint about half a time', await js(`!document.querySelector('[data-clip-problems]')`));
@@ -269,7 +272,7 @@ await key('Enter');
 t.equal('hours, minutes and seconds', await timeIn('start'), '1:02:03');
 await typeTime('start', '5:45');
 await key('Enter');
-for (const [v, why] of [['5:75', /^“5:75” is not a time\. START stays 5:45\.$/], ['abc', /^“abc” is not a time\. START stays 5:45\.$/], ['9:59:59', /^Past the end \(\d:\d\d:\d\d\)\. START stays 5:45\.$/]]) {
+for (const [v, why] of [['5:75', /^“5:75” is not a time\. START stays 5:45\.$/], ['275', /^“275” is not a time\. START stays 5:45\.$/], ['abc', /^“abc” is not a time\. START stays 5:45\.$/], ['9:59:59', /^Past the end \(\d:\d\d:\d\d\)\. START stays 5:45\.$/]]) {
   await typeTime('start', v);
   await key('Enter');
   t.ok(`"${v}" keeps the old time and says why`, why.test(await timeError()) && await timeIn('start') === '5:45', `${await timeIn('start')} / ${await timeError()}`);

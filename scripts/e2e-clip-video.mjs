@@ -11,7 +11,8 @@
 // WHAT IT PINS, at 390 x 844 (mobile: true), and at 1280 x 800 where the layout differs:
 //   1. The clip maker shows the picture of an episode whose main file is a video, in the form and
 //      in the transcript view, with every control on the screen; also at 375 x 553 and on desktop.
-//      SAVE tags the clip `main`, with the file's address as the SERVER read it.
+//      SAVE tags the clip `main`, with the file's address as the SERVER read it. SAVE VIDEO in the
+//      "Clip saved" window makes the video there, and nothing closes the window by accident.
 //   2. An episode with an extra video: a clip made on Video is tagged `alternate`; one made on
 //      Audio has no tag. (`e2e:clipsapi` sends a false address.)
 //   3. The clip page shows the art and asks for no video before ▶, the picture after it, from
@@ -22,7 +23,8 @@
 //   6. A video that is gone, and one that is too slow: the sound of the same stretch plays.
 //   7. Another cut: the clip page says so, and the clip keeps its times. HLS: never a tag.
 //   8. After the clip: KEEP LISTENING and Up Next go on, ⏭ gives the page its ▶ back, and the feed's
-//      own video wins over the address in the clip.
+//      own video wins over the address in the clip. "Make a clip" keeps its episode when the player
+//      goes on, and so does the "Clip saved" window.
 //   `--off` (beta and www): no clip page and no trace on the episode.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -96,8 +98,10 @@ const pictureIn = (box) => until(`(() => { const b = ${q(box)}; const v = b?.que
 const seekVideo = async (s) => { for (let i = 0; i < 6; i++) { await js(`(() => { const v = document.querySelector('video'); v.currentTime = ${s}; })()`); await wait(500); if ((await js(`document.querySelector('video').currentTime`)) >= s - 0.6) return; } };
 const stoppedAt = (tag, end) => until(`(() => { const e = document.querySelector('${tag}'); return e.paused && e.currentTime >= ${end - 0.3} && e.currentTime < ${end + 1.6}; })()`, 20000);
 const go = async (url) => { await send('Page.navigate', { url }); };
-/** A new visit, with nothing remembered but what `keep` says. */
-const fresh = async (url) => { await go(`${APP}/privacy`); await wait(500); await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:whats_new', 'x'); return 1; })()`); await go(url); };
+let visits = 0;
+/** A new visit, with nothing remembered. From a page with no player: that one
+ *  writes its place again when it goes. */
+const fresh = async (url) => { await go(`${APP}/llms.txt?${++visits}`); await until(`location.search === '?${visits}' && document.readyState === 'complete'`, 20000); await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:whats_new', 'x'); return 1; })()`); await go(url); };
 const picks = () => js(`localStorage.getItem('bmb:play_as') ?? ''`);
 const PLAY = `[...document.querySelectorAll('button')].find((b) => /^▶ (PLAY|RESUME)/.test(b.textContent.trim()))`;
 const TOGGLE = (word) => `[...document.querySelectorAll('[data-video-toggle] button')].find((b) => b.offsetParent && b.textContent.includes('${word}'))`;
@@ -134,6 +138,64 @@ async function saveClip(title, from, to) {
   await until(`!!document.querySelector('[data-clip-saved]')`, 20000);
   return (await js(`${q('[data-clip-url]')}?.innerText ?? ''`)).split('/clip/')[1]?.trim();
 }
+const inWindow = (sel) => q(`[data-clip-saved] ${sel}`);
+const dialogButton = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim().toLowerCase() === '${label}')`;
+/** SAVE VIDEO in the "Clip saved" window (Chad, 2026-12-29: "Could I have a save button here also?"). */
+/** The podcast host waits until `__hostGo()`, so the work can be looked at. */
+const holdHost = () => js(`(() => { window.__f ??= window.fetch; const wait = new Promise((r) => { window.__hostGo = r; }); window.fetch = (...a) => (/\\.mp4/.test(String(a[0]?.url ?? a[0])) && a[1]?.method !== 'HEAD' ? wait.then(() => window.__f(...a)) : window.__f(...a)); return 1; })()`);
+async function saveInWindow(name, look) {
+  await size(390, 664);
+  await wait(300);
+  await shot(`saved-${name}`);
+  t.ok('the "Clip saved" window has SAVE VIDEO in the row of COPY LINK', await js(`${q('[data-clip-copy]')}.parentElement.contains(${inWindow('[data-clip-save-video]')})`));
+  await click('[data-clip-saved] [data-clip-save-video]');
+  await until(`!!${inWindow('[data-save-make]')}`, 5000);
+  await wait(400);
+  t.ok('...a press shows the panel, MAKE VIDEO on the screen (390 x 664), the focus in it', await js(`(() => { const b = ${inWindow('[data-save-make]')}.getBoundingClientRect(), box = ${q('[data-clip-saved]')}.getBoundingClientRect(); return b.top >= box.top && b.bottom <= Math.min(box.bottom, innerHeight) && ${inWindow('[data-save-video]')}.contains(document.activeElement); })()`));
+  t.ok('...and it says how much data the video uses', await until(`/^Uses about [\\d.]+ (KB|MB) of data\\.$/.test(${inWindow('[data-save-data]')}?.innerText ?? '')`, 5000), await js(`${inWindow('[data-save-data]')}?.innerText ?? ''`));
+  await shot(`saved-${name}-panel`);
+  if (SHOTS) { await size(1280, 800); await shot(`saved-${name}-panel-desktop`); await size(390, 664); }
+  await holdHost();
+  await click(`[data-clip-saved] input[name=look][value=${look}]`);
+  await click('[data-clip-saved] [data-save-make]');
+  t.ok('MAKE VIDEO works in the window', await until(`!!${inWindow('[role=progressbar]')}`, 5000));
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await js('history.back(), 1');
+  await js(`${q('[data-clip-sheet]')}.closest('[role=dialog]').parentElement.click(), 1`);
+  await wait(500);
+  t.ok('...Escape, Back and a press beside it do not close it', await js(`!!${inWindow('[role=progressbar]')} && !(${dialogButton('stop the video')})`));
+  for (const way of ['[data-clip-done]', '[data-clip-cancel]', '[data-clip-mine]']) {
+    await click(way);
+    t.ok(`...${way} asks first`, await until(`!!(${dialogButton('stop the video')})`, 5000));
+    await js(`(${dialogButton('keep it going')}).click(), 1`);
+    await until(`!(${dialogButton('stop the video')})`, 5000);
+  }
+  await js('window.__hostGo(), 1');
+  t.ok('...the video is made there', await until(`!!${inWindow('[data-save-result] video')}`, 60000), await js(`${inWindow('[data-save-message]')}?.innerText ?? ''`));
+  t.ok('...to save, and not to post: the window has its own line for Nostr', await js(`!!${inWindow('[data-save-result] a[download]')} && !${inWindow('[data-post-open]')}`));
+  await wait(400);
+  await shot(`saved-${name}-made`);
+  t.ok('...no sideways scroll', await js(`${q('[data-clip-saved]')}.scrollWidth <= ${q('[data-clip-saved]')}.clientWidth`));
+  // Nobody saved it yet, so it would be lost. Back asked, and "Stay here" got the question again without end.
+  await js('history.back(), 1');
+  await wait(800);
+  t.ok('...Back keeps the window and the video, with no question', await js(`!!${inWindow('[data-save-result] video')} && !(${dialogButton('leave without it')})`));
+  await click('[data-clip-done]');
+  t.ok('...Done asks while nobody saved the video', await until(`!!(${dialogButton('leave without it')})`, 5000));
+  await shot(`saved-${name}-ask`);
+  await js(`(${dialogButton('stay here')}).click(), 1`);
+  await until(`!(${dialogButton('leave without it')})`, 5000);
+  t.ok('...and the video is still there', await js(`!!${inWindow('[data-save-result] video')}`));
+  await send('Page.setDownloadBehavior', { behavior: 'deny' });
+  await click('[data-clip-saved] [data-save-result] a[download]');
+  await wait(300);
+  await click('[data-clip-done]');
+  t.ok('...and once it is saved, Done closes the window with no question', await until(`!${q('[data-clip-sheet]')}`, 5000));
+  await PHONE();
+}
+/** ⏭ of the player, also under a window. */
+const NEXT = `[...document.querySelectorAll('button[aria-label^="Next"]')].find((b) => b.offsetParent && !b.disabled)?.click()`;
 const stored = async (id) => (await (await fetch(`${APP}/api/clips/${id}`)).json()).clip;
 /** Postgres gives the keys back in an order of its own. `'no clip'` is not `undefined`, which is a sound clip. */
 const tagOf = (c) => { const v = c ? c.snapshot.video : 'no clip'; return v?.file ? { file: v.file, url: v.url, type: v.type } : v; };
@@ -225,6 +287,7 @@ try {
     made.push(main);
     const mainRow = main ? await stored(main) : null;
     t.equal('the clip is tagged with the main file', tagOf(mainRow), { file: 'main', url: MAIN.enclosure, type: 'video/mp4' });
+    await saveInWindow('video', 'original');
   }
   if (runs(2)) {
     section('2. An episode with an extra video');
@@ -235,6 +298,8 @@ try {
     const sound = await saveClip('Only the sound', 60, 72);
     made.push(sound);
     t.equal('a clip made on Audio has no tag', tagOf(await stored(sound)), undefined);
+    await click('[data-clip-save-video]');
+    t.ok('...and the "Clip saved" window has the panel of a sound clip: the cover, square or tall', await until(`!!${q('[data-clip-saved] [data-save-make]')}`, 5000) && await js(`[...document.querySelectorAll('input[name=look]')].map((i) => i.value).join()`) === 'sound,sound-tall');
     await click('[data-clip-done]');
     await wait(600);
     await js(`(${TOGGLE('Video')}).click()`);
@@ -436,6 +501,80 @@ try {
     await js(`[...document.querySelectorAll('button[aria-label^="Next"]')].find((b) => b.offsetParent && !b.disabled)?.click()`);
     t.ok('⏭ goes to Up Next', await until(`(() => { const p = ${PLAYS}; return !!p && p.file === '/main.mp4'; })()`, 20000), JSON.stringify(await plays()));
     t.ok('...and the clip page has ▶ and its art again', await js(`/PLAY CLIP/.test(${q('[data-clip-play]')}.textContent) && !${q('[data-clip-picture=page]')}.querySelector('video')`));
+
+    // "Make a clip" over a player that goes on to another episode: SAVE put the old times on the new one.
+    const NEXT_PLAYS = `(() => { const p = ${PLAYS}; return !!p && p.file === '/main.mp4'; })()`;
+    const leaveIt = async () => {
+      await queueBoth();
+      t.ok('the first episode plays, and "Make a clip" is open', await playEpisode(EXTRA) && await playsAt('AUDIO', 0, 60) && await openSheet());
+      for (const [box, v] of [['start', '1:05'], ['end', '1:17']]) {
+        await js(`${q(`[data-clip-value=${box}]`)}.focus()`);
+        await send('Input.insertText', { text: v });
+      }
+      await js('document.activeElement.blur(), 1');
+      await type('[data-clip-title]', 'Stays on its episode');
+      await js(NEXT);
+      t.ok('...the player goes on under it', await until(NEXT_PLAYS, 20000), JSON.stringify(await plays()));
+    };
+    await leaveIt();
+    t.ok('...the window names its own episode, and says that the player left', await until(`(() => { const s = ${q('[data-clip-sheet]')}; return s.innerText.includes(${JSON.stringify(EXTRA.title)}) && !s.innerText.includes(${JSON.stringify(MAIN.title)}) && /The player went on/.test(${q('[data-clip-left-line]')}?.innerText ?? '') && !!${q('[data-clip-left]')}; })()`, 5000), await js(`${q('[data-clip-sheet]')}?.innerText`));
+    t.equal('...it does not take the time or the picture of the other episode', await js(`[...document.querySelectorAll('[data-clip-set]')].map((b) => b.disabled).concat(!!document.querySelector('[data-clip-picture=sheet]'))`), [true, true, false]);
+    await size(390, 664);
+    await shot('maker-left');
+    await PHONE();
+    await click('[data-clip-save]');
+    await until(`!!document.querySelector('[data-start-choice], [data-clip-saved]')`, 20000);
+    if (await js(`!!document.querySelector('[data-start-guest]')`)) await click('[data-start-guest]');
+    await until(`!!document.querySelector('[data-clip-saved]')`, 20000);
+    t.ok('the player is still on the next one', await js(NEXT_PLAYS), JSON.stringify(await plays()));
+    const keptId = (await js(`${q('[data-clip-url]')}?.innerText ?? ''`)).split('/clip/')[1]?.trim();
+    made.push(keptId);
+    const keptClip = keptId ? await stored(keptId) : null;
+    t.equal('SAVE while the player is on the next one: the clip is on the first episode', keptClip && [keptClip.itemGuid, keptClip.enclosureUrl, keptClip.snapshot.episodeTitle, keptClip.startSec, keptClip.endSec, keptClip.title, keptClip.snapshot.video ?? null],
+      [EXTRA.guid, EXTRA.enclosure, EXTRA.title, 65, 77, 'Stays on its episode', null]);
+
+    await leaveIt();
+    t.equal('...no line of the transcript looks as if it plays', await js(`document.querySelectorAll('[data-clip-cue].text-bolt').length`), 0);
+    await js(`${q('[data-clip-hush]')}.focus(), 1`);
+    await click('[data-clip-hush]');
+    t.ok('❚❚ stops the other episode, and the window stays', await until(`!(${PLAYS}) && !!${q('[data-clip-left]')}`, 5000));
+    t.ok('...with the focus in it, though ❚❚ is gone', await until(`!${q('[data-clip-hush]')} && document.activeElement === ${q('[data-clip-return]')}`, 3000), await js('document.activeElement?.outerHTML.slice(0, 120)'));
+    await click('[data-clip-return]');
+    t.ok('PLAY THIS EPISODE goes back to it, at START', await playsAt('AUDIO', 64.5, 75), JSON.stringify(await plays()));
+    t.ok('...with the focus still in the window', await until(`${q('[data-clip-sheet]')}.contains(document.activeElement)`, 3000));
+    t.ok('...with NOW and the player again', await until(`!${q('[data-clip-left]')} && !document.querySelector('[data-clip-set]:disabled')`, 5000));
+    t.equal('...and the times as they were', await js(`['start', 'end'].map((b) => document.querySelector('[data-clip-value=' + b + ']').value)`), ['1:05', '1:17']);
+
+    // The "Clip saved" window over a player that goes on to another episode: the video is still the clip's.
+    await queueBoth();
+    t.ok('the first episode plays, with the next one in Up Next', await playEpisode(EXTRA) && await playsAt('AUDIO', 0, 60), JSON.stringify(await plays()));
+    t.ok('a sound clip of it', await openSheet() && !!made.push(await saveClip('Stays itself', 60, 72)));
+    await click('[data-clip-saved] [data-clip-save-video]');
+    await until(`!!${inWindow('[data-save-make]')}`, 5000);
+    await js(`(() => { window.__read = []; const f = window.fetch; window.fetch = (...a) => { const u = String(a[0]?.url ?? a[0]); if (/^https?:/.test(u) && !u.startsWith(location.origin)) window.__read.push(new URL(u).pathname); return f(...a); }; })()`);
+    await js(NEXT);
+    t.ok('...the player goes on under the window', await until(`(() => { const p = ${PLAYS}; return !!p && p.file === '/main.mp4'; })()`, 20000), JSON.stringify(await plays()));
+    await js('window.__read.length = 0, 1');
+    await click('[data-clip-saved] [data-save-make]');
+    const file = new URL(EXTRA.enclosure).pathname;
+    t.ok('...and the video is made of the clip\'s own file', await until(`window.__read.includes(${JSON.stringify(file)})`, 20000) && !(await js(`window.__read.includes('/main.mp4')`)), JSON.stringify(await js('window.__read')));
+
+    // "See all my clips" with "Stop the video" must arrive there: the question's own step back undid it.
+    await fresh(`${APP}/privacy`);
+    await playEpisode(MAIN);
+    await openSheet();
+    made.push(await saveClip('Stopped', 60, 72));
+    await click('[data-clip-saved] [data-clip-save-video]');
+    await until(`!!${inWindow('[data-save-make]')}`, 5000);
+    await holdHost();
+    await click('[data-clip-saved] [data-save-make]');
+    await until(`!!${inWindow('[role=progressbar]')}`, 5000);
+    await click('[data-clip-mine]');
+    await until(`!!(${dialogButton('stop the video')})`, 5000);
+    await js(`(${dialogButton('stop the video')}).click(), 1`);
+    t.ok('"See all my clips", "Stop the video": the page opens and the window is shut', await until(`location.pathname === '/podcasts/clips' && !${q('[data-clip-sheet]')}`, 15000), await js('location.pathname'));
+    await wait(1200);
+    t.equal('...and it stays there', await js('location.pathname'), '/podcasts/clips');
 
     await fresh(`${APP}/privacy`);
     await playPage(stale);

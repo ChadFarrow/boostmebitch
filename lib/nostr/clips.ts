@@ -20,7 +20,7 @@ import { siteLandingUrl } from './boost-notes';
 import { BOOST_NOTE_RELAY } from './boost-relay';
 import {
   CLIP_EVENT_KIND, buildClipDelete, buildClipNote, buildClipTemplate, buildClipTombstone, clipNostrState, clipNoteFrom,
-  clipNoteWords,  clipNoteState, ownClipEvents, ownClipNotes, relayRefusal, sharedClipNotes,
+  clipNoteWords, clipNoteState, noteFiles, ownClipEvents, ownClipNotes, relayRefusal, sharedClipNotes,
   type ClipEventDraft, type ClipEventTemplate, type ClipFile, type ClipNoteDraft, type ClipNoteState, type ClipNostrState, type OwnClipEvent,
 } from './clip-event';
 import { collectEventsDetailed } from './event-queries';
@@ -50,8 +50,8 @@ export type ClipPart = 'clip' | 'note';
 /** What one press did with one of the two events. */
 export type ClipPartResult =
   | ({ did: 'sent'; event: Event; nevent: string } & ClipSent)
-  /** It was there already, as it should be: nothing was signed. */
-  | { did: 'kept' }
+  /** It was there already, as it should be: nothing was signed. `noFile`: a note with no video in it. */
+  | { did: 'kept'; noFile?: boolean }
   /** Not posted: a relay did not answer, so a note could be out already. */
   | { did: 'unsure' }
   | { did: 'failed'; error: unknown };
@@ -286,7 +286,8 @@ export async function sendClip(id: string, identity: NostrIdentity, parts: reado
     }
   }
   if (parts.includes('note')) {
-    if (at.note !== 'none') out.note = { did: at.note === 'there' ? 'kept' : 'unsure' };
+    if (at.note === 'there') out.note = { did: 'kept', noFile: !read.notes.get(id)?.some((n) => noteFiles(n.tags).length) };
+    else if (at.note === 'unknown') out.note = { did: 'unsure' };
     else {
       const t = noteAgain(buildClipNote(draft, owner, nowSec(), clientTag(), { file: out.file, words }), pubkey);
       out.note = await go(t.note).catch((error: unknown): ClipPartResult => {

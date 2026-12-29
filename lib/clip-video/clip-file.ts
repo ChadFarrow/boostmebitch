@@ -8,7 +8,7 @@ import { clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
 import type { NostrIdentity } from '@/lib/nostr/auth';
 import { plainLine, type ClipFile } from '@/lib/nostr/clip-event';
 import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
-import { tooLongForVideo, type LookId, type Picture } from './looks';
+import { LOOKS, looksOf, tooLongForVideo, type LookId, type Picture } from './looks';
 import type { MadeClip, MakeProblem } from './make';
 import type { PostProblem } from './post';
 
@@ -59,16 +59,27 @@ export function clipFileWords({ title, snapshot: { episodeTitle, showTitle } }: 
   return { title: plainLine(clipTitleShows(title) ? title : episodeTitle), show: plainLine([showTitle, episodeTitle].filter(Boolean).join(' · ')) };
 }
 
-/** `url` is the file that the clip's times belong to, as the page plays it. */
-export async function makeClipFile(clip: StoredClip, url: string, look: LookId, onProgress: (part: number) => void, signal: AbortSignal): Promise<MadeClip> {
+/** The last file that was made here. A post and SAVE VIDEO make the same one, so the second of them
+ *  takes it: on a phone it is minutes of work and many MB. One only, because it is in the memory. */
+let last: { key: string; file: MadeClip } | null = null;
+const fileKey = (clip: StoredClip, look: LookId) => JSON.stringify([clip.id, look, clip.startSec, clip.endSec, clipFileWords(clip)]);
+export const isMade = (clip: StoredClip, look: LookId): boolean => last?.key === fileKey(clip, look);
+
+/** `url` is the file that the clip's times belong to, as the page plays it. `again`: the person does not want the last one. */
+export async function makeClipFile(clip: StoredClip, url: string, look: LookId, onProgress: (part: number) => void, signal: AbortSignal,
+  { again = false }: { again?: boolean } = {}): Promise<MadeClip> {
+  if (signal.aborted) throw stopped();
+  if (last && !again && isMade(clip, look)) return last.file;
   const [{ makeClipVideo }, displayFont, monoFont, cover] = await orStop(Promise.all([
-    import('./make'), canvasFont('--font-display'), canvasFont('--font-mono'), look === 'sound' ? loadCover(clip) : undefined,
+    import('./make'), canvasFont('--font-display'), canvasFont('--font-mono'), LOOKS.find((l) => l.id === look)!.soundOnly ? loadCover(clip) : undefined,
   ]), signal);
-  return makeClipVideo({
+  const file = await makeClipVideo({
     url, startSec: clip.startSec, endSec: clip.endSec, look, cover, signal,
     words: { ...clipFileWords(clip), site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont, monoFont },
     onProgress: (p) => { if (!signal.aborted) onProgress(p); },
   });
+  last = { key: fileKey(clip, look), file };
+  return file;
 }
 
 /** Why a note is a link with no video: a cause that a second try meets again. */
@@ -111,7 +122,7 @@ Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
   if (signal.aborted) throw stopped();
   if (tooLongForVideo(seconds)) return { linkOnly: 'long' };
   const { video } = clip.snapshot;
-  const look = made?.look ?? (video ? 'original' : 'sound');
+  const look = made?.look ?? looksOf(!!video)[0].id;
   const key = JSON.stringify([identity.pubkey, clip.id, look, clip.startSec, clip.endSec, clipFileWords(clip)]);
   const known = onServer.get(key);
   if (known) return { file: known };

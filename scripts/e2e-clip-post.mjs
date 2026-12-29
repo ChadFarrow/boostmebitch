@@ -30,7 +30,9 @@
 //      The same clip again, on a page that knows nothing of it: no second note.
 //   7b. The maker's own clip: SEND TO NOSTR on My clips makes the video itself, and POST on the clip
 //      page then posts no second note. The other way round: a clip posted on its page, in the look
-//      that was picked, reads as posted on My clips.
+//      that was picked, reads as posted on My clips. A note of the form before 2026-12-29 (the video
+//      alone, no link and no tag that names the clip) does not stop a post. A note that is a link
+//      with no video does, and the screen says what to do.
 //   8. The person's own server takes it: Primal's is never asked. STOP in an upload: no note.
 //   9. A sign-out while the note is at the signer: the note goes nowhere.
 //  10. A sound clip at minute 10 of an MP3: one look, the RIGHT ten seconds, and under 1 MB read.
@@ -45,7 +47,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
-import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
+import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { SAVE_SHOW, itemOf } from './fixed-feeds.mjs';
 import { createRelay } from './local-relay.mjs';
 import { localAppUrl, localDbUrl } from './local-target.mjs';
@@ -446,15 +448,32 @@ await openMine();
 t.ok('My clips has it', await until(`!!${ROW(CLIPS.mine)}?.querySelector('[data-clip-nostr-send]:not(:disabled)')`, 45000));
 await js(`${ROW(CLIPS.mine)}.querySelector('[data-clip-nostr-send]').click(), 1`);
 t.ok('SEND TO NOSTR makes the video and posts it', await isPosted(CLIPS.mine), await js(`${ROW(CLIPS.mine)}?.innerText`));
-t.equal("...one saved clip and one note, with the episode's own picture", [savedOf(CLIPS.mine).length, noteOf(CLIPS.mine).length, tagOf(noteOf(CLIPS.mine)[0], 'imeta')?.slice(-2), tagOf(noteOf(CLIPS.mine)[0], 'q')], [1, 1, ['dim 320x180', 'duration 5'], ['q', `35333:${aHex}:${CLIPS.mine}`]]);
+t.equal("...one saved clip and one note, in the square look", [savedOf(CLIPS.mine).length, noteOf(CLIPS.mine).length, tagOf(noteOf(CLIPS.mine)[0], 'imeta')?.slice(-2), tagOf(noteOf(CLIPS.mine)[0], 'q')], [1, 1, ['dim 720x720', 'duration 5'], ['q', `35333:${aHex}:${CLIPS.mine}`]]);
 t.ok('its own page', await panelOf(CLIPS.mine));
 t.equal('...POST there posts nothing more', await postsNothing(), ALREADY);
-t.ok('another clip, posted on its page in the square look', await panelOf(CLIPS.picked, 'square'));
+const old = finalizeEvent({ kind: 1, created_at: 1798545300, tags: [['imeta', 'url https://media.example/old.mp4', 'm video/mp4'], ...note.tags.filter(([k]) => k === 'i' || k === 'k').map((x) => x.slice(0, 2)), ['client', 'BoostMeBitch']],
+  content: 'My picked look\n\nhttps://media.example/old.mp4' }, A);
+good.events.set(old.id, old);
+t.ok('another clip, with a video note of the old form, posted on its page in the tall look', await panelOf(CLIPS.picked, 'vertical'));
 await press('[data-post-send]');
 t.ok('...posted', await until(`!!${q('[data-post-done]')}`, 30000), await message());
-t.equal('...one saved clip and one note, with the look that was picked', [savedOf(CLIPS.picked).length, noteOf(CLIPS.picked).length, tagOf(noteOf(CLIPS.picked)[0], 'imeta')?.slice(-2), tagOf(noteOf(CLIPS.picked)[0], 'q')], [1, 1, ['dim 720x720', 'duration 4'], ['q', `35333:${aHex}:${CLIPS.picked}`]]);
+t.equal('...one saved clip and one note, with the look that was picked', [savedOf(CLIPS.picked).length, noteOf(CLIPS.picked).length, tagOf(noteOf(CLIPS.picked)[0], 'imeta')?.slice(-2), tagOf(noteOf(CLIPS.picked)[0], 'q')], [1, 1, ['dim 720x1280', 'duration 4'], ['q', `35333:${aHex}:${CLIPS.picked}`]]);
 await openMine();
 t.ok('...and My clips says that it is posted', await isPosted(CLIPS.picked), await js(`${ROW(CLIPS.picked)}?.innerText`));
+/** The note of a clip becomes one that is a link with no video. */
+const linkOnly = (id) => {
+  const e = noteOf(id)[0];
+  good.events.delete(e.id);
+  const link = finalizeEvent({ kind: 1, created_at: e.created_at, tags: e.tags.filter(([k]) => k !== 'imeta'), content: e.content.split('\n\nhttps://')[0] }, A);
+  good.events.set(link.id, link);
+};
+linkOnly(CLIPS.mine);
+t.ok('a clip whose note is a link with no video', await panelOf(CLIPS.mine, 'square'));
+t.equal('...no second note, and the screen says how the video gets out', await postsNothing(), [true, 'It was on Nostr already, as a link with no video. To post the video, press Remove at this clip on My clips, then post it again.', [], 0]);
+await shot('link-only');
+linkOnly(CLIPS.video);
+t.ok("the same for somebody else's clip", await panelOf(CLIPS.video));
+t.equal('...said', await postsNothing(), [true, 'It was on Nostr already, as a link with no video.', [], 0]);
 /** The next sections post the first clip again. */
 const forget = () => { for (const [id, e] of good.events) if (e.kind === 1) good.events.delete(id); };
 
@@ -498,11 +517,39 @@ t.ok('...the button asks for a sign-in', await until(`/^SIGN IN TO POST/.test(${
 await wait(1500);
 t.equal('...and the note that is signed after it goes nowhere', [notes().length - before, since(mark, /relay|signed 1$/)], [0, ['signed 1']]);
 t.equal('390: no sideways scroll, every control 44 high', await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, [...document.querySelectorAll('[data-save-result] button, [data-save-result] a')].filter((b) => b.getBoundingClientRect().height < 43.5).map((b) => b.innerText)]`), [0, []]);
+console.log('--- 9b. the panel with the player on the screen ---');
+// Chad, 2026-12-29: "Save video doesn't seem to work": the panel opened under the player and the dock.
+for (const [w, h] of [[390, 664], [375, 553], [1280, 800]]) {
+  await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: w < 600 ? 2 : 1, mobile: w < 600 });
+  await visit(false);
+  await press('[data-clip-save-video]'); // shut again: the press below is the one to look at
+  await press('[data-clip-play]');
+  t.ok(`${w} x ${h}: the player is on the screen`, await until(`!!${q(MINI_BAR)}`, 10000));
+  await js('scrollTo(0, 0), 1');
+  await wait(300);
+  t.equal('...the button says that the panel is shut', await js(`${q('[data-clip-save-video]')}.getAttribute('aria-expanded')`), 'false');
+  await press('[data-clip-save-video]');
+  await wait(1000);
+  const at = await js(`(() => { const r = (s) => document.querySelector(s).getBoundingClientRect(); const p = r('[data-save-video]'), b = r('[data-save-make]');
+    return { top: Math.round(p.top - document.querySelector('header').getBoundingClientRect().bottom), under: Math.round(r(${JSON.stringify(MINI_BAR)}).top - b.bottom), hit: !!document.elementFromPoint(b.x + 9, b.y + 9)?.closest('[data-save-make]') }; })()`);
+  t.ok('...a press brings MAKE VIDEO over the player, and the panel starts under the header', at.under >= 0 && at.hit && (h < 600 || at.top >= 0), JSON.stringify(at));
+  t.ok('...with the focus in the panel, and the button says that it is open', await focusIn('[data-save-video]') && await js(`${q('[data-clip-save-video]')}.getAttribute('aria-expanded')`) === 'true');
+  // The file here is much smaller than its feed's length says. `e2e:clipvideo` has one that fits.
+  t.equal('...and no data line, because the size does not fit the length', await text('[data-save-data]'), '');
+  t.equal('...no sideways scroll, every control 44 high', await js(`[document.documentElement.scrollWidth - document.documentElement.clientWidth, [...document.querySelectorAll('[data-save-video] label, [data-save-make]')].filter((e) => e.getBoundingClientRect().height < 44).length]`), [0, 0]);
+  if (SHOTS) {
+    mkdirSync(SHOTS, { recursive: true });
+    const r = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(`${SHOTS}/panel-player-${w}x${h}.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
+  }
+}
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 console.log('--- 10. looks, a sound clip and a long one ---');
 const size = () => js(`(async () => { const v = document.querySelector('[data-save-result] video'); for (let i = 0; i < 50 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 100)); return [v.videoWidth, v.videoHeight, Math.round(v.duration)]; })()`);
 const bytes = async () => Buffer.from(await js(`(async () => { const b = new Uint8Array(await (await fetch(document.querySelector('[data-save-result] video').src)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); })()`), 'base64');
 t.ok('the clip page of a video clip', await visit(false));
-t.equal('...every look to choose from', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => i.value)`), ['original', 'vertical', 'square', 'sound']);
+t.equal('...every look to choose from', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => i.value)`), ['square', 'vertical', 'original', 'sound']);
+t.equal('...with the square one chosen', await js(`document.querySelector('input[name=look]:checked').value`), 'square');
 await shot('looks');
 for (const [look, w, h] of [['vertical', 720, 1280], ['square', 720, 720]]) {
   t.equal(`...${look}`, [await make(look), await size()], [true, [w, h, 10]]);
@@ -512,9 +559,9 @@ for (const [look, w, h] of [['vertical', 720, 1280], ['square', 720, 720]]) {
   await shot(`look-${look}`);
 }
 t.ok('a sound clip', await visit(false, CLIPS.sound));
-t.equal('...one look, so nothing to choose', await js(`document.querySelectorAll('input[name=look]').length`), 0);
+t.equal('...a square one and a tall one, with the square one chosen', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => [i.value, i.checked])`), [['sound', true], ['sound-tall', false]]);
 given = 0;
-t.equal('...makes a video of 10 seconds', [await make(), await size()], [true, [720, 1280, 10]]);
+t.equal('...makes a video of 10 seconds', [await make(), await size()], [true, [720, 720, 10]]);
 await wait(300);
 t.ok('...and reads less than 1 of its 19 MB', given > 160_000 && given < 1_000_000, String(given));
 await shot('sound');
@@ -525,6 +572,8 @@ rmSync(tones, { recursive: true, force: true });
 /** The tone of each second, from how often the wave goes through zero. */
 const hz = Array.from({ length: Math.floor(pcm.length / 16000) }, (_, s) => { let n = 0; for (let i = s * 8000 + 1; i < (s + 1) * 8000; i++) if ((pcm.readInt16LE(i * 2) >= 0) !== (pcm.readInt16LE(i * 2 - 2) >= 0)) n++; return Math.round(n / 2 / 44) * 44; });
 t.equal('...of the RIGHT ten seconds: the high tone from the first to the last', hz, Array(10).fill(880));
+t.equal('...and the tall one', [await make('sound-tall'), await size()], [true, [720, 1280, 10]]);
+await shot('sound-tall');
 t.ok('a clip of 3:06', await visit(false, CLIPS.long));
 t.ok('...says that the video has its first 2 minutes', /it has the first 2 minutes of this 3:06 clip/.test(await text('[data-save-video]')), await text('[data-save-video]'));
 t.ok('...and the panel says that a post has the link only', await visit(true, CLIPS.long) && await make() && await press('[data-post-open]') && await until(`!!${q('[data-post-hint]')}`, 5000)

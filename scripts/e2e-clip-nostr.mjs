@@ -304,7 +304,7 @@ t.ok('My clips lists the clips', await openMine(C1));
 t.ok('a clip that was never sent: "Not on Nostr." and SEND TO NOSTR', await stateIs(C1, 'none') && /Not on Nostr\.[\s\S]*SEND TO NOSTR/.test(await lineOf(C1)), await lineOf(C1));
 t.equal('a hidden clip has no send', await page.js(`!!${row(C3)}.querySelector('[data-clip-nostr-send]')`), false);
 t.equal('...opening the page signed no clip event', clipKinds(), []);
-t.ok('...and the page says what it does before the first press', /posts the clip with your Nostr name\. It is public, and your followers see it\. Your device makes a video of the clip and uploads it to a public server: up to 19 MB for 2 minutes\. A longer clip, or one whose video cannot be made or is refused, is a link with no video/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
+t.ok('...and the page says what it does before the first press', /posts the clip with your Nostr name\. It is public, and your followers see it\. Your device makes a video of the clip and uploads it to a public server: up to 12 MB for 2 minutes\. A longer clip, or one whose video cannot be made or is refused, is a link with no video/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
 await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-not-sent');
 
@@ -330,7 +330,7 @@ t.equal('one upload, before the two events', [uploads.length, signed.filter((k) 
 t.equal('its tags: the show and the episode as a boost note names them, one `clip`, the saved clip, the video, and no payment mark', n1[0]?.tags, [
   ['i', `podcast:guid:${FEED}`, landing('')], ['k', 'podcast:guid'], ['i', `podcast:item:guid:${ITEM}`, landing(`&episode=${ITEM}`)], ['k', 'podcast:item:guid'],
   ['clip', '60.5', '29.5'], ['q', `${KIND}:${aHex}:${C1}`], ['k', String(KIND)], ['r', `https://alpha.boostmebitch.com/clip/${C1}`],
-  ['imeta', `url ${file1}`, 'm video/mp4', `x ${up1?.hash}`, `size ${up1?.size}`, 'dim 720x1280', 'duration 29.5'], ['client', 'BoostMeBitch']]);
+  ['imeta', `url ${file1}`, 'm video/mp4', `x ${up1?.hash}`, `size ${up1?.size}`, 'dim 720x720', 'duration 29.5'], ['client', 'BoostMeBitch']]);
 t.ok('its text: title, show and episode, times, link, and the file alone on the last line', new RegExp(`^E2E one\\n\\nClip from [^\\n]+: [^\\n]+\\n1:00 to 1:30\\nhttps://alpha\\.boostmebitch\\.com/clip/${C1}\\n\\n${file1}$`).test(n1[0]?.content), n1[0]?.content);
 const l1 = await lineOf(C1);
 t.ok('it says that the video is in it', /The video is in it\./.test(l1), l1);
@@ -659,12 +659,19 @@ await shotBoth('sheet-saved-making');
 t.ok('...then it says that the clip is on Nostr', await waitFor(`document.querySelector('[data-clip-saved] [data-clip-nostr="saved"][data-clip-note="there"]')`, 30000));
 t.ok('...and it is, with one note that has the video', tag(stored(S2)[0], 'title') === 'E2E sheet on' && notes(S2).length === 1 && /\.mp4$/.test(notes(S2)[0].content), notes(S2)[0]?.content);
 await shotBoth('sheet-saved-sent');
+host = 'hang'; // a second making would never end
+await press(`document.querySelector('[data-clip-saved] [data-clip-save-video]')`);
+await waitFor(`document.querySelector('[data-clip-saved] [data-save-make]:not(:disabled)')`, 5000);
+await press(`document.querySelector('[data-clip-saved] [data-save-make]')`);
+t.ok('SAVE VIDEO there has the video of the post at once: it is not made twice', await waitFor(`document.querySelector('[data-clip-saved] [data-save-result] video')`, 4000), await page.js(`document.querySelector('[data-clip-saved] [data-save-video]')?.innerText ?? ''`));
 
 // Closed while the video is made: the sheet asks, and a yes leaves nothing on Nostr.
 await openSheet();
 host = 'hang';
 const S6 = await saveSheet('E2E closed too soon');
 await waitFor(`document.querySelector('[data-clip-saved] [data-clip-send-step=make]')`, 10000);
+await press(`document.querySelector('[data-clip-saved] [data-clip-save-video]')`);
+t.ok('...SAVE VIDEO waits for it, and says so', await waitFor(`document.querySelector('[data-clip-saved] [data-save-make]:disabled') && document.querySelector('[data-save-wait]')`, 5000));
 const dialogBtn = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim().toLowerCase() === '${label}')`;
 await press(`document.querySelector('[data-clip-done]')`);
 t.ok('DONE while the video is made asks first', await waitFor(dialogBtn('stop the post'), 5000));
