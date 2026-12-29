@@ -1,11 +1,11 @@
 'use client';
 
 import { useApp } from '@/lib/store';
-import { MenuRowFrame, OnOffBox, type MenuLook } from './menu-row';
+import { MenuRowFrame, OnOffBox } from './menu-row';
 
 /**
- * "New count on the tab" — the top-right menu's switch for the number on the
- * New tab, and for the check that fills it when the app opens.
+ * "New count on the tabs" — the switch, on Settings › General, for the number on
+ * the Music and Podcasts tabs, and for the check that fills it when the app opens.
  *
  * Chad, 2026-12-05: "whenever someone opens the app, can we just check to see
  * what's new and then put a notification there? ... that notification bell
@@ -15,57 +15,23 @@ import { MenuRowFrame, OnOffBox, type MenuLook } from './menu-row';
  * opens, as it did before the check on open. Device-wide (`storage.newBadgeOff`),
  * like the theme and "Hide likely spam".
  *
- * In BOTH menus, for `<SpamMenuRow>`'s reason: the New tab works signed out, so
- * a control hosted only where an identity exists is out of reach of every
- * visitor without one. It does NOT close the menu: the tab behind it changes,
- * and a visitor wants to see it change.
- *
- * Geometry is `<SpamMenuRow>`'s, so its label starts at the same x.
+ * On the settings page, which works signed out, as the tabs do.
  */
-export function NewBadgeMenuRow({ look = 'dropdown' }: { look?: MenuLook } = {}) {
+export function NewBadgeRow() {
   const newBadge = useApp((s) => s.newBadge);
   const setNewBadge = useApp((s) => s.setNewBadge);
-  if (look === 'account') {
-    return (
-      <MenuRowFrame
-        id="new-badge"
-        role="menuitemcheckbox"
-        checked={newBadge}
-        onClick={() => setNewBadge(!newBadge)}
-        data={{ 'data-new-badge-setting': newBadge ? 'on' : 'off' }}
-        glyph="●"
-        label="New count on the tab"
-        value={newBadge ? 'Checks for new episodes and albums when the app opens' : 'No count, and no check until you open a Following page'}
-        trailing={<OnOffBox on={newBadge} />}
-      />
-    );
-  }
   return (
-    <button
+    <MenuRowFrame
+      id="new-badge"
       role="menuitemcheckbox"
-      type="button"
-      aria-checked={newBadge}
+      checked={newBadge}
       onClick={() => setNewBadge(!newBadge)}
-      data-new-badge-setting={newBadge ? 'on' : 'off'}
-      className="w-full text-left px-3 py-2 rounded hover:bg-bone/5 transition flex items-start gap-2 text-sm"
-    >
-      <span aria-hidden className="text-bone w-4 shrink-0 text-center leading-5">●</span>
-      <span className="flex flex-col min-w-0 flex-1">
-        <span>New count on the tab</span>
-        <span className="text-[11px] text-muted">
-          {newBadge
-            ? 'Checks for new episodes and albums when the app opens'
-            : 'No count, and no check until you open a Following page'}
-        </span>
-      </span>
-      <span
-        aria-hidden
-        className={`shrink-0 self-center text-[11px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border ${
-          newBadge ? 'border-bolt text-bolt' : 'border-bone/40 text-muted'
-        }`}
-      >
-        {newBadge ? 'On' : 'Off'}
-      </span>
-    </button>
+      data={{ 'data-new-badge-setting': newBadge ? 'on' : 'off' }}
+      glyph="●"
+      glyphClass="text-bone"
+      label="New count on the tabs"
+      value={newBadge ? 'Checks for new episodes and albums when the app opens' : 'No count, and no check until you open a Following page'}
+      trailing={<OnOffBox on={newBadge} />}
+    />
   );
 }

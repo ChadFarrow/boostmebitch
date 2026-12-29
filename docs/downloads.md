@@ -494,7 +494,8 @@ make room: it only protects what is stored from eviction.
 with 4.7 GB used refuses the press and a row's own ↓ before one request, with the
 numbers and the link. LATE: CDP `Storage.overrideQuotaForOrigin` gives the origin
 5 MB while `estimate()` still reports the real limit (Chad's case): the run stores
-the first 3 MB file, the store refuses the second, the run stops, the third is never
+the first file (2 MB, which fits twice: Chrome can count a new file twice), the store refuses the
+second (4 MB), the run stops, the third is never
 requested; downloads waiting behind a refused one are refused unstarted; the link
 opens `/downloads`, a delete makes room, and RETRY stores the file. Section 4 does
 both on DOWNLOAD ALBUM (`/?feed=<id>`, every other app route answered 404 so
@@ -824,12 +825,13 @@ precaching.** Three rules make the failure it describes impossible:
    `bmb-sw-pages-<id>`), and `activate` deletes every `bmb-sw-*` cache but those
    of the current build and of the one before it.
 
-**TWELVE documents are precached, and the exception is what makes rule 1 usable.**
+**THIRTEEN documents are precached, and the exception is what makes rule 1 usable.**
 `install` precaches `/`, `/downloads`, (since layout E) `/favorites`, (since
 the Saved pages, 2026-12-08) `/music`, `/podcasts`, `/music/saved` and
 `/podcasts/saved`, (since the tab detail routes, the same day) `/music/view`
-and `/podcasts/view`, and (since 2026-12-25) `/music/for-you`, `/music/artists`
-and `/music/artist`. Without it the worker had no offline shell at
+and `/podcasts/view`, (since 2026-12-25) `/music/for-you`, `/music/artists`
+and `/music/artist`, and (since 2026-12-27) `/settings`, which also answers for
+every `/settings/<group>` with no network. Without it the worker had no offline shell at
 all after a fresh install: the FIRST document of a visit is fetched before the
 worker controls the page, so it never passes through the fetch handler and never
 enters `PAGES`. Somebody who installed the app and lost signal without loading a

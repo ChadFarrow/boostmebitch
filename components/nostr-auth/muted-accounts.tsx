@@ -7,7 +7,7 @@ import { storage } from '@/lib/storage';
 import { Avatar } from '../avatar';
 
 // Muted accounts (the NIP-51 kind:10000 mute list, plus the people muted on
-// this device with no account): the account menu's "Muted accounts" screen, and
+// this device with no account): on Settings › General, and
 // the footer's window for a visitor who is not signed in (`<BlockHost>`). The
 // menu shows the row only when at least one pubkey is muted, so it stays
 // compact for users who haven't used the feature; this screen says so when the
