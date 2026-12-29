@@ -46,6 +46,7 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-too
 import { createRelay } from './local-relay.mjs';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { SINGLES, TALK_A } from './fixed-feeds.mjs';
+import { leaveSettings } from './settings-nav.mjs';
 
 const APP = process.env.BMB_APP ?? 'http://localhost:3000';
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run e2e:server -- dev -p 3000\` in another terminal.`);
@@ -167,8 +168,8 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `
   })();
 ` });
 
-// RESTORE lives in the "Your favorites" window (components/favorites-settings.tsx,
-// since PR 4); /favorites opens it from its header button.
+// RESTORE lives on Settings › Favorites (components/favorites-settings.tsx); /favorites opens it
+// from its header button.
 async function openRestore() {
   await until(`!!document.querySelector('[data-fav-settings-open]')`, 30000);
   if (!(await js(`!!document.querySelector('[data-fav-settings]')`))) {
@@ -277,6 +278,7 @@ try {
   t.ok('the unreadable row is KEPT (its box was not ticked)', landed.tags.some((x) => x[1] === 'podcast:guid:not-a-uuid'));
   t.ok('the feed Podcast Index does not hold is kept', landed.tags.some((x) => x[1] === sg(UNKNOWN)));
   t.ok('the restore message reports the repairs', (await js(`document.body.innerText`)).includes('with the repairs you chose'));
+  await leaveSettings(js);
   await until(`document.body.innerText.includes('SHUFFLE')`, 30000).catch(() => {});
   const lib = await js(`document.body.innerText`);
   t.ok('the library offers SHUFFLE on the singles again', lib.includes('SHUFFLE'));
@@ -380,8 +382,8 @@ try {
   const heldAt = Date.now();
   while (!held.length && Date.now() - heldAt < 10000) await wait(50);
   t.ok('A\'s restore waits on its signature', held.length > 0);
-  await js(`document.querySelector('[data-fav-settings]').closest('[role="dialog"]').querySelector('button[aria-label="Close"]').click()`);
-  t.ok('the × closes the window while it publishes', await until(`!document.querySelector('[data-fav-settings]')`, 5000));
+  await leaveSettings(js);
+  t.ok('a person can leave the page while it publishes', await until(`!document.querySelector('[data-fav-settings]')`, 5000));
   // Sign out (the held signature counts as a save on its way, so the app asks
   // first), then sign in as B, all through the app's own buttons.
   const TRIGGER = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
@@ -484,7 +486,7 @@ try {
     switched = await until(`localStorage.getItem('bmb:npub') === ${JSON.stringify(npubB)}`, 2000);
   }
   t.ok('the focus check switched the app to B', switched);
-  t.ok('the window is still open', await js(`!!document.querySelector('[data-fav-settings]')`));
+  t.ok('the page is still open', await js(`!!document.querySelector('[data-fav-settings]')`));
   await wait(3000); // B's load
   const stale = await js(`!!document.querySelector('[data-restore-apply]')`);
   t.ok('A\'s restore plan is gone', !stale);

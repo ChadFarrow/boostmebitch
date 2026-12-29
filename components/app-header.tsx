@@ -150,12 +150,9 @@ export function AppHeader({ onHome }: { onHome?: () => void }) {
           {/* The theme control is NOT here. It was, as the one bare 32px
               icon in a row of 38px bordered chips, and it read as a control
               dropped in rather than placed — a rarely-touched preference
-              sitting among the primary actions. It lives in the menus now:
-              <ThemeMenuRow> in <AccountMenu> (rendered by <NostrAuth>) and
-              in <AuthControl>'s signed-out dropdown. One state
-              has neither menu — a wallet connected with no Nostr identity —
-              and <AuthControl> renders the bare icon itself for exactly that
-              case, because it is the component that knows.
+              sitting among the primary actions. It is a row of the
+              menu now, signed in (<AccountMenu>) and signed out
+              (<AuthControl>), and a choice on Settings › General.
               The two names mislead about what they draw, which is worth
               knowing before you move anything else in this row: <AuthControl>
               is the WALLET half (balance chip, connect / sign-in buttons) and

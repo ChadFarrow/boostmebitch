@@ -257,7 +257,7 @@ The third Podcasting 2.0 payment mode. **Off by default** — nothing is spent u
 ```
 lib/v4v/stream-ledger.ts   pure math — accrue, distribute, per-bucket settle, every constant
 lib/v4v/streaming.ts       the engine — 1 Hz timer, playback context, settle edges, refunds
-components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPulse> · <StreamedLog>
+components/streaming-settings.tsx   <StreamRate> · <StreamMeter> · <StreamPulse> · <StreamedRow>
 ```
 
 **Two units, one switch.** `[●— ON] [10] sats/min`, or the same control set to a fixed amount **per track**. Per-minute makes a track's earnings depend on its length (a 2-minute song earns 50 where a 6-minute one earns 150); per-track pays both the same. The unit is a picker on the amount field, and the two numbers live in separate keys so flipping the unit never destroys the other one. Defaults: **10 sats/min**, **100 sats/track**.
@@ -281,7 +281,7 @@ Sats are **debited before the payment is awaited** (crediting after is a real do
 
 **`action` is per leg — `'auto'` when it pays a song, `'stream'` when it pays the show** (`streamAction`, `lib/util.ts`). `'boost'` stays reserved for the button, so neither reaches a host's boost feed; confirmed against a real Helipad, `'auto'` lands in the Stream tab flagged as an AutoBoost. Finding a music show is the hard half: every V4V one declares `<podcast:medium>podcast</podcast:medium>`, and an open `<podcast:valueTimeSplit>` is not a song either, so the live signal is Split Kit's block stamp `'music'`. One exception — BoostBox validates `action` against a strict `"boost" | "stream"` enum, so `lib/v4v/boostbox.ts` downgrades `'auto'` → `'stream'` on that (LNURL-metadata) surface only.
 
-**Three readouts:** `<StreamMeter>` (fullscreen — rate, the block's art, the track being credited, accrued sats, countdown), `<StreamPulse>` (a `≋ N` chip on the mini-bar, so a user who never opens the player still sees money leaving), `<StreamedLog>` (the wallet modal — the only record anywhere that carries podcast context; NWC/WebLN/Spark transaction lists don't).
+**Three readouts:** `<StreamMeter>` (fullscreen — rate, the block's art, the track being credited, accrued sats, countdown), `<StreamPulse>` (a `≋ N` chip on the mini-bar, so a user who never opens the player still sees money leaving), `<StreamedRow>` (Settings › Wallet and payments — the only record anywhere that carries podcast context; NWC/WebLN/Spark transaction lists don't).
 
 Skipped for Nostr kind:30311 streams (their payments are NIP-57 zaps) and for items with no value recipients.
 
@@ -419,10 +419,10 @@ Only PNG, JPEG and GIF are rasterizable — WebP and AVIF are refused deliberate
 
 ## Wallets
 
-Connected from the header's **`<AuthControl>`** (the combined "Sign in ▾" login — wallet and Nostr are separate) via the **wallet modal** (`components/wallet-modal.tsx`), which is reachable on every route; a balance chip reads the active rail. Signed out, **NWC + WebLN work fully**; the Spark row needs Nostr sign-in (its seed is encrypted to your key). The modal's connected view also carries the **global streaming rate control** and the **streamed-payment log**.
+Connected from the header's **`<AuthControl>`** (the combined "Sign in ▾" login — wallet and Nostr are separate) via the **wallet modal** (`components/wallet-modal.tsx`), which is reachable on every route; a balance chip reads the active rail. Signed out, **NWC + WebLN work fully**; the Spark row needs Nostr sign-in (its seed is encrypted to your key). The **global streaming rate control** and the **streamed-payment log** are on Settings › Wallet and payments (`/settings/wallet`).
 
 - **NWC** (NIP-47, `@getalby/sdk`) — paste a connection URI. Optionally **back it up encrypted to Nostr** (kind:30078, NIP-44 to-self) so it restores on other devices; opt-in and deletable.
-- **Spark** (`@buildonspark/spark-sdk`) — paste/create/restore a seed; **no API key**. The mnemonic is stored **encrypted to Nostr** (kind:30078) for silent restore, unless the person turns "Spark wallet backup" off in Nostr settings; this rail requires a Nostr identity. Account number matches Primal/BlitzWallet so the same seed shows the same balance.
+- **Spark** (`@buildonspark/spark-sdk`) — paste/create/restore a seed; **no API key**. The mnemonic is stored **encrypted to Nostr** (kind:30078) for silent restore, unless the person turns "Spark wallet backup" off on Settings › Nostr; this rail requires a Nostr identity. Account number matches Primal/BlitzWallet so the same seed shows the same balance.
 - **WebLN** — the injected extension (Alby), enabled on demand (we never call `wl.enable()` speculatively).
 
 ---

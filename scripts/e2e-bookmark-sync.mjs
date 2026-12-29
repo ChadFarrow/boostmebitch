@@ -87,6 +87,12 @@ async function world(section) {
       row: () => js(`${SWITCH}?.getAttribute('data-bookmark-sync') ?? null`),
       rowText: () => js(`${SWITCH}?.textContent ?? ''`),
       flip: () => press(SWITCH),
+      /** "Copies on Nostr", and REMOVE FROM NOSTR of the bookmarks. */
+      async removeCopy() {
+        const b = `document.querySelector('[data-bookmarks-remove] button')`;
+        if (!(await js(`!!${b}`))) { await press(`document.querySelector('[data-menu-row="copies"]')`); await until(`!!${b}`, 5000); }
+        await press(b);
+      },
       async turnOn() { await d.settings(); await d.flip(); return till(async () => (await d.row()) === 'on', 25000); },
       remove: (id) => press(row(id, 'remove')),
       undo: (id) => press(`document.querySelector('[data-clip-bookmark-removed="${id}"] [data-clip-bookmark-undo]')`),
@@ -142,7 +148,10 @@ async function world(section) {
       t.equal('the private part has no address', /https?:/.test(text(me)), false);
       t.equal('the list of the device moved into that of the account', [await phone.disk(), await phone.disk(me.npub)], [[], ['a', 'b']]);
       await mac.clips();
-      t.ok('on the computer too, from the menu over My clips', await mac.turnOn(), await mac.said());
+      t.ok('on the computer too, from My clips', await mac.turnOn(), await mac.said());
+      // Back to My clips opens it again, and each opening asks the signer once for the account's
+      // own clips (kind 27235, the login proof): `clipsOpened` lets the check at the end know.
+      await mac.leave(); mac.clipsOpened = 1;
       t.ok('...where its own row stays on the screen', (await mac.ids()).includes('c'), await mac.said());
       t.ok('the relay has them all', await holds(me, ['a', 'b', 'c']), await mac.said());
       await mac.clips();
@@ -208,7 +217,9 @@ async function world(section) {
       t.ok('My clips says so', await till(async () => /Syncing has stopped/.test(await phone.words())), await phone.words());
       await phone.settings(); await phone.js(`${SWITCH}.scrollIntoView({ block: 'center' }); 1`); await phone.shot('switch-stopped');
       await phone.press(OFF);
-      t.ok('TURN SYNC OFF gives the bookmarks back to the device', await till(async () => (await phone.sw()) === null) && same(await phone.disk(), ['a']) && same(await phone.ids(), ['a']), await phone.said());
+      t.ok('TURN SYNC OFF gives the bookmarks back to the device', await till(async () => (await phone.sw()) === null) && same(await phone.disk(), ['a']), await phone.said());
+      await phone.leave();
+      t.ok('...and My clips shows them, with no reload', await shows(phone, ['a'], 5000), await phone.said());
       await mac.setup(me, { mine: [mark('a', 0)], kind: 'amber', extra: { [`bmb:bookmark_sync:${me.npub}`]: 'bunker' } });
       await mac.clips(); await mac.settings(); await mac.press(OFF);
       t.ok('...also with Amber, after another signer', await till(async () => (await mac.sw()) === null) && same(await mac.disk(), ['a']), await mac.said());
@@ -237,7 +248,7 @@ async function world(section) {
       t.equal('nothing is read and nothing is written', [reads, arrived.length, phone.s.calls.length], [0, 0, 0]);
       t.ok('My clips says that they are here only', /on this device only/.test(await phone.words()), await phone.words());
       await phone.settings();
-      await phone.press(`document.querySelector('[data-bookmarks-remove] button')`);
+      await phone.removeCopy();
       t.ok('REMOVE FROM NOSTR empties it', await till(() => held(me)?.content === '', 20000), await phone.said());
       await mac.front();
       t.ok('the computer stops, and keeps its bookmarks', await till(async () => (await mac.sw()) === null, 20000) && same(await mac.disk(), ['a', 'b']) && same(await mac.ids(), ['a', 'b']), await mac.said());
@@ -341,7 +352,7 @@ async function world(section) {
   const late = new Promise((_, no) => { setTimeout(() => no(new Error(`${section} took more than 240 s`)), 240_000).unref(); });
   try { await Promise.race([sections[section](), late]); } catch (e) { t.ok(`${section} ran to its end`, false, e.stack?.slice(0, 600)); }
   t.equal('no error in a page', [...phone.errors, ...mac.errors], []);
-  for (const d of [phone, mac]) t.ok(`${d.name}: only this note was signed`, !d.s || d.s.kinds.every((k) => k === 30078), d.s?.kinds.join());
+  for (const d of [phone, mac]) t.ok(`${d.name}: only this note was signed`, !d.s || (d.s.kinds.every((k) => k === 30078 || k === 27235) && d.s.kinds.filter((k) => k === 27235).length <= (d.clipsOpened ?? 0)), d.s?.kinds.join());
   relay.kill();
   await Promise.all([phone.close(), mac.close()]);
   print(`${lines.join('\n')}\n   ${Math.round((Date.now() - from) / 1000)} s`);

@@ -59,6 +59,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { madeOnce } from './made-once.mjs';
+import { goSettings } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://localhost:3147');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start the server (see the top of this file).`);
@@ -298,10 +299,7 @@ if (OFF) {
   t.ok('off: no Nostr line, note or control', await page.js(`!document.querySelector('[data-clip-nostr], [data-clip-nostr-note], [data-clip-nostr-send]')`));
   t.ok('off: no relay is asked for the kind', await page.js(`!window.__sent.some(([, d]) => d.includes('${KIND}'))`));
   t.equal('off: no clip event signed', clipKinds(), []);
-  const trigger = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
-  await page.js(`${trigger}?.click(), 1`);
-  await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000);
-  await page.js(`document.querySelector('[data-menu-row="posting"]')?.click(), 1`);
+  await goSettings(page.js, 'nostr');
   t.ok('off: "Nostr settings" has no Clips switch', await waitFor(`document.querySelector('[data-menu-screen=posting]')`, 5000) && await page.js(`!document.querySelector('[data-nostr-send="clipvideos"]')`));
   await call(A, 'DELETE', `/api/clips/${c}`);
   good.kill(); picky.kill(); files.closeAllConnections(); files.close();
@@ -816,9 +814,7 @@ await page.js(`(() => { for (const k of ${OLD_KEYS}) localStorage.setItem(k, '1'
 await page.send('Page.navigate', { url: `${APP}/` }); // the home page has the header; /privacy has none
 const trigger = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
 await waitFor(trigger, 20000);
-await page.js(`${trigger}.click(), 1`);
-await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000);
-await page.js(`document.querySelector('[data-menu-row="posting"]').click(), 1`);
+await goSettings(page.js, 'nostr');
 t.ok('no switch posts clips by itself', await waitFor(`document.querySelector('[data-menu-screen=posting] [data-nostr-send="playlists"]')`, 5000) && await page.js(`document.querySelectorAll('[data-menu-screen=posting] [data-nostr-send]').length === 1`));
 await shotBoth('nostr-settings');
 

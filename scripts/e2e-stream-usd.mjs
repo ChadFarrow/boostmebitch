@@ -25,6 +25,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 import { streamUsdLabel } from '../lib/stream-cost.ts';
+import { goSettings } from './settings-nav.mjs';
 
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 const SHOTS = process.env.SHOTS ?? '';
@@ -84,11 +85,12 @@ const key = async (k, code = k, vk = 0) => {
   }
 };
 const TOP = `[...document.querySelectorAll('[role="dialog"]:not([data-fullscreen-player])')].at(-1)`;
-const FIELD = `${TOP}?.querySelector('input[aria-label^="Sats per"]')`;
-const UNIT = `${TOP}?.querySelector('select[aria-label="Streaming unit"]')`;
+const WALLET_PAGE = `document.querySelector('[data-settings-group="wallet"]')`;
+const FIELD = `(${TOP} ?? ${WALLET_PAGE})?.querySelector('input[aria-label^="Sats per"]')`;
+const UNIT = `(${TOP} ?? ${WALLET_PAGE})?.querySelector('select[aria-label="Streaming unit"]')`;
 /** What the control says, all at once. */
 const view = () => js(`(() => {
-  const d = ${TOP}; if (!d) return null;
+  const d = ${TOP} ?? ${WALLET_PAGE}; if (!d) return null;
   const f = d.querySelector('input[aria-label^="Sats per"]');
   const usd = d.querySelector('[data-stream-usd]');
   const line = [...d.querySelectorAll('p')].find((p) => /stream|sends|follows|off/i.test(p.textContent) && !/^stream this show$|^streaming sats$/i.test(p.textContent.trim()));
@@ -107,7 +109,7 @@ const setUnit = (v) => js(`(() => { const s = ${UNIT};
   Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, ${JSON.stringify(v)});
   s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
 const stored = () => js(`JSON.stringify(Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('bmb:stream')).sort().map((k) => [k, localStorage.getItem(k)])))`);
-const overflow = () => js(`(() => { const d = ${TOP}; const card = d?.querySelector('[tabindex="-1"]') || d;
+const overflow = () => js(`(() => { const d = ${TOP} ?? ${WALLET_PAGE}; const card = d?.querySelector('[tabindex="-1"]') || d;
   return { page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     card: card ? card.scrollWidth - card.clientWidth : null }; })()`);
 const label = (mode, sats) => streamUsdLabel(mode, sats, price);
@@ -309,32 +311,17 @@ await send('Page.navigate', { url: `${APP}/?podcast=${ALBUM_GUID}` });
 await until(() => js(`!!(${SHOW_MORE})`), 30000);
 
 // ---------------------------------------------------------------------------
-section('6. The global default, in the wallet: the same figure');
+section('6. The global default, in Settings: the same figure');
 // ---------------------------------------------------------------------------
-// Signed out, the wallet opens from the Sign in menu's "Connect wallet" row.
-const SIGN_IN = `[...document.querySelectorAll('button')].find((b) => /^Sign in/.test(b.textContent.trim()))`;
-const CONNECT_ROW = `[...document.querySelectorAll('[role="menuitem"]')].find((b) => /Connect wallet/.test(b.textContent))`;
-const WALLET_BTN = `document.querySelector('button[aria-label="Manage Lightning wallet"], button[aria-label="Connect Lightning wallet"], button[aria-label="Wallet connecting"]')`;
-async function openWallet() {
-  await js(`scrollTo(0, 0)`);
-  await wait(300);
-  if (await tap(WALLET_BTN)) return;
-  await tap(SIGN_IN);
-  await until(() => js(`!!(${CONNECT_ROW})`), 5000);
-  await tap(CONNECT_ROW);
-}
-await openWallet();
-const connected = `!!${TOP}?.querySelector('[data-wallet-row="streaming"]')`;
-await until(() => js(`[...(${TOP}?.querySelectorAll('button') ?? [])].some((b) => /webln/i.test(b.textContent)) || ${connected}`), 10000);
-if (!(await js(connected))) {
-  await js(`[...${TOP}.querySelectorAll('button')].find((b) => /webln/i.test(b.textContent))?.click()`);
-  await until(noDialog, 10000);
-  await openWallet();
-  await until(() => js(connected), 10000);
-}
-await js(`${TOP}?.querySelector('[data-wallet-row="streaming"]')?.click()`);
-t.ok('the wallet\'s Streaming screen opens, with the GLOBAL control',
-  await until(() => js(`!!(${FIELD}) && /Streaming sats/i.test(${TOP}.textContent) && !/Stream this show/i.test(${TOP}.textContent)`), 5000));
+// The streaming controls want a wallet: the WebLN stand-in, from the page's own row.
+await goSettings(js, 'wallet');
+await js(`document.querySelector('[data-menu-row="wallet"]')?.click()`);
+const WEBLN = `[...(${TOP}?.querySelectorAll('button') ?? [])].find((b) => /webln/i.test(b.textContent))`;
+await until(() => js(`!!(${WEBLN})`), 10000);
+await js(`${WEBLN}?.click()`);
+await until(noDialog, 10000);
+t.ok('Settings, Wallet and payments has the GLOBAL control',
+  await until(() => js(`!${TOP} && !!(${FIELD}) && /Streaming sats/i.test(${WALLET_PAGE}.textContent) && !/Stream this show/i.test(${WALLET_PAGE}.textContent)`), 5000));
 await typeInto('25');
 v = await view();
 console.log(`  ${JSON.stringify(v)}`);

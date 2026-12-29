@@ -253,7 +253,7 @@ interface Props {
    */
   part?: 'main' | 'settings' | 'none';
   /**
-   * The Wallet settings row's value, sent up from the card because only the card
+   * The Backup and disconnect row's value, sent up from the card because only the card
    * holds the backup read (and `wallet-modal.tsx` may not import this file
    * statically, see `lib/v4v/nwc-state.ts`). `✓` only when `<BackupStatus>`
    * itself says the backup is this connection; a mark when it warns, or when a
@@ -553,7 +553,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
     return () => { cancelled = true; };
   }, [cardOpen, identity]);
 
-  // The Wallet settings row's value (see `onSettingsValue`). Derived from the
+  // The Backup and disconnect row's value (see `onSettingsValue`). Derived from the
   // same `backupStatus` the settings screen prints, so the row cannot say ✓
   // over a warning. Silent until the head read answers.
   const flagOn = mode === 'card' && !!identity && storage.nwcBackup.get(identity.npub);
@@ -880,7 +880,7 @@ export function NwcWallet({ mode, onConnected, onDisconnected, autoRestore = tru
           )}
           {canMakeInvoice && <ReceivePanel />}
         </div>
-        {/* Wallet settings: the connection, the backup, Disconnect. */}
+        {/* Backup and disconnect: the connection, the backup, Disconnect. */}
         <div hidden={part !== 'settings'} className="space-y-2" data-card-part="settings">
           {/* `break-all`, because this is the wallet's 64-hex pubkey and has no
               space to wrap at. Without it the line is ~600px of monospace on a

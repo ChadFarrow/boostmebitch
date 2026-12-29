@@ -586,7 +586,7 @@ export function GoogleAuthPanel({
             <p className="text-[11px] text-muted mt-1">
               Off: nothing goes out. Other apps show only your npub until you edit your profile.
               Google and your PIN open your wallet again here. Its backup stays off on this
-              device until you turn it on in Nostr settings.
+              device until you turn it on in Settings, Nostr.
             </p>
           </div>
           <button

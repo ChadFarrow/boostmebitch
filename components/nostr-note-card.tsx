@@ -163,7 +163,7 @@ function NoteCardImpl({
   );
   const spamIds = feedSpam ?? ownSpam;
   const [showSpam, setShowSpam] = useState(false);
-  // The top-right menu's "Hide likely spam" switch, ON by default (Chad,
+  // The "Hide likely spam" switch of Settings, ON by default (Chad,
   // 2026-11-29: the fold box sat under every other post during the airdrop
   // wave). On: a marked reply and its fold box are not rendered at all. Off:
   // the fold below. Read HERE, through a selector, so every surface that

@@ -45,6 +45,7 @@ import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp, wait } from '.
 import { REST_MS } from './page-clock.mjs';
 import { localAppUrl } from './local-target.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from 'nostr-tools';
+import { goSettings, settingsStep } from './settings-nav.mjs';
 
 const APP = localAppUrl('http://127.0.0.1:3000'); // APP_URL overrides it, on this machine only
 await requireApp(APP, `Nothing is serving ${APP}. Start it with \`npm run dev\` in another terminal.`);
@@ -136,8 +137,8 @@ async function freshBrowser() {
 
 // ---- the page --------------------------------------------------------------
 const TRIGGER = `[...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => /^Account:/.test(b.getAttribute('aria-label') || ''))`;
-// The account menu: "Sign out" on its first screen, "← Account" on the others.
-const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || '') || !!m.querySelector('[data-menu-back]'))`;
+// The account menu.
+const MENU = `[...document.querySelectorAll('[role="menu"]')].find((m) => /sign out/i.test(m.innerText || ''))`;
 const signedInAs = () => js(`localStorage.getItem('bmb:npub')`);
 
 /** Press the app's buttons one after another, as fast as they render. */
@@ -153,9 +154,8 @@ const press = (steps, ms = 12000) => js(`(async () => {
   return Date.now() - started;
 })()`);
 const openMenu = `() => ${MENU} ? document.createElement('i') : ${TRIGGER}`;
-// "Sign out" is on the menu's first screen. After an unmute the menu is on its
-// "Muted accounts" screen, so this step presses "← Account" first and waits.
-const signOutBtn = `() => { const back = ${MENU}?.querySelector('[data-menu-back]'); if (back) { back.click(); return null; }
+// After an unmute, on Settings › General, the menu is closed: this step opens it first.
+const signOutBtn = `() => { if (!${MENU}) { ${TRIGGER}?.click(); return null; }
   return [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => /^sign out$/i.test(b.textContent.trim())); }`;
 const signInMenu = `() => [...document.querySelectorAll('button[aria-haspopup="menu"]')].find((b) => b.textContent.trim().startsWith('Sign in'))`;
 const nostrRow = `() => [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.includes('Sign in with Nostr'))`;
@@ -188,18 +188,17 @@ async function muteMessage() {
   return js(`([...document.querySelectorAll('[role="status"]')].map((n) => n.innerText).find((x) => /mute list/i.test(x)) ?? null)`);
 }
 
-/** Pubkeys in the open menu's "Muted accounts" screen (a row of the first screen). */
+/** The accounts of the list "Muted accounts", on Settings › General. */
 async function mutedOnScreen() {
-  await press([openMenu]);
-  await wait(300);
+  await goSettings(js, 'general');
   return js(`(async () => {
-    if (!${MENU}?.querySelector('[data-muted-list]')) {
-      const b = ${MENU}?.querySelector('[data-menu-row="muted"]');
+    if (!document.querySelector('[data-muted-list]')) {
+      const b = document.querySelector('button[data-menu-row="muted"]');
       if (!b) return [];
       b.click();
     }
     await new Promise((r) => setTimeout(r, 300));
-    return [...${MENU}.querySelectorAll('li span[title^="npub"]')].map((s) => s.title).sort();
+    return [...document.querySelectorAll('[data-muted-list] li span[title^="npub"]')].map((s) => s.title).sort();
   })()`);
 }
 
@@ -305,7 +304,7 @@ if (runs('1b')) {
   t.ok('...and A, with nobody switching, is told', await until2(async () => (await muteMessage()) !== null, 10000));
 }
 
-const unmute = (pk) => `() => [...(${MENU}?.querySelectorAll('li') ?? [])].find((li) => li.querySelector('span[title="${npubOf(pk)}"]'))?.querySelector('button')`;
+const unmute = (pk) => `() => [...document.querySelectorAll("[data-muted-list] li")].find((li) => li.querySelector('span[title="${npubOf(pk)}"]'))?.querySelector('button')`;
 const KEEP = hex('4');
 const W = hex('5');
 
@@ -468,8 +467,8 @@ if (runs('2d')) {
   seed(A, [['p', X], ['p', KEEP]], '', Math.floor(time() / 1000)); // what A last published
   const first = await press([unmute(X), signOutBtn, anyway]);
   active = B;
-  const listBtn = `() => ${MENU}?.querySelector('[data-muted-list]') ? document.createElement('i') : ${MENU}?.querySelector('[data-menu-row="muted"]')`;
-  const second = await press([...SIGN_IN, `() => !document.querySelector('[role="dialog"]') && (${TRIGGER})`, listBtn, unmute(Z)]);
+  const listBtn = `() => document.querySelector('[data-muted-list]') ? document.createElement('i') : document.querySelector('button[data-menu-row="muted"]')`;
+  const second = await press([...SIGN_IN, `() => !document.querySelector('[role="dialog"]') && (${TRIGGER}) && document.createElement('i')`, settingsStep('general'), listBtn, unmute(Z)]);
   t.ok('B\'s change was made before A\'s publish was due', typeof first === 'number' && typeof second === 'number' && first + second < 1400, `${first} + ${second} ms`);
   t.ok('B\'s change is published under B\'s key', await until2(async () => JSON.stringify(pTags(onRelay(B))) === JSON.stringify([W]), 15000), JSON.stringify(pTags(onRelay(B))));
   t.ok('A signs in again', await switchTo(A));
@@ -511,7 +510,7 @@ if (runs('3')) {
   t.ok('A\'s mute is on screen', await until2(async () => (await mutedOnScreen()).length === 1, 20000));
   await pause(1500);
   active = B; // no sign-out in the app
-  await press([`() => ${MENU}.querySelector('li button')`]);
+  await press([`() => document.querySelector('[data-muted-list] li button')`]);
   t.ok('the signer was asked', await until2(async () => signedBy.some((s) => s.kind === 10000), 15000));
   await pause(3000);
   t.equal('nothing was published with B\'s key', published.filter((e) => e.pubkey === B.pk).length, 0);
@@ -577,7 +576,7 @@ if (runs('3b')) {
   t.ok('A\'s mute is on screen', await until2(async () => (await mutedOnScreen()).length === 1, 25000));
   await pause(1500);
   bunker.keys.sk = B.sk;
-  await press([`() => ${MENU}.querySelector('li button')`]);
+  await press([`() => document.querySelector('[data-muted-list] li button')`]);
   t.ok('the signer was asked', await until2(async () => lists().length > 0, 15000));
   await pause(3000);
   t.equal('nothing was published with B\'s key', published.filter((e) => e.pubkey === B.pk).length, 0);
@@ -607,7 +606,8 @@ if (runs('3c')) {
   };
   await loadAs(A, null);
   await pause(1500);
-  await press([openMenu, `() => [...(${MENU}?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'edit profile')`]);
+  await goSettings(js, 'nostr');
+  await press([`() => document.querySelector('[data-menu-row="edit-profile"]')`]);
   t.equal('the editor holds the new name', await typeName('from the app'), 'from the app');
   active = B; // no sign-out in the app
   await press([publish]);
@@ -663,11 +663,9 @@ if (runs('3d')) {
 if (runs('4')) {
   console.log('\n4. "Mute list" is off for A on this device, and on for B');
   const [A, B] = seedPair();
-  const SWITCH = `${MENU}?.querySelector('[data-nostr-sync="mutes"]')`;
-  const settings = `() => ${SWITCH} ? document.createElement('i') : (${MENU}?.querySelector('[data-menu-back]')?.click(), ${MENU}?.querySelector('[data-menu-row="posting"]'))`;
-  const isOn = async () => { await press([openMenu, settings]); await until(`!!${SWITCH}`, 5000); return js(`${SWITCH}.getAttribute('aria-checked')`); };
-  /** The muted accounts, also from the settings screen. */
-  const onList = async () => { await press([openMenu, `() => { const b = ${MENU}?.querySelector('[data-menu-screen="posting"]') && ${MENU}.querySelector('[data-menu-back]'); if (b) { b.click(); return null; } return document.createElement('i'); }`]); return mutedOnScreen(); };
+  const SWITCH = `document.querySelector('[data-nostr-sync="mutes"]')`;
+  const isOn = async () => { await goSettings(js, 'nostr'); await until(`!!${SWITCH}`, 5000); return js(`${SWITCH}.getAttribute('aria-checked')`); };
+  const onList = mutedOnScreen;
   await loadAs(A, null);
   t.ok('A\'s three mutes are on screen', await until2(async () => (await onList()).length === 3, 25000));
   await pause(1500);
