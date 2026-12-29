@@ -17,7 +17,7 @@ import {
 } from '../lib/community/bookmark-rules.ts';
 import { nip46RequestFits } from '../lib/nostr/nip46-errors.ts';
 import { escapeJsonForAmber } from '../lib/nostr/amber-safe-text.ts';
-import { finalizeEvent, generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
+import { generateSecretKey, getPublicKey, nip44 } from 'nostr-tools';
 import { explainImportFree, importFreeProblems } from './import-free.mjs';
 
 let failures = 0;
@@ -82,8 +82,7 @@ eq('a full list fits, as it goes to the signer', !!big && new TextEncoder().enco
 {
   const sk = generateSecretKey(); const key = nip44.v2.utils.getConversationKey(sk, getPublicKey(sk));
   const atMost = nip44.v2.encrypt('x'.repeat(SYNC_MAX_BYTES), key);
-  const { kind, created_at, tags, content } = finalizeEvent({ kind: 30078, created_at: 1790000000, tags: [['d', 'boostmebitch:bookmarks']], content: atMost }, sk);
-  eq('...and a remote signer can encrypt, sign and open the biggest one', [nip46RequestFits('nip44_encrypt', [getPublicKey(sk), escapeJsonForAmber(big)]), nip46RequestFits('sign_event', [JSON.stringify({ kind, created_at, tags, content })]), nip46RequestFits('nip44_decrypt', [getPublicKey(sk), atMost])], [true, true, true]);
+  eq('...and a remote signer can encrypt, sign and open the biggest one', [nip46RequestFits('nip44_encrypt', [getPublicKey(sk), escapeJsonForAmber(big)]), nip46RequestFits('sign_event', [JSON.stringify({ kind: 30078, created_at: 1790000000, tags: [['d', 'boostmebitch:bookmarks']], content: atMost })]), nip46RequestFits('nip44_decrypt', [getPublicKey(sk), atMost])], [true, true, true]);
 }
 const rows = rowsOf(big);
 eq('...with every bookmark, and the titles of the newest', [rows.length, rows[0].title.length > 100, rows[0].show[1].length > 100, rows.at(-1).title], [BOOKMARK_CAP, true, true, '']);
