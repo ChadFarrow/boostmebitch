@@ -17,6 +17,8 @@ export const GONE_ASK_MS = 4_000;
 
 /** What an opened link or a saved favorite says when `/api/playlist` answers `gone`. */
 export const PLAYLIST_GONE_TEXT = 'This playlist is not there any more. Its owner deleted it or moved it.';
+/** The same, when only Podcast Index's record is left and it does not say what the feed was. */
+export const FEED_GONE_TEXT = 'This show or playlist is not there any more. Its owner deleted it or moved it.';
 
 /** The status a feed's own address gave, or null when it gave none that counts. */
 export type FeedStatus = number | null;

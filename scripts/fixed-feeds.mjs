@@ -229,6 +229,8 @@ export const CURATED = (() => {
 })();
 const CURATED_STATUS = { deleted: 404, down: 500, hostgone: 404, lonegone: 404, alive: 200 };
 const CHADF_LIST = 'https://raw.githubusercontent.com/ChadFarrow/chadf-musicl-playlists/';
+/** The guid under which Podcast Index still holds a deleted one: a link and a favorite can name it. */
+export const curatedGuid = (c) => `f2f2f2f2-0000-4000-8000-${String(c.id).padStart(12, '0')}`;
 const curatedOn = () => process.env.BMB_FIXED_CURATED === '1';
 const curatedDocument = (url) => {
   if (!curatedOn()) return null;
@@ -236,23 +238,23 @@ const curatedDocument = (url) => {
   const c = CURATED.find((x) => x.url === url);
   if (!c) return null;
   const status = CURATED_STATUS[c.kind];
-  return [status === 200 ? feedXml({ url, title: c.title, author: 'Nobody', medium: 'musicL', guid: `f2f2f2f2-0000-4000-8000-${String(c.id).padStart(12, '0')}`, node: `02${'77'.repeat(32)}`, image: `${MEDIA}/cover-77.png`, items: [], list: [] }) : '', 'application/rss+xml', status];
+  return [status === 200 ? feedXml({ url, title: c.title, author: 'Nobody', medium: 'musicL', guid: curatedGuid(c), node: `02${'77'.repeat(32)}`, image: `${MEDIA}/cover-77.png`, items: [], list: [] }) : '', 'application/rss+xml', status];
 };
 /** Podcast Index keeps a record of a deleted feed: one with no title (feed 8138322), one that still has its name. */
-const curatedRecord = (url) => {
-  const c = curatedOn() && CURATED.find((x) => x.url === url);
+const curatedRecord = (is) => {
+  const c = curatedOn() && CURATED.find(is);
   if (!c) return null;
   if (c.kind !== 'deleted' && c.kind !== 'lonegone') return { feed: [], status: 'false' };
-  return { feed: { id: c.id, title: c.kind === 'deleted' ? '' : c.title, author: '', medium: 'podcast', url, originalUrl: url, image: '', artwork: '', description: '', dead: 0, episodeCount: 0 } };
+  return { feed: { id: c.id, podcastGuid: curatedGuid(c), title: c.kind === 'deleted' ? '' : c.title, author: '', medium: 'podcast', url: c.url, originalUrl: c.url, image: '', artwork: '', description: '', dead: 0, episodeCount: 0 } };
 };
 
 /** Podcast Index's answer when the question is about these shows only; `{ rest }` when about others too; else null. */
 function piAnswer(path, q, body) {
-  if (path === '/podcasts/byguid') { const S = byGuid(q('guid')); return S && { feed: piFeed(S) }; }
-  if (path === '/podcasts/byfeedid') { const S = byId(q('id')); return S && { feed: piFeed(S) }; }
+  if (path === '/podcasts/byguid') { const S = byGuid(q('guid')); return S ? { feed: piFeed(S) } : curatedRecord((c) => curatedGuid(c) === q('guid')); }
+  if (path === '/podcasts/byfeedid') { const S = byId(q('id')); return S ? { feed: piFeed(S) } : curatedRecord((c) => String(c.id) === q('id')); }
   if (path === '/podcasts/byfeedurl') {
     const S = shows.find((s) => s.url === q('url'));
-    if (!S) return curatedRecord(q('url'));
+    if (!S) return curatedRecord((c) => c.url === q('url'));
     return S.unlisted ? { feed: [], status: 'false' } : { feed: piFeed(S) };
   }
   if (path === '/podcasts/batch/byguid') {
@@ -262,6 +264,7 @@ function piAnswer(path, q, body) {
     return { feeds: mine.map((g) => piFeed(byGuid(g))), rest: guids.filter((g) => !byGuid(g)) };
   }
   if (path === '/episodes/byfeedid') {
+    if (curatedRecord((c) => String(c.id) === q('id'))) return { items: [] };
     const all = (q('id') ?? '').split(',').map(byId);
     if (!all.length || !all.every(Boolean)) return null;
     const items = all.flatMap((S) => S.items.map((it) => piEpisode(it))).filter((e) => e.datePublished >= Number(q('since') ?? 0));

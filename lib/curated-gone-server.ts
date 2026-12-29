@@ -1,3 +1,4 @@
+import { createBoundedCache } from '@/lib/bounded-cache';
 import { safeFetch } from '@/lib/safe-fetch';
 import { serverUserAgent } from '@/lib/user-agent';
 import { mapLimit, FEED_FANOUT } from '@/lib/util';
@@ -5,9 +6,9 @@ import { askFeedStatus, goneFeeds, hostOf, GONE_ASK_MS, type FeedStatus } from '
 import { COMMUNITY_PLAYLIST_URLS } from '@/lib/curated-playlists';
 
 // SERVER-ONLY. The requests of `lib/curated-gone.ts`: which of these feeds did their owner
-// delete. No memo here: each caller keeps its own answer for minutes (the memo and the CDN
-// of `/api/curated-playlists`, the search roster, the directory file), so no visitor costs a
-// request, and an answer that is not kept is asked again.
+// delete. `findGoneFeeds` keeps nothing: its callers keep their own answer for minutes (the
+// memo and the CDN of `/api/curated-playlists`, the search roster, the directory file).
+// `isGoneFeed` keeps its answer for a minute, because each visitor of a dead link asks it.
 
 async function statusOf(url: string, method: 'HEAD' | 'GET', signal: AbortSignal): Promise<FeedStatus> {
   const hops: { status: number; to: string }[] = [];
@@ -28,12 +29,18 @@ export async function findGoneFeeds(urls: readonly string[]): Promise<Set<string
   return goneFeeds(urls, statuses);
 }
 
+const asked = createBoundedCache<boolean>({ maxAgeMs: 60_000, maxEntries: 200 });
+
 /**
  * Is the playlist at this ONE address deleted? For an opened link or a saved favorite.
  * Up to three listed playlists of the same host are asked beside it, so that a host that lost
  * all its feeds is not read as an owner who deleted one.
  */
 export async function isGoneFeed(url: string): Promise<boolean> {
+  const kept = asked.get(url, Date.now());
+  if (kept) return kept.value;
   const beside = COMMUNITY_PLAYLIST_URLS.filter((u) => u !== url && hostOf(u) === hostOf(url)).slice(0, 3);
-  return (await findGoneFeeds([url, ...beside])).has(url);
+  const gone = (await findGoneFeeds([url, ...beside])).has(url);
+  asked.set(url, gone, Date.now());
+  return gone;
 }

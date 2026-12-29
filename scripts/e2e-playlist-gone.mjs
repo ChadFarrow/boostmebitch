@@ -8,12 +8,12 @@
 //   1. `/api/curated-playlists` leaves out the deleted ones, and does not count them.
 //   2. `/playlists`: no row, no row with no name, and "couldn't be loaded" counts the unreadable ones only.
 //   3. The search, and the OPML directory.
-//   4. A shared link, and a saved favorite: plain words, no RETRY, and the favorite is kept.
+//   4. A shared link (by address and by guid), and a saved favorite: plain words, no RETRY, and the favorite is kept.
 //
 // WHAT EACH ADDRESS ANSWERS is invented (`CURATED` of scripts/fixed-feeds.mjs): one 404 beside a well host with a
 // Podcast Index record that has no title, one 404 that is alone on its host and still has a NAMED record, one 500,
 // and one host whose feeds all answer 404. No real playlist is asked, nothing is published and nothing is paid.
-import { CURATED, fixedMedia } from './fixed-feeds.mjs';
+import { CURATED, curatedGuid, fixedMedia } from './fixed-feeds.mjs';
 import { SEEN_WHATS_NEW, checker, exit, launchChrome, requireApp } from './cdp.mjs';
 import { localAppUrl } from './local-target.mjs';
 
@@ -71,6 +71,11 @@ console.log('\n4. a shared link and a saved favorite');
 const WORDS = 'Its owner deleted it';
 await go(`/?playlist=${encodeURIComponent(deleted.url)}`);
 t.ok('the link says that the owner deleted it', await until(`document.querySelector('[data-testid="nostr-playlist-link"]')?.innerText.includes(${JSON.stringify(WORDS)})`, 20000), (await text()).slice(0, 600));
+// Podcast Index still holds a record under the guid, as a `podcast`: with no title (Silvie's Playlist), or with its name.
+for (const [what, c] of [['no title', deleted], ['a name', named]]) {
+  await go(`/?playlist=${curatedGuid(c)}`);
+  t.ok(`a link by guid, to a record with ${what}, says it too`, await until(`document.querySelector('[data-testid="playlist-gone"]')?.innerText.includes(${JSON.stringify(WORDS)})`, 20000), (await text()).slice(0, 600));
+}
 await go(`/?playlist=${encodeURIComponent(of('hostgone')[0].url)}`);
 await until(`performance.getEntriesByType('resource').some((r) => r.name.includes('/api/playlist?') && r.responseEnd > 0)`, 20000);
 await new Promise((r) => setTimeout(r, 500));
