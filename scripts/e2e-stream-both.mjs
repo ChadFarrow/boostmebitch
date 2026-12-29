@@ -5,6 +5,7 @@
 //   npm run build && npm run e2e:server -- start -p 4010      # in another terminal
 //   APP_URL=http://127.0.0.1:4010 npm run e2e:streamboth
 //   ONLY=show,reload runs those sections; AUDIO_PORT=4015 moves the audio host;
+//   ONLY=maker needs a build with the clips on (NEXT_PUBLIC_CLIPS=on), so it runs only when asked
 //   SHOTS=<folder> also writes pictures of the two rows
 //
 // Chad, 2026-12-29: "Let's add a setting for per minute and per track here", and "Yes both and
@@ -141,7 +142,7 @@ page.on(async (m) => {
     const feed = album ? { podcast: ALBUM, episodes: SONGS } : list ? { podcast: LIST, episodes: [] } : { podcast: SHOW, episodes: EPISODES };
     if (u.pathname === '/api/value-splits' && splitsLate) await page.hold(splitsLate);
     const answers = {
-      '/api/by-guid': { podcast: feed.podcast }, '/api/feed': feed, '/api/audio-probe': { status: 206 },
+      '/api/by-guid': { podcast: feed.podcast }, '/api/episode-by-guid': { episode: ep ?? null }, '/api/feed': feed, '/api/audio-probe': { status: 206 },
       '/api/value-splits': { splits: ep?.valueTimeSplits ? WINDOWS : [] },
       '/api/item-value': { read: true, value: ep?.value ?? null, valueTimeSplits: ep?.valueTimeSplits },
       '/api/live-shows': { items: [], unverifiedFeeds: 0, truncated: false }, '/api/live-status': { ok: true, items: [] },
@@ -399,6 +400,46 @@ const SECTIONS = {
     t.equal('...and the track before it is paid like one that ended', paid(mark), { 'Artist 8': 300 });
     t.ok('...by the early move', await js(`JSON.parse(localStorage.getItem('bmb:plog:device') ?? '[]').some((l) => /advance via=tracks early=1/.test(l))`));
   },
+  /** The clip maker holds an item for a clip, and nothing plays after its end (`makerHolds`). */
+  async maker(t) {
+    const mark = { id: 'e2e-1', at: 1_798_000_000_000, t: 100, feedGuid: ALBUM.podcastGuid, itemGuid: SONGS[0].guid, feedId: ALBUM.id, itemId: SONGS[0].id, enclosureUrl: SONGS[0].enclosureUrl, durationSec: SONG_SECONDS, episodeTitle: SONGS[0].title, showTitle: ALBUM.title };
+    const of = (title, from = 0) => legs.slice(from).filter((l) => l.b?.episode === title).reduce((n, l) => n + l.sats, 0);
+    for (const mode of ['both', 'track']) {
+      await fresh(both({ 'bmb:stream_mode': mode, 'bmb:clip_bookmarks': JSON.stringify({ marks: [mark], gone: [] }) }), ALBUM);
+      await tapRow('Both song 6');
+      t.ok(`${mode}: a song plays`, await playingK(6));
+      await hearTo(50);
+      await pause();
+      await send('Page.navigate', { url: `${APP}/podcasts/clips` });
+      const MAKE = `document.querySelector('[data-clip-bookmark-make]')`;
+      await until(`!!${MAKE} && !!${AU}`, 20000);
+      await tap(MAKE);
+      t.ok('the clip maker opens for the song of a bookmark', await until(`!!document.querySelector('[data-clip-sheet]')`, 15000));
+      await wait(600);
+      await tap(`document.querySelector('[data-clip-toggle]')`);
+      t.ok('...and plays it from a minute before the bookmark', await playingK(5) && about(await at(), 40, 4), `${await at()}`);
+      await hearTo(SONG_SECONDS - 4);
+      t.equal('4 seconds before its end nothing is paid for it', of('Both song 5'), 0);
+      const from = legs.length;
+      await skip(5000);
+      t.ok('it ends there: the maker stays open, and nothing plays after it', await until(`${AU}?.paused === true`, 8000, 50) && await js(`!!document.querySelector('[data-clip-sheet]') && ${AU}.currentSrc.endsWith('?k=5')`));
+      await settled(from);
+      t.equal('...and it is paid its amount, once', of('Both song 5'), TRACK);
+      if (mode === 'both') t.ok('the song that the maker took out of the player: its 50 seconds', about(of('Both song 6'), 50, 3), `${of('Both song 6')}`);
+      else t.equal('the song that the maker took out of the player: nothing', of('Both song 6'), 0);
+      const closed = legs.length;
+      await tap(`document.querySelector('[data-clip-cancel]')`);
+      t.ok('the maker closes, and that song is back, paused at its place', await until(`!document.querySelector('[data-clip-sheet]') && ${AU}?.paused === true && ${AU}.currentSrc.endsWith('?k=6')`, 10000), await js(`${AU}?.currentSrc`));
+      await skip(3000); await wait(300);
+      t.equal('...which pays nothing, and nothing waits', [paid(closed), Math.floor(await waiting())], [{}, 0]);
+      await press();
+      t.ok('it goes on from there', await playingK(6) && about(await at(), 50, 5), `${await at()}`);
+      await skip((SONG_SECONDS - 45) * 1000);
+      await until(`${AU}?.paused === true`, 8000, 50);
+      await settled(closed);
+      t.equal('...and is paid its amount at its own end, once', [of('Both song 5', closed), of('Both song 6', closed)], [0, TRACK]);
+    }
+  },
   async switches(t) {
     await fresh({});
     t.ok('Settings, Wallet and payments', await goSettings(js, 'wallet'));
@@ -501,7 +542,7 @@ const SECTIONS = {
 const t = checker();
 for (const name of ONLY) if (!Object.hasOwn(SECTIONS, name)) t.fail(`no section "${name}"`);
 for (const [name, run] of Object.entries(SECTIONS)) {
-  if (ONLY.length && !ONLY.includes(name)) continue;
+  if (ONLY.length ? !ONLY.includes(name) : name === 'maker') continue;
   console.log(`\n${name}`);
   const from = Date.now();
   try { await run(t); } catch (e) { t.fail('the section ran to its end', e.stack); }
