@@ -109,7 +109,8 @@ const ID = 'e2eread001';
 const SILENT = 'e2eread002';
 const NONE = 'e2eread003';
 const SLOW = 'e2eread004';
-/** Its copy of 1024 says nothing, and the one of 640 comes (the page's `fetch`, below). */
+/** Its copy of 1024 says nothing, and the one of 640 comes (the page's `fetch`, below). Its show has letters
+ *  that stand in a file of the font that the page loads only when it needs them. */
 const LARGE = 'e2eread005';
 const IDS = [ID, SILENT, NONE, SLOW, LARGE];
 const it = itemOf(SAVE_SHOW, 'On Camera');
@@ -118,7 +119,7 @@ await db.connect();
 await db.query('delete from community_clips where id = any($1)', [IDS]);
 const art = (name) => `http://127.0.0.1:${file.address().port}/${name}.png`;
 for (const [id, episodeArt, showArt] of [[ID, undefined, art('cover')], [SILENT, art('silent'), art('cover')], [NONE, art('silent'), art('silent')], [SLOW, art('slow'), art('other')], [LARGE, undefined, art('large')]]) await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,3600,$6,$7,'Far into it',$8)`,
-  [id, randomBytes(32).toString('hex'), SAVE_SHOW.guid, it.guid, it.enclosure, START, START + LENGTH, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt, ...(episodeArt && { episodeArt }), video: { file: 'main', url: it.enclosure, type: 'video/mp4' } }]);
+  [id, randomBytes(32).toString('hex'), SAVE_SHOW.guid, it.guid, it.enclosure, START, START + LENGTH, { episodeTitle: it.title, showTitle: id === LARGE ? 'Łódź przędzę' : SAVE_SHOW.title, showArt, ...(episodeArt && { episodeArt }), video: { file: 'main', url: it.enclosure, type: 'video/mp4' } }]);
 
 const { browser, page } = await launchWebKit();
 const thrown = [];
@@ -127,6 +128,13 @@ page.on('pageerror', (e) => { if (!/_rsc=.* due to access control checks|WebSock
 await page.addInitScript(({ from, to, cover }) => {
   localStorage.setItem('bmb:whats_new', 'x');
   if (typeof AudioDecoder === 'undefined') window.AudioDecoder = class { static isConfigSupported(config) { return Promise.resolve({ supported: false, config }); } };
+  // How wide each word is when it is drawn into the picture. In WebKit `fonts.check` says yes to a file that
+  // is not there, and `ctx.font` reads back without the weight: the text that was set is kept.
+  window.__drawn = [];
+  const { get, set } = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'font');
+  Object.defineProperty(CanvasRenderingContext2D.prototype, 'font', { configurable: true, get, set(v) { this.asked = v; set.call(this, v); } });
+  const draw = CanvasRenderingContext2D.prototype.fillText;
+  CanvasRenderingContext2D.prototype.fillText = function (words, ...at) { window.__drawn.push([words, this.asked, this.measureText(words).width]); return draw.call(this, words, ...at); };
   const f = window.fetch;
   window.fetch = (u, init) => /api\/art.*large\.png/.test(u) ? (/w=1024/.test(u) ? new Promise(() => {}) : f.call(window, /w=640/.test(u) ? cover : u, init)) : f.call(window, String(u?.url ?? u).split('?')[0].replace(/^https:/, 'http:') === from ? to : u, init);
 }, { from: it.enclosure.replace(/^https:/, 'http:'), to: DOOR, cover: art('cover') });
@@ -237,6 +245,13 @@ try {
   t.ok('...and slow but good: it is taken, not the one after it', out.made && await coverIsIn(), out.report);
   out = await make({}, 'sound', LARGE);
   t.ok('a sound look, and its large copy says nothing: the copy of 640 is in it', out.made && await coverIsIn() && !/No cover/.test(out.report), out.report);
+  const wrong = await page.evaluate(async () => {
+    const x = document.createElement('canvas').getContext('2d');
+    const bad = [];
+    for (const [words, font, wide] of window.__drawn) { await document.fonts.load(font, words); x.font = font; if (Math.abs(x.measureText(words).width - wide) > 0.1) bad.push([words, wide, x.measureText(words).width]); }
+    return [window.__drawn.some(([words]) => words.includes('Łódź')), bad];
+  });
+  t.equal('...and every letter of its names is drawn in the font of the app', wrong, [true, []]);
   await shot('webkit-large-cover');
   out = await make({}, 'square', NONE);
   t.ok('no address gives it: the video is made', out.made && !(await coverIsIn()), out.message);

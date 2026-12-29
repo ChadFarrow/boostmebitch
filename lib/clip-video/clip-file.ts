@@ -28,10 +28,11 @@ function orStop<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** `var(--font-display)` as the family names a canvas can use, loaded. */
-async function canvasFont(name: string): Promise<string> {
+/** `var(--font-display)` as the family names a canvas can use, loaded for `words`: "ł" stands in another file
+ *  than "l", and the names of a sound look are drawn once, so a late file would never be seen. */
+async function canvasFont(name: string, words: string): Promise<string> {
   const family = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || 'sans-serif';
-  await Promise.all([600, 800].map((w) => document.fonts.load(`${w} 40px ${family}`))).catch(() => {});
+  await inTime(Promise.all([600, 800].map((w) => document.fonts.load(`${w} 40px ${family}`, `${words} abc`))), []);
   return family;
 }
 
@@ -47,7 +48,7 @@ async function letterTile(clip: StoredClip): Promise<Picture> {
   ctx.fillStyle = `hsl(${Math.abs(hash) % 360}, 40%, 22%)`;
   ctx.fillRect(0, 0, 1080, 1080);
   ctx.fillStyle = 'rgba(245, 241, 232, 0.9)';
-  ctx.font = `700 440px ${await canvasFont('--font-display')}`;
+  ctx.font = `700 440px ${await canvasFont('--font-display', initialOf(name))}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(initialOf(name) || '♪', 540, 338);
@@ -88,15 +89,16 @@ export async function makeClipFile(clip: StoredClip, url: string, look: LookId, 
   if (signal.aborted) throw stopped();
   if (last && !again && isMade(clip, look, spoken)) return last.file;
   const { size, soundOnly } = LOOKS.find((l) => l.id === look)!;
+  const names = clipFileWords(clip);
   const [{ makeClipVideo }, displayFont, { picture, why }, { lines, missing }] = await orStop(Promise.all([
-    import('./make'), canvasFont('--font-display'),
+    import('./make'), canvasFont('--font-display', `${names.title} ${names.show}`),
     size ? loadCover(clipCoverUrls(clip.snapshot, !!soundOnly), signal) : { picture: null, why: '' },
     size && !soundOnly && spoken ? spokenOf(clip) : { lines: [] } as Spoken,
   ]), signal);
   const cover = picture ?? (soundOnly ? await letterTile(clip) : null);
   const made = await makeClipVideo({
     url, startSec: clip.startSec, endSec: clip.endSec, look, cover, spoken: lines, signal, about,
-    words: { ...clipFileWords(clip), site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont },
+    words: { ...names, site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont },
     onProgress: (p) => { if (!signal.aborted) onProgress(p); },
   });
   const file: MadeClip = { ...made, ...(missing && { noWords: missing }), ...(size && !picture && { noCover: why }) };
