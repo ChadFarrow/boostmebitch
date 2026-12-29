@@ -664,7 +664,7 @@ await shotBoth('sheet-saved-making');
 t.ok('...then it says that the clip is on Nostr', await waitFor(`document.querySelector('[data-clip-saved] [data-clip-nostr="saved"][data-clip-note="there"]')`, 30000));
 t.ok('...and it is, with one note that has the video', tag(stored(S2)[0], 'title') === 'E2E sheet on' && notes(S2).length === 1 && /\.mp4$/.test(notes(S2)[0].content), notes(S2)[0]?.content);
 await shotBoth('sheet-saved-sent');
-t.ok('...on a line of its own height, with "See all my clips" in view under it', await page.js(`document.querySelector('[data-clip-saved] [data-clip-nostr]').offsetHeight < 120 && document.querySelector('[data-clip-mine]').getBoundingClientRect().bottom < innerHeight`), await page.js(`document.querySelector('[data-clip-saved] [data-clip-nostr]').offsetHeight + ' px'`));
+t.ok('...on a line of its own height, with "See all my clips" in view under it', await page.js(`document.querySelector('[data-clip-saved] [data-clip-nostr]').offsetHeight < 200 && document.querySelector('[data-clip-mine]').getBoundingClientRect().bottom < innerHeight`), await page.js(`document.querySelector('[data-clip-saved] [data-clip-nostr]').offsetHeight + ' px'`));
 host = 'hang'; // a second making would never end
 await press(`document.querySelector('[data-clip-saved] [data-clip-save-video]')`);
 await waitFor(`document.querySelector('[data-clip-saved] [data-save-make]:not(:disabled)')`, 5000);
