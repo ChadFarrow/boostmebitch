@@ -10,15 +10,22 @@
 // `--off` against the same server WITHOUT NEXT_PUBLIC_CLIP_EVENTS: no control, no read, no event.
 // It refuses a non-local APP_URL. It needs the network for Podcast Index and the episode's audio.
 //
-// NOTHING REACHES A PUBLIC RELAY: every relay socket of the page goes to a relay on this machine.
+// NOTHING REACHES A PUBLIC RELAY OR UPLOAD SERVER: every relay socket of the page goes to a relay on
+// this machine, and so do its uploads. The page's own read of an episode's MP3 gets a tape made here;
+// while `host` is 'closed' it gets no answer that the page may read, so the post is a link.
 // All keys are made here and thrown away.
 //
 // WHAT IT PINS (390 x 844, mobile: true; the shots also at 1280 x 800):
 //   1. Nothing by itself: opening My clips reads relays, and signs and sends no clip.
-//   2. SEND TO NOSTR: the saved clip and ONE note, with the exact tags and the ALPHA link, under
+//   2. SEND TO NOSTR: the clip's video is made and uploaded first. Then the saved clip and ONE note
+//      with the link AND the file (Chad, 2026-12-29), with the exact tags and the ALPHA link, under
 //      the maker's key; a relay that refused and one that was not there get a line each; the
 //      OnlyBoosts relay, which takes no clips, is sent nothing although the maker lists it (in
 //      capitals, with a port).
+//   2b. Only the link, and the reason in words: a host that refuses the browser, an upload server that
+//      refuses, a clip over 2 minutes. NOTHING goes out after a STOP in the making or in the upload,
+//      or when the signer does not sign the upload; the link alone is then a press of its own. A
+//      second try after a refused note uploads nothing again.
 //   3. The state comes from the relays: it survives a reload and a cleared storage. A clip that
 //      changed on the site reads as changed, and SEND AGAIN replaces the event at its address and
 //      posts NO second note.
@@ -32,8 +39,9 @@
 //      open; a DELETE meanwhile waits for that send and then removes its own clip.
 //      Hidden while the signer has the NOTE: the clip that is out goes away again.
 //   9. "Nostr settings" has a Clips switch: the same value as the sheet's box, both ways. A yes
-//      from before the note (`bmb:nostr_send:clips:*`, `bmb:clip_nostr:*`) is NOT a yes to a
-//      post: both show off, and SAVE sends nothing.
+//      from before the video (`bmb:nostr_send:clipposts:*`) or before the note
+//      (`bmb:nostr_send:clips:*`, `bmb:clip_nostr:*`) is NOT a yes to it: both show off, and SAVE
+//      sends nothing.
 //   6. DELETE: the same two events. A signer that says no leaves the clip under "Deleted here,
 //      still on Nostr", also after a reload, and REMOVE FROM NOSTR there finishes it.
 //   7. No relay takes it: "Not sent", a line per relay, and the press is there again. Relays that
@@ -46,8 +54,12 @@ import { localAppUrl } from './local-target.mjs';
 import { createRelay } from './local-relay.mjs';
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44, nip04 } from 'nostr-tools';
 import { getToken } from 'nostr-tools/nip98';
-import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { madeOnce } from './made-once.mjs';
 
 const APP = localAppUrl('http://localhost:3147');
 await requireApp(`${APP}/privacy`, `Nothing is serving ${APP}. Start the server (see the top of this file).`);
@@ -79,6 +91,53 @@ async function makeClip(title, o = {}) {
   made.push(r.json.id);
   return r.json.id;
 }
+
+// ---- the podcast host and the upload server ---------------------------------------------
+const { 'tape.mp3': TAPE } = OFF ? {} : await madeOnce('clipnostr', (dir) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=900', '-c:a', 'libmp3lame', '-b:a', '64k', join(dir, 'tape.mp3')]));
+/** 'open' gives the tape, 'closed' answers with no CORS header, 'hang' never answers, 'held' answers at `hostNow()`. */
+let host = 'closed';
+const held = [];
+const hostNow = () => { host = 'open'; for (const go of held.splice(0)) go(); };
+/** 'ok' takes the file and serves it, 'refuse' says 403, 'cut' breaks the line, 'hang' never answers, 'late' takes it and
+ *  answers "do you serve it?" only at `serveNow()`. */
+let blossom = 'ok';
+const asking = [];
+const serveNow = () => { blossom = 'ok'; for (const go of asking.splice(0)) go(); };
+const uploads = [];
+const files = createServer((req, res) => {
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*, authorization, content-type, x-sha-256, range', 'access-control-allow-methods': '*, PUT, HEAD', 'access-control-expose-headers': '*' };
+  const say = (status, body, more = {}) => { res.writeHead(status, { ...cors, ...more }); res.end(body); };
+  if (req.url.startsWith('/host/')) {
+    if (host === 'hang') return;
+    if (host === 'held') { held.push(() => files.emit('request', req, res)); return; }
+    if (host === 'closed') { res.writeHead(200); res.end('no'); return; }
+    if (req.method === 'OPTIONS') { say(204); return; }
+    const [, a, b] = (/bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '') ?? [0, 0, '']).map((x, i) => (i && x !== '' ? Number(x) : x));
+    if (a >= TAPE.length) { say(416); return; }
+    const end = Math.min(b === '' ? TAPE.length - 1 : b, TAPE.length - 1);
+    say(req.headers.range ? 206 : 200, TAPE.subarray(a, end + 1), { 'content-type': 'audio/mpeg', 'accept-ranges': 'bytes', ...(req.headers.range ? { 'content-range': `bytes ${a}-${end}/${TAPE.length}` } : {}) });
+    return;
+  }
+  if (req.method === 'OPTIONS') { say(204); return; }
+  if (req.method === 'PUT') {
+    const parts = [];
+    req.on('data', (d) => parts.push(d));
+    req.on('end', () => {
+      const body = Buffer.concat(parts);
+      const hash = createHash('sha256').update(body).digest('hex');
+      uploads.push({ hash, size: body.length, answer: blossom });
+      if (blossom === 'ok' || blossom === 'late') say(200, '{}', { 'content-type': 'application/json' });
+      else if (blossom === 'refuse') say(403, 'no');
+      else if (blossom === 'cut') req.socket.destroy();
+    });
+    return;
+  }
+  const serve = () => say(uploads.some((u) => /ok|late/.test(u.answer) && req.url.endsWith(`/${u.hash}.mp4`)) ? 200 : 404);
+  if (blossom === 'late') asking.push(serve); else serve();
+});
+await new Promise((r) => { files.listen(0, '127.0.0.1', r); });
+files.unref();
+const FILES = `http://127.0.0.1:${files.address().port}`;
 
 // ---- relays ---------------------------------------------------------------------------
 let silent = false;
@@ -147,6 +206,13 @@ await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `
       nip44: { encrypt: (p, t) => call('nip44.encrypt', p, t), decrypt: (p, c) => call('nip44.decrypt', p, c) },
       nip04: { encrypt: (p, t) => call('nip04.encrypt', p, t), decrypt: (p, c) => call('nip04.decrypt', p, c) },
     };
+    // An upload server, and the page's own read of an MP3, are the local server. The <audio> element is not.
+    const here = (u) => { const a = new URL(String(u?.url ?? u), location.href); if (a.origin === location.origin || a.hostname === '127.0.0.1') return null;
+      return /blossom/.test(a.hostname) ? ${JSON.stringify(FILES)} + '/up' + a.pathname : /\\.mp3$/i.test(a.pathname) ? ${JSON.stringify(FILES)} + '/host/tape.mp3' : null; };
+    const f = window.fetch;
+    window.fetch = function (input, init) { const to = here(input); return to ? f.call(this, input instanceof Request ? new Request(to, input) : to, init) : f.call(this, input, init); };
+    const open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) { return open.call(this, method, here(url) ?? url, ...rest); };
     // The address the app ASKED for, beside every EVENT and REQ it sent there.
     window.__sent = [];
     const Real = window.WebSocket;
@@ -220,9 +286,9 @@ if (OFF) {
   await page.js(`${trigger}?.click(), 1`);
   await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000);
   await page.js(`document.querySelector('[data-menu-row="posting"]')?.click(), 1`);
-  t.ok('off: "Nostr settings" has no Clips switch', await waitFor(`document.querySelector('[data-menu-screen=posting]')`, 5000) && await page.js(`!document.querySelector('[data-nostr-send="clipposts"]')`));
+  t.ok('off: "Nostr settings" has no Clips switch', await waitFor(`document.querySelector('[data-menu-screen=posting]')`, 5000) && await page.js(`!document.querySelector('[data-nostr-send="clipvideos"]')`));
   await call(A, 'DELETE', `/api/clips/${c}`);
-  good.kill(); picky.kill();
+  good.kill(); picky.kill(); files.closeAllConnections(); files.close();
   console.log(`\n${t.count - t.fails}/${t.count} passed`);
   await exit(t.fails ? 1 : 0);
 }
@@ -238,12 +304,16 @@ t.ok('My clips lists the clips', await openMine(C1));
 t.ok('a clip that was never sent: "Not on Nostr." and SEND TO NOSTR', await stateIs(C1, 'none') && /Not on Nostr\.[\s\S]*SEND TO NOSTR/.test(await lineOf(C1)), await lineOf(C1));
 t.equal('a hidden clip has no send', await page.js(`!!${row(C3)}.querySelector('[data-clip-nostr-send]')`), false);
 t.equal('...opening the page signed no clip event', clipKinds(), []);
-t.ok('...and the page says what it does before the first press', /posts the clip under the episode, with your Nostr name\. It is public, and your followers see it/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
+t.ok('...and the page says what it does before the first press', /posts the clip with your Nostr name\. It is public, and your followers see it\. Your device makes a video of the clip and uploads it to a public server: up to 12 MB for 2 minutes\. A longer clip, or one whose video cannot be made or is refused, is a link with no video/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
 await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-not-sent');
 
 console.log('--- 2. SEND TO NOSTR ---');
+host = 'open';
 t.ok('press', await press(`${row(C1)}.querySelector('[data-clip-nostr-send]')`));
+t.ok('...the row says that the video is made, with a STOP 44 high', await waitFor(`/^Making the video/.test(${row(C1)}.querySelector('[data-clip-send-step=make] span')?.innerText ?? '') && ${row(C1)}.querySelector('[data-clip-send-stop]').getBoundingClientRect().height >= 43.5`, 15000), await lineOf(C1));
+await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-making');
 t.ok('the row says it is on Nostr, posted under the episode', await bothSent(C1) && /posted under the episode/.test(await lineOf(C1)), await lineOf(C1));
 const [e1, ...more] = stored(C1);
 t.equal('one event, signed by the maker', [more.length, e1?.pubkey], [0, aHex]);
@@ -254,11 +324,16 @@ t.ok('...a date and an alt text, and no content', Number(tag(e1, 'published_at')
 const n1 = notes(C1);
 t.equal('ONE note, signed by the maker', [n1.length, n1[0]?.pubkey], [1, aHex]);
 const landing = (more) => `https://www.boostmebitch.com/?podcast=${FEED}${more}`;
-t.equal('its tags: the show and the episode as a boost note names them, one `clip`, the saved clip, and no payment mark', n1[0]?.tags, [
+const up1 = uploads.at(-1);
+const file1 = `https://blossom.primal.net/${up1?.hash}.mp4`;
+t.equal('one upload, before the two events', [uploads.length, signed.filter((k) => [24242, KIND, 1].includes(k))], [1, [24242, KIND, 1]]);
+t.equal('its tags: the show and the episode as a boost note names them, one `clip`, the saved clip, the video, and no payment mark', n1[0]?.tags, [
   ['i', `podcast:guid:${FEED}`, landing('')], ['k', 'podcast:guid'], ['i', `podcast:item:guid:${ITEM}`, landing(`&episode=${ITEM}`)], ['k', 'podcast:item:guid'],
-  ['clip', '60.5', '29.5'], ['q', `${KIND}:${aHex}:${C1}`], ['k', String(KIND)], ['r', `https://alpha.boostmebitch.com/clip/${C1}`], ['client', 'BoostMeBitch']]);
-t.ok('its text: title, show and episode, times, link', new RegExp(`^E2E one\\n\\nClip from [^\\n]+: [^\\n]+\\n1:00 to 1:30\\nhttps://alpha\\.boostmebitch\\.com/clip/${C1}$`).test(n1[0]?.content), n1[0]?.content);
+  ['clip', '60.5', '29.5'], ['q', `${KIND}:${aHex}:${C1}`], ['k', String(KIND)], ['r', `https://alpha.boostmebitch.com/clip/${C1}`],
+  ['imeta', `url ${file1}`, 'm video/mp4', `x ${up1?.hash}`, `size ${up1?.size}`, 'dim 720x720', 'duration 29.5'], ['client', 'BoostMeBitch']]);
+t.ok('its text: title, show and episode, times, link, and the file alone on the last line', new RegExp(`^E2E one\\n\\nClip from [^\\n]+: [^\\n]+\\n1:00 to 1:30\\nhttps://alpha\\.boostmebitch\\.com/clip/${C1}\\n\\n${file1}$`).test(n1[0]?.content), n1[0]?.content);
 const l1 = await lineOf(C1);
+t.ok('it says that the video is in it', /The video is in it\./.test(l1), l1);
 t.ok('how many took each, and a line for each relay that said no', /2 relays took the post, 1 relay the saved clip/.test(l1) && /kinds not supported \(the saved clip\)/.test(l1) && (l1.match(/could not connect/g) ?? []).length === 1, l1);
 t.equal('nothing went to the OnlyBoosts relay', await page.js(`window.__sent.filter(([u, d]) => u.toLowerCase().includes('onlyboosts') && d.includes('${KIND}')).length`), 0);
 t.equal('two signatures', clipKinds(), [KIND, 1]);
@@ -268,7 +343,94 @@ const fit = await page.js(`(() => ({ over: document.documentElement.scrollWidth 
   small: [...document.querySelectorAll('[data-my-clips] button, [data-my-clips] label')].map((b) => [b.innerText.trim(), b.getBoundingClientRect()]).filter(([n, r]) => n !== 'Check again' && (r.width < 24 || r.height < 43.5)).map(([n, r]) => n + ' ' + Math.round(r.width) + 'x' + Math.round(r.height)) }))()`);
 t.equal('390: no sideways scroll, every control 44 high', fit, { over: 0, small: [] });
 
+console.log('--- 2b. the link alone, and nothing at all ---');
+const resultOf = (id, re, ms = 40000) => waitFor(`!${row(id)}?.querySelector('[data-clip-nostr-busy]') && ${re}.test(${row(id)}?.querySelector('[data-clip-nostr]')?.innerText ?? '')`, ms);
+const stepIs = (id, s, ms = 20000) => waitFor(`${row(id)}?.querySelector('[data-clip-send-step="${s}"]')`, ms);
+const sendOf = (id) => press(`${row(id)}.querySelector('[data-clip-nostr-send]')`);
+const linkOf = (id) => press(`${row(id)}.querySelector('[data-clip-nostr-link]')`);
+const V = {};
+for (const n of ['host', 'server', 'stop', 'line', 'signer', 'again', 'away']) V[n] = await makeClip(`E2E ${n}`, { startSec: 60, endSec: 63 });
+V.long = await makeClip('E2E long', { startSec: 60, endSec: 181 });
+await openMine(V.long);
+await stateIs(V.long, 'none');
+const ends = (id) => notes(id)[0]?.content.split('\n').at(-1);
+const linkFor = (id) => `https://alpha.boostmebitch.com/clip/${id}`;
+let ups = uploads.length;
+await sendOf(V.long);
+t.ok('a clip of 2:01: a link, and why', await resultOf(V.long, '/It is a link with no video: a video can be 2 minutes long at most\\./'), await lineOf(V.long));
+t.equal('...one note, with no file and no upload', [notes(V.long).length, ends(V.long), tag(notes(V.long)[0], 'imeta'), uploads.length - ups], [1, linkFor(V.long), undefined, 0]);
+host = 'closed';
+await sendOf(V.host);
+t.ok('a host that refuses the browser: a link, and why', await resultOf(V.host, '/It is a link with no video: the podcast host did not send the file\\. Some hosts do not let a browser/'), await lineOf(V.host));
+t.equal('...one note that ends with the link', [notes(V.host).length, ends(V.host)], [1, linkFor(V.host)]);
+host = 'open'; blossom = 'refuse';
+await sendOf(V.server);
+t.ok('an upload server that refuses: a link, and why', await resultOf(V.server, '/It is a link with no video: the upload server refused it\\./'), await lineOf(V.server));
+t.equal('...one note that ends with the link', [notes(V.server).length, ends(V.server)], [1, linkFor(V.server)]);
+await page.js(`${row(V.server)}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-link-only');
+host = 'hang'; blossom = 'ok';
+signed.length = 0;
+await sendOf(V.stop);
+await stepIs(V.stop, 'make');
+await press(`${row(V.stop)}.querySelector('[data-clip-send-stop]')`);
+t.ok('STOP while the video is made: nothing was posted, with both presses', await resultOf(V.stop, '/Stopped\\. Nothing was posted\\./', 5000) && await page.js(`!!${row(V.stop)}.querySelector('[data-clip-nostr-send]') && !!${row(V.stop)}.querySelector('[data-clip-nostr-link]')`), await lineOf(V.stop));
+await page.js(`${row(V.stop)}.scrollIntoView({ block: 'center' }), 1`);
+await shotBoth('my-clips-stopped');
+await wait(1500);
+t.equal('...nothing signed, nothing on a relay', [signed.filter((k) => [24242, KIND, 1].includes(k)), stored(V.stop).length, notes(V.stop).length], [[], 0, 0]);
+await linkOf(V.stop);
+t.ok('POST THE LINK ONLY posts it, with no video made', await bothSent(V.stop) && ends(V.stop) === linkFor(V.stop) && !signed.includes(24242), await lineOf(V.stop));
+host = 'open'; blossom = 'hang';
+signed.length = 0;
+await sendOf(V.line);
+await stepIs(V.line, 'upload');
+await press(`${row(V.line)}.querySelector('[data-clip-send-stop]')`);
+t.ok('STOP in the upload: nothing was posted', await resultOf(V.line, '/Stopped\\. Nothing was posted\\./', 5000), await lineOf(V.line));
+await wait(1000);
+t.equal('...no event', [clipKinds(), stored(V.line).length, notes(V.line).length], [[], 0, 0]);
+// A line that breaks can be back in a minute, and a note is for good: nothing goes out by itself.
+blossom = 'cut';
+await sendOf(V.line);
+t.ok('the connection breaks in the upload: nothing was posted, and both presses are there', await resultOf(V.line, '/Not sent\\. The connection was lost\\. Nothing was posted\\. Try again, or post the link only\\./') && await page.js(`!!${row(V.line)}.querySelector('[data-clip-nostr-send]') && !!${row(V.line)}.querySelector('[data-clip-nostr-link]')`), await lineOf(V.line));
+t.equal('...no event', [clipKinds(), stored(V.line).length, notes(V.line).length], [[], 0, 0]);
+// Hidden in another tab while the video is made: the file must not go to a public server.
+host = 'held'; blossom = 'ok';
+await sendOf(V.away);
+for (let i = 0; i < 100 && !held.length; i++) await wait(100);
+await call(A, 'PUT', `/api/clips/${V.away}`, { hideName: true });
+ups = uploads.length;
+hostNow();
+t.ok('a clip that is hidden while its video is made: not sent', await resultOf(V.away, '/Your name is hidden on this clip\\./'), await lineOf(V.away));
+t.equal('...no upload, no signature, no event', [uploads.length - ups, clipKinds(), stored(V.away).length, notes(V.away).length], [0, [], 0, 0]);
+await call(A, 'PUT', `/api/clips/${V.away}`, { hideName: false });
+// The last moment: the server has the file, and is asked whether it shows it.
+blossom = 'late';
+await sendOf(V.line);
+for (let i = 0; i < 200 && !asking.length; i++) await wait(100);
+await page.js(`${row(V.line)}.querySelector('[data-clip-send-stop]').focus(), 1`); // as a press or a keyboard gives it
+await press(`${row(V.line)}.querySelector('[data-clip-send-stop]')`);
+t.ok('STOP while the server is asked for the file: at once, and the file can be there', await resultOf(V.line, '/Stopped\\. Nothing was posted\\. The video can be on the upload server already\\./', 2000), await lineOf(V.line));
+t.ok('...the focus stays in the row', await page.js(`${row(V.line)}.contains(document.activeElement)`));
+serveNow();
+await wait(1500);
+t.equal('...and nothing goes out when it answers', [clipKinds(), stored(V.line).length, notes(V.line).length], [[], 0, 0]);
+signerRefuses = [24242];
+await sendOf(V.signer);
+t.ok('the signer does not sign the upload: nothing was posted', await resultOf(V.signer, '/Not sent\\. Your signer did not sign the upload\\./'), await lineOf(V.signer));
+t.equal('...no event, and the link is a press of its own', [clipKinds(), stored(V.signer).length, notes(V.signer).length, await page.js(`!!${row(V.signer)}.querySelector('[data-clip-nostr-link]')`)], [[], 0, 0, true]);
+signerRefuses = [1];
+ups = uploads.length;
+await sendOf(V.again);
+t.ok('the signer signs all but the note', await resultOf(V.again, '/not posted under the episode\\. Your signer did not sign/'), await lineOf(V.again));
+signerRefuses = [];
+await press(`${row(V.again)}.querySelector('[data-clip-nostr-post]')`);
+t.ok('...POST IT then posts the note with the video', await noteIs(V.again, 'there', 30000) && /\.mp4$/.test(ends(V.again)), await lineOf(V.again));
+t.equal('...and the video went up once', uploads.length - ups, 1);
+host = 'closed'; // the parts below are about the events: a link is enough, and quick
+
 console.log('--- 3. the state is read from the relays ---');
+signed.length = 0;
 await signIn();
 await openMine(C1);
 t.ok('after a reload with an empty storage: still on Nostr, posted', await bothSent(C1), await lineOf(C1));
@@ -457,10 +619,15 @@ const openSheet = async () => {
   return waitFor(`document.querySelector('[data-clip-sheet]')`, 5000);
 };
 const box = `document.querySelector('[data-clip-to-nostr]')`;
+/** The site takes 6 saves a minute from one address. */
+const saves = [];
 const saveSheet = async (title) => {
+  if (saves.length >= 6) await wait(Math.max(0, saves.at(-6) + 61_000 - Date.now()));
+  saves.push(Date.now());
   await page.js(`(() => { const i = document.querySelector('[data-clip-title]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(title)}); i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
   await page.js(`document.querySelector('[data-clip-save]').click(), 1`);
-  const ok = await waitFor(`document.querySelector('[data-clip-saved]')`, 30000);
+  const ok = await waitFor(`document.querySelector('[data-clip-saved], [data-clip-error]')`, 30000) && await page.js(`!!document.querySelector('[data-clip-saved]')`);
+  if (!ok) console.log(`not saved: ${await page.js(`document.querySelector('[data-clip-error]')?.innerText ?? 'no answer'`)}`);
   const id = (await page.js(`document.querySelector('[data-clip-url]')?.innerText ?? ''`)).split('/clip/')[1]?.trim();
   if (id) made.push(id);
   return ok ? id : null;
@@ -468,7 +635,7 @@ const saveSheet = async (title) => {
 await signIn();
 t.ok('the sheet opens', await openSheet());
 t.ok('"Post to Nostr" is there and off, and says what a yes is for', await page.js(`!!${box} && ${box}.checked === false && /Post to Nostr/.test(${box}.closest('label').innerText)
-  && /Public, under the episode, with your name\\. Copies can stay after a delete/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
+  && /Uploads a ~\\d+ MB video to a public server, in your name\\. A delete can leave copies/.test(document.querySelector('[data-clip-to-nostr-hint]')?.innerText ?? '')`));
 await shotBoth('sheet-checkbox-off');
 signed.length = 0;
 const S1 = await saveSheet('E2E sheet off');
@@ -476,8 +643,18 @@ t.ok('SAVE with it off saves the clip', !!S1);
 await wait(2000);
 t.equal('...and signs and sends no clip event', [clipKinds().length, stored(S1).length, notes(S1).length], [0, 0, 0]);
 t.ok('...the saved view offers SEND TO NOSTR', await page.js(`!!document.querySelector('[data-clip-saved] [data-clip-nostr-send]')`));
-t.ok('...and says there that a press posts it in public', await page.js(`/Public, under the episode, with your name/.test(document.querySelector('[data-clip-saved]')?.innerText ?? '')`));
+t.ok('...and says there that a press posts it in public', await page.js(`/Uploads a ~\\d+ MB video to a public server, in your name/.test(document.querySelector('[data-clip-saved]')?.innerText ?? '')`));
 await shotBoth('sheet-saved-not-sent');
+const SEND = `document.querySelector('[data-clip-saved] [data-clip-nostr-send]')`;
+host = 'hang';
+await press(`document.querySelector('[data-clip-saved] [data-clip-save-video]')`);
+await waitFor(`document.querySelector('[data-clip-saved] [data-save-make]')`, 5000);
+await press(`document.querySelector('[data-clip-saved] [data-save-make]')`);
+t.ok('...while SAVE VIDEO makes a video, SEND TO NOSTR waits and says so', await waitFor(`${SEND}?.disabled && /SAVE VIDEO makes a video now/.test(document.querySelector('[data-clip-post-hint]')?.innerText)`, 5000));
+await shotBoth('sheet-saved-send-waits');
+await press(`[...document.querySelectorAll('[data-clip-saved] [data-save-video] button')].find((b) => b.innerText.trim() === 'STOP')`);
+t.ok('...and works again after STOP', await waitFor(`${SEND} && !${SEND}.disabled`, 5000));
+host = 'open';
 
 await openSheet();
 t.equal('the next sheet is still off', await page.js(`${box}.checked`), false);
@@ -490,10 +667,76 @@ await wait(400);
 t.ok('375 x 550: the form with the Nostr words has the whole player with no scroll', await page.js(`(() => { const c = document.querySelector('[data-clip-sheet]'); return c.querySelector('footer').getBoundingClientRect().bottom <= c.getBoundingClientRect().bottom + 1 && c.scrollHeight <= c.clientHeight; })()`));
 await page.send('Emulation.setDeviceMetricsOverride', PHONE);
 await wait(300);
+host = 'open';
 const S2 = await saveSheet('E2E sheet on');
-t.ok('SAVE with it on: the saved view says it is on Nostr', await waitFor(`document.querySelector('[data-clip-saved] [data-clip-nostr="saved"][data-clip-note="there"]')`, 30000));
-t.ok('...and it is, with one note', tag(stored(S2)[0], 'title') === 'E2E sheet on' && notes(S2).length === 1);
+t.ok('SAVE with it on: the saved view shows the work on the video', await waitFor(`document.querySelector('[data-clip-saved] [data-clip-send-step]')`, 10000));
+await shotBoth('sheet-saved-making');
+t.ok('...then it says that the clip is on Nostr', await waitFor(`document.querySelector('[data-clip-saved] [data-clip-nostr="saved"][data-clip-note="there"]')`, 30000));
+t.ok('...and it is, with one note that has the video', tag(stored(S2)[0], 'title') === 'E2E sheet on' && notes(S2).length === 1 && /\.mp4$/.test(notes(S2)[0].content), notes(S2)[0]?.content);
 await shotBoth('sheet-saved-sent');
+t.ok('...on a line of its own height, with "See all my clips" in view under it', await page.js(`document.querySelector('[data-clip-saved] [data-clip-nostr]').offsetHeight < 200 && document.querySelector('[data-clip-mine]').getBoundingClientRect().bottom < innerHeight`), await page.js(`document.querySelector('[data-clip-saved] [data-clip-nostr]').offsetHeight + ' px'`));
+host = 'hang'; // a second making would never end
+await press(`document.querySelector('[data-clip-saved] [data-clip-save-video]')`);
+await waitFor(`document.querySelector('[data-clip-saved] [data-save-make]:not(:disabled)')`, 5000);
+await press(`document.querySelector('[data-clip-saved] [data-save-make]')`);
+t.ok('SAVE VIDEO there has the video of the post at once: it is not made twice', await waitFor(`document.querySelector('[data-clip-saved] [data-save-result] video')`, 4000), await page.js(`document.querySelector('[data-clip-saved] [data-save-video]')?.innerText ?? ''`));
+
+// Closed while the video is made: the sheet asks, and a yes leaves nothing on Nostr.
+await openSheet();
+host = 'hang';
+const S6 = await saveSheet('E2E closed too soon');
+await waitFor(`document.querySelector('[data-clip-saved] [data-clip-send-step=make]')`, 10000);
+await press(`document.querySelector('[data-clip-saved] [data-clip-save-video]')`);
+t.ok('...SAVE VIDEO waits for it, and says so', await waitFor(`document.querySelector('[data-clip-saved] [data-save-make]:disabled') && document.querySelector('[data-save-wait]')`, 5000));
+const dialogBtn = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim().toLowerCase() === '${label}')`;
+await press(`document.querySelector('[data-clip-done]')`);
+t.ok('DONE while the video is made asks first', await waitFor(dialogBtn('stop the post'), 5000));
+await press(dialogBtn('keep it going'));
+t.ok('..."Keep it going" keeps the sheet and the work', await waitFor(`!${dialogBtn('stop the post')} && document.querySelector('[data-clip-saved] [data-clip-send-step=make]')`, 5000));
+await press(`document.querySelector('[data-clip-done]')`);
+await waitFor(dialogBtn('stop the post'), 5000);
+await press(dialogBtn('stop the post'));
+t.ok('..."Stop the post" closes it', await waitFor(`!document.querySelector('[data-clip-sheet]')`, 5000));
+host = 'closed';
+await wait(2500);
+t.equal('...and nothing is on Nostr', [stored(S6).length, notes(S6).length], [0, 0]);
+
+// The work goes on behind the question. A yes that comes too late must not say that nothing is out.
+const uploadHeld = async (title) => {
+  await openSheet();
+  host = 'open'; blossom = 'late';
+  const id = await saveSheet(title);
+  for (let i = 0; i < 300 && !asking.length; i++) await wait(100);
+  return id;
+};
+const S7 = await uploadHeld('E2E asked too late');
+await page.js('history.back(), 1');
+await wait(600);
+t.ok('the phone\'s Back in that time changes nothing', await page.js(`!!document.querySelector('[data-clip-saved] [data-clip-send-stop]') && !${dialogBtn('stop the post')}`));
+await press(`document.querySelector('[data-clip-done]')`);
+await waitFor(dialogBtn('stop the post'), 5000);
+serveNow();
+for (let i = 0; i < 150 && !notes(S7).length; i++) await wait(100);
+await waitFor(`document.querySelector('[data-clip-saved] [data-clip-nostr-result=ok]')`, 10000);
+await press(dialogBtn('stop the post'));
+await wait(600);
+t.ok('the post went out behind the question: "Stop the post" keeps the sheet, which says so', notes(S7).length === 1 && await page.js(`/Posted\\./.test(document.querySelector('[data-clip-saved] [data-clip-nostr-result]')?.innerText ?? '')`), await page.js(`document.querySelector('[data-clip-saved]')?.innerText ?? 'closed'`));
+await press(`document.querySelector('[data-clip-done]')`);
+t.ok('...and DONE then closes it', await waitFor(`!document.querySelector('[data-clip-sheet]')`, 5000));
+
+const S8 = await uploadHeld('E2E asked at the signer');
+await press(`document.querySelector('[data-clip-done]')`);
+await waitFor(dialogBtn('stop the post'), 5000);
+holdSigner();
+serveNow();
+t.ok('the signer has the saved clip behind the question', await atSigner());
+await press(dialogBtn('stop the post'));
+await wait(600);
+t.ok('..."Stop the post" keeps the sheet', await page.js(`!!document.querySelector('[data-clip-saved]')`));
+release();
+t.ok('...and what the signer signs after it goes nowhere', await waitFor(`/Stopped\\. Nothing was posted\\. The video is on the upload server already\\./.test(document.querySelector('[data-clip-saved] [data-clip-nostr-result]')?.innerText ?? '')`, 10000), await page.js(`document.querySelector('[data-clip-saved]')?.innerText ?? 'closed'`));
+t.equal('...no event', [stored(S8).length, notes(S8).length], [0, 0]);
+host = 'closed';
 
 // The signer holds the note, and the person goes to My clips and presses there: one note.
 await openSheet();
@@ -525,9 +768,9 @@ await openSheet();
 t.equal('unchecked, it stays unchecked', await page.js(`${box}.checked`), false);
 
 console.log('--- 9. "Nostr settings" ---');
-const KEY = JSON.stringify(`bmb:nostr_send:clipposts:${aNpub}`);
-const OLD_KEYS = JSON.stringify([`bmb:nostr_send:clips:${aNpub}`, `bmb:clip_nostr:${aNpub}`]);
-const SWITCH = `document.querySelector('[data-menu-screen=posting] [data-nostr-send="clipposts"]')`;
+const KEY = JSON.stringify(`bmb:nostr_send:clipvideos:${aNpub}`);
+const OLD_KEYS = JSON.stringify([`bmb:nostr_send:clipposts:${aNpub}`, `bmb:nostr_send:clips:${aNpub}`, `bmb:clip_nostr:${aNpub}`]);
+const SWITCH = `document.querySelector('[data-menu-screen=posting] [data-nostr-send="clipvideos"]')`;
 const openPosting = async () => {
   await page.send('Page.navigate', { url: `${APP}/` }); // the home page has the header; /privacy has none
   const trigger = `document.querySelector('header button[aria-haspopup="menu"][aria-label^="Account:"]')`;
@@ -537,11 +780,11 @@ const openPosting = async () => {
   await page.js(`document.querySelector('[data-menu-row="posting"]').click(), 1`);
   return waitFor(SWITCH, 5000);
 };
-// A yes from when the box sent saved data that no follower saw.
+// A yes to a link, and one from when the box sent saved data that no follower saw.
 await page.js(`(() => { localStorage.removeItem(${KEY}); for (const k of ${OLD_KEYS}) localStorage.setItem(k, '1'); return 1; })()`);
 t.ok('the menu has a Clips switch', await openPosting());
-t.equal('...off: an old yes was not a yes to a post', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'false');
-t.ok('...and it says what on would do', await page.js(`/posts the clip on Nostr, under the episode/.test(${SWITCH}.innerText)`));
+t.equal('...off: an old yes was not a yes to a video', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'false');
+t.ok('...and it says what on would do', await page.js(`/posts the clip on Nostr, as a link and a video\\. Your device uploads the video to a public server/.test(${SWITCH}.innerText)`));
 t.ok('the sheet has it off too', await openSheet() && await page.js(`${box}.checked === false`));
 signed.length = 0;
 const S4 = await saveSheet('E2E old yes');
@@ -557,6 +800,7 @@ t.equal('the sheet shows it off', await page.js(`${box}.checked`), false);
 await page.js(`${box}.click(), 1`);
 t.ok('checked in the sheet', await waitFor(`${box}.checked === true`));
 await openPosting();
+await shotBoth('settings-clips');
 t.equal('...the menu switch shows it on', await page.js(`${SWITCH}.getAttribute('aria-checked')`), 'true');
 t.ok('...and says what it sends', await page.js(`/posts the clip under the episode, with your Nostr name/.test(${SWITCH}.innerText)`));
 t.ok('...with the scissors icon, never the ✂ text glyph', await page.js(`!!${SWITCH}.querySelector('svg') && !${SWITCH}.innerText.includes('✂')`));
@@ -573,6 +817,6 @@ t.ok('...with no such checkbox', await page.js(`!${box}`));
 t.equal('no page exception', exceptions, []);
 t.ok('every clip event on the relay is the maker\'s', [...good.events.values()].filter((e) => e.kind === KIND).every((e) => e.pubkey === aHex));
 for (const id of made) await call(A, 'DELETE', `/api/clips/${id}`).catch(() => {});
-good.kill(); picky.kill();
+good.kill(); picky.kill(); files.closeAllConnections(); files.close();
 console.log(`\n${t.count - t.fails}/${t.count} passed`);
 await exit(t.fails ? 1 : 0);

@@ -246,6 +246,15 @@ t.ok('...the words say how to type', /545 or 5:45/.test(await text('[data-clip-t
 await shot('clip-sheet-typing');
 await key('Enter');
 t.equal('Enter takes the time and leaves the field', [await timeIn('start'), await inField()], ['5:45', '']);
+// A phone moves the caret after the focus, in the same tap; headless Chrome does not, so it is done here.
+await js(`(() => { const i = ${q('[data-clip-value=start]')}; i.focus(); i.setSelectionRange(1, 1); i.dispatchEvent(new MouseEvent('click', { bubbles: true })); })()`);
+await send('Input.insertText', { text: '6:00' });
+await wait(100);
+t.equal('the first tap on a phone selects the old time too, so what is typed takes its place', await timeIn('start'), '6:00');
+await js(`(() => { const i = ${q('[data-clip-value=start]')}; i.setSelectionRange(1, 1); i.dispatchEvent(new MouseEvent('click', { bubbles: true })); })()`);
+t.equal('...and a second tap keeps the caret where the finger is', await js(`(() => { const i = ${q('[data-clip-value=start]')}; return [i.selectionStart, i.selectionEnd]; })()`), [1, 1]);
+await key('Escape');
+await key('Enter');
 await typeTime('end', '200');
 await key('Enter');
 t.equal('digits alone: the last two are the seconds', await timeIn('end'), '2:00');

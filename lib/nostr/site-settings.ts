@@ -74,8 +74,9 @@ export function fieldsOf(l: Limits): Record<string, Field> {
     streamName: { label: 'Name on streamed sats', dflt: 'name', ok: oneOf('name', 'anonymous'), say: (v) => (v === 'name' ? 'your name' : 'Anonymous') },
     sendPlaylists: { label: 'Send playlists to Nostr', dflt: false, account: true, ok: flag, say: onOff },
     // Not `sendClips`, the name until 2026-12-27: a yes from then was for saved data that nobody
-    // saw, and an old note or an old tab still carries it (lib/nostr-send.ts).
-    postClips: { label: 'Post clips to Nostr', dflt: false, account: true, ok: flag, say: onOff },
+    // saw, and an old note or an old tab still carries it (lib/nostr-send.ts). Nor `postClips`, the
+    // name until 2026-12-29: that yes was for a link, and now a video goes to a public server.
+    postClipVideos: { label: 'Post clips to Nostr', dflt: false, account: true, ok: flag, say: onOff },
     hideSpam: { label: 'Hide likely spam', dflt: true, ok: flag, say: onOff },
     newCount: { label: 'New count on the tab', dflt: true, ok: flag, say: onOff },
     // `<sort>/<split>/<tab>`: one control row, one choice.

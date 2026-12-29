@@ -17,7 +17,7 @@ import { readCappedBytes } from '@/lib/capped-body';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { httpUrl } from '@/lib/util';
 import { readMp3Window, type ReadRange } from './mp3';
-import { FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, drawLook, type LookId, type LookWords, type Picture } from './looks';
+import { COVER_BITS, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawLook, type LookId, type LookWords, type Picture } from './looks';
 
 /** Files that hold their own sound and picture. Never the library's `ALL_FORMATS`: the address comes
  *  from a feed, and a stream list (HLS) can name other addresses for the visitor's browser to read. */
@@ -28,15 +28,6 @@ const PICTURE_MAX = 8192 * 4320;
 /** Values of sound in a second, all channels: 5.1 at 48 kHz. Two minutes of it are 138 MB unpacked,
  *  however small the file is. Counted too, because a broken file can give one second many times. */
 const SOUND_MAX = 6 * 48_000;
-/**
- * Fixed bit rates, so that the size of a file follows from its length and a person's data and the
- * upload servers are spared (Chad, 2026-12-29: "make sure these are compressed"). Bits for each
- * pixel in a second: 1.2 Mbit/s at 720 x 1280, half that at 720 x 720. A cover with a waveform
- * hardly moves. Two minutes are 19 MB at most, measured (docs/ui.md).
- */
-const PICTURE_BITS = 1.3;
-const COVER_BITS = 0.4;
-const SOUND_BITRATE = 96_000;
 const pictureQuality = (w: number, h: number, bits: number) => new Quality({ bitrate: Math.round(w * h * bits) });
 
 /** Once ours is registered the library answers yes for it, so `canEncodeAudio` can be asked only once. */
