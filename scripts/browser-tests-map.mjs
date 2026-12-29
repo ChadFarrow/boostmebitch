@@ -203,7 +203,10 @@ export const TESTS = {
   boostdraftsend: { needs: ['pi'] },
   mentionlinks: { needs: ['pi'] },
   mutes: { minutes: 14, parts: { by: '--only=', found: /\bsection\('(\w+)',/g, lists: ['1,2,2b,3,4,6,7', '5'] } },
-  streamboth: { minutes: 10, parts: { by: 'ONLY', found: /^ {2}async (\w+)\(t\) \{/gm, lists: ['show,skipped', 'reload,playlist,switches', 'album,before,oneshow'] } },
+  streamboth: { // the clip maker is only in a build with the clips on
+    minutes: 10, parts: { by: 'ONLY', found: /^ {2}async (?!maker)(\w+)\(t\) \{/gm, lists: ['show,skipped', 'reload,playlist,switches', 'album,before,oneshow'] },
+    also: [{ profile: 'alphafull', env: { ONLY: 'maker' } }],
+  },
   heldsats: { minutes: 10, parts: { by: 'ONLY', found: /^section\((\d+),/gm, lists: ['1,2,3,4', '5,6,7,8', '9,10,17,11', '12,13,14,18', '19,20,15,16'] } },
   signalwait: { minutes: 8, parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,13', '11,12,14,15,16,17'] } },
 };

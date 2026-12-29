@@ -624,13 +624,26 @@ t.equal('...and one without them', [await press('[data-save-words]'), await make
 t.ok('a sound clip', await visit(false, CLIPS.sound));
 t.equal('...a square one and a tall one, with the square one chosen', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => [i.value, i.checked])`), [['sound', true], ['sound-tall', false]]);
 given = 0;
-t.equal('...makes a video of 10 seconds', [await make(), await size()], [true, [720, 720, 10]]);
+requests.length = 0;
+t.equal('...makes a video of 10 seconds, as large as the drawing', [await make(), await size()], [true, [1080, 1080, 10]]);
+const covers = () => requests.flatMap((r) => (/\/api\/art\?.*\bw=(640|1024)\b/.exec(r.url) ?? []).slice(1));
+t.equal('...with the large copy of the cover', covers()[0], '1024');
+const soundMb = (await bytes()).length / 1e6;
+t.ok('...and it is small: 2 minutes of it are under 13 MB', soundMb > 0.1 && soundMb * 12 < 13, `${soundMb.toFixed(2)} MB in 10 s`);
 await wait(300);
 t.ok('...and reads less than 1 of its 19 MB', given > 160_000 && given < 1_000_000, String(given));
 await shot('sound');
 const art = await js(`(async () => { const i = new Image(); i.src = '/api/art?w=640&url=' + encodeURIComponent(${JSON.stringify(SAVE_SHOW.image)}); await i.decode(); const c = document.createElement('canvas'); c.width = c.height = 100; const x = c.getContext('2d'); x.drawImage(i, 0, 0, 100, 100); const d = x.getImageData(0, 0, 100, 25).data; return [0, 1, 2].map((k) => { let n = 0; for (let j = k; j < d.length; j += 4) n += d[j]; return Math.round(n / 2500); }); })()`);
 const top = (await area(0, 0, 1, 0.25)).mean;
 t.ok('...the cover fills the frame up to its edges', top.every((n, k) => Math.abs(n - art[k]) < 12), JSON.stringify([top, art]));
+const largeCover = (how) => js(`(() => { window.__fetch ??= window.fetch; window.fetch = (u, ...a) => /\\/api\\/art\\?.*w=1024/.test(String(u?.url ?? u)) ? ${how} : window.__fetch(u, ...a); })()`);
+for (const [name, how] of [['says nothing', 'new Promise(() => {})'], ['is refused', `Promise.resolve(new Response('', { status: 502 }))`]]) {
+  await largeCover(how);
+  const at = [await make(), (await area(0, 0, 1, 0.25)).mean];
+  t.ok(`...a large copy that ${name}: the cover is the small one, and no word about it`, at[0] && at[1].every((n, k) => Math.abs(n - art[k]) < 12) && !/No cover/.test(await text('[data-save-report]')), JSON.stringify([at, art]));
+}
+await largeCover('window.__fetch(u, ...a)');
+await make();
 const tones = mkdtempSync(join(tmpdir(), 'bmb-clippost-'));
 writeFileSync(join(tones, 's.mp4'), await bytes());
 const pcm = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', join(tones, 's.mp4'), '-f', 's16le', '-ac', '1', '-ar', '8000', '-'], { maxBuffer: 1e7 });
@@ -638,8 +651,13 @@ rmSync(tones, { recursive: true, force: true });
 /** The tone of each second, from how often the wave goes through zero. */
 const hz = Array.from({ length: Math.floor(pcm.length / 16000) }, (_, s) => { let n = 0; for (let i = s * 8000 + 1; i < (s + 1) * 8000; i++) if ((pcm.readInt16LE(i * 2) >= 0) !== (pcm.readInt16LE(i * 2 - 2) >= 0)) n++; return Math.round(n / 2 / 44) * 44; });
 t.equal('...of the RIGHT ten seconds: the high tone from the first to the last', hz, Array(10).fill(880));
-t.equal('...and the tall one', [await make('sound-tall'), await size()], [true, [720, 1280, 10]]);
+t.equal('...and the tall one', [await make('sound-tall'), await size()], [true, [1080, 1920, 10]]);
 await shot('sound-tall');
+t.ok('a device that makes no file of 1080', await visit(false, CLIPS.sound));
+await js(`(() => { const ask = VideoEncoder.isConfigSupported; VideoEncoder.isConfigSupported = (c) => (c.width >= 1080 ? Promise.resolve({ supported: false, config: c }) : ask.call(VideoEncoder, c)); })()`);
+t.equal('...gets one of 720', [await make(), await size()], [true, [720, 720, 10]]);
+const small = (await area(0, 0, 1, 0.25)).mean;
+t.ok('...with the cover up to its edges', small.every((n, k) => Math.abs(n - art[k]) < 12), JSON.stringify([small, art]));
 t.ok('a clip of 3:06', await visit(false, CLIPS.long));
 t.ok('...says that the video has its first 2 minutes', /it has the first 2 minutes of this 3:06 clip/.test(await text('[data-save-video]')), await text('[data-save-video]'));
 t.equal('...and a post can have the link only, which its buttons say', [await visit(true, CLIPS.long), (await text('[data-post-open]')).trim(), await press('[data-post-open]'), await until(`!!${q('[data-post-hint]')}`, 5000), (await text('[data-post-send]')).trim()],

@@ -19,7 +19,7 @@ import { httpUrl } from '@/lib/util';
 import { insideEdges, paletteOf, type Palette } from './colors';
 import { readMp3Window, type ReadRange } from './mp3';
 import { partReader } from './part-reader';
-import { COVER_BITS, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawLook, readLimit, type LookId, type LookWords, type MakeStep, type Picture, type SpokenLine } from './looks';
+import { COVER_BITRATE, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawBars, drawLook, drawStill, readLimit, type LookId, type LookWords, type MakeStep, type Picture, type SpokenLine } from './looks';
 
 /** Files that hold their own sound and picture. Never the library's `ALL_FORMATS`: the address comes
  *  from a feed, and a stream list (HLS) can name other addresses for the visitor's browser to read. */
@@ -30,6 +30,18 @@ const PICTURE_MAX = 8192 * 4320;
 /** Values of sound in a second, all channels: 5.1 at 48 kHz. Two minutes of it are 138 MB unpacked,
  *  however small the file is. Counted too, because a broken file can give one second many times. */
 const SOUND_MAX = 6 * 48_000;
+/**
+ * What a sound look asks of the encoder: bits a second, and seconds between two key pictures (a jump in the
+ * video decodes from the last one on). Not the same in WebKit, which is Safari and each browser of an iPhone.
+ * Measured 2026-12-29; docs/ui.md has the numbers.
+ * - It compares the bytes with the clock on the WALL and lowers the rate to as little as half, because a file is
+ *   made faster than it plays (`bitrate_adjuster.cc` in its libwebrtc). So it is asked for more.
+ * - A key picture asked for after that can start a fault that lasts to the end: a cover of blocks, at three
+ *   times the bytes. So there the first picture is the only one. A jump to the end then costs up to 6 s.
+ */
+const coverAsk = () => (/^Apple/.test(navigator.vendor)
+  ? { bitrate: COVER_BITRATE * 1.6, keyFrameInterval: MAKE_MAX_SEC + 1 }
+  : { bitrate: COVER_BITRATE, keyFrameInterval: 10 });
 const pictureQuality = (w: number, h: number, bits: number) => new Quality({ bitrate: Math.round(w * h * bits) });
 
 /** Tries of one read: before the host gave a byte, and once it did. A phone loses its line for a
@@ -236,9 +248,12 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
 
     if (look.soundOnly) {
       if (!cover) throw new Error('This look needs a cover.');
-      width = look.size!.w * FILE_SCALE;
-      height = look.size!.h * FILE_SCALE;
-      if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
+      const { w, h } = look.size!;
+      // A device that makes no file as large as the drawing gets the size of the looks with a picture.
+      const scale = (await canEncodeVideo('avc', { width: w, height: h })) ? 1 : FILE_SCALE;
+      width = w * scale;
+      height = h * scale;
+      if (scale < 1 && !(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
       const buffers: AudioBuffer[] = [];
       let values = 0;
       for await (const b of new AudioBufferSink(sound).buffers(startSec, endSec)) {
@@ -250,8 +265,11 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       const peaks = peaksOf(buffers);
       const canvas = newCanvas(width, height);
       const ctx = canvas.getContext('2d', { alpha: false })!;
-      ctx.scale(FILE_SCALE, FILE_SCALE);
-      const frames = new CanvasSource(canvas, { codec: 'avc', quality: pictureQuality(width, height, COVER_BITS), keyFrameInterval: 5 });
+      ctx.scale(scale, scale);
+      const still = newCanvas(w, h);
+      drawStill(still.getContext('2d', { alpha: false })!, tiny, look, { picture: cover, words, t: 0, length });
+      const { bitrate, keyFrameInterval } = coverAsk();
+      const frames = new CanvasSource(canvas, { codec: 'avc', quality: new Quality({ bitrate }), keyFrameInterval });
       const audio = new AudioBufferSource({ codec: 'aac', bitrate: SOUND_BITRATE });
       output.addVideoTrack(frames, { frameRate: FPS });
       output.addAudioTrack(audio);
@@ -268,7 +286,8 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
           await audio.add(buffers[next]);
           next += 1;
         }
-        drawLook(ctx, tiny, look, { picture: cover, words, t, length, peaks });
+        ctx.drawImage(still, 0, 0);
+        drawBars(ctx, look, peaks, t);
         await frames.add(t, 1 / FPS);
         tell({ part: i / total });
       }

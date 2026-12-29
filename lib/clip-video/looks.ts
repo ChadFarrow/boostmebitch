@@ -1,7 +1,9 @@
 // The looks of a clip that is saved as a video file: what stands on each frame. Drawing on a
-// 2D canvas only: no network, no library, no DOM, and no import (`check:clips`). `make.ts` calls `drawLook` once per frame.
+// 2D canvas only: no network, no library, no DOM, and no import (`check:clips`). `make.ts` calls `drawLook` once per frame,
+// and for a sound look `drawStill` once and `drawBars` per frame.
 //
-// Sizes are in the pixels of the DRAWING, 1080 wide; the file has `FILE_SCALE` of them. In a 9:16
+// Sizes are in the pixels of the DRAWING, 1080 wide. A file with the episode's picture has `FILE_SCALE`
+// of them; one with the cover and the sound has them all. In a 9:16
 // look the words stay out of the top 200 px and the bottom 400 px of 1920, where TikTok, Reels and
 // Shorts put their own controls. In a square one the site's name stays out of the bottom LEFT corner:
 // Nostur puts the length there, and covered it (2026-12-29).
@@ -59,24 +61,29 @@ export function makePercent({ part, read }: MakeStep, about: number | null): num
   return Math.round(100 * (about ? (Math.min(1, read / about) + part) / 2 : part));
 }
 
-/** The long side of a file. People look at a clip on a phone (Chad, 2026-12-29: "we don't need these
- *  to be super high res"), and the file goes up from one. */
+/** The long side of a file with the episode's picture. People look at a clip on a phone (Chad, 2026-12-29:
+ *  "we don't need these to be super high res"), and the file goes up from one. */
 export const FILE_MAX = 1280;
 export const FILE_SCALE = FILE_MAX / 1920;
 
 /**
  * Fixed bit rates, so that the size of a file follows from its length and a person's data and the
- * upload servers are spared (Chad, 2026-12-29: "make sure these are compressed"). Bits for each
- * pixel in a second: 1.2 Mbit/s at 720 x 1280, 0.7 at 720 x 720. A cover with a waveform
- * hardly moves. Two minutes are 19 MB at most, measured (docs/ui.md).
+ * upload servers are spared (Chad, 2026-12-29: "make sure these are compressed"). With the episode's
+ * picture: bits for each pixel in a second, 1.2 Mbit/s at 720 x 1280, 0.7 at 720 x 720.
  */
 export const PICTURE_BITS = 1.3;
-export const COVER_BITS = 0.4;
+/**
+ * The cover with the waveform, square and tall: the tall one has only a blur more. The file is as large as the
+ * drawing, and nearly all of it stands still, so the bits go into the key pictures. 0.2 Mbit/s at 720 x 720
+ * gave Chad a soft cover with blocks after 2 seconds (2026-12-29: "Can the album art quality be better on
+ * this?"). What each browser makes of it: `coverAsk` in `make.ts`.
+ */
+export const COVER_BITRATE = 600_000;
 export const SOUND_BITRATE = 96_000;
 
 /** About how many MB the square file of a clip is, which is the one that a post makes. */
 export function clipFileMb(seconds: number, video: boolean): number {
-  const bits = 720 * 720 * (video ? PICTURE_BITS : COVER_BITS) + SOUND_BITRATE;
+  const bits = (video ? 720 * 720 * PICTURE_BITS : COVER_BITRATE) + SOUND_BITRATE;
   return Math.max(1, Math.round((seconds * bits) / 8e6));
 }
 
@@ -241,16 +248,20 @@ function drawLines(ctx: Ctx, { size, lines }: { size: number; lines: string[] },
   return o.y + lines.length * size * LINE;
 }
 
-/** Bars over the full width that move past its middle: what was heard is yellow, what comes is pale. */
+/**
+ * Bars over the full width that move past its middle: what was heard is yellow, what comes is pale.
+ * Whole pixels only, and at 30 pictures a second 8 of them from one to the next: a bar between two
+ * pixels has other edges in each picture, which looks ragged and takes the bits of the cover.
+ */
 export function drawWaveform(ctx: Ctx, peaks: readonly number[], t: number, y: number, w: number, h: number) {
   const step = 20;
   const now = t * PEAKS_PER_SEC;
   const side = Math.ceil(w / 2 / step) + 1;
   for (let i = Math.floor(now) - side; i <= Math.ceil(now) + side; i += 1) {
-    const bar = Math.max(10, (peaks[i] ?? 0) * h);
+    const bar = 2 * Math.round(Math.max(10, (peaks[i] ?? 0) * h) / 2);
     ctx.fillStyle = i >= 0 && i <= now ? BOLT : 'rgba(245, 241, 232, 0.6)';
     ctx.beginPath();
-    ctx.roundRect(w / 2 + (i - now) * step - 6.5, y + (h - bar) / 2, 13, bar, 6.5);
+    ctx.roundRect(Math.round(w / 2 + (i - now) * step) - 6, y + (h - bar) / 2, 13, bar, 6.5);
     ctx.fill();
   }
 }
@@ -263,6 +274,7 @@ export function drawWaveform(ctx: Ctx, peaks: readonly number[], t: number, y: n
  * copy under it, a high one goes on under the dark part. The words stand on the waveform and grow
  * UP, and the dark part begins over their first line, so that a long title on a white cover is
  * read as well as a short one. `top` is where the cover starts, `down` moves the words.
+ * The waveform is drawn by `drawBars`: all of this stands still.
  */
 function drawCoverLook(ctx: Ctx, f: LookFrame, w: number, h: number, top: number, down: number) {
   const { picture: p, words } = f;
@@ -285,7 +297,6 @@ function drawCoverLook(ctx: Ctx, f: LookFrame, w: number, h: number, top: number
 
   drawLines(ctx, name, { x: 56, y, font, weight: 800, color: BONE });
   drawLines(ctx, fitText(ctx, words, words.show, { width, font, weight: 600, sizes: [40, 40], max: 1 }), { x: 56, y: down + 802, font, weight: 600, color: BONE });
-  drawWaveform(ctx, f.peaks ?? [], f.t, down + 868, w, 130);
   drawSite(ctx, words, words.site, down + 1018, w, 32, BOLT);
 }
 
@@ -383,19 +394,33 @@ function drawPictureLook(ctx: Ctx, f: LookFrame, c: BandColors, w: number, h: nu
   drawSpoken(ctx, f, c, w, line + 14, to, inset);
 }
 
+/** How far down a sound look has its cover and its words. */
+const SOUND_AT = { sound: { top: 0, down: 0 }, 'sound-tall': { top: 200, down: 440 } };
+const soundAt = (look: Look) => SOUND_AT[look.id as keyof typeof SOUND_AT];
+
+/** All of a sound look that stands still: it is drawn once for a video, `drawBars` once for each picture. */
+export function drawStill(ctx: Ctx, tiny: Canvas, look: Look, f: LookFrame) {
+  const { w, h } = look.size!;
+  drawBackdrop(ctx, tiny, f.picture, w, h, 0.62);
+  drawCoverLook(ctx, f, w, h, soundAt(look).top, soundAt(look).down);
+}
+
+export function drawBars(ctx: Ctx, look: Look, peaks: readonly number[], t: number) {
+  drawWaveform(ctx, peaks, t, soundAt(look).down + 868, look.size!.w, 130);
+}
+
 export function drawLook(ctx: Ctx, tiny: Canvas, look: Look, f: LookFrame) {
+  if (look.soundOnly) {
+    drawStill(ctx, tiny, look, f);
+    drawBars(ctx, look, f.peaks ?? [], f.t);
+    return;
+  }
   if (!look.size) {
     ctx.drawImage(f.picture.image, 0, 0, f.picture.w, f.picture.h);
     return;
   }
   const { w, h } = look.size;
-  if (look.id === 'square' || look.id === 'vertical') {
-    if (look.id === 'square') drawPictureLook(ctx, f, f.colors!, w, h, 0, h, 608, 36);
-    // The buttons of TikTok, Reels and Shorts stand along the right side.
-    else drawPictureLook(ctx, f, f.colors!, w, h, 200, h - 400, 840, 130);
-    return;
-  }
-  drawBackdrop(ctx, tiny, f.picture, w, h, 0.62);
-  if (look.id === 'sound') drawCoverLook(ctx, f, w, h, 0, 0);
-  else drawCoverLook(ctx, f, w, h, 200, 440);
+  if (look.id === 'square') drawPictureLook(ctx, f, f.colors!, w, h, 0, h, 608, 36);
+  // The buttons of TikTok, Reels and Shorts stand along the right side.
+  else drawPictureLook(ctx, f, f.colors!, w, h, 200, h - 400, 840, 130);
 }

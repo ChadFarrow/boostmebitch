@@ -9,8 +9,9 @@ import type { Picture } from './looks';
 
 /** A video never waits longer than this for something that it can do without. */
 export const EXTRA_MS = 9000;
-/** An address that gave no picture for this long stays asked, and the next one is asked beside it. */
-const NEXT_MS = 2500;
+/** An address that gave no picture for this long stays asked, and the next one is asked beside it. Five
+ *  addresses that say nothing (a sound look has so many) must still be asked inside `EXTRA_MS`. */
+const NEXT_MS = 2000;
 /** A picture waits this long for one of an address before it: the episode's cover, not the show's. */
 const HOLD_MS = 2000;
 /** As `/api/art` reads. */
