@@ -414,9 +414,10 @@ export function EpisodeList({
         // keeps a record of it, often as `podcast` and with no title, and a link or a
         // favorite by guid opens that record. It drew a page with no name and no rows.
         if (!episodes.length && d.podcast.url) {
-          const p = await loadPlaylistPage({ feedUrl: d.podcast.url });
-          if (gen !== feedGenRef.current) return;
           const isList = isPlaylistMedium(d.podcast);
+          // For a show with no episodes it is only a question: no answer changes nothing.
+          const p = await loadPlaylistPage({ feedUrl: d.podcast.url }).catch((e) => { if (isList) throw e; return null; });
+          if (gen !== feedGenRef.current) return;
           if (isList && p?.podcast) { applyFirstPage(p, p.podcast); return; }
           if (p?.gone) { setGone(isList ? PLAYLIST_GONE_TEXT : FEED_GONE_TEXT); return; }
         }
