@@ -60,11 +60,11 @@ export interface Look {
 }
 
 export const LOOKS: readonly Look[] = [
-  { id: 'square', name: 'Square 1:1', note: 'The whole picture in the middle, the names over it and the words under it.', size: { w: 1080, h: 1080 } },
-  { id: 'vertical', name: 'Vertical 9:16', note: 'The same, as high as a phone.', size: { w: 1080, h: 1920 } },
+  { id: 'square', name: 'Square 1:1', note: 'The whole picture in the middle, with a band above it and one below it.', size: { w: 1080, h: 1080 } },
+  { id: 'vertical', name: 'Vertical 9:16', note: 'The whole picture in the middle, as high as a phone.', size: { w: 1080, h: 1920 } },
   { id: 'original', name: 'Original', note: 'The picture of the episode, with nothing added.', size: null },
   { id: 'sound', name: 'Cover + waveform', note: 'The cover fills the square, the names and the sound on it.', size: { w: 1080, h: 1080 }, soundOnly: true },
-  { id: 'sound-tall', name: 'Tall cover 9:16', note: 'The same, as high as a phone.', size: { w: 1080, h: 1920 }, soundOnly: true },
+  { id: 'sound-tall', name: 'Tall cover 9:16', note: 'The cover, the names and the sound, as high as a phone.', size: { w: 1080, h: 1920 }, soundOnly: true },
 ];
 
 /** The looks to choose from. The first one is chosen at first and is what a post makes: a feed shows

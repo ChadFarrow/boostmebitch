@@ -4,7 +4,7 @@
 
 import { artCandidates, initialOf } from '@/lib/util';
 import { CLIP_LINK_ORIGIN } from '@/lib/clip-links';
-import { clipSpoken, clipTitleShows, type StoredClip } from '@/lib/community/clip-rules';
+import { clipSpoken, clipTitleShows, untimed, type StoredClip } from '@/lib/community/clip-rules';
 import type { NostrIdentity } from '@/lib/nostr/auth';
 import { plainLine, type ClipFile } from '@/lib/nostr/clip-event';
 import { resolveEpisodeByGuid } from '@/lib/podcast-meta';
@@ -74,16 +74,21 @@ export function clipFileWords({ title, snapshot: { episodeTitle, showTitle } }: 
   return { title: plainLine(clipTitleShows(title) ? title : episodeTitle), show: plainLine([showTitle, episodeTitle].filter(Boolean).join(' · ')) };
 }
 
-/** What is said in the clip, from the episode's own transcript. None when it does not come in time:
- *  a video never waits long for it, and never fails without it. */
-async function spokenOf(clip: StoredClip): Promise<SpokenLine[]> {
-  const read = async () => {
-    const episode = await resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid);
-    const cues = episode?.transcriptUrl ? await readTranscript(episode.transcriptUrl, episode.transcriptType) : null;
-    return clipSpoken(cues, clip.startSec, clip.endSec).map((l) => ({ ...l, text: plainLine(l.text) })).filter((l) => l.text);
-  };
-  return Promise.race([read().catch(() => []), new Promise<SpokenLine[]>((r) => { setTimeout(() => r([]), 9000); })]);
-}
+/** A video never waits longer than this for something that it can do without. */
+const inTime = <T>(p: Promise<T>, late: T): Promise<T> =>
+  Promise.race([p.catch(() => late), new Promise<T>((r) => { setTimeout(() => r(late), 9000); })]);
+
+/** What is said in the clip, from the episode's own transcript. A video never fails without it, but it
+ *  says so (`missing`): "Listen at" where words were asked for reads as a fault of the app. */
+interface Spoken { lines: SpokenLine[]; missing?: MadeClip['noWords'] }
+const spokenOf = (clip: StoredClip): Promise<Spoken> => inTime((async (): Promise<Spoken> => {
+  const episode = await resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid);
+  if (episode && !episode.transcriptUrl) return { lines: [] };
+  const cues = episode?.transcriptUrl ? await readTranscript(episode.transcriptUrl, episode.transcriptType) : null;
+  if (!cues) return { lines: [], missing: 'late' };
+  if (untimed(cues)) return { lines: [], missing: 'untimed' };
+  return { lines: clipSpoken(cues, clip.startSec, clip.endSec).map((l) => ({ ...l, text: plainLine(l.text) })).filter((l) => l.text) };
+})(), { lines: [], missing: 'late' });
 
 /** The last file that was made here. A post and SAVE VIDEO make the same one, so the second of them
  *  takes it: on a phone it is minutes of work and many MB. One only, because it is in the memory. */
@@ -99,17 +104,19 @@ export async function makeClipFile(clip: StoredClip, url: string, look: LookId, 
   if (signal.aborted) throw stopped();
   if (last && !again && isMade(clip, look, spoken)) return last.file;
   const { size, soundOnly } = LOOKS.find((l) => l.id === look)!;
-  const [{ makeClipVideo }, displayFont, cover, lines] = await orStop(Promise.all([
+  const [{ makeClipVideo }, displayFont, cover, { lines, missing }] = await orStop(Promise.all([
     import('./make'), canvasFont('--font-display'),
-    size ? loadCover(clip).then((c) => c ?? (soundOnly ? letterTile(clip) : null)) : null,
-    size && !soundOnly && spoken !== false ? spokenOf(clip) : [],
+    size ? inTime(loadCover(clip), null).then((c) => c ?? (soundOnly ? letterTile(clip) : null)) : null,
+    size && !soundOnly && spoken !== false ? spokenOf(clip) : { lines: [] } as Spoken,
   ]), signal);
-  const file = await makeClipVideo({
+  const made = await makeClipVideo({
     url, startSec: clip.startSec, endSec: clip.endSec, look, cover, spoken: lines, signal,
     words: { ...clipFileWords(clip), site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont },
     onProgress: (p) => { if (!signal.aborted) onProgress(p); },
   });
-  last = { key: fileKey(clip, look), file, spoken: spoken !== false };
+  const file: MadeClip = missing ? { ...made, noWords: missing } : made;
+  // One whose transcript did not come is not "with the words": the next press for them tries again.
+  last = { key: fileKey(clip, look), file, spoken: spoken !== false && missing !== 'late' };
   onServer.delete(last.key); // a post now sends this one
   return file;
 }

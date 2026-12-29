@@ -573,15 +573,23 @@ export function cuesOfRange<C extends ClipCue>(cues: readonly C[] | null | undef
   return out;
 }
 
+/** A transcript with no times is one cue at 0 with no end (`parseTranscript`). */
+export const untimed = (cues: readonly ClipCue[]): boolean => cues.length === 1 && cues[0].startTime === 0 && cues[0].endTime == null;
+
 /**
  * The same lines for a video of the clip, one at a time and in seconds from its start: `said` is
  * where the words of a line end, and it stays until `to`. A short pause keeps the line, because a
- * change for half a second is only a flicker. A file with no times is one line at 0: nothing to follow.
+ * change for half a second is only a flicker. A file with no times (`untimed`) has nothing to follow.
+ * CAPPED, because each frame of the video reads them: people say 5 words in a second, a hostile feed any number.
  */
 export function clipSpoken(cues: readonly ClipCue[] | null | undefined, startSec: number, endSec: number): { from: number; said: number; to: number; text: string }[] {
-  if (cues?.length === 1 && cues[0].startTime === 0 && cues[0].endTime == null) return [];
-  const all = cuesOfRange(cues, startSec, endSec).map((c) => ({ from: c.startTime - startSec, end: cueEnd(cues!, cues!.indexOf(c)) - startSec, text: c.text }))
-    .sort((a, b) => a.from - b.from);
+  if (!cues || untimed(cues)) return [];
+  const all: { from: number; end: number; text: string }[] = [];
+  for (let i = 0; i < cues.length && all.length < 1000; i += 1) {
+    const end = cueEnd(cues, i);
+    if (end > startSec && cues[i].startTime < endSec) all.push({ from: cues[i].startTime - startSec, end: end - startSec, text: cues[i].text.slice(0, 2000) });
+  }
+  all.sort((a, b) => a.from - b.from);
   return all.map(({ from, end, text }, i) => {
     const next = all[i + 1]?.from ?? endSec - startSec;
     return { from, said: Math.min(end, next), to: next - end < 3 ? next : end, text };

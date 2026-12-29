@@ -50,6 +50,8 @@ export interface MadeClip {
   /** Seconds the work took, and the bytes that came from the podcast host. */
   tookSec: number;
   readBytes: number;
+  /** The words that are said were asked for and are not on it: the transcript did not come, or it has no times. */
+  noWords?: 'late' | 'untimed';
 }
 
 export interface MakeOptions {
@@ -120,8 +122,7 @@ async function colorsOf(video: InputVideoTrack, startSec: number, length: number
       seen.add(key.timestamp);
       const sample = await sink.getSample(key.timestamp);
       if (!sample) continue;
-      pixels.push(...smallCopy((ctx, w, h) => sample.draw(ctx, 0, 0, w, h), 64, 64));
-      sample.close();
+      try { pixels.push(...smallCopy((ctx, w, h) => sample.draw(ctx, 0, 0, w, h), 64, 64)); } finally { sample.close(); }
     }
   } catch (e) {
     console.warn('[clip-video] no picture for the colours', e);

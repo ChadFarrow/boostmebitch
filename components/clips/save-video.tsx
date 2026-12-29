@@ -26,9 +26,21 @@ const PROBLEMS: Record<MakeProblem, string> = {
   'no-sound': 'This file has no sound.',
   'past-end': 'The episode ends before this clip. Its file changed since the clip was made.',
   format: 'This kind of file cannot be made into a video here.',
-  secret: 'The names or the words on the video hold a secret key or a wallet connection, so no video was made.',
+  secret: 'The names on the video hold a secret key or a wallet connection, so no video was made.',
   cancelled: 'Stopped.',
 };
+
+/** The title and the show are asked before the press, so a secret that the maker finds is in the words. */
+const SECRET_WORDS = 'The words of the transcript hold a secret key or a wallet connection, so no video was made. Turn off “Show the words” to make it without them.';
+
+/** Words were asked for, and the video has none. */
+const NO_WORDS = {
+  late: 'The transcript did not come, so this video has no words. MAKE IT AGAIN tries once more.',
+  untimed: 'The transcript of this episode has no times, so this video has no words.',
+};
+
+/** Can its lines follow the sound? A web page or a plain text has no times, but some feeds call a subtitle file plain text. */
+const hasTimes = (url: string, type = ''): boolean => !/html|plain/i.test(type) || /\.(srt|vtt|json)(\?|$)/i.test(url);
 
 const fileName = (title: string) => `${title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'clip'}.mp4`;
 
@@ -82,7 +94,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, postMak
   const [hasWords, setHasWords] = useState(false);
   useEffect(() => {
     let gone = false;
-    if (shown && video) void resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid).then((e) => { if (!gone) setHasWords(!!e?.transcriptUrl); }, () => {});
+    if (shown && video) void resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid).then((e) => { if (!gone) setHasWords(!!e?.transcriptUrl && hasTimes(e.transcriptUrl, e.transcriptType)); }, () => {});
     return () => { gone = true; };
   }, [shown, video, clip.feedGuid, clip.itemGuid]);
   const [part, setPart] = useState<number | null>(null);
@@ -148,6 +160,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, postMak
       const problem = (e as { problem?: MakeProblem }).problem;
       if (problem !== 'cancelled') console.warn('[clip-video] not made', e);
       setMessage(!problem ? 'No video was made. Check the connection and try again, or try another browser.'
+        : problem === 'secret' ? SECRET_WORDS
         : problem === 'no-h264' && looks.length > 1 ? 'This device cannot make a video of this size. Try another look.' : PROBLEMS[problem]);
     } finally {
       setPart(null);
@@ -243,6 +256,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, postMak
             <a className="btn-ghost min-h-11" href={made.src} download={made.file.name} onClick={() => setTaken(true)}>DOWNLOAD</a>
           </div>
           {CLIP_EVENTS_ON && !inWindow && <PostVideo key={made.src} clip={clip} made={made.clip} look={made.look} nostr={nostr} />}
+          {made.clip.noWords && <p className="text-sm" data-save-no-words>{NO_WORDS[made.clip.noWords]}</p>}
           <p className="text-xs text-muted" data-save-report>
             {LOOKS.find((l) => l.id === made.look)!.name}, {clipTimeLabel(seconds)}, {made.clip.width}×{made.clip.height}, {fmtBytes(made.clip.blob.size)}. Made in {made.clip.tookSec.toFixed(1)} s,
             with {fmtBytes(made.clip.readBytes) ?? '0 B'} from the podcast host.

@@ -178,6 +178,10 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   check('...and a pause under 3 s stays on the line before', said([{ startTime: 0, endTime: 2, text: 'a' }, { startTime: 4, endTime: 5, text: 'b' }], 0, 6) === '[[0,2,4,"a"],[4,5,6,"b"]]');
   check('...two that overlap come one after the other', said([{ startTime: 3, endTime: 6, text: 'b' }, { startTime: 0, endTime: 5, text: 'a' }], 0, 6) === '[[0,3,3,"a"],[3,6,6,"b"]]');
   check('...a file with no times gives none', clipSpoken([{ startTime: 0, text: 'the whole talk' }], 0, 60).length === 0 && clipSpoken(null, 0, 60).length === 0);
+  const many = Array.from({ length: 200_000 }, (_, i) => ({ startTime: 10, endTime: 20, text: 'x'.repeat(i ? 1 : 5000) }));
+  const at = Date.now();
+  const capped = clipSpoken(many, 0, 60);
+  check('...a hostile one is cut, and quickly', capped.length === 1000 && capped[0].text.length === 2000 && Date.now() - at < 500);
 }
 
 // The colours of the bands (lib/clip-video/colors.ts): whatever is in the picture, all words are readable.
