@@ -14,6 +14,7 @@ import { clipDisplayTitle, clipTimeLabel, cuesOfRange, type StoredClip } from '@
 import { openInOtherBrand } from '@/lib/clip-links';
 import type { Episode, Podcast } from '@/lib/types';
 import { ClipMaker, useClipMakers } from './clip-maker';
+import { ClipPicture } from './clip-picture';
 import { ClipZap } from './clip-zap';
 import { BlockButton, BlockedNotice } from '@/components/block-button';
 import { makerCredit } from '@/lib/community/clip-rules';
@@ -44,7 +45,11 @@ export function useClipEpisode(clip: Pick<StoredClip, 'feedGuid' | 'itemGuid'>):
   return r;
 }
 
-/** True when the resolved episode's length differs from the one the clip was made on. */
+/**
+ * True when the resolved episode's length differs from the one the clip was made on. For a clip
+ * of an EXTRA video it says something else: the index has the length of the sound, so the two
+ * files are different cuts (`data-clip-cut`). No shift is ever guessed from it.
+ */
 export function clipDrifted(clip: Pick<StoredClip, 'durationSec'>, episode: Episode): boolean {
   return !!clip.durationSec && !!episode.duration && Math.abs(episode.duration - clip.durationSec) > DURATION_DRIFT_SEC;
 }
@@ -68,7 +73,7 @@ function ClipPage({ clip }: { clip: StoredClip }) {
   const otherBrand = openInOtherBrand(clip.id);
 
   const title = clipDisplayTitle(clip);
-  const { episodeTitle, showTitle, episodeArt, showArt } = clip.snapshot;
+  const { episodeTitle, showTitle, episodeArt, showArt, video } = clip.snapshot;
   const length = clipTimeLabel(clip.endSec - clip.startSec);
   const ready = resolved && resolved !== 'missing' ? resolved : null;
   // The words come from the episode's own transcript, read now, never from the clip row: a
@@ -126,21 +131,37 @@ function ClipPage({ clip }: { clip: StoredClip }) {
   const onPlay = () => {
     if (!ready) return;
     if (loaded && !useApp.getState().clip?.ended) { togglePlay(); return; }
-    playClip(ready.episode, ready.podcast, { id: clip.id, startSec: clip.startSec, endSec: clip.endSec, title });
+    playClip(ready.episode, ready.podcast, { id: clip.id, startSec: clip.startSec, endSec: clip.endSec, title, video });
   };
 
   return (
     <article className="flex flex-col gap-4" data-clip-page={clip.id}>
+      {/* A video clip: its picture, with the art there until ▶ (docs/ui.md, "Video clips"). */}
+      {video && (
+        <ClipPicture place="page" on={loaded} image={episodeArt} artwork={showArt} title={showTitle || episodeTitle} seed={clip.feedGuid} className="w-full">
+          {/* A tap on the picture does what the button under it does. That one is the control
+              for a keyboard and a screen reader, so this one is no second stop. */}
+          <button type="button" tabIndex={-1} aria-hidden disabled={!ready} onClick={onPlay} className="group absolute inset-0 flex items-center justify-center" data-clip-picture-tap>
+            {ready && (
+              <span className={`flex items-center justify-center w-16 h-16 rounded-full bg-ink/70 text-bone text-2xl transition-opacity duration-200 ${playing ? 'opacity-0 [@media(hover:hover)]:group-hover:opacity-100' : ''}`}>
+                {playing ? '❚❚' : '▶'}
+              </span>
+            )}
+          </button>
+        </ClipPicture>
+      )}
       <div className="flex gap-4 items-start">
-        <PodcastCover
-          image={episodeArt}
-          artwork={showArt}
-          title={showTitle || episodeTitle}
-          seed={clip.feedGuid}
-          className="w-28 h-28 sm:w-36 sm:h-36 shrink-0 rounded"
-        />
+        {!video && (
+          <PodcastCover
+            image={episodeArt}
+            artwork={showArt}
+            title={showTitle || episodeTitle}
+            seed={clip.feedGuid}
+            className="w-28 h-28 sm:w-36 sm:h-36 shrink-0 rounded"
+          />
+        )}
         <div className="min-w-0 flex flex-col gap-1">
-          <p className="text-[11px] uppercase tracking-widest text-muted">✂ Clip</p>
+          <p className="text-[11px] uppercase tracking-widest text-muted">✂ {video ? 'Video clip' : 'Clip'}</p>
           <h1 className="font-display text-xl sm:text-2xl leading-tight break-words">{title}</h1>
           <p className="text-sm text-muted break-words">
             {episodeHref
@@ -214,11 +235,15 @@ function ClipPage({ clip }: { clip: StoredClip }) {
           This episode could not be found right now, so the clip cannot play. Try again later.
         </p>
       )}
-      {ready && clipDrifted(clip, ready.episode) && (
+      {ready && clipDrifted(clip, ready.episode) && (video?.file === 'alternate' ? (
+        <p className="text-sm text-muted" role="note" data-clip-cut>
+          The video and the audio of this episode have different lengths. The clip has the times of the video, so on Audio you can hear other words.
+        </p>
+      ) : (
         <p className="text-sm text-muted" role="note" data-clip-drift>
           This episode changed since the clip was made, so the clip may start in the wrong place.
         </p>
-      )}
+      ))}
 
       {ready && (rangeCues.length > 0 || cuesLoading) && (
         <section className="card p-4" data-clip-transcript aria-label="Transcript of the clip">

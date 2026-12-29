@@ -131,6 +131,23 @@ export const GONE_PUBLISHER = show('gone-publisher', {
   publishes: [1, 2].map((n) => show(`gone-${n}`, { title: `Gone Show ${n}`, unlisted: true, gone: true })),
 });
 
+/**
+ * A show with pictures, for the video clips: the test makes the files, and `fixedMedia({ files })` gives them
+ * to the browser. A name that begins with `gone-` answers 404 everywhere, one with `slow-` hardly moves.
+ */
+const extra = (file, more = {}) => ({ alternates: [{ type: 'video/mp4', source: `${MEDIA}/${file}`, ...more }] });
+export const VIDEO_SHOW = show('video-show', {
+  title: 'Nobody Is Filming', author: 'Two Hosts',
+  items: [
+    { title: 'Picture First', enclosure: `${MEDIA}/main.mp4`, type: 'video/mp4', srt: srt(verse(0, 4, Array.from({ length: 60 }, (_, i) => `Sentence ${i + 1} on camera`))) },
+    { title: 'Sound First', ...extra('extra.mp4'), srt: srt(verse(0, 4, Array.from({ length: 60 }, (_, i) => `Sentence ${i + 1} on the tape`))) },
+    { title: 'Another Cut', ...extra('longer.mp4') },
+    { title: 'Picture Gone', ...extra('gone-extra.mp4') },
+    { title: 'Picture Slow', ...extra('slow-extra.mp4') },
+    { title: 'Streamed Picture', ...extra('stream.m3u8', { type: 'application/x-mpegURL' }) },
+  ],
+});
+
 // ---- the feeds' documents ---------------------------------------------------------------------------
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const hostUrl = (S, path) => `${new URL(S.url).origin}/${path}`;
@@ -138,7 +155,8 @@ const valueBlock = (S, inside = '') => `<podcast:value type="lightning" method="
 const remoteTag = (r) => `<podcast:remoteItem feedGuid="${r.feedGuid}" itemGuid="${r.itemGuid}"/>`;
 const itemXml = (S, it, i) => `<item><guid isPermaLink="false">${it.guid}</guid><title>${esc(it.title)}</title><pubDate>${new Date(it.at * 1000).toUTCString()}</pubDate><itunes:duration>${it.duration}</itunes:duration>`
   + `${S.medium === 'music' ? `<podcast:episode>${i + 1}</podcast:episode><itunes:episode>${i + 1}</itunes:episode>` : ''}${it.notes ? `<description><![CDATA[${it.notes}]]></description>` : ''}`
-  + `<enclosure url="${esc(it.enclosure)}" type="audio/wav" length="${44 + RATE * it.duration}"/>`
+  + `<enclosure url="${esc(it.enclosure)}" type="${it.type ?? 'audio/wav'}" length="${44 + RATE * it.duration}"/>`
+  + `${(it.alternates ?? []).map((a) => `<podcast:alternateEnclosure type="${a.type}" title="Video" height="180"><podcast:source uri="${esc(a.source)}"/></podcast:alternateEnclosure>`).join('')}`
   + `${it.srt ? `<podcast:transcript url="${hostUrl(S, `${it.guid}.srt`)}" type="application/srt"/>` : ''}${it.chapters ? `<podcast:chapters url="${hostUrl(S, `${it.guid}.json`)}" type="application/json+chapters"/>` : ''}`
   + `${valueBlock(S, (it.windows ?? []).map((w) => `<podcast:valueTimeSplit startTime="${w.at}" duration="${w.len}" remotePercentage="90">${remoteTag(remote(w.song))}</podcast:valueTimeSplit>`).join(''))}</item>`;
 const feedXml = (S) => `<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>${esc(S.title)}</title>`
@@ -152,7 +170,9 @@ function documentAt(u) {
     if (/^\/cover-\d+\.png$/.test(u.pathname)) return [cover(Number(/\d+/.exec(u.pathname)[0])), 'image/png'];
     // The app's server asks for the first byte of a sound file, to see that it is there. The browser gets the sound from `fixedMedia`.
     const it = shows.flatMap((s) => s.items).find((x) => new URL(x.enclosure).pathname === u.pathname);
-    return it ? [wavHead(it.duration), 'audio/wav', 206] : null;
+    if (it) return [wavHead(it.duration), it.type ?? 'audio/wav', 206];
+    const video = shows.flatMap((s) => s.items).flatMap((x) => x.alternates ?? []).find((a) => new URL(a.source).pathname === u.pathname);
+    return video && !u.pathname.startsWith('/gone-') ? [Buffer.alloc(16), video.type, 206] : null;
   }
   const S = shows.find((s) => new URL(s.url).hostname === u.hostname);
   if (!S || S.gone) return null;
@@ -171,7 +191,7 @@ const piFeed = (S) => ({
 });
 const piEpisode = (it, S = it.show) => ({
   id: it.id, guid: it.guid, title: it.title, feedId: S.id, feedTitle: S.title, feedUrl: S.url, podcastGuid: S.guid, feedImage: S.image, image: '', duration: it.duration, datePublished: it.at,
-  description: it.notes ?? '', enclosureUrl: it.enclosure, enclosureType: 'audio/wav', enclosureLength: 44 + RATE * it.duration, value: piValue(S),
+  description: it.notes ?? '', enclosureUrl: it.enclosure, enclosureType: it.type ?? 'audio/wav', enclosureLength: 44 + RATE * it.duration, value: piValue(S),
   ...(S.medium === 'music' ? { episode: S.items.indexOf(it) + 1 } : {}),
   ...(it.srt ? { transcripts: [{ url: hostUrl(S, `${it.guid}.srt`), type: 'application/srt' }], transcriptUrl: hostUrl(S, `${it.guid}.srt`) } : {}),
   ...(it.chapters ? { chaptersUrl: hostUrl(S, `${it.guid}.json`) } : {}),
@@ -288,8 +308,9 @@ function cover(k, side = 300) {
 /**
  * The host of the sound: silence of `?s=` seconds, with ranges, as fast as it is read. `args` go to
  * `launchChrome`, so that the browser finds the invented hosts here; `asked` holds each request's path.
+ * `files` are the videos, by name. After its first 64 KB a `slow-` one gives 200 bytes a second.
  */
-export async function fixedMedia() {
+export async function fixedMedia({ files = {} } = {}) {
   const asked = [];
   const server = createServer((req, res) => {
     const u = new URL(req.url, MEDIA);
@@ -297,6 +318,20 @@ export async function fixedMedia() {
     const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-expose-headers': '*' };
     if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
     if (u.pathname.endsWith('.png')) { const doc = documentAt(u); res.writeHead(doc ? 200 : 404, { ...cors, 'content-type': 'image/png' }); res.end(doc?.[0]); return; }
+    const file = files[u.pathname.slice(1)];
+    if (file) {
+      const r = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '');
+      const a = r ? Number(r[1]) : 0;
+      const b = Math.min(r?.[2] ? Number(r[2]) : file.length - 1, file.length - 1);
+      res.writeHead(r ? 206 : 200, { ...cors, 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'cache-control': 'no-store', 'content-length': b - a + 1, ...(r ? { 'content-range': `bytes ${a}-${b}/${file.length}` } : {}) });
+      if (!u.pathname.startsWith('/slow-')) { res.end(file.subarray(a, b + 1)); return; }
+      let at = a;
+      const drip = (n) => { res.write(file.subarray(at, Math.min(at + n, b + 1))); at += n; if (at > b) { clearInterval(timer); res.end(); } };
+      const timer = setInterval(() => drip(100), 500);
+      res.on('close', () => clearInterval(timer));
+      if (a < 65_536) drip(65_536 - a);
+      return;
+    }
     if (!u.pathname.endsWith('.wav')) { res.writeHead(404, cors); res.end(); return; }
     const seconds = Number(u.searchParams.get('s') ?? 240);
     const size = 44 + RATE * seconds;

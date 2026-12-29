@@ -2025,6 +2025,7 @@ export function FullscreenPlayer({
           episode={episode}
           podcast={podcast}
           duration={duration}
+          picture={isVideo}
           cues={transcriptCues}
           onSeek={onSeek}
           onSkip={onSkip}

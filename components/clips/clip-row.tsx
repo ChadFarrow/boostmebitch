@@ -4,6 +4,7 @@ import { PodcastCover } from '@/components/podcast-cover';
 import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import type { ProfileMetadata } from '@/lib/nostr/profile-metadata';
 import { ClipMaker, ClipMakerSuffix } from './clip-maker';
+import { VideoMark } from './clip-picture';
 import { useClipPlay, type ClipEpisode } from './use-clip-play';
 
 /**
@@ -28,7 +29,7 @@ export function ClipRow({
 }) {
   const title = clipDisplayTitle(clip);
   const range = `${clipTimeLabel(clip.startSec)}–${clipTimeLabel(clip.endSec)} · ${clipTimeLabel(clip.endSec - clip.startSec)}`;
-  const { on, state, press } = useClipPlay({ id: clip.id, startSec: clip.startSec, endSec: clip.endSec, title }, resolve);
+  const { on, state, press } = useClipPlay({ id: clip.id, startSec: clip.startSec, endSec: clip.endSec, title, video: clip.snapshot.video }, resolve);
 
   return (
     <li className="py-2" data-clip-row={clip.id}>
@@ -61,7 +62,7 @@ export function ClipRow({
             />
           )}
           <span className="min-w-0 flex-1 flex flex-col">
-            <span className="text-sm text-bone break-words">{title}</span>
+            <span className="text-sm text-bone break-words">{title}{clip.snapshot.video && <VideoMark />}</span>
             {where === 'episode' ? (
               <span className="text-xs text-muted font-mono">
                 {range}
