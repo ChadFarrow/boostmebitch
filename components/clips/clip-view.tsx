@@ -16,6 +16,7 @@ import type { Episode, Podcast } from '@/lib/types';
 import { ClipMaker, useClipMakers } from './clip-maker';
 import { ClipPicture } from './clip-picture';
 import { ClipZap } from './clip-zap';
+import { SaveVideo } from './save-video';
 import { BlockButton, BlockedNotice } from '@/components/block-button';
 import { makerCredit } from '@/lib/community/clip-rules';
 import { useBlocked } from '@/lib/use-blocked';
@@ -68,6 +69,8 @@ function ClipPage({ clip }: { clip: StoredClip }) {
   const loaded = useApp((s) => s.clip?.id === clip.id && clipHolds(s.clip, s.current?.episode));
   const playing = useApp((s) => loaded && !s.clip?.ended && s.isPlaying);
   const makers = useClipMakers(useMemo(() => [clip.ownerPubkey], [clip.ownerPubkey]));
+  /** The panel stays in the page once it was opened, so a video that is made or posted is not lost. */
+  const [saving, setSaving] = useState<'never' | 'open' | 'shut'>('never');
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   useEffect(() => setShareUrl(`${location.origin}/clip/${clip.id}`), [clip.id]);
 
@@ -204,7 +207,8 @@ function ClipPage({ clip }: { clip: StoredClip }) {
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-3 items-center">
+      {/* Tighter from 640 px up: five buttons then stand on one line of this column. */}
+      <div className="flex flex-wrap gap-3 sm:gap-1.5 sm:[&>.btn-ghost]:px-2.5 items-center">
         <button
           type="button"
           className="btn-bolt min-h-11 min-w-[9rem]"
@@ -226,6 +230,18 @@ function ClipPage({ clip }: { clip: StoredClip }) {
           </button>
         )}
         <CopyLinkButton url={shareUrl} title="Copy link to this clip" className="btn-ghost min-h-11" />
+        {ready && (
+          <button
+            type="button"
+            className="btn-ghost min-h-11"
+            aria-expanded={saving === 'open'}
+            aria-controls="clip-save-video"
+            onClick={() => setSaving(saving === 'open' ? 'shut' : 'open')}
+            data-clip-save-video
+          >
+            SAVE VIDEO
+          </button>
+        )}
         {/* Last in the row, so its late arrival (the maker's kind:0 is read first)
             moves none of the buttons before it. docs/money-boosts.md, "A clip
             maker's ZAP". */}
@@ -246,6 +262,15 @@ function ClipPage({ clip }: { clip: StoredClip }) {
           This episode changed since the clip was made, so the clip may start in the wrong place.
         </p>
       ))}
+
+      {/* After the lines about a wrong place: a person reads them before a video of it is posted. */}
+      {saving !== 'never' && ready && (
+        <div hidden={saving !== 'open'}>
+          {/* The file that ▶ plays: a sound clip and a `main` one follow the episode when its
+              feed names a new file, as the player does. */}
+          <SaveVideo key={clip.id} clip={clip} shown={saving === 'open'} url={video?.file === 'alternate' ? video.url : ready.episode.enclosureUrl} />
+        </div>
+      )}
 
       {ready && (rangeCues.length > 0 || cuesLoading) && (
         <section className="card p-4" data-clip-transcript aria-label="Transcript of the clip">

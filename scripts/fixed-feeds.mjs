@@ -149,6 +149,17 @@ export const VIDEO_SHOW = show('video-show', {
   ],
 });
 
+/** A show for SAVE VIDEO on the clip page: `npm run e2e:clippost` has the files and gives them out itself. */
+export const SAVE_SHOW = show('save-show', {
+  title: 'Cut To Length', author: 'Two Hosts',
+  items: [
+    { title: 'On Camera', enclosure: `${MEDIA}/episode.mp4`, type: 'video/mp4' },
+    { title: 'On Tape', enclosure: `${MEDIA}/tape.mp3`, type: 'audio/mpeg', duration: 1200 },
+    { title: 'Behind A Door', enclosure: `${MEDIA}/closed.mp3`, type: 'audio/mpeg' },
+    { title: 'A List Of Addresses', enclosure: `${MEDIA}/list.m3u8`, type: 'application/x-mpegURL' },
+  ],
+});
+
 // ---- the feeds' documents ---------------------------------------------------------------------------
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const hostUrl = (S, path) => `${new URL(S.url).origin}/${path}`;
