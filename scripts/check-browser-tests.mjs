@@ -126,7 +126,7 @@ for (const [name, m] of Object.entries(TESTS)) if (m.parts) {
 
   // No Podcast Index key here (2026-12-27: `all` ran without 90 tests and looked like a full run).
   const wants = every.filter((n) => TESTS[n]?.needs?.includes('pi') && !CANNOT[n] && !NOT_TESTS[n]); const others = every.filter((n) => !wants.includes(n));
-  const here = (pi) => ({ ffmpeg: () => '', pgbin: () => '', pi: () => pi });
+  const here = (pi) => ({ ffmpeg: () => '', webkit: () => '', pgbin: () => '', pi: () => pi });
   const skips = plan(wants, scripts, true, here(KEY_AWAY)).skipped;
   ok(`with no key, each test that needs one is left out for the key (${wants.length})`, wants.length > 50 && skips.length === wants.length && skips.every((s) => s.key));
   const two = plan(wants, scripts, true, { ...here(KEY_AWAY), ffmpeg: () => 'no ffmpeg' }).skipped;

@@ -97,9 +97,9 @@ const fileKey = (clip: StoredClip, look: LookId) => JSON.stringify([clip.id, loo
 export const isMade = (clip: StoredClip, look: LookId, spoken: boolean): boolean => last?.key === fileKey(clip, look) && last.spoken === spoken;
 
 /** `url` is the file that the clip's times belong to, as the page plays it. `again`: the person does not want the last one.
- *  `spoken`: with the words that are said. */
+ *  `spoken`: with the words that are said. `about`: the bytes of the clip in a video file (`videoDataUse`). */
 export async function makeClipFile(clip: StoredClip, url: string, look: LookId, onProgress: (step: MakeStep) => void, signal: AbortSignal,
-  { again, spoken }: { again: boolean; spoken: boolean }): Promise<MadeClip> {
+  { again, spoken, about }: { again: boolean; spoken: boolean; about?: number | null }): Promise<MadeClip> {
   if (signal.aborted) throw stopped();
   if (last && !again && isMade(clip, look, spoken)) return last.file;
   const { size, soundOnly } = LOOKS.find((l) => l.id === look)!;
@@ -109,7 +109,7 @@ export async function makeClipFile(clip: StoredClip, url: string, look: LookId, 
     size && !soundOnly && spoken ? spokenOf(clip) : { lines: [] } as Spoken,
   ]), signal);
   const made = await makeClipVideo({
-    url, startSec: clip.startSec, endSec: clip.endSec, look, cover, spoken: lines, signal,
+    url, startSec: clip.startSec, endSec: clip.endSec, look, cover, spoken: lines, signal, about,
     words: { ...clipFileWords(clip), site: new URL(CLIP_LINK_ORIGIN).host.replace(/^www\./, ''), displayFont },
     onProgress: (p) => { if (!signal.aborted) onProgress(p); },
   });
