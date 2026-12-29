@@ -92,7 +92,6 @@ function read(name: string, npub: string): Value {
     case 'postAs': return storage.shareNostrAs.get();
     case 'streamName': return storage.streamName.get();
     case 'sendPlaylists': return storage.nostrSend.get('playlists', npub);
-    case 'postClipVideos': return storage.nostrSend.get('clipvideos', npub);
     case 'hideSpam': return !storage.spamFold.get();
     case 'newCount': return !storage.newBadgeOff.get();
     case 'favView': return view(storage.favView.get());
@@ -125,7 +124,6 @@ function write(name: string, v: Value, npub: string): void {
     case 'postAs': storage.shareNostrAs.set(v as ShareNostrAs); break;
     case 'streamName': storage.streamName.set(v as StreamName); break;
     case 'sendPlaylists': storage.nostrSend.set('playlists', npub, v as boolean); break;
-    case 'postClipVideos': storage.nostrSend.set('clipvideos', npub, v as boolean); break;
     case 'hideSpam': useApp.getState().setHideSpam(v as boolean); break;
     case 'newCount': useApp.getState().setNewBadge(v as boolean); break;
     case 'favView': {

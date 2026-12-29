@@ -9,15 +9,17 @@
 
 import {
   ADTS, AudioBufferSink, AudioBufferSource, BlobSource, BufferTarget, CanvasSource, Conversion, EncodedPacketSink,
-  FLAC, Input, MATROSKA, MP3, MP4, Mp4OutputFormat, OGG, Output, QTFF, Quality, UnsupportedInputFormatError, UrlSource,
+  FLAC, Input, type InputVideoTrack, MATROSKA, MP3, MP4, Mp4OutputFormat, OGG, Output, QTFF, Quality, UnsupportedInputFormatError, UrlSource, VideoSampleSink,
   WAVE, WEBM,
   canEncodeAudio, canEncodeVideo,
 } from 'mediabunny';
 import { readCappedBytes } from '@/lib/capped-body';
 import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { httpUrl } from '@/lib/util';
+import { insideEdges, paletteOf, type Palette } from './colors';
 import { readMp3Window, type ReadRange } from './mp3';
-import { COVER_BITS, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawLook, type LookId, type LookWords, type Picture } from './looks';
+import { partReader } from './part-reader';
+import { COVER_BITS, FILE_MAX, FILE_SCALE, LOOKS, MAKE_MAX_SEC, PEAKS_PER_SEC, PICTURE_BITS, SOUND_BITRATE, drawLook, readLimit, type LookId, type LookWords, type MakeStep, type Picture, type SpokenLine } from './looks';
 
 /** Files that hold their own sound and picture. Never the library's `ALL_FORMATS`: the address comes
  *  from a feed, and a stream list (HLS) can name other addresses for the visitor's browser to read. */
@@ -30,10 +32,16 @@ const PICTURE_MAX = 8192 * 4320;
 const SOUND_MAX = 6 * 48_000;
 const pictureQuality = (w: number, h: number, bits: number) => new Quality({ bitrate: Math.round(w * h * bits) });
 
+/** Tries of one read: before the host gave a byte, and once it did. A phone loses its line for a
+ *  moment often, and a read that was given up then cost the whole video. The second is about 45 s of
+ *  waits, from the last byte on. A host that refuses the browser is told after 3 s. `all`:
+ *  for the whole video, because a host that gives a little and breaks off would be asked for ever. */
+const TRIES = { first: 3, later: 9, all: 60 };
 /** Once ours is registered the library answers yes for it, so `canEncodeAudio` can be asked only once. */
 let wasmRegistered = false;
 
-export type MakeProblem = 'no-codecs' | 'no-h264' | 'host' | 'no-video' | 'no-sound' | 'past-end' | 'format' | 'secret' | 'cancelled';
+/** `no-parts`, `too-much`: see `ReadOverError`. `host`: it gave nothing or refuses. `lost`: it gave a part, and then the connection was gone. */
+export type MakeProblem = 'no-codecs' | 'no-h264' | 'host' | 'lost' | 'no-parts' | 'too-much' | 'no-video' | 'no-sound' | 'past-end' | 'format' | 'secret' | 'cancelled';
 
 export class MakeError extends Error {
   constructor(readonly problem: MakeProblem, detail = '') {
@@ -49,6 +57,10 @@ export interface MadeClip {
   /** Seconds the work took, and the bytes that came from the podcast host. */
   tookSec: number;
   readBytes: number;
+  /** The words that are said were asked for and are not on it: the transcript did not come, or it has no times. */
+  noWords?: 'late' | 'untimed';
+  /** The cover did not come: what each of its addresses did (`Cover.why`). */
+  noCover?: string;
 }
 
 export interface MakeOptions {
@@ -58,9 +70,13 @@ export interface MakeOptions {
   endSec: number;
   look: LookId;
   words: LookWords;
-  /** Needed by the `sound` look. */
-  cover?: Picture;
-  onProgress?: (part: number) => void;
+  /** The show's cover: every look but `original` has it, and a `sound` one is made of it. */
+  cover?: Picture | null;
+  /** What is said, for the looks with a picture. */
+  spoken?: readonly SpokenLine[];
+  /** About how many bytes the picture and the sound of the clip are, when it is known (`videoDataUse`). */
+  about?: number | null;
+  onProgress?: (step: MakeStep) => void;
   signal?: AbortSignal;
 }
 
@@ -90,6 +106,41 @@ function peaksOf(buffers: readonly AudioBuffer[]): number[] {
   return top > 0 ? out.map((v) => v / top) : out;
 }
 
+/** The pixels of a small copy. */
+function smallCopy(draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void, w: number, h: number): number[] {
+  const ctx = newCanvas(w, h).getContext('2d', { willReadFrequently: true })!;
+  draw(ctx, w, h);
+  return insideEdges(ctx.getImageData(0, 0, w, h).data, w, h);
+}
+
+/** Pictures of the clip that its colours are judged by. */
+const LOOKS_AT = 6;
+
+/**
+ * The colours of the bands, from pictures spread over the clip, before the first one is drawn. Key
+ * frames only: each is one packet to read and to decode, whatever is between them. They are in the
+ * library's cache when the clip is read. A picture that does not come changes only a colour.
+ */
+async function colorsOf(video: InputVideoTrack, startSec: number, length: number, cover: Picture | null | undefined): Promise<Palette> {
+  const packets = new EncodedPacketSink(video);
+  const sink = new VideoSampleSink(video);
+  const seen = new Set<number>();
+  const pixels: number[] = [];
+  try {
+    for (let i = 0; i < LOOKS_AT; i += 1) {
+      const key = await packets.getKeyPacket(startSec + ((i + 0.5) / LOOKS_AT) * length, { metadataOnly: true });
+      if (!key || seen.has(key.timestamp)) continue;
+      seen.add(key.timestamp);
+      const sample = await sink.getSample(key.timestamp);
+      if (!sample) continue;
+      try { pixels.push(...smallCopy((ctx, w, h) => sample.draw(ctx, 0, 0, w, h), 64, 64)); } finally { sample.close(); }
+    }
+  } catch (e) {
+    console.warn('[clip-video] no picture for the colours', e);
+  }
+  return paletteOf(pixels, cover ? smallCopy((ctx, w, h) => ctx.drawImage(cover.image, 0, 0, w, h), 48, 48) : []);
+}
+
 /** http(s) only, and https where the page is: a browser refuses an http read from an https page. */
 function mediaUrl(raw: string): string {
   const url = httpUrl(raw);
@@ -100,33 +151,40 @@ function mediaUrl(raw: string): string {
 export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   // Drawn into the picture, where no later check can read it. The screen says it before; this is
   // for one that forgets.
-  if (textHoldsSecret(`${o.words.title} ${o.words.show}`)) throw new MakeError('secret');
+  if (textHoldsSecret([o.words.title, o.words.show, ...(o.spoken ?? []).map((l) => l.text)].join(' '))) throw new MakeError('secret');
   const url = mediaUrl(o.url);
   if (typeof VideoEncoder === 'undefined' || typeof AudioDecoder === 'undefined') throw new MakeError('no-codecs');
   const look = LOOKS.find((l) => l.id === o.look)!;
   const began = performance.now();
   const length = Math.min(o.endSec - o.startSec, MAKE_MAX_SEC);
 
-  let readBytes = 0;
-  let hostError: unknown = null;
+  const now: MakeStep = { part: 0, read: 0, lost: false };
+  let told = 0;
+  /** A read comes in hundreds of small parts, and the screen needs a few of them in a second. */
+  const tell = (did: Partial<MakeStep>) => {
+    const always = did.lost !== undefined && did.lost !== now.lost;
+    Object.assign(now, did);
+    if (!always && performance.now() - told < 150) return;
+    told = performance.now();
+    o.onProgress?.({ ...now });
+  };
+  const host = partReader(url, readLimit(length, o.about, look.soundOnly ? o.startSec + length : 0), (bytes) => tell({ read: now.read + bytes, lost: false }));
 
   /** The clip's seconds in the file that is read: the episode's own, or in a part of its MP3. */
   let startSec = o.startSec;
   let part: Blob | null = null;
   if (look.soundOnly) {
-    const read: ReadRange = async (from, to) => {
-      const res = await fetch(url, { headers: { Range: `bytes=${from}-${to}` }, signal: o.signal });
+    const range: ReadRange = async (from, to) => {
+      const res = await host.fetch(url, { headers: { Range: `bytes=${from}-${to}` }, signal: o.signal });
       // A 200 is the whole episode: it is not read here.
       if (res.status !== 206) { void res.body?.cancel().catch(() => {}); return res.status === 416 ? 'end' : null; }
       // Not every host shows this header to a page. One that does must have sent the right bytes.
       const sent = /^bytes (\d+)-/.exec(res.headers.get('content-range') ?? '');
       if (sent && Number(sent[1]) !== from) { void res.body?.cancel().catch(() => {}); return null; }
-      const b = await readCappedBytes(res, to - from + 1);
-      readBytes += b?.length ?? 0;
-      return b;
+      return readCappedBytes(res, to - from + 1);
     };
     // A failure here is told by the library's own read below, which tries again.
-    const found = await readMp3Window(read, o.startSec, o.startSec + length).catch(() => null);
+    const found = await readMp3Window(range, o.startSec, o.startSec + length).catch(() => null);
     if (o.signal?.aborted) throw new MakeError('cancelled');
     if (found) {
       part = new Blob([found.bytes as BlobPart], { type: 'audio/mpeg' });
@@ -135,24 +193,18 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   }
   const endSec = startSec + length;
 
+  let breaks = 0;
   const input = new Input({
     formats: FORMATS,
     source: part ? new BlobSource(part) : new UrlSource(url, {
-      // Two tries, then the press fails with a message: the library's own rule tries for ever.
-      getRetryDelay: (tries, error) => { hostError = error; return tries < 2 ? 1 : null; },
-      fetchFn: async (...args) => {
-        const res = await fetch(...args);
-        // A read that works again takes the old failure back.
-        hostError = res.ok ? null : new Error(`HTTP ${res.status}`);
-        if (!res.body) return res;
-        const counted = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, c) { readBytes += chunk.byteLength; c.enqueue(chunk); },
-        }));
-        const copy = new Response(counted, { status: res.status, statusText: res.statusText, headers: res.headers });
-        // A made Response has no `url`, and the library reads it after a redirect.
-        Object.defineProperty(copy, 'url', { value: res.url });
-        return copy;
+      // Its own rule tries for ever.
+      getRetryDelay: (tries, error) => {
+        host.error = error;
+        if (host.over || ++breaks > TRIES.all || tries >= (now.read ? TRIES.later : TRIES.first)) return null;
+        if (now.read) tell({ lost: true });
+        return Math.min(2 ** (tries - 1), 8);
       },
+      fetchFn: host.fetch,
     }),
   });
 
@@ -180,9 +232,10 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
     let width: number;
     let height: number;
     const tiny = newCanvas(1, 1);
+    const { words, cover, spoken } = o;
 
     if (look.soundOnly) {
-      if (!o.cover) throw new Error('This look needs a cover.');
+      if (!cover) throw new Error('This look needs a cover.');
       width = look.size!.w * FILE_SCALE;
       height = look.size!.h * FILE_SCALE;
       if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
@@ -215,9 +268,9 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
           await audio.add(buffers[next]);
           next += 1;
         }
-        drawLook(ctx, tiny, look, { picture: o.cover, words: o.words, t, length, peaks });
+        drawLook(ctx, tiny, look, { picture: cover, words, t, length, peaks });
         await frames.add(t, 1 / FPS);
-        o.onProgress?.(i / total);
+        tell({ part: i / total });
       }
       for (; next < buffers.length; next += 1) await audio.add(buffers[next]);
       await output.finalize();
@@ -240,6 +293,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       const fast = (await video.computePacketStats(60)).averagePacketRate > FPS * 1.1;
       const picture = newCanvas(srcW, srcH);
       const pictureCtx = picture.getContext('2d', { alpha: false })!;
+      const colors = look.size ? await colorsOf(video, startSec, length, cover) : undefined;
       conversion = await Conversion.init({
         input,
         output,
@@ -262,7 +316,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
                 processedHeight: height,
                 process: (sample) => {
                   sample.draw(pictureCtx, 0, 0, srcW, srcH);
-                  drawLook(ctx, tiny, look, { picture: { image: picture, w: srcW, h: srcH }, words: o.words, t: sample.timestamp, length });
+                  drawLook(ctx, tiny, look, { picture: { image: picture, w: srcW, h: srcH }, words, colors, cover, spoken, t: sample.timestamp, length });
                   return canvas;
                 },
               }
@@ -274,7 +328,7 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       if (!conversion.isValid || conversion.discardedTracks.length) {
         throw new Error(`Cannot convert: ${conversion.discardedTracks.map((d) => d.reason).join(', ') || 'unknown'}`);
       }
-      conversion.onProgress = (part) => o.onProgress?.(part);
+      conversion.onProgress = (part) => tell({ part });
       if (stopped()) throw new MakeError('cancelled');
       await conversion.execute();
     }
@@ -284,13 +338,14 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       width,
       height,
       tookSec: (performance.now() - began) / 1000,
-      readBytes,
+      readBytes: now.read,
     };
   } catch (e) {
     if (stopped()) throw new MakeError('cancelled');
+    if (host.over) throw new MakeError(host.over.problem);
     if (e instanceof MakeError) throw e;
     if (e instanceof UnsupportedInputFormatError) throw new MakeError('format');
-    if (hostError) throw new MakeError('host', String((hostError as Error)?.message ?? hostError));
+    if (host.error) throw new MakeError(now.read && !/^HTTP /.test((host.error as Error).message) ? 'lost' : 'host', String((host.error as Error)?.message ?? host.error));
     throw e;
   } finally {
     o.signal?.removeEventListener('abort', onAbort);

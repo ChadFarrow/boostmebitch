@@ -9,7 +9,7 @@ import {
   type HtmlPortalNode,
 } from 'react-reverse-portal';
 import type Hls from 'hls.js';
-import { clipBringsPicture, clipHolds, clipSoundInstead, dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
+import { clipBringsPicture, clipHolds, clipSoundInstead, dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, makerHolds, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
@@ -46,6 +46,7 @@ import { startLiveValueWatcher, stopLiveValueWatcher } from '@/lib/v4v/live-valu
 import { downloadManager } from '@/lib/downloads/download-manager';
 import { noteHeard, startNowSync } from '@/lib/now-sync-run';
 import { startQueueSync } from '@/lib/queue-sync-run';
+import { startBookmarkSync } from '@/lib/bookmark-sync-run';
 import { isLikelyIOS } from '@/lib/nostr';
 import type { Episode, Podcast } from '@/lib/types';
 import { logPlayback, playbackItemId, startPlaybackLog, watchMediaElement } from '@/lib/playback-log';
@@ -65,6 +66,7 @@ const BoostModal = dynamic(
 import { StreamPulse } from './streaming-settings';
 import { BoltIcon, PipIcon } from './icons';
 import { FullscreenPlayer, warmPlayerPanes } from './fullscreen-player';
+import { ClipSheet } from './clips/clip-sheet';
 import { PodcastCover } from './podcast-cover';
 import { TransportControls } from './transport-controls';
 import { SpeedButton } from './player/speed-button';
@@ -293,6 +295,9 @@ const SOUND_NOTES = {
 };
 const NOTE_MS = 12_000;
 
+/** One file: the item, which of its videos, and Audio or Video. */
+const fileKeyOf = (ep: Episode, files: number, video: boolean) => `${epKey(ep)} ${files} ${video ? 'v' : 'a'}`;
+
 export function Player() {
   // Per-field selectors, not a bare `useApp()`. In zustand v5 a selector-less
   // call re-renders on EVERY store write; <Player> is mounted in the root
@@ -315,6 +320,8 @@ export function Player() {
   const stepOnEnd = useApp((s) => s.stepOnEnd);
   const handlePlaybackEnded = useApp((s) => s.handlePlaybackEnded);
   const setPlayerExpanded = useApp((s) => s.setPlayerExpanded);
+  const clipMaker = useApp((s) => s.clipMaker);
+  const closeClipMaker = useApp((s) => s.closeClipMaker);
   const playbackRate = useApp((s) => s.playbackRate);
   const muted = useApp((s) => s.muted);
   const volume = useApp((s) => s.volume);
@@ -324,7 +331,14 @@ export function Player() {
   // The mini-bar title: focus comes back here when the fullscreen player
   // closes (`usePlayerDialog`), the control that opened it.
   const miniTitleRef = useRef<HTMLButtonElement | null>(null);
-  const [duration, setDuration] = useState(0);
+  // With the file it is the length OF: until the next one has said its own, the last one stands
+  // here. `fileSec` below is for what must not take it for its own: a bookmark, the clip maker.
+  const [timed, setTimed] = useState({ sec: 0, key: '' });
+  const duration = timed.sec;
+  const setDuration = useCallback((sec: number) => {
+    const s = useApp.getState();
+    setTimed({ sec, key: s.current ? fileKeyOf(s.current.episode, s.clipFiles, isVideoRef.current) : '' });
+  }, []);
   // What the BOOST modal was opened for, taken at the press — null while it is
   // closed. NOT `current` alone, which moves on by itself: a list that plays as
   // tracks steps to the next one when a track ends, and a playlist row's payee
@@ -634,8 +648,9 @@ export function Player() {
   const onShorterVideo = !current || mainFileIsVideo(current.episode) ? onShorter : () => { toSound('shorter'); return false; };
   /**
    * What the <video> shows, for a FILE (an HLS stream keeps the box it always had):
-   * - `wait`: no frame yet. The surfaces draw the cover over it, never a black box.
-   * - `on`: it played with a picture.
+   * - `wait`: no frame yet. The surfaces draw the cover and hide the <video> (`opacity-0`),
+   *   so the cover and a frame never stand together, and nothing is a black box.
+   * - `on`: it has a frame of the place it was sent to. It stays so through every later seek.
    * - `none`: a second of sound and still no picture: the file holds only sound. The
    *   cover comes back and, for a main file, the switch goes (`soundOnlyFiles`); the sound
    *   plays on where it is, because moving it to the <audio> would only add a gap.
@@ -658,15 +673,28 @@ export function Player() {
   const showsStill = stillForSound || (hasStill && isVideo && picture === 'wait' && pausedReturn === itemKey);
   const coverOverVideo = !showsStill && (!!warmUrl || (isVideo && !isHls && !isHlsUrl(videoUrl) && picture !== 'on'));
   const showsVideo = showsStill || !!warmUrl || (isVideo && !(coverOverVideo && picture === 'none'));
+  // 0 while the picture still loads behind the sound too: the length is the sound's then.
+  const fileSec = current && (isVideo || !showsVideo) && timed.key === fileKeyOf(current.episode, clipFiles, isVideo) ? duration : 0;
   // Who has the one <video>: the clip maker, the full player's stage, a clip's page, the bar.
   const pictureBoxes = useApp((s) => s.pictureBoxes);
   const pictureBox = showsVideo ? pictureBoxes.sheet ?? (playerExpanded ? null : pictureBoxes.page) : null;
   const notePicture = (el: HTMLVideoElement) => {
     if (!isVideoRef.current || isHlsRef.current || !videoUrl || pendingLocalSrc.current) return;
     const { played } = el;
-    if (!played.length || el.readyState < HAVE_CURRENT_DATA) return;
-    if (el.videoWidth > 0) { setNoPicture(null); setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' })); return; }
-    if (played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
+    if (el.readyState < HAVE_CURRENT_DATA) return;
+    // NOT `played` for a picture: WebKit leaves it empty until the clock moves, and after a
+    // scrub on a slow host the frame of the new place stood under the cover for seconds.
+    if (el.videoWidth > 0) {
+      // While it seeks, its frame can be of the place before.
+      if (el.seeking) return;
+      // The frame of 0:00 is often black, and one that nobody started stands there also when
+      // its item waits at another place (`armStartSeek`): not before it can play.
+      if (!played.length && !el.currentTime && (el.paused || el.readyState < HAVE_FUTURE_DATA)) return;
+      setNoPicture(null);
+      setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' }));
+      return;
+    }
+    if (!played.length || played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
     setPicture({ of: pictureOf, is: 'none' });
     // Not for an EXTRA video: the switch is the listener's only way back to the episode's
     // own file.
@@ -2514,6 +2542,8 @@ export function Player() {
   useEffect(() => startNowSync(LOAD_SEARCH), []);
   // Here because the player is mounted on every page.
   useEffect(() => startQueueSync(), []);
+  // "Sync my bookmarks" (alpha only).
+  useEffect(() => startBookmarkSync(), []);
 
   if (!current) return null;
   const { episode, podcast } = current;
@@ -2707,6 +2737,13 @@ export function Player() {
     const ended = current;
     const endedAt = (isVideoRef.current ? video.current : audio.current)?.currentTime ?? 0;
     if (ended && !early) settlePlayedOut(ended, endedAt);
+    // In the player for the clip maker only: its end moves no list on and deletes no download.
+    if (current && makerHolds(useApp.getState(), current.episode)) {
+      if (early) return;
+      logPlayback('advance', { via: 'maker' });
+      setPlaying(false);
+      return;
+    }
     // A playlist-maker PREVIEW is one song: stop here, never advance.
     if (current && useApp.getState().previewKey === epKey(current.episode)) {
       if (early) return;
@@ -2775,7 +2812,7 @@ export function Player() {
     if (!advanceBeforeEnd({ ...state, hasNext: true })) return false;
     const s = useApp.getState();
     const now = s.current;
-    if (!now || s.previewKey === epKey(now.episode) || clipHolds(s.clip, now.episode)) return false;
+    if (!now || s.previewKey === epKey(now.episode) || clipHolds(s.clip, now.episode) || makerHolds(s, now.episode)) return false;
     const next = s.peekNextOnEnd();
     // The source effect re-runs on a new id or enclosure. A "next" that is the
     // same file (a one-track list on repeat) would leave this one playing to an
@@ -2814,7 +2851,7 @@ export function Player() {
   function deadSkipAllowed(code: number | undefined): boolean {
     if (code !== 4 || isHlsRef.current) return false;
     const item = useApp.getState().current;
-    if (!item || item.episode.liveStatus) return false;
+    if (!item || item.episode.liveStatus || makerHolds(useApp.getState(), item.episode)) return false;
     // An extra video that is dead says nothing about the episode's own file.
     if (isVideoRef.current && !mainFileIsVideo(item.episode)) return false;
     // The step starts the next item, and a pause must stay a pause.
@@ -2964,7 +3001,7 @@ export function Player() {
   function signalGaveUp(answered: boolean) {
     if (soundOnDevice()) { toDownload(); return; }
     const s = useApp.getState();
-    const next = s.clip || s.previewKey ? null : s.peekNextOnEnd();
+    const next = s.clip || s.clipMaker || s.previewKey ? null : s.peekNextOnEnd();
     if (next && downloadManager.localKeyFor(next.episode) && s.stepKeeping((e) => !!downloadManager.localKeyFor(e))) {
       logPlayback('advance', { via: 'signal' });
       return;
@@ -3115,7 +3152,8 @@ export function Player() {
               lastGoodPos.current = el.currentTime;
               restoreTries.current = 0;
             }}
-            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; syncMusicHold(e.currentTarget.currentTime); }}
+            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; notePicture(e.currentTarget); syncMusicHold(e.currentTarget.currentTime); }}
+            onLoadedData={(e) => notePicture(e.currentTarget)}
             // A video alternateEnclosure has a finite duration (unlike a live HLS
             // stream, whose duration is Infinity) — feed the seek bar. Guard on
             // isFinite so a live stream doesn't set a bogus duration.
@@ -3293,7 +3331,7 @@ export function Player() {
               ? `relative w-12 h-12 flex-shrink-0 overflow-hidden border border-bone/20 ${coverOverVideo || !isHlsUrl(videoUrl) ? 'bg-bone/5' : 'bg-black'}`
               : 'absolute w-px h-px overflow-hidden opacity-0 pointer-events-none'}
             >
-              {videoNode && !(playerExpanded && showsVideo) && <OutPortal node={videoNode} />}
+              {videoNode && !(playerExpanded && showsVideo) && <div className={`w-full h-full ${coverOverVideo ? 'opacity-0' : ''}`}><OutPortal node={videoNode} /></div>}
               {showsVideo && coverOverVideo && <div className="absolute inset-0">{miniCover('w-full h-full')}</div>}
             </div>
           )}
@@ -3459,6 +3497,7 @@ export function Player() {
       <FullscreenPlayer
         open={playerExpanded}
         duration={duration}
+        fileSec={fileSec}
         onSeek={seekMedia}
         onSkip={skipBy}
         videoNode={pictureBox ? null : videoNode}
@@ -3495,6 +3534,23 @@ export function Player() {
         onBoost={openBoost}
         returnFocusRef={miniTitleRef}
       />
+
+      {clipMaker && (
+        <ClipSheet
+          key={clipMaker.mark.id}
+          bookmark={clipMaker.mark}
+          episode={episode}
+          podcast={podcast}
+          duration={fileSec}
+          picture={showsVideo}
+          audioErr={audioErr}
+          waiting={signal.shown}
+          cues={transcriptCues}
+          onSeek={seekMedia}
+          onSkip={skipBy}
+          onClose={closeClipMaker}
+        />
+      )}
 
       {boostShown && (
         <BoostModal

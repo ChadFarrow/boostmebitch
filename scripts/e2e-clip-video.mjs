@@ -11,8 +11,8 @@
 // WHAT IT PINS, at 390 x 844 (mobile: true), and at 1280 x 800 where the layout differs:
 //   1. The clip maker shows the picture of an episode whose main file is a video, in the form and
 //      in the transcript view, with every control on the screen; also at 375 x 553 and on desktop.
-//      SAVE tags the clip `main`, with the file's address as the SERVER read it. SAVE VIDEO in the
-//      "Clip saved" window makes the video there, and nothing closes the window by accident.
+//      SAVE tags the clip `main`, with the file's address as the SERVER read it. The
+//      "Clip saved" window makes the video, its bar moves with the read, and nothing closes the window by accident.
 //   2. An episode with an extra video: a clip made on Video is tagged `alternate`; one made on
 //      Audio has no tag. (`e2e:clipsapi` sends a false address.)
 //   3. The clip page shows the art and asks for no video before ▶, the picture after it, from
@@ -140,25 +140,21 @@ async function saveClip(title, from, to) {
 }
 const inWindow = (sel) => q(`[data-clip-saved] ${sel}`);
 const dialogButton = (label) => `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim().toLowerCase() === '${label}')`;
-/** SAVE VIDEO in the "Clip saved" window (Chad, 2026-12-29: "Could I have a save button here also?"). */
+/** The video in the "Clip saved" window. */
 /** The podcast host waits until `__hostGo()`, so the work can be looked at. */
 const holdHost = () => js(`(() => { window.__f ??= window.fetch; const wait = new Promise((r) => { window.__hostGo = r; }); window.fetch = (...a) => (/\\.mp4/.test(String(a[0]?.url ?? a[0])) && a[1]?.method !== 'HEAD' ? wait.then(() => window.__f(...a)) : window.__f(...a)); return 1; })()`);
 async function saveInWindow(name, look) {
   await size(390, 664);
   await wait(300);
   await shot(`saved-${name}`);
-  t.ok('the "Clip saved" window has SAVE VIDEO in the row of COPY LINK', await js(`${q('[data-clip-copy]')}.parentElement.contains(${inWindow('[data-clip-save-video]')})`));
-  await click('[data-clip-saved] [data-clip-save-video]');
-  await until(`!!${inWindow('[data-save-make]')}`, 5000);
-  await wait(400);
-  t.ok('...a press shows the panel, MAKE VIDEO on the screen (390 x 664), the focus in it', await js(`(() => { const b = ${inWindow('[data-save-make]')}.getBoundingClientRect(), box = ${q('[data-clip-saved]')}.getBoundingClientRect(); return b.top >= box.top && b.bottom <= Math.min(box.bottom, innerHeight) && ${inWindow('[data-save-video]')}.contains(document.activeElement); })()`));
+  t.ok('the "Clip saved" window has the looks at once, and MAKE on the screen (390 x 664)', await js(`(() => { const b = ${inWindow('[data-save-make]')}.getBoundingClientRect(), box = ${q('[data-clip-saved]')}.getBoundingClientRect(); return !!${inWindow('input[name=look]:checked')} && b.top >= box.top && b.bottom <= Math.min(box.bottom, innerHeight); })()`));
   t.ok('...and it says how much data the video uses', await until(`/^Uses about [\\d.]+ (KB|MB) of data\\.$/.test(${inWindow('[data-save-data]')}?.innerText ?? '')`, 5000), await js(`${inWindow('[data-save-data]')}?.innerText ?? ''`));
-  await shot(`saved-${name}-panel`);
   if (SHOTS) { await size(1280, 800); await shot(`saved-${name}-panel-desktop`); await size(390, 664); }
   await holdHost();
   await click(`[data-clip-saved] input[name=look][value=${look}]`);
   await click('[data-clip-saved] [data-save-make]');
-  t.ok('MAKE VIDEO works in the window', await until(`!!${inWindow('[role=progressbar]')}`, 5000));
+  t.ok('MAKE works in the window', await until(`!!${inWindow('[role=progressbar]')}`, 5000));
+  await js(`(() => { window.__bar = []; new MutationObserver(() => { const b = ${inWindow('[role=progressbar]')}; if (b) window.__bar.push([Number(b.getAttribute('aria-valuenow')), ${inWindow('[data-save-reading]')}.innerText]); }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-valuenow'] }); return 1; })()`);
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await js('history.back(), 1');
@@ -173,11 +169,13 @@ async function saveInWindow(name, look) {
   }
   await js('window.__hostGo(), 1');
   t.ok('...the video is made there', await until(`!!${inWindow('[data-save-result] video')}`, 60000), await js(`${inWindow('[data-save-message]')}?.innerText ?? ''`));
-  t.ok('...to save, and not to post: the window has its own line for Nostr', await js(`!!${inWindow('[data-save-result] a[download]')} && !${inWindow('[data-post-open]')}`));
+  const bar = await js('window.__bar');
+  t.ok('...the bar went up with the read and never back, and the words said how much of about how much', bar.every(([n], i) => !i || n >= bar[i - 1][0]) && bar.at(-1)[0] > 0 && bar.some(([n, s]) => n > 0 && /^Reading the episode, [\d.]+ [KM]B of about [\d.]+ [KM]B\.$/.test(s)), JSON.stringify([bar.map(([n]) => n).join(), ...new Set(bar.map(([, s]) => s))]));
+  t.ok('...to save, and not to post: this clip is a guest\'s', await js(`!!${inWindow('[data-save-result] a[download]')} && !${inWindow('[data-post-open]')}`));
   await wait(400);
   await shot(`saved-${name}-made`);
   t.ok('...no sideways scroll', await js(`${q('[data-clip-saved]')}.scrollWidth <= ${q('[data-clip-saved]')}.clientWidth`));
-  // Nobody saved it yet, so it would be lost. Back asked, and "Stay here" got the question again without end.
+  // Nobody saved it yet, so it would be lost. Back does nothing here; Done asks.
   await js('history.back(), 1');
   await wait(800);
   t.ok('...Back keeps the window and the video, with no question', await js(`!!${inWindow('[data-save-result] video')} && !(${dialogButton('leave without it')})`));
@@ -298,7 +296,6 @@ try {
     const sound = await saveClip('Only the sound', 60, 72);
     made.push(sound);
     t.equal('a clip made on Audio has no tag', tagOf(await stored(sound)), undefined);
-    await click('[data-clip-save-video]');
     t.ok('...and the "Clip saved" window has the panel of a sound clip: the cover, square or tall', await until(`!!${q('[data-clip-saved] [data-save-make]')}`, 5000) && await js(`[...document.querySelectorAll('input[name=look]')].map((i) => i.value).join()`) === 'sound,sound-tall');
     await click('[data-clip-done]');
     await wait(600);
@@ -549,7 +546,6 @@ try {
     await queueBoth();
     t.ok('the first episode plays, with the next one in Up Next', await playEpisode(EXTRA) && await playsAt('AUDIO', 0, 60), JSON.stringify(await plays()));
     t.ok('a sound clip of it', await openSheet() && !!made.push(await saveClip('Stays itself', 60, 72)));
-    await click('[data-clip-saved] [data-clip-save-video]');
     await until(`!!${inWindow('[data-save-make]')}`, 5000);
     await js(`(() => { window.__read = []; const f = window.fetch; window.fetch = (...a) => { const u = String(a[0]?.url ?? a[0]); if (/^https?:/.test(u) && !u.startsWith(location.origin)) window.__read.push(new URL(u).pathname); return f(...a); }; })()`);
     await js(NEXT);
@@ -564,7 +560,6 @@ try {
     await playEpisode(MAIN);
     await openSheet();
     made.push(await saveClip('Stopped', 60, 72));
-    await click('[data-clip-saved] [data-clip-save-video]');
     await until(`!!${inWindow('[data-save-make]')}`, 5000);
     await holdHost();
     await click('[data-clip-saved] [data-save-make]');

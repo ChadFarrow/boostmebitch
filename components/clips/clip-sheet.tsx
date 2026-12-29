@@ -17,17 +17,17 @@ import {
   validateClipFields, cueEnd, type ClipDraft, type ClipProblem,
 } from '@/lib/community/clip-rules';
 import { clipTargetFor } from '@/lib/clips';
+import { bookmarkMoved, bookmarkRange, type ClipBookmark } from '@/lib/community/bookmark-rules';
+import { removeClipBookmark } from '@/lib/clip-bookmarks';
 import { clipVideoOf } from '@/lib/util';
 import { ClipPicture } from './clip-picture';
 import { announceClipsChanged } from './episode-clips';
 import type { TranscriptCue } from '@/lib/transcript';
 import type { Episode, Podcast } from '@/lib/types';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
-import { useNostrSend } from '@/lib/use-nostr-send';
 import type { StoredClip } from '@/lib/community/clip-rules';
-import { ClipNostrLine, clipPostHint } from './clip-nostr-line';
-import { SaveVideo, SaveVideoButton, type VideoHeld } from './save-video';
-import { useClipNostr } from './use-clip-nostr';
+import { SaveVideo, type VideoHeld } from './save-video';
+import { useClipNostr, type ClipNostr } from './use-clip-nostr';
 import { useStepFocus } from './use-step-focus';
 import { SearchClear, SEARCH_CLEAR_PAD } from '@/components/search-clear';
 
@@ -65,6 +65,9 @@ export function ClipSheet({
   onSeek,
   onSkip,
   onClose,
+  bookmark,
+  audioErr,
+  waiting,
 }: {
   episode: Episode;
   podcast: Podcast;
@@ -75,6 +78,11 @@ export function ClipSheet({
   onSeek: (t: number) => void;
   onSkip: (deltaSec: number) => void;
   onClose: () => void;
+  /** Opened from this bookmark: the first times are its times, and a SAVE takes it off the list. */
+  bookmark?: ClipBookmark;
+  /** The player's own words for a file that does not load: its lines are under this sheet. */
+  audioErr?: string | null;
+  waiting?: boolean;
 }) {
   const positionSec = useApp((s) => s.positionSec);
   const isPlaying = useApp((s) => s.isPlaying);
@@ -109,6 +117,7 @@ export function ClipSheet({
 
   // Opens AT THE TIME PLAYING. Nothing moves: playback keeps going.
   const [initial] = useState(() => {
+    if (bookmark) return bookmarkRange(bookmark.t);
     const start = Math.floor(useApp.getState().positionSec);
     const end = knownDuration ? Math.min(start + CLIP_DEFAULT_SEC, Math.floor(knownDuration)) : start + CLIP_DEFAULT_SEC;
     return { start, end: end > start ? end : start + CLIP_DEFAULT_SEC };
@@ -131,11 +140,8 @@ export function ClipSheet({
   // name, no profile and no owner key to others (publicClip); the owner can switch it back on
   // My clips. A guest has no switch: leaving the name empty already shows none.
   const [hideName, setHideName] = useState(false);
-  // "Post to Nostr" (Chad, 2026-12-20 and 2026-12-27): off at first; once
-  // checked it stays checked for every next clip of this account until it is unchecked. The
-  // switch "Clips" on Settings › Nostr is the same value (`useNostrSend`, lib/nostr-send.ts).
-  const npub = identity?.npub ?? null;
-  const [toNostr, setToNostr, toNostrVisitOnly] = useNostrSend('clipvideos', npub);
+  // SAVE saves the clip and NOTHING ELSE. The post is a button in the "Clip saved" window, once the
+  // video is made (Chad, 2026-12-29: "I think a post to Nostr button is better then the checkbox").
   const nostr = useClipNostr();
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -189,7 +195,7 @@ export function ClipSheet({
   const [video, setVideo] = useState<VideoHeld>(null);
   const videoNow = useRef<VideoHeld>(null);
   const onVideo = useCallback((held: VideoHeld) => { videoNow.current = held; setVideo(held); }, []);
-  /** A post that is prepared here ends with this sheet, and so does a video of SAVE VIDEO. */
+  /** A video that is made or uploaded here ends with this sheet. */
   const mayLeave = async () => {
     // A question is a history entry of its own. Its step back must land before a caller goes to
     // another page, or it undoes that (components/use-modal-history.ts, rule 3).
@@ -200,7 +206,7 @@ export function ClipSheet({
     if (nostr.step) {
       const stop = await confirm({
         title: 'Stop the post to Nostr?',
-        body: 'The clip is saved, and its post is not out yet. You can post it later on My clips.',
+        body: 'The clip is saved, and its post is not out yet. If you stop it, a video that was made here is lost too. You can make and post one later on My clips.',
         confirmLabel: 'Stop the post',
         cancelLabel: 'Keep it going',
         danger: true,
@@ -209,6 +215,7 @@ export function ClipSheet({
       // the sheet stays and shows what came of it.
       if (!stop || !nostr.stopToLeave()) return false;
       await steppedBack();
+      return true;
     }
     const held = videoNow.current;
     if (!held) return true;
@@ -318,9 +325,8 @@ export function ClipSheet({
     try {
       const out = await publishClip(d, useGuest ? { signer: guestSigner } : undefined);
       setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip, lostVideo: out.clip.snapshot.video ? null : d.video ? 'address' : hadPicture && !picture ? 'stopped' : null });
-      announceClipsChanged();
-      // The clip is saved whatever Nostr answers: the saved view says what the relays did.
-      if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id, { fresh: true });
+      if (bookmark) removeClipBookmark(bookmark.id);
+      announceClipsChanged(out.clip);
     } catch (e) {
       setError(clipErrorLine(e));
     } finally {
@@ -362,8 +368,7 @@ export function ClipSheet({
       onClose={() => { if (linesView) closeLines(); else void close(); }}
       label="Make a clip"
       // A tap beside the window, Back and Escape do nothing while a post is prepared, as in a payment,
-      // and while a video would be lost: Close and Done ask. Asked by Back, "Stay here" got the same
-      // question again, without end.
+      // and while a video would be lost: Close and Done ask.
       dismissable={!saving && !nostr.step && !video}
       clearsPlayer={false}
       className={`w-full max-w-lg h-full sm:h-[min(52rem,100%)] max-h-full flex flex-col overflow-hidden${lg('lg:max-w-5xl lg:h-[min(42rem,100%)]')}`}
@@ -389,19 +394,11 @@ export function ClipSheet({
         </header>
 
         {saved ? (
-          <SavedView url={saved.url} clip={saved.clip} mayLeave={mayLeave} onVideo={onVideo} postMakes={nostr.step?.at === 'start' || nostr.step?.at === 'make'} onLeave={onClose}>
+          <SavedView url={saved.url} clip={saved.clip} mayLeave={mayLeave} onVideo={onVideo} nostr={nostr} mayPost={!!identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName} onLeave={onClose}>
             {saved.lostVideo && (
               <p className="text-sm" role="status" data-clip-lost-video>
                 Saved as a sound clip: {saved.lostVideo === 'address' ? 'the address of the video was not found' : 'the video stopped'}. To try again, delete this clip and make it again.
               </p>
-            )}
-            {/* A clip made a moment ago is on no relay, so nothing is read first. */}
-            {CLIP_EVENTS_ON && identity && saved.clip.ownerPubkey === identity.pubkey && !saved.clip.hideName && (
-              // Its own box: the line is `basis-full`, which in this column is the height of the whole window.
-              <div>
-                <ClipNostrLine id={saved.id} title={saved.clip.title} clip={saved.clip} justSaved making={video === 'making'}
-                  state={{ clip: nostr.read?.own.get(saved.id)?.event ? 'saved' : 'none', note: nostr.read?.notes.get(saved.id)?.length ? 'there' : 'none' }} nostr={nostr} />
-              </div>
             )}
           </SavedView>
         ) : (
@@ -441,6 +438,16 @@ export function ClipSheet({
                 />
               </label>
               </div>
+              {!linesView && bookmark && !!bookmark.video === picture && bookmarkMoved(bookmark.durationSec, knownDuration) && (
+                <p className="text-xs text-bone" role="status" data-clip-bookmark-moved>
+                  This episode’s file changed after your bookmark at {clipTimeLabel(bookmark.t)}, so the place can be wrong. Listen before you save.
+                </p>
+              )}
+              {!linesView && bookmark?.video && !picture && !hadPicture && (
+                <p className="text-xs text-muted" role="status" data-clip-no-picture>
+                  You bookmarked the video, but it cannot play now, so the clip will play as sound.
+                </p>
+              )}
               {!linesView && (picture ? !videoFile : hadPicture) && (
                 <p className="text-xs text-muted" role="status" data-clip-as-sound>
                   {picture ? 'This picture is a stream' : 'The video stopped'}, so the clip will play as sound.
@@ -451,40 +458,16 @@ export function ClipSheet({
                   <p className={`text-xs text-muted break-words${hideName ? ' line-through' : ''}`} data-clip-by>
                     Clipped by <bdi className="text-bone">{myName || 'your Nostr profile'}</bdi>
                   </p>
-                  <div className="flex flex-wrap gap-x-5">
-                    <label className="flex items-center gap-2 text-xs text-muted cursor-pointer min-h-11 sm:min-h-6 self-start">
-                      <input
-                        type="checkbox"
-                        className="accent-bolt"
-                        checked={hideName}
-                        onChange={(e) => setHideName(e.target.checked)}
-                        data-clip-hide-name
-                      />
-                      Hide my name
-                    </label>
-                    {CLIP_EVENTS_ON && npub && (
-                      <label className={`flex items-center gap-2 text-xs text-muted min-h-11 sm:min-h-6 self-start ${hideName ? 'opacity-50' : 'cursor-pointer'}`}>
-                        <input
-                          type="checkbox"
-                          className="accent-bolt"
-                          checked={toNostr && !hideName}
-                          disabled={hideName}
-                          onChange={(e) => setToNostr(e.target.checked)}
-                          aria-describedby="clip-to-nostr-hint"
-                          data-clip-to-nostr
-                        />
-                        Post to Nostr
-                      </label>
-                    )}
-                  </div>
-                  {/* Shown while the box is off too: it says what a yes is for. Two lines at 375 px,
-                      where the whole form must fit with no scroll (`e2e:clipnostr` 8). */}
-                  {CLIP_EVENTS_ON && npub && (
-                    <p id="clip-to-nostr-hint" className="text-xs text-muted" data-clip-to-nostr-hint>
-                      {hideName ? 'A clip with a hidden name is not sent to Nostr.' : clipPostHint(length, !!videoFile)}
-                      {toNostrVisitOnly && <span className="text-bolt"> This choice holds for this visit only: this browser did not keep it.</span>}
-                    </p>
-                  )}
+                  <label className="flex items-center gap-2 text-xs text-muted cursor-pointer min-h-11 sm:min-h-6 self-start">
+                    <input
+                      type="checkbox"
+                      className="accent-bolt"
+                      checked={hideName}
+                      onChange={(e) => setHideName(e.target.checked)}
+                      data-clip-hide-name
+                    />
+                    Hide my name
+                  </label>
                 </div>
               ) : (
                 <label className="flex flex-col gap-1">
@@ -568,6 +551,8 @@ export function ClipSheet({
               <p role="status" className={here ? 'sr-only' : 'text-sm line-clamp-3 mb-3'} data-clip-left-line>
                 {!here && <>The player went on. This clip stays on <bdi className="font-bold break-words">{episode.title}</bdi>.</>}
               </p>
+              <p role="alert" className="text-xs text-nostr break-words" data-clip-error-line>{here && audioErr ? `⚠ ${audioErr}` : ''}</p>
+              <p role="status" className="text-xs text-muted" data-clip-waiting>{here && waiting && !audioErr ? '⋯ waiting for signal' : ''}</p>
               {here ? (<>
               {knownDuration && (
                 <input
@@ -966,11 +951,9 @@ function TranscriptPick({
 
 const MY_CLIPS = '/podcasts/clips';
 
-function SavedView({ url, clip, mayLeave, onVideo, postMakes, onLeave, children }: {
-  url: string; clip: StoredClip; mayLeave: () => Promise<boolean>; onVideo: (held: VideoHeld) => void; postMakes: boolean; onLeave: () => void; children?: React.ReactNode;
+function SavedView({ url, clip, mayLeave, onVideo, nostr, mayPost, onLeave, children }: {
+  url: string; clip: StoredClip; mayLeave: () => Promise<boolean>; onVideo: (held: VideoHeld) => void; nostr: ClipNostr; mayPost: boolean; onLeave: () => void; children?: React.ReactNode;
 }) {
-  /** As on the clip page: once opened, the panel stays, so a made video is not lost. */
-  const [video, setVideo] = useState<'never' | 'open' | 'shut'>('never');
   const [copied, setCopied] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
@@ -1015,15 +998,12 @@ function SavedView({ url, clip, mayLeave, onVideo, postMakes, onLeave, children 
             SHARE
           </button>
         )}
-        <SaveVideoButton open={video === 'open'} panelId="clip-saved-video" onClick={() => setVideo(video === 'open' ? 'shut' : 'open')} />
       </div>
-      {video !== 'never' && (
-        <div hidden={video !== 'open'}>
-          {/* The clip's own file, never the player's: that can be at the next episode by now. */}
-          <SaveVideo inWindow clip={clip} panelId="clip-saved-video" shown={video === 'open'} onHeld={onVideo} postMakes={postMakes} url={clip.snapshot.video?.url ?? clip.enclosureUrl} />
-        </div>
-      )}
       {children}
+      {/* Open from the start (Chad, 2026-12-29: "You pick the kind you want and then send it to Nostr or save it").
+          The clip's own file, never the player's: that can be at the next episode by now. */}
+      <SaveVideo inWindow shown clip={clip} panelId="clip-saved-video" onHeld={onVideo} nostr={nostr} mayPost={mayPost} url={clip.snapshot.video?.url ?? clip.enclosureUrl} />
+      {CLIP_EVENTS_ON && clip.hideName && <p className="text-xs text-muted" data-clip-hidden-no-post>A clip with a hidden name is not posted to Nostr.</p>}
       {/* Leaves the player for the page: the sheet and the full player close on arrival
           (toMyClips), or they would cover it. */}
       <Link

@@ -154,7 +154,7 @@ export const VIDEO_SHOW = show('video-show', {
 export const SAVE_SHOW = show('save-show', {
   title: 'Cut To Length', author: 'Two Hosts',
   items: [
-    { title: 'On Camera', enclosure: `${MEDIA}/episode.mp4`, type: 'video/mp4' },
+    { title: 'On Camera', enclosure: `${MEDIA}/episode.mp4`, type: 'video/mp4', srt: srt([...verse(0, 3, ['We are on camera now', 'And every word that we say here is in the transcript of this show', 'Is it on? It is', 'Good', 'Then say it']), [15, 'My wallet is nostr+walletconnect://abc?secret=1 so do not post it']]) },
     { title: 'On Tape', enclosure: `${MEDIA}/tape.mp3`, type: 'audio/mpeg', duration: 1200 },
     { title: 'Behind A Door', enclosure: `${MEDIA}/closed.mp3`, type: 'audio/mpeg' },
     { title: 'A List Of Addresses', enclosure: `${MEDIA}/list.m3u8`, type: 'application/x-mpegURL' },

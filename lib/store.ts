@@ -21,6 +21,7 @@ import {
   sameFile, withAlternatesIfAbsent, withClipVideo, type ShowList,
 } from './util';
 import type { ClipVideo } from './community/clip-rules';
+import { bookmarkVideo, bookmarkRange, type ClipBookmark } from './community/bookmark-rules';
 import { dataSaverOn } from './slow-video';
 import { resumeKey, savedStartSec } from './resume-position';
 import { downloadManager } from './downloads/download-manager';
@@ -51,11 +52,31 @@ export function clipHolds(clip: ClipPlay | null, episode: Episode | undefined): 
   return !!clip && !!episode && clip.key === epKey(episode);
 }
 
+/** The clip maker, opened from a bookmark: the player holds the bookmark's episode for it. */
+export interface MakerHold {
+  mark: ClipBookmark;
+  /** `epKey` of the bookmark's episode. */
+  key: string;
+  /** What was in the player. It goes back there, paused, when the maker closes. */
+  before: Pick<AppState, 'current' | 'positionSec' | 'videoMode' | 'shuffle' | 'keptQueue' | 'previewKey' | 'clip'>;
+}
+
+/** The episode is in the player for the clip maker only. That is no listening: its place, the
+ *  history, Up Next and what a reload opens stay as they are, and nothing plays after its end. */
+export function makerHolds(s: Pick<AppState, 'clipMaker'>, episode: Episode | undefined): boolean {
+  return !!s.clipMaker && !!episode && s.clipMaker.key === epKey(episode);
+}
+
 /** The picture that a video clip brought is in play (or was: also after its end). Not the
  *  listener's choice for the episode, so nothing about it is remembered for that. */
 export function clipBringsPicture(s: Pick<AppState, 'clip' | 'current'>): boolean {
   return !!s.clip?.video && clipHolds(s.clip, s.current?.episode);
 }
+
+/** The file that a video clip, or the bookmark in the clip maker, put on the episode in the player
+ *  (`withClipVideo`): the feed's own list still has to say whether it is there. */
+export const broughtVideo = (s: Pick<AppState, 'clip' | 'clipMaker' | 'current'>) =>
+  (clipBringsPicture(s) ? s.clip?.video : makerHolds(s, s.current?.episode) && s.clipMaker ? bookmarkVideo(s.clipMaker.mark) : undefined);
 
 /** See `favoritesSync` below. */
 export type FavoritesSyncStatus = 'idle' | 'loading' | 'ok' | 'degraded' | 'off';
@@ -123,6 +144,11 @@ interface AppState {
    *  own preview: the picture or the sound that is on stays on. */
   playClip: (episode: Episode, podcast: Podcast, c: Omit<ClipPlay, 'key' | 'ended' | 'past' | 'asked'>, asIs?: boolean) => void;
   setClip: (c: ClipPlay | null) => void;
+  /** MAKE A CLIP on a bookmark (docs/ui.md, "Bookmarks for a clip"): `<Player>` shows the maker. */
+  clipMaker: MakerHold | null;
+  /** Loads the episode PAUSED at the start of the new clip. What plays is paused, not lost. */
+  openClipMaker: (episode: Episode, podcast: Podcast, mark: ClipBookmark) => void;
+  closeClipMaker: () => void;
   /** Goes up when a video clip took another video file of the episode that is loaded, so that
    *  `<Player>` loads that file. */
   clipFiles: number;
@@ -1441,6 +1467,52 @@ export const useApp = create<AppState>((set, get) => ({
     });
   },
   setClip: (c) => set({ clip: c }),
+  clipMaker: null,
+  openClipMaker: (asked, podcast, mark) => {
+    // The pause first, by itself: it writes the place of what plays (`useResumePosition`).
+    if (get().isPlaying) set({ isPlaying: false });
+    const st = get();
+    const { current, positionSec, videoMode, shuffle, keptQueue, previewKey, clip } = st;
+    const same = !!current && queuePlace([current], asked, podcast) === 0;
+    // One that names no show makes no clip: the item that was looked up takes its place.
+    const keep = same && !!(current.podcast.podcastGuid || current.episode.podcastGuid);
+    const from = keep ? current.episode : asked;
+    const video = bookmarkVideo(mark);
+    const episode = video ? withClipVideo(from, video) : from;
+    const t = bookmarkRange(mark.t).start;
+    set({
+      clipMaker: { mark, key: epKey(episode), before: { current, positionSec, videoMode, shuffle, keptQueue, previewKey, clip } },
+      current: keep && episode === from ? current : { episode, podcast: keep ? current.podcast : podcast },
+      ...(same && episode !== from ? { clipFiles: st.clipFiles + 1 } : {}),
+      videoMode: !!mark.video && startsWithPicture(episode, podcast, true),
+      positionSec: t,
+      shuffle: null,
+      previewKey: null,
+      clip: null,
+    });
+    if (same) st.requestSeek(t);
+  },
+  closeClipMaker: () => {
+    const st = get();
+    const held = st.clipMaker;
+    if (!held) return;
+    // Two steps: while the first one runs, the maker's place is still held.
+    // Not when the listener went on to something else, on the lock screen.
+    if (makerHolds(st, st.current?.episode)) {
+      const { before } = held;
+      const same = !!before.current && queuePlace([st.current!], before.current.episode, before.current.podcast) === 0;
+      const otherFile = same && episodeVideo(before.current!.episode)?.source !== episodeVideo(st.current!.episode)?.source;
+      set({
+        ...before,
+        // The item as it is now: its value block can be read by this time.
+        ...(same && !otherFile ? { current: st.current } : {}),
+        ...(otherFile ? { clipFiles: st.clipFiles + 1 } : {}),
+        isPlaying: false,
+      });
+      if (same) st.requestSeek(before.positionSec);
+    }
+    set({ clipMaker: null });
+  },
   // `play` and `cue` END a shuffle: they are how the listener picks something
   // else, and a list left behind would wake up the day one of its tracks plays
   // again. The shuffle's own moves set `current` directly and never call these.
@@ -1578,9 +1650,9 @@ export const useApp = create<AppState>((set, get) => ({
   refreshCurrentAlternates: (guid, read) =>
     set((s) => {
       if (!s.current || !guid || s.current.episode.guid !== guid) return {};
-      // A video clip brought its own file to an episode with no list (`withClipVideo`). Now the
-      // feed's list is here, and it wins.
-      const own = clipBringsPicture(s) ? s.clip!.video! : undefined;
+      // A video clip, or a bookmark of one, brought its own file to an episode with no list
+      // (`withClipVideo`). Now the feed's list is here, and it wins.
+      const own = broughtVideo(s);
       const had = s.current.episode.alternateEnclosures;
       if (own && read?.length && had?.length === 1 && had[0].source === own.url) {
         const { podcast } = s.current;
@@ -1788,7 +1860,7 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => {
       if (!s.current) return {};
       if (!synced || s.isPlaying) return { heardForeign: epKey(s.current.episode) };
-      return { current: null, positionSec: 0, shuffle: null, keptQueue: null, previewKey: null, clip: null, playerExpanded: false };
+      return { current: null, positionSec: 0, shuffle: null, keptQueue: null, previewKey: null, clip: null, clipMaker: null, playerExpanded: false };
     });
   },
   // Replaces, never unions. An order nobody chose is worse than either order,
@@ -2388,7 +2460,7 @@ function putPlayingFirst(was?: AppState): void {
   useApp.setState({ listenQueue: next, listenQueueSaved: persistQueue(s, next, next[0]) });
 }
 useApp.subscribe((s, was) => {
-  if (!s.isPlaying || !s.current) return;
+  if (!s.isPlaying || !s.current || makerHolds(s, s.current.episode)) return;
   if (was.isPlaying && was.current && (was.current === s.current || queuePlace([was.current], s.current.episode, s.current.podcast) === 0)) return;
   putPlayingFirst(was);
 });

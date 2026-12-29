@@ -28,8 +28,8 @@
 //      the screen says that it is on the server, and the note is the same event each time.
 //   7. The exact words and tags, with the link and the file; nothing goes to the OnlyBoosts relay.
 //      The same clip again, on a page that knows nothing of it: no second note.
-//   7b. The maker's own clip: SEND TO NOSTR on My clips makes the video itself, and POST on the clip
-//      page then posts no second note. The other way round: a clip posted on its page, in the look
+//   7b. The maker's own clip: the same panel in its row on My clips makes the video and posts it, and POST on
+//      the clip page then posts no second note. The other way round: a clip posted on its page, in the look
 //      that was picked, reads as posted on My clips. A note of the form before 2026-12-29 (the video
 //      alone, no link and no tag that names the clip) does not stop a post. A note that is a link
 //      with no video does, and the screen says what to do.
@@ -37,8 +37,13 @@
 //   9. A sign-out while the note is at the signer: the note goes nowhere.
 //  10. A sound clip at minute 10 of an MP3: one look, the RIGHT ten seconds, and under 1 MB read.
 //      Each look has its size. A clip over 2 minutes says that the video has the first 2.
+//      The words of the transcript are on the video, or not ("Show the words"). A key in them: no video.
 //  11. A host that refuses the browser: said, and our own server is not asked for the file. A stream
 //      list: said, and no address in it is read. STOP. A closed panel keeps the video.
+//  12. The line of a phone: a break of 6 seconds in the read is said and does not end the video. One that stays
+//      says so, and NOTHING is posted by itself. A post with no video is a choice whose buttons say it. STOP
+//      in each step (reading, making, preparing, the upload, the signer, for each event): no kind 1, no kind
+//      35333, and no link offered beside POST. (Chad, 2026-12-29: his post went out with no video.)
 //   `--off` (beta, www, Buddy): the page is a 404 with no control, and no page loads the library.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -83,6 +88,10 @@ const mode = { [PRIMAL]: 'ok', [ONE]: 'refuse', [TWO]: 'lies' };
 const held = new Set(); // `host/hash.mp4` that a server serves
 const uploads = [];
 let given = 0; // bytes that the podcast host sent
+/** A phone's line that breaks: the next answer of the host ends after `after` bytes, and then it is away for `ms`. */
+let breaks = null;
+let awayUntil = 0;
+let dam = null; // a promise: the host answers no GET before it
 const servers = createServer((req, res) => {
   const [, host, ...rest] = req.url.split('?')[0].split('/');
   const path = rest.join('/');
@@ -98,6 +107,15 @@ const servers = createServer((req, res) => {
     const a = r ? Number(r[1]) : 0;
     const b = Math.min(r?.[2] ? Number(r[2]) : file.length - 1, file.length - 1);
     if (a >= file.length) { say(416); return; }
+    if (Date.now() < awayUntil) { log.push('host is away'); req.socket.destroy(); return; }
+    if (dam && req.method === 'GET') { const d = dam; void d.then(() => servers.emit('request', req, res)); return; }
+    if (breaks && req.method === 'GET') {
+      res.writeHead(206, { ...cors, 'content-type': 'video/mp4', 'content-length': b - a + 1, 'content-range': `bytes ${a}-${b}/${file.length}` });
+      res.write(file.subarray(a, Math.min(a + breaks.after, b)), () => setTimeout(() => req.socket.destroy(), 100));
+      awayUntil = Date.now() + 100 + breaks.ms;
+      breaks = null;
+      return;
+    }
     if (req.method === 'GET') { res.on('finish', () => { given += b - a + 1; }); }
     say(r ? 206 : 200, req.method === 'HEAD' ? undefined : file.subarray(a, b + 1), { 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-length': b - a + 1, ...(r ? { 'content-range': `bytes ${a}-${b}/${file.length}` } : {}) });
     return;
@@ -215,7 +233,7 @@ const shot = async (name) => {
   mkdirSync(SHOTS, { recursive: true });
   for (const [w, m] of [['desktop', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }], ['phone', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }]]) {
     await send('Emulation.setDeviceMetricsOverride', m);
-    await js(`(${q('[data-post-panel], [data-post-done]')} ?? ${q('[data-save-result]')} ?? document.body).scrollIntoView({ block: ${q('[data-save-result]')} ? 'center' : 'start' }), 1`);
+    await js(`(${q('[data-save-busy], [data-post-panel], [data-post-done]')} ?? ${q('[data-save-result]')} ?? document.body).scrollIntoView({ block: ${q('[data-save-result]')} ? 'center' : 'start' }), 1`);
     await wait(400);
     const r = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(`${SHOTS}/${name}-${w}.png`, Buffer.from(r.result?.data ?? r.data, 'base64'));
@@ -228,7 +246,7 @@ const libraryIn = async (urls) => (await Promise.all(urls.map(async (u) => LIBRA
 // ---- the clips -----------------------------------------------------------------------------------
 const owner = randomBytes(32).toString('hex');
 const TITLE = 'Ten seconds on camera';
-const CLIPS = { mine: 'e2epost008', picked: 'e2epost009', video: 'e2epost001', secret: 'e2epost002', late: 'e2epost003', long: 'e2epost004', sound: 'e2epost005', closed: 'e2epost006', list: 'e2epost007' };
+const CLIPS = { mine: 'e2epost008', picked: 'e2epost009', video: 'e2epost001', secret: 'e2epost002', late: 'e2epost003', said: 'e2epost010', long: 'e2epost004', sound: 'e2epost005', closed: 'e2epost006', list: 'e2epost007', stops: 'e2epost011', alone: 'e2epost012' };
 let db;
 if (!OFF) {
   const DB_URL = localDbUrl();
@@ -244,7 +262,10 @@ if (!OFF) {
   await row(CLIPS.video, 'On Camera', TITLE, 2, 12, true);
   await row(CLIPS.mine, 'On Camera', 'My own clip', 3, 8, true, aHex);
   await row(CLIPS.picked, 'On Camera', 'My picked look', 5, 9, true, aHex);
+  await row(CLIPS.stops, 'On Camera', 'Stopped at each step', 3, 8, true, aHex);
+  await row(CLIPS.alone, 'On Camera', 'The link alone', 3, 8, true, aHex);
   await row(CLIPS.secret, 'On Camera', `my key ${nip19.nsecEncode(B)}`, 2, 12, true);
+  await row(CLIPS.said, 'On Camera', 'A key in the words', 14, 18, true);
   await row(CLIPS.late, 'On Camera', 'Not there any more', 100, 110, true);
   await row(CLIPS.long, 'On Tape', 'Three minutes', 0, 186);
   await row(CLIPS.sound, 'On Tape', 'The high tone', 600, 610);
@@ -332,7 +353,7 @@ mark = log.length;
 signed.length = 0;
 t.ok('POST TO NOSTR opens the panel', await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000));
 t.equal('...with the words of the note', await js(`${q('[data-post-panel] textarea')}.value`), `${TITLE}\n\nClip from ${SAVE_SHOW.title}: On Camera\n0:02 to 0:12`);
-t.ok('...which says what is posted, how big it is, that the server is public, and which one', /Under these words come the link to this clip and the video\. Uploads a [\d.]+ [KM]B video to a public server, in your name\. A delete can leave copies\. The server is your own \(Blossom\), or Primal's if none is found or yours does not take it\. If the server refuses the video, the link goes alone\./.test(await text('[data-post-hint]')), await text('[data-post-hint]'));
+t.ok('...which says what is posted, how big it is, that the server is public, and which one', /Under these words come the link to this clip and the video\. It uploads [\d.]+ [KM]B to a public server, in your name: your own \(Blossom\), or Primal's if none is found or yours does not take it\. A delete can leave copies\. Your signer asks for each step\. If the upload fails, nothing is posted\./.test(await text('[data-post-hint]')), await text('[data-post-hint]'));
 t.ok('...and has the focus', await js(`${q('[data-post-panel]')}.contains(document.activeElement)`));
 await shot('panel');
 await press('[data-post-panel] .btn-ghost');
@@ -447,9 +468,16 @@ const isPosted = (id) => until(`/On Nostr, posted under the episode/.test(${ROW(
 const openMine = () => send('Page.navigate', { url: `${APP}/podcasts/clips` });
 await visit(true);
 await openMine();
-t.ok('My clips has it', await until(`!!${ROW(CLIPS.mine)}?.querySelector('[data-clip-nostr-send]:not(:disabled)')`, 45000));
-await js(`${ROW(CLIPS.mine)}.querySelector('[data-clip-nostr-send]').click(), 1`);
-t.ok('SEND TO NOSTR makes the video and posts it', await isPosted(CLIPS.mine), await js(`${ROW(CLIPS.mine)}?.innerText`));
+t.ok('My clips has it', await until(`/Not on Nostr/.test(${ROW(CLIPS.mine)}?.innerText ?? '')`, 45000));
+/** A press in the row of a clip. */
+const inRow = (id, sel) => js(`(() => { const b = ${ROW(id)}?.querySelector(${JSON.stringify(sel)}); if (!b || b.disabled) return false; b.focus(); b.click(); return true; })()`);
+t.ok('POST OR SAVE VIDEO opens the panel in the row', await inRow(CLIPS.mine, '[data-clip-save-video]') && await until(`!!${ROW(CLIPS.mine)}.querySelector('[data-save-make]')`, 15000));
+await shot('my-clips-panel');
+t.ok('...one press makes the video', await inRow(CLIPS.mine, '[data-save-make]') && await until(`!!${ROW(CLIPS.mine)}.querySelector('[data-save-result] video')`, 60000), await text('[data-save-message]'));
+t.equal('...and nothing is posted by that', [savedOf(CLIPS.mine).length, noteOf(CLIPS.mine).length], [0, 0]);
+t.ok('POST TO NOSTR, POST: posted', await inRow(CLIPS.mine, '[data-post-open]') && await until(`!!${q('[data-post-send]')}`, 5000) && await press('[data-post-send]') && await isPosted(CLIPS.mine), await js(`${ROW(CLIPS.mine)}?.innerText`));
+t.equal('...what came of it is said once', await js(`${ROW(CLIPS.mine)}.innerText.match(/The video is in it/g)?.length`), 1);
+await shot('my-clips-posted');
 t.equal("...one saved clip and one note, in the square look", [savedOf(CLIPS.mine).length, noteOf(CLIPS.mine).length, tagOf(noteOf(CLIPS.mine)[0], 'imeta')?.slice(-2), tagOf(noteOf(CLIPS.mine)[0], 'q')], [1, 1, ['dim 720x720', 'duration 5'], ['q', `35333:${aHex}:${CLIPS.mine}`]]);
 t.ok('its own page', await panelOf(CLIPS.mine));
 t.equal('...POST there posts nothing more', await postsNothing(), ALREADY);
@@ -549,6 +577,17 @@ await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, devi
 console.log('--- 10. looks, a sound clip and a long one ---');
 const size = () => js(`(async () => { const v = document.querySelector('[data-save-result] video'); for (let i = 0; i < 50 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 100)); return [v.videoWidth, v.videoHeight, Math.round(v.duration)]; })()`);
 const bytes = async () => Buffer.from(await js(`(async () => { const b = new Uint8Array(await (await fetch(document.querySelector('[data-save-result] video').src)).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return btoa(s); })()`), 'base64');
+/** A part of the picture at one second, as shares of its sides: its mean colour, and the share of it that is far from its first pixel. */
+const area = (x0, y0, x1, y1) => js(`(async () => {
+  const v = document.querySelector('[data-save-result] video');
+  await new Promise((r) => { v.addEventListener('seeked', r, { once: true }); v.currentTime = 1; });
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+  const x = c.getContext('2d'); x.drawImage(v, 0, 0);
+  const [a, b, w, h] = [${x0} * c.width, ${y0} * c.height, ${x1 - x0} * c.width, ${y1 - y0} * c.height].map(Math.round);
+  const d = x.getImageData(a, b, w, h).data; const sum = [0, 0, 0]; let ink = 0;
+  for (let i = 0; i < d.length; i += 4) { for (const k of [0, 1, 2]) sum[k] += d[i + k]; if (Math.abs(d[i] - d[0]) + Math.abs(d[i + 1] - d[1]) + Math.abs(d[i + 2] - d[2]) > 150) ink += 1; }
+  return { mean: sum.map((n) => Math.round(n / (w * h))), ink: ink / (w * h) };
+})()`);
 t.ok('the clip page of a video clip', await visit(false));
 t.equal('...every look to choose from', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => i.value)`), ['square', 'vertical', 'original', 'sound']);
 t.equal('...with the square one chosen', await js(`document.querySelector('input[name=look]:checked').value`), 'square');
@@ -560,6 +599,28 @@ for (const [look, w, h] of [['vertical', 720, 1280], ['square', 720, 720]]) {
   t.ok(`...and it is small: 2 minutes of it are under 22 MB`, mb > 0.1 && mb * 12 < 22, `${mb.toFixed(2)} MB in 10 s`);
   await shot(`look-${look}`);
 }
+// What is said has the whole width under the picture; the site's name is small in the right corner, never in the left one.
+const WORDS_AT = [[0.03, 0.81, 0.97, 0.93], [0.62, 0.94, 0.97, 0.985], [0.03, 0.94, 0.5, 0.985]];
+const inkOf = async () => { const out = []; for (const a of WORDS_AT) out.push((await area(...a)).ink > 0.02); return out; };
+const wordsBox = () => js(`${q('[data-save-words]')} ? ${q('[data-save-words]')}.checked : null`);
+t.ok('"Show the words" is there for an episode with a transcript, and on', await until(`${q('[data-save-words]')}?.checked`, 5000));
+t.equal('...the words that are said stand under the picture, and the small site name in the right corner', await inkOf(), [true, true, false]);
+t.equal('...turned off and made again, only the small name stands there', [await press('[data-save-words]'), await make('square'), await wordsBox(), await inkOf()], [true, true, false, [false, true, false]]);
+await shot('look-no-words');
+const noWords = () => text('[data-save-no-words]');
+const transcriptAnswers = (r) => js(`(() => { window.__fetch ??= window.fetch; window.fetch = (u, ...a) => ${r} && String(u?.url ?? u).includes('/api/transcript') ? Promise.resolve(${r}) : window.__fetch(u, ...a); })()`);
+t.equal('...no word about missing words, for a video that was made without them', await noWords(), '');
+await transcriptAnswers(`new Response('', { status: 502 })`);
+t.equal('...a transcript that does not come: a video with the small name only, and the panel says why', [await press('[data-save-words]'), await make('square'), /The transcript did not come, so this video has no words/.test(await noWords()), await inkOf()], [true, true, true, [false, true, false]]);
+await shot('look-late');
+await transcriptAnswers(`new Response('A talk with no times.')`);
+t.equal('...one with no times too', [await make('square'), /has no times, so this video has no words/.test(await noWords())], [true, true]);
+await transcriptAnswers('null');
+t.equal('...made again, the words are on it and the line is gone', [await make('square'), await noWords(), await inkOf()], [true, '', [true, true, false]]);
+t.equal('...a look with no words does not offer them', [await press('input[name=look][value=original]'), await wait(100), await wordsBox(), await press('input[name=look][value=sound]'), await wait(100), await wordsBox()], [true, undefined, null, true, undefined, null]);
+t.ok('a clip with a wallet connection in its words', await visit(false, CLIPS.said) && await until(`${q('[data-save-words]')}?.checked`, 5000));
+t.equal('...makes no video with them', [await make('square'), /The words of the transcript hold a secret key.*Turn off “Show the words”/.test(await text('[data-save-message]')), await made()], [true, true, false]);
+t.equal('...and one without them', [await press('[data-save-words]'), await make('square'), await made()], [true, true, true]);
 t.ok('a sound clip', await visit(false, CLIPS.sound));
 t.equal('...a square one and a tall one, with the square one chosen', await js(`[...document.querySelectorAll('input[name=look]')].map((i) => [i.value, i.checked])`), [['sound', true], ['sound-tall', false]]);
 given = 0;
@@ -567,6 +628,9 @@ t.equal('...makes a video of 10 seconds', [await make(), await size()], [true, [
 await wait(300);
 t.ok('...and reads less than 1 of its 19 MB', given > 160_000 && given < 1_000_000, String(given));
 await shot('sound');
+const art = await js(`(async () => { const i = new Image(); i.src = '/api/art?w=640&url=' + encodeURIComponent(${JSON.stringify(SAVE_SHOW.image)}); await i.decode(); const c = document.createElement('canvas'); c.width = c.height = 100; const x = c.getContext('2d'); x.drawImage(i, 0, 0, 100, 100); const d = x.getImageData(0, 0, 100, 25).data; return [0, 1, 2].map((k) => { let n = 0; for (let j = k; j < d.length; j += 4) n += d[j]; return Math.round(n / 2500); }); })()`);
+const top = (await area(0, 0, 1, 0.25)).mean;
+t.ok('...the cover fills the frame up to its edges', top.every((n, k) => Math.abs(n - art[k]) < 12), JSON.stringify([top, art]));
 const tones = mkdtempSync(join(tmpdir(), 'bmb-clippost-'));
 writeFileSync(join(tones, 's.mp4'), await bytes());
 const pcm = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', join(tones, 's.mp4'), '-f', 's16le', '-ac', '1', '-ar', '8000', '-'], { maxBuffer: 1e7 });
@@ -578,8 +642,10 @@ t.equal('...and the tall one', [await make('sound-tall'), await size()], [true, 
 await shot('sound-tall');
 t.ok('a clip of 3:06', await visit(false, CLIPS.long));
 t.ok('...says that the video has its first 2 minutes', /it has the first 2 minutes of this 3:06 clip/.test(await text('[data-save-video]')), await text('[data-save-video]'));
-t.ok('...and the panel says that a post has the link only', await visit(true, CLIPS.long) && await make() && await press('[data-post-open]') && await until(`!!${q('[data-post-hint]')}`, 5000)
-  && /^Under these words comes the link to this clip\. The video is not posted: in a post it can be 2 minutes long, and this clip is longer\. Public, in your name\. A delete can leave copies\.$/.test((await text('[data-post-hint]')).trim()), await text('[data-post-hint]'));
+t.equal('...and a post can have the link only, which its buttons say', [await visit(true, CLIPS.long), (await text('[data-post-open]')).trim(), await press('[data-post-open]'), await until(`!!${q('[data-post-hint]')}`, 5000), (await text('[data-post-send]')).trim()],
+  [true, 'Post only the link to Nostr, with no video', true, true, 'POST THE LINK, NO VIDEO']);
+t.ok('...and its words', /^This post has no video\. Under these words comes the link to this clip, where people can listen to it\. Public, in your name\. A delete can leave copies\.$/.test((await text('[data-post-hint]')).trim()), await text('[data-post-hint]'));
+await shot('link-alone');
 
 console.log('--- 11. what does not work ---');
 t.ok('a name with a secret key', await visit(false, CLIPS.secret));
@@ -604,4 +670,86 @@ t.ok('SAVE VIDEO again closes the panel, and the video in it stops', await until
 t.equal('...it is shut', await js(`[${q('[data-save-video]')}.checkVisibility(), ${q('[data-clip-save-video]')}.getAttribute('aria-expanded')]`), [false, 'false']);
 await press('[data-clip-save-video]');
 t.equal('...and the video is still there', await js(`${q('[data-save-result] video')}.checkVisibility()`), true);
+
+console.log('--- 12. the line of a phone, and STOP in each step ---');
+forget();
+setServers(ONE);
+mode[ONE] = 'ok';
+/** Nothing of a clip is out, and nothing was uploaded or sent since `mark`. */
+const nothingOut = async (id) => { await wait(700); return [savedOf(id).length, noteOf(id).length, since(mark, /relay|PUT/)]; };
+const NOTHING = [0, 0, []];
+const reading = () => text('[data-save-reading]');
+/** Every text of the work on the video. */
+const watchWork = () => js(`(() => { window.__work = []; new MutationObserver(() => { const s = document.querySelector('[data-save-busy]')?.innerText.replace(/\\s+/g, ' '); if (s && window.__work.at(-1) !== s) window.__work.push(s); }).observe(document, { subtree: true, childList: true, characterData: true }); return 1; })()`);
+t.ok('a clip of the maker', await visit(true, CLIPS.stops));
+await watchWork();
+let open_;
+dam = new Promise((r) => { open_ = r; });
+mark = log.length;
+await press('[data-save-make]');
+t.ok('before the host answers, the words say what is made and what it waits for', await until(`/^Making your square video: 0% STOP Asking the podcast host for the episode… Keep this page open\\.$/.test(${q('[data-save-busy]')}?.innerText.replace(/\\s+/g, ' ') ?? '')`, 12000), await text('[data-save-busy]'));
+await shot('making-waits');
+t.ok('STOP while it reads', await press('[data-save-stop]') && await until(`${q('[data-save-message]')}?.innerText === 'Stopped.'`, 1500));
+open_(); dam = null;
+t.equal('...nothing is posted, and no link is offered', [await nothingOut(CLIPS.stops), await js(`!!${q('[data-post-open]')}`)], [NOTHING, false]);
+// A short clip is made in a moment, so the press comes from inside: at the 20th picture.
+await js(`(() => { const E = VideoEncoder.prototype, real = E.encode; let n = 0; E.encode = function (...a) { if (++n === 20) { E.encode = real; window.__inside = !!document.querySelector('[data-save-stop]'); document.querySelector('[data-save-stop]')?.click(); } return real.apply(this, a); }; return 1; })()`);
+await press('[data-save-make]');
+t.ok('STOP while it makes', await until(`window.__inside === true && ${q('[data-save-message]')}?.innerText === 'Stopped.'`, 20000), await text('[data-save-video]'));
+t.equal('...nothing is posted, and no link is offered', [await nothingOut(CLIPS.stops), await js(`!!${q('[data-post-open]')}`)], [NOTHING, false]);
+
+breaks = { after: 60_000, ms: 6000 };
+await js('window.__work.length = 0, 1');
+await press('[data-save-make]');
+t.ok('the line breaks in the middle: said', await until(`/^The connection was lost\\. Trying again…$/.test(${q('[data-save-reading]')}?.innerText ?? '')`, 8000), await reading());
+await shot('making-lost');
+t.ok('...6 seconds later the read goes on, and the video is made', await until(`!!${q('[data-save-result] video')}`, 40000), await text('[data-save-message]'));
+t.ok('...the words said how much was read', await js(`window.__work.some((s) => /Reading the episode, [\\d.]+ [KM]B so far/.test(s))`), JSON.stringify(await js('window.__work')));
+t.equal('...and nothing went out', await nothingOut(CLIPS.stops), NOTHING);
+
+const stopIn = async (what, before, ready, after = () => {}) => {
+  mark = log.length;
+  await before();
+  await press('[data-post-send]');
+  const came = await ready();
+  const stopped = await js(STOP) && await idle(3000) && /^Stopped\. Nothing was posted\./.test(await message());
+  await after();
+  t.ok(`STOP ${what}: nothing was posted`, came && stopped, `${came} ${await message()}`);
+  await wait(700);
+  t.equal('...also not by what is signed after it, and no link is offered beside POST', [savedOf(CLIPS.stops).length, noteOf(CLIPS.stops).length, since(mark, /relay/), await js(`!!${q('[data-post-no-video]')}`)], [0, 0, [], false]);
+};
+const waits = (n) => async () => { for (let i = 0; i < 150 && !since(mark, new RegExp(`^asked ${n}$`)).length; i++) await wait(100); return since(mark, new RegExp(`^asked ${n}$`)).length === 1; };
+await press('[data-post-open]');
+await until(`!!${q('[data-post-panel]')}`, 5000);
+await stopIn('while the upload is prepared', () => { slowList = true; }, () => stepIs(/^Preparing the upload/, 8000), async () => { await wait(3200); slowList = false; });
+await stopIn('while the signer has the upload', () => holdKind(24242), waits(24242), () => letGo());
+await stopIn('in the upload', () => { mode[ONE] = 'hang'; }, () => stepIs(/The server is saving|Uploading/, 20000), () => { mode[ONE] = 'ok'; });
+await stopIn('while the signer has the saved clip', () => holdKind(35333), waits(35333), () => letGo());
+await stopIn('while the signer has the note', () => holdKind(1), waits(1), () => letGo());
+await shot('stopped');
+mark = log.length;
+await press('[data-post-send]');
+t.ok('POST after all that posts it', await until(`!!${q('[data-post-done]')}`, 30000) && /The video is in it\./.test(await text('[data-post-done]')), await message().catch(() => ''));
+t.equal('...one saved clip and one note, with the video, and no second upload', [savedOf(CLIPS.stops).length, noteOf(CLIPS.stops).length, !!tagOf(noteOf(CLIPS.stops)[0], 'imeta'), since(mark, /PUT/)], [1, 1, true, []]);
+
+t.ok('another clip, on a line that does not come back', await visit(true, CLIPS.alone));
+await js(`(() => { const s = window.setTimeout; window.setTimeout = (f, ms, ...a) => s(f, ms >= 1000 && ms <= 8000 ? ms / 40 : ms, ...a); return 1; })()`); // its tries are 45 s
+mark = log.length;
+breaks = { after: 60_000, ms: 60_000 };
+await press('[data-save-make]');
+t.ok('...said, and no video', await until(`/^The connection to the podcast host was lost, so no video was made\\./.test(${q('[data-save-message]')}?.innerText ?? '')`, 30000) && !(await made()), await text('[data-save-message]'));
+awayUntil = 0;
+t.equal('...NOTHING was posted by itself', await nothingOut(CLIPS.alone), NOTHING);
+t.equal('...a post with no video is a choice, and its button says so', [(await text('[data-post-open]')).trim(), await press('[data-post-open]'), await until(`!!${q('[data-post-send]')}`, 5000), (await text('[data-post-send]')).trim(), /^This post has no video\./.test((await text('[data-post-hint]')).trim())],
+  ['Post only the link to Nostr, with no video', true, true, 'POST THE LINK, NO VIDEO', true]);
+await type('[data-post-panel] textarea', 'My own words');
+breaks = { after: 60_000, ms: 60_000 };
+await press('[data-save-make]');
+await until(`!!${q('[data-save-busy]')}`, 5000);
+t.ok('MAKE again, and the line breaks again', await until(`!${q('[data-save-busy]')} && /was lost, so no video was made/.test(${q('[data-save-message]')}?.innerText ?? '')`, 30000), await text('[data-save-message]'));
+awayUntil = 0;
+t.equal('...the words in the note are still there', await js(`${q('[data-post-panel] textarea')}?.value`), 'My own words');
+await press('[data-post-send]');
+t.ok('...and the press posts it', await until(`!!${q('[data-post-done]')}`, 30000) && /It is a link with no video\./.test(await text('[data-post-done]')), await message().catch(() => ''));
+t.equal('...a note that ends with the link', [noteOf(CLIPS.alone).length, noteOf(CLIPS.alone)[0]?.content.split('\n').at(-1), tagOf(noteOf(CLIPS.alone)[0], 'imeta')], [1, LINK(CLIPS.alone), undefined]);
 await done();

@@ -23,7 +23,7 @@ export const PROFILES = {
   plain: { env: {} },
   source: { dev: true, env: {} }, // the files alone: for a test that opens no app
   alpha: { env: { NEXT_PUBLIC_ALPHA: '1' } },
-  alphafull: { env: { NEXT_PUBLIC_ALPHA: '1', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on' } }, // every switch is on the screen
+  alphafull: { env: { NEXT_PUBLIC_ALPHA: '1', NEXT_PUBLIC_CLIPS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on' } }, // every switch is on the screen
   // Community playlists, clips and Nostr playlists: their tests run on one build.
   switches: { env: { ...COMMUNITY, NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_NOSTR_PLAYLIST_POINTERS: 'on', NEXT_PUBLIC_CLIP_EVENTS: 'on', NEXT_PUBLIC_GOOGLE_CLIENT_ID: 'e2e' } },
   moderator: { dev: true, env: { NEXT_PUBLIC_NOSTR_PLAYLISTS: 'on', NEXT_PUBLIC_COMMUNITY_PLAYLISTS: 'on', NEXT_PUBLIC_PLAYLIST_MODERATORS_TEST: '$(node scripts/e2e-nostr-playlist-mod.mjs --print-moderator)' } },
@@ -44,7 +44,7 @@ const db = { db: true, server: { ADMIN_NPUBS: TEST_ADMIN } };
  *   env       values for the script. `$SITE_KEY` is a throwaway key made for this one run
  *   server    values for the app server: the test gets a server of its own
  *   db        an empty Postgres with scripts/community-schema.sql, and a server of its own
- *   needs     `ffmpeg`, `pi` (a Podcast Index key), `pgbin`: no such thing on this machine, no run
+ *   needs     `ffmpeg`, `pi` (a Podcast Index key), `webkit` (scripts/webkit.mjs), `pgbin`: no such thing on this machine, no run
  *   minutes   its time limit (default 6)
  *   parts     a long script that can run some of its sections: one run per list, side by side. `by` is
  *             how it takes the list (a value, or a flag); `found` finds the sections in the
@@ -61,6 +61,7 @@ export const TESTS = {
   settings: { profile: 'alphafull', minutes: 10 }, // the page with every switch that a build can have
   queuesync: { profile: 'alpha', minutes: 10 },
   nowsync: { profile: 'alpha' },
+  bookmarksync: { profile: 'alphafull' },
   sitesettings: {
     profile: 'alphafull', minutes: 12,
     parts: { by: 'ONLY', found: /^ {4}async (?!notalpha)([a-z]+)\(\) \{/gm, lists: ['asks,change,stream,day,no,accounts,closed,off,both,bad', 'there,here,press,shared,money,later,waits,answer,signin,queue'] },
@@ -103,6 +104,13 @@ export const TESTS = {
   clipnostr: { profile: 'switches', ...db, needs: ['pi'] },
   clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
   clippost: { profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }] },
+  clipread: { profile: 'switches', ...db, needs: ['pi', 'ffmpeg', 'webkit'] }, // Playwright's WebKit, not Chrome
+  clipbookmarks: { // its last part is in WebKit, where there is one
+    profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
+    parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,9', '2,8', '4', '6,7', '10'] },
+  },
+  askback: { profile: 'switches', needs: ['pi'] },
+  askbackwebkit: { profile: 'switches', needs: ['pi', 'webkit'] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
     parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },
@@ -166,7 +174,7 @@ export const TESTS = {
 
   mainvideo: {
     needs: ['ffmpeg'], minutes: 12,
-    parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,11,12,13,14', '15,16', '17,18,19,20,21', '22,23,24,25,26,27'] },
+    parts: { by: 'ONLY', found: /\bsection\((\d+),/g, lists: ['1,2,3,4,5,6,7', '8,9,10,11,12,13,14', '15,16,28', '17,18,19,20,21', '22,23,24,25,26,27'] },
   },
   bgvideo: {
     needs: ['ffmpeg'], minutes: 12,
