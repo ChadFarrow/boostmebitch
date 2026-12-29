@@ -84,6 +84,9 @@ export const subscribeStreamName = (fn: () => void): (() => void) => {
   return () => { off(); window.removeEventListener('storage', onStorage); };
 };
 
+/** A sign-in that this app ended by itself: whose it was, and what kind of signer it had. */
+export interface EndedSession { npub: string; name: string; via: 'bunker' | 'local' | 'ext' }
+
 /** The community-playlist maker's saved draft (`storage.playlistDraft`). */
 export interface PlaylistDraftCache {
   draft: PlaylistDraft;
@@ -133,8 +136,9 @@ export const subscribeNostrSettings = nostrSettingsObservable.subscribe;
 export type NostrSyncId = 'mutes' | 'settings' | 'spark';
 /** The fields of the synced app settings, by name (`storage.settingsWaiting`). */
 export type SyncedSettingsField = 'railPref' | 'favPrivacy';
-/** A change of one field that has not gone out: when (unix seconds), and the value before it. */
-export interface WaitingSetting { at: number; was: string | null }
+/** A change of one field that has not gone out: when (unix seconds), and the value before it.
+ *  `stays`: made by a boost with "Don't post" (`boostWrites`), so it starts no send of its own. */
+export interface WaitingSetting { at: number; was: string | null; stays?: true }
 export type WaitingSettings = Partial<Record<SyncedSettingsField, WaitingSetting>>;
 /** One version of the now-playing note (`storage.nowCopy`): the event, and what it says. */
 export interface NowCopy extends Heard { id: string; created_at: number }
@@ -155,13 +159,12 @@ const KEYS = {
   relays: 'bmb:relays',
   senderNamePrefix: 'bmb:sender_name', // + ':<npub>' — the boost modal's "From". Per-npub because it's an identity-linked display name, not a device setting.
   ircNickPrefix: 'bmb:irc_nick', // + ':<npub>' — the IRC chat's nick (docs/irc.md). Per-npub for the same reason as sender_name.
-  clipNostrPrefix: 'bmb:clip_nostr', // + ':<npub>' — LEGACY, read only: the clips' own "Also send to Nostr" choice before it joined `nostrSendPrefix` (type `clips`). `storage.nostrSend` reads it while the new key is absent and removes it on the first change.
   ircHoldPrefix: 'bmb:irc_hold', // + ':<channel, lower case>' — the IRC chat's held session on this device: the hold token, the last line number, the nick and the last 200 rows, so a refresh, a lock or a reopened app resumes it with the same nick (docs/irc.md "A refresh is a drop"). localStorage since 2026-11-24 (Chad reopened the app and met his own nick as "taken"). Cleared on HOLD GONE, QUIT and a leave; stale after 6 h. NOT evictable: dropping it brings back exactly that "taken" nick, so it displaces caches like a setting.
   shareNostr: 'bmb:share_nostr',
   shareNostrAs: 'bmb:share_nostr_as', // 'site' when a signed-in user prefers boost notes signed by the site key; absent = own key
   streamReceipts: 'bmb:stream_receipts', // '1' when the listener opted into publishing kind:3369 value-playback receipts for streaming settles. Absent = OFF, unlike shareNostr — see the accessor.
   streamSummaries: 'bmb:stream_summaries', // '1' when the listener also opted into kind:33369 running totals. Absent = OFF. Requires streamReceipts — a summary is derived FROM receipts.
-  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clips`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
+  nostrSendPrefix: 'bmb:nostr_send', // + ':<type>:<npub>' — '1' when THIS account ticked "Also send to Nostr" for that type (lib/nostr-send.ts: `playlists`, `clipposts`). Absent or '0' = OFF: a save on this site never posts to Nostr by itself (Chad, 2026-12-20). Per account, so a second account on this device starts with it off. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
   nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). Removed at sign-out.
@@ -206,6 +209,7 @@ const KEYS = {
   mutesEditsPrefix: 'bmb:mutes_edits', // + ':<npub>' — what this device blocked and unblocked that no relay has yet, and the version `mutedPrefix` is (`MuteEdits`). A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   mutesKeptHerePrefix: 'bmb:mutes_kept_here', // + ':<npub>' — '1' while this device holds private mutes its signer could not encrypt, so a load keeps them (`hydrateMutes`)
   bunker: 'bmb:bunker',               // NIP-46 bunker session: { uri, pubkey? } — single value (one bunker connection at a time). The client key is sealed in `bmb-keys` (`bunker-sk`); a `clientSk` field here is a pre-2026-12-15 record, migrated on load (lib/nostr/bunker-keys.ts).
+  sessionEnded: 'bmb:session_ended',  // { npub, name, via, at } — the sign-in that THIS APP ended with no press, because it was proven dead (lib/nostr/session-end.ts). The header and the sign-in window say so until the next sign-in or the ×. Not a cache: deliberately absent from EVICTABLE_PREFIXES.
   ncPending: 'bmb:nc_pending',        // the nostrconnect:// pairing we are WAITING on: { uri, ts, parked? }. Survives a navigation away, so an app-switch that reloads the tab can resume instead of orphaning the pairing. Ephemeral by TTL. Its client key is sealed in `bmb-keys` (`nc-sk`), as bmb:bunker's is; a `clientSk` field here is legacy, migrated on load.
   railPref: 'bmb:rail_pref',          // user's preferred boost rail; absent = follow pickRail() priority. 'nwc' | 'spark' | 'webln'.
   weblnPick: 'bmb:webln_picked',      // 'balance' | 'quiet' — the person PICKED WebLN on this device by a press (wallet modal row, "Enable for this site", "Switch wallet" row, boost modal "Pay via"). Absent = never picked, so a present extension is NOT a wallet (Chad, 2026-12-17). 'quiet' = picked, but the extension refused a balance read: no balance read until the next pick press. Cleared by Disconnect and by connecting another wallet (`weblnDisable`). Device-wide, never synced, not a cache: deliberately absent from EVICTABLE_PREFIXES. `bmb:rail_pref` 'webln' is NOT a pick.
@@ -716,7 +720,7 @@ function onDisk(key: string): string | null {
  */
 function safeSet(key: string, value: string): boolean {
   const landed = safeSetOnly(key, value);
-  settingWritten?.(key);
+  settingWritten?.(key, staysHere);
   return landed;
 }
 
@@ -726,8 +730,8 @@ function safeSet(key: string, value: string): boolean {
  * gets the key and reads the value back through the typed accessor. Nobody else listens, and
  * with no listener nothing happens.
  */
-let settingWritten: ((key: string) => void) | null = null;
-export function watchSettingWrites(fn: (key: string) => void): () => void {
+let settingWritten: ((key: string, stays: boolean) => void) | null = null;
+export function watchSettingWrites(fn: (key: string, stays: boolean) => void): () => void {
   settingWritten = fn;
   return () => { if (settingWritten === fn) settingWritten = null; };
 }
@@ -736,6 +740,16 @@ export function quietly(write: () => void): void {
   const fn = settingWritten;
   settingWritten = null;
   try { write(); } finally { settingWritten = fn; }
+}
+/**
+ * The settings that a boost writes by itself: the wallet that paid and the "From" name. With
+ * "Don't post" (`stays`) nothing of that boost may go to Nostr, so such a write is kept and
+ * starts no send. It goes out in the note of the next setting that the person changes.
+ */
+let staysHere = false;
+export function boostWrites(stays: boolean, write: () => void): void {
+  staysHere = stays;
+  try { write(); } finally { staysHere = false; }
 }
 
 function safeSetOnly(key: string, value: string): boolean {
@@ -766,7 +780,7 @@ function safeRemove(key: string) {
   memoryMirror.delete(key);
   if (!isBrowser()) return;
   try { localStorage.removeItem(key); } catch { /* ignore */ }
-  settingWritten?.(key);
+  settingWritten?.(key, staysHere);
 }
 
 function safeKeys(): string[] {
@@ -1157,6 +1171,9 @@ export const storage = {
     get: () => safeGet(KEYS.npub),
     set: (v: string) => safeSet(KEYS.npub, v),
     clear: () => safeRemove(KEYS.npub),
+    /** True when a part of this sign-in did not reach disk (a full or blocked store),
+     *  so the next page load does not find it. */
+    isEphemeral: (): boolean => [KEYS.npub, KEYS.signer, KEYS.bunker].some(isMemoryOnly),
   },
 
   /** Which signer the user picked. Absent = NIP-07 extension or signed out;
@@ -1224,6 +1241,24 @@ export const storage = {
       }
     },
     clear: () => safeRemove(KEYS.bunker),
+  },
+
+  /** The sign-in that this app ended by itself (`KEYS.sessionEnded`). */
+  sessionEnded: {
+    get: (): EndedSession | null => {
+      const raw = safeGet(KEYS.sessionEnded);
+      if (!raw) return null;
+      try {
+        const v = JSON.parse(raw);
+        if (!v || typeof v.npub !== 'string' || typeof v.name !== 'string') return null;
+        if (v.via !== 'bunker' && v.via !== 'local' && v.via !== 'ext') return null;
+        return { npub: v.npub, name: v.name, via: v.via };
+      } catch {
+        return null;
+      }
+    },
+    set: (v: EndedSession) => safeSet(KEYS.sessionEnded, JSON.stringify({ npub: v.npub, name: v.name, via: v.via, at: Date.now() })),
+    clear: () => safeRemove(KEYS.sessionEnded),
   },
 
   /**
@@ -2080,16 +2115,10 @@ export const storage = {
   nostrSend: {
     get: (type: string, npub: string | null | undefined): boolean => {
       if (!npub) return false;
-      const v = safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`);
-      // Clips kept this choice under their own key first (#987): read it until the first
-      // change, so a yes saved before the move is still a yes. Read only, never written here.
-      if (v === null && type === 'clips') return safeGet(identityKey(KEYS.clipNostrPrefix, npub)) === '1';
-      return v === '1';
+      return safeGet(`${KEYS.nostrSendPrefix}:${type}:${npub}`) === '1';
     },
     set: (type: string, npub: string, v: boolean): boolean => {
       const landed = safeSet(`${KEYS.nostrSendPrefix}:${type}:${npub}`, v ? '1' : '0');
-      // The new key holds the choice now; the old one goes only once it did land.
-      if (landed && type === 'clips') safeRemove(identityKey(KEYS.clipNostrPrefix, npub));
       nostrSendObservable.notify();
       return landed;
     },
@@ -2222,16 +2251,29 @@ export const storage = {
         const v = JSON.parse(safeGet(`${KEYS.settingsWaitingPrefix}:${npub}`) ?? '{}') as Record<string, Partial<WaitingSetting> | undefined>;
         for (const f of ['railPref', 'favPrivacy'] as const) {
           const x = v?.[f];
-          if (x && typeof x.at === 'number') out[f] = { at: x.at, was: typeof x.was === 'string' ? x.was : null };
+          if (x && typeof x.at === 'number') out[f] = { at: x.at, was: typeof x.was === 'string' ? x.was : null, ...(x.stays === true ? { stays: true } : {}) };
         }
       } catch { /* none */ }
       return out;
     },
-    any: (npub: string): boolean => Object.keys(storage.settingsWaiting.get(npub)).length > 0,
-    /** A second change keeps the FIRST `was`: that is the value the copy on Nostr may hold. */
-    add: (npub: string, field: SyncedSettingsField, was: string | null, at = Math.floor(Date.now() / 1000)): void => {
+    /** Is there a change to send? One that `stays` waits for the next of these. */
+    any: (npub: string): boolean => Object.values(storage.settingsWaiting.get(npub)).some((w) => !w.stays),
+    /** Is a change on no relay yet, whether it goes by itself or not? */
+    unsent: (npub: string): boolean => Object.keys(storage.settingsWaiting.get(npub)).length > 0,
+    /** A person asks for a send: what `stays` waits like any other change. */
+    free: (npub: string): void => {
+      const all = Object.entries(storage.settingsWaiting.get(npub)).map(([f, { at, was }]) => [f, { at, was }]);
+      if (all.length) storage.settingsWaiting.set(npub, Object.fromEntries(all) as WaitingSettings);
+    },
+    /** A second change keeps the FIRST `was`: that is the value the copy on Nostr may hold. One
+     *  that waits to be sent still does after a write that `stays`. */
+    add: (npub: string, field: SyncedSettingsField, was: string | null, stays = false): void => {
       const all = storage.settingsWaiting.get(npub);
-      all[field] = { at: Math.max(at, all[field]?.at ?? 0), was: all[field] ? all[field].was : was };
+      const before = all[field];
+      all[field] = {
+        at: Math.max(Math.floor(Date.now() / 1000), before?.at ?? 0), was: before ? before.was : was,
+        ...(stays && (!before || before.stays) ? { stays: true } : {}),
+      };
       storage.settingsWaiting.set(npub, all);
     },
     set: (npub: string, all: WaitingSettings): void => {
@@ -2292,7 +2334,7 @@ export const storage = {
     }
     return key === `${KEYS.senderNamePrefix}:${npub}` ? 'from'
       : key === `${KEYS.nostrSendPrefix}:playlists:${npub}` ? 'sendPlaylists'
-        : key === `${KEYS.nostrSendPrefix}:clips:${npub}` ? 'sendClips' : null;
+        : key === `${KEYS.nostrSendPrefix}:clipposts:${npub}` ? 'postClips' : null;
   },
   /**
    * Whether a finished listen also publishes a kind:33369 running total.
