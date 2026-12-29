@@ -209,9 +209,9 @@ console.log('\n8. Streaming sats');
     t.equal(why, await P.value('streaming'), says);
   }
 
-  // The sizes: Chad's iPhone 11, a small iPhone with something playing, and the smallest screen.
-  for (const [w, h] of [[414, 896], [375, 667], [320, 568]]) {
-    await P.size(w, h);
+  // The sizes: Chad's iPhone 11, a small iPhone with something playing, the smallest screen, a desktop.
+  for (const [w, h] of [[414, 896], [375, 667], [320, 568], [1280, 900]]) {
+    await P.size(w, h, w < 1000);
     await open({ ...PLAYING, ...BOTH, 'bmb:stream_on': '1' }); await wait(500);
     const m = await js(`(() => { const m = ${MENU}, b = m.getBoundingClientRect(), de = document.documentElement; return { need: m.scrollHeight, room: m.clientHeight, over: de.scrollWidth - de.clientWidth + m.scrollWidth - m.clientWidth,
       above: b.bottom <= document.querySelector('[data-mini-player]').getBoundingClientRect().top, low: Math.min(...[...m.querySelectorAll('[data-menu-row]')].map((r) => Math.round(r.getBoundingClientRect().height))), rows: m.querySelectorAll('[data-menu-row]').length }; })()`);
