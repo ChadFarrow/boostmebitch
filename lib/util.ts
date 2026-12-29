@@ -7200,6 +7200,12 @@ export function clipVideoOf(
   return (['main', 'alternate'] as const).find((file) => clipVideoFile(ep, file)?.source === video);
 }
 
+/** The same address, also when one of them was written another way (`new URL()` escapes it). */
+export function sameFile(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  try { return a === b || new URL(a).toString() === new URL(b).toString(); } catch { return false; }
+}
+
 /**
  * The episode with the file of a video clip as its video (`episodeVideo`), so that the clip
  * plays the file its times belong to. An episode that Podcast Index built has no alternates:
@@ -7216,8 +7222,8 @@ export function withClipVideo<E extends Pick<Episode, 'alternateEnclosures' | 'e
     if (!mainFileIsVideo(ep) || now === ep.enclosureUrl) return ep;
     return { ...ep, alternateEnclosures: listed?.filter((a) => !isVideoAlternate(a)) };
   }
-  if (now === clip.url) return ep;
-  const own = listed ? listed.find((a) => a.source === clip.url) : { source: clip.url, type: clip.type };
+  if (sameFile(now, clip.url)) return ep;
+  const own = listed ? listed.find((a) => sameFile(a.source, clip.url)) : { source: clip.url, type: clip.type };
   if (!own) return ep;
   return { ...ep, alternateEnclosures: [...(listed ?? []).filter((a) => !isVideoAlternate(a)), own] };
 }

@@ -300,6 +300,7 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   check('...the feed\'s list wins when it is known', plays({ ...sound, alternateEnclosures: [mp3] }, clip) === undefined
     && plays({ ...sound, alternateEnclosures: [alt(`${EXTRA}?new`, 'video/mp4')] }, clip) === `${EXTRA}?new`);
   check('...and of two videos it is the one of the clip', plays({ ...sound, alternateEnclosures: [alt(`${EXTRA}?big`, 'video/mp4', { default: true }), extra] }, clip) === EXTRA);
+  check('...also when the feed writes its address another way', plays({ ...sound, alternateEnclosures: [alt('https://CDN.example/a b.mp4', 'video/mp4')] }, { ...clip, url: 'https://cdn.example/a%20b.mp4' }) === 'https://CDN.example/a b.mp4');
   check('a clip of the main file plays the main file', plays({ ...film, alternateEnclosures: [extra, mp3] }, { file: 'main', url: MP4 }) === MP4);
   check('...and the sound files stay', withClipVideo({ ...film, alternateEnclosures: [extra, mp3] }, { file: 'main', url: MP4 }).alternateEnclosures?.some((a) => a.source === MP3));
   check('nothing to change gives the same object', withClipVideo(film, { file: 'main', url: MP4 }) === film);

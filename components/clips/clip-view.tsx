@@ -64,8 +64,9 @@ function ClipPage({ clip }: { clip: StoredClip }) {
   const resolved = useClipEpisode(clip);
   const playClip = useApp((s) => s.playClip);
   const togglePlay = useApp((s) => s.togglePlay);
-  const playing = useApp((s) => s.clip?.id === clip.id && !s.clip.ended && s.isPlaying);
+  // Not after ⏭ to another item, which leaves `clip` where it was (`clipHolds`).
   const loaded = useApp((s) => s.clip?.id === clip.id && clipHolds(s.clip, s.current?.episode));
+  const playing = useApp((s) => loaded && !s.clip?.ended && s.isPlaying);
   const makers = useClipMakers(useMemo(() => [clip.ownerPubkey], [clip.ownerPubkey]));
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   useEffect(() => setShareUrl(`${location.origin}/clip/${clip.id}`), [clip.id]);

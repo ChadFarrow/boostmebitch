@@ -97,7 +97,7 @@ export const TESTS = {
   clipcard: { profile: 'switches', needs: ['pi'], also: [{ profile: 'plain', args: '--off' }] },
   clipvideo: {
     profile: 'switches', ...db, needs: ['pi', 'ffmpeg'], also: [{ profile: 'plain', db: false, args: '--off' }],
-    parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1', '2,3', '4,5', '6,7'] },
+    parts: { by: 'ONLY', found: /^ {2}if \(runs\((\d+)\)/gm, lists: ['1,2', '3,4', '5,8', '6', '7'] },
   },
   nostrplaylist: { profile: 'switches', needs: ['pi'] },
   nostrmaker: { profile: 'copies', needs: ['pi'], also: [{ ...db, args: '--both' }] },

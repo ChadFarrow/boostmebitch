@@ -18,7 +18,7 @@ import {
   addToHistory, epKey, insertShuffled, isPlayableRow, keepPlayingShowList, LISTEN_QUEUE_CAP, listKey, queuePlace,
   moveRow, nextPlayableIndexBy, nextPlayableIndexRepeating,
   playingRowIndex, playingShowList, playsAsTracks, episodeIsGone, episodeSound, episodeVideo, isHlsUrl, mainFileIsVideo, soundAlternates, soundBeside, queueNextPlace, queueShowFor, restorePlayList, shuffleIndexOf, speedShowKey, trimForQueue,
-  withAlternatesIfAbsent, withClipVideo, type ShowList,
+  sameFile, withAlternatesIfAbsent, withClipVideo, type ShowList,
 } from './util';
 import type { ClipVideo } from './community/clip-rules';
 import { dataSaverOn } from './slow-video';
@@ -1101,10 +1101,12 @@ export function soundInstead(episode: Episode, podcast: Podcast): 'silent' | 'sl
   return slowPictures.has(video) ? 'slow' : dataSaverOn() ? 'saver' : null;
 }
 
-/** `soundInstead` for a video clip, which can also be of an EXTRA video. */
+/** `soundInstead` for a video clip, which can also be of an EXTRA video. A download counts only
+ *  when it is the picture: that one is never too slow. */
 export function clipSoundInstead(episode: Episode): 'slow' | 'saver' | null {
   const { goneFiles, slowPictures } = useApp.getState();
-  if (!soundBeside(episode, goneFiles) || (mainFileIsVideo(episode) && downloadManager.localKeyFor(episode) !== null)) return null;
+  const onDevice = mainFileIsVideo(episode) && downloadManager.localKeyFor(episode) !== null && !downloadManager.holdsSound(episode);
+  if (onDevice || !soundBeside(episode, goneFiles)) return null;
   return slowPictures.has(episodeVideo(episode)?.source ?? '') ? 'slow' : dataSaverOn() ? 'saver' : null;
 }
 
@@ -1592,7 +1594,7 @@ export const useApp = create<AppState>((set, get) => ({
       if (own && read?.length && had?.length === 1 && had[0].source === own.url) {
         const { podcast } = s.current;
         const episode = withClipVideo({ ...s.current.episode, alternateEnclosures: read }, own);
-        const moved = episodeVideo(episode)?.source !== own.url;
+        const moved = !sameFile(episodeVideo(episode)?.source, own.url);
         return {
           current: { podcast, episode },
           ...(moved ? { clipFiles: s.clipFiles + 1 } : {}),

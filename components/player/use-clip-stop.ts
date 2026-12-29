@@ -79,12 +79,16 @@ export function useClipStop({
     // Media events do not bubble, but a CAPTURE listener on the document sees them, and
     // it also sees the <video>, which mounts later in a portal.
     document.addEventListener('timeupdate', onTime, true);
+    // Another file in the armed element starts at 0 too, so the clip waits for it as well.
+    const onEmptied = (e: Event) => { if (e.target === armedEl) armedEl = null; };
+    document.addEventListener('emptied', onEmptied, true);
     // PLAY after the end: the clip is over and the episode plays on.
     const unsubscribe = useApp.subscribe((s, prev) => {
       if (s.isPlaying && !prev.isPlaying && s.clip?.ended) s.setClip(null);
     });
     return () => {
       document.removeEventListener('timeupdate', onTime, true);
+      document.removeEventListener('emptied', onEmptied, true);
       unsubscribe();
     };
   }, [audio, video, isVideoRef, pendingLocalSrc]);

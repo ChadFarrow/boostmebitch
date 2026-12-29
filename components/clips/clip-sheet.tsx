@@ -111,7 +111,7 @@ export function ClipSheet({
   const [tried, setTried] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState<{ id: string; url: string; clip: StoredClip; lostVideo: boolean } | null>(null);
+  const [saved, setSaved] = useState<{ id: string; url: string; clip: StoredClip; lostVideo: 'address' | 'stopped' | null } | null>(null);
   const [choice, setChoice] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);
   const [linesOpen, setLinesOpen] = useState(false);
@@ -214,7 +214,7 @@ export function ClipSheet({
     setError(null);
     try {
       const out = await publishClip(d, useGuest ? { signer: guestSigner } : undefined);
-      setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip, lostVideo: !!d.video && !out.clip.snapshot.video });
+      setSaved({ id: out.id, url: `${location.origin}${out.url}`, clip: out.clip, lostVideo: out.clip.snapshot.video ? null : d.video ? 'address' : hadPicture && !picture ? 'stopped' : null });
       announceClipsChanged();
       // The clip is saved whatever Nostr answers: the saved view says what the relays did.
       if (CLIP_EVENTS_ON && !useGuest && toNostr && !out.clip.hideName) void nostr.send(out.id, undefined, true);
@@ -279,7 +279,7 @@ export function ClipSheet({
           <SavedView url={saved.url} onLeave={onClose}>
             {saved.lostVideo && (
               <p className="text-sm" role="status" data-clip-lost-video>
-                Saved as a sound clip: the address of the video was not found. To try again, delete this clip and make it again.
+                Saved as a sound clip: {saved.lostVideo === 'address' ? 'the address of the video was not found' : 'the video stopped'}. To try again, delete this clip and make it again.
               </p>
             )}
             {/* A clip made a moment ago is on no relay, so nothing is read first. */}

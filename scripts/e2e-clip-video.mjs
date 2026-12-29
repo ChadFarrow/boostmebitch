@@ -21,7 +21,9 @@
 //      switch was pressed in the clip. A sound clip of an extra-video episode plays as sound.
 //   6. A video that is gone, and one that is too slow: the sound of the same stretch plays.
 //   7. Another cut: the clip page says so, and the clip keeps its times. HLS: never a tag.
-//   8. `--off` (beta and www): no clip page and no trace on the episode.
+//   8. After the clip: KEEP LISTENING and Up Next go on, ⏭ gives the page its ▶ back, and the feed's
+//      own video wins over the address in the clip.
+//   `--off` (beta and www): no clip page and no trace on the episode.
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -46,12 +48,14 @@ const FILES = await madeOnce('clipvideo', (dir) => {
   video('longer.mp4', 300, 660);
 });
 FILES['slow-extra.mp4'] = FILES['extra.mp4'];
+FILES['slow-main.mp4'] = FILES['main.mp4'];
 
 const MAIN = itemOf(VIDEO_SHOW, 'Picture First');
 const EXTRA = itemOf(VIDEO_SHOW, 'Sound First');
 const CUT = itemOf(VIDEO_SHOW, 'Another Cut');
 const GONE = itemOf(VIDEO_SHOW, 'Picture Gone');
 const SLOW = itemOf(VIDEO_SHOW, 'Picture Slow');
+const BOTH = itemOf(VIDEO_SHOW, 'Both Files');
 const HLS = itemOf(VIDEO_SHOW, 'Streamed Picture');
 const episodeUrl = (it) => `${APP}/?podcast=${VIDEO_SHOW.guid}&episode=${encodeURIComponent(it.guid)}`;
 
@@ -146,13 +150,13 @@ async function row(it, title, video, more = {}) {
   const id = `e2evid${String(++rowN).padStart(4, '0')}`;
   await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,$6,$7,$8,$9,$10)`,
     [id, owner, VIDEO_SHOW.guid, it.guid, it.enclosure, more.duration ?? 240, more.start ?? 100, more.end ?? 130, title,
-      { episodeTitle: it.title, showTitle: VIDEO_SHOW.title, showArt: VIDEO_SHOW.image, ...(video ? { video: { file: video, url: video === 'main' ? it.enclosure : it.alternates[0].source, type: 'video/mp4' } } : {}) }]);
+      { episodeTitle: it.title, showTitle: VIDEO_SHOW.title, showArt: VIDEO_SHOW.image, ...(video ? { video: { file: video, url: more.url ?? (video === 'main' ? it.enclosure : it.alternates[0].source), type: 'video/mp4' } } : {}) }]);
   return id;
 }
 const playPage = async (id) => { await go(`${APP}/clip/${id}`); if (!(await until(`/PLAY CLIP/.test(${q('[data-clip-play]')}?.textContent ?? '')`, 30000))) return false; return click('[data-clip-play]'); };
 
 if (OFF) {
-  section('8. The switch off');
+  section('The switch off');
   await go(`${APP}/clip/e2evid0001`);
   await wait(2500);
   t.ok('no clip page', await js(`!document.querySelector('[data-clip-page], [data-clip-picture=page]')`));
@@ -339,14 +343,18 @@ try {
     t.ok('too slow: the sound of the same stretch plays', await playsAt('AUDIO', 99.5, 108, 45000), JSON.stringify(await plays()));
     await js(`(() => { document.querySelector('audio').currentTime = 128; })()`);
     t.ok('...and it stops at END', await stoppedAt('audio', 130));
-    await fresh(`${APP}/privacy`);
-    await playEpisode(SLOW);
-    await click('button[aria-label="More actions for this episode"]');
-    await wait(500);
-    await js(`[...document.querySelectorAll('[role="menu"] button')].find((b) => /DOWNLOAD/.test(b.textContent))?.click()`);
-    t.ok('the episode is downloaded, as sound', await until(`/✓\\s*DOWNLOAD/.test(document.querySelector('[role="menu"]')?.textContent ?? '')`, 30000), await js(`document.querySelector('[role="menu"]')?.textContent.slice(0, 300)`));
-    await playPage(slow);
-    t.ok('too slow, with the sound on the device: that plays', await until(`(() => { const e = document.querySelector('audio'); return !!e && !e.paused && e.currentSrc.startsWith('blob:') && e.currentTime >= 99.5 && e.currentTime < 108; })()`, 45000), JSON.stringify(await plays()));
+    // `holdsSound`: the download of a video with an audio file beside it is that audio file.
+    for (const [what, it, file] of [['an extra video', SLOW, 'alternate'], ['a main video', BOTH, 'main']]) {
+      const id = await row(it, `Slow, ${what}`, file);
+      await fresh(`${APP}/privacy`);
+      await playEpisode(it);
+      await click('button[aria-label="More actions for this episode"]');
+      await wait(500);
+      await js(`[...document.querySelectorAll('[role="menu"] button')].find((b) => /DOWNLOAD/.test(b.textContent))?.click()`);
+      t.ok(`${what}: the sound is downloaded`, await until(`/✓\\s*DOWNLOAD/.test(document.querySelector('[role="menu"]')?.textContent ?? '')`, 30000), await js(`document.querySelector('[role="menu"]')?.textContent.slice(0, 300)`));
+      await playPage(id);
+      t.ok('...too slow: the sound on the device plays', await until(`(() => { const e = document.querySelector('audio'); return !!e && !e.paused && e.currentSrc.startsWith('blob:') && e.currentTime >= 99.5 && e.currentTime < 108; })()`, 45000), JSON.stringify(await plays()));
+    }
   }
   if (runs(7)) {
     section('7. Another cut, and a stream');
@@ -370,6 +378,54 @@ try {
     t.equal('an episode whose picture is a stream makes a sound clip', tagOf(await stored(hls)), undefined);
     const xml = await (await fetch(`${APP}/feeds/clips.xml`)).text();
     t.ok('the RSS feed names the file that the times belong to', xml.includes(`${CUT.alternates[0].source}#t=250,262`) && xml.includes(`${EXTRA.enclosure.replace(/&/g, '&amp;')}#t=60,72`));
+  }
+  if (runs(8)) {
+    section('8. After the clip');
+    const extra = await row(EXTRA, 'Extra picture', 'alternate', { start: 90, end: 102 });
+    const sound = await row(EXTRA, 'Only the sound', null, { start: 60, end: 72 });
+    const stale = await row(EXTRA, 'An older address', 'alternate', { url: CUT.alternates[0].source });
+    // Up Next goes on from an episode that is IN it, so the clip's own episode goes in first.
+    const queueBoth = async () => {
+      await fresh(`${APP}/privacy`);
+      for (const it of [EXTRA, MAIN]) {
+        await go(episodeUrl(it));
+        const ADD = `[...document.querySelectorAll('button[aria-label^="Add "][aria-label$=" to the queue"]')].find((b) => b.offsetParent && b.getAttribute('aria-label').includes('${it.title}'))`;
+        if (!(await until(`!!${q('button[aria-label="More actions"]')} && document.body.innerText.includes('${it.title}')`, 30000))) return false;
+        await click('button[aria-label="More actions"]');
+        if (!(await until(`!!(${ADD})`, 10000))) return false;
+        await js(`(${ADD}).click()`);
+        await wait(500);
+      }
+      return true;
+    };
+    t.ok('the episode and another one are in Up Next', await queueBoth());
+    await go(`${APP}/clips`);
+    await until(`document.querySelectorAll('[data-clip-row]').length >= 3`, 30000);
+    await click(`[data-clip-row-play="${sound}"]`);
+    await playsAt('AUDIO', 59.5, 65);
+    await click(`[data-clip-row-play="${extra}"]`);
+    t.ok('a video clip after a sound clip', await playsAt('VIDEO', 89.5, 95), JSON.stringify(await plays()));
+    await seekVideo(100.5);
+    t.ok('it stops at END', await stoppedAt('video', 102));
+    await js(`document.querySelector('[data-mini-player] button[aria-label="Play"]').click()`);
+    t.ok('▶ again: the episode plays on', await playsAt('VIDEO', 101, 110), JSON.stringify(await plays()));
+    await seekVideo(238.5);
+    t.ok('its end goes on to Up Next', await until(`(() => { const p = ${PLAYS}; return !!p && p.file === '/main.mp4'; })()`, 20000), JSON.stringify(await plays()));
+
+    await queueBoth();
+    await playPage(extra);
+    t.ok('the clip page plays', await playsAt('VIDEO', 89.5, 95) && await js(`/PAUSE/.test(${q('[data-clip-play]')}.textContent)`));
+    await js(`${q(MINI_BAR)}.click()`);
+    await wait(900);
+    await js(`[...document.querySelectorAll('button[aria-label^="Next"]')].find((b) => b.offsetParent && !b.disabled)?.click()`);
+    t.ok('⏭ goes to Up Next', await until(`(() => { const p = ${PLAYS}; return !!p && p.file === '/main.mp4'; })()`, 20000), JSON.stringify(await plays()));
+    t.ok('...and the clip page has ▶ and its art again', await js(`/PLAY CLIP/.test(${q('[data-clip-play]')}.textContent) && !${q('[data-clip-picture=page]')}.querySelector('video')`));
+
+    await fresh(`${APP}/privacy`);
+    await playPage(stale);
+    t.ok('the feed names another video now: that one plays, in the clip', await until(`(() => { const p = ${PLAYS}; return !!p && p.file === '/extra.mp4' && p.t >= 99.5 && p.t < 112; })()`, 20000), JSON.stringify(await plays()));
+    await seekVideo(128.5);
+    t.ok('...and stops at END', await stoppedAt('video', 130));
   }
 
   t.equal('nothing threw', exceptions, []);

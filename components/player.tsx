@@ -1838,11 +1838,11 @@ export function Player() {
   // A picture that the connection cannot carry goes to the item's audio file, unless the
   // listener asked for the picture (./player/use-slow-video, lib/slow-video.ts).
   // Also while it loads behind the sound: then only the loading stops.
-  // The picture of a video clip does so for an extra video too. A download of the main video IS
-  // the picture; one of an episode with an extra video is the sound to go to.
+  // The picture of a video clip does so for an extra video too. Not when the picture
+  // is on the device; a download that is the SOUND is what to go to.
   const mayGoToSound = !!current && (isVideo || !!warmUrl)
     && ((mainFileIsVideo(current.episode) && soundUrl !== current.episode.enclosureUrl) || (inVideoClip && !!beside))
-    && pickOf(current.episode, current.podcast) !== 'video' && !(mainFileIsVideo(current.episode) && downloadManager.localKeyFor(current.episode));
+    && pickOf(current.episode, current.podcast) !== 'video' && !(mainFileIsVideo(current.episode) && downloadManager.localKeyFor(current.episode) && !downloadManager.holdsSound(current.episode));
   useSlowVideo({
     media: () => video.current,
     // The wait behind the sound was not heard, so it does not count against the picture later.

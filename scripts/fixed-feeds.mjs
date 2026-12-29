@@ -144,6 +144,7 @@ export const VIDEO_SHOW = show('video-show', {
     { title: 'Another Cut', ...extra('longer.mp4') },
     { title: 'Picture Gone', ...extra('gone-extra.mp4') },
     { title: 'Picture Slow', ...extra('slow-extra.mp4') },
+    { title: 'Both Files', enclosure: `${MEDIA}/slow-main.mp4`, type: 'video/mp4', alternates: [{ type: 'audio/wav', source: `${MEDIA}/both-files.wav?s=240` }] },
     { title: 'Streamed Picture', ...extra('stream.m3u8', { type: 'application/x-mpegURL' }) },
   ],
 });
