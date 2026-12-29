@@ -49,16 +49,17 @@ const put = (content, tags) => {
   relay.events.set(e.id, e);
   return e.id;
 };
-/** A note as this app sends it, from an account of its own. */
-const ours = (title, start, length, range, i) => {
+/** A note as this app sends it, from an account of its own; `file`: with the clip as a video in it. */
+const FILE = `https://blossom.example/${'c'.repeat(64)}.mp4`;
+const ours = (title, start, length, range, i, file) => {
   const sk = generateSecretKey(); const id = `clipcard${i}`;
   const url = `https://alpha.boostmebitch.com/clip/${id}`;
-  const e = finalizeEvent({ kind: 1, created_at: now - 60 * ++n, content: `${title}\n\nClip from ${TALK_A.title}: ${EP.title}\n${range}\n${url}`,
-    tags: [...SHOW_TAGS, ...ITEM_TAGS, ['clip', start, length], ['q', `35333:${getPublicKey(sk)}:${id}`], ['k', '35333'], ['r', url], ['client', 'BoostMeBitch']] }, sk);
+  const e = finalizeEvent({ kind: 1, created_at: now - 60 * ++n, content: `${title}\n\nClip from ${TALK_A.title}: ${EP.title}\n${range}\n${url}${file ? `\n\n${file}` : ''}`,
+    tags: [...SHOW_TAGS, ...ITEM_TAGS, ['clip', start, length], ['q', `35333:${getPublicKey(sk)}:${id}`], ['k', '35333'], ['r', url], ...(file ? [['imeta', `url ${file}`, 'm video/mp4', `x ${'c'.repeat(64)}`]] : []), ['client', 'BoostMeBitch']] }, sk);
   relay.events.set(e.id, e);
   return e.id;
 };
-const OURS = Array.from({ length: 7 }, (_, i) => ours(`Invented clip ${i}`, String(100 + i), '30', `1:4${i} to 2:1${i}`, i));
+const OURS = Array.from({ length: 7 }, (_, i) => ours(`Invented clip ${i}`, String(100 + i), '30', `1:4${i} to 2:1${i}`, i, i === 1 ? FILE : ''));
 const HOPP = put('A clip from Hopp\n\nWhat they said there\n\nhttps://hopp.example/x', [...ITEM_TAGS, ...SHOW_TAGS, ['clip', '10.5', '20.125']]);
 // Hopp's own example (docs/clip-format.md), on the invented episode and with its times inside it.
 const HOPP_PAGE = put('Warum Lightning hier passt\n\n"Ein Zahlungskanal ist wie ein Deckel in der Kneipe."\n\nhttps://open.sovereigncast.space/open?feed=https%3A%2F%2Ffeeds.example.org%2Fshow.xml&episode=ep-307&t=723&d=45', [...ITEM_TAGS, ...SHOW_TAGS, ['clip', '723', '45']]);
@@ -143,6 +144,8 @@ if (OFF) {
   const text = await textOf(OURS[0]);
   t.equal('...each of them once', [text.match(/Invented clip 0/g)?.length, text.match(/1:40 to 2:10/g)?.length], [1, 1]);
   t.ok('...with its link, as a comment and not a boost', /alpha\.boostmebitch\.com →/.test(text) && await js(`${card(OURS[0])}.querySelector('a').href`) === 'https://alpha.boostmebitch.com/clip/clipcard0' && /💬 comment/i.test(text) && !/⚡ (boost|\d)/i.test(text), text);
+  const withFile = await textOf(OURS[1]);
+  t.equal('...with a video in the note: the same card and link, and no raw address of the file', [await title(OURS[1]), await js(`${card(OURS[1])}.querySelector('a').href`), /\.mp4|blossom/.test(withFile)], ['Invented clip 1', 'https://alpha.boostmebitch.com/clip/clipcard1', false]);
   t.equal('3. a Hopp note is the same card', [await title(HOPP), await range(HOPP)], ['A clip from Hopp', '0:10 to 0:30 · 0:20']);
   t.equal('...and so is the example of their page', [await title(HOPP_PAGE), await range(HOPP_PAGE), /Deckel in der Kneipe/.test(await textOf(HOPP_PAGE))], ['Warum Lightning hier passt', '12:03 to 12:48 · 0:45', true]);
   t.equal('a clip under 3 s is a card too', await title(SHORT), 'A second and a half');
@@ -152,6 +155,7 @@ if (OFF) {
   t.equal('...a title with a link is no title, and the link stays in the text', [await title(LINK_TITLE), /evil\.example\/win/.test(await textOf(LINK_TITLE)), await js(`!!${card(LINK_TITLE)}.querySelector('a')`)], ['Clip', true, false]);
   t.equal('...marks that turn text go from a title', await title(BIDI), 'Turned title');
   await shot(OURS[0], 'clip-note-card');
+  await shot(OURS[1], 'clip-note-video');
   await shot(HOPP, 'clip-note-hopp');
 
   for (const width of [390, 320]) {

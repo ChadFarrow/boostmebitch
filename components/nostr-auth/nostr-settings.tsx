@@ -131,7 +131,7 @@ const Rows = ({ children }: { children: ReactNode }) => <div className="border-t
 
 // A type whose text glyph reads badly gets an SVG here (lib/nostr-send.ts stays free of React):
 // most fonts draw ✂ thin and small, so clips take the same ScissorsIcon as "My clips" (docs/ui.md).
-const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clipposts: <ScissorsIcon /> };
+const SEND_ICONS: Partial<Record<NostrSendTypeId, ReactNode>> = { clipvideos: <ScissorsIcon /> };
 
 function NostrSendRow({ type, npub }: { type: NostrSendType & { id: NostrSendTypeId }; npub: string }) {
   const [on, setOn, visitOnly] = useNostrSend(type.id, npub);
