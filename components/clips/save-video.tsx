@@ -268,7 +268,10 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
       {/* Always in the page, or a screen reader can miss its first words. The margin closes the gap. */}
       <p role="status" className="text-sm empty:-mt-4" data-save-message>{message}</p>
       {/* No video can go in a post here: the clip is too long for one, or no video came. */}
-      {canPost && !busy && (tooLongForVideo(whole) || (failed && !made)) && <PostVideo clip={clip} made={null} nostr={nostr} />}
+      {canPost && (tooLongForVideo(whole) || (failed && !made)) && (
+        // Hidden while a video is made, and not taken away: the words in it would be lost.
+        <div hidden={busy}><PostVideo clip={clip} made={null} nostr={nostr} fresh={inWindow} /></div>
+      )}
 
       {made && (
         <section ref={(el) => { result.current = el; if (el) box.current = el; }} tabIndex={-1} className="flex flex-col gap-3 scroll-mt-20" data-save-result aria-label="Your video">

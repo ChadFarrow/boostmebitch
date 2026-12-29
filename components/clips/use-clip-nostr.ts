@@ -41,7 +41,7 @@ export interface ClipNostrResult {
   line: string;
   refused: string[];
   /** The video did not get on a server and nothing went out, so a post of the link alone can be offered.
-   *  Never after a STOP: the person wanted no post then. */
+   *  Never after a STOP or a signer's no: the person wanted no post then. */
   offerLink?: boolean;
   /** Nothing of the clip can be on a relay by this press. */
   nothingOut?: boolean;
@@ -265,7 +265,7 @@ export function useClipNostr(clips: StoredClip[] | null = null): ClipNostr {
       out = mine?.control.signal.aborted
         ? { op, ok: false, line: `Stopped. Nothing was posted.${there}`, refused: [], nothingOut: true }
         : { op, ok: false, nothingOut: op === 'post', line: `${failed} ${inVideo ? why(e).replace('did not sign.', 'did not sign the upload.') : why(e)}${there}`, refused: refusedOf(e),
-          offerLink: inVideo && (e as Error | null)?.name !== 'ClipNotOursError' };
+          offerLink: (e as Error | null)?.name === 'NoFileError' };
       // A removal is two events: the first may be out, so the state is read again.
       if (op === 'remove') void check();
     }

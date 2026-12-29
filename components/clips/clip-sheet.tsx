@@ -195,7 +195,7 @@ export function ClipSheet({
     if (nostr.step) {
       const stop = await confirm({
         title: 'Stop the post to Nostr?',
-        body: 'The clip is saved, and its post is not out yet. If you stop it, the video that was made here is lost too. You can make and post it later on My clips.',
+        body: 'The clip is saved, and its post is not out yet. If you stop it, a video that was made here is lost too. You can make and post one later on My clips.',
         confirmLabel: 'Stop the post',
         cancelLabel: 'Keep it going',
         danger: true,

@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fmtBytes } from '@/lib/format';
 import type { MadeClip } from '@/lib/clip-video/make';
 import { clipRangeLabel, clipDisplayTitle, type StoredClip } from '@/lib/community/clip-rules';
@@ -38,20 +38,24 @@ export function PostVideo({ clip, made, nostr, fresh = false }: { clip: StoredCl
   const box = useStepFocus(out ? 'out' : !panel ? 'closed' : busy ? 'busy' : link ? 'link' : 'panel');
   // It opens under the video, so on a phone its POST was under the edge of the screen.
   useEffect(() => { if (panel || out) box.current?.scrollIntoView({ block: 'nearest' }); }, [panel, out, link, box]);
+  // What came of the press stands under the buttons, so there it was out of sight.
+  const answer = useRef<HTMLDivElement | null>(null);
+  useEffect(() => { if (result && !busy) answer.current?.scrollIntoView({ block: 'nearest' }); }, [result, busy]);
   /** The player bar on the dock; the "Clip saved" window has no bars over it. */
   const clear = fresh ? undefined : { scrollMarginBottom: 'calc(var(--dock-b) + 6rem)' };
   const secret = textHoldsSecret(words);
   // Their own clip goes with the saved clip. For anybody else it is one note.
   const post = () => void nostr.send(clip.id, {
     words, shared: !mine, ...(mine ? {} : { parts: ['note'] as const }),
-    ...(link ? {} : { made: { file: made, startSec: clip.startSec, endSec: clip.endSec }, fresh: fresh && (!result || !!result.nothingOut) }),
+    fresh: fresh && (!result || !!result.nothingOut),
+    ...(link ? {} : { made: { file: made, startSec: clip.startSec, endSec: clip.endSec } }),
   });
 
   if (!panel && !out) {
     return (
       <button ref={(el) => { box.current = el; }} type="button" className={made ? 'btn-bolt min-h-11' : 'btn-inline min-h-11 text-sm self-start text-left'}
         data-post-open={made ? 'video' : 'link'} onClick={() => (identity ? setOpen(true) : setSignInOpen(true))}>
-        {!identity ? 'SIGN IN TO POST TO NOSTR' : made ? 'POST TO NOSTR' : 'Post only the link to Nostr, with no video'}
+        {made ? (identity ? 'POST TO NOSTR' : 'SIGN IN TO POST TO NOSTR') : `${identity ? 'Post' : 'Sign in to post'} only the link to Nostr, with no video`}
       </button>
     );
   }
@@ -89,9 +93,13 @@ export function PostVideo({ clip, made, nostr, fresh = false }: { clip: StoredCl
           <button type="button" className="btn-ghost min-h-11" onClick={() => (noVideo ? setNoVideo(false) : setOpen(false))}>{noVideo ? 'BACK TO THE VIDEO' : 'CANCEL'}</button>
         </div>
       )}
-      {result && !busy && <ClipNostrResultLines result={result} />}
-      {result?.offerLink && !link && !busy && (
-        <button type="button" className="btn-inline min-h-11 self-start text-left" onClick={() => setNoVideo(true)} data-post-no-video>Post only the link, with no video</button>
+      {result && !busy && (
+        <div ref={answer} style={clear} className="flex flex-col gap-3">
+          <ClipNostrResultLines result={result} />
+          {result.offerLink && !link && (
+            <button type="button" className="btn-inline min-h-11 self-start text-left" onClick={() => setNoVideo(true)} data-post-no-video>Post only the link, with no video</button>
+          )}
+        </div>
       )}
     </div>
   );

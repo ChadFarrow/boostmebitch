@@ -134,7 +134,7 @@ export function MyClipsPage() {
       </p>
       {onNostr && clips && clips.length > 0 && (
         <p className="text-xs text-muted -mt-2 mb-4" data-clip-nostr-note>
-          POST OR SAVE VIDEO makes a video of the clip on your device, and nothing goes out before you press POST. A post is public, with your Nostr name, and your followers see it. Its video goes to a public server: up to {clipFileMb(MAKE_MAX_SEC, true)} MB for {MAKE_MAX_SEC / 60} minutes. Remove, “Hide name” and DELETE take the post off again, but the video and copies that others made can stay.
+          Under POST OR SAVE VIDEO, your device makes a video of the clip. Nothing goes out before you press POST. A post is public, with your Nostr name, and your followers see it. Its video goes to a public server: up to {clipFileMb(MAKE_MAX_SEC, true)} MB for {MAKE_MAX_SEC / 60} minutes. Remove, “Hide name” and DELETE take the post off again, but the video and copies that others made can stay.
           {nostr.read && !nostr.read.complete && !nostr.checking && (
             <> Not every relay answered. <button type="button" className="btn-inline" onClick={nostr.checkAgain} data-clip-nostr-check>Check again</button></>
           )}

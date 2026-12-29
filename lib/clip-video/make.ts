@@ -33,8 +33,9 @@ const pictureQuality = (w: number, h: number, bits: number) => new Quality({ bit
 
 /** Tries of one read: before the host gave a byte, and once it did. A phone loses its line for a
  *  moment often, and a read that was given up then cost the whole video. The second is about 45 s of
- *  waits, from the last byte on. A host that refuses the browser is told after 3 s. */
-const TRIES = { first: 3, later: 9 };
+ *  waits, from the last byte on. A host that refuses the browser is told after 3 s. `all`:
+ *  for the whole video, because a host that gives a little and breaks off would be asked for ever. */
+const TRIES = { first: 3, later: 9, all: 60 };
 /** No answer and no byte for this long: the line is dead, also when the browser does not say so. */
 const STALL_MS = 20_000;
 
@@ -239,13 +240,14 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
   }
   const endSec = startSec + length;
 
+  let breaks = 0;
   const input = new Input({
     formats: FORMATS,
     source: part ? new BlobSource(part) : new UrlSource(url, {
       // Its own rule tries for ever.
       getRetryDelay: (tries, error) => {
         hostError = error;
-        if (tries >= (now.read ? TRIES.later : TRIES.first)) return null;
+        if (++breaks > TRIES.all || tries >= (now.read ? TRIES.later : TRIES.first)) return null;
         if (now.read) tell({ lost: true });
         return Math.min(2 ** (tries - 1), 8);
       },

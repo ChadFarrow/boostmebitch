@@ -320,7 +320,7 @@ t.ok('My clips lists the clips', await openMine(C1));
 t.ok('a clip that was never sent: "Not on Nostr." and POST OR SAVE VIDEO', await stateIs(C1, 'none') && /Not on Nostr\.[\s\S]*POST OR SAVE VIDEO/.test(await lineOf(C1)), await lineOf(C1));
 t.equal('a hidden clip has SAVE VIDEO, and nothing to post', await page.js(`[${inRow(C3, '[data-clip-save-video]')}.innerText.replace(/[^A-Z ]/g, '').trim(), !!${inRow(C3, '[data-clip-nostr-send]')}]`), ['SAVE VIDEO', false]);
 t.equal('...opening the page signed no clip event', clipKinds(), []);
-t.ok('...and the page says what it does before the first press', /makes a video of the clip on your device, and nothing goes out before you press POST\. A post is public, with your Nostr name, and your followers see it\. Its video goes to a public server: up to 12 MB for 2 minutes\./.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
+t.ok('...and the page says what it does before the first press', /your device makes a video of the clip\. Nothing goes out before you press POST\. A post is public, with your Nostr name, and your followers see it\. Its video goes to a public server: up to 12 MB for 2 minutes\./.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
 await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-not-sent');
 
@@ -422,7 +422,7 @@ await call(A, 'PUT', `/api/clips/${V.away}`, { hideName: false });
 signerRefuses = [24242];
 await postIn(V.signer);
 t.ok('the signer does not sign the upload: nothing was posted', await resultOf(V.signer, '/Not sent\\. Your signer did not sign the upload\\./'), await rowText(V.signer));
-t.equal('...no event', nothing(V.signer), [0, 0, 0]);
+t.equal('...no event, and no link is offered: it was a no', [...nothing(V.signer), await page.js(`!!${inRow(V.signer, '[data-post-no-video]')}`)], [0, 0, 0, false]);
 signerRefuses = [1];
 ups = uploads.length;
 await postIn(V.again);
@@ -682,6 +682,25 @@ t.ok('POST TO NOSTR shows the words and what is uploaded, first', await waitFor(
 t.ok('...with POST on the screen', await seen('[data-post-send=video]'));
 t.equal('...still nothing went out', [signed.filter((k) => k !== 27235), uploads.length - ups], [[], 0]);
 await shotBoth('saved-post');
+// What came of a press stands under POST, and must not be under the edge of the window.
+blossom = 'refuse';
+for (const [w, h] of [[390, 844], [390, 664], [375, 553]]) {
+  await page.send('Emulation.setDeviceMetricsOverride', { ...PHONE, width: w, height: h });
+  await page.js(`${inWin('[data-post-panel] textarea')}.scrollIntoView({ block: 'start' }), 1`);
+  await press(inWin('[data-post-send=video]'));
+  await waitFor(inWin('[data-clip-send-step]'), 5000);
+  await waitFor(inWin('[data-post-no-video]'), 20000);
+  await wait(200);
+  t.equal(`${w} x ${h}: a refused upload: what came of it and the link alone are on the screen`, [/The upload server refused the video\. Nothing was posted\./.test(await page.js(`${inWin('[data-clip-nostr-result]')}?.innerText ?? ''`)), await page.js(`(() => { const r = ${inWin('[data-clip-nostr-result]')}.getBoundingClientRect(), c = document.querySelector('[data-clip-saved]').getBoundingClientRect(); return r.top >= c.top && r.bottom <= Math.min(c.bottom, innerHeight); })()`), await seen('[data-post-no-video]')], [true, true, true]);
+  if (h === 844) await shotBoth('saved-upload-refused');
+}
+await page.send('Emulation.setDeviceMetricsOverride', PHONE);
+await page.js("document.documentElement.dataset.theme = 'light', 1");
+await shotBoth('saved-post-light');
+await page.js("delete document.documentElement.dataset.theme, 1");
+t.equal('...and nothing is on Nostr', [stored(S1).length, notes(S1).length], [0, 0]);
+blossom = 'ok';
+ups = uploads.length;
 host = 'hang'; // a second making would never end
 await press(inWin('[data-post-send=video]'));
 t.ok('POST posts it, and says so', await waitFor(`/The video is in it\\./.test(${inWin('[data-post-done]')}?.innerText ?? '')`, 30000), await winText());
@@ -783,6 +802,7 @@ await page.js(`${trigger}.click(), 1`);
 await waitFor(`document.querySelector('[data-menu-row="posting"]')`, 5000);
 await page.js(`document.querySelector('[data-menu-row="posting"]').click(), 1`);
 t.ok('no switch posts clips by itself', await waitFor(`document.querySelector('[data-menu-screen=posting] [data-nostr-send="playlists"]')`, 5000) && await page.js(`document.querySelectorAll('[data-menu-screen=posting] [data-nostr-send]').length === 1`));
+await shotBoth('nostr-settings');
 
 await page.send('Page.navigate', { url: `${APP}/privacy` });
 await waitFor(`document.readyState === 'complete'`);
