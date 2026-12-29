@@ -2931,6 +2931,16 @@ its own entry for one.
   at once; measured on the GIF picker, Close then + Add a GIF kept the picker 3
   times in 4 with no gap and 4 in 4 from a 5 ms gap up. No person reopens that
   fast; a script does, so `e2e:gifgrid` waits for the step (`closePicker`).
+- **A modal that asks in its `onClose` and stays open gets its entry back** (Chad, 2026-12-29:
+  "Fix that discard this clip bug"). Back steps off the entry and calls `onClose`, the question
+  opens with an entry of its own, and "Keep editing" steps back off that one. That step is a
+  `popstate` too, on an entry that did not name the clip maker, so it was asked again without
+  end; and a back with the question open left the page, with what was typed. Now a modal that a
+  step has asked once (`asked`) is not asked again when the next step lands on the entry it
+  opened over: its entry is pushed again, as in a payment. One back is one question.
+  **Today the clip maker is the one modal whose `onClose` asks**; its "Clip saved" window is
+  `dismissable={false}` while a video or a post would be lost, so back does nothing there, and
+  every other modal closes at once. Pinned by `e2e:askback` and, in WebKit, `e2e:askbackwebkit`.
 - **Tokens are per page load**, like the player's: an entry from before a reload
   is left alone.
 - **A press that leaves the page is pinned twice** (Chad, 2026-12-13, after #904):
@@ -2953,7 +2963,9 @@ its own entry for one.
 the page under it, unchanged (its state is gone, so it cannot reopen the way the
 player does), and the next back — the browser's, or an in-app one through
 `backOr` or `stepBackToOrigin`, which read the same view record — lands on the
-entry under it, one press with no change on screen; a modal that closed under a navigation leaves its entry behind the
+entry under it, one press with no change on screen; a jump over two entries at once (the
+long-press history menu) from the clip maker's transcript view shows the form and leaves it
+without an entry, so the next back steps the page; a modal that closed under a navigation leaves its entry behind the
 new page, one back with no change on screen — the Amber callback is one, as the
 sign-in modal is open when Amber's answer loads the page again. `npm run
 e2e:history` section 13 pins the rest: the BOOST modal, the GIF picker over it,
