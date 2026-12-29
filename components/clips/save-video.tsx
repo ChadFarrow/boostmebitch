@@ -300,7 +300,7 @@ export function SaveVideo({ clip, url, shown, panelId, inWindow = false, mayPost
           {made.clip.noWords && <p className="text-sm" data-save-no-words>{NO_WORDS[made.clip.noWords]}</p>}
           <p className="text-xs text-muted" data-save-report>
             {LOOKS.find((l) => l.id === made.look)!.name}, {clipTimeLabel(seconds)}, {made.clip.width}×{made.clip.height}, {fmtBytes(made.clip.blob.size)}. Made in {made.clip.tookSec.toFixed(1)} s,
-            with {fmtBytes(made.clip.readBytes) ?? '0 B'} from the podcast host.
+            with {fmtBytes(made.clip.readBytes) ?? '0 B'} from the podcast host.{made.clip.noCover && ` No cover: ${made.clip.noCover}.`}
           </p>
         </section>
       )}
