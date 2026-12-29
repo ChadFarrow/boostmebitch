@@ -203,7 +203,9 @@ console.log('\n8. Streaming sats');
     ['both amounts, on', { ...BOTH, 'bmb:stream_on': '1' }, 'Pays 50 sats/min · 100 sats/track'],
     ['both amounts, off', BOTH, 'When on: 50 sats/min · 100 sats/track'],
     ['on, with both amounts off', { 'bmb:stream_on': '1', 'bmb:stream_mode': 'none' }, 'Both amounts are off: pays nothing'],
-    ['off, but one show streams', { 'bmb:stream_on:a': '1' }, 'Off, but on for 1 show'],
+    ['off, but one show streams', { 'bmb:stream_on:a': '1' }, 'When on: 10 sats/min. Already on for 1 show'],
+    ['both amounts off, but one show has its own', { 'bmb:stream_on': '1', 'bmb:stream_mode': 'none', 'bmb:stream_on:a': '1', 'bmb:stream_mode:a': 'rate' }, 'Both amounts are off, but 1 show still streams'],
+    ['...and two shows, with the switch off', { 'bmb:stream_mode': 'none', 'bmb:stream_on:a': '1', 'bmb:stream_mode:a': 'rate', 'bmb:stream_on:b': '1', 'bmb:stream_mode:b': 'track' }, 'Both amounts are off, but 2 shows still stream'],
   ]) {
     await open(extra);
     t.equal(why, await P.value('streaming'), says);

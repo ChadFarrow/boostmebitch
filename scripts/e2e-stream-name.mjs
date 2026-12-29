@@ -669,7 +669,7 @@ section(19, 'The control with None, in both places', async (t, L) => {
       t.ok(`${where} opens at ${w} px`, await open());
       await L.js(`${CHOICE}?.scrollIntoView({ block: 'center' })`);
       t.equal('None is pressed, also on a site that does not offer it', await L.js(`[...${CHOICE}.querySelectorAll('button')].map((b) => b.textContent + ':' + b.getAttribute('aria-pressed'))`), ['My name:false', 'Anonymous:false', 'None:true']);
-      t.ok('…the words: no name, no key, off Nostr, and what a boost does', (await L.says()).includes('Each payment has no name and no Nostr key, and says to keep it off Nostr. A boost on “Don’t post” still shows your name to whom you pay.'), await L.says());
+      t.ok('…the words: no name, no key, off Nostr, and what a boost does', (await L.says()).includes('Each payment has no name and no Nostr key, and says to keep it off Nostr. A boost on “Don’t post” still shows your name to the people you pay.'), await L.says());
       t.equal('…no overflow, and each button is 44 px or more', await L.js(`(() => { const c = ${CHOICE}, de = document.documentElement, d = c.closest('[role="dialog"], main');
         return [de.scrollWidth - de.clientWidth, d.scrollWidth - d.clientWidth, [...c.querySelectorAll('button')].filter((b) => { const r = b.getBoundingClientRect(); return r.height < 44 || r.width < 44; }).length]; })()`), [0, 0, 0]);
       await L.shot(`none-${where.startsWith('the') ? 'show' : 'settings'}-${w}`);

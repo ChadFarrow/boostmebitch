@@ -89,6 +89,7 @@ import {
   isStaleLedger,
   msUntilSettle,
   settleBatch,
+  worthSaving,
   settlePlan,
   STREAM_AMOUNT_MAX_SATS,
   STREAM_AMOUNT_MIN_SATS,
@@ -1647,6 +1648,8 @@ console.log('\nstreamTick — both amounts on, and each moment is paid one way')
   const pay = (l) => settleBatch(l, { nowMs: T0, force: true, recipientCountFor: () => 1 });
   const early = play([song(20, 't:a')]);
   check('20 seconds are paid at a press', pay(early).runs.map((r) => r.sats).join(), '20');
+  check('…and that ledger is saved with no sats in it: a reload that forgets those 20 pays them again',
+    [accruedSats(pay(early).nextLedger), worthSaving(pay(early).nextLedger), worthSaving({ ...pay(early).nextLedger, timed: undefined }), worthSaving(createLedger('k', T0))].join(), '0,true,false,false');
   check('…so the song still owes 180', sats(play([song(200, 't:a')], BOTH, streamTick, pay(early).nextLedger)), 't:a=180');
 
   // The amounts change in the middle of a song.

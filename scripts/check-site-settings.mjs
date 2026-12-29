@@ -104,6 +104,7 @@ eq('its text comes back', readNote(noteText({ zap: [900, NOW] }, 'alpha', 'App')
   eq('an older version chose My name later: the old mark says nothing', from({ streamName: ['name', NOW + 5] }), { streamName: ['name', NOW + 5], zap: [900, NOW] });
   eq('...or Anonymous later', from({ streamName: ['anonymous', NOW + 5] }).streamName, ['anonymous', NOW + 5]);
   eq('a mark that is not true says nothing', from({ streamNone: [1, NOW] }).streamName, ['anonymous', NOW]);
+  eq('a record that an older tab wrote from that note is None too', readRecord(JSON.stringify({ ...freshRecord(), joined: true, doc: { streamName: ['anonymous', NOW], streamNone: [true, NOW] } })).doc, { streamName: ['none', NOW] });
   eq('a mark alone is no choice', readNote(JSON.stringify({ v: 1, set: { streamNone: [true, NOW] } })), {});
 }
 eq('a field from a newer version is carried on', readNote(noteText({ zap: [900, NOW], glow: [{ a: 1 }, NOW] }, 'alpha', 'App')), { zap: [900, NOW], glow: [{ a: 1 }, NOW] });

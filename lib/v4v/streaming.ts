@@ -79,6 +79,7 @@ import {
   STREAM_OWNER_SILENT_MS,
   streamTick,
   trackBucket,
+  worthSaving,
   type BalancePayee,
   type SplitLoadState,
   type StreamAllocation,
@@ -898,11 +899,9 @@ function ledgerOf({ open: _o, itemOnly: _y, tab: _t, savedMs: _s, npub: _n, item
 function persist(c: StreamContext, l: StreamLedger, open = true) {
   if (!owned) return;
   const now = Date.now();
-  // The markers of per-track mode ("this song has paid") must survive a reload without sats.
-  const worth = Object.values(l.buckets).some((msat) => msat > 0) || l.billedMs > 0 || !!l.creditedRun || !!Object.keys(l.creditedAt ?? {}).length;
   // Heard with no wallet connected: no debt for the day that one is.
   const itemOnly = !pickRail() && !walletIsLate(now);
-  if (worth) {
+  if (worthSaving(l)) {
     // Only a write starts the 10 s, so the first seconds heard reach the disk at once.
     lastPersistMs = now;
     storage.streamPending.set(recordId ??= randomId(), balanceOf(c, l, { open, itemOnly }));

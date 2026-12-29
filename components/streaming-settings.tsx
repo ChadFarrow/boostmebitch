@@ -525,7 +525,7 @@ function StreamNameChoice({ page = false }: { page?: boolean }) {
   const hidden = none ? 'Anonymous or None' : 'Anonymous';
   const typed = storage.senderName.get(null)?.trim();
   const says = name === 'none'
-    ? 'Each payment has no name and no Nostr key, and says to keep it off Nostr. A boost on “Don’t post” still shows your name to whom you pay.'
+    ? 'Each payment has no name and no Nostr key, and says to keep it off Nostr. A boost on “Don’t post” still shows your name to the people you pay.'
     : name === 'anonymous'
     ? `Each payment says “${BRAND.senderName}”: no name, no Nostr key.${none ? ' If part of it is for time on None, it goes out as None.' : ''}`
     : signedIn
@@ -1095,6 +1095,17 @@ export function useStreamingSummary(): string {
   return text;
 }
 
+/**
+ * The line under the menu's switch. It says what ON pays before the press, and it never says
+ * "nothing" while a show with its own setting still streams, whatever the switch says.
+ */
+function menuRowWords(on: boolean, pays: string, shows: number): string {
+  const n = `${shows} ${shows === 1 ? 'show' : 'shows'}`;
+  if (!pays) return shows > 0 ? `Both amounts are off, but ${n} still ${shows === 1 ? 'streams' : 'stream'}` : 'Both amounts are off: pays nothing';
+  if (on) return `Pays ${pays}`;
+  return `When on: ${pays}${shows > 0 ? `. Already on for ${n}` : ''}`;
+}
+
 /** What the default pays: "10 sats/min · 100 sats/track", or '' with both amounts off. */
 function amountWords(): string {
   const { perMinute, perTrack } = modeParts(storage.streaming.getMode());
@@ -1120,8 +1131,6 @@ export function StreamMenuRow() {
   const [hadWallet] = useState(() => !!pickRail());
   if (!hadWallet || !pickRail()) return null;
   const on = storage.streaming.isOn();
-  const shows = storage.streaming.showsExplicitlyOn();
-  const pays = amountWords();
   return (
     <MenuRowFrame
       id="streaming"
@@ -1131,9 +1140,7 @@ export function StreamMenuRow() {
       glyph="≋"
       glyphClass="text-bolt"
       label="Streaming sats"
-      value={!on && shows > 0 ? `Off, but on for ${shows} ${shows === 1 ? 'show' : 'shows'}`
-        : !pays ? 'Both amounts are off: pays nothing'
-          : on ? `Pays ${pays}` : `When on: ${pays}`}
+      value={menuRowWords(on, amountWords(), storage.streaming.showsExplicitlyOn())}
       note={storage.streaming.isEphemeral() ? 'Not saved: a reload undoes it.' : undefined}
       trailing={<OnOffBox on={on} tone="bolt" />}
     />

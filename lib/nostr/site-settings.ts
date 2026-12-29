@@ -162,12 +162,17 @@ export function readNote(raw: string): Doc | null {
   try {
     const v = JSON.parse(raw) as { v?: unknown; set?: unknown } | null;
     if (v?.v !== 1 || !v.set || typeof v.set !== 'object' || Array.isArray(v.set)) return null;
-    const doc = readDoc(v.set);
-    const { [NONE_MARK]: mark, streamName: e } = doc;
-    delete doc[NONE_MARK];
-    if (mark?.[0] === true && e?.[0] === 'anonymous' && mark[1] === e[1]) doc.streamName = ['none', e[1]];
-    return doc;
+    return withNone(readDoc(v.set));
   } catch { return null; }
+}
+
+/** The mark read back. From the disk too: a tab from before 2026-12-29 keeps it there as a name
+ *  that it does not know, and the same note is not opened again after the update. */
+function withNone(doc: Doc): Doc {
+  const { [NONE_MARK]: mark, streamName: e } = doc;
+  delete doc[NONE_MARK];
+  if (mark?.[0] === true && e?.[0] === 'anonymous' && mark[1] === e[1]) doc.streamName = ['none', e[1]];
+  return doc;
 }
 
 /** The value of `name` in `doc`, when this version can use it. */
@@ -292,7 +297,7 @@ export function readRecord(raw: string | null): SiteRecord {
   try {
     const v = JSON.parse(raw ?? 'null') as Partial<SiteRecord> | null;
     if (!v || typeof v !== 'object') return freshRecord();
-    const doc = readDoc(v.doc);
+    const doc = withNone(readDoc(v.doc));
     const c = v.copy;
     return {
       joined: v.joined === true, ...(v.foreign === true ? { foreign: true } : {}), doc,

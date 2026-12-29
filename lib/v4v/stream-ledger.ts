@@ -598,6 +598,16 @@ export function creditFixed(
   return next;
 }
 
+/**
+ * Is there anything in this ledger that a reload must not forget? The sats, and with none of
+ * them left also what a song has paid already: its fixed amount (`creditedRun`, `creditedAt`)
+ * or its minutes (`timed`), which are paid again without the mark.
+ */
+export function worthSaving(l: StreamLedger): boolean {
+  const any = (o: Record<string, number> = {}) => Object.values(o).some((n) => n > 0);
+  return any(l.buckets) || l.billedMs > 0 || !!l.creditedRun || any(l.creditedAt) || any(l.timed);
+}
+
 /** All that waits in the buckets of this allocation now counts as heard as Anonymous, or under
  *  None. A bucket with a share of 0 has nothing of it: a song at 100 % must not hide the talk
  *  before it. The same ledger comes back when it does already: the caller writes a new one to
