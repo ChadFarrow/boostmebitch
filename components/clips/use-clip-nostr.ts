@@ -115,7 +115,7 @@ function why(e: unknown): string {
   if ((e as { problem?: string } | null)?.problem === 'no-signer') return 'No signer is connected.';
   if (e instanceof Error && /No Nostr signer/.test(e.message)) return 'No signer is connected.';
   if (name === 'NoFileNowError') return `${NOT_NOW[(e as NoFileNowError).why]} Nothing was posted. Try again, or post the link only.`;
-  if ((e as { problem?: string } | null)?.problem === 'secret') return 'The names hold a secret key or a wallet connection.';
+  if ((e as { problem?: string } | null)?.problem === 'secret') return 'The names or the words in the video hold a secret key or a wallet connection.';
   if (name === 'SignStoppedError') return 'Your signer did not answer.';
   if (name === 'WrongSignerError') return 'Your signer answered with another account.';
   if (name === 'ClipNotTakenError') return 'No relay took it.';

@@ -413,7 +413,8 @@ export function EpisodeList({
         // A feed that its owner deleted is asked about under ANY medium: Podcast Index
         // keeps a record of it, often as `podcast` and with no title, and a link or a
         // favorite by guid opens that record. It drew a page with no name and no rows.
-        if (!episodes.length && d.podcast.url) {
+        // Not for a publisher feed: it never has episodes, and would wait for nothing.
+        if (!episodes.length && d.podcast.url && d.podcast.medium !== 'publisher') {
           const isList = isPlaylistMedium(d.podcast);
           // For a show with no episodes it is only a question: no answer changes nothing.
           const p = await loadPlaylistPage({ feedUrl: d.podcast.url }).catch((e) => { if (isList) throw e; return null; });
