@@ -16,18 +16,61 @@ import { PLAIN, contrast, insideEdges, paletteOf } from '../lib/clip-video/color
 import { nsecEncode } from 'nostr-tools/nip19';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
+import {
+  BOOKMARK_CAP, BOOKMARK_GONE_CAP, addBookmark, bookmarkMoved, bookmarkRange, noBookmarks, putBackBookmark, readBookmark, readBookmarks, removeBookmark,
+} from '../lib/community/bookmark-rules.ts';
 
 let failed = 0;
 const fail = (m) => { console.error('  ✗ ' + m); failed++; };
 const ok = (m) => console.log('  ok   ' + m);
 const check = (name, cond) => (cond ? ok(name) : fail(name));
 
-for (const f of ['lib/community/clip-rules.ts', 'lib/clips-flag.ts', 'lib/clip-video/looks.ts', 'lib/clip-video/colors.ts']) {
+for (const f of ['lib/community/clip-rules.ts', 'lib/community/bookmark-rules.ts', 'lib/clips-flag.ts', 'lib/clip-video/looks.ts', 'lib/clip-video/colors.ts']) {
   const p = importFreeProblems(f);
   if (p.length) { explainImportFree(f, p); failed++; } else ok(f + ' import-free');
 }
 
 check('switch is off without NEXT_PUBLIC_CLIPS=on', CLIPS_ON === (process.env.NEXT_PUBLIC_CLIPS === 'on'));
+
+// Bookmarks for a clip (docs/ui.md, "Bookmarks for a clip").
+{
+  const same = (name, got, want) => check(`bookmark: ${name}`, JSON.stringify(got) === JSON.stringify(want));
+  const mark = (o = {}) => ({
+    id: 'b1', at: 1000, t: 3723, feedGuid: 'F', itemGuid: 'I', enclosureUrl: 'https://cdn.example/ep.mp3',
+    episodeTitle: 'Ep', showTitle: 'Show', ...o,
+  });
+  // People tap AFTER they heard it: the end is the bookmark, the start a minute before.
+  same('a clip ends at it and starts 60 s before', bookmarkRange(3723.9), { start: 3663, end: 3723 });
+  same('never before 0:00', bookmarkRange(20), { start: 0, end: 20 });
+  same('at 0:00 the first 30 s', bookmarkRange(0.4), { start: 0, end: 30 });
+
+  let s = addBookmark(noBookmarks(), mark()).store;
+  same('a double tap is one bookmark', [addBookmark(s, mark({ id: 'b2', t: 3725 })).result, addBookmark(s, mark({ id: 'b2', t: 3726 })).result], ['same', 'added']);
+  same('the same time in another episode is another one', addBookmark(s, mark({ id: 'b2', itemGuid: 'J' })).result, 'added');
+  const video = { file: 'alternate', url: 'https://cdn.example/ep.mp4' };
+  same('…and so is the same time in the video', addBookmark(s, mark({ id: 'b2', video })).result, 'added');
+  s = addBookmark(s, mark({ id: 'b2', t: 9, at: 2000 })).store;
+  same('newest first', s.marks.map((m) => m.id), ['b2', 'b1']);
+  const full = { marks: Array.from({ length: BOOKMARK_CAP }, (_, i) => mark({ id: `x${i}`, t: i * 10 })), gone: [] };
+  same('a full list takes no new one and drops none', [addBookmark(full, mark({ id: 'n', t: 99999 })).result, addBookmark(full, mark({ id: 'n', t: 99999 })).store.marks.length], ['full', BOOKMARK_CAP]);
+  // The id and the time of a removal stay, so that a sync can carry it later.
+  const less = removeBookmark(s, 'b2', 3000);
+  same('a removal leaves its id and its time', less, { marks: [s.marks[1]], gone: [{ id: 'b2', gone: 3000 }] });
+  const kept = putBackBookmark(less, s.marks[0], 4000);
+  same('UNDO puts it back in its place, with the time of that', [kept.marks.map((m) => m.id), kept.marks[0].back, kept.gone], [['b2', 'b1'], 4000, []]);
+  let many = noBookmarks();
+  for (let i = 0; i < BOOKMARK_GONE_CAP + 5; i++) many = removeBookmark(addBookmark(many, mark({ id: `r${i}` })).store, `r${i}`, i);
+  same('the removals have a limit, the oldest goes', [many.gone.length, many.gone[0].id], [BOOKMARK_GONE_CAP, `r${BOOKMARK_GONE_CAP + 4}`]);
+
+  const whole = mark({ feedId: 7, itemId: 8, durationSec: 3600.5, image: 'https://cdn.example/a.jpg', showImage: 'https://cdn.example/b.jpg', video, back: 5 });
+  const read = readBookmark(JSON.parse(JSON.stringify(whole)));
+  check('bookmark: all of it survives the disk', Object.keys(whole).every((k) => JSON.stringify(read[k]) === JSON.stringify(whole[k])));
+  same('an address from the disk is a web address', [readBookmark(mark({ enclosureUrl: 'javascript:alert(1)' })), readBookmark(mark({ image: 'javascript:alert(1)' })).image, readBookmark(mark({ video: { file: 'main', url: 'data:x' } })).video], [null, undefined, undefined]);
+  same('one without its guids or its time is dropped', [mark({ feedGuid: '' }), mark({ itemGuid: 5 }), mark({ t: null }), mark({ id: undefined }), null, 'x'].map(readBookmark), [null, null, null, null, null, null]);
+  same('a broken row does not take the list with it', readBookmarks({ marks: [null, mark()], gone: [null, { id: 'z', gone: 1 }] }), { marks: [readBookmark(mark())], gone: [{ id: 'z', gone: 1 }] });
+  same('no list, or not a list', [readBookmarks(null), readBookmarks([]), readBookmarks({ marks: 'x' })], [noBookmarks(), noBookmarks(), noBookmarks()]);
+  same('another length is another file', [bookmarkMoved(3600, 3630), bookmarkMoved(3600, 3601), bookmarkMoved(undefined, 3600), bookmarkMoved(3600, null)], [true, false, false, false]);
+}
 
 const base = (o = {}) => ({
   feedGuid: 'feed-guid-1', itemGuid: 'item-guid-1', enclosureUrl: 'https://cdn.example/ep.mp3',

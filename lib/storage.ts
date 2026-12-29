@@ -16,6 +16,8 @@ import { applyMuteEdits, emptyMuteState, type MuteCipher, type MuteEdits } from 
 // value import from it here cannot close a cycle.
 import { capDismissed, EARLIER_CAP, FAV_NEW_CAP, packEarlierRow, feedUrlKey, httpUrl, packPlayList, PLAY_HISTORY_CAP, PLAYBACK_RATES, readLiveRefresh, LIVE_LAST_WINDOW_MS, readPlayList, trimForQueue, withoutStoredValue, episodeWithoutValue, type LiveRefresh, type PlayList } from './util';
 import type { PlaylistDraft, PlaylistSong } from './community/rules';
+// An import-free leaf (`check:clips`).
+import { noBookmarks, readBookmarks, type BookmarkStore } from './community/bookmark-rules';
 import type { Heard, HeardHere } from './now-sync';
 import { keepNotes, readLog, type Change, type OpenedNote, type RelayWord } from './queue-sync';
 import type { Event as NostrEvent } from 'nostr-tools';
@@ -277,6 +279,7 @@ const KEYS = {
   playAs: 'bmb:play_as',             // StoredPlayAs — which VERSION the listener picked, Audio or Video, for each episode that has both (`picks`, by resumeKey, PICKS_CAP newest), and the video files that failed here in the last day (`fails`, by URL, FAILS_CAP newest). DEVICE-wide like bmb:resume; never sent anywhere. Not a cache: nothing can rebuild a choice, so deliberately absent from EVICTABLE_PREFIXES.
   liveLast: 'bmb:live_last',          // the LIVE item last in the player: feed id, item guid, time. A cold start within 6 h reads it from its feed again and shows it PAUSED (docs/ui.md). Ids only, as above. Removed when anything else plays, or when the feed says it is over.
   playList: 'bmb:play_list',          // StoredPlayList (lib/util.ts) — the LIST that owned the episode in bmb:now_playing: the shuffle, or the playing album's or playlist's rows in order, so a load puts ⏮/⏭ back with the song (Chad, iPhone, 2026-11-30: "I can't continue my shuffle"). DEVICE-wide like bmb:now_playing. No value block on disk. Capped at PLAY_LIST_CAP rows. Not a cache: nothing can rebuild a shuffle's order, so deliberately absent from EVICTABLE_PREFIXES.
+  clipBookmarks: 'bmb:clip_bookmarks', // BookmarkStore (lib/community/bookmark-rules.ts) — the places in episodes that a listener marked to clip later, and the ids and times of removed ones. DEVICE-wide like bmb:resume, never sent anywhere. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   playHistory: 'bmb:play_history',    // HistoryItem[] newest first — podcast episodes this device played for a minute, for the Listen tab's HISTORY (boost them later). A LOG capped at PLAY_HISTORY_CAP: the oldest goes. DEVICE-wide like bmb:resume, and not a cache: nothing on the network can rebuild what somebody listened to, so deliberately absent from EVICTABLE_PREFIXES.
 } as const;
 
@@ -3117,6 +3120,19 @@ export const storage = {
      */
     clear: (npub: string | null | undefined) =>
       safeRemove(identityKey(KEYS.listenQueuePrefix, npub)),
+  },
+
+  /**
+   * Bookmarks for a clip (docs/ui.md, "Bookmarks for a clip"). **DEVICE-wide**, for
+   * `bmb:resume`'s reason: they are made signed out too, and a sign-out leaves them.
+   * lib/clip-bookmarks.ts is the only caller.
+   */
+  clipBookmarks: {
+    get: (): BookmarkStore => {
+      try { return readBookmarks(JSON.parse(safeGet(KEYS.clipBookmarks) ?? 'null')); } catch { return noBookmarks(); }
+    },
+    /** Returns whether the value reached DISK: the line on the screen says when it did not. */
+    set: (v: BookmarkStore): boolean => safeSet(KEYS.clipBookmarks, JSON.stringify(v)),
   },
 
   /**

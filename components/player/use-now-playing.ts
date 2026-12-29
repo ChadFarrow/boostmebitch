@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
-import { useApp } from '@/lib/store';
+import { useApp, makerHolds } from '@/lib/store';
 import { storage } from '@/lib/storage';
 import { epKey, listKey, playListOf, trimForQueue, type PlayList } from '@/lib/util';
 
@@ -51,7 +51,8 @@ export function useNowPlaying(): void {
   // the record, so a refresh never brings back a show the listener left.
   useEffect(() => {
     const save = () => {
-      const { current, isPlaying, playerExpanded } = useApp.getState();
+      const { current, isPlaying, playerExpanded, clipMaker } = useApp.getState();
+      if (makerHolds({ clipMaker }, current?.episode)) return;
       const feedId = current?.podcast.id ?? current?.episode.feedId;
       if (current?.episode.liveStatus === 'live' && current.episode.guid && feedId) {
         storage.liveRefresh.set({ feedId, guid: current.episode.guid, playing: isPlaying, expanded: playerExpanded, at: Date.now() });
@@ -73,6 +74,7 @@ export function useNowPlaying(): void {
     // A start, a pause, or another item while it plays: `at` is the last LISTENING.
     if (!s.current || (s.isPlaying === prev.isPlaying && (!s.isPlaying || s.current === prev.current))) return;
     const { episode, podcast } = s.current;
+    if (makerHolds(s, episode)) return;
     const feedId = podcast.id ?? episode.feedId;
     if (episode.liveStatus === 'live' && episode.guid && feedId) storage.liveLast.set({ feedId, guid: episode.guid, at: Date.now() });
     else storage.liveLast.clear();
@@ -83,7 +85,7 @@ export function useNowPlaying(): void {
     const key = epKey(s.current.episode);
     if (prev.current && epKey(prev.current.episode) === key) return;
     const { episode, podcast } = s.current;
-    if (episode.liveStatus) return;
+    if (episode.liveStatus || makerHolds(s, episode)) return;
     if (!storage.nowPlaying.set({ episode: trimForQueue(episode), podcast })) {
       console.warn('[player] the now-playing episode did not reach disk — a reload will not reopen it.');
     }
@@ -109,7 +111,7 @@ export function useNowPlaying(): void {
     const flush = () => {
       if (timer) { clearTimeout(timer); timer = null; }
       const s = useApp.getState();
-      if (!s.current || s.current.episode.liveStatus) return;
+      if (!s.current || s.current.episode.liveStatus || makerHolds(s, s.current.episode)) return;
       // The shuffle an account left behind (`forgetPlayList`) still plays, but
       // never reaches disk again: it reads as no list, so the key stays gone.
       const own = playListOf(s);
