@@ -16,9 +16,9 @@ import { useApp } from './store';
 import { storage, subscribeNostrSettings } from './storage';
 import { createObservable } from './pubsub';
 import { mapLimit } from './util';
-import { guidAnsweredMissing, resolvePodcastByGuid } from './podcast-meta';
-import { subscribeClipBookmarks, takeClipBookmarks } from './clip-bookmarks';
-import { bookmarkNoteText, mergeBookmarks, noBookmarks, readBookmarkNote, type BookmarkStore, type ClipBookmark } from './community/bookmark-rules';
+import { guidAnsweredMissing, resolvePodcastByGuid, warmPodcastCache } from './podcast-meta';
+import { rereadClipBookmarks, subscribeClipBookmarks, takeClipBookmarks } from './clip-bookmarks';
+import { bookmarkNoteText, mergeBookmarks, noBookmarks, readBookmarkNote, sameBookmarks, type BookmarkStore, type ClipBookmark } from './community/bookmark-rules';
 import {
   BookmarksMovedError, bookmarkStrike, bookmarkSyncOn, openBookmarkList, readBookmarkList, sendBookmarkList, type BookmarkSyncState,
 } from './nostr/bookmark-list';
@@ -35,8 +35,9 @@ const AFTER_SEND_MS = 20_000;
 /** A fault of ours must not ask a signer all day. */
 const SENDS_AN_HOUR = 30;
 
-/** Why the list on Nostr is not the one on the screen. `closed`: another device removed it. */
-export type BookmarkSyncWhy = 'start' | 'offline' | 'signer' | 'unread' | 'too-big' | 'limit' | 'closed' | null;
+/** Why the list on Nostr is not the one on the screen. `soon`: a change goes out in some seconds.
+ *  `index`: Podcast Index did not answer. `closed`: another device removed the list. */
+export type BookmarkSyncWhy = 'start' | 'soon' | 'index' | 'offline' | 'signer' | 'unread' | 'too-big' | 'limit' | 'closed' | null;
 export interface BookmarkSyncStatus { why: BookmarkSyncWhy; /** Bookmarks that stay here: Podcast Index does not know their show. */ here: number }
 const START: BookmarkSyncStatus = { why: 'start', here: 0 };
 let status = START;
@@ -48,18 +49,39 @@ const say = (next: Partial<BookmarkSyncStatus>) => {
 };
 export const useBookmarkSyncStatus = () => useSyncExternalStore(said.subscribe, () => status, () => START);
 
+const LATER: Partial<Record<NonNullable<BookmarkSyncWhy>, string>> = {
+  start: 'The app is looking at the list of your other devices.',
+  soon: 'The last change goes to your other devices in a moment.',
+  offline: 'They sync when your relays answer.',
+  signer: 'They sync when your signer answers.',
+  index: 'Some are not on your other devices yet: Podcast Index did not answer. The app tries again.',
+  limit: 'They sync later: there were many changes in the last hour.',
+  'too-big': 'They do not sync: the list is too big. Remove some bookmarks.',
+  unread: 'They do not sync: this version of the app cannot read the list on Nostr. Reload the page to get the newest one.',
+};
+/** What keeps the list from being the same everywhere, for the switch. Null: nothing. */
+export const bookmarkSyncTrouble = ({ why }: BookmarkSyncStatus) => (why && why !== 'start' && why !== 'soon' ? LATER[why] ?? null : null);
+const STOPPED = 'Syncing has stopped, because your signer no longer answers by itself: turn “Sync my bookmarks” on again in Nostr settings.';
+
 /** Where the bookmarks are, for My clips. `may`: there is a switch to name. */
 export function bookmarkPlaceLine(state: BookmarkSyncState, { why, here }: BookmarkSyncStatus, may: boolean): string {
-  if (state === 'stopped') return 'They are on this device. Syncing has stopped, because your signer no longer answers by itself: turn “Sync my bookmarks” on again in Nostr settings.';
-  if (state !== 'on') return `They are on this device only.${may && state === 'off' ? ' To have them on your other devices, turn on “Sync my bookmarks” in Nostr settings.' : ''}`;
-  const on = 'They are on this device, ';
-  if (why === 'start') return `${on}and the app is looking at the list of your other devices.`;
-  if (why === 'offline') return `${on}and they sync when your relays answer.`;
-  if (why === 'signer') return `${on}and they sync when your signer answers.`;
-  if (why === 'limit') return `${on}and they sync later: there were many changes in the last hour.`;
-  if (why === 'too-big') return `${on}but the list is too big to sync. Remove some bookmarks.`;
-  if (why) return `${on}but the list on Nostr cannot be read here, so they do not sync.`;
-  return `They are the same on each device where “Sync my bookmarks” is on.${here ? ` ${here === 1 ? 'One stays' : `${here} stay`} on this device only: Podcast Index does not know the show.` : ''}`;
+  if (state === 'stopped') return `They are on this device. ${STOPPED}`;
+  if (state !== 'on') {
+    if (state === 'off' && why === 'closed') return 'They are on this device only: the list was removed from Nostr on another device.';
+    return `They are on this device only.${may && state === 'off' ? ' To have them on your other devices, turn on “Sync my bookmarks” in Nostr settings.' : ''}`;
+  }
+  if (why) return `They are on this device. ${LATER[why] ?? ''}`;
+  return `They are the same on each device where “Sync my bookmarks” is on.${here ? ` ${here === 1 ? 'One stays on this device only: Podcast Index does not know its show.' : `${here} stay on this device only: Podcast Index does not know their shows.`}` : ''}`;
+}
+
+/** With no bookmark on the screen: why there can be some on another device. Null: there are none. */
+export function bookmarkEmptyLine(state: BookmarkSyncState, { why }: BookmarkSyncStatus): string | null {
+  if (state === 'stopped') return `No bookmarks on this device. ${STOPPED}`;
+  if (state !== 'on') return null;
+  if (why === 'start') return LATER.start!;
+  if (why === 'offline') return 'No bookmarks on this device. Those of your other devices come when your relays answer.';
+  if (why === 'signer') return 'No bookmarks on this device. Those of your other devices come when your signer answers.';
+  return why === 'unread' ? 'No bookmarks on this device, and this version of the app cannot read the list on Nostr. Reload the page to get the newest one.' : null;
 }
 
 let line: Promise<void> = Promise.resolve();
@@ -68,6 +90,8 @@ let tries = 0;
 let failedAt = 0;
 let lookedAt = 0;
 let sent: number[] = [];
+/** A change of the person that is not on its way yet. */
+let waiting = false;
 
 /** A save of the sync itself is no change of the person, so it brings no next look. */
 let own = false;
@@ -83,6 +107,7 @@ function wake(ms: number): void {
 
 function run(): void {
   clearTimeout(timer);
+  waiting = false;
   lookedAt = Date.now();
   line = line.then(async () => {
     const { identity } = useApp.getState();
@@ -144,9 +169,10 @@ async function cycle(identity: NostrIdentity): Promise<boolean> {
         try { text = await openBookmarkList(identity, event); } catch (e) { return failed(npub, e); }
         if (!still()) return false;
       }
+      // Kept also when it cannot be read: a later version of the app can, with no second ask.
+      storage.bookmarkCopy.set(npub, { id: event.id, created_at: event.created_at, text });
       theirs = readBookmarkNote(text);
       if (!theirs) { say({ why: 'unread' }); return false; }
-      storage.bookmarkCopy.set(npub, { id: event.id, created_at: event.created_at, text });
     }
   }
 
@@ -155,6 +181,7 @@ async function cycle(identity: NostrIdentity): Promise<boolean> {
   // A feed that Podcast Index does not know can be a private one, so nothing of it goes out.
   const known = new Map<string, boolean>();
   const feeds = [...new Set(mine.marks.filter((b) => !there.has(b.id)).map((b) => b.feedGuid))];
+  await warmPodcastCache(feeds).catch(() => {});
   await mapLimit(feeds, 4, async (g) => {
     const id = (await resolvePodcastByGuid(g).catch(() => null))?.id ?? 0;
     if (id > 0 || guidAnsweredMissing(g)) known.set(g, id > 0);
@@ -169,7 +196,7 @@ async function cycle(identity: NostrIdentity): Promise<boolean> {
   const text = bookmarkNoteText(mine, goes, now, BRAND.wireName);
   if (text === null) { say({ why: 'too-big' }); return false; }
   // Removals alone are no reason for a first list.
-  const same = theirs ? text === bookmarkNoteText(theirs, () => true, now, BRAND.wireName) : !mine.marks.some(goes);
+  const same = theirs ? sameBookmarks(mine, theirs, goes, now) : !mine.marks.some(goes);
   if (!same) {
     sent = sent.filter((t) => now - t < 3_600_000);
     if (sent.length >= SENDS_AN_HOUR) { say({ why: 'limit' }); wake(600_000); return false; }
@@ -177,14 +204,14 @@ async function cycle(identity: NostrIdentity): Promise<boolean> {
     sent.push(now);
     try {
       const e = await sendBookmarkList(identity, text, look, copy?.created_at ?? 0);
-      storage.bookmarkCopy.set(npub, { id: e.id, created_at: e.created_at, text });
+      if (still()) storage.bookmarkCopy.set(npub, { id: e.id, created_at: e.created_at, text });
     } catch (e) {
       if (e instanceof BookmarksMovedError) return true;
       return failed(npub, e);
     }
     wake(AFTER_SEND_MS);
   } else if (notAsked) wake(60_000);
-  if (still()) say({ why: notAsked ? 'offline' : null });
+  if (still()) say({ why: notAsked ? 'index' : null });
   return false;
 }
 
@@ -196,6 +223,7 @@ export function switchBookmarkSyncOn(npub: string): boolean {
   storage.bookmarkCopy.set(npub, null);
   const merged = mergeBookmarks(storage.clipBookmarks.get(npub), storage.clipBookmarks.get(null));
   if (storage.clipBookmarks.set(merged, npub)) storage.clipBookmarks.set(noBookmarks(), null);
+  rereadClipBookmarks(); // a list that is on the screen now is the other one
   say(START);
   return true;
 }
@@ -207,13 +235,16 @@ export function switchBookmarkSyncOff(npub: string): void {
   if (storage.clipBookmarks.set(merged, null)) storage.clipBookmarks.set(null, npub);
   storage.bookmarkCopy.set(npub, null);
   storage.bookmarkSync.set(npub, null);
+  rereadClipBookmarks();
   say(START);
 }
 
 const isOn = () => { const n = storage.npub.get(); return IS_ALPHA && !!n && bookmarkSyncOn(n); };
 /** The person looks at the list, or comes back to the app: look now, not in ten seconds. */
 export function lookForBookmarks(): void {
-  if (document.visibilityState === 'visible' && Date.now() - lookedAt > 5_000 && isOn()) run();
+  // The app goes to the back: a change goes out now, since the page may not run again.
+  if (document.visibilityState === 'hidden') { if (waiting && isOn()) run(); return; }
+  if (Date.now() - lookedAt > 5_000 && isOn()) run();
 }
 
 /** Mounted once, by `<Player>`. Nothing at all outside alpha. */
@@ -227,7 +258,7 @@ export function startBookmarkSync(): (() => void) | undefined {
       say(START);
       if (s.identity) run();
     }),
-    subscribeClipBookmarks(() => { if (!own && isOn()) wake(QUIET_MS); }),
+    subscribeClipBookmarks(() => { if (!own && isOn()) { waiting = true; say({ why: 'soon' }); wake(QUIET_MS); } }),
   ];
   let on = isOn();
   stops.push(subscribeNostrSettings(() => {

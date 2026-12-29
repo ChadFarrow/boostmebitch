@@ -143,18 +143,23 @@ export const bookmarkMoved = (was: number | undefined, now: number | null): bool
 // changed it at the same time both keep their change. A wrong clock needs no rule: each act gets
 // a time after the one that it undoes (`removeBookmark`, `putBackBookmark`).
 //
-// THE SAME BOOKMARKS MUST GIVE THE SAME TEXT ON EACH DEVICE (`bookmarkNoteText`), or two devices
+// THE SAME BOOKMARKS MUST COMPARE AS THE SAME ON EACH DEVICE (`sameBookmarks`), or two devices
 // send to each other without end.
-/** NIP-44 takes 65,535 bytes. */
-export const SYNC_MAX_BYTES = 60_000;
+/** The most that a remote signer can sign (`PRIVATE_PLAINTEXT_WARN`, lib/nostr/favorites-list.ts
+ *  says why): one byte more, and NIP-44 pads it past what one NIP-46 request holds. Counted as
+ *  `escapeJsonForAmber` sends it. */
+export const SYNC_MAX_BYTES = 40_960;
 /** The most rows that are read from a note: it can be older or odder than this app. */
 export const SYNC_READ_CAP = 400;
 /** A removal is told this long. A device that was away for longer brings the bookmark back. */
 export const SYNC_GONE_MS = 180 * 86_400_000;
-export const SYNC_GONE_CAP = 300;
+export const SYNC_GONE_CAP = 150;
+/** A full list lets the oldest removals go, down to this many. */
+const SYNC_GONE_MIN = 50;
 const TITLE = 120;
 
-const bytes = (s: string) => new TextEncoder().encode(s).length;
+/** A `?` goes out as `\u003f`. */
+const bytes = (s: string) => new TextEncoder().encode(s).length + 5 * (s.split('?').length - 1);
 /** The lengths that a reader takes. One over them does not go out, or it would go out for ever. */
 const MAX = { id: 64, feed: 200, item: 2000 };
 const fits = (b: ClipBookmark) => b.id.length <= MAX.id && b.feedGuid.length <= MAX.feed && b.itemGuid.length <= MAX.item;
@@ -179,27 +184,47 @@ export function mergeBookmarks(mine: BookmarkStore, theirs: BookmarkStore): Book
 }
 const byGone = (a: GoneBookmark, b: GoneBookmark) => b.gone - a.gone || (a.id < b.id ? -1 : 1);
 
+/** The note's parts with no title in them, for the bookmarks that may leave (`goes`). It depends
+ *  on the bookmarks alone, so two devices with the same ones have the same parts. Null: too big. */
+function noteParts(s: BookmarkStore, goes: (b: ClipBookmark) => boolean, now: number) {
+  const rows = s.marks.filter((b) => fits(b) && goes(b)).sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1)).slice(0, SYNC_READ_CAP);
+  const feeds = [...new Set(rows.map((b) => b.feedGuid))];
+  const shows = feeds.map((g) => [g, '']);
+  const marks = rows.map((b) => [
+    b.id, b.at, b.back ?? 0, Math.floor(b.t), feeds.indexOf(b.feedGuid), b.itemGuid, Math.round(b.durationSec ?? 0), b.video?.file ?? '', '',
+  ]);
+  const gone = s.gone.filter((g) => now - g.gone < SYNC_GONE_MS).sort(byGone).slice(0, SYNC_GONE_CAP).map((g) => [g.id, g.gone]);
+  // 200 is room for the frame around them and the name of the app.
+  const size = () => bytes(JSON.stringify([shows, marks, gone])) + 200;
+  while (size() > SYNC_MAX_BYTES && gone.length > SYNC_GONE_MIN) gone.splice(-10);
+  return size() > SYNC_MAX_BYTES ? null : { rows, shows, marks, gone, size: size() };
+}
+
 /**
- * The text of the note. The same list gives the same text, so "nothing new" is one compare.
- * NO ADDRESS IS IN IT, of a file or of a picture: a private feed's address opens the feed. The
- * ids are what every device finds the episode by. `goes`: may this one leave the device?
- * Null: too big, also without titles.
+ * The text of the note. NO ADDRESS IS IN IT, of a file or of a picture: a private feed's address
+ * opens the feed. The ids are what every device finds the episode by. `goes`: may this one leave
+ * the device? Titles go in while there is room, the newest first: another device can ask for the
+ * rest by the ids. Null: too big, also without titles.
  */
 export function bookmarkNoteText(s: BookmarkStore, goes: (b: ClipBookmark) => boolean, now: number, app: string): string | null {
-  const rows = s.marks.filter((b) => fits(b) && goes(b)).sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1)).slice(0, SYNC_READ_CAP).map((b) => ({
-    id: b.id, at: b.at, ...(b.back ? { back: b.back } : {}), t: b.t, feed: b.feedGuid, item: b.itemGuid,
-    ...(b.durationSec && b.durationSec >= 1 ? { d: Math.round(b.durationSec) } : {}), ...(b.video ? { v: b.video.file } : {}),
-    title: b.episodeTitle.slice(0, TITLE), show: b.showTitle.slice(0, TITLE),
-  }));
-  const gone = s.gone.filter((g) => now - g.gone < SYNC_GONE_MS).sort(byGone).slice(0, SYNC_GONE_CAP).map((g) => [g.id, g.gone]);
-  const text = () => JSON.stringify({ v: 1, app, marks: rows, gone });
-  // The oldest rows lose their titles first: another device can ask for those by the ids.
-  let out = text();
-  for (let i = rows.length - 1; i >= 0 && bytes(out) > SYNC_MAX_BYTES; i -= 1) {
-    rows[i].title = ''; rows[i].show = '';
-    if (i % 10 === 0) out = text();
-  }
-  return bytes(out) > SYNC_MAX_BYTES ? null : out;
+  const parts = noteParts(s, goes, now);
+  if (!parts) return null;
+  const { rows, shows, marks, gone } = parts;
+  let { size } = parts;
+  const add = (row: unknown[], at: number, title: string) => {
+    const t = title.slice(0, TITLE);
+    const more = row[at] ? 0 : bytes(JSON.stringify(t));
+    if (more && size + more <= SYNC_MAX_BYTES) { row[at] = t; size += more; }
+  };
+  rows.forEach((b, i) => { add(marks[i], 8, b.episodeTitle); add(shows[marks[i][4] as number], 1, b.showTitle); });
+  return JSON.stringify({ v: 1, app, shows, marks, gone });
+}
+
+/** Do both lists say the same? The titles do not count: how many fit differs between devices, and
+ *  they would send to each other without end. */
+export function sameBookmarks(a: BookmarkStore, b: BookmarkStore, goes: (b: ClipBookmark) => boolean, now: number): boolean {
+  const facts = (s: BookmarkStore, f: typeof goes) => { const p = noteParts(s, f, now); return p && JSON.stringify([p.shows, p.marks, p.gone]); };
+  return facts(a, goes) === facts(b, () => true);
 }
 
 const str = (v: unknown, max: number): string | null => (typeof v === 'string' && v.length > 0 && v.length <= max ? v : null);
@@ -209,17 +234,19 @@ const str = (v: unknown, max: number): string | null => (typeof v === 'string' &
 export function readBookmarkNote(text: string): BookmarkStore | null {
   let v: Record<string, unknown> | null;
   try { v = JSON.parse(text) as Record<string, unknown> | null; } catch { return null; }
-  if (!v || typeof v !== 'object' || v.v !== 1 || !Array.isArray(v.marks) || !Array.isArray(v.gone)) return null;
+  if (!v || typeof v !== 'object' || v.v !== 1 || !Array.isArray(v.shows) || !Array.isArray(v.marks) || !Array.isArray(v.gone)) return null;
   const when = (x: unknown) => (typeof x === 'number' && Number.isSafeInteger(x) && x > 0 ? x : null);
+  const shows = v.shows as unknown[];
   const marks = v.marks.slice(0, SYNC_READ_CAP).flatMap((m: unknown): ClipBookmark[] => {
-    if (!m || typeof m !== 'object') return [];
-    const o = m as Record<string, unknown>;
-    const id = str(o.id, MAX.id), feedGuid = str(o.feed, MAX.feed), itemGuid = str(o.item, MAX.item), at = when(o.at), t = time(o.t) ? o.t : null;
+    if (!Array.isArray(m)) return [];
+    const [id0, at0, back0, t0, show0, item0, d0, file, title] = m as unknown[];
+    const show = typeof show0 === 'number' && Array.isArray(shows[show0]) ? shows[show0] as unknown[] : [];
+    const id = str(id0, MAX.id), feedGuid = str(show[0], MAX.feed), itemGuid = str(item0, MAX.item), at = when(at0), t = time(t0) ? t0 : null;
     if (!id || !feedGuid || !itemGuid || at === null || t === null) return [];
-    const back = when(o.back), d = time(o.d) ? o.d : 0;
+    const back = when(back0), d = time(d0) ? d0 : 0;
     return [{
-      id, at, t: Math.floor(t), feedGuid, itemGuid, episodeTitle: str(o.title, 300) ?? '', showTitle: str(o.show, 300) ?? '',
-      ...(back ? { back } : {}), ...(d ? { durationSec: d } : {}), ...(o.v === 'main' || o.v === 'alternate' ? { video: { file: o.v } } : {}),
+      id, at, t: Math.floor(t), feedGuid, itemGuid, episodeTitle: str(title, 300) ?? '', showTitle: str(show[1], 300) ?? '',
+      ...(back ? { back } : {}), ...(d ? { durationSec: d } : {}), ...(file === 'main' || file === 'alternate' ? { video: { file } } : {}),
     }];
   });
   const gone = v.gone.slice(0, SYNC_READ_CAP * 2).flatMap((g: unknown): GoneBookmark[] => {

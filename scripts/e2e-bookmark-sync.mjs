@@ -25,6 +25,7 @@ const ROWS = [0, 1, 2, 3, 4, 5].map((k) => ({ ...item(SHOW, k), ...(k === 5 ? { 
 const D = 'boostmebitch:bookmarks';
 const isList = (e) => e.kind === 30078 && e.tags.some((x) => x[0] === 'd' && x[1] === D);
 const DAY = 86_400_000;
+const OFF = `document.querySelector('[data-bookmark-sync-off]')`;
 const SWITCH = `document.querySelector('[data-bookmark-sync]')`;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -34,7 +35,7 @@ async function world(section) {
   const lines = [];
   const t = checker((l) => lines.push(l));
   const console = { log: (l) => lines.push(l) };
-  let arrived = []; let reads = 0; let relayDown = false;
+  let arrived = []; let reads = 0; let relayDown = false; let indexDown = false;
   const relay = createRelay({
     port: 0, log: null,
     onEvent: (e) => { if (isList(e)) arrived.push(e); },
@@ -44,7 +45,7 @@ async function world(section) {
   const RELAY = `ws://127.0.0.1:${await relay.ready}`;
   const held = (p) => [...relay.events.values()].find((e) => isList(e) && e.pubkey === p.pk);
   const text = (p) => { const e = held(p); return e?.content ? nip44.v2.decrypt(e.content, own(p)) : null; };
-  const onRelay = (p) => { try { return JSON.parse(text(p)).marks.map((m) => m.id).sort(); } catch { return null; } };
+  const onRelay = (p) => { try { return JSON.parse(text(p)).marks.map((m) => m[0]).sort(); } catch { return null; } };
   /** What another device of `p` sent. */
   const plant = (p, v, at = now()) => {
     const old = held(p); if (old) relay.events.delete(old.id);
@@ -57,6 +58,7 @@ async function world(section) {
   async function device(name, width) {
     const answer = (path, q) => {
       const of = q.some((v) => v.includes(SHOW.podcastGuid) || v === String(SHOW.id));
+      if (indexDown && /by-guid/.test(path)) return 429;
       return {
         '/api/by-guid': of ? { podcast: SHOW } : null, '/api/feed': of ? { podcast: SHOW, episodes: ROWS } : null,
         '/api/episode-by-guid': (() => { const e = of && ROWS.find((r) => q.includes(r.guid)); if (!e) return null; return { episode: { ...e, alternateEnclosures: undefined } }; })(),
@@ -78,6 +80,7 @@ async function world(section) {
       /** The rows on My clips, by id. */
       ids: () => js(`[...document.querySelectorAll('[data-clip-bookmark]')].map((e) => e.getAttribute('data-clip-bookmark')).sort()`),
       where: () => js(`document.querySelector('[data-clip-bookmarks-where]')?.getAttribute('data-clip-bookmarks-where') ?? null`),
+      none: () => js(`document.querySelector('[data-clip-bookmarks-empty]')?.textContent ?? ''`),
       words: () => js(`document.querySelector('[data-clip-bookmarks-where]')?.textContent ?? ''`),
       disk: (npub) => js(`(JSON.parse(localStorage.getItem('bmb:clip_bookmarks${npub ? `:${npub}` : ''}') ?? '{"marks":[]}').marks).map((b) => b.id).sort()`),
       sw: () => js(`localStorage.getItem('bmb:bookmark_sync:${d.p.npub}')`),
@@ -138,8 +141,9 @@ async function world(section) {
       t.equal('the open part names nothing', e.tags, [['d', D]]);
       t.equal('the private part has no address', /https?:/.test(text(me)), false);
       t.equal('the list of the device moved into that of the account', [await phone.disk(), await phone.disk(me.npub)], [[], ['a', 'b']]);
-      await mac.open();
-      t.ok('on the computer too', await mac.turnOn(), await mac.said());
+      await mac.clips();
+      t.ok('on the computer too, from the menu over My clips', await mac.turnOn(), await mac.said());
+      t.ok('...where its own row stays on the screen', (await mac.ids()).includes('c'), await mac.said());
       t.ok('the relay has them all', await holds(me, ['a', 'b', 'c']), await mac.said());
       await mac.clips();
       t.ok('the computer shows them all', await shows(mac, ['a', 'b', 'c']), await mac.said());
@@ -181,6 +185,43 @@ async function world(section) {
       t.ok('My clips says why', /sync when your relays answer/.test(await phone.words()), await phone.words());
       relayDown = false;
       t.ok('it goes out by itself when they answer', await holds(me, ['b'], 90000), await phone.said());
+      relayDown = true; await phone.setup(me, { mine: [] }); await phone.clips();
+      t.ok('a new device never says "No bookmarks yet" before a read has answered', !/No bookmarks yet/.test(await phone.none()), await phone.none());
+      t.ok('...and says why there are none', await till(async () => /Those of your other devices come when your relays answer/.test(await phone.none()), 40000), await phone.none());
+      await phone.shot('clips-none-offline');
+      relayDown = false;
+      t.ok('...until they are there', await shows(phone, ['b'], 90000), await phone.said());
+    },
+    async index() {
+      console.log('\nindex: Podcast Index does not answer');
+      const me = person(); indexDown = true;
+      await phone.setup(me, { mine: [mark('a', 0)] }); await phone.clips();
+      t.ok('My clips names Podcast Index and not the relays', await till(async () => /Podcast Index did not answer/.test(await phone.words()), 40000), await phone.words());
+      t.equal('nothing of it goes out', arrived.length, 0);
+      indexDown = false;
+      t.ok('it goes out when it answers', await holds(me, ['a'], 150000), await phone.said());
+    },
+    async stopped() {
+      console.log('\nstopped: the switch stopped, and the person wants it off');
+      const me = person(); const extra = { [`bmb:bookmark_sync:${me.npub}`]: 'stopped' };
+      await phone.setup(me, { mine: [mark('a', 0)], extra }); await phone.clips();
+      t.ok('My clips says so', /Syncing has stopped/.test(await phone.words()), await phone.words());
+      await phone.settings(); await phone.js(`${SWITCH}.scrollIntoView({ block: 'center' }); 1`); await phone.shot('switch-stopped');
+      await phone.press(OFF);
+      t.ok('TURN SYNC OFF gives the bookmarks back to the device', await till(async () => (await phone.sw()) === null) && same(await phone.disk(), ['a']) && same(await phone.ids(), ['a']), await phone.said());
+      await mac.setup(me, { mine: [mark('a', 0)], kind: 'amber', extra: { [`bmb:bookmark_sync:${me.npub}`]: 'bunker' } });
+      await mac.clips(); await mac.settings(); await mac.press(OFF);
+      t.ok('...also with Amber, after another signer', await till(async () => (await mac.sw()) === null) && same(await mac.disk(), ['a']), await mac.said());
+      t.ok('...and the button goes', await till(async () => !(await mac.js(`!!${OFF}`))));
+      t.equal('nothing was sent and nobody was asked', [arrived.length, phone.s.calls.length], [0, 0]);
+    },
+    async leave() {
+      console.log('\nleave: the app goes to the back right after a change');
+      const me = await pair([mark('a', 0), mark('b', 1)]);
+      await phone.remove('a');
+      t.ok('My clips does not say "the same" yet', /goes to your other devices in a moment/.test(await phone.words()), await phone.words());
+      await phone.hide(true);
+      t.ok('the change goes out at once', await holds(me, ['b'], 5000), await phone.said());
     },
     async off() {
       console.log('\noff: the switch goes off, and the list is removed from Nostr');
@@ -227,7 +268,7 @@ async function world(section) {
       t.equal('nothing of it is in the note', /secret|private|0003/i.test(text(me)), false);
       await phone.clips();
       t.ok('it stays on the device', await shows(phone, ['a', 'p']), await phone.said());
-      t.ok('...and My clips says so', await till(async () => /One stays on this device only: Podcast Index does not know the show/.test(await phone.words()), 20000), await phone.words());
+      t.ok('...and My clips says so', await till(async () => /One stays on this device only: Podcast Index does not know its show/.test(await phone.words()), 20000), await phone.words());
       await phone.shot('clips-one-stays');
       await wait(20000); t.equal('...and nothing is sent again', arrived.length, 1);
     },
@@ -237,7 +278,7 @@ async function world(section) {
       await phone.setup(me, { mine: [mark('a', 0)] }); await phone.clips(); await wait(20000);
       await phone.remove('a'); await phone.undo('a'); await wait(20000);
       t.equal('nothing goes over it', [held(me).id, arrived.length], [was, 0]);
-      t.ok('My clips says that they do not sync', /cannot be read here, so they do not sync/.test(await phone.words()), await phone.words());
+      t.ok('My clips says that they do not sync', /They do not sync: this version of the app cannot read the list on Nostr/.test(await phone.words()), await phone.words());
     },
     async signer() {
       console.log('\nsigner: one that says no, and one that is silent');
@@ -297,7 +338,7 @@ async function world(section) {
   return t.fails;
 }
 
-const ALL = ['join', 'both', 'down', 'off', 'accounts', 'unknown', 'later', 'signer', 'amber', 'clocks', 'maker'];
+const ALL = ['join', 'both', 'down', 'index', 'stopped', 'leave', 'off', 'accounts', 'unknown', 'later', 'signer', 'amber', 'clocks', 'maker'];
 const fails = await runWorlds(ALL, world);
 print(fails ? `\n${fails} bookmark-sync check(s) FAILED.` : '\nAll bookmark-sync checks passed.');
 closeHost();

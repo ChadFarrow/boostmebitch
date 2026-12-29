@@ -5,14 +5,14 @@ import { BookmarkIcon } from '@/components/icons';
 import { useApp } from '@/lib/store';
 import { putBackClipBookmark, removeClipBookmark, rereadClipBookmarks, useClipBookmarks } from '@/lib/clip-bookmarks';
 import type { ClipBookmark } from '@/lib/community/bookmark-rules';
-import { bookmarkPlaceLine, lookForBookmarks, useBookmarkSyncStatus } from '@/lib/bookmark-sync-run';
+import { bookmarkEmptyLine, bookmarkPlaceLine, lookForBookmarks, useBookmarkSyncStatus } from '@/lib/bookmark-sync-run';
 import { bookmarkSyncState } from '@/lib/nostr';
 import { subscribeNostrSettings } from '@/lib/storage';
 import { IS_ALPHA } from '@/lib/beta';
-import { clipVideoFile } from '@/lib/util';
+import { clipVideoFile, mapLimit } from '@/lib/util';
 import type { Podcast } from '@/lib/types';
 import { clipTimeLabel } from '@/lib/community/clip-rules';
-import { episodeAnsweredMissing, guidAnsweredMissing, loadEpisodeFromFeed, resolvePodcastByGuid } from '@/lib/podcast-meta';
+import { episodeAnsweredMissing, guidAnsweredMissing, loadEpisodeFromFeed, resolvePodcastByGuid, warmPodcastCache } from '@/lib/podcast-meta';
 import { resolveClipEpisode } from './use-clip-play';
 
 /** `CLIP_BOOKMARKS_ID` is where the player's LIST lands (`landOnBookmarks`, ./bookmark-tap). */
@@ -30,28 +30,43 @@ export function ClipBookmarks() {
   return <Bookmarks key={npub ?? ''} npub={npub} />;
 }
 
+const useSyncState = (npub: string | undefined) => useSyncExternalStore(subscribeNostrSettings, () => (npub ? bookmarkSyncState(npub) : 'off'), () => 'off' as const);
+
 /** Where they are, in words that are true in each state of "Sync my bookmarks". */
 function WhereLine({ npub }: { npub: string | undefined }) {
-  const state = useSyncExternalStore(subscribeNostrSettings, () => (npub ? bookmarkSyncState(npub) : 'off'), () => 'off' as const);
+  const state = useSyncState(npub);
   const status = useBookmarkSyncStatus();
   return <p className="text-sm text-muted" data-clip-bookmarks-where={state === 'on' ? status.why ?? 'same' : state}>Places to clip later. {bookmarkPlaceLine(state, status, !!npub && IS_ALPHA)}</p>;
 }
 
-/** The cover of one that came from another device: that of its show, by its guid. */
-function BookmarkCover({ b }: { b: ClipBookmark }) {
-  const none = !b.image && !b.showImage;
-  const [show, setShow] = useState<Podcast | null>(null);
+/** Nothing on the screen: what is known of the list of the other devices. */
+function NoneLine({ npub }: { npub: string | undefined }) {
+  const state = useSyncState(npub);
+  const status = useBookmarkSyncStatus();
+  return bookmarkEmptyLine(state, status) ?? 'No bookmarks yet.';
+}
+
+/** The shows of those that came from another device and have no cover: one request for all. */
+function useShowsOf(marks: ClipBookmark[]): Map<string, Podcast> {
+  const [shows, setShows] = useState(() => new Map<string, Podcast>());
+  const wanted = [...new Set(marks.filter((b) => !b.image && !b.showImage).map((b) => b.feedGuid))].join('\n');
   useEffect(() => {
-    if (!none) return;
+    if (!wanted) return;
     let left = false;
-    void resolvePodcastByGuid(b.feedGuid).catch(() => null).then((p) => { if (!left) setShow(p); });
+    void (async () => {
+      const guids = wanted.split('\n');
+      await warmPodcastCache(guids).catch(() => {});
+      const found = await mapLimit(guids, 4, (g) => resolvePodcastByGuid(g).catch(() => null));
+      if (!left) setShows(new Map(guids.flatMap((g, i) => (found[i] ? [[g, found[i]] as const] : []))));
+    })();
     return () => { left = true; };
-  }, [none, b.feedGuid]);
-  return <PodcastCover image={b.image} artwork={b.showImage ?? show?.artwork ?? show?.image} title={b.showTitle || b.episodeTitle} seed={b.feedGuid} lowPriority className="w-12 h-12 shrink-0 rounded" />;
+  }, [wanted]);
+  return shows;
 }
 
 function Bookmarks({ npub }: { npub: string | undefined }) {
   const marks = useClipBookmarks();
+  const shows = useShowsOf(marks);
   const [removed, setRemoved] = useState<ClipBookmark[]>([]);
   const [state, setState] = useState<{ id: string; what: 'busy' | 'gone' | 'unread' } | null>(null);
   const [said, setSaid] = useState('');
@@ -83,6 +98,7 @@ function Bookmarks({ npub }: { npub: string | undefined }) {
       const { file } = b.video;
       const more = clipVideoFile(found.episode, file) ? null : await loadEpisodeFromFeed(found.episode.feedId || found.podcast.id, b.itemGuid);
       if (mine !== press.current) return;
+      if (!more && !clipVideoFile(found.episode, file)) { setState({ id: b.id, what: 'unread' }); return; }
       const video = clipVideoFile(more?.episode ?? found.episode, file);
       if (video) mark = { ...b, video: { file, url: video.source, ...(video.type ? { type: video.type } : {}) } };
     }
@@ -113,7 +129,7 @@ function Bookmarks({ npub }: { npub: string | undefined }) {
       <p role="status" className="sr-only">{said}</p>
       {rows.length === 0 ? (
         <p className="text-sm text-muted" data-clip-bookmarks-empty>
-          No bookmarks yet. While an episode plays, press <BookmarkIcon className="inline w-4 h-4 align-text-bottom text-bone" /><span className="sr-only">the bookmark button</span> at the top of the full player, and make the clip later.
+          <NoneLine npub={npub} /> While an episode plays, press <BookmarkIcon className="inline w-4 h-4 align-text-bottom text-bone" /><span className="sr-only">the bookmark button</span> at the top of the full player, and make the clip later.
         </p>
       ) : (
         <>
@@ -141,10 +157,10 @@ function Bookmarks({ npub }: { npub: string | undefined }) {
             ) : (
               <li key={b.id} className="py-3" data-clip-bookmark={b.id}>
                 <div className="flex items-start gap-3">
-                  <BookmarkCover b={b} />
+                  <PodcastCover image={b.image} artwork={b.showImage ?? shows.get(b.feedGuid)?.artwork ?? shows.get(b.feedGuid)?.image} title={b.showTitle || b.episodeTitle} seed={b.feedGuid} lowPriority className="w-12 h-12 shrink-0 rounded" />
                   <div className="min-w-0 flex-1">
                     <p className="text-sm text-bone break-words">{b.episodeTitle || 'An episode'}</p>
-                    {b.showTitle && <p className="text-xs text-muted break-words">{b.showTitle}</p>}
+                    {(b.showTitle || shows.get(b.feedGuid)?.title) && <p className="text-xs text-muted break-words">{b.showTitle || shows.get(b.feedGuid)?.title}</p>}
                     <p className="text-xs text-muted"><span className="font-mono text-bone" data-clip-bookmark-time>{clipTimeLabel(b.t)}</span> · {day(b.at)}</p>
                   </div>
                 </div>

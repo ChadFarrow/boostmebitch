@@ -9,7 +9,7 @@ import { NOSTR_SEND_TYPES, maySendToNostr, type NostrSendType, type NostrSendTyp
 import { useNostrSend } from '@/lib/use-nostr-send';
 import { stopBookmarkSyncTest, stopNowSyncTest, stopQueueSyncTest, useBookmarkSync, useListUnlock, useNostrSync, useNowSync, useQueueSync } from '@/lib/use-nostr-sync';
 import { removeQueueFromNostr, switchQueueSyncOff } from '@/lib/queue-sync-run';
-import { switchBookmarkSyncOff } from '@/lib/bookmark-sync-run';
+import { bookmarkSyncTrouble, switchBookmarkSyncOff } from '@/lib/bookmark-sync-run';
 import { QueueSyncButton, queueSyncLine } from '../lists/queue-sync-bar';
 import { IS_ALPHA, SETTINGS_SITE } from '@/lib/beta';
 import { placeChosen, siteSigner, siteSwitched } from '@/lib/nostr/site-settings-run';
@@ -57,7 +57,7 @@ export function nostrSettingsSummary(identity: NostrIdentity): string {
     ...NOSTR_SEND_TYPES.filter((x) => x.offered).map((x) => onOff(x.label.toLowerCase(), maySendToNostr(x.id, npub))),
     onOff('mutes', storage.nostrSync.on('mutes', npub)),
     onOff('settings', storage.nostrSync.on('settings', npub)),
-    ...(IS_ALPHA ? [onOff('my place', nowSyncState(npub) === 'on'), onOff('queue', ['on', 'press'].includes(queueSyncState(npub))), onOff('bookmarks', bookmarkSyncState(npub) === 'on')] : []),
+    ...(IS_ALPHA ? [onOff('my place', nowSyncState(npub) === 'on'), onOff('queue', ['on', 'press'].includes(queueSyncState(npub))), ...(CLIPS_ON ? [onOff('bookmarks', bookmarkSyncState(npub) === 'on')] : [])] : []),
     ...(sparkAvailable() ? [onOff('wallet backup', storage.nostrSync.on('spark', npub))] : []),
   ].join(' · ');
 }
@@ -331,19 +331,32 @@ function QueueSyncRow({ identity }: { identity: NostrIdentity }) {
 function BookmarkSyncRow({ identity }: { identity: NostrIdentity }) {
   const { state, status, said, press } = useBookmarkSync(identity);
   const label = 'Sync my bookmarks';
+  const kept = useSyncExternalStore(subscribeNostrSettings, () => storage.bookmarkSync.get(identity.npub) !== null, () => false);
+  // One that no press can turn on still has a way off: the account's list goes back to the device.
+  const wayOff = (
+    <div className="pl-7 py-2 border-b border-bone/15">
+      <button type="button" onClick={() => switchBookmarkSyncOff(identity.npub)} data-bookmark-sync-off aria-label="Turn sync off: my bookmarks" className="btn-ghost text-[11px] py-1 px-2 min-h-6">TURN SYNC OFF</button>
+      <p className="text-[11px] text-muted mt-1">The bookmarks stay on this device, for everybody who uses it.</p>
+    </div>
+  );
   if (state === 'cannot') {
-    return <MenuRowFrame id="sync-bookmarks" data={{ 'data-bookmark-sync': 'cannot' }} glyph="⚑" label={label} value="Not with Amber: it would open again and again." note="Default: off" />;
+    return (
+      <>
+        <MenuRowFrame id="sync-bookmarks" data={{ 'data-bookmark-sync': 'cannot' }} glyph="⚑" label={label} value="Not with Amber: it would open again and again." note="Default: off" />
+        {kept && wayOff}
+      </>
+    );
   }
   const on = state === 'on';
-  const what = 'the places you marked for a clip are one private list, the same on each device where this switch is on. Only you can read it, but others can see that you saved something, and when.';
+  const what = 'one private list of the places you marked for a clip, the same on each device where this is on. Only you can read it, but others can see that you saved something, and when.';
   const text = said === 'testing' ? 'Testing your signer. If it asks, approve it, and choose “always” if you can.'
     : said === 'asks' ? 'Still off: your signer asks you each time. This works only with a signer that answers by itself.'
       : said === 'no' ? 'Still off: your signer said no, did not answer, or cannot encrypt.'
         : said === 'full' ? 'Still off: the storage of this device is full or blocked.'
           : state === 'stopped' ? 'Stopped: your signer no longer answers by itself. Turn this on to test it again.'
-            : on ? `On: ${what}`
+            : on ? `On: ${what} ${bookmarkSyncTrouble(status) ?? 'Off again, they stay on this device for everybody who uses it.'}`
               : status.why === 'closed' ? 'Off: the list was removed from Nostr on another device. The bookmarks on this device stay.'
-                : `Off. When it is on, ${what} The bookmarks on this device join it.`;
+                : `Off. On, it is ${what} The bookmarks on this device join it, and show only while you are signed in.`;
   return (
     <>
       <SwitchRow
@@ -358,7 +371,8 @@ function BookmarkSyncRow({ identity }: { identity: NostrIdentity }) {
         dflt="off"
         here="switch"
       />
-      {!on && said !== 'testing' && (
+      {state === 'stopped' && said !== 'testing' && wayOff}
+      {state === 'off' && said !== 'testing' && (
         <RemoveCopy id="bookmarks" remove={() => removeBookmarkList(identity)} before="Empties the list on Nostr. Your other devices stop syncing, and each keeps its bookmarks." after="Your other devices stop syncing, and each keeps its bookmarks. Turning this on again sends a new list." />
       )}
     </>

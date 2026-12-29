@@ -13,9 +13,9 @@ import type { Episode, Podcast } from './types';
 
 /**
  * WHOSE LIST. `null` = the list of this device, which everybody who uses it sees, signed in or
- * out. While an account has "Sync my bookmarks" on, it has a list of its own here, so another
- * account and a signed-out person never see what came from its other devices. A switch that
- * stopped by itself keeps that list.
+ * out. WHILE an account has "Sync my bookmarks" on, it has a list of its own here, so another
+ * account and a signed-out person do not see it. A switch that stopped by itself keeps that list.
+ * Turned off, the list becomes the device's: then everybody who uses this browser sees it.
  */
 function owner(): string | null {
   const npub = IS_ALPHA ? storage.npub.get() : null;
@@ -24,8 +24,9 @@ function owner(): string | null {
 
 let cache: { of: string | null; store: BookmarkStore } | null = null;
 const changes = createObservable();
+const acts = createObservable();
 /** Told after each change of a bookmark on this device, by a person or by the sync. */
-export const subscribeClipBookmarks = changes.subscribe;
+export const subscribeClipBookmarks = acts.subscribe;
 const NONE = noBookmarks();
 const now = (): BookmarkStore => {
   const of = owner();
@@ -42,6 +43,7 @@ function change(next: (s: BookmarkStore) => BookmarkStore): boolean {
   const kept = store === was || storage.clipBookmarks.set(store, of);
   cache = { of, store };
   changes.notify();
+  acts.notify();
   return kept;
 }
 
@@ -78,7 +80,8 @@ export function bookmarkNow(episode: Episode, podcast: Podcast, at: { t: number;
   const kept = change((s) => {
     out = addBookmark(s, {
       ...target,
-      id: randomId(), at: Date.now(), t: Math.max(0, Math.floor(at.t)),
+      // 60 random bits: enough for one list, and half the place in the note of the sync.
+      id: randomId().slice(0, 18), at: Date.now(), t: Math.max(0, Math.floor(at.t)),
       episodeTitle: episode.title, showTitle: podcast.title ?? '',
       // A stream's length is not that of the sound file, which is what this bookmark is of.
       ...(at.duration > 0 && Number.isFinite(at.duration) && !(at.picture && !video) ? { durationSec: at.duration } : {}),

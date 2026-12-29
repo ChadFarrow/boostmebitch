@@ -8,7 +8,7 @@
 //     the reason `SETTINGS_D_TAG` gives.
 //   - content: NIP-44 to the person's own key, the text of `bookmarkNoteText`
 //     (lib/community/bookmark-rules.ts). '' = removed from Nostr.
-//   - the person's own relays (`resolvePublishRelays`) and no other.
+//   - `resolvePublishRelays`: the person's write relays and the app's default ones, no other.
 //
 // The signer is asked with nobody at the screen, by the rules of quiet-signer.ts, which the
 // playback note shares: only one that `testBookmarkSigner` saw answer by itself.
