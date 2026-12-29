@@ -9,9 +9,13 @@ import { clipErrorLine, deleteOwnClip, fetchMyClips, markClipsChanged, setClipNa
 import { clipDisplayTitle, clipTimeLabel, type StoredClip } from '@/lib/community/clip-rules';
 import type { SignOptions } from '@/lib/community/client';
 import { CLIP_EVENTS_ON } from '@/lib/clips-flag';
+import { MAKE_MAX_SEC, clipFileMb } from '@/lib/clip-video/looks';
 import { announceClipsChanged } from './episode-clips';
 import { ClipNostrLine, ClipNostrResultLines } from './clip-nostr-line';
-import { useClipNostr } from './use-clip-nostr';
+import { useClipNostr, type ClipStanding } from './use-clip-nostr';
+
+/** A clip that is deleted here: what is out is out, so the row offers its removal only. */
+const LEFT: ClipStanding = { clip: 'saved', note: 'there' };
 
 /**
  * "My clips". Signed in, the account's clips; signed out, the clips of this browser's
@@ -61,8 +65,8 @@ export function MyClipsPage() {
   const remove = async (c: StoredClip) => {
     if (!(await confirm({
       title: 'Delete this clip?',
-      body: nostr.read?.own.get(c.id)?.event && onNostr
-        ? 'Its link stops working for everyone, and it is removed from Nostr. Copies that others made there can stay. This cannot be undone.'
+      body: nostr.isOut(c.id) && onNostr
+        ? `Its link stops working for everyone, and it is removed from Nostr${nostr.read?.notes.get(c.id)?.length ? ', with its post under the episode' : ''}. Copies, and a video on an upload server, can stay. This cannot be undone.`
         : 'Its link stops working for everyone. This cannot be undone.',
       confirmLabel: 'Delete clip',
       danger: true,
@@ -114,9 +118,9 @@ export function MyClipsPage() {
       </p>
       {onNostr && clips && clips.length > 0 && (
         <p className="text-xs text-muted -mt-2 mb-4" data-clip-nostr-note>
-          SEND TO NOSTR puts a clip on your relays with your Nostr name. You can remove it later, but copies that others made can stay.
+          SEND TO NOSTR posts the clip with your Nostr name. It is public, and your followers see it. Your device makes a video of the clip and uploads it to a public server: up to {clipFileMb(MAKE_MAX_SEC, true)} MB for {MAKE_MAX_SEC / 60} minutes. A longer clip, or one whose video cannot be made or is refused, is a link with no video. Remove, “Hide name” and DELETE take the post off again, but the video and copies that others made can stay.
           {nostr.read && !nostr.read.complete && !nostr.checking && (
-            <> Not every relay answered. <button type="button" className="btn-inline" onClick={() => void check()} data-clip-nostr-check>Check again</button></>
+            <> Not every relay answered. <button type="button" className="btn-inline" onClick={nostr.checkAgain} data-clip-nostr-check>Check again</button></>
           )}
         </p>
       )}
@@ -164,7 +168,7 @@ export function MyClipsPage() {
               )}
               <button
                 type="button"
-                className="btn-ghost min-h-11 shrink-0"
+                className="btn-ghost min-h-11 shrink-0 disabled:opacity-40"
                 disabled={busy === c.id || nostr.busy?.id === c.id}
                 aria-label={`Delete ${clipDisplayTitle(c)}`}
                 onClick={() => void remove(c)}
@@ -173,7 +177,7 @@ export function MyClipsPage() {
                 {busy === c.id ? '…' : 'DELETE'}
               </button>
               {onNostr && (
-                <ClipNostrLine id={c.id} title={clipDisplayTitle(c)} state={nostr.stateOf(c)} hidden={!!c.hideName} nostr={nostr} disabled={busy === c.id} />
+                <ClipNostrLine id={c.id} title={clipDisplayTitle(c)} clip={c} state={nostr.stateOf(c)} hidden={!!c.hideName} nostr={nostr} disabled={busy === c.id} />
               )}
             </li>
           ))}
@@ -186,7 +190,7 @@ export function MyClipsPage() {
             {left.map((x) => (
               <li key={x.id} className="py-2" data-clip-nostr-left-id={x.id}>
                 <p className="text-sm text-bone break-words">{x.title}</p>
-                <ClipNostrLine id={x.id} title={x.title} state="saved" hidden nostr={nostr} />
+                <ClipNostrLine id={x.id} title={x.title} state={LEFT} hidden nostr={nostr} />
               </li>
             ))}
           </ul>

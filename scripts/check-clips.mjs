@@ -2,14 +2,17 @@
 // (lib/clips-flag.ts): validateClipDraft and validateClipPatch with the REAL secret-key test,
 // the time rules, the labels and the id maker. Imports the real modules.
 import {
-  validateClipDraft, validateClipPatch, publicClip, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
+  validateClipDraft, validateClipPatch, publicClip, clipTimeProblems, clipTimeLabel, parseClipTime, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
-  cuesOfRange, cueEnd, makerCredit, clipZapShown, clipAudioUrl, clipFeedEntry,
+  cuesOfRange, clipSpoken, cueEnd, makerCredit, clipZapShown, clipAudioUrl, clipFeedEntry,
 } from '../lib/community/clip-rules.ts';
 import { buildClipsFeedXml, CLIPS_FEED_MAX_BYTES } from '../lib/community/feed-doc.ts';
 import { decodeXmlText, findBlocks, readAttr } from '../lib/feed-xml.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
+import { clipVideoFile, clipVideoOf, episodeVideo, withClipVideo } from '../lib/util.ts';
+import { LOOKS, drawLook, videoDataUse } from '../lib/clip-video/looks.ts';
+import { PLAIN, contrast, insideEdges, paletteOf } from '../lib/clip-video/colors.ts';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -19,7 +22,7 @@ const fail = (m) => { console.error('  ✗ ' + m); failed++; };
 const ok = (m) => console.log('  ok   ' + m);
 const check = (name, cond) => (cond ? ok(name) : fail(name));
 
-for (const f of ['lib/community/clip-rules.ts', 'lib/clips-flag.ts']) {
+for (const f of ['lib/community/clip-rules.ts', 'lib/clips-flag.ts', 'lib/clip-video/looks.ts', 'lib/clip-video/colors.ts']) {
   const p = importFreeProblems(f);
   if (p.length) { explainImportFree(f, p); failed++; } else ok(f + ' import-free');
 }
@@ -127,6 +130,17 @@ check('label 0:54', clipTimeLabel(54) === '0:54');
 check('label 12:04', clipTimeLabel(724) === '12:04');
 check('label 1:02:03', clipTimeLabel(3723) === '1:02:03');
 check('label floors and clamps', clipTimeLabel(59.9) === '0:59' && clipTimeLabel(-5) === '0:00');
+// A typed time. The app's own label must read back as the same second.
+for (const [typed, sec] of [['5:45', 345], ['1:02:03', 3723], ['0:05', 5], ['5:5', 305], ['75:30', 4530], ['0', 0], ['0:00:59', 59],
+  ['', null], ['abc', null], ['5:75', null], ['1:75:00', null], [':45', null], ['5:', null], ['-5', null], ['5.45', null], ['1:2:3:4', null], ['5:045', null], ['1e3', null], ['99999999', null], ['9999:59:59', null]]) {
+  check(`typed "${typed}" is ${sec}`, parseClipTime(typed) === sec);
+}
+// Digits alone, as on a microwave: the last two are the seconds.
+for (const [typed, same] of [['200', '2:00'], ['545', '5:45'], ['1234', '12:34'], ['14512', '1:45:12'], ['123456', '12:34:56'], ['7530', '75:30'], ['0545', '5:45'], ['005', '0:05'],
+  ['5', '0:05'], ['45', '0:45'], ['90', '1:30'], ['99', '1:39'], ['275', null], ['1260', null], ['17512', null], ['14575', null]]) {
+  check(`typed "${typed}" is ${same}`, parseClipTime(typed) === (same && parseClipTime(same)) && (!same || parseClipTime(same) !== null));
+}
+check('every label reads back', [0, 59, 60, 3599, 3600, 35999, 86400].every((x) => parseClipTime(clipTimeLabel(x)) === x));
 check('display title', clipDisplayTitle({ title: 'T', snapshot: { episodeTitle: 'E' } }) === 'T'
   && clipDisplayTitle({ title: '', snapshot: { episodeTitle: 'E' } }) === '(Clip) E'
   // A row saved before titles were required keeps its title; a zero-width one shows the fallback.
@@ -156,6 +170,119 @@ check('no cues gives none', cuesOfRange(null, 0, 10).length === 0 && cuesOfRange
 check('the cue objects come back as they are (speaker, times)', cuesOfRange([{ startTime: 0, endTime: 9, text: 'a', speaker: 'S' }], 0, 5)[0].speaker === 'S');
 // Never capped, never cut mid-word (a 186 s clip ran past 2,000 characters and ended "as it t").
 check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange([{ startTime: 0, endTime: 9, text: 'x'.repeat(5000) }], 0, 5)).length === 5000);
+
+// clipSpoken: the same lines for a video, one at a time, in seconds of the clip.
+{
+  const said = (...a) => JSON.stringify(clipSpoken(...a).map((l) => [l.from, l.said, l.to, l.text.trim()]));
+  check('spoken: a short pause keeps the line, a long one does not', said(cues, 2, 30) === '[[-2,2,2,"one"],[2,7,7,"two  words"],[7,10,10,"three"],[18,23,23,"four"]]');
+  check('...and a pause under 3 s stays on the line before', said([{ startTime: 0, endTime: 2, text: 'a' }, { startTime: 4, endTime: 5, text: 'b' }], 0, 6) === '[[0,2,4,"a"],[4,5,6,"b"]]');
+  check('...two that overlap come one after the other', said([{ startTime: 3, endTime: 6, text: 'b' }, { startTime: 0, endTime: 5, text: 'a' }], 0, 6) === '[[0,3,3,"a"],[3,6,6,"b"]]');
+  check('...a file with no times gives none', clipSpoken([{ startTime: 0, text: 'the whole talk' }], 0, 60).length === 0 && clipSpoken(null, 0, 60).length === 0);
+  const many = Array.from({ length: 200_000 }, (_, i) => ({ startTime: 10, endTime: 20, text: 'x'.repeat(i ? 1 : 5000) }));
+  const at = Date.now();
+  const capped = clipSpoken(many, 0, 60);
+  check('...a hostile one is cut, and quickly', capped.length === 1000 && capped[0].text.length === 2000 && Date.now() - at < 500);
+}
+
+// The colours of the bands (lib/clip-video/colors.ts): whatever is in the picture, all words are readable.
+{
+  const px = (...blocks) => blocks.flatMap(([n, r, g, b]) => Array.from({ length: n }, () => [r, g, b, 255]).flat());
+  const low = (p) => Math.min(...['title', 'text', 'words', 'soon'].map((k) => contrast(p[k], p.band)));
+  let seed = 7;
+  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  let worst = 99, line = 99;
+  for (let i = 0; i < 4000; i += 1) {
+    const some = () => px(...Array.from({ length: 1 + rnd(5) }, () => [1 + rnd(60), rnd(256), rnd(256), rnd(256)]));
+    const p = paletteOf(rnd(9) ? some() : [], rnd(4) ? some() : []);
+    worst = Math.min(worst, low(p));
+    line = Math.min(line, contrast(p.title, p.rest));
+  }
+  check(`4,000 pictures: every word has 4.5 to 1 or more (${worst.toFixed(2)})`, worst >= 4.5);
+  check(`...and the played part of the line stands out (${line.toFixed(2)})`, line >= 1.8);
+  const grey = px([90, 40, 40, 40], [10, 200, 200, 200]);
+  check('nothing useful in the clip or the cover: nearly black and yellow', paletteOf(grey, grey) === PLAIN && paletteOf([], []) === PLAIN && low(PLAIN) >= 4.5);
+  const dark = paletteOf(px([80, 14, 10, 40], [12, 120, 20, 200], [8, 132, 230, 60]), []);
+  check('a dark clip: a dark band, and its bright green is the accent', contrast(dark.band, [0, 0, 0]) < 1.3 && dark.title[1] > dark.title[0] && dark.title[1] > dark.title[2]);
+  const room = paletteOf(px([80, 240, 228, 208], [15, 60, 110, 165], [5, 90, 60, 40]), []);
+  check('a bright clip: a calm light band, not near white, with dark words', contrast(room.band, [0, 0, 0]) > 8 && Math.max(...room.band) < 235 && contrast(room.words, [255, 255, 255]) > 12);
+  const cover = px([10, 220, 30, 30]);
+  const p = paletteOf(px([90, 210, 210, 210], [10, 90, 90, 90]), cover);
+  check('a grey clip: a grey band, and the accent is the cover\'s', new Set(p.band).size === 1 && p.title[0] > p.title[1] * 2);
+  const box = Array.from({ length: 8 * 8 }, (_, i) => (i < 16 || i >= 48 || i % 8 === 0 ? [3, 3, 3, 255] : [200, 180, 160, 255])).flat();
+  check('black edges do not count', insideEdges(box, 8, 8).length === 7 * 4 * 4 && insideEdges(Array(256).fill(0), 8, 8).length === 0);
+}
+
+// What stands where on a frame (lib/clip-video/looks.ts), with a canvas that writes down each call.
+{
+  const canvas = () => {
+    const calls = [];
+    const size = () => Number(/(\d+)px/.exec(ctx.font)[1]);
+    const ctx = {
+      font: '10px x', textAlign: 'left', fillStyle: '',
+      measureText: (s) => ({ width: [...s].length * size() * 0.55 }),
+      fillText: (s, x, y) => { const w = [...s].length * size() * 0.55; calls.push({ do: 'text', s, x: ctx.textAlign === 'center' ? x - w / 2 : x, y, w, h: size(), color: ctx.fillStyle }); },
+      drawImage: (image, sx, sy, sw, sh, x, y, w, h) => calls.push({ do: 'image', image, x, y, w, h }),
+      fillRect: (x, y, w, h) => calls.push({ do: 'rect', x, y, w, h, color: ctx.fillStyle }),
+      roundRect: (x, y, w, h) => calls.push({ do: 'round', x, y, w, h }),
+      createLinearGradient: (x0, y0, x1, y1) => { const stops = []; calls.push({ do: 'fade', y0, y1, stops }); return { addColorStop: (at, c) => stops.push([at, Number(/([\d.]+)\)$/.exec(c)[1])]) }; },
+      save() {}, restore() {}, beginPath() {}, clip() {}, fill() {}, getContext: () => ctx,
+    };
+    return { ctx, calls };
+  };
+  const long = 'The one where the guests talk about feeds, wallets and value for value until the host falls asleep on'.slice(0, 100);
+  const titles = ['Hi', 'Let’s go bowling', long, 'W'.repeat(100), `${long} ${long}`];
+  const spoken = [{ from: 0, said: 8, to: 9, text: `${long}, and so on. ${long}, and so on.` }];
+  const peaks = Array.from({ length: 120 }, (_, i) => (i % 7) / 6);
+  const draw = (id, title, w, h, t, more = {}) => {
+    const { ctx, calls } = canvas();
+    drawLook(ctx, { getContext: () => ctx }, LOOKS.find((l) => l.id === id), { picture: { image: 'picture', w, h }, words: { title, show: `Bowl After Bowl · ${title}`, site: 'boostmebuddy.com', displayFont: 'x' }, t, length: 10, peaks, colors: PLAIN, ...more });
+    return calls;
+  };
+  const over = (a, b) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5;
+  const LAST = { square: 1080, sound: 1080, vertical: 1520, 'sound-tall': 1520 };
+  const bad = [];
+  for (const id of ['square', 'vertical']) for (const [w, h] of [[1920, 1080], [960, 720], [720, 720], [608, 1080], [1920, 816]]) for (const title of titles) for (const cover of [null, { image: 'cover', w: 640, h: 640 }]) for (const t of [0, 3, 7, 9.5]) {
+    const calls = draw(id, title, w, h, t, { cover, spoken });
+    const picture = calls.find((c) => c.image === 'picture');
+    const art = calls.find((c) => c.image === 'cover');
+    const texts = calls.filter((c) => c.do === 'text' && c.color !== PLAIN.words);
+    const where = `${id} ${w}x${h} "${title.slice(0, 9)}" t${t}`;
+    if (Math.abs(picture.w / picture.h - w / h) > 0.01) bad.push(`${where}: the picture is cut`);
+    for (const c of calls.slice(calls.indexOf(picture) + 1)) if (['text', 'round', 'rect', 'image'].includes(c.do) && c.w > 0 && over(c, picture)) bad.push(`${where}: ${c.do} ${c.s ?? ''} on the picture`);
+    for (const c of calls) if (c.do === 'text' && (c.x < 0 || c.x + c.w > 1081 || c.y + c.h > LAST[id] || c.y < (id === 'vertical' ? 200 : 0))) bad.push(`${where}: "${c.s}" is out at ${c.x},${c.y}`);
+    if (art && texts.some((c) => over(c, art))) bad.push(`${where}: words on the cover`);
+    if (t < 9 && !calls.some((c) => c.s === 'boostmebuddy.com')) bad.push(`${where}: no site`);
+    if (t > 9 && calls.filter((c) => /boostmebuddy/.test(c.s)).map((c) => c.s).join() !== 'Listen at boostmebuddy.com') bad.push(`${where}: not one line where nothing is said`);
+  }
+  const lines = (t) => draw('square', 'x', 1920, 1080, t, { spoken }).filter((c) => c.do === 'text' && c.y > 860 && c.s !== 'boostmebuddy.com' && c.h > 40);
+  const shown = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8].flatMap((t) => lines(t).map((c) => c.s)));
+  check(`the bands: the whole picture, nothing on it, all words in their room (${bad.length})`, !bad.length);
+  for (const b of bad.slice(0, 5)) console.error('      ' + b);
+  check('...a long line of a transcript comes whole, two lines at a time', spoken[0].text.split(' ').every((word) => [...shown].some((l) => l.includes(word))) && [0, 4, 8].every((t) => new Set(lines(t).map((c) => c.y)).size <= 2));
+
+  const wrong = [];
+  for (const id of ['sound', 'sound-tall']) for (const [w, h] of [[640, 640], [640, 360], [360, 640], [80, 80]]) for (const title of titles) {
+    const calls = draw(id, title, w, h, 5);
+    const bars = calls.filter((c) => c.do === 'round');
+    const texts = calls.filter((c) => c.do === 'text');
+    const top = Math.min(...bars.map((c) => c.y));
+    const under = Math.max(...bars.map((c) => c.y + c.h));
+    const art = calls.filter((c) => c.image === 'picture').at(-1);
+    const where = `${id} ${w}x${h} "${title.slice(0, 9)}"`;
+    if (art.x !== 0 || art.w !== 1080 || Math.abs(art.w / art.h - w / h) > 0.01) wrong.push(`${where}: the cover is not as wide as the frame`);
+    if (Math.min(...bars.map((c) => c.x)) > 0 || Math.max(...bars.map((c) => c.x + c.w)) < 1080) wrong.push(`${where}: the waveform does not reach both sides`);
+    for (const c of texts) if ((c.y < top && c.y + c.h > top) || (c.y > top && c.y < under) || c.x < 0 || c.x + c.w > 1080 || c.y + c.h > LAST[id] || c.y < 200) wrong.push(`${where}: "${c.s}" at ${c.y}, waveform ${top} to ${under}`);
+    // On a white cover: the dark part under the first line of the title.
+    const fade = calls.find((c) => c.do === 'fade');
+    const first = (Math.min(...texts.map((c) => c.y)) - fade.y0) / (fade.y1 - fade.y0);
+    const i = fade.stops.findIndex(([at]) => at >= first - 1e-9);
+    const [a, b] = [fade.stops[i - 1], fade.stops[i]];
+    const dark = a[1] + ((first - a[0]) / (b[0] - a[0])) * (b[1] - a[1]);
+    if (contrast([245, 241, 232], [255, 255, 255].map((v) => v * (1 - dark) + 8 * dark)) < 4.5) wrong.push(`${where}: the title cannot be read on white`);
+  }
+  check(`a sound clip: the cover over the width, the words over the waveform, readable on white (${wrong.length})`, !wrong.length);
+  for (const b of wrong.slice(0, 5)) console.error('      ' + b);
+}
 
 // The "Clipped by" credit: the key's own profile wins over the typed name, a typed name alone
 // is NOT verified, and a profile with no name falls back to the typed one.
@@ -270,6 +397,53 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   const snap = (feedUrl) => validateClipDraft(base({ snapshot: { episodeTitle: 'Ep', showTitle: 'S', feedUrl } }), textHoldsSecret);
   check('the snapshot keeps the show\'s feed address', snap('https://show.example/rss').draft?.snapshot.feedUrl === 'https://show.example/rss');
   check('...and drops one that is not http(s)', snap('javascript:alert(1)').ok && snap('javascript:alert(1)').draft.snapshot.feedUrl === undefined);
+}
+
+// ── Video clips (docs/feeds.md, "Video clips") ───────────────────────────────
+{
+  const MP4 = 'https://cdn.example/ep.mp4', MP3 = 'https://cdn.example/ep.mp3', EXTRA = 'https://cdn.example/extra.mp4';
+  const tag = (video) => V(base({ snapshot: { episodeTitle: 'Ep', showTitle: 'S', video } })).draft?.snapshot.video;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  check('the request says which file, by a word', V(base({ video: 'main' })).draft?.video === 'main' && V(base({ video: 'alternate' })).draft?.video === 'alternate');
+  check('...and nothing else', [undefined, null, true, 'MAIN', EXTRA, { file: 'main' }].every((video) => V(base({ video })).ok && !('video' in V(base({ video })).draft)));
+  check('the tag keeps file, address and type', same(tag({ file: 'alternate', url: EXTRA, type: 'video/mp4', x: 1 }), { file: 'alternate', url: EXTRA, type: 'video/mp4' }));
+  check('...a tag with no file, or an address that is not http(s), is none', [{ url: EXTRA }, { file: 'other', url: EXTRA }, { file: 'main' }, { file: 'main', url: 'javascript:alert(1)' }, 'main', []].every((v) => tag(v) === undefined));
+  check('an old clip has no tag', !('video' in V(base()).draft.snapshot));
+
+  const alt = (source, type, more = {}) => ({ source, type, ...more });
+  const sound = { enclosureUrl: MP3, enclosureType: 'audio/mpeg' };
+  const film = { enclosureUrl: MP4, enclosureType: 'video/mp4' };
+  const extra = alt(EXTRA, 'video/mp4'), hls = alt('https://cdn.example/s.m3u8', 'application/x-mpegURL'), mp3 = alt(MP3, 'audio/mpeg');
+  check('main: only an episode whose main file is a video', clipVideoFile(film, 'main')?.source === MP4 && !clipVideoFile({ ...sound, alternateEnclosures: [extra] }, 'main'));
+  check('alternate: the extra video, never a sound file or a stream', clipVideoFile({ ...sound, alternateEnclosures: [mp3, extra] }, 'alternate')?.source === EXTRA
+    && !clipVideoFile({ ...sound, alternateEnclosures: [mp3] }, 'alternate') && !clipVideoFile({ ...sound, alternateEnclosures: [hls] }, 'alternate') && !clipVideoFile(sound, 'alternate'));
+  check('which file the picture on the screen is', clipVideoOf(film) === 'main' && clipVideoOf({ ...sound, alternateEnclosures: [extra] }) === 'alternate'
+    && clipVideoOf(sound) === undefined && clipVideoOf({ ...sound, alternateEnclosures: [hls] }) === undefined);
+
+  const clip = { file: 'alternate', url: EXTRA, type: 'video/mp4' };
+  const plays = (ep, c) => episodeVideo(withClipVideo(ep, c))?.source;
+  check('an episode with no list of files plays the clip\'s own video', plays(sound, clip) === EXTRA);
+  check('...the feed\'s list wins when it is known', plays({ ...sound, alternateEnclosures: [mp3] }, clip) === undefined
+    && plays({ ...sound, alternateEnclosures: [alt(`${EXTRA}?new`, 'video/mp4')] }, clip) === `${EXTRA}?new`);
+  check('...and of two videos it is the one of the clip', plays({ ...sound, alternateEnclosures: [alt(`${EXTRA}?big`, 'video/mp4', { default: true }), extra] }, clip) === EXTRA);
+  check('...also when the feed writes its address another way', plays({ ...sound, alternateEnclosures: [alt('https://CDN.example/a b.mp4', 'video/mp4')] }, { ...clip, url: 'https://cdn.example/a%20b.mp4' }) === 'https://CDN.example/a b.mp4');
+  check('a clip of the main file plays the main file', plays({ ...film, alternateEnclosures: [extra, mp3] }, { file: 'main', url: MP4 }) === MP4);
+  check('...and the sound files stay', withClipVideo({ ...film, alternateEnclosures: [extra, mp3] }, { file: 'main', url: MP4 }).alternateEnclosures?.some((a) => a.source === MP3));
+  check('nothing to change gives the same object', withClipVideo(film, { file: 'main', url: MP4 }) === film);
+
+  const row = { ...base(), id: 'abcdefghij', ownerPubkey: 'a'.repeat(64), createdAt: '2026-12-28T10:00:00.000Z', updatedAt: '2026-12-28T10:00:00.000Z' };
+  const entry = (video) => clipFeedEntry({ ...row, snapshot: { ...row.snapshot, video } }, () => 'npub');
+  check('the RSS feed names the file that the times belong to', clipAudioUrl({ ...row, snapshot: { ...row.snapshot, video: clip } }) === `${EXTRA}#t=120,174`);
+  check('...with its type', entry(clip).audioType === 'video/mp4' && entry({ file: 'main', url: 'https://cdn.example/x', type: 'video/webm; codecs="vp9"' }).audioType === 'video/webm'
+    && entry({ file: 'main', url: MP4, type: '"><x' }).audioType === 'video/mp4' && entry(undefined).audioType === 'audio/mpeg');
+}
+
+{
+  // Bowl After Bowl 470: 6.1 GB, 3:45:26. Its first two minutes read 85 MB (Chad's iPhone, 2026-12-29).
+  const mb = (n) => n === null ? null : Math.round(n / 1e6);
+  check('SAVE VIDEO: about how much data a video reads', mb(videoDataUse(6137227661, 13525.63, 120)) === 71 && videoDataUse(4.6e6, 240, 12) === 4.6e6);
+  check('...and nothing is said for a size that is not there, or does not fit the length',
+    [videoDataUse(0, 600, 10), videoDataUse(NaN, 600, 10), videoDataUse(9e5, 600, 10), videoDataUse(6e9, 60, 10), videoDataUse(1e8, null, 10), videoDataUse(1e8, 0, 10), videoDataUse(1e8, 5, 10)].every((n) => n === null));
 }
 
 if (failed) {

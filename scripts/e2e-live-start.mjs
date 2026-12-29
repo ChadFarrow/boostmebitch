@@ -28,6 +28,11 @@
 // (hls.js, A in place) and Android's (the native <audio>, unchanged).
 // iPhone Safari's native seek-back is NOT driven here: it needs WebKit.
 //
+// Every second here is real: the stream is made at real time and the sound plays at rate 1.
+// So the cases run in two lanes side by side, each case in a storage of its own in ONE
+// Chrome (`openSpace`), and with a broadcast of its own. ONLY=chain or ONLY=rest runs one
+// lane alone.
+//
 // Needs the app (`npm run dev`, `APP_URL` if not :3000) and `ffmpeg`.
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
@@ -37,7 +42,6 @@ import { join } from 'node:path';
 import { liveStartDepth, liveRebufferGoal } from '../lib/live-start.ts';
 import { MINI_BAR, checker, exit, launchChrome, requireApp, wait } from './cdp.mjs';
 
-const t = checker();
 const APP = process.env.APP_URL ?? 'http://127.0.0.1:3000';
 await requireApp(`${APP}/privacy`,
   `Nothing is serving ${APP}. Start it with \`npm run dev\` (or \`npm run build && npm start\`) in another terminal.`);
@@ -138,10 +142,12 @@ const SHOW = { id: 990501, podcastGuid: GUID, title: 'Live Start Fixture', autho
   description: 'A fixture show for e2e:livestart.', image: 'https://img.example.invalid/show.png',
   artwork: 'https://img.example.invalid/show.png', url: 'https://feeds.example.invalid/livestart.xml', episodeCount: 1 };
 
-/** Opens the app with the fixture show live on `streamUrl`, and plays it. */
-async function open({ name, streamUrl, forceHlsJs, metrics, userAgent }) {
-  const browser = await launchChrome({ name: `livestart-${name}-${process.env.CLAUDE_CODE_SESSION_ID ?? 'run'}`, autoplay: true, args: ['--disable-gpu'] });
-  const p = browser.page;
+const chrome = await launchChrome({ name: `livestart-${process.env.CLAUDE_CODE_SESSION_ID ?? 'run'}`, autoplay: true, args: ['--disable-gpu'] });
+
+/** Opens the app with the fixture show live on `streamUrl`, and plays it. `browser` is a private window. */
+async function open({ streamUrl, forceHlsJs, metrics, userAgent }) {
+  const browser = await chrome.openSpace();
+  const p = await browser.openTab();
   const now = Math.floor(Date.now() / 1000);
   const live = { id: 990502, guid: LIVE_GUID, podcastGuid: GUID, feedId: SHOW.id, title: 'E2E live start broadcast',
     description: 'Live.', image: SHOW.image, enclosureUrl: streamUrl, enclosureType: 'application/x-mpegURL',
@@ -197,11 +203,11 @@ const DESKTOP = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false 
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 3, mobile: true };
 
 /** A on hls.js: the first segment asked for, and the latency once it plays. */
-async function startDepth({ name, segs, window, metrics, keep = false }) {
+async function startDepth({ t, console }, { name, segs, window, metrics, keep = false }) {
   const b = broadcast(segs, window);
   const want = liveStartDepth(b.windowSec(), b.td);
   console.log(`\n${name}: window ${b.windowSec().toFixed(1)} s, target duration ${b.td} s; expected start ${want.toFixed(1)} s behind`);
-  const run = await open({ name, streamUrl: ORIGIN + b.url, forceHlsJs: true, metrics });
+  const run = await open({ streamUrl: ORIGIN + b.url, forceHlsJs: true, metrics });
   const { p } = run;
   if (!await playingIn(p)) {
     t.fail(`${name}: it plays`, JSON.stringify(await p.js(STATE)));
@@ -230,177 +236,196 @@ async function startDepth({ name, segs, window, metrics, keep = false }) {
   return null;
 }
 
-// 1. A, zap.stream's shape: 2 s segments, 34 s listed. Before: 8 s behind.
-const zap = await startDepth({ name: 'zap-shaped', segs: SHORT, window: 17, metrics: DESKTOP, keep: true });
+/** 1 to 3b: one stream, one listener, one step after the other. */
+async function chain(out) {
+  const { t, console } = out;
+  // 1. A, zap.stream's shape: 2 s segments, 34 s listed. Before: 8 s behind.
+  const zap = await startDepth(out, { name: 'zap-shaped', segs: SHORT, window: 17, metrics: DESKTOP, keep: true });
 
-// 2. B on the same stream: hold the segment answers until the buffer runs out.
-if (zap) {
-  const { run: { p, browser }, b, want } = zap;
-  const goal = liveRebufferGoal(want, b.td);
-  console.log(`\nzap-shaped, B: a stall, then a ${goal} s rebuffer before it plays on`);
-  const before = await p.js(STATE);
-  const playlistsBefore = b.playlistReqs;
-  b.holdUntil = Date.now() + (want + 10) * 1000;
-  t.ok('B: the element runs dry while the segments are held',
-    await p.until(`(() => { const s = ${STATE}; return s.waits > ${before.waits}; })()`, (want + 12) * 1000));
-  const onHold = await p.until(`(() => { const s = ${STATE}; return s.paused; })()`, 3000);
-  const held = await p.js(STATE);
-  t.ok('B: it holds (the element pauses itself)', onHold, JSON.stringify(held));
-  t.ok('B: the store still plays — ❚❚ stays', held.pauseBtn, JSON.stringify(held));
-  const holdLine = await p.js(`document.querySelector('${MINI_BAR}')?.innerText ?? ''`);
-  t.ok('B: the mini-bar asks the listener to wait, not to "press play to retry"',
-    /buffering — wait/.test(holdLine) && !/press play/.test(holdLine), holdLine.replace(/\s+/g, ' ').slice(0, 160));
-  const logged = (await plog(p)).filter((l) => / live\.hold /.test(l));
-  t.ok(`B: the log names the hold and its goal (${goal} s)`, logged.length === 1 && field(logged[0], 'goal') === goal, JSON.stringify(logged));
-  t.ok('B: plays on by itself', await playingIn(p, 30000));
-  const resumed = (await plog(p)).filter((l) => / live\.play /.test(l));
-  const ahead = field(resumed.at(-1) ?? '', 'ahead');
-  const heldMs = field(resumed.at(-1) ?? '', 'ms');
-  t.ok(`B: it played on with ${goal} s buffered, or after 15 s`, ahead >= goal - 0.3 || heldMs >= 15000, JSON.stringify(resumed));
-  const after = await p.js(STATE);
-  t.ok('B: the same source — no reconnect', after.src === before.src, `${before.src} → ${after.src}`);
-  console.log(`  held ${heldMs} ms, played on with ${ahead} s buffered; playlist reloads ${b.playlistReqs - playlistsBefore}`);
-  const waits = after.waits;
-  await wait(8000);
-  t.ok('B: no stall in the 8 s after it plays on', (await p.js(STATE)).waits === waits);
-  t.ok('B: the row says how far behind it is now', /\d+ s behind/.test(await p.js(`document.querySelector('[data-live-edge="mini"]')?.textContent ?? ''`)),
-    await p.js(`document.querySelector('[data-live-edge="mini"]')?.textContent ?? null`));
-
-  // 3. ❚❚ during a hold ends it; ▶ then reconnects, as any live pause does.
-  console.log('\nzap-shaped, B: ❚❚ during a hold');
-  const w2 = (await p.js(STATE)).waits;
-  b.holdUntil = Date.now() + 60_000;
-  await p.until(`(() => { const s = ${STATE}; return s.waits > ${w2} && s.paused; })()`, 60_000);
-  await wait(1000);
-  await p.js(`document.querySelector('${MINI_BAR} button[aria-label="Pause"]')?.click()`);
-  await wait(800);
-  b.holdUntil = 0;
-  await wait(4000);
-  const paused = await p.js(STATE);
-  t.ok('❚❚ in a hold: it stays paused when the buffer comes back', paused.paused && !paused.pauseBtn, JSON.stringify(paused));
-  const pl = b.playlistReqs;
-  await p.js(`document.querySelector('${MINI_BAR} button[aria-label="Play"], ${MINI_BAR} button[aria-label^="Resume"]')?.click()`);
-  t.ok('▶ after it: it plays again', await playingIn(p, 20000));
-  t.ok('▶ after it: a new connection (the live reconnect)', (await p.js(STATE)).src !== paused.src || b.playlistReqs > pl, JSON.stringify(await p.js(STATE)));
-
-  // 3b. A stream that sends NOTHING for 45 s past the drain: one hold, which
-  //     runs to its 15 s ceiling, and no second one until the play head moves.
-  //     Without that rule the ceiling played, `waiting` fired at once, and a
-  //     new hold started every 15 s.
-  console.log('\nzap-shaped, B: a dead stream');
-  await wait(5000);
-  const holdsBefore = (await plog(p)).filter((l) => / live\.hold /.test(l)).length;
-  const w3 = (await p.js(STATE)).waits;
-  b.holdUntil = Date.now() + (want + 45) * 1000;
-  await p.until(`(() => { const s = ${STATE}; return s.waits > ${w3}; })()`, (want + 15) * 1000);
-  await wait(42_000);
-  const dead = (await plog(p)).filter((l) => / live\.(hold|play) /.test(l));
-  const holdsDead = dead.filter((l) => / live\.hold /.test(l)).length - holdsBefore;
-  t.ok('dead stream: one hold, not one every 15 s', holdsDead === 1, dead.slice(-6).join('\n         '));
-  t.ok('dead stream: that hold ran to its ceiling', / ms=1[5-9]\d{3}/.test(dead.at(-1) ?? ''), dead.at(-1));
-  t.ok('dead stream: ❚❚ stays the whole time', (await p.js(STATE)).pauseBtn);
-  t.ok('dead stream: it plays again when segments come back', await playingIn(p, 40_000));
-  await browser.close();
-}
-
-// 4. A, a long-segment stream (Stream Road's 10 s segments): 4 segments, 40 s.
-await startDepth({ name: 'long-segments', segs: LONG, window: 20, metrics: DESKTOP });
-// 5. A, a 12 s window (firewisp): no room to go deeper, so the 4 segments it
-//    had. At phone width.
-await startDepth({ name: 'short-window-phone', segs: SHORT, window: 6, metrics: PHONE });
-
-// 6. B against a connection slower than the stream: every segment arrives at
-//    half real time. Without B that is a dropout per segment once the start's
-//    cushion is spent (measured before B: 30 stalls in 75 s at 0.7×).
-{
-  const name = 'slow-link';
-  const b = broadcast(SHORT, 17);
-  const want = liveStartDepth(b.windowSec(), b.td);
-  const goal = liveRebufferGoal(want, b.td);
-  console.log(`\n${name}: segments at 0.5× real time for 100 s`);
-  const run = await open({ name, streamUrl: ORIGIN + b.url, forceHlsJs: true, metrics: DESKTOP });
-  if (await playingIn(run.p)) {
-    b.rate = 0.5;
-    const w0 = (await run.p.js(STATE)).waits;
-    await wait(100_000);
-    const lines = await plog(run.p);
-    const holds = lines.filter((l) => / live\.hold /.test(l)).length;
-    const plays = lines.filter((l) => / live\.play /.test(l));
-    const waits = (await run.p.js(STATE)).waits - w0;
-    t.ok(`${name}: it held at least once`, holds >= 1, lines.slice(-12).join('\n         '));
-    t.ok(`${name}: every hold played on with ${goal} s buffered, after 15 s, or at a gap`,
-      plays.every((l) => field(l, 'ahead') >= goal - 0.3 || field(l, 'ms') >= 15000 || / why=gap/.test(l)), plays.join('\n         '));
-    t.ok(`${name}: few stalls — one per hold, not one per segment`, waits <= holds + 1, `${waits} stalls, ${holds} holds`);
-    console.log(`  ${waits} stalls, ${holds} holds in 100 s: ${plays.map((l) => `${field(l, 'ahead')} s after ${field(l, 'ms')} ms`).join('; ')}`);
-  } else {
-    t.fail(`${name}: it plays`, JSON.stringify(await run.p.js(STATE)));
-  }
-  await run.browser.close();
-}
-
-// 7. No canPlayType stub: what each Chrome does with a live stream on its own.
-//    a. Desktop Chrome ("HeadlessChrome" counts) takes hls.js, so A applies.
-//    b. Android Chrome keeps its own HLS player on the <audio>: no `seekable`
-//       window, so A has nothing to move, and nothing may change there.
-const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
-{
-  const name = 'chrome-desktop';
-  const b = broadcast(SHORT, 17);
-  const want = liveStartDepth(b.windowSec(), b.td);
-  console.log(`\n${name}: desktop Chrome, no stub; expected start ${want.toFixed(1)} s behind`);
-  const run = await open({ name, streamUrl: ORIGIN + b.url, forceHlsJs: false, metrics: DESKTOP });
-  if (await playingIn(run.p)) {
+  // 2. B on the same stream: hold the segment answers until the buffer runs out.
+  if (zap) {
+    const { run: { p, browser }, b, want } = zap;
+    const goal = liveRebufferGoal(want, b.td);
+    console.log(`\nzap-shaped, B: a stall, then a ${goal} s rebuffer before it plays on`);
+    const before = await p.js(STATE);
+    const playlistsBefore = b.playlistReqs;
+    b.holdUntil = Date.now() + (want + 10) * 1000;
+    t.ok('B: the element runs dry while the segments are held',
+      await p.until(`(() => { const s = ${STATE}; return s.waits > ${before.waits}; })()`, (want + 12) * 1000));
+    const onHold = await p.until(`(() => { const s = ${STATE}; return s.paused; })()`, 3000);
+    const held = await p.js(STATE);
+    t.ok('B: it holds (the element pauses itself)', onHold, JSON.stringify(held));
+    t.ok('B: the store still plays — ❚❚ stays', held.pauseBtn, JSON.stringify(held));
+    const holdLine = await p.js(`document.querySelector('${MINI_BAR}')?.innerText ?? ''`);
+    t.ok('B: the mini-bar asks the listener to wait, not to "press play to retry"',
+      /buffering — wait/.test(holdLine) && !/press play/.test(holdLine), holdLine.replace(/\s+/g, ' ').slice(0, 160));
+    const logged = (await plog(p)).filter((l) => / live\.hold /.test(l));
+    t.ok(`B: the log names the hold and its goal (${goal} s)`, logged.length === 1 && field(logged[0], 'goal') === goal, JSON.stringify(logged));
+    t.ok('B: plays on by itself', await playingIn(p, 30000));
+    const resumed = (await plog(p)).filter((l) => / live\.play /.test(l));
+    const ahead = field(resumed.at(-1) ?? '', 'ahead');
+    const heldMs = field(resumed.at(-1) ?? '', 'ms');
+    t.ok(`B: it played on with ${goal} s buffered, or after 15 s`, ahead >= goal - 0.3 || heldMs >= 15000, JSON.stringify(resumed));
+    const after = await p.js(STATE);
+    t.ok('B: the same source — no reconnect', after.src === before.src, `${before.src} → ${after.src}`);
+    console.log(`  held ${heldMs} ms, played on with ${ahead} s buffered; playlist reloads ${b.playlistReqs - playlistsBefore}`);
+    const waits = after.waits;
     await wait(8000);
-    const s = await run.p.js(STATE);
-    const lines = await plog(run.p);
-    t.ok(`${name}: hls.js plays it (a blob: on the <video>), not Chrome's own player`, s.tag === 'VIDEO' && s.blob && !s.paused, JSON.stringify(s));
-    t.ok(`${name}: it plays ${(want - b.td - 1).toFixed(1)}..${(want + b.td + 2).toFixed(1)} s behind`,
-      s.latency >= want - b.td - 1 && s.latency <= want + b.td + 2, `latency ${s.latency?.toFixed(1)}`);
-    t.ok(`${name}: the playback log names the depth`, lines.some((l) => new RegExp(` live\\.depth el=v depth=${Math.round(want)} `).test(l)), lines.slice(-8).join('\n         '));
-    t.ok(`${name}: the <audio> never got the playlist`, !lines.some((l) => / src el=a kind=hls/.test(l)));
-    t.ok(`${name}: no AUDIO | VIDEO switch (both would play the same <video>)`, await run.p.js('!document.querySelector("[data-video-toggle]")'));
-  } else {
-    t.fail(`${name}: it plays`, JSON.stringify(await run.p.js(STATE)));
-  }
-  await run.browser.close();
-}
-{
-  const name = 'chrome-nocors';
-  const b = broadcast(SHORT, 17);
-  b.noCors = true;
-  console.log(`\n${name}: desktop Chrome, a stream host with no CORS header`);
-  const run = await open({ name, streamUrl: ORIGIN + b.url, forceHlsJs: false, metrics: DESKTOP });
-  if (await playingIn(run.p, 30000)) {
+    t.ok('B: no stall in the 8 s after it plays on', (await p.js(STATE)).waits === waits);
+    t.ok('B: the row says how far behind it is now', /\d+ s behind/.test(await p.js(`document.querySelector('[data-live-edge="mini"]')?.textContent ?? ''`)),
+      await p.js(`document.querySelector('[data-live-edge="mini"]')?.textContent ?? null`));
+
+    // 3. ❚❚ during a hold ends it; ▶ then reconnects, as any live pause does.
+    console.log('\nzap-shaped, B: ❚❚ during a hold');
+    const w2 = (await p.js(STATE)).waits;
+    b.holdUntil = Date.now() + 60_000;
+    await p.until(`(() => { const s = ${STATE}; return s.waits > ${w2} && s.paused; })()`, 60_000);
+    await wait(1000);
+    await p.js(`document.querySelector('${MINI_BAR} button[aria-label="Pause"]')?.click()`);
+    await wait(800);
+    b.holdUntil = 0;
     await wait(4000);
-    const s = await run.p.js(STATE);
-    const lines = await plog(run.p);
-    t.ok(`${name}: hls.js could not load it, and Chrome's own player plays it on the <audio>`, s.tag === 'AUDIO' && !s.blob && !s.paused, JSON.stringify(s));
-    t.ok(`${name}: the log names the hand-back once`, lines.filter((l) => / live\.native /.test(l)).length === 1, lines.slice(-8).join('\n         '));
-    t.ok(`${name}: no error line on the mini-bar`, !(await run.p.js(`document.querySelector('${MINI_BAR}')?.innerText ?? ''`)).match(/unavailable|unreachable/));
-  } else {
-    t.fail(`${name}: it plays`, JSON.stringify(await run.p.js(STATE)) + '\n         ' + (await plog(run.p)).slice(-8).join('\n         '));
-  }
-  await run.browser.close();
-}
-{
-  const name = 'chrome-android';
-  const b = broadcast(SHORT, 17);
-  console.log(`\n${name}: Chrome on Android, its own HLS player`);
-  const run = await open({ name, streamUrl: ORIGIN + b.url, forceHlsJs: false, metrics: PHONE, userAgent: ANDROID_UA });
-  if (await playingIn(run.p)) {
+    const paused = await p.js(STATE);
+    t.ok('❚❚ in a hold: it stays paused when the buffer comes back', paused.paused && !paused.pauseBtn, JSON.stringify(paused));
+    const pl = b.playlistReqs;
+    await p.js(`document.querySelector('${MINI_BAR} button[aria-label="Play"], ${MINI_BAR} button[aria-label^="Resume"]')?.click()`);
+    t.ok('▶ after it: it plays again', await playingIn(p, 20000));
+    t.ok('▶ after it: a new connection (the live reconnect)', (await p.js(STATE)).src !== paused.src || b.playlistReqs > pl, JSON.stringify(await p.js(STATE)));
+
+    // 3b. A stream that sends NOTHING for 45 s past the drain: one hold, which
+    //     runs to its 15 s ceiling, and no second one until the play head moves.
+    //     Without that rule the ceiling played, `waiting` fired at once, and a
+    //     new hold started every 15 s.
+    console.log('\nzap-shaped, B: a dead stream');
     await wait(5000);
-    const s = await run.p.js(STATE);
-    const lines = await plog(run.p);
-    t.ok(`${name}: it plays on the <audio>`, s.tag === 'AUDIO' && !s.paused, JSON.stringify(s));
-    t.ok(`${name}: no depth seek (no window to seek in)`, !lines.some((l) => / live\.depth /.test(l)), lines.slice(-8).join('\n         '));
-    t.ok(`${name}: no hold (B is hls.js only)`, !lines.some((l) => / live\.hold /.test(l)));
-    t.ok(`${name}: the AUDIO | VIDEO switch is still there`, await run.p.js('!!document.querySelector("[data-video-toggle]")'));
-  } else {
-    t.fail(`${name}: it plays`, JSON.stringify(await run.p.js(STATE)));
+    const holdsBefore = (await plog(p)).filter((l) => / live\.hold /.test(l)).length;
+    const w3 = (await p.js(STATE)).waits;
+    b.holdUntil = Date.now() + (want + 45) * 1000;
+    await p.until(`(() => { const s = ${STATE}; return s.waits > ${w3}; })()`, (want + 15) * 1000);
+    await wait(42_000);
+    const dead = (await plog(p)).filter((l) => / live\.(hold|play) /.test(l));
+    const holdsDead = dead.filter((l) => / live\.hold /.test(l)).length - holdsBefore;
+    t.ok('dead stream: one hold, not one every 15 s', holdsDead === 1, dead.slice(-6).join('\n         '));
+    t.ok('dead stream: that hold ran to its ceiling', / ms=1[5-9]\d{3}/.test(dead.at(-1) ?? ''), dead.at(-1));
+    t.ok('dead stream: ❚❚ stays the whole time', (await p.js(STATE)).pauseBtn);
+    t.ok('dead stream: it plays again when segments come back', await playingIn(p, 40_000));
+    await browser.close();
   }
-  await run.browser.close();
 }
+
+/** 4 to 7: each on its own. */
+async function rest(out) {
+  const { t, console } = out;
+  // 4. A, a long-segment stream (Stream Road's 10 s segments): 4 segments, 40 s.
+  await startDepth(out, { name: 'long-segments', segs: LONG, window: 20, metrics: DESKTOP });
+  // 5. A, a 12 s window (firewisp): no room to go deeper, so the 4 segments it
+  //    had. At phone width.
+  await startDepth(out, { name: 'short-window-phone', segs: SHORT, window: 6, metrics: PHONE });
+
+  // 6. B against a connection slower than the stream: every segment arrives at
+  //    half real time. Without B that is a dropout per segment once the start's
+  //    cushion is spent (measured before B: 30 stalls in 75 s at 0.7×).
+  {
+    const name = 'slow-link';
+    const b = broadcast(SHORT, 17);
+    const want = liveStartDepth(b.windowSec(), b.td);
+    const goal = liveRebufferGoal(want, b.td);
+    console.log(`\n${name}: segments at 0.5× real time for 100 s`);
+    const run = await open({ streamUrl: ORIGIN + b.url, forceHlsJs: true, metrics: DESKTOP });
+    if (await playingIn(run.p)) {
+      b.rate = 0.5;
+      const w0 = (await run.p.js(STATE)).waits;
+      await wait(100_000);
+      const lines = await plog(run.p);
+      const holds = lines.filter((l) => / live\.hold /.test(l)).length;
+      const plays = lines.filter((l) => / live\.play /.test(l));
+      const waits = (await run.p.js(STATE)).waits - w0;
+      t.ok(`${name}: it held at least once`, holds >= 1, lines.slice(-12).join('\n         '));
+      t.ok(`${name}: every hold played on with ${goal} s buffered, after 15 s, or at a gap`,
+        plays.every((l) => field(l, 'ahead') >= goal - 0.3 || field(l, 'ms') >= 15000 || / why=gap/.test(l)), plays.join('\n         '));
+      t.ok(`${name}: few stalls — one per hold, not one per segment`, waits <= holds + 1, `${waits} stalls, ${holds} holds`);
+      console.log(`  ${waits} stalls, ${holds} holds in 100 s: ${plays.map((l) => `${field(l, 'ahead')} s after ${field(l, 'ms')} ms`).join('; ')}`);
+    } else {
+      t.fail(`${name}: it plays`, JSON.stringify(await run.p.js(STATE)));
+    }
+    await run.browser.close();
+  }
+
+  // 7. No canPlayType stub: what each Chrome does with a live stream on its own.
+  //    a. Desktop Chrome ("HeadlessChrome" counts) takes hls.js, so A applies.
+  //    b. Android Chrome keeps its own HLS player on the <audio>: no `seekable`
+  //       window, so A has nothing to move, and nothing may change there.
+  const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36';
+  {
+    const name = 'chrome-desktop';
+    const b = broadcast(SHORT, 17);
+    const want = liveStartDepth(b.windowSec(), b.td);
+    console.log(`\n${name}: desktop Chrome, no stub; expected start ${want.toFixed(1)} s behind`);
+    const run = await open({ streamUrl: ORIGIN + b.url, forceHlsJs: false, metrics: DESKTOP });
+    if (await playingIn(run.p)) {
+      await wait(8000);
+      const s = await run.p.js(STATE);
+      const lines = await plog(run.p);
+      t.ok(`${name}: hls.js plays it (a blob: on the <video>), not Chrome's own player`, s.tag === 'VIDEO' && s.blob && !s.paused, JSON.stringify(s));
+      t.ok(`${name}: it plays ${(want - b.td - 1).toFixed(1)}..${(want + b.td + 2).toFixed(1)} s behind`,
+        s.latency >= want - b.td - 1 && s.latency <= want + b.td + 2, `latency ${s.latency?.toFixed(1)}`);
+      t.ok(`${name}: the playback log names the depth`, lines.some((l) => new RegExp(` live\\.depth el=v depth=${Math.round(want)} `).test(l)), lines.slice(-8).join('\n         '));
+      t.ok(`${name}: the <audio> never got the playlist`, !lines.some((l) => / src el=a kind=hls/.test(l)));
+      t.ok(`${name}: no AUDIO | VIDEO switch (both would play the same <video>)`, await run.p.js('!document.querySelector("[data-video-toggle]")'));
+    } else {
+      t.fail(`${name}: it plays`, JSON.stringify(await run.p.js(STATE)));
+    }
+    await run.browser.close();
+  }
+  {
+    const name = 'chrome-nocors';
+    const b = broadcast(SHORT, 17);
+    b.noCors = true;
+    console.log(`\n${name}: desktop Chrome, a stream host with no CORS header`);
+    const run = await open({ streamUrl: ORIGIN + b.url, forceHlsJs: false, metrics: DESKTOP });
+    if (await playingIn(run.p, 30000)) {
+      await wait(4000);
+      const s = await run.p.js(STATE);
+      const lines = await plog(run.p);
+      t.ok(`${name}: hls.js could not load it, and Chrome's own player plays it on the <audio>`, s.tag === 'AUDIO' && !s.blob && !s.paused, JSON.stringify(s));
+      t.ok(`${name}: the log names the hand-back once`, lines.filter((l) => / live\.native /.test(l)).length === 1, lines.slice(-8).join('\n         '));
+      t.ok(`${name}: no error line on the mini-bar`, !(await run.p.js(`document.querySelector('${MINI_BAR}')?.innerText ?? ''`)).match(/unavailable|unreachable/));
+    } else {
+      t.fail(`${name}: it plays`, JSON.stringify(await run.p.js(STATE)) + '\n         ' + (await plog(run.p)).slice(-8).join('\n         '));
+    }
+    await run.browser.close();
+  }
+  {
+    const name = 'chrome-android';
+    const b = broadcast(SHORT, 17);
+    console.log(`\n${name}: Chrome on Android, its own HLS player`);
+    const run = await open({ streamUrl: ORIGIN + b.url, forceHlsJs: false, metrics: PHONE, userAgent: ANDROID_UA });
+    if (await playingIn(run.p)) {
+      await wait(5000);
+      const s = await run.p.js(STATE);
+      const lines = await plog(run.p);
+      t.ok(`${name}: it plays on the <audio>`, s.tag === 'AUDIO' && !s.paused, JSON.stringify(s));
+      t.ok(`${name}: no depth seek (no window to seek in)`, !lines.some((l) => / live\.depth /.test(l)), lines.slice(-8).join('\n         '));
+      t.ok(`${name}: no hold (B is hls.js only)`, !lines.some((l) => / live\.hold /.test(l)));
+      t.ok(`${name}: the AUDIO | VIDEO switch is still there`, await run.p.js('!!document.querySelector("[data-video-toggle]")'));
+    } else {
+      t.fail(`${name}: it plays`, JSON.stringify(await run.p.js(STATE)));
+    }
+    await run.browser.close();
+  }
+}
+
+// A lane prints its lines when it is done, so that the two do not mix.
+const ONLY = (process.env.ONLY ?? '').split(',').filter(Boolean);
+const lanes = await Promise.all([chain, rest].filter((run) => !ONLY.length || ONLY.includes(run.name)).map(async (run) => {
+  const lines = [];
+  const t = checker((l) => lines.push(l));
+  try { await run({ t, console: { log: (l) => lines.push(l) } }); } catch (e) { t.fail(`the lane "${run.name}" runs to its end`, e.stack); }
+  console.log(lines.join('\n'));
+  return t;
+}));
+const sum = (k) => lanes.reduce((n, t) => n + t[k], 0);
 
 server.close();
-console.log(t.fails ? `\n${t.fails} live start check(s) FAILED.` : `\nAll ${t.count} live start checks passed.`);
-await exit(t.fails ? 1 : 0);
+console.log(sum('fails') ? `\n${sum('fails')} live start check(s) FAILED.` : `\nAll ${sum('count')} live start checks passed.`);
+await exit(sum('fails') || !lanes.length ? 1 : 0);
