@@ -1,5 +1,6 @@
 // The looks of a clip that is saved as a video file: what stands on each frame. Drawing on a
-// 2D canvas only: no network, no library, no DOM, and no import (`check:clips`). `make.ts` calls `drawLook` once per frame.
+// 2D canvas only: no network, no library, no DOM, and no import (`check:clips`). `make.ts` calls `drawLook` once per frame,
+// and for a sound look `drawStill` once and `drawBars` per frame.
 //
 // Sizes are in the pixels of the DRAWING, 1080 wide. A file with the episode's picture has `FILE_SCALE`
 // of them; one with the cover and the sound has them all. In a 9:16

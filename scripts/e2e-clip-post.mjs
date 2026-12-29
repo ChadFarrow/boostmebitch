@@ -653,6 +653,11 @@ const hz = Array.from({ length: Math.floor(pcm.length / 16000) }, (_, s) => { le
 t.equal('...of the RIGHT ten seconds: the high tone from the first to the last', hz, Array(10).fill(880));
 t.equal('...and the tall one', [await make('sound-tall'), await size()], [true, [1080, 1920, 10]]);
 await shot('sound-tall');
+t.ok('a device that makes no file of 1080', await visit(false, CLIPS.sound));
+await js(`(() => { const ask = VideoEncoder.isConfigSupported; VideoEncoder.isConfigSupported = (c) => (c.width >= 1080 ? Promise.resolve({ supported: false, config: c }) : ask.call(VideoEncoder, c)); })()`);
+t.equal('...gets one of 720', [await make(), await size()], [true, [720, 720, 10]]);
+const small = (await area(0, 0, 1, 0.25)).mean;
+t.ok('...with the cover up to its edges', small.every((n, k) => Math.abs(n - art[k]) < 12), JSON.stringify([small, art]));
 t.ok('a clip of 3:06', await visit(false, CLIPS.long));
 t.ok('...says that the video has its first 2 minutes', /it has the first 2 minutes of this 3:06 clip/.test(await text('[data-save-video]')), await text('[data-save-video]'));
 t.equal('...and a post can have the link only, which its buttons say', [await visit(true, CLIPS.long), (await text('[data-post-open]')).trim(), await press('[data-post-open]'), await until(`!!${q('[data-post-hint]')}`, 5000), (await text('[data-post-send]')).trim()],

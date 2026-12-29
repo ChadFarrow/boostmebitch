@@ -248,9 +248,12 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
 
     if (look.soundOnly) {
       if (!cover) throw new Error('This look needs a cover.');
-      width = look.size!.w;
-      height = look.size!.h;
-      if (!(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
+      const { w, h } = look.size!;
+      // A device that makes no file as large as the drawing gets the size of the looks with a picture.
+      const scale = (await canEncodeVideo('avc', { width: w, height: h })) ? 1 : FILE_SCALE;
+      width = w * scale;
+      height = h * scale;
+      if (scale < 1 && !(await canEncodeVideo('avc', { width, height }))) throw new MakeError('no-h264');
       const buffers: AudioBuffer[] = [];
       let values = 0;
       for await (const b of new AudioBufferSink(sound).buffers(startSec, endSec)) {
@@ -262,7 +265,8 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
       const peaks = peaksOf(buffers);
       const canvas = newCanvas(width, height);
       const ctx = canvas.getContext('2d', { alpha: false })!;
-      const still = newCanvas(width, height);
+      ctx.scale(scale, scale);
+      const still = newCanvas(w, h);
       drawStill(still.getContext('2d', { alpha: false })!, tiny, look, { picture: cover, words, t: 0, length });
       const { bitrate, keyFrameInterval } = coverAsk();
       const frames = new CanvasSource(canvas, { codec: 'avc', quality: new Quality({ bitrate }), keyFrameInterval });
