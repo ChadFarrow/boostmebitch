@@ -98,8 +98,9 @@ const pictureIn = (box) => until(`(() => { const b = ${q(box)}; const v = b?.que
 const seekVideo = async (s) => { for (let i = 0; i < 6; i++) { await js(`(() => { const v = document.querySelector('video'); v.currentTime = ${s}; })()`); await wait(500); if ((await js(`document.querySelector('video').currentTime`)) >= s - 0.6) return; } };
 const stoppedAt = (tag, end) => until(`(() => { const e = document.querySelector('${tag}'); return e.paused && e.currentTime >= ${end - 0.3} && e.currentTime < ${end + 1.6}; })()`, 20000);
 const go = async (url) => { await send('Page.navigate', { url }); };
-/** A new visit, with nothing remembered but what `keep` says. */
-const fresh = async (url) => { await go(`${APP}/privacy`); await wait(500); await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:whats_new', 'x'); return 1; })()`); await go(url); };
+let visits = 0;
+/** A new visit, with nothing remembered. The old page is gone first: it writes its place when it goes. */
+const fresh = async (url) => { await go(`${APP}/privacy?${++visits}`); await until(`location.search === '?${visits}' && document.readyState === 'complete'`, 20000); await js(`(() => { localStorage.clear(); localStorage.setItem('bmb:whats_new', 'x'); return 1; })()`); await go(url); };
 const picks = () => js(`localStorage.getItem('bmb:play_as') ?? ''`);
 const PLAY = `[...document.querySelectorAll('button')].find((b) => /^▶ (PLAY|RESUME)/.test(b.textContent.trim()))`;
 const TOGGLE = (word) => `[...document.querySelectorAll('[data-video-toggle] button')].find((b) => b.offsetParent && b.textContent.includes('${word}'))`;
@@ -530,7 +531,7 @@ try {
 
     // The "Clip saved" window over a player that goes on to another episode: the video is still the clip's.
     await queueBoth();
-    t.ok('the first episode plays, with the next one in Up Next', await playEpisode(EXTRA) && await playsAt('AUDIO', 0, 60));
+    t.ok('the first episode plays, with the next one in Up Next', await playEpisode(EXTRA) && await playsAt('AUDIO', 0, 60), JSON.stringify(await plays()));
     t.ok('a sound clip of it', await openSheet() && !!made.push(await saveClip('Stays itself', 60, 72)));
     await click('[data-clip-saved] [data-clip-save-video]');
     await until(`!!${inWindow('[data-save-make]')}`, 5000);
