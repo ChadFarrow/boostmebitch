@@ -3560,13 +3560,16 @@ export interface CommunityAppGroup<A> {
  *
  * `listed` counts the app's distinct feeds, minus any a stored row holds:
  * `loadCommunity` drops a curated row whose feed BMB hosts, so counting it would
- * report a playlist as missing that is on screen in the BMB group. Row order is
- * kept within each group.
+ * report a playlist as missing that is on screen in the BMB group. Minus `gone`
+ * too, the feeds their owner deleted (`lib/curated-gone.ts`): "1 more couldn't be
+ * loaded" is no word for a playlist that is not there. Row order is kept within
+ * each group.
  */
 export function groupCommunityRows<A extends { readonly urls: readonly string[] }>(
   rows: readonly Podcast[],
   apps: readonly A[],
   isStored: (p: Podcast) => boolean,
+  gone: readonly string[] = [],
 ): { stored: Podcast[]; apps: CommunityAppGroup<A>[]; other: Podcast[] } {
   const stored: Podcast[] = [];
   const other: Podcast[] = [];
@@ -3579,7 +3582,7 @@ export function groupCommunityRows<A extends { readonly urls: readonly string[] 
     if (i < 0) other.push(p);
     else groups[i].rows.push(p);
   }
-  const held = new Set(stored.map((p) => feedUrlKey(p.url)).filter(Boolean));
+  const held = new Set([...stored.map((p) => p.url), ...gone].map(feedUrlKey).filter(Boolean));
   keysOf.forEach((keys, i) => {
     groups[i].listed = [...keys].filter((k) => !held.has(k)).length;
   });

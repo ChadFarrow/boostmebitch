@@ -7,6 +7,7 @@ import { getFeedFromRss } from '@/lib/pi';
 import { PiHttpError } from '@/lib/pi-error';
 import { mapLimit, FEED_FANOUT } from '@/lib/util';
 import { COMMUNITY_PLAYLIST_URLS } from '@/lib/curated-playlists';
+import { findGoneFeeds } from '@/lib/curated-gone-server';
 import type { Podcast } from '@/lib/types';
 
 /**
@@ -27,6 +28,11 @@ import type { Podcast } from '@/lib/types';
  * beside `feeds`, and `no-store` for an answer built without Podcast Index or
  * missing an entry, so a transient failure is never cached for everyone.
  *
+ * **A playlist that its owner deleted is not in the answer, and not in `listed`**
+ * (`lib/curated-gone.ts`; Chad, 2026-12-29). `gone` names it, because the page
+ * counts each app's playlists from the list in the code. The question runs beside
+ * the resolve, so it adds no time unless it is the slower of the two.
+ *
  * **A Podcast Index OUTAGE is not this route's failure.** `resolveFeedUrls`
  * throws when PI fails for a reason other than a rate limit, which suits
  * `/api/publisher`, whose 5xx trips the client breaker. Here the per-entry
@@ -43,8 +49,8 @@ const CURATED_CACHE = { 'Cache-Control': 'public, max-age=60, s-maxage=300, stal
  *
  * `no-store` keeps a short or PI-less answer out of the shared cache, which is
  * right, but it also sends every visitor to this function, and one resolve is one
- * PI lookup per entry (`getPodcastByFeedUrl` has no cache of its own). A feed whose
- * owner deleted it leaves the list short for good, so without this every load
+ * PI lookup per entry (`getPodcastByFeedUrl` has no cache of its own). A feed that
+ * stays unreadable leaves the list short for days, so without this every load
  * would pay that again; the per-entry `/api/search` it replaced cached each
  * entry for 60 s on its own. A complete answer is reused for the CDN's 5
  * minutes, a degraded one for 1 minute, so a host that comes back shows again
@@ -57,6 +63,8 @@ interface CuratedAnswer {
   feeds: Podcast[];
   listed: number;
   couldNotAskPi: boolean;
+  /** The addresses left out because their owner deleted the playlist. */
+  gone: string[];
 }
 
 const memo = createBoundedCache<CuratedAnswer>({ maxAgeMs: MEMO_FRESH_MS, maxEntries: 1 });
@@ -65,22 +73,28 @@ let inFlight: Promise<CuratedAnswer> | null = null;
 
 const degraded = (a: CuratedAnswer) => a.couldNotAskPi || a.feeds.length < a.listed;
 
-async function resolveCurated(): Promise<CuratedAnswer> {
-  const urls = [...new Set(COMMUNITY_PLAYLIST_URLS)];
-  let resolved: ResolvedFeeds;
+async function resolveOrReadRss(urls: readonly string[]): Promise<ResolvedFeeds> {
   try {
-    resolved = await resolveFeedUrls(urls);
+    return await resolveFeedUrls(urls);
   } catch (e) {
     console.warn(`[curated-playlists] Podcast Index failed (${e instanceof PiHttpError ? e.status : 'no status'}); answered from RSS`);
-    const parsed = await mapLimit(urls, FEED_FANOUT, (url) =>
+    const parsed = await mapLimit([...urls], FEED_FANOUT, (url) =>
       getFeedFromRss(url).then((r) => r?.podcast ?? null).catch(() => null),
     );
-    resolved = { feeds: parsed, couldNotAskPi: true };
+    return { feeds: parsed, couldNotAskPi: true };
   }
+}
+
+async function resolveCurated(): Promise<CuratedAnswer> {
+  const urls = [...new Set(COMMUNITY_PLAYLIST_URLS)];
+  const [resolved, gone] = await Promise.all([resolveOrReadRss(urls), findGoneFeeds(urls)]);
+  if (gone.size) console.info(`[curated-playlists] deleted by the owner, left out: ${[...gone].join(' ')}`);
+  // By position, before anything else: Podcast Index can still hold a record, with its name.
+  const kept = resolved.feeds.filter((_, i) => !gone.has(urls[i]));
   // Every entry is a playlist by choice, so a PI record under a base medium
   // takes the feed's own list medium (`withFeedListMedium`).
-  const feeds = (await withFeedListMedium(resolved.feeds)).filter((f): f is Podcast => f !== null);
-  return { feeds, listed: urls.length, couldNotAskPi: resolved.couldNotAskPi };
+  const feeds = (await withFeedListMedium(kept)).filter((f): f is Podcast => f !== null);
+  return { feeds, listed: urls.length - gone.size, couldNotAskPi: resolved.couldNotAskPi, gone: [...gone] };
 }
 
 async function curatedAnswer(): Promise<CuratedAnswer> {
