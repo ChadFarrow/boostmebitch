@@ -168,14 +168,14 @@ const sections = {
       const seen = {};
       for (const g of GROUPS) {
         await goSettings(js, g); await until(`!!document.querySelector('[data-settings-group="${g}"]')`, 8000); await wait(400);
-        for (const [id, colour, edge] of await js(`[...document.querySelectorAll('[data-settings-group] [data-row-onoff]')].filter((x) => x.textContent === 'On').map((x) => [x.closest('[data-menu-row]').dataset.menuRow, getComputedStyle(x).color, getComputedStyle(x).borderTopColor])`)) {
+        for (const [id, colour, edge] of await js(`[...document.querySelectorAll('[data-settings-group] [data-row-onoff]')].filter((x) => x.textContent === 'On').map((x) => [x.closest('[data-menu-row]')?.dataset.menuRow ?? 'stream-' + x.closest('[data-stream-amount]').dataset.streamAmount, getComputedStyle(x).color, getComputedStyle(x).borderTopColor])`)) {
           seen[`${g}/${id}`] = colour === pink && edge === pink ? 'pink' : colour;
         }
       }
       const general = Object.keys(seen).filter((k) => k.startsWith('general/')).sort();
       t.equal(`${theme}: the ON boxes of General`, general, ['general/new-badge', 'general/spam', ...(theme === 'light' ? ['general/theme'] : [])]);
       t.ok('...Nostr has some too', Object.keys(seen).some((k) => k.startsWith('nostr/')), JSON.stringify(seen));
-      t.equal('...and only an ON that spends sats is not pink', Object.keys(seen).filter((k) => seen[k] !== 'pink').map((k) => k.split('/')[0]), ['wallet']);
+      t.equal('...and only an ON that spends sats is not pink', Object.keys(seen).filter((k) => seen[k] !== 'pink'), ['wallet/streaming', 'wallet/stream-rate']);
     }
   },
 

@@ -757,12 +757,14 @@ for (const [name, mode] of [['pertrack', 'track'], ['bothamounts', 'both']]) sec
   await L.sees('A');
   const sorted = (o) => Object.fromEntries(Object.entries(o).sort());
   // Half a minute heard in one step: the clock and the position go on together.
+  // Per minute too, some sats are there before the amount is earned.
   const hears = async (k) => {
     let s = {};
-    for (let n = 0; n < 5 && !(s[k] > 0); n++) {
+    const all = () => s[k] >= 180;
+    for (let n = 0; n < 5 && !all(); n++) {
       await S.clock(31000);
       await L.js(`(localStorage.setItem('e2e:skew', '${S.skewMs}'), ${AU}.currentTime += 31, 1)`);
-      for (let i = 0; i < 12 && !(s[k] > 0); i++) { await wait(250); s = await L.streamed(); }
+      for (let i = 0; i < 12 && !all(); i++) { await wait(250); s = await L.streamed(); }
     }
     return s;
   };
