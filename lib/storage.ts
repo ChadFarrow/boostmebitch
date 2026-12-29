@@ -173,6 +173,8 @@ const KEYS = {
   nostrSyncPrefix: 'bmb:nostr_sync', // + ':<mutes|settings>:<npub>' — '0' when THIS account turned that off on "Nostr settings" on this device: the app then neither reads nor sends that event (and asks the signer nothing for it). Absent = ON, the default. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES, since evicting it sends again what the person stopped.
   nowSyncPrefix: 'bmb:now_sync', // + ':<npub>' — "Keep my place on my other devices" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, absent = OFF, the default. The kind is in it because the yes is for the signer that was tested: another kind of signer reads as off. Per account and per device. A user DECISION, not a cache: deliberately absent from EVICTABLE_PREFIXES.
   nowCopyPrefix: 'bmb:now_copy', // + ':<npub>' — { id, created_at, feed, item, t, d, at, end? }: the newest now-playing note this device sent or opened, so the same one on a relay is not opened again (one request to the signer less). Removed at sign-out.
+  bookmarkSyncPrefix: 'bmb:bookmark_sync', // + ':<npub>' — "Sync my bookmarks" (alpha only): the values of `nowSyncPrefix`, absent = OFF, the default. While it is there, whatever its value, the account has a bookmark list of its own. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
+  bookmarkCopyPrefix: 'bmb:bookmark_copy', // + ':<npub>' — { id, created_at, text }: the newest bookmark list on Nostr that this device sent or opened, in plain text. Gone when the switch goes off. Not evictable: without it the signer opens the list again.
   queueSyncPrefix: 'bmb:queue_sync', // + ':<npub>' — "Sync my queue" (alpha only): `<signer kind>` while on, `<signer kind>:<n>` after n requests in a row that the signer did not answer, 'stopped' after too many, 'press' = on, but only a press on SYNC QUEUE asks the signer (Amber, or a signer that asks each time), absent = OFF, the default. Per account and per device. A user DECISION: deliberately absent from EVICTABLE_PREFIXES.
   queueLogPrefix: 'bmb:queue_log', // + ':<npub>' — QueueLog: the changes of Up Next made here that the relays have not shown back yet, and a press of the switch that no relay has yet. Alpha only, while the switch is on. NOT a cache: evicting it brings back what the person played or deleted, or loses what they added, so deliberately absent from EVICTABLE_PREFIXES.
   queueMarkPrefix: 'bmb:queue_mark', // + ':<npub>' — QueueMark: the newest queue event (kind 32334) this device read or sent, whole, and what is in it. It is what tells an old copy on a relay from the newest one, so deliberately absent from EVICTABLE_PREFIXES.
@@ -282,9 +284,13 @@ const KEYS = {
   playAs: 'bmb:play_as',             // StoredPlayAs — which VERSION the listener picked, Audio or Video, for each episode that has both (`picks`, by resumeKey, PICKS_CAP newest), and the video files that failed here in the last day (`fails`, by URL, FAILS_CAP newest). DEVICE-wide like bmb:resume; never sent anywhere. Not a cache: nothing can rebuild a choice, so deliberately absent from EVICTABLE_PREFIXES.
   liveLast: 'bmb:live_last',          // the LIVE item last in the player: feed id, item guid, time. A cold start within 6 h reads it from its feed again and shows it PAUSED (docs/ui.md). Ids only, as above. Removed when anything else plays, or when the feed says it is over.
   playList: 'bmb:play_list',          // StoredPlayList (lib/util.ts) — the LIST that owned the episode in bmb:now_playing: the shuffle, or the playing album's or playlist's rows in order, so a load puts ⏮/⏭ back with the song (Chad, iPhone, 2026-11-30: "I can't continue my shuffle"). DEVICE-wide like bmb:now_playing. No value block on disk. Capped at PLAY_LIST_CAP rows. Not a cache: nothing can rebuild a shuffle's order, so deliberately absent from EVICTABLE_PREFIXES.
-  clipBookmarks: 'bmb:clip_bookmarks', // BookmarkStore (lib/community/bookmark-rules.ts) — the places in episodes that a listener marked to clip later, and the ids and times of removed ones. DEVICE-wide like bmb:resume, never sent anywhere. Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
+  clipBookmarks: 'bmb:clip_bookmarks', // BookmarkStore (lib/community/bookmark-rules.ts) — the places in episodes that a listener marked to clip later, and the ids and times of removed ones. DEVICE-wide like bmb:resume; + ':<npub>' is the list of an account with "Sync my bookmarks" on, which goes to Nostr encrypted (alpha only). Not a cache: nothing can rebuild it, so deliberately absent from EVICTABLE_PREFIXES.
   playHistory: 'bmb:play_history',    // HistoryItem[] newest first — podcast episodes this device played for a minute, for the Listen tab's HISTORY (boost them later). A LOG capped at PLAY_HISTORY_CAP: the oldest goes. DEVICE-wide like bmb:resume, and not a cache: nothing on the network can rebuild what somebody listened to, so deliberately absent from EVICTABLE_PREFIXES.
 } as const;
+
+/** The device's list, or the one of an account that syncs it. */
+const clipBookmarksKey = (npub: string | null) => (npub ? `${KEYS.clipBookmarks}:${npub}` : KEYS.clipBookmarks);
+export interface BookmarkCopy { id: string; created_at: number; text: string }
 
 /** An Amber request we dispatched and are waiting on across a page load.
  *  Deliberately carries no payload and no secret — just enough to recognise
@@ -2159,6 +2165,31 @@ export const storage = {
       return landed;
     },
   },
+  /** "Sync my bookmarks" (alpha only; lib/nostr/bookmark-list.ts reads it). The values of
+   *  `nowSync` above. Null = off. */
+  bookmarkSync: {
+    get: (npub: string): string | null => safeGet(`${KEYS.bookmarkSyncPrefix}:${npub}`),
+    /** Returns whether it reached disk. Null turns it off. */
+    set: (npub: string, v: string | null): boolean => {
+      const key = `${KEYS.bookmarkSyncPrefix}:${npub}`;
+      const landed = v === null ? (safeRemove(key), true) : safeSet(key, v);
+      nostrSettingsObservable.notify();
+      return landed;
+    },
+  },
+  /** The newest list of bookmarks on Nostr that this device sent or opened, so it is opened once. */
+  bookmarkCopy: {
+    get: (npub: string): BookmarkCopy | null => {
+      try {
+        const v = JSON.parse(safeGet(`${KEYS.bookmarkCopyPrefix}:${npub}`) ?? 'null') as BookmarkCopy | null;
+        return typeof v?.id === 'string' && typeof v.created_at === 'number' && typeof v.text === 'string' ? v : null;
+      } catch { return null; }
+    },
+    set: (npub: string, v: BookmarkCopy | null): boolean => {
+      const key = `${KEYS.bookmarkCopyPrefix}:${npub}`;
+      return v ? safeSet(key, JSON.stringify(v)) : (safeRemove(key), true);
+    },
+  },
   /** The newest now-playing note that this device sent or opened. */
   nowCopy: {
     get: (npub: string): NowCopy | null => {
@@ -3134,11 +3165,13 @@ export const storage = {
    * lib/clip-bookmarks.ts is the only caller.
    */
   clipBookmarks: {
-    get: (): BookmarkStore => {
-      try { return readBookmarks(JSON.parse(safeGet(KEYS.clipBookmarks) ?? 'null')); } catch { return noBookmarks(); }
+    /** `npub`: the list of an account that syncs it (`owner` in lib/clip-bookmarks.ts). */
+    get: (npub: string | null): BookmarkStore => {
+      try { return readBookmarks(JSON.parse(safeGet(clipBookmarksKey(npub)) ?? 'null')); } catch { return noBookmarks(); }
     },
     /** Returns whether the value reached DISK: the line on the screen says when it did not. */
-    set: (v: BookmarkStore): boolean => safeSet(KEYS.clipBookmarks, JSON.stringify(v)),
+    set: (v: BookmarkStore | null, npub: string | null): boolean => (
+      v ? safeSet(clipBookmarksKey(npub), JSON.stringify(v)) : (safeRemove(clipBookmarksKey(npub)), true)),
   },
 
   /**
