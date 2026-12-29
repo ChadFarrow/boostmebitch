@@ -2,6 +2,7 @@
 import { clipTargetFor } from '@/lib/clips';
 import { ClipTile } from './clips/clip-tile';
 import { ClipSheet } from './clips/clip-sheet';
+import { BookmarkButton, BookmarkLine, useBookmarkTap } from './clips/bookmark-tap';
 import { EpisodeClips, useEpisodeClips } from './clips/episode-clips';
 import dynamic from 'next/dynamic';
 import { CopyLinkButton } from './copy-link-button';
@@ -867,6 +868,7 @@ export function FullscreenPlayer({
   const [clipOpen, setClipOpen] = useState(false);
   // Public clips of what is playing (alpha only; nothing is asked while the switch is off).
   const clips = useEpisodeClips(current?.episode, current?.podcast);
+  const bookmark = useBookmarkTap(current?.episode, current?.podcast, duration, isVideo);
 
   // The boxes the cover's size is measured against, plus the cover itself.
   // See the effect below the `everOpened` latch.
@@ -1860,7 +1862,9 @@ export function FullscreenPlayer({
           </Pane>
         </InPortal>
       )}
-      <div className="flex items-center justify-between px-5 pt-4 pb-2 flex-shrink-0 border-b border-bone/10">
+      <div className="relative flex items-center justify-between px-5 pt-4 pb-2 flex-shrink-0 border-b border-bone/10">
+        {/* Under the bar, near its button and always in sight: the title scrolls away on a phone. */}
+        {bookmark && <BookmarkLine tap={bookmark} className="absolute top-full right-3 mt-2 max-w-[calc(100%-1.5rem)]" />}
         <div className="flex items-center gap-3">
           {/* ONE CLOSE, a ⌄ at the top left (UI review, 2026-12-08, finding 12).
               ← BACK here and ✕ at the right both ran `onClose`, so the bar had
@@ -1902,6 +1906,9 @@ export function FullscreenPlayer({
               "⚡ NO WALLET — CONNECT ONE" when there is none. So with both logins set this renders nothing
               and the bar is the ⌄ and ⋯ — the account menu belongs to
               <NostrAuth>, which these routes mount hidden. */}
+          {/* ONE TAP MARKS THE PLACE, so it is not in the ⋯ menu (Chad, 2026-12-29: of three places,
+              "3 for bookmarks"). `mr-1.5` keeps its 44px target and that of ⋯ apart. */}
+          {bookmark && <BookmarkButton tap={bookmark} className={`btn-ghost hit-44 px-2 py-1 leading-none flex-shrink-0 mr-1.5 lg:mr-0 ${BAR_CHIP_LG}`} />}
           {/* THE SEVEN SECONDARY ACTIONS, one tap away instead of on the screen.
               The now-playing screen is for the show, the transport and BOOST;
               both favorites, DOWNLOAD, the two SHAREs, STREAM and SPEED are

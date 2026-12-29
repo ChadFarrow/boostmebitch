@@ -9,7 +9,7 @@ import {
   type HtmlPortalNode,
 } from 'react-reverse-portal';
 import type Hls from 'hls.js';
-import { clipBringsPicture, clipHolds, clipSoundInstead, dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
+import { clipBringsPicture, clipHolds, clipSoundInstead, dropRefusedPlaybackRate, isKnownGoneEpisode, isKnownGoneFile, isMusicItem, makerHolds, pickOf, resolvePlaybackRate, soundInstead, startsWithPicture, useApp } from '@/lib/store';
 import { markDeliberateSeek, seekedRecently } from '@/lib/resume-position';
 import { storage } from '@/lib/storage';
 import { useMediaSession } from './player/use-media-session';
@@ -65,6 +65,7 @@ const BoostModal = dynamic(
 import { StreamPulse } from './streaming-settings';
 import { BoltIcon, PipIcon } from './icons';
 import { FullscreenPlayer, warmPlayerPanes } from './fullscreen-player';
+import { ClipSheet } from './clips/clip-sheet';
 import { PodcastCover } from './podcast-cover';
 import { TransportControls } from './transport-controls';
 import { SpeedButton } from './player/speed-button';
@@ -315,6 +316,8 @@ export function Player() {
   const stepOnEnd = useApp((s) => s.stepOnEnd);
   const handlePlaybackEnded = useApp((s) => s.handlePlaybackEnded);
   const setPlayerExpanded = useApp((s) => s.setPlayerExpanded);
+  const clipMaker = useApp((s) => s.clipMaker);
+  const closeClipMaker = useApp((s) => s.closeClipMaker);
   const playbackRate = useApp((s) => s.playbackRate);
   const muted = useApp((s) => s.muted);
   const volume = useApp((s) => s.volume);
@@ -324,7 +327,14 @@ export function Player() {
   // The mini-bar title: focus comes back here when the fullscreen player
   // closes (`usePlayerDialog`), the control that opened it.
   const miniTitleRef = useRef<HTMLButtonElement | null>(null);
-  const [duration, setDuration] = useState(0);
+  // With the item it is the length OF: until the next item's file has said its own, the last one
+  // stands here, and the clip maker must not take it for the bookmark's episode.
+  const [timed, setTimed] = useState({ sec: 0, key: '' });
+  const duration = timed.sec;
+  const setDuration = useCallback((sec: number) => {
+    const s = useApp.getState();
+    setTimed({ sec, key: s.current ? `${epKey(s.current.episode)} ${s.clipFiles}` : '' });
+  }, []);
   // What the BOOST modal was opened for, taken at the press — null while it is
   // closed. NOT `current` alone, which moves on by itself: a list that plays as
   // tracks steps to the next one when a track ends, and a playlist row's payee
@@ -2714,6 +2724,14 @@ export function Player() {
     // would skip it.
     if (!early && advancedEarly.current) { logPlayback('advance', { via: 'early.done' }); return; }
     forgetRestoreBaseline();
+    // In the player for the clip maker only: its end moves no list on and deletes no download.
+    if (current && makerHolds(useApp.getState(), current.episode)) {
+      if (early) return;
+      logPlayback('advance', { via: 'maker' });
+      settlePlayedOut();
+      setPlaying(false);
+      return;
+    }
     // A playlist-maker PREVIEW is one song: stop here, never advance.
     if (current && useApp.getState().previewKey === epKey(current.episode)) {
       if (early) return;
@@ -2786,7 +2804,7 @@ export function Player() {
     if (!advanceBeforeEnd({ ...state, hasNext: true })) return false;
     const s = useApp.getState();
     const now = s.current;
-    if (!now || s.previewKey === epKey(now.episode) || clipHolds(s.clip, now.episode)) return false;
+    if (!now || s.previewKey === epKey(now.episode) || clipHolds(s.clip, now.episode) || makerHolds(s, now.episode)) return false;
     const next = s.peekNextOnEnd();
     // The source effect re-runs on a new id or enclosure. A "next" that is the
     // same file (a one-track list on repeat) would leave this one playing to an
@@ -2825,7 +2843,7 @@ export function Player() {
   function deadSkipAllowed(code: number | undefined): boolean {
     if (code !== 4 || isHlsRef.current) return false;
     const item = useApp.getState().current;
-    if (!item || item.episode.liveStatus) return false;
+    if (!item || item.episode.liveStatus || makerHolds(useApp.getState(), item.episode)) return false;
     // An extra video that is dead says nothing about the episode's own file.
     if (isVideoRef.current && !mainFileIsVideo(item.episode)) return false;
     // The step starts the next item, and a pause must stay a pause.
@@ -2975,7 +2993,7 @@ export function Player() {
   function signalGaveUp(answered: boolean) {
     if (soundOnDevice()) { toDownload(); return; }
     const s = useApp.getState();
-    const next = s.clip || s.previewKey ? null : s.peekNextOnEnd();
+    const next = s.clip || s.clipMaker || s.previewKey ? null : s.peekNextOnEnd();
     if (next && downloadManager.localKeyFor(next.episode) && s.stepKeeping((e) => !!downloadManager.localKeyFor(e))) {
       logPlayback('advance', { via: 'signal' });
       return;
@@ -3505,6 +3523,21 @@ export function Player() {
         onBoost={openBoost}
         returnFocusRef={miniTitleRef}
       />
+
+      {clipMaker && (
+        <ClipSheet
+          key={clipMaker.mark.id}
+          bookmark={clipMaker.mark}
+          episode={episode}
+          podcast={podcast}
+          duration={timed.key === `${epKey(episode)} ${clipFiles}` ? duration : 0}
+          picture={showsVideo}
+          cues={transcriptCues}
+          onSeek={seekMedia}
+          onSkip={skipBy}
+          onClose={closeClipMaker}
+        />
+      )}
 
       {boostShown && (
         <BoostModal
