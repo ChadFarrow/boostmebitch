@@ -330,7 +330,7 @@ mark = log.length;
 signed.length = 0;
 t.ok('POST TO NOSTR opens the panel', await press('[data-post-open]') && await until(`!!${q('[data-post-panel]')}`, 5000));
 t.equal('...with the words of the note', await js(`${q('[data-post-panel] textarea')}.value`), `${TITLE}\n\nClip from ${SAVE_SHOW.title}: On Camera\n0:02 to 0:12`);
-t.ok('...which says what is posted, how big it is, that the server is public, and which one', /Under these words come the link to this clip and the video\. Uploads a [\d.]+ [KM]B video to a public server, in your name\. A delete can leave copies\. The server is your own \(Blossom\), or Primal's if none is found or yours does not take it\. If the upload fails, the link goes alone\./.test(await text('[data-post-hint]')), await text('[data-post-hint]'));
+t.ok('...which says what is posted, how big it is, that the server is public, and which one', /Under these words come the link to this clip and the video\. Uploads a [\d.]+ [KM]B video to a public server, in your name\. A delete can leave copies\. The server is your own \(Blossom\), or Primal's if none is found or yours does not take it\. If the server refuses the video, the link goes alone\./.test(await text('[data-post-hint]')), await text('[data-post-hint]'));
 t.ok('...and has the focus', await js(`${q('[data-post-panel]')}.contains(document.activeElement)`));
 await shot('panel');
 await press('[data-post-panel] .btn-ghost');

@@ -210,14 +210,12 @@ export interface ClipSendOptions {
   still?: () => boolean;
 }
 
-/** The time of a note that was signed and that no relay took. The same words then make the same
+/** The time of a note that was signed and that no relay took, never of one that was refused or stopped at the signer. The same words then make the same
  *  event, so a relay that took it without an answer gets no second post. */
 const signedAt = new Map<string, number>();
 function noteAgain(t: ClipEventTemplate, pubkey: string): { note: ClipEventTemplate; key: string } {
   const key = JSON.stringify([pubkey, t.tags, t.content]);
-  const at = signedAt.get(key) ?? t.created_at;
-  signedAt.set(key, at);
-  return { note: { ...t, created_at: at }, key };
+  return { note: { ...t, created_at: signedAt.get(key) ?? t.created_at }, key };
 }
 
 /**
@@ -291,7 +289,10 @@ export async function sendClip(id: string, identity: NostrIdentity, parts: reado
     if (at.note !== 'none') out.note = { did: at.note === 'there' ? 'kept' : 'unsure' };
     else {
       const t = noteAgain(buildClipNote(draft, owner, nowSec(), clientTag(), { file: out.file, words }), pubkey);
-      out.note = await go(t.note).catch((error: unknown): ClipPartResult => ({ did: 'failed', error }));
+      out.note = await go(t.note).catch((error: unknown): ClipPartResult => {
+        if (error instanceof ClipNotTakenError) signedAt.set(t.key, t.note.created_at);
+        return { did: 'failed', error };
+      });
       // Out: a note after a removal is a new one, with a time of its own.
       if (out.note.did === 'sent') signedAt.delete(t.key);
     }

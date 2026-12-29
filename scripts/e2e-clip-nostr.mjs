@@ -94,9 +94,11 @@ async function makeClip(title, o = {}) {
 
 // ---- the podcast host and the upload server ---------------------------------------------
 const { 'tape.mp3': TAPE } = OFF ? {} : await madeOnce('clipnostr', (dir) => execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=900', '-c:a', 'libmp3lame', '-b:a', '64k', join(dir, 'tape.mp3')]));
-/** 'open' gives the tape, 'closed' answers with no CORS header, 'hang' never answers. */
+/** 'open' gives the tape, 'closed' answers with no CORS header, 'hang' never answers, 'held' answers at `hostNow()`. */
 let host = 'closed';
-/** 'ok' takes the file and serves it, 'refuse' says 403, 'hang' never answers, 'late' takes it and
+const held = [];
+const hostNow = () => { host = 'open'; for (const go of held.splice(0)) go(); };
+/** 'ok' takes the file and serves it, 'refuse' says 403, 'cut' breaks the line, 'hang' never answers, 'late' takes it and
  *  answers "do you serve it?" only at `serveNow()`. */
 let blossom = 'ok';
 const asking = [];
@@ -107,6 +109,7 @@ const files = createServer((req, res) => {
   const say = (status, body, more = {}) => { res.writeHead(status, { ...cors, ...more }); res.end(body); };
   if (req.url.startsWith('/host/')) {
     if (host === 'hang') return;
+    if (host === 'held') { held.push(() => files.emit('request', req, res)); return; }
     if (host === 'closed') { res.writeHead(200); res.end('no'); return; }
     if (req.method === 'OPTIONS') { say(204); return; }
     const [, a, b] = (/bytes=(\d+)-(\d*)/.exec(req.headers.range ?? '') ?? [0, 0, '']).map((x, i) => (i && x !== '' ? Number(x) : x));
@@ -125,6 +128,7 @@ const files = createServer((req, res) => {
       uploads.push({ hash, size: body.length, answer: blossom });
       if (blossom === 'ok' || blossom === 'late') say(200, '{}', { 'content-type': 'application/json' });
       else if (blossom === 'refuse') say(403, 'no');
+      else if (blossom === 'cut') req.socket.destroy();
     });
     return;
   }
@@ -300,7 +304,7 @@ t.ok('My clips lists the clips', await openMine(C1));
 t.ok('a clip that was never sent: "Not on Nostr." and SEND TO NOSTR', await stateIs(C1, 'none') && /Not on Nostr\.[\s\S]*SEND TO NOSTR/.test(await lineOf(C1)), await lineOf(C1));
 t.equal('a hidden clip has no send', await page.js(`!!${row(C3)}.querySelector('[data-clip-nostr-send]')`), false);
 t.equal('...opening the page signed no clip event', clipKinds(), []);
-t.ok('...and the page says what it does before the first press', /posts the clip with your Nostr name\. It is public, and your followers see it\. Your device makes a video of the clip and uploads it to a public server: up to 19 MB for 2 minutes\. A longer clip, or one whose upload fails, is a link with no video/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
+t.ok('...and the page says what it does before the first press', /posts the clip with your Nostr name\. It is public, and your followers see it\. Your device makes a video of the clip and uploads it to a public server: up to 19 MB for 2 minutes\. A longer clip, or one whose video cannot be made or is refused, is a link with no video/.test(await page.js(`document.querySelector('[data-clip-nostr-note]')?.innerText ?? ''`)));
 await page.js(`${row(C1)}.scrollIntoView({ block: 'center' }), 1`);
 await shotBoth('my-clips-not-sent');
 
@@ -345,7 +349,7 @@ const stepIs = (id, s, ms = 20000) => waitFor(`${row(id)}?.querySelector('[data-
 const sendOf = (id) => press(`${row(id)}.querySelector('[data-clip-nostr-send]')`);
 const linkOf = (id) => press(`${row(id)}.querySelector('[data-clip-nostr-link]')`);
 const V = {};
-for (const n of ['host', 'server', 'stop', 'line', 'signer', 'again']) V[n] = await makeClip(`E2E ${n}`, { startSec: 60, endSec: 63 });
+for (const n of ['host', 'server', 'stop', 'line', 'signer', 'again', 'away']) V[n] = await makeClip(`E2E ${n}`, { startSec: 60, endSec: 63 });
 V.long = await makeClip('E2E long', { startSec: 60, endSec: 181 });
 await openMine(V.long);
 await stateIs(V.long, 'none');
@@ -385,6 +389,21 @@ await press(`${row(V.line)}.querySelector('[data-clip-send-stop]')`);
 t.ok('STOP in the upload: nothing was posted', await resultOf(V.line, '/Stopped\\. Nothing was posted\\./', 5000), await lineOf(V.line));
 await wait(1000);
 t.equal('...no event', [clipKinds(), stored(V.line).length, notes(V.line).length], [[], 0, 0]);
+// A line that breaks can be back in a minute, and a note is for good: nothing goes out by itself.
+blossom = 'cut';
+await sendOf(V.line);
+t.ok('the connection breaks in the upload: nothing was posted, and both presses are there', await resultOf(V.line, '/Not sent\\. The connection was lost\\. Nothing was posted\\. Try again, or post the link only\\./') && await page.js(`!!${row(V.line)}.querySelector('[data-clip-nostr-send]') && !!${row(V.line)}.querySelector('[data-clip-nostr-link]')`), await lineOf(V.line));
+t.equal('...no event', [clipKinds(), stored(V.line).length, notes(V.line).length], [[], 0, 0]);
+// Hidden in another tab while the video is made: the file must not go to a public server.
+host = 'held'; blossom = 'ok';
+await sendOf(V.away);
+for (let i = 0; i < 100 && !held.length; i++) await wait(100);
+await call(A, 'PUT', `/api/clips/${V.away}`, { hideName: true });
+ups = uploads.length;
+hostNow();
+t.ok('a clip that is hidden while its video is made: not sent', await resultOf(V.away, '/Your name is hidden on this clip\\./'), await lineOf(V.away));
+t.equal('...no upload, no signature, no event', [uploads.length - ups, clipKinds(), stored(V.away).length, notes(V.away).length], [0, [], 0, 0]);
+await call(A, 'PUT', `/api/clips/${V.away}`, { hideName: false });
 // The last moment: the server has the file, and is asked whether it shows it.
 blossom = 'late';
 await sendOf(V.line);

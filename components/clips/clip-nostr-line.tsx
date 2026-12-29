@@ -36,7 +36,7 @@ export function ClipSendStep({ nostr }: { nostr: ClipNostr }) {
       <div className="flex items-center justify-between gap-3">
         {/* Each step is said once; the percent is on the bar. */}
         <span className="text-bone" aria-live={pct > 0 && pct < 100 ? 'off' : 'polite'}>{words}</span>
-        {step && step.at !== 'start' && <button type="button" className="btn-ghost min-h-11" onClick={nostr.stop} data-clip-send-stop>STOP</button>}
+        {step && <button type="button" className="btn-ghost min-h-11" onClick={nostr.stop} data-clip-send-stop>STOP</button>}
       </div>
     </div>
   );

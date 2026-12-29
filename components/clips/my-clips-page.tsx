@@ -118,7 +118,7 @@ export function MyClipsPage() {
       </p>
       {onNostr && clips && clips.length > 0 && (
         <p className="text-xs text-muted -mt-2 mb-4" data-clip-nostr-note>
-          SEND TO NOSTR posts the clip with your Nostr name. It is public, and your followers see it. Your device makes a video of the clip and uploads it to a public server: up to {clipFileMb(MAKE_MAX_SEC, true)} MB for {MAKE_MAX_SEC / 60} minutes. A longer clip, or one whose upload fails, is a link with no video. Remove, “Hide name” and DELETE take the post off again, but the video and copies that others made can stay.
+          SEND TO NOSTR posts the clip with your Nostr name. It is public, and your followers see it. Your device makes a video of the clip and uploads it to a public server: up to {clipFileMb(MAKE_MAX_SEC, true)} MB for {MAKE_MAX_SEC / 60} minutes. A longer clip, or one whose video cannot be made or is refused, is a link with no video. Remove, “Hide name” and DELETE take the post off again, but the video and copies that others made can stay.
           {nostr.read && !nostr.read.complete && !nostr.checking && (
             <> Not every relay answered. <button type="button" className="btn-inline" onClick={nostr.checkAgain} data-clip-nostr-check>Check again</button></>
           )}

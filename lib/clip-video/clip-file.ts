@@ -71,8 +71,20 @@ export async function makeClipFile(clip: StoredClip, url: string, look: LookId, 
   });
 }
 
-/** Why a note is a link with no video. `missing`: the index does not have the episode now. */
-export type LinkOnly = 'long' | 'missing' | 'other' | Exclude<MakeProblem | PostProblem, 'cancelled' | 'no-signer' | 'secret'>;
+/** Why a note is a link with no video: a cause that a second try meets again. */
+export type LinkOnly = 'long' | Exclude<MakeProblem | PostProblem, 'cancelled' | 'no-signer' | 'secret' | 'network'>;
+
+/**
+ * No file now, but maybe in a minute: a line that went down, an episode that the index did not
+ * give (it says the same when it is too busy), a cause that has no name. NOTHING goes out then,
+ * because a note is for good and its video cannot come later. The person tries again, or posts the link.
+ */
+export class NoFileNowError extends Error {
+  constructor(public readonly why: 'network' | 'episode' | 'other') {
+    super(`no file for the note now: ${why}`);
+    this.name = 'NoFileNowError';
+  }
+}
 
 /** `start`: the site and the relays are read, before it is known what is to be done. */
 export interface FileStep { at: 'start' | 'make' | 'prepare' | 'sign-upload' | 'upload'; part: number }
@@ -82,8 +94,9 @@ const onServer = new Map<string, ClipFile>();
 
 /**
  * The file for a clip's note, or why the note is a link only. IT THROWS where nothing may go out:
- * STOP, no signer, and a signer that did not sign the upload. That last one is the person's no,
- * so it is never turned into a post that they did not see coming.
+ * STOP, no signer, a cause that may be over in a minute (`NoFileNowError`), and a signer that did
+ * not sign the upload. That last one is the person's no, so it is never turned into a post that
+ * they did not see coming.
  *
  * A clip over the limit gets no file: a note is for good, and half a clip in it would be too.
  */
@@ -111,7 +124,7 @@ Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
       // The file that ▶ plays: a sound clip and a `main` one follow the episode to a new address.
       const url = video?.file === 'alternate' ? video.url
         : (await orStop(resolveEpisodeByGuid(clip.feedGuid, clip.itemGuid), signal))?.enclosureUrl;
-      if (!url) return { linkOnly: 'missing' };
+      if (!url) throw new NoFileNowError('episode');
       file = await makeClipFile(clip, url, look, (part) => step({ at: 'make', part }), signal);
     }
     step({ at: 'prepare', part: 0 });
@@ -127,6 +140,9 @@ Promise<{ file: ClipFile } | { linkOnly: LinkOnly }> {
     if (signal.aborted || problem === 'cancelled') throw stopped(at === 'upload');
     if ((e as Error | null)?.name === 'ClipNotOursError' || at === 'sign-upload' || problem === 'no-signer' || problem === 'secret') throw e;
     console.warn('[clip-video] no file for the note', e);
-    return { linkOnly: problem ?? 'other' };
+    if (problem === 'network' || !navigator.onLine) throw new NoFileNowError('network');
+    if (e instanceof NoFileNowError) throw e;
+    if (!problem) throw new NoFileNowError('other');
+    return { linkOnly: problem };
   }
 }

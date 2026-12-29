@@ -61,7 +61,7 @@ export const NOSTR_SEND_TYPES = [
     id: 'clipvideos',
     label: 'Clips',
     glyph: '✂', // the menu draws ScissorsIcon instead (SEND_ICONS in account-menu.tsx)
-    sends: 'SAVE also posts the clip under the episode, with your Nostr name: a link and a video that your device uploads to a public server. Your followers see it. A clip with a hidden name is never sent.',
+    sends: 'SAVE also posts the clip under the episode, with your Nostr name: a link and a video that your device uploads to a public server. When the video cannot be made or is refused, the link goes alone. Your followers see it. A clip with a hidden name is never sent.',
     ifOn: 'When on, SAVE also posts the clip on Nostr, as a link and a video. Your device uploads the video to a public server.',
     offered: CLIP_EVENTS_ON,
   },

@@ -6,7 +6,7 @@ import { fetchClip } from '@/lib/community/clip-client';
 import { CLIP_ID_RE, type StoredClip } from '@/lib/community/clip-rules';
 import type { Attach, ClipEventsRead, ClipPart, ClipPartResult, ClipSendResult } from '@/lib/nostr/clips';
 import { clipNoteText, noteFiles, type ClipNoteState, type ClipNostrState } from '@/lib/nostr/clip-event';
-import type { FileStep, LinkOnly } from '@/lib/clip-video/clip-file';
+import type { FileStep, LinkOnly, NoFileNowError } from '@/lib/clip-video/clip-file';
 import { MAKE_MAX_SEC, type LookId } from '@/lib/clip-video/looks';
 import type { MadeClip } from '@/lib/clip-video/make';
 import { useApp } from '@/lib/store';
@@ -91,7 +91,6 @@ export interface ClipNostr {
 /** Why the post is a link with no video, after "It is a link with no video:". */
 const LINK_ONLY: Record<LinkOnly, string> = {
   long: `a video can be ${MAKE_MAX_SEC / 60} minutes long at most.`,
-  missing: 'the episode was not found.',
   host: 'the podcast host did not send the file. Some hosts do not let a browser read their files.',
   'no-codecs': 'this browser cannot make videos.',
   'no-h264': 'this device cannot make a video of this size.',
@@ -101,15 +100,22 @@ const LINK_ONLY: Record<LinkOnly, string> = {
   format: 'this kind of file cannot be made into a video.',
   refused: 'the upload server refused it.',
   'too-big': 'it is too big for the upload server.',
-  network: 'the upload did not work.',
   'not-served': 'the upload server took it but does not show it.',
-  other: 'it could not be made.',
+};
+
+/** Why nothing was posted, when a second try can work (`NoFileNowError`). */
+const NOT_NOW: Record<NoFileNowError['why'], string> = {
+  network: 'The connection was lost.',
+  episode: 'The episode could not be read.',
+  other: 'The video could not be made.',
 };
 
 function why(e: unknown): string {
   const name = e instanceof Error ? e.name : '';
   if ((e as { problem?: string } | null)?.problem === 'no-signer') return 'No signer is connected.';
   if (e instanceof Error && /No Nostr signer/.test(e.message)) return 'No signer is connected.';
+  if (name === 'NoFileNowError') return `${NOT_NOW[(e as NoFileNowError).why]} Nothing was posted. Try again, or post the link only.`;
+  if ((e as { problem?: string } | null)?.problem === 'secret') return 'The names hold a secret key or a wallet connection.';
   if (name === 'SignStoppedError') return 'Your signer did not answer.';
   if (name === 'WrongSignerError') return 'Your signer answered with another account.';
   if (name === 'ClipNotTakenError') return 'No relay took it.';
@@ -144,7 +150,7 @@ function sentLine(r: ClipSendResult): ClipNostrResult {
   const out = partsLine(r);
   // Public from the upload on, so a person must know that it is there.
   if (r.note?.did !== 'sent') return r.file ? { ...out, line: `${out.line} The video is on the upload server already.` } : out;
-  const about = r.file ? ' The video is in it.' : r.linkOnly ? ` It is a link with no video: ${LINK_ONLY[r.linkOnly as LinkOnly] ?? LINK_ONLY.other}` : '';
+  const about = r.file ? ' The video is in it.' : r.linkOnly ? ` It is a link with no video: ${LINK_ONLY[r.linkOnly as LinkOnly]}` : '';
   return { ...out, line: out.line + about, nevent: r.note.nevent, fileUrl: r.file?.url };
 }
 

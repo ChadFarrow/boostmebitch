@@ -64,7 +64,7 @@ export function PostVideo({ clip, made, look, nostr }: { clip: StoredClip; made:
           <>Under these words comes the link to this clip. The video is not posted: in a post it can be {MAKE_MAX_SEC / 60} minutes long, and this clip is longer. Public, in your name. A delete can leave copies.</>
         ) : (
           <>Under these words come the link to this clip and the video. {clipPostHint(clip.endSec - clip.startSec, true, made.blob.size)}
-            {' '}The server is your own (Blossom), or Primal&apos;s if none is found or yours does not take it. If the upload fails, the link goes alone. Your signer asks for each step.</>
+            {' '}The server is your own (Blossom), or Primal&apos;s if none is found or yours does not take it. If the server refuses the video, the link goes alone. Your signer asks for each step.</>
         )}
       </p>
       {secret && <p className="text-stop" role="alert">These words hold a secret key or a wallet connection. Take it out.</p>}
