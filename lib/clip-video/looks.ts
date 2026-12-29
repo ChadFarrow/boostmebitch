@@ -1,8 +1,18 @@
 // The looks of a clip that is saved as a video file: what stands on each frame. Drawing on a
 // 2D canvas only: no network, no library, no DOM. `make.ts` calls `drawLook` once per frame.
 //
-// Sizes are in the pixels of the OUTPUT. In a 9:16 look the words stay out of the top 200 px
-// and the bottom 400 px of 1920, where TikTok, Reels and Shorts put their own controls.
+// Sizes are in the pixels of the DRAWING, 1080 wide; the file has `FILE_SCALE` of them. In a 9:16
+// look the words stay out of the top 200 px and the bottom 400 px of 1920, where TikTok, Reels and
+// Shorts put their own controls.
+
+/** The most a video may be (Chad, 2026-12-29: "minute or 2 minute clips"): the whole file is in
+ *  the memory of the device until it is saved. A longer clip gives its first two minutes. */
+export const MAKE_MAX_SEC = 120;
+
+/** The long side of a file. People look at a clip on a phone (Chad, 2026-12-29: "we don't need these
+ *  to be super high res"), and the file goes up from one. */
+export const FILE_MAX = 1280;
+export const FILE_SCALE = FILE_MAX / 1920;
 
 export type LookId = 'original' | 'vertical' | 'square' | 'sound';
 
@@ -10,17 +20,17 @@ export interface Look {
   id: LookId;
   name: string;
   note: string;
-  /** `null` keeps the size of the source. */
+  /** `null` keeps the shape of the source, and its size when that is smaller than a file may be. */
   size: { w: number; h: number } | null;
   /** The frame is drawn from the cover and the sound; the picture of the episode is not read. */
   soundOnly?: boolean;
 }
 
 export const LOOKS: readonly Look[] = [
-  { id: 'original', name: 'Original', note: 'The wide picture, with nothing added.', size: null },
+  { id: 'original', name: 'Original', note: 'The picture of the episode, with nothing added.', size: null },
   { id: 'vertical', name: 'Vertical 9:16', note: 'The whole picture in the middle, names above it.', size: { w: 1080, h: 1920 } },
   { id: 'square', name: 'Square 1:1', note: 'The picture on top, names under it.', size: { w: 1080, h: 1080 } },
-  { id: 'sound', name: 'Cover + waveform', note: 'For a clip with sound only.', size: { w: 1080, h: 1920 }, soundOnly: true },
+  { id: 'sound', name: 'Cover + waveform', note: 'The cover and the sound, without the picture.', size: { w: 1080, h: 1920 }, soundOnly: true },
 ];
 
 export interface LookWords {

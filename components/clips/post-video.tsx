@@ -68,12 +68,16 @@ export function PostVideo({ made, seconds, title, from, guids, onBusy }: {
 
   useEffect(() => () => job.current?.abort(), []);
 
-  // Signed out: nothing more goes out for that account, also not a note that is at the signer.
+  // Signed out: a note that still waits at the signer goes nowhere. One that is on its way to the
+  // relays cannot be called back.
   useEffect(() => { if (!identity) job.current?.abort(); }, [identity]);
 
   const busy = step.at !== 'idle';
   const panel = open && (!!identity || busy);
-  const box = useStepFocus(posted ? 'posted' : !panel ? 'closed' : busy ? 'busy' : 'panel');
+  // Not once the note is at the signer: it can be out before a STOP arrives.
+  const canStop = step.at !== 'sign-note' && step.at !== 'send';
+  // STOP goes away in the middle of a post, and the focus was on it.
+  const box = useStepFocus(posted ? 'posted' : !panel ? 'closed' : !busy ? 'panel' : canStop ? 'busy' : 'note');
   const secret = textHoldsSecret(text);
 
   const post = async () => {
@@ -143,7 +147,7 @@ export function PostVideo({ made, seconds, title, from, guids, onBusy }: {
       </label>
       <p className="text-xs text-muted">
         The video plays under these words. The note and the video are public, and copies can stay after you delete them.
-        The video goes to your own Blossom server. It goes to Primal&apos;s if none is found, or if yours does not take it. Your signer asks two times: for the upload and for the note.
+        The video goes to your own upload server (Blossom). It goes to Primal&apos;s if none is found, or if yours does not take it. Your signer asks two times: for the upload and for the note.
       </p>
       {secret && <p className="text-stop" role="alert">These words hold a secret key or a wallet connection. Take it out.</p>}
       {busy ? (
@@ -156,8 +160,7 @@ export function PostVideo({ made, seconds, title, from, guids, onBusy }: {
           <div className="flex items-center justify-between gap-3">
             {/* Each step is said once; the percent is on the bar. */}
             <span data-post-step aria-live={step.at === 'upload' && step.part < 1 ? 'off' : 'polite'}>{stepText(step)}</span>
-            {/* Not once the note is at the signer: it can be out before a STOP arrives. */}
-            {step.at !== 'sign-note' && step.at !== 'send' && <button type="button" className="btn-ghost min-h-11" onClick={() => job.current?.abort()}>STOP</button>}
+            {canStop && <button type="button" className="btn-ghost min-h-11" onClick={() => job.current?.abort()}>STOP</button>}
           </div>
         </div>
       ) : (
@@ -166,7 +169,8 @@ export function PostVideo({ made, seconds, title, from, guids, onBusy }: {
           <button type="button" className="btn-ghost min-h-11" onClick={() => setOpen(false)}>CANCEL</button>
         </div>
       )}
-      <p role="status" className="empty:hidden" data-post-message>{message}</p>
+      {/* Always in the page, or a screen reader can miss its first words. The margin closes the gap. */}
+      <p role="status" className="empty:-mt-3" data-post-message>{message}</p>
     </div>
   );
 }

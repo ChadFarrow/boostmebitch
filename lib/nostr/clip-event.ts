@@ -272,11 +272,14 @@ export function buildClipNote(c: ClipNoteDraft, pubkey: string, createdAt: numbe
   };
 }
 
+/** One line of somebody else's words, without the marks that show as nothing. */
+export const plainLine = (v: string): string => oneLine(v.replace(HIDDEN_MARKS, '')).replace(/\s+/g, ' ');
+
 /** "Clip from <show>: <episode>". Both names are the feed's own words: one line, cut, and with
  *  no mark that turns the text after them backwards. */
 export function clipNoteFrom(show: string, episode: string): string {
   const name = (v: string) => {
-    const flat = [...oneLine(v.replace(HIDDEN_MARKS, '')).replace(/\s+/g, ' ')];
+    const flat = [...plainLine(v)];
     return flat.length > NAME_MAX ? `${flat.slice(0, NAME_MAX - 1).join('').trimEnd()}…` : flat.join('');
   };
   return `Clip from ${[name(show), name(episode)].filter(Boolean).join(': ') || 'a podcast'}`;
