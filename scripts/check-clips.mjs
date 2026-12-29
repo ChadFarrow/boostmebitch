@@ -2,7 +2,7 @@
 // (lib/clips-flag.ts): validateClipDraft and validateClipPatch with the REAL secret-key test,
 // the time rules, the labels and the id maker. Imports the real modules.
 import {
-  validateClipDraft, validateClipPatch, publicClip, clipTimeProblems, clipTimeLabel, clipDisplayTitle,
+  validateClipDraft, validateClipPatch, publicClip, clipTimeProblems, clipTimeLabel, parseClipTime, clipDisplayTitle,
   clipProblemLine, clipIdFrom, foldLine, CLIP_ID_RE, CLIP_MAX_SEC, CLIP_TITLE_MAX,
   cuesOfRange, cueEnd, makerCredit, clipZapShown, clipAudioUrl, clipFeedEntry,
 } from '../lib/community/clip-rules.ts';
@@ -11,6 +11,7 @@ import { decodeXmlText, findBlocks, readAttr } from '../lib/feed-xml.ts';
 import { CLIPS_ON } from '../lib/clips-flag.ts';
 import { textHoldsSecret } from '../lib/nostr/npub-input.ts';
 import { clipVideoFile, clipVideoOf, episodeVideo, withClipVideo } from '../lib/util.ts';
+import { videoDataUse } from '../lib/clip-video/looks.ts';
 import { nsecEncode } from 'nostr-tools/nip19';
 import { generateSecretKey } from 'nostr-tools/pure';
 import { importFreeProblems, explainImportFree } from './import-free.mjs';
@@ -20,7 +21,7 @@ const fail = (m) => { console.error('  ✗ ' + m); failed++; };
 const ok = (m) => console.log('  ok   ' + m);
 const check = (name, cond) => (cond ? ok(name) : fail(name));
 
-for (const f of ['lib/community/clip-rules.ts', 'lib/clips-flag.ts']) {
+for (const f of ['lib/community/clip-rules.ts', 'lib/clips-flag.ts', 'lib/clip-video/looks.ts']) {
   const p = importFreeProblems(f);
   if (p.length) { explainImportFree(f, p); failed++; } else ok(f + ' import-free');
 }
@@ -128,6 +129,17 @@ check('label 0:54', clipTimeLabel(54) === '0:54');
 check('label 12:04', clipTimeLabel(724) === '12:04');
 check('label 1:02:03', clipTimeLabel(3723) === '1:02:03');
 check('label floors and clamps', clipTimeLabel(59.9) === '0:59' && clipTimeLabel(-5) === '0:00');
+// A typed time. The app's own label must read back as the same second.
+for (const [typed, sec] of [['5:45', 345], ['1:02:03', 3723], ['0:05', 5], ['5:5', 305], ['75:30', 4530], ['0', 0], ['0:00:59', 59],
+  ['', null], ['abc', null], ['5:75', null], ['1:75:00', null], [':45', null], ['5:', null], ['-5', null], ['5.45', null], ['1:2:3:4', null], ['5:045', null], ['1e3', null], ['99999999', null], ['9999:59:59', null]]) {
+  check(`typed "${typed}" is ${sec}`, parseClipTime(typed) === sec);
+}
+// Digits alone, as on a microwave: the last two are the seconds.
+for (const [typed, same] of [['200', '2:00'], ['545', '5:45'], ['1234', '12:34'], ['14512', '1:45:12'], ['123456', '12:34:56'], ['7530', '75:30'], ['0545', '5:45'], ['005', '0:05'],
+  ['5', '0:05'], ['45', '0:45'], ['90', '1:30'], ['99', '1:39'], ['275', null], ['1260', null], ['17512', null], ['14575', null]]) {
+  check(`typed "${typed}" is ${same}`, parseClipTime(typed) === (same && parseClipTime(same)) && (!same || parseClipTime(same) !== null));
+}
+check('every label reads back', [0, 59, 60, 3599, 3600, 35999, 86400].every((x) => parseClipTime(clipTimeLabel(x)) === x));
 check('display title', clipDisplayTitle({ title: 'T', snapshot: { episodeTitle: 'E' } }) === 'T'
   && clipDisplayTitle({ title: '', snapshot: { episodeTitle: 'E' } }) === '(Clip) E'
   // A row saved before titles were required keeps its title; a zero-width one shows the fallback.
@@ -310,6 +322,14 @@ check('NOT capped: a 5,000-character range comes back whole', words(cuesOfRange(
   check('the RSS feed names the file that the times belong to', clipAudioUrl({ ...row, snapshot: { ...row.snapshot, video: clip } }) === `${EXTRA}#t=120,174`);
   check('...with its type', entry(clip).audioType === 'video/mp4' && entry({ file: 'main', url: 'https://cdn.example/x', type: 'video/webm; codecs="vp9"' }).audioType === 'video/webm'
     && entry({ file: 'main', url: MP4, type: '"><x' }).audioType === 'video/mp4' && entry(undefined).audioType === 'audio/mpeg');
+}
+
+{
+  // Bowl After Bowl 470: 6.1 GB, 3:45:26. Its first two minutes read 85 MB (Chad's iPhone, 2026-12-29).
+  const mb = (n) => n === null ? null : Math.round(n / 1e6);
+  check('SAVE VIDEO: about how much data a video reads', mb(videoDataUse(6137227661, 13525.63, 120)) === 71 && videoDataUse(4.6e6, 240, 12) === 4.6e6);
+  check('...and nothing is said for a size that is not there, or does not fit the length',
+    [videoDataUse(0, 600, 10), videoDataUse(NaN, 600, 10), videoDataUse(9e5, 600, 10), videoDataUse(6e9, 60, 10), videoDataUse(1e8, null, 10), videoDataUse(1e8, 0, 10), videoDataUse(1e8, 5, 10)].every((n) => n === null));
 }
 
 if (failed) {

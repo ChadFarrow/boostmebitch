@@ -4,6 +4,7 @@ import { serverUserAgent } from '../user-agent';
 import { channelSlice, decodeXmlEntities, extractText, findTags, readAttr } from '../feed-xml';
 import { mapLimit } from '../util';
 import { COMMUNITY_PLAYLIST_APPS, MUSICL_PUBLISHER_URL } from '../curated-playlists';
+import { findGoneFeeds } from '../curated-gone-server';
 import {
   CURATED_GROUP_TITLE, directoryEntry, dnsMayPass, madeOnGroupTitle,
   type DirectoryGroup, type FeedHeadRead, type HostedPlaylistEntry,
@@ -21,6 +22,10 @@ import { DEGRADED_MS, FRESH_MS, publicCollection, type PublicCollection } from '
 // (`FEED_HEAD_BYTES`): the status decides whether it stays (`directoryEntry`: a 410
 // drops out), the channel title names it, and its `<podcast:guid>` goes on the entry. No Podcast Index call: the file needs a title, a GUID and an address, and the
 // feed is the authority for both.
+//
+// An app's playlist that its owner deleted is left out first, by the rule of `/playlists`
+// (`lib/curated-gone.ts`: a 404 with a well host counts there, where `directoryEntry` alone
+// keeps the address). The publisher feed's children keep `directoryEntry` alone.
 //
 // THE RESULT IS KEPT PER INSTANCE for 5 minutes (1 minute when a read failed), so the
 // CDN's misses do not each read every feed again. Concurrent requests share one build.
@@ -144,8 +149,9 @@ async function buildOutside(): Promise<OutsideDirectory> {
   const deadline = Date.now() + BUILD_BUDGET_MS;
   const groups: DirectoryGroup[] = [];
   let degraded = false;
+  const gone = await findGoneFeeds([...new Set(COMMUNITY_PLAYLIST_APPS.flatMap((app) => app.urls))]);
   for (const app of COMMUNITY_PLAYLIST_APPS) {
-    const r = await readEntries(app.urls, deadline);
+    const r = await readEntries(app.urls.filter((u) => !gone.has(u)), deadline);
     degraded ||= r.degraded;
     groups.push({ title: madeOnGroupTitle(app.name), entries: r.entries });
   }

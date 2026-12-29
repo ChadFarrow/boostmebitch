@@ -7,8 +7,8 @@
 // prints the dead ones with the reason. Exit code: 0 all answer, 1 at least one is dead. A feed that is slow
 // or away for a minute counts as dead too: run it again before you take one off the list.
 //
-// WHY. Nothing told us: `/playlists` leaves out a feed that it cannot read, and two feeds that their owners
-// deleted stayed on the list from 2026-12-25 to 2026-12-27 at the least (#1105).
+// WHY. The app leaves out a playlist that its owner deleted, by itself (lib/curated-gone.ts), so nobody sees
+// that a line of the list is dead. This says which lines can come off.
 //
 // "Answers" means a feed of a playlist. A v4vmusic.com page answers 200 with HTML, so the status alone says nothing.
 //

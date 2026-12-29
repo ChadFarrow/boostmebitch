@@ -37,7 +37,7 @@ import { readFileSync } from 'node:fs';
 import {
   CLIP_EVENT_KIND, buildClipDelete, buildClipTemplate, buildClipTombstone, classifyClipEvent, clipAddress,
   clipEventIsCurrent, clipNostrState, clipSeconds, ownClipEvents, relayRefusal,
-  NOTE_CLIP_MAX_SEC, NOTE_CLIP_TIME_MAX_SEC, buildClipNote, clipNoteFrom, clipNoteState, clipNoteText, clipOfNote, ownClipNotes,
+  NOTE_CLIP_MAX_SEC, NOTE_CLIP_TIME_MAX_SEC, buildClipNote, clipNoteFrom, clipNoteState, clipNoteText, clipNoteWords, clipOfNote, noteFiles, ownClipNotes, sharedClipNotes,
 } from '../lib/nostr/clip-event.ts';
 import { CLIP_MAX_SEC, CLIP_TIME_MAX_SEC, clipRangeLabel } from '../lib/community/clip-rules.ts';
 import { notePayment } from '../lib/nostr/note-payment.ts';
@@ -169,6 +169,16 @@ same('a clip note: the exact event', note, {
   ],
   content: `Why the feed is the source\n\nClip from A Show: Episode 1\n${RANGE}\nhttps://alpha.example/clip/a1b2c3d4e5`,
 });
+const FILE = { url: `https://media.example/${'f'.repeat(64)}.mp4`, sha256: 'f'.repeat(64), size: 1234567, width: 1280, height: 720, seconds: 57.5 };
+const withFile = buildClipNote(noteDraft(), ME, 1766257201, client, { file: FILE });
+same('with a video: the same tags and one imeta, before `client`', withFile.tags, [...note.tags.slice(0, -1),
+  ['imeta', `url ${FILE.url}`, 'm video/mp4', `x ${FILE.sha256}`, 'size 1234567', 'dim 1280x720', 'duration 57.5'], client]);
+same('...and the same words and link, then the address of the file alone on the last line', withFile.content, `${note.content}\n\n${FILE.url}`);
+const shared = buildClipNote(noteDraft(), null, 1766257201, client, { file: FILE, words: '  Mine to say\n' });
+check('somebody else\'s clip: no `q` and no `k` of a saved clip, and the page in `r`', !shared.tags.some((t) => t[0] === 'q' || t[1] === '35333') && shared.tags.some((t) => t[0] === 'r' && t[1] === noteDraft().url));
+same('...the person\'s own words, then the link and the file', shared.content, `Mine to say\n${noteDraft().url}\n\n${FILE.url}`);
+same('no words at all: the link is still there', buildClipNote(noteDraft(), null, 1, client, { words: ' ' }).content, noteDraft().url);
+same('the words to change are those of the note', note.content, `${clipNoteWords(noteDraft())}\n${noteDraft().url}`);
 check('no payment mark, no name tag, and no answer to another note', !note.tags.some((t) => ['amount', 'zap', 't', 'p', 'e', 'a'].includes(t[0])));
 check('a page link over 512 characters is left off, never cut', buildClipNote(noteDraft({ episodeUrl: `https://x.example/${'a'.repeat(600)}` }), ME, 1, client).tags[2].length === 2);
 same('the length has no float dust', buildClipNote(noteDraft({ startSec: 0.1, endSec: 0.3 }), ME, 1, client).tags[4], ['clip', '0.1', '0.2']);
@@ -203,6 +213,9 @@ for (const [n, v] of [
 ]) check(`no clip: ${n}`, v === null);
 const text = (body) => clipNoteText(body, RANGE);
 same('our text: the title and the times go to the card', text(note.content), { title: 'Why the feed is the source', rest: 'Clip from A Show: Episode 1', link: 'https://alpha.example/clip/a1b2c3d4e5' });
+same('our text with a video: the line of the file goes, the page stays the link', clipNoteText(withFile.content, RANGE, noteFiles(withFile.tags)), text(note.content));
+same('a last line that no imeta describes stays the link', clipNoteText(`Title\nwords\n${FILE.url}`, RANGE, []).link, FILE.url);
+same('a note with no imeta, or a broken one', [noteFiles(undefined), noteFiles([['imeta'], ['imeta', 'm video/mp4', 7], ['r', 'url x']])], [[], []]);
 for (const first of ['See https://evil.example now', 'javascript://x', 'nostr:npub1abc says', 'NOSTR:npub1abc', 'x'.repeat(141)]) {
   same(`no title: ${first.slice(0, 28)}`, text(`${first}\nmore`), { title: '', rest: `${first}\nmore`, link: '' });
 }
@@ -222,6 +235,12 @@ check('a post of the maker that only quotes the clip is left alone', own([{ ...n
 same('a deleted note is gone, and its twin stays', own([n1, n2], [k5n]), [n2.id]);
 check('another key\'s kind 5 deletes no note', own([n1], [{ ...k5n, pubkey: OTHER }])?.length === 1);
 same('there / none / unknown', [clipNoteState([n1], false), clipNoteState([], true), clipNoteState(undefined, true), clipNoteState(undefined, false)], ['there', 'none', 'none', 'unknown']);
+const sharedNote = { ...shared, id: '3'.repeat(64), pubkey: ME, sig: '' };
+const found = (events, k5s = []) => sharedClipNotes(events, k5s, ME, noteDraft().url).map((e) => e.id);
+same('a note about somebody else\'s clip is found by its page', found([sharedNote]), [sharedNote.id]);
+same('...not one of another person, of another clip, with no clip tag, or a deleted one', [found([{ ...sharedNote, pubkey: OTHER }]),
+  sharedClipNotes([sharedNote], [], ME, 'https://alpha.example/clip/zzzzzzzzzz').length, found([{ ...sharedNote, tags: sharedNote.tags.filter((t) => t[0] !== 'clip') }]),
+  found([sharedNote], [{ kind: 5, pubkey: ME, tags: [['e', sharedNote.id]] }])], [[], 0, [], []]);
 const kTags = (t) => t.tags.filter((x) => x[0] !== 'client');
 same('a kind 5 for both', kTags(buildClipDelete(ME, D, 1, client, [n1.id])), [['a', `35333:${ME}:${D}`], ['e', n1.id], ['k', '35333'], ['k', '1']]);
 same('a kind 5 for the note alone does not name the clip', kTags(k5n), [['e', n1.id], ['k', '1']]);
@@ -267,6 +286,8 @@ for (const [startSec, endSec] of [[0, 3], [754.5, 812], [0.1, 3.3], [61.13, 100.
   same(`${L}: ${long ? 'Hopp plays this stretch' : 'under 3 s Hopp plays nothing'}`, hoppPlays(e.tags), long ? { start: Math.round(startSec * 1000), length: Math.round((endSec - startSec) * 1000) } : null);
   check(`${L}: the text alone says it all: title, times, and the link on a last line of its own`,
     e.content.startsWith('Why the feed is the source\n') && e.content.includes(`\n${clipRangeLabel(startSec, endSec)}\n`) && e.content.split('\n').at(-1) === noteDraft().url);
+  const f = buildClipNote(noteDraft({ startSec, endSec, range: clipRangeLabel(startSec, endSec) }), ME, 1, client, { file: FILE });
+  same(`${L}: Hopp reads the note with a video as it reads the one with a link`, hoppPlays(f.tags), hoppPlays(e.tags));
   check(`${L}: it plays here`, clipOfNote(e)?.startSec === startSec && clipOfNote(e)?.endSec === endSec);
 }
 
