@@ -16,17 +16,19 @@ const PROBLEMS: Record<PostProblem, string> = {
   'too-big': 'The video is too big for the upload server. Make a shorter one.',
   network: 'The upload stopped. Check the connection, then try again.',
   'not-served': 'The upload server took the video but does not show it. Try again later.',
-  cancelled: 'Stopped. Nothing was posted.',
+  cancelled: 'Stopped. No note was posted.',
 };
 
 function why(e: unknown): string {
   const { problem, name } = (e ?? {}) as { problem?: PostProblem; name?: string };
   if (problem) return PROBLEMS[problem];
-  if (name === 'SignStoppedError') return 'Your signer did not answer. Nothing was posted.';
-  if (name === 'WrongSignerError') return 'Your signer is on another account. Nothing was posted.';
-  if (name === 'NoRelayAcceptedError') return 'No relay took the note. Try again: the video is not uploaded a second time.';
-  return 'Your signer did not sign. Nothing was posted.';
+  if (name === 'SignStoppedError') return 'Your signer did not answer. No note was posted.';
+  if (name === 'WrongSignerError') return 'Your signer is on another account. No note was posted.';
+  if (name === 'NoRelayAcceptedError') return 'No relay took the note. Try again.';
+  return 'Your signer did not sign. No note was posted.';
 }
+/** The file is public from its upload on, so a try that ends after it says so. */
+const FILE_STAYS = ' The video is on the upload server already, and the next try does not send it again.';
 
 type Step = { at: 'idle' | 'sign-upload' | 'sign-note' } | { at: 'upload'; part: number };
 
@@ -48,6 +50,16 @@ export function PostVideo({ made, seconds, title, from, guids }: {
   const last = useRef<{ key: string; note: ReturnType<typeof buildVideoNote> } | null>(null);
 
   useEffect(() => () => job.current?.abort(), []);
+
+  /** Each step takes the pressed button away. Then the focus goes to the step, not to the top of the page. */
+  const box = useRef<HTMLDivElement | null>(null);
+  const [shown, setShown] = useState('');
+  const now = posted ? 'posted' : !open ? '' : step.at === 'idle' ? 'panel' : 'busy';
+  useEffect(() => {
+    if (now === shown) return;
+    setShown(now);
+    if (document.activeElement === document.body) box.current?.focus({ preventScroll: true });
+  }, [now, shown]);
 
   const busy = step.at !== 'idle';
   const secret = textHoldsSecret(text);
@@ -77,7 +89,7 @@ export function PostVideo({ made, seconds, title, from, guids }: {
       setPosted({ nevent: sent.nevent, relays: sent.acceptedRelays.length, url: file.current.v.url });
     } catch (e) {
       console.warn('[clip-video] not posted', e);
-      setMessage(control.signal.aborted ? PROBLEMS.cancelled : why(e));
+      setMessage((control.signal.aborted ? PROBLEMS.cancelled : why(e)) + (file.current?.pubkey === identity.pubkey ? FILE_STAYS : ''));
     } finally {
       setStep({ at: 'idle' });
     }
@@ -85,7 +97,7 @@ export function PostVideo({ made, seconds, title, from, guids }: {
 
   if (posted) {
     return (
-      <div className="card p-3 flex flex-col gap-2 text-sm" role="status" data-post-done>
+      <div ref={box} tabIndex={-1} className="card p-3 flex flex-col gap-2 text-sm" role="status" data-post-done>
         <p className="font-bold">Posted to Nostr.</p>
         <p className="text-muted">{posted.relays} {posted.relays === 1 ? 'relay has' : 'relays have'} the note.</p>
         <p className="flex flex-wrap gap-2">
@@ -104,14 +116,14 @@ export function PostVideo({ made, seconds, title, from, guids }: {
   }
   const pct = step.at === 'upload' ? Math.round(step.part * 100) : 0;
   return (
-    <div className="card p-3 flex flex-col gap-3 text-sm" data-post-panel>
+    <div ref={box} tabIndex={-1} role="group" aria-label="Post to Nostr" className="card p-3 flex flex-col gap-3 text-sm" data-post-panel>
       <label className="flex flex-col gap-1">
         Your note
         <textarea className="input" rows={4} maxLength={1000} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} />
       </label>
       <p className="text-xs text-muted">
         The video plays under these words. The note and the video are public, and copies can stay after you delete them.
-        The video goes to your own Blossom server, or to Primal&apos;s if you have none. Your signer asks two times: for the upload and for the note.
+        The video goes to your own Blossom server. It goes to Primal&apos;s if you have none, or if yours does not take it. Your signer asks two times: for the upload and for the note.
       </p>
       {secret && <p className="text-stop" role="alert">These words hold a secret key or a wallet connection. Take it out.</p>}
       {busy ? (

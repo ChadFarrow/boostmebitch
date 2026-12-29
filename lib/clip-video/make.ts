@@ -20,7 +20,7 @@ const FPS = 30;
 /** `medium`, not `high`: a two-minute vertical clip was about 94 MB, and it goes up from a phone. */
 const PICTURE = new Quality('medium');
 
-export type MakeProblem = 'no-codecs' | 'no-h264' | 'host' | 'no-video' | 'no-sound' | 'cancelled';
+export type MakeProblem = 'no-codecs' | 'no-h264' | 'host' | 'no-video' | 'no-sound' | 'past-end' | 'cancelled';
 
 export class MakeError extends Error {
   constructor(readonly problem: MakeProblem, detail = '') {
@@ -120,6 +120,8 @@ export async function makeClipVideo(o: MakeOptions): Promise<MadeClip> {
 
     const sound = await input.getPrimaryAudioTrack();
     if (!sound) throw new MakeError('no-sound');
+    // The library makes an empty file of seconds that are not there, with no error.
+    if (o.startSec >= await sound.computeDuration()) throw new MakeError('past-end');
 
     let width: number;
     let height: number;

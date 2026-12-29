@@ -6,6 +6,7 @@ import { getErrorMessage } from '@/lib/util';
 import { LOOKS, type LookId, type Picture } from '@/lib/clip-video/looks';
 import type { MadeClip, MakeProblem } from '@/lib/clip-video/make';
 import { clipNoteFrom } from '@/lib/nostr/clip-event';
+import { textHoldsSecret } from '@/lib/nostr/npub-input';
 import { PostVideo } from './post-video';
 
 // The screen of `/clips/save-test` (app/clips/save-test/page.tsx says what it is for). One
@@ -27,6 +28,7 @@ const PROBLEMS: Record<MakeProblem, string> = {
   host: 'The podcast host did not send the file. Check the connection, then try again.',
   'no-video': 'This file has no picture.',
   'no-sound': 'This file has no sound.',
+  'past-end': 'The episode ends before this time. Type an earlier start time.',
   cancelled: 'Stopped.',
 };
 
@@ -79,6 +81,8 @@ export function SaveVideoTest() {
   const startSec = readTime(start);
   const startOk = startSec >= 0 && startSec + length <= SOURCE.durationSec;
   const busy = part !== null;
+  /** The title is drawn into the picture, where no later check can read it. */
+  const secret = textHoldsSecret(title);
 
   const make = async () => {
     const control = new AbortController();
@@ -149,6 +153,7 @@ export function SaveVideoTest() {
           Title on the video
           <input className="input" value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} />
         </label>
+        {secret && <p className="text-sm text-stop" role="alert">The title holds a secret key or a wallet connection. Take it out.</p>}
         <div className="flex flex-wrap gap-4">
           <label className="flex flex-col gap-1 text-sm">
             Start time
@@ -176,7 +181,7 @@ export function SaveVideoTest() {
           </div>
         </div>
       ) : (
-        <button type="button" className="btn-bolt min-h-11 self-start" disabled={!startOk} onClick={() => void make()} data-save-make>
+        <button type="button" className="btn-bolt min-h-11 self-start" disabled={!startOk || secret} onClick={() => void make()} data-save-make>
           MAKE VIDEO
         </button>
       )}
@@ -207,6 +212,10 @@ export function SaveVideoTest() {
           </p>
         </section>
       )}
+      <p className="text-xs text-muted">
+        Made with <a className="underline" href="https://github.com/Vanilagy/mediabunny" target="_blank" rel="noopener noreferrer">Mediabunny</a> (MPL 2.0).
+        Its sound encoder holds <a className="underline" href="https://github.com/Vanilagy/mediabunny/tree/main/packages/aac-encoder" target="_blank" rel="noopener noreferrer">FFmpeg</a> (LGPL 2.1).
+      </p>
     </div>
   );
 }
