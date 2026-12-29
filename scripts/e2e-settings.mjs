@@ -207,7 +207,7 @@ const sections = {
       const who = signedIn ? 'signed in' : 'signed out';
       await P.size(390, 844); await P.start({ signedIn }); await goSettings(js, 'wallet');
       t.ok(`${who}, no wallet: "Connect a wallet"`, await js(`/Connect a wallet/.test(${row('wallet')}?.textContent ?? '')`));
-      t.ok('...the amounts to start with are there all the same', await js(`document.querySelectorAll('[data-default-amounts] input').length === 3`));
+      t.ok('...the amounts to start with are there all the same', await js(`document.querySelectorAll('[data-default-amounts] input').length === 2`));
       await P.start({ signedIn, extra: { ...WALLET, 'bmb:stream_receipts': '1' } });
       await until(`!!document.querySelector('button[aria-label="Manage Lightning wallet"]')`, 10000);
       await goSettings(js, 'wallet');
@@ -277,8 +277,8 @@ const sections = {
     await goSettings(js, 'general'); await wait(500);
     t.equal('General: light, no count on the tabs, spam folded', [await on('theme'), await on('new-badge'), await on('spam')], ['true', 'false', 'false']);
     await goSettings(js, 'wallet'); await wait(500);
-    t.equal('Wallet: streaming on, 250 a track, and the three amounts', [await on('streaming'), await js(`document.querySelector('[data-stream-settings] input').value`), await js(`document.querySelector('[data-stream-settings] select').value`),
-      await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', '250', 'track', '21000,1000,2100']);
+    t.equal('Wallet: streaming on, 250 a track, and the two amounts', [await on('streaming'), await js(`document.querySelector('[data-stream-settings] input').value`), await js(`document.querySelector('[data-stream-settings] select').value`),
+      await js(`[...document.querySelectorAll('[data-default-amounts] input')].map((i) => i.value).join()`)], ['true', '250', 'track', '21000,2100']);
     t.ok('...streamed payments without a name', await js(`[...document.querySelectorAll('[data-stream-settings] button[aria-pressed="true"]')].some((b) => b.textContent.trim() === 'Anonymous')`));
     await goSettings(js, 'nostr'); await wait(500);
     t.equal('Nostr: boosts anonymous; mutes, settings and Spark backup off', [await js(`document.querySelector('[data-choice="boosts"] [aria-pressed="true"]').textContent.trim()`), await on('sync-mutes'), await on('sync-settings'), await on('spark-backup')], ['Anonymous', 'false', 'false', 'false']);
