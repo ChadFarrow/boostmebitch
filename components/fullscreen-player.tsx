@@ -1499,7 +1499,8 @@ export function FullscreenPlayer({
           {/* A file's bars, beside a picture that is not 16:9, are the same canvas as the
               cover's (`bg-bone/5`). A stream keeps black, as does the browser's own full
               screen (`.video-stage:fullscreen`). */}
-          {open && videoNode && <OutPortal node={videoNode} />}
+          {/* Out of sight under the cover, which is square: a frame would show at both its sides. */}
+          {open && videoNode && <div className={`w-full h-full ${coverOverVideo ? 'opacity-0' : ''}`}><OutPortal node={videoNode} /></div>}
           {coverOverVideo && <div className="absolute inset-0">{bigCover('w-full h-full text-5xl')}</div>}
           {/* Play/pause lives on the video itself (tap anywhere to toggle).
               The glyph is prominent while paused and fades out while playing

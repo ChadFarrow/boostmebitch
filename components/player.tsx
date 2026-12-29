@@ -634,8 +634,9 @@ export function Player() {
   const onShorterVideo = !current || mainFileIsVideo(current.episode) ? onShorter : () => { toSound('shorter'); return false; };
   /**
    * What the <video> shows, for a FILE (an HLS stream keeps the box it always had):
-   * - `wait`: no frame yet. The surfaces draw the cover over it, never a black box.
-   * - `on`: it played with a picture.
+   * - `wait`: no frame yet. The surfaces draw the cover and hide the <video> (`opacity-0`),
+   *   so the cover and a frame never stand together, and nothing is a black box.
+   * - `on`: it has a frame of the place it was sent to. It stays so through every later seek.
    * - `none`: a second of sound and still no picture: the file holds only sound. The
    *   cover comes back and, for a main file, the switch goes (`soundOnlyFiles`); the sound
    *   plays on where it is, because moving it to the <audio> would only add a gap.
@@ -664,9 +665,18 @@ export function Player() {
   const notePicture = (el: HTMLVideoElement) => {
     if (!isVideoRef.current || isHlsRef.current || !videoUrl || pendingLocalSrc.current) return;
     const { played } = el;
-    if (!played.length || el.readyState < HAVE_CURRENT_DATA) return;
-    if (el.videoWidth > 0) { setNoPicture(null); setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' })); return; }
-    if (played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
+    if (el.readyState < HAVE_CURRENT_DATA) return;
+    // NOT `played` for a picture: WebKit leaves it empty until the clock moves, and after a
+    // scrub on a slow host the frame of the new place stood under the cover for seconds.
+    if (el.videoWidth > 0) {
+      // While it seeks, its frame can be of the place before. And one that nobody started
+      // stands at 0:00, also when its item waits at another place (`armStartSeek`).
+      if (el.seeking || (el.paused && !played.length && !el.currentTime)) return;
+      setNoPicture(null);
+      setPicture((p) => (p?.of === pictureOf && p.is === 'on' ? p : { of: pictureOf, is: 'on' }));
+      return;
+    }
+    if (!played.length || played.end(played.length - 1) - played.start(played.length - 1) < 1) return;
     setPicture({ of: pictureOf, is: 'none' });
     // Not for an EXTRA video: the switch is the listener's only way back to the episode's
     // own file.
@@ -3114,7 +3124,8 @@ export function Player() {
               lastGoodPos.current = el.currentTime;
               restoreTries.current = 0;
             }}
-            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; syncMusicHold(e.currentTarget.currentTime); }}
+            onSeeked={(e) => { if (!isVideoRef.current || pendingLocalSrc.current) return; notePicture(e.currentTarget); syncMusicHold(e.currentTarget.currentTime); }}
+            onLoadedData={(e) => notePicture(e.currentTarget)}
             // A video alternateEnclosure has a finite duration (unlike a live HLS
             // stream, whose duration is Infinity) — feed the seek bar. Guard on
             // isFinite so a live stream doesn't set a bogus duration.
@@ -3290,7 +3301,7 @@ export function Player() {
               ? `relative w-12 h-12 flex-shrink-0 overflow-hidden border border-bone/20 ${coverOverVideo || !isHlsUrl(videoUrl) ? 'bg-bone/5' : 'bg-black'}`
               : 'absolute w-px h-px overflow-hidden opacity-0 pointer-events-none'}
             >
-              {videoNode && !(playerExpanded && showsVideo) && <OutPortal node={videoNode} />}
+              {videoNode && !(playerExpanded && showsVideo) && <div className={`w-full h-full ${coverOverVideo ? 'opacity-0' : ''}`}><OutPortal node={videoNode} /></div>}
               {showsVideo && coverOverVideo && <div className="absolute inset-0">{miniCover('w-full h-full')}</div>}
             </div>
           )}
