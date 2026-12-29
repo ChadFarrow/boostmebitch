@@ -9,8 +9,10 @@ import type { Picture } from './looks';
 
 /** A video never waits longer than this for something that it can do without. */
 export const EXTRA_MS = 9000;
-/** An address that said nothing for this long stays asked, and the next one is asked beside it. */
+/** An address that gave no picture for this long stays asked, and the next one is asked beside it. */
 const NEXT_MS = 2500;
+/** A picture waits this long for one of an address before it: the episode's cover, not the show's. */
+const HOLD_MS = 2000;
 /** As `/api/art` reads. */
 const MAX_BYTES = 12 * 1024 ** 2;
 
@@ -33,13 +35,14 @@ async function open(blob: Blob): Promise<Picture> {
   }
 }
 
-/** The first of `urls` that gives a picture, in their order as long as they answer. Never throws. */
+/** The first picture in the order of `urls`, but for one that is much later than the next. Never throws. */
 export function loadCover(urls: readonly string[], signal: AbortSignal): Promise<Cover> {
   const control = new AbortController();
   const did = urls.map(() => 'not asked');
   return new Promise((resolve) => {
     let next = 0;
-    let running = 0;
+    const running = new Set<number>();
+    const found: (Picture | undefined)[] = [];
     let over = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const end = (picture: Picture | null) => {
@@ -51,8 +54,9 @@ export function loadCover(urls: readonly string[], signal: AbortSignal): Promise
       resolve({ picture, why: did.map((d, i) => `${i + 1} ${d}`).join(', ') || 'no address' });
       control.abort();
     };
+    const best = () => end(found.find(Boolean) ?? null);
     const stop = () => end(null);
-    const late = setTimeout(stop, EXTRA_MS);
+    const late = setTimeout(best, EXTRA_MS);
     signal.addEventListener('abort', stop, { once: true });
 
     const load = async (i: number): Promise<Picture> => {
@@ -61,6 +65,7 @@ export function loadCover(urls: readonly string[], signal: AbortSignal): Promise
       did[i] = `HTTP ${res.status}`;
       if (!res.ok) { void res.body?.cancel().catch(() => {}); throw new Error('status'); }
       did[i] = 'not all came';
+      if (Number(res.headers.get('content-length')) > MAX_BYTES) did[i] = 'too large';
       const bytes = await readCappedBytes(res, MAX_BYTES);
       did[i] = 'not opened';
       return open(new Blob([bytes as BlobPart], { type: res.headers.get('content-type') ?? '' }));
@@ -68,12 +73,19 @@ export function loadCover(urls: readonly string[], signal: AbortSignal): Promise
     const go = () => {
       clearTimeout(timer);
       if (over) return;
-      if (next >= urls.length) { if (!running) end(null); return; }
+      const first = found.findIndex(Boolean);
+      if (first >= 0) {
+        if ([...running].every((i) => i > first)) best();
+        else timer = setTimeout(best, HOLD_MS);
+        return;
+      }
+      if (next >= urls.length) { if (!running.size) end(null); return; }
       const i = next;
       next += 1;
-      running += 1;
+      running.add(i);
       timer = setTimeout(go, NEXT_MS);
-      load(i).then(end, () => { if (did[i] === 'no answer') did[i] = 'refused'; running -= 1; go(); });
+      void load(i).then((p) => { found[i] = p; did[i] = 'came'; }, () => { if (did[i] === 'no answer') did[i] = 'failed'; })
+        .then(() => { running.delete(i); go(); });
     };
     go();
   });

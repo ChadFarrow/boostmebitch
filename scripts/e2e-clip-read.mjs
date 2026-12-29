@@ -53,7 +53,9 @@ execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsr
   '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '30', '-c:a', 'pcm_s16le', minute]);
 execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-stream_loop', '59', '-i', minute, '-c', 'copy', '-movflags', '+faststart', FILE]);
 const SIZE = statSync(FILE).size;
-const COVER = execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=0xff00ff:size=600x600', '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-']);
+const png = (color) => execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', `color=c=${color}:size=600x600`, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-']);
+const COVER = png('0xff00ff');
+const OTHER = png('0x00ff00');
 const START = 3000;
 const LENGTH = 20;
 /** The clip's own part, the index, and the parts of 4 MB that are asked at its edges and for its colours. */
@@ -69,6 +71,8 @@ const uses = new Map();
 const cors = () => ({ 'access-control-allow-origin': '*', ...(mode.hidden ? {} : { 'access-control-expose-headers': '*' }) });
 const file = createServer((q, r) => {
   if (q.url === '/silent.png') return; // the line stands open and nothing comes
+  if (q.url === '/slow.png') { setTimeout(() => { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); }, 3500); return; }
+  if (q.url === '/other.png') { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(OTHER); return; }
   if (q.url === '/cover.png') { r.writeHead(200, { ...cors(), 'content-type': 'image/png' }); r.end(COVER); return; }
   if (q.method === 'OPTIONS') { asks.push(['preflight', '']); r.writeHead(204, { ...cors(), 'access-control-allow-headers': '*' }); r.end(); return; }
   const m = mode.whole ? null : /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? '');
@@ -104,13 +108,14 @@ const ID = 'e2eread001';
 /** Clips whose cover is on the host here: `/api/art` refuses such an address, so the page asks it itself. */
 const SILENT = 'e2eread002';
 const NONE = 'e2eread003';
-const IDS = [ID, SILENT, NONE];
+const SLOW = 'e2eread004';
+const IDS = [ID, SILENT, NONE, SLOW];
 const it = itemOf(SAVE_SHOW, 'On Camera');
 const db = new pg.Client({ connectionString: DB_URL });
 await db.connect();
 await db.query('delete from community_clips where id = any($1)', [IDS]);
 const art = (name) => `http://127.0.0.1:${file.address().port}/${name}.png`;
-for (const [id, episodeArt, showArt] of [[ID, undefined, art('cover')], [SILENT, art('silent'), art('cover')], [NONE, art('silent'), art('silent')]]) await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,3600,$6,$7,'Far into it',$8)`,
+for (const [id, episodeArt, showArt] of [[ID, undefined, art('cover')], [SILENT, art('silent'), art('cover')], [NONE, art('silent'), art('silent')], [SLOW, art('slow'), art('other')]]) await db.query(`insert into community_clips (id, owner_pubkey, owner_name, feed_guid, item_guid, enclosure_url, duration_sec, start_sec, end_sec, title, snapshot) values ($1,$2,'e2e',$3,$4,$5,3600,$6,$7,'Far into it',$8)`,
   [id, randomBytes(32).toString('hex'), SAVE_SHOW.guid, it.guid, it.enclosure, START, START + LENGTH, { episodeTitle: it.title, showTitle: SAVE_SHOW.title, showArt, ...(episodeArt && { episodeArt }), video: { file: 'main', url: it.enclosure, type: 'video/mp4' } }]);
 
 const { browser, page } = await launchWebKit();
@@ -215,6 +220,8 @@ try {
   out = await make({}, 'square', SILENT);
   t.ok('its first address says nothing: the next one gives it', out.made && await coverIsIn(), out.report);
   await shot('webkit-cover');
+  out = await make({}, 'square', SLOW);
+  t.ok('...and slow but good: it is taken, not the one after it', out.made && await coverIsIn(), out.report);
   out = await make({}, 'square', NONE);
   t.ok('no address gives it: the video is made', out.made && !(await coverIsIn()), out.message);
   t.ok('...and the panel says what each did', /No cover: 1 HTTP 502, 2 no answer\.$/.test(out.report), out.report);
